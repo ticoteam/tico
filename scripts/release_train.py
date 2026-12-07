@@ -120,6 +120,10 @@ POLL = 20
 # (the canary reported healthy up to 20 s before the train saw it), and GitHub, for the release it started or the
 # validation run it dispatched (two reads a poll). READ_TRIES' retries of an unreadable status stay POLL apart.
 UPDATE_POLL = 5
+# How long stable's status is read, after an update request whose answer does not say whether it started (a 5xx or no
+# answer), for that update under way before the step says it is uncertain. Nov 30: stable answered 503 busy to v0.6.422
+# and was running it 47 seconds later (its hub starts the updater before it records the update).
+RECONCILE_WAIT = 3 * 60
 GITHUB_POLL = 5
 # The speed check (backend/flight.py `update_speed`): each route's p95 since an install took a release against the hour
 # before. A route answering SPEED_SLOWER times slower, with SPEED_MIN requests in both windows and at least
@@ -841,13 +845,17 @@ def running(target):
 BUSY = ("pulling", "restarting", "uncertain")
 
 
-def update_install(target, version, timeout=UPDATE_WAIT):
+def update_install(target, version, timeout=UPDATE_WAIT, *, reconcile=False):
     """Update to the version through the install's updater and wait until it reports healthy on it (30 minutes); a
     rollback or failure fails the step. Only the update key's routes are used, never /healthz.
 
     A rollback or failure counts only once this update is seen under way (the updater answers the request with
     `pulling`, then restarts the server; or its state, target or message is no longer what it said before the request):
-    an earlier update's outcome, even one to the same version, is never judged."""
+    an earlier update's outcome, even one to the same version, is never judged.
+
+    `reconcile` (stable): when the update request gets a 5xx or no answer, the update may still have started. Its status
+    is read for up to RECONCILE_WAIT for this target under way, healthy, or freshly rolled back or failed; the request is
+    never sent again. Seen under way, it is followed as above; not seen, the step fails as uncertain, naming the answer."""
     want, name = rollout.plain(version), target["name"]
     why = release_floor.refused(want)
     if why:
@@ -868,26 +876,47 @@ def update_install(target, version, timeout=UPDATE_WAIT):
         code, started = rollout.call(target, "POST", UPDATE_PATH, {"version": want})
     except rollout.Stop as exc:  # the update key is not granted: nothing was sent
         raise Fail(str(exc.args[0]), unsent=True) from exc
+    window = None  # while set and the update not seen under way: when its answer is judged uncertain
     if code != 200:
         # A 4xx is the updater's refusal; no answer, or a 5xx from its proxy, leaves unknown whether it started.
-        raise Fail(
-            "%s refused the update to v%s (%s): %s"
-            % (name, want, code, unread(code, started) if code == 402 else json.dumps(started)[:300]),
-            unsent=400 <= code < 500,
+        refused, said = 400 <= code < 500, unread(code, started) if code == 402 else json.dumps(started)[:300]
+        if refused or not reconcile:
+            raise Fail("%s refused the update to v%s (%s): %s" % (name, want, code, said), unsent=refused)
+        answer = "%s %s" % ("HTTP %s" % code if code else "no answer", said)
+        note(
+            "%s: the update to v%s answered %s; reading its status for up to %d seconds, without sending it again"
+            % (name, want, answer, RECONCILE_WAIT)
         )
-    note("%s updating v%s -> v%s" % (name, before, want))
-    started = isinstance(started, dict) and started.get("state") in BUSY and rollout.plain(started.get("to")) == want
-    deadline, state = time.monotonic() + timeout, ""
+        started, window = False, time.monotonic() + RECONCILE_WAIT
+    else:
+        note("%s updating v%s -> v%s" % (name, before, want))
+        started = (
+            isinstance(started, dict) and started.get("state") in BUSY and rollout.plain(started.get("to")) == want
+        )
+    deadline, state, last = time.monotonic() + timeout, "", "none read"
     while time.monotonic() < deadline:
+        if window is not None and not started and time.monotonic() >= window:
+            raise Fail(
+                "%s: the update to v%s is uncertain: its request answered %s, and %d seconds of status reads did not"
+                " show it under way (last status: %s)" % (name, want, answer, RECONCILE_WAIT, last)
+            )
         sleep(UPDATE_POLL)
-        status = update_status(target)
+        status, why = status_answer(target)
         if status is None:
-            started = True  # the server is restarting
+            last = why
+            if window is None:
+                started = True  # the server is restarting
             continue
         state = status.get("state") or ""
-        if (rollout.plain(status.get("to")) == want and state in BUSY) or any(
-            status.get(field) != snapshot.get(field) for field in ("state", "to", "message")
-        ):
+        to = rollout.plain(status.get("to"))
+        last = "%s, to %s, running %s" % (
+            state or "unknown",
+            to or "none",
+            rollout.plain(status.get("running")) or "none",
+        )
+        fresh = any(status.get(field) != snapshot.get(field) for field in ("state", "to", "message"))
+        # After an uncertain answer only this target counts: another change is not this request's.
+        if (to == want and state in BUSY) or (fresh and (window is None or to == want)):
             started = True  # not what the updater said before the request
         if started and rollout.plain(status.get("to")) == want and state in ("rolled_back", "failed"):
             raise Fail("%s: update to v%s %s (%s)" % (name, want, state, status.get("message") or ""))
@@ -1787,7 +1816,7 @@ def promote(gh, env, now=None):
         note("Promote: holding %s on the canary, %s" % (want, "; ".join(waits)))
         return None
     note("Promote: stable %s -> %s (%s)" % (have, want, approval))
-    update_install(stable, want)
+    update_install(stable, want, reconcile=True)
     retire_approvals(gh, want, "Promoted to stable (TIDY), %s." % approval, inclusive=True)
     mark_latest(gh, want)
     return want, have
@@ -2083,7 +2112,7 @@ def hotfix(gh, env, sha, reason, promote_stable, override_hold=False, record=Non
             "Stable: HOLD OVERRIDDEN by %s (override_hold): %s"
             % (env.get("GITHUB_ACTOR") or "unknown", "; ".join(held))
         )
-    update_install(stable, version)
+    update_install(stable, version, reconcile=True)
     retire_approvals(gh, version, "Promoted to stable (TIDY) by hotfix %s." % version, inclusive=True)
     mark_latest(gh, version)
     return version

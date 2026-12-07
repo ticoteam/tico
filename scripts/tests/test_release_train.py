@@ -1270,6 +1270,140 @@ def test_an_earlier_updates_outcome_is_not_judged(monkeypatch):
         rt.update_install(rt.install("CANARY", ENV), "v0.6.501")
 
 
+# ---- stable: an update request whose answer does not say whether it started ----
+
+BUSY_503 = (503, {"error": {"code": "busy", "detail": "database is busy", "retryable": True}})
+
+
+def uncertain_stable(monkeypatch, installs, post, reads, snapshot=None):
+    """Stable answers its update request with `post`, then each status read after it with the next of `reads` (the last
+    repeats); a clock that only the train's own waits move. Returns the update requests sent and the reads made."""
+    clock, sent, done = [0.0], [], []
+    monkeypatch.setattr(rt, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(rt, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    if snapshot:
+        installs["stable"].update(snapshot)
+    fake = rt.rollout.call
+    answers = list(reads)
+
+    def call(target, method, path, body=None, key=True):
+        if target["name"] != "stable" or path != rt.UPDATE_PATH:
+            return fake(target, method, path, body, key)
+        if method == "POST":
+            sent.append(body["version"])
+            return post
+        if not sent:
+            return fake(target, method, path, body, key)
+        done.append(clock[0])
+        return answers.pop(0) if len(answers) > 1 else answers[0]
+
+    monkeypatch.setattr(rt.rollout, "call", call)
+    return sent, done
+
+
+def status(state, to="0.6.500", running="0.6.499", message=""):
+    return 200, {"state": state, "to": to, "running": running, "message": message}
+
+
+@pytest.mark.parametrize("post", [BUSY_503, (0, {"error": "URLError"})], ids=["busy-503", "answer-lost"])
+def test_stable_healthy_on_the_target_after_an_uncertain_update_answer_is_promoted(installs, monkeypatch, post):
+    # Nov 30: stable answered 503 busy to v0.6.422 and was running it 47 seconds later; the train had said "refused".
+    gh = FakeGitHub()
+    record = approval_for(gh, "v0.6.500", approved_by="chris")
+    sent, _ = uncertain_stable(
+        monkeypatch,
+        installs,
+        post,
+        [(502, {}), status("pulling"), status("restarting"), status("healthy", running="0.6.500")],
+    )
+    rt.promote(gh, ENV)
+    assert sent == ["0.6.500"]  # the update request is sent once, never again
+    assert record["state"] == "closed" and gh.latest == ["v0.6.500"]
+    assert any("stable updated v0.6.499 -> v0.6.500, healthy" in line for line in rt.LOG)
+    assert not any("refused" in line for line in rt.LOG)
+
+
+def test_stable_seen_updating_to_the_target_is_followed_under_the_rollout_timeout(installs, monkeypatch):
+    gh = FakeGitHub()
+    record = approval_for(gh, "v0.6.500", approved_by="chris")
+    steps = rt.RECONCILE_WAIT // rt.UPDATE_POLL
+    sent, _ = uncertain_stable(
+        monkeypatch,
+        installs,
+        BUSY_503,
+        [status("pulling")] * (3 * steps) + [status("healthy", running="0.6.500")],
+    )
+    rt.promote(gh, ENV)  # past the reconciliation window: it was seen under way, so the rollout wait applies
+    assert sent == ["0.6.500"] and record["state"] == "closed" and gh.latest == ["v0.6.500"]
+
+
+def test_stable_under_way_after_an_uncertain_answer_but_never_healthy_fails_at_the_rollout_timeout(
+    installs, monkeypatch
+):
+    gh = FakeGitHub()
+    record = approval_for(gh, "v0.6.500", approved_by="chris")
+    sent, _ = uncertain_stable(monkeypatch, installs, BUSY_503, [status("restarting")])
+    with pytest.raises(rt.Fail, match="did not report v0.6.500 healthy within 30 minutes"):
+        rt.promote(gh, ENV)
+    assert sent == ["0.6.500"] and record["state"] == "open" and gh.latest == []
+
+
+def test_a_stale_rollback_after_an_uncertain_answer_is_uncertain_not_judged(installs, monkeypatch):
+    gh = FakeGitHub()
+    record = approval_for(gh, "v0.6.500", approved_by="chris")
+    stale = {"state": "rolled_back", "to": "0.6.500", "running": "0.6.499", "message": "earlier"}
+    sent, reads = uncertain_stable(monkeypatch, installs, BUSY_503, [(200, dict(stale))], snapshot=stale)
+    with pytest.raises(rt.Fail) as failed:
+        rt.promote(gh, ENV)
+    text = str(failed.value)
+    assert "uncertain" in text and "rolled_back" not in text.split("last status")[0]
+    assert '"busy"' in text and "503" in text  # the original answer is kept
+    assert not failed.value.unsent
+    assert sent == ["0.6.500"] and record["state"] == "open" and gh.latest == []
+    assert reads and max(reads) <= rt.RECONCILE_WAIT + rt.UPDATE_POLL  # bounded
+
+
+def test_a_fresh_rollback_after_an_uncertain_answer_fails_at_once(installs, monkeypatch):
+    gh = FakeGitHub()
+    record = approval_for(gh, "v0.6.500", approved_by="chris")
+    sent, reads = uncertain_stable(
+        monkeypatch,
+        installs,
+        BUSY_503,
+        [status("pulling"), status("rolled_back", message="health check failed"), status("healthy")],
+    )
+    with pytest.raises(rt.Fail, match=r"stable: update to v0.6.500 rolled_back \(health check failed\)"):
+        rt.promote(gh, ENV)
+    assert sent == ["0.6.500"] and len(reads) == 2 and record["state"] == "open" and gh.latest == []
+
+
+def test_a_refused_stable_update_is_not_reconciled(installs, monkeypatch):
+    gh = FakeGitHub()
+    record = approval_for(gh, "v0.6.500", approved_by="chris")
+    sent, reads = uncertain_stable(
+        monkeypatch, installs, (409, {"error": {"code": "conflict"}}), [status("healthy", running="0.6.500")]
+    )
+    with pytest.raises(rt.Fail, match=r"stable refused the update to v0.6.500 \(409\)") as failed:
+        rt.promote(gh, ENV)
+    assert failed.value.unsent and sent == ["0.6.500"] and reads == []
+    assert record["state"] == "open" and gh.latest == []
+
+
+@pytest.mark.parametrize("reads", [[(502, {})], [(0, {"error": "URLError"})], [status("healthy", "0.6.499")]])
+def test_stable_unreadable_or_unchanged_after_an_uncertain_answer_stays_uncertain(installs, monkeypatch, reads):
+    gh = FakeGitHub()
+    record = approval_for(gh, "v0.6.500", approved_by="chris")
+    sent, done = uncertain_stable(monkeypatch, installs, BUSY_503, reads)
+    with pytest.raises(rt.Fail) as failed:
+        rt.promote(gh, ENV)
+    text = str(failed.value)
+    assert text.startswith("stable: the update to v0.6.500 is uncertain") and "refused" not in text
+    assert "503" in text and "database is busy" in text
+    assert not failed.value.unsent
+    assert sent == ["0.6.500"] and record["state"] == "open" and gh.latest == []
+    assert len(done) > 1 and max(done) <= rt.RECONCILE_WAIT + rt.UPDATE_POLL
+
+
 # ---- the promotion gate ----
 
 
