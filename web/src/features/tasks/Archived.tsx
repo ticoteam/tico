@@ -150,7 +150,8 @@ export function SnoozedFold({ p, stage, rows, open, onToggle, more }: { p: Pipel
       <button type="button" className="snz-head" aria-expanded={open} aria-controls={id} onClick={onToggle}>
         <Icon name="chevdown" />
         <span>Snoozed</span>
-        <span className="stage-n">{rows.length}</span>
+        {/* what was read; "+" while the server holds more snoozed tasks than that */}
+        <span className="stage-n">{more ? `${rows.length}+` : rows.length}</span>
       </button>
       {open && (
         <div id={id} className="snz-rows">
