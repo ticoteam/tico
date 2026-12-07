@@ -292,6 +292,11 @@ def _checked_tool(api, monkeypatch, tool_name, service="", expires_on=None):
     return tid
 
 
+def _utc_today():
+    """Today as api_tools reads expiry: in UTC, never the machine's own zone."""
+    return datetime.datetime.now(datetime.timezone.utc).date()
+
+
 def _connect(api, picks):
     made = {}
     with api.app.state.store.transaction() as c:
@@ -311,7 +316,7 @@ def _status(api, task_id):
 def test_a_passing_check_ends_connect_even_when_the_key_expires_soon(api, monkeypatch):
     credentials(api)
     made = _connect(api, [HUBSPOT])
-    soon = (datetime.date.today() + datetime.timedelta(days=3)).isoformat()
+    soon = (_utc_today() + datetime.timedelta(days=3)).isoformat()
     _checked_tool(api, monkeypatch, "HubSpot", service="hubspot", expires_on=soon)
     assert _status(api, made["hubspot"]) == "done"
 
@@ -351,6 +356,6 @@ def test_one_connect_task_refused_does_not_stop_the_others_ending(api, monkeypat
 def test_a_passing_check_on_an_already_expired_key_leaves_connect_open(api, monkeypatch):
     credentials(api)
     made = _connect(api, [HUBSPOT])
-    gone = (datetime.date.today() - datetime.timedelta(days=1)).isoformat()
+    gone = (_utc_today() - datetime.timedelta(days=1)).isoformat()
     _checked_tool(api, monkeypatch, "HubSpot", service="hubspot", expires_on=gone)
     assert _status(api, made["hubspot"]) == "open"
