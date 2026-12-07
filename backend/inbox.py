@@ -18,7 +18,11 @@ person's open Inbox reads again when they land); `ranked_by` says whether the ru
 
     GET /api/v2/inbox?lane=&section=main|hidden|snoozed&cursor=&refresh=   one page of a section, byte-capped
     GET /api/v2/inbox/count                                                {main, hidden, snoozed, capped}
-    PUT /api/v2/inbox/rules {rules}                                         the person's plain-English Inbox Rules
+    PUT /api/v2/inbox/rules {rules} | {prioritize?, deprioritize?, hide?, other?}  the person's Inbox Rules
+
+The rules are one text (what Decide reads, what Revert puts back). Its Prioritize, Deprioritize and Hide sections are
+headings in it (`parse_rules`, `compose_rules`), so the Inbox shows a box for each and the Assistant may change one alone;
+text under no heading, as rules written before the sections were, is `other` and is kept as written.
 
 Counts stop at COUNT_SHOWN (`capped`: 99+), as the menu's badge always has. Only the person reads their Inbox, or their
 own Assistant: personal mail's senders and subjects taint an Assistant turn that reads them, as Mail's routes do.
@@ -28,6 +32,7 @@ import base64
 import dataclasses
 import json
 import math
+import re
 from datetime import datetime, timezone
 from email.utils import parseaddr
 from typing import Any, cast
@@ -52,6 +57,10 @@ COUNT_SHOWN = 99  # thread_rail.CATCH_UP_SHOWN: the badge says 99+ past it
 HOLDS_SHOWN = 500  # thread_rail.ATTENTION_SCAN: held writes read for one Inbox
 RULES_PREF = "inbox.rules"
 RULES_MAX = 4000
+# The rules' sections, in the order they are written: `other` (text under no heading) first, then each heading's.
+RULE_SECTIONS = ("prioritize", "deprioritize", "hide")
+RULE_PARTS = ("other", *RULE_SECTIONS)
+_HEADING = re.compile(r"^(prioritize|deprioritize|hide)\s*:\s*(.*)$", re.IGNORECASE)
 LINE_MAX = 240
 SECTIONS = ("main", "hidden", "snoozed")
 LANE_FILTERS = ("all", "tasks", "threads", "mail")
@@ -509,8 +518,36 @@ def page(c: Any, built: Built, section: str, cursor: str | None, limit: int, lan
     return {"items": items, "next_cursor": _cursor(last, built.order) if more else None, "reset": reset}
 
 
+def parse_rules(text: str) -> dict[str, str]:
+    """The rules' sections: each line that starts `Prioritize:`, `Deprioritize:` or `Hide:` (any case, words allowed
+    after the colon) begins that section; text before the first heading is `other`. Rules with no heading are all
+    `other`, word for word."""
+    found: dict[str, list[str]] = {part: [] for part in RULE_PARTS}
+    current = "other"
+    for line in str(text or "").splitlines():
+        heading = _HEADING.match(line)
+        if heading:
+            current = heading.group(1).lower()
+            line = heading.group(2)
+            if not line.strip():
+                continue
+        found[current].append(line)
+    return {part: "\n".join(lines).strip() for part, lines in found.items()}
+
+
+def compose_rules(sections: dict[str, str]) -> str:
+    """The one text `sections` make: `other` as written, then each non-empty section under its heading, a blank line
+    between them. `parse_rules` reads it back."""
+    blocks = [str(sections.get("other") or "").strip()]
+    blocks += [
+        f"{part.capitalize()}:\n{body}" for part in RULE_SECTIONS if (body := str(sections.get(part) or "").strip())
+    ]
+    return "\n\n".join(block for block in blocks if block)
+
+
 def rules_of(c: Any, actor: str) -> dict[str, Any]:
-    """{rules, previous_rules}: the person's Inbox Rules and the text they replaced (what Revert puts back)."""
+    """{rules, previous_rules, rule_sections}: the person's Inbox Rules, the text they replaced (what Revert puts back)
+    and the rules' sections."""
     row = c.execute("SELECT value FROM preferences WHERE actor=? AND key=?", (actor, RULES_PREF)).fetchone()
     try:
         found = json.loads(row[0]) if row else {}
@@ -518,7 +555,12 @@ def rules_of(c: Any, actor: str) -> dict[str, Any]:
         found = {}
     found = found if isinstance(found, dict) else {}
     previous = found.get("previous")
-    return {"rules": str(found.get("text") or ""), "previous_rules": previous if isinstance(previous, str) else None}
+    text = str(found.get("text") or "")
+    return {
+        "rules": text,
+        "previous_rules": previous if isinstance(previous, str) else None,
+        "rule_sections": parse_rules(text),
+    }
 
 
 def _lane(value: str) -> str:
@@ -624,7 +666,11 @@ def get_inbox_count(request: Request, deps: Injected) -> dict[str, Any]:
 
 
 class InboxRulesBody(Contract):
-    rules: str = Field(max_length=RULES_MAX)
+    rules: str | None = Field(None, max_length=RULES_MAX)
+    prioritize: str | None = Field(None, max_length=RULES_MAX)
+    deprioritize: str | None = Field(None, max_length=RULES_MAX)
+    hide: str | None = Field(None, max_length=RULES_MAX)
+    other: str | None = Field(None, max_length=RULES_MAX)
 
 
 @router.put(
@@ -632,18 +678,29 @@ class InboxRulesBody(Contract):
     **api_v2(
         "Inbox",
         "setInboxRules",
-        "Save your Inbox Rules, in plain words: what to keep out of your main list. The text they replace is kept "
+        "Save your Inbox Rules, in plain words: `rules`, the whole text, or any of its sections (`prioritize`, "
+        "`deprioritize`, `hide`, `other`), each left out keeping what it says. The text they replace is kept "
         "(`previous_rules`), so Revert is saving it again. Rules hide from your Inbox only; they never silence a push",
         answers.InboxRules,
+        responses={"422": error("rules: send the whole text or sections, not both, within 4000 characters")},
     ),
 )
 def put_inbox_rules(request: Request, body: InboxRulesBody, deps: Injected) -> dict[str, Any]:
     who = request.state.identity
     me = inbox_marks.person(who)
-    text = body.rules.strip()
+    sections = {part: value for part in RULE_PARTS if (value := getattr(body, part)) is not None}
+    if body.rules is not None and sections:
+        raise Problem("rules", "Send the whole text (rules) or its sections, not both", 422)
+    if body.rules is None and not sections:
+        raise Problem("rules", "Send the whole text (rules) or a section", 422)
 
     def run(c: Any) -> dict[str, Any]:
         before = rules_of(c, me)["rules"]
+        text = (
+            (body.rules or "").strip() if body.rules is not None else compose_rules({**parse_rules(before), **sections})
+        )
+        if len(text) > RULES_MAX:
+            raise Problem("rules", f"Inbox Rules are at most {RULES_MAX} characters", 422)
         if before == text:
             found = rules_of(c, me)
             return {**found, "can_revert": found["previous_rules"] is not None}
@@ -656,6 +713,6 @@ def put_inbox_rules(request: Request, body: InboxRulesBody, deps: Injected) -> d
         # The rules are the person's own words: the company's audit (events, read by its owner) says only that they
         # changed, never what they say.
         H.event(c, inbox_marks.by_of(who), "inbox.rules", me, {"changed": True, "length": len(text)})
-        return {"rules": text, "previous_rules": before, "can_revert": True}
+        return {"rules": text, "previous_rules": before, "rule_sections": parse_rules(text), "can_revert": True}
 
     return deps.mutate(request, body, run)

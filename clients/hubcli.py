@@ -1565,7 +1565,7 @@ REMOVED = [
 ]
 REMOVED.sort(key=lambda rule: -len(rule[0]))
 NOTICE_COMMANDS = ("list",)  # the subcommands `tico notice` has now
-INBOX_COMMANDS = ("show", "mark")  # the subcommands `tico inbox` has now
+INBOX_COMMANDS = ("show", "mark", "rules")  # the subcommands `tico inbox` has now
 
 
 def parse(p, argv):

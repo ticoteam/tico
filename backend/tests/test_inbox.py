@@ -190,7 +190,8 @@ def test_counts_stop_at_the_badges_cap_and_mail_unset_never_blocks(api, monkeypa
 
 def test_inbox_rules_keep_the_text_they_replaced_for_revert(api):
     first = put(api, "inbox/rules", {"rules": "Hide newsletters."}, token="ben-test")
-    assert first == {"rules": "Hide newsletters.", "previous_rules": "", "can_revert": True}
+    sections = {"prioritize": "", "deprioritize": "", "hide": "", "other": "Hide newsletters."}
+    assert first == {"rules": "Hide newsletters.", "previous_rules": "", "rule_sections": sections, "can_revert": True}
     put(api, "inbox/rules", {"rules": "Hide newsletters and receipts."}, token="ben-test")
     shown = inbox(api)
     assert (shown["rules"], shown["previous_rules"]) == ("Hide newsletters and receipts.", "Hide newsletters.")
@@ -206,6 +207,76 @@ def test_inbox_rules_keep_the_text_they_replaced_for_revert(api):
         {"changed": True, "length": len("Hide newsletters.")},
     ]
     assert not [d for d in logged if "newsletters" in d]
+
+
+def test_rules_read_their_sections_from_headings_and_text_under_none_is_kept_word_for_word():
+    legacy = "Low priority: anything from vendors.\nShow my manager first."
+    assert I.parse_rules(legacy) == {"prioritize": "", "deprioritize": "", "hide": "", "other": legacy}
+    written = "Keep it short.\n\nPRIORITIZE: customers\ninvestors\nhide:\nNewsletters.\nDeprioritize:  vendor FYIs"
+    assert I.parse_rules(written) == {
+        "prioritize": "customers\ninvestors",
+        "deprioritize": "vendor FYIs",
+        "hide": "Newsletters.",
+        "other": "Keep it short.",
+    }
+    composed = I.compose_rules(I.parse_rules(written))
+    assert composed == (
+        "Keep it short.\n\nPrioritize:\ncustomers\ninvestors\n\nDeprioritize:\nvendor FYIs\n\nHide:\nNewsletters."
+    )
+    assert I.parse_rules(composed) == I.parse_rules(written)
+    assert I.compose_rules({"prioritize": "", "deprioritize": "", "hide": "", "other": ""}) == ""
+
+
+def test_a_section_saved_alone_keeps_the_others_and_older_words_and_reverts_whole(api):
+    put(api, "inbox/rules", {"rules": "Show my manager first."}, token="ben-test")
+    saved = put(api, "inbox/rules", {"hide": "Newsletters.", "prioritize": "Customers."}, token="ben-test")
+    assert saved["rules"] == "Show my manager first.\n\nPrioritize:\nCustomers.\n\nHide:\nNewsletters."
+    assert saved["previous_rules"] == "Show my manager first."
+    put(api, "inbox/rules", {"deprioritize": "Vendor FYIs."}, token="ben-test")
+    shown = inbox(api)
+    assert shown["rule_sections"] == {
+        "prioritize": "Customers.",
+        "deprioritize": "Vendor FYIs.",
+        "hide": "Newsletters.",
+        "other": "Show my manager first.",
+    }
+    # Clearing a section, the older words among them, drops its heading; Revert puts the text before back whole.
+    cleared = put(api, "inbox/rules", {"other": "", "deprioritize": ""}, token="ben-test")
+    assert cleared["rules"] == "Prioritize:\nCustomers.\n\nHide:\nNewsletters."
+    back = put(api, "inbox/rules", {"rules": cleared["previous_rules"]}, token="ben-test")
+    assert back["rule_sections"]["deprioritize"] == "Vendor FYIs." and back["rule_sections"]["other"]
+    assert inbox(api, "ana-test")["rule_sections"]["hide"] == "", "each person's own"
+
+    for body in ({"rules": "x", "hide": "y"}, {}, {"hide": "y" * 2000, "prioritize": "z" * 2000}):
+        assert put(api, "inbox/rules", body, token="ben-test", expected=422)["error"]["code"] in ("rules", "validation")
+    assert inbox(api)["rules"] == back["rules"], "a refused save changes nothing"
+    with api.app.state.store.read() as c:
+        logged = [r[0] for r in c.execute("SELECT detail FROM events WHERE action='inbox.rules'")]
+    assert not [d for d in logged if "Customers" in d or "Newsletters" in d], "the audit never says what they say"
+
+
+def test_the_persons_own_assistant_sets_their_rules_only_as_the_switch_allows_and_no_bot_is_offered_it(api):
+    put(api, "inbox/rules", {"rules": "Hide:\nNewsletters."}, token="ana-test")
+    put(api, "access/rules", {"delegated_bots_direct": False})
+    _, attempt = assistant_turn(api, "ben-test", "Put customers first in my Inbox.")
+    listed = {t["name"] for t in rpc(api, "tools/list", token=attempt["token"])["result"]["tools"]}
+    assert "tico_inbox_rules_set" in listed
+    err, refused = call(api, "tico_inbox_rules_set", {"prioritize": "Customers."}, token=attempt["token"])
+    assert (err, refused["error"]) == (True, "confirm_required")
+    assert inbox(api)["rules"] == ""
+
+    put(api, "access/rules", {"delegated_bots_direct": True})
+    err, saved = call(api, "tico_inbox_rules_set", {"prioritize": "Customers."}, token=attempt["token"])
+    assert not err and saved["rule_sections"]["prioritize"] == "Customers.", saved
+    with api.app.state.store.read() as c:
+        row = c.execute(
+            "SELECT actor FROM events WHERE action='inbox.rules' ORDER BY created_at DESC LIMIT 1"
+        ).fetchone()
+    assert row[0] == "assistant:" + BEN
+    assert inbox(api, "ana-test")["rules"] == "Hide:\nNewsletters.", "never another person's rules"
+    err, refused = call(api, "tico_inbox_rules_set", {}, token="ben-test")
+    assert err and refused["error"] == "rules"
+    assert "bot" not in hubtools.offered_to(hubtools.BY_NAME["tico_inbox_rules_set"])
 
 
 def test_threads_marked_done_never_crowd_out_one_that_needs_the_person(api, monkeypatch):

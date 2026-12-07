@@ -87,6 +87,15 @@ class InboxCounts(TypedDict):
 
 
 @answer
+class InboxRuleSections(TypedDict):
+    prioritize: str
+    deprioritize: str
+    hide: str
+    other: str
+    """Text under no heading, as rules written before the sections were"""
+
+
+@answer
 class Inbox(TypedDict):
     items: list[InboxItem]
     next_cursor: str | None
@@ -106,6 +115,7 @@ class Inbox(TypedDict):
     """Answers about some items are still being asked for: the Inbox reads again when they land"""
     rules: str
     previous_rules: str | None
+    rule_sections: InboxRuleSections
     can_revert: bool
 
 
@@ -123,4 +133,5 @@ class InboxMarkResult(TypedDict):
 class InboxRules(TypedDict):
     rules: str
     previous_rules: str | None
+    rule_sections: InboxRuleSections
     can_revert: bool

@@ -53,8 +53,9 @@ function page(items: InboxItem[], more: Partial<Inbox> = {}): Inbox {
     partial_coverage: false,
     ranked_by: 'rules',
     scoring: false,
-    rules: 'Hide newsletters.',
+    rules: 'Hide:\nNewsletters.',
     previous_rules: null,
+    rule_sections: { prioritize: '', deprioritize: '', hide: 'Newsletters.', other: '' },
     can_revert: false,
     ...more,
   };

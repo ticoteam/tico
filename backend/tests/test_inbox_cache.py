@@ -174,6 +174,29 @@ def test_mail_goes_alone_tasks_share_and_each_provider_attempt_is_reserved_for_t
     assert reserved == [(f"inbox:{BEN}", judge.DECIDE_RANK)] * 6, "the Gateway try and the TypeSafe try, each call"
 
 
+def test_the_top_of_the_list_is_asked_first_whatever_its_lane_and_a_refusal_for_the_hour_is_audited_as_budget(
+    api, decide, monkeypatch
+):
+    """Calls are queued in Stage-3 order of their first item: a run of mail below the tasks never spends the hour's
+    room before them. One worker, so the queue's order is the order the room is spent in."""
+    from backend import limits
+
+    store = api.app.state.store
+    monkeypatch.setitem(limits.CEILINGS, "decide.rank", {"hr": 1})
+    monkeypatch.setattr(C, "WORKERS", 1)
+    tasks = [C.Wanted(f"ask:v:{n}", False, {"lane": "tasks", "title": f"Task {n}"}) for n in range(2)]
+    mail = [C.Wanted(f"mail:box:{n}", True, {"lane": "mail", "subject": f"Mail {n}"}) for n in range(2)]
+    with store.read() as c:
+        engine = C.engine_for(store, c, BEN)
+    found = C.rank(store, BEN, "Hide newsletters.", [tasks[0], mail[0], tasks[1], mail[1]], engine, wait=10)
+    assert C.idle(10)
+    assert sorted(found.verdicts) == ["ask:v:0", "ask:v:1"], "the tasks' one call, first in the list, had the room"
+    assert decide.calls == [[{"lane": "tasks", "title": "Task 0"}, {"lane": "tasks", "title": "Task 1"}]]
+    with store.read() as c:
+        rows = [json.loads(r[0]) for r in c.execute("SELECT detail FROM events WHERE action='judge.call'")]
+    assert sorted(r.get("error", "") for r in rows) == ["", "budget", "budget"], rows
+
+
 def test_one_ask_per_key_and_an_answer_for_an_item_that_moved_on_is_dropped():
     now = [0.0]
     cache = C.Cache(size=2, clock=lambda: now[0])
