@@ -1,7 +1,7 @@
 """The flight recorder keeps its tables in a file of its own beside the server's database (`<stem>.flight.db`): the
-server's database gets no recorder write, the file is owner-only, a file that is not a database is replaced, a new file
-starts with the server database's recent recorder rows (an upgrade moves the history before the drop), and backups
-never carry it."""
+server's database gets no recorder write, the file is owner-only from the start and made so again if opened up, a file
+that is not a database is replaced, a new file starts with the server database's recent recorder rows (an upgrade moves
+the history before the drop), and backups never carry it."""
 
 import json
 import os
@@ -95,6 +95,29 @@ def test_the_file_and_its_wal_and_shm_are_owner_only(store):
     assert modes == {"": 0o600, "-wal": 0o600, "-shm": 0o600}
     with closing(sqlite3.connect(target)) as c:
         assert c.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+
+
+def test_a_new_file_is_owner_only_before_anything_is_written_to_it(store, monkeypatch):
+    """Made owner-only when it is made, not chmod-ed afterwards: no moment where others can read it."""
+    seen, schema = [], flight._schema
+    monkeypatch.setattr(
+        flight, "_schema", lambda target, *a: (seen.append(stat.S_IMODE(os.stat(target).st_mode)), schema(target, *a))
+    )
+    old = os.umask(0o022)
+    try:
+        flight.record_event(store, "note", {})
+    finally:
+        os.umask(old)
+    assert seen == [0o600]
+
+
+def test_a_file_made_readable_by_others_is_made_owner_only_again(store):
+    flight.record_event(store, "note", {})
+    target = flight.path(store.settings.db_path)
+    os.chmod(target, 0o644)
+    flight._READY.clear()  # the next process
+    flight.record_event(store, "note", {})
+    assert stat.S_IMODE(os.stat(target).st_mode) == 0o600
 
 
 def test_a_file_that_is_not_a_database_is_replaced_by_the_next_write(store, tmp_path):

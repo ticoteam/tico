@@ -1,8 +1,38 @@
 """The event catalog's listing (`GET /api/v2/event-types`): the events automations and outgoing webhooks pick from,
-each with a plain label."""
+each with a plain label; and a rule action that fails does nothing and leaves a retryable rule event error."""
 
+import json
+import types
+
+
+from backend import rules as R
 from backend.tests.helpers.api import get, post  # noqa: F401
-from backend.tests.helpers.wake_rules import setup
+from backend.tests.helpers.wake_rules import jobs, setup
+from backend.tests.helpers.event_rules import judge, rule
+
+
+def wake_rule(api, bot="cpo", text="New {{type}}: order {{data.order}} from {{data.customer.name}}", **more):
+    return rule(api, then="action", params={"action": "wake_bot", "bot": bot, "text": text}, **more)["rule"]
+
+
+def test_an_error_does_nothing_and_leaves_a_rule_event_error(api, monkeypatch):
+    setup(api)
+    wake_rule(api)
+    with api.app.state.store.transaction() as c:
+        c.execute("DELETE FROM jobs")
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(R, "_tell_bot", broken)
+    assert judge(api) == []
+    with api.app.state.store.transaction() as c:
+        assert jobs(c, "cpo") == 0
+        err = c.execute("SELECT detail FROM events WHERE action='rule.event_error'").fetchone()
+        assert json.loads(err[0])["delivery"] == "d1"
+        assert not c.execute("SELECT 1 FROM rule_events_seen").fetchone()  # a retry may try again
+    monkeypatch.undo()
+    assert len(judge(api)) == 1
 
 
 def test_the_listing_endpoint_names_the_catalog(api):

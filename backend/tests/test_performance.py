@@ -1,6 +1,7 @@
 """Computer performance diagnostics: on by default with an off switch for the operator or an admin alone; a bot the
 reader may not see goes unnamed, Health's load names bots and never their ids, and a support attachment relabels
-computers and bots; steering polls and output batches store no retry receipts and replay the same."""
+computers and bots; steering polls and output batches store no retry receipts and replay the same, and a steering poll
+answers an empty queue and redelivers a queued message without the writer."""
 
 import time
 
@@ -138,6 +139,33 @@ def test_steering_polls_and_output_batches_store_no_retry_receipts_and_replay_th
     assert receipts() == before, "an empty poll or an output batch needs no stored receipt"
     with api.app.state.store.read() as c:
         assert c.execute("SELECT count(*) FROM attempt_events WHERE attempt_id=?", (aid,)).fetchone()[0] == 2
+
+
+def test_a_steering_poll_with_nothing_queued_answers_without_the_writer(api, monkeypatch):
+    r, origin, attempt = setup_attempt(api)
+    aid = attempt["id"]
+    post(api, f"attempts/{aid}/started", {"thread_id": "t"}, token=r["token"])
+    store = api.app.state.store
+    write = store.transaction
+
+    def no_writer(*a, **k):
+        raise AssertionError("an idle steering poll took the writer gate")
+
+    monkeypatch.setattr(store, "transaction", no_writer)
+    for _ in range(3):
+        assert post(api, f"attempts/{aid}/inputs", {}, token=r["token"]) == {"attempt_id": aid, "messages": []}
+    monkeypatch.setattr(store, "transaction", write)
+    # A follow-up in the turn's chat is queued work: the poll takes it as the write, and redelivers it from a
+    # read until the runtime acknowledges it.
+    follow = post(api, "chat/ops", {"text": "Include the archive"})
+    assert [m["id"] for m in post(api, f"attempts/{aid}/inputs", {}, token=r["token"])["messages"]] == [follow["id"]]
+    monkeypatch.setattr(store, "transaction", no_writer)
+    assert [m["id"] for m in post(api, f"attempts/{aid}/inputs", {}, token=r["token"])["messages"]] == [follow["id"]]
+    monkeypatch.setattr(store, "transaction", write)
+    # A stale lease is refused from the read as it was from the write.
+    with store.transaction() as c:
+        c.execute("UPDATE attempts SET lease_until='2000-01-01T00:00:00Z' WHERE id=?", (aid,))
+    assert api.post(f"/api/v2/attempts/{aid}/inputs", json={}, headers=headers(r["token"])).status_code == 409
 
 
 def test_health_load_names_the_bots_that_ran_never_their_ids(api):

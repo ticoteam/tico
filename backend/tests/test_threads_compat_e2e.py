@@ -1,15 +1,36 @@
 """The `/api/v2/conversations/*` aliases clients still call (docs/dev/threads-contract.md, section 10): a person posts
-in a chat with a bot and reads it back, and a chat another person may not read answers as missing and leaks no text.
-"""
+in a chat with a bot and reads it back, the list is the caller's own and only the owner filters it by bot, and a chat
+another person may not read answers as missing and leaks no text."""
 
-from backend.tests.helpers.api import headers, post, setup_attempt  # noqa: F401  (the api fixture)
 from backend.tests.slug_ids import bot_ids_are_their_slugs  # noqa: F401  (each bot's id is its slug)
+from backend.tests.helpers.api import headers, post, setup_attempt  # noqa: F401  (the api fixture)
 
 
 def read(api, cid, token="ana-test", **query):
     r = api.get(f"/api/v2/conversations/{cid}/messages", params=query, headers=headers(token))
     assert r.status_code == 200, r.text
     return r.json()
+
+
+def test_the_conversation_list_is_the_callers_own_and_only_the_owner_filters_by_bot(api):
+    mine = post(api, "chat/ops", {"text": "Ana's question"})
+    theirs = post(api, "chat/ops", {"text": "Ben's question"}, "ben-test")
+    listed = api.get("/api/v2/conversations", headers=headers())
+    assert listed.status_code == 200 and listed.json()["actor"] == "human:ana"
+    rows = listed.json()["conversations"]
+    assert mine["conversation_id"] in {r["id"] for r in rows}
+    assert theirs["conversation_id"] not in {r["id"] for r in rows}
+    # The fields the chat list reads: which room it is, its kind, and whether it belongs to a task.
+    assert {"id", "kind", "task_id", "participants"} <= set(rows[0])
+    ids = lambda r: {c["id"] for c in r.json()["conversations"]}
+    assert mine["conversation_id"] in ids(
+        api.get("/api/v2/conversations", params={"chat_with": "ops"}, headers=headers())
+    )
+    owner_view = api.get("/api/v2/conversations", params={"bot": "ops"}, headers=headers())
+    assert owner_view.status_code == 200 and mine["conversation_id"] in ids(owner_view)
+    assert theirs["conversation_id"] not in ids(owner_view), "a personal chat is its person's, owner or not"
+    refused = api.get("/api/v2/conversations", params={"bot": "ops"}, headers=headers("ben-test"))
+    assert refused.status_code == 403 and refused.json()["error"]["code"] == "forbidden"
 
 
 def test_a_person_opens_a_chat_with_a_bot_posts_in_it_and_reads_the_post_back(api):

@@ -1040,7 +1040,7 @@ def test_a_listing_that_uses_only_names_sees_added_files_and_a_content_listing_s
     edited = checks.selection(["skills/a.md"], root=tmp_path, added=[])["python"]
     assert {"tests/test_module.py", "tests/test_split.py"} <= set(edited) and "tests/test_names.py" not in edited
     # On this checkout, edits (CI passes only --diff-filter=A files as added) reach the guards that list and read.
-    frozen = checks.selection(["clients/tests/cli_fixtures/task.json"], added=[])["python"]
+    frozen = checks.selection(["clients/tests/cli_fixtures/thread.json"], added=[])["python"]
     assert "backend/tests/test_bot_instruction_commands.py" in frozen
 
 

@@ -1,6 +1,6 @@
 """CI build time caps (backend/ci_runs.py): only a manager above the builder grants a ticket's extension, once; the
-sweep prices a finished workflow run into Finance account 6150 against accrued expenses; and a builder run's permit hold
-is absorbed when it posts."""
+company's daily CI share refuses a run that no longer fits; the sweep prices a finished workflow run into Finance account
+6150 against accrued expenses; and a builder run's permit hold is absorbed when it posts."""
 
 import pytest
 
@@ -66,6 +66,24 @@ def test_only_a_manager_above_the_builder_grants_the_extension_and_once(books):
         with pytest.raises(Problem) as again:
             ci_runs.extend(c, "human:cara", task_id, 120, AT)
         assert again.value.status == 409
+
+
+# ---------------------------------------------------------------------------------------------------- the daily share
+def test_the_daily_share_refuses_a_run_that_no_longer_fits_and_no_amount_means_no_gate(books):
+    with books.transaction() as c:
+        task = ticket(c)
+        assert FC.day_share(c, AT)[1] is None  # the CI budget starts with no amount
+        assert permit(c, task, remote_id="555555555551")["allowed"] is True  # no gate, no hold
+        set_ci_amount(c, 3_100)  # $31 in October: $1.00 a day
+        share = FC.day_share(c, AT)[1]
+        assert share == 100
+        # 50 minutes on 8 vCPUs is 16 cents: six fit in $1.00, the seventh does not.
+        for n in range(6):
+            assert permit(c, ticket(c, f"Share run {n}"), remote_id=f"66666666666{n}", cpus=8)["allowed"] is True
+        full = permit(c, ticket(c, "Share run full"), remote_id="777777777777", cpus=8)
+        assert full["allowed"] is False and "today's CI share" in full["message"]
+        held = c.execute("SELECT count(*), sum(amount) FROM fin_holds WHERE source='ci'").fetchone()
+        assert held[0] == 6 and held[1] == 96
 
 
 # ---------------------------------------------------------------------------------------------------- the sweep

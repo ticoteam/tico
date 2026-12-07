@@ -1,6 +1,6 @@
 """What changed (backend/modules/finance/finance/brief.py): the lines a reader is handed are cut to what they see. A
 spending bot gets its own budget and no company lines, a person with no finance view gets none, and a revoked grant
-changes the brief."""
+changes the brief, even one revoked while the on-demand brief is being worked out."""
 
 from backend.modules.finance.finance import brief as BR
 from backend.tests.helpers.finance_fixtures import AT, OWNER, account, act, books, finance_template, spend, store
@@ -72,3 +72,28 @@ def test_a_revoked_grant_changes_the_brief(books):
         gone = BR.brief(c, "human:dan", at=LATER)
         assert gone["lines"] == []
         assert gone["changed_since"] == seen["as_of"]
+
+
+def test_the_on_demand_brief_is_worked_out_again_when_a_grant_is_revoked_under_it(books, monkeypatch):
+    """The lines come from a read snapshot: a grant revoked before they are stored means the reader may see less now,
+    so they are worked out again and the brief never pairs the old view's lines with the new one."""
+    with books.transaction() as c:
+        _software(c)
+        spend(c, "6100", 5_000, day="2026-10-11")
+        granted = act(c, OWNER, "view_grant", {"subject": "human:dan", "what": "expenses", "whose": "company"})
+        assert granted.status == "committed", granted
+        grant_id = granted.result["grant_id"]
+    real, worked = BR.compute, []
+
+    def revoked_meanwhile(c, reader, at):
+        lines = real(c, reader, at)
+        worked.append(lines)
+        if len(worked) == 1:  # the owner revokes while the first snapshot's lines are worked out
+            with books.transaction() as w:
+                assert act(w, OWNER, "view_revoke", {"grant_id": grant_id}).status == "committed"
+        return lines
+
+    monkeypatch.setattr(BR, "compute", revoked_meanwhile)
+    got = BR.on_demand(books, "human:dan", at=AT)
+    assert "Unattributed: $50 (1 line)." in worked[0], worked
+    assert len(worked) == 2 and got["lines"] == worked[1] == []

@@ -1,6 +1,6 @@
-"""A Needs-you list served from a held build (backend/needs_cache.py) keeps to what the caller reads now: a task made
-private after the first page leaves the next page, and an ask about an older file version shows the file's title only
-to a reader of its current version.
+"""A Needs-you list served from a held build (backend/needs_cache.py): the next pages come from the build that gave
+the first, and only to the person it was built for; a task made private after the first page leaves the next page; and
+an ask about an older file version shows the file's title only to a reader of its current version.
 
 Synthetic rows only: the fictional company (backend/tests/helpers/engine.py).
 """
@@ -8,7 +8,7 @@ Synthetic rows only: the fictional company (backend/tests/helpers/engine.py).
 import pytest
 
 from backend import item_metadata as IM
-from backend import needs_share, read_cache
+from backend import needs_cache, needs_share, read_cache
 from backend import person_asks
 from backend import task_engine as E
 from backend import task_pages as P
@@ -137,6 +137,72 @@ def build(api, person, how, **kw):
     if how == "rows":  # the reference read each PR's metadata on its own, never in a batch
         assert not any("FROM item_metadata" in sql and "json_each" in sql for sql in seen)
     return items, (len(seen) if how == "snapshot" else seen)
+
+
+def test_the_next_pages_come_from_the_build_that_gave_the_first(api, monkeypatch):
+    """A walk through the pages builds the list once: the cursor names the version its page came from, and a page of
+    that version is cut from the same build while it is held. Once a build gives the person a newer version (the live
+    `needs` event's mend), or the held one is TTL old, a cursor from before starts again from the top."""
+    company(api, pages=3, questions=4, idle=2)
+    builds = []
+    real = V.needs_items
+
+    def counted(*args, **kw):
+        builds.append(kw.get("count_only", False))
+        return real(*args, **kw)
+
+    monkeypatch.setattr(V, "needs_items", counted)
+    whole = api.get("/api/v2/needs-you", headers=headers("ana-test")).json()
+    builds.clear()
+    walked, url = [], "/api/v2/needs-you?limit=5"
+    while url:
+        page = api.get(url, headers=headers("ana-test")).json()
+        assert page["version"] == whole["version"] and page["count"] == whole["count"]
+        assert page["bots"] and page["by_kind"] == whole["by_kind"] and "snoozed_until" in page
+        walked += page["items"]
+        url = f"/api/v2/needs-you?limit=5&cursor={page['next']}" if page["next"] else None
+    assert walked == whole["items"] and len(walked) > 10
+    assert builds == [False]  # the first page built it; every next page was cut from that build
+    # Another person never gets Ana's build, not even with her cursor.
+    builds.clear()
+    ben = api.get("/api/v2/needs-you?limit=5", headers=headers("ben-test")).json()
+    theirs = api.get(f"/api/v2/needs-you?limit=5&cursor={whole['version']}.5", headers=headers("ben-test")).json()
+    assert builds == [False, False] and theirs["restart"] is True
+    assert all(item["id"] not in {i["id"] for i in walked} for item in ben["items"] + theirs["items"])
+    # A write: the cursor still names the list its first page came from, and is cut from it...
+    first = api.get("/api/v2/needs-you?limit=5", headers=headers("ana-test")).json()
+    with api.app.state.store.transaction() as c:
+        task_id = c.execute("SELECT id FROM tasks WHERE title='Company task 30'").fetchone()[0]
+        row = E.task(c, task_id)
+        shows = X.shown(c, bot=row["owner_id"])
+        E.add_requirement(
+            c,
+            task_id,
+            row["owner_id"],
+            "ok",
+            ANA,
+            "OK shipping it on Monday?",
+            seen_version=row["version"],
+            shows=shows,
+        )
+    builds.clear()
+    pinned = api.get(f"/api/v2/needs-you?limit=5&cursor={first['next']}", headers=headers("ana-test")).json()
+    assert pinned["version"] == first["version"] and "restart" not in pinned and builds == []
+    # ...until the live event's mend builds the new version: then it starts again from a new build.
+    mend = api.get(f"/api/v2/needs-you?ids={walked[0]['id']}", headers=headers("ana-test")).json()
+    assert mend["version"] != first["version"] and mend["count"] == first["count"] + 1
+    builds.clear()
+    later = api.get(f"/api/v2/needs-you?limit=5&cursor={first['next']}", headers=headers("ana-test")).json()
+    assert later["restart"] is True and later["version"] == mend["version"] and builds == [False]
+    # A held list serves for TTL seconds from when its snapshot began, no longer.
+    now = [needs_cache.clock() + 1.0]
+    monkeypatch.setattr(needs_cache, "clock", lambda: now[0])
+    fresh = api.get("/api/v2/needs-you?limit=5", headers=headers("ana-test")).json()
+    now[0] += needs_cache.TTL + 1
+    builds.clear()
+    aged = api.get(f"/api/v2/needs-you?limit=5&cursor={fresh['next']}", headers=headers("ana-test")).json()
+    assert builds == [False] and aged["version"] == fresh["version"] and "restart" not in aged
+    assert aged["items"] == api.get("/api/v2/needs-you", headers=headers("ana-test")).json()["items"][5:10]
 
 
 def test_a_page_cut_from_a_held_build_leaves_out_a_task_the_caller_no_longer_reads(api, monkeypatch):
