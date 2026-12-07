@@ -18,6 +18,7 @@ person's open Inbox reads again when they land); `ranked_by` says whether the ru
 
     GET /api/v2/inbox?lane=&section=main|hidden|snoozed&cursor=&refresh=   one page of a section, byte-capped
     GET /api/v2/inbox/count                                                {main, hidden, snoozed, capped}
+    GET /api/v2/inbox/rules                                                 their rules alone, and whether they hide now
     PUT /api/v2/inbox/rules {rules}                                         the person's plain-English Inbox Rules
 
 Counts stop at COUNT_SHOWN (`capped`: 99+), as the menu's badge always has. Only the person reads their Inbox, or their
@@ -623,6 +624,31 @@ def get_inbox_count(request: Request, deps: Injected) -> dict[str, Any]:
     return {**counts(built), "mail_status": built.mail_status}
 
 
+def _hiding(store: Any, c: Any, person: str, rules: str) -> bool:
+    """Whether the rules can hide anything now: there are some, and Decide is on, available and under its cap."""
+    return bool(rules.strip()) and inbox_cache.engine_for(store, c, person) is not None
+
+
+@router.get(
+    "/api/v2/inbox/rules",
+    **api_v2(
+        "Inbox",
+        "getInboxRules",
+        "Your Inbox Rules alone, without reading the Inbox: the text, the text the last save replaced "
+        "(`previous_rules`, what Revert or undo saves again) and `hiding` (false while there are no rules or Decide is "
+        "off, unavailable or at its cap, so nothing is hidden). Only you, or your own Assistant",
+        answers.InboxRules,
+    ),
+)
+def get_inbox_rules(request: Request, deps: Injected) -> dict[str, Any]:
+    store: Any = deps.store
+    me = inbox_marks.person(request.state.identity)
+    with store.read_transaction() as c:
+        found = rules_of(c, me)
+        hiding = _hiding(store, c, me, found["rules"])
+    return {**found, "can_revert": found["previous_rules"] is not None, "hiding": hiding}
+
+
 class InboxRulesBody(Contract):
     rules: str = Field(max_length=RULES_MAX)
 
@@ -633,7 +659,8 @@ class InboxRulesBody(Contract):
         "Inbox",
         "setInboxRules",
         "Save your Inbox Rules, in plain words: what to keep out of your main list. The text they replace is kept "
-        "(`previous_rules`), so Revert is saving it again. Rules hide from your Inbox only; they never silence a push",
+        "(`previous_rules`), so Revert is saving it again; `hiding` is false while Decide cannot apply them. Rules hide from "
+        "your Inbox only; they never silence a push",
         answers.InboxRules,
     ),
 )
@@ -644,9 +671,10 @@ def put_inbox_rules(request: Request, body: InboxRulesBody, deps: Injected) -> d
 
     def run(c: Any) -> dict[str, Any]:
         before = rules_of(c, me)["rules"]
+        hiding = _hiding(deps.store, c, me, text)
         if before == text:
             found = rules_of(c, me)
-            return {**found, "can_revert": found["previous_rules"] is not None}
+            return {**found, "can_revert": found["previous_rules"] is not None, "hiding": hiding}
         value = json.dumps({"text": text, "previous": before})
         c.execute(
             "INSERT INTO preferences(actor,key,value,updated_at) VALUES(?,?,?,?) "
@@ -656,6 +684,6 @@ def put_inbox_rules(request: Request, body: InboxRulesBody, deps: Injected) -> d
         # The rules are the person's own words: the company's audit (events, read by its owner) says only that they
         # changed, never what they say.
         H.event(c, inbox_marks.by_of(who), "inbox.rules", me, {"changed": True, "length": len(text)})
-        return {"rules": text, "previous_rules": before, "can_revert": True}
+        return {"rules": text, "previous_rules": before, "can_revert": True, "hiding": hiding}
 
     return deps.mutate(request, body, run)

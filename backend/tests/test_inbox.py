@@ -190,7 +190,7 @@ def test_counts_stop_at_the_badges_cap_and_mail_unset_never_blocks(api, monkeypa
 
 def test_inbox_rules_keep_the_text_they_replaced_for_revert(api):
     first = put(api, "inbox/rules", {"rules": "Hide newsletters."}, token="ben-test")
-    assert first == {"rules": "Hide newsletters.", "previous_rules": "", "can_revert": True}
+    assert first == {"rules": "Hide newsletters.", "previous_rules": "", "can_revert": True, "hiding": False}
     put(api, "inbox/rules", {"rules": "Hide newsletters and receipts."}, token="ben-test")
     shown = inbox(api)
     assert (shown["rules"], shown["previous_rules"]) == ("Hide newsletters and receipts.", "Hide newsletters.")
@@ -231,6 +231,56 @@ def test_the_persons_own_assistant_sets_their_rules_only_as_the_switch_allows_an
     err, refused = call(api, "tico_inbox_rules_set", {}, token="ben-test")
     assert err and refused["error"] == "usage", "the whole text is required"
     assert "bot" not in hubtools.offered_to(hubtools.BY_NAME["tico_inbox_rules_set"])
+
+
+def test_the_rules_read_alone_say_whether_they_can_hide_anything_now(api, monkeypatch):
+    """GET inbox/rules answers with the person's rules, the text Revert puts back and `hiding`: False with no rules, or
+    while Decide is off, unavailable or at its cap (nothing is hidden), so the Assistant can say so after a save."""
+    from backend import inbox_cache
+
+    assert get(api, "inbox/rules", token="ben-test") == {
+        "rules": "",
+        "previous_rules": None,
+        "can_revert": False,
+        "hiding": False,
+    }
+    monkeypatch.setattr(inbox_cache, "engine_for", lambda *a, **k: None)  # Decide off
+    saved = put(api, "inbox/rules", {"rules": "Hide newsletters."}, token="ben-test")
+    assert saved["hiding"] is False
+    assert get(api, "inbox/rules", token="ben-test")["hiding"] is False
+    monkeypatch.setattr(inbox_cache, "engine_for", lambda *a, **k: object())  # Decide on
+    shown = get(api, "inbox/rules", token="ben-test")
+    assert shown == {"rules": "Hide newsletters.", "previous_rules": "", "can_revert": True, "hiding": True}
+    assert put(api, "inbox/rules", {"rules": "Hide newsletters.\nHide receipts."}, token="ben-test")["hiding"] is True
+    assert put(api, "inbox/rules", {"rules": ""}, token="ben-test")["hiding"] is False, "no rules hide nothing"
+    assert get(api, "inbox/rules", token="ana-test")["rules"] == "", "each person's own"
+
+
+def test_the_persons_own_assistant_reads_their_rules_without_their_inbox_and_undoes_its_save(api, monkeypatch):
+    from backend import inbox
+
+    put(api, "inbox/rules", {"rules": "Hide newsletters."}, token="ben-test")
+    put(api, "inbox/rules", {"rules": "Hide:\nNewsletters."}, token="ana-test")
+    put(api, "access/rules", {"delegated_bots_direct": True})
+    _, attempt = assistant_turn(api, "ben-test", "What are my Inbox rules?")
+    listed = {t["name"] for t in rpc(api, "tools/list", token=attempt["token"])["result"]["tools"]}
+    assert "tico_inbox_rules_show" in listed
+
+    def no_items(*a, **k):
+        raise AssertionError("reading the rules builds no Inbox")
+
+    monkeypatch.setattr(inbox, "build", no_items)
+    err, shown = call(api, "tico_inbox_rules_show", {}, token=attempt["token"])
+    assert not err and shown["rules"] == "Hide newsletters.", shown
+    err, saved = call(
+        api, "tico_inbox_rules_set", {"rules": "Hide newsletters.\nHide receipts."}, token=attempt["token"]
+    )
+    assert not err and saved["previous_rules"] == "Hide newsletters.", saved
+    # "undo": the Assistant saves the text its save replaced.
+    err, undone = call(api, "tico_inbox_rules_set", {"rules": saved["previous_rules"]}, token=attempt["token"])
+    assert not err and undone["rules"] == "Hide newsletters."
+    assert get(api, "inbox/rules", token="ana-test")["rules"] == "Hide:\nNewsletters.", "never another person's"
+    assert "bot" not in hubtools.offered_to(hubtools.BY_NAME["tico_inbox_rules_show"])
 
 
 def test_threads_marked_done_never_crowd_out_one_that_needs_the_person(api, monkeypatch):

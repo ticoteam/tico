@@ -30,7 +30,7 @@ Deterministic rules (senders, domains, subjects, categories, VIP "always reaches
 steps on the mailbox's Message automation — never duplicate them into `learned` (`tico assistant learn`). Keep `learned`
 for voice (`Mail voice:`) and soft triage preferences (`Mail pref:`), ~10 lines max.
 What ranks higher, lower or is hidden in their Tico Inbox is their Personal Inbox Rules
-(`tico inbox rules set "<whole text>"`), not a Message automation: the rules never touch the mail, and an automation
+(`tico inbox rules show`, then `tico inbox rules set "<whole text>"`; `jobs.md` 41b), not a Message automation: the rules never touch the mail, and an automation
 (`tico automation update`) never reorders the Inbox.
 
 Always **Draft**, never sending: a reply-writing `llm` step has `choose.mode: "draft"`. "Draft a reply" is Draft. A

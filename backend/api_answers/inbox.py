@@ -124,3 +124,4 @@ class InboxRules(TypedDict):
     rules: str
     previous_rules: str | None
     can_revert: bool
+    hiding: bool  # false while there are no rules or Decide is off, unavailable or at its cap: nothing is hidden

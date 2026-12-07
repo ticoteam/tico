@@ -531,9 +531,19 @@ def inbox_mark(api, args):
 
 
 @tool(
+    "tico_inbox_rules_show",
+    "The person's Inbox Rules alone, without their Inbox: `rules`, `previous_rules` (what the last save replaced: "
+    "saving it again is undo) and `hiding` (false: nothing is hidden, Decide is off or at its cap).",
+    {},
+)
+def inbox_rules_show(api, args):
+    return api.call("GET", "inbox/rules")
+
+
+@tool(
     "tico_inbox_rules_set",
     "Replace the person's Inbox Rules (ranking and hiding in their Tico Inbox; never mail): plain text, optionally "
-    "under `Prioritize:`, `Deprioritize:` and `Hide:` headings. tico_inbox_show returns the current `rules`.",
+    "under `Prioritize:`, `Deprioritize:` and `Hide:` headings. Read them first with tico_inbox_rules_show.",
     {"rules": _s("The whole new text")},
     required=("rules",),
     writes=True,
@@ -562,6 +572,11 @@ INBOX = (
         example="tico inbox mark thread:th_1 --state done --expected-version 7",
     ),
     Group("inbox rules", "the person's own Inbox Rules: what their Inbox ranks higher, lower or hides"),
+    Command(
+        "inbox rules show",
+        "your Inbox Rules, the text the last save replaced, and whether they hide anything now",
+        example="tico inbox rules show",
+    ),
     Command(
         "inbox rules set",
         "replace your Inbox Rules with new text",
