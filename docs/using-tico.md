@@ -155,10 +155,11 @@ Full rules: [Permissions](permissions.md) and [approval policy](../policies/appr
 ![The team chart with goals](images/org-chart-desktop-light.png)
 
 **How do I rearrange the team chart?**
-Drag a human or a bot in the sidebar onto the human or bot it should report to. The owner can
-move anyone; everyone else can move what reports up to them, under themselves or their own
-reports. The same rule decides whose profile, goals, bot settings and routines you may edit:
-your own, and anyone's below you.
+Ask the Assistant or Agent Ops to change groups and leads, for example “Move Ben to Product” or “Make Ben the lead of
+Product.” Ask Agent Ops to change a reporting line, for example “Have the SEO Owner report to the Head of Marketing.”
+The change uses your permissions. You can also use `tico group update` for groups and leads, and `tico org reports-to`
+for reporting lines. Changing a teammate's
+group leaves their reporting line as it was. See [Team chart](org-chart.md#groups) for details.
 
 **How do I add a routine?**
 **Automations → + New**: pick a Schedule (a cron in a time zone), an Event, a Webhook or Before a
@@ -328,8 +329,10 @@ Ana can review all mailboxes; other humans see only mailboxes granted by the ros
 channel history is owner-only in this view.
 
 **How do I add a human or a bot?**
-A human: **Settings → People → Add manually** (an owner or admin), or sync them from the team's
-directory there; behind Cloudflare Access, also allow the address in its policy ([People](people.md)). A
+A human: **Settings → People → Add person** (an owner or admin). Its button is **Invite** where this Tico can
+email invites; otherwise it is **Add**, and the person signs in with that email through your sign-in provider. A
+member with **Can add humans** can ask Agent Ops to add a coworker in the team's domain. You can also sync people
+from the team's directory there; behind Cloudflare Access, also allow the address in its policy ([People](people.md)). A
 bot: **Team → + → New agent** with its name and role, or ask Agent Ops to build it. See [Creating bots](creating-bots.md) for custom Instructions and manual setup.
 
 **How do I use my own branch of a bot?**
