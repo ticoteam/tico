@@ -125,7 +125,9 @@ class InboxRules(TypedDict):
     previous_rules: str | None
     can_revert: bool
     hiding: bool  # whether the rules can hide new items now
-    hiding_off: str | None  # when not: no_rules, cap (the month's spend), limit (the person's hour or day), unavailable
+    hiding_off: (
+        str | None
+    )  # when not: no_rules, off, cap (the month's spend), limit (the person's hour or day), unavailable
     hiding_resumes_at: str | None  # with `limit`: when the person's window has room again
 
 

@@ -196,7 +196,7 @@ def test_inbox_rules_keep_the_text_they_replaced_for_revert(api):
         "can_revert": True,
         "changed": True,
         "hiding": False,
-        "hiding_off": "unavailable",
+        "hiding_off": "off",
         "hiding_resumes_at": None,
     }
     put(api, "inbox/rules", {"rules": "Hide newsletters and receipts."}, token="ben-test")
@@ -244,7 +244,7 @@ def test_the_persons_own_assistant_sets_their_rules_only_as_the_switch_allows_an
 def test_the_rules_read_alone_say_whether_they_can_hide_anything_now_and_why_not(api, monkeypatch):
     """GET inbox/rules answers with the person's rules, the text Revert puts back and `hiding`, with `hiding_off` the
     known reason nothing new is hidden: no rules, the month's spend cap, the person's own hour or day of Decide calls
-    used up (with when it resumes), or unavailable (off, no model, a demo: cause unknown)."""
+    used up (with when it resumes), off (no Decide provider is set up) or unavailable (a demo or rehearsal)."""
     from backend import inbox_cache, judge, limits
 
     assert get(api, "inbox/rules", token="ben-test") == {
@@ -255,9 +255,15 @@ def test_the_rules_read_alone_say_whether_they_can_hide_anything_now_and_why_not
         "hiding_off": "no_rules",
         "hiding_resumes_at": None,
     }
-    monkeypatch.setattr(inbox_cache, "engine_for", lambda *a, **k: None)  # Decide off or no model
+    # The test install has no Decide provider at all: Decide is off, read from the real settings, nothing stubbed.
     saved = put(api, "inbox/rules", {"rules": "Hide newsletters."}, token="ben-test")
-    assert (saved["hiding"], saved["hiding_off"]) == (False, "unavailable")
+    assert (saved["hiding"], saved["hiding_off"]) == (False, "off")
+    # A provider is set up but the install cannot ask it (a demo): unavailable, not off.
+    monkeypatch.setattr(judge, "primary_engine", lambda *a, **k: lambda *q: None)
+    monkeypatch.setattr(api.app.state.store.settings, "demo", True)
+    assert get(api, "inbox/rules", token="ben-test")["hiding_off"] == "unavailable"
+    monkeypatch.undo()
+    monkeypatch.setattr(inbox_cache, "engine_for", lambda *a, **k: None)
     monkeypatch.setattr(judge, "over_spend_cap", lambda *a, **k: (10.0, 8.0))  # the month's spend at its cap
     assert get(api, "inbox/rules", token="ben-test")["hiding_off"] == "cap"
     monkeypatch.undo()

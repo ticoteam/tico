@@ -627,8 +627,8 @@ def get_inbox_count(request: Request, deps: Injected) -> dict[str, Any]:
 def _hiding(store: Any, c: Any, person: str, rules: str) -> dict[str, Any]:
     """{hiding, hiding_off, hiding_resumes_at}: whether the rules can hide new items now, else the known reason why not.
     `no_rules`; `cap` (the month's Decide spend); `limit` (the person's own hour or day of decide.rank, read without
-    taking a call; answers already kept still apply) with when it resumes; `unavailable` for anything else (Decide off,
-    no model, a demo or rehearsal): the cause is not known here."""
+    taking a call; answers already kept still apply) with when it resumes; `off` (no Decide provider set up);
+    `unavailable` for anything else (a demo or rehearsal)."""
     from . import judge, limits
 
     def off(why: str, resumes: str | None = None) -> dict[str, Any]:
@@ -637,7 +637,12 @@ def _hiding(store: Any, c: Any, person: str, rules: str) -> dict[str, Any]:
     if not rules.strip():
         return off("no_rules")
     if inbox_cache.engine_for(store, c, person) is None:
-        return off("cap" if judge.over_spend_cap(c, store.settings) else "unavailable")
+        if judge.over_spend_cap(c, store.settings):
+            return off("cap")
+        # No provider can ask at all (none set up, or a saved Gateway key missing): Decide is off (config.py).
+        if not judge.live(judge.primary_engine(store.settings, store), c, store.settings):
+            return off("off")
+        return off("unavailable")
     full = limits.over(c, inbox_cache.scope_of(person), judge.DECIDE_RANK, at=limits.clock_ms())
     if full:
         return off("limit", limits.iso(max(o.readmit_at for o in full)))
@@ -650,9 +655,9 @@ def _hiding(store: Any, c: Any, person: str, rules: str) -> dict[str, Any]:
         "Inbox",
         "getInboxRules",
         "Your Inbox Rules alone, without reading the Inbox: the text, the text the last save replaced "
-        "(`previous_rules`, what Revert or undo saves again), `hiding` and, when it is false, `hiding_off`: no_rules, cap "
-        "(the month's Decide spend), limit (your hour or day of Inbox Decide calls, until `hiding_resumes_at`) or "
-        "unavailable. Only you, or your own Assistant",
+        "(`previous_rules`, what Revert or undo saves again), `hiding` and, when it is false, `hiding_off`: no_rules, off "
+        "(no Decide provider), cap (the month's Decide spend), limit (your hour or day of Inbox Decide calls, until "
+        "`hiding_resumes_at`) or unavailable. Only you, or your own Assistant",
         answers.InboxRules,
     ),
 )
