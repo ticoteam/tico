@@ -126,7 +126,7 @@ export function StagePreviewTray({
               <p className="sf-none">Preview is available for stages on the main flow.</p>
             ) : (
               <>
-                {empty && <p className="sf-none">Add Skip if, Move on when… or When stuck, then test.</p>}
+                {empty && <p className="sf-none">Add Skip if, Move on when or When stuck, then test.</p>}
                 {!empty && unsaved && (
                   <p className="sf-none">Save your changes first to test what skips with them.</p>
                 )}

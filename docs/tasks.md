@@ -57,7 +57,7 @@ The stage panel says what a stage does, top to bottom:
   enters, **Queue PRs** (the linked PRs go to the merge queue) or **File into…** (a linked task is filed into another
   pipeline, and the stage waits on it). No line means the stage is never skipped.
 - **When stuck**: below.
-- **Move on when…** (**Done when…** on the last stage): one plain-English text the decision model judges before a task
+- **Move on when** (**Done when** on the last stage): one plain-English text the decision model judges before a task
   leaves. A stage has one; a save with a second is refused. Stages that had extra checks were upgraded with each one
   appended as a `- ` line of the first, unless that took the text past 1000 characters: then the stage keeps them
   and its panel asks for them to be folded in by hand.
