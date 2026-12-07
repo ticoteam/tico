@@ -290,29 +290,6 @@ def _ranges(numbers):
     return runs
 
 
-def touched_since(base, cutoff, repo=ROOT):
-    """Paths that a first-parent commit of base committed at or after cutoff (a Unix time) changed.
-
-    Blame passes a whole file to a merge's first parent when the two are identical, so it reaches a commit merged from
-    another branch only through a merge whose first-parent diff names the file; that merge is newer than the commit.
-    A whole-file rename is named under its new path by the commit that made it, which is newer than any it follows.
-    """
-    since = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(cutoff))
-    out = git(
-        repo,
-        "log",
-        "--first-parent",
-        f"--since={since}",
-        "--diff-merges=first-parent",
-        "--no-renames",
-        "--name-only",
-        "--format=",
-        "-z",
-        base,
-    )
-    return {name.lstrip("\n") for name in out.split("\0")} - {""}
-
-
 def deleted_recent(base, days=14, head="HEAD", repo=ROOT, now=None, facts=None, keep=None):
     """Deleted lines younger than days, by committer time on base, blaming only deleted ranges.
 
@@ -325,9 +302,6 @@ def deleted_recent(base, days=14, head="HEAD", repo=ROOT, now=None, facts=None, 
     items = [item for item in facts["files"] if not item["binary"] and item["deleted"] and (keep is None or keep(item))]
     if not items:
         return []
-    # Two spare days absorb committer clock skew, which can hide a newer commit behind an older one in the walk.
-    recent = touched_since(facts["base"], now - (days + 2) * 86400, repo)
-    items = [item for item in items if item["path"] in recent]
     blames = git_many(
         repo,
         [

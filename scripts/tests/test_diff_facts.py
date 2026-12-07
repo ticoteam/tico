@@ -200,36 +200,32 @@ def blame_paths(monkeypatch):
     return blamed
 
 
-def test_deleted_recent_blames_only_files_changed_in_the_window_and_still_finds_merged_work(repo, monkeypatch):
-    """Blame is the slow part: a file no first-parent commit touched in the window has no recent line to find. A line
-    from a branch commit reaches base through its merge, whose first-parent diff names the file."""
+def test_deleted_recent_finds_recent_lines_behind_a_backdated_base_and_merge(repo, monkeypatch):
+    """Committer dates need not grow along history: a rebased or cherry-picked commit keeps an old date. Here base is
+    a merge dated 17 days back whose first parent and merged branch were both committed hours ago."""
     write(repo, "old.py", "stale = 1\nkeep = 2\n")
+    write(repo, "direct.py", "keep = 1\n")
     write(repo, "merged.py", "keep = 1\n")
     commit(repo, monkeypatch, days=30)
     git(repo, "checkout", "-q", "-b", "side")
     write(repo, "merged.py", "keep = 1\nfrom_branch = 2\n")
-    branch = commit(repo, monkeypatch, days=4)
+    branch = commit(repo, monkeypatch, days=0.5)
     git(repo, "checkout", "-q", "main")
-    write(repo, "recent.py", "fresh = 1\n")
-    commit(repo, monkeypatch, days=3)
-    monkeypatch.setenv("GIT_COMMITTER_DATE", f"{NOW - 2 * 86400} +0000")
+    write(repo, "direct.py", "keep = 1\nfresh = 2\n")
+    direct = commit(repo, monkeypatch, days=0.5)
+    for key in ("GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"):
+        monkeypatch.setenv(key, f"{NOW - 17 * 86400} +0000")
     git(repo, "merge", "-q", "--no-ff", "-m", "Merge side", "side")
     base = git(repo, "rev-parse", "HEAD")
     write(repo, "old.py", "keep = 2\n")
+    write(repo, "direct.py", "keep = 1\n")
     write(repo, "merged.py", "keep = 1\n")
-    write(repo, "recent.py", "")
     commit(repo, monkeypatch)
-    blamed = blame_paths(monkeypatch)
     found = diff_facts.deleted_recent(base, repo=repo, now=NOW)
     assert [(f["path"], f["text"], f["commit"]) for f in found] == [
+        ("direct.py", "fresh = 2", direct),
         ("merged.py", "from_branch = 2", branch),
-        ("recent.py", "fresh = 1", git(repo, "rev-parse", "HEAD~2")),
     ]
-    assert sorted(blamed) == ["merged.py", "recent.py"]
-    # Ten days on, a one-day window holds no commit: nothing is blamed.
-    blamed.clear()
-    assert diff_facts.deleted_recent(base, days=1, repo=repo, now=NOW + 10 * 86400) == []
-    assert blamed == []
 
 
 def test_deleted_recent_reuses_given_facts_and_blames_only_kept_files(repo, monkeypatch):

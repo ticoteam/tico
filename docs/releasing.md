@@ -436,10 +436,10 @@ change on the merged result, and Release validation runs the whole gate on each 
 
 **Runner switch.** The repository variable `TICO_CI_HOSTED=true` moves every RunsOn job in `ci.yml` (release validation) and `remote-run.yml` to a GitHub-hosted runner (`ubuntu-24.04`, or `ubuntu-24.04-arm` for arm64). Flip it only when RunsOn cannot launch machines. Unset or any other value keeps RunsOn, which stays the default there. Without it, every validation's critical path (candidate, the Linux binaries, the images) and its product and desktop parts run on RunsOn; only an incremental validation's python and browser parts run on GitHub-hosted runners. `pr-checks.yml` and `pr-cache.yml` always run on GitHub-hosted runners and never read the variable. Hosted runners have about 14 GB free, so a hosted job first removes the preinstalled .NET, Android and GHC toolchains. Its cache is GitHub's own (10 GB per repository, entries unused for 7 days are evicted), and the timeouts stay as they are, so a slow hosted run can time out where RunsOn would not. `remote-run.yml` takes only `cpus=4` while the variable is set.
 
-Python jobs install no npm packages, browsers or apt packages. The browser job caches both browser binaries and
-Ubuntu package indexes/debs under exact runner-image and dependency-lock keys. A warm cache uses apt with
-`--no-download`; a cold cache uses the canonical Ubuntu mirror. Each Install attempt has a five-minute limit with
-one retry. Pip and npm download caches remain enabled. The queue's tests run on 4-vCPU GitHub-hosted runners, as PR pushes do. `scripts/pr_checks.py` sizes the Python groups so each VM
+Python jobs install no npm packages, browsers or apt packages. The browser job caches Playwright's browser binaries
+(`~/.cache/ms-playwright`, keyed on `package-lock.json`). Its system packages come from `apt-get update` and
+`apt-get install`, or, when the job restores `$RUNNER_TEMP/playwright-system/installed.tar`, from that snapshot of the
+files they installed (`scripts/ci_install.sh`). Each Install attempt has a five-minute limit with one retry. Pip and npm download caches remain enabled. The queue's tests run on 4-vCPU GitHub-hosted runners, as PR pushes do. `scripts/pr_checks.py` sizes the Python groups so each VM
 finishes in about `TICO_CI_JOB_SECONDS` (150 s) including setup, using JUnit per-file
 timings averaged over the last three green queue groups (each group's **PR job timings** job saves them as its
 `queue-timings` artifact: the same hosted runners and pytest flags), over the committed table
