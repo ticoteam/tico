@@ -1,5 +1,0 @@
-{
-  "web/src/features/task/Head.tsx": {
-    "no-volatile-use-actor": 2
-  }
-}

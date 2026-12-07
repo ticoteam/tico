@@ -1,5 +1,0 @@
-{
-  "web/src/features/library/ToolSettings.tsx": {
-    "no-volatile-use-actor": 2
-  }
-}

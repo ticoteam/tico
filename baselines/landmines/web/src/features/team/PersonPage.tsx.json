@@ -1,5 +1,5 @@
 {
   "web/src/features/team/PersonPage.tsx": {
-    "no-volatile-use-actor": 3
+    "no-volatile-use-actor": 1
   }
 }

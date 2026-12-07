@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useAction } from '@/actions';
-import { meQuery, useActor } from '@/data';
+import { meQuery, useActorIdentity } from '@/data';
 import { SettledSearch } from '@/kit/Field';
 import { useCards } from '@/kit/Popover';
 import { FilterRow, type FilterChip } from '@/pagekinds';
@@ -31,9 +31,9 @@ export function TaskFind({ search, focus, placeholder = 'Search' }: { search: Fi
 export function Chips({ search }: { search: Filters }) {
   const filter = useAction('tasks.filter');
   const me = useQuery(meQuery).data?.id;
-  const owner = useActor(search.owner)?.name;
-  const waiting = useActor(search.waiting)?.name;
-  const asked = useActor(search.asked)?.name;
+  const owner = useActorIdentity(search.owner)?.name;
+  const waiting = useActorIdentity(search.waiting)?.name;
+  const asked = useActorIdentity(search.asked)?.name;
   const chips: FilterChip[] = [];
   if (search.owner) chips.push({ label: owner ?? 'Owner', onClear: () => void filter.run({ owner: null }) });
   if (search.waiting) chips.push({ label: me && search.waiting === me ? 'For you' : `Waiting on ${waiting ?? 'someone'}`, onClear: () => void filter.run({ waiting: null }) });

@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { createContext, use, useMemo, useRef, useState, type MouseEvent, type ReactNode, type SyntheticEvent } from 'react';
 import { run } from '@/actions';
-import { useActor } from '@/data';
+import { useActorIdentity } from '@/data';
 import { Icon, type IconName } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { Link } from '@/kit/Link';
@@ -50,7 +50,7 @@ function WebChip({ p }: { p: Extract<Pointer, { kind: 'web' }> }) {
 /** The words an app link shows when it was written bare: the teammate's name, else what kind of page it is. */
 function AppWords({ p }: { p: Extract<Pointer, { kind: 'app' }> }) {
   const path = new URL(p.to, 'http://app').pathname.split('/').filter(Boolean);
-  const who = useActor(p.what === 'teammate' ? decodeURIComponent(path[1] ?? '') : undefined);
+  const who = useActorIdentity(p.what === 'teammate' ? decodeURIComponent(path[1] ?? '') : undefined);
   if (p.what === 'teammate') return who?.name ?? titleCase(decodeURIComponent(path[1] ?? 'Person'));
   if (p.what === 'task') return 'Task';
   if (p.what === 'thread') return 'Thread';

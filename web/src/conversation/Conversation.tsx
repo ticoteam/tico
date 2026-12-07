@@ -3,7 +3,7 @@ import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type Reac
 import { refusalFor } from '@/actions';
 import { haptic } from '@/desktop';
 import { toast } from '@/kit/Toast';
-import { meQuery, useActor, type Actor } from '@/data';
+import { meQuery, useActorIdentity, type ActorIdentity } from '@/data';
 import { DidLine } from '@/kit/DidLine';
 import { Link } from '@/kit/Link';
 import { useFollow, type TimelineView } from '@/live';
@@ -322,7 +322,7 @@ function shownIn(view: TimelineView | undefined, rows: ChatMessage[]): ShownIn |
 }
 
 /** A teammate's page, `/team/<agent slug or id>` as features/team's whoHref writes it; none for Tico or no one. */
-function teammateHref(actor: string | undefined, a: Actor | undefined): string | null {
+function teammateHref(actor: string | undefined, a: ActorIdentity | undefined): string | null {
   if (!actor || !/^(bot|human):./.test(actor)) return null;
   return `/team/${encodeURIComponent(a?.kind === 'agent' && a.slug ? a.slug : actor.slice(actor.indexOf(':') + 1))}`;
 }
@@ -342,7 +342,7 @@ installConversationLive();
     cannot load, so that control stays. */
 export function SideHead({ actor, name, session, status, visibility, tainted }: { actor?: string; name: string; session?: Session; status?: ReactNode; visibility?: string; tainted?: boolean }) {
   const { data: me } = useQuery(meQuery);
-  const mate = useActor(actor);
+  const mate = useActorIdentity(actor);
   const mateHref = teammateHref(actor, mate);
   const face = <Face who={{ ...whoOf({ sender_id: actor ?? '' }, 'side', me?.id, undefined, mate?.hue), name }} size={28} />;
   const sub = session ? (
@@ -513,7 +513,7 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
   // the row each ask's answers are drawn in (what "Your turn" measures and a link lands on): their own row, under its
   // message or by itself; an ask with nothing to answer from, its message's
   const askItem = (a: StreamAsk) => (a.message && attached.get(a.message) === a && !a.node ? a.message : `ask:${a.key}`);
-  const mate = useActor(actor);
+  const mate = useActorIdentity(actor);
   // never a stand-in word for someone: their name, else what they are
   const name = variant === 'tico' ? 'Tico' : (title ?? mate?.name ?? (actor?.startsWith('bot:') ? 'Agent' : 'Person'));
   const here = useHerePage();
@@ -554,8 +554,8 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
     };
   const nameOf = (a: Aim | null, known: string | undefined) =>
     !a?.who ? '' : a.who === myId ? 'You' : (a.replyTo?.sender_name ?? known ?? (a.who.startsWith('bot:') ? agentWords(a.who) : 'Someone'));
-  const commentAt = useActor(commentAim?.who || undefined);
-  const changesAt = useActor(changes?.who || undefined);
+  const commentAt = useActorIdentity(commentAim?.who || undefined);
+  const changesAt = useActorIdentity(changes?.who || undefined);
   // ×: the draft is a plain comment until it is sent, whatever it was aimed at (never back to the default)
   const commentChip = chipFor(commentAim, nameOf(commentAim, commentAt?.name), () => keepAims((h) => ({ ...h, picked: null, plain: true })));
   const changesChip = chipFor(changes, nameOf(changes, changesAt?.name), () => keepAims((h) => ({ ...h, changes: null })));

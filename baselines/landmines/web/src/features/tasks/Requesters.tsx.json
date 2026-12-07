@@ -1,5 +1,0 @@
-{
-  "web/src/features/tasks/Requesters.tsx": {
-    "no-volatile-use-actor": 2
-  }
-}

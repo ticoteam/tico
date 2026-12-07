@@ -1,5 +1,0 @@
-{
-  "web/src/features/money/Books.tsx": {
-    "no-volatile-use-actor": 1
-  }
-}

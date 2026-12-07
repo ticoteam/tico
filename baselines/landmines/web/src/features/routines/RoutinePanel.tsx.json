@@ -1,5 +1,0 @@
-{
-  "web/src/features/routines/RoutinePanel.tsx": {
-    "no-volatile-use-actor": 1
-  }
-}

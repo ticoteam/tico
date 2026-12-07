@@ -1,6 +1,6 @@
 import type { HTMLAttributes, ReactElement, ReactNode, Ref } from 'react';
 import { useAction } from '@/actions';
-import { useActor } from '@/data';
+import { useActorIdentity, useWorking } from '@/data';
 import { Avatar } from '@/kit/Avatar';
 import { FlowMark } from '@/kit/FlowMark';
 import { Icon } from '@/kit/Icon';
@@ -13,9 +13,10 @@ import type { Stage, TaskItem } from './queries';
 /** A teammate's face from the directory; nothing for nobody. Its ring is `live` where the caller knows it (a task's own
     card: working on that task now), else the teammate working at all. */
 export function Face({ actor, size = 22, live }: { actor: string | null | undefined; size?: 22 | 28; live?: boolean }) {
-  const who = useActor(actor);
+  const who = useActorIdentity(actor);
+  const working = useWorking(actor ?? '');
   if (!actor) return null;
-  return <Avatar kind={who?.kind ?? (actor.startsWith('bot:') ? 'agent' : 'person')} name={who?.name ?? (actor.startsWith('bot:') ? 'Agent' : 'Person')} hue={who?.hue} live={live ?? who?.working} size={size} />;
+  return <Avatar kind={who?.kind ?? (actor.startsWith('bot:') ? 'agent' : 'person')} name={who?.name ?? (actor.startsWith('bot:') ? 'Agent' : 'Person')} hue={who?.hue} live={live ?? working} size={size} />;
 }
 
 /** An agent is on the task now (starting or working): the ring on its owner's face says so. Queued shows nothing. */

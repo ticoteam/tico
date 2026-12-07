@@ -116,7 +116,7 @@ function readsOut(key: QueryKey, exact = false): Promise<unknown> | null {
 }
 
 /** Read `key` again once its gap has passed: every query under it, or with `exact` that one query alone. */
-function refetchSoon(key: QueryKey, afterRead = false, exact = false): void {
+export function refetchSoon(key: QueryKey, afterRead = false, exact = false): void {
   const id = exact ? `=${JSON.stringify(key)}` : JSON.stringify(key);
   // a read already waiting takes this one's ask too: after the read in flight, if either asked so
   if (afterRead) trailingAfterRead.add(id);
@@ -270,6 +270,7 @@ function placeIn(key: QueryKey, data: unknown, next: unknown): void {
 
 /** The task reads whose rows, order or count only the server answers (its filters, ranks, pages, claimability). */
 const LISTS = new Set(['list', 'shelf-count']);
+type TaskQueryParams = { pipeline?: unknown; status?: unknown; snoozed?: unknown };
 /** Whether a change may move a read scoped to `pipeline` (its key's own; none: every pipeline's). A task on another
     pipeline that was not on this one (`was.pipeline`; no `was`: it did not leave one) moves nothing of it. One gone, or
     sent with no row, may have been on any; so may one whose `was` does not say its pipeline (an older server). */
@@ -279,6 +280,35 @@ const touches = (e: TaskEvent, pipeline: unknown): boolean =>
   !e.task ||
   e.task.pipeline_id === pipeline ||
   (!!e.was && (!('pipeline' in e.was) || e.was.pipeline === pipeline));
+
+const SNOOZE_SHELF_KINDS = new Set(['snooze', 'relation']);
+
+/** Whether a change may move a shelf count (`done`, `closed`, `snoozed`), once its pipeline matched. An open task's
+    routine edits never touch Done or Closed; only a task in that status (or leaving it), a snooze/blocking-relation
+    change for Snoozed, a coalesced event that may have bounced status, or a gone/incomplete event reads the shelf
+    again. Fail safe when status or `was.status` is absent. */
+function touchesShelf(e: TaskEvent, params: TaskQueryParams | undefined): boolean {
+  if (e.gone || !e.task || !e.task.status) return true;
+  if (e.was) {
+    if (!('status' in e.was)) return true;
+    // A coalesced batch (e.g. open -> done -> open) keeps only the first `was` snapshot and the final row; fail safe
+    // when multiple kinds coalesced with a `was` snapshot or when `was` fired yet status, pipeline and owner match.
+    if (
+      (e.kinds?.length ?? 0) > 1 ||
+      (e.was.status === e.task.status &&
+        (e.was.pipeline ?? null) === (e.task.pipeline_id ?? null) &&
+        (e.was.owner ?? null) === (e.task.owner_id ?? null))
+    )
+      return true;
+  }
+  if (params?.snoozed === 'only') {
+    if (e.task.snoozed) return true;
+    if ((e.kind && SNOOZE_SHELF_KINDS.has(e.kind)) || e.kinds?.some((k) => SNOOZE_SHELF_KINDS.has(k))) return true;
+    return !!e.was && e.was.status !== e.task.status && (typeof params.status !== 'string' || e.was.status === params.status || e.task.status === params.status);
+  }
+  if (typeof params?.status === 'string') return e.task.status === params.status || e.was?.status === params.status;
+  return true;
+}
 
 /** Any change but a status line reads again each list, Flow shelf and shelf count it may move, after any read of it
     already out; a bulk change, every task read. */
@@ -290,8 +320,13 @@ function readListsAgain(batch: readonly TaskEvent[]): void {
     return;
   }
   for (const q of queryClient.getQueryCache().findAll({ queryKey: ['tasks'] })) {
-    const [, kind, params] = q.queryKey as [unknown, unknown, { pipeline?: unknown } | undefined];
-    if (typeof kind === 'string' && LISTS.has(kind) && moving.some((e) => touches(e, params?.pipeline))) refetchSoon(q.queryKey, true, true);
+    const [, kind, params] = q.queryKey as [unknown, unknown, TaskQueryParams | undefined];
+    if (typeof kind !== 'string' || !LISTS.has(kind)) continue;
+    const hit =
+      kind === 'shelf-count'
+        ? (e: TaskEvent) => touches(e, params?.pipeline) && touchesShelf(e, params)
+        : (e: TaskEvent) => touches(e, params?.pipeline);
+    if (moving.some(hit)) refetchSoon(q.queryKey, true, true);
   }
 }
 

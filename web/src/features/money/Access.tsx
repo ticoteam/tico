@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
-import { meQuery, useActor, useDirectory, type Directory } from '@/data';
+import { meQuery, useActorIdentity, useDirectory, type Directory } from '@/data';
 import { Button } from '@/kit/Button';
 import { Avatar } from '@/kit/Avatar';
 import { DatePick } from '@/kit/DatePick';
@@ -151,7 +151,7 @@ export function AccessPage({ search }: { search: FinanceSearch }) {
 
 /** A small face in the fold of those who see nothing. */
 function Face({ id }: { id: string }) {
-  const a = useActor(id);
+  const a = useActorIdentity(id);
   return <Avatar kind={a?.kind ?? (id.startsWith('bot:') ? 'agent' : 'person')} name={a?.name ?? (id.startsWith('bot:') ? 'Agent' : 'Person')} hue={a?.hue} size={16} decorative />;
 }
 
@@ -160,8 +160,8 @@ function Face({ id }: { id: string }) {
 function MatePanel({ mate: t, acc, viewing, onGive }: { mate: Mate; acc: AccessList; viewing: boolean; onGive: () => void }) {
   const press = usePress();
   const me = useQuery(meQuery).data?.id;
-  const who = useActor(t.teammate);
-  const boss = useActor(t.reports_to ?? null);
+  const who = useActorIdentity(t.teammate);
+  const boss = useActorIdentity(t.reports_to ?? null);
   const name = who?.name ?? t.teammate.slice(t.teammate.indexOf(':') + 1);
   const path: string[] = [];
   for (let id = t.team, n = 0; id && n < 12; n++) {

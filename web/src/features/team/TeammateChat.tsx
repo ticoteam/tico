@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { Conversation, useDoneLines } from '@/conversation';
-import { meQuery, useActor } from '@/data';
+import { meQuery, useActorIdentity } from '@/data';
 import { approvalCard, ChatApprovals, useApprovalCards } from '@/features/task/exports';
 import { chatAddress } from '@/lib';
 import { ReadFault } from '@/pagekinds';
@@ -19,8 +19,8 @@ const startersFor = (template: string | undefined) => (template && NO_SIDEBAR_SK
  * myself, and my assistant is Tico at the far left of every page (threads.js: the Assistant's own page is gone).
  */
 export function TeammateChat({ who }: { who: string }) {
-  const byKey = useActor(who);
-  const byPerson = useActor(`human:${who}`);
+  const byKey = useActorIdentity(who);
+  const byPerson = useActorIdentity(`human:${who}`);
   const actor = byKey ?? byPerson;
   const me = useQuery(meQuery);
   // Until I know who I am, any teammate could be me: the server refuses a DM with yourself (422).

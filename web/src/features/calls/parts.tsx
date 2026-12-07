@@ -3,7 +3,7 @@ import { useLocation } from '@tanstack/react-router';
 import { useEffect, useState, type CSSProperties, type MouseEvent } from 'react';
 import type { CalendarOccurrence, Call, GetConfigResponse } from '@/api/schema';
 import { refusal, run } from '@/actions';
-import { configQuery, meQuery, useActor, useDirectory, type Directory } from '@/data';
+import { configQuery, meQuery, useActorIdentity, useDirectory, type Directory } from '@/data';
 import { isCallWindow, useCallWindow } from '@/desktop';
 import { Avatar, Faces, type AvatarSize } from '@/kit/Avatar';
 import { Icon } from '@/kit/Icon';
@@ -103,7 +103,7 @@ const AVATAR_SIZES: readonly AvatarSize[] = [16, 22, 28, 36];
 
 /** Someone in a call at any size: a face, a still ring while they speak, a mark when muted (calls.css .face). */
 export function Face({ actor, size, speaking, muted }: { actor: string; size: number; speaking?: boolean; muted?: boolean }) {
-  const a = useActor(actor);
+  const a = useActorIdentity(actor);
   const tico = useTicoBot() === actor;
   const style = { '--f': `${size}px`, '--x': `${size}px` } as CSSProperties;
   // a kit size draws the kit avatar with its own letter size; only an off-scale tile (44, 96) stretches a 36 (.av-x),

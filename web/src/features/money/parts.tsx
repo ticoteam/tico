@@ -3,7 +3,7 @@ import { Fragment, type MouseEvent, type ReactNode } from 'react';
 import { refusal, registry } from '@/actions';
 import { ApiError } from '@/api/client';
 import { runIn } from '@/actions/run';
-import { useActor } from '@/data';
+import { useActorIdentity } from '@/data';
 import { Avatar } from '@/kit/Avatar';
 import { useCards } from '@/kit/Popover';
 import { toast } from '@/kit/Toast';
@@ -119,7 +119,7 @@ export function Ptrace({ name, sub, fig }: { name: string; sub: string; fig: str
 
 /** A teammate's face and name in a table cell (finance.js `who`). */
 export function Who({ id }: { id: string }) {
-  const a = useActor(id);
+  const a = useActorIdentity(id);
   const name = a?.name ?? id.slice(id.indexOf(':') + 1);
   return (
     <span className="who-cell">

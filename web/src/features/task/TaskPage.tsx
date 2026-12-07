@@ -5,7 +5,7 @@ import { run, useAction } from '@/actions';
 import { ApiError } from '@/api/client';
 import type { TaskRequirement } from '@/api/schema';
 import { agentWords, Conversation, MessageBones, SessionLine, type AimChanges, type ChatMessage, type ConversationProps, type Session } from '@/conversation';
-import { meQuery, readJustNow, taskMoved, useActor } from '@/data';
+import { meQuery, readJustNow, taskMoved, useActorIdentity } from '@/data';
 import { FlowMark } from '@/kit/FlowMark';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
@@ -164,8 +164,8 @@ interface TaskConversationProps {
     A task filed in its owner's main chat: that chat, as it is. */
 function TaskConversation({ t, own, session, foot, decision, canPost, extra, card, rows }: TaskConversationProps) {
   const me = useQuery(meQuery).data?.id;
-  const owner = useActor(t.owner_id);
-  const agent = useActor(session);
+  const owner = useActorIdentity(t.owner_id);
+  const agent = useActorIdentity(session);
   if (!t.conversation_id) return null;
   if (own && session)
     return (
@@ -592,7 +592,7 @@ export function TaskChat({ task }: TaskChatProps) {
   const own = room.own;
   const session = own ? open : undefined;
   const who = session ?? t?.owner_id;
-  const owner = useActor(who);
+  const owner = useActorIdentity(who);
   const [asking, setAsking] = useState(false);
   // What waits on the person sits over the box, on a phone too: Review › for a thing to read, else the decision.
   const decision = t && <ChatDecision key={t.id} t={t} onAsking={setAsking} />;

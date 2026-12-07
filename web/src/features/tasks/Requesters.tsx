@@ -1,7 +1,7 @@
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useAction } from '@/actions';
-import { useActor, useActors } from '@/data';
+import { useActorIdentity, useIdentities } from '@/data';
 import { Button } from '@/kit/Button';
 import { Checkbox } from '@/kit/Checkbox';
 import { Dialog } from '@/kit/Dialog';
@@ -83,7 +83,7 @@ function List({ task, title, onEdit, onClose }: { task: string; title: string; o
 }
 
 function RequesterRow({ r, onEdit }: { r: Requester; onEdit: () => void }) {
-  const who = useActor(r.actor);
+  const who = useActorIdentity(r.actor);
   const name = r.name || who?.name || r.email || 'Someone';
   const meta = [r.important ? 'Important' : '', r.organization].filter(Boolean).join(', ');
   const pending = r.id.startsWith('tmp:');
@@ -123,7 +123,7 @@ const draftOf = (r: Requester | null): Draft => ({
 
 /** Add or change one requester (old app: roadmapRequesterEditor). Who they are is chosen once, when they are added. */
 function Editor({ task, who, onDone, onClose }: { task: string; who: Requester | null; onDone: () => void; onClose: (open: boolean) => void }) {
-  const actors = useActors();
+  const actors = useIdentities()?.actors ?? [];
   const add = useAction('tasks.addRequester');
   const update = useAction('tasks.updateRequester');
   const remove = useAction('tasks.removeRequester');

@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { refusal, run } from '@/actions';
-import { useActor, useDirectory, type Directory } from '@/data';
+import { useActorIdentity, useDirectory, type Directory } from '@/data';
 import { useIdentities } from '@/data/directory';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
@@ -75,7 +75,7 @@ export const HeadSwitch = ({ label, checked, onChange, disabled }: { label: stri
 export const actorKey = (id: string | null | undefined): string | undefined => (id ? id.replace(/^person:/, 'human:') : undefined);
 
 /** The person or agent behind an owner id. */
-const useOwner = (id: string | null | undefined) => useActor(actorKey(id));
+const useOwner = (id: string | null | undefined) => useActorIdentity(actorKey(id));
 
 /** A panel's own read: grey bars while it loads, then what did not load and why. Nothing once it has data. */
 export function PanelRead({ q, what }: { q: FailedRead & { isPending: boolean; isError: boolean }; what: string }) {

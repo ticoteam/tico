@@ -1,5 +1,0 @@
-{
-  "web/src/features/task/TaskPage.tsx": {
-    "no-volatile-use-actor": 3
-  }
-}

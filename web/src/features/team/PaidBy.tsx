@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import type { AgentSubscriptionList, ListedModelSubscription } from '@/api/schema';
-import { meQuery, useActor } from '@/data';
+import { meQuery, useActorIdentity } from '@/data';
 import { subscriptionsQuery } from '@/features/settings/routing';
 import { Menu, MenuGroup, MenuItem, MenuRule } from '@/kit/Menu';
 import { toast } from '@/kit/Toast';
@@ -38,7 +38,7 @@ function Picker({ bot, tool, payer, pools, editable, showTool }: {
   showTool: boolean;
 }) {
   const [saving, setSaving] = useState(false);
-  const person = useActor(payer?.kind === 'pool' ? payer.person : undefined);
+  const person = useActorIdentity(payer?.kind === 'pool' ? payer.person : undefined);
   const poolLabel = (name: string) => `${name}'s pool`;
   const picked = payer?.kind === 'pool'
     ? poolLabel(pools.find((pool) => pool.id === payer.person)?.name ?? person?.name ?? 'A teammate')
