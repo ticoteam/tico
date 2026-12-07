@@ -17,7 +17,7 @@ from backend.tests.helpers.groups import add_bots, send
 from backend.tests.helpers.onboarding import environment, signed_in  # noqa: F401 - fixture
 from backend.tests.helpers.task_caps import as_bot
 from backend.tests.helpers.usage_limits import finish, fleet, groups, put, start
-from backend.tests.helpers.openapi_v2 import conforms, undeclared
+from backend.tests.helpers.openapi_v2 import conforms, served, undeclared
 
 FIGURES = [
     "runs",
@@ -33,7 +33,7 @@ FIGURES = [
 
 
 def checker(client, sign_in):
-    document = client.get("/api/v2/openapi.json", headers=sign_in()).json()
+    document = served(client, sign_in())
     by_id = {op["operationId"]: op for ops in document["paths"].values() for op in ops.values()}
 
     def check(operation, method, path, who=None, reads=(), **kw):
@@ -303,6 +303,6 @@ def test_health_a_disk_without_session_worktrees_and_a_bots_redacted_view_answer
 def test_the_usage_read_declares_every_filter_it_reads(api):
     """The Usage page narrows by model (and the API by harness, effort, subscription and bots): the handler reads them,
     so the contract lists them and the typed client may send them."""
-    document = api.get("/api/v2/openapi.json", headers=headers()).json()
+    document = served(api, headers())
     params = {p["name"] for p in document["paths"]["/api/v2/usage"]["get"]["parameters"] if p["in"] == "query"}
     assert {"group", "department", "bot", "bots", "from", "to", "harness", "model", "effort", "subscription"} <= params

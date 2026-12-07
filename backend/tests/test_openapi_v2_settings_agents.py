@@ -12,12 +12,12 @@ from backend.tests.helpers.credentials import setup
 from backend.tests.helpers.api import claim
 from backend.tests.helpers.claude_login import full
 from backend.tests.helpers.model_subscriptions import OTHER, add, company, machine, on, pick
-from backend.tests.helpers.openapi_v2 import conforms, refused, undeclared
+from backend.tests.helpers.openapi_v2 import conforms, refused, served, undeclared
 
 
 @pytest.fixture
 def call(api):
-    document = api.get("/api/v2/openapi.json", headers=headers()).json()
+    document = served(api, headers())
     by_id = {op["operationId"]: op for ops in document["paths"].values() for op in ops.values()}
     sent = iter(range(1000))
 
@@ -145,7 +145,7 @@ def test_an_agents_task_model_answers_its_declared_shape(api, call):
 def test_a_stale_an_unchanged_and_a_missing_bot_access_save_are_refusals_the_contract_publishes(api):
     """A save on an old revision answers 409 version_conflict, the same access again 409 unchanged, and a bot that is
     not there 404: each declared, with the shared error body."""
-    document = api.get("/api/v2/openapi.json", headers=headers()).json()
+    document = served(api, headers())
 
     def save(bot, body):
         return api.put(f"/api/v2/bots/{bot}/access", json=body, headers=headers())
@@ -175,7 +175,7 @@ def test_a_reconnect_and_a_removal_that_would_stop_runs_are_refusals_the_contrac
     post(api, "chat/ops", {"text": "Summarize the Acme account."})
     turn = claim(api, m)
     post(api, f"attempts/{turn['id']}/started", {"thread_id": "t-one"}, m["token"])
-    document = api.get("/api/v2/openapi.json", headers=headers()).json()
+    document = served(api, headers())
     reconnect = api.post(f"/api/v2/model-subscriptions/{sid}", json={"secret": OTHER}, headers=headers())
     error = refused(document, "changeModelSubscription", reconnect, 409, "confirm_restart")
     assert error["running"] == 1 and error["computers"] == 1
@@ -211,7 +211,7 @@ def test_reconnecting_a_plan_with_another_plans_claude_account_is_a_refusal_the_
         sent = post(api, f"runner-logins/{login['id']}/subscription", {"value": full(email, n=n)}, m["token"])
         assert sent["state"] == "done", sent
         sids.append({s["preview"]: s["id"] for s in get(api, "model-subscriptions")["subscriptions"]}[email])
-    document = api.get("/api/v2/openapi.json", headers=headers()).json()
+    document = served(api, headers())
     taken = api.post(
         f"/api/v2/model-subscriptions/{sids[0]}", json={"secret": full("ben@acme.example", n=3)}, headers=headers()
     )

@@ -586,10 +586,9 @@ the manifests and files it would publish, and pushes nothing.
 
 The reviewed workflow controls and selected candidate have separate checkouts: a workflow merged after a candidate was
 frozen can check that candidate without changing it. The candidate's `scripts/release_checks.py --release` is unchanged.
-It can also run one slice of the gate (`--part product|browser|python`, with `--shard K/N` splitting the Python test
-files, or the browser scripts, into N groups balanced by the times in `scripts/test-timings.json`; refresh the browser
-times with `--record-browser-timings` from a validation's browser logs). The hosted workflow selects product, four browser
-shards and 64 Python shards; each shard runs its files slowest first, so one long test cannot finish last. The
+It can also run one slice of the gate (`--part product|python`, with `--shard K/N` splitting the Python test files
+into N groups balanced by the times in `scripts/test-timings.json`). The hosted workflow selects product and 64
+Python shards; each shard runs its files slowest first, so one long test cannot finish last. The
 `test-timings` job refreshes `scripts/test-timings.json` from every full validation's JUnit reports and uploads it as
 `test-timings-json` (each shard's latest attempt only, and only when every shard reported); commit it when shards
 drift apart. The web journeys run as three Playwright shards

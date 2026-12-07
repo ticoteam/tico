@@ -1,8 +1,10 @@
 """Two-way issue sync's engine against any tracker (backend/issue_sync.py "The engine"): one suite every provider's
-`SYNC` passes, run here against a fake tracker in two flavors (backend/tests/helpers/issue_sync_fake.py: exact titles
-up to 255 characters, and squeezed titles up to 40), and against Jira's and Linear's own providers, `SYNC`s and outbound
-senders with only their APIs fake at their network seams. Each test drives the real gate (outbound_actions), the real
-task commands and the real change log; only the tracker's network is fake."""
+`SYNC` passes, run here against a fake tracker (backend/tests/helpers/issue_sync_fake.py: exact titles up to 255
+characters). The tests that read how a tracker spells titles also run on its squeezing flavor (titles up to 40), and
+the title and status round trips also on Jira's and Linear's own providers, `SYNC`s and outbound senders with only
+their APIs fake at their network seams (test_jira_sync.py and test_linear_sync.py cover those adapters end to end).
+Each test drives the real gate (outbound_actions), the real task commands and the real change log; only the tracker's
+network is fake."""
 
 import ast
 import json
@@ -30,14 +32,21 @@ from backend.tests.helpers.issue_sync_conformance import (
     writes,
 )
 
+FLAVOR = {f.name: f for f in F.FLAVORS}
+EXACT = FLAVOR["acme_tracker"]
+# A test that reads the flavor's spelling (squeeze, max_title), and one that runs on every real adapter.
+SPELLINGS = pytest.mark.parametrize("world", [EXACT, FLAVOR["globex_tracker"]], ids=lambda f: f.name, indirect=True)
+ADAPTERS = pytest.mark.parametrize("world", [EXACT, F.JIRA, F.LINEAR], ids=lambda f: f.name, indirect=True)
 
-@pytest.fixture(params=F.FLAVORS, ids=lambda f: f.name)
+
+@pytest.fixture
 def world(request, api, monkeypatch):
     """A pipeline Eng (Build, Review, QA, Ship; QA waits on Ana's OK to leave), the fake tracker registered under the
-    flavor's name, a record integration Ben writes through, and a status map for Eng on it."""
+    flavor's name (the exact-title fake unless the test names others), a record integration Ben writes through, and a
+    status map for Eng on it."""
     from backend.tests.helpers.engine import pipeline
 
-    flavor: F.Flavor = request.param
+    flavor: F.Flavor = getattr(request, "param", EXACT)
     monkeypatch.setattr(S, "_state", {"store": None, "swept": None, "sweeping": False})
     with F.store(api).transaction() as c:
         pipeline(
@@ -61,6 +70,7 @@ def world(request, api, monkeypatch):
 # ----------------------------------------------------------------------------- titles
 
 
+@ADAPTERS
 def test_a_title_changed_in_tico_goes_out_once_and_its_echo_settles_it(world):
     w = paired(world)
     turn(w)
@@ -98,6 +108,7 @@ def test_a_title_changed_on_the_issue_comes_in_through_the_task_commands_as_the_
         assert S.actor_label(c, actor) == f"{w.flavor.label} (via sync)"
 
 
+@SPELLINGS
 def test_a_title_only_the_tracker_spells_differently_is_no_change(world):
     w = paired(world)
     w.fake.issues["ENG-7"].title = "  Fix the   login page "
@@ -154,6 +165,7 @@ def test_a_title_that_differs_from_the_start_waits_on_the_owner(world):
     assert writes(w) == [("set_title", "ENG-7", "Fix the login page")]
 
 
+@SPELLINGS
 def test_a_title_too_long_for_the_tracker_waits_and_is_never_cut_short(world):
     w = paired(world)
     long = "Fix the login page " + "x" * (w.flavor.max_title - 14)
@@ -173,6 +185,7 @@ def test_a_title_too_long_for_the_tracker_waits_and_is_never_cut_short(world):
 # ----------------------------------------------------------------------------- statuses
 
 
+@ADAPTERS
 def test_a_stage_moved_in_tico_sends_its_status_and_many_to_one_never_loops(world):
     w = paired(world, status="s-todo")  # To do maps in to Build: the sides agree, nothing goes
     turn(w)

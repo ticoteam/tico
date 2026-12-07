@@ -67,3 +67,20 @@ def test_headers_set_on_fastapis_response_are_kept():
     sub.status_code = None
     out = fast_json.answering_json(listing)(response=sub)
     assert out.headers["etag"] == '"v1"' and out.status_code == 200 and json.loads(out.body) == {"tasks": []}
+
+
+def test_a_wrapper_of_a_handler_answers_through_itself_not_the_handler_it_wraps():
+    """A handler's kept answering wrapper is its own: functools.wraps copies the attribute that keeps it."""
+    import functools
+
+    def inner():
+        return {"from": "inner"}
+
+    assert fast_json.answering_json(inner)().body == b'{"from":"inner"}'
+
+    @functools.wraps(inner)
+    def outer():
+        return {"from": "outer"}
+
+    assert fast_json.answering_json(outer)().body == b'{"from":"outer"}'
+    assert fast_json.answering_json(inner) is fast_json.answering_json(inner)

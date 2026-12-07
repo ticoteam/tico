@@ -10,7 +10,7 @@ import { directoryQuery, queryClient, type Actor } from '@/data';
 import { dispatch, installPatchers, resetPatchState } from '@/live/patch';
 import { needed } from './LastRun';
 import { fileName, fileOpen } from './model';
-import { agentsQuery, groupsQuery, type AgentFile, type AgentRow, type Group, type LastStop } from './queries';
+import { agentsQuery, groupsQuery, openTasksQuery, type AgentFile, type AgentRow, type Group, type LastStop } from './queries';
 import { TeamWho } from './TeamWho';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
@@ -45,7 +45,10 @@ const fallback = (url: string): Reply => {
 };
 
 let router: AnyRouter;
-function show(node: ReactNode, at: string) {
+async function show(node: ReactNode, at: string) {
+  // Her open tasks, read before the page draws: the page waits on them, and React holds back what shows once a wait
+  // ends for 300ms after its fallback.
+  await queryClient.prefetchQuery(openTasksQuery(ana.id));
   const root = createRootRoute({ component: () => node });
   router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: [at] }) });
   render(
@@ -102,7 +105,7 @@ describe('Files @s614', () => {
 
   it('shows no Made recently section when it has none', async () => {
     serve((url) => (url.includes('/bots/ana/files') ? { status: 200, body: { bot: '0190-ana', files: [], total: 0, has_more: false, next_cursor: null, can_manage: true } } : undefined));
-    show(<TeamWho who="ana" />, '/team/ana');
+    await show(<TeamWho who="ana" />, '/team/ana');
     await waitFor(() => expect(queryClient.getQueryData(['team', 'files', 'ana'])).toBeTruthy());
     expect(await screen.findByRole('heading', { name: 'Nothing yet' })).toBeTruthy();
     expect(screen.queryByRole('region', { name: 'Made recently' })).toBeNull();
@@ -112,7 +115,7 @@ describe('Files @s614', () => {
     const files = ['a', 'b', 'c', 'd', 'e'].map((x, i) => file({ id: `f${i}`, title: `${x}.md`, name: `${x}.md`, open: { type: 'tico', url: `/api/v2/files/f${i}` } }));
     files[4] = file({ id: 'f4', locator: 'remote_link', title: 'Brief', name: null, open: { type: 'external', url: 'https://example.com/brief' } });
     serve((url) => (url.includes('/bots/ana/files') ? { status: 200, body: { bot: '0190-ana', files, total: 5, has_more: false, next_cursor: null, can_manage: true } } : undefined));
-    show(<TeamWho who="ana" />, '/team/ana');
+    await show(<TeamWho who="ana" />, '/team/ana');
     const section = await screen.findByRole('region', { name: 'Made recently' });
     expect(section.querySelectorAll('.row')).toHaveLength(3);
     const first = within(section).getByTitle('a.md');
@@ -139,7 +142,7 @@ describe('Files @s614', () => {
       // Made recently is not counted
       return ok({ bot: '0190-ana', files: list, total: media ? null : list.length, has_more: false, next_cursor: null });
     });
-    show(<TeamWho who="ana" />, '/team/ana');
+    await show(<TeamWho who="ana" />, '/team/ana');
     const section = await screen.findByRole('region', { name: 'Made recently' });
     const tiles = within(await within(section).findByRole('list', { name: 'Pictures and videos' })).getAllByRole('button');
     expect(tiles.map((b) => [b.getAttribute('aria-label'), b.querySelector('img')?.getAttribute('src')])).toEqual([
@@ -160,7 +163,7 @@ describe('Files @s614', () => {
       const list = url.includes('q=') ? [file({ id: 'f9', title: 'note-9.md', name: 'note-9.md' })] : ['a', 'b', 'c', 'd'].map((x, i) => file({ id: `f${i}`, title: `${x}.md`, name: `${x}.md` }));
       return ok({ bot: '0190-ana', files: list, total: list.length, has_more: false, next_cursor: null });
     });
-    show(<TeamWho who="ana" />, '/team/ana');
+    await show(<TeamWho who="ana" />, '/team/ana');
     const section = await screen.findByRole('region', { name: 'Made recently' });
     fireEvent.click(within(section).getByRole('button', { name: 'Search files' }));
     fireEvent.change(within(section).getByRole('textbox', { name: 'Search files' }), { target: { value: 'notes' } });
@@ -179,7 +182,7 @@ describe('Files @s614', () => {
       const r = u.includes('/bots/ana/files') ? media : fallback(u);
       return Promise.resolve(new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } }));
     });
-    show(<TeamWho who="ana" />, '/team/ana');
+    await show(<TeamWho who="ana" />, '/team/ana');
     const section = await screen.findByRole('region', { name: 'Made recently' });
     expect(within(within(section).getByRole('list', { name: 'Pictures and videos' })).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Frame 2']);
     expect(queryClient.getQueryState(['team', 'files', 'ana'])?.status).toBe('pending');
@@ -191,7 +194,7 @@ describe('Files @s614', () => {
     serve((url) => (url.includes('/bots/ana/files') ? ok({ bot: '0190-ana', files: now, total: url.includes('media=true') ? null : now.length, has_more: false, next_cursor: null }) : undefined));
     installPatchers();
     resetPatchState();
-    show(<TeamWho who="ana" />, '/team/ana');
+    await show(<TeamWho who="ana" />, '/team/ana');
     expect(await screen.findByRole('heading', { name: 'Nothing yet' })).toBeTruthy();
     const changed = () => act(() => dispatch('tasks', [{ seq: 2, id: 't7', kind: 'files', kinds: ['files'] }]));
     now = [still];
@@ -228,7 +231,7 @@ describe('Last run @s639', () => {
 
   it('shows nothing when the last run finished', async () => {
     serve((url) => (url.includes('/api/v2/status?bot=ana') ? { status: 200, body: { bot: '0190-ana', status: { state: 'idle', last_stop: null } } } : undefined));
-    show(<TeamWho who="ana" />, '/team/ana');
+    await show(<TeamWho who="ana" />, '/team/ana');
     await waitFor(() => expect(queryClient.getQueryData(['team', 'status', 'ana'])).toBeNull());
     await screen.findByRole('heading', { name: 'Ana' });
     expect(screen.queryByText('Stopped')).toBeNull();
@@ -237,7 +240,7 @@ describe('Last run @s639', () => {
 
   it('opens what happened from the Stopped pill, and Review opens the stopped run in Settings', async () => {
     serve((url) => (url.includes('/api/v2/status?bot=ana') ? { status: 200, body: { bot: '0190-ana', status: { state: 'crashed', last_stop: stopped } } } : undefined));
-    show(<TeamWho who="ana" />, '/team/ana');
+    await show(<TeamWho who="ana" />, '/team/ana');
     fireEvent.click(await screen.findByRole('button', { name: 'Stopped' }));
     const dialog = await screen.findByRole('dialog', { name: 'Last run' });
     expect(within(dialog).getByText('Last run stopped partway.')).toBeTruthy();
@@ -251,7 +254,7 @@ describe('Last run @s639', () => {
   it('a soft stop is a grey Last run with nothing to do', async () => {
     const soft: LastStop = { kind: 'never_started', tone: 'soft', needs_person: false, action: null, text: 'Last run didn’t start in time.' };
     serve((url) => (url.includes('/api/v2/status?bot=ana') ? { status: 200, body: { bot: '0190-ana', status: { state: 'idle', last_stop: soft } } } : undefined));
-    show(<TeamWho who="ana" />, '/team/ana');
+    await show(<TeamWho who="ana" />, '/team/ana');
     fireEvent.click(await screen.findByRole('button', { name: 'Last run' }));
     const dialog = await screen.findByRole('dialog', { name: 'Last run' });
     expect(within(dialog).getByText('No. Nothing was lost.')).toBeTruthy();
@@ -261,7 +264,7 @@ describe('Last run @s639', () => {
   it('opens from the head’s More too, where a narrow page hides the pill', async () => {
     const early = { tone: 'soft', needs_person: false, reason: 'It ran out of time', text: 'Stopped early' };
     serve((url) => (url.includes('/api/v2/status') ? ok({ status: { state: 'idle', last_stop: early } }) : undefined));
-    show(<TeamWho who="ana" />, '/team/ana');
+    await show(<TeamWho who="ana" />, '/team/ana');
     expect(await screen.findByRole('button', { name: /Last run/ })).toBeTruthy();
     fireEvent.click(screen.getAllByRole('button', { name: 'More' })[0]!);
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Last run' }));
@@ -273,7 +276,7 @@ describe('Last run @s639', () => {
   it('tells someone who does not manage the agent that a manager decides, with no Review', async () => {
     queryClient.setQueryData(agentsQuery.queryKey, [{ ...roster[0]!, can_manage: false }]);
     serve((url) => (url.includes('/api/v2/status?bot=ana') ? ok({ status: { state: 'crashed', last_stop: stopped } }) : undefined));
-    show(<TeamWho who="ana" />, '/team/ana');
+    await show(<TeamWho who="ana" />, '/team/ana');
     fireEvent.click(await screen.findByRole('button', { name: 'Stopped' }));
     const dialog = await screen.findByRole('dialog', { name: 'Last run' });
     expect(within(dialog).getByText('The run ended with an error before it finished.')).toBeTruthy();
@@ -289,7 +292,7 @@ describe('Assigned to others', () => {
 
   it('shows what it asked others to do, not Nothing yet, when that is all it has', async () => {
     serve((url) => (url.includes('/bots/ana/task-tabs/tasks?tab=others') ? page(1, [task('t1', 'Book the venue')], null) : undefined));
-    show(<TeamWho who="ana" />, '/team/ana');
+    await show(<TeamWho who="ana" />, '/team/ana');
     const section = await screen.findByRole('region', { name: 'Assigned to others' });
     expect(within(section).getByText('Book the venue')).toBeTruthy();
     expect(screen.queryByText('Nothing yet')).toBeNull();
@@ -300,7 +303,7 @@ describe('Assigned to others', () => {
       if (!url.includes('/bots/ana/task-tabs/tasks?tab=others')) return undefined;
       return url.includes('before=') ? page(3, [task('t3', 'Order the chairs')], null) : page(3, [task('t1', 'Book the venue'), task('t2', 'Print the menus')], '2026-11-18|t2');
     });
-    show(<TeamWho who="ana" />, '/team/ana');
+    await show(<TeamWho who="ana" />, '/team/ana');
     const section = await screen.findByRole('region', { name: 'Assigned to others' });
     fireEvent.click(await within(section).findByRole('button', { name: '1 more' }));
     expect(await within(section).findByText('Order the chairs')).toBeTruthy();
@@ -312,7 +315,7 @@ describe('Assigned to others', () => {
 describe('Phone heads', () => {
   it('keeps an agent’s Settings on a phone', async () => {
     serve(() => undefined);
-    show(<TeamWho who="ana" />, '/team/ana');
+    await show(<TeamWho who="ana" />, '/team/ana');
     expect((await screen.findByRole('button', { name: 'Settings' })).hasAttribute('data-phone')).toBe(true);
   });
 });

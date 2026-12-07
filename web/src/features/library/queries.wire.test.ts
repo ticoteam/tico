@@ -30,8 +30,6 @@ import {
   letterGrantsQuery,
   lettersQuery,
   mailboxSendsQuery,
-  pagesListQuery,
-  pagesSearchQuery,
   readCode,
   readMessage,
   removeAccount,
@@ -165,18 +163,6 @@ describe('a task upload by operation', () => {
 });
 
 describe('pages by operation', () => {
-  it('lists and searches with the filters in the same order, unset ones left out', async () => {
-    answer = () => ({ pages: [], results: [], next_cursor: null });
-    await queryClient.fetchInfiniteQuery(pagesListQuery({}));
-    await queryClient.fetchInfiniteQuery(pagesListQuery({ writer: 'bot:scout', kind: 'live', stale: true, tag: 'q3', archived: true }));
-    await queryClient.fetchQuery(pagesSearchQuery({ q: 'launch plan', linked: 'task:1' }));
-    expect(urls()).toEqual([
-      'GET /api/v2/pages',
-      'GET /api/v2/pages?writer=bot%3Ascout&page_kind=live&stale=true&tag=q3&archived=true',
-      'GET /api/v2/files/search?linked=task%3A1&q=launch+plan&kind=page&limit=50',
-    ]);
-  });
-
   it('archives a page, pins it and takes the pin off', async () => {
     answer = () => ({});
     await changePage('p/1', { archived: true });

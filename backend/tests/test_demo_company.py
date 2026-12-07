@@ -11,7 +11,7 @@ import pytest
 import time_machine
 from fastapi.testclient import TestClient
 
-from backend import hubdb, judge, never_stuck
+from backend import hubdb, never_stuck
 from backend.modules.demo import demo, demo_seed
 from backend.modules.demo import demo_content as D
 from backend import usage_limits as U
@@ -80,11 +80,12 @@ def dialed():
 def built(tmp_path_factory, dialed):
     """Two builds of the same date, back to back, read before any app has opened either database. The machine's clock
     crosses 07:00 UTC (a usage-limit window edge) between them: the first build runs just after it, the second just
-    before. Like `tico demo` (demo.main), they build with the network blocked. The build asks no model: without this, a
-    person's message check dials the Gateway the demo saved a key for, and the answer depends on timing."""
+    before. Like `tico demo` (demo.main), they build with the network blocked, and every connection or remote name
+    lookup either build tries is recorded in `dialed`. The decision model is the server's own selection
+    (judge.server_engine), not a stand-in: a build must choose no model by itself, or a person's message check would
+    dial the Gateway the demo saved a key for."""
     with pytest.MonkeyPatch.context() as patch, demo.network_blocked() as attempts:
         tried = len(attempts)
-        patch.setattr(judge, "server_engine", lambda *args, **kwargs: None)
         real_clock_at(patch, datetime(2026, 11, 6, 7, 0, 1, tzinfo=timezone.utc))
         first = demo.build(tmp_path_factory.mktemp("company"), now=NOW)
         rows = stored(first.db_path)
@@ -92,6 +93,13 @@ def built(tmp_path_factory, dialed):
         second = demo.build(tmp_path_factory.mktemp("company-again"), now=NOW)
         dialed.extend(attempts[tried:])
         return first, rows, stored(second.db_path)
+
+
+def test_a_demo_build_dials_and_looks_up_no_remote_host(built, dialed):
+    # Tests and rehearsal scripts call demo.build directly, not through `tico demo`: an org rule check that asked the
+    # Tico Gateway stored "auth" on one build and "unavailable" on the next whenever the network blipped.
+    first, _rows, _again = built
+    assert first.db_path.exists() and dialed == [], f"the demo builds tried {dialed}"
 
 
 @pytest.fixture(scope="module")

@@ -7,13 +7,13 @@ import re
 import pytest
 
 from backend.tests.helpers.github_app import api, auth, connect, gh  # noqa: F401 - fixtures
-from backend.tests.helpers.openapi_v2 import conforms, refused, undeclared
+from backend.tests.helpers.openapi_v2 import conforms, refused, served, undeclared
 from backend.tests.helpers.repositories import catalog
 
 
 @pytest.fixture
 def call(api):  # noqa: F811 - the fixture above
-    document = api.get("/api/v2/openapi.json", headers=auth()).json()
+    document = served(api, auth())
     by_id = {op["operationId"]: op for ops in document["paths"].values() for op in ops.values()}
     sent = iter(range(1000))
 
@@ -64,7 +64,7 @@ def test_a_tick_on_a_repository_gone_since_the_list_and_one_by_a_teammate_are_re
     """A repository removed after the page listed it answers 404, and a teammate who is not an admin 403: both are
     declared, with the shared error body."""
     catalog(api, gh)
-    document = api.get("/api/v2/openapi.json", headers=auth()).json()
+    document = served(api, auth())
     gone = api.put("/api/v2/repositories/Acme/removed", json={"enabled": True}, headers=auth())
     refused(document, "updateRepository", gone, 404, "not_found")
     teammate = api.put("/api/v2/repositories/Acme/product", json={"enabled": True}, headers=auth("person-test"))

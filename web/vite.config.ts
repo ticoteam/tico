@@ -3,7 +3,7 @@ import babel from '@rolldown/plugin-babel';
 import { tanstackRouter } from '@tanstack/router-plugin/vite';
 import react, { reactCompilerPreset } from '@vitejs/plugin-react';
 import type { Plugin } from 'vite';
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
 
 const server = 'http://127.0.0.1:8765';
 // The server refuses writes from another origin; through the proxy the page's writes come from the server's own.
@@ -43,6 +43,51 @@ const preloads: Plugin = {
         : html,
   },
 };
+
+/* The .test.ts files that need a page (a window, a document, storage, an element): they run in jsdom with every
+   .test.tsx file. Every other .test.ts runs in plain node, which starts in a fraction of jsdom's time. A new .test.ts
+   that reaches for the page fails there with "document is not defined" (or window, localStorage): add it here. */
+const domTs = [
+  'src/actions/keys.test.ts',
+  'src/actions/owners.test.ts',
+  'src/actions/run.test.ts',
+  'src/actions/screen.test.ts',
+  'src/conversation/pageKit.test.ts',
+  'src/data/directory.test.ts',
+  'src/data/held.test.ts',
+  'src/data/held.trace.test.ts',
+  'src/data/modulesOff.test.ts',
+  'src/data/optimistic.test.ts',
+  'src/data/recentViews.test.ts',
+  'src/desktop/callWindow.test.ts',
+  'src/desktop/gates.test.ts',
+  'src/desktop/links.test.ts',
+  'src/features/calls/session.native.test.ts',
+  'src/features/calls/session.test.ts',
+  'src/features/calls/session.trace.test.ts',
+  'src/features/library/search.test.ts',
+  'src/features/money/ledger.test.ts',
+  'src/features/settings/signOut.test.ts',
+  'src/features/start/signOut.test.ts',
+  'src/features/support/errors.test.ts',
+  'src/features/task/changes.test.ts',
+  'src/features/tasks/listTools.test.ts',
+  'src/features/team/queries.test.ts',
+  'src/lib/fileCards.test.ts',
+  'src/lib/openOver.test.ts',
+  'src/live/frame.test.ts',
+  'src/live/notices.test.ts',
+  'src/live/patch.test.ts',
+  'src/live/stream.test.ts',
+  'src/live/stream.trace.test.ts',
+  'src/live/write.test.ts',
+  'src/motion/target.test.ts',
+  'src/prefs/prefs.test.ts',
+  'src/router.test.ts',
+  'src/search/results.test.ts',
+  'src/tico/dot/store.test.ts',
+  'src/tico/queries.test.ts',
+];
 
 export default defineConfig(({ command }) => ({
   /* The app is at / (backend/web_routes.py); its built files stay under /next/, apart from the server's own /assets/.
@@ -91,10 +136,14 @@ export default defineConfig(({ command }) => ({
     },
   },
   test: {
-    environment: 'jsdom',
-    include: ['src/**/*.test.{ts,tsx}'],
-    setupFiles: ['./src/test/setup.ts'],
     pool: 'threads',
+    /* One worker per process: CI already splits the suite across six runners (~44 files each), and under pool: 'threads'
+       even two workers contend on the single main Vite/Babel transform server and shared V8 GC, stalling lazy-route
+       findBy* reads past setup.ts's 4s timeout (observed in money.test.tsx on run 47729330269). */
     maxWorkers: 1,
+    projects: [
+      { extends: true, test: { name: 'dom', environment: 'jsdom', include: ['src/**/*.test.tsx', ...domTs], setupFiles: ['./src/test/setup.ts'] } },
+      { extends: true, test: { name: 'node', environment: 'node', include: ['src/**/*.test.ts'], exclude: [...configDefaults.exclude, ...domTs] } },
+    ],
   },
 }));

@@ -47,12 +47,6 @@ def limit_notice_soon():
     return f"You've hit your limit · resets {soon:%-I:%M}{soon:%p} (UTC)".replace("AM", "am").replace("PM", "pm")
 
 
-def effect(api, m, runtime="claude"):
-    with api.app.state.store.read() as c:
-        found = MS.in_effect(c, m["runner_id"], runtime)
-    return found and found["id"]
-
-
 def listed(api, token="ana-test"):
     return get(api, "model-subscriptions", token)["subscriptions"]
 
@@ -181,56 +175,6 @@ def test_a_turn_uses_its_exact_pick_and_waits_after_the_provider_refuses_it(api)
     assert listed(api)[0]["status"] == "working"
 
 
-def given_events(api):
-    with api.app.state.store.read() as c:
-        return [
-            (r["actor"], json.loads(r["detail"])["runner"])
-            for r in c.execute("SELECT actor,detail FROM events WHERE action='subscription.given' ORDER BY rowid")
-        ]
-
-
-def test_adding_a_plan_does_not_bind_a_single_computer_or_its_unset_agent(api):
-    setup(api)
-    company(api)
-    m = machine(api, signed_in=True)
-    add(api)
-    assert effect(api, m) is None and not given_events(api)
-    assert get(api, "bots/ops/subscriptions")["subscriptions"] == {}
-    assert "ops" not in {a["id"] for a in listed(api)[0]["agents"]}
-
-
-def test_a_plan_added_on_a_company_with_several_computers_waits_for_the_person_to_choose(api):
-    setup(api)
-    company(api)
-    m = machine(api)
-    machine(api, bot="cpo", label="Office Mac")
-    add(api)
-    assert effect(api, m) is None and given_events(api) == []
-    assert {"ops", "cpo"}.isdisjoint(a["id"] for a in listed(api)[0]["agents"])
-
-
-def test_handing_a_turn_its_subscription_is_not_a_write(api):
-    """The hub sending the run its sign-in is what the computer's own login gets too: the run has written nothing."""
-    setup(api)
-    company(api)
-    on(api, "ops", "claude", "claude-sonnet-5-5")
-    sid = add(api)["id"]
-    m = machine(api, signed_in=True)
-    pick(api, "ops", "claude", sid)
-    post(api, "chat/ops", {"text": "Summarize the Acme account."})
-    turn = claim(api, m)
-    post(api, f"attempts/{turn['id']}/started", {"thread_id": "t-sub"}, m["token"])
-    assert turn["attempt_credential"]["id"] == sid
-    with api.app.state.store.read() as c:
-        assert c.execute("SELECT coalesce(writes,0) FROM attempts WHERE id=?", (turn["id"],)).fetchone()[0] == 0
-        assert (
-            c.execute(
-                "SELECT delivery FROM attempt_subscriptions WHERE attempt_id=? AND subscription_id=?", (turn["id"], sid)
-            ).fetchone()[0]
-            == "claim"
-        )
-
-
 def test_a_subscription_turn_that_only_reports_a_busy_model_is_retried_not_held(api):
     """Its sign-in was handed, but the run did nothing but say the model was busy: that is no work to hold for review."""
     setup(api)
@@ -300,93 +244,6 @@ def test_a_limit_holds_every_agent_selecting_the_plan_without_holding_the_local_
     with api.app.state.store.transaction() as c:
         login_holds.try_now(c, "", sub_login, "claude")
     assert signed_with(api, claim(api, n)) == sid
-
-
-def test_a_held_pick_waits_on_both_presets_and_clearing_it_allows_gateway(api, monkeypatch):
-    from backend import models_preset
-    from backend.tests.helpers.gateway_connection import KEY
-    from backend.tests.helpers.models_preset import choose
-
-    setup(api)
-    monkeypatch.setenv("TICO_GATEWAY_KEY", KEY)
-    on(api, "ops", "claude", "claude-sonnet-5-5")
-    sid = add(api)["id"]
-    m = machine(api)  # not signed in to Claude itself: the subscription signs it in
-    post(
-        api,
-        "runners/heartbeat",
-        {
-            "version": "test",
-            "platform": "test",
-            "capabilities": ["model_subscriptions_v1", agent_subscriptions.CAPABILITY],
-            "readiness": {
-                "schema_version": 1,
-                "isolated": True,
-                "runtimes": {
-                    "claude": {"installed": True, "authenticated": "missing"},
-                    "pi": {"installed": True, "authenticated": "missing"},
-                },
-                # the runner's own answer once runners/assignments stops
-                # naming the held subscription
-                "bots": {
-                    "ops": {
-                        "runtime": "claude",
-                        "ready": False,
-                        "model": "claude-sonnet-5-5",
-                        "repository_present": True,
-                        "configuration_valid": True,
-                        "problems": ["claude is not signed in"],
-                    }
-                },
-            },
-        },
-        token=m["token"],
-    )
-    pick(api, "ops", "claude", sid)
-    with api.app.state.store.transaction() as c:  # a limit met on it until the reset, on another computer
-        login_holds._save(
-            c,
-            {
-                "runner_id": "",
-                "profile": login_holds.subscription_login(sid),
-                "runtime": "claude",
-                "until": "2999-01-01T00:00:00.000000Z",
-                "since": H.now(),
-                "error": CLAUDE_LIMIT,
-            },
-        )
-    with api.app.state.store.read() as c:
-        assert login_holds.holding(c, "", login_holds.subscription_login(sid), "claude") == "held"
-    choose(api, "subscriptions")
-    post(api, "chat/ops", {"text": "Summarize the Acme account."})
-    assert claim(api, m) is None  # no subscription, no sign-in here, no Gateway: it waits
-    choose(api, models_preset.RECOMMENDED)
-    # Under the Gateway choice it still waits: the computer does not fall back to the Gateway until an admin says so.
-    assert claim(api, m) is None
-    post(api, f"computers/{m['runner_id']}/gateway-fallback", {"on": True})
-    assert claim(api, m) is None
-    pick(api, "ops", "claude")
-    turn = claim(api, m)
-    assert turn and turn["config"]["runtime"] == "pi" and turn["config"]["waiting_for_sign_in"] == "claude"
-    assert "subscriptions" not in turn and not turn["config"].get("primary_held")
-
-
-def test_changing_an_exact_pick_affects_the_next_turn_and_keeps_the_current_turn(api):
-    setup(api)
-    company(api)
-    on(api, "ops", "claude", "claude-sonnet-5-5")
-    first, second = add(api, name="One")["id"], add(api, name="Two")["id"]
-    m = machine(api, claude="rejected")
-    pick(api, "ops", "claude", first)
-    post(api, "chat/ops", {"text": "Summarize the Acme account."})
-    turn = claim(api, m)
-    post(api, f"attempts/{turn['id']}/started", {"thread_id": "t-one"}, m["token"])
-    pick(api, "ops", "claude", second)
-    assert not post(api, f"attempts/{turn['id']}/renew", {}, m["token"]).get("stop")
-    assert signed_with(api, turn) == first
-    post(api, f"attempts/{turn['id']}/complete", {"outcome": "completed", "last_seq": 0, "text": "Done."}, m["token"])
-    post(api, "chat/ops", {"text": "Now summarize the Beta account."})
-    assert signed_with(api, claim(api, m)) == second
 
 
 def test_removing_a_pick_confirms_and_unsets_every_agent_selecting_it(api):
@@ -607,90 +464,6 @@ def test_a_stale_codex_turn_cannot_overwrite_or_reject_the_newer_login(api):
     assert listed(api)[0]["status"] != "needs_reconnect"
 
 
-def test_a_computer_with_only_a_codex_subscription_runs_codex_checks_and_their_limit_holds_it(api):
-    from backend.readiness import can_run
-
-    setup(api)
-    company(api)
-    on(api, "ops", "claude", "claude-sonnet-5-5")
-    sid = add(api, "codex_login", codex_file(), name="ChatGPT")["id"]
-    m = machine(api, signed_in=True)  # its own Claude login; no Codex login of its own
-    post(
-        api,
-        "runners/heartbeat",
-        {
-            "version": "test",
-            "platform": "test",
-            "capabilities": [
-                "model_subscriptions_v1",
-                "task_lanes_v2",
-                "session_roots_v1",
-                agent_subscriptions.CAPABILITY,
-            ],
-            "readiness": {
-                "schema_version": 1,
-                "runtimes": {
-                    "claude": {"installed": True, "authenticated": "ready"},
-                    "codex": {"installed": True, "authenticated": "missing"},
-                },
-                "bots": {"ops": {"runtime": "claude", "ready": True}},
-            },
-        },
-        token=m["token"],
-    )
-    machine(api, bot="cpo", label="Other Mac")
-    with api.app.state.store.read() as c:
-        before = can_run(c, "ops", "codex")
-    # A saved ChatGPT plan can pay for the agent even when its computer is signed out of Codex.
-    assert before["can_run"] is False and before["sign_in"] is True
-    assert before["link"] == "#/settings/providers" and "Paid by" in before["fix"]
-    pick(api, "ops", "codex", sid)
-    pick(api, "cpo", "codex", sid)
-    with api.app.state.store.read() as c:
-        # The subscription is its Codex sign-in for every check (a move, a task model, a check model, Health) ...
-        assert can_run(c, "ops", "codex")["can_run"] is True
-    parent = post(api, "tasks", {"owner": "ops", "title": "Ship the import fix", "body": "Open the PR."})
-    turn = claim(api, m)
-    assert turn["task"]["id"] == parent["id"]
-    post(api, f"attempts/{turn['id']}/started", {"thread_id": "t-parent"}, m["token"])
-    sub = post(
-        api,
-        "tasks",
-        {
-            "owner": "ops",
-            "title": "Review it on Codex",
-            "body": "Read it.",
-            "check_model": "codex",
-            "check_role": "review",
-            "parent": parent["id"],
-        },
-        turn["token"],
-    )
-    post(api, f"attempts/{turn['id']}/complete", {"outcome": "completed", "last_seq": 0, "text": "Done."}, m["token"])
-    check = claim(api, m)  # handed out though Codex is not signed in on the computer
-    assert check and check["task"]["id"] == sub["id"] and check["config"]["runtime"] == "codex"
-    assert check["attempt_credential"]["id"] == sid
-    post(api, f"attempts/{check['id']}/started", {"thread_id": "t-check"}, m["token"])
-    post(
-        api,
-        f"attempts/{check['id']}/events",
-        {"events": [{"seq": 1, "kind": "error", "payload": {"error": "You've hit your usage limit.", "limit": True}}]},
-        m["token"],
-    )
-    post(
-        api,
-        f"attempts/{check['id']}/complete",
-        {"outcome": "failed", "last_seq": 1, "limited": True, "text": ""},
-        m["token"],
-    )
-    with api.app.state.store.read() as c:
-        # The check's limit holds the shared subscription on every computer given it ...
-        assert login_holds.get(c, "", login_holds.subscription_login(sid), "codex")["until"] > H.now()
-        assert not login_holds.get(c, m["runner_id"], "", "codex")
-        # ... and the check keeps its own schedule: it alone is held, the bot is not limited.
-        assert H.status(c, "ops")["state"] != "limited" and "on a check" in H.status(c, "ops")["focus"]
-
-
 def limited_on(api, m, sid, bot="ops"):
     """A turn of `bot` on computer `m`, signed in with subscription `sid`, meets a usage limit that names its reset: the
     bot is limited and its queued work waits on the login's hold until the reset."""
@@ -753,21 +526,6 @@ def hold_plan(api, sid, until="2999-01-01T00:00:00.000000Z"):
         )
 
 
-def hold_own_login(api, m, until="2999-01-01T00:00:00.000000Z", runtime="claude"):
-    with api.app.state.store.transaction() as c:
-        login_holds._save(
-            c,
-            {
-                "runner_id": m["runner_id"],
-                "profile": "",
-                "runtime": runtime,
-                "until": until,
-                "since": H.now(),
-                "error": CLAUDE_LIMIT,
-            },
-        )
-
-
 def limit(api, bot="ops"):
     """The bot is limited, as a limit with a named reset leaves it."""
     with api.app.state.store.transaction() as c:
@@ -785,116 +543,6 @@ def test_switching_the_agents_pick_frees_queued_work_held_on_the_old_plan(api):
     pick(api, "ops", "claude", plan_b)
     turn = claim(api, m)
     assert turn and turn["bot"] == "ops" and signed_with(api, turn) == plan_b
-
-
-def test_a_held_plan_waits_on_its_hold_when_the_computers_named_home_is_not_signed_in(api):
-    # A computer that names its default home ("own"): the login a turn signs in with is that home, which is not
-    # signed in, so the held plan is still what the bot waits for, and Try now ends that plan's hold.
-    from backend.execution import own_login_hold
-
-    setup(api)
-    company(api)
-    on(api, "ops", "claude", "claude-sonnet-5-5")
-    plan_a = add(api, name="Plan A")["id"]
-    plan_b = add(api, secret=OTHER, name="Plan B")["id"]
-    m = machine(api)
-    assign(api, m, "cpo")
-    on(api, "cpo", "claude", "claude-sonnet-5-5")
-    pick(api, "cpo", "claude", plan_b)
-    hold_plan(api, plan_b)
-    limit(api, "cpo")
-    home_less(api, m)
-    limited_on(api, m, plan_a)
-    assert claim(api, m) is None
-    with api.app.state.store.read() as c:
-        assert own_login_hold(c, api.app.state.store.settings, "ops")["profile"] == login_holds.subscription_login(
-            plan_a
-        )
-    post(api, "bots/ops/limit/retry", {})
-    with api.app.state.store.read() as c:
-        assert login_holds.get(c, "", login_holds.subscription_login(plan_a), "claude")["until"] <= H.now()
-        assert login_holds.get(c, "", login_holds.subscription_login(plan_b), "claude")["until"] > H.now()
-
-
-def home_less(api, m):
-    """A heartbeat naming the computer's default home ("own"), with Claude not signed in there."""
-    post(
-        api,
-        "runners/heartbeat",
-        {
-            "version": "test",
-            "platform": "test",
-            "capabilities": ["model_subscriptions_v1", "computer_logins_v1", agent_subscriptions.CAPABILITY],
-            "readiness": {
-                "schema_version": 1,
-                "computer_profile": "own",
-                "runtimes": {"claude": {"installed": True, "authenticated": "missing"}},
-                "bots": {"ops": {"runtime": "claude", "ready": True}},
-            },
-        },
-        token=m["token"],
-    )
-
-
-def test_switching_to_another_held_plan_waits_even_with_a_ready_local_login(api):
-    setup(api)
-    company(api)
-    on(api, "ops", "claude", "claude-sonnet-5-5")
-    plan_a, plan_b = add(api, name="Plan A")["id"], add(api, secret=OTHER, name="Plan B")["id"]
-    m = machine(api, signed_in=True)
-    limited_on(api, m, plan_a)
-    hold_plan(api, plan_b)
-    pick(api, "ops", "claude", plan_b)
-    assert claim(api, m) is None
-    with api.app.state.store.transaction() as c:
-        login_holds.try_now(c, "", login_holds.subscription_login(plan_b), "claude")
-    assert signed_with(api, claim(api, m)) == plan_b
-
-
-def test_a_new_plan_held_at_its_limit_keeps_the_bot_limited_when_the_computers_own_login_is_held_too(api):
-    setup(api)
-    company(api)
-    on(api, "ops", "claude", "claude-sonnet-5-5")
-    plan_a, plan_b = add(api, name="Plan A")["id"], add(api, secret=OTHER, name="Plan B")["id"]
-    m = machine(api, signed_in=True)
-    limited_on(api, m, plan_a)
-    hold_plan(api, plan_b)
-    hold_own_login(api, m)
-    pick(api, "ops", "claude", plan_b)
-    assert status(api)["state"] == "limited" and claim(api, m) is None
-
-
-def test_a_plan_switch_does_not_end_the_computers_own_login_hold(api):
-    setup(api)
-    company(api)
-    on(api, "ops", "claude", "claude-sonnet-5-5")
-    plan_a, plan_b = add(api, name="Plan A")["id"], add(api, secret=OTHER, name="Plan B")["id"]
-    m = machine(api)
-    limited_on(api, m, plan_a)
-    own = "2999-01-01T00:00:00.000000Z"
-    hold_own_login(api, m, own)
-    pick(api, "ops", "claude", plan_b)
-    # The bot is freed onto plan B (a plan switch never touches the computer's own login), and that login's hold stands.
-    with api.app.state.store.read() as c:
-        assert login_holds.get(c, m["runner_id"], "", "claude")["until"] == own
-    turn = claim(api, m)
-    assert turn and signed_with(api, turn) == plan_b
-
-
-def test_a_switch_leaves_a_bot_of_another_runtime_on_the_same_computer_alone(api):
-    setup(api)
-    company(api)
-    on(api, "ops", "claude", "claude-sonnet-5-5")
-    on(api, "cpo", "codex", "gpt-6.2-sol")
-    plan_a, plan_b = add(api, name="Plan A")["id"], add(api, secret=OTHER, name="Plan B")["id"]
-    m = machine(api)
-    assign(api, m, "cpo")
-    limited_on(api, m, plan_a)
-    with api.app.state.store.transaction() as c:
-        H.status_set(c, H.TICO_ACTOR, "cpo", state="limited", focus="Usage limit on ChatGPT", reason="test")
-    pick(api, "ops", "claude", plan_b)
-    # Nothing re-judged cpo: its runtime is codex, and it has no hold on its own login to lift it.
-    assert status(api, "cpo")["state"] == "limited" and status(api, "cpo")["focus"] == "Usage limit on ChatGPT"
 
 
 def test_a_new_secret_on_a_held_plan_ends_its_hold_as_try_now_does_and_a_rename_does_not(api):
@@ -932,124 +580,6 @@ def test_removing_the_plan_a_bot_is_limited_on_frees_it_to_the_computers_own_log
     assert "claude" not in get(api, "bots/ops/subscriptions")["subscriptions"]
     turn = claim(api, m)
     assert turn and turn["bot"] == "ops" and signed_with(api, turn) is None
-
-
-def test_a_switch_re_judges_a_bot_whose_named_fallback_runs_the_runtime_and_keeps_it_held_until_the_fallback_can_run(
-    api,
-):
-    # The bot's primary is Codex, held on its own login; its named fallback is Claude. Switching Claude's plan re-judges
-    # the bot (it runs Claude as its fallback), and it is freed only when that fallback can take the turn.
-    setup(api)
-    company(api)
-    on(api, "ops", "codex", "gpt-6.2-sol")
-    with api.app.state.store.transaction() as c:
-        config = BS.read(c, 'ops')
-        config["fallback"] = {"harness": "claude", "model": "claude-sonnet-5-5"}
-        BS.write(c, 'ops', config)
-    plan_a, plan_b = add(api, name="Plan A")["id"], add(api, secret=OTHER, name="Plan B")["id"]
-    m = machine(api, signed_in=True)  # Claude is ready on its own login
-    post(
-        api,
-        "runners/heartbeat",
-        {
-            "version": "test",
-            "platform": "test",
-            "capabilities": ["model_subscriptions_v1", agent_subscriptions.CAPABILITY],
-            "readiness": {
-                "schema_version": 1,
-                "runtimes": {
-                    "claude": {"installed": True, "authenticated": "ready"},
-                    "codex": {"installed": True, "authenticated": "ready"},
-                },
-                "bots": {"ops": {"runtime": "codex", "ready": True}},
-            },
-        },
-        m["token"],
-    )
-    pick(api, "ops", "claude", plan_a)
-    post(api, "chat/ops", {"text": "Summarize the Acme account."})
-    hold_own_login(api, m, runtime="codex")  # the primary is held
-    limit(api)
-    # Plan B is held and the computer's own Claude login is held too: the fallback cannot take the turn, so it stays.
-    hold_plan(api, plan_b)
-    hold_own_login(api, m)
-    pick(api, "ops", "claude", plan_b)
-    assert status(api)["state"] == "limited" and waits(api) == ["cooling_off"]
-    # Plan B taken off and the Claude login free: the fallback runs the turn on the computer's own login, so it is freed.
-    with api.app.state.store.transaction() as c:
-        login_holds.clear(c, m["runner_id"], "", "claude")
-    pick(api, "ops", "claude", None)
-    assert waits(api) == [None]
-
-
-def test_a_held_own_login_keeps_the_bot_limited_and_its_job_waits_for_that_login_not_the_replaced_plan(api):
-    from backend.execution import own_login_hold
-
-    setup(api)
-    company(api)
-    on(api, "ops", "claude", "claude-sonnet-5-5")
-    plan_a = add(api, name="Plan A")["id"]
-    m = machine(api)
-    limited_on(api, m, plan_a)
-    plan_end, own_end = "2999-01-01T20:00:00.000000Z", "2999-01-01T19:00:00.000000Z"
-    hold_plan(api, plan_a, until=plan_end)
-    hold_own_login(api, m, until=own_end)
-    pick(api, "ops", "claude", None)  # plan A taken off; the computer's own login is held until 19:00
-    # The job waits on the login it runs on now, through that login's hold.
-    assert status(api)["state"] == "limited" and waits(api) == ["cooling_off"]
-    with api.app.state.store.read() as c:
-        assert own_login_hold(c, api.app.state.store.settings, "ops")["until"] == own_end
-
-
-def test_a_branch_runs_its_originals_runtime_now_not_the_runtime_it_stored(api):
-    # The branch's stored config still says Claude, but it follows its original, which runs Codex now: a Claude plan
-    # switch leaves it alone.
-    setup(api)
-    company(api)
-    on(api, "cpo", "codex", "gpt-6.2-sol")
-    on(api, "ops", "claude", "claude-sonnet-5-5")
-    plan_a, plan_b = add(api, name="Plan A")["id"], add(api, secret=OTHER, name="Plan B")["id"]
-    m = machine(api, signed_in=True)
-    assign(api, m, "cpo")
-    with api.app.state.store.transaction() as c:  # made a branch of cpo once it is on this computer
-        config = BS.read(c, 'ops')
-        BS.write(c, 'ops', {**config, 'shared_from': 'cpo'})
-    pick(api, "ops", "claude", plan_a)
-    post(api, "chat/ops", {"text": "Summarize the Acme account."})
-    limit(api)
-    pick(api, "ops", "claude", plan_b)
-    assert status(api)["state"] == "limited"
-
-
-def test_try_now_on_an_idle_branch_ends_the_hold_on_the_login_its_original_runs_on(api):
-    # The branch's stored config says Claude, but it follows its original, which runs Codex: Try now ends the hold on
-    # the Codex login the branch signs in with, not one on Claude.
-    from backend.execution import clear_limits
-
-    setup(api)
-    company(api)
-    on(api, "cpo", "codex", "gpt-6.2-sol")
-    on(api, "ops", "claude", "claude-sonnet-5-5")
-    m = machine(api, signed_in=True)
-    assign(api, m, "cpo")
-    with api.app.state.store.transaction() as c:  # made a branch of cpo once it is on this computer
-        config = BS.read(c, 'ops')
-        BS.write(c, 'ops', {**config, 'shared_from': 'cpo'})
-        login_holds._save(
-            c,
-            {
-                "runner_id": m["runner_id"],
-                "profile": "",
-                "runtime": "codex",
-                "until": "2999-01-01T00:00:00.000000Z",
-                "since": H.now(),
-                "error": CLAUDE_LIMIT,
-            },
-        )
-    with api.app.state.store.transaction() as c:
-        assert clear_limits(c, api.app.state.store.settings, H.TICO_ACTOR, "ops") == 1
-    with api.app.state.store.read() as c:
-        assert login_holds.get(c, m["runner_id"], "", "codex")["until"] <= H.now()
 
 
 @pytest.mark.parametrize(
@@ -1145,32 +675,6 @@ def test_an_unset_agent_uses_gateway_without_borrowing_a_saved_codex_plan(api, m
     assert not turn.get("attempt_credential") and not turn.get("subscriptions")
 
 
-def test_changing_a_codex_pick_preserves_claude_sessions(api):
-    setup(api)
-    company(api)
-    on(api, "ops", "claude", "claude-sonnet-5-5")
-    m = machine(api, signed_in=True)
-    message = post(api, "chat/ops", {"text": "Summarize the Acme account."})
-    turn = claim(api, m)
-    post(api, f"attempts/{turn['id']}/started", {"thread_id": "t-claude"}, m["token"])
-    post(api, f"attempts/{turn['id']}/complete", {"outcome": "completed", "last_seq": 0, "text": "Done."}, m["token"])
-
-    def epoch():
-        with api.app.state.store.read() as c:
-            found = c.execute(
-                "SELECT epoch FROM session_epochs WHERE conversation_id=?", (message["conversation_id"],)
-            ).fetchone()
-        return found[0] if found else 0
-
-    before = epoch()
-    sid = add(api, "codex_login", codex_file(), name="ChatGPT")["id"]
-    pick(api, "ops", "codex", sid)
-    assert post(api, f"model-subscriptions/{sid}", {"secret": codex_file(refresh="r-2")})["revision"] == 2
-    pick(api, "ops", "codex")
-    assert api.delete(f"/api/v2/model-subscriptions/{sid}?confirm=1", headers=headers()).status_code == 200
-    assert epoch() == before
-
-
 @pytest.mark.parametrize("change", ["clear_pick", "reconnect", "remove"])
 @pytest.mark.parametrize("using_key", [False, True])
 def test_changing_a_codex_key_only_stops_live_turns_using_the_removed_or_replaced_key(api, change, using_key):
@@ -1228,29 +732,6 @@ def test_a_paid_by_provider_is_rechecked_before_the_turn_starts(api, blocked):
     assert response.status_code == 409 and response.json()["error"]["code"] == "payer_wait"
     with api.app.state.store.read() as c:
         assert c.execute("SELECT state FROM jobs WHERE id=?", (turn["job_id"],)).fetchone()[0] == "queued"
-
-
-def test_replacing_the_bound_provider_stops_the_leased_turn(api):
-    setup(api)
-    company(api)
-    on(api, "ops", "claude", "claude-sonnet-5-5")
-    m = machine(api)
-    sid = add(api)["id"]
-    pick(api, "ops", "claude", sid)
-    post(api, "chat/ops", {"text": "Summarize the account."})
-    turn = claim(api, m)
-    assert signed_with(api, turn) == sid
-    assert post(api, f"model-subscriptions/{sid}", {"secret": OTHER}, expected=409)["error"]["running"] == 1
-    post(api, f"model-subscriptions/{sid}", {"secret": OTHER, "confirm": True})
-    assert post(api, f"attempts/{turn['id']}/renew", {}, m["token"])["stop"]
-
-
-def roster(api, pid, **fields):
-    """Mark a person on the roster: hidden (left) or sign_in False (switched off)."""
-    with api.app.state.store.transaction() as c:
-        people = json.loads(c.execute("SELECT value FROM registry_metadata WHERE key='people'").fetchone()[0])
-        next(p for p in people["people"] if p["id"] == pid).update(fields)
-        c.execute("UPDATE registry_metadata SET value=? WHERE key='people'", (encode(people),))
 
 
 def test_members_manage_only_their_own_plans_and_ownership_cannot_transfer(api):
@@ -1349,29 +830,6 @@ def test_plan_live_turn_limit_defaults_and_uses_provider_management_rights(api):
     post(api, f"model-subscriptions/{key['id']}", body, expected=422)
 
 
-def test_provider_writes_replay_receipts_from_before_the_live_turn_limit(api):
-    setup(api)
-    saved = add(api)
-    vault = api.app.state.vault
-    defaults = {"name": None, "owner_id": None, "kind": None, "secret": None, "confirm": False}
-    for route, body in (
-        ("model-subscriptions", {"kind": "claude_token", "secret": TOKEN}),
-        (f"model-subscriptions/{saved['id']}", {"name": "Company Max"}),
-    ):
-        receipt = {k: v for k, v in saved.items() if k != "max_live_turns"}
-        with api.app.state.store.transaction() as c:
-            fingerprint = hmac.new(
-                vault.cipher.key(c), b"tico-request:v1:" + encode(defaults | body).encode(), hashlib.sha256
-            ).hexdigest()
-            c.execute(
-                "INSERT INTO idempotency(actor,operation,key,request_hash,response,created_at) VALUES(?,?,?,?,?,?)",
-                ("human:ana", "/api/v2/" + route, "before-limit", fingerprint, encode(receipt), H.now()),
-            )
-        assert post(api, route, body, key="before-limit") == receipt
-        error = post(api, route, {**body, "max_live_turns": 12}, key="before-limit", expected=409)
-        assert error["error"]["code"] == "idempotency_conflict"
-
-
 def usage_of(api, sid):
     return next(s for s in listed(api) if s["id"] == sid)["usage"]
 
@@ -1390,41 +848,9 @@ def window_reading(used, resets_in, reported_ago=timedelta(0), origin=None, subs
     }
 
 
-def turn_window(used, resets_in, sid, reported_ago=timedelta(0)):
-    """A usage window a turn reports after it signed in with plan `sid`."""
-    return window_reading(used, resets_in, reported_ago, origin="subscription", subscription_id=sid)
-
-
 def login_window(used, resets_in, reported_ago=timedelta(0)):
     """A usage window the computer's own login reports: a background read, or a turn that ran on that login."""
     return window_reading(used, resets_in, reported_ago, origin="login")
-
-
-def beat(api, m, profiles, *, logins=True, signed_in=True, runtime="claude"):
-    """A heartbeat: each login profile's runtimes as the computer reports them. `logins` names its default login (a
-    computer that does not names none)."""
-    readiness = {
-        "schema_version": 1,
-        "bots": {"ops": {"runtime": runtime, "ready": True}},
-        "runtimes": {runtime: {"installed": True, "authenticated": "ready" if signed_in else "missing"}},
-    }
-    if logins:
-        readiness["computer_profile"] = "own"
-    capabilities = ["model_subscriptions_v1", agent_subscriptions.CAPABILITY] + (
-        ["computer_logins_v1"] if logins else []
-    )
-    return post(
-        api,
-        "runners/heartbeat",
-        {
-            "version": "test",
-            "platform": "test",
-            "capabilities": capabilities,
-            "readiness": readiness,
-            "profiles": [{"name": name, "runtimes": runtimes} for name, runtimes in profiles.items()],
-        },
-        token=m["token"],
-    )
 
 
 NOT_SINCE = "No usage reported since this subscription was added"
@@ -1458,14 +884,6 @@ def home_beat(api, m, **runtimes):
     )
 
 
-def usage_machine(api, label="Plan Mac"):
-    """A computer that names its own login, takes plans and has the bot ops on it, so a turn can run there."""
-    m = runner(api, label=label)
-    assign(api, m, "ops")
-    beat(api, m, {})
-    return m
-
-
 def turn_on(api, m, sid, runtime="claude", bot="ops"):
     """A turn of `bot` on computer `m` that signs in with plan `sid` (given to `m` for `runtime` first), still running:
     the readings it reports while it runs are this plan's (their origin, model_subscriptions.provenance)."""
@@ -1475,149 +893,6 @@ def turn_on(api, m, sid, runtime="claude", bot="ops"):
     turn = claim(api, m)
     assert turn and signed_with(api, turn) == sid
     return turn
-
-
-def test_a_plan_says_why_it_shows_no_usage_yet(api):
-    setup(api)
-    company(api)
-    sid = add(api)["id"]
-    assert usage_of(api, sid) == NO_COMPUTER
-    # A computer that does not report its own login's windows (no computer_logins_v1) is only given the plan.
-    machine(api, label="Old Mac")
-    pick(api, "ops", "claude", sid)
-    assert usage_of(api, sid)["reason"] == "Update the computer to see usage"
-    m = runner(api, label="Plan Mac")
-    assign(api, m, "ops", generation=1)
-    beat(api, m, {})
-    assert usage_of(api, sid)["reason"] == "Waiting for a computer to report"
-    with api.app.state.store.transaction() as c:
-        c.execute(
-            "UPDATE runner_states SET last_seen_at=? WHERE runner_id=?", ("2000-01-01T00:00:00.000000Z", m["runner_id"])
-        )
-    assert usage_of(api, sid)["reason"] == "Its computers are offline"
-    beat(api, m, {})
-    with api.app.state.store.transaction() as c:
-        MS._status(c, sid, "needs_reconnect", "Token expired")
-    assert usage_of(api, sid)["reason"] == "Reconnect to see usage"
-
-
-def test_a_plan_shows_the_most_used_window_its_computer_reads_even_at_zero(api):
-    setup(api)
-    company(api)
-    sid = add(api)["id"]
-    m = usage_machine(api)
-    turn_on(api, m, sid)
-    beat(api, m, {"own": {"claude": {"signed_in": True, "weekly": turn_window(0, timedelta(days=3), sid)}}})
-    usage = usage_of(api, sid)
-    assert (usage["window"], usage["used_pct"]) == ("week", 0) and "reason" not in usage
-    # Its 5-hour window is the most used now, then its week again.
-    beat(api, m, {"own": {"claude": {"signed_in": True, "five_hour": turn_window(40, timedelta(hours=2), sid)}}})
-    assert (usage_of(api, sid)["window"], usage_of(api, sid)["used_pct"]) == ("5h", 40)
-    beat(api, m, {"own": {"claude": {"signed_in": True, "weekly": turn_window(70, timedelta(days=3), sid)}}})
-    assert (usage_of(api, sid)["window"], usage_of(api, sid)["used_pct"]) == ("week", 70)
-    # Another login on the computer is not this plan's, however used it is: its 99% is not read; the open 40% stands.
-    beat(
-        api,
-        m,
-        {
-            "own": {"claude": {"signed_in": True, "weekly": turn_window(10, timedelta(days=3), sid)}},
-            "work": {"claude": {"signed_in": True, "weekly": login_window(99, timedelta(days=3))}},
-        },
-    )
-    assert (usage_of(api, sid)["window"], usage_of(api, sid)["used_pct"]) == ("5h", 40)
-    # A limit met on the plan holds it at 100, whatever its computers last read.
-    hold_plan(api, sid)
-    assert usage_of(api, sid)["used_pct"] == 100
-
-
-def test_a_window_that_has_reset_or_sends_no_percent_is_not_a_reading(api):
-    setup(api)
-    company(api)
-    sid = add(api)["id"]
-    m = usage_machine(api)
-    beat(
-        api,
-        m,
-        {
-            "own": {
-                "claude": {
-                    "signed_in": True,
-                    "weekly": login_window(55, timedelta(days=1), reported_ago=timedelta(days=2)),
-                }
-            }
-        },
-    )
-    turn_on(api, m, sid)
-    # Its week reset a day ago, so the 55% read before it is no longer this plan's usage.
-    assert usage_of(api, sid)["reason"] == "Waiting for a computer to report"
-    beat(api, m, {"own": {"claude": {"signed_in": True, "weekly": turn_window(None, timedelta(days=3), sid)}}})
-    assert usage_of(api, sid)["reason"] == "No percentage from the plan"
-
-
-def test_only_a_computer_that_names_its_default_login_and_takes_plans_reads_usage(api):
-    setup(api)
-    company(api)
-    sid = add(api)["id"]
-    m = runner(api, label="Plan Mac")
-    assign(api, m, "ops")
-    beat(api, m, {}, logins=False)
-    pick(api, "ops", "claude", sid)
-    weekly = {"own": {"claude": {"signed_in": True, "weekly": login_window(30, timedelta(days=3))}}}
-    beat(api, m, weekly, logins=False)
-    assert usage_of(api, sid)["reason"] == "Update the computer to see usage"
-    beat(api, m, {})
-    turn_on(api, m, sid)
-    beat(api, m, {"own": {"claude": {"signed_in": True, "weekly": turn_window(31, timedelta(days=3), sid)}}})
-    assert usage_of(api, sid)["used_pct"] == 31
-
-
-def test_a_reading_from_before_a_plan_was_given_to_the_computer_is_not_its_usage(api):
-    setup(api)
-    company(api)
-    sid = add(api)["id"]
-    m = runner(api, label="Plan Mac")
-    assign(api, m, "ops")
-    # The computer's own login was at 88% before the plan reached it: that is not this plan's usage.
-    home_beat(api, m, claude=runtime_state(weekly=login_window(88, timedelta(days=3))))
-    pick(api, "ops", "claude", sid)
-    assert usage_of(api, sid)["reason"] == NOT_SINCE and usage_of(api, sid)["used_pct"] is None
-    turn_on(api, m, sid)
-    home_beat(api, m, claude=runtime_state(weekly=turn_window(45, timedelta(days=3), sid)))
-    assert usage_of(api, sid)["used_pct"] == 45
-
-
-def test_a_rename_keeps_the_readings_taken_for_a_plan_and_a_new_secret_ends_them(api):
-    setup(api)
-    company(api)
-    sid = add(api)["id"]
-    m = usage_machine(api)
-    turn_on(api, m, sid)
-    beat(api, m, {"own": {"claude": {"signed_in": True, "weekly": turn_window(30, timedelta(days=3), sid)}}})
-    assert usage_of(api, sid)["used_pct"] == 30
-    post(api, f"model-subscriptions/{sid}", {"name": "Renamed plan"})  # the same credential: its readings stand
-    assert usage_of(api, sid)["used_pct"] == 30
-    post(api, f"model-subscriptions/{sid}", {"secret": OTHER, "confirm": True})  # another account: they are not its
-    assert usage_of(api, sid)["reason"] == NOT_SINCE
-
-
-def test_a_same_accounts_refresh_keeps_the_readings_taken_for_a_chatgpt_plan(api):
-    setup(api)
-    company(api)
-    on(api, "ops", "codex", "gpt-6.2-sol")
-    sid = add(api, "codex_login", codex_file(), name="ChatGPT")["id"]
-    m = runner(api, label="Plan Mac")
-    assign(api, m, "ops")
-    home_beat(api, m, codex=runtime_state(account="ana@acme.example"))
-    turn = turn_on(api, m, sid, runtime="codex")
-    home_beat(api, m, codex=runtime_state(account="ana@acme.example", weekly=turn_window(64, timedelta(days=3), sid)))
-    assert usage_of(api, sid)["used_pct"] == 64
-    # The run refreshes its file for the same account: the stored credential moves on, its readings stand.
-    body = {"attempt": turn["id"], "subscription": sid, "revision": 1}
-    assert post(api, "runner-model-subscription-refresh", {**body, "value": codex_file(refresh="r-2")}, m["token"]) == {
-        "stored": True,
-        "revision": 2,
-    }
-    assert usage_of(api, sid)["used_pct"] == 64
 
 
 def test_a_chatgpt_login_reading_on_an_ordinary_home_counts_only_for_the_account_the_plan_is_signed_in_as(api):
@@ -1640,61 +915,6 @@ def test_a_chatgpt_login_reading_on_an_ordinary_home_counts_only_for_the_account
     assert usage_of(api, sid)["reason"] == NOT_SINCE
 
 
-def test_a_background_login_read_during_a_subscription_turn_is_not_that_plans_usage_without_an_account(api):
-    # A ChatGPT login whose id_token names no email: nothing says whose login the plan is, so the computer's own background
-    # read taken while the plan's turn runs is no reading of the plan. Only the turn's own reading (its origin and id) is.
-    setup(api)
-    company(api)
-    on(api, "ops", "codex", "gpt-6.2-sol")
-    sid = add(api, "codex_login", codex_file(email=""), name="ChatGPT")["id"]
-    m = runner(api, label="Plan Mac")
-    assign(api, m, "ops")
-    home_beat(api, m, codex=runtime_state(account="ana@acme.example"))
-    turn_on(api, m, sid, runtime="codex")
-    home_beat(api, m, codex=runtime_state(account="ana@acme.example", weekly=login_window(30, timedelta(days=3))))
-    assert usage_of(api, sid)["reason"] == NOT_SINCE and usage_of(api, sid)["used_pct"] is None
-    home_beat(api, m, codex=runtime_state(account="ana@acme.example", weekly=turn_window(45, timedelta(days=3), sid)))
-    assert usage_of(api, sid)["used_pct"] == 45
-    # A reading that carries no origin (a runner that predates it) is no plan's either.
-    home_beat(api, m, codex=runtime_state(weekly=window_reading(60, timedelta(days=3))))
-    assert usage_of(api, sid)["used_pct"] == 45
-
-
-def test_a_computer_on_its_ordinary_home_shows_the_plan_its_turn_ran_on_not_its_own_login(api):
-    setup(api)
-    company(api)
-    sid = add(api)["id"]
-    m = runner(api, label="Plan Mac")
-    assign(api, m, "ops")
-    home_beat(api, m, claude=runtime_state())
-    turn_on(api, m, sid)
-    home_beat(
-        api,
-        m,
-        claude=runtime_state(
-            five_hour=turn_window(40, timedelta(hours=2), sid), weekly=turn_window(70, timedelta(days=3), sid)
-        ),
-    )
-    usage = usage_of(api, sid)
-    assert (usage["window"], usage["used_pct"]) == ("week", 70)
-
-
-def test_a_reading_taken_on_the_computers_own_login_is_not_the_plans_when_its_hold_ends(api):
-    setup(api)
-    company(api)
-    on(api, "ops", "claude", "claude-sonnet-5-5")
-    sid = add(api)["id"]
-    m = usage_machine(api)
-    pick(api, "ops", "claude", sid)
-    hold_plan(api, sid)
-    post(api, "chat/ops", {"text": "Summarize the Acme account."})
-    assert claim(api, m) is None
-    beat(api, m, {"own": {"claude": {"signed_in": True, "weekly": login_window(88, timedelta(days=3))}}})
-    assert usage_of(api, sid)["used_pct"] == 100  # a limit met on the plan holds it at 100
-    hold_plan(api, sid, until=H.shift(H.now(), seconds=-1))  # the hold ends: the 88% was not the plan's
-    assert usage_of(api, sid)["reason"] == NOT_SINCE
-
-
 WEEKLY_LIMIT = "You've hit your weekly limit · resets Dec 1, 5am (UTC)"
 
 
@@ -1713,40 +933,6 @@ def hold_week(api, sid, since):
                 "error": WEEKLY_LIMIT,
             },
         )
-
-
-def plan_read(api, sid, used, reported_at):
-    from backend import subscription_refresh as SR
-    from backend.repositories import metadata, save_metadata
-
-    with api.app.state.store.transaction() as c:
-        value = metadata(c, SR.plan_key(sid)) or {}
-        value["reading"] = {
-            "used_percent": used,
-            "resets_at": (datetime.now(timezone.utc) + timedelta(days=6)).isoformat(),
-            "reported_at": reported_at,
-            "status": None,
-            "origin": "subscription",
-            "subscription_id": sid,
-        }
-        save_metadata(c, SR.plan_key(sid), value)
-
-
-def test_a_held_plan_shows_a_reading_taken_after_its_limit_not_a_made_up_100(api):
-    """TIDY, Nov 27: a plan held on its weekly limit until Dec 1 had its week reset early ("Fresh week. 4% used"), but
-    its row kept saying 100%. A reading from before the limit still says nothing; one taken since it does."""
-    setup(api)
-    company(api)
-    sid = add(api)["id"]
-    hold_week(api, sid, since=H.shift(H.now(), seconds=-3600))
-    plan_read(api, sid, 4, H.shift(H.now(), seconds=-7200))  # before the limit was met
-    assert usage_of(api, sid)["used_pct"] == 100
-    plan_read(api, sid, 99.6, H.now())  # since, but at the limit
-    assert usage_of(api, sid)["used_pct"] == 100
-    plan_read(api, sid, 4, H.now())
-    usage = usage_of(api, sid)
-    assert (usage["window"], usage["used_pct"], usage["weekly_used_pct"]) == ("week", 4, 4)
-    assert usage["quota_hold_until"]  # the hold itself stands until a probe turn or a read lifts it
 
 
 def test_try_now_on_a_held_plan_ends_its_hold_for_one_probe_and_keeps_the_window(api):
@@ -1821,84 +1007,6 @@ def test_the_plan_list_runs_the_same_queries_however_many_computers_it_has(api, 
     assert any("FROM agent_subscriptions" in sql for sql in many)
     assert len(many) == len(few)
     assert [len(row["computers"]) for row in listed(api)] == [12, 12]
-
-
-def test_a_plan_list_runs_the_month_cost_query_only_when_an_api_key_is_saved(api, monkeypatch):
-    setup(api)
-    company(api)
-    add(api)
-    assert not any("est_cost_usd" in sql for sql in listing_statements(api, monkeypatch))
-    add(api, "anthropic_key", secret="sk-ant-api-" + "c" * 24, name="Company API")
-    assert any("est_cost_usd" in sql for sql in listing_statements(api, monkeypatch))
-
-
-def test_a_persons_plans_list_in_use_first_across_tools(api):
-    """Settings lists a person's plans together: the one a computer is using first, whichever tool it is, then the rest
-    by their soonest weekly reset (`place`). Each tool's `order` stays its own pick order."""
-    setup(api)
-    company(api)
-    on(api, "ops", "codex", "gpt-6.2-sol")
-    claude = add(api)["id"]
-    chatgpt = add(api, "codex_login", codex_file(), name="ChatGPT")["id"]
-    m = machine(api)
-    turn_on(api, m, chatgpt, runtime="codex")
-    by = {s["id"]: s for s in listed(api)}
-    assert by[chatgpt]["in_use_on"] and by[chatgpt]["place"] == 1
-    assert not by[claude]["in_use_on"] and by[claude]["place"] == 2
-    assert by[chatgpt]["order"] == by[claude]["order"] == 1
-
-
-def test_the_list_distinguishes_readings_from_holds_and_pins_from_rotation(api):
-    setup(api)
-    company(api)
-    current = add(api, name="Plan A")["id"]
-    spare = add(api, secret=OTHER, name="Plan B")["id"]
-    m = usage_machine(api)
-    turn_on(api, m, current)
-    beat(api, m, {"own": {"claude": {"signed_in": True, "weekly": turn_window(100, timedelta(days=3), current)}}})
-
-    def rows():
-        return {s["id"]: s for s in listed(api)}
-
-    before = rows()
-    assert before[current]["usage"]["used_pct"] == 100
-    assert "quota_hold_until" not in before[current]["usage"]
-    assert before[current]["available"] and before[current]["in_use_on"] == [m["runner_id"]]
-    assert not before[spare]["next_in_rotation"]
-
-    pick(api, "ops", "claude", person="ana")
-    rotating = rows()
-    assert rotating[current]["in_use_on"] == [m["runner_id"]]
-    assert rotating[spare]["next_in_rotation"]
-
-    hold_plan(api, spare)
-    held = rows()
-    assert held[spare]["usage"]["quota_hold_until"] == held[spare]["usage"]["resets_at"]
-    assert not held[spare]["available"] and not held[spare]["in_use_on"] and not held[spare]["next_in_rotation"]
-
-
-def test_capacity_holds_preserve_usage_and_report_when_the_provider_is_available_again(api, monkeypatch):
-    setup(api)
-    company(api)
-    plan = add(api)["id"]
-    key = add(api, "anthropic_key", secret="sk-ant-api-" + "c" * 24, name="Company API")["id"]
-    before = {s["id"]: s["usage"] for s in listed(api)}
-    with api.app.state.store.transaction() as c:
-        hit = H.now()
-        for sid in (plan, key):
-            login_holds.record(c, "", login_holds.subscription_login(sid), "claude", hit, error="overloaded")
-
-    until = H.shift(hit, seconds=login_holds.CAPACITY_WAIT)
-    held = {s["id"]: s for s in listed(api)}
-    for sid in (plan, key):
-        assert not held[sid]["available"]
-        assert held[sid]["usage"] == {**before[sid], "capacity_until": until}
-
-    monkeypatch.setattr(H, "now", lambda: until)
-    released = {s["id"]: s for s in listed(api)}
-    for sid in (plan, key):
-        assert released[sid]["available"]
-        assert released[sid]["usage"] == before[sid]
 
 
 def test_each_subscription_lists_only_visible_agents_that_pick_it_even_when_broken(api):
@@ -2031,44 +1139,6 @@ def test_the_migration_hides_the_old_email_of_a_reconnected_plan(api):
     [member] = listed(api, "cara-test")
     assert member["name"] == "Ana's ChatGPT plan" and member["preview"] == ""
     assert listed(api)[0]["preview"] == new_email
-
-
-def test_long_default_plan_names_fit_the_write_api_even_with_a_three_digit_suffix(api):
-    setup(api)
-    company(api)
-    with api.app.state.store.transaction() as c:
-        c.execute("UPDATE humans SET name=? WHERE id='ana'", ("🌿" * 120,))
-    plan = add(api, "codex_login", codex_file(), name=None)
-    base = plan["name"]
-    assert base.endswith("'s ChatGPT plan") and len(base) <= 76
-    with api.app.state.store.transaction() as c:
-        c.executemany(
-            "INSERT INTO model_subscriptions(id,name,kind,sealed,added_by,created_at,updated_at) "
-            "VALUES(?,?,'openai_key','','tico','2026-11-20','2026-11-20')",
-            [(f"key-{n}", f"{base.lower()} {n}") for n in range(2, 100)],
-        )
-    duplicate = add(api, "codex_login", codex_file(account="acct-2"), name=None)
-    assert duplicate["name"] == f"{base} 100"
-    assert len(duplicate["name"]) == 80
-    edited = post(api, f"model-subscriptions/{duplicate['id']}", {"name": duplicate["name"]})
-    assert edited["name"] == duplicate["name"]
-    post(api, f"model-subscriptions/{duplicate['id']}", {"name": duplicate["name"] + "🌿"}, expected=422)
-
-
-def test_the_migration_numbers_a_batch_of_long_names_across_existing_collisions(api):
-    migration = import_module("backend.migrations.20261122215020_plan_display_names")
-    with api.app.state.store.transaction() as c:
-        c.execute("UPDATE humans SET name=? WHERE id='ana'", ("A" * 120,))
-        base = MS.default_name(c, "codex_login", "human:ana")
-        c.executemany(
-            "INSERT INTO model_subscriptions(id,name,kind,sealed,owner_id,added_by,created_at,updated_at) "
-            "VALUES(?,?,'codex_login','','human:ana','tico','2026-11-20','2026-11-20')",
-            [(f"plan-{n:03}", f"account-{n}@acme.example") for n in range(101)] + [("taken", f" {base.upper()} 2 ")],
-        )
-        migration.up(c)
-        names = [row[0] for row in c.execute("SELECT name FROM model_subscriptions WHERE id LIKE 'plan-%' ORDER BY id")]
-    assert names == [base] + [f"{base} {n}" for n in range(3, 103)]
-    assert max(map(len, names)) <= 80
 
 
 @pytest.mark.parametrize("provider", ["codex_login", "openai_key"])

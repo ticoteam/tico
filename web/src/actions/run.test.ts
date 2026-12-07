@@ -1,5 +1,5 @@
 import type { AnyRouter } from '@tanstack/react-router';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as z from 'zod/mini';
 import { ApiError } from '@/api/client';
 import { flight, waitForTarget, wash } from '@/motion';
@@ -34,8 +34,14 @@ const row = document.createElement('div');
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // the app's own wait for the target: under vitest a run looks once (run.ts)
+  vi.stubEnv('MODE', 'production');
   dot.el.mockReturnValue(dotEl);
   vi.mocked(waitForTarget).mockResolvedValue(row);
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
 describe('run', () => {

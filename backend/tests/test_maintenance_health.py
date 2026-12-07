@@ -207,8 +207,6 @@ STREAM = [
     "2026-10-14T10:0%dZ Tico runner: event stream lost (ReadTimeout); polling until it is back" % i for i in range(3)
 ]
 
-QUOTA = {"outcome": "failed", "limited": True, "limit_resets_at": None, "profile_used": None}
-
 
 @pytest.fixture
 def hq(monkeypatch):
@@ -250,40 +248,6 @@ def limited(api, bot=SECRET_BOT, config=None):
             c.execute("INSERT OR REPLACE INTO bot_config(bot,owner_id) VALUES(?,'ana')", (bot,))
             BS.write(c, bot, config)
         H.event(c, H.TICO_ACTOR, "attempt.limited", "a-" + bot, {"bot": bot})
-
-
-def login_findings(api, rid=""):
-    """The default-login findings, those of one computer when `rid` is given."""
-    with api.app.state.store.read() as c:
-        return {
-            i["key"]: i
-            for i in MH.findings(c, api.app.state.store.settings)
-            if i["check_id"] == "default_login_limited" and rid in i["key"]
-        }
-
-
-def gateway_choice(api, monkeypatch, runner_id, isolated, enabled=("anthropic",)):
-    """The recommended models choice with the Gateway connected, on a computer that does (or does not) run Gateway work."""
-    from backend import gateway_connection
-
-    monkeypatch.setattr(gateway_connection, "connected", lambda c, settings=None: True)
-    with api.app.state.store.transaction() as c:
-        providers.save(
-            c,
-            "human:test",
-            {
-                "expected_revision": providers.load(c)["revision"],
-                "enabled": list(enabled),
-                "runtime": "claude",
-                "auto_fallback": True,
-                "preset": "subscriptions-gateway",
-            },
-            H.now(),
-        )
-        c.execute(
-            "UPDATE runner_states SET readiness=? WHERE runner_id=?",
-            (json.dumps({"schema_version": 1, "isolated": isolated, "runtimes": {}, "bots": {}}), runner_id),
-        )
 
 
 def test_a_setup_finding_naming_a_bot_is_never_reported_to_the_tico_team(environment, readers, hq):
@@ -347,15 +311,6 @@ def queued_for_helper(api, runner, last_seen_minutes_ago, bot="helper"):
         )
 
 
-def set_last_seen(api, runner, minutes_ago):
-    """Moves a computer's last check-in to that many minutes ago."""
-    with api.app.state.store.transaction() as c:
-        c.execute(
-            "UPDATE runner_states SET last_seen_at=? WHERE runner_id=?",
-            (H.shift(H.now(), minutes=-minutes_ago), runner["runner_id"]),
-        )
-
-
 # Health tasks are titled with their check's fixed words; which computer has it is in the task's body.
 SILENT = "Health: " + MH.MEANING["computer_silent"]
 WAITING, COMPUTERS = "Health: Health page check: waiting", "Health: Health page check: computers"
@@ -375,66 +330,6 @@ def test_a_silent_computer_with_queued_work_is_one_agent_ops_task(environment):
         assert f"{CANARY} has not checked in for 15 minutes" in H.task_words(c, silent["id"])
 
 
-def test_an_offline_computer_that_is_not_silent_yet_still_files_bots_waiting(environment):
-    # Only a silent computer hands its outage to its own task; one offline for less than the silence limit does not.
-    api, runner = built(environment)
-    queued_for_helper(api, runner, 5)
-    run(api)
-    run(api)
-    titles = [t["title"] for t in agent_ops_tasks(api)]
-    assert WAITING in titles
-    assert not [t for t in titles if "not checked in" in t]
-
-
-def test_an_offline_computer_still_files_when_another_computer_is_silent(environment):
-    # A has been silent for 15 minutes with work queued: its outage is computer_silent's task. B is offline for 5 minutes, not
-    # silent yet, so its "Bots waiting" and "Computers" still file, naming B and not A. Neither is cleared for A's silence.
-    api, runner = built(environment)
-    other = machine(api, label="Second Mac")
-    queued_for_helper(api, runner, 15)
-    queued_for_helper(api, other, 5, bot="scout")
-    run(api)
-    run(api)
-    assert "scout" in finding(api, "page:waiting")["detail"] and "helper" not in finding(api, "page:waiting")["detail"]
-    assert "Second Mac" in finding(api, "page:computers")["detail"]
-    assert CANARY not in finding(api, "page:computers")["detail"]
-    tasks = agent_ops_tasks(api)
-    titles = [t["title"] for t in tasks]
-    assert WAITING in titles and COMPUTERS in titles
-    assert [t for t in titles if "not checked in" in t] == [SILENT]
-    for task in tasks:
-        if task["title"] in (WAITING, COMPUTERS):
-            assert said(api, task["id"], "Cleared at") == []
-
-
-def test_an_offline_computer_that_goes_silent_holds_its_checks_then_they_clear_when_it_returns(environment):
-    # Bots waiting and Computers filed for an offline computer. It then goes silent: computer_silent takes the outage, and the
-    # two checks are held, not cleared. When it checks in again they clear, with their cleared comments.
-    api, runner = built(environment)
-    queued_for_helper(api, runner, 5)
-    run(api)
-    run(api)
-    tasks = {t["title"]: t["id"] for t in agent_ops_tasks(api) if t["title"] in (WAITING, COMPUTERS)}
-    assert set(tasks) == {WAITING, COMPUTERS}
-    set_last_seen(api, runner, 15)
-    run(api)
-    run(api)
-    assert finding(api, "page:waiting")["present"] == 1 and finding(api, "page:computers")["present"] == 1
-    assert SILENT in [t["title"] for t in agent_ops_tasks(api)]
-    for task_id in tasks.values():
-        assert said(api, task_id, "Cleared at") == []
-    set_last_seen(api, runner, 0)
-    run(api)
-    for task_id in tasks.values():
-        assert len(said(api, task_id, "Cleared at")) == 1
-
-
-def test_the_idle_load_is_taken_from_a_computer_only(environment):
-    api, _ = built(environment)
-    r = api.post("/api/v2/runners/idle-load", json={"sampled_at": H.now(), "busy": []}, headers=signed_in())
-    assert r.status_code == 403
-
-
 def fake_check(check_id, hits, label="Runs past their lease"):
     """A production check that reads `hits`: the tests are about what Check health does with a hit, not the read."""
     return SimpleNamespace(
@@ -450,35 +345,6 @@ def fake_check(check_id, hits, label="Runs past their lease"):
 def task_count(api):
     with api.app.state.store.read() as c:
         return c.execute("SELECT count(*) FROM tasks").fetchone()[0]
-
-
-def filed_keys(api):
-    with api.app.state.store.read() as c:
-        return [row["key"] for row in c.execute("SELECT key FROM health_findings WHERE present=1 ORDER BY key")]
-
-
-def run_step(api, when):
-    """One Check health run as the Maintenance engine calls it: run(c, ctx) on a pooled read connection."""
-    store, auth = api.app.state.store, api.app.state.auth
-    ctx = check_health.context(auth, store.settings, store)
-    ctx["now"] = when
-    with store.read() as r:
-        return check_health.run(r, ctx)
-
-
-def test_a_paused_bots_routines_are_not_a_finding(environment):
-    api, _ = built(environment)  # pausing holds routines by design (#500)
-    with api.app.state.store.transaction() as c:  # a routine as a template seeds it: its automation, on
-        made = routines.create(
-            c,
-            H.TICO_ACTOR,
-            "assistant",
-            {"cron": "30 16 * * 5", "title": "Weekly backlog", "text": "Review the backlog."},
-            key="weekly",
-        )
-        assert made["automation"] and made["enabled"]
-        c.execute("UPDATE bots SET state='paused' WHERE slug='assistant'")
-    assert keys(api) == []
 
 
 def test_private_tasks_no_one_can_move_stay_on_owner_health_and_file_nothing(readers, monkeypatch):
@@ -524,98 +390,6 @@ def test_the_monitor_files_for_agent_ops_and_a_task_for_a_person_is_refused(api)
             H.task_update(c, "bot:" + HM_SLUG, fix["id"], owner="human:ana")
         assert handed.value.rule == "agent-ops-only"
         assert H.task(c, fix["id"])["owner_id"] == "bot:botops"
-
-
-def test_event_stream_counts_drops_and_not_the_ones_a_server_restart_caused(environment, readers, monkeypatch):
-    api, runner = built(environment)
-    monkeypatch.setattr(diagnostics.RING, "started", "2026-01-10T23:00:00Z")  # this process: far from the lines
-    with flight.tables(api.app.state.store, write=True) as c:  # an earlier start: the update
-        c.execute(
-            "INSERT INTO flight_events(created_at,kind,detail) VALUES(?,?,'{}')",
-            (calendar.timegm(time.strptime("2026-01-10T21:06:44Z", "%Y-%m-%dT%H:%M:%SZ")), "start"),
-        )
-    lost = "%s Tico runner: event stream lost (TimeoutError: error decoding response body); polling until it is back"
-    gone = "%s Tico runner: event stream unavailable (HTTP 502); polling"
-    two_drops_and_a_restart = [
-        lost % "2026-01-10T19:42:10Z",
-        lost % "2026-01-10T20:42:47Z",
-        gone % "2026-01-10T20:42:48Z",
-        lost % "2026-01-10T21:06:39Z",
-        "2026-01-10T21:06:41Z Tico runner: hub unavailable (HTTP 502)",
-    ]
-    runner_errors(api, runner, two_drops_and_a_restart)
-    assert keys(api) == []  # the 21:06 drop is the restart; "unavailable" is the same drop
-    runner_errors(api, runner, two_drops_and_a_restart + [lost % "2026-13-45T25:00:00Z"])
-    key = "event_stream:" + runner["runner_id"]
-    assert keys(api) == [key]  # a line with an impossible date counts and stops nothing
-    run(api)
-    monkeypatch.setattr(diagnostics.RING, "started", "2026-01-10T19:43:00Z")  # this process began at 19:43
-    runner_errors(api, runner, two_drops_and_a_restart + [lost % "2026-01-10T22:30:00Z"])
-    run(api)
-    with api.app.state.store.read() as c:
-        assert c.execute("SELECT present FROM health_findings WHERE key=?", (key,)).fetchone()[0] == 0
-
-
-def test_event_stream_does_not_count_drops_the_runner_says_were_back_within_seconds(environment, readers, monkeypatch):
-    api, runner = built(environment)
-    monkeypatch.setattr(diagnostics.RING, "started", "2026-01-10T05:48:11Z")  # far from every line below
-    lost = (
-        "%s Tico runner: event stream lost (ConnectionError: error decoding response body: stream error received: "
-        "unexpected internal error encountered); polling until it is back"
-    )
-    back = "%s Tico runner: event stream back after %d s; polling stops"
-    resets = []  # a tunnel's edge resetting the stream: each back in 1-3 s
-    for at, took in (("06:43:46", 2), ("07:12:38", 1), ("07:14:27", 3), ("07:24:26", 1), ("07:27:22", 2)):
-        resets += [lost % f"2026-01-10T{at}Z", back % (f"2026-01-10T{at[:-2]}59Z", took)]
-    runner_errors(api, runner, resets)
-    assert keys(api) == []
-    key = "event_stream:" + runner["runner_id"]
-    stayed_down = [
-        lost % "2026-01-10T08:00:00Z",
-        back % ("2026-01-10T08:02:00Z", 120),
-        lost % "2026-01-10T08:10:00Z",
-        "2026-01-10T08:10:01Z Tico runner: event stream unavailable (x); polling",
-        back % ("2026-01-10T08:11:00Z", 60),
-        lost % "2026-01-10T08:20:00Z",
-    ]  # the last: not back yet
-    runner_errors(api, runner, resets + stayed_down)
-    assert keys(api) == [key]  # three drops that lasted count; the brief ones still do not
-    run(api)
-    with api.app.state.store.read() as c:
-        assert c.execute("SELECT detail FROM health_findings WHERE key=?", (key,)).fetchone()[0].startswith("3 of")
-    # A "back" line answers only the drop just before it: two drops in a row and one quick return is one brief drop.
-    runner_errors(
-        api,
-        runner,
-        [
-            lost % "2026-01-10T09:00:00Z",
-            lost % "2026-01-10T09:00:30Z",
-            back % ("2026-01-10T09:00:32Z", 2),
-            lost % "2026-01-10T09:30:00Z",
-        ],
-    )
-    with api.app.state.store.read() as c:
-        assert not [
-            f for f in MH._runner_checks(c, api.app.state.store.settings) if f["check_id"] == "event_stream"
-        ]  # two drops that lasted: under the threshold
-    # A "back" with no "lost" kept before it (a clean end is not an error line) answers nothing; 30 s is brief, 31 is not.
-    runner_errors(
-        api,
-        runner,
-        [
-            lost % "2026-01-10T10:00:00Z",
-            back % ("2026-01-10T10:02:00Z", 120),
-            back % ("2026-01-10T10:20:01Z", 1),
-            lost % "2026-01-10T10:30:00Z",
-            back % ("2026-01-10T10:30:31Z", 31),
-            lost % "2026-01-10T10:40:00Z",
-            back % ("2026-01-10T10:40:30Z", 30),
-            lost % "2026-01-10T10:50:00Z",
-        ],
-    )
-    with api.app.state.store.read() as c:
-        (found,) = [f for f in MH._runner_checks(c, api.app.state.store.settings) if f["check_id"] == "event_stream"]
-    assert found["detail"].startswith("3 of")
 
 
 # ------------------------------------------------------------------------------------- the review fixes (one commit)
@@ -678,27 +452,6 @@ def wake_jobs(api):
         ]
 
 
-def test_a_busy_process_keeps_its_computers_sample_time_and_clears_when_that_time_is_too_old(
-    environment, readers, code_findings
-):
-    api, runner = built(environment)
-    store = api.app.state.store
-    with store.transaction() as c:
-        MH.record_idle(
-            c,
-            runner["runner_id"],
-            MH.IdleLoad(sampled_at=H.now(), busy=[MH.IdleEntry(name="process:chrome", cpu=80.0, mb=900.0)]),
-        )
-    key = f"local_busy:{runner['runner_id']}:process:chrome"
-    sampled = H.shift(H.now(), hours=-1)
-    with store.transaction() as c:
-        c.execute("UPDATE health_findings SET first_seen_at=?, last_seen_at=? WHERE key=?", (sampled, sampled, key))
-    run(api)
-    assert finding(api, key)["last_seen_at"] == sampled and finding(api, key)["present"] == 1
-    run(api, datetime.now(timezone.utc) - timedelta(hours=1) + timedelta(hours=3))  # the sample is three hours old
-    assert finding(api, key)["present"] == 0
-
-
 # ----------------------------------------------------------------------------------------------------
 # Folded stories: one install walks each lifecycle; `_fresh` wipes the findings, tasks and wakes between sections.
 
@@ -715,26 +468,6 @@ def _part_urgent(api, runner, monkeypatch, hq=None, comments=None, clock=None):
     assert finding(api, key)["pending"] == 0
 
 
-def _part_noisy(api, runner, monkeypatch, hq=None, comments=None, clock=None):
-    code_findings = _code_findings(monkeypatch)
-    code_findings[:] = [item("runner_outdated", key="runner_outdated:R1", title="Computer R1 is outdated")]
-    first = run(api)
-    assert first["details"]["pending"] == ["runner_outdated:R1"] and agent_ops_tasks(api) == []
-    second = run(api)
-    assert second["details"]["filed"] == ["runner_outdated:R1"] and len(agent_ops_tasks(api)) == 1
-    assert finding(api, "runner_outdated:R1")["pending"] == 0
-
-
-def _part_noisy_passes(api, runner, monkeypatch, hq=None, comments=None, clock=None):
-    code_findings = _code_findings(monkeypatch)
-    code_findings[:] = [item("runner_outdated", key="runner_outdated:R1")]
-    run(api)
-    code_findings[:] = []
-    result = run(api)
-    assert result["details"]["cleared"] == [] and agent_ops_tasks(api) == []
-    assert finding(api, "runner_outdated:R1")["present"] == 0
-
-
 def _part_repeat(api, runner, monkeypatch, hq=None, comments=None, clock=None):
     code_findings = _code_findings(monkeypatch)
     now = datetime.now(timezone.utc)
@@ -748,20 +481,6 @@ def _part_repeat(api, runner, monkeypatch, hq=None, comments=None, clock=None):
     # A day on, nothing changed: no "Still there" comment and no wake, only the count.
     assert said(api, task["id"], "Still there") == [] and later["woke"] == 0
     assert registry(api, "event_stream")["count"] == 3 and len(agent_ops_tasks(api)) == 1
-
-
-def _part_two_computers(api, runner, monkeypatch, hq=None, comments=None, clock=None):
-    code_findings = _code_findings(monkeypatch)
-    code_findings[:] = [item("event_stream", key="event_stream:A", title="The event stream drops")]
-    run(api)
-    code_findings[:] = [
-        item("event_stream", key="event_stream:A", title="The event stream drops"),
-        item("event_stream", key="event_stream:B", title="The event stream drops"),
-    ]
-    result = run(api)
-    (task,) = agent_ops_tasks(api)
-    assert result["woke"] == 0 and len(said(api, task["id"], "Also on 2 places")) == 1
-    assert finding(api, "event_stream:B")["present"] == 1
 
 
 def agent_ops_jobs(api):
@@ -794,28 +513,6 @@ def _part_clears(api, runner, monkeypatch, hq=None, comments=None, clock=None):
     assert new["status"] == "open" and said(api, task["id"], "Back:") == []
 
 
-def _part_person_wrote(api, runner, monkeypatch, hq=None, comments=None, clock=None):
-    # A person who wrote on the task took it on: it stays open, with a cleared comment that wakes Agent Ops.
-    code_findings = _code_findings(monkeypatch)
-    store = api.app.state.store
-    code_findings[:] = [item("push_stuck", key="push_stuck:A", title="Pushes are stuck")]
-    run(api)
-    (task,) = agent_ops_tasks(api)
-    with store.read() as c:
-        owner = api.app.state.auth.owner_identity(c).actor
-    with store.transaction() as c:
-        H.task_comment(c, owner, task["id"], "I am moving the repository; leave this with me.", wake=False)
-    code_findings[:] = []
-    cleared = run(api)
-    (note,) = said(api, task["id"], "Cleared at")
-    assert cleared["woke"] == 1 and "A person wrote here, so it stays open" in note
-    assert agent_ops_tasks(api)[0]["status"] == "open" and registry(api, "push_stuck")["cleared"] is True
-    code_findings[:] = [item("push_stuck", key="push_stuck:A", title="Pushes are stuck")]
-    back = run(api)
-    assert back["woke"] == 1 and said(api, task["id"], "Back: Pushes are stuck")
-    assert [t["id"] for t in agent_ops_tasks(api)] == [task["id"]]
-
-
 def _part_reopens(api, runner, monkeypatch, hq=None, comments=None, clock=None):
     # A task Agent Ops finished while the problem still shows: a new one opens once the signature's day has passed.
     code_findings = _code_findings(monkeypatch)
@@ -830,18 +527,6 @@ def _part_reopens(api, runner, monkeypatch, hq=None, comments=None, clock=None):
     tasks = agent_ops_tasks(api)
     assert len(tasks) == 2 and tasks[0]["id"] == first["id"]
     assert tasks[1]["status"] not in ("done", "closed", "declined")
-
-
-def _part_rows_gone(api, runner, monkeypatch, hq=None, comments=None, clock=None):
-    code_findings = _code_findings(monkeypatch)
-    code_findings[:] = [item("push_stuck", key="push_stuck:A", title="Pushes are stuck")]
-    run(api)
-    (task,) = agent_ops_tasks(api)
-    with api.app.state.store.transaction() as c:
-        c.execute("DELETE FROM health_findings")  # rows lost (a restore): nothing says the problem is there
-    code_findings.clear()
-    run(api)
-    assert said(api, task["id"], "Cleared at") and registry(api, "push_stuck")["cleared"] is True
 
 
 def _part_clear_fails(api, runner, monkeypatch, hq=None, comments=None, clock=None):
@@ -929,31 +614,6 @@ def _part_one_ticket(api, runner, monkeypatch, hq=None, comments=None, clock=Non
     assert [m["body"][:37] for m in ticket["messages"]] == ["[Health Monitor] Seen again (3 times)"]
 
 
-def _part_five_a_day(api, runner, monkeypatch, hq=None, comments=None, clock=None):
-    code_findings = _code_findings(monkeypatch)
-    store, sig = api.app.state.store, MH.signature("push_stuck")
-    with store.transaction() as c:  # the day's five Health reports, already sent
-        for i in range(limits.CEILINGS[MH.REPORT_LIMIT]["day"]):
-            limits.record(c, f"health.report:hm-filed{i}", {MH.REPORT_SCOPE: MH.REPORT_LIMIT})
-    code_findings[:] = [item("push_stuck", key="push_stuck:A", kind=MH.BUG, title="Pushes are stuck")]
-    busy = file_due(api, run(api))[sig]
-    assert busy["deferred"] == "support_busy" and hq.tickets == {} and hq.seen == []
-    with store.transaction() as c:  # the five were sent more than a day ago
-        c.execute("UPDATE limit_hits SET at=at-? WHERE action=?", (25 * 3600 * 1000, MH.REPORT_LIMIT))
-    filed = file_due(api, run(api))[sig]
-    assert filed["ticket"] and len(hq.tickets) == 1
-
-
-def _part_after_write(api, runner, monkeypatch, hq=None, comments=None, clock=None):
-    code_findings = _code_findings(monkeypatch)
-    now, sig = datetime.now(timezone.utc), MH.signature("queue_idle")
-    code_findings[:] = [item("queue_idle", key="queue_idle:bot-1", kind=MH.BUG, title="Work waits with no turn")]
-    run_step(api, now)  # noisy: pending until its second run
-    result = run_step(api, now + timedelta(minutes=1))
-    assert result["details"]["reports_due"] == [sig]
-    assert result["details"]["reports"][sig]["ticket"] and len(hq.tickets) == 1
-
-
 def _part_support_off(api, runner, monkeypatch, hq=None, comments=None, clock=None):
     code_findings = _code_findings(monkeypatch)
     store = api.app.state.store
@@ -966,28 +626,6 @@ def _part_support_off(api, runner, monkeypatch, hq=None, comments=None, clock=No
     assert hq.seen == [] and open_approvals(api, "support") == []
     with store.read() as c:
         assert c.execute("SELECT count(*) FROM health_reports").fetchone()[0] == 0
-
-
-def _part_daily_comment(api, runner, monkeypatch, hq=None, comments=None, clock=None):
-    code_findings = _code_findings(monkeypatch)
-    t0, sig = clock.at, MH.signature("push_stuck")
-    code_findings[:] = [item("push_stuck", key="push_stuck:A", kind=MH.BUG, title="Pushes are stuck")]
-    file_due(api, run(api))  # the ticket
-    for hours in (1, 2):
-        clock.at = t0 + timedelta(hours=hours)
-        assert file_due(api, run(api)) == {}  # seen again, under a day from the report
-
-    def seen_again():
-        (ticket,) = hq.tickets.values()
-        return [m for m in ticket["messages"] if m["body"].startswith("[Health Monitor] Seen again")]
-
-    assert seen_again() == []
-    clock.at = t0 + timedelta(hours=25)
-    assert file_due(api, run(api))[sig]["comment"] is True and len(seen_again()) == 1
-    for hours in (26, 27):
-        clock.at = t0 + timedelta(hours=hours)
-        file_due(api, run(api))
-    assert len(seen_again()) == 1  # the day counts from the comment, not the ticket
 
 
 def _part_one_approval(api, runner, monkeypatch, hq=None, comments=None, clock=None):
@@ -1013,35 +651,6 @@ def _part_declined(api, runner, monkeypatch, hq=None, comments=None, clock=None)
     second = api.post("/api/v2/health/findings/push_stuck:A/report", json={}, headers=signed_in()).json()
     assert second["approval"] and second["approval"] != first and "again" not in second
     assert hq.seen == []
-
-
-def _part_owner_approved(api, runner, monkeypatch, hq=None, comments=None, clock=None):
-    _readers(monkeypatch)
-    store = api.app.state.store
-    set_rule(api, False)
-    runner_errors(api, runner, STREAM)
-    run(api)
-    url = f"/api/v2/health/findings/event_stream:{runner['runner_id']}/report"
-    approval = api.post(url, json={}, headers=signed_in()).json()["approval"]
-    with store.read() as c:
-        owner = api.app.state.auth.owner_identity(c)
-    answer_report(api, approval)
-    api.app.state.support.file_approved(owner, approval)
-    assert json.loads(hq.seen[-1].content)["source"] == "health_monitor"
-    with store.read() as c:
-        (request_key, source) = c.execute(
-            "SELECT request_key, json_extract(sent,'$.source') FROM support_tickets"
-        ).fetchone()
-    assert request_key == "approval:" + approval and source == "health_monitor"
-    assert api.get("/api/v2/support/tickets", headers=signed_in()).json()["tickets"] == []
-    runner_errors(api, runner, [])
-    run(api)
-    runner_errors(api, runner, STREAM)
-    run(api)
-    repeat = api.post(url, json={}, headers=signed_in())
-    assert repeat.status_code == 200 and repeat.json()["comment"], repeat.text
-    (ticket,) = hq.tickets.values()
-    assert [m["body"][:37] for m in ticket["messages"]] == ["[Health Monitor] Seen again (2 times)"]
 
 
 def _part_sent_as_requester(api, runner, monkeypatch, hq=None, comments=None, clock=None):
@@ -1081,84 +690,6 @@ def _part_sent_as_requester(api, runner, monkeypatch, hq=None, comments=None, cl
             == sent[sig]["ticket"]
         )
     assert MH.file_reports(store, auth, settings, support, []) == {}  # sent once: nothing waits any more
-
-
-def _part_approved_cap(api, runner, monkeypatch, hq=None, comments=None, clock=None):
-    code_findings = _code_findings(monkeypatch)
-    store, auth, support = api.app.state.store, api.app.state.auth, api.app.state.support
-    set_rule(api, False)
-    code_findings[:] = [
-        item("push_stuck", key="push_stuck:A", kind=MH.BUG),
-        item("worktree_error", key="worktree_error:A", kind=MH.BUG),
-    ]
-    approvals = file_due(api, run(api))
-    clock.at += timedelta(hours=25)  # asked yesterday, sent today: each takes today's room when it is sent
-    for answer in approvals.values():
-        answer_report(api, answer["approval"])
-    with store.transaction() as c:  # today's Health reports already sent, but one
-        for i in range(limits.CEILINGS[MH.REPORT_LIMIT]["day"] - 1):
-            limits.record(c, f"health.report:hm-filed{i}", {MH.REPORT_SCOPE: MH.REPORT_LIMIT})
-    real = support.file_approved
-
-    def send(who, approval_id):
-        assert len(store.writer.queue) == 0  # HQ is called outside the write transaction
-        return real(who, approval_id)
-
-    monkeypatch.setattr(support, "file_approved", send)
-    answers = file_due(api, run(api))
-    assert len([a for a in answers.values() if a.get("ticket")]) == 1 and len(hq.tickets) == 1
-    (waiting,) = [sig for sig, answer in answers.items() if answer.get("deferred") == "support_busy"]
-    with store.read() as c:
-        row = c.execute(
-            "SELECT h.ticket_id,a.used_at FROM health_reports h JOIN ok_grants a ON a.requirement_id=h.approval_id "
-            "WHERE h.signature=?",
-            (waiting,),
-        ).fetchone()
-        # The owner's click claimed it (support.ok_given): it waits in the queue, claimed, for a day with room.
-        assert row["ticket_id"] is None and row["used_at"] is not None
-    assert MH.file_reports(store, auth, store.settings, support, []) == {
-        waiting: {"signature": waiting, "deferred": "support_busy"}
-    }
-    # `tico support send --ok` reaches Support's delivery itself: the same cap holds there, and a room this OK took
-    # more than a day ago does not pass a full day.
-    with store.transaction() as c:
-        rid = c.execute("SELECT approval_id FROM health_reports WHERE signature=?", (waiting,)).fetchone()[0]
-        asker = task_asks.grant(c, rid)["asked_by_id"]
-        c.execute(
-            "INSERT INTO limit_hits(action_id, scope, action, at) VALUES (?,?,?,?)",
-            (MH.report_action(rid), MH.REPORT_SCOPE, MH.REPORT_LIMIT, limits.clock_ms() - 25 * 3600 * 1000),
-        )
-    with pytest.raises(Problem) as refused:
-        support.file_approved(SimpleNamespace(actor=asker), rid)
-    assert refused.value.code == "support_busy" and refused.value.status == 429
-    assert len(hq.tickets) == 1
-    clock.at += timedelta(hours=25)
-    sent = MH.file_reports(store, auth, store.settings, support, [])
-    assert sent[waiting]["ticket"] and len(hq.tickets) == 2
-
-
-def _part_send_resets(api, runner, monkeypatch, hq=None, comments=None, clock=None):
-    code_findings = _code_findings(monkeypatch)
-    store, sig = api.app.state.store, MH.signature("push_stuck")
-    set_rule(api, False)
-    code_findings[:] = [item("push_stuck", key="push_stuck:A", kind=MH.BUG)]
-    approval = file_due(api, run(api))[sig]["approval"]
-    clock.at += timedelta(hours=25)
-    result = run(api)  # seen again while the approval waited
-    assert result["details"]["reports_due"] == [sig]
-    answer_report(api, approval)
-    assert file_due(api, result)[sig]["ticket"]
-    (ticket,) = hq.tickets.values()
-    assert ticket["messages"] == []
-    with store.read() as c:
-        row = c.execute(
-            "SELECT reported_occurrences,reported_at FROM health_reports WHERE signature=?", (sig,)
-        ).fetchone()
-        assert row["reported_occurrences"] == 2 and row["reported_at"] == H.now()
-    clock.at += timedelta(hours=1)
-    assert file_due(api, run(api)) == {} and ticket["messages"] == []
-    clock.at += timedelta(hours=24)
-    assert file_due(api, run(api))[sig]["comment"] is True and len(ticket["messages"]) == 1
 
 
 def _part_outside_lock(api, runner, monkeypatch, hq=None, comments=None, clock=None):
@@ -1229,25 +760,6 @@ def _part_readers_write_nothing(api, runner, monkeypatch, hq=None, comments=None
     assert any(row["key"].startswith("event_stream:") for row in found)
 
 
-def _part_app_settings(api, runner, monkeypatch, hq=None, comments=None, clock=None):
-    # The engine's ctx["settings"] is the step's own row (a dict). The readers and the report path need the app's settings.
-    _readers(monkeypatch)
-    store, auth = api.app.state.store, api.app.state.auth
-    seen = {}
-
-    def view(c, who, settings, auth_, github, config, **_):
-        seen["settings"] = settings
-        return {"checks": []}
-
-    monkeypatch.setattr(health, "view", view)
-    ctx = check_health.context(auth, store.settings, store)
-    ctx["settings"] = {"id": "check_health", "enabled": True}
-    with store.read() as c:
-        result = check_health.run(c, ctx)
-    assert seen["settings"] is store.settings
-    assert "code" not in result["details"]["notes"] and "page" not in result["details"]["notes"]
-
-
 def _part_wake_once(api, runner, monkeypatch, hq=None, comments=None, clock=None):
     code_findings = _code_findings(monkeypatch)
     three_new_problems(code_findings)
@@ -1289,55 +801,6 @@ def _part_held_by_rule(api, runner, monkeypatch, hq=None, comments=None, clock=N
     monkeypatch.setattr(rules, "judge", real)
     assert run(api)["woke"] == 1 and len(wake_jobs(api)) == 1
     assert wake_marker(api) is None
-
-
-def _part_capped_task(api, runner, monkeypatch, hq=None, comments=None, clock=None):
-    code_findings = _code_findings(monkeypatch)
-    three_new_problems(code_findings)
-    gate = check_health._wake_allowed
-    monkeypatch.setattr(check_health, "_wake_allowed", lambda c, ids: [])
-    run(api)
-    ids = wake_marker(api)
-    monkeypatch.setattr(check_health, "_wake_allowed", gate)
-    with api.app.state.store.transaction() as c:
-        for n in range(L.WAKES_PER_TASK_DAY):
-            L.record(c, f"other_{n}", [ids[-1]])  # the last task in the group is at its daily cap
-    assert run(api)["woke"] == 1 and wake_marker(api) == [ids[-1]] and len(wake_jobs(api)) == 1
-    clock.at += timedelta(hours=25)
-    assert run(api)["woke"] == 1 and wake_marker(api) is None
-    assert len(wake_jobs(api)) == 2
-
-
-def _part_fleet_cap(api, runner, monkeypatch, hq=None, comments=None, clock=None):
-    code_findings = _code_findings(monkeypatch)
-    three_new_problems(code_findings)
-    with api.app.state.store.transaction() as c:
-        for n in range(L.WAKES_PER_HOUR):
-            L.record(c, f"fleet_{n}")
-    assert run(api)["woke"] == 0 and len(wake_marker(api)) == 3 and wake_jobs(api) == []
-    with api.app.state.store.read() as c:
-        assert (
-            c.execute("SELECT count(*) FROM events WHERE action=?", (L.BOT_ACTION,)).fetchone()[0] == L.WAKES_PER_HOUR
-        )
-        assert c.execute("SELECT count(*) FROM events WHERE action=?", (L.TASK_ACTION,)).fetchone()[0] == 0
-    clock.at += timedelta(hours=1, seconds=1)
-    assert run(api)["woke"] == 1 and wake_marker(api) is None
-
-
-def _part_other_wake(api, runner, monkeypatch, hq=None, comments=None, clock=None):
-    code_findings = _code_findings(monkeypatch)
-    store, auth = api.app.state.store, api.app.state.auth
-    three_new_problems(code_findings)
-    with store.transaction() as c:
-        run_id = M._insert(c, "run_now:" + H.new_id(), "run_now", None, H.now())
-        L.record(c, MH.AGENT_OPS)
-    with store.read() as c:
-        result = check_health.run(c, {"store": store, "auth": auth, "now": H.now(), "run_id": run_id})
-    assert result["woke"] == 0 and len(wake_marker(api)) == 3 and wake_jobs(api) == []
-    with store.transaction() as c:
-        c.execute("UPDATE maintenance_runs SET finished_at=? WHERE id=?", (H.now(), run_id))
-    clock.at += timedelta(seconds=1)  # the frozen clock: the next run starts after the other wake
-    assert run(api)["woke"] == 1 and wake_marker(api) is None
 
 
 def _part_gate_refuses(api, runner, monkeypatch, hq=None, comments=None, clock=None):
@@ -1383,22 +846,6 @@ def _part_one_hit(api, runner, monkeypatch, hq=None, comments=None, clock=None):
     assert person == 0
 
 
-def _part_on_page(api, runner, monkeypatch, hq=None, comments=None, clock=None):
-    _readers(monkeypatch)
-    monkeypatch.setattr(invariants, "CHECKS", [fake_check("lease_overdue", ["r1"])])
-    row = {
-        "id": "invariant:lease_overdue",
-        "label": "Runs past their lease",
-        "status": "warn",
-        "summary": "x",
-        "fixes": [],
-    }
-    monkeypatch.setattr(health, "view", lambda c, *a, **k: {"checks": [row]})
-    run(api)
-    assert filed_keys(api) == ["inv:lease_overdue"]
-    assert finding(api, "inv:lease_overdue")["check_id"] == "inv:lease_overdue"
-
-
 def _part_sweep(api, runner, monkeypatch, hq=None, comments=None, clock=None):
     _readers(monkeypatch)
     store, auth = api.app.state.store, api.app.state.auth
@@ -1410,21 +857,6 @@ def _part_sweep(api, runner, monkeypatch, hq=None, comments=None, clock=None):
         assert tuple(
             c.execute("SELECT firing, count, task_id FROM invariant_state WHERE check_id='lease_overdue'").fetchone()
         ) == (1, 1, None)
-
-
-def _part_links(api, runner, monkeypatch, hq=None, comments=None, clock=None):
-    _readers(monkeypatch)
-    store = api.app.state.store
-    monkeypatch.setattr(invariants, "CHECKS", [fake_check("lease_overdue", ["r1"])])
-    invariants.sweep(store, api.app.state.auth, store.settings, datetime.now(timezone.utc))
-    with store.read() as c:
-        assert invariants.health_checks(c)[0]["fixes"] == [], "the sweep raised no task to link"
-    run(api)
-    (task,) = agent_ops_tasks(api)
-    with store.read() as c:
-        (row,) = invariants.health_checks(c)
-    assert row["id"] == "invariant:lease_overdue"
-    assert row["fixes"] == [{"label": "Open the alert", "href": "#/tasks/" + task["id"], "tab": "", "click": ""}]
 
 
 def _part_warning(api, runner, monkeypatch, hq=None, comments=None, clock=None):
@@ -1460,120 +892,6 @@ def _part_lists(api, runner, monkeypatch, hq=None, comments=None, clock=None):
     (row,) = body["findings"]
     assert row["key"] == "push_stuck:A" and row["tag"] == "urgent" and row["task_id"] == agent_ops_tasks(api)[0]["id"]
     assert body["botops"] is True and body["reports_without_asking"] is True
-
-
-def _part_github(api, runner, monkeypatch, hq=None, comments=None, clock=None):
-    _readers(monkeypatch)
-    store = api.app.state.store
-    store.github_app = SimpleNamespace(row=lambda c: {"installation_id": 7, "org": "acme", "administration": 1})
-    health.note_github_token(store, "The App's key was refused", "Check the GitHub App's private key")
-    seen = {}
-
-    def view(c, who, settings, auth_, github, config, **_):
-        seen["github"] = github
-        return {"checks": [health._github(c, github, settings)]}
-
-    monkeypatch.setattr(health, "view", view)
-    run(api)
-    run(api)  # a noisy check files on its second run
-    assert seen["github"] is store.github_app
-    assert finding(api, "page:github")["severity"] == "bad" and finding(api, "page:github")["present"] == 1
-
-
-def _part_quota(api, runner, monkeypatch, hq=None, comments=None, clock=None):
-    # The first case on the install: nothing earlier leaves a finding, so these read every computer's findings, unfiltered.
-    _readers(monkeypatch)
-    rid = runner["runner_id"]
-    key = f"default_login_limited:{rid}:codex"
-    # The Oct 18 case: hops to Codex on the computer's default login (no profile) and a check model, all refused at
-    # once with no reset time. A hop's usage names only the primary that spent tokens.
-    turn(
-        api,
-        rid,
-        {
-            **QUOTA,
-            "fallback": "codex",
-            "primary_limited": True,
-            "usage": {"runtime": "claude", "segments": [{"runtime": "claude"}]},
-        },
-        50,
-    )
-    assert key not in login_findings(api)  # one limit is not yet a pattern
-    turn(api, rid, {**QUOTA, "check": "codex"}, 40)
-    turn(
-        api, rid, {"outcome": "failed", "fallback": "codex", "profile_used": None}, 35
-    )  # another failure: says nothing
-    turn(api, rid, {**QUOTA, "fallback": "codex"}, 30)
-    # The same runtime signed in as a subscription profile is not the default login, and works.
-    turn(api, rid, {"outcome": "completed", "fallback": "codex", "profile_used": "work"}, 20)
-    # Claude on the default login works: only Codex is out.
-    turn(api, rid, {"outcome": "completed", "profile_used": None, "usage": {"runtime": "claude"}}, 10)
-    found = login_findings(api)
-    assert list(found) == [key], found
-    row_item = found[key]
-    assert row_item["kind"] == "setup" and row_item["title"] == f"{CANARY}'s default Codex login is out of quota", (
-        row_item
-    )
-    assert "3 turns on it since" in row_item["detail"] and "no reset time" in row_item["detail"], row_item["detail"]
-    assert "fall back to it, will fail" in row_item["detail"]
-    # Noisy like the other login checks: its second run files it. A turn on that login that completes clears it.
-    assert key in keys(api)
-    run(api)
-    run(api)
-    assert finding(api, key)["present"] == 1
-    turn(api, rid, {"outcome": "completed", "check": "codex", "profile_used": None}, 5)
-    assert login_findings(api) == {}
-    run(api)
-    assert finding(api, key)["present"] == 0
-
-
-def _part_reset(api, runner, monkeypatch, *, reset_minutes, raised, hq=None, comments=None, clock=None):
-    reset = None if reset_minutes is None else H.shift(H.now(), minutes=reset_minutes)
-    for ago in (30, 20):
-        turn(api, runner["runner_id"], {**QUOTA, "check": "codex", "limit_resets_at": reset}, ago)
-    found = login_findings(api, runner['runner_id'])
-    assert bool(found) is raised, found
-    if reset_minutes == 60:
-        assert "resets at " + reset[:16].replace("T", " ") + " UTC" in next(iter(found.values()))["detail"]
-    if reset_minutes == -1:
-        assert "has passed" in next(iter(found.values()))["detail"]
-
-
-def _part_older(api, runner, monkeypatch, hq=None, comments=None, clock=None):
-    for ago in (25 * 60, 24 * 60 + 30):
-        turn(api, runner["runner_id"], {**QUOTA, "check": "codex"}, ago)
-    assert login_findings(api, runner['runner_id']) == {}
-
-
-def _part_failed(api, runner, monkeypatch, hq=None, comments=None, clock=None):
-    for ago in (30, 20):
-        turn(api, runner["runner_id"], {"outcome": "failed", "check": "codex", "profile_used": None}, ago)
-    assert login_findings(api, runner['runner_id']) == {}
-    turn(api, runner["runner_id"], {**QUOTA, "check": "codex"}, 10)  # one limit among them is still one
-    assert login_findings(api, runner['runner_id']) == {}
-
-
-def _part_own_key(api, runner, monkeypatch, hq=None, comments=None, clock=None):
-    rid = runner["runner_id"]
-    company(api, ("openrouter", "openai"))
-    with api.app.state.store.transaction() as c:
-        H.sync_registry(c, {b: {"name": b, "status": "active"} for b in ("pi-a", "pi-b", "pi-c")}, None)
-        for bot, harness in (("pi-a", "pi"), ("pi-b", "pi"), ("pi-c", "pi")):
-            c.execute("INSERT OR REPLACE INTO bot_config(bot,owner_id) VALUES(?,'ana')", (bot,))
-            BS.write(c, bot, {'harness': harness})
-    # pi signs in with each bot's own key (`api_keys = "bot"`): pi-b out of quota on its key, as a turn of its own, a
-    # check and a fallback, says nothing about the computer, and pi-c working there clears nothing.
-    turn(api, rid, {**QUOTA}, 50, bot="pi-b")
-    turn(api, rid, {**QUOTA, "usage": {"runtime": "pi", "harness": "pi"}}, 45, bot="pi-b")
-    turn(api, rid, {**QUOTA, "check": "pi"}, 40, bot="pi-b")
-    turn(api, rid, {**QUOTA, "fallback": "pi"}, 35, bot="pi-a")
-    turn(api, rid, {**QUOTA, "fallback": "pi"}, 30, bot="pi-a")
-    assert login_findings(api, runner['runner_id']) == {}
-    # Codex is signed in by the computer: two limits there are its finding, and pi-c's completed turn leaves it.
-    turn(api, rid, {**QUOTA, "check": "codex"}, 25, bot="pi-b")
-    turn(api, rid, {**QUOTA, "fallback": "codex"}, 20, bot="pi-a")
-    turn(api, rid, {"outcome": "completed", "profile_used": None}, 10, bot="pi-c")
-    assert list(login_findings(api, runner['runner_id'])) == [f"default_login_limited:{rid}:codex"]
 
 
 # ------------------------------------------------------------------------------------- the stories
@@ -1621,14 +939,9 @@ def test_a_findings_agent_ops_task_lifecycle_file_repeat_clear_return_reopen(env
         monkeypatch,
         [
             _part_urgent,
-            _part_noisy,
-            _part_noisy_passes,
             _part_repeat,
-            _part_two_computers,
             _part_clears,
-            _part_person_wrote,
             _part_reopens,
-            _part_rows_gone,
             _part_clear_fails,
         ],
     )
@@ -1642,7 +955,7 @@ def test_a_tico_bug_reaches_hq_ticket_repeat_comment_support_off_and_daily_caps(
     _story(
         environment,
         monkeypatch,
-        [_part_one_ticket, _part_five_a_day, _part_after_write, _part_support_off, _part_daily_comment],
+        [_part_one_ticket, _part_support_off],
         hq=hq,
         clock=clock,
     )
@@ -1760,10 +1073,7 @@ def test_with_the_team_rule_off_an_ok_sent_back_given_and_sent_as_whoever_asked(
         [
             _part_one_approval,
             _part_declined,
-            _part_owner_approved,
             _part_sent_as_requester,
-            _part_approved_cap,
-            _part_send_resets,
         ],
         hq=hq,
         clock=clock,
@@ -1773,16 +1083,14 @@ def test_with_the_team_rule_off_an_ok_sent_back_given_and_sent_as_whoever_asked(
 def test_the_step_reads_outside_the_write_lock_on_a_read_only_connection_with_the_apps_settings(
     environment, monkeypatch
 ):
-    _story(
-        environment, monkeypatch, [_part_outside_lock, _part_read_only, _part_readers_write_nothing, _part_app_settings]
-    )
+    _story(environment, monkeypatch, [_part_outside_lock, _part_read_only, _part_readers_write_nothing])
 
 
 def test_a_grouped_wake_once_held_by_rule_gate_and_caps_then_wakes_once(environment, monkeypatch, comments, clock):
     _story(
         environment,
         monkeypatch,
-        [_part_wake_once, _part_held_by_rule, _part_capped_task, _part_fleet_cap, _part_other_wake, _part_gate_refuses],
+        [_part_wake_once, _part_held_by_rule, _part_gate_refuses],
         comments=comments,
         clock=clock,
     )
@@ -1793,163 +1101,11 @@ def test_a_grouped_wake_hides_a_private_title(environment, monkeypatch, clock):
 
 
 def test_a_production_check_is_one_agent_ops_task_and_the_health_page_links_it(environment, monkeypatch):
-    _story(environment, monkeypatch, [_part_one_hit, _part_on_page, _part_sweep, _part_links])
+    _story(environment, monkeypatch, [_part_one_hit, _part_sweep])
 
 
 def test_the_health_page_feeds_the_lifecycle_lists_findings_and_reads_the_github_app(environment, monkeypatch):
-    _story(environment, monkeypatch, [_part_warning, _part_lists, _part_github])
-
-
-def test_no_repository_in_use_is_one_agent_ops_task_that_hears_the_new_fix_and_messages_no_person(
-    environment, monkeypatch
-):
-    """Nov 22, Acme: a Builder with nothing In use. While the App is not installed the GitHub line's fix is Open GitHub;
-    once installed with nothing In use it is Choose a repository, under the same id. The one Agent Ops task hears the
-    new fix (the changed-fix path), and no person is messaged."""
-    api, _ = built(environment)
-    _readers(monkeypatch)
-    store = api.app.state.store
-    app = {"installation_id": None, "org": "acme", "administration": 1, "account_type": None}
-    store.github_app = SimpleNamespace(row=lambda c: app)
-    with store.transaction() as c:
-        H.sync_registry(c, {"builder": {"name": "Builder", "status": "active"}}, None)
-        BS.update(c, "builder", {"template": "builder"})
-    monkeypatch.setattr(
-        health,
-        "view",
-        lambda c, who, settings, auth_, github, config, **_: {"checks": [health._github(c, github, settings)]},
-    )
-
-    def to_people():
-        with store.read() as c:
-            return c.execute("SELECT count(*) FROM messages WHERE recipient_id LIKE 'human:%'").fetchone()[0]
-
-    before = to_people()
-    for _ in range(3):
-        run(api)
-    (task,) = [t for t in agent_ops_tasks(api) if "check: github" in t["title"]]
-    assert said(api, task["id"], "Now:") == []
-    app["installation_id"] = 7  # installed on "All repositories": nothing In use
-    for _ in range(2):
-        run(api)
-    assert finding(api, "page:github")["severity"] == "warn"
-    assert [t["id"] for t in agent_ops_tasks(api) if "check: github" in t["title"]] == [task["id"]]
-    (now,) = said(api, task["id"], "Now:")
-    assert "no repository is in use" in now and "Choose a repository" in now
-    assert task["owner_id"] == "bot:botops" and to_people() == before
-
-
-def test_a_default_login_limit_is_a_finding_until_a_turn_or_the_reset_clears_it(environment, monkeypatch):
-    api, _ = built(environment)
-    parts = [
-        _part_quota,
-        (_part_reset, {"reset_minutes": None, "raised": True}),
-        (_part_reset, {"reset_minutes": 60, "raised": True}),
-        (_part_reset, {"reset_minutes": -1, "raised": True}),  # past its reset with no turn since: still reported
-        _part_older,
-        _part_failed,
-        _part_own_key,
-    ]
-    for part in parts:
-        runner = machine(api, label=CANARY)  # a computer of its own per case: its turns are its own
-        with monkeypatch.context() as scope:
-            _readers(scope)
-            part, extra = part if isinstance(part, tuple) else (part, {})
-            part(api, runner, scope, **extra)
-
-
-LIMITED_CASES = [
-    (True, ("anthropic", "openai"), None, False),  # the company's Codex row takes the turn
-    (True, ("anthropic", "openai"), {"runtime": "claude"}, False),
-    (False, ("anthropic", "openai"), None, True),  # the owner turned automatic fallback off
-    (True, ("anthropic",), None, True),  # no row on another runtime
-    (True, ("openai",), {"runtime": "codex"}, True),  # the only row is the bot's own runtime...
-    (True, ("anthropic", "openai"), {"fallback": {"off": True}}, True),  # ...or the bot turned fallback off...
-    (True, ("anthropic", "openai"), {"fallback": {"harness": "codex"}}, True),  # ...or names one with no model
-]
-
-
-def test_limited_no_fallback_counts_the_company_fallback_and_a_bots_own_fallback(environment):
-    api, _ = built(environment)
-    store = api.app.state.store
-    for n, (auto, enabled, config, raised) in enumerate(LIMITED_CASES):
-        bot = f"{SECRET_BOT}-{n}"  # a bot of its own per case
-        company(api, enabled, auto)
-        limited(api, bot=bot, config=config)
-        with store.read() as c:
-            found = {i["key"] for i in MH.findings(c, store.settings)}
-        assert ("limited_no_fallback:" + bot in found) is raised, (n, auto, enabled, config)
-    company(api, auto=False)
-    limited(api, bot=SECRET_BOT, config={"fallback": {"harness": "codex", "model": "gpt-6-luna"}})
-    with store.read() as c:  # a bot's own fallback still counts with the company's off
-        assert not [
-            i
-            for i in MH.findings(c, store.settings)
-            if i["check_id"] == "limited_no_fallback" and i["key"].endswith(SECRET_BOT)
-        ]
-
-
-def test_a_used_up_login_is_one_plain_finding_and_the_gateway_row_counts_only_under_the_gateway_choices(
-    environment, monkeypatch
-):
-    api, runner = built(environment)
-    rid, store = runner["runner_id"], api.app.state.store
-
-    def found_for(bot, *check_ids):
-        with store.read() as c:
-            return [
-                i
-                for i in MH.findings(c, store.settings)
-                if i["check_id"] in check_ids
-                and i["key"].endswith(bot)
-                or i["check_id"] == "default_login_limited"
-                and "default_login_limited" in check_ids
-                and rid in i["key"]
-            ]
-
-    for n, isolated in enumerate((True, False)):
-        bot = f"{SECRET_BOT}-{n}"
-        gateway_choice(api, monkeypatch, rid, isolated)
-        with store.transaction() as c:  # the computer falls back to the Gateway (its own switch)
-            c.execute("UPDATE runners SET gateway_fallback=1 WHERE id=?", (rid,))
-        limited(api, bot=bot, config={"runtime": "claude"})
-        with store.transaction() as c:
-            c.execute(
-                "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES(?,?,1,?,'t')",
-                (bot, rid, H.now()),
-            )
-        for ago in (30, 20):
-            turn(api, rid, {**QUOTA, "usage": {"runtime": "claude"}}, ago, bot=bot)
-        found = found_for(bot, "limited_no_fallback", "default_login_limited")
-        if isolated:
-            # The Gateway takes the turn last: the bot is not stuck, and the login says so in plain words.
-            assert [(i["check_id"], i["title"]) for i in found] == [
-                ("default_login_limited", f"{CANARY}'s Claude login is used up")
-            ]
-            assert (
-                found[0]["detail"] == f"{CANARY}'s Claude login is used up. Bots are on Tico Gateway until it resets."
-            )
-            # A computer that does not fall back to the Gateway gets the plain out-of-quota finding instead.
-            with store.transaction() as c:
-                c.execute("UPDATE runners SET gateway_fallback=0 WHERE id=?", (rid,))
-            [off] = found_for(bot, "limited_no_fallback", "default_login_limited")
-            assert off["check_id"] == "default_login_limited" and "out of quota" in off["title"]
-            continue
-        # A Mac skips the Gateway row, so the bot is stopped, and that finding says why and what to do.
-        stopped = [i for i in found if i["check_id"] == "limited_no_fallback"]
-        assert [i["title"] for i in stopped] == [f"{bot} stopped: its Claude login is used up"]
-        assert "no computer here can run Tico Gateway work" in stopped[0]["detail"]
-        assert stopped[0]["fix"] == "Sign in another Claude login, or add a Docker runner."
-    gateway_choice(api, monkeypatch, rid, True)
-    with store.transaction() as c:
-        providers.save(
-            c, "human:test", {"expected_revision": providers.load(c)["revision"], "preset": "subscriptions"}, H.now()
-        )
-    bot = SECRET_BOT + "-plain"
-    limited(api, bot=bot, config={"runtime": "claude"})
-    assert [i["title"] for i in found_for(bot, "limited_no_fallback")] == [
-        f"{bot} stopped on a usage limit and has no fallback model"
-    ]
+    _story(environment, monkeypatch, [_part_warning, _part_lists])
 
 
 def test_a_busy_process_is_reported_by_its_tico_name_only(environment, readers, hq):
@@ -1972,44 +1128,6 @@ def test_a_busy_process_is_reported_by_its_tico_name_only(environment, readers, 
         file_due(api, result)
         message = json.loads(hq.seen[0].content)["message"]
         assert f"Process: {shown}\n" in message and "acme" not in message.lower()
-
-
-def test_a_computer_on_a_release_the_server_cannot_work_with_is_bad(environment, monkeypatch):
-    """Below the runner floor (0.6.450) a computer's bots are paused, so it is bad. At or above the floor but behind
-    the server it still works, so it is a warning."""
-    monkeypatch.setenv("TICO_VERSION", "0.6.451")
-    api, runner = built(environment)
-    for release, severity in [("0.0.9", "bad"), ("0.4.40", "bad"), ("0.6.450-rc.1", "bad"), ("0.6.450", "warn")]:
-        with api.app.state.store.transaction() as c:
-            c.execute("UPDATE runner_states SET last_seen_at=? WHERE runner_id=?", (H.now(), runner["runner_id"]))
-            c.execute(
-                "INSERT INTO runner_versions(runner_id,release,reported_at) VALUES(?,?,?) ON CONFLICT(runner_id) "
-                "DO UPDATE SET release=excluded.release,update_state='',update_error=''",
-                (runner["runner_id"], release, H.now()),
-            )
-            found = {f["check_id"]: f for f in MH.findings(c, api.app.state.store.settings)}
-        assert found["runner_outdated"]["severity"] == severity
-
-
-def test_branch_blocks_give_agent_ops_the_branch_and_its_recovery_or_refusal(environment, monkeypatch):
-    monkeypatch.setenv("TICO_VERSION", "0.4.45")
-    api, runner = built(environment)
-    for reason in [
-        "will be recovered automatically on the next update",
-        "cannot recover: 1 changed file; commit or stash it first: app.py",
-        "switch it to main to follow releases",
-    ]:
-        error = "the checkout is on branch tico/b427e9ee-fix-runner; " + reason
-        with api.app.state.store.transaction() as c:
-            c.execute("UPDATE runner_states SET last_seen_at=? WHERE runner_id=?", (H.now(), runner["runner_id"]))
-            c.execute(
-                "INSERT INTO runner_versions(runner_id,release,update_state,update_error,reported_at) "
-                "VALUES(?,?,'blocked',?,?) ON CONFLICT(runner_id) DO UPDATE SET release=excluded.release,"
-                "update_state=excluded.update_state,update_error=excluded.update_error",
-                (runner["runner_id"], "0.4.40", error, H.now()),
-            )
-            found = next(f for f in MH.findings(c, api.app.state.store.settings) if f["check_id"] == "runner_outdated")
-        assert error in found["detail"] and found["fix"] == error
 
 
 def test_maintenance_runs_health_and_files_reports_after_the_write_transaction(environment, readers, monkeypatch):

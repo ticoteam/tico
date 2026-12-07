@@ -6,7 +6,7 @@ leaves out fails here, though the route itself works."""
 import pytest
 
 from backend.tests.helpers.api import headers
-from backend.tests.helpers.openapi_v2 import conforms
+from backend.tests.helpers.openapi_v2 import conforms, served
 from backend.tests.helpers.task_caps import as_bot
 
 KEY = "sk-ant-api03-" + "k" * 40
@@ -97,7 +97,7 @@ def _fill(value, ids):
 @pytest.fixture
 def answers(api):
     as_bot(api, "ops", "ops-bot")
-    document = api.get("/api/v2/openapi.json", headers=headers()).json()
+    document = served(api, headers())
     by_id = {op["operationId"]: op for ops in document["paths"].values() for op in ops.values()}
     sent = iter(range(10000))
 

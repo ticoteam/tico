@@ -76,8 +76,8 @@ builds the vendor's auth from every field the caller holds:
   SigV4; Google Ads, whose OAuth refresh the client library does on the computer for now). Its fields go to computers
   together.
 A vendor that is not one of the six takes a template of its own (`PUT /api/v2/api-tools/<id>/template` with its fields
-and ways). Tests: `test_a_twilio_like_account_sid_is_both_a_plain_variable_and_the_basic_username_through_the_proxy`,
-`test_a_header_pair_reaches_the_vendor_with_both_secrets_while_the_run_holds_two_tokens` (stub suite), and on computers
+and ways). Tests: `backend/tests/test_tool_templates.py`,
+`test_a_twilio_like_account_sid_is_both_a_plain_variable_and_the_basic_username_through_the_proxy` (stub suite), and on computers
 `test_aws_sigv4_key_pair_on_computers_minio_play` with play.min.io's published key pair.
 
 **Secret in the URL** (`secret_in_url`). Telegram's `/bot<token>/`, a Discord webhook URL, an MCP URL with `?token=`.

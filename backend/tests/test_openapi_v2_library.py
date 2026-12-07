@@ -9,13 +9,13 @@ import pytest
 from backend.tests.helpers.api import headers
 from backend.tests.helpers.files import publish, turn
 from backend.tests.helpers.inbound import no_live_inbound, page, seed  # noqa: F401 - fixture
-from backend.tests.helpers.openapi_v2 import conforms, undeclared
+from backend.tests.helpers.openapi_v2 import conforms, served, undeclared
 from backend.tests.helpers.webhooks import URL, net  # noqa: F401 - fixture
 
 
 @pytest.fixture
 def call(api):
-    document = api.get("/api/v2/openapi.json", headers=headers()).json()
+    document = served(api, headers())
     by_id = {op["operationId"]: op for ops in document["paths"].values() for op in ops.values()}
 
     def check(operation, method, path, who="ana-test", key=None, reads=(), **kw):

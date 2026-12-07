@@ -308,14 +308,16 @@ def inside_one_half_hour():
 def api_database(tmp_path_factory, request):
     """One initialized, fictional database per worker and invocation; never a cache across code changes.
 
-    SQLite's backup API includes committed WAL pages. Only schema, migration markers and the static
+    The snapshot holds every committed WAL page and has no sidecar files. Only schema, migration markers and the static
     General task type exist here: no bot/person identity, credential, session or stored filesystem path.
-    Apps, stores, auth, pools, registry files and all mutable rows remain per-test. Migration tests that
-    construct a Store directly still start empty, and lifespan still runs initialize on each restored copy.
+    Apps, stores, auth, pools, registry files and all mutable rows remain per-test. A Store a test constructs
+    directly on a new file starts from the worker's migrated empty database (apps_start_from_snapshot) and initializes
+    itself; one in a test marked fresh_database starts empty. Lifespan still runs initialize on each restored copy.
     """
     import sqlite3
     from contextlib import closing
     from backend.store import Store
+    from backend.tests import app_snapshots as app_snapshots_module
     from backend.tests.helpers.api import api_settings
 
     if request.config.getoption("--fresh-api-databases") or not request.config.getoption("--api-database-snapshots"):
@@ -346,9 +348,8 @@ def api_database(tmp_path_factory, request):
                     table
                 )
         assert {row[0] for row in source.execute("SELECT kind FROM principals")} <= {"system"}
-        with closing(sqlite3.connect(snapshot.with_suffix(".building"))) as target:
-            source.backup(target)
-    snapshot.with_suffix(".building").replace(snapshot)
+    # A file on its own (WAL folded in, no sidecars), so each test's copy is a plain file copy (app_snapshots.restore).
+    app_snapshots_module.snapshot(settings.db_path, snapshot.with_suffix(".building")).replace(snapshot)
     return snapshot
 
 
@@ -380,14 +381,18 @@ def app_snapshots(tmp_path_factory, request):
 def apps_start_from_snapshot(request, monkeypatch, app_snapshots):
     """An app a test builds on a new database file starts from a copy of the same app's database built earlier in this
     worker, as the `api` fixture's start from its schema snapshot (backend/tests/app_snapshots.py): the helper fixtures
-    (tasks_board, onboarding, github_app and others) each migrated an empty file, most of a 3.4 s median test. A test
-    that must migrate an empty file through create_app takes @pytest.mark.fresh_database."""
+    (tasks_board, onboarding, github_app and others) each migrated an empty file, most of a 3.4 s median test. A Store
+    the test builds itself on a new file starts from the worker's migrated empty database and initializes once, as it
+    did (60 and more test files migrated about 7,700 statements per test). A test that must migrate an empty file
+    takes @pytest.mark.fresh_database."""
     if app_snapshots is None or request.node.get_closest_marker("fresh_database"):
         return
     import backend.app
-    from backend.tests.app_snapshots import snapshot_store
+    import backend.store
+    from backend.tests.app_snapshots import migrated_stores, snapshot_store
 
     kept, folder = app_snapshots
+    migrated_stores(backend.store.Store, kept, folder, monkeypatch)
     monkeypatch.setattr(
         backend.app, "Store", snapshot_store(backend.app.Store, kept, folder, monkeypatch, (backend.app, "Store"))
     )

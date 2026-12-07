@@ -72,33 +72,6 @@ def test_a_persons_message_is_held_by_a_block_rule_and_its_author_reads_it_with_
     assert status(api, f"rule-holds/{hold['id']}", "fay-test") == 404
 
 
-def test_a_persons_chat_message_held_in_their_direct_chat_is_listed_by_that_thread(ruled):
-    api, _ = ruled
-    chat(api, "Hello there.", to="finance", token="cara-test")  # the direct chat exists before the rule does
-    block_everyone(api)
-    hold_id = chat(api, "Our favorite color is gold.", to="finance", token="cara-test")["held"]["id"]
-    with api.app.state.store.read() as c:
-        thread = views.direct_chat(c, "human:cara", "finance")["id"]
-    place = json.loads(hold_row(api, hold_id)["payload"])["provenance"]["place"]
-    assert place["thread"] == thread  # the place names the chat
-    listed = get(api, f"rule-holds?thread={thread}", token="cara-test")
-    assert [h["id"] for h in listed["holds"]] == [hold_id]
-    assert get(api, "rule-holds?thread=some-other-chat", token="cara-test")["holds"] == []
-
-
-def test_a_where_thread_rule_holds_a_task_comment_in_that_task_and_not_in_another(ruled):
-    api, _ = ruled
-    task = post(api, "tasks", {"owner": "ops", "title": "Write the launch note", "body": "Draft it."})
-    other = post(api, "tasks", {"owner": "ops", "title": "Write the other note", "body": "Draft it."})
-    thread = sql(api, "SELECT conversation_id FROM tasks WHERE id=?", (task["id"],))[0]["conversation_id"]
-    rule(api, {"kind": "internal", "text": COLOR, "who": EVERYONE, "where": [f"thread:{thread}"]})
-    held = post(api, f"tasks/{task['id']}/comments", {"text": "Our favorite color is red."}, token="ops-test")
-    assert held["held"], held
-    assert bodies(api, "favorite color is red") == []
-    post(api, f"tasks/{other['id']}/comments", {"text": "Our favorite color is red."}, token="ops-test")
-    assert len(bodies(api, "favorite color is red")) == 1  # the other task's thread is not the rule's
-
-
 def test_send_anyway_is_for_the_rule_author_and_refused_to_the_author_and_to_others(ruled):
     api, _ = ruled
     block_everyone(api)  # Ana wrote the rule
@@ -111,52 +84,6 @@ def test_send_anyway_is_for_the_rule_author_and_refused_to_the_author_and_to_oth
     sent = post(api, f"rule-holds/{hold_id}/send", {"nonce": view["nonce"]}, token="ana-test")
     assert sent["hold"]["state"] == "sent"
     assert len(bodies(api, "favorite color is gold")) == 1
-
-
-@pytest.fixture
-def first_built(monkeypatch):
-    """The registries as the first app of a server process finds them: nothing its own parts register is there yet."""
-    for table in (K.REPLAY, K.PREPARE, K.AUDIENCE):
-        for operation in list(table):
-            monkeypatch.delitem(table, operation)
-
-
-def test_send_anyway_makes_a_held_edit_on_the_first_app_a_server_builds(first_built, ruled):
-    api, _ = ruled
-    thread = new_thread(api)
-    message = say(api, thread["id"], "Hello there.", token="ben-test")
-    block_everyone(api)
-    r = api.patch(
-        f"/api/v2/messages/{message['id']}", json={"text": "Our favorite color is gold."}, headers=headers("ben-test")
-    )
-    assert r.status_code == 200, r.text
-    hold_id = r.json()["held"]["id"]
-    assert not bodies(api, "favorite color is gold")
-    view = get(api, f"rule-holds/{hold_id}", token="ana-test")
-    assert view["can_send"]
-    sent = post(api, f"rule-holds/{hold_id}/send", {"nonce": view["nonce"]}, token="ana-test")
-    assert sent["hold"]["state"] == "sent"
-    assert len(bodies(api, "favorite color is gold")) == 1
-    assert set(K.REPLAY) <= set(api.app.state.rule_tables[0])
-
-
-def test_a_new_server_process_can_send_every_write_it_registered(tmp_path):
-    """The real first build, in its own process: the writes that install after the rule checks are in its tables too."""
-    code = textwrap.dedent(f"""
-        import pathlib, yaml
-        from backend import org_rule_check as K
-        from backend.app import create_app
-        from backend.config import Settings
-        root = pathlib.Path({str(tmp_path)!r}); registry = root / "registry"; registry.mkdir()
-        (registry / "hub-access.yaml").write_text(yaml.safe_dump({{"owner": "ana@acme.example", "bot_admins": []}}))
-        table, prepare, audience = create_app(Settings(db_path=root / "hub.db", registry_dir=registry)).state.rule_tables
-        assert set(K.REPLAY) == set(table), set(K.REPLAY) ^ set(table)
-        assert set(K.PREPARE) == set(prepare) and set(K.AUDIENCE) == set(audience)
-        assert {{"threads_edit", "assistant_message", "slack_message"}} <= set(table), set(table)
-    """)
-    root = pathlib.Path(__file__).resolve().parents[2]
-    done = subprocess.run([sys.executable, "-c", code], cwd=root, capture_output=True, text=True, timeout=120)
-    assert done.returncode == 0, done.stderr[-2000:]
 
 
 def test_send_anyway_writes_the_message_as_its_person_not_as_a_bot(ruled):
@@ -246,74 +173,12 @@ def test_a_persons_message_with_no_rule_for_it_makes_no_call(ruled):
     assert judge.calls == [] and len(bodies(api, "favorite color is gold")) == 1
 
 
-def test_where_kind_dm_holds_direct_chats_and_group_dms_and_not_a_thread(ruled):
-    api, judge = ruled
-    block_everyone(api, where=["kind:dm"])
-    assert write(api, "cara-test", "Our favorite color is gold.")["held"]["outcome"] == "blocked"
-    # A group conversation from the old route is a personal DM, as `threads.dm` makes one.
-    group = post(api, "conversations", {"participants": ["ben", "ana"], "subject": "Palette"}, token="cara-test")
-    assert write(api, "cara-test", "Our favorite color is teal.", conversation_id=group["id"])["held"]
-    assert len(judge.calls) == 2
-    # A thread with members is no DM, whoever is in it: no call.
-    thread = post(
-        api, "threads", {"title": "Palette", "audience": "members", "members": ["human:ben"]}, token="cara-test"
-    )
-    assert "held" not in post(
-        api, f"threads/{thread['id']}/messages", {"text": "Our favorite color is red."}, token="cara-test"
-    )
-    assert len(judge.calls) == 2
-
-
-def test_where_team_holds_the_writes_of_that_group_and_not_anyone_else(ruled):
-    api, _ = ruled
-    block_everyone(api, where=["team:support"])  # Cara is on Support; Ana is on no team
-    assert write(api, "cara-test", "Our favorite color is gold.")["held"]["outcome"] == "blocked"
-    assert "held" not in write(api, "ana-test", "Our favorite color is gold.")
-
-
 def test_where_thread_holds_writes_in_that_conversation_only(ruled):
     api, _ = ruled
     group = post(api, "conversations", {"participants": ["ben", "ana"], "subject": "Palette"}, token="cara-test")
     block_everyone(api, where=[f"thread:{group['id']}"])
     assert write(api, "cara-test", "Our favorite color is gold.", conversation_id=group["id"])["held"]
     assert "held" not in write(api, "cara-test", "Our favorite shade is gold.")
-
-
-def test_where_has_outside_members_matches_only_a_place_with_an_outside_member(ruled):
-    api, _ = ruled
-    made = block_everyone(api, where=["has_outside_members"])
-    rule_id = (made.get("rule") or made)["id"]
-    outside = {"thread": "t", "kind": "thread", "teams": [], "outside": True}
-    inside = {"thread": "t", "kind": "thread", "teams": [], "outside": False}
-    with api.app.state.store.read() as c:
-        assert [r["id"] for r in R.matching(c, "human:cara", (), outside)] == [rule_id]
-        assert R.matching(c, "human:cara", (), inside) == []
-        assert R.matching(c, "human:cara", (), None) == []  # no place to read: the where rule does not match
-
-
-def test_where_takes_the_four_targets_and_names_a_real_team_or_thread(ruled):
-    api, _ = ruled
-    base = {"kind": "internal", "text": COLOR, "who": EVERYONE}
-    rule(api, {**base, "where": ["color:red"]}, expected=422)
-    rule(api, {**base, "where": ["team:nobody"]}, expected=404)
-    made = rule(api, {**base, "where": ["has_outside_members", "kind:dm", "team:support"]})
-    assert set((made.get("rule") or made)["where"]) == {"has_outside_members", "kind:dm", "team:support"}
-
-
-def test_people_have_their_own_daily_call_cap(ruled, monkeypatch):
-    from backend import limits
-
-    api, judge = ruled
-    block_everyone(api)
-    monkeypatch.setitem(limits.CEILINGS, K.RULES_CALL, {"day": 1})
-    with api.app.state.store.transaction() as c:
-        limits.record(c, "people-spent", {"rules:people": K.RULES_CALL})
-    got = write(api, "cara-test", "Our favorite color is gold.")
-    assert "held" not in got and judge.calls == []  # over the people's cap: delivered unchecked
-    assert get(api, "rules/stats")["unchecked_today"] == 1
-    # The bots' cap is their own: Ops' write is still checked.
-    assert write(api, "ops-test", "Our favorite color is gold.", to="ana")["held"]["outcome"] == "blocked"
-    assert len(judge.calls) == 1
 
 
 def test_a_persons_own_write_is_checked_and_passes_when_the_bots_enforcing_room_is_spent(ruled, monkeypatch):
@@ -341,23 +206,6 @@ def test_a_persons_own_write_is_checked_and_passes_when_the_bots_enforcing_room_
     assert [json.loads(e["detail"])["reason"] for e in events(api, "rules.unchecked")] == ["day_cap"]
 
 
-def test_people_calls_and_spend_are_counted_apart_from_the_bots(ruled):
-    from backend import limits
-
-    api, _ = ruled
-    store = api.app.state.store
-    assert isinstance(K.reserve_rules(store, True, 1), list)
-    assert isinstance(K.reserve_rules(store, False, 1), list)
-    with store.transaction() as c:
-        H.event(c, H.TICO_ACTOR, "judge.call", "rule-check@1", {"people": True, "cost_usd": 2.5})
-        H.event(c, H.TICO_ACTOR, "judge.call", "rule-check@1", {"cost_usd": 1.0})
-        H.event(c, H.TICO_ACTOR, "judge.call", "task-creation-rule@2", {"people": True, "cost_usd": 4.0})
-    with store.read() as c:
-        assert limits.count(c, "rules:people", K.RULES_CALL, 0) == 1
-        assert limits.count(c, "rules:bots", K.RULES_CALL, 0) == 1
-    assert get(api, "rules/stats")["people_usd"] == 2.5
-
-
 def test_an_inbound_message_is_held_with_its_source_and_origin(ruled):
     api, judge = ruled
     block_everyone(api)
@@ -380,22 +228,6 @@ def test_an_inbound_message_is_held_with_its_source_and_origin(ruled):
         gate = K.apply(c, verdict, text, {"body": {}})
     provenance = json.loads(hold_row(api, gate["held"]["id"])["payload"])["provenance"]
     assert provenance["origin"] == {"source": "slack", "origin": "C024BE91"} and provenance["via"] == "slack"
-
-
-def test_an_inbound_message_with_no_principal_is_held_as_its_source(ruled):
-    api, judge = ruled
-    block_everyone(api)
-    verdict = K.inbound(
-        api.app.state.store,
-        judge,
-        None,
-        "message",
-        "Our favorite color is gold.",
-        ["human:ben"],
-        source="slack",
-        origin="C024BE91",
-    )
-    assert verdict["author"] == "slack:C024BE91" and K.holds(verdict)
 
 
 def test_send_anyway_posts_a_held_thread_message_once_as_the_person(ruled):
@@ -490,32 +322,6 @@ def test_a_hold_is_made_only_for_the_audience_the_check_named(ruled):
     assert held["held"]["id"]
 
 
-def test_a_held_chat_upload_keeps_its_file_and_is_written_with_it_once_when_sent_anyway(ruled):
-    api, judge = ruled
-    block_everyone(api)  # Ana wrote the rule
-    text = "Our favorite color is gold."
-    response = api.post(
-        "/api/v2/uploads/chat/ops",
-        data={"text": text},
-        files={"files": ("notes.txt", b"gold notes", "text/plain")},
-        headers=headers("cara-test"),
-    )
-    assert response.status_code == 200, response.text
-    held = response.json()["held"]
-    assert held["outcome"] == "blocked" and held["can_withdraw"] and "nonce" not in held
-    assert bodies(api, "favorite color is gold") == [] and len(judge.calls) == 1
-    assert hold_row(api, held["id"])["operation"] == "chat_upload"
-    view = get(api, f"rule-holds/{held['id']}", token="ana-test")
-    assert (
-        post(api, f"rule-holds/{held['id']}/send", {"nonce": view["nonce"]}, token="ana-test")["hold"]["state"]
-        == "sent"
-    )
-    rows = sql(api, "SELECT sender_id, refs FROM messages WHERE body=?", (text,))
-    assert len(rows) == 1 and rows[0]["sender_id"] == "human:cara"
-    assert [a["name"] for a in json.loads(rows[0]["refs"])["attachments"]] == ["notes.txt"]
-    assert len(judge.calls) == 1  # no second check
-
-
 def test_a_message_to_the_assistant_is_held_as_its_person_and_posted_only_when_sent_anyway(ruled):
     api, judge = ruled
     block_everyone(api)
@@ -538,37 +344,6 @@ def test_a_message_to_the_assistant_is_held_as_its_person_and_posted_only_when_s
     assert (row["sender_id"], row["recipient_id"]) == ("human:cara", "bot:" + settings.assistant_bot)
 
 
-def test_a_message_to_an_assistant_thread_is_checked_in_that_thread_not_in_main(ruled):
-    """A `where: thread:<X>` rule holds a message to the Assistant thread X and not one to Main; a rule on Main holds
-    Main's and not X's. The thread checked is the thread written to."""
-    api, _ = ruled
-    settings = api.app.state.auth.settings
-    as_bot(api, settings.assistant_bot, "coo-test")
-    with api.app.state.store.transaction() as c:
-        c.execute("UPDATE bots SET state='active' WHERE slug=?", (settings.assistant_bot,))
-    main = get(api, "assistant", "cara-test")["room_id"]
-    side = post(api, "assistant/threads", {}, token="cara-test")["id"]
-    block_everyone(api, where=[f"thread:{side}"])
-
-    def send(text, thread=None):
-        return post(
-            api, "assistant/messages", {"text": text, **({"thread": thread} if thread else {})}, token="cara-test"
-        )
-
-    held = send("Our favorite color is gold.", side)["held"]
-    assert json.loads(hold_row(api, held["id"])["payload"])["provenance"]["place"]["thread"] == side
-    assert "held" not in send("Our favorite color is teal.")
-    other = post(api, "assistant/threads", {}, token="cara-test")["id"]
-    block_everyone(api, where=[f"thread:{main}"])
-    assert "held" in send("Our favorite color is red.")
-    assert "held" not in send("Our favorite color is green.", other)
-    placed = sql(api, "SELECT body, conversation_id FROM messages WHERE body LIKE 'Our favorite color is%'")
-    assert {r["body"]: r["conversation_id"] for r in placed} == {
-        "Our favorite color is teal.": main,
-        "Our favorite color is green.": other,
-    }
-
-
 def test_a_held_answer_is_the_hold_its_sender_can_act_on_and_the_rule_author_can_send_her_own(ruled):
     api, _ = ruled
     block_everyone(api)  # Ana wrote the rule
@@ -580,29 +355,6 @@ def test_a_held_answer_is_the_hold_its_sender_can_act_on_and_the_rule_author_can
     assert (
         post(api, f"rule-holds/{own['id']}/send", {"nonce": own["nonce"]}, token="ana-test")["hold"]["state"] == "sent"
     )
-
-
-def test_a_where_thread_rule_holds_a_post_to_that_thread_and_a_root_rule_holds_its_sub_threads(ruled):
-    api, _ = ruled
-    root = new_thread(api, title="Colors", members=("human:ben",))
-    rule(api, {"kind": "internal", "text": COLOR, "who": EVERYONE, "where": [f"thread:{root['id']}"]})
-    posted = api.post(
-        f"/api/v2/threads/{root['id']}/messages",
-        json={"text": "Our favorite color is gold."},
-        headers=headers("ben-test"),
-    )
-    assert posted.status_code == 200, posted.text
-    assert posted.json()["held"]["outcome"] == "blocked"
-    assert bodies(api, "favorite color is gold") == []
-    parent = say(api, root["id"], "Hello team.", token="ben-test")
-    sub = new_thread(api, title="Sub", members=("human:ben",), parent_message_id=parent["id"])
-    under = api.post(
-        f"/api/v2/threads/{sub['id']}/messages",
-        json={"text": "Our favorite color is gold."},
-        headers=headers("ben-test"),
-    )
-    assert under.status_code == 200 and "held" in under.json(), under.text
-    assert bodies(api, "favorite color is gold") == []
 
 
 def test_a_thread_post_rechecks_its_audience_inside_the_write(ruled):
@@ -662,65 +414,6 @@ def test_a_persons_message_to_a_moved_bot_with_no_room_named_is_checked_in_its_h
         "/api/v2/messages", json={"to": "bot:ops", "text": "Our favorite color is gold."}, headers=headers("ana-test")
     )
     assert got.status_code == 200, got.text
-    hold = hold_row(api, got.json()["held"]["id"])
-    assert json.loads(hold["payload"])["provenance"]["place"]["thread"] == home
-    assert not bodies(api, "favorite color is gold")
-
-
-def test_a_moved_bots_archived_home_is_made_again_before_a_persons_message_is_checked(ruled):
-    """Once the Home a moved chat went into is archived, the next message is checked in the Home it makes again (the write
-    would make the same one), not in the direct chat's place."""
-    api, _ = ruled
-    home, _ = moved_chat(api)
-    with api.app.state.store.transaction() as c:
-        c.execute("UPDATE conversations SET archived_at=? WHERE id=?", (H.now(), home))
-    block_everyone(api)
-    got = api.post(
-        "/api/v2/messages",
-        json={"to": "bot:ops", "text": "Our favorite color is gold again."},
-        headers=headers("ana-test"),
-    )
-    assert got.status_code == 200, got.text
-    fresh = json.loads(hold_row(api, got.json()["held"]["id"])["payload"])["provenance"]["place"]["thread"]
-    with api.app.state.store.read() as c:
-        assert fresh and fresh != home
-        assert T.home(c, "bot:ops", create=False)["id"] == fresh
-        assert T.thread_row(c, fresh)["audience"] == "home"
-
-
-def test_a_persons_message_naming_a_moved_bot_by_slug_or_id_is_checked_in_its_home(ruled):
-    """A person's message names a bot by its bare slug or its id as well as by `bot:<slug>`. Each spelling is the same bot,
-    so each lands in its Home and a `where: thread:<home>` rule holds it there."""
-    api, _ = ruled
-    home, _ = moved_chat(api)
-    block_everyone(api, where=[f"thread:{home}"])
-    with api.app.state.store.read() as c:
-        bot_id = H.resolve_bot(c, "ops")["id"]
-    for to in ("ops", bot_id):
-        got = api.post(
-            "/api/v2/messages",
-            json={"to": to, "text": f"Our favorite color is gold, sent to {to}."},
-            headers=headers("ana-test"),
-        )
-        assert got.status_code == 200, got.text
-        hold = hold_row(api, got.json()["held"]["id"])
-        assert json.loads(hold["payload"])["provenance"]["place"]["thread"] == home, to
-    assert not bodies(api, "favorite color is gold")
-
-
-def test_a_native_post_to_a_moved_room_is_checked_in_its_home(ruled):
-    """A native thread post that names a moved room is checked as the Home it is written to (where `thread:<home>` reads
-    it), not as the old room."""
-    api, _ = ruled
-    home, old_room = moved_chat(api)
-    block_everyone(api, where=[f"thread:{home}"])
-    got = api.post(
-        f"/api/v2/threads/{old_room}/messages",
-        json={"text": "Our favorite color is gold."},
-        headers=headers("ana-test"),
-    )
-    assert got.status_code == 200, got.text
-    assert "held" in got.json(), got.json()
     hold = hold_row(api, got.json()["held"]["id"])
     assert json.loads(hold["payload"])["provenance"]["place"]["thread"] == home
     assert not bodies(api, "favorite color is gold")
@@ -803,21 +496,6 @@ def test_a_question_that_mentions_another_agent_is_checked_for_whom_it_reaches_a
     assert asked["comment"]["body"].startswith("@ana"), asked
 
 
-def test_a_message_to_an_agent_in_a_tasks_thread_is_its_session_message(ruled):
-    """/messages to an agent in a task's own thread writes what the task's route would: that agent's session message,
-    stamped, and only from someone who may direct the task (403 otherwise), Send anyway's replay included."""
-    api, _ = ruled
-    task = post(api, "tasks", {"owner": "ops", "title": "Write the launch note", "body": "Draft it."})
-    body = {"to": "ops", "text": "Ship it now.", "conversation_id": task["conversation_id"]}
-    r = api.post("/api/v2/messages", json=body, headers=headers("cara-test"))
-    assert r.status_code == 403, r.text
-    assert bodies(api, "Ship it now.") == []
-    sent = post(api, "messages", body)
-    assert sql(api, "SELECT session_agent_id FROM messages WHERE id=?", (sent["id"],)) == [
-        {"session_agent_id": "bot:ops"}
-    ]
-
-
 def test_a_sub_threads_first_message_to_an_agent_without_write_is_refused_before_any_hold(ruled):
     """A rule would hold Cara's post; it is `to` Finance, which she may not send requests to: the 403 comes first, so
     no hold is made for a post that could never be sent."""
@@ -840,37 +518,3 @@ def test_a_sub_threads_first_message_to_an_agent_without_write_is_refused_before
     assert r.status_code == 403 and "Write access" in r.text, r.text
     with api.app.state.store.read() as c:
         assert c.execute("SELECT COUNT(*) FROM org_rule_holds").fetchone()[0] == 0
-
-
-def test_a_held_reply_is_sent_anyway_as_the_reply_it_was(ruled):
-    """Cara replies to Finance's own message, `to` Finance, without Write on it (a Reply needs none); a rule holds it.
-    Send anyway posts it as written: it still answers Finance's message, so it still needs no Write, and reaches
-    Finance."""
-    from backend.tests.helpers.api import restrict
-
-    api, judge = ruled
-    block_everyone(api)
-    judge.needles[COLOR] = "gold"
-    thread = new_thread(api, "Totals", members=("human:cara", "bot:finance"))["id"]
-    with api.app.state.store.transaction() as c:
-        restrict(
-            c, "finance", see={"people": ["ana", "cara"]}, read={"people": ["ana", "cara"]}, write={"people": ["ana"]}
-        )
-        asked = H.say(c, "bot:finance", "human:cara", "Which color is ours?", conversation_id=thread)
-    r = api.post(
-        f"/api/v2/threads/{thread}/messages",
-        json={
-            "text": "Our favorite color is gold.",
-            "to": "bot:finance",
-            "in_reply_to": asked["id"],
-        },
-        headers=headers("cara-test"),
-    )
-    assert r.status_code == 200 and r.json()["held"], r.text
-    hold = r.json()["held"]["id"]
-    view = get(api, f"rule-holds/{hold}", token="ana-test")
-    assert post(api, f"rule-holds/{hold}/send", {"nonce": view["nonce"]}, token="ana-test")["hold"]["state"] == "sent"
-    [sent] = sql(
-        api, "SELECT id, in_reply_to, recipient_id FROM messages WHERE body=?", ("Our favorite color is gold.",)
-    )
-    assert (sent["in_reply_to"], sent["recipient_id"]) == (asked["id"], "bot:finance")

@@ -5,7 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
 import { GITHUB_WHY } from './githubReturn';
-import { websiteToolQuery } from './queries';
+import { toolsQuery, websiteToolQuery } from './queries';
 import { GITHUB_RETURNS, toolsSearch } from './search';
 import { ToolsPage } from './ToolsPage';
 
@@ -30,10 +30,12 @@ const githubRow = (tone: 'ok' | 'wait' | 'idle') => ({
   needs_you: false,
   href: '',
 });
-function serve(rows: unknown[], authorized = false) {
+/** The tool index answers `first`, and `later` from its second read on. */
+function serve(first: unknown[], authorized = false, later = first) {
   const reads: string[] = [];
   vi.stubGlobal('fetch', async (url: string) => {
     reads.push(String(url));
+    const rows = reads.filter((u) => u.includes('/tool-index')).length > 1 ? later : first;
     const github = (rows as { kind?: string; status?: { tone?: string } }[]).find((r) => r.kind === 'github');
     const body = String(url).includes('/tool-index')
       ? { rows }
@@ -47,7 +49,10 @@ function serve(rows: unknown[], authorized = false) {
   return reads;
 }
 
-function show(at: string) {
+async function show(at: string) {
+  // The tools, read before the page draws: the page waits on them, and React holds back what shows once a wait ends
+  // for 300ms after its fallback.
+  await queryClient.prefetchQuery(toolsQuery);
   const Tools = () => <ToolsPage search={toolsSearch(useSearch({ strict: false }))} />;
   const router = createRouter({ routeTree: createRootRoute({ component: Tools }), history: createMemoryHistory({ initialEntries: [at] }) });
   render(
@@ -58,7 +63,7 @@ function show(at: string) {
   );
   return router;
 }
-const query = (router: ReturnType<typeof show>) => Object.fromEntries(new URL(router.state.location.href, 'http://x').searchParams);
+const query = (router: Awaited<ReturnType<typeof show>>) => Object.fromEntries(new URL(router.state.location.href, 'http://x').searchParams);
 const toastOf = (text: string) => screen.findByText((_, el) => el?.tagName === 'SPAN' && el.textContent === text);
 
 beforeAll(() => queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } }));
@@ -79,16 +84,17 @@ describe("GitHub's return", () => {
   });
 
   it('says installed only when the tool index read again says GitHub is on, then cleans the address', async () => {
-    const reads = serve([githubRow('ok')]);
-    const router = show('/library/tools?tool=github&github=installed');
+    // the page's first read still says waiting: only the read after the return says on
+    const reads = serve([githubRow('wait')], false, [githubRow('ok')]);
+    const router = await show('/library/tools?tool=github&github=installed');
     expect(await toastOf('Installed: GitHub')).toBeTruthy();
     await waitFor(() => expect(query(router)).toEqual({ tool: 'github' }));
-    expect(reads.filter((u) => u.includes('/tool-index')).length).toBeGreaterThan(0);
+    expect(reads.filter((u) => u.includes('/tool-index'))).toHaveLength(2);
   });
 
   it('does not take "connected" from the address: an App still waiting says to install it', async () => {
     serve([githubRow('wait')]);
-    const router = show('/library/tools?tool=github&github=connected');
+    const router = await show('/library/tools?tool=github&github=connected');
     expect(await screen.findByText(GITHUB_WHY.pending as string)).toBeTruthy();
     // the owner's GitHub app section offers the install
     expect(await screen.findByRole('button', { name: 'Install' })).toBeTruthy();
@@ -98,20 +104,20 @@ describe("GitHub's return", () => {
 
   it.each(['declined', 'finish', 'again', 'expired'] as const)('says what %s means in the GitHub panel', async (word) => {
     serve([githubRow('ok')]);
-    const router = show(`/library/tools?tool=github&github=${word}`);
+    const router = await show(`/library/tools?tool=github&github=${word}`);
     expect(await screen.findByText(GITHUB_WHY[word] as string)).toBeTruthy();
     await waitFor(() => expect(query(router)).toEqual({ tool: 'github' }));
   });
 
   it("says authorized only when the server's read of the App says authorized", async () => {
     serve([githubRow('wait')], true);
-    show('/library/tools?tool=github&github=authorized');
+    await show('/library/tools?tool=github&github=authorized');
     expect(await toastOf('Authorized: GitHub')).toBeTruthy();
     cleanup();
     queryClient.clear();
     // The App kept (and even installed) is not the sign-in held.
     const reads = serve([githubRow('ok')], false);
-    const kept = show('/library/tools?tool=github&github=authorized');
+    const kept = await show('/library/tools?tool=github&github=authorized');
     await waitFor(() => expect(query(kept)).toEqual({ tool: 'github' }));
     await waitFor(() => expect(reads.some((u) => u.endsWith('/api/v2/github/app'))).toBe(true));
     await act(async () => {});
@@ -119,7 +125,7 @@ describe("GitHub's return", () => {
     cleanup();
     queryClient.clear();
     serve([]);
-    const router = show('/library/tools?tool=github&github=authorized');
+    const router = await show('/library/tools?tool=github&github=authorized');
     await waitFor(() => expect(query(router)).toEqual({ tool: 'github' }));
     expect(screen.queryByText(/^Authorized/)).toBeNull();
     expect(screen.queryByRole('heading', { name: 'Not connected' })).toBeNull();
@@ -127,7 +133,7 @@ describe("GitHub's return", () => {
 
   it('ignores an unknown word and only cleans the address', async () => {
     serve([githubRow('ok')]);
-    const router = show('/library/tools?kind=github&github=%3Cimg%20src%3Dx%3E');
+    const router = await show('/library/tools?kind=github&github=%3Cimg%20src%3Dx%3E');
     await waitFor(() => expect(query(router)).toEqual({ kind: 'github' }));
     expect(document.body.innerHTML).not.toContain('img src');
     expect(screen.queryByText(/: GitHub$/)).toBeNull();
@@ -159,7 +165,7 @@ describe("a website's Open browser", () => {
       host: null,
       recent: [],
     } as never);
-    show('/library/tools?tool=website:w1');
+    await show('/library/tools?tool=website:w1');
     const buttons = await screen.findAllByRole('button', { name: 'Open browser' });
     expect(buttons).toHaveLength(1);
     fireEvent.click(buttons[0] as HTMLElement);

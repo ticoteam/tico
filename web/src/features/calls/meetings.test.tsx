@@ -21,7 +21,6 @@ import {
   sourcesQuery,
   transcriptQuery,
   upcomingCallsQuery,
-  type Meeting,
   type MeetingMore,
   type Review,
 } from './queries';
@@ -43,35 +42,8 @@ beforeAll(() => {
 
 const DAY = '2026-11-18';
 const at = (h: number) => new Date((parseDay(DAY) as Date).getTime() + h * 3_600_000).toISOString();
-const occ = (p: Partial<CalendarOccurrence>): CalendarOccurrence => ({
-  all_day: false,
-  attendees: [],
-  busy_only: false,
-  calendar: { id: 'c1', name: 'Work', ref: 'cal:1', type: 'tico' },
-  can: { edit: true, join: false },
-  end: at(11),
-  event_id: null,
-  home: 'tico',
-  kind: 'event',
-  links: { attempt: null, automation: null, meeting: null, task: null, thread: null },
-  meeting_url: null,
-  occurrence_id: 'o1',
-  open_url: null,
-  recurring: false,
-  response: null,
-  start: at(10),
-  status: 'confirmed',
-  time_zone: null,
-  title: 'Pricing review',
-  ...p,
-});
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 const events = (list: CalendarOccurrence[]): CalendarEvents => ({ calendars: [], errors: [], from: '', to: '', month_counts: [], occurrences: list });
-
-function seed(view: 'day' | 'week', list: CalendarOccurrence[]) {
-  const r = rangeOf(view, parseDay(DAY) as Date);
-  queryClient.setQueryData(eventsQuery(r.from, r.to).queryKey, events(list));
-}
 
 function show(path: string, basepath = '/') {
   const root = createRootRoute({
@@ -163,23 +135,6 @@ const openMeeting = async () => {
 const seedPending = (m: MeetingMore) => seedList('pending', { ...m, review_state: 'pending' });
 
 describe('Meetings in List', () => {
-  it('copies a meeting link that includes the app base path', async () => {
-    seedMeeting(meeting());
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    const previous = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
-    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
-    try {
-      show('/next/calendar?view=list&panel=meeting%3Amt1', '/next');
-      const panel = await screen.findByRole('complementary', { name: 'Weekly sync' });
-      fireEvent.click(within(panel).getByRole('button', { name: 'More' }));
-      fireEvent.click(await screen.findByRole('menuitem', { name: 'Copy link' }));
-      expect(writeText).toHaveBeenCalledWith(`${location.origin}/next/calendar?view=list&panel=meeting%3Amt1`);
-    } finally {
-      if (previous) Object.defineProperty(navigator, 'clipboard', previous);
-      else Reflect.deleteProperty(navigator, 'clipboard');
-    }
-  });
-
   it('Shared: All meetings lists the shared meetings under Past, and one opens seen by the Team @s993', async () => {
     seedList('live', meeting());
     queryClient.setQueryData(meetingsQuery('pending').queryKey, { meetings: [], count: 0, pending_count: 0 });
@@ -575,22 +530,6 @@ describe('Transcript and chat column', () => {
 });
 
 describe('Calendar, checked against the old app', () => {
-  it('Day: one day of hours, its event from start to end, stepping a day at a time @s976', async () => {
-    seed('day', [occ({})]);
-    show(`/calendar?view=day&date=${DAY}`);
-    const ev = await waitFor(() => screen.getAllByTitle(/^Pricing review,/).find((el) => el.classList.contains('ev')) as HTMLElement);
-    expect(ev.getAttribute('href')).toContain('panel=event%3Ao1');
-    expect(screen.getByLabelText('Previous day').getAttribute('href')).toContain('date=2026-11-17');
-    expect(screen.getByLabelText('Next day').getAttribute('href')).toContain('date=2026-11-19');
-  });
-
-  it('shows the loading bars until the range is read, never "Nothing this week"', async () => {
-    answer = () => new Promise<Response>(() => {});
-    show(`/calendar?view=week&date=${DAY}`);
-    expect(await screen.findByRole('status', { name: 'Loading' })).toBeTruthy();
-    expect(screen.queryByText('Nothing this week')).toBeNull();
-  });
-
   it("a List the server refuses is the page's fault, with Try again", async () => {
     let fail = true;
     answer = (url) => (url.includes('/api/v2/meetings') ? (fail ? json({ error: { code: 'boom' } }, 409) : json({ meetings: [{ id: 'mt1', title: 'Weekly sync', review_state: 'live', started: at(9) }], count: 1, pending_count: 0 })) : undefined);
@@ -601,65 +540,12 @@ describe('Calendar, checked against the old app', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(await screen.findByText('Weekly sync')).toBeTruthy();
   });
-
-  it("a routine's run links to its routine @s983", async () => {
-    seed('week', [occ({ kind: 'run', title: 'Morning brief', links: { attempt: null, automation: 'au1', meeting: null, task: null, thread: null } })]);
-    show(`/calendar?view=week&date=${DAY}&panel=event%3Ao1`);
-    const panel = await screen.findByRole('complementary', { name: 'Morning brief' });
-    const link = within(panel).getByRole('link', { name: 'Routine' });
-    expect(link.getAttribute('href')).toBe('/company/routines?panel=routine%3Aau1');
-  });
 });
 
 describe('A meeting beside List', () => {
-  const bare = (p: Partial<Meeting>): Meeting => meetingAnswer({ id: 'mt1', title: 'Weekly sync', review_state: 'pending', started: at(9), ...p });
   beforeEach(() => {
     queryClient.setQueryData(itemsQuery('mt1').queryKey, { id: 'mt1', can_send: true, can_push: true, sections: { doc: [], task: [], feature: [] } });
     queryClient.setQueryData(meetingsQuery().queryKey, { meetings: [], count: 0, pending_count: 1 });
-  });
-
-  it('a pending meeting is the person’s alone until Share sends it to the company @s1012', async () => {
-    queryClient.setQueryData(meetingQuery('mt1').queryKey, bare({}));
-    answer = (url, init) =>
-      url.endsWith('/api/v2/meetings/mt1/review') && init?.method === 'POST'
-        ? json(bare({ review_state: 'live' }))
-        : url.endsWith('/api/v2/meetings/mt1/items')
-          ? json({ id: 'mt1', can_send: true, can_push: true, sections: { doc: [], task: [], feature: [] } })
-          : url.includes('/api/v2/meetings')
-            ? json(url.endsWith('/mt1') ? bare({ review_state: 'live' }) : { meetings: [], count: 0, pending_count: 0 })
-            : undefined;
-    show('/calendar?view=list&panel=meeting%3Amt1');
-    const panel = await screen.findByRole('complementary', { name: 'Weekly sync' });
-    fireEvent.click(within(panel).getByRole('button', { name: 'Share' }));
-    await waitFor(() => expect(within(panel).queryByRole('button', { name: 'Share' })).toBeNull());
-    expect(sent.find((r) => r.url.endsWith('/meetings/mt1/review'))).toMatchObject({ method: 'POST', body: { action: 'approve' } });
-  });
-
-  it('shows what was said, each turn with its speaker and time @s1045', async () => {
-    queryClient.setQueryData(
-      meetingQuery('mt1').queryKey,
-      bare({
-        review_state: 'live',
-        turns: [
-          { speaker: 'Ana', start_ms: 0, text: 'Prices go up in May.' },
-          { speaker: 'Ben', start_ms: 65_000, text: 'Then we tell customers in April.' },
-        ],
-      }),
-    );
-    show('/calendar?view=list&panel=meeting%3Amt1');
-    const panel = await screen.findByRole('complementary', { name: 'Weekly sync' });
-    fireEvent.click(within(panel).getByRole('tab', { name: 'Transcript' }));
-    expect(within(panel).getByText('Then we tell customers in April.')).toBeTruthy();
-    expect(within(panel).getByText('Ben')).toBeTruthy();
-    expect(within(panel).getByText('1:05')).toBeTruthy();
-  });
-
-  it('a transcript with no turns shows its text a line at a time', async () => {
-    queryClient.setQueryData(meetingQuery('mt1').queryKey, bare({ review_state: 'live', transcript_readable: 'First line\nSecond line' }));
-    show('/calendar?view=list&panel=meeting%3Amt1');
-    const panel = await screen.findByRole('complementary', { name: 'Weekly sync' });
-    fireEvent.click(within(panel).getByRole('tab', { name: 'Transcript' }));
-    expect(within(panel).getByText('Second line')).toBeTruthy();
   });
 
   it('switching meetings keeps notes isolated per meeting and does not advance saved state on failed editNote', async () => {

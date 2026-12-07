@@ -36,7 +36,6 @@ from runner_support.tests.helpers.vendor import HOST, MCP_TOOL, PUBLIC, Vendor
 pytestmark = pytest.mark.slow
 
 SECRET = "acme-synthetic-vendor-key-6194"
-PAIR = "acme-synthetic-vendor-pair-6195"  # a header-pair vendor's second secret
 USERNAME = "acme-api-user"
 ENV = "ACME_VENDOR_KEY"
 TOOL = "acme-vendor"  # the id Tools gives "Acme Vendor"
@@ -57,7 +56,6 @@ def vendor(api, monkeypatch):
     tool's public name to a public address as it would in production, and its call lands on the stub."""
     stub = Vendor(
         SECRET,
-        pair=PAIR,
         username=USERNAME,
         file_body=FILE_BODY.encode(),
         login={"username": PORTAL_USER, "password": PASSWORD, "totp": TOTP_KEY},
@@ -152,32 +150,14 @@ def test_a_key_on_computers_reaches_the_turn_and_the_vendor_accepts_it_as_a_bear
     nowhere(api, computer, conversation, SECRET)
 
 
-@pytest.mark.parametrize("harness", ["claude"])
-def test_a_key_on_computers_sent_as_an_api_key_header_is_accepted(api, vendor, computer):
-    api_tool(api, scheme="header:X-Api-Key", delivery="computer")
-    level(api, "ops", "read_write")
-    computer.start()
-    _, uses, conversation = turn(api, computer, f"CALL header:X-Api-Key {ENV} {vendor.url}/header")
-    assert one(uses, "call")["status"] == 200
-    assert [s["status"] for s in vendor.calls("/header", BOT_AGENT)] == [200]
-    nowhere(api, computer, conversation, SECRET)
-
-
 # ---- static keys through the Tools proxy
 
 
+# The query scheme, whose Activity line must keep the key's name and never its value; backend/tests/test_tool_proxy.py
+# signs every scheme.
 @pytest.mark.parametrize("harness", ["claude"])
-@pytest.mark.parametrize(
-    "scheme, route, logged",
-    [
-        ("bearer", "/bearer", "/bearer"),
-        ("header:X-Api-Key", "/header", "/header"),
-        ("query:api_key", "/query", "/query?api_key="),  # Activity keeps a query's keys, never its values
-    ],
-)
-def test_a_proxied_key_never_reaches_the_turn_and_the_proxy_signs_the_vendor_call(
-    api, vendor, computer, scheme, route, logged
-):
+def test_a_proxied_key_never_reaches_the_turn_and_the_proxy_signs_the_vendor_call(api, vendor, computer):
+    scheme, route, logged = "query:api_key", "/query", "/query?api_key="
     api_tool(api, scheme=scheme)
     level(api, "ops", "read_write")
     computer.start()
@@ -193,21 +173,6 @@ def test_a_proxied_key_never_reaches_the_turn_and_the_proxy_signs_the_vendor_cal
     assert proxied_calls(api) == [{"bot": "ops", "path": logged, "status_code": 200, "result": "sent"}]
     assert f"${URL_ENV}/<path>" in computer.prompts()[-1]["prompt"]
     nowhere(api, computer, conversation, SECRET, token)
-
-
-@pytest.mark.parametrize("harness", ["claude"])
-def test_a_proxied_username_and_password_key_reaches_the_vendor_as_basic(api, vendor, computer):
-    api_tool(api, scheme="basic_password", username=USERNAME)
-    level(api, "ops", "read_write")
-    computer.start()
-    _, uses, conversation = turn(api, computer, f"CALL basic:{USERNAME} {ENV} ${URL_ENV}/basic")
-    call = one(uses, "call")
-    assert call["environ"][ENV].startswith("tpx1.") and call["status"] == 200
-    [seen] = vendor.calls("/basic")
-    assert (seen["status"], seen["shown"]) == (200, f"{USERNAME}:{SECRET}")
-    assert SECRET not in json.dumps(computer.calls())
-    assert proxied_calls(api) == [{"bot": "ops", "path": "/basic", "status_code": 200, "result": "sent"}]
-    nowhere(api, computer, conversation, SECRET)
 
 
 # ---- several secrets on one tool: a multi-secret template (backend/tool_templates.py)
@@ -229,7 +194,8 @@ def test_a_twilio_like_account_sid_is_both_a_plain_variable_and_the_basic_userna
     api, vendor, computer
 ):
     """Basic with two fields, as Twilio: the account's id is a setting the run holds as it is (it also goes in paths),
-    and the proxy puts it as the user beside the secret it holds."""
+    and the proxy puts it as the user beside the secret it holds. backend/tests/test_tool_templates.py has the other
+    templates."""
     fields = [{"id": "sid", "env": "ACME_ACCOUNT_SID", "role": "id"}, {"id": "key", "env": ENV, "role": "secret"}]
     template_tool(api, fields, [{"basic": ["sid", "key"]}], [(ENV, SECRET)], [("ACME_ACCOUNT_SID", USERNAME)])
     level(api, "ops", "read_write")
@@ -245,42 +211,19 @@ def test_a_twilio_like_account_sid_is_both_a_plain_variable_and_the_basic_userna
     nowhere(api, computer, conversation, SECRET)
 
 
-@pytest.mark.parametrize("harness", ["claude"])
-def test_a_header_pair_reaches_the_vendor_with_both_secrets_while_the_run_holds_two_tokens(api, vendor, computer):
-    fields = [
-        {"id": "key", "env": ENV, "role": "secret"},
-        {"id": "pair", "env": "ACME_VENDOR_SECRET", "role": "secret"},
-    ]
-    ways = [{"headers": {"X-Api-Key": "{key}", "X-Api-Secret": "{pair}"}}]
-    template_tool(api, fields, ways, [(ENV, SECRET), ("ACME_VENDOR_SECRET", PAIR)])
-    level(api, "ops", "read_write")
-    computer.start()
-    _, uses, conversation = turn(api, computer, f"CALL header:X-Api-Key {ENV} ${URL_ENV}/pair")
-    call = one(uses, "call")
-    assert call["environ"][ENV].startswith("tpx1.") and call["environ"]["ACME_VENDOR_SECRET"].startswith("tpx1.")
-    assert call["status"] == 200
-    [seen] = vendor.calls("/pair")
-    assert (seen["status"], seen["shown"]) == (200, f"{SECRET}|{PAIR}")
-    assert SECRET not in json.dumps(computer.calls()) and PAIR not in json.dumps(computer.calls())
-    nowhere(api, computer, conversation, SECRET, PAIR)
-
-
 # ---- a tool's settings
 
 
 @pytest.mark.parametrize("harness", ["claude"])
-@pytest.mark.parametrize("delivery", ["computer", "proxy"])
-def test_a_tools_settings_reach_the_turn_beside_its_key_and_using_them_works(api, vendor, computer, delivery):
-    """Tools > Acme Vendor > Settings: its address and region, plain values. A bot with a level gets both beside the key,
-    on computers and through the proxy alike; the address it got reaches the vendor, and saying the region is not masked
-    the way a key is. Read and write, so a key on computers is the key itself (a Read bot calls through the proxy)."""
-    api_tool(api, delivery=delivery)
+def test_a_tools_settings_reach_the_turn_beside_its_key_and_using_them_works(api, vendor, computer):
+    """Tools > Acme Vendor > Settings: its address and region, plain values. A bot with a level gets both beside the
+    proxy token; the address it got reaches the vendor, and saying the region is not masked the way a key is."""
+    api_tool(api)
     post(api, f"api-tools/{TOOL}/settings", {"name": "ACME_VENDOR_URL", "value": vendor.url})
     post(api, f"api-tools/{TOOL}/settings", {"name": "ACME_VENDOR_REGION", "value": "eu-west-1"})
     level(api, "ops", "read_write")
     computer.start()
-    base = "$ACME_VENDOR_URL" if delivery == "computer" else "$" + URL_ENV
-    answer, uses, conversation = turn(api, computer, f"CALL bearer {ENV} {base}/bearer", "ECHO ACME_VENDOR_REGION")
+    answer, uses, conversation = turn(api, computer, f"CALL bearer {ENV} ${URL_ENV}/bearer", "ECHO ACME_VENDOR_REGION")
     call = one(uses, "call")
     assert (call["environ"]["ACME_VENDOR_URL"], call["environ"]["ACME_VENDOR_REGION"]) == (vendor.url, "eu-west-1")
     assert call["status"] == 200 and [s["status"] for s in vendor.calls("/bearer")] == [200]
@@ -333,15 +276,12 @@ def test_a_declared_mcp_server_gets_the_key_on_computers_and_lists_its_tools(api
 
 
 @pytest.mark.parametrize("harness", ["claude"])
-@pytest.mark.parametrize("delivery, given", [("proxy", "read_write"), ("computer", "read")])
-def test_a_declared_mcp_server_whose_key_tico_holds_is_reached_through_the_proxy(
-    api, vendor, computer, delivery, given
-):
-    """A proxied tool, and a computer tool held at Read only with just a Read and write key: the run holds a proxy
-    token, its MCP server is reached through the proxy, and the vendor gets the real key. At Read the proxy lets the
-    session's set-up, the listing and the read-only tool through."""
-    api_tool(api, delivery=delivery)
-    level(api, "ops", given)
+def test_a_declared_mcp_server_whose_key_tico_holds_is_reached_through_the_proxy(api, vendor, computer):
+    """A computer tool held at Read only with just a Read and write key: the run holds a proxy token, its MCP server is
+    reached through the proxy, and the vendor gets the real key. At Read the proxy lets the session's set-up, the
+    listing and the read-only tool through."""
+    api_tool(api, delivery="computer")
+    level(api, "ops", "read")
     declare_mcp(computer, f"https://{HOST}/mcp")
     computer.start()
     _, uses, conversation = turn(api, computer, f"MCPCALL {MCP_SERVER}")
