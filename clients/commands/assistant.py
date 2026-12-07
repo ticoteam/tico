@@ -526,29 +526,16 @@ def inbox_mark(api, args):
     return api.call("PUT", "inbox/marks", body, key=_key(args))
 
 
-INBOX_RULE_PARTS = ("prioritize", "deprioritize", "hide", "other")  # backend/inbox.py RULE_PARTS
-
-
 @tool(
     "tico_inbox_rules_set",
-    "Change the person's Inbox Rules (ranking and hiding in their Tico Inbox; never mail). A section left out is kept; "
-    "tico_inbox_show has `rule_sections`.",
-    {
-        "prioritize": _s("Rank higher"),
-        "deprioritize": _s("Rank lower; never hides"),
-        "hide": _s("Keep out of the main list"),
-        "other": _s("Text under no heading"),
-        "rules": _s("The whole text, not with sections"),
-    },
+    "Replace the person's Inbox Rules (ranking and hiding in their Tico Inbox; never mail): plain text, optionally "
+    "under `Prioritize:`, `Deprioritize:` and `Hide:` headings. tico_inbox_show returns the current `rules`.",
+    {"rules": _s("The whole new text")},
+    required=("rules",),
     writes=True,
 )
 def inbox_rules_set(api, args):
-    body = {k: args[k] for k in ("rules", *INBOX_RULE_PARTS) if args.get(k) is not None}
-    if not body:
-        from clients.tico import APIError
-
-        raise APIError("rules", "Give a section (prioritize, deprioritize, hide, other) or the whole rules")
-    return api.call("PUT", "inbox/rules", body, key=_key(args))
+    return api.call("PUT", "inbox/rules", {"rules": args["rules"]}, key=_key(args))
 
 
 # `tico inbox ...` (clients/cli_spec.py): the person's own Inbox and their marks on it. `tico inbox` alone is still the
@@ -573,8 +560,8 @@ INBOX = (
     Group("inbox rules", "the person's own Inbox Rules: what their Inbox ranks higher, lower or hides"),
     Command(
         "inbox rules set",
-        "change one or more sections of your Inbox Rules, or the whole text",
-        example='tico inbox rules set --hide "Newsletters, receipts and cold sales pitches"',
+        "replace your Inbox Rules with new text",
+        example='tico inbox rules set "Hide:\nNewsletters, receipts and cold sales pitches"',
     ),
 )
 

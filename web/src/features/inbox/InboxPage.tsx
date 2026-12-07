@@ -13,7 +13,7 @@ import { FrameButtons } from '@/pagekinds';
 import { useCommits } from './commits';
 import { HiddenDrawer } from './HiddenDrawer';
 import { InboxDeck } from './InboxDeck';
-import { countText, inboxKeys, inboxQuery, NO_SECTIONS, refreshInbox, type InboxItem, type Lane, type Section } from './queries';
+import { countText, inboxKeys, inboxQuery, refreshInbox, type InboxItem, type Lane, type Section } from './queries';
 import { ReplyBar } from './ReplyBar';
 import { RulesSheet } from './RulesSheet';
 import { Sources, useSourcesOff } from './Sources';
@@ -366,7 +366,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
         )}
       </div>
       {cards && reply}
-      <RulesSheet open={rulesOpen} onOpenChange={setRulesOpen} sections={first?.rule_sections ?? NO_SECTIONS} previous={first?.previous_rules ?? null} canRevert={!!first?.can_revert} />
+      <RulesSheet open={rulesOpen} onOpenChange={setRulesOpen} rules={first?.rules ?? ''} previous={first?.previous_rules ?? null} canRevert={!!first?.can_revert} />
       <HiddenDrawer open={hiddenOpen} onOpenChange={setHiddenOpen} />
     </main>
   );

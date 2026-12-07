@@ -1,6 +1,6 @@
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query';
 import { ApiError, operation } from '@/api/client';
-import type { Inbox, InboxCount, InboxItem, InboxMark, InboxRuleSections, InboxRules, InboxRulesBody } from '@/api/schema';
+import type { Inbox, InboxCount, InboxItem, InboxMark, InboxRules } from '@/api/schema';
 import { queryClient, quietRoot } from '@/data';
 import { newId } from '@/lib/ids';
 
@@ -68,25 +68,12 @@ export function markItem(body: InboxMark, opts: SendOptions = {}) {
   return operation('PUT /api/v2/inbox/marks', { body }, { idempotencyKey: newId(), ...opts });
 }
 
-async function putRules(body: InboxRulesBody): Promise<InboxRules> {
+export async function saveRules(rules: string): Promise<InboxRules> {
   try {
-    return await operation('PUT /api/v2/inbox/rules', { body }, { idempotencyKey: newId() });
+    return await operation('PUT /api/v2/inbox/rules', { body: { rules } }, { idempotencyKey: newId() });
   } finally {
     void rereadInbox();
   }
-}
-
-/** The sections of no rules: what the sheet starts from before the Inbox is read. */
-export const NO_SECTIONS: InboxRuleSections = { prioritize: '', deprioritize: '', hide: '', other: '' };
-
-/** Save every section of the person's Inbox Rules as the boxes hold them (`other` too, so clearing it clears it). */
-export function saveRuleSections(sections: InboxRuleSections): Promise<InboxRules> {
-  return putRules(sections);
-}
-
-/** Put the rules' previous text back whole (Revert). */
-export function revertRules(rules: string): Promise<InboxRules> {
-  return putRules({ rules });
 }
 
 /** The mail lane's Gmail change, on the thread's unread letters shown (POST /api/v2/mail/messages/organize): one call,

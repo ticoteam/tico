@@ -3,10 +3,7 @@
   "version": 2,
   "owner": "chief-of-staff",
   "summary": "One item in a person's Inbox (a task waiting on them, a thread with something new, an unread mail's sender and subject) read against their own Inbox Rules: how much it matters to them, whether it needs them themselves, and whether their rules keep it out of the main list. Asked by the server when the person opens their Inbox with rules set, at most 150 items a read, each answer kept in memory until the item or the rules change (backend/inbox_cache.py).",
-  "state": [
-    "rules",
-    "item"
-  ],
+  "state": ["rules", "item"],
   "questions": {
     "priority": {
       "type": "score",

@@ -29,8 +29,9 @@ Adapt its rules, destinations and prompt to their words, or write a blank flow i
 Deterministic rules (senders, domains, subjects, categories, VIP "always reaches me" overrides) live ONLY in `filter`
 steps on the mailbox's Message automation — never duplicate them into `learned` (`tico assistant learn`). Keep `learned`
 for voice (`Mail voice:`) and soft triage preferences (`Mail pref:`), ~10 lines max.
-What ranks higher, lower or is hidden in their Tico Inbox is their Personal Inbox Rules (`tico inbox rules set`), not a
-Message automation: the rules never touch the mail, and an automation (`tico automation update`) never reorders the Inbox.
+What ranks higher, lower or is hidden in their Tico Inbox is their Personal Inbox Rules
+(`tico inbox rules set "<whole text>"`), not a Message automation: the rules never touch the mail, and an automation
+(`tico automation update`) never reorders the Inbox.
 
 Always **Draft**, never sending: a reply-writing `llm` step has `choose.mode: "draft"`. "Draft a reply" is Draft. A
 routine that sends replies (**Reply**) is theirs to make in [Automations](#/automations): you cannot save or card one,
