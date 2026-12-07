@@ -475,11 +475,40 @@ function Held({ text, reply, read, children }: { text: string; reply: (() => voi
   );
 }
 
-/** Reply, and Read for a long one, on the message under the pointer (a phone has the long press instead). */
-function Acts({ reply, read }: { reply: (() => void) | null; read: (() => void) | null }) {
-  if (!reply && !read) return null;
+/** How long Copy shows its check after a copy. */
+const COPIED_MS = 1500;
+
+/** Copy on the hover row: the message's words as written. A copy turns the icon into a check for a moment, with no
+    pop-up over the chat; only a refusal says so ("Couldn't copy"). A touch screen hides it (conversation.css): the long
+    press has Copy there. */
+function CopyAct({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const t = setTimeout(() => setCopied(false), COPIED_MS);
+    return () => clearTimeout(t);
+  }, [copied]);
+  const press = () =>
+    void copyText(text).then((ok) => {
+      if (ok) setCopied(true);
+      else toast({ text: "Couldn't copy", kind: 'failed' });
+    });
+  return (
+    <>
+      <IconButton className="msg-copy" icon={copied ? 'check' : 'copy'} label="Copy message" size="sm" quiet onClick={press} />
+      <span className="sr-only" role="status">
+        {copied ? 'Copied' : ''}
+      </span>
+    </>
+  );
+}
+
+/** Copy, Read for a long one, and Reply, on the message under the pointer (a phone has the long press instead). */
+function Acts({ text, reply, read }: { text: string; reply: (() => void) | null; read: (() => void) | null }) {
+  if (!text && !reply && !read) return null;
   return (
     <div className="msg-acts">
+      {text && <CopyAct text={text} />}
       {read && <IconButton icon="expand" label="Read" size="sm" quiet onClick={read} />}
       {reply && <IconButton icon="reply" label="Reply" size="sm" quiet onClick={reply} />}
     </div>
@@ -584,7 +613,7 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
       <>
         <Held text={words} reply={reply} read={read}>
           <div className={['msg', 'is-mine', cont && 'is-cont', failed && 'is-failed', m.pending === 'sending' && 'is-sending'].filter(Boolean).join(' ')} data-target={`message:${m.id}`}>
-            <Acts reply={acts} read={read} />
+            <Acts text={words} reply={acts} read={read} />
             <div className="mine-col" onClick={pics.onClick}>
               {/* Tico's own chat names no one over your bubble: only who wrote it for you, if not you */}
               {!cont && variant === 'tico' && !via && <b className="sr-only">You</b>}
@@ -633,7 +662,7 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
     <>
       <Held text={words} reply={reply} read={read}>
         <div className={['msg', cont && 'is-cont', turn && 'is-turn'].filter(Boolean).join(' ')} data-target={`message:${m.id}`}>
-          <Acts reply={acts} read={read} />
+          <Acts text={words} reply={acts} read={read} />
           <div className="msg-main" onClick={pics.onClick}>
             {!cont && (
               <div className="msg-meta">

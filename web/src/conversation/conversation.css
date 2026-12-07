@@ -134,7 +134,7 @@ a.head-name:hover{text-decoration-color:var(--line-strong)}
 button.head-name{padding:0;border:0;background:none;font:inherit;color:inherit;cursor:pointer;text-align:left;min-height:44px}
 button.head-name:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
 
-/* Reply on the message under the pointer, at its top corner; a phone has the long press instead. */
+/* Copy and Reply on the message under the pointer, at its top corner; a phone has the long press instead. */
 .chat-body .msg{position:relative}
 .msg-acts{position:absolute;top:var(--s-2);right:0;display:flex;gap:var(--s-0);border-radius:var(--r-ctl);background:var(--surface-chat);opacity:0;transition:opacity var(--dur-fast) var(--ease)}
 .msg.is-mine .msg-acts{right:auto;left:0}
@@ -147,6 +147,8 @@ button.head-name:focus-visible{outline:var(--focus-ring);outline-offset:var(--fo
   .chat-body.is-comments .msg-acts{display:flex;opacity:1}
   .chat-body.is-comments .msg:not(.is-mine):has(> .msg-acts){padding-top:var(--s-6)}
   .chat-body.is-comments .msg:not(.is-mine) > .msg-acts{top:0}
+  /* Copy stays a pointer's: on a touch screen the long press has it */
+  .msg-acts .msg-copy{display:none}
 }
 
 /* ---------- a card in the timeline (plan/threads-team.html .kcard): a team's update ---------- */
