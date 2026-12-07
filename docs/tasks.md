@@ -365,7 +365,7 @@ a card shows **Snooze** (until tomorrow 8:00) and **Done**, each busy until the 
 and long-presses instead. A column shows its first cards, then a quiet **N more**. An empty stage stays a thin column
 in lighter type. Each stage's snoozed tasks fold under its cards (**Snoozed N**). **Done** and **Closed** (Closed only
 while it holds one) are thin quiet columns at the far right, after a rule, each with its count; each opens like a
-stage. On a phone the stages stack as rows that open on tap, the open one showing its cards then its Snoozed, with
+stage, and each stays when the pipeline has nothing open. On a phone the stages stack as rows that open on tap, the open one showing its cards then its Snoozed, with
 Done and Closed last. The list view has the same order: stages, each with its Snoozed, then Done and Closed. Old
 addresses `?pill=snoozed|done|closed` and `?stage=<id>` open what they named (every stage's Snoozed, that column, that
 stage unfolded), then leave the address. A task opened from the Inbox has the Inbox (Needs you's rows, title only, in the same order) as the list

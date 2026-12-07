@@ -38,6 +38,7 @@ import {
   pipelinesQuery,
   pipelineTasksQuery,
   refreshLoaded,
+  shelfCountQuery,
   shelfParams,
   shelfQuery,
   STATUS_BACKSTOP_MS,
@@ -247,7 +248,13 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
         },
       }
     : null;
-  const bare = body && !body.rows.length && !snoozed.size && !filtered && <Bare p={body.p} board={view === 'board'} onNew={onNew} onEdit={body.onEdit} />;
+  // With nothing open, Done and Closed keep their place while they hold a task (or are open), as the Done pill did: what
+  // ended stays in reach. Read only then; the columns' own counts are the same reads.
+  const none = !!body && !body.rows.length;
+  const doneHeld = useQuery({ ...shelfCountQuery(pipeline, 'done', filters), enabled: none }).data;
+  const closedHeld = useQuery({ ...shelfCountQuery(pipeline, 'closed', filters), enabled: none }).data;
+  const ended = !!doneHeld || !!closedHeld || opens.includes('done') || opens.includes('closed');
+  const bare = body && none && !snoozed.size && !filtered && !ended && <Bare p={body.p} board={view === 'board'} onNew={onNew} onEdit={body.onEdit} />;
 
   return (
     <>

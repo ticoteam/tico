@@ -1327,6 +1327,31 @@ describe('Snoozed, Done and Closed on the board', () => {
     expect(await within(screen.getByRole('region', { name: 'Inbox' })).findByRole('button', { name: /Snoozed/ })).toBeTruthy();
   });
 
+  it('with nothing open, Done keeps its place while it holds a task; with nothing ended either, the board says so', async () => {
+    const none = (url: string) => {
+      asked.push(url);
+      const q = new URL(url, 'http://x').searchParams;
+      const shelf = q.get('status') === 'done' ? 'done' : q.get('status') === 'closed' ? 'closed' : null;
+      const rows = shelf && totals[shelf] ? [task(`${shelf}0`, 100, `${shelf} 0`, 's1', { status: shelf })] : [];
+      return { status: 200, body: url.includes('/api/v2/tasks') ? { tasks: rows, cursor: 'c', next_after: null, counts: { stage: {}, total: shelf ? totals[shelf] : 0 } } : {} };
+    };
+    serve(none);
+    seed([]);
+    show(<TasksPage pipeline="eng" search={{ view: 'board' }} />, '/tasks/eng');
+    await waitFor(() => expect(columns()).toEqual(['Inbox', 'Doing', 'Done']));
+    expect(column('Done').querySelector('.stage-n')?.textContent).toBe('3');
+    expect(screen.queryByText('Nothing in Engineering')).toBeNull();
+    cleanup();
+    totals = { snoozed: 0, done: 0, closed: 0 };
+    asked = [];
+    queryClient.removeQueries({ queryKey: ['tasks'] });
+    seed([]);
+    show(<TasksPage pipeline="eng" search={{ view: 'board' }} />, '/tasks/eng');
+    expect(await screen.findByText('Nothing in Engineering')).toBeTruthy();
+    await waitFor(() => expect(asked.some((u) => new URL(u, 'http://x').searchParams.get('status') === 'done')).toBe(true));
+    expect(screen.queryByRole('region', { name: 'Done' })).toBeNull();
+  });
+
   it("a card's Snooze and Done run at once from the card, each busy until the server answers", async () => {
     let answer!: (r: Reply) => void;
     serve((url, method) => {
