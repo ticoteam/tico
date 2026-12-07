@@ -25,7 +25,7 @@ export {
   letterQuery,
   replyMail,
 } from './queries';
-export { senderName, type Letter } from './model';
+export { isDm, othersOf, senderName, type Letter } from './model';
 
 
 export { asksOf, type Asks } from './model';

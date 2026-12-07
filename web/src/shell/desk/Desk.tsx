@@ -6,24 +6,25 @@ import { OpenSheetsContext, SheetContext, type SheetControls } from '@/shell/She
 import { Trail, type TrailPart } from '@/shell/Trail';
 import { DeskContext, type DeskControls } from './context';
 import { isCompany, isInbox, railPage, teammateOf } from './model';
+import { noteTeammate } from './Team';
 import './desk.css';
 
 /* The desktop: one rail and one stage, on the ground under the title bar.
-   1. the rail: Search, the Inbox, the Assistant with its threads under it (Tico's own part, tico/threads), then Tasks,
-      Company and Team, Help at the foot;
+   1. the rail: the Inbox, the Assistant with its threads under it (Tico's own part, tico/threads), then Tasks and
+      Company, then Team as the org chart or the teammates you were last with (it folds), Help at the foot;
    2. the stage, the whole width beside it: the Assistant (Tico's chat) at `/`, a support or team thread there with its
       ×, else the page the address names (the Inbox, Tasks, a Company page under Company's strip, Team, a call,
-      Settings). A teammate's view (`/team/<who>`) is a modal over the stage it was opened from: your chat with them
-      and their page beside it; ×, Esc or a press on the scrim go back. */
+      Settings). A teammate's view (`/team/<who>`, from the rail's Team) is a modal over the stage it was opened from:
+      your chat with them and their page beside it; ×, Esc or a press on the scrim go back. */
 
 export interface DeskParts {
-  /** the rail's upper half: Search, the Inbox and the Assistant with its threads (tico TicoDock) */
+  /** the rail's upper half: the Inbox and the Assistant with its threads (tico TicoDock) */
   dock: ReactNode;
-  /** the rail's lower half: Tasks, Company, Team and Help, with its counts (DeskRail) */
+  /** the rail's lower half: Tasks, Company, the Team section and Help, with its counts (DeskRail) */
   rail: ReactNode;
   /** Company's strip of pages over each of them (CompanyStrip, with its counts) */
   company: ReactNode;
-  /** the org chart (TeamColumn, with what the root reads for it): behind a teammate opened from Team */
+  /** the org chart (TeamColumn, with what the root reads for it): behind a teammate opened from the Team page */
   team: ReactNode;
 }
 
@@ -76,9 +77,14 @@ export function Desk(p: DeskProps) {
   // step back
   const thread = p.chatKey && !teammateOf(p.chatKey) && !(via && top !== '') ? p.chat : null;
 
-  // where a teammate's view goes back to: the last address that was not one (its own tabs are steps within it), else Team
-  const [away, setAway] = useState('/team');
+  // where a teammate's view goes back to: the last address that was not one (its own tabs are steps within it), else
+  // the Assistant
+  const [away, setAway] = useState('/');
   if (center !== 'teammate' && away !== href) setAway(href);
+  // a teammate opened rises to the top of the rail's Recent list
+  useEffect(() => {
+    if (center === 'teammate') noteTeammate(path);
+  }, [center, path]);
   const leaveMate = () => void navigate({ href: away });
   // behind a teammate's view: Team when it was opened from there, else the Assistant
   const behindTeam = center === 'teammate' && railPage(at(away.split('?')[0] ?? '')) === 'team';

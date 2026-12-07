@@ -212,11 +212,16 @@ vi.mock('@/features/threads/exports', () => ({
   TeamThread: () => <p>the team thread</p>,
   threadQuery: (id: string) => q(`thread:${id}`, null),
 }));
+// the DMs the rail Team's Recent order reads (GET /api/v2/threads)
+const dmRows = vi.hoisted(() => ({ rows: [] as object[] }));
 vi.mock('@/features/threads/routing', async () => ({
-  asksOf: (await vi.importActual<{ asksOf: unknown }>('@/features/threads/routing')).asksOf,
+  ...(await vi.importActual<object>('@/features/threads/routing').then((m) => {
+    const { asksOf, isDm, othersOf } = m as Record<string, unknown>;
+    return { asksOf, isDm, othersOf };
+  })),
   threadQuery: (id: string) => q(`thread:${id}`, null),
   catchUpQuery: { ...q('catch-up', { count: 0, ids: [], mentions: [] }), queryFn: catchUpRead },
-  threadListQuery: { queryKey: ['threads-list'], queryFn: async () => ({ rows: [], next: null }), initialPageParam: null, getNextPageParam: () => undefined, staleTime: Infinity },
+  threadListQuery: { queryKey: ['threads-list'], queryFn: async () => ({ rows: dmRows.rows, next: null }), initialPageParam: null, getNextPageParam: () => undefined, staleTime: Infinity },
 }));
 vi.mock('@/features/inbox/routing', () => ({
   inboxCountQuery: q('inbox-count', { main: 0, hidden: 0, snoozed: 0, capped: false, lanes: { tasks: 0, threads: 0, mail: 0 }, mail_status: 'unconfigured' }),
@@ -464,23 +469,64 @@ describe('the root', () => {
     }
   });
 
-  it('opens each mode across the stage, the Assistant hidden behind it: Tasks lit on a board, Team on its org chart', async () => {
+  it('opens each mode across the stage, the Assistant hidden behind it: Tasks lit on a board, Team’s page on its org chart', async () => {
     const router = show('/tasks/eng');
     const board = await screen.findByRole('heading', { name: 'Board' });
     expect(board.closest('.desk-ws')).toBeTruthy();
     expect(document.querySelector('.desk-tico')?.hasAttribute('hidden')).toBe(true);
     // no Maximize: every page has the whole stage
     expect(screen.queryByRole('button', { name: 'Maximize' })).toBeNull();
-    // the rail: the Assistant's threads (tico's own part), then Tasks, Company and Team
+    // the rail: the Assistant's threads (tico's own part), then Tasks and Company, then the Team section
     const rail = within(screen.getByRole('navigation', { name: 'Main' }));
     expect(rail.getByRole('navigation', { name: 'Threads' })).toBeTruthy();
-    expect(rail.getAllByRole('link').map((l) => l.textContent)).toEqual(['Tasks', 'Company', 'Team']);
-    expect(rail.getByRole('link', { name: 'Tasks' }).getAttribute('aria-current')).toBe('page');
-    fireEvent.click(rail.getByRole('link', { name: 'Team' }));
-    await waitFor(() => expect(router.state.location.pathname).toBe('/team'));
+    const modes = within(document.querySelector<HTMLElement>('.desk-modes')!);
+    expect(modes.getAllByRole('link').map((l) => l.textContent)).toEqual(['Tasks', 'Company']);
+    expect(modes.getByRole('link', { name: 'Tasks' }).getAttribute('aria-current')).toBe('page');
+    expect(rail.getByRole('region', { name: 'Team' })).toBeTruthy();
+    // Team's own page, visited directly, still draws the chart across the stage
+    await act(() => router.navigate({ href: '/team' }));
     expect((await screen.findByRole('complementary', { name: 'Team' })).closest('.desk-ws')).toBeTruthy();
-    expect(rail.getByRole('link', { name: 'Team' }).getAttribute('aria-current')).toBe('page');
-    expect(rail.getByRole('link', { name: 'Tasks' }).hasAttribute('aria-current')).toBe(false);
+    expect(modes.getByRole('link', { name: 'Tasks' }).hasAttribute('aria-current')).toBe(false);
+  });
+
+  it('the rail’s Team: the org chart, or Recent with the teammates you were last with on top; a row opens them over the page, and it folds', async () => {
+    const em = { id: 'bot:em', kind: 'agent', name: 'Engineering Manager', slug: 'em', reportsTo: 'human:maya' };
+    const qa = { ...QA, reportsTo: 'bot:em' };
+    people(MAYA, em, qa);
+    // a DM with QA Owner, a while ago
+    dmRows.rows = [{ id: 'dm1', audience: 'personal', dm_with: [{ actor: 'human:maya' }, { actor: 'bot:qa' }], last_message_at: '2026-01-01T00:00:00Z' }];
+    try {
+      const router = show('/tasks/eng');
+      await screen.findByRole('heading', { name: 'Board' });
+      const team = within(screen.getByRole('region', { name: 'Team' }));
+      const names = () => team.queryAllByRole('link').map((l) => l.getAttribute('title'));
+      // the chart's order, QA under the manager they report to
+      await waitFor(() => expect(names()).toEqual(['Engineering Manager', 'QA Owner']));
+      expect(team.getByRole('button', { name: 'Org' }).getAttribute('aria-pressed')).toBe('true');
+      expect(team.getByRole('button', { name: 'Message' })).toBeTruthy();
+      expect(team.getByRole('button', { name: 'Call' })).toBeTruthy();
+      // Recent: QA Owner, written with, on top
+      fireEvent.click(team.getByRole('button', { name: 'Recent' }));
+      await waitFor(() => expect(names()).toEqual(['QA Owner', 'Engineering Manager']));
+      // a row opens their view as a modal, the rail held behind it, and Esc comes back to the board
+      fireEvent.click(team.getByRole('link', { name: 'Engineering Manager' }));
+      expect(await screen.findByRole('dialog', { name: 'Teammate' })).toBeTruthy();
+      expect(router.state.location.pathname).toBe('/team/em');
+      expect(screen.getByRole('navigation', { name: 'Main', hidden: true }).hasAttribute('inert')).toBe(true);
+      fireEvent.keyDown(document, { key: 'Escape' });
+      await waitFor(() => expect(router.state.location.pathname).toBe('/tasks/eng'));
+      expect(await screen.findByRole('heading', { name: 'Board' })).toBeTruthy();
+      // opened just now, the manager is the latest
+      await waitFor(() => expect(names()).toEqual(['Engineering Manager', 'QA Owner']));
+      // folded, the list goes, and stays folded
+      fireEvent.click(team.getByRole('button', { name: 'Team' }));
+      expect(team.queryAllByRole('link')).toHaveLength(0);
+      expect(team.getByRole('button', { name: 'Team' }).getAttribute('aria-expanded')).toBe('false');
+      expect(localStorage.getItem('tico-next:desk.team.open.v1')).toBe('false');
+    } finally {
+      dmRows.rows = [];
+      localStorage.clear();
+    }
   });
 
   it('lights Company on a page under it, with Company’s strip of pages over the page', async () => {

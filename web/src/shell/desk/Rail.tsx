@@ -15,11 +15,11 @@ interface Mode {
   to: string;
   on: (path: string) => boolean;
 }
-/* The rail's modes after the Assistant's threads (tico/threads Dock draws Search, the Inbox and the Assistant above). */
+/* The rail's modes after the Assistant's threads (tico/threads Dock draws the Inbox and the Assistant above); Team is a
+   section of its own under them (Team.tsx RailTeam). */
 const MODES: Mode[] = [
   { id: 'tasks', label: 'Tasks', icon: 'tasks', to: '/tasks', on: (p) => ['/tasks', '/roadmap', '/tags', '/needs-you'].some((b) => under(b)(p)) },
   { id: 'company', label: 'Company', icon: 'company', to: '/company', on: isCompany },
-  { id: 'team', label: 'Team', icon: 'people', to: '/team', on: under('/team') },
 ];
 
 export interface DeskRailProps {
@@ -28,10 +28,12 @@ export interface DeskRailProps {
   onHelp?: () => void;
   /** over Help: the offline bar, or the newer desktop app */
   note?: ReactNode;
+  /** under the modes: the Team section (RailTeam), which takes the room left above Help */
+  team?: ReactNode;
 }
 
-/** The rail's lower half: Tasks, Company and Team, each a full-width page of its own, and Help at the foot. */
-export function DeskRail({ can = () => true, counts: c = {}, onHelp, note }: DeskRailProps) {
+/** The rail's lower half: Tasks and Company, each a full-width page of its own, the Team section, and Help at the foot. */
+export function DeskRail({ can = () => true, counts: c = {}, onHelp, note, team }: DeskRailProps) {
   const path = useLocation({ select: (l) => at(l.pathname) });
   return (
     <>
@@ -46,6 +48,7 @@ export function DeskRail({ can = () => true, counts: c = {}, onHelp, note }: Des
           );
         })}
       </div>
+      {team}
       <span className="grow" />
       {note}
       {onHelp && (

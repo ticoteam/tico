@@ -1,19 +1,20 @@
 import { Link, type LinkProps } from '@tanstack/react-router';
-import { use, useEffect, useMemo, useRef, type CSSProperties, type ReactNode } from 'react';
+import { createContext, use, useEffect, useMemo, useRef, type CSSProperties, type ReactNode } from 'react';
 import { Avatar } from '@/kit/Avatar';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { ContextMenu, Menu as Drop } from '@/kit/Menu';
+import { readPref, usePref, writePref } from '@/prefs';
 import { MateLive, type MenuMate, type MenuNode, type MenuTeam } from '@/shell/Menu';
 import { revealTeam } from '@/shell/orgTree';
 import { useSheet } from '@/shell/Sheet';
-import { flatOrg } from './model';
+import { flatOrg, recentMates, viewKey } from './model';
 
-/* The desk's Team page, the Workspace's own at `/`: the company as an org chart, every row drawn and readable. The one
-   live mark is a spinner on a teammate whose turn runs now. A teammate's row opens their view (`/team/<who>`: your chat
-   with them beside their page). The head's "+" starts a new chat (Message), its phone a call (Call). A team's row has
-   its More (Add teammate, Rules, Access), on a right click too. `?team=` (an old team link) brings the team's first row
-   into view, marked. */
+/* The company as an org chart, every row drawn and readable: the Team page (`/team`) and the rail's Team section. The
+   one live mark is a spinner on a teammate whose turn runs now. A teammate's row opens their view (`/team/<who>`, a
+   modal over the stage). "+" starts a new chat (Message), the phone a call (Call). A team's row has its More (Add
+   teammate, Rules, Access), on a right click too. `?team=` (an old team link) brings the team's first row into view,
+   marked. */
 
 export interface TeamProps {
   org: readonly MenuNode[];
@@ -30,17 +31,7 @@ export interface TeamProps {
 const to = (path: string) => path as LinkProps['to'];
 
 export function TeamColumn({ org, onMessage, onCall, reveal, teamMenu, note }: TeamProps) {
-  const rows = useMemo(() => flatOrg(org), [org]);
   const { close } = useSheet();
-  // `?team=`: once the chart is read, its first row of the team into view, once while the address names it
-  const named = useMemo(() => (reveal ? revealTeam(org, reveal).first : undefined), [org, reveal]);
-  const revealed = useRef<string | undefined>(undefined);
-  useEffect(() => {
-    if (!reveal) revealed.current = undefined;
-    if (!named || revealed.current === reveal) return;
-    revealed.current = reveal;
-    requestAnimationFrame(() => document.querySelector(`.desk-org [data-row="${CSS.escape(named)}"]`)?.scrollIntoView?.({ block: 'center' }));
-  }, [named, reveal]);
   return (
     <aside className="desk-team pane" aria-label="Team">
       <header className="desk-team-head">
@@ -50,65 +41,151 @@ export function TeamColumn({ org, onMessage, onCall, reveal, teamMenu, note }: T
         {onCall && <IconButton icon="call" label="Call" size="sm" quiet onClick={onCall} />}
         {close && <IconButton icon="close" label="Close" size="sm" quiet onClick={close} />}
       </header>
-      <div className="desk-org">
-        {rows.map(({ node, depth }) => {
-          const items = node.team && teamMenu ? teamMenu(node.team) : null;
-          const hl = !!reveal && node.team?.id === reveal;
-          const style = { '--depth': depth } as CSSProperties;
-          const more = (label: string, cls: string, inner?: ReactNode) => (
-            <Drop
-              trigger={
-                inner ? (
-                  <button type="button" className={cls} aria-label={label} title={label} style={style}>
-                    {inner}
-                  </button>
-                ) : (
-                  <IconButton icon="more" label={label} size="sm" quiet className={cls} />
-                )
-              }
-              side="bottom"
-              align="end"
-            >
-              {items}
-            </Drop>
-          );
-          const teamInner = node.kind === 'team' && (
-            <>
-              <span className="desk-face">
-                <Icon name="people" />
-              </span>
-              <span className="desk-name">{node.team.name}</span>
-            </>
-          );
-          const row =
-            node.kind === 'team' ? (
-              // a team's own row is its More: Add teammate, Rules, Access
-              items ? (
-                more(`More for ${node.team.name}`, `desk-mate is-team${hl ? ' is-hl' : ''}`, teamInner)
-              ) : (
-                <div className={`desk-mate is-team${hl ? ' is-hl' : ''}`} style={style}>
-                  {teamInner}
-                </div>
-              )
-            ) : (
-              <Mate mate={node.mate} hl={hl} style={style} />
-            );
-          return (
-            <div key={node.key} className="desk-line" data-row={node.key}>
-              {items ? <ContextMenu items={items}>{row}</ContextMenu> : row}
-              {/* a teammate who heads a team: the team's More beside their row */}
-              {items && node.kind !== 'team' ? more(`More for ${node.team!.name}`, 'desk-more') : null}
-            </div>
-          );
-        })}
-      </div>
+      <OrgRows org={org} reveal={reveal} teamMenu={teamMenu} />
       {note}
     </aside>
   );
 }
 
+/** When the person last wrote with each teammate, by actor id: the root reads it from their DMs, only while `on` (the
+    rail's Team shows its Recent list). Called as a hook. */
+export const MateRecent = createContext<(on: boolean) => ReadonlyMap<string, number>>(() => NO_TIMES);
+const NO_TIMES: ReadonlyMap<string, number> = new Map();
+
+/** `tico-next:desk.team.open.v1`: the rail's Team section is open (it is, at first). */
+const OPEN_PREF = 'desk.team.open.v1';
+/** `tico-next:desk.team.sort.v1`: the rail's Team as the org chart, or the teammates you were last with first. */
+const SORT_PREF = 'desk.team.sort.v1';
+/** `tico-next:desk.team.seen.v1`: when each teammate's view was last opened here, by its address. */
+const SEEN_PREF = 'desk.team.seen.v1';
+type Sort = 'org' | 'recent';
+const SEEN_KEEP = 200;
+
+/** A teammate's view opened now: their row rises to the top of the rail's Recent list. */
+export function noteTeammate(path: string): void {
+  const seen = readPref<Record<string, number>>(SEEN_PREF, {});
+  const kept = Object.entries({ ...seen, [viewKey(path)]: Date.now() })
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, SEEN_KEEP);
+  writePref(SEEN_PREF, Object.fromEntries(kept));
+}
+
+/** The rail's Team section: a header that folds it, with Message and Call; under it Org | Recent, and the org chart
+    or every teammate with the ones you were last with on top. Its list scrolls in the rail's room above Help. */
+export function RailTeam({ org, onMessage, onCall, reveal, teamMenu }: Omit<TeamProps, 'note'>) {
+  const [open, setOpen] = usePref<boolean>(OPEN_PREF, true);
+  const [sort, setSort] = usePref<Sort>(SORT_PREF, 'org');
+  const [seen] = usePref<Record<string, number>>(SEEN_PREF, {});
+  const useRecent = use(MateRecent);
+  const dms = useRecent(open && sort === 'recent');
+  const recent = useMemo(() => (sort === 'recent' ? recentMates(org, dms, seen) : []), [sort, org, dms, seen]);
+  return (
+    <section className={open ? 'desk-tm is-open' : 'desk-tm'} aria-label="Team">
+      <div className="desk-tm-head">
+        <button type="button" className="desk-mode desk-tm-fold" aria-expanded={open} onClick={() => setOpen(!open)}>
+          <Icon name="chevron" />
+          <span className="desk-mode-l">Team</span>
+        </button>
+        {onMessage && <IconButton icon="plus" label="Message" size="sm" quiet onClick={onMessage} />}
+        {onCall && <IconButton icon="call" label="Call" size="sm" quiet onClick={onCall} />}
+      </div>
+      {open && (
+        <>
+          <div className="desk-tm-sort" role="group" aria-label="Order the team">
+            {(['org', 'recent'] as const).map((s) => (
+              <button key={s} type="button" aria-pressed={sort === s} onClick={() => setSort(s)}>
+                {s === 'org' ? 'Org' : 'Recent'}
+              </button>
+            ))}
+          </div>
+          {sort === 'org' ? (
+            <OrgRows org={org} reveal={reveal} teamMenu={teamMenu} />
+          ) : (
+            <div className="desk-org">
+              {recent.map((m) => (
+                <div key={m.id} className="desk-line" data-row={m.id}>
+                  <Mate mate={m} hl={false} style={{ '--depth': 0 } as CSSProperties} />
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+/** The chart's rows, each indented by its depth; `?team=` brings its team's first row into view, once while the
+    address names it. */
+function OrgRows({ org, reveal, teamMenu }: Pick<TeamProps, 'org' | 'reveal' | 'teamMenu'>) {
+  const rows = useMemo(() => flatOrg(org), [org]);
+  const box = useRef<HTMLDivElement>(null);
+  const named = useMemo(() => (reveal ? revealTeam(org, reveal).first : undefined), [org, reveal]);
+  const revealed = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!reveal) revealed.current = undefined;
+    if (!named || revealed.current === reveal) return;
+    revealed.current = reveal;
+    requestAnimationFrame(() => box.current?.querySelector(`[data-row="${CSS.escape(named)}"]`)?.scrollIntoView?.({ block: 'center' }));
+  }, [named, reveal]);
+  return (
+    <div className="desk-org" ref={box}>
+      {rows.map(({ node, depth }) => {
+        const items = node.team && teamMenu ? teamMenu(node.team) : null;
+        const hl = !!reveal && node.team?.id === reveal;
+        const style = { '--depth': depth } as CSSProperties;
+        const more = (label: string, cls: string, inner?: ReactNode) => (
+          <Drop
+            trigger={
+              inner ? (
+                <button type="button" className={cls} aria-label={label} title={label} style={style}>
+                  {inner}
+                </button>
+              ) : (
+                <IconButton icon="more" label={label} size="sm" quiet className={cls} />
+              )
+            }
+            side="bottom"
+            align="end"
+          >
+            {items}
+          </Drop>
+        );
+        const teamInner = node.kind === 'team' && (
+          <>
+            <span className="desk-face">
+              <Icon name="people" />
+            </span>
+            <span className="desk-name">{node.team.name}</span>
+          </>
+        );
+        const row =
+          node.kind === 'team' ? (
+            // a team's own row is its More: Add teammate, Rules, Access
+            items ? (
+              more(`More for ${node.team.name}`, `desk-mate is-team${hl ? ' is-hl' : ''}`, teamInner)
+            ) : (
+              <div className={`desk-mate is-team${hl ? ' is-hl' : ''}`} style={style}>
+                {teamInner}
+              </div>
+            )
+          ) : (
+            <Mate mate={node.mate} hl={hl} style={style} />
+          );
+        return (
+          <div key={node.key} className="desk-line" data-row={node.key}>
+            {items ? <ContextMenu items={items}>{row}</ContextMenu> : row}
+            {/* a teammate who heads a team: the team's More beside their row */}
+            {items && node.kind !== 'team' ? more(`More for ${node.team!.name}`, 'desk-more') : null}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 /** A teammate's row: their face, with a spinner while their turn runs (read by the row itself, so a turn starting or
-    ending redraws it alone), and their name; it opens their view. */
+    ending redraws it alone), and their name; it opens their view, and is lit while that view is open. */
 function Mate({ mate, hl, style }: { mate: MenuMate; hl: boolean; style: CSSProperties }) {
   const useLive = use(MateLive);
   const working = useLive(mate.id) || !!mate.live;

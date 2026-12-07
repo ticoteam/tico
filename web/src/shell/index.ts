@@ -13,7 +13,7 @@ export { orgTree, type OrgNode } from './orgTree';
 export { useDesk, type DeskControls } from './desk/context';
 export { type DeskParts } from './desk/Desk';
 export { CompanyStrip, DeskRail, type CompanyStripProps, type DeskRailProps } from './desk/Rail';
-export { TeamColumn, type TeamProps } from './desk/Team';
+export { MateRecent, RailTeam, TeamColumn, type TeamProps } from './desk/Team';
 export { pingsOf, type Ping } from './desk/model';
 export { useArrangement, arrangementFor, isTeammate } from './arrangement';
 export { layout, modeFor, press, forwardFor, openCount, C, SPEC, ARR, TICO_MARK } from './layout';

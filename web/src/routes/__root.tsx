@@ -1,4 +1,4 @@
-import { useQuery, type QueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, type QueryClient } from '@tanstack/react-query';
 import { CatchBoundary, Outlet, createRootRouteWithContext, useLocation, useRouter, useRouterState } from '@tanstack/react-router';
 import { Suspense, lazy, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
@@ -37,6 +37,7 @@ import { TaskModal } from '@/features/task/exports';
 import { flowCountQuery, flowQuery, pipelinesQuery, roadmapPipeline, useFlowCountRefresh, useFlowListLive } from '@/features/tasks/routing';
 import { teammateAccessQuery, validateTeamSearch, whoHref } from '@/features/team/routing';
 import { ChatSheet, MessagePick } from '@/features/threads/exports';
+import { isDm, othersOf, threadListQuery } from '@/features/threads/routing';
 import { countText, inboxCountQuery } from '@/features/inbox/routing';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
@@ -57,6 +58,8 @@ import {
   DeskRail,
   Frame,
   MateLive,
+  MateRecent,
+  RailTeam,
   TeamColumn,
   Menu,
   Sheet,
@@ -621,10 +624,11 @@ function AppMenu({ note }: { note: ReactNode }) {
   );
 }
 
-/* The Team page (shell/desk/Team.tsx) at `/team`, and behind a teammate opened from it: the same tree as the menu's Team tab, every row
-   drawn; its "+" starts a new chat (Message), its phone a call (Call), and a team's row keeps its Add teammate, Rules
-   and Access (its More, and a right click). An old team link (`?team=`) scrolls to its team. */
-function AppTeam() {
+/* The Team page (shell/desk/Team.tsx) at `/team`, behind a teammate opened from it, and the rail's Team section
+   (`rail`): the same tree as the menu's Team tab, every row drawn; its "+" starts a new chat (Message), its phone a
+   call (Call), and a team's row keeps its Add teammate, Rules and Access (its More, and a right click). An old team
+   link (`?team=`) scrolls to its team. */
+function AppTeam({ rail = false }: { rail?: boolean }) {
   const { data: me } = useQuery(meQuery);
   const shape = useDirectoryShape();
   const org = useMemo(() => (shape ? menuOrg(orgTree(shape, me?.id)) : []), [shape, me?.id]);
@@ -632,15 +636,22 @@ function AppTeam() {
   const [messaging, setMessaging] = useState(false);
   const [calling, setCalling] = useState(false);
   const [access, setAccess] = useState<MenuTeam | null>(null);
+  const team = {
+    org,
+    reveal,
+    onMessage: () => setMessaging(true),
+    onCall: () => setCalling(true),
+    teamMenu: (t: MenuTeam) => <TeamRows team={t} onAccess={() => setAccess(t)} />,
+  };
   return (
     <MateLive.Provider value={useWorking}>
-      <TeamColumn
-        org={org}
-        reveal={reveal}
-        onMessage={() => setMessaging(true)}
-        onCall={() => setCalling(true)}
-        teamMenu={(t) => <TeamRows team={t} onAccess={() => setAccess(t)} />}
-      />
+      {rail ? (
+        <MateRecent value={useDmRecency}>
+          <RailTeam {...team} />
+        </MateRecent>
+      ) : (
+        <TeamColumn {...team} />
+      )}
       <Later on={calling}>
         <StartCall open={calling} onOpenChange={setCalling} sheet />
       </Later>
@@ -652,13 +663,34 @@ function AppTeam() {
   );
 }
 
-/* The desk rail's lower half, with support's unread replies on Help, and at its foot the offline bar or the newer
-   desktop app. */
+/* The rail Team's Recent order: when the person last wrote in a DM with each teammate (GET /api/v2/threads, newest
+   first), by the directory's id for them. Read only while that list shows. One line per teammate, so a reread that
+   changes no time draws nothing again. */
+function useDmRecency(on: boolean): ReadonlyMap<string, number> {
+  const me = useQuery(meQuery).data?.id;
+  const pages = useInfiniteQuery({ ...threadListQuery, enabled: on }).data?.pages;
+  const text = useDirectory((d) => {
+    const at = new Map<string, number>();
+    for (const t of pages?.flatMap((p) => p.rows) ?? []) {
+      const ms = t.last_message_at ? Date.parse(t.last_message_at) : 0;
+      if (!isDm(t) || !ms) continue;
+      for (const who of othersOf(t, me)) {
+        const id = d.byId[who]?.id ?? who;
+        if (ms > (at.get(id) ?? 0)) at.set(id, ms);
+      }
+    }
+    return [...at].map(([id, ms]) => `${id}\t${ms}`).sort().join('\n');
+  });
+  return useMemo(() => new Map(text ? text.split('\n').map((l) => { const [id = '', ms = '0'] = l.split('\t'); return [id, Number(ms)] as const; }) : []), [text]);
+}
+
+/* The desk rail's lower half, with support's unread replies on Help, the Team section, and at its foot the offline bar
+   or the newer desktop app. */
 function AppRail({ note }: { note: ReactNode }) {
   const { data: me } = useQuery(meQuery);
   const { data: config } = useQuery(configQuery);
   const { data: support } = useQuery({ ...supportUnreadQuery, enabled: usePageOpened() && !!me });
-  return <DeskRail can={pageShown(modulesOff(config))} counts={{ support: some(support) }} onHelp={press('support.open')} note={note} />;
+  return <DeskRail can={pageShown(modulesOff(config))} counts={{ support: some(support) }} onHelp={press('support.open')} note={note} team={<AppTeam rail />} />;
 }
 
 /* Company's strip of pages, with Improve's pending changes as a quiet count. */

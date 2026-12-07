@@ -321,6 +321,8 @@ const ROUTES: Record<string, [path: string, intro: string | null]> = {
   'tasks.all.tsx': ['/tasks/all', 'tasks'],
   'tasks.index.tsx': ['/tasks', 'tasks'],
   'team.$who.tsx': ['/team/scout', 'who'],
+  // the org chart: the rail's Team has it too, so it needs no tour
+  'team.index.tsx': ['/team', null],
   // one thread is a conversation: never interrupted
   'threads.$thread.tsx': ['/threads/th1', null],
   'threads.catch-up.tsx': ['/threads/catch-up', 'threads'],

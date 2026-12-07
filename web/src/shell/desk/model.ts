@@ -1,5 +1,5 @@
 // The desktop's desk: what the address puts where. Pure: the desk (Desk.tsx) and the Team page (Team.tsx) draw from these.
-import type { MenuNode } from '@/shell/Menu';
+import type { MenuMate, MenuNode } from '@/shell/Menu';
 
 const parts = (path: string) => path.replace(/^\/next(?=\/|$)/, '').split('/').filter(Boolean);
 
@@ -52,4 +52,28 @@ export function flatOrg(org: readonly MenuNode[]): { node: MenuNode; depth: numb
   };
   walk(org, 0);
   return out;
+}
+
+/** A teammate's view address as a key, whether the address came encoded or not. */
+export const viewKey = (to: string): string => {
+  try {
+    return decodeURIComponent(to);
+  } catch {
+    return to;
+  }
+};
+
+/** The rail's Recent order: every teammate once, the latest you wrote with (`dms`, by actor id) or opened (`seen`, by
+    view address) first, then the rest in the org chart's order. */
+export function recentMates(org: readonly MenuNode[], dms: ReadonlyMap<string, number>, seen: Readonly<Record<string, number>>): MenuMate[] {
+  const mates: MenuMate[] = [];
+  const ids = new Set<string>();
+  for (const { node } of flatOrg(org)) {
+    if (node.kind !== 'mate' || ids.has(node.mate.id)) continue;
+    ids.add(node.mate.id);
+    mates.push(node.mate);
+  }
+  const at = (m: MenuMate) => Math.max(dms.get(m.id) ?? 0, seen[viewKey(m.to)] ?? 0);
+  // a stable sort: teammates with no time keep the chart's order
+  return mates.sort((a, b) => at(b) - at(a));
 }

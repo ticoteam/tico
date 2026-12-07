@@ -59,6 +59,7 @@ const ROUTES: Record<string, [path: string, page: string, owner: 'page' | 'tico'
   'tasks.all.tsx': ['/tasks/all', 'tasks', 'page'],
   'tasks.index.tsx': ['/tasks', 'tasks', 'page'],
   'team.$who.tsx': ['/team/scout', 'teammate', null],
+  'team.index.tsx': ['/team', 'teammate', null],
   'threads.$thread.tsx': ['/threads/th1', 'thread', null],
   'threads.catch-up.tsx': ['/threads/catch-up', 'threads', 'tico'],
   'threads.index.tsx': ['/threads', 'threads', 'tico'],

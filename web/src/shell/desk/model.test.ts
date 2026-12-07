@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { MenuNode } from '@/shell/Menu';
-import { flatOrg, isCompany, isInbox, pingsOf, railPage, teammateOf } from './model';
+import { flatOrg, isCompany, isInbox, pingsOf, railPage, recentMates, teammateOf } from './model';
 
 const mate = (id: string, kids: MenuNode[] = []): MenuNode => ({
   kind: 'mate',
@@ -56,5 +56,12 @@ describe('who the thread pings', () => {
   it('draws the whole chart top to bottom with each row’s depth', () => {
     const org = [mate('a', [mate('b', [mate('c')])]), mate('d')];
     expect(flatOrg(org).map((r) => `${r.node.key}${r.depth}`)).toEqual(['a0', 'b1', 'c2', 'd0']);
+  });
+
+  it('lists each teammate once for Recent, the latest of a DM or an opened view first, the rest in the chart’s order', () => {
+    // d shows twice (under a and on its own); c was written with, b's view opened later; a and d have no time
+    const org = [mate('a', [mate('b'), mate('d')]), mate('c'), mate('d')];
+    const order = recentMates(org, new Map([['c', 100], ['b', 50]]), { '/team/b': 200 }).map((m) => m.id);
+    expect(order).toEqual(['b', 'c', 'a', 'd']);
   });
 });
