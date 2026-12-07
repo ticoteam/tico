@@ -20,7 +20,7 @@ from clients import hubtools
 def mark_as_assistant(api, request):
     as_member(api, "ben@acme.example")
     direct, over_mcp = request.param
-    put(api, "access/rules", {"assistant_direct": direct})
+    put(api, "access/rules", {"delegated_bots_direct": direct})
     _, attempt = assistant_turn(api, "ben-test", "Mark the inbox items I've reviewed as read.")
     token = attempt["token"]
 
@@ -110,7 +110,7 @@ def test_thread_marks_follow_the_persons_membership_and_read_state(api, mark_as_
 
 @pytest.mark.parametrize("direct", [False, True], ids=["direct-off", "direct-on"])
 def test_read_tools_are_discoverable_from_the_persons_turn(api, direct):
-    put(api, "access/rules", {"assistant_direct": direct})
+    put(api, "access/rules", {"delegated_bots_direct": direct})
     _, attempt = assistant_turn(api, "ben-test", "Mark my inbox items read.")
     token = attempt["token"]
     listing = rpc(api, "tools/list", token=token)["result"]["tools"]
@@ -135,7 +135,7 @@ def test_read_tools_are_discoverable_from_the_persons_turn(api, direct):
 
 
 def test_message_and_thread_read_marks_require_an_unedited_turn(api):
-    put(api, "access/rules", {"assistant_direct": False})
+    put(api, "access/rules", {"delegated_bots_direct": False})
     _, attempt = assistant_turn(api, "ben-test", "Mark my inbox items read.")
     token = attempt["token"]
     cited = turn_message(api, attempt)
@@ -214,7 +214,7 @@ def test_assistant_read_rechecks_the_instruction_in_the_write_transaction(api, m
 
 @pytest.mark.parametrize("mode", ["message", "thread", "subtree"])
 def test_http_mcp_dispatch_rechecks_the_instruction_after_the_envelope(api, monkeypatch, mode):
-    put(api, "access/rules", {"assistant_direct": False})
+    put(api, "access/rules", {"delegated_bots_direct": False})
     _, attempt = assistant_turn(api, "ben-test", "Mark my inbox items read.")
     cited = turn_message(api, attempt)
     thread = new_thread(api, body="Leave this thread unread.")["id"]
