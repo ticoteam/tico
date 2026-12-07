@@ -716,7 +716,7 @@ def save_and_settle(conn: "sqlite3.Connection", repo: str, number: int, metadata
         # are judged again, so a link held pending while they were unread can pass (and say so).
         from .. import github as G
 
-        G.recheck_required(conn, repo, number)
+        G.recheck_required(conn, repo, number, after)
     tasks = linked_tasks(conn, repo, number)
     metadata_changed(conn, tasks, after, before)
     checks_news(conn, tasks, after, before)

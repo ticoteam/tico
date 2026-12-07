@@ -1237,21 +1237,29 @@ def _required(c, link):
     return None
 
 
-def recheck_required(c, repo, number):
-    """Judge each open link of a PR again from its stored copy of the head's checks, once a full read changed the
-    rules its base branch has (`required_for`): a link held pending while they were unread passes now, with its
-    "Checks finished", and a link that read passing under rules that no longer hold waits. A copy that dropped a check
-    is left to its own fresh read (`refresh_pending_checks`)."""
+def recheck_required(c, repo, number, read):
+    """Judge each open link of a PR again from its stored copy of the head's checks, once a full read (`read`, the PR's
+    saved metadata after it) changed the rules its base branch has (`required_for`): a link that read passing under
+    rules that no longer hold waits, and a link held pending while they were unread passes, with its "Checks
+    finished", only when the read itself found that head passed (its `checks_state`): a stored copy can be older than
+    the read (a missed webhook of a newer, skipped run). A copy that dropped a check is left to its own fresh read
+    (`refresh_pending_checks`)."""
     for link in H._rows(
         c.execute(
-            "SELECT id,detail FROM task_links WHERE kind='pr' AND state='open' AND lower(repo)=lower(?) AND number=?",
+            "SELECT id,checks,detail FROM task_links "
+            "WHERE kind='pr' AND state='open' AND lower(repo)=lower(?) AND number=?",
             (repo, number),
         )
     ):
         detail = H._json(link.get("detail"), {}) or {}
         checks, head = detail.get("checks"), detail.get("head_sha")
-        if isinstance(checks, dict) and checks and head and not detail.get("checks_dropped"):
-            apply_checks(c, link["id"], head, dict(checks))
+        if not isinstance(checks, dict) or not checks or not head or detail.get("checks_dropped"):
+            continue
+        read_passed = read.get("head_sha") == head and read.get("checks_state") == "success"
+        state = _overall(checks, detail.get(SUITE_RUNS) or {}, _required(c, {**link, "repo": repo, "number": number}))
+        if state == "passing" and link.get("checks") != "passing" and not read_passed:
+            continue
+        apply_checks(c, link["id"], head, dict(checks))
 
 
 def _overall(checks, suite_runs=None, required=()):

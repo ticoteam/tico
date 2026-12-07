@@ -320,6 +320,46 @@ def test_coderabbit_before_the_first_rules_read_waits_for_that_read(api):
     assert _burst(api, task["id"]) == [f"Checks finished on tico#412: passed {PR}/checks at {'a' * 12}"]
 
 
+def test_the_first_rules_read_does_not_pass_a_link_on_its_stale_copy(api):
+    """CodeRabbit on PR 6228: the link held pending while rules were unread has a stored copy where `checks` passed.
+    The first full read finds a newer `checks` run skipped (its webhook missed) and that `checks` is required. The link
+    stays pending: the stored copy is not the read, and no "Checks finished: passed" is sent."""
+    _app(api)
+    task = post(api, "tasks", {"owner": "cpo", "title": "Inbox rules", "body": "x", "links": [PR]})
+    hook(
+        api,
+        "pull_request",
+        pr_event("opened", number=412, head={"sha": "a" * 40}, base={"ref": "main", "sha": "b" * 40}),
+    )
+    _coderabbit(api)
+    run = {
+        "name": "checks",
+        "status": "completed",
+        "conclusion": "success",
+        "head_sha": "a" * 40,
+        "app": {"slug": "github-actions"},
+        "check_suite": {"id": 8, "status": "completed"},
+        "pull_requests": [{"number": 412}],
+    }
+    hook(api, "check_run", {"repository": {"full_name": "ticoteam/tico"}, "check_run": run})
+    _suite(api, "github-actions", "completed", "success", id=8)
+    assert get(api, "tasks/" + task["id"] + "/links")["links"][0]["checks"] == "pending"
+    read = {
+        "state": "open",
+        "head_sha": "a" * 40,
+        "base_ref": "main",
+        "required_checks": ["checks"],
+        "checks": [
+            {"name": "CodeRabbit", "app": "coderabbitai", "state": "success", "suite": 7, "id": 1},
+            {"name": "checks", "app": "github-actions", "state": "skipped", "suite": 9, "id": 3},
+        ],
+    }
+    with api.app.state.store.transaction() as c:
+        F.save_and_settle(c, "ticoteam/tico", 412, read, F.version_now())
+    assert get(api, "tasks/" + task["id"] + "/links")["links"][0]["checks"] == "pending"
+    assert _burst(api, task["id"]) == []
+
+
 def test_a_skipped_required_check_from_a_webhook_does_not_finish_the_head(api):
     _app(api)
     task = post(api, "tasks", {"owner": "cpo", "title": "Inbox rules", "body": "x", "links": [PR]})
