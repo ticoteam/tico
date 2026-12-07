@@ -567,8 +567,8 @@ class Doorbell:
         """What the shared reader's look found."""
         self.observe(found)
 
-    async def wait(self, generation, timeout):
-        """Until the next ring after `generation`, or `timeout` seconds. True when rung."""
+    async def wait(self, generation, seconds):
+        """Until the next ring after `generation`, or `seconds`. True when rung."""
         if self.generation != generation:
             return True
         entry = (asyncio.get_running_loop(), asyncio.Event())
@@ -577,7 +577,7 @@ class Doorbell:
         try:
             if self.generation != generation:
                 return True
-            await asyncio.wait_for(entry[1].wait(), timeout)
+            await asyncio.wait_for(entry[1].wait(), seconds)
             return True
         except asyncio.TimeoutError:
             return self.generation != generation
@@ -692,9 +692,9 @@ class RunnerDoorbell(Doorbell):
         """This computer's generation, which `wait` takes."""
         return (subject, self.generation, self._subjects.get(subject, (0, 0))[1])
 
-    async def wait(self, generation, timeout):  # noqa: ASYNC109 - Doorbell.wait's signature, which the stream calls
-        """Until the next ring for everyone or for this computer after `generation` (its `mark`), or `timeout`
-        seconds. True when rung."""
+    async def wait(self, generation, seconds):
+        """Until the next ring for everyone or for this computer after `generation` (its `mark`), or `seconds`. True
+        when rung."""
         subject = generation[0]
         if self.mark(subject) != generation:
             return True
@@ -705,7 +705,7 @@ class RunnerDoorbell(Doorbell):
         try:
             if self.mark(subject) != generation:
                 return True
-            await asyncio.wait_for(entry[1].wait(), timeout)
+            await asyncio.wait_for(entry[1].wait(), seconds)
             return True
         except asyncio.TimeoutError:
             return self.mark(subject) != generation

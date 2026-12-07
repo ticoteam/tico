@@ -52,7 +52,7 @@ def test_spec5_warning_starts_without_bot_alert_and_opens_health_incident(api):
 
 def test_spec10_stop_is_org_wide_and_only_new_work_waits_until_count_drops(api):
     one_person(api)
-    machine = waiters(api, n=90, running=10)
+    waiters(api, n=90, running=10)
     other = runner(api, label='Other synthetic computer')
     independent(api, other)
     answer = post(api, 'jobs/claim', {'bot': 'finance', 'start_places': True}, other['token'])
@@ -300,7 +300,7 @@ def test_stop_level_counted_waiter_takes_its_place_while_new_claims_wait(api):
 def test_queued_jobs_that_never_started_do_not_count_toward_the_stop(api):
     """Work held by quota, readiness or a paused bot holds no place: counting it stopped the company with nothing running."""
     one_person(api)
-    machine = waiters(api, n=0, running=150)
+    waiters(api, n=0, running=150)
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE jobs SET state='queued',attempt_id=NULL WHERE bot_id='ops' AND attempt_id!='attempt-0'")
         c.execute("DELETE FROM attempts WHERE bot_id='ops' AND id!='attempt-0'")

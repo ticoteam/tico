@@ -54,7 +54,7 @@ def plain(version):
 
 
 def gh(*args, check=True):
-    done = subprocess.run(["gh", *args], capture_output=True, text=True)
+    done = subprocess.run(["gh", *args], capture_output=True, text=True, check=False)
     if check and done.returncode:
         raise Stop("gh " + " ".join(args[:3]) + ": " + (done.stderr or done.stdout).strip()[:400])
     return done

@@ -6,11 +6,11 @@ survive restarts and recent activities are revisited for corrections.
 """
 
 import base64
+import contextlib
 import json
 import os
 import re
 import threading
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -452,7 +452,7 @@ class CloseCallImporter:
             except Exception as exc:
                 failures += 1
                 cloud.failed(exc)
-                try:
+                with contextlib.suppress(Exception):
                     self.client.post(
                         "imports/sources/close/status",
                         {
@@ -463,8 +463,6 @@ class CloseCallImporter:
                             "pending": len(self.state.close_pending()) if self.state else 0,
                         },
                     )
-                except Exception:
-                    pass
                 delay = min(INTERVAL, RETRY_SECONDS * 2 ** min(failures - 1, 3))
             if watch.wait(self.stop, delay):  # the checkout moved: the supervisor starts it on the new code
                 return

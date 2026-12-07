@@ -25,6 +25,7 @@ the record. HQ's answers are read raw, capped at MAX_ANSWER bytes, with no redir
 the contract names. The key goes only in the request's header, only to a URL `clients/gateway.py safe_base` allows.
 """
 
+import contextlib
 import json
 import re
 import threading
@@ -363,10 +364,8 @@ def tick_later(store):
     from .credentials import Vault
 
     def run():
-        try:
+        with contextlib.suppress(Exception):  # the next minute tries again
             tick(store, Vault(store))
-        except Exception:
-            pass  # the next minute tries again
 
     thread = threading.Thread(target=run, name="hosted-update", daemon=True)
     thread.start()

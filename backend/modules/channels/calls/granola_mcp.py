@@ -6,6 +6,7 @@ separate store without reveal, grant, runner or SQL access. HTTP work runs outsi
 
 import asyncio
 import base64
+import contextlib
 import json
 import logging
 import math
@@ -558,7 +559,7 @@ class GranolaMCP:
             task.add_done_callback(self.revocations.discard)
 
     async def revoke(self, secret):
-        try:
+        with contextlib.suppress(Exception):
             response = await self.http("GET", AUTH + "/.well-known/oauth-authorization-server")
             endpoint = self.payload(response).get("revocation_endpoint", "")
             if endpoint.startswith(AUTH + "/"):
@@ -571,8 +572,6 @@ class GranolaMCP:
                         "token_type_hint": "refresh_token",
                     },
                 )
-        except Exception:
-            pass
 
     async def disconnect(self, who):
         async with self.connection_locks.setdefault(who.actor, asyncio.Lock()):

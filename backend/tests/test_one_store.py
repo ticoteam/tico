@@ -14,7 +14,7 @@ from backend import model_subscriptions as MS
 from backend.config import Settings
 from backend.credentials import KEPT, CredentialCipher, Vault, keep_service
 from backend.store import Problem, Store
-from scripts.benchmark_model_keys import insert
+from backend.tests.helpers.model_keys_seed import insert
 
 NOW = "2026-11-01T00:00:00Z"
 TOKEN = "sk-ant-oat01-" + "c" * 24

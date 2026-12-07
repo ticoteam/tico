@@ -893,7 +893,7 @@ class Recorder:
             "locked",
             "dropped",
         )
-        minute_record = {"kind": "minute", **dict(zip(names, proc)), "wait_ms": round(wait_sum, 1)}
+        minute_record = {"kind": "minute", **dict(zip(names, proc, strict=True)), "wait_ms": round(wait_sum, 1)}
         routes_record = {
             "kind": "routes",
             "ts": minute,
@@ -920,7 +920,7 @@ class Recorder:
         for hour, shapes in sql.items():
             ranked = sorted(shapes.items(), key=lambda kv: -kv[1][1])
             other = [0, 0.0, 0.0, {}]
-            for fp, (n, total, peak, hist) in ranked[SQL_TOP:]:
+            for _, (n, total, peak, hist) in ranked[SQL_TOP:]:
                 other[0] += n
                 other[1] += total
                 other[2] = max(other[2], peak)
@@ -1954,11 +1954,9 @@ class Flight(threading.Thread):
             except Exception as exc:
                 LOG.warning("Flight recorder pass failed: %s", type(exc).__name__)
         self.recorder.stop_drain()
-        try:
+        with contextlib.suppress(Exception):
             self.recorder.drain()
             self.flush(minute)
-        except Exception:
-            pass
         self.file.close()
 
     def record_start(self):
@@ -2050,7 +2048,8 @@ class Flight(threading.Thread):
         try:
             c.execute("BEGIN IMMEDIATE")
             try:
-                for failing, (_, queued) in enumerate(self.pending):
+                for index, (_, queued) in enumerate(self.pending):
+                    failing = index
                     queued(c)
                 failing = None
                 if self.lost:
@@ -2716,7 +2715,7 @@ def _signal(folder, signum):
         raise SystemExit(f"no server.pid in {folder}: is the server running with the flight recorder on?") from exc
     try:
         command = subprocess.run(
-            ["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=5
+            ["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=5, check=False
         ).stdout
     except (OSError, subprocess.SubprocessError):
         command = ""

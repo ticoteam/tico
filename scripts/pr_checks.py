@@ -1727,7 +1727,7 @@ def merge_parent(base, head="HEAD", root=None):
     everything main gained since as the PR's own change."""
 
     def git(*args):
-        return subprocess.run(["git", *args], cwd=root or ROOT, capture_output=True, text=True)
+        return subprocess.run(["git", *args], cwd=root or ROOT, capture_output=True, text=True, check=False)
 
     parents = git("rev-list", "--parents", "-n", "1", head).stdout.split()[1:]
     if base and len(parents) == 2 and git("merge-base", "--is-ancestor", base, parents[0]).returncode == 0:
@@ -2524,7 +2524,7 @@ def run(plan_path, suite, root=None, retry=False):
             results / f"base-broken-{suite}.json",
         ):
             path.unlink(missing_ok=True)
-    status = subprocess.run(command, cwd=root, env=env).returncode
+    status = subprocess.run(command, cwd=root, env=env, check=False).returncode
     if measured:
         extract(plan, data, results / f"coverage-{suite}.json")
         data.unlink(missing_ok=True)
@@ -2583,7 +2583,10 @@ def cargo_tests(crates):
         target = ROOT / "runner-rs" / "target" / ("" if crate == "runner-rs" else crate)
         print(f"cargo test --locked: {crate}", flush=True)
         if subprocess.run(
-            ["cargo", "test", "--locked"], cwd=ROOT / crate, env={**os.environ, "CARGO_TARGET_DIR": str(target)}
+            ["cargo", "test", "--locked"],
+            cwd=ROOT / crate,
+            env={**os.environ, "CARGO_TARGET_DIR": str(target)},
+            check=False,
         ).returncode:
             failed.append(crate)
     if failed:

@@ -880,15 +880,14 @@ def test_fifty_mailboxes_take_one_pass_of_four_calls_each_within_the_drain_budge
             MA.ensure_mailbox(c, f"inbox{n}@acme.example", kind="shared", created_by="human:ana")
     for n in range(50):
         fake_gmail.add(f"inbox{n}@acme.example", f"m{n}", epoch=int(time.time()) - 60)
-    # The pass's work is counted: its budget's clock stands still, so the pass hears all 50 whatever the load, and each
-    # mailbox costs the same four calls (its profile, the list, the new message, the list that ends it). Its time on
-    # the real clock is held to one drain budget: a kept timing assert, the drain's own limit, not a guessed wait.
+    # The pass's work is counted, not timed: its budget's clock stands still, so the pass hears all 50 whatever the
+    # load, ends because the mailboxes ran out rather than the budget, and each mailbox costs the same four calls (its
+    # profile, the list, the new message, the list that ends it).
     monkeypatch.setattr(drains, "_monotonic", lambda: 0.0)
     before, budget = len(fake_gmail.calls), drains.Budget(drains.BUDGET)
-    started = time.monotonic()
     heard_now = gmail_watch.drain(api.app.state.store, budget=budget)
-    assert time.monotonic() - started < drains.BUDGET, "50 mailboxes take one pass within one drain budget"
     assert heard_now == 50
+    assert not budget.spent
     calls = collections.Counter(path.split("/")[4] for path, _, _ in fake_gmail.calls[before:])
     assert calls == {f"inbox{n}@acme.example": 4 for n in range(50)}, calls
     with api.app.state.store.read() as c:

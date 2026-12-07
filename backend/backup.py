@@ -191,7 +191,7 @@ def upload_bundle(source, bucket, key, s3, blobs, key_dir=None):
         verify_stored(s3, bucket, key, expected["bytes"], expected["sha256"])
         # Initialize lazy S3 clients on the caller thread before sharing them.
         if blobs.bucket:
-            blobs.s3
+            _ = blobs.s3
         verified = []
 
         def verify(item):

@@ -765,7 +765,11 @@ def ignored_by_git(directory):
         probe = probe.parent
     try:
         top = subprocess.run(
-            ["git", "-C", str(probe), "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=10
+            ["git", "-C", str(probe), "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
         )
     except (OSError, subprocess.SubprocessError):
         return True
@@ -775,6 +779,7 @@ def ignored_by_git(directory):
         ["git", "-C", top.stdout.strip(), "check-ignore", "-q", str(directory / "devcopy-probe")],
         capture_output=True,
         timeout=10,
+        check=False,
     )
     return check.returncode == 0
 

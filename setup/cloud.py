@@ -29,7 +29,7 @@ class Cli:
 
 
 def run_cli(argv: list[str]) -> Cli:
-    p = subprocess.run(argv, capture_output=True, text=True, timeout=600)
+    p = subprocess.run(argv, capture_output=True, text=True, timeout=600, check=False)
     return Cli(p.returncode, p.stdout, p.stderr)
 
 
@@ -395,23 +395,23 @@ def manual_steps(
     ports = "80, 443" + (", 22" if ssh else "") if front_door == "caddy" else ("22" if ssh else "none")
     if provider.key == "hetzner":
         return [
-            f"In the Hetzner Cloud Console (console.hetzner.cloud), open your project > Servers > Add Server:",
+            "In the Hetzner Cloud Console (console.hetzner.cloud), open your project > Servers > Add Server:",
             f"  Location {location}; Image Ubuntu 24.04; Type {size} ({provider.sizes.get(size, size)})",
-            f"  Networking: keep IPv4 (assign a Primary IP you keep if you want the address to survive a rebuild)",
+            "  Networking: keep IPv4 (assign a Primary IP you keep if you want the address to survive a rebuild)",
             f"  SSH keys: add yours. Firewalls: create one allowing inbound {ports} only and attach it.",
             f"  Cloud config: paste the whole contents of {user_data_path}",
             f"  Name it {name}, then Create & Buy Now.",
-            f"Or with the CLI (https://github.com/hetznercloud/cli):",
+            "Or with the CLI (https://github.com/hetznercloud/cli):",
             f"  hcloud server create --name {name} --type {size} --image ubuntu-24.04 --location {location} \\",
             f"    --ssh-key <your-key> --user-data-from-file {user_data_path}",
         ]
     return [
-        f"DigitalOcean has no link that pre-fills a Droplet with user data, so use the control panel or doctl:",
+        "DigitalOcean has no link that pre-fills a Droplet with user data, so use the control panel or doctl:",
         f"  Control panel: Create > Droplets. Region {location}; Ubuntu 24.04 (LTS) x64; Basic, Regular, {size} ({provider.sizes.get(size, size)}).",
-        f"  Authentication: your SSH key. Advanced options: tick Add Initialization scripts (free) and paste the whole",
+        "  Authentication: your SSH key. Advanced options: tick Add Initialization scripts (free) and paste the whole",
         f"  contents of {user_data_path}. Name it {name}. Then Networking > Firewalls: allow inbound {ports} only.",
-        f"  Networking > Reserved IPs: reserve one and assign it to the Droplet (free while assigned).",
-        f"Or with the CLI (https://docs.digitalocean.com/reference/doctl/how-to/install/):",
+        "  Networking > Reserved IPs: reserve one and assign it to the Droplet (free while assigned).",
+        "Or with the CLI (https://docs.digitalocean.com/reference/doctl/how-to/install/):",
         f"  doctl compute droplet create {name} --region {location} --size {size} --image ubuntu-24-04-x64 \\",
         f"    --ssh-keys <key-id-or-fingerprint> --user-data-file {user_data_path} --wait",
     ]

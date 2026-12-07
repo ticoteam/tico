@@ -38,11 +38,12 @@ os.environ.update(
     }
 )
 
-# A test process builds an app per test: every one after the first reuses the route analysis and field validators the
-# first built (backend/route_memo.py). Tests only: a server builds one app, and production never patches FastAPI.
-from backend import route_memo  # noqa: E402
+# A test process builds an app per test: every one after the first reuses the route analysis, field validators and
+# path regexes the first built (backend/tests/app_build.py). It is installed before anything imports a router, since
+# routes are built at import. Tests only: a server builds one app, and production never patches FastAPI.
+from backend.tests import app_build  # noqa: E402
 
-route_memo.install()
+app_build.install()
 
 import re  # noqa: E402
 import pytest  # noqa: E402
@@ -134,9 +135,6 @@ def pytest_configure(config):
 
     # A retry keeps its count of tries in a test, never its wait (backend/outbound_http.py): a wait is a fixed sleep.
     stamina.set_testing(True, attempts=1000, cap=True)
-    from backend.tests import app_build
-
-    app_build.install()  # every app after a worker's first builds in half the time
     if hasattr(config, "workerinput") or config.option.pyargs:
         return  # --pyargs names modules, not paths
     base = Path(config.invocation_params.dir)

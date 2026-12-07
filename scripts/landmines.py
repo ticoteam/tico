@@ -1268,7 +1268,7 @@ RULES = [
     ),
     Rule(
         "timing-assert",
-        "ratchet",
+        "ban",
         lambda path: py_test(path) or ui_test(path),
         [
             re.compile(r"^\s*assert\b.*(?:monotonic\(\)|perf_counter\(\)|time\.time\(\)|\btook\b|\belapsed\b).*[<>]"),

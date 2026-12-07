@@ -527,7 +527,7 @@ def listing(c, settings, bot, reads=None):
     requests = _requests(c, bot)
     for request in requests:
         if request["kind"] in ("remove", "update"):
-            for tool, entry in zip(declared, state["raw"]):
+            for tool, entry in zip(declared, state["raw"], strict=True):
                 if _same(entry, request["entry"]):
                     tool["pending"], tool["task_id"] = request["kind"], request["task_id"]
                     if external:
@@ -547,11 +547,11 @@ def listing(c, settings, bot, reads=None):
     if covered and all(google_workspace.authority(c, box) in ("workspace", "personal") for box in covered):
         # The server holds the Google Workspace key or the person's own grant and acts on the mail itself (mail spec
         # v1.1): this bot needs no key on its computer.
-        for tool, entry in zip(declared, state["raw"]):
+        for tool, entry in zip(declared, state["raw"], strict=True):
             if entry.get("env") == "GOOGLE_SA_KEY":
                 tool.update(status="ready", problem="", detail="ready (Google on the server)")
     elif any(google(entry) for entry in state["raw"]) and not covered:
-        for tool, entry in zip(declared, state["raw"]):
+        for tool, entry in zip(declared, state["raw"], strict=True):
             if google(entry):
                 tool.update(
                     status="problem",

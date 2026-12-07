@@ -56,7 +56,7 @@ class GuardError(Exception):
 
 
 def git(repo, *args, check=True):
-    done = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True)
+    done = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, check=False)
     if check and done.returncode:
         raise GuardError(f"git {' '.join(args)}: {done.stderr.strip()}")
     return done.stdout if not done.returncode else ""
@@ -275,7 +275,9 @@ class GitHub:
         self.slug = slug
 
     def _api(self, path):
-        done = subprocess.run(["gh", "api", "--paginate", f"repos/{self.slug}/{path}"], capture_output=True, text=True)
+        done = subprocess.run(
+            ["gh", "api", "--paginate", f"repos/{self.slug}/{path}"], capture_output=True, text=True, check=False
+        )
         if done.returncode:
             raise GuardError(f"gh api {path}: {done.stderr.strip() or done.stdout.strip()}")
         # --paginate prints one JSON document per page; list pages are joined into one list.
@@ -298,7 +300,10 @@ class GitHub:
 
 def has_object(repo, sha):
     return (
-        subprocess.run(["git", "-C", repo, "cat-file", "-e", f"{sha}^{{commit}}"], capture_output=True).returncode == 0
+        subprocess.run(
+            ["git", "-C", repo, "cat-file", "-e", f"{sha}^{{commit}}"], capture_output=True, check=False
+        ).returncode
+        == 0
     )
 
 
@@ -410,7 +415,9 @@ def previous_release(repo, head):
     own = set(git(repo, "tag", "--points-at", head, "--list", "v[0-9]*").split())
     below = tags[max(tags.index(t) for t in own) + 1 :] if own else tags
     for tag in below:
-        contains = subprocess.run(["git", "-C", repo, "merge-base", "--is-ancestor", head, tag], capture_output=True)
+        contains = subprocess.run(
+            ["git", "-C", repo, "merge-base", "--is-ancestor", head, tag], capture_output=True, check=False
+        )
         if contains.returncode == 1:
             return tag
     raise GuardError(f"no release tag earlier than {head[:12]}; name one with --previous")

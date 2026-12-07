@@ -81,7 +81,7 @@ def full():
     env = {**os.environ, 'TICO_PYTHON': sys.executable}
     for name, command in (('Python', [sys.executable, '-m', 'pytest', '-q']),):
         before = time.monotonic()
-        result = subprocess.run(command, cwd=ROOT, env=env)
+        result = subprocess.run(command, cwd=ROOT, env=env, check=False)
         print(f'{name} checks: exit {result.returncode}, {time.monotonic() - before:.2f}s', flush=True)
         if result.returncode:
             print(
@@ -180,10 +180,14 @@ def edge_networks(ranges=EDGE):
         )
 
     def remove():
-        subprocess.run(['docker', 'network', 'rm', *probes.values(), overlap], capture_output=True, text=True)
+        subprocess.run(
+            ['docker', 'network', 'rm', *probes.values(), overlap], capture_output=True, text=True, check=False
+        )
 
     def holders():
-        ids = subprocess.run(['docker', 'network', 'ls', '-q'], capture_output=True, text=True).stdout.split()
+        ids = subprocess.run(
+            ['docker', 'network', 'ls', '-q'], capture_output=True, text=True, check=False
+        ).stdout.split()
         listing = (
             subprocess.run(
                 [
@@ -196,6 +200,7 @@ def edge_networks(ranges=EDGE):
                 ],
                 capture_output=True,
                 text=True,
+                check=False,
             ).stdout
             if ids
             else ''
@@ -455,6 +460,7 @@ def check_shard_coverage(env, selection=RELEASE_SELECTION):
         env=env,
         capture_output=True,
         text=True,
+        check=False,
     )
     if result.returncode:
         print(result.stdout[-4000:] + result.stderr[-4000:], flush=True)
@@ -630,6 +636,7 @@ def python_shard(index, total):
         + shard_files(index, total, env, selection=()),
         cwd=ROOT,
         env=env,
+        check=False,
     )
     print(
         f'Python shard {index}/{total}: exit {result.returncode}, {time.monotonic() - started:.2f}s; '

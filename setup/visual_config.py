@@ -24,7 +24,6 @@ import time
 import urllib.request
 
 from . import visual_contract as wire
-from .envfile import parse
 
 ROOT = Path("/opt/tico")
 IDENTITY = (

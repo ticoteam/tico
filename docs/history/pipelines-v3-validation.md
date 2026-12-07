@@ -1,12 +1,12 @@
 # Pipelines v3: validation
 
 The checks that prove the Tico 0.6.0 pipelines build. Each one comes from the "Done when" of a phase in the
-[Roadmap](pipelines-v3.md#roadmap) or from [Proof](pipelines-v3.md#proof) in the build spec,
-[Pipelines v3](pipelines-v3.md). A phase is done when every check in its section passes. A change to a check changes the
+[Roadmap](../dev/pipelines-v3.md#roadmap) or from [Proof](../dev/pipelines-v3.md#proof) in the build spec,
+[Pipelines v3](../dev/pipelines-v3.md). A phase is done when every check in its section passes. A change to a check changes the
 spec in the same PR.
 
 Scenario numbers (scenario 1 to 49) are the numbered list in
-[Scenarios the rig and the spot checks must pass](pipelines-v3.md#scenarios-the-rig-and-the-spot-checks-must-pass-49).
+[Scenarios the rig and the spot checks must pass](../dev/pipelines-v3.md#scenarios-the-rig-and-the-spot-checks-must-pass-49).
 Each scenario is listed under the first phase whose build it needs.
 
 ## The fault rig, in every phase

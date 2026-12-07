@@ -30,6 +30,7 @@ install command's invite. When the link ends (either side) HQ revokes that key a
 (`company_ended`); the install keeps its id and secret and asks again once it is linked again.
 """
 
+import contextlib
 import datetime
 import hashlib
 import json
@@ -501,17 +502,13 @@ def check_later(store, vault, settings=None, opener=None):
         return None
 
     def run():
-        try:
+        with contextlib.suppress(Exception):  # the next check tries again; the last answer stays
             check_now(store, vault, settings, opener)
-        except Exception:
-            pass  # the next check tries again; the last answer stays
-        try:
+        with contextlib.suppress(Exception):
             with store.read() as c:
                 due = maintained(c, settings)
             if due:
                 auto_tick(store, vault, settings, opener)  # a refused automatic key is replaced, or the stop recorded
-        except Exception:
-            pass
 
     thread = threading.Thread(target=run, name="gateway-check", daemon=True)
     thread.start()

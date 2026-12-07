@@ -20,7 +20,7 @@ SECRET_KEYS = ("OPENROUTER_API_KEY", "HUB_INGEST_TOKEN", "OP_SERVICE_ACCOUNT_TOK
 
 
 def log(msg):
-    print(f"{datetime.now():%H:%M:%S} {msg}", file=sys.stderr, flush=True)
+    print(f"{datetime.now().astimezone():%H:%M:%S} {msg}", file=sys.stderr, flush=True)
 
 
 def resolve_op_refs(env, run=None):

@@ -4,10 +4,10 @@ The hub says which importers are enabled here (Settings > Meeting importers). Ea
 own schedule, failure backoff and status heartbeat, so one broken credential never stalls another.
 """
 
+import contextlib
 import threading
 import time
 from datetime import datetime, timezone
-from pathlib import Path
 
 from clients.tico import Client
 
@@ -62,10 +62,8 @@ class ImporterService:
         return [r["source"] for r in rows if isinstance(r, dict) and r.get("source") in REGISTRY]
 
     def report(self, source, /, **body):
-        try:
+        with contextlib.suppress(Exception):  # the next pass reports again; a failed report is not a failed sync
             self.client.post("imports/sources/" + source + "/status", body)
-        except Exception:
-            pass  # the next pass reports again; a failed report is not a failed sync
 
     def sync(self, source):
         """One importer, one pass. Returns how many meetings changed; never raises a secret."""

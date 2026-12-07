@@ -18,8 +18,8 @@ routines the server fires are claimed the same way."""
 
 import asyncio
 import contextlib
+import json
 import os
-import pickle
 import random
 import re
 import resource
@@ -346,7 +346,7 @@ class Worker:
 
 
 def work(target, plan, out_path, starve_ms=0):
-    """One sender process: run its share of the level and pickle what it saw to `out_path`."""
+    """One sender process: run its share of the level and write what it saw to `out_path` as JSON."""
     log = Log()
     cpu0, wall0 = time.process_time(), time.time()
     asyncio.run(Worker(target, plan, log, starve_ms).run())
@@ -364,8 +364,8 @@ def work(target, plan, out_path, starve_ms=0):
         "max_rss_kb": usage.ru_maxrss,
         "pid": os.getpid(),
     }
-    with open(out_path, "wb") as f:
-        pickle.dump(out, f)
+    with open(out_path, "w") as f:
+        json.dump(out, f)
 
 
 def plans(manifest, level, workers, start, ramp, hold, seed, grace=5):
@@ -401,7 +401,7 @@ def send(target, manifest, level, workers, start, ramp, hold, seed, folder, star
     context = multiprocessing.get_context("spawn")
     procs, paths = [], []
     for n, plan in enumerate(plans(manifest, level, workers, start, ramp, hold, seed, grace)):
-        path = os.path.join(folder, f"level-{level}-worker-{n}.pickle")
+        path = os.path.join(folder, f"level-{level}-worker-{n}.json")
         paths.append(path)
         p = context.Process(target=work, args=(target, plan, path, starve_ms), daemon=True)
         p.start()
@@ -410,8 +410,8 @@ def send(target, manifest, level, workers, start, ramp, hold, seed, folder, star
         p.join()
     logs = []
     for path in paths:
-        with open(path, "rb") as f:
-            logs.append(pickle.load(f))
+        with open(path) as f:
+            logs.append(json.load(f))
         os.unlink(path)
     return logs
 

@@ -49,6 +49,7 @@ Slack app's, read by `backend.config.slack_credentials`. Kill switch: `TICO_SLAC
 """
 
 import argparse
+import contextlib
 import json
 import logging
 import os
@@ -410,10 +411,8 @@ class SlackAPI:
 
     def close(self):
         if self._socket is not None:
-            try:
+            with contextlib.suppress(Exception):
                 self._socket.close()
-            except Exception:
-                pass
             self._socket = None
 
 

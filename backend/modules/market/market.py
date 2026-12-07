@@ -10,13 +10,14 @@ names that turn (`market_turn_sources`), and the graph shows it as each entity's
 sends reaches the graph only through the Librarian's turn, and the graph says so.
 """
 
+import contextlib
 import hashlib
 import json
 import re
 import secrets
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, cast
+from typing import Annotated, Any, cast
 import sqlite3
 
 import yaml
@@ -570,7 +571,7 @@ def find(conn, text, limit=20):
         return {"query": text or "", "entities": [], "evidence": []}
     like = ["%" + t.lower() + "%" for t in tokens]
     fts_entities, fts_evidence = [], []
-    try:
+    with contextlib.suppress(Exception):
         match = " OR ".join('"' + token.replace('"', "") + '"' for token in tokens)
         for hit in conn.execute(
             "SELECT kind, ref FROM market_fts WHERE market_fts MATCH ? ORDER BY rank LIMIT ?", (match, limit)
@@ -583,8 +584,6 @@ def find(conn, text, limit=20):
                 row = evidence(conn, hit["ref"])
                 if row:
                     fts_evidence.append(row)
-    except Exception:
-        pass
 
     def matches(columns):
         return " OR ".join("(" + " OR ".join(f"lower({c}) LIKE ?" for c in columns) + ")" for _ in tokens)
@@ -2219,7 +2218,7 @@ def graph_view(
     limit: int = Query(250, ge=1, le=300),
     as_of: str | None = None,
     fill: bool | None = None,
-    include: list[str] | None = Query(None),
+    include: Annotated[list[str] | None, Query()] = None,
 ):
     store = deps.store
     auth = deps.auth

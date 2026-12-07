@@ -67,7 +67,7 @@ def ruff_command(args, raw=False):
 
 
 def ruff(args, raw=False):
-    return subprocess.run(ruff_command(args, raw), cwd=ROOT, capture_output=True, text=True)
+    return subprocess.run(ruff_command(args, raw), cwd=ROOT, capture_output=True, text=True, check=False)
 
 
 def relpath(filename):
@@ -347,7 +347,9 @@ def moved_since(ref, suppressed=frozenset()):
     copy, or anything whose old path still exists, counts only when the old path is now a forwarder to the new one with
     no suppression of its own (`suppressed`: paths that still switch a rule off); otherwise the copy's suppressions
     would count at both paths."""
-    done = subprocess.run(["git", "diff", "--name-status", "-B", "-M", ref], cwd=ROOT, capture_output=True, text=True)
+    done = subprocess.run(
+        ["git", "diff", "--name-status", "-B", "-M", ref], cwd=ROOT, capture_output=True, text=True, check=False
+    )
     moves = {}
     for line in done.stdout.splitlines():
         fields = line.split("\t")

@@ -1,6 +1,5 @@
 {
   "backend/gateway_connection.py": {
-    "BLE001": 3,
-    "S110": 2
+    "BLE001": 1
   }
 }

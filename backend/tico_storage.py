@@ -1115,7 +1115,7 @@ def _services(request: Request) -> Services:
 
 
 def _owner(request, auth, tap=False):
-    from .company_storage import apply, require_owner
+    from .company_storage import require_owner
 
     who = request.state.identity
     auth.domain(who)

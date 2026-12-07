@@ -1,5 +1,0 @@
-{
-  "backend/tests/test_triggers_incoming.py": {
-    "F841": 1
-  }
-}

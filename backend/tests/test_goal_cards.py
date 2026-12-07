@@ -53,7 +53,7 @@ def test_an_add_a_kpi_card_names_the_measure_says_what_it_counts_and_that_it_has
 
 def test_new_definition_and_new_wording_cards_carry_now_and_proposed(api):
     goal, kpi = goal_with_kpi(api)
-    change = propose(api, "kpi_definition", {"definition": "Finish setup within 7 days"}, kpi_id=kpi["id"])
+    propose(api, "kpi_definition", {"definition": "Finish setup within 7 days"}, kpi_id=kpi["id"])
     assert get(api, f"kpis/{kpi['id']}")["proposals"][0]["card"]["changes"] == [
         {"label": "Definition", "now": "Signed-up accounts that finish setup", "proposed": "Finish setup within 7 days"}
     ]

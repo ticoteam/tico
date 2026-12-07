@@ -1,10 +1,10 @@
-"""Building a FastAPI app costs a test worker less from the second app on (conftest.py pytest_configure calls `install`).
+"""Building a FastAPI app costs a test worker less from the second app on (the root conftest.py calls `install` when it loads).
 
 A test app registers about 1,500 routes, and with its database copied (backend/tests/app_snapshots.py) that is nearly
 all of a test's setup. Two parts of it repeat the same work for every app and are kept for the worker:
 
 - Python's regex cache holds 512 patterns, so each app compiled every route's path pattern again (`re._MAXCACHE`).
-- FastAPI's route analysis and field validators (pydantic TypeAdapters): backend/route_memo.py keeps them, keyed by
+- FastAPI's route analysis and field validators (pydantic TypeAdapters): route_memo.py here keeps them, keyed by
   value, and never one that names an app's own class or function (it would keep that app, its store and threads,
   alive). It is the only wrapper of FastAPI's ModelField: a second cache in front of it would only add a lookup.
 
@@ -13,7 +13,7 @@ A server builds one app, so none of this is in the product. Nothing about a requ
 
 import re
 
-from backend import route_memo
+from backend.tests import route_memo
 
 
 def adapter_key(field, _asdict=None):

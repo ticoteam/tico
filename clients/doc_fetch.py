@@ -211,7 +211,7 @@ class Fetcher:
 
     def get(self, url, accept="*/*", extra=None):
         """(final_url, content_type, body bytes, truncated) after following at most 5 redirects."""
-        for hop in range(MAX_REDIRECTS + 1):
+        for _ in range(MAX_REDIRECTS + 1):
             parts, host, port = self.check_url(url)
             ips = self.addresses(host, port)
             tls = parts.scheme == "https"

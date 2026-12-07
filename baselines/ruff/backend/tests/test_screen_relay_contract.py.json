@@ -1,5 +1,0 @@
-{
-  "backend/tests/test_screen_relay_contract.py": {
-    "F841": 1
-  }
-}

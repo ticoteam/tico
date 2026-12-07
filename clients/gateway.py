@@ -123,7 +123,7 @@ def safe_base(url=""):
     try:
         parts = urllib.parse.urlsplit(base)
         host = parts.hostname or ""
-        parts.port
+        _ = parts.port  # raises on a bad port
     except ValueError:
         raise ValueError("The Gateway URL is not a URL") from None
     if parts.scheme == "https" and host or parts.scheme == "http" and host in LOOPBACK:

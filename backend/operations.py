@@ -1,6 +1,7 @@
 """Scheduled backup and health reporting; never runs an inference client."""
 
 import argparse
+import contextlib
 from datetime import timedelta
 import json
 import os
@@ -91,6 +92,7 @@ def tunnel_healthy(config=TUNNEL_CONFIG):
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             timeout=3,
+            check=False,
         )
         return result.returncode == 0
     except (OSError, subprocess.SubprocessError):
@@ -140,10 +142,8 @@ def backup(store, s3, cloudwatch, bucket):
         )
     except Exception as error:
         report_health(store, "backup", error=type(error).__name__)
-        try:
+        with contextlib.suppress(Exception):
             metric(cloudwatch, "BackupSucceeded", 0)
-        except Exception:
-            pass
         raise
     detail = {
         "bucket": bucket,
@@ -226,10 +226,8 @@ def restore_check(store, s3, cloudwatch, bucket):
         }
     except Exception as error:
         report_health(store, "restore-check", error=type(error).__name__)
-        try:
+        with contextlib.suppress(Exception):
             metric(cloudwatch, "RestoreCheckSucceeded", 0)
-        except Exception:
-            pass
         raise
     report_health(store, "restore-check", success=H.now(), detail=result)
     metric(cloudwatch, "RestoreCheckSucceeded", 1)

@@ -287,7 +287,11 @@ def checkout_root(cwd=None):
     cwd = Path(cwd or os.getcwd())
     try:
         top = subprocess.run(
-            ["git", "-C", str(cwd), "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=10
+            ["git", "-C", str(cwd), "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
         )
         if top.returncode == 0 and top.stdout.strip():
             return Path(top.stdout.strip())
@@ -300,7 +304,7 @@ def pushed_commit(root, rel):
     """The commit a file is committed at, once that commit is on the remote; "" otherwise."""
 
     def git(*args):
-        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=15)
+        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=15, check=False)
 
     try:
         if git("ls-files", "--error-unmatch", "--", rel).returncode != 0:

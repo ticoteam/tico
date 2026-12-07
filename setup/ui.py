@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import getpass
 import sys
 import webbrowser
@@ -40,10 +41,8 @@ class IO:
 
     def open_url(self, url: str) -> None:
         if self.interactive:
-            try:
+            with contextlib.suppress(Exception):
                 webbrowser.open(url)
-            except Exception:
-                pass
         self.say(f"  {url}")
 
 

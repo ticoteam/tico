@@ -262,7 +262,13 @@ def _template_marks(settings):
 
 
 _card_cache = {"key": None, "cards": []}
-_YAML = getattr(yaml, "CSafeLoader", yaml.SafeLoader)  # libyaml when the wheel has it: ten times faster on a card
+
+
+def _load_yaml(text):
+    """A card's YAML with the safe loader: libyaml's when the wheel has it, ten times faster on a card."""
+    if hasattr(yaml, "CSafeLoader"):
+        return yaml.load(text, Loader=yaml.CSafeLoader)
+    return yaml.safe_load(text)
 
 
 def read_cards(settings):
@@ -282,7 +288,7 @@ def read_cards(settings):
         cards = []
         for folder in folders:
             try:
-                document = yaml.load((folder / CARD_FILE).read_text(), Loader=_YAML)
+                document = _load_yaml((folder / CARD_FILE).read_text())
             except (OSError, yaml.YAMLError):
                 continue
             if not isinstance(document, dict) or not str(document.get("template") or "").strip():

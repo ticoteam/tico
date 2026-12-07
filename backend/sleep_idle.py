@@ -26,6 +26,7 @@ asked again after 15 minutes; anything else backs off up to six hours and reache
 and a server that is not hosted never does either.
 """
 
+import contextlib
 import json
 import threading
 import time
@@ -214,15 +215,13 @@ def fixed_times(c, when):
     from . import system_routines as SR
 
     out = []
-    try:
+    with contextlib.suppress(Exception):
         last = SR.last_started(c, list(SR.CONTROLS))
         for key, cfg in SR.config(c).items():
             if cfg["on"] and cfg["preset"] == SR.DAILY:
                 found = SR.next_due(cfg, last.get(key), when)
                 if found:
                     out.append(found.timestamp())
-    except Exception:
-        pass
     return out
 
 

@@ -2,7 +2,7 @@
 
 This is the build spec for Tico 0.6.0 pipelines. It was signed off Nov 9 2026 and is version 1.0. Code must match it. A
 change to behavior changes this file in the same PR. Changes are named by number (C3, S7, D12). The checks that prove
-the build are in [Pipelines v3: validation](pipelines-v3-validation.md).
+the build are in [Pipelines v3: validation](../history/pipelines-v3-validation.md).
 
 Every task sits in a pipeline, at one stage, and always shows whose turn it is. One function moves tasks. One function
 says what a task is waiting on. A check every 10 seconds asks what each task is missing, who has it, and whether they
@@ -2323,7 +2323,7 @@ Each feature that exists today, and where it goes.
 ## Roadmap
 
 Built directly, not through the Tico factory. Every change is reviewed by Codex with this spec in hand. Order: General,
-Product, Engineering. The checks for each phase are in [Pipelines v3: validation](pipelines-v3-validation.md).
+Product, Engineering. The checks for each phase are in [Pipelines v3: validation](../history/pipelines-v3-validation.md).
 
 ### Phase 0: sign-offs, then "go"
 

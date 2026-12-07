@@ -1,5 +1,0 @@
-{
-  "backend/tests/test_member_bots.py": {
-    "F841": 1
-  }
-}

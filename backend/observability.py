@@ -1,5 +1,6 @@
 """Opt-in telemetry with a small, explicit wire contract and no ambient SDK state."""
 
+import contextlib
 import hashlib
 import hmac
 import json
@@ -239,7 +240,7 @@ class Observability:
         `frames` (filename, lineno) stand in for `exc`'s traceback when the error happened elsewhere (a runner)."""
         if self.client is None:
             return None
-        try:
+        with contextlib.suppress(Exception):
             frames = list(frames or [])
             tb = exc.__traceback__ if exc is not None else None
             while tb:
@@ -272,8 +273,6 @@ class Observability:
             clean = sanitize_event(event)
             if clean:
                 return self.client.capture_event(clean)
-        except Exception:
-            pass
         return None
 
     def capture_runner(self, runner, version, panics, now=None):
@@ -306,10 +305,8 @@ class Observability:
     def close(self):
         client, self.client = self.client, None
         if client:
-            try:
+            with contextlib.suppress(Exception):
                 client.close(timeout=2)
-            except Exception:
-                pass
 
 
 class TestError(RuntimeError):

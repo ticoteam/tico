@@ -26,7 +26,7 @@ import shutil
 import subprocess
 import tempfile
 import unicodedata
-from datetime import date
+from datetime import datetime
 from pathlib import Path
 
 import yaml
@@ -318,7 +318,7 @@ def company_page(names, answers, today=None):
             "Nobody has answered the onboarding questions yet; ask a person before you "
             "assume anything about the company here."
         )
-    lines += ["", "## Sources", f"onboarding answers, {today or date.today().isoformat()}", ""]
+    lines += ["", "## Sources", f"onboarding answers, {today or datetime.now().astimezone().date().isoformat()}", ""]
     return "\n".join(lines)
 
 
@@ -830,7 +830,12 @@ def git(path, *argv, timeout=30):
     """One git command in a repository, or None when git could not be run at all."""
     try:
         return subprocess.run(
-            ["git", "-C", str(path), *argv], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=timeout
+            ["git", "-C", str(path), *argv],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=timeout,
+            check=False,
         )
     except (OSError, subprocess.SubprocessError):
         return None

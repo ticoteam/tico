@@ -55,7 +55,7 @@ Use `releases/download/vX.Y.Z/install.sh` to pin a release. For a shared server,
   [Databases](databases.md), [Query Tico data](hub-sql.md), [Slack gateway](slack-gateway.md).
 - Project maintenance: [Architecture](architecture.md), [Contributing](../CONTRIBUTING.md), [Releasing](releasing.md),
   [Runner wire contract](runner-wire-contract.md), [Tico HQ](tico-hq.md) and [Telemetry](telemetry.md).
-- Pipelines in Tico 0.6.0: [the build spec](dev/pipelines-v3.md) and [its validation](dev/pipelines-v3-validation.md).
+- Pipelines in Tico 0.6.0: [the build spec](dev/pipelines-v3.md) and [its validation](history/pipelines-v3-validation.md).
 - Staff only: [Manage a company's billing](staff-billing.md) (credit, minimum balance, grace, enforcement, reversals) and
   [Review the Hosting waitlist](staff-waitlist.md).
 

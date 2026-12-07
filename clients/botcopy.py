@@ -84,7 +84,7 @@ def git(path, *argv, timeout=60):
     """One git command in a repository, as bytes; None when git could not be run."""
     try:
         return subprocess.run(
-            ["git", "-C", str(path), *argv], capture_output=True, stdin=subprocess.DEVNULL, timeout=timeout
+            ["git", "-C", str(path), *argv], capture_output=True, stdin=subprocess.DEVNULL, timeout=timeout, check=False
         )
     except (OSError, subprocess.SubprocessError):
         return None

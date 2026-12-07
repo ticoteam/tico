@@ -12,11 +12,11 @@ looked at is what leaves, not a second build that could differ.
 """
 
 import collections
+import contextlib
 import hashlib
 import json
 import logging
 import math
-import os
 import platform
 import re
 import threading
@@ -73,7 +73,7 @@ class LogRing(logging.Handler):
         self.count = 0
 
     def emit(self, record):
-        try:
+        with contextlib.suppress(Exception):  # diagnostics must never interrupt work
             message = "%s %s: %s" % (record.levelname, record.name, record.getMessage())
             if record.exc_info and record.exc_info[0]:
                 message += " (" + record.exc_info[0].__name__ + ")"
@@ -96,8 +96,6 @@ class LogRing(logging.Handler):
                     self.dropped += 1
                 self.previous, self.count = message, 1
                 self.lines.append(stamp + " " + message)
-        except Exception:
-            pass  # diagnostics must never interrupt work
 
     def snapshot(self):
         with self.lock:

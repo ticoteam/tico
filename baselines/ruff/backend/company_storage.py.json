@@ -1,6 +1,5 @@
 {
   "backend/company_storage.py": {
-    "BLE001": 5,
-    "S110": 1
+    "BLE001": 4
   }
 }

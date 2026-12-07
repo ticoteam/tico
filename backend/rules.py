@@ -43,6 +43,7 @@ Fail open: anything the engine cannot read wakes, under `fail_open`. The hot pat
 rules table for a message that no built-in always-wakes, and nothing more when the table is empty.
 """
 
+import contextlib
 import contextvars
 import json
 import logging
@@ -365,7 +366,7 @@ def _builtins():
             }
         )
 
-    for key, event in _FLOOR.items():
+    for event in _FLOOR.values():
         add(event, event, WAKE, FLOOR_EVENTS[event], "always", True)
     add("ask", "ask", WAKE, FLOOR_EVENTS["ask"], "always", True)
     add("answer", "answer", WAKE, FLOOR_EVENTS["answer"], "always", True)
@@ -1533,7 +1534,7 @@ def judge_event(conn, event, ctx, *, actor="keeper"):
         raise
     except Exception as exc:  # noqa: BLE001 - nothing happens on an error: no fail-open for an outsider's event
         log.warning("Rules could not judge %s: %s", event, exc)
-        try:
+        with contextlib.suppress(Exception):
             H.event(
                 conn,
                 H.TICO_ACTOR,
@@ -1546,8 +1547,6 @@ def judge_event(conn, event, ctx, *, actor="keeper"):
                     "error": type(exc).__name__,
                 },
             )
-        except Exception:  # noqa: BLE001
-            pass
         return []
 
 

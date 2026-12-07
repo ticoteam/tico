@@ -43,7 +43,7 @@ class SSHShell:
         return a + [self.host, cmd]
 
     def run(self, cmd: str, input: bytes | None = None) -> Result:
-        p = subprocess.run(self.argv(cmd), input=input, capture_output=True, timeout=self.timeout)
+        p = subprocess.run(self.argv(cmd), input=input, capture_output=True, timeout=self.timeout, check=False)
         return Result(p.returncode, p.stdout.decode(errors="replace"), p.stderr.decode(errors="replace"))
 
 
@@ -51,7 +51,7 @@ class LocalShell:
     """The machine the wizard runs on (scripts/install.sh): the same steps as over SSH, without the SSH."""
 
     def run(self, cmd: str, input: bytes | None = None) -> Result:
-        p = subprocess.run(["sh", "-c", cmd], input=input, capture_output=True, timeout=900)
+        p = subprocess.run(["sh", "-c", cmd], input=input, capture_output=True, timeout=900, check=False)
         return Result(p.returncode, p.stdout.decode(errors="replace"), p.stderr.decode(errors="replace"))
 
 

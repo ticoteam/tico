@@ -31,7 +31,7 @@ Gated in code, not in prompts:
 Exit codes: 0 ok, 1 failure (CLI missing, Aside not running, timeout), 2 policy refusal.
 """
 
-import argparse, json, os, re, subprocess, sys, time
+import argparse, json, os, re, subprocess, sys
 from datetime import datetime
 from pathlib import Path
 
@@ -195,7 +195,7 @@ def audit(slug, kind, hosts, ok, note=""):
         f.write(
             json.dumps(
                 dict(
-                    at=datetime.now().isoformat(timespec="seconds"),
+                    at=datetime.now().astimezone().isoformat(timespec="seconds"),
                     employee=slug,
                     kind=kind,
                     hosts=hosts,
@@ -214,7 +214,7 @@ def run_aside(args, timeout):
         )
     env = {**os.environ, "PATH": f"{ASIDE.parent}:{os.environ.get('PATH', '')}"}
     try:
-        r = subprocess.run([str(ASIDE), *args], capture_output=True, text=True, timeout=timeout, env=env)
+        r = subprocess.run([str(ASIDE), *args], capture_output=True, text=True, timeout=timeout, env=env, check=False)
     except subprocess.TimeoutExpired as exc:
         raise Failed(f"aside {args[0]} timed out after {timeout}s") from exc
     return r
