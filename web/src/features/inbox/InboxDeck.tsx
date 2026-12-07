@@ -43,7 +43,7 @@ export const PUSH_BACK = "I don't have enough context to act on this. Please cla
     row. Threads and Mail: Keep unread and Snooze, then Mark read (sent after the Undo window). Tasks: an ask Snooze and
     Push back; a hold or a request Snooze; a hold whose review task is not there Review where it waits; anything else
     Snooze, then Answer or Review where it waits (a task: Open task, its share is decided there). In the Snoozed view,
-    Unsnooze. On a phone a task's Snooze and Push back are icons, so the row fits one line at the thumb. */
+    Unsnooze. On a phone Snooze and a task's Push back are icons, so the row fits one line at the thumb. */
 export function TriageBar({ item, triage, onStep, section, slot }: { item: InboxItem; triage: Triage; onStep: DeckProps['onStep']; section?: DeckProps['section']; slot?: Ref<HTMLDivElement> }) {
   const navigate = useNavigate();
   const phone = useCards();
@@ -104,7 +104,7 @@ export function TriageBar({ item, triage, onStep, section, slot }: { item: Inbox
   return row(
     <>
       <Button onClick={() => onStep(1)}>Keep unread</Button>
-      <SnoozeButton t={triage} item={item} />
+      <SnoozeButton t={triage} item={item} icon={phone} />
     </>,
     <Button variant="primary" icon="check" onClick={() => markRead(triage, item, item.lane === 'mail')}>
       {item.lane === 'mail' ? 'Mark read & archive' : 'Mark read'}

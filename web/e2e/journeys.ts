@@ -75,8 +75,9 @@ test('sign in; old and /next links still work; the pipeline title fits when Sear
   clean(page);
 });
 
-/** The Inbox's card on top, the email case it shows by its subject, and Approve on it. */
+/** The Inbox's card on top, the email case it shows by its subject; Approve is in the sheet's row of actions under it. */
 const inboxCard = (page: Page) => page.locator('.ibx-deck .ibx-card');
+const inboxActs = (page: Page) => page.locator('.ibx-deck .ibx-act');
 const okAt = async (hub: Seeded, approval: string) => (await sql(hub, `SELECT ok_at FROM ok_grants WHERE requirement_id='${approval}'`))[0]?.ok_at ?? null;
 
 test('Inbox: approve the email case on its card; the next card shows, and after the last nothing waits', async ({ browser, hub }) => {
@@ -90,7 +91,7 @@ test('Inbox: approve the email case on its card; the next card shows, and after 
   await expect(card.getByRole('region', { name: 'Email body' })).toBeVisible();
   await expect(card.getByRole('link', { name: 'Open task' })).toHaveAttribute('href', taskLink(first!.number));
   await page.screenshot({ path: test.info().outputPath('inbox-approval-1440.png') });
-  const approve = approveEmail(card);
+  const approve = approveEmail(inboxActs(page));
   await expect(approve).toBeEnabled();
   await approve.click();
   // taken: the next case's card shows in its place, on the same page
@@ -119,8 +120,8 @@ test('Inbox: Undo on the sent case, with the next card showing, takes the OK bac
   const subject = card.locator('.ap-subj');
   await expect(subject).toHaveText(/\S/);
   const [first, second] = (await subject.textContent()) === mail.next.subject ? [mail.next, mail] : [mail, mail.next];
-  await expect(approveEmail(card)).toBeEnabled();
-  await approveEmail(card).click();
+  await expect(approveEmail(inboxActs(page))).toBeEnabled();
+  await approveEmail(inboxActs(page)).click();
   await expect(subject).toHaveText(second!.subject);
   const grant = async () => (await sql<{ ok_at: string | null; revoked_at: string | null }>(hub, `SELECT ok_at, revoked_at FROM ok_grants WHERE requirement_id='${first!.approval}'`))[0];
   await expect.poll(async () => (await grant())?.ok_at ?? null).not.toBeNull();
