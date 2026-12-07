@@ -291,6 +291,7 @@ html[data-layout="cards"] .modal.new-sheet{margin-bottom:calc(var(--sheet-gap) +
 .col.is-done::before{content:"";position:absolute;top:0;bottom:0;left:calc(var(--s-2h) * -1);border-left:1px solid var(--line)}
 .col.is-fold.is-shelf{background:none;box-shadow:inset 0 0 0 1px var(--line)}
 .col.is-fold.is-shelf .sec-fold:hover{background:var(--hover)}
+html:not([data-layout="cards"]) .col.is-fold.is-shelf .sec-fold>.ico{display:none}
 
 /* A phone: no sideways board. The stages stack as rows that open on tap, each open one its cards and then its Snoozed;
    Done and Closed come last, quieter. */
@@ -308,3 +309,7 @@ html[data-layout="cards"] .tasks-page .col.is-done::before{display:none}
 html[data-layout="cards"] .tasks-page .col.is-shelf .sec-name{color:var(--faint);font-weight:var(--w-text)}
 html[data-layout="cards"] .tasks-page .card.is-line{padding:var(--s-3) var(--s-2h) var(--s-3) var(--s-3)}
 html[data-layout="cards"] .tasks-page .snz{border-top:0}
+/* each row leads with its chevron, the open stage's too; an empty stage has nothing to open, so its name lines up past it */
+html[data-layout="cards"] .tasks-page .col-head .sec-fold>.ico{order:-1}
+html[data-layout="cards"] .tasks-page .col-head .sec-fold[aria-expanded="true"]>.ico{display:inline-block}
+html[data-layout="cards"] .tasks-page .col.is-fold .sec-name:not(:has(.sec-fold)){display:flex;align-items:center;gap:var(--s-2);padding-left:var(--s-5)}
