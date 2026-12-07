@@ -47,11 +47,12 @@ export function dispatch(channel: string, batch: unknown[]): void {
 // ---------------------------------------------------------------- refetch-only topics
 
 const REFETCH_GAP_MS = 1000;
-/** Reads that take the server seconds (Needs you and its count, the snoozed asks, Catch up's count, Tico's feed): one
+/** Reads that take the server seconds (Needs you and its count, the snoozed asks, Catch up's count, the Inbox's count,
+    Tico's feed): one
     asked for waits until the read out settles and this long after it, so a burst of changes never reads them back to
     back. The person's own writes read them at once (they invalidate directly, not through here). */
 export const HEAVY_GAP_MS = 4000;
-const HEAVY: readonly QueryKey[] = [['flow'], ['needs'], ['tico', 'feed'], ['threads', 'catch-up']];
+const HEAVY: readonly QueryKey[] = [['flow'], ['needs'], ['tico', 'feed'], ['threads', 'catch-up'], ['inbox', 'count']];
 const isHeavy = (key: QueryKey) => HEAVY.some((root) => under(key, root));
 const refetchedAt = new Map<string, number>();
 const trailing = new Map<string, ReturnType<typeof setTimeout>>();
@@ -661,7 +662,9 @@ function threadReads(e: ThreadEvent): QueryKey[] {
   const out: QueryKey[] = [];
   if (!listQuiet(e.kind)) out.push(keys.threads.list());
   if (e.gone || CATCH_UP_KINDS.has(e.kind ?? '')) out.push(keys.threads.catchUp());
+  // A mention or a DM is an Inbox card: the menu's count follows it. The cards are not read here (features/inbox).
   if (e.gone) out.push(['inbox']);
+  else if (CATCH_UP_KINDS.has(e.kind ?? '')) out.push(['inbox', 'count']);
   if (e.thread_id && !e.gone && VIEW_KINDS.has(e.kind ?? '')) out.push(keys.threads.view(e.thread_id));
   return out;
 }
