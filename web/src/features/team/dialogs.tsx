@@ -263,7 +263,7 @@ export function PasswordDialog({ open, onOpenChange, person, name }: Open & { pe
 
 const OPERATOR = '-';
 
-/** Archive, asked first: who takes its open tasks, the person who runs it unless another agent is picked (ui settingsArchiveConfirm). */
+/** Archive, asked first: who takes its open tasks. Unless another agent is picked, a pipeline's tasks go to its next builder and the rest to the person who runs it (backend/task_handover.py). */
 export function ArchiveDialog({ open, onOpenChange, slug, name, row }: Open & { slug: string; name: string; row: AgentRow | undefined }) {
   const roster = useQuery(agentsQuery);
   const people = useQuery(peopleQuery);
@@ -282,6 +282,7 @@ export function ArchiveDialog({ open, onOpenChange, slug, name, row }: Open & { 
         onOpenChange(o);
       }}
       title={`Archive ${name}?`}
+      description="Tasks in a pipeline go to its next builder unless you pick one."
       alert
       actions={
         <>

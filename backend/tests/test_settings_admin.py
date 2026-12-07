@@ -27,7 +27,7 @@ def test_archiving_a_bot_gives_its_open_tasks_to_its_successor_through_the_engin
         kinds = c.execute(
             "SELECT kind, note FROM history_events WHERE subject_type='task' AND subject_id=? ORDER BY rowid", (owned,)
         ).fetchall()
-        assert any("was removed" in str(note or "") for _kind, note in kinds)
+        assert any("builder was archived. This task is now for helper" in str(note or "") for _kind, note in kinds)
         assert X.wakes(c, owned, "bot:helper")  # the new owner is woken by the reassign
         assert H.task(c, asked)["requester_id"] == "bot:helper"
         assert H.task(c, finished)["owner_id"] == "bot:builder"  # an ended task keeps its owner
