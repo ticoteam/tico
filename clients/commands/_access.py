@@ -151,8 +151,8 @@ AUDIENCE = {
     "tico_bot_task_model": REQUESTER + ("bot", "agent"),
     # A bot asks for its own credential in the chat or task its turn is on (backend/credential_cards.py); Agent Ops for any.
     "tico_api": REQUESTER,
-    "tico_call": NOT_ASSISTANT,
-    "tico_find": NOT_ASSISTANT,
+    "tico_call": NOT_ASSISTANT + ("assistant",),
+    "tico_find": NOT_ASSISTANT + ("assistant",),
     "tico_credential_request": ("bot", "botops"),
     # The Tools page's owner bot proposes key grants in its own chat (backend/key_grants.py refuses any other caller); a
     # person grants on the card. Never the Assistant.
@@ -407,6 +407,9 @@ ASSISTANT_HIDDEN = frozenset(
 # backend/tests/test_assistant_acts_as_you.py checks that every tool the template runs is here.
 ASSISTANT_TOOLS = frozenset(
     {
+        # Discovery and generic call (still bound by ASSISTANT_HIDDEN and Assistant route middleware).
+        "tico_find",
+        "tico_call",
         # A key the person gives in chat: stored for a bot and granted, never read back (backend/assistant.py `allowed`).
         "tico_credential_set",
         # Tasks, the person's Needs you and Inbox, and undo (always listed).

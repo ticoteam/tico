@@ -287,21 +287,37 @@ def test_profile_is_not_cached_while_me_is_failing():
     assert after == hubtools.DEVELOPER_TOOLS - {"tico_bot_app_view"}
 
 
-def test_assistant_and_counsel_are_refused_both_tools():
-    for kind in ("assistant", "counsel"):
-        api = FakeApi(me={"kind": kind})
-        protocol = hubtools.Protocol(api, api_error=APIError, local=False, kind=kind, off=frozenset())
-        listed = {
-            t["name"]
-            for t in protocol.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})["result"][
-                "tools"
-            ]
-        }
-        assert "tico_find" not in listed and "tico_call" not in listed
-        for name, args in (("tico_find", {"query": "task"}), ("tico_call", {"tool": "tico_whoami"})):
-            reply = _rpc_call(protocol, name, args)
-            assert reply["result"]["isError"] is True
-            assert reply["result"]["structuredContent"]["error"] == "forbidden"
+def test_counsel_is_refused_both_tools():
+    api = FakeApi(me={"kind": "counsel"})
+    protocol = hubtools.Protocol(api, api_error=APIError, local=False, kind="counsel", off=frozenset())
+    listed = {
+        t["name"]
+        for t in protocol.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})["result"]["tools"]
+    }
+    assert "tico_find" not in listed and "tico_call" not in listed
+    for name, args in (("tico_find", {"query": "task"}), ("tico_call", {"tool": "tico_whoami"})):
+        reply = _rpc_call(protocol, name, args)
+        assert reply["result"]["isError"] is True
+        assert reply["result"]["structuredContent"]["error"] == "forbidden"
+
+
+def test_assistant_can_find_and_call_within_assistant_gates():
+    api = FakeApi(me={"kind": "assistant"}, openapi=_sample_openapi())
+    protocol = hubtools.Protocol(api, api_error=APIError, local=False, kind="assistant", off=frozenset())
+    listed = {
+        t["name"]
+        for t in protocol.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})["result"]["tools"]
+    }
+    assert {"tico_find", "tico_call"} <= listed
+    # Assistant can discover routes and allowed tools, never ASSISTANT_HIDDEN tools like tico_sql.
+    found = _rpc_call(protocol, "tico_find", {"query": "sql query", "limit": 20})["result"]["structuredContent"]
+    assert all(t["name"] != "tico_sql" for t in found["tools"])
+    found_route = _rpc_call(protocol, "tico_find", {"query": "undo answer", "limit": 5})["result"]["structuredContent"]
+    assert any(rt["path"] == "/api/v2/answers/{answer_id}/undo" for rt in found_route["routes"])
+    # Calling an ASSISTANT_HIDDEN tool through tico_call stays forbidden.
+    hidden = _rpc_call(protocol, "tico_call", {"tool": "tico_sql", "arguments": {"sql": "SELECT 1"}})
+    assert hidden["result"]["isError"] is True
+    assert hidden["result"]["structuredContent"]["error"] == "forbidden"
 
 
 def test_tico_find_respects_gate_rules_limit_and_openapi_cache():
@@ -522,12 +538,14 @@ def test_tico_find_and_call_over_http_mcp(api, agent_ops):
     err, cc = call(api, "tico_call", {"tool": "tico_rules_list"}, token=counsel_tok)
     assert err and cc["error"] == "forbidden"
 
-    # Assistant turn: neither tool is listed, and both are refused.
+    # Assistant turn: both tools are listed and work inside Assistant's own gates.
     _, asst_attempt = assistant_turn(api, "ben-test", "Check my tasks")
     asst_tok = asst_attempt["token"]
     asst_listed = {t["name"] for t in rpc(api, "tools/list", token=asst_tok)["result"]["tools"]}
-    assert "tico_find" not in asst_listed and "tico_call" not in asst_listed
-    err, af = call(api, "tico_find", {"query": "task"}, token=asst_tok)
-    assert err and af["error"] == "forbidden"
-    err, ac = call(api, "tico_call", {"tool": "tico_whoami"}, token=asst_tok)
-    assert err and ac["error"] == "forbidden"
+    assert {"tico_find", "tico_call"} <= asst_listed
+    err, af = call(api, "tico_find", {"query": "phone number", "limit": 10}, token=asst_tok)
+    assert not err and any(rt["path"] == "/api/v2/inbound/phone-requests" for rt in af["routes"]), af
+    err, ac_read = call(api, "tico_call", {"method": "GET", "path": "me"}, token=asst_tok)
+    assert not err and ac_read["actor"] == "human:ben"
+    err, ac_hidden = call(api, "tico_call", {"tool": "tico_sql", "arguments": {"sql": "SELECT 1"}}, token=asst_tok)
+    assert err and ac_hidden["error"] == "forbidden"

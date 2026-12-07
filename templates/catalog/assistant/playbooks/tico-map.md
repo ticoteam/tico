@@ -25,6 +25,7 @@ name no table, command or code. Not on this list: say you are not sure where it 
 - **A bot's model**: on the bot's page, its Settings tab `[Settings](#/bot/<slug>/settings)`: Harness, Model, Effort,
   then Apply. You can change it for them (job 30).
 - **Credentials** `[Credentials](#/tools/keys?show=credentials)`: the person adds a key there, for the bot it is for.
+- **Phone numbers and Tico addresses** `[Tools](#/library/tools?tool=number)`: built-in inbound email addresses and US mobile SMS numbers (receive-only, for verification codes). An owner or admin requests a number from **Library > Tools > Add > Phone number**.
 - **Routines and automations** `[Automations](#/automations)`: each with its trigger (a schedule, an event, a webhook or a
   due date) and its steps. A routine turns each run into a task for its bot.
 - **Needs you** counts what only the person can do: tasks they own, questions and OKs asked of them, paused bots they can
