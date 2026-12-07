@@ -9,6 +9,7 @@ orjson encode, done in the thread pool for a sync handler. Anything orjson refus
 import functools
 import inspect
 import json
+import types
 import typing
 
 import orjson
@@ -37,9 +38,30 @@ class OrjsonResponse(JSONResponse):
 
 def answering_json(endpoint, status_code=None):
     """`endpoint`, answering its dicts and lists as an OrjsonResponse; its signature (FastAPI's parameters) and whether
-    it is async stay the same. Streams and generators are left alone, as is any other answer."""
+    it is async stay the same. Streams and generators are left alone, as is any other answer.
+
+    The wrapper holds nothing but the handler and the status, so one is kept on the handler per status: every app a
+    process builds (tests build one per test) reuses it, rather than reading the handler's type hints again. Anything
+    but a plain function (a bound method shares its function's attributes with every other instance's) gets a new one
+    each time."""
     if inspect.isgeneratorfunction(endpoint) or inspect.isasyncgenfunction(endpoint):
         return endpoint
+    if not isinstance(endpoint, types.FunctionType):
+        return _answering_json(endpoint, status_code)
+    owner, kept = endpoint.__dict__.get(_KEPT, (None, None))
+    if owner is not endpoint:  # none yet, or one functools.wraps copied from the function this one wraps
+        owner, kept = endpoint.__dict__[_KEPT] = (endpoint, {})
+    run = kept.get(status_code)
+    if run is None:
+        run = kept[status_code] = _answering_json(endpoint, status_code)
+        run.__dict__.pop(_KEPT, None)  # functools.wraps copied the handler's attributes, this one included
+    return run
+
+
+_KEPT = "__tico_answering_json__"
+
+
+def _answering_json(endpoint, status_code):
     code = status_code or 200
     # A handler that takes FastAPI's `response: Response` sets headers (an ETag) or a status on it; FastAPI only
     # applies those to answers it builds itself, so they are carried over here.

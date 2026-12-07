@@ -4,16 +4,19 @@ state or each other's types."""
 import subprocess
 import sys
 from pathlib import Path
-from typing import Literal
+from types import SimpleNamespace
+from typing import Annotated, Literal
 
 import fastapi
 import pydantic
 import pytest
 import starlette
-from fastapi import FastAPI, Header, Query
+from fastapi import Depends, FastAPI, Header, Query
+from fastapi import routing as fastapi_routing
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
+from backend import deps as D
 from backend import route_memo as RM
 
 # The versions whose route building route_memo's keys were checked against: what get_dependant, ModelField and
@@ -84,6 +87,91 @@ def test_a_second_app_reuses_validators_but_keeps_its_own_state_and_types():
     for bad in ("/items/x", "/items/7?kind=c", "/items/7?limit=0"):
         assert client.get(bad).status_code == 422, bad
     assert client.post("/notes", json={}).status_code == 422
+
+
+def injected(store):
+    """An app whose handler takes its services as `deps: Injected`, as every route module's does."""
+    app = FastAPI()
+    app.state.deps = SimpleNamespace(store=store)  # what get_deps hands the handler: this app's own
+
+    @app.get("/who/{n}")
+    def who(n: int, deps: D.Injected, q: int = Query(1, ge=1)):
+        return {"store": deps.store, "n": n, "q": q}
+
+    return app
+
+
+def test_a_handler_taking_injected_services_is_shared_but_answers_from_its_own_app(monkeypatch):
+    first, second = injected("first"), injected("second")
+    one, two = dependant(first, "/who/{n}"), dependant(second, "/who/{n}")
+    assert one.call is not two.call and one.dependencies is not two.dependencies
+    # The Depends below it names the module's get_deps: each app has a copy of its own, never a handler.
+    assert one.dependencies[0] is not two.dependencies[0] and one.dependencies[0].call is D.get_deps
+    assert two.dependencies[0].call is D.get_deps
+    assert all(template.call is None for template in RM.DEPENDANTS.values())
+    for app, store in ((first, "first"), (second, "second")):
+        assert TestClient(app).get("/who/3?q=2").json() == {"store": store, "n": 3, "q": 2}
+        assert TestClient(app).get("/who/3?q=0").status_code == 422
+    second.dependency_overrides[D.get_deps] = lambda: SimpleNamespace(store="override")
+    assert TestClient(second).get("/who/1").json()["store"] == "override"
+    assert TestClient(first).get("/who/1").json()["store"] == "first"
+    # What FastAPI builds without the memo: the same document.
+    monkeypatch.setattr(fastapi_routing, "get_dependant", RM._get_dependant)
+    assert injected("plain").openapi() == first.openapi()
+
+
+def tuned(tune: int = Query(1)):
+    """A module-level dependency: kept by identity, with its signature by value."""
+    return tune
+
+
+def tuned_app():
+    app = FastAPI()
+
+    @app.get("/t")
+    def t(value: Annotated[int, Depends(tuned)]):
+        return {"value": value}
+
+    return app
+
+
+def test_an_app_changing_its_dependency_tree_changes_no_other_app():
+    first = tuned_app()
+    dependant(first, "/t").dependencies[0].call = lambda: -1  # one app's tree, changed in place
+    dependant(first, "/t").dependencies[0].query_params.clear()
+    second = tuned_app()
+    assert dependant(second, "/t").dependencies[0].call is tuned
+    assert TestClient(second).get("/t?tune=4").json() == {"value": 4}
+
+
+def test_a_dependency_whose_default_changed_is_analysed_again(monkeypatch):
+    assert TestClient(tuned_app()).get("/t").json() == {"value": 1}
+    monkeypatch.setattr(tuned, "__defaults__", (Query(7),))  # the same function, with a new default
+    assert TestClient(tuned_app()).get("/t").json() == {"value": 7}
+
+
+def test_a_dependency_made_inside_a_function_is_never_kept():
+    def closure_app():
+        app = FastAPI()
+
+        def mine():  # one per app
+            return "mine"
+
+        @app.get("/c")
+        def c(value: Annotated[str, Depends(mine)], limit: int = Query(5, le=9)):
+            return {"value": value, "limit": limit}
+
+        return app
+
+    before = len(RM.DEPENDANTS)
+    apps = closure_app(), closure_app()
+    assert len(RM.DEPENDANTS) == before
+    assert dependant(apps[0], "/c").dependencies[0] is not dependant(apps[1], "/c").dependencies[0]
+    assert TestClient(apps[1]).get("/c").json() == {"value": "mine", "limit": 5}
+    with pytest.raises(RM.Uncacheable):
+        RM.frozen(Depends(lambda: 1))
+    with pytest.raises(RM.Uncacheable):
+        RM.frozen(Depends(D.get_deps, max_concurrency=2))  # a limit of its own, counted per declaration
 
 
 def test_keys_tell_apart_values_that_compare_equal():

@@ -451,6 +451,8 @@ class DependencyMap:
         self.command_sweeps = set()
         self._tokens = None  # built on first use by tokens()
         self._uses = {}  # built on first use by uses()
+        self._rebinds = {}  # (hub, module) -> rebinds(), on first use: hub_name_users asks again for every changed name
+        self._fixture_tests = None  # fixture name -> the tests that name it, built on first use by fixture_users()
         # Every scan needs `bare` (from all files' imports) first, so the Python files are parsed twice, one tree alive
         # at a time; the build takes no longer. Holding every tree at once peaked near 2.3 GB per map, and the
         # allocator kept it: a full merge queue VM whose four test workers each built one lost its runner (Nov 8).
@@ -1029,7 +1031,13 @@ class DependencyMap:
     def rebinds(self, hub, name):
         """The names `hub` takes from module `name` and binds as its own, at its top level or in a class body:
         `from .part import x`, `x = part.x` / `x = staticmethod(_part.x)` after `from . import part as _part`, or
-        `y = staticmethod(_x)` after `from .part import x as _x`."""
+        `y = staticmethod(_x)` after `from .part import x as _x`. Read once per pair: the files do not change while
+        the map lives."""
+        if (found := self._rebinds.get((hub, name))) is None:
+            found = self._rebinds[hub, name] = frozenset(self._read_rebinds(hub, name))
+        return found
+
+    def _read_rebinds(self, hub, name):
         tree, found = self.quiet_parse(hub), set()
         if tree is None:
             return found
@@ -1115,6 +1123,15 @@ class DependencyMap:
 
     def fixture_users(self, name, read):
         """Tests that use a non-autouse conftest fixture whose body runs `name` (or reads it, when `read`)."""
+        if self._fixture_tests is None:
+            # Asked for every file the walk in `affected` meets: the tests naming each fixture, gathered once rather
+            # than every test's names scanned again per question.
+            wanted = {f for fixtures in self.fixtures.values() for f in fixtures}
+            self._fixture_tests = defaultdict(set)
+            for p, names in self.names.items():
+                if is_test(p):
+                    for f in wanted & names:
+                        self._fixture_tests[f].add(p)
         users = set()
         for conftest, fixtures in self.fixtures.items():
             used = {
@@ -1126,8 +1143,9 @@ class DependencyMap:
                 folder = str(Path(conftest).parent)
                 users |= {
                     p
-                    for p, names in self.names.items()
-                    if is_test(p) and used & names and (folder == "." or p.startswith(folder + "/"))
+                    for f in used
+                    for p in self._fixture_tests.get(f, ())
+                    if folder == "." or p.startswith(folder + "/")
                 }
         return users
 

@@ -25,6 +25,7 @@ Not backend/routing.py: that module decides which person takes routed work.
 """
 
 import inspect
+import operator
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal, TypeVar, cast
@@ -188,7 +189,8 @@ def include(app: FastAPI, made: APIRouter) -> None:
     if made.on_startup or made.on_shutdown or type(made.lifespan_context).__name__ != "_DefaultLifespan":
         raise TypeError(LIFECYCLE)
     adding = cast(list[TicoRoute], made.routes)
-    seen = {key for route in app.routes for key in _stable_keys(route)}
+    known = _known_keys(app)
+    seen = set(known.keys)
     for route in adding:
         for key in _stable_keys(route):
             if key in seen:
@@ -196,8 +198,41 @@ def include(app: FastAPI, made: APIRouter) -> None:
             seen.add(key)
     for route in adding:
         app.router.add_api_route(route.path, route.endpoint, route_class_override=type(route), **route.declared)
+    known.update(app.routes, seen)
     if getattr(app.state, "stable_path", None) is not None:
         app.state.stable_path = None  # built again on next use, with these routes (openapi_v2.stable_path)
+
+
+class _KnownKeys:
+    """The stable keys of the app's routes, kept on the app between `include` calls: about 240 routers each checked
+    against every route already added was 190,000 reads of a route's keys per app. The keys hold while the routes
+    they were read from are still, each the same object, the app's first routes (routes are appended: `@app.get`,
+    `include`); a list changed any other way (a route replaced, moved or removed, as task_moves_routes.place_many
+    does) is read again whole."""
+
+    def __init__(self) -> None:
+        self.keys: set[Any] = set()
+        self.routes: list[Any] = []
+
+    def update(self, routes: list[Any], keys: set[Any]) -> None:
+        self.keys, self.routes = keys, list(routes)
+
+    def catch_up(self, routes: list[Any]) -> None:
+        read = len(self.routes)
+        if len(routes) < read or not all(map(operator.is_, self.routes, routes)):
+            self.keys, read = set(), 0
+        for route in routes[read:]:
+            self.keys.update(_stable_keys(route))
+        self.routes = list(routes)
+
+
+def _known_keys(app: FastAPI) -> _KnownKeys:
+    known: _KnownKeys | None = getattr(app.state, "tico_stable_keys", None)
+    if known is None:
+        known = _KnownKeys()
+        app.state.tico_stable_keys = known
+    known.catch_up(app.routes)
+    return known
 
 
 def _stable_keys(route: Any) -> list[Any]:
