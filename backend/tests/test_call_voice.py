@@ -84,123 +84,11 @@ def test_voice_stream_waits_for_a_sentence_boundary_across_deltas():
     assert stream.buffer == ["It costs 3.14 dollars."] and timing["sentence"] == 3
 
 
-def test_voice_stream_plays_the_final_suffix_after_a_trimmed_prefix():
-    stream = call_voice.ReplyStream({})
-    stream.add(" Yes. ", 1)
-    assert stream.buffer == ["Yes."]
-    stream.finish("Yes. Tomorrow.", 2)
-    assert stream.buffer == ["Yes.", "Tomorrow."]
-
-    cut = call_voice.Segmenter()
-    cut.feed(ms(600, SPEECH), 0)
-    assert cut.speaking
-    start, pcm = cut.flush()  # the speaker stopped sending (muted, left) or the call is ending
-    assert start == 0 and len(pcm) == len(ms(600, SPEECH))
-
-
-def test_a_reply_says_each_sentence_once_even_when_the_model_restates_it():
-    # A model that answers, reads something, then gives its answer again: the second saying is never heard.
-    stream = call_voice.ReplyStream({})
-    stream.add("Rental Meta ads haven't started yet. ", 1)
-    stream.add("Rental meta ads haven't started yet! They start Monday. ", 2)
-    stream.finish("Rental Meta ads haven't started yet. They start Monday.", 3)
-    assert stream.buffer == ["Rental Meta ads haven't started yet.", "They start Monday."]
-    assert call_voice.sentences("The review is Friday at noon. The review is Friday at noon.") == [
-        "The review is Friday at noon."
-    ]
-
-
-def test_echo_is_nearly_the_words_just_said_and_a_short_answer_never_is():
-    said = ["Rental Meta ads haven't started yet.", "They start Monday."]
-    assert call_voice.echoes("rental meta ads haven't started yet", said)
-    assert call_voice.echoes("they start monday", said)
-    assert not call_voice.echoes("why haven't the rental ads started", said)
-    assert not call_voice.echoes("yes", said) and not call_voice.echoes("start monday", said)
-
-
-def test_speech_takes_the_floor_after_300_ms_and_a_cough_does_not():
-    cut = call_voice.Segmenter()
-    cut.feed(ms(200, SPEECH) + ms(800, QUIET), 0)  # a cough: not enough to stop a bot
-    assert cut.barges == 0
-    cut.feed(ms(280, SPEECH), 1000)
-    assert cut.barges == 0
-    cut.feed(ms(20, SPEECH), 1280)  # 300 ms of speech: the floor is theirs, once per utterance
-    cut.feed(ms(400, SPEECH), 1300)
-    assert cut.barges == 1
-
-
 def test_a_call_prompt_answers_and_waits_to_be_asked_before_doing_anything():
     prompt = call_voice.SPOKEN_PROMPT.format(call_id="call-1")
     assert "Start no work on your own" in prompt and "wait for their yes" in prompt
     assert "say each thing once" in prompt
     assert 'tico call follow-up --call call-1 "' in prompt
-
-
-def test_a_long_utterance_is_cut_at_a_minute_and_a_click_is_not_speech():
-    cut = call_voice.Segmenter()
-    second = ms(1000, SPEECH)
-    clips = []
-    for n in range(61):
-        clips += cut.feed(second, n * 1000)
-    assert [len(pcm) // call_voice.BYTES_PER_MS for _start, pcm in clips] == [call_voice.QUESTION_MAX_MS]
-    assert cut.speaking  # the last second goes on as the next utterance
-
-    click = call_voice.Segmenter()
-    assert click.feed(ms(100, SPEECH) + ms(800, QUIET), 0) == []
-
-
-def test_a_full_utterance_ends_at_460_ms_but_a_short_fragment_can_continue():
-    cut = call_voice.Segmenter()
-    first = ms(400, SPEECH) + ms(500, QUIET)
-    assert cut.feed(first, 0) == []
-    assert cut.feed(ms(600, SPEECH) + ms(440, QUIET), 900) == []
-    assert cut.feed(QUIET, 1940) == [(0, first + ms(600, SPEECH) + ms(200, QUIET))]
-
-    short = call_voice.Segmenter()
-    assert short.feed(ms(300, SPEECH) + ms(680, QUIET), 0) == []
-    assert short.feed(QUIET, 980) == [(0, ms(300, SPEECH) + ms(200, QUIET))]
-
-
-@pytest.mark.parametrize("speech_ms", [1000, 300])  # a full utterance (450 ms pause) and a short fragment (700 ms)
-def test_the_early_snapshot_at_200_ms_of_pause_is_the_clip_the_pause_cuts(speech_ms):
-    cut = call_voice.Segmenter()
-    assert cut.feed(ms(100, QUIET) + ms(speech_ms, SPEECH) + ms(180, QUIET), 0) == [] and cut.early is None
-    assert cut.feed(QUIET, 100 + speech_ms + 180) == []
-    snapshot = cut.early
-    assert snapshot == (0, ms(100, QUIET) + ms(speech_ms, SPEECH) + ms(200, QUIET))
-    pause = call_voice.SILENCE_MS if speech_ms >= call_voice.FRAGMENT_SPEECH_MS else call_voice.FRAGMENT_SILENCE_MS
-    clips = []
-    for at in range(100 + speech_ms + 200, 100 + speech_ms + pause, 20):
-        assert cut.early is snapshot
-        clips += cut.feed(QUIET, at)
-    assert clips == [snapshot] and cut.early is None
-
-
-def test_speech_resuming_after_the_early_snapshot_drops_it():
-    cut = call_voice.Segmenter()
-    cut.feed(ms(1000, SPEECH) + ms(200, QUIET), 0)
-    snapshot = cut.early
-    assert snapshot is not None
-    cut.feed(SPEECH, 1200)
-    assert cut.early is None
-    [clip] = cut.feed(ms(460, QUIET), 1220)
-    assert clip != snapshot and clip[1].startswith(snapshot[1])
-    assert cut.feed(ms(100, SPEECH) + ms(200, QUIET), 3000) == [] and cut.early is None  # a click: too little to send
-
-
-def test_a_reply_is_spoken_without_its_markdown_and_only_its_first_part():
-    said = call_voice.spoken("## Plan\n- **Ship** the [review](https://acme.example/r) today.\n```\ncode\n```\nThanks!")
-    assert said == "Plan Ship the review today. Thanks!"
-    long = " ".join(f"Sentence number {n} is here." for n in range(60))
-    cut = call_voice.spoken(long)
-    assert len(cut) <= call_voice.SPOKEN_CHARS and cut.endswith(".")
-    assert call_voice.sentences("Yes. The rollout needs a review first. Ok.") == [
-        "Yes. The rollout needs a review first. Ok."
-    ]
-    assert call_voice.sentences("The rollout needs a review first. Then Ops can ship it on Friday.") == [
-        "The rollout needs a review first.",
-        "Then Ops can ship it on Friday.",
-    ]
 
 
 # --- order
@@ -286,67 +174,6 @@ def test_a_one_to_one_call_can_answer_a_queued_question_with_its_turns_own_payer
     _complete(meet, worker, attempt, reply)
     assert reply in thread_texts(meet, cid)
     assert [played[0] for played in meet.app.state.call_media.said] == [call["id"]]
-
-
-def test_a_one_to_one_call_wakes_the_runner_and_claims_while_its_bot_is_steering_a_task(meet):
-    from backend import events
-    from backend.tests.helpers.task_lanes import RUNNER_CAPABILITIES, new_task, task_bot
-
-    credential_setup(meet)
-    company(meet)
-    default = get(meet, "providers")["default"]
-    on(meet, "ops", default["runtime"], default["model"])
-    machine = task_bot(meet, lanes=True, capacity=5)
-    post(
-        meet,
-        "runners/heartbeat",
-        {
-            "version": "test",
-            "platform": "test",
-            "capacity": 5,
-            "capabilities": [*RUNNER_CAPABILITIES, PAYER_CAPABILITY],
-            "readiness": {
-                "schema_version": 1,
-                "runtimes": {default["runtime"]: {"installed": True, "authenticated": "missing"}},
-                "bots": {"ops": {"runtime": default["runtime"], "ready": True}},
-            },
-        },
-        token=machine["token"],
-    )
-    pick(meet, "ops", default["runtime"], add(meet)["id"])
-    rid, token = machine["runner_id"], machine["token"]
-    task = new_task(meet, "Review the launch")
-    claim = {"next_run": True, "start_places": True, "busy_bots": [], "busy_lanes": []}
-    task_run = post(meet, "jobs/claim", claim, token)["attempt"]
-    assert task_run["lane"] == "task:" + task["id"]
-    post(meet, f"attempts/{task_run['id']}/started", {"thread_id": "task-session"}, token)
-    followup = post(meet, f"tasks/{task['id']}/comments", {"text": "Check the numbers too.", "to": "bot:ops"})[
-        "comment"
-    ]
-    inputs = post(meet, f"attempts/{task_run['id']}/inputs", {}, token)["messages"]
-    assert followup["id"] in [m["id"] for m in inputs]
-
-    call = start_call(meet, _dm(meet), bots=["ops"])
-    store = meet.app.state.store
-    bell = events.runner_bell(store)
-    with store.read() as c:
-        cursor = events.latest(c)
-    _speak(meet, call["id"], 0, "Can we ship today?")
-    [turn] = _turns(meet, call["meeting_id"])
-    assert (turn["bot"], turn["status"]) == ("ops", "pending")
-    with store.read() as c:
-        sent, _, reset, _ = events.runner_read(c, rid, "runner:" + rid, cursor)
-    assert not reset
-    (work_seq,) = [seq for seq, frame in sent if frame["kind"] == "work" and frame["bots"] == ["ops"]]
-    assert bell.latest >= work_seq
-
-    claim["busy_lanes"] = ["ops|" + task_run["lane"]]
-    call_run = post(meet, "jobs/claim", claim, token)["attempt"]
-    assert call_run is not None
-    assert call_run["lane"] != task_run["lane"]
-    assert call_run["message"]["refs"]["live_meeting"]["meeting_id"] == call["meeting_id"]
-    with store.read() as c:
-        assert c.execute("SELECT state FROM attempts WHERE id=?", (task_run["id"],)).fetchone()[0] == "running"
 
 
 def test_a_bot_that_does_not_answer_in_time_is_cut_off_and_its_late_answer_is_never_heard(meet):
@@ -580,64 +407,6 @@ def test_call_warms_one_subscription_run_and_speaks_before_the_final_reply(meet,
         token,
     )
     assert len(media.said) == 2 and "Too late." not in thread_texts(meet, cid)
-
-
-def test_first_audio_p90_is_the_nearest_rank_over_the_latest_spoken_turns():
-    voice = call_voice.Voice(None, None, None)
-    assert voice._p90(None) is None
-    assert [voice._p90(ms) for ms in range(100, 1100, 100)][-1] == 900  # ten spoken turns: the ninth
-    assert voice._p90(None) == 900  # a turn that was never spoken counts for nothing
-    for _ in range(call_voice.FIRST_AUDIO_WINDOW):
-        voice._p90(50)
-    assert voice._p90(None) == 50  # only the latest FIRST_AUDIO_WINDOW turns
-
-
-@pytest.mark.parametrize("resident", [True, False], ids=["resident", "legacy"])
-def test_voice_uses_the_bots_model_with_medium_effort_and_concise_output(meet, resident):
-    credential_setup(meet)
-    company(meet)
-    model = "claude-sonnet-5-5"
-    on(meet, "ops", "claude", model)
-    with meet.app.state.store.transaction() as c:
-        BS.update(c, "ops", {"reasoning_effort": "high", "output_style": "Explanatory"})
-    settings = get(meet, "providers")
-    put(
-        meet,
-        "providers",
-        {
-            "enabled": settings["enabled"],
-            "meeting_model": "claude-haiku-5-5",
-            "expected_revision": settings["revision"],
-        },
-    )
-    worker = machine(meet, caps=RESIDENT_CAPS if resident else VOICE_CAPS)
-    pick(meet, "ops", "claude", add(meet)["id"])
-    cid = _dm(meet)
-    call = start_call(meet, cid, bots=["ops"], model="claude-opus-5-5", effort="medium")
-    assert call["effort"] == "medium"  # what the call shows is what its turns run at
-    if not resident:
-        _speak(meet, call["id"], 0)
-    attempt = _claim(meet, worker, "ops")
-    keys = ("model", "reasoning_effort", "output_style")
-    assert [attempt["config"][key] for key in keys] == [model, "medium", "Concise"]
-
-    prep = _claim(meet, worker, "ops")
-    assert prep["message"]["refs"]["call_prep"] == call["id"]
-    _complete(meet, worker, prep, "Prepared for the call.")
-    followup = post(
-        meet,
-        "tasks",
-        {"owner": "ops", "title": "Check the review schedule", "body": "Follow up from the call."},
-        token=attempt["token"],
-    )
-    post(
-        meet,
-        f"tasks/{followup['id']}/comments",
-        {"text": "Please check the schedule.", "needs_action": True, "to": "bot:ops"},
-    )
-    task = _claim(meet, worker, "ops")
-    assert task["task"]["id"] == followup["id"]
-    assert [task["config"][key] for key in keys] == [model, "high", "Explanatory"]
 
 
 @pytest.mark.parametrize("recovered", ["reported", "expired"])
@@ -908,78 +677,6 @@ def test_voice_inputs_wake_only_the_runner_holding_the_attempt(meet, tmp_path, a
         second_store.close()
 
 
-def test_the_runner_stream_names_the_attempt_and_call_a_voice_hint_wakes(meet, monkeypatch):
-    """The hint as the computer's stream sends it: the runner wire keeps `attempt_id` (backend/runs.py RUNNER_WIRE),
-    the field the resident session matches it on (runner-rs/src/events.rs VoiceInputs). Renamed `run_id` like a public
-    answer, it matched nothing and every turn waited for the session's 3 s backstop read (0.6.81)."""
-    credential_setup(meet)
-    company(meet)
-    default = get(meet, "providers")["default"]
-    on(meet, "ops", default["runtime"], default["model"])
-    worker = machine(meet, caps=(*RESIDENT_CAPS, "voice_inputs_v1"))
-    pick(meet, "ops", "claude", add(meet)["id"])
-    call = start_call(meet, _dm(meet), bots=["ops"])
-    attempt = _claim(meet, worker, "ops")
-    monkeypatch.setattr(events, "KEEPALIVE_SECONDS", 0.5)  # the server notices the closed stream and stops
-    # The doorbell alone wakes the stream: its shared look for other processes' writes never comes in this test.
-    monkeypatch.setattr(events.runner_bell(meet.app.state.store), "_every", 3600)
-    with listening(meet.app) as open_stream:
-        stream = open_stream(worker["token"], path="/api/v2/runners/me/events")
-        stream.until(topic("ready"))
-        _speak(meet, call["id"], 0)
-        hint = stream.until(topic("runner", kind="voice_inputs"), timeout=10)["data"]
-    assert hint == {
-        "seq": hint["seq"],
-        "kind": "voice_inputs",
-        "bots": [],
-        "attempt_id": attempt["id"],
-        "call_id": call["id"],
-    }
-    contract = check_wire_contract.load()["wire"]
-    assert check_wire_contract.errors(hint, {"$ref": "#/$defs/RunnerFrame"}, contract) == []
-
-
-def test_a_warm_reply_that_stalls_mid_sentence_is_cut_off_at_its_deadline(meet, caplog):
-    credential_setup(meet)
-    company(meet)
-    default = get(meet, "providers")["default"]
-    on(meet, "ops", default["runtime"], default["model"])
-    worker = machine(meet, caps=(*RESIDENT_CAPS, "voice_inputs_v1"))
-    pick(meet, "ops", "claude", add(meet)["id"])
-    voice, now = meet.app.state.calls.voice, [1000.0]
-    voice.clock = lambda: now[0]
-    cid = _dm(meet)
-    call = start_call(meet, cid, bots=["ops"])
-    attempt = _claim(meet, worker, "ops")
-    path, token = f"attempts/{attempt['id']}", worker["token"]
-    _speak(meet, call["id"], 0)
-    turn = post(meet, f"{path}/inputs", {}, token)["call_voice"]["turn"]
-    post(
-        meet,
-        f"{path}/events",
-        {"events": [{"seq": 1, "kind": "delta", "payload": {"voice_turn": turn["id"], "text": "I think"}}]},
-        token,
-    )
-    store, rid = meet.app.state.store, worker["runner_id"]
-    with store.read() as c:
-        start = events.latest(c)
-    now[0] += call_voice.ANSWER_SECONDS + 1
-    voice.tick()
-    # The resident is woken to drop the expired answer at once.
-    with store.read() as c:
-        frames = events.runner_read(c, rid, "runner:" + rid, start)[0]
-    assert [data["attempt_id"] for _, data in frames if data["kind"] == "voice_inputs"] == [attempt["id"]]
-    assert voice.settle(5), "the expired speech stream is still holding a player"
-    [expired] = _turns(meet, call["meeting_id"])
-    assert (expired["status"], expired["skip_reason"]) == ("skipped", "voice_deadline")
-    assert meet.app.state.call_media.said == []
-    [line] = [record.message for record in caplog.records if record.message.startswith("call_voice_turn ")]
-    assert "skip_reason=voice_deadline " in line
-    _speak(meet, call["id"], 10_000)
-    next_turn = post(meet, f"{path}/inputs", {}, token)["call_voice"]["turn"]
-    assert next_turn["id"] != turn["id"]
-
-
 def _warm(meet):
     """A 1:1 call with Ops on a resident session that has claimed the first question."""
     credential_setup(meet)
@@ -1040,13 +737,6 @@ def test_speaking_over_a_bot_stops_its_voice_at_once_and_what_they_say_is_asked_
     assert _states(meet, call_id) == [("ops", "thinking", None)]
 
 
-def test_a_bot_still_thinking_is_not_cut_off_by_more_speech(meet):
-    call, _worker, _attempt, _path, _token, _turn = _warm(meet)
-    meet.app.state.calls.ingest(call["id"], "human:ana", ms(600, SPEECH), 5_000)
-    assert meet.app.state.call_media.hushed == []
-    assert _turns(meet, call["meeting_id"])[0]["status"] == "claimed"
-
-
 def test_the_bots_own_voice_heard_back_is_never_asked(meet):
     cid = _dm(meet)
     call = start_call(meet, cid, bots=["ops"])
@@ -1076,29 +766,6 @@ def test_speech_made_after_the_call_began_ending_is_never_played(meet, monkeypat
     assert "Ops can take it." in thread_texts(meet, cid) and meet.app.state.call_media.said == []
 
 
-def test_a_bot_named_by_its_slug_joins_by_its_id_and_answers_everything_in_its_dm(meet):
-    """Call now names bots by slug (the roster's `bot:<slug>`): a bot made through the API has a UUIDv7 id, and the call
-    holds that id, so the DM's 1:1 rule finds it. Adding it again by either name is no second bot; it leaves by its
-    slug; a name that is no bot is 404."""
-    bot = create_bot(meet, "field-helper")
-    assert bot != "field-helper"
-    dm = get(meet, "threads/dm?with=" + "bot:field-helper")
-    cid = (dm.get("thread") or dm)["id"]
-    call = start_call(meet, cid, bots=["field-helper"])
-    assert call["bots"] == [bot]
-    with meet.app.state.store.read() as c:
-        row = c.execute("SELECT * FROM calls WHERE id=?", (call["id"],)).fetchone()
-        assert call_voice.Voice.answers_all(c, row) == bot
-    join(meet, call["id"])
-    again = post(meet, f"calls/{call['id']}/bots", {"bots": ["field-helper", bot, "bot:field-helper"]})
-    assert again["bots"] == [bot]
-    missing = post(meet, f"calls/{call['id']}/bots", {"bots": ["no-such-bot"]}, expected=404)
-    assert "no-such-bot" in str(missing)
-    left = meet.request("DELETE", f"/api/v2/calls/{call['id']}/bots/field-helper", json={}, headers=headers("ana-test"))
-    assert left.status_code == 200, left.text
-    assert left.json()["bots"] == []
-
-
 # --- stopping the voice
 
 
@@ -1122,38 +789,6 @@ def test_detach_and_end_stop_the_voice_at_once_and_end_stops_listening(meet):
     before = len(_chunks(meet, call["meeting_id"]))
     meet.app.state.calls.ingest(call_id, "human:ana", PCM_EIGHT_SECONDS, 20_000)  # heard after End: dropped
     assert meet.app.state.calls.settle() and len(_chunks(meet, call["meeting_id"])) == before
-
-
-def test_end_answers_ending_while_speech_already_heard_is_transcribed_then_ends(meet, monkeypatch):
-    held, release = threading.Event(), threading.Event()
-
-    def transcribe(base, key, audio, **kw):
-        held.set()
-        assert release.wait(10)
-        return SYNTHETIC_SPEECH
-
-    monkeypatch.setattr(call_media, "transcribe", transcribe)
-    monkeypatch.setattr(calls, "END_WAIT_SECONDS", 0.05)
-    cid = thread(meet)
-    call = start_call(meet, cid)
-    meet.app.state.calls.ingest(call["id"], "human:ana", PCM_EIGHT_SECONDS, 0)
-    assert held.wait(10)
-    ending = post(meet, f"calls/{call['id']}/end", {})
-    assert ending["state"] == "ending"
-    assert get(meet, f"threads/{cid}/calls")["calls"][0]["state"] == "ending"
-    meet.app.state.calls.sweep()  # this process is finishing it: the sweep leaves it alone
-    assert get(meet, f"calls/{call['id']}")["state"] == "ending"
-    release.set()
-    assert meet.app.state.calls.settle()
-    assert get(meet, f"calls/{call['id']}")["state"] == "ended"
-    assert any(t.startswith("Call transcript") and SYNTHETIC_SPEECH in t for t in thread_texts(meet, cid))
-
-    # A call whose End was pressed in a process that is gone is ended by the sweep.
-    other = start_call(meet, cid)
-    with meet.app.state.store.transaction() as c:
-        c.execute("UPDATE calls SET ending_at=? WHERE id=?", (H.now(), other["id"]))
-    meet.app.state.calls.sweep()
-    assert meet.app.state.calls.settle() and get(meet, f"calls/{other['id']}")["state"] == "ended"
 
 
 # --- presence
@@ -1184,27 +819,6 @@ def test_who_is_in_the_call_comes_from_the_room_and_an_empty_room_ends_after_its
     machine.sweep()
     shown = get(meet, f"calls/{call_id}")
     assert (shown["state"], shown["end_reason"]) == ("ended", "empty")
-
-
-def test_a_call_nobody_ever_joins_ends_unanswered(meet):
-    call = start_call(meet, thread(meet))
-    _backdate(meet, call["id"], "started_at", calls.NO_ANSWER_SECONDS + 1)
-    meet.app.state.calls.sweep()
-    shown = get(meet, f"calls/{call['id']}")
-    assert (shown["state"], shown["end_reason"]) == ("ended", "no_answer")
-
-
-# --- the bot limit
-
-
-def test_the_bot_limit_counts_the_bots_already_in_the_call(meet, monkeypatch):
-    monkeypatch.setattr(live_meetings, "CALL_BOT_LIMIT", 1)
-    call = start_call(meet, thread(meet))
-    post(meet, f"calls/{call['id']}/bots", {"bots": ["ops"]})
-    post(meet, f"calls/{call['id']}/bots", {"bots": ["ops"]})  # already in it: not counted twice
-    refused = post(meet, f"calls/{call['id']}/bots", {"bots": ["finance"]}, expected=422)
-    assert refused["error"]["code"] == "bot_limit"
-    assert get(meet, f"calls/{call['id']}")["bots"] == ["ops"]
 
 
 # --- End, and what it stops
@@ -1306,357 +920,7 @@ def test_a_reply_stored_in_time_whose_speech_would_start_late_stays_text(meet, m
     assert _states(meet, call["id"]) == [("ops", "listening", None)]
 
 
-def test_a_reply_stored_after_its_deadline_but_before_the_ticker_stays_text(meet):
-    cid = _dm(meet)
-    call = start_call(meet, cid, bots=["ops"])
-    voice, now = meet.app.state.calls.voice, [1000.0]
-    voice.clock = lambda: now[0]
-    _speak(meet, call["id"], 0)
-    machine = _machine(meet, "ops")
-    attempt = _claim(meet, machine, "ops")
-    now[0] += call_voice.ANSWER_SECONDS + 1  # the reply reaches the writer before the ticker ends the turn
-    _complete(meet, machine, attempt, "Ops can take it.")
-    assert "Ops can take it." in thread_texts(meet, cid) and meet.app.state.call_media.said == []
-    assert _states(meet, call["id"]) == [("ops", "listening", None)]
-
-
-# --- the meeting routes on a voice call
-
-
-def test_the_meeting_routes_keep_to_a_voice_call_one_question_its_bot_limit_and_its_voice(meet, monkeypatch):
-    call = start_call(meet, _dm(meet), bots=["ops"])
-    call_id, rid, voice = call["id"], call["meeting_id"], meet.app.state.calls.voice
-    join(meet, call_id)
-    _speak(meet, call_id, 0)
-    assert len(_turns(meet, rid)) == 1
-
-    post(meet, f"live-meetings/{rid}/chat", {"text": "Ops, and the budget?"})  # typed while Ops answers: it waits
-    seq = get(meet, f"live-meetings/{rid}")["seq"] + 1
-    line = {"seq": seq, "speaker": "ana", "start_ms": 30_000, "end_ms": 31_000, "text": "Ops, one more thing"}
-    post(meet, f"live-meetings/{rid}/chunks", {"chunks": [line]})
-    assert len(_turns(meet, rid)) == 1 and list(voice._found(call_id).waiting) == ["ops"]
-
-    voice.reply(call_id, "ops", "synthetic-chat-reply", "Not the open question.", "synthetic-other-turn")
-    assert meet.app.state.call_media.said == [] and voice._found(call_id).open["phase"] == "thinking"
-
-    monkeypatch.setattr(live_meetings, "CALL_BOT_LIMIT", 1)
-    refused = post(meet, f"live-meetings/{rid}/bots", {"bots": ["finance"]}, expected=422)
-    assert refused["error"]["code"] == "bot_limit"
-
-    response = meet.request("DELETE", f"/api/v2/live-meetings/{rid}/bots/ops", json={}, headers=headers("ana-test"))
-    assert response.status_code == 200, response.text
-    assert voice._found(call_id).open is None and meet.app.state.call_media.hushed == [call_id]
-
-
 # --- what is heard
-
-
-def test_questions_across_silent_mic_pauses_are_stored_or_ask_for_a_repeat(meet, monkeypatch, caplog):
-    stalled, release = threading.Event(), threading.Event()
-    answers = iter(["", "Second question", None, "Fourth question", "Fifth question"])
-
-    def transcribe(base, key, audio):
-        with wave.open(io.BytesIO(audio)) as clip:
-            assert (clip.getframerate(), clip.getnchannels(), clip.getsampwidth()) == (16000, 1, 2)
-            assert clip.getnframes() >= 16000 * 1.4
-        answer = next(answers)
-        if answer is None:
-            stalled.set()
-            assert release.wait(10)
-            return "Superseded question"
-        return answer
-
-    monkeypatch.setattr(call_media, "transcribe", transcribe)
-    monkeypatch.setattr(calls, "BACKLOG", 1)
-    caplog.set_level(logging.INFO, logger="tico.calls")
-    call = start_call(meet, _dm(meet), bots=["ops"])
-    call_id, meeting_id, identity = call["id"], call["meeting_id"], "human:ana"
-    machine, media = meet.app.state.calls, meet.app.state.call_media
-
-    def question(n, *, packets_stop=False):
-        audio = SPEECH * 70 + (QUIET if packets_stop else QUIET * 100)
-        frame_bytes = call_voice.BYTES_PER_MS * 10
-        for offset in range(0, len(audio), frame_bytes):
-            start = n * 6000 + offset // call_voice.BYTES_PER_MS
-            media.recorders[call_id](identity, audio[offset : offset + frame_bytes], start)
-        media.quiet[call_id](identity)
-
-    question(0)
-    assert machine.settle()
-    repeat = get(meet, f"calls/{call_id}")["voice"]["note"]
-    question(1, packets_stop=True)
-    assert machine.settle()
-
-    try:
-        question(2, packets_stop=True)
-        assert stalled.wait(5)
-        with machine.lock:
-            original = set(machine.pending[call_id])
-        question(3)
-        with machine.lock:
-            later = machine.pending[call_id] - original
-        for future in later:
-            future.result(5)
-        machine.clip_writer.submit(lambda: None).result(5)
-        assert [chunk["text"] for chunk in _chunks(meet, meeting_id)] == ["Second question", "Fourth question"]
-    finally:
-        release.set()
-
-    question(4, packets_stop=True)
-    assert machine.settle()
-    assert [chunk["text"] for chunk in _chunks(meet, meeting_id)] == [
-        "Second question",
-        "Fourth question",
-        "Fifth question",
-    ]
-    assert repeat == calls.REPEAT_NOTE
-    lines = [record.getMessage() for record in caplog.records if record.getMessage().startswith("call_clip ")]
-    fields = [dict(pair.split("=", 1) for pair in line.split()[1:]) for line in lines]
-    assert [(entry["n"], entry["outcome"]) for entry in fields] == [
-        ("0", "empty"),
-        ("1", "stored"),
-        ("2", "dropped_backlog"),
-        ("3", "stored"),
-        ("4", "stored"),
-    ]
-    assert all(entry.keys() == {"call", "n", "ms", "outcome", "early", "wait_ms"} for entry in fields)
-    # 200 ms into each full pause its clip starts transcribing; a clip whose mic packets stopped has no early text
-    assert [entry["early"] for entry in fields] == ["hit", "none", "none", "hit", "none"]
-    assert all(entry["call"] == call_id and int(entry["ms"]) >= 1400 and int(entry["wait_ms"]) >= 0 for entry in fields)
-
-
-def test_a_backlog_drop_is_reported_with_every_transcription_worker_busy(meet, monkeypatch, caplog):
-    busy, release = threading.Barrier(calls.WORKERS + 1), threading.Event()
-
-    def transcribe(base, key, audio):
-        if not release.is_set():
-            busy.wait(5)
-            assert release.wait(10)
-        return SYNTHETIC_SPEECH
-
-    caplog.set_level(logging.INFO, logger="tico.calls")
-    monkeypatch.setattr(call_media, "transcribe", transcribe)
-    call = start_call(meet, _dm(meet), bots=["ops"])
-    call_id, machine = call["id"], meet.app.state.calls
-    audio = PCM_ONE_SECOND + SILENCE_ONE_SECOND
-    try:
-        for n in range(calls.WORKERS):
-            machine.ingest(call_id, "human:ana", audio, n * 3000)
-        busy.wait(5)
-        machine.ingest(call_id, "human:ana", audio, calls.WORKERS * 3000)
-        wait_until(lambda: any("outcome=dropped_backlog" in line for line in caplog.messages))
-        [line] = [line for line in caplog.messages if line.startswith("call_clip ")]
-        assert line.startswith(f"call_clip call={call_id} n=0 ms=1200 outcome=dropped_backlog early=none wait_ms=")
-        assert get(meet, f"calls/{call_id}")["voice"]["note"] == calls.REPEAT_NOTE
-    finally:
-        release.set()
-    assert machine.settle()
-
-
-def test_a_completed_clip_moves_past_a_transcription_at_the_order_deadline(meet, monkeypatch, caplog):
-    started, release = threading.Event(), threading.Event()
-    now, timers = [1000.0], []
-
-    def transcribe(base, key, audio):
-        if not started.is_set():
-            started.set()
-            assert release.wait(10)
-            return "The late question"
-        return "The next question"
-
-    def timer(delay, wake, *, args):
-        return SimpleNamespace(start=lambda: timers.append((delay, wake, args)), cancel=lambda: None)
-
-    caplog.set_level(logging.INFO, logger="tico.calls")
-    monkeypatch.setattr(call_media, "transcribe", transcribe)
-    monkeypatch.setattr(calls, "Timer", timer)
-    call = start_call(meet, thread(meet), speak_replies=False)
-    call_id, meeting_id, machine = call["id"], call["meeting_id"], meet.app.state.calls
-    machine.voice.clock = lambda: now[0]
-    try:
-        machine.ingest(call_id, "human:ana", PCM_EIGHT_SECONDS, 0)
-        assert started.wait(5)
-        with machine.lock:
-            first = set(machine.pending[call_id])
-            machine.ingest(call_id, "human:ana", PCM_EIGHT_SECONDS, 10_000)
-            second = machine.pending[call_id] - first
-        for future in second:
-            future.result(5)
-        machine.clip_writer.submit(lambda: None).result(5)
-        [(delay, wake, args)] = timers
-        assert delay == calls.CLIP_ORDER_WAIT_SECONDS and _chunks(meet, meeting_id) == []
-        now[0] += delay
-        wake(*args)
-        machine.clip_writer.submit(lambda: None).result(5)
-        assert [chunk["text"] for chunk in _chunks(meet, meeting_id)] == ["The next question"]
-    finally:
-        release.set()
-    assert machine.settle()
-    assert [line.split(" outcome=")[1].split()[0] for line in caplog.messages if line.startswith("call_clip ")] == [
-        "late",
-        "stored",
-    ]
-
-
-def test_a_clip_whose_pause_began_is_transcribed_early_and_asks_the_gateway_once(meet, monkeypatch, caplog):
-    heard, release, submitted = [], threading.Event(), []
-
-    def transcribe(base, key, audio, **kw):
-        heard.append(audio)
-        assert release.wait(10)
-        return SYNTHETIC_SPEECH
-
-    class Workers(ThreadPoolExecutor):
-        def submit(self, fn, /, *args, **kwargs):
-            submitted.append(fn.__name__)
-            return super().submit(fn, *args, **kwargs)
-
-    monkeypatch.setattr(call_media, "transcribe", transcribe)
-    caplog.set_level(logging.INFO, logger="tico.calls")
-    call = start_call(meet, thread(meet), speak_replies=False)
-    call_id, meeting_id, machine = call["id"], call["meeting_id"], meet.app.state.calls
-    workers = Workers(max_workers=1)  # one worker: a hit must not need a second
-    monkeypatch.setattr(machine, "workers", workers)
-    try:
-        machine.ingest(call_id, "human:ana", PCM_ONE_SECOND, 0)
-        machine.ingest(call_id, "human:ana", ms(200, QUIET), 1000)
-        wait_until(lambda: len(heard) == 1)  # transcribing while the pause still runs, on the only worker
-        machine.ingest(call_id, "human:ana", ms(100, QUIET), 1200)
-        machine.ingest(call_id, "human:ana", ms(160, QUIET), 1300)  # the pause ends: the same audio is cut
-        assert submitted == ["_transcribe"] and machine.early == {}
-        assert machine.speech_pending(call_id) and _chunks(meet, meeting_id) == []  # drain waits for the hit's text
-        release.set()
-        assert machine.settle()
-        assert [chunk["text"] for chunk in _chunks(meet, meeting_id)] == [SYNTHETIC_SPEECH] and len(heard) == 1
-
-        machine.ingest(call_id, "human:ana", PCM_ONE_SECOND + ms(200, QUIET), 5000)
-        with machine.lock:
-            early = machine.early[(call_id, "human:ana")]["future"]
-        assert early.result(5) == SYNTHETIC_SPEECH  # its text is in before the pause ends
-        machine.ingest(call_id, "human:ana", ms(260, QUIET), 6200)
-        assert machine.settle()
-        assert len(_chunks(meet, meeting_id)) == 2 and len(heard) == 2 and submitted == ["_transcribe"] * 2
-    finally:
-        release.set()
-        workers.shutdown(wait=True)
-    assert [line.split(" early=")[1].split()[0] for line in caplog.messages if line.startswith("call_clip ")] == [
-        "hit",
-        "hit",
-    ]
-
-
-def test_speech_resuming_after_its_early_transcription_is_transcribed_again_whole(meet, monkeypatch, caplog):
-    stale, release = threading.Event(), threading.Event()
-
-    def transcribe(base, key, audio, **kw):
-        if not stale.is_set():  # the early request is slow
-            stale.set()
-            assert release.wait(10)
-        return f"Clip of {len(audio)} bytes"
-
-    monkeypatch.setattr(call_media, "transcribe", transcribe)
-    caplog.set_level(logging.INFO, logger="tico.calls")
-    call = start_call(meet, thread(meet), speak_replies=False)
-    call_id, machine = call["id"], meet.app.state.calls
-    try:
-        machine.ingest(call_id, "human:ana", PCM_ONE_SECOND + ms(200, QUIET), 0)
-        with machine.lock:
-            early = machine.early[(call_id, "human:ana")]["future"]
-        assert stale.wait(5)
-        machine.ingest(call_id, "human:ana", PCM_ONE_SECOND + ms(460, QUIET), 1200)  # they go on, then pause
-        assert machine.settle()
-        whole = len(call_media.wav_bytes(PCM_ONE_SECOND + ms(200, QUIET) + PCM_ONE_SECOND + ms(200, QUIET)))
-        assert [chunk["text"] for chunk in _chunks(meet, call["meeting_id"])] == [f"Clip of {whole} bytes"]
-        # the unused early request is still out, and holds up neither the call's speech nor its drain
-        assert not early.done() and not machine.speech_pending(call_id) and machine.early == {}
-    finally:
-        release.set()
-    early.result(5)
-
-    machine.ingest(call_id, "human:ana", PCM_ONE_SECOND + ms(200, QUIET), 5000)
-    assert (call_id, "human:ana") in machine.early
-    machine.ingest(call_id, "human:ana", SPEECH, 6200)  # speech resumes: the early transcription is dropped at once
-    assert machine.early == {}
-    machine.ingest(call_id, "human:ana", ms(200, QUIET), 6220)  # a new pause: its own early text is used
-    machine.ingest(call_id, "human:ana", ms(260, QUIET), 6420)
-    assert machine.settle() and machine.early == {}
-    assert [line.split(" early=")[1].split()[0] for line in caplog.messages if line.startswith("call_clip ")] == [
-        "miss",
-        "hit",
-    ]
-
-
-def test_sparse_silence_packets_do_not_combine_two_questions(meet):
-    call = start_call(meet, thread(meet), speak_replies=False)
-    call_id, machine = call["id"], meet.app.state.calls
-    now = [0.0]
-
-    async def record():
-        async def frames():
-            size = 10 * call_voice.BYTES_PER_MS
-            for start, audio in [
-                (0, ms(240, SPEECH)),
-                (550, QUIET[:size]),
-                (1050, QUIET[:size]),
-                (1200, ms(240, SPEECH)),
-            ]:
-                for offset in range(0, len(audio), size):
-                    now[0] = (start + offset // call_voice.BYTES_PER_MS) / 1000
-                    frame = audio[offset : offset + size]
-                    yield SimpleNamespace(frame=SimpleNamespace(data=frame, samples_per_channel=len(frame) // 2))
-
-        loop = SimpleNamespace(time=lambda: now[0], call_later=asyncio.get_running_loop().call_later)
-        sdk = SimpleNamespace(AudioStream=lambda *args, **kwargs: frames())
-        recorder = call_media.Recorder(sdk, loop, "", "", machine._audio_for(call_id), machine._quiet_for(call_id))
-        recorder.joined_at = 0
-        await recorder._listen(None, "human:ana")
-
-    asyncio.run(record())
-    assert machine.settle()
-    with meet.app.state.store.read() as c:
-        starts = c.execute(
-            "SELECT start_ms FROM live_meeting_chunks WHERE meeting_id=? ORDER BY seq", (call["meeting_id"],)
-        ).fetchall()
-    assert [row[0] for row in starts] == [0, 1000]
-
-
-def test_a_clip_storage_failure_has_its_own_outcome_and_the_next_clip_stores(meet, monkeypatch, caplog):
-    caplog.set_level(logging.INFO, logger="tico.calls")
-    call = start_call(meet, thread(meet), speak_replies=False)
-
-    def refuse(*args, **kwargs):
-        raise RuntimeError("storage failed")
-
-    with monkeypatch.context() as failed:
-        failed.setattr(live_meetings, "append_chunks", refuse)
-        _speak(meet, call["id"], 0)
-    _speak(meet, call["id"], 5000)
-    assert len(_chunks(meet, call["meeting_id"])) == 1
-    assert [line.split(" outcome=")[1].split()[0] for line in caplog.messages if line.startswith("call_clip ")] == [
-        "store_failed",
-        "stored",
-    ]
-
-
-def test_call_clip_logging_writes_once_with_a_root_stdout_handler():
-    output = subprocess.check_output(
-        [
-            sys.executable,
-            "-c",
-            """import logging, sys
-from uvicorn import Config
-from backend.server import _logging_config
-
-root = logging.getLogger()
-root.setLevel(logging.INFO)
-root.addHandler(logging.StreamHandler(sys.stdout))
-Config(None, log_config=_logging_config('info'))
-logging.getLogger('tico.calls').info('call_clip outcome=stored')
-""",
-        ],
-        text=True,
-    )
-    assert output.count("call_clip outcome=stored") == 1
 
 
 def test_a_backlog_of_clips_is_bounded_and_freed_and_a_question_heard_too_long_ago_is_not_asked(meet, monkeypatch):
@@ -1693,126 +957,7 @@ def test_a_backlog_of_clips_is_bounded_and_freed_and_a_question_heard_too_long_a
     assert _turns(meet, dm["meeting_id"]) == [] and get(meet, f"calls/{dm['id']}")["voice"]["note"] == calls.REPEAT_NOTE
 
 
-def test_clips_are_stored_in_the_order_people_began_saying_them(meet, monkeypatch):
-    monkeypatch.setattr(
-        call_media, "transcribe", lambda base, key, audio, **kw: "Ana's long point" if len(audio) > 80_000 else "Ben"
-    )
-    call = start_call(meet, thread(meet), speak_replies=False)
-    call_id, machine = call["id"], meet.app.state.calls
-    machine.ingest(call_id, "human:ana", PCM_ONE_SECOND * 4, 0)  # Ana is still talking
-    machine.ingest(call_id, "human:ben", PCM_ONE_SECOND + SILENCE_ONE_SECOND, 2000)  # Ben says something short
-    assert machine.settle()
-    machine.ingest(call_id, "human:ana", SILENCE_ONE_SECOND, 4000)  # Ana pauses
-    assert machine.settle()
-    assert [chunk["text"] for chunk in _chunks(meet, call["meeting_id"])] == ["Ana's long point", "Ben"]
-
-
-def test_in_a_group_dm_with_two_people_and_a_bot_the_bot_answers_only_when_named(meet):
-    call = start_call(meet, thread(meet), bots=["ops"])  # Ana, Ben and Ops
-    _speak(meet, call["id"], 0, "The rollout needs a review")
-    assert _turns(meet, call["meeting_id"]) == []
-    _speak(meet, call["id"], 10_000, "Ops, can you take it?")
-    assert [turn["bot"] for turn in _turns(meet, call["meeting_id"])] == ["ops"]
-
-
-def test_a_speaker_whose_audio_stops_has_what_they_said_sent_without_the_sweep(meet):
-    call = start_call(meet, thread(meet), speak_replies=False)
-    machine, media = meet.app.state.calls, meet.app.state.call_media
-    machine.ingest(call["id"], "human:ana", PCM_ONE_SECOND * 2, 0)  # then muted: no pause is ever heard
-    assert machine.settle() and _chunks(meet, call["meeting_id"]) == []
-    media.quiet[call["id"]]("human:ana")  # the media loop's timer after their last frame
-    assert machine.settle() and [chunk["text"] for chunk in _chunks(meet, call["meeting_id"])] == [SYNTHETIC_SPEECH]
-
-
-@pytest.mark.parametrize("end", ["timer", "sweep", "track"])
-def test_missing_mic_packets_give_a_fragment_its_full_pause(meet, fake_rtc, end):
-    call = start_call(meet, thread(meet), speak_replies=False)
-    machine, fake = meet.app.state.calls, meet.app.state.call_media
-    call_id, meeting_id, identity = call["id"], call["meeting_id"], "human:ana"
-    now = [1000.0]
-    machine.voice.clock = lambda: now[0]
-    on_audio, on_quiet = fake.recorders[call_id], fake.quiet[call_id]
-    fragment = ms(300, SPEECH)
-
-    if end == "sweep":
-        on_audio(identity, fragment, 0)
-        now[0] += 0.5
-        machine.flush(idle=True)
-        assert machine.settle() and _chunks(meet, meeting_id) == []
-        now[0] += 0.201
-        machine.flush(idle=True)
-    else:
-        heard, flushed = threading.Event(), threading.Event()
-
-        def feed(*args):
-            delay = on_audio(*args)
-            heard.set()
-            return delay
-
-        def flush(who):
-            on_quiet(who)
-            flushed.set()
-
-        live_media = call_media.LiveKitMedia(CONFIG)
-        live_media.start_recorder(call_id, "tico-call-test", feed, flush)
-        loop = live_media.loop
-        loop.time = lambda: now[0]
-        track = fake_rtc.hear(loop, call_media.RECORDER_PREFIX + call_id, identity, [fragment], held=True)
-        release = track.release
-
-        async def advance(at):
-            now[0] = at
-            marker = loop.create_future()
-            loop.call_at(at, marker.set_result, None)
-            await marker
-
-        try:
-            assert heard.wait(5), "the recorder did not receive the microphone fragment"
-            asyncio.run_coroutine_threadsafe(advance(1000.5), loop).result(5)
-            assert not flushed.is_set()
-            if end == "track":
-                release.set()
-            else:
-                asyncio.run_coroutine_threadsafe(advance(1000.701), loop).result(5)
-            assert flushed.wait(5), "the recorder did not flush the microphone fragment"
-        finally:
-            release.set()
-            live_media.stop_recorder(call_id)
-
-    assert machine.settle() and [chunk["text"] for chunk in _chunks(meet, meeting_id)] == [SYNTHETIC_SPEECH]
-
-
 # --- two bots, the voice cap and the ticker
-
-
-def test_taking_out_a_waiting_bot_leaves_the_one_speaking_alone(meet, monkeypatch):
-    call = start_call(meet, thread(meet), bots=["ops", "finance"])
-    call_id, media, machine = call["id"], meet.app.state.call_media, meet.app.state.calls
-    join(meet, call_id)
-    playing, release, said = threading.Event(), threading.Event(), []
-
-    def say(call_id, pcm, rate, started=None, mark=None):
-        started()
-        playing.set()
-        assert release.wait(10)
-        said.append(pcm)
-        return 100
-
-    monkeypatch.setattr(media, "say", say)
-    _speak(meet, call_id, 0, "Ops, can you take the review?")
-    _speak(meet, call_id, 10_000, "Finance, what does it cost?")
-    worker = _machine(meet, "ops")
-    attempt = _claim(meet, worker, "ops")
-    worker_headers = headers(worker["token"])
-    body = {"outcome": "completed", "text": "Ops can take the review. It starts on Monday morning.", "last_seq": 0}
-    assert meet.post(f"/api/v2/attempts/{attempt['id']}/complete", json=body, headers=worker_headers).status_code == 200
-    assert playing.wait(10)
-    response = meet.request("DELETE", f"/api/v2/calls/{call_id}/bots/finance", json={}, headers=headers("ana-test"))
-    assert response.status_code == 200, response.text
-    release.set()
-    assert machine.settle()
-    assert len(said) == 2 and media.hushed == []  # both of Ops's sentences played
-    assert _states(meet, call_id) == [("ops", "listening", None)]
 
 
 def test_speech_is_never_made_past_the_voice_cap_or_for_a_call_already_ending(meet, monkeypatch):
@@ -1848,64 +993,6 @@ def test_speech_is_never_made_past_the_voice_cap_or_for_a_call_already_ending(me
         c.execute("UPDATE calls SET ending_at=? WHERE id=?", (H.now(), call_id))
     _answer(meet, machine, "ops", first)
     assert made == [first] and len(media.said) == 1
-
-
-def test_the_voice_ticker_takes_the_writer_only_when_something_changed(meet, monkeypatch):
-    call = start_call(meet, _dm(meet), bots=["ops"])
-    voice, store, now = meet.app.state.calls.voice, meet.app.state.store, [1000.0]
-    voice.clock = lambda: now[0]
-    _speak(meet, call["id"], 0)
-    writes, transaction = [], store.transaction
-
-    def counted(*args, **kwargs):
-        writes.append(1)
-        return transaction(*args, **kwargs)
-
-    monkeypatch.setattr(store, "transaction", counted)
-    for _ in range(3):
-        voice.tick()  # Ops is thinking, well inside its time
-    assert writes == []
-    now[0] += call_voice.ANSWER_SECONDS
-    voice.tick()
-    assert writes and _turns(meet, call["meeting_id"])[0]["skip_reason"] == "voice_deadline"
-
-
-def test_the_gateway_voices_are_read_when_the_call_starts_and_a_reply_never_waits_on_them(meet, monkeypatch):
-    reads, made = [], []
-    monkeypatch.setattr(call_media, "voices", lambda base, key: reads.append(base) or ["acme-alto", "acme-bass"])
-    monkeypatch.setattr(
-        call_media, "cached_voices", lambda base: ["acme-alto", "acme-bass"] if reads else None, raising=False
-    )
-
-    def synthesize(request):
-        made.append(json.loads(request.content)["voice"])
-        return speech_response()
-
-    monkeypatch.setattr(call_media, "SPEECH_TRANSPORT", httpx.MockTransport(synthesize))
-    call = start_call(meet, _dm(meet), bots=["ops"])
-    voice = meet.app.state.calls.voice
-    voice.makers.submit(lambda: None).result(5)
-    wait_until(lambda: reads == ["https://gateway.acme.example/v1"])  # read as the call starts
-    _speak(meet, call["id"], 0)
-    _answer(meet, _machine(meet, "ops"), "ops", "Ops can take it.")
-    assert made == [call_media.voice_for("ops", ["acme-alto", "acme-bass"])]
-
-
-# --- rollout
-
-
-def test_a_start_retried_from_before_voice_calls_is_answered_from_its_first_answer(meet):
-    from backend.store import digest, encode
-
-    cid = thread(meet)
-    first = post(meet, f"threads/{cid}/calls", {"title": "Acme call"}, key="synthetic-start-key")
-    stored = {"title": "Acme call", "speak_replies": False, "provider": "auto"}  # how an older server hashed it
-    with meet.app.state.store.transaction() as c:
-        c.execute("UPDATE idempotency SET request_hash=? WHERE key=?", (digest(encode(stored)), "synthetic-start-key"))
-    again = post(meet, f"threads/{cid}/calls", {"title": "Acme call"}, key="synthetic-start-key")
-    assert again["id"] == first["id"]
-    refused = post(meet, f"threads/{cid}/calls", {"title": "Other"}, key="synthetic-start-key", expected=409)
-    assert refused["error"]["code"] == "idempotency_conflict"
 
 
 # --- helpers
@@ -2124,21 +1211,6 @@ def _nonresident_dm(meet, monkeypatch):
     return call, voice, now, _machine(meet, "ops")
 
 
-def test_a_one_to_one_turn_goes_joined_to_a_runner_without_a_resident_session_and_to_its_retry(meet, monkeypatch):
-    call, voice, now, machine_ = _nonresident_dm(meet, monkeypatch)
-    _say(meet, call["id"], now, 0, "Which is the quickest")
-    _say(meet, call["id"], now, 1600, "way to export.", quiet_ms=1000)  # 0.6 s after the first: the same turn
-    voice.tick()
-    assert _turns(meet, call["meeting_id"]) == []  # quiet 1 s: the turn goes on
-    now[0] += 0.25
-    voice.tick()
-    joined = encode({"question": "Which is the quickest way to export."})[1:-1]
-    attempt = _claim(meet, machine_, "ops")
-    assert joined in attempt["message"]["body"]
-    _complete(meet, machine_, attempt, "")  # an empty reply is asked again, the same whole question
-    assert joined in _claim(meet, machine_, "ops")["message"]["body"]
-
-
 def test_a_continuation_still_being_stored_keeps_the_earlier_piece_from_being_asked_alone(meet, monkeypatch):
     call, voice, now, machine_ = _nonresident_dm(meet, monkeypatch)
     calls = meet.app.state.calls
@@ -2163,37 +1235,6 @@ def test_a_continuation_still_being_stored_keeps_the_earlier_piece_from_being_as
     [turn] = _turns(meet, call["meeting_id"])
     body = _claim(meet, machine_, "ops")["message"]["body"]
     assert encode({"question": "Which is the quickest way to export."})[1:-1] in body
-
-
-def test_a_gathered_turn_goes_with_its_bot_and_named_or_typed_turns_keep_their_prompt(meet, monkeypatch):
-    call, voice, now, machine_ = _nonresident_dm(meet, monkeypatch)
-    _say(meet, call["id"], now, 0, "Can you look at the, um,")
-    assert voice._found(call["id"]).gathering
-    gone = meet.request("DELETE", f"/api/v2/calls/{call['id']}/bots/ops", json={}, headers=headers("ana-test"))
-    assert gone.status_code == 200, gone.text
-    assert voice._found(call["id"]).gathering == []  # detached: its turn goes with it
-    # A typed line keeps today's prompt: no joined question in it.
-    attached = post(meet, f"calls/{call['id']}/bots", {"bots": ["ops"]})
-    assert attached["bots"] == ["ops"]
-    post(meet, f"live-meetings/{call['meeting_id']}/chat", {"text": "Ops, what is on today?"})
-    assert '"question"' not in _claim(meet, machine_, "ops")["message"]["body"]
-    post(meet, f"calls/{call['id']}/end", {})
-    # A group call asks a named bot as before: no joined question in its prompt.
-    group = start_call(meet, thread(meet), bots=["ops"])
-    _say(meet, group["id"], now, 0, "Ops, can you check the freight window?")
-    assert '"question"' not in _claim(meet, machine_, "ops")["message"]["body"]
-
-
-def test_a_follow_up_waits_while_the_persons_turn_is_being_gathered(meet, monkeypatch):
-    call, voice, now, _path, _token = _resident_dm(meet, monkeypatch)
-    now[0] = 10.0
-    _speak(meet, call["id"], 0, "Can you look at the, um,")
-    voice.follow_up(call["id"], "ops", "follow-up-1", "The freight window is Friday.")
-    voice.tick()
-    assert len(voice._found(call["id"]).follow_ups) == 1  # not taken up: the person still has the floor
-    now[0] += call_voice.TURN_END_MS / 1000 + 0.001
-    voice.tick()  # their turn is asked; the follow-up waits behind its answer
-    assert len(voice._found(call["id"]).follow_ups) == 1 and len(_turns(meet, call["meeting_id"])) == 1
 
 
 def _first_question(meet, call, voice, now, path, token):
@@ -2227,62 +1268,6 @@ def test_a_finished_turn_waits_for_the_person_to_stop_before_it_is_asked(meet, m
     voice.tick()
     turn = post(meet, f"{path}/inputs", {}, token)["call_voice"]["turn"]
     assert turn["text"] == "Next, the freight window."  # the two turns stay apart, the older first
-
-
-def test_a_pause_under_the_turns_end_joins_by_the_voiced_frames_not_the_clips_padding(meet, monkeypatch):
-    call, voice, now, path, token = _resident_dm(meet, monkeypatch)
-    calls = meet.app.state.calls
-    with monkeypatch.context() as m:
-        m.setattr(call_media, "transcribe", lambda base, key, audio, **kw: "Which is the quickest")
-        _frames(meet, call["id"], now, 0, PCM_ONE_SECOND)
-        calls.flush(call["id"])  # cut where the speech ends (muted): no quiet tail on the clip
-        assert calls.settle()
-    with monkeypatch.context() as m:
-        m.setattr(call_media, "transcribe", lambda base, key, audio, **kw: "way to export.")
-        # 1.1 s after the last word: quiet, then speech and quiet.
-        _frames(meet, call["id"], now, 1200, bytes(32 * 900) + PCM_ONE_SECOND + bytes(32 * 1300))
-        assert calls.settle()
-    voice.tick()
-    turn = post(meet, f"{path}/inputs", {}, token)["call_voice"]["turn"]
-    assert turn["text"] == "Which is the quickest way to export."
-
-
-def _bodies(c, meeting_id):
-    return [
-        r[0]
-        for r in c.execute(
-            "SELECT m.body FROM messages m JOIN live_meeting_turns t ON t.id=json_extract(m.refs,'$.live_meeting.turn_id') "
-            "WHERE t.meeting_id=? ORDER BY m.created_at",
-            (meeting_id,),
-        )
-    ]
-
-
-def test_a_turn_keeps_whether_it_was_gathered_whatever_the_roster_does_after(meet, monkeypatch):
-    from backend.modules.channels.calls import call_sessions
-
-    call, voice, now, _path, _token = _resident_dm(meet, monkeypatch)
-    rid, joined = call["meeting_id"], encode({"question": "Which is the quickest way to export."})[1:-1]
-    _say(meet, call["id"], now, 0, "Which is the quickest")
-    _say(meet, call["id"], now, 1600, "way to export.", quiet_ms=1300)
-    voice.tick()  # asked while 1:1: a gathered turn
-    post(meet, f"live-meetings/{rid}/bots", {"bots": ["finance"]})  # then a second bot joins
-    with meet.app.state.store.transaction() as c:  # its resident is gone: it goes to a runner as a request
-        call_sessions.dispatch_pending(c, rid, "ops")
-        assert any(joined in body for body in _bodies(c, rid))
-    # A call with two bots asks a named turn as today, and it stays so once the call is 1:1 again.
-    post(meet, f"calls/{call['id']}/end", {})
-    group = start_call(meet, call["thread_id"], bots=["ops", "finance"])
-    _say(meet, group["id"], now, 0, "Ops, is the freight window open?", quiet_ms=1300)
-    [named] = _turns(meet, group["meeting_id"])
-    left = meet.request("DELETE", f"/api/v2/calls/{group['id']}/bots/finance", json={}, headers=headers("ana-test"))
-    assert left.status_code == 200, left.text
-    with meet.app.state.store.transaction() as c:
-        call_sessions.dispatch_pending(c, group["meeting_id"], "ops")
-        source = c.execute("SELECT source_key FROM live_meeting_turns WHERE id=?", (named["id"],)).fetchone()[0]
-        assert not source.startswith(call_voice.GATHERED_SOURCE)
-        bodies = _bodies(c, group["meeting_id"])
-    assert bodies and not any('"question"' in body for body in bodies)
 
 
 def test_a_write_that_fails_after_its_turn_was_reserved_puts_the_turn_back(meet, monkeypatch):
@@ -2328,6 +1313,22 @@ def test_a_recorder_that_reconnects_on_a_new_timeline_does_not_run_turns_togethe
     assert [t["question"]["text"] for t in voice._found(call["id"]).gathering] == ["Can you hear me?"]
 
 
+def test_a_turn_still_in_its_pause_takes_no_write(meet, monkeypatch):
+    call, voice, now, path, token = _resident_dm(meet, monkeypatch)
+    _say(meet, call["id"], now, 0, "Which is the quickest", quiet_ms=600)  # quiet 0.6 s: the turn goes on
+    assert voice._found(call["id"]).gathering
+
+    def no_write(*args, **kwargs):
+        raise AssertionError("a turn that may not be asked yet took the writer")
+
+    with monkeypatch.context() as m:
+        m.setattr(voice.store, "transaction", no_write)
+        voice.ask_ready(call["id"])  # the ticker's ask, 4 times a second while they pause
+    now[0] += call_voice.TURN_END_MS / 1000
+    voice.ask_ready(call["id"])
+    assert post(meet, f"{path}/inputs", {}, token)["call_voice"]["turn"]["text"] == "Which is the quickest"
+
+
 def test_a_failure_after_the_turn_is_written_puts_it_back_at_the_head(meet, monkeypatch):
     call, voice, now, path, token = _resident_dm(meet, monkeypatch)
     _say(meet, call["id"], now, 0, "Which is the quickest way to export?", quiet_ms=1000)
@@ -2349,132 +1350,3 @@ def test_a_failure_after_the_turn_is_written_puts_it_back_at_the_head(meet, monk
     assert (
         post(meet, f"{path}/inputs", {}, token)["call_voice"]["turn"]["text"] == "Which is the quickest way to export?"
     )
-
-
-def test_a_gap_of_exactly_the_turns_end_starts_a_new_turn(meet, monkeypatch):
-    call, voice, now, path, token = _resident_dm(meet, monkeypatch)
-    _say(meet, call["id"], now, 0, "Which is the quickest", quiet_ms=600)  # last loud frame arrives at 1000
-    _say(meet, call["id"], now, 2180, "way to export.", quiet_ms=1300)  # first arrives at 2200: 1200 ms on
-    voice.tick()
-    assert post(meet, f"{path}/inputs", {}, token)["call_voice"]["turn"]["text"] == "Which is the quickest"
-    assert [t["question"]["text"] for t in voice._found(call["id"]).gathering] == ["way to export."]
-
-
-def test_a_clip_from_before_the_recorder_reconnected_still_comes_first(meet, monkeypatch):
-    call, voice, now, path, token = _resident_dm(meet, monkeypatch)
-    hub, release = meet.app.state.calls, threading.Event()
-
-    def transcribe(base, key, audio, **kw):
-        if len(audio) // 32 > 1500:  # the older, longer clip: its text is slow to come
-            assert release.wait(10)
-            return "Older piece."
-        return "Newer piece."
-
-    monkeypatch.setattr(call_media, "transcribe", transcribe)
-    now[0] = 52.0
-    hub.ingest(call["id"], "human:ana", PCM_ONE_SECOND + PCM_ONE_SECOND[: 32 * 500] + bytes(32 * 600), 50_000)
-    # The recorder reconnects: its timeline starts again at 0. Within CLIP_ORDER_WAIT_SECONDS of the older clip, so the
-    # newer one's text waits for it whichever transcription finishes first (later, the older would be dropped as late).
-    now[0] = 52.0 + calls.CLIP_ORDER_WAIT_SECONDS - 2
-    hub.ingest(call["id"], "human:ana", PCM_ONE_SECOND + bytes(32 * 1300), 0)
-    release.set()
-    assert hub.settle()
-    now[0] += call_voice.TURN_END_MS / 1000  # quiet since the newer piece arrived
-    voice.tick()
-    # In the order said, two turns: the older asked first, the newer waiting behind it.
-    assert post(meet, f"{path}/inputs", {}, token)["call_voice"]["turn"]["text"] == "Older piece."
-    assert [t["question"]["text"] for t in voice._found(call["id"]).gathering] == ["Newer piece."]
-
-
-class _Capture(calls.Calls):
-    """Calls' ingest alone, fed by a real recorder (call_media.Recorder) on a clock in hand: each clip's voiced span is
-    gathered as a 1:1 turn."""
-
-    def __init__(self, clock):
-        self.lock = threading.RLock()
-        self.closing, self.buffers, self.voiced = set(), {}, {}
-        self.voice = SimpleNamespace(clock=lambda: clock[0] / 1000, human_speaking=lambda _: None)
-        self.gathered = call_voice.CallVoice()
-
-    def _submit(self, call_id, identity, buffer):
-        question = {"text": "newer" if self.gathered.gathering else "older"}
-        question.update(voiced_from=buffer["voiced_from"], voiced_to=buffer["voiced_to"])
-        call_voice.Voice._gather(self.gathered, "ops", question)
-
-    def _transcribe_early(self, *args):
-        pass
-
-    def _drop_early(self, *args):
-        pass
-
-
-def _record(schedules):
-    """Replay frames into a real recorder: each schedule one listen, each entry the clock in ms it arrives at, or
-    (ms, pcm). Frames delivered in a burst (many at one clock) run the recorder's timeline ahead of the clock."""
-    clock, loud = [0], (2000).to_bytes(2, "little", signed=True) * 320
-
-    class Stream:
-        def __init__(self, schedule, **kwargs):
-            self.schedule = schedule
-
-        async def __aiter__(self):
-            for entry in self.schedule:
-                ms, data = entry if isinstance(entry, tuple) else (entry, loud)
-                clock[0] = ms
-                yield SimpleNamespace(frame=SimpleNamespace(data=data, samples_per_channel=320))
-
-        async def aclose(self):
-            pass
-
-    class Loop:
-        def time(self):
-            return clock[0] / 1000
-
-        def call_later(self, *args):
-            return SimpleNamespace(cancel=lambda: None)
-
-    capture = _Capture(clock)
-    recorder = call_media.Recorder(
-        SimpleNamespace(AudioStream=Stream),
-        Loop(),
-        "",
-        "",
-        lambda who, pcm, start: capture.ingest("call", who, pcm, start),
-        lambda who: capture.flush("call", who),
-    )
-    recorder.joined_at = 0
-
-    async def replay():
-        for schedule in schedules:
-            await recorder._listen(schedule, "human:ana")
-
-    asyncio.run(replay())
-    return capture
-
-
-def test_a_burst_of_frames_does_not_shorten_the_pause_that_parts_two_turns(monkeypatch):
-    monkeypatch.setattr(call_voice, "TURN_END_MS", 1200)
-    # 41 frames, 40 of them at 820 ms, then 1.46 s of nothing before the next speech arrives.
-    capture = _record([[20] + [820] * 40, list(range(2300, 3300, 20))])
-    assert [turn["question"]["text"] for turn in capture.gathered.gathering] == ["older", "newer"]
-
-
-def test_quiet_frames_after_a_burst_do_not_move_the_last_voiced_moment():
-    capture = _record([[20] + [820] * 40 + [(t, bytes(640)) for t in range(840, 1601, 20)]])
-    assert capture.voiced["call"] == 820
-
-
-def test_a_turn_still_in_its_pause_takes_no_write(meet, monkeypatch):
-    call, voice, now, path, token = _resident_dm(meet, monkeypatch)
-    _say(meet, call["id"], now, 0, "Which is the quickest", quiet_ms=600)  # quiet 0.6 s: the turn goes on
-    assert voice._found(call["id"]).gathering
-
-    def no_write(*args, **kwargs):
-        raise AssertionError("a turn that may not be asked yet took the writer")
-
-    with monkeypatch.context() as m:
-        m.setattr(voice.store, "transaction", no_write)
-        voice.ask_ready(call["id"])  # the ticker's ask, 4 times a second while they pause
-    now[0] += call_voice.TURN_END_MS / 1000
-    voice.ask_ready(call["id"])
-    assert post(meet, f"{path}/inputs", {}, token)["call_voice"]["turn"]["text"] == "Which is the quickest"

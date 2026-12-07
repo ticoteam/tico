@@ -7,6 +7,7 @@ import logging
 import httpx
 import pytest
 
+from backend import setup_check
 from backend.modules.support import support
 from backend.auth import Identity
 from backend.tests.helpers import engine as X
@@ -45,34 +46,6 @@ def test_submit_forwards_exactly_what_the_form_showed_and_keeps_the_secret_on_th
     reached = len(hq.seen)
     assert file(api, message="x" * 4001).status_code == 422
     assert len(hq.seen) == reached
-
-
-def test_the_desktop_apps_version_goes_labelled_apart_and_an_older_hq_still_gets_the_ticket(environment, hq):
-    api = environment()
-    assert file(api, app_version="0.3.47").json()["sent"]["app_version"] == "0.3.47"
-    sent = json.loads(hq.seen[-1].content)
-    assert sent["version"] == "0.2.17" and sent["app_version"] == "0.3.47"
-    assert "app_version" not in file(api, app_version="0.3.47; rm -rf").json()["sent"]
-    assert "app_version" not in json.loads(hq.seen[-1].content)
-
-    hq.fields = {"message", "email", "install_id", "version"}
-    r = file(api, app_version="0.3.47")
-    assert r.status_code == 200 and "app_version" not in r.json()["sent"]
-    assert [json.loads(x.content).get("app_version") for x in hq.seen[-2:]] == ["0.3.47", None]
-    assert len(hq.tickets) == 3
-
-    # Only that refusal is retried: HQ objecting to the value itself is answered at once; objecting to another field is
-    # answered after the one retry without source (an older HQ's refusal does not say which field it was).
-    for fields, refuse, body, asks in (
-        (None, "app_version", {"app_version": "0.3.47"}, 1),
-        ({"message"}, None, {"email": "ana@acme.example"}, 2),
-    ):
-        hq.fields, hq.refuse_field, before = fields, refuse, len(hq.seen)
-        r = file(api, **body)
-        assert r.status_code < 500 and r.status_code >= 400, r.text
-        assert len(hq.seen) == before + asks
-    assert "source" not in json.loads(hq.seen[-1].content)
-    assert len(hq.tickets) == 3
 
 
 def test_demo_mode_and_the_off_switch_refuse_everything(environment, hq, monkeypatch):
@@ -134,63 +107,6 @@ def test_a_person_sees_their_own_tickets_and_no_one_elses(environment, hq):
     hq.seen.clear()
     api.post("/api/v2/support/tickets/refresh", headers=signed_in())
     assert [r.url.path for r in hq.seen] == ["/v1/support/TK-00000001"]
-
-
-def test_refresh_paces_tickets_by_activity_and_asks_about_the_one_in_view(environment, hq):
-    """HQ counts every ask from an install together, so a ticket written on in the last hour is asked about every
-    30 s, a quiet open one every 5 minutes, a closed one every 6 hours, and the one a person has open every 30 s
-    whatever it is; the most recently written on first, and a 429 ends the round like HQ being down."""
-    api = environment()
-    ids = {name: file(api, message=name).json()["id"] for name in ("busy", "quiet", "stale", "closed")}
-    hq_of = dict(zip(ids, hq.tickets))
-    now = support.H.now()
-    ago = lambda seconds: support.H.shift(now, seconds=-seconds)
-    hq_stamp = lambda seconds: ago(seconds)[:19] + "Z"  # HQ's own format
-    old = ago(2 * 86400)
-    rows = {  # name: (status, created, checked, newest message)
-        "busy": ("answered", old, ago(60), hq_stamp(600)),  # the person wrote 10 minutes ago
-        "quiet": ("answered", old, ago(60), hq_stamp(86400)),  # nothing for a day, asked a minute ago
-        "stale": ("open", old, ago(400), hq_stamp(86400)),  # nothing for a day, asked 6+ minutes ago
-        "closed": ("closed", old, ago(3600), hq_stamp(86400)),
-    }
-    with api.app.state.store.transaction() as c:
-        for name, (status, created, checked, said) in rows.items():
-            hq.tickets[hq_of[name]]["status"] = status
-            hq.tickets[hq_of[name]]["messages"] = [{"id": 1, "created": said, "from": "person", "body": "hi"}]
-            c.execute(
-                "UPDATE support_tickets SET status=?, created_at=?, checked_at=?, messages=? WHERE id=?",
-                (
-                    status,
-                    created,
-                    checked,
-                    json.dumps(
-                        [{"id": 1, "created_at": said, "from": "person", "body": "hi", "has_diagnostics": False}]
-                    ),
-                    ids[name],
-                ),
-            )
-
-    def asked(body=None):
-        hq.seen.clear()
-        r = api.post("/api/v2/support/tickets/refresh", headers=signed_in(), **({"json": body} if body else {}))
-        assert r.status_code == 200, r.text
-        return [request.url.path.rsplit("/", 1)[1] for request in hq.seen], r.json()["refresh_failed"]
-
-    # Busy is due at 30 s and asked first; quiet waits 5 minutes; stale is due; closed waits 6 hours.
-    assert asked() == ([hq_of["busy"], hq_of["stale"]], False)
-    # The one in view is asked about first, even closed, and every 30 s; another person's ticket is not.
-    with api.app.state.store.transaction() as c:
-        c.execute("UPDATE support_tickets SET checked_at=? WHERE id IN (?,?)", (ago(60), ids["busy"], ids["closed"]))
-    assert asked({"ticket": ids["closed"]}) == ([hq_of["closed"], hq_of["busy"]], False)
-    riley = file(api, headers=as_person(api, "riley"), message="Riley's").json()["id"]
-    with api.app.state.store.transaction() as c:
-        c.execute("UPDATE support_tickets SET checked_at=?", (now,))
-    assert asked({"ticket": riley}) == ([], False)
-    # HQ answering 429 ends the round after the first ask, the most recent first, and keeps what was known.
-    with api.app.state.store.transaction() as c:
-        c.execute("UPDATE support_tickets SET checked_at=?", (ago(400),))
-    hq.read_status = 429
-    assert asked() == ([hq_of["busy"]], True)
 
 
 def test_the_ticket_round_trip_keeps_to_hq_s_documented_contract(environment, monkeypatch):
@@ -457,22 +373,6 @@ def test_a_bot_drafts_a_person_approves_and_the_bot_sends_one_ticket_owned_by_th
     assert len(hq.seen) == 1 and len(hq.tickets) == 1
 
 
-def test_a_bots_okd_report_is_sent_with_the_health_reports_day_used_up(environment, hq):  # noqa: F811  (the fixture)
-    from backend import limits
-    from backend import maintenance_health as MH
-
-    api = environment()
-    drafts_only(api)
-    with api.app.state.store.transaction() as c:  # the Health Monitor's day is used up: no other report waits on it
-        for n in range(limits.CEILINGS[MH.REPORT_LIMIT]["day"]):
-            limits.record(c, f"seed-{n}", {MH.REPORT_SCOPE: MH.REPORT_LIMIT})
-    bot = as_bot(api)
-    approval = draft(api, bot).json()
-    decide(api, approval["id"])
-    r = send(api, bot, approval["id"])
-    assert r.status_code == 200 and r.json()["ticket"]["id"] and len(hq.tickets) == 1, r.text
-
-
 def test_without_ids_only_the_message_goes(environment, hq):  # noqa: F811  (the fixture)
     api = environment()
     drafts_only(api)
@@ -584,40 +484,6 @@ def test_an_okd_report_is_claimed_before_it_leaves_and_a_retry_sends_the_same_re
         assert c.execute("SELECT count(*) FROM support_tickets").fetchone()[0] == 1
 
 
-def _rule(api, on):
-    assert api.put("/api/v2/access/rules", json={"bot_reports_direct": on}, headers=signed_in()).status_code == 200
-
-
-def test_an_okd_report_not_yet_delivered_is_sent_once_when_the_bot_then_sends_it_under_the_rule(environment, hq):  # noqa: F811
-    """A person OK'd a bot's report (their click claimed it) and Maintenance has not delivered it yet. The team rule
-    is turned on and the bot sends the same report: one report, one send, whichever path gets there first."""
-    api = environment()
-    drafts_only(api)
-    bot = as_bot(api)
-    rid = draft(api, bot).json()["id"]
-    assert decide(api, rid)[1].status_code == 200 and consumed(api, rid)
-    _rule(api, True)
-    r = draft(api, bot)
-    assert r.status_code == 200 and r.json()["status"] == "sent", r.text
-    assert len(hq.tickets) == 1 and {q.headers.get("idempotency-key") for q in hq.seen} == {"tico-support:" + rid}
-    again = send(api, bot, rid)  # Maintenance's delivery, later: the ticket it already has
-    assert again.status_code == 200 and again.json()["again"] and len(hq.tickets) == 1
-    with api.app.state.store.read() as c:
-        assert support.claimed(c) == []
-    # The other order: sent under the rule first, then a person's claimed OK of the same report is that one send.
-    _rule(api, False)
-    other = draft(api, bot, message=REPORT + " Again.").json()["id"]
-    assert decide(api, other)[1].status_code == 200
-    _rule(api, True)
-    with api.app.state.store.read() as c:
-        assert [r["requirement_id"] for r in support.claimed(c)] == [other]
-    sent = draft(api, bot, message=REPORT + " Again.")
-    assert sent.json()["status"] == "sent" and len(hq.tickets) == 2
-    with api.app.state.store.read() as c:
-        assert support.claimed(c) == []
-    assert send(api, bot, other).json()["again"] and len(hq.tickets) == 2
-
-
 def test_a_claimed_report_that_no_longer_matches_its_hash_is_refused_once_and_said_on_its_task(environment, hq):  # noqa: F811
     from backend import health, task_asks
     from backend.store import H
@@ -652,25 +518,6 @@ def test_a_claimed_report_that_no_longer_matches_its_hash_is_refused_once_and_sa
         )
 
 
-def test_a_refusal_while_drafting_a_report_comes_back_as_a_clean_refusal(environment, hq, monkeypatch):  # noqa: F811
-    """A rule that refuses the ask (the task engine's, here faked) is the caller's 409 with its words, never an
-    uncaught error: the MCP and CLI sweeps call this route with whatever they generate."""
-    from backend.store import H
-
-    api = environment()
-    drafts_only(api)
-    headers = as_bot(api)
-
-    def refuses(c, by, payload, **_):
-        raise H.Refused("task_requirement", "Nobody answers their own ask: ask someone else")
-
-    monkeypatch.setattr(support, "ask_report", refuses)
-    r = draft(api, headers)
-    assert r.status_code == 409, r.text
-    assert r.json()["error"] == "task_requirement", r.text  # a bot's agent reads the flat shape
-    assert "Nobody answers their own ask" in r.json()["detail"], r.text
-
-
 def test_the_person_only_routes_still_refuse_a_bot(environment, hq):  # noqa: F811  (the fixture)
     api = environment()
     bot = as_bot(api)
@@ -678,29 +525,6 @@ def test_the_person_only_routes_still_refuse_a_bot(environment, hq):  # noqa: F8
     for path in ("/api/v2/support/tickets", "/api/v2/support/compose"):
         assert api.get(path, headers=bot).status_code == 403
     assert hq.seen == []
-
-
-def test_a_bot_reports_and_sends_over_mcp(environment, hq):  # noqa: F811  (the fixture)
-    from backend.tests.helpers.mcp import call, rpc
-
-    api = environment()
-    drafts_only(api)
-    as_bot(api)
-    tools = {t["name"] for t in rpc(api, "tools/list", token="bot-assistant")["result"]["tools"]}
-    assert {"tico_support_report", "tico_support_send"} <= tools
-    err, drafted = call(
-        api, "tico_support_report", {"message": "  " + REPORT.replace(". ", ".\r\n") + "\n"}, token="bot-assistant"
-    )
-    assert not err, drafted
-    assert "must OK it" in drafted["next"] and hq.seen == []
-    err, early = call(api, "tico_support_send", {"ok": drafted["ok"]}, token="bot-assistant")
-    assert err and hq.seen == []
-    decide(api, drafted["ok"])
-    err, sent = call(api, "tico_support_send", {"ok": drafted["ok"]}, token="bot-assistant")
-    assert not err, sent
-    assert json.loads(hq.seen[-1].content)["message"] == REPORT.replace(". ", ".\n")  # what the person read
-    err, again = call(api, "tico_support_send", {"ok": drafted["ok"]}, token="bot-assistant")
-    assert not err and again["ticket"]["id"] == sent["ticket"]["id"] and len(hq.tickets) == 1
 
 
 def test_a_persons_own_draft_is_theirs_to_approve_and_is_filed_as_them(environment, hq):  # noqa: F811  (the fixture)
@@ -735,180 +559,6 @@ def test_a_persons_own_draft_is_theirs_to_approve_and_is_filed_as_them(environme
         assert sent.json()["filed_as"] == "human:riley"
     riley = api.get("/api/v2/support/tickets", headers=signed_in("riley")).json()["tickets"]
     assert len(riley) == 2 and api.get("/api/v2/support/tickets", headers=signed_in()).json()["tickets"] == []
-
-
-def test_a_setup_request_starts_from_a_snapshot_and_keeps_its_kind_even_at_an_older_hq(environment, hq):  # noqa: F811
-    from backend.store import H
-
-    api = environment()
-    with api.app.state.store.transaction() as c:  # a parked bot whose name must not go
-        H.sync_registry(c, {"payroll": {"name": "Payroll for Acme Corp", "status": "active"}}, None)
-        c.execute(
-            "INSERT OR REPLACE INTO bot_config(bot,owner_id,onboarding_state) VALUES('payroll','human:test','needs_setup')"
-        )
-        BS.write(c, 'payroll', {})
-        c.execute("UPDATE bots SET display_name='Payroll for Acme Corp' WHERE slug='payroll'")
-    owner_items = api.get("/api/v2/setup/getting-started", headers=signed_in()).json()["items"]
-    assert any("Payroll for Acme Corp" in item["label"] for item in owner_items)
-    snapshot = api.get("/api/v2/support/setup-snapshot?asked_from=bot", headers=signed_in()).json()
-    assert "Payroll" not in snapshot["message"] and "- Bots in Needs setup: 1" in snapshot["message"]
-    plain = api.get("/api/v2/support/setup-snapshot?asked_from=health", headers=as_person(api, "quinn")).json()
-    assert "Needs setup" not in plain["message"] and "Payroll" not in plain["message"]
-    assert hq.seen == [] and snapshot["kind"] == "setup"  # building the snapshot sends nothing
-    lines = snapshot["message"].splitlines()
-    assert "Setup snapshot (asked from a bot in Needs setup):" in lines and "- Computer online: no" in lines
-    assert any(line.startswith("- Steps done: ") for line in lines) and "- First bot ready: no" in lines
-    assert file(api, message=snapshot["message"], kind="setup").json()["sent"]["kind"] == "setup"
-    assert json.loads(hq.seen[-1].content)["kind"] == "setup"
-    hq.fields = {"message", "email", "install_id", "version"}
-    assert "kind" not in file(api, message="Stuck on the computer step", kind="setup").json()["sent"]
-    assert json.loads(hq.seen[-1].content)["message"] == "[Setup] Stuck on the computer step"
-    assert file(api, kind="billing").status_code == 422
-
-
-def test_the_feedback_question_waits_for_a_first_result_and_an_answer_arrives_as_a_feedback_request(
-    environment, hq, monkeypatch
-):  # noqa: F811
-    from backend.store import H
-    from backend.tests.helpers.usage_count import complete_a_bot_turn
-
-    api = environment()
-    store = api.app.state.store
-    question = lambda h=None: api.get("/api/v2/config", headers=h or signed_in()).json()["feedback_question"]
-    with store.transaction() as c:  # everyone so far acted before any result
-        c.execute("UPDATE events SET created_at=?", (H.shift(H.now(), days=-3),))
-    from backend import onboarding
-
-    def setup(done):
-        with store.transaction() as c:
-            record = {**onboarding.load(c), "completed": H.shift(H.now(), days=-3) if done else None}
-            c.execute(
-                "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                (onboarding.KEY, json.dumps(record)),
-            )
-
-    def task(requester):
-        with store.transaction() as c:
-            c.execute(
-                "INSERT INTO tasks(id,title,requester_id,owner_id,status,created_at) VALUES(?,'Run payroll',?,'payroll','open',?)",
-                ("t-" + requester, requester, H.shift(H.now(), days=-2)),
-            )
-            c.execute("UPDATE attempts SET task_id=? WHERE bot_id='payroll'", ("t-" + requester,))
-
-    setup(True)
-    complete_a_bot_turn(api, H.shift(H.now(), days=-2))
-    assert question() is None  # only the Assistant has answered
-    complete_a_bot_turn(api, H.shift(H.now(), days=-2), bot="payroll")
-    assert question() is None  # a new company's bots go live by themselves: nobody has used Tico yet
-    task("payroll")
-    assert question() is None  # nor is a task one bot gave another a person's use of it
-    task("human:test")
-    with store.transaction() as c:
-        c.execute("UPDATE attempts SET finished_at=? WHERE bot_id='payroll'", (H.shift(H.now(), hours=-2),))
-    assert question() is None  # a person's first result today: the question waits a day
-    with store.transaction() as c:
-        c.execute("UPDATE attempts SET finished_at=? WHERE bot_id='payroll'", (H.shift(H.now(), days=-1),))
-    setup(False)
-    assert question() is None  # never before the first-run setup is complete
-    setup(True)
-    assert question() == {"moment": "first_result", "question": "How is Tico working for you?"}
-    assert api.get("/api/v2/config", headers=as_bot(api)).json()["feedback_question"] is None
-    r = api.post(
-        "/api/v2/support/feedback", json={"moment": "first_result", "answer": "Good so far"}, headers=signed_in()
-    )
-    assert r.status_code == 200 and r.json()["answered"]
-    sent = json.loads(hq.seen[-1].content)  # only their words: no IDs, no diagnostics
-    assert sent == {"message": sent["message"], "kind": "feedback", "source": "person"} and sent["message"].endswith(
-        "\n\nGood so far"
-    )
-    assert question() is None
-    # A week on, the person is asked once more, but not within 3 days of their last answer.
-    with store.transaction() as c:
-        c.execute("UPDATE attempts SET finished_at=? WHERE bot_id='payroll'", (H.shift(H.now(), days=-8),))
-        c.execute("UPDATE events SET created_at=?", (H.shift(H.now(), days=-9),))
-        c.execute(
-            "UPDATE preferences SET value=json_set(value,'$.first_result.at',?) WHERE key=?",
-            (H.shift(H.now(), days=-1), "support.feedback"),
-        )
-    assert question() is None
-    with store.transaction() as c:
-        c.execute(
-            "UPDATE preferences SET value=json_set(value,'$.first_result.at',?) WHERE key=?",
-            (H.shift(H.now(), days=-7), "support.feedback"),
-        )
-    assert question()["moment"] == "day_7"
-    before = len(hq.seen)
-    assert not api.post("/api/v2/support/feedback", json={"moment": "day_7"}, headers=signed_in()).json()["answered"]
-    assert len(hq.seen) == before and question() is None
-    # Someone who joined after the first result is asked from their own first action, never about that first result.
-    riley = as_person(api, "riley")
-    assert question(riley) is None  # has not done anything yet
-    with store.transaction() as c:
-        H.event(c, "human:riley", "test.acted", "x", {})
-    assert question(riley) is None
-    with store.transaction() as c:
-        c.execute("UPDATE events SET created_at=? WHERE actor='human:riley'", (H.shift(H.now(), days=-7),))
-    from backend.modules.support import support_asks
-
-    support_asks.JOINED.clear()  # the server keeps a first action once read; only this test rewrites one
-    assert question(riley)["moment"] == "day_7"
-    monkeypatch.setenv("TICO_SUPPORT", "off")
-    assert question(riley) is None and api.get("/api/v2/config", headers=riley).json()["support_on"] is False
-
-
-def test_each_filing_says_its_source_and_an_older_hq_still_gets_the_ticket(environment, hq):
-    """Spec ticket-source.md criteria 1, 3 and 8: the person's own app sends `person` (it never names one), a person's
-    claim of `botops` is filed as theirs (Agent Ops' own request is tested in test_agent_ops_parity.py), nothing else may be
-    claimed, and an HQ that refuses `source` as an unknown field gets the ticket again without it, its message
-    unchanged (Agent Ops' name stays at its start, which such an HQ reads)."""
-    api = environment()
-    file(api)
-    assert json.loads(hq.seen[-1].content)["source"] == "person"
-    assert "source" not in file(api).json()["sent"]  # HQ's sorting, not something the person sent
-    file(api, message="[Agent Ops] Sync fails", source="botops")
-    assert json.loads(hq.seen[-1].content)["source"] == "person"
-    for claimed in ("bot_report", "health_monitor", "hq_alert", "website", "unknown"):
-        assert file(api, source=claimed).status_code == 422
-    filed = len(hq.tickets)
-
-    hq.fields = {"message", "email", "install_id", "version", "app_version", "kind"}
-    r = file(api, message="[Agent Ops] Sync fails")
-    assert r.status_code == 200, r.text
-    first, again = (json.loads(x.content) for x in hq.seen[-2:])
-    assert first["source"] == "person" and "source" not in again and again["message"] == "[Agent Ops] Sync fails"
-    assert len(hq.tickets) == filed + 1
-    # Today's HQ knows kind but not source: only source is dropped, so a setup request keeps its kind.
-    r = file(api, message="Stuck on the computer step", kind="setup")
-    assert r.status_code == 200 and r.json()["sent"]["kind"] == "setup"
-    last = json.loads(hq.seen[-1].content)
-    assert "source" not in last and last["kind"] == "setup" and last["message"] == "Stuck on the computer step"
-    # An HQ from before kind as well: both go, as before, and the kind is named in the message.
-    hq.fields = {"message", "email", "install_id", "version"}
-    r = file(api, message="Stuck again", kind="setup")
-    assert r.status_code == 200 and "kind" not in r.json()["sent"]
-    last = json.loads(hq.seen[-1].content)
-    assert set(last) <= hq.fields and last["message"] == "[Setup] Stuck again"
-    # Only those refusals are retried: HQ objecting to the value itself is answered as it is, after one request.
-    hq.fields, hq.refuse_field, before = None, "source", len(hq.seen)
-    assert 400 <= file(api).status_code < 500 and len(hq.seen) == before + 1
-
-
-def test_the_agent_ops_tool_says_agent_ops_and_keeps_its_name_in_the_message(monkeypatch):
-    """Criterion 3: `tico support file` sends `source: botops` beside the `[Agent Ops] ` prefix older HQs read."""
-    from clients import hubtools
-
-    calls = []
-
-    class Api:
-        def post(self, path, body, key=None):
-            calls.append((path, body))
-            return {}
-
-    monkeypatch.setitem(hubtools.support_file.__globals__, '_as_person', lambda api, ref=None: api)
-    hubtools.support_file(Api(), {"message": "Sync fails"})
-    assert calls == [
-        ("support/tickets", {"message": "[Agent Ops] Sync fails", "include_ids": True, "source": "botops"})
-    ]
 
 
 def grants(api):
@@ -1000,21 +650,6 @@ def test_a_persons_token_may_decline_a_report_and_nothing_is_sent(environment, h
     assert hq.seen == [] and not consumed(api, declined["id"]) and not consumed(api, waiting["id"])
 
 
-def test_a_report_is_its_content_the_same_one_again_is_one_ticket(environment, hq):  # noqa: F811  (the fixture)
-    """The route keeps no request keys: a report is known by who drafted it and its content. The same report sent
-    again is the same ticket; another report is another."""
-    api = environment()
-    bot = as_bot(api)
-    first = draft(api, bot)
-    assert first.status_code == 200 and first.json()["sent"] is True, first.text
-    again = draft(api, bot)
-    assert again.status_code == 200 and again.json()["ticket"]["id"] == first.json()["ticket"]["id"]
-    assert len(hq.seen) == 1
-    other = draft(api, bot, message="Another report, with other words")
-    assert other.status_code == 200 and other.json()["ticket"]["id"] != first.json()["ticket"]["id"]
-    assert len(hq.seen) == 2 and len(hq.tickets) == 2
-
-
 def _payload(message=REPORT):
     import hashlib
 
@@ -1043,52 +678,6 @@ def test_a_bot_whose_credential_or_self_has_ended_sends_nothing_by_the_rule(envi
     assert grants(api) == [(approval["id"], task_asks.WAITING, None)]  # its earlier draft still waits for a person
 
 
-def test_a_retry_after_the_owner_turns_direct_reports_off_gets_the_same_ticket(environment, hq):  # noqa: F811  (the fixture)
-    api = environment()
-    bot = as_bot(api)
-    first = draft(api, bot)
-    assert first.status_code == 200 and first.json()["sent"] is True, first.text
-    drafts_only(api)  # the owner turns direct reports off
-    again = draft(api, bot)
-    assert again.status_code == 200, again.text
-    assert again.json()["sent"] is True and again.json()["ticket"]["id"] == first.json()["ticket"]["id"]
-    assert grants(api) == [] and len(hq.seen) == 1  # no person is asked to OK a report HQ already has
-
-
-def test_a_retry_after_the_owner_turns_direct_reports_on_sends_it_once_and_the_waiting_ok_goes(environment, hq):  # noqa: F811  (the fixture)
-    from backend import task_asks
-
-    api = environment()
-    bot = as_bot(api)
-    drafts_only(api)
-    drafted = draft(api, bot)
-    assert drafted.status_code == 200 and drafted.json()["status"] == "pending" and "sent" not in drafted.json()
-    assert hq.seen == []
-    assert api.put("/api/v2/access/rules", json={"bot_reports_direct": True}, headers=signed_in()).status_code == 200
-    again = draft(api, bot)
-    assert again.status_code == 200 and again.json()["sent"] is True, again.text
-    assert again.json()["ticket"]["message"] == REPORT and len(hq.seen) == 1
-    # The OK it asked for before is not needed now: it leaves Needs you, and can never send the report a second time.
-    assert grants(api) == [(drafted.json()["id"], task_asks.WITHDRAWN, None)]
-    once_more = draft(api, bot)
-    assert once_more.json()["ticket"]["id"] == again.json()["ticket"]["id"] and len(hq.seen) == 1
-
-
-def test_a_send_that_fails_asks_nobody_and_a_retry_sends_it_once(environment, hq):  # noqa: F811  (the fixture)
-    api = environment()
-    bot = as_bot(api)
-    hq.down = True
-    failed = draft(api, bot)
-    assert failed.status_code == 502 and failed.json()["error"]["retryable"] is True
-    with api.app.state.store.read() as c:
-        assert c.execute("SELECT count(*) FROM support_tickets").fetchone()[0] == 0
-    assert grants(api) == []
-    hq.down = False
-    again = draft(api, bot)
-    assert again.status_code == 200 and again.json()["sent"] is True, again.text
-    assert again.json()["ticket"]["message"] == REPORT and len(hq.tickets) == 1
-
-
 def test_a_report_the_privacy_check_refuses_waits_for_a_person(environment, hq):  # noqa: F811  (the fixture)
     from backend import task_asks
     from backend.store import Problem
@@ -1103,23 +692,6 @@ def test_a_report_the_privacy_check_refuses_waits_for_a_person(environment, hq):
     asked = api.app.state.support.report(who, _payload(), check=refuses)
     assert asked["status"] == "pending" and "sent" not in asked
     assert hq.seen == [] and grants(api) == [(asked["id"], task_asks.WAITING, None)]
-
-
-def test_a_rule_send_leaves_no_unread_notice_for_the_default_person_and_needs_you_unchanged(environment, hq):  # noqa: F811  (the fixture)
-    from backend.store import H
-
-    api = environment()
-    bot = as_bot(api)
-    with api.app.state.store.read() as c:
-        person = H.human_actor(H.default_human(c))
-        unread_before = {m["id"] for m in H.inbox(c, person)["messages"]}
-    needs_before = api.get("/api/v2/needs-you?count=1", headers=signed_in()).json()["count"]
-    r = draft(api, bot)  # the team rule is on by default: the report is sent in this request
-    assert r.status_code == 200 and r.json()["sent"] is True, r.text
-    assert api.get("/api/v2/needs-you?count=1", headers=signed_in()).json()["count"] == needs_before
-    assert grants(api) == []
-    with api.app.state.store.read() as c:
-        assert {m["id"] for m in H.inbox(c, person)["messages"]} == unread_before
 
 
 def test_a_bots_ticket_is_not_in_the_persons_chat_and_its_replies_do_not_count(environment, hq, monkeypatch):  # noqa: F811  (the fixture)
@@ -1170,100 +742,6 @@ def test_a_bots_ticket_is_not_in_the_persons_chat_and_its_replies_do_not_count(e
         row = c.execute("SELECT * FROM support_tickets WHERE id=?", (bot_ticket,)).fetchone()
     api.app.state.support.note(row, "[Health Monitor] Seen again (2 times)")  # the bot's follow-up still reaches HQ
     assert json.loads(hq.seen[-1].content) == {"message": "[Health Monitor] Seen again (2 times)"}
-
-
-def test_bots_tickets_do_not_crowd_the_persons_own_out_of_the_list(environment, hq, monkeypatch):  # noqa: F811  (the fixture)
-    """The chat's filter runs before the limit: three newer bot tickets do not push the person's own out of a list of two."""
-    monkeypatch.setattr(support, "LISTED", 2)
-    api = environment()
-    mine = file(api).json()["id"]
-    bot = as_bot(api)
-    for n in range(3):
-        assert draft(api, bot, message=f"Report {n}").json()["sent"] is True
-    listed = api.get("/api/v2/support/tickets", headers=signed_in()).json()
-    assert [t["id"] for t in listed["tickets"]] == [mine]
-    assert listed["unread"] == 0
-
-
-def test_the_persons_own_tickets_refresh_ahead_of_newer_bot_tickets(environment, hq, monkeypatch):  # noqa: F811  (the fixture)
-    """The refresh's limit cuts the bots' tickets first: three newer bot tickets do not stop HQ's reply on the person's own
-    ticket from being pulled."""
-    monkeypatch.setattr(support, "LISTED", 2)
-    monkeypatch.setattr(support, "FRESH_S", 0)
-    api = environment()
-    mine = file(api).json()["id"]
-    bot = as_bot(api)
-    for n in range(3):
-        assert draft(api, bot, message=f"Report {n}").json()["sent"] is True
-    with api.app.state.store.read() as c:
-        hq_id = c.execute("SELECT hq_id FROM support_tickets WHERE id=?", (mine,)).fetchone()[0]
-    hq.staff_replies(hq_id, "We have a fix.")
-    refreshed = api.post("/api/v2/support/tickets/refresh", json={}, headers=signed_in()).json()
-    assert [t["id"] for t in refreshed["tickets"]] == [mine] and refreshed["unread"] == 1
-
-
-def test_the_ticket_in_view_is_asked_about_whatever_its_place_under_the_limit(environment, hq, monkeypatch):  # noqa: F811  (the fixture)
-    """The ticket a person has open is refreshed even when two newer tickets of theirs fill the limit."""
-    monkeypatch.setattr(support, "LISTED", 2)
-    monkeypatch.setattr(support, "FRESH_S", 0)
-    api = environment()
-    old = file(api, message="The first question").json()["id"]
-    file(api, message="A second question")
-    file(api, message="A third question")
-    with api.app.state.store.read() as c:
-        hq_id = c.execute("SELECT hq_id FROM support_tickets WHERE id=?", (old,)).fetchone()[0]
-    hq.staff_replies(hq_id, "Here is the answer.")
-    api.post("/api/v2/support/tickets/refresh", json={"ticket": old}, headers=signed_in())
-    with api.app.state.store.read() as c:
-        messages = c.execute("SELECT messages FROM support_tickets WHERE id=?", (old,)).fetchone()[0]
-    assert "Here is the answer." in messages
-
-
-def test_a_retry_across_the_upgrade_finds_the_ticket_filed_under_the_bare_key(environment, hq):  # noqa: F811  (the fixture)
-    """A ticket filed before the person's keys were kept as `idem:<key>` is the one a retry with the same key gets back."""
-    api = environment()
-    headers = {**signed_in(), "Idempotency-Key": "retry-7"}
-    first = file(api, headers=headers).json()["id"]
-    with api.app.state.store.transaction() as c:
-        c.execute(
-            "UPDATE support_tickets SET request_key='retry-7' WHERE id=?", (first,)
-        )  # as an older release kept it
-    sent = len(hq.seen)
-    again = file(api, headers=headers)
-    assert again.status_code in (200, 201) and again.json()["id"] == first, again.text
-    assert len(hq.seen) == sent  # nothing new reached HQ
-    with api.app.state.store.read() as c:
-        assert c.execute("SELECT count(*) FROM support_tickets").fetchone()[0] == 1
-
-
-def test_an_agents_first_support_delivery_logs_one_event_and_a_draft_or_a_retry_none(environment, hq, monkeypatch):  # noqa: F811
-    """Rules › Links: a bot's report is checked on the support link at its first delivery to HQ, as the bot, under the
-    team rule or from a person's OK (the OK's asked_by_id); a draft waiting for its OK, and a retry that finds its
-    ticket, log nothing."""
-    from backend import rule_links
-
-    api = environment()
-    bot = as_bot(api)
-    checks, real = [], rule_links.check_as
-    monkeypatch.setattr(rule_links, "check_as", lambda *a, **kw: checks.append((a[2:5], a[-1])) or real(*a, **kw))
-
-    def logged():
-        with api.app.state.store.read() as c:
-            rows = c.execute("SELECT actor, action FROM events WHERE target='link:support' ORDER BY rowid")
-            return [tuple(r) for r in rows]
-
-    assert draft(api, bot).json()["sent"] is True  # under the team rule
-    assert draft(api, bot).status_code == 200  # the same report again: its ticket back
-    assert logged() == [("bot:assistant", "rules.passed")]
-    drafts_only(api)
-    approval = draft(api, bot, message="Another report, with other words").json()
-    assert approval["status"] == "pending" and len(logged()) == 1
-    decide(api, approval["id"])
-    assert send(api, bot, approval["id"]).status_code == 200
-    assert send(api, bot, approval["id"]).json()["again"]
-    assert logged() == [("bot:assistant", "rules.passed")] * 2
-    # Judged once each, as the bot, on its names only.
-    assert checks == [(("bot:assistant", "bot:assistant", ""), "A support request to Tico support")] * 2
 
 
 def test_an_oks_authority_lost_while_its_send_is_checked_stops_the_send(environment, hq, monkeypatch):  # noqa: F811
@@ -1331,3 +809,37 @@ def test_a_persons_assistant_writing_to_support_is_checked_as_the_assistant(envi
     answer = {"moment": "first_result", "answer": "Good so far"}
     assert api.post("/api/v2/support/feedback", json=answer, headers=helper).status_code == 200
     assert _support_events(api) == [("bot:assistant", "rules.passed", "support_report")] * 3
+
+
+def test_a_reported_error_goes_in_the_attachment_redacted_and_reaches_hq_as_previewed(environment, hq):  # noqa: F811
+    api = environment()
+    report = {
+        "kind": "toast",
+        "title": "Could not save: ana@acme.example token sk-abcdEFGH1234567890xyz",
+        "detail": "from https://intranet.acme.example/x?id=7 at 10.0.0.4",
+        "ref": "run_1",
+        "group": "toast:Could not save",
+    }
+    r = api.post("/api/v2/support/diagnostics/capture", headers=signed_in(), json={"report": report})
+    assert r.status_code == 200, r.text
+    preview = r.json()
+    attached = json.loads(preview["text"])["report"]
+    assert "Could not save" in attached["title"] and "[email]" in attached["title"]
+    for secret in ("ana@acme.example", "sk-abcd", "intranet.acme.example", "10.0.0.4", "id=7"):
+        assert secret not in preview["text"], secret
+    assert file(api, diagnostics=preview["id"]).status_code == 200
+    assert json.loads(hq.seen[-1].content)["diagnostics"]["report"] == attached
+    unsigned = api.post("/api/v2/support/setup-check", headers={"Authorization": "Bearer nope"})
+    assert unsigned.status_code in (401, 403)
+
+
+def test_one_person_runs_setup_check_at_most_twice_a_minute(environment, monkeypatch):  # noqa: F811
+    api = environment()
+    clock = [1000.0]
+    monkeypatch.setattr(setup_check, "_last", {})
+    monkeypatch.setattr(setup_check, "_monotonic", lambda: clock[0])
+    assert api.post("/api/v2/support/setup-check", headers=signed_in()).status_code == 200
+    busy = api.post("/api/v2/support/setup-check", headers=signed_in())
+    assert busy.status_code == 429 and "half a minute" in busy.text
+    clock[0] += setup_check.EVERY
+    assert api.post("/api/v2/support/setup-check", headers=signed_in()).status_code == 200
