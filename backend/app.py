@@ -903,6 +903,11 @@ def _mutation(auth, store):
             # Privacy can narrow after middleware preflight, including before a cached retry.
             source = getattr(request.state, "privacy_source", request.state.identity)
             privacy.guard_write(c, source, request.url.path, auth)
+            if ref := getattr(request.state, "inbox_read_ref", None):
+                from .assistant import instruction
+
+                if instruction(c, source, ref) != H.DELEGATION.get():
+                    raise Problem("on_behalf_of", "The cited instruction changed before the read mark was saved", 403)
             if check:
                 check(c)
 

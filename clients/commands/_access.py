@@ -99,6 +99,8 @@ ASSISTANT_WRITES = {
     "tico_task_answer",
     "tico_task_give",
     "tico_changelog_mark_read",
+    "tico_message_mark_read",
+    "tico_thread_read",
     "tico_assistant_propose",
     "tico_assistant_learn",
     "tico_assistant_withdraw",
@@ -436,11 +438,14 @@ ASSISTANT_TOOLS = frozenset(
         "tico_brief",
         "tico_health_check",
         "tico_message_list",
+        "tico_message_mark_read",
         "tico_message_send",
+        "tico_thread_read",
         "tico_conversation_show",
         "tico_run_list",
         "tico_bot_status_list",
         "tico_changelog_list",
+        "tico_changelog_mark_read",
         "tico_doc_search",
         "tico_doc_read",
         "tico_file_search",
@@ -695,12 +700,26 @@ def listing(local=False, kind=None, profile=None, off=frozenset(), packs=None):
 
 
 def _advertised(schema):
+    """Compact the Assistant's listing while retaining argument names, types and validation."""
+    advertised = _without_closed_object_flags(schema)
+    operation_id = advertised.get("properties", {}).get("operation_id", {})
+    # Requiredness is already in the schema. Keep descriptions that explain tool-specific retry behavior.
+    if operation_id.get("description") in {"Retry-safe id; optional.", "Retry-safe id; required."}:
+        del operation_id["description"]
+    return advertised
+
+
+def _without_closed_object_flags(schema):
     """A copy of a tool's input schema without `additionalProperties: false`, which is about 8.5 KB of the Assistant's
     listing. Only the Assistant's listing drops it (listing, kind "assistant"): TOOLS keeps the full schema, and
     `_mcp.argument_error` still refuses an unknown argument on every call, so a client that sends one is refused as
     before."""
     if isinstance(schema, dict):
-        return {k: _advertised(v) for k, v in schema.items() if not (k == "additionalProperties" and v is False)}
+        return {
+            k: _without_closed_object_flags(v)
+            for k, v in schema.items()
+            if not (k == "additionalProperties" and v is False)
+        }
     if isinstance(schema, list):
-        return [_advertised(v) for v in schema]
+        return [_without_closed_object_flags(v) for v in schema]
     return schema

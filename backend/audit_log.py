@@ -76,6 +76,13 @@ def rows(c, obj=None, actor=None, limit=LIMIT, before=None, versions=False, who=
             "(SELECT value FROM json_each(?))",
         )
         args.append(json.dumps(sorted(inboxes)))
+
+        # A person's read state and the instruction authorizing it are private, even on a shared thread.
+        sql += (
+            " AND NOT (actor<>? AND object GLOB 'thread:*' AND via IS 'assistant'"
+            " AND coalesce(json_extract(after,'$.action'), '') IN ('read','read-all'))"
+        )
+        args.append(who.actor)
     if before:
         at, _, row_id = before.partition("|")
         sql += " AND (created_at<? OR (created_at=? AND id<?))"
@@ -102,7 +109,7 @@ router = api_routing.router()
         "Team",
         "listAudit",
         "Who changed caps, spend, groups and automations, newest first (owner: company; others: their own). "
-        "Conversation intake and outside thread changes also require inbox access.",
+        "Conversation intake and outside thread changes also require inbox access. Assistant thread reads are personal.",
         "AuditPage",
     ),
 )

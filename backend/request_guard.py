@@ -845,6 +845,7 @@ class _Guard:
             verdict != assistant.RUN
             or not (
                 assistant.relays_calls(request.method, request.url.path)
+                or assistant.cited_inbox_read(request.method, request.url.path)
                 or await asyncio.to_thread(self.assistant_direct)
             )
         ):
@@ -876,6 +877,8 @@ class _Guard:
 
         record = await asyncio.to_thread(cited)
         held.delegation = H.DELEGATION.set(record)
+        if assistant.cited_inbox_read(request.method, request.url.path):
+            request.state.inbox_read_ref = asked
         if isinstance(record, dict) and held.origin is None:
             held.origin = H.DELEGATION_ORIGIN.set(
                 H.make_delegation_origin(

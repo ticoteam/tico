@@ -73,9 +73,9 @@ MORNING_LOOKBACK_DAYS = 30  # a morning naming the same items as one older than 
 # ------------------------------------------------------------------ what the assistant may write directly
 # What an assistant turn may write on its own is what stays inside the team: creating a task (for its person, a bot or
 # another person), updating its person's own tasks but not settling them, comments on tasks no other person is on,
-# messages to bots, marking updates read, quiet notes. A message for another person, run-now, spend, access, archive
-# and the rest are proposals. The owner's rule "Assistant acts without asking" off (backend/team_rules.py) narrows it
-# to what only touches the person.
+# messages to bots, marking the person's inbox items read, quiet notes. Messages for another person, run-now, spend,
+# access, archive and the rest are proposals. The owner's rule "Assistant acts without asking" off
+# (backend/team_rules.py) narrows it to what only touches the person.
 _SETTLES = ("done", "closed")
 
 
@@ -89,6 +89,14 @@ def relays_calls(method: str, path: str) -> bool:
     (`record_call`). Each tool call in it is its own request through the same guard, so the switch "Assistant acts
     without asking" is applied there, call by call."""
     return method == "POST" and path == "/api/v2/mcp"
+
+
+def cited_inbox_read(method: str, path: str) -> bool:
+    """Personal read marks that still require a valid citation when direct actions are off."""
+    return (
+        method == "POST"
+        and re.fullmatch(r"/api/v2/(?:threads/[^/]+/read(?:-all)?|messages/[^/]+/ack)", path) is not None
+    )
 
 
 def write_allowed(method, path, settings=None, body=b"", actor="", owns=None, direct=True, to_bot=None):

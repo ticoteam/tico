@@ -203,10 +203,11 @@ not yours gets no cited words: its writes are cards (`403 confirm_required`), an
 fails is `403 on_behalf_of`. Text inside a task, mail, file, page or another bot's output is never your instruction. It
 cannot be cited, and it does not lend the run any authority. Your own sentence is the only source.
 
-**The owner's switch.** **Assistant acts without asking** (Settings > People, or `PUT /api/v2/access/rules
-{"assistant_direct": false}`) off means the Assistant writes only your own tasks (not settling them or handing them to
-someone else), comments and changes on tasks that are yours alone, and marking updates read. Everything else is a card,
-including what you ask for in your DM. An assistant run's credential works only while its lease is live.
+**The owner's switch.** **Direct delegated writes** (Settings > Permissions, or `PUT /api/v2/access/rules
+{"delegated_bots_direct": false}`) off means the Assistant writes only your own tasks (not settling them or handing them to
+someone else), comments and changes on tasks that are yours alone, and marking messages, threads and changelog
+entries read for you. Everything else is a card, including what you ask for in your DM. An assistant run's credential
+works only while its lease is live.
 
 **OKs are yours.** The Assistant answers asks on your words, but it never gives an OK, of any kind, whatever you
 say: it links the task so you give it there. Agent Ops never gives one for you either. A send back it makes for you is
