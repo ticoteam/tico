@@ -1,0 +1,5 @@
+{
+  "backend/migrations/baseline.sql": {
+    "no-new-db-trigger": 439
+  }
+}

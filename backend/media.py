@@ -802,8 +802,12 @@ async def chat_upload(request: Request, bot: str, deps: Injected):
     blobs, chat_checks, chat_write = services.blobs, services.chat_checks, services.chat_write
     who = request.state.identity
     human_only(who)
-    with store.read() as c:
-        bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
+
+    def resolve_bot():
+        with store.read() as c:
+            return (H.resolve_bot(c, bot) or {}).get("id", bot)
+
+    bot = await asyncio.to_thread(resolve_bot)
     body, uploads = await form(request, M.ChatCreate, blobs, store)
     # The message is checked as `chat` checks one (the org rule check), and written with its files.
     sent = M.MessageCreate(

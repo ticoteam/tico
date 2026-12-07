@@ -1,0 +1,5 @@
+{
+  "backend/modules/channels/mail/mailbox_access.py": {
+    "no-duplicate-visibility-helper": 1
+  }
+}

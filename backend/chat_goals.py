@@ -270,11 +270,12 @@ def task_goal_ended(c, goal, task_id, status, note):
 @dataclass(frozen=True)
 class Services:
     send: Callable[..., Any]
+    execution: Any = None
 
 
-def wire(app: Any, *, send: Callable[..., Any]) -> None:
-    """The message sender a goal's write uses, kept on the app where the old install call stood."""
-    app.state.chat_goals_services = Services(send=send)
+def wire(app: Any, *, send: Callable[..., Any], execution: Any = None) -> None:
+    """The message sender and execution service a goal's routes use, kept on the app where the old install call stood."""
+    app.state.chat_goals_services = Services(send=send, execution=execution)
 
 
 def _services(request: Request) -> Services:
@@ -282,6 +283,15 @@ def _services(request: Request) -> Services:
 
 
 router = api_routing.router()
+
+
+@router.get("/api/v2/attempts/{aid}/goal")
+def attempt_goal(request: Request, aid: str, deps: Injected):
+    execution = _services(request).execution or request.app.state.execution
+    with deps.store.read() as c:
+        attempt = execution.attempt(c, request.state.identity, aid)
+        msg = H.message(c, c.execute("SELECT message_id FROM jobs WHERE id=?", (attempt["job_id"],)).fetchone()[0])
+        return {"goal": current(c, msg["conversation_id"])}
 
 
 @router.get(

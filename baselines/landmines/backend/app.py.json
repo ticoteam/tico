@@ -1,5 +1,5 @@
 {
   "backend/app.py": {
-    "no-install-closure": 3
+    "no-sqlite-on-event-loop": 4
   }
 }

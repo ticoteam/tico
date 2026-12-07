@@ -31,7 +31,7 @@ hub.flight.db) and no-tauri (desktop/, Electron, is the one desktop app).
 
 Three more hold the lifespan and the routes, read from the syntax tree with each scope's imports: backend/app.py starts
 no raw asyncio task (its loops are lifespan workers), backend/ adds no install(app, ...) / register*(app, ...) closure
-that adds routes (a ratchet: modules move to api_routing.router()), and only backend/api_routing.py builds an
+that adds routes (a ban: modules build routes on api_routing.router()), and only backend/api_routing.py builds an
 APIRouter, subclasses it or calls include_router.
 
 One keeps backend/hubdb.py from growing back: its top-level functions are a ratchet (no-new-hubdb-def), so a new
@@ -48,6 +48,12 @@ Three hold performance: no eager import.meta.glob over a wildcard in web/src/ (a
 eager, and web/src/actions/all.ts is tooling), no SELECT * or x.* of a wide table (tasks, messages, bot_files,
 fin_feed_txns) in shipped backend SQL strings (a ratchet), and no new useActor/useActors in web/src/features/ and
 web/src/conversation/ (a ratchet: they draw again on each agent's turn).
+
+Three hold backend architecture hygiene: no new hand-written CREATE TRIGGER in backend/migrations/ (a ratchet: keep
+side effects in Python transactions rather than hidden SQLite triggers), no store.read / read_transaction / transaction
+/ mutate called directly inside an async def in shipped backend code (a ratchet: offload SQLite work via
+asyncio.to_thread), and no duplicate Viewer / is_admin / is_direct_human helpers outside backend/visibility/ and
+backend/auth.py (a ratchet).
 """
 
 import argparse
@@ -1173,6 +1179,129 @@ def volatile_actor_scope(path):
     )
 
 
+# Three backend architecture hygiene ratchets.
+#
+# Hand-written SQLite triggers hide write side effects from Python transactions, audit trails, and migrations.
+DB_TRIGGER = re.compile(r"\bCREATE\s+(?:(?:TEMP|TEMPORARY)\s+)?TRIGGER\b", re.I)
+
+
+def migration_schema(path):
+    return path.startswith("backend/migrations/") and "/tests/" not in f"/{path}" and path.endswith((".sql", ".py"))
+
+
+def db_triggers(path, text):
+    """The line each CREATE [TEMP|TEMPORARY] TRIGGER statement starts on, outside comments and string literals."""
+    if path.endswith(".sql"):
+        sql = _blank_sql_comments(text)
+        return [sql.count("\n", 0, m.start()) + 1 for m in DB_TRIGGER.finditer(sql)]
+    tree = parsed(text)
+    if tree is None:
+        return []
+    lines = []
+    for line, value in _sql_strings(tree):
+        sql = _blank_sql_comments(value)
+        for match in DB_TRIGGER.finditer(sql):
+            lines.append(line + sql.count("\n", 0, match.start()))
+    return sorted(lines)
+
+
+# Blocking SQLite store calls directly inside an async def stall the asyncio event loop. Wrap them in a sync helper
+# and run it via asyncio.to_thread(...) or anyio.to_thread.run_sync(...).
+SQLITE_STORE_CALLS = frozenset({"read", "read_transaction", "transaction", "mutate"})
+
+
+def sqlite_event_loop_scope(path):
+    return path.startswith("backend/") and py_prod(path)
+
+
+def _is_store_call(node):
+    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+        return False
+    if node.func.attr not in SQLITE_STORE_CALLS:
+        return False
+    recv = node.func.value
+    return (isinstance(recv, ast.Name) and recv.id == "store") or (
+        isinstance(recv, ast.Attribute) and recv.attr == "store"
+    )
+
+
+def sqlite_on_event_loop(path, text):
+    """The line of each store.read/read_transaction/transaction/mutate call directly inside an async def body.
+    Calls inside a nested sync def or lambda (e.g. passed to asyncio.to_thread) are off-loop and not counted."""
+    if "async def" not in text:
+        return []
+    tree = parsed(text)
+    if tree is None:
+        return []
+    lines = []
+
+    def walk(node, in_async):
+        if isinstance(node, ast.AsyncFunctionDef):
+            for part in (*node.decorator_list, *Bindings.outside(node.args), node.returns):
+                if part is not None:
+                    walk(part, in_async)
+            for stmt in node.body:
+                walk(stmt, True)
+            return
+        if isinstance(node, ast.FunctionDef):
+            for part in (*node.decorator_list, *Bindings.outside(node.args), node.returns):
+                if part is not None:
+                    walk(part, in_async)
+            for stmt in node.body:
+                walk(stmt, False)
+            return
+        if isinstance(node, ast.Lambda):
+            for part in Bindings.outside(node.args):
+                if part is not None:
+                    walk(part, in_async)
+            walk(node.body, False)
+            return
+        if isinstance(node, ast.ClassDef):
+            for part in (*node.decorator_list, *node.bases, *node.keywords):
+                walk(part, in_async)
+            for stmt in node.body:
+                walk(stmt, False)
+            return
+        if in_async and _is_store_call(node):
+            lines.append(node.lineno)
+        for child in ast.iter_child_nodes(node):
+            walk(child, in_async)
+
+    walk(tree, False)
+    return sorted(lines)
+
+
+# Visibility primitives live in backend/visibility/ (and backend/auth.py): do not redefine Viewer, is_admin, or
+# is_direct_human elsewhere.
+DUPLICATE_VISIBILITY_DEFS = frozenset({"is_admin", "is_direct_human"})
+
+
+def visibility_helper_scope(path):
+    return (
+        path.startswith("backend/")
+        and py_prod(path)
+        and not path.startswith("backend/visibility/")
+        and path != "backend/auth.py"
+    )
+
+
+def duplicate_visibility_helpers(path, text):
+    """The line of each `class Viewer`, `def is_admin`, or `def is_direct_human` outside backend/visibility/ and
+    backend/auth.py."""
+    if "Viewer" not in text and "is_admin" not in text and "is_direct_human" not in text:
+        return []
+    tree = parsed(text)
+    if tree is None:
+        return []
+    lines = [
+        node.lineno
+        for node in ast.walk(tree)
+        if (isinstance(node, ast.ClassDef) and node.name == "Viewer")
+        or (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in DUPLICATE_VISIBILITY_DEFS)
+    ]
+    return sorted(lines)
+
+
 @dataclass
 class Rule:
     id: str
@@ -1378,7 +1507,7 @@ RULES = [
     ),
     Rule(
         "no-install-closure",
-        "ratchet",
+        "ban",
         lambda path: path.startswith("backend/") and py_prod(path),
         [],
         "No new install(app, ...) or register*(app, ...) closure that adds routes to the app. Build the module's routes on api_routing.router(), "
@@ -1475,6 +1604,34 @@ RULES = [
         "agent's turn. Where the status or focus text is not shown, read useActorIdentity(id) or useIdentities() and "
         "useWorking(id) from @/data/directory: they change only when who someone is, or whether they work, changes.",
         find=volatile_actors,
+    ),
+    Rule(
+        "no-new-db-trigger",
+        "ratchet",
+        migration_schema,
+        [],
+        "Do not add a new SQLite CREATE TRIGGER in backend/migrations/. Keep side effects and invariants in Python "
+        "transactions (with explicit tests) instead of hidden database triggers.",
+        find=db_triggers,
+    ),
+    Rule(
+        "no-sqlite-on-event-loop",
+        "ratchet",
+        sqlite_event_loop_scope,
+        [],
+        "Do not call store.read(), store.read_transaction(), store.transaction(), or store.mutate() directly inside "
+        "an async def: blocking SQLite I/O stalls the event loop. Move the DB work into a sync helper and offload it "
+        "with `await asyncio.to_thread(...)` (or `anyio.to_thread.run_sync(...)`).",
+        find=sqlite_on_event_loop,
+    ),
+    Rule(
+        "no-duplicate-visibility-helper",
+        "ratchet",
+        visibility_helper_scope,
+        [],
+        "Do not redefine `class Viewer`, `def is_admin`, or `def is_direct_human` outside backend/visibility/ and "
+        "backend/auth.py. Import the canonical helper from backend/visibility/ instead.",
+        find=duplicate_visibility_helpers,
     ),
 ]
 BY_ID = {rule.id: rule for rule in RULES}

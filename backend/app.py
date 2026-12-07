@@ -2,7 +2,10 @@
 
 import asyncio
 import os
+from collections.abc import Callable
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from typing import Any
 from urllib.parse import urlsplit
 
 import anyio
@@ -43,6 +46,7 @@ from .execution import (
 )
 from .onboarding import AGENT_OPS, Onboarding
 from . import api_routing, deps, request_guard
+from .deps import Injected
 from .request_guard import on_visual_host as _on_visual_host
 from . import settings_catalog
 from . import company_server
@@ -192,17 +196,18 @@ def _configure_app(
         visual_view,
     )
 
-    _register_environment(app, settings, store)
+    # Liveness reads the database on its own two threads: when slow handlers hold every worker in the shared
+    # pool, a probe queued behind them would time out and mark a working server unhealthy.
+    app.state.health_threads = anyio.CapacityLimiter(2)
+    api_routing.include(app, environment_router)
 
-    updater_only = _register_updates(
+    updater_only = _wire_updates(
         app,
         census,
-        mutate,
         lambda *args, **kwargs: owner_only(*args, **kwargs),
         lambda *args, **kwargs: person_only(*args, **kwargs),
-        settings,
-        store,
     )
+    api_routing.include(app, updates_router)
 
     providers_routes.wire(app, updater_only=updater_only, gateway_image_slots=GATEWAY_IMAGE_SLOTS)
     api_routing.include(app, providers_routes.router)
@@ -407,7 +412,7 @@ def _configure_app(
     )
     api_routing.include(app, fleet_runner_routes.completion_router)
 
-    automations, screen_sessions = _install_features(
+    automations, screen_sessions = _configure_features(
         app,
         auth,
         cap_before_preflight,
@@ -973,136 +978,175 @@ def _on_app_host(settings, request):
         return False
 
 
-def _register_environment(app, settings, store):
-    # Liveness reads the database on its own two threads: when slow handlers hold every worker in the shared
-    # pool, a probe queued behind them would time out and mark a working server unhealthy.
-    health_threads = anyio.CapacityLimiter(2)
+environment_router = api_routing.router()
+
+
+@environment_router.get("/healthz", **api_v2("Health", "getLiveness", "Is the server up (no sign-in)", security=[]))
+async def health(request: Request, deps: Injected):
+    store = deps.store
+    settings = deps.settings
 
     def health_check():
         with store.read() as c:
             c.execute("SELECT 1 FROM schema_migrations").fetchone()
 
-    @app.get("/healthz", **api_v2("Health", "getLiveness", "Is the server up (no sign-in)", security=[]))
-    async def health(request: Request):
-        await anyio.to_thread.run_sync(health_check, limiter=health_threads)
-        answer = {
-            "ok": True,
-            "service": "tico",
-            "protocol": 2,
-            "release": settings.release_id,
-            "environment_id": settings.environment_id,
-        }
-        # The iPhone app gives a page its bridge only on a server that names it, and signs in through the system sheet
-        # (backend/oidc.py SESSION_PATH) only where OIDC is on. Only on the app's own address: an author's page on the
-        # visual address, or a page on an alias whose cookies are not the app's, must not be taken for the app.
-        if _on_app_host(settings, request) and not _on_visual_host(settings, request):
-            answer["native_bridge"] = 1
-            if isinstance(request.app.state.auth.proxy, oidc.Oidc):
-                answer["native_sign_in"] = True
-        return answer
-
-    @app.get("/api/v2/config", **api_v2("Team", "getConfig", "Team and app names, version, setup state", "Config"))
-    def environment(request: Request):
-        """Everything a client needs to name this environment and reach its runner."""
-        from .onboarding import client_features, config_view
-
-        with store.read_transaction() as c:
-            return {**config_view(c, settings, request.state.identity), "features": client_features(request.app)}
+    await anyio.to_thread.run_sync(health_check, limiter=request.app.state.health_threads)
+    answer = {
+        "ok": True,
+        "service": "tico",
+        "protocol": 2,
+        "release": settings.release_id,
+        "environment_id": settings.environment_id,
+    }
+    # The iPhone app gives a page its bridge only on a server that names it, and signs in through the system sheet
+    # (backend/oidc.py SESSION_PATH) only where OIDC is on. Only on the app's own address: an author's page on the
+    # visual address, or a page on an alias whose cookies are not the app's, must not be taken for the app.
+    if _on_app_host(settings, request) and not _on_visual_host(settings, request):
+        answer["native_bridge"] = 1
+        if isinstance(request.app.state.auth.proxy, oidc.Oidc):
+            answer["native_sign_in"] = True
+    return answer
 
 
-def _register_updates(app, census, mutate, owner_only, person_only, settings, store):
+@environment_router.get(
+    "/api/v2/config", **api_v2("Team", "getConfig", "Team and app names, version, setup state", "Config")
+)
+def environment(request: Request, deps: Injected):
+    """Everything a client needs to name this environment and reach its runner."""
+    from .onboarding import client_features, config_view
+
+    with deps.store.read_transaction() as c:
+        return {**config_view(c, deps.settings, request.state.identity), "features": client_features(request.app)}
+
+
+@dataclass(frozen=True)
+class _UpdatesServices:
+    census: Census
+    owner_only: Callable[..., Any]
+    person_only: Callable[..., Any]
+    updater_only: Callable[..., Any]
+
+
+def _wire_updates(app, census, owner_only, person_only):
     def updater_only(who, what):
         """The owner, or an `update` service key (backend/service_keys.py) held by a release bot on another install."""
         if who.role == "service" and who.scope == "update":
             return
         owner_only(who, what)
 
-    @app.get("/api/v2/system/update")
-    def system_update_status(request: Request):
-        updater_only(request.state.identity, "sees update progress")
-        result = releases.status()
-        if result.get("state") in ("healthy", "rolled_back", "failed"):
-            record_update_outcome(result)
-        # What this server really ran: the updater's `from` only knows in-app updates.
-        with store.read() as c:
-            ran = releases.history(c)
-        result["running"] = releases.version()
-        result["previous"] = ran[-2]["version"] if len(ran) > 1 else ""
-        result["history"] = ran[-5:]
-        # How the computers stand against this server's release, so a rollout can see them follow.
-        result["computers"] = computer_releases()
-        return result
-
-    def computer_releases():
-        """Online computers counted by state (backend/runner_versions.py): current, updating, needs_update, ..."""
-        counts = {}
-        with store.read() as c:
-            cutoff = runner_online.cutoff()
-            known = runner_versions.load(c)
-            for row in c.execute(
-                "SELECT id FROM runners_with_state WHERE revoked_at IS NULL AND last_seen_at>?", (cutoff,)
-            ):
-                state = runner_versions.view(known.get(row["id"]))["state"]
-                counts[state] = counts.get(state, 0) + 1
-        return counts
-
-    @app.get("/api/v2/system/suggestions")
-    def suggestion_settings(request: Request):
-        from . import suggestions
-
-        owner_only(request.state.identity, "sees suggestion privacy settings")
-        with store.read() as c:
-            return suggestions.privacy(c, settings)
-
-    @app.put("/api/v2/system/suggestions")
-    def suggestion_settings_save(request: Request, body: M.SuggestionSettings):
-        from . import suggestions
-
-        owner_only(request.state.identity, "changes suggestion privacy settings")
-        if body.share_stats_for_suggestions is not None:
-            person_only(request.state.identity, "consents to sharing suggestion statistics")
-        return mutate(
-            request,
-            body,
-            lambda c: suggestions.save_privacy(
-                c, settings, request.state.identity.actor, body.model_dump(exclude_none=True)
-            ),
-        )
-
-    @app.get("/api/v2/system/usage-count")
-    def usage_count_status(request: Request):
-        owner_only(request.state.identity, "sees the anonymous usage count settings")
-        with store.read() as c:
-            return census.view(c)
-
-    @app.put("/api/v2/system/usage-count")
-    def usage_count_set(request: Request, body: M.UsageCount):
-        owner_only(request.state.identity, "changes the anonymous usage count")
-        return census.set_enabled(body.enabled, request.state.identity.actor)
-
-    @app.post("/api/v2/system/usage-count/reset")
-    def usage_count_reset(request: Request):
-        owner_only(request.state.identity, "resets the install ID")
-        return census.reset_id(request.state.identity.actor)
-
-    @app.post("/api/v2/system/usage-count/notice")
-    def usage_count_notice(request: Request, body: M.UsageCountNotice):
-        owner_only(request.state.identity, "sees the anonymous usage count notice")
-        census.set_notice(body.state)
-        return {"ok": True}
-
-    @app.post("/api/v2/system/update/check")
-    def system_update_check(request: Request):
-        updater_only(request.state.identity, "checks for updates")
-        return releases.check_now()
-
-    # The updater restarts this process, so the outcome is written by whichever process first
-    # sees a final state after a start; a marker row keeps it to one event per update.
-    def record_update_outcome(result):
-        with store.transaction() as c:
-            hosted_updates.record_outcome(c, result)
-
+    app.state.updates_services = _UpdatesServices(
+        census=census,
+        owner_only=owner_only,
+        person_only=person_only,
+        updater_only=updater_only,
+    )
     return updater_only
+
+
+def _computer_releases(store):
+    """Online computers counted by state (backend/runner_versions.py): current, updating, needs_update, ..."""
+    counts = {}
+    with store.read() as c:
+        cutoff = runner_online.cutoff()
+        known = runner_versions.load(c)
+        for row in c.execute(
+            "SELECT id FROM runners_with_state WHERE revoked_at IS NULL AND last_seen_at>?", (cutoff,)
+        ):
+            state = runner_versions.view(known.get(row["id"]))["state"]
+            counts[state] = counts.get(state, 0) + 1
+    return counts
+
+
+# The updater restarts this process, so the outcome is written by whichever process first
+# sees a final state after a start; a marker row keeps it to one event per update.
+def _record_update_outcome(store, result):
+    with store.transaction() as c:
+        hosted_updates.record_outcome(c, result)
+
+
+updates_router = api_routing.router()
+
+
+@updates_router.get("/api/v2/system/update")
+def system_update_status(request: Request, deps: Injected):
+    services: _UpdatesServices = request.app.state.updates_services
+    services.updater_only(request.state.identity, "sees update progress")
+    result = releases.status()
+    if result.get("state") in ("healthy", "rolled_back", "failed"):
+        _record_update_outcome(deps.store, result)
+    # What this server really ran: the updater's `from` only knows in-app updates.
+    with deps.store.read() as c:
+        ran = releases.history(c)
+    result["running"] = releases.version()
+    result["previous"] = ran[-2]["version"] if len(ran) > 1 else ""
+    result["history"] = ran[-5:]
+    # How the computers stand against this server's release, so a rollout can see them follow.
+    result["computers"] = _computer_releases(deps.store)
+    return result
+
+
+@updates_router.get("/api/v2/system/suggestions")
+def suggestion_settings(request: Request, deps: Injected):
+    from . import suggestions
+
+    services: _UpdatesServices = request.app.state.updates_services
+    services.owner_only(request.state.identity, "sees suggestion privacy settings")
+    with deps.store.read() as c:
+        return suggestions.privacy(c, deps.settings)
+
+
+@updates_router.put("/api/v2/system/suggestions")
+def suggestion_settings_save(request: Request, body: M.SuggestionSettings, deps: Injected):
+    from . import suggestions
+
+    services: _UpdatesServices = request.app.state.updates_services
+    services.owner_only(request.state.identity, "changes suggestion privacy settings")
+    if body.share_stats_for_suggestions is not None:
+        services.person_only(request.state.identity, "consents to sharing suggestion statistics")
+    return deps.mutate(
+        request,
+        body,
+        lambda c: suggestions.save_privacy(
+            c, deps.settings, request.state.identity.actor, body.model_dump(exclude_none=True)
+        ),
+    )
+
+
+@updates_router.get("/api/v2/system/usage-count")
+def usage_count_status(request: Request, deps: Injected):
+    services: _UpdatesServices = request.app.state.updates_services
+    services.owner_only(request.state.identity, "sees the anonymous usage count settings")
+    with deps.store.read() as c:
+        return services.census.view(c)
+
+
+@updates_router.put("/api/v2/system/usage-count")
+def usage_count_set(request: Request, body: M.UsageCount):
+    services: _UpdatesServices = request.app.state.updates_services
+    services.owner_only(request.state.identity, "changes the anonymous usage count")
+    return services.census.set_enabled(body.enabled, request.state.identity.actor)
+
+
+@updates_router.post("/api/v2/system/usage-count/reset")
+def usage_count_reset(request: Request):
+    services: _UpdatesServices = request.app.state.updates_services
+    services.owner_only(request.state.identity, "resets the install ID")
+    return services.census.reset_id(request.state.identity.actor)
+
+
+@updates_router.post("/api/v2/system/usage-count/notice")
+def usage_count_notice(request: Request, body: M.UsageCountNotice):
+    services: _UpdatesServices = request.app.state.updates_services
+    services.owner_only(request.state.identity, "sees the anonymous usage count notice")
+    services.census.set_notice(body.state)
+    return {"ok": True}
+
+
+@updates_router.post("/api/v2/system/update/check")
+def system_update_check(request: Request):
+    services: _UpdatesServices = request.app.state.updates_services
+    services.updater_only(request.state.identity, "checks for updates")
+    return releases.check_now()
 
 
 def _rule_checks(app, assistant_mod, auth, routed_message, settings, store):
@@ -1365,7 +1409,7 @@ def _rule_checks(app, assistant_mod, auth, routed_message, settings, store):
     )
 
 
-def _install_features(
+def _configure_features(
     app,
     auth,
     cap_before_preflight,
@@ -1422,21 +1466,12 @@ def _install_features(
     views.wire(app, task_view=task_view)
     api_routing.include(app, views.router)
 
-    @app.get("/api/v2/attempts/{aid}/goal")
-    def attempt_goal(request: Request, aid: str):
-        with store.read() as c:
-            attempt = execution.attempt(c, request.state.identity, aid)
-            msg = H.message(c, c.execute("SELECT message_id FROM jobs WHERE id=?", (attempt["job_id"],)).fetchone()[0])
-            from .chat_goals import current
-
-            return {"goal": current(c, msg["conversation_id"])}
-
     from . import skill_runtime
 
     api_routing.include(app, skill_runtime.router)  # company skills a runner stages, and their use
     from . import chat_goals
 
-    chat_goals.wire(app, send=send)
+    chat_goals.wire(app, send=send, execution=execution)
     api_routing.include(app, chat_goals.router)
     from . import bot_task_tabs
 

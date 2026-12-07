@@ -1777,3 +1777,106 @@ def test_volatile_actor_rule_reads_code_after_a_regex_with_a_backtick_and_inside
     )
     assert [n for n, _ in landmines.hits_in(PANEL, text, landmines.RULES)["no-volatile-use-actor"]] == [2, 5]
     assert landmines.volatile_actors(PANEL, "const s = `useActor(${x})`;\n") == []
+
+
+ARCH_RULES = ("no-new-db-trigger", "no-sqlite-on-event-loop", "no-duplicate-visibility-helper")
+MIGRATION_PY = "backend/migrations/20261207000000_sample.py"
+MIGRATION_SQL = "backend/migrations/20261207000000_sample.sql"
+
+
+@pytest.mark.parametrize(
+    ("rule", "path", "bad", "good"),
+    [
+        (
+            "no-new-db-trigger",
+            MIGRATION_SQL,
+            "CREATE TRIGGER t_after AFTER INSERT ON tasks BEGIN SELECT 1; END;\n",
+            "-- CREATE TRIGGER t_after AFTER INSERT ON tasks BEGIN SELECT 1; END;\nSELECT 'CREATE TRIGGER';\n",
+        ),
+        (
+            "no-new-db-trigger",
+            MIGRATION_SQL,
+            "CREATE TEMPORARY TRIGGER IF NOT EXISTS t_tmp BEFORE DELETE ON tasks BEGIN SELECT 1; END;\n",
+            "DROP TRIGGER IF EXISTS t_old;\n",
+        ),
+        (
+            "no-new-db-trigger",
+            MIGRATION_PY,
+            'def up(c):\n    c.execute("CREATE TRIGGER t_x AFTER UPDATE ON jobs BEGIN SELECT 1; END")\n',
+            '"""Never add CREATE TRIGGER."""\ndef up(c):\n    # CREATE TRIGGER t_x\n    c.execute("DROP TRIGGER IF EXISTS t_x")\n',
+        ),
+        (
+            "no-sqlite-on-event-loop",
+            SQL,
+            "async def handle(store):\n    with store.read() as c:\n        return c\n",
+            "async def handle(store):\n    def work():\n        with store.read() as c:\n            return c\n    return await asyncio.to_thread(work)\n",
+        ),
+        (
+            "no-sqlite-on-event-loop",
+            SQL,
+            "async def handle(deps):\n    with deps.store.transaction() as c:\n        return c\n",
+            "async def handle(deps):\n    return await asyncio.to_thread(lambda: deps.store.transaction())\n",
+        ),
+        (
+            "no-sqlite-on-event-loop",
+            SQL,
+            "async def handle(self):\n    return self.store.mutate(a, b, c)\n",
+            "def handle(self):\n    return self.store.mutate(a, b, c)\n",
+        ),
+        (
+            "no-sqlite-on-event-loop",
+            SQL,
+            "async def handle(request):\n    with request.app.state.store.read_transaction() as c:\n        return c\n",
+            "async def handle(store):\n    return await asyncio.to_thread(store.read)\n",
+        ),
+        (
+            "no-duplicate-visibility-helper",
+            SQL,
+            "class Viewer:\n    pass\n",
+            "from .visibility.viewer import Viewer\n",
+        ),
+        (
+            "no-duplicate-visibility-helper",
+            SQL,
+            "def is_admin(who):\n    return who.role == 'owner'\n",
+            "def check_admin(who):\n    return is_admin(who)\n",
+        ),
+        (
+            "no-duplicate-visibility-helper",
+            SQL,
+            "async def is_direct_human(who):\n    return True\n",
+            "# def is_direct_human(who): pass\n",
+        ),
+    ],
+)
+def test_each_architecture_ratchet_finds_its_bad_case_and_not_its_good_one(rule, path, bad, good):
+    assert hits(path, bad).get(rule) == 1
+    assert rule not in hits(path, good)
+
+
+def test_architecture_ratchet_scopes_and_no_install_closure_ban():
+    assert landmines.BY_ID["no-install-closure"].mode == "ban"
+    # no-new-db-trigger only scans backend/migrations/
+    assert "no-new-db-trigger" not in hits(
+        "backend/store.py", 'c.execute("CREATE TRIGGER x ON y BEGIN SELECT 1; END")\n'
+    )
+    assert "no-new-db-trigger" not in hits("backend/migrations/tests/test_m.py", 'c.execute("CREATE TRIGGER x ON y")\n')
+    # no-sqlite-on-event-loop only scans shipped backend Python
+    bad_async = "async def f(store):\n    with store.read() as c:\n        return c\n"
+    for path in ("backend/tests/test_x.py", "clients/x.py", "scripts/x.py"):
+        assert "no-sqlite-on-event-loop" not in hits(path, bad_async), path
+    # no-duplicate-visibility-helper exempts backend/visibility/ and backend/auth.py and tests
+    bad_vis = "class Viewer:\n    pass\ndef is_admin(w):\n    pass\ndef is_direct_human(w):\n    pass\n"
+    for path in ("backend/visibility/viewer.py", "backend/auth.py", "backend/tests/test_vis.py", "clients/x.py"):
+        assert "no-duplicate-visibility-helper" not in hits(path, bad_vis), path
+    assert hits(SQL, bad_vis).get("no-duplicate-visibility-helper") == 3
+
+
+def test_the_real_architecture_ratchet_counts_equal_their_baselines():
+    rules = [landmines.BY_ID[rule] for rule in ARCH_RULES]
+    found = landmines.counts_of(landmines.scan(rules))
+    baseline = {
+        path: {rule: n for rule, n in counts.items() if rule in ARCH_RULES}
+        for path, counts in landmines.read_baseline().items()
+    }
+    assert {p: c for p, c in found.items() if c} == {p: c for p, c in baseline.items() if c}
