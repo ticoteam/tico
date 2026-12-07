@@ -268,6 +268,44 @@ Tico bot authored, the week 2 ratio was **not** half the baseline: it was 2.6 ti
   repeated fallbacks.
 - Guard, open-to-merge of bot PRs (ticoteam/tico): median 2.0 h, p90 9.0 h vs 9.3 h and 46.2 h the week before.
 
+## Week 4 read: Nov 30–Dec 7 (Monday 00:00Z to Monday 00:00Z)
+
+Same source and scripts as week 3; merged PRs are bot-authored only (158 this week, all ticoteam PRs merged were bot PRs).
+The 8-hourly collector ran every slot; stored turns match the `attempts` count per day.
+
+| | Nov 23–30 | Nov 30–Dec 7 |
+|---|---|---|
+| All-bot tokens per bot-authored merged PR | 6.89M (186 PRs) | **5.37M** (158 PRs), -22% |
+| Engineering-bot tokens per bot-authored merged PR | 5.59M | **4.29M**, -23% |
+| Input-equivalent tokens per hour / per run | 7.6M / 296k | 5.0M / 306k |
+| Est. cost per hour | $19.4 | $11.3 |
+| Runs (with usage) | 4,433 (4,329) | 2,798 (2,768) |
+| Cost split: cache reads / writes / output / fresh | 54% / 28% / 13% / 5% | 57% / 22% / 13% / 8% |
+| Context per call, median / p90 | 78k / 203k | 71k / 197k |
+| Builder context median / p90 / max | 160k / 237k / 267k | 157k / 239k / 266k |
+| New sessions | 55% of runs | 64% |
+| Did nothing | 10.7% of runs, 8.8% of spend | 5.6%, 4.0% |
+| Fallback runs | 0 | 0 |
+| Runs over compact limit +10% | 0 | 0 |
+| Model mix | Opus 82%, ChatGPT 16%, Haiku 2.5% | Opus 66%, ChatGPT 28%, Haiku 5.7% |
+
+- **Per PR is down a fifth** on a quieter week (fewer runs, fewer PRs). Per run is flat; the saving is fewer runs per PR.
+- **Model mix moved:** the Engineering Manager, Release Owner and QA Owner run only on ChatGPT since Nov 28. That is why
+  the "tool list" check reads bad (smallest new Claude code-bot session p25 76.7k vs 56.3k): the small-context bots left
+  the Claude sample. Per bot, Builders and reviewers start where they did (reviewer-1 p25 87k both weeks).
+- **Watch:** Release Owner on ChatGPT used 263k per run (342 runs, 90M, 5th costliest bot) vs 175k per ChatGPT run the
+  week before; Engineering Manager 227k vs 134k. Cached reads per run nearly doubled. Not filed: no evidence yet that it
+  is the same work.
+- **Holding:** compaction (max 266k), warm resumes within the hour (median write 4.5k, n=881), reviews from the diff
+  (Reviewer context median 99k, 230k per run), no fallbacks, keep warm off (0 pings).
+- **Costliest tasks** are all finished Engineering tickets, 7-22 runs each: Q-1 test-mock cleanup 9.6M/22, A-5 Finance
+  Off mode 9.4M/7, A-6 Finance turn-off 9.2M/7, B-5 issue sync UI 9.0M/6, FV-8 8.8M/10. 51 tasks ran more than 8 times
+  (118 the week before); the top three (Q-1 22 runs with 8 person messages, M-2c execution.py split 20 runs with 8
+  reviewer runs, FV-17 18 runs with 4 PR-check wakes) are long refactors with review rounds, not loops. PR-check
+  wakes 85 (153), at most 4 on one task.
+- Guard, open-to-merge time of bot-authored PRs: median 1.5 h, p90 46.9 h vs 2.0 h and 9.0 h. The p90 widened; review
+  rounds and QA bounces are not in the turns feed.
+
 ## Weekly review (Performance Owner)
 
 Once a week:
