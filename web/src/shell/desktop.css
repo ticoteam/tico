@@ -2,11 +2,14 @@
    --desktop-inset-top (0 in full screen) before the first paint. On the Mac the window's buttons sit over the top left
    corner of the page: nothing to press goes under them, and the heads move the window. Only tokens; no new values. */
 
-/* moving the window: the ground and every sheet's head; everything pressable in them stays pressable */
+/* moving the window: the ground and every sheet's head; everything pressable in them stays pressable. A sheet's body
+   never moves it: a drag region takes the trackpad's and the wheel's scroll for the window, so a board's gaps between
+   cards and the room under them would not scroll. */
 :root[data-desktop="mac"] :is(.shell-frame,.shell-col>.cb),
 :root[data-desktop="mac"] :is(.tico-head,.nav-head,.page-head,.side-head,.stage-head,.cw-head,.call-head){-webkit-app-region:drag}
 /* the desk (shell/desk/Desk.tsx): its row's gaps are the ground; the rail, Tico, the page and a teammate's view on it are
    the page's own, so their text selects (a part with no region of its own takes the frame's drag) */
+:root[data-desktop="mac"] .pane,
 :root[data-desktop="mac"] :is(.shell-place,.shell-handle,.shell-edge,.shell-bar,.sd-drop,.desk-row>*),
 :root[data-desktop="mac"] :is(button,a,input,textarea,select,label,summary,[role="button"],[role="tab"],[role="menuitem"],[role="combobox"],[tabindex],[contenteditable]),
 :root[data-desktop="mac"] :is(.menu,[role="menu"],[role="dialog"],[role="listbox"]){-webkit-app-region:no-drag}

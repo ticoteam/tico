@@ -382,6 +382,39 @@ test('board: drag a card to another stage, and Move to does the same', async ({ 
   clean(page);
 });
 
+/** The window region the Mac app gives the point: the innermost element there that sets `-webkit-app-region`, as
+    Chromium lays a drag box over the window and each no-drag box inside it back over that. A drag region takes the
+    trackpad's and the wheel's scroll for the window, so the page under it does not scroll. */
+const regionAt = (page: Page, x: number, y: number) =>
+  page.evaluate(([x, y]) => {
+    for (let el = document.elementFromPoint(x!, y!); el; el = el.parentElement) {
+      const r = getComputedStyle(el).getPropertyValue('-webkit-app-region');
+      if (r === 'drag' || r === 'no-drag') return r;
+    }
+    return 'none';
+  }, [x, y]);
+
+test('board in the Mac app: a gap between cards and the room below them scroll the board, the head still moves the window', async ({ browser, hub }) => {
+  const page = await open(browser, hub, '/tasks/launch?view=board');
+  const cards = target(page, 'stage:launch-plan').locator('[data-task]');
+  await expect(cards).toHaveCount(2);
+  // what the desktop preload marks before the first paint
+  await page.evaluate(() => (document.documentElement.dataset.desktop = 'mac'));
+  const a = (await cards.nth(0).boundingBox())!;
+  const b = (await cards.nth(1).boundingBox())!;
+  const board = (await page.getByRole('region', { name: 'Stages' }).boundingBox())!;
+  const x = a.x + a.width / 2;
+  expect(b.y - (a.y + a.height), 'a gap between the cards').toBeGreaterThan(2);
+  expect(await regionAt(page, x, (a.y + a.height + b.y) / 2), 'between two cards').toBe('no-drag');
+  expect(await regionAt(page, x, b.y + b.height + 40), 'below the cards').toBe('no-drag');
+  expect(board.y + board.height, 'room below the cards').toBeGreaterThan(b.y + b.height + 40);
+  expect(await regionAt(page, x, a.y + a.height / 2), 'on a card').toBe('no-drag');
+  // the page's head still moves the window
+  const head = (await anyTitle(page).boundingBox())!;
+  expect(await regionAt(page, head.x + head.width + 60, head.y + head.height / 2), "beside the page's title").toBe('drag');
+  clean(page);
+});
+
 test("an agent answering: an @mention in a task's comments shows it got it, its reply being written, then the reply, on every page open on it; its own chat shows the same row", async ({ browser, hub }) => {
   const [draft] = hub.facts.board.tasks;
   const page = await open(browser, hub, `/task/${draft!.number}`);
