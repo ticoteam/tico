@@ -16,6 +16,9 @@ button.row-more{width:100%;border:0;background:none;font:inherit;font-size:var(-
 /* unseen, it takes no press: a tap at a card's corner opens the card, never a menu nobody could see */
 .tk-item>.tk-more{position:absolute;top:50%;right:0;margin-top:calc(var(--ctl-sm)/-2);opacity:0;pointer-events:none}
 .tk-item>.card~.tk-more{top:6px;right:6px;margin-top:0}
+/* a one-line card's "⋯" sits left of its face and date, with Snooze and Done before it */
+.tk-item{--card-end:calc(var(--s-2h) + var(--av-sm) + var(--s-1h) + 38px + var(--s-1))}
+.tk-item>.card.is-line~.tk-more{top:var(--s-1h);right:var(--card-end)}
 .tk-item:hover>.tk-more,.tk-item>.tk-more:focus-visible,.tk-item>.tk-more[aria-expanded="true"]{opacity:1;pointer-events:auto}
 /* a touch screen has no pointer to hover with: there it always shows, as a stage head's do */
 @media (hover:none){.tk-item>.tk-more{opacity:1;pointer-events:auto}}
@@ -236,3 +239,72 @@ html[data-layout="cards"] .modal.new-sheet{margin-bottom:calc(var(--sheet-gap) +
 /* Swipe (swipe.tsx): a stage row's ← → sit before its "⋯"; Move anyway lists what the stage still needs */
 .sw:has(.tk-item){--sw-end:calc(var(--ctl-sm) + var(--s-1))}
 .sw-missing{margin:0;padding-inline-start:var(--s-5);color:var(--muted)}
+
+/* The board's card: one line when its title fits (title, face, date), the title wrapping when it is long. Its state is a
+   mark before the title (the Dot, the pause sign) or the ring on the owner's face; its pills take a second line only
+   when it has any. */
+.card.is-line{grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:var(--s-1h) var(--s-2);padding:var(--s-2h) var(--s-2h) var(--s-2h) var(--s-3)}
+.card.is-line>.card-title{line-height:var(--av-sm)}
+.card.is-line>.card-end{margin-left:0;min-height:var(--av-sm)}
+.card.is-line>.card-marks{grid-column:1/-1;min-height:0}
+.card.is-line .row-age{width:38px;min-width:0;text-align:right;line-height:var(--av-sm)}
+.card-mark{display:inline-flex;align-items:center;height:var(--av-sm);margin-right:var(--s-2);vertical-align:top}
+.card-mark>.stuck{width:auto;height:auto}
+.card-mark>.check{display:inline-flex}
+.card.is-arch>.card-title{color:var(--ink-2)}
+
+/* Under a pointer: Snooze and Done, then "⋯", over the title's end. A touch screen has none of them: it swipes, and a
+   long press opens "Move to". */
+.tk-item>.card-quick{position:absolute;top:var(--s-1h);right:calc(var(--card-end) + var(--ctl-sm) + var(--s-0));display:flex;gap:var(--s-0);opacity:0;pointer-events:none}
+.tk-item:hover>.card-quick,.tk-item>.card-quick:focus-within{opacity:1;pointer-events:auto}
+.card-quick>.ib:not(:hover),.tk-item>.card.is-line~.tk-more:not(:hover){background:var(--raised-pressed)}
+@media (hover:none){
+  .tk-item>.card-quick,.tk-item>.card.is-line~.tk-more{display:none}
+}
+
+/* "N more" under a column's first cards: a quiet text row, never a bar */
+.tasks-page .col-more{width:100%;border:0;background:none;font:inherit;font-size:var(--t-sm);color:var(--muted);text-align:left;cursor:pointer}
+.tasks-page .col-more:hover{background:var(--hover);color:var(--ink)}
+.col-state{margin:0;padding:var(--s-2) var(--s-3);color:var(--muted);font-size:var(--t-sm)}
+
+/* A stage's snoozed tasks, under its cards: "Snoozed N", then a quiet row each with the day it wakes */
+.snz{display:grid;grid-template-columns:minmax(0,1fr);margin-top:var(--s-1);border-top:1px solid var(--line)}
+.snz-head{display:flex;align-items:center;gap:var(--s-1h);height:var(--ctl);padding:0 var(--s-1);border:0;border-radius:var(--r-row);background:none;color:var(--muted);font:inherit;font-size:var(--t-sm);text-align:left;cursor:pointer}
+.snz-head:hover{background:var(--hover);color:var(--ink)}
+.snz-head>.ico{width:12px;height:12px;stroke-width:2;transition:transform var(--dur-fast) var(--ease)}
+.snz-head[aria-expanded="false"]>.ico{transform:rotate(-90deg)}
+.snz-head>.stage-n{color:var(--faint);top:0}
+.snz-row{display:flex;align-items:center;gap:var(--s-2);min-height:30px;padding:0 var(--s-1h);border-radius:var(--r-row);color:var(--muted);font-size:var(--t-sm)}
+.snz-row:hover{background:var(--hover);color:var(--ink-2)}
+.snz-row>.ico{flex:none;width:14px;height:14px}
+.snz-title{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.snz-row>time{flex:none;color:var(--faint);font-variant-numeric:tabular-nums}
+/* in the list view the section's rows start on the page's edge */
+.pk-sec .snz{margin-left:var(--page-x);margin-right:var(--page-x)}
+
+/* A stage with nothing in it stays a thin column, in lighter type */
+.col.is-fold.is-quiet .sec-name{color:var(--muted);font-weight:var(--w-text)}
+.col.is-quiet .stage-n{color:var(--faint)}
+/* Done and Closed: thin and quieter still, at the board's far right after a rule */
+.col.is-shelf{position:relative}
+.col.is-done{margin-left:auto}
+.col.is-done::before{content:"";position:absolute;top:0;bottom:0;left:calc(var(--s-2h) * -1);border-left:1px solid var(--line)}
+.col.is-fold.is-shelf{background:none;box-shadow:inset 0 0 0 1px var(--line)}
+.col.is-fold.is-shelf .sec-fold:hover{background:var(--hover)}
+
+/* A phone: no sideways board. The stages stack as rows that open on tap, each open one its cards and then its Snoozed;
+   Done and Closed come last, quieter. */
+html[data-layout="cards"] .tasks-page .board{margin:0;padding:0 var(--s-4) calc(var(--s-18) + var(--s-6));overflow-x:hidden;scroll-snap-type:none}
+html[data-layout="cards"] .tasks-page .board-in{flex-direction:column;width:auto;min-width:0;gap:0}
+html[data-layout="cards"] .tasks-page .col{width:auto;align-self:stretch;gap:var(--s-2);padding-bottom:var(--s-2)}
+html[data-layout="cards"] .tasks-page .col.is-fold{width:auto;padding-bottom:0;border-radius:0;background:none;box-shadow:none;border-top:1px solid var(--line)}
+html[data-layout="cards"] .tasks-page .col.is-fold .col-head{height:var(--ctl);flex-direction:row;padding:0 0 0 var(--s-1h)}
+html[data-layout="cards"] .tasks-page .col.is-fold .sec-name{writing-mode:horizontal-tb}
+html[data-layout="cards"] .tasks-page .col.is-fold .sec-fold{width:auto;padding:0 var(--s-1h)}
+html[data-layout="cards"] .tasks-page .col.is-fold .sec-fold:hover{background:var(--hover)}
+html[data-layout="cards"] .tasks-page .col.is-fold .col-flow{flex-direction:row}
+html[data-layout="cards"] .tasks-page .col.is-done{margin:var(--s-2h) 0 0}
+html[data-layout="cards"] .tasks-page .col.is-done::before{display:none}
+html[data-layout="cards"] .tasks-page .col.is-shelf .sec-name{color:var(--faint);font-weight:var(--w-text)}
+html[data-layout="cards"] .tasks-page .card.is-line{padding:var(--s-3) var(--s-2h) var(--s-3) var(--s-3)}
+html[data-layout="cards"] .tasks-page .snz{border-top:0}
