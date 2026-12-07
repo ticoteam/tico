@@ -1039,8 +1039,8 @@ def flow_count(items: Any) -> int:
 
 
 def needs_actor(it: Any, me: Any) -> str | None:
-    """The bot one Needs-you item goes with, or None: the bot that asked, for an ask; the bot that asked for the task,
-    for a task; the first bot that cannot run, for a Paused cause."""
+    """The bot one Needs-you item goes with, or None: for an ask, the bot that wrote what it lets go for the person, else
+    the bot that asked; the bot that asked for the task, for a task; the first bot that cannot run, for a Paused cause."""
     V = _V()
     options: list[Any]
     task: dict[str, Any] = it.get("task") or {}
@@ -1050,8 +1050,9 @@ def needs_actor(it: Any, me: Any) -> str | None:
     if it.get("kind") == "notice" or it.get("kind") in V.REQUEST_KINDS:
         return it.get("from_id") if H.is_bot(it.get("from_id")) else None  # pyright: ignore[reportUnknownMemberType] - untyped H.is_bot
     if it.get("kind") == "ask":
-        asked = cast("dict[str, Any]", it.get("ask") or {}).get("asked_by")
-        options = [asked, task.get("owner_id"), task.get("requester_id")]
+        ask = cast("dict[str, Any]", it.get("ask") or {})
+        # the agent that wrote what an OK lets go for the person (task_calls._written_via), before its asker
+        options = [ask.get("via"), ask.get("asked_by"), task.get("owner_id"), task.get("requester_id")]
     elif it.get("kind") == "task":
         options = [task.get("requester_id")]
     else:

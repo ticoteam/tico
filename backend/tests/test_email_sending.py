@@ -498,6 +498,55 @@ def test_assistant_acting_for_a_person_queues_as_that_person_and_cannot_change_p
     assert response.status_code == 403
 
 
+def test_an_email_the_assistant_queued_waits_on_the_persons_ok_in_its_chat(inbox):
+    """A reply the person's Assistant queues for them waits on their own OK, and that OK names the Assistant as the
+    agent it goes with (`via`), so the Assistant's chat shows it as the send card. One they queued themselves names
+    none, and the OK is still the person's own click on the preview, given and used as before."""
+    from backend import task_calls, views_needs
+    from backend.auth import Identity
+
+    policy(inbox, undo_seconds=0, pacing_seconds=0)
+    machine, _, _ = setup_attempt(inbox, "assistant")
+    with inbox.app.state.store.read() as c:
+        attempt_id = c.execute(
+            "SELECT id FROM attempts WHERE runner_id=? AND bot_id='assistant' ORDER BY rowid DESC LIMIT 1",
+            (machine["runner_id"],),
+        ).fetchone()[0]
+    inbox.app.state.store.settings.test_identities["assistant-test"] = Identity(
+        "human:ana",
+        "owner",
+        BOX,
+        via="assistant",
+        task_actor="bot:assistant",
+        runner_id=machine["runner_id"],
+        attempt_id=attempt_id,
+    )
+    assisted = post(inbox, "email/sends", {"mailbox": BOX, "raw": mime()}, token="assistant-test")["send"]
+    own = queue(inbox, raw=mime(subject="My own words"))
+    assert assisted["state"] == own["state"] == "waiting_approval"
+
+    response = inbox.get("/api/v2/needs-you", headers=headers("ana-test"))
+    assert response.status_code == 200, response.text
+    view = response.json()
+    asks = {
+        i["ask"]["requirement_id"]: i
+        for i in (view["items"] if isinstance(view, dict) else view)
+        if i["kind"] == "ask" and i.get("ask")
+    }
+    card, mine = asks[assisted["approval_id"]], asks[own["approval_id"]]
+    assert card["ask"]["via"] == "bot:assistant" and "via" not in mine["ask"]
+    assert views_needs.needs_actor(card, "human:ana") == "bot:assistant"
+    assert views_needs.needs_actor(mine, "human:ana") is None
+    with inbox.app.state.store.read() as c:
+        # Only the OK the send gate asked for this send names the Assistant: another OK that shows the same email does not.
+        other = {"id": own["approval_id"], "kind": "ok"}
+        assert task_calls._written_via(c, other, ["email:" + assisted["id"]]) is None
+    approved(inbox, assisted)
+    assert len(dispatch(inbox) + dispatch(inbox)) == 1  # the first pass lets it go, a later one sends it
+    with inbox.app.state.store.read() as c:
+        assert task_asks.standing(c, assisted["approval_id"]) == task_asks.USED
+
+
 def test_a_bot_at_ask_first_cannot_send_without_approval(inbox):
     policy(inbox, undo_seconds=0, pacing_seconds=0)
     queued = queue(inbox, actor="bot:ops")

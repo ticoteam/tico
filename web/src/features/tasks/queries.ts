@@ -1270,7 +1270,8 @@ const flowItemOf = (it: NeedsYouItem, t: NonNullable<NeedsYouItem['task']>, wait
   blocks: t.blocks,
   entity_id: t.entity_id,
   reason: it.line || t.turn?.line,
-  ...(it.ask && { ask: { kind: it.ask.kind, by: it.ask.asked_by ?? null, shows: it.ask.shows ?? [], line: it.line, requirement: it.ask.requirement_id } }),
+  // an OK the person's Assistant wrote for them (`via`) goes with the Assistant, though the person asked it
+  ...(it.ask && { ask: { kind: it.ask.kind, by: it.ask.via ?? it.ask.asked_by ?? null, shows: it.ask.shows ?? [], line: it.line, requirement: it.ask.requirement_id } }),
   ...(it.about && { about: it.about }),
   // Paid shots to reconcile (backend/paid_renders.py): no ask to show, so the row says so beside the task's title.
   ...(it.requirement_id?.startsWith('paid_render:') && { about: `${it.line} · ${t.title}` }),
@@ -1295,10 +1296,11 @@ export const flowQuery = queryOptions({
     const itemOrder: string[] = [];
     const { items: needs, nextWake, version } = await needsYouRead();
     for (const it of needs) {
-      // whose it is, as the server's needs_actor reads it (backend/views.py): an ask's asker, else, for an OK the stage
-      // asks for, the task's owner, then who asked for the task, whichever is an agent
+      // whose it is, as the server's needs_actor reads it (backend/views_needs.py): the agent that wrote what an OK lets
+      // go for the person, else an ask's asker, else, for an OK the stage asks for, the task's owner, then who asked for
+      // the task, whichever is an agent
       const task = it.task as (typeof it.task & { requester_id?: string | null }) | undefined;
-      const by = it.kind === 'ask' ? [it.ask?.asked_by, task?.owner_id, task?.requester_id].find((a) => !!a?.startsWith('bot:')) : null;
+      const by = it.kind === 'ask' ? [it.ask?.via, it.ask?.asked_by, task?.owner_id, task?.requester_id].find((a) => !!a?.startsWith('bot:')) : null;
       // where it waits (its chat, or its task), which the Agent bar links
       const href = it.href ?? (it.conversation_id ? `/threads/${encodeURIComponent(it.conversation_id)}` : it.task?.id ? `/task/${encodeURIComponent(it.task.id)}` : null);
       // its task and what it waits on there (as `waits` names it): an answer takes it out of the bar (needsYouWithout)
