@@ -201,9 +201,11 @@ export class Updater {
   state: UpdateState = { state: 'none' };
   /** A check is in flight: direct clicks return; post-sign-in rechecks coalesce via `recheckQueued`. */
   private checking = false;
+  private inFlight: Promise<void> | null = null;
   private recheckQueued = false;
   /** Upper bound enforced on `update-available`; null when 0 companies answered and `latest` is used directly. */
   private activeCap: string | null = null;
+  private errorDetail: string | null = null;
 
   constructor(
     readonly enabled: boolean,
@@ -225,6 +227,7 @@ export class Updater {
     autoUpdater.logger = null;
     autoUpdater.on('update-available', (info) => {
       if (this.state.state === 'downloading') return;
+      this.errorDetail = null;
       const baseline = this.state.state === 'ready' && this.state.version ? this.state.version : this.installedVersion();
       if (!isVersionEligible(baseline, info.version, this.activeCap)) {
         log('info', `ignoring update ${info.version} (baseline ${baseline}, cap ${this.activeCap ?? 'latest'})`);
@@ -253,11 +256,16 @@ export class Updater {
     });
     // No newer release: an earlier error is over. A download under way or a ready update is kept.
     autoUpdater.on('update-not-available', () => {
+      this.errorDetail = null;
       if (this.state.state === 'error') this.set({ state: 'none' });
     });
     autoUpdater.on('error', (error) => {
-      if (feedMissing(error)) log('info', 'no update feed on the target release yet');
-      else log('warn', `update failed: ${error.message}`);
+      if (feedMissing(error)) {
+        log('info', 'no update feed on the target release yet');
+      } else {
+        this.errorDetail = error.message;
+        log('warn', `update failed: ${error.message}`);
+      }
       const next = stateAfterError(this.state, error);
       if (next !== this.state) this.set(next);
     });
@@ -308,6 +316,48 @@ export class Updater {
   async check(): Promise<void> {
     if (!this.enabled || this.checking || this.state.state === 'downloading') return;
     this.checking = true;
+    this.errorDetail = null;
+    const run = this.runCheck();
+    this.inFlight = run;
+    try {
+      await run;
+    } finally {
+      this.inFlight = null;
+      this.checking = false;
+      if (this.recheckQueued && !this.isBusyState()) {
+        this.recheckQueued = false;
+        void this.check();
+      }
+    }
+  }
+
+  /** Like `check()`, but waits for an already in-flight check to settle so manual menu clicks report its outcome. */
+  async waitForCheck(): Promise<void> {
+    if (!this.enabled || this.state.state === 'downloading') return;
+    if (this.inFlight) {
+      await this.inFlight;
+      return;
+    }
+    await this.check();
+  }
+
+  get currentVersion(): string {
+    return this.installedVersion();
+  }
+
+  get lastError(): string | null {
+    return this.errorDetail;
+  }
+
+  get cap(): string | null {
+    return this.activeCap;
+  }
+
+  get isCallLive(): boolean {
+    return this.callLive();
+  }
+
+  private async runCheck(): Promise<void> {
     try {
       const target = await this.resolveTarget();
       this.activeCap = target.cap;
@@ -330,12 +380,9 @@ export class Updater {
       }
     } catch (error) {
       // The 'error' event has already logged it and set the state.
-      if (!feedMissing(error)) log('warn', `update check failed: ${(error as Error).message}`);
-    } finally {
-      this.checking = false;
-      if (this.recheckQueued && !this.isBusyState()) {
-        this.recheckQueued = false;
-        void this.check();
+      if (!feedMissing(error)) {
+        this.errorDetail = (error as Error).message;
+        log('warn', `update check failed: ${(error as Error).message}`);
       }
     }
   }

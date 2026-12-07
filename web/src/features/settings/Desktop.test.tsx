@@ -96,6 +96,28 @@ describe('Settings › the desktop app', () => {
     expect(await run('settings.restartToUpdate', {}, { via: 'tico' })).toMatchObject({ ok: false, error: 'not_allowed' });
     expect(t.app.restartToUpdate).not.toHaveBeenCalled();
   });
+
+  it('offers Check for updates in Settings when up to date and updates status after checking', async () => {
+    let state: { state: 'none' | 'ready'; version?: string } = { state: 'none' };
+    const checkForUpdates = vi.fn(async () => {
+      state = { state: 'ready', version: '9.9.10' };
+    });
+    const t = {
+      ...bridge(async () => {}),
+      app: {
+        ...bridge(async () => {}).app,
+        updateState: vi.fn(async () => state),
+        checkForUpdates,
+      },
+    };
+    (window as { tico?: unknown }).tico = t;
+    show(<TicoSection version="9.9.9" />);
+    expect(await screen.findByText('v9.9.9 · up to date')).toBeTruthy();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Check for updates' })));
+    expect(checkForUpdates).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText('v9.9.9 · v9.9.10 ready')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Restart to update' })).toBeTruthy();
+  });
 });
 
 describe('Settings › Tico Gateway @s710', () => {
