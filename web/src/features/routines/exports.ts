@@ -3,7 +3,7 @@ export { RoutinesPage, type RoutinesSearch } from './RoutinesPage';
 export { RulesPage, type RulesSearch } from './RulesPage';
 export { ListeningPage, WatchesSection, type ListeningSearch } from './ListeningPage';
 export { stageParts, wireWords } from './words';
-export { StageEditor as StageRuleEditor, type StageEvent, type StageRulePreset } from './RulePanel';
+export { StageEditor as StageRuleEditor, type StageEvent, type StageRuleConfirm, type StageRulePreset } from './RulePanel';
 export { useConfirmRemove } from './parts';
 export type { StageRule } from './types';
 export {
