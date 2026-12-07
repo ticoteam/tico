@@ -412,10 +412,10 @@ def test_remove_with_preview_only_reads_even_beside_a_confirm():
     assert hubcli.rename_argv(["human", "remove", "u2", "--confirm", "Ben Ortiz"])[0][:2] == ["human", "remove"]
 
 
-def test_new_tools_are_offered_to_people_and_agent_ops_not_the_assistant_or_bots():
+def test_new_tools_are_offered_to_people_and_the_assistant_not_bots():
     for name in (t["name"] for t in hubtools_org.TOOLS):
         kinds = hubtools.offered_to(hubtools.BY_NAME[name])
-        assert "assistant" not in kinds, name
+        assert "assistant" in kinds, name
         # The preview is a read a bot run for the owner or an admin may make (the server checks whose run it is).
         assert ("bot" in kinds) == (name == "tico_human_leaving"), name
     assert "botops" not in hubtools.offered_to(hubtools.BY_NAME["tico_human_remove"])

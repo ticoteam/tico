@@ -810,23 +810,104 @@ def _template_tools():
     return tools
 
 
-def test_the_assistant_turn_is_offered_the_tools_its_template_runs_and_never_the_hidden_ones():
-    """The Assistant's MCP listing is its short allowlist (ASSISTANT_TOOLS): every tool its template runs, none of the
-    NEVER tools, and nothing else (93 tools, 85,364 bytes at this commit, down from 285)."""
-    from clients.commands._access import ASSISTANT_TOOLS, ASSISTANT_UNLISTED
+def test_the_assistant_is_offered_every_person_tool_and_keeps_its_short_listing():
+    """The Assistant is offered every tool any person kind is offered, nothing agents-only, and its MCP listing stays
+    the short allowlist ASSISTANT_TOOLS (under 100 KB)."""
+    from clients.commands._access import ASSISTANT_TOOLS, AUDIENCE
+    from clients.commands._requester import PEOPLE
 
-    everything = {t["name"] for t in hubtools.TOOLS}
     offered = hubtools.listing(local=True, kind="assistant")
     names = {t["name"] for t in offered}
     template = _template_tools()
     assert len(template) >= 40, sorted(template)
     assert template - names == set(), sorted(template - names)
     assert names == ASSISTANT_TOOLS, sorted(names ^ ASSISTANT_TOOLS)
-    # The trim shrinks the listing only: the Needs you batch walk is still a call the turn may make.
-    assert all("assistant" in hubtools.offered_to(hubtools.BY_NAME[n]) for n in ASSISTANT_UNLISTED)
-    assert not set(hubtools.ASSISTANT_HIDDEN) & names and set(hubtools.ASSISTANT_HIDDEN) <= everything
     assert len(json.dumps(offered)) <= 100_000, len(json.dumps(offered))
+    for entry in hubtools.TOOLS:
+        kinds = hubtools.offered_to(entry)
+        name = entry["name"]
+        has_person = any(p in kinds for p in PEOPLE)
+        if has_person:
+            assert "assistant" in kinds, name
+        elif "assistant" not in (AUDIENCE.get(name) or ()):
+            assert "assistant" not in kinds, name
+    assert "assistant" in hubtools.offered_to(hubtools.BY_NAME["tico_bot_status_set"])
     assert "tico_assistant_propose" in {t["name"] for t in hubtools.listing(local=True, kind="bot")}
+
+
+def test_assistant_runs_person_tools_over_mcp_and_enforces_server_gates(api):
+    """End-to-end on /api/v2/mcp as an Assistant turn: tools gained by deleting the hand-kept lists run as the person
+    on their cited message, respect delegated_bots_direct and role checks, refuse secret-returning calls as person_only,
+    and card outgoing webhook sends."""
+    from backend.tests.helpers.mcp import call as mcp_call
+
+    thread = post(api, "threads", {"title": "Launch notes", "members": ["human:ana", "human:cara"]})
+    thread_id = (thread.get("thread") or thread)["id"]
+    with api.app.state.store.transaction() as c:
+        task_id = H.task_create(c, "bot:ops", "Check DNS", "Before Friday.", "human:ana")["id"]
+    task_ver = (get(api, "tasks/" + task_id).get("task") or get(api, "tasks/" + task_id))["version"]
+
+    _, ana_attempt = assistant_turn(api, "ana-test", "Post in Launch notes and snooze Check DNS")
+    ana_token = ana_attempt["token"]
+
+    # Gained person tools run over /api/v2/mcp as Ana on her cited message.
+    err, posted = mcp_call(api, "tico_thread_post", {"thread": thread_id, "text": "Ready for Friday"}, ana_token)
+    msg = posted.get("message", posted)
+    assert not err and msg["body"] == "Ready for Friday" and msg["sender_id"] == "human:ana", posted
+    err, snoozed = mcp_call(
+        api, "tico_task_snooze", {"id": task_id, "until": "2099-01-01T00:00:00Z", "version": task_ver}, ana_token
+    )
+    assert not err, snoozed
+    with api.app.state.store.read() as c:
+        row = c.execute("SELECT by_id, until_at FROM snoozes WHERE task_id=?", (task_id,)).fetchone()
+    assert row and row["by_id"] == "human:ana" and row["until_at"], row
+
+    # Person-only tools (secret-returning or raw SQL) are offered to the Assistant and refused at the server gate.
+    for tool_name, arguments in (
+        ("tico_sql", {"sql": "SELECT 1"}),
+        ("tico_token_create", {"label": "from-assistant"}),
+        ("tico_call_token", {"call_id": "call-1"}),
+        ("tico_call_join", {"call_id": "call-1"}),
+        ("tico_webhook_create", {"name": "Hook", "url": "https://hooks.acme.example/in", "events": ["custom.*"]}),
+        ("tico_trigger_create", {"name": "Orders"}),
+        ("tico_trigger_rotate", {"id": "trig-1"}),
+        ("tico_trigger_relay_create", {"trigger": "trig-1"}),
+        ("tico_trigger_relay_rotate", {"trigger": "trig-1"}),
+    ):
+        err, out = mcp_call(api, tool_name, arguments, ana_token)
+        assert err and out["error"] == "person_only", (tool_name, out)
+
+    # Outgoing webhook send answers confirm_required (Confirm card).
+    err, out = mcp_call(api, "tico_webhook_send", {"id": "wh-1", "type": "custom.ping"}, ana_token)
+    assert err and out["error"] == "confirm_required", out
+
+    # Growth file source signed-address route (returns HMAC signing secret) answers person_only.
+    res = api.post("/api/v2/growth/sources/src-1/address", json={}, headers=headers(ana_token))
+    assert res.status_code == 403 and res.json()["error"]["code"] == "person_only", res.text
+
+    # Agents-only tools remain unoffered and forbidden at the MCP gate.
+    err, out = mcp_call(api, "tico_update_create", {"body": "- Shipped"}, ana_token)
+    assert err and out["error"] == "forbidden", out
+
+    # With delegated_bots_direct off, the same gained write is refused with confirm_required.
+    set_rule(api, delegated_bots_direct=False)
+    err, out = mcp_call(api, "tico_thread_post", {"thread": thread_id, "text": "Blocked"}, ana_token)
+    assert err and out["error"] == "confirm_required", out
+    err, out = mcp_call(
+        api, "tico_task_snooze", {"id": task_id, "until": "2099-01-02T00:00:00Z", "version": task_ver + 1}, ana_token
+    )
+    assert err and out["error"] == "confirm_required", out
+    set_rule(api, delegated_bots_direct=True)
+
+
+def test_a_members_assistant_is_refused_an_admin_only_tool_over_mcp(api):
+    """A member's Assistant is offered admin tools by the client rule, and refused by the route's own rights check."""
+    from backend.tests.helpers.mcp import call as mcp_call
+
+    as_member(api, "cara@acme.example")
+    _, cara_attempt = assistant_turn(api, "cara-test", "Disable maintenance")
+    err, out = mcp_call(api, "tico_maintenance_set", {"paused": True}, cara_attempt["token"])
+    assert err and out["error"] == "forbidden", out
 
 
 def test_a_finance_action_reads_on_the_turn_as_its_route_reads_it(api):

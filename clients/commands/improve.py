@@ -6,7 +6,7 @@ accepts, dismisses or undoes each item."""
 
 from clients.cli_spec import Arg, Command, Group
 from clients.commands._registry import tool
-from clients.commands._requester import BOTS, NOT_ASSISTANT, PEOPLE
+from clients.commands._requester import BOTS, PEOPLE
 from clients.commands._schemas import _key, _s
 from clients.commands._shared import json_file
 
@@ -34,7 +34,7 @@ ITEM = {
 }
 
 # Only a bot's own run proposes (the server takes only the Loop Agent's); a person decides, never the Assistant alone.
-AUDIENCE = {"tico_improve_propose": BOTS, "tico_improve_decide": PEOPLE, "tico_improve_show": NOT_ASSISTANT}
+AUDIENCE = {"tico_improve_propose": BOTS, "tico_improve_decide": PEOPLE}
 
 
 @tool(

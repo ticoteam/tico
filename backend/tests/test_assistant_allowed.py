@@ -56,6 +56,13 @@ def gate(tmp_path_factory, api_database):
         ("POST", "/api/v2/bots/ops/budget", {"daily": 100}, "card"),
         ("PUT", "/api/v2/usage/limits", {"daily": 100}, "card"),
         ("POST", "/api/v2/automations", {"name": "Fwd", "steps": [{"action": "forward"}]}, "card"),
+        ("POST", "/api/v2/webhooks/w1/send", {"type": "custom.ping"}, "card"),
+        ("POST", "/api/v2/webhooks/w1/example", {"type": "task.done"}, "card"),
+        ("POST", "/api/v2/webhooks/w1/replay", {"since": "2026-01-01"}, "card"),
+        ("POST", "/api/v2/webhooks/w1/recover", {"since": "2026-01-01"}, "card"),
+        ("POST", "/api/v2/webhooks/w1/enable", {}, "card"),
+        ("POST", "/api/v2/webhooks/w1/resume", {}, "card"),
+        ("POST", "/api/v2/webhooks/w1/sends/s1/retry", {}, "card"),
         ("POST", "/api/v2/tasks", ["not", "an", "object"], "run"),
         ("POST", "/api/v2/tasks/t1", {"status": "done", "api_key": "x"}, "card"),
         # Person: a secret read back, a sign-in, an enrollment, the company's owner, a deletion, an Admin, an OK.
@@ -81,6 +88,14 @@ def gate(tmp_path_factory, api_database):
         ("POST", "/api/v2/inbound/company-connection", {"code": "x"}, "person"),
         ("PUT", "/api/v2/system/storage", {"bucket": "acme-files"}, "person"),
         ("POST", "/api/v2/bots/ops/app-view", {"on": True}, "person"),
+        ("POST", "/api/v2/calls/c1/token", {}, "person"),
+        ("POST", "/api/v2/calls/c1/join", {}, "person"),
+        ("POST", "/api/v2/triggers", {"name": "Orders"}, "person"),
+        ("POST", "/api/v2/triggers/t1/rotate", {}, "person"),
+        ("POST", "/api/v2/triggers/t1/relay", {}, "person"),
+        ("POST", "/api/v2/triggers/t1/relay/rotate", {}, "person"),
+        ("POST", "/api/v2/webhooks", {"name": "Hook", "url": "https://hooks.acme.example/in"}, "person"),
+        ("POST", "/api/v2/growth/sources/s1/address", {}, "person"),
         ("POST", "/api/v2/tasks/t1/asks/r1/ok", {}, "person"),  # an OK is the person's own click
         ("GET", "/api/v2/tasks", None, "person"),
     ],
@@ -184,7 +199,63 @@ def test_a_key_card_is_saved_on_the_turn_with_the_key_the_person_gave(api):
 def test_a_send_or_spend_is_what_the_assistant_may_put_on_a_card():
     assert assistant.valid_operation("POST", "/api/v2/postal/orders", None, "assistant")
     assert assistant.valid_operation("POST", "/api/v2/bots/ops/budget", None, "assistant")
-    assert not assistant.valid_operation("POST", "/api/v2/me/tokens", None, "assistant")
+    for path in (
+        "/api/v2/webhooks/w1/send",
+        "/api/v2/webhooks/w1/example",
+        "/api/v2/webhooks/w1/replay",
+        "/api/v2/webhooks/w1/recover",
+        "/api/v2/webhooks/w1/enable",
+        "/api/v2/webhooks/w1/resume",
+        "/api/v2/webhooks/w1/sends/s1/retry",
+    ):
+        assert assistant.valid_operation("POST", path, None, "assistant"), path
+    for path in (
+        "/api/v2/me/tokens",
+        "/api/v2/calls/c1/token",
+        "/api/v2/calls/c1/join",
+        "/api/v2/triggers",
+        "/api/v2/triggers/t1/rotate",
+        "/api/v2/triggers/t1/relay",
+        "/api/v2/triggers/t1/relay/rotate",
+        "/api/v2/webhooks",
+        "/api/v2/growth/sources/s1/address",
+    ):
+        assert not assistant.valid_operation("POST", path, None, "assistant"), path
+
+
+def test_webhook_cards_have_readable_descriptions_and_hide_other_makers_names(gate):
+    with gate.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO webhooks(id,name,url,host,events,created_by,created_at,updated_at) "
+            "VALUES('wh_desc','Orders Hook','https://hooks.acme.example/o','hooks.acme.example','[\"custom.*\"]',"
+            "'human:ana','2026-12-07T00:00:00Z','2026-12-07T00:00:00Z')"
+        )
+    ana = Identity("human:ana", "owner")
+    ben = Identity("human:ben", "human")
+    try:
+        with gate.app.state.store.read() as c:
+            desc, _ = assistant.describe(
+                c, "POST", "/api/v2/webhooks/wh_desc/send", {"type": "custom.order"}, viewer=ana
+            )
+            assert desc == "Send custom.order to webhook “Orders Hook”"
+            for action, prefix in (
+                ("example", "Send an example event to webhook"),
+                ("replay", "Replay events to webhook"),
+                ("recover", "Recover failed sends for webhook"),
+                ("enable", "Enable webhook"),
+                ("resume", "Resume webhook"),
+            ):
+                line, _ = assistant.describe(c, "POST", f"/api/v2/webhooks/wh_desc/{action}", {}, viewer=ana)
+                assert line == f"{prefix} “Orders Hook”"
+            retry_line, _ = assistant.describe(c, "POST", "/api/v2/webhooks/wh_desc/sends/s1/retry", {}, viewer=ana)
+            assert retry_line == "Retry a send to webhook “Orders Hook”"
+            hidden, _ = assistant.describe(
+                c, "POST", "/api/v2/webhooks/wh_desc/send", {"type": "custom.order"}, viewer=ben
+            )
+            assert "Orders Hook" not in hidden and "wh_desc" in hidden
+    finally:
+        with gate.app.state.store.transaction() as c:
+            c.execute("DELETE FROM webhooks WHERE id='wh_desc'")
 
 
 def test_a_key_card_is_canceled_on_the_turn(api):

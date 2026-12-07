@@ -52,7 +52,7 @@ def cli(monkeypatch, api, *argv):
     return code, json.loads(printed[-1]) if printed else None
 
 
-def test_every_computer_tool_is_registered_with_a_command_and_offered_to_people_not_the_assistant():
+def test_every_computer_tool_is_registered_with_a_command_and_offered_to_people_and_the_assistant():
     names = {t["name"] for t in hubtools_computers.MINE}
     from clients.cli_spec import Command
     from clients.commands.computers import COMPUTER
@@ -61,7 +61,7 @@ def test_every_computer_tool_is_registered_with_a_command_and_offered_to_people_
     for name in names:
         entry = hubtools.BY_NAME[name]
         kinds = hubtools.offered_to(entry)
-        assert "owner" in kinds and "assistant" not in kinds and "bot" not in kinds, name
+        assert "owner" in kinds and "assistant" in kinds and "bot" not in kinds, name
     assert "botops" not in hubtools.offered_to(hubtools.BY_NAME["tico_upgrade_start"])
     assert "botops" in hubtools.offered_to(hubtools.BY_NAME["tico_computer_restart"])
 

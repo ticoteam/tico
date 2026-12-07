@@ -727,6 +727,16 @@ def describe(c, method, path, body, viewer=None, admins=()):
         row = H.bot(c, slug) or {}
         return row.get("display_name") or row.get("slug") or slug
 
+    def webhook_name(hid):
+        row = (
+            c.execute("SELECT name, created_by FROM webhooks WHERE id=?", (hid,)).fetchone()
+            if H._has_table(c, "webhooks")
+            else None
+        )
+        if not row or (viewer is not None and row["created_by"] != viewer.actor):
+            return hid
+        return row["name"] or hid
+
     def who(actor):
         a = str(actor or "")
         if a.startswith("human:"):
@@ -1076,6 +1086,21 @@ def describe(c, method, path, body, viewer=None, admins=()):
                     else "the price shown"
                 )
             ),
+        ),
+        (
+            r"/api/v2/webhooks/([^/]+)/(send|example|replay|recover|enable|resume)",
+            lambda g: {
+                "send": f"Send {plain_line(body.get('type') or 'an event')} to webhook “{webhook_name(g[0])}”",
+                "example": f"Send an example event to webhook “{webhook_name(g[0])}”",
+                "replay": f"Replay events to webhook “{webhook_name(g[0])}”",
+                "recover": f"Recover failed sends for webhook “{webhook_name(g[0])}”",
+                "enable": f"Enable webhook “{webhook_name(g[0])}”",
+                "resume": f"Resume webhook “{webhook_name(g[0])}”",
+            }[g[1]],
+        ),
+        (
+            r"/api/v2/webhooks/([^/]+)/sends/([^/]+)/retry",
+            lambda g: f"Retry a send to webhook “{webhook_name(g[0])}”",
         ),
     )
     rules += (

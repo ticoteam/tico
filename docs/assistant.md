@@ -181,14 +181,15 @@ you, grants it to the bot that needs it and takes it out of the chat (`tico cred
 only: a stored value is never read back to it. It may also grant you, or a bot you may grant to, a key, a tool or a
 level; anyone else's access stays that person's own tap.
 
-**A card for a send or a spend.** A send outside the company as you (a letter, a Slack post or DM, an automation that
+**A card for a send or a spend.** A send outside the company as you (a letter, a Slack post or DM, an outgoing webhook
+send, replay or enable, an automation that
 sends outside), money past its caps (a bot's budget, usage limits, a cloud machine, a subscription), and a team rule that
 grants access to credentials, tokens, SQL or support are a Confirm card (`403 confirm_required`): your click runs it. Mail
 it queues meets the send gate as any send does.
 
-**Only you, signed in.** These are refused on your words (`403 person_only`, `PERSON` in backend/assistant.py): reading
+**Only you, signed in.** These are refused on your words (`403 person_only`, `backend/route_policy.py`): reading
 back a stored secret (a credential's value, a login's 2FA code) or making a token or key that hands one back (a personal
-token, service key, password, invite link, signing secret); a sign-in to an outside account or a computer's (OAuth,
+token, service key, call token, password, invite link, trigger or webhook signing secret); a sign-in to an outside account or a computer's (OAuth,
 Google, single sign-on, a live browser, a model login); a computer's enrollment, pairing or adoption; the Assistant's
 own switches and the `assistant_direct` rule; and what changes the whole company for good: owner transfer, making or
 removing an Admin, deleting a person or a team, the company's server connection or its storage; raw SQL, which reads
@@ -433,6 +434,8 @@ authority (never beyond you, never an OK, a card for what the server holds) and 
 its link and how to undo it, about 90 words a reply). Its playbooks are procedures it opens when a job needs one, never
 before each turn: `jobs.md` (the command per job), `assistant-chat.md` (cards, clearing a queue, goals),
 `acting-for-them.md` (bots' questions, inbox routines, email), `tico-map.md` (how Tico is organised) and
-`daily-sweep.md` (the morning message). Its MCP tool list is the short set those files name (`ASSISTANT_TOOLS` in
-`clients/commands/_access.py`); the `tico` CLI reaches the rest. They live in the bot's repository; edit them there or
-through Agent Ops.
+`daily-sweep.md` (the morning message). Its MCP tool listing (`tools/list`) is the short set those files name
+(`ASSISTANT_TOOLS` in `clients/commands/_access.py`), while every tool offered to any person is offered to the
+Assistant by name, through `tico_find`/`tico_call`, and through the `tico` CLI; the server's gate
+(`backend/route_policy.py`) and each route's own checks decide what runs. They live in the bot's repository; edit them
+there or through Agent Ops.

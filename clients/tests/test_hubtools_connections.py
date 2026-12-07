@@ -88,7 +88,7 @@ def cli(monkeypatch, api, *argv):
     return code, json.loads(printed[-1]) if printed else None
 
 
-def test_every_connection_tool_is_registered_with_a_command_and_offered_to_people_not_the_assistant():
+def test_every_connection_tool_is_registered_with_a_command_and_offered_to_people_and_the_assistant():
     names = {t["name"] for t in hubtools_connections.MINE}
     specs = (*hubtools_connections.GITHUB, *hubtools_connections.GITHUB_AFTER_CONNECT, *hubtools_connections.REPO)
     # `tico health ready` is a spec too (computers.HEALTH); `github connect` is the one the parser still builds.
@@ -98,7 +98,7 @@ def test_every_connection_tool_is_registered_with_a_command_and_offered_to_peopl
         entry = hubtools.BY_NAME[name]
         assert entry in hubtools.TOOLS
         kinds = hubtools.offered_to(entry)
-        assert "owner" in kinds and "assistant" not in kinds and "bot" not in kinds, name
+        assert "owner" in kinds and "assistant" in kinds and "bot" not in kinds, name
     assert "botops" not in hubtools.offered_to(hubtools.BY_NAME["tico_github_connect"])
     assert "botops" in hubtools.offered_to(hubtools.BY_NAME["tico_repo_grant"])
 

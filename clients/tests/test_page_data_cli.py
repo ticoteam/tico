@@ -48,5 +48,5 @@ def test_page_data_commands_send_each_row_by_collection_and_id():
     for name, fn in zip(
         ("tico_page_data_list", "tico_page_data_get", "tico_page_data_set", "tico_page_data_rm"), tools
     ):
-        assert name in _access.AUDIENCE
+        assert set(_access.offered_to(hubtools.BY_NAME[name])) == set(_access.KINDS)
         assert hubtools.BY_NAME[name]["fn"] is fn  # the tool runs its own handler, never a helper beside it

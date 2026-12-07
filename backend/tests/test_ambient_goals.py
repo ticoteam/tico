@@ -248,8 +248,9 @@ def test_a_code_bot_may_list_its_goals_and_check_in_and_the_assistant_links_no_k
     listed = hubtools.listing(kind="bot", profile=_access.DEVELOPER)
     assert {"tico_goal_list", "tico_goal_checkin"} <= {t["name"] for t in listed}
     assert len(json.dumps(listed)) < 100_000
+    asst_listed = {t["name"] for t in hubtools.listing(kind="assistant")}
     for name in ("tico_kpi_link", "tico_kpi_target", "tico_kpi_unlink"):
-        assert "assistant" not in hubtools.offered_to(hubtools.BY_NAME[name])
+        assert name not in asst_listed
 
 
 def test_a_bot_filing_a_task_that_serves_no_goal_is_told_its_goal_ids_and_the_whole_command(monkeypatch, capsys):

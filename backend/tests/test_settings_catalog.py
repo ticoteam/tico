@@ -162,13 +162,16 @@ def test_show_a_bots_spend_limit_and_who_may_change_it_and_a_member_changes_a_di
     assert not err and "value_error" not in shown and isinstance(shown["value"], dict), shown
     assert shown["setting"]["who_may"].startswith("The bot's owners") and shown["you_may"] is True, shown
     finish(api, agent_ops, ana)
-    cara = turn(api, agent_ops, person="cara-test", text="Make me an incoming trigger called Orders")
+    cara = turn(api, agent_ops, person="cara-test", text="Make a task tag called Orders")
     err, done = mcp(
-        api, "tico_settings_set", {"key": "webhooks.incoming.create", "value": {"name": "Orders"}}, cara["token"]
+        api,
+        "tico_settings_set",
+        {"key": "tasks.tag.create", "value": {"key": "orders", "label": "Orders"}},
+        cara["token"],
     )
-    assert not err and done["value"] == {"name": "Orders"}, done
+    assert not err and done["value"] == {"key": "orders", "label": "Orders"}, done
     with api.app.state.store.read() as c:
-        assert c.execute("SELECT created_by FROM triggers WHERE name='Orders'").fetchone()[0] == "human:cara"
+        assert c.execute("SELECT owner FROM tags WHERE key='orders'").fetchone()[0] == "human:cara"
 
 
 def test_catalogue_checks_a_bot_setting_against_the_bot_it_names(api, agent_ops):

@@ -309,15 +309,15 @@ def test_assistant_can_find_and_call_within_assistant_gates():
         for t in protocol.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})["result"]["tools"]
     }
     assert {"tico_find", "tico_call"} <= listed
-    # Assistant can discover routes and allowed tools, never ASSISTANT_HIDDEN tools like tico_sql.
-    found = _rpc_call(protocol, "tico_find", {"query": "sql query", "limit": 20})["result"]["structuredContent"]
-    assert all(t["name"] != "tico_sql" for t in found["tools"])
+    # Assistant can discover routes and person tools, never agents-only tools like tico_update_create.
+    found = _rpc_call(protocol, "tico_find", {"query": "update create", "limit": 20})["result"]["structuredContent"]
+    assert all(t["name"] != "tico_update_create" for t in found["tools"])
     found_route = _rpc_call(protocol, "tico_find", {"query": "undo answer", "limit": 5})["result"]["structuredContent"]
     assert any(rt["path"] == "/api/v2/answers/{answer_id}/undo" for rt in found_route["routes"])
-    # Calling an ASSISTANT_HIDDEN tool through tico_call stays forbidden.
-    hidden = _rpc_call(protocol, "tico_call", {"tool": "tico_sql", "arguments": {"sql": "SELECT 1"}})
-    assert hidden["result"]["isError"] is True
-    assert hidden["result"]["structuredContent"]["error"] == "forbidden"
+    # Calling an agents-only tool through tico_call stays forbidden.
+    bot_only = _rpc_call(protocol, "tico_call", {"tool": "tico_update_create", "arguments": {"body": "x"}})
+    assert bot_only["result"]["isError"] is True
+    assert bot_only["result"]["structuredContent"]["error"] == "forbidden"
 
 
 def test_tico_find_respects_gate_rules_limit_and_openapi_cache():
@@ -547,5 +547,9 @@ def test_tico_find_and_call_over_http_mcp(api, agent_ops):
     assert not err and any(rt["path"] == "/api/v2/inbound/phone-requests" for rt in af["routes"]), af
     err, ac_read = call(api, "tico_call", {"method": "GET", "path": "me"}, token=asst_tok)
     assert not err and ac_read["actor"] == "human:ben"
-    err, ac_hidden = call(api, "tico_call", {"tool": "tico_sql", "arguments": {"sql": "SELECT 1"}}, token=asst_tok)
-    assert err and ac_hidden["error"] == "forbidden"
+    err, ac_person = call(api, "tico_call", {"tool": "tico_sql", "arguments": {"sql": "SELECT 1"}}, token=asst_tok)
+    assert err and ac_person["error"] == "person_only"
+    err, ac_bot_only = call(
+        api, "tico_call", {"tool": "tico_update_create", "arguments": {"body": "x"}}, token=asst_tok
+    )
+    assert err and ac_bot_only["error"] == "forbidden"
