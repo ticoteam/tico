@@ -38,8 +38,19 @@ pub fn folder(dir: &Path) -> Result<PathBuf, String> {
 }
 
 /// Write the token file, owned by `owner` (a leased turn user) in place of the bot user: false when it could not be
-/// (the old one stays).
+/// (the old one stays), and the log says why.
 pub fn write_token_for(path: &Path, token: &str, owner: Option<(u32, u32)>) -> bool {
+    let written = write_token(path, token, owner);
+    if let Err(e) = &written {
+        crate::util::log(&format!(
+            "Tico runner: could not write a kept process's token file ({e})"
+        ));
+    }
+    written.is_ok()
+}
+
+/// `write_token_for` without the log line, which a drop must not write: printing can panic.
+fn write_token(path: &Path, token: &str, owner: Option<(u32, u32)>) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4().simple()));
@@ -64,12 +75,7 @@ pub fn write_token_for(path: &Path, token: &str, owner: Option<(u32, u32)>) -> b
         })
         .and_then(|_| std::fs::rename(&tmp, path));
     let _ = std::fs::remove_file(&tmp);
-    if let Err(e) = &written {
-        crate::util::log(&format!(
-            "Tico runner: could not write a kept process's token file ({e})"
-        ));
-    }
-    written.is_ok()
+    written
 }
 
 /// A kept process's token file, `<folder>/lease-token`, which it reads HUB_TOKEN from (`hub_token`): lent each attempt's
@@ -127,10 +133,17 @@ impl LeaseToken {
 }
 
 impl Drop for LeaseToken {
-    /// A file that still holds a token is revoked; one already blank, or gone with its folder, is left as it is.
+    /// A file that may still hold a token is blanked, else removed, without a word: a drop during a panic must not
+    /// panic again by printing. Only one known to be blank, or gone with its folder, is left as it is.
     fn drop(&mut self) {
-        if std::fs::metadata(&self.path).is_ok_and(|m| m.is_file() && m.len() > 0) {
-            self.revoke();
+        match std::fs::metadata(&self.path) {
+            Ok(m) if m.len() == 0 => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            _ => {
+                if write_token(&self.path, "", self.owner).is_err() {
+                    let _ = std::fs::remove_file(&self.path);
+                }
+            }
         }
     }
 }
@@ -187,6 +200,30 @@ mod tests {
             lease.path().to_path_buf()
         };
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Dropped with a token it cannot blank (written for an owner this runner may not give files to), the file goes.
+    #[test]
+    fn a_dropped_lease_that_cannot_be_blanked_is_removed() {
+        let dir = folder("drop-stuck");
+        let path = dir.join("lease-token");
+        std::fs::write(&path, "attempt-token").unwrap();
+        drop(LeaseToken::new(
+            dir.clone(),
+            Some((0, 0)),
+            Duration::from_secs(5),
+        ));
+        // SAFETY: geteuid only reads this process's user.
+        if unsafe { libc::geteuid() } == 0 {
+            // Root may give the file to root, so it is blanked instead.
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
+        } else {
+            assert!(
+                !path.exists(),
+                "the token file goes when it cannot be blanked"
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
