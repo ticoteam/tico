@@ -1752,9 +1752,11 @@ class DocsAsk(Contract):
 
 class AssistantConfirm(Contract):
     """A person's Confirm on a card. `drop`: the indexes of a page card's rows they took off (backend/page_chat_cards.py);
-    the rest run."""
+    the rest run. `shown`: what the client put on the card beyond its summary and fields; `inbox_rules` is every line of
+    an Inbox Rules card, which only a client that shows them may confirm."""
 
     drop: list[Annotated[int, Field(ge=0, le=99)]] = Field(default_factory=list, max_length=100)
+    shown: list[Literal["inbox_rules"]] = Field(default_factory=list, max_length=1)
 
 
 class AssistantWithdraw(Contract):

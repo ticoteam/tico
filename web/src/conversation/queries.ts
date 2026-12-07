@@ -198,6 +198,9 @@ export interface Proposal {
   id: string;
   summary: string;
   description?: string;
+  method?: string;
+  path?: string;
+  body?: Record<string, unknown>;
   status: 'pending' | 'running' | 'done' | 'failed' | 'canceled' | 'expired' | 'outcome_unknown' | 'invalidated' | 'withdrawn';
   by_name?: string;
   result?: ProposalResult | null;
@@ -210,8 +213,15 @@ export const proposalQuery = (aid: string) =>
     queryFn: async ({ signal }) => (await api.get<{ action: Proposal }>(`/api/v2/assistant/actions/${enc(aid)}`, { signal })).action,
   });
 
+/* This client's card shows each line of an Inbox Rules card (`proposalSteps` in Message.tsx); the server refuses a
+   confirm of one from a client that does not say so. */
+const SHOWN = { shown: ['inbox_rules'] };
+
 export async function decideProposal(aid: string, yes: boolean): Promise<Proposal> {
-  const { action } = await api.post<{ action: Proposal }>(`/api/v2/assistant/actions/${enc(aid)}/${yes ? 'confirm' : 'cancel'}`, {});
+  const { action } = await api.post<{ action: Proposal }>(
+    `/api/v2/assistant/actions/${enc(aid)}/${yes ? 'confirm' : 'cancel'}`,
+    yes ? SHOWN : {},
+  );
   queryClient.setQueryData(proposalKey(aid), action);
   return action;
 }

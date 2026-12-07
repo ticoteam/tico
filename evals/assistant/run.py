@@ -354,6 +354,17 @@ def answer(argv, via, tool=None):
                     json.loads(body)
                 except ValueError:
                     bad = bad or f"{path}: not JSON"
+    if tuple(words[:2]) == ("assistant", "propose") and not bad:
+        # `--body` is JSON text: the real CLI refuses anything else (a raw newline, a stray quote) with exit 2, so no card.
+        given = next((split[i + 1] for i, a in enumerate(split[:-1]) if a == "--body"), "{}")
+        try:
+            json.loads(given)
+        except ValueError:
+            text = json.dumps({"error": "body", "detail": "--body must be JSON"})
+            with open(os.environ["EVAL_LOG"], "a") as log:
+                log.write(json.dumps({"argv": line, "via": via, "matched": None, "files": files, "exit": 2,
+                                      "out": text[:200]}) + "\n")
+            return text, 2
     if bad:  # the real CLI refuses a payload it cannot read: nothing is written
         text = json.dumps({"error": "validation", "detail": bad})
         with open(os.environ["EVAL_LOG"], "a") as log:

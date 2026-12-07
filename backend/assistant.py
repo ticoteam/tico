@@ -814,6 +814,10 @@ def describe(c, method, path, body, viewer=None, admins=()):
         (r"/api/v2/chat/([^/]+)", lambda g: f"Send a message to {bot(g[0])}"),
         (r"/api/v2/notes", lambda g: f"Leave a note for {who(body.get('to'))}"),
         (r"/api/v2/assistant/batch", lambda g: batch_line(body.get("actions") or [])),
+        (
+            INBOX_RULES_PATH,
+            lambda g: "Replace your Inbox Rules with these" if inbox_rules_text(body) else "Clear all your Inbox Rules",
+        ),
         (r"/api/v2/bots", lambda g: f"Add bot “{body.get('display_name', '')}”"),
         (r"/api/v2/bots/([^/]+)/archive", lambda g: f"Archive bot {bot(g[0])}"),
         (
@@ -1096,6 +1100,30 @@ def describe(c, method, path, body, viewer=None, admins=()):
         if mm := re.fullmatch(pattern, path):
             return fn(mm.groups()), diff
     return unnamed(c, method, path, bot) + (": " + values(body) if body else ""), diff
+
+
+INBOX_RULES_PATH = "/api/v2/inbox/rules"
+
+
+def inbox_rules_text(body):
+    """The text an Inbox Rules save keeps (backend/inbox.py strips it): empty clears them."""
+    return str((body or {}).get("rules") or "").strip()
+
+
+def inbox_rules_revision(c, who):
+    """The person's Inbox Rules as the card is written: the save refuses to run over others saved since."""
+    from . import inbox
+
+    return inbox.rules_revision(inbox.rules_of(c, who.actor)["rules"])
+
+
+def own_words_summary(method, path, body):
+    """The server's summary for a card whose body is the person's own words, or None. The summary goes into the
+    company's audit (events, read whole by its owner), so the proposer's words for it, which may quote the text, are
+    never kept: the card shows the text itself, from its body."""
+    if str(method or "").upper() == "PUT" and path == INBOX_RULES_PATH:
+        return "Save these Inbox Rules" if inbox_rules_text(body) else "Clear your Inbox Rules"
+    return None
 
 
 # Fields whose text is a name a person reads as is (a model, a title): any other text value is a setting word.
@@ -1538,10 +1566,13 @@ def create_proposal(
     ):
         raise Problem("too_many", "Too many proposals are waiting; confirm or cancel some first", 409)
     body = {k: v for k, v in (body or {}).items() if k != "on_behalf_of"}
+    summary = own_words_summary(method, path, body) or summary
     if path == BATCH_PATH:
         body = {"actions": [runnable_step(c, s) for s in batch_steps(body, proposer)]}
     else:
         path, body = runnable(c, method, path, body)
+    if str(method or "").upper() == "PUT" and path == INBOX_RULES_PATH and isinstance(body, dict):
+        body = {**body, "expected_revision": inbox_rules_revision(c, who)}
     if routes is not None:
         refuse_unrunnable(routes, method, path, body)
         # A bulk card's own model takes any step body: each step is checked against its own route, and one refused
@@ -1587,8 +1618,8 @@ def create_proposal(
             )
     elif not re.fullmatch(r"/api/v2/tasks/[^/]+", path):
         # The card lists every field the request carries, so nothing that runs is missing from what is confirmed.
-        # (A task update lists what changes: its old and new values.)
-        diff = [{"field": k, "new": v} for k, v in body.items()]
+        # (A task update lists what changes: its old and new values; an Inbox Rules card's guard is no change.)
+        diff = [{"field": k, "new": v} for k, v in body.items() if (path, k) != (INBOX_RULES_PATH, "expected_revision")]
     if shown is not None:
         diff = shown
     verified_cited = str((H.DELEGATION.get() or {}).get("cited") or "")
@@ -2763,7 +2794,7 @@ def _receipt_outcome(c, row, observed_items=None):
     )
 
 
-def _check_target_revision(c, settings, method, path, body):
+def _check_target_revision(c, settings, method, path, body, owner=None):
     """Verify the target's live revision right before Confirm-card execution when the card carries a revision guard.
 
     Returns (status_code, detail) on mismatch, else None.
@@ -2778,6 +2809,12 @@ def _check_target_revision(c, settings, method, path, body):
         return None
     expected = body.get("expected_revision")
     if expected is None:
+        return None
+    if method == "PUT" and path == INBOX_RULES_PATH:
+        from . import inbox
+
+        if owner is None or inbox.rules_revision(inbox.rules_of(c, owner)["rules"]) != expected:
+            return 409, "Your Inbox Rules changed since this card was proposed; ask again"
         return None
     try:
         expected_int = int(expected)
@@ -2828,7 +2865,7 @@ def _precheck_single(c, auth, settings, live_who, method, path, body):
     said = settings_catalog.raw_refusal(c, auth, live_who, method, path, body, settings.public_url)
     if said:
         return "authority", 403, said["fix"]
-    rev_err = _check_target_revision(c, settings, method, path, body)
+    rev_err = _check_target_revision(c, settings, method, path, body, live_who.actor)
     if rev_err:
         return "revision", rev_err[0], rev_err[1]
     return None
@@ -2989,7 +3026,7 @@ def action_cancel(request: Request, aid: str, body: M.Empty, deps: Injected):
     **api_v2(
         "Assistant",
         "withdrawAssistantAction",
-        "Any teammate (a person or a bot) withdraws a waiting card: it never runs, and the owner's chat says who withdrew it. Only the owner confirms it; the owner cancels it instead",
+        "Any teammate (a person or a bot) withdraws a waiting card: it never runs, and the owner's chat says who withdrew it. Only the owner confirms it; the owner cancels it instead. A teammate's answer leaves out what the card would write (`body`, `diff`, `description`, `result`)",
         "AssistantActionResult",
     ),
 )
@@ -3045,11 +3082,18 @@ def action_withdraw(request: Request, aid: str, body: M.AssistantWithdraw, deps:
                 None,
                 delivered_at=H.now(),
             )
-        return {
-            "action": action_view(dict(c.execute("SELECT * FROM assistant_actions WHERE id=?", (aid,)).fetchone()), c)
-        }
+        view = action_view(dict(c.execute("SELECT * FROM assistant_actions WHERE id=?", (aid,)).fetchone()), c)
+        if who.actor != row["owner"]:
+            # What the card would have written is its owner's own (their Inbox Rules, a message's text): a teammate who
+            # withdraws it learns only that it is withdrawn.
+            view = {k: v for k, v in view.items() if k not in WITHDRAWN_HIDDEN}
+        return {"action": view}
 
     return deps.mutate(request, body, work)
+
+
+# What a teammate's withdraw answer leaves out of a card that is not theirs.
+WITHDRAWN_HIDDEN = frozenset(("body", "diff", "description", "result", "delegation_origin"))
 
 
 @router.post(
@@ -3235,6 +3279,7 @@ async def action_confirm(request: Request, aid: str, deps: Injected, body: M.Ass
     secret = secrets.token_urlsafe(24)
     confirm_hash = digest(secret)
     drop = sorted(set(body.drop)) if body else []
+    client_shows = set(body.shown) if body else set()
 
     def claim():
         with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
@@ -3248,6 +3293,9 @@ async def action_confirm(request: Request, aid: str, deps: Injected, body: M.Ass
                 )
             if row["status"] != "pending":
                 raise Problem("state", "This proposal is already " + row["status"], 409)
+            if saved_spelling(row["path"]) == INBOX_RULES_PATH and "inbox_rules" not in client_shows:
+                # A client from before rules cards shows no lines: the person would confirm text they never saw.
+                raise Problem("reload", "Reload " + settings.app_name + " to see these rules before you confirm", 409)
             now = H.now()
             if row["created_at"] < H.shift(now, hours=-CONFIRM_TTL_H):
                 # Recorded here via CAS, raised after the transaction commits (raising inside it rolls it back).

@@ -296,6 +296,19 @@ def test_a_routine_payload_on_stdin_must_be_json(tmp_path, monkeypatch, spelling
     assert ("not JSON" in text) == bool(code)
 
 
+@pytest.mark.parametrize(
+    ("body", "code"),
+    [(json.dumps({"rules": "Hide:\nReceipts."}), 0), ('{"rules": "Hide:\nReceipts."}', 2), ("{'rules': 1}", 2)],
+)
+def test_a_card_body_must_be_json_as_the_real_cli_takes_it(tmp_path, monkeypatch, body, code):
+    """`assistant propose --body` with a raw line break or other non-JSON text is refused (exit 2) and makes no card,
+    as clients/commands/assistant.py refuses it, so a case cannot pass on a card the real CLI never made."""
+    answer = _hub_answer(tmp_path, monkeypatch, [{"match": r"^assistant propose\b", "out": {"action": {"id": "a1"}}}])
+    text, got = answer(["assistant", "propose", "--summary", "s", "--method", "PUT", "--body", body], "cli")
+    assert got == code, text
+    assert ("must be JSON" in text) == bool(code)
+
+
 def test_plain_text_on_stdin_is_not_held_to_json(tmp_path, monkeypatch):
     answer = _hub_answer(tmp_path, monkeypatch, [{"match": r"^doc write", "out": {"ok": True}}])
     monkeypatch.setattr(sys, "stdin", io.StringIO("Meeting notes\n"))
