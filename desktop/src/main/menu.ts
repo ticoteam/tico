@@ -1,10 +1,80 @@
 // The app menu and the Dock menu. Cmd 1 to 9 switch companies here, in the main process, so they work wherever focus
 // is (platforms.md 4.4). The page's own shortcuts live in web/; nothing here takes a key the page uses.
-import { app, BrowserWindow, Menu, shell as electronShell, type MenuItemConstructorOptions } from 'electron';
+import { app, type BaseWindow, BrowserWindow, dialog, Menu, shell as electronShell, type MenuItemConstructorOptions } from 'electron';
 import { hostOf } from './address';
 import { logPath } from './log';
 import type { Shell } from './shell';
 import type { Updater } from './updater';
+
+const vPrefix = (v: string) => (/^\d/.test(v) ? `v${v}` : v);
+
+function updateMenuLabel(updater: Updater): string {
+  const s = updater.state;
+  if (s?.state === 'ready' && s.version) return `Restart to update to ${vPrefix(s.version)}…`;
+  if (s?.state === 'downloading' && s.version) return `Downloading ${vPrefix(s.version)}…`;
+  return 'Check for updates…';
+}
+
+async function promptForUpdateState(win: BaseWindow, updater: Updater): Promise<void> {
+  const installed = vPrefix(updater.currentVersion);
+  const s = updater.state;
+  if (s.state === 'ready') {
+    const target = s.version ? vPrefix(s.version) : 'the new version';
+    if (updater.isCallLive) {
+      await dialog.showMessageBox(win, {
+        type: 'info',
+        message: `Tico ${target} is ready to install`,
+        detail: `You are running ${installed}. Finish your live call, then restart Tico to apply the update.`,
+        buttons: ['OK'],
+      });
+      return;
+    }
+    const { response } = await dialog.showMessageBox(win, {
+      type: 'info',
+      message: `Tico ${target} is ready to install`,
+      detail: `You are running ${installed}. Restart Tico now to apply the update.`,
+      buttons: ['Restart now', 'Later'],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    if (response === 0) updater.restart();
+    return;
+  }
+  if (s.state === 'downloading') {
+    const target = s.version ? vPrefix(s.version) : 'an update';
+    await dialog.showMessageBox(win, {
+      type: 'info',
+      message: `Downloading Tico ${target}…`,
+      detail: `You are running ${installed}. Tico will let you restart as soon as the download finishes.`,
+      buttons: ['OK'],
+    });
+    return;
+  }
+  if (s.state === 'error') {
+    const reason = updater.lastError ? `${updater.lastError}\n\n` : '';
+    await dialog.showMessageBox(win, {
+      type: 'warning',
+      message: "Couldn't check for updates",
+      detail: `${reason}You are running ${installed}.`,
+      buttons: ['OK'],
+    });
+    return;
+  }
+  const serverNote = updater.cap ? ` for your servers (${vPrefix(updater.cap)})` : '';
+  await dialog.showMessageBox(win, {
+    type: 'info',
+    message: "You're up to date",
+    detail: `Tico ${installed} is the latest version available${serverNote}.`,
+    buttons: ['OK'],
+  });
+}
+
+async function handleUpdateMenuClick(shell: Shell, updater: Updater): Promise<void> {
+  if (updater.state.state === 'none' || updater.state.state === 'error') {
+    await updater.waitForCheck();
+  }
+  await promptForUpdateState(shell.win, updater);
+}
 
 export function buildMenus(shell: Shell, updater: Updater): void {
   const mac = process.platform === 'darwin';
@@ -34,7 +104,9 @@ export function buildMenus(shell: Shell, updater: Updater): void {
   }));
   const active = shell.companies.find((c) => c.id === shell.activeId);
   // Only a build with an update feed offers to check (updater.ts).
-  const updates: MenuItemConstructorOptions[] = updater.enabled ? [{ label: 'Check for updates…', click: () => void updater.check() }] : [];
+  const updates: MenuItemConstructorOptions[] = updater.enabled
+    ? [{ label: updateMenuLabel(updater), click: () => void handleUpdateMenuClick(shell, updater) }]
+    : [];
 
   const template: MenuItemConstructorOptions[] = [
     ...(mac

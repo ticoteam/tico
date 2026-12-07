@@ -70,7 +70,10 @@ function start(): void {
   const updater = new Updater(
     feed && !process.env.TICO_NO_UPDATES,
     () => shell?.callLive ?? false,
-    () => log('info', `update ${updater.state.state} ${updater.state.version ?? ''}`),
+    () => {
+      log('info', `update ${updater.state.state} ${updater.state.version ?? ''}`);
+      if (shell) buildMenus(shell, updater);
+    },
     () => shell?.setQuitting(),
     {
       installedVersion: version,
