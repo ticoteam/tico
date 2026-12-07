@@ -137,10 +137,10 @@ export default defineConfig(({ command }) => ({
   },
   test: {
     pool: 'threads',
-    /* Two, on CI and here alike. CI splits the suite across six four-core runners, and a third or fourth worker there
-       starves the transform and garbage collection the tests wait on, so findBy and test timeouts fire under load; on
-       a shared computer two leaves room for everything else. */
-    maxWorkers: 2,
+    /* One worker per process: CI already splits the suite across six runners (~44 files each), and under pool: 'threads'
+       even two workers contend on the single main Vite/Babel transform server and shared V8 GC, stalling lazy-route
+       findBy* reads past setup.ts's 4s timeout (observed in money.test.tsx on run 47729330269). */
+    maxWorkers: 1,
     projects: [
       { extends: true, test: { name: 'dom', environment: 'jsdom', include: ['src/**/*.test.tsx', ...domTs], setupFiles: ['./src/test/setup.ts'] } },
       { extends: true, test: { name: 'node', environment: 'node', include: ['src/**/*.test.ts'], exclude: [...configDefaults.exclude, ...domTs] } },
