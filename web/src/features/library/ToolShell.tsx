@@ -33,6 +33,7 @@ export const KIND: Record<string, string> = {
   webhook: 'Outgoing webhook',
   declared: 'Key',
   key: 'Key',
+  named: 'Named in setup',
 };
 
 /** A tool's address, keeping the list's filter. */

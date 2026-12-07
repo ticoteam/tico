@@ -13,6 +13,7 @@ import {
   needsSetup,
   replaceGithubKey,
   saveKey,
+  saveTools,
 } from './queries';
 
 const isOwner = () => queryClient.getQueryData(meQuery.queryKey)?.role === 'owner';
@@ -71,6 +72,24 @@ export const pasteKey = defineAction({
   tico: false,
   input: z.strictObject({ kind: z.enum(['anthropic_key', 'openai_key'] as const), secret: z.string().check(z.minLength(1), z.maxLength(20000)) }),
   run: (_ctx, { kind, secret }) => saveKey(kind, secret.trim()),
+  target: () => TICO_SHEET,
+});
+
+/* The tools the owner uses, by name only: Tools lists them as not connected until someone connects one. The server
+   refuses a name that looks like a key (422 `looks_like_key`), so the card can say so. */
+export const tools = defineAction({
+  id: 'setup.tools',
+  title: 'Name the tools you use',
+  kind: 'change',
+  tico: false,
+  input: z.strictObject({
+    named: z.array(z.strictObject({ id: z.string().check(z.maxLength(40)), name: z.string().check(z.minLength(1), z.maxLength(40)), row: z.enum(['chat', 'tasks', 'crm', 'also', 'other'] as const) })).check(z.maxLength(12)),
+    skip: z.boolean(),
+  }),
+  can: () => isOwner(),
+  run: async (_ctx, { named, skip }) => {
+    await saveTools(named, skip);
+  },
   target: () => TICO_SHEET,
 });
 

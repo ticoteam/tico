@@ -85,7 +85,7 @@ from . import tool_settings
 from . import access_requests
 from . import tool_templates
 from . import default_read
-from . import reconnect_tasks
+from . import reconnect_tasks, setup_tools
 from . import issue_sync
 from . import tool_access as TA
 from .credentials import (
@@ -1193,6 +1193,7 @@ def check_tool(store, vault, tool_id):
     reads Key rejected now gets its Reconnect task, and one that reads Working ends it (backend/reconnect_tasks.py)."""
     rows = _check_tool(store, vault, tool_id)
     reconnect_tasks.checked(store, tool_id)
+    setup_tools.checked(store, tool_id)  # a Connect task from setup ends once its tool's check passes
     return rows
 
 
@@ -2380,6 +2381,7 @@ def index_rows(c, who, auth, settings, admins, access=False):
     rows += _mailbox_rows(c, who, view)
     rows += _connection_rows(view)
     rows += _declared_rows(c, who, view, covered, envs)
+    rows += setup_tools.index_rows(c, who)  # "Named in setup": tools the owner named, not connected yet
     for row in rows:
         if "vendor" not in row:
             row["vendor"] = (

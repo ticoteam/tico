@@ -60,6 +60,7 @@ SCHEMAS['ToolIndexRow'] = obj(
                 'webhook',
                 'declared',
                 'website',
+                'named',
             ]
         },
         'name': 's',

@@ -69,6 +69,8 @@ export interface Entry {
   lock: boolean;
   inUse: boolean;
   problem: string | null;
+  /** A state shown beside it that is not a problem, such as a tool named in setup reading Not connected. */
+  state?: string | null;
   /** An Everyone tool the reader holds nothing on: they may ask for an agent's access to it. */
   requestable?: boolean;
   /** Its vendor, which its registry guide is filed under. */
@@ -84,17 +86,20 @@ const toolEntry = (r: ToolIndexRow): Entry => ({
   name: r.name,
   kind: r.kind,
   lock: held(r),
-  inUse: r.who_total > 0,
+  // A tool named in setup is a name only: nobody uses it until it is connected.
+  inUse: r.kind !== 'named' && r.who_total > 0,
   problem: bad(r),
+  state: r.kind === 'named' ? r.status.text : null,
   requestable: !!r.requestable,
   vendor: r.vendor,
 });
 
 /** One row a vendor: two or more of a vendor's tools are one row that opens its page (`vendor:<id>`); a lone one stays
-    itself. Only the rows given are grouped, so a row the reader may not see never joins one. */
+    itself. Only the rows given are grouped, so a row the reader may not see never joins one. A tool named in setup is
+    never grouped: Google Calendar and Google Drive are two picks, each with its own Connect. */
 export function byVendor(rows: ToolIndexRow[]): Entry[] {
   const of = new Map<string, ToolIndexRow[]>();
-  for (const r of rows) if (r.vendor) of.set(r.vendor, [...(of.get(r.vendor) ?? []), r]);
+  for (const r of rows) if (r.vendor && r.kind !== 'named') of.set(r.vendor, [...(of.get(r.vendor) ?? []), r]);
   const out: Entry[] = [];
   for (const [vendor, list] of of) {
     if (list.length < 2) continue;
@@ -110,19 +115,19 @@ export function byVendor(rows: ToolIndexRow[]): Entry[] {
       vendor,
     });
   }
-  return [...out, ...rows.filter((r) => !r.vendor || (of.get(r.vendor)?.length ?? 0) < 2).map(toolEntry)];
+  return [...out, ...rows.filter((r) => !r.vendor || r.kind === 'named' || (of.get(r.vendor)?.length ?? 0) < 2).map(toolEntry)];
 }
 /** A stored key no tool holds: its own row, a Key, in use while it is given to someone. */
 const keyEntry = (k: StoredKey): Entry => ({ id: `key:${k.id}`, name: k.name, kind: 'key', lock: k.stored, inUse: k.grants.length > 0, problem: k.stored ? null : 'No value' });
 /** The registry onto the list, by vendor: a vendor's row (its one connection, or its group) gets its summary, category
     and users and opens its page (`vendor:<id>`: its guide, each connection a click on). An Everyone tool the reader
     holds nothing on still opens Request access. Of `extra`, a vendor no row the reader sees belongs to, and a tool
-    built here, is a row of its own. */
+    built here, is a row of its own. A tool named in setup keeps its own page, where Connect is. */
 export function withGuides(entries: Entry[], guides: readonly ToolGuideRow[], extra: readonly ToolGuideRow[] = []): Entry[] {
   const of = new Map(guides.filter((g) => g.origin !== 'built').map((g) => [g.slug, g]));
   const met = new Set<string>();
   const out = entries.map((e) => {
-    const g = e.vendor ? of.get(e.vendor) : undefined;
+    const g = e.vendor && e.kind !== 'named' ? of.get(e.vendor) : undefined;
     if (!g) return e;
     met.add(g.slug);
     return { ...e, id: e.requestable ? e.id : `vendor:${g.slug}`, summary: g.summary, category: g.category, uses: g.used_by, origin: g.origin };
@@ -241,6 +246,8 @@ export function ToolsPage({ search }: { search: ToolsSearch }) {
             </span>
             {e.problem ? (
               <Pill>{e.problem}</Pill>
+            ) : e.state ? (
+              <span className="row-ctx">{e.state}</span>
             ) : e.uses ? (
               <span className="row-fig" title={`Used by ${e.uses}`}>
                 {e.uses}
@@ -330,8 +337,12 @@ export function ToolsPage({ search }: { search: ToolsSearch }) {
               shown.filter((e) => e.inUse && !e.requestable),
             )}
             {group(
+              'Named in setup',
+              shown.filter((e) => e.kind === 'named' && !e.inUse && !e.requestable),
+            )}
+            {group(
               'Unassigned',
-              shown.filter((e) => !e.inUse && !e.requestable),
+              shown.filter((e) => e.kind !== 'named' && !e.inUse && !e.requestable),
             )}
             {group(
               'Everyone',
@@ -417,6 +428,7 @@ function Tool({ id, row, problem }: { id: string; row: ToolIndexRow | undefined;
   if (kind === 'address') return key ? <AddressOne id={key} /> : <CompanyAddress row={row} />;
   if (kind === 'messages') return <MessagesView />;
   if (kind === 'webhook' && key) return <WebhookView id={key} row={row} />;
+  if (kind === 'named' && row) return <NamedView row={row} />;
   return <PlainView row={row} kind={kind} problem={problem} />;
 }
 
@@ -887,6 +899,39 @@ function WebsiteView({ id, row }: { id: string; row: ToolIndexRow | undefined })
           onClose={() => setDialog(null)}
         />
       )}
+    </ToolPage>
+  );
+}
+
+/* ---------------------------------------------------------------- a tool named in setup */
+
+/** A tool the owner named in setup: its name, not connected, and Connect, which opens Add tool on its service. */
+function NamedView({ row }: { row: ToolIndexRow }) {
+  const [finding, setFinding] = useState(false);
+  const [adding, setAdding] = useState<Adding | null>(null);
+  return (
+    <ToolPage
+      name={row.name}
+      kind={row.kind}
+      row={row}
+      target={`tool:${row.id}`}
+      fill={
+        <Button variant="primary" onClick={() => setFinding(true)}>
+          Connect
+        </Button>
+      }
+    >
+      {finding && (
+        <ConnectDialog
+          vendor={row.service}
+          onClose={() => setFinding(false)}
+          onKind={(k) => {
+            setFinding(false);
+            setAdding(k);
+          }}
+        />
+      )}
+      {adding && <AddDialog adding={adding} onClose={() => setAdding(null)} />}
     </ToolPage>
   );
 }
