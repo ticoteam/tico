@@ -230,7 +230,7 @@ describe('Alignment', () => {
   });
 
   it('closing the iPhone keyboard with a drag saves nothing and keeps the draft, new goal or edited title', async () => {
-    show();
+    await show();
     const dev = await waitFor(() => row('Dev'));
     fireEvent.click(within(dev).getByRole('button', { name: '+ Add goal' }));
     const box = within(dev).getByRole<HTMLInputElement>('textbox', { name: 'New goal' });
@@ -252,7 +252,7 @@ describe('Alignment', () => {
   });
 
   it('a new goal the iPhone keyboard’s drag left unsaved is saved when the page is left, not lost', async () => {
-    show();
+    await show();
     const dev = await waitFor(() => row('Dev'));
     fireEvent.click(within(dev).getByRole('button', { name: '+ Add goal' }));
     fireEvent.change(within(dev).getByRole('textbox', { name: 'New goal' }), { target: { value: 'Fix the oven' } });
