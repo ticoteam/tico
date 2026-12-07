@@ -7,9 +7,7 @@ No Workspace admin, no service account, no domain-wide delegation, and nobody co
 Google is never called: `post_token` is replaced.
 """
 
-import importlib
 import json
-import sqlite3
 import time
 
 import pytest
@@ -432,72 +430,6 @@ def test_the_computer_no_longer_finishes_sign_ins(app):
     machine = runner(app)
     r = app.post("/api/v2/connectors/mail/google/gc_x/exchange", json={}, headers=headers(machine["token"]))
     assert r.status_code == 405, r.text
-
-
-def test_the_migration_ends_computer_held_grants_with_one_reconnect_and_drops_the_handoff():
-    migration = importlib.import_module("backend.migrations.20261116145802_google_grants_on_server")
-    conn = sqlite3.connect(":memory:")
-    migration.up(conn)  # a new file has no table yet: the module's CREATE makes the new shape
-    conn.execute("CREATE TABLE google_mail_holders(runner_id TEXT PRIMARY KEY, holds INTEGER NOT NULL, seen_at REAL)")
-    conn.execute(
-        "CREATE TABLE google_connects(person_id TEXT PRIMARY KEY, mailbox TEXT NOT NULL, status TEXT NOT NULL, "
-        "oauth_state TEXT, verifier TEXT, code TEXT, kind TEXT, message TEXT, hint TEXT, can TEXT, runner_id TEXT, "
-        "holder TEXT, client_id TEXT, started_at REAL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, "
-        "operation_id TEXT, answered TEXT, pending_hash TEXT, grant_hash TEXT, pending_scopes TEXT, grant_scopes TEXT)"
-    )
-    rows = [
-        ("cara", "connected", "h1"),  # a computer holds her grant
-        ("ben", "failed", "h2"),  # a failed reconnect, the earlier grant on a computer
-        ("dan", "disconnecting", "h3"),  # a disconnect queued for its computer
-        ("eve", "ready", None),  # a code waiting for a computer
-        ("fay", "signing_in", None),  # still at Google: finishes on the server now
-        ("gus", "failed", None),
-    ]
-    for person, status, grant in rows:
-        conn.execute(
-            "INSERT INTO google_connects(person_id,mailbox,status,grant_hash,holder,grant_scopes,client_id,created_at,"
-            "updated_at) VALUES(?,?,?,?,?,?,?,'t','t')",
-            (person, person + "@acme.example", status, grant, "r1" if grant else None, "[]" if grant else None, "x"),
-        )
-    migration.up(conn)
-    found = {r[0]: (r[1], r[2]) for r in conn.execute("SELECT person_id,status,kind FROM google_connects")}
-    assert found == {
-        "cara": ("disconnected", "reconnect"),
-        "ben": ("disconnected", "reconnect"),
-        "dan": ("disconnected", None),
-        "eve": ("failed", "expired"),
-        "fay": ("signing_in", None),
-        "gus": ("failed", None),
-    }
-    columns = {r[1] for r in conn.execute("PRAGMA table_info(google_connects)")}
-    assert {"grant_sealed", "grant_operation_id"} <= columns
-    assert not columns & set(migration.GONE)
-    assert conn.execute("SELECT count(*) FROM sqlite_master WHERE name='google_mail_holders'").fetchone()[0] == 0
-    assert conn.execute("SELECT count(*) FROM google_connects WHERE grant_scopes IS NOT NULL").fetchone()[0] == 0
-    migration.up(conn)  # a second run changes nothing
-
-
-def test_the_migration_also_upgrades_a_file_from_before_the_module_added_its_own_columns():
-    migration = importlib.import_module("backend.migrations.20261116145802_google_grants_on_server")
-    conn = sqlite3.connect(":memory:")
-    conn.execute(  # an early file (after the renames): no scopes or operation columns, which the module once added itself
-        "CREATE TABLE google_connects(person_id TEXT PRIMARY KEY, mailbox TEXT NOT NULL, status TEXT NOT NULL, "
-        "oauth_state TEXT, verifier TEXT, code TEXT, kind TEXT, message TEXT, hint TEXT, can TEXT, runner_id TEXT, "
-        "holder TEXT, started_at REAL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, pending_hash TEXT, "
-        "grant_hash TEXT)"
-    )
-    conn.execute(
-        "INSERT INTO google_connects(person_id,mailbox,status,grant_hash,created_at,updated_at) "
-        "VALUES('cara','cara@acme.example','connected','h1','t','t')"
-    )
-    migration.up(conn)
-    assert conn.execute("SELECT status,kind,grant_sealed FROM google_connects").fetchone() == (
-        "disconnected",
-        "reconnect",
-        None,
-    )
-    columns = {r[1] for r in conn.execute("PRAGMA table_info(google_connects)")}
-    assert columns == {name for name, _ in migration.SHAPE}
 
 
 def test_a_connection_the_migration_ended_asks_once_to_connect_again(app):

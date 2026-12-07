@@ -1,5 +1,4 @@
 from datetime import datetime, timedelta, timezone
-from importlib import import_module
 
 import pytest
 
@@ -16,8 +15,6 @@ from backend.tests.helpers.claude_login import full
 from backend.tests.helpers.credentials import setup
 from backend.tests.helpers.model_subscriptions import TOKEN, add, codex_file, company, machine, on
 
-MIGRATION = import_module("backend.migrations.20261122220441_agent_subscriptions")
-
 
 def bot_id(c, slug):
     return H.resolve_bot(c, slug)["id"]
@@ -29,108 +26,6 @@ def secret(c, cid, env, actor):
         "VALUES(?,?,'api_key',?,X'FF',?,?,?,?)",
         (cid, cid, env, H.now(), H.now(), actor, actor),
     )
-
-
-def test_migration_copies_pools_exact_choices_and_effective_grants_for_placed_agents(api):
-    setup(api)
-    on(api, "ops", "claude", "claude-sonnet-5-5")
-    box = machine(api, signed_in=True)
-    assign(api, box, "cpo")
-    assign(api, box, "doc-updater")
-    report(api, box, ["ops"])
-    post(api, "chat/ops", {"text": "Work already leased at cutover."})
-    live = claim(api, box, "ops")
-    signed_out = machine(api, bot="finance", label="Signed out")
-    plan = add(api)["id"]
-    old_key = add(api, "openai_key", "sk-acme-fake-test-key-123456")["id"]
-    exact = add(api, "codex_login", codex_file(), name="Exact plan")["id"]
-    orphan = add(api, "openai_key", "sk-acme-orphan-test-key-123456")["id"]
-    lost = add(api, name="Former member's plan")["id"]
-    with api.app.state.store.transaction() as c:
-        c.execute("DROP TABLE agent_subscriptions")
-        c.execute("DROP INDEX model_subscriptions_pool")
-        had_parent = "parent_id" in {r[1] for r in c.execute("PRAGMA table_info(credential_grants)")}
-        if not had_parent:
-            c.execute("ALTER TABLE credential_grants ADD COLUMN parent_id TEXT")
-        bot, coworker, out, ownerless, unplaced = (
-            bot_id(c, slug) for slug in ("ops", "cpo", "finance", "doc-updater", "product-design")
-        )
-        c.execute("UPDATE bot_config SET owner_id='' WHERE bot=?", (ownerless,))
-        # A kept vault key follows the computer, with a per-agent grant taking precedence.
-        secret(c, "box-key", "OPENAI_API_KEY", "human:ana")
-        c.execute("UPDATE model_subscriptions SET credential_id=?,owner_id='' WHERE id=?", ("box-key", old_key))
-        # A key saved for Cursor, retired since.
-        c.execute(
-            "UPDATE model_subscriptions SET kind='cursor_key',added_by='bot:ops',owner_id='' WHERE id=?", (orphan,)
-        )
-        MS._set(c, box["runner_id"], "claude", "", "human:ana", "human:ana")
-        MS._set(c, box["runner_id"], "codex", old_key, "human:ana")
-        MS._set(c, signed_out["runner_id"], "claude", plan, "human:ana")
-        MS._set(c, signed_out["runner_id"], "codex", exact, "human:ana")
-        MS._set(c, box["runner_id"], "cursor", orphan, "human:ana")
-        c.execute("UPDATE model_subscriptions SET owner_id='human:gone' WHERE id=?", (lost,))
-        MS._set(c, signed_out["runner_id"], "claude", lost, "human:ana")
-        # This local logout must not clear a different saved plan.
-        MS._set(c, box["runner_id"], "claude", plan, "human:ana", "human:ana")
-        c.execute("UPDATE model_subscriptions SET owner_id='' WHERE id=?", (plan,))
-        c.execute(
-            "INSERT INTO model_login_cleared(runner_id,runtime,cleared_at,cleared_by) VALUES(?,'claude',?,'human:ana')",
-            (signed_out["runner_id"], H.now()),
-        )
-        secret(c, "agent-key", "OPENAI_API_KEY", "human:ben")
-        secret(c, "revoked-key", "OPENAI_API_KEY", "human:ana")
-        secret(c, "a-shadowed-key", "OPENAI_API_KEY", "human:ana")
-        secret(c, "oauth-plan", "CLAUDE_CODE_OAUTH_TOKEN", "human:ben")
-        secret(c, "lost-oauth", "CLAUDE_CODE_OAUTH_TOKEN", "human:gone")
-        for name, subject, revoked in (
-            ("agent-key", bot, None),
-            ("revoked-key", bot, H.now()),
-            ("a-shadowed-key", bot, None),
-            ("agent-key", unplaced, None),
-            ("oauth-plan", unplaced, None),
-            ("lost-oauth", out, None),
-            ("agent-key", ownerless, None),
-        ):
-            c.execute(
-                "INSERT INTO credential_grants(id,credential_id,subject,granted_by,created_at,revoked_at) "
-                "VALUES(?,?,?,'human:ana',?,?)",
-                (H.new_id(), name, "bot:" + subject, H.now(), revoked),
-            )
-        MIGRATION.up(c)
-        if not had_parent:
-            c.execute("ALTER TABLE credential_grants DROP COLUMN parent_id")
-        chosen = paid_by.picks(c, bot)
-        assert (chosen["claude"]["kind"], chosen["claude"]["person"], chosen["claude"]["subscription_id"]) == (
-            "pool",
-            "human:ana",
-            "",
-        )
-        grant = MS.row(c, chosen["codex"]["subscription_id"])
-        assert chosen["codex"]["kind"] == "key" and chosen["codex"]["person"] == "human:ben"
-        assert grant["credential_id"] == "agent-key"
-        other = paid_by.picks(c, coworker)
-        assert other["codex"]["kind"] == "key" and other["codex"]["subscription_id"] == old_key
-        assert MS.row(c, old_key)["owner_id"] == "human:ana"
-        assert MS.row(c, orphan) is None and "cursor" not in other
-        selected = paid_by.picks(c, out)
-        assert "claude" not in selected and MS.row(c, lost)
-        assert MS.row(c, plan)["owner_id"] == "human:ana"
-        assert c.execute(
-            "SELECT 1 FROM events WHERE target=? AND action='agent_subscription.owner_left'", (out,)
-        ).fetchone()
-        assert selected["codex"]["kind"] == "plan" and selected["codex"]["subscription_id"] == exact
-        assert not c.execute(
-            "SELECT 1 FROM credential_grants WHERE subject LIKE 'bot:%' AND revoked_at IS NULL"
-        ).fetchone()
-        assert not paid_by.picks(c, ownerless)
-        explicit = paid_by.picks(c, unplaced)
-        assert set(explicit) == {"claude", "codex"}
-        assert explicit["claude"]["kind"] == "plan"
-        assert MS.row(c, explicit["claude"]["subscription_id"])["credential_id"] == "oauth-plan"
-        assert c.execute("SELECT 1 FROM model_subscriptions WHERE credential_id='a-shadowed-key'").fetchone()
-        assert (
-            c.execute("SELECT stop_requested_at FROM attempts WHERE id=?", (live["id"],)).fetchone()[0] == H.TICO_ACTOR
-        )
 
 
 def test_saving_check_rights_only_for_changed_tools(api):

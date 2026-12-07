@@ -106,7 +106,7 @@ when the thread has at most 8 human members; otherwise empty. Bots are never run
 hook it does nothing. `payload` = `{"title": "<caller name>", "body": "# <thread title>", "url": "<thread path>?call=<id>",
 "tag": "call-<id>"}`.
 
-### Scheduled calls (migration `backend/migrations/20261118133337_scheduled_calls.py`)
+### Scheduled calls (migration `20261118133337_scheduled_calls`, now in `backend/migrations/baseline.sql`)
 
 - `calls` gains `scheduled_start`, `scheduled_end` and `prepped_at` (all nullable); `calls.state` gains `scheduled`, and
   `calendar_event_links.link_type` gains `call`. The partial index `calls_scheduled ON calls(scheduled_start) WHERE

@@ -563,16 +563,16 @@ The computer does the refresh, so an existing company gets its first one when bo
 the release with this change (on Tico's hosting, the company's computers update with it). An older server keeps the
 files refreshed but cannot record them; the version is reported again after the computer's next start.
 
-## Releases before 0.6
+## Releases before 0.6.450
 
-Tico supports v0.6.0 and later only. A 0.6 server opens only a database that Tico 0.6.0-rc.1 or later made, and
-refuses an older one without changing it: "This database was made by a Tico older than 0.6.0, or not by Tico. Tico 0.6
-does not carry tasks over: every company starts on a new database. Nothing was changed. Run the release that made it on
-this database, or set up a new company on 0.6."
+Tico supports v0.6.450 and later only. A server opens only a database that Tico 0.6.450 or later made or updated (one
+that records every migration file `backend/migrations/retired.txt` lists), and refuses any other without changing it: "This database was made by a Tico older than 0.6.450, or not by Tico. Nothing
+was changed. A database Tico 0.6.0 or later made updates in two steps: run Tico 0.6.450 on it once, then this release.
+Tico 0.5 and older does not carry tasks over: set up a new company on this release."
 
-Every place that takes a release to install or update to accepts only a release at v0.6.0 or later by semver, and
-refuses anything else (an older release, a prerelease of v0.6.0 such as v0.6.0-rc.1, a malformed version) with the
-reason, before it changes anything. A prerelease above the floor (v0.6.259-rc.1, v0.7.0-rc.1) is accepted. The places:
+Every place that takes a release to install or update to accepts only a release at v0.6.450 or later by semver, and
+refuses anything else (an older release, a prerelease of v0.6.450 such as v0.6.450-rc.1, a malformed version) with the
+reason, before it changes anything. A prerelease above the floor (v0.6.451-rc.1, v0.7.0-rc.1) is accepted. The places:
 Update now and the update key (`POST /api/v2/system/update`), a target Tico support sets for a hosted server (stable
 releases only), `scripts/install.sh --version` (server and runner), `install-wsl.ps1 -Version`, `setup/cell.py`
 add and update, the release train and the release journey (`backend/release_floor.py`). A computer below the runner

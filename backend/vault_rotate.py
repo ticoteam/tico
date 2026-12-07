@@ -314,8 +314,8 @@ def registry() -> list[Raw | Column | Json | Drop]:
                 yield header, "value", f"{webhook_sealed_as(row['id'])}:header:{header.get('name')}"
 
     def record(fields: list[tuple[str, str]]) -> Items:
-        # registry_metadata records: a field sealed in the record itself (from before D11-11, migration
-        # 20261117103033 moves it to a service row) or web push's key.
+        # registry_metadata records: a field sealed in the record itself (from before D11-11,
+        # backend/vault_leftovers.py moves it to a service row) or web push's key.
         return lambda row, doc: (
             ((cast("dict[str, Any]", doc), f, ctx) for f, ctx in fields) if isinstance(doc, dict) else ()
         )

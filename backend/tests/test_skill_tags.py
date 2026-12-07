@@ -5,9 +5,6 @@ API and `tico skill list`. A skill Tico ships shows its roles, bots and files, a
 Ana owns the company, Ben is an admin, Cara is a member (the base fixture). The catalog is the real templates/catalog.
 """
 
-import importlib.util
-from pathlib import Path
-
 from backend import skill_catalog as SC
 from backend import bot_settings as BS
 from backend.store import H
@@ -108,25 +105,6 @@ def test_each_approval_keeps_the_function_its_skill_md_names(api):
     with api.app.state.store.read() as c:
         assert c.execute("SELECT function FROM skills WHERE name='triage'").fetchone()[0] is None
     assert row(get(api, "skills?function=other")["skills"], "triage")["function"] is None
-
-
-def test_the_migration_fills_the_function_of_skills_approved_before_it(api):
-    publish(api, name="triage", files=tagged("triage", "legal"))
-    publish(api, name="ad-check", files=tagged("ad-check", "sales"))
-    nested = "---\nname: deep\ndescription: d\nmetadata:\n  owner:\n    function: legal\n---\n\nDo it.\n"
-    publish(api, name="deep", files=bundle(nested))
-    path = next(Path("backend/migrations").glob("*_skill_function.py"))
-    spec = importlib.util.spec_from_file_location("skill_function", path)
-    assert spec and spec.loader
-    migration = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(migration)
-    migration.BATCH = 1  # one skill a batch: every batch is read
-    with api.app.state.store.transaction() as c:
-        c.execute("UPDATE skills SET function=NULL")
-        migration.up(c)
-        migration.up(c)  # again: nothing changes
-        found = dict(c.execute("SELECT name, function FROM skills").fetchall())
-    assert found == {"triage": "legal", "ad-check": "sales", "deep": None}
 
 
 def test_a_shipped_skill_counts_only_the_provisioned_bots_the_caller_may_see(api):

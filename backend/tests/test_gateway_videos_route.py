@@ -671,27 +671,6 @@ def test_a_card_that_moves_mid_request_sends_the_shot_resolve_picked(api, monkey
     assert len(sent) == 1
 
 
-def test_an_upgrade_finds_a_shot_sent_before_the_same_shot_key(api, monkeypatch):
-    import importlib
-
-    connect(api)
-    task, token = turn(api)
-    unknown_now(api, token, "Kettle wide", monkeypatch)
-    store = api.app.state.store
-    with store.transaction() as c:  # the event format of #4835: no same-shot key
-        c.execute("DELETE FROM events WHERE action=? AND target LIKE 'twin_%'", (paid_renders.ALIAS,))
-        c.execute("UPDATE visits SET id='visit-moved' WHERE task_id=? AND left_at IS NULL", (task["id"],))
-    migration = importlib.import_module("backend.migrations.20261121131228_paid_render_twin_aliases")
-    with store.transaction() as c:
-        migration.up(c)
-        migration.up(c)  # again: nothing more
-        assert c.execute("SELECT count(*) FROM events WHERE target LIKE 'twin_%'").fetchone()[0] == 1
-    sent = []
-    monkeypatch.setattr(G, "video_submit", counting(sent, (202, {"id": JOB, "status": "queued"}, "")))
-    assert named(video(api, token, {"prompt": "a kettle", "shot": "Kettle wide"}, "fresh")) == ["Kettle wide"]
-    assert not sent
-
-
 def test_a_new_person_for_the_card_moves_both_needs_you(api, monkeypatch):
     connect(api)
     task, token = turn(api)

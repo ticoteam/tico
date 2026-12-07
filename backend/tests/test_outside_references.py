@@ -5,7 +5,6 @@ one task at most holds an item's primary link; a connection id (a tool's name, n
 tool and its endpoint stays put; a Contacts record in another system is saved once per connection, names no hidden entity and honors erasure;
 and the migration keeps the records an install already has."""
 
-import shutil
 import sqlite3
 from contextlib import closing
 
@@ -15,7 +14,6 @@ from backend import api_tools
 from backend import hubdb as H
 from backend.modules.channels.mail import mailbox_access as MA
 from backend import item_metadata as IM
-from backend import migrations
 from backend import tool_services as TS
 from backend.entities import erase as ER
 from backend.entities import store as ES
@@ -23,7 +21,7 @@ from backend.item_sources import github as GS
 from backend.store import digest, encode
 from backend.tests.helpers.api import get, headers, post  # noqa: F401
 from backend.tests.helpers.mcp import call
-from backend.tests.helpers.migrations import at_floor
+from backend.tests.helpers.migrations import fresh
 
 ACME = "https://acme.atlassian.net/browse/proj-7"
 BETA = "https://beta.atlassian.net/browse/PROJ-7"
@@ -413,47 +411,21 @@ def test_the_record_write_is_in_the_contract(api):
     assert op["operationId"] == "recordEntityExternalRef" and op["tags"] == ["Contacts"]
 
 
-def test_the_migration_keeps_records_and_scopes_the_unique_keys_to_the_connection(tmp_path):
-    version = next(m.version for m in migrations.files() if m.version.endswith("_outside_references"))
-    directory = tmp_path / "migrations"
-    directory.mkdir()
-    for migration in migrations.files():
-        if migration.version < version:
-            shutil.copy(migration.path, directory)
-    shutil.copy(migrations.DIRECTORY / migrations.RETIRED_LIST, directory)
-    with closing(at_floor(tmp_path / "hub.sqlite")) as conn:
-        migrations.apply(conn, directory)
+def test_an_outside_record_is_unique_per_connection(tmp_path):
+    """Two connections may name the same outside record; one connection may not name it twice."""
+    with closing(sqlite3.connect(fresh(tmp_path))) as conn:
         conn.execute(
             "INSERT INTO entities (id, type, name, created_by, created_at, updated_at) "
             "VALUES ('organization/acme', 'organization', 'Acme', 'human:ana', 'now', 'now')"
         )
-        conn.execute(
-            "INSERT INTO entity_external_refs (rowid, id, entity_id, connection_id, system, external_type, external_id, "
-            "url, revision, synced_at, status) VALUES (7, 'x1', 'organization/acme', 'tool_a', 'hubspot', 'company', "
-            "'99', 'https://h.example/99', 'r3', '2026-11-01', 'active')"
-        )
-        refs_sql = "SELECT rowid, * FROM entity_external_refs"
-        index_sql = "SELECT name, sql FROM sqlite_master WHERE type='index' AND tbl_name='entity_external_refs'"
-        before = conn.execute(refs_sql).fetchall()
-        indexes = sorted(row for row in conn.execute(index_sql).fetchall() if row[1])
-
-        migrations.apply(conn, migrations.DIRECTORY)
-
-        assert conn.execute(refs_sql).fetchall() == before
-        assert sorted(row for row in conn.execute(index_sql).fetchall() if row[1]) == indexes
         add = (
             "INSERT INTO entity_external_refs (id, entity_id, connection_id, system, external_type, external_id) "
             "VALUES (?, 'organization/acme', ?, 'hubspot', 'company', '99')"
         )
+        conn.execute(add, ("x1", "tool_a"))
         conn.execute(add, ("x2", "tool_b"))
         with pytest.raises(sqlite3.IntegrityError):
             conn.execute(add, ("x3", "tool_a"))
-        for table, column in (
-            ("tools", "record_owner"),
-            ("task_links", "is_primary"),
-            ("item_metadata", "connection_id"),
-        ):
-            assert column in [row[1] for row in conn.execute(f"PRAGMA table_info({table})")]
         named = dict(conn.execute("SELECT name, sql FROM sqlite_master WHERE type='index'").fetchall())
         assert "connection_id" in named["item_metadata_item"] and "connection_id" in named["task_links_item"]
         assert "is_primary = 1" in named["task_links_primary_item"]

@@ -6,7 +6,7 @@ wins and shows as connected; otherwise the owner saves it here. The saved key, a
 service rows of the credential vault (backend/credentials.py `keep_service`), like the Slack tokens; the connection's
 record in `registry_metadata` keeps only a reference to each (`SECRETS`). No read returns the key, only a preview of
 its first and last three characters, and no event or log line carries it. A record from before D11-11 that still holds
-them sealed in itself opens as before until the start moves them (backend/migrations/20261117103033_one_encrypted_store.py).
+them sealed in itself opens as before until the start moves them (backend/vault_leftovers.py).
 
 While a key is set, the `tico` provider is on (`providers.load`), so Tico models can be picked like any other model;
 clearing it turns them off. A bot on a Tico model gets the key and URL in its run's environment (`run_credentials`,

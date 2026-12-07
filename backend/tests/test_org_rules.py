@@ -574,54 +574,6 @@ def test_outside_editions_is_no_longer_a_who(api):
         assert not c.execute("SELECT 1 FROM org_rules WHERE who LIKE '%outside_editions%'").fetchone()
 
 
-def test_a_stored_outside_editions_who_is_retired_alone_and_dropped_beside_teammates(api):
-    """Rules stored before the Company page went: one whose only Who was Outside editions is retired (it never named a
-    teammate, and must not read as Everyone), its open OK taken back; beside teammates the flag is dropped and the rule
-    still applies to them."""
-    import importlib
-
-    from backend import task_asks as K
-
-    migration = importlib.import_module("backend.migrations.20261127102111_retire_outside_editions_who")
-    org(api)
-    builtin_off(api)
-    base = {"kind": "internal", "text": "Editions quote no refund over $100."}
-    alone = rule(api, {**base, "who": {"bots": ["ops"]}})
-    beside = rule(api, {**base, "who": {"bots": ["ops"]}})
-    draft = rule(api, {**base, "who": {"bots": ["ops"]}}, token="ops-test")
-    plain = rule(api, {**base, "who": {"everyone": True}})
-    with api.app.state.store.transaction() as c:
-        outside_only = json.dumps(
-            {"everyone": False, "all_bots": False, "groups": [], "bots": [], "people": [], "outside_editions": True}
-        )
-        c.execute("UPDATE org_rules SET who=? WHERE id IN (?,?)", (outside_only, alone["id"], draft["id"]))
-        c.execute(
-            "UPDATE org_rules SET who=json_set(who, '$.outside_editions', json('true')) WHERE id=?", (beside["id"],)
-        )
-        subject = O.OK_SUBJECT + draft["id"]
-        asked = K.ask_ok(
-            c, "bot:ops", "ana", O.OK_LINE, shows=[subject], subject=subject, content={"rule": draft["id"]}
-        )
-        before = {r["id"]: dict(r) for r in c.execute("SELECT * FROM org_rules")}
-        migration.up(c)
-        after = {r["id"]: dict(r) for r in c.execute("SELECT * FROM org_rules")}
-        for kept in (alone, draft):
-            assert after[kept["id"]]["status"] == "retired"
-            assert after[kept["id"]]["decided_by"] == H.TICO_ACTOR
-            assert after[kept["id"]]["version"] == before[kept["id"]]["version"] + 1
-        assert after[beside["id"]]["status"] == "active"
-        assert json.loads(after[beside["id"]]["who"])["bots"] == ["ops"]
-        assert not any("outside_editions" in row["who"] for row in after.values())
-        assert after[plain["id"]] == before[plain["id"]]
-        assert [r["id"] for r in O.matching(c, "bot:ops") if r["id"] in (alone["id"], beside["id"])] == [beside["id"]]
-        assert K.standing(c, asked["requirement_id"]) == K.WITHDRAWN
-    # History keeps the old Who and gains the retirement, by Tico, as its newest version.
-    seen = get(api, f"rules/{alone['id']}/history")["versions"]
-    assert [v["after"]["version"] for v in seen] == [2, 1]
-    assert (seen[0]["actor"], seen[0]["after"]["status"]) == (H.TICO_ACTOR, "retired")
-    assert seen[0]["before"]["who"]["outside_editions"] is True and "outside_editions" not in seen[0]["after"]["who"]
-
-
 def test_org_rules_settings_reflect_limit_overrides_runaway_and_task_blocked_pairs(api):
     from backend import task_caps
 

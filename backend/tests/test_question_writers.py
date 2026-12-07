@@ -1,7 +1,7 @@
 """Every writer asks a question in a comment that @mentions the person: the engine refuses a question ask, a bot's OK
-shows what it approves, and a question still open from before, kept in `old_questions` by
-20261117094959_no_structured_questions, is taken back and its bot woken to ask again by the migration that drops that
-table (20261206043301_drop_old_questions), so a file upgraded straight from before keeps none of them unasked.
+shows what it approves, and a question still open from before, kept in `old_questions` since questions became
+comments, is taken back and its bot woken to ask again by the migration that drops that table
+(20261206043301_drop_old_questions), so a file upgraded from before keeps none of them unasked.
 Synthetic rows only: the fictional company's people and bots (backend/tests/helpers/engine.py)."""
 
 import importlib
@@ -14,7 +14,11 @@ from backend import waiting_on as W
 from backend.store import H
 from backend.tests.helpers import engine as X
 
-KEEP = importlib.import_module("backend.migrations.20261117094959_no_structured_questions")
+# `old_questions` as the release that made questions comments left it (backend/migrations/baseline.sql has it no more).
+OLD_QUESTIONS = (
+    "CREATE TABLE IF NOT EXISTS old_questions (id TEXT PRIMARY KEY, visit_id TEXT NOT NULL, task_id TEXT NOT NULL, "
+    "added_by_id TEXT, line TEXT NOT NULL DEFAULT '', choices TEXT, created_at TEXT NOT NULL)"
+)
 DROP = importlib.import_module("backend.migrations.20261206043301_drop_old_questions")
 ANA = X.ANA
 BEN = "human:ben"
@@ -79,9 +83,9 @@ def test_a_bots_ok_shows_what_it_approves_and_a_persons_need_not(c, general):
 
 
 def _old_question(c, task_id, by=BUILDER, person=ANA, line="Which tone?", choices=("A", "B")):
-    """A question the older engine added, as 20261117094959 kept it while it was open: an `old_questions` row on the
-    task's visit, with the ladder resting on the person."""
-    c.execute(KEEP.OLD_QUESTIONS)
+    """A question the older engine added, as it was kept while it was open: an `old_questions` row on the task's visit,
+    with the ladder resting on the person."""
+    c.execute(OLD_QUESTIONS)
     visit = E.task(c, task_id)["visit"]["id"]
     rid = H.new_id()
     c.execute(
@@ -126,8 +130,8 @@ def _notes(c, task_id):
 
 
 def test_dropping_old_questions_takes_each_open_one_back_and_wakes_its_bot_first(c, general):
-    """A file upgraded straight from before questions were comments runs the migration that kept its open questions and the one that
-    drops them in one pass, with no start between: the drop takes each one back as a start did."""
+    """A file that still keeps open questions from before questions were comments: the drop takes each one back as a
+    start did."""
     asked = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)["id"]
     open_rid = _old_question(c, asked, choices=["y" * 500] * 20)
     closed = X.new_task(c, ANA, "Order the paper", assignee=BUILDER)["id"]

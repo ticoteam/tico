@@ -46,7 +46,7 @@
 #                 updater kept the helper's settings and stopped refreshing)
 #  11 backup      docker/backup-test.sh on the candidate: MinIO and a file replica, wipe the volume, restore
 #
-# The previous release is v0.6.0 or later: no release before 0.6 is supported, so an older --previous is refused.
+# The previous release is v0.6.450 or later: no release before it is supported, so an older --previous is refused.
 #
 # scripts/install.sh is Linux-and-root only (it installs Docker and writes /opt/tico), so this does what it does
 # after the preflight, the same way: download the bundle and SHA256SUMS, check the checksum, unpack, write .env.
@@ -70,16 +70,16 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ "$LOCAL" = 1 ] && CAND="${TICO_JOURNEY_CANDIDATE:-v9.9.9}"
-supported() {  # backend/release_floor.py's check: vX.Y.Z[-pre] at v0.6.0 or later by semver (v0.6.0-rc.1 is below it)
+supported() {  # backend/release_floor.py's check: vX.Y.Z[-pre] at v0.6.450 or later by semver (v0.6.450-rc.1 is below it)
   [[ "$1" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.-]+)?$ ]] || return 1
   local major=$((10#${BASH_REMATCH[1]})) minor=$((10#${BASH_REMATCH[2]})) patch=$((10#${BASH_REMATCH[3]}))
-  (( major > 0 || minor > 6 || (minor == 6 && (patch > 0 || ${#BASH_REMATCH[4]} == 0)) ))
+  (( major > 0 || minor > 6 || (minor == 6 && (patch > 450 || (patch == 450 && ${#BASH_REMATCH[4]} == 0))) ))
 }
 if ! supported "$CAND"; then
-  echo "journey: the candidate must be a release v0.6.0 or later (like v0.6.1), not $CAND" >&2; exit 2
+  echo "journey: the candidate must be a release v0.6.450 or later (like v0.6.451), not $CAND" >&2; exit 2
 fi
 if [ -n "$PREV" ] && ! supported "$PREV"; then
-  echo "journey: the previous release must be a release v0.6.0 or later (like v0.6.1), not $PREV" >&2; exit 2
+  echo "journey: the previous release must be a release v0.6.450 or later (like v0.6.451), not $PREV" >&2; exit 2
 fi
 BROKEN=v9.9.10   # newer than the candidate: the updater refuses a downgrade
 THIRD=v9.9.11    # the second updater hop's target: the candidate again, as another release
@@ -117,7 +117,7 @@ if [ -z "$PREV" ]; then
   PREV="$(git tag -l 'v[0-9]*' --sort=-v:refname | grep -v -- - | grep -vx "$CAND" | head -n 1)"
   [ -n "$PREV" ] || { echo "journey: no previous release tag found; pass --previous" >&2; exit 2; }
 fi
-supported "$PREV" || { echo "journey: the newest release tag, $PREV, is not v0.6.0 or later; pass --previous" >&2; exit 2; }
+supported "$PREV" || { echo "journey: the newest release tag, $PREV, is not v0.6.450 or later; pass --previous" >&2; exit 2; }
 
 rollback_changed() {  # 0: run the rollback steps. Their code changed since $PREV, or the diff cannot be computed.
   export GIT_TERMINAL_PROMPT=0

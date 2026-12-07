@@ -4,9 +4,9 @@
 Run it from a checkout of the release a company is updated FROM, so that release's own code makes every row, with the
 Python environment of a current checkout (one release back has the same pins):
 
-    git worktree add /tmp/tico-v0.6.0 v0.6.0
-    cd /tmp/tico-v0.6.0 && PYTHONPATH=. /path/to/.venv/bin/python /path/to/scripts/make_company_upgrade_fixture.py \
-        /path/to/backend/tests/fixtures/company-v0.6.0.sqlite.gz
+    git worktree add /tmp/tico-v0.6.450 v0.6.450
+    cd /tmp/tico-v0.6.450 && PYTHONPATH=. /path/to/.venv/bin/python /path/to/scripts/make_company_upgrade_fixture.py \
+        /path/to/backend/tests/fixtures/company-v0.6.450.sqlite.gz
 
 It writes the database and, beside it, `company-<release>.json`: what the person's Needs you held on that release.
 
@@ -161,14 +161,25 @@ def build(out):
             revision = rows(api, "SELECT revision FROM bot_config WHERE bot=?", (ids[slug],))[0]["revision"]
             call(api, "POST", f"bots/{slug}/definition", {"reports_to": manager, "expected_revision": revision})
 
-        line("botops", "general-manager")  # set by hand on the live company
+        # Agent Ops's slug was `botops` before 0.6.450's rename; its id is `botops` on both.
+        line("agent-ops" if "agent-ops" in ids else "botops", "general-manager")  # set by hand on the live company
         line("design-owner", "growth-manager")  # a line no default would pick
 
         def task(title, owner, pipeline):
             body = {"title": title, "body": "As typed by the person.", "owner": owner, "pipeline": pipeline}
             return call(api, "POST", "tasks", body)["task"]
 
-        def move(found, to):
+        def move(found, *names):
+            """Move to the first of `names` the task's pipeline has (stage ids differ across releases)."""
+            have = {
+                row["id"]
+                for row in rows(
+                    api,
+                    "SELECT s.id FROM stages s JOIN tasks t ON t.pipeline_id=s.pipeline_id WHERE t.id=?",
+                    (found["id"],),
+                )
+            }
+            to = next((name for name in names if name in have), names[0])
             version = call(api, "GET", f"tasks/{found['id']}")["task"]["version"]
             return call(
                 api, "POST", f"tasks/{found['id']}/move", {"to": to, "why": "Moved by hand.", "version": version}
@@ -190,7 +201,7 @@ def build(out):
         move(spec, "next")
         task("Fix the login redirect", builder, "product")
         review = task("Rate limit the public API", builder, "product")
-        move(review, "product-build")
+        move(review, "product-build", "product-in-development")
         snoozed = task("Look at the onboarding funnel", "growth-manager", "general")
         call(api, "POST", f"tasks/{snoozed['id']}/snooze", {"until": "2027-01-15", "why": "After the holidays."})
         signoff = task("Ship the pricing page", builder, "general")

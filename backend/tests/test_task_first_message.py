@@ -2,8 +2,6 @@
 whoever wrote it; words Tico files for a bot are its instructions, read in its runs; the migration moves each old
 description the same way."""
 
-import importlib
-
 from backend import task_engine as E
 from backend import task_wakes
 from backend.store import H
@@ -11,7 +9,6 @@ from backend.tests.helpers import engine as X
 from backend.tests.helpers.tasks_board import api, get, headers, post  # noqa: F401  (fixture)
 
 ANA = "human:ana"
-MIGRATION = "backend.migrations.20261117062614_task_descriptions_to_first_messages"
 
 
 def _said(c, task_id):
@@ -69,43 +66,3 @@ def _old(c, by, title, body, owner, *, status=None):
     if status:
         E.move(c, made["id"], E.DONE, ANA, "Done", seen_version=E.task(c, made["id"])["version"])
     return H.task(c, made["id"])
-
-
-def test_the_migration_posts_a_persons_description_first_and_keeps_bot_instructions_out_of_the_chat(company):
-    with company.transaction() as c:
-        X.bot(c, "cpo")
-        X.place(c, "cpo")
-        asked = _old(c, ANA, "Add the export button", "On the reports page.", "bot:cpo")
-        later = H.task_comment(c, ANA, asked["id"], "Also a CSV option.")
-        filed = _old(c, H.TICO_ACTOR, "Check the backups", "Bot id: cpo\nRead the last report.", "bot:cpo")
-        setup = _old(c, ANA, "Set yourself up", "Run your setup: read the docs.", "bot:cpo", status="done")
-        plain = _old(c, ANA, "Order paper", "Order paper", "bot:cpo")
-        unread = c.execute(
-            "SELECT last_seq, last_unread_seq FROM conversations WHERE id=?", (asked["conversation_id"],)
-        ).fetchone()
-
-        migration = importlib.import_module(MIGRATION)
-        migration.up(c)
-        migration.up(c)  # again: nothing more
-
-        for task in (asked, filed, setup, plain):
-            assert H.task(c, task["id"])["body"] == ""
-        # A person's words: the first message, from her, before what came after; nobody is told again.
-        said = _said(c, asked["id"])
-        assert said[0] == (ANA, "On the reports page.")
-        assert (ANA, "Also a CSV option.") in said[1:]
-        assert H.task_request(c, asked["id"])["text"] == "On the reports page."
-        assert later
-        assert tuple(
-            c.execute(
-                "SELECT last_seq, last_unread_seq FROM conversations WHERE id=?", (asked["conversation_id"],)
-            ).fetchone()
-        ) == tuple(unread)
-        # What Tico filed for a bot: its instructions, in no timeline.
-        assert H.task_request(c, filed["id"]) is None
-        assert task_wakes.instructions(c, filed["id"]) == "Bot id: cpo\nRead the last report."
-        assert all(sender != H.TICO_ACTOR for sender, _ in _said(c, filed["id"]))
-        # A finished setup's steps: dropped; the template keeps them.
-        assert H.task_request(c, setup["id"]) is None and task_wakes.instructions(c, setup["id"]) == ""
-        # Words that only repeat the title: nothing to post.
-        assert H.task_request(c, plain["id"]) is None

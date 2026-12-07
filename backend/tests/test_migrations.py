@@ -54,113 +54,6 @@ def test_booting_again_changes_nothing(tmp_path):
     assert snapshot(path) == first
 
 
-def test_credential_adder_backfill_uses_creation_evidence_without_guessing(tmp_path):
-    path = fresh(tmp_path)
-    version = next(m.version for m in migrations.files() if m.version.endswith('_credential_adders'))
-    with sqlite3.connect(path) as c:
-        c.execute('DELETE FROM schema_migrations WHERE version=?', (version,))
-        c.executemany(
-            'INSERT INTO credentials(id,name,kind,created_at,updated_at,updated_by,created_by) '
-            "VALUES(?,?,'api_key','now','later','human:rotator',?)",
-            [
-                (key, key, adder)
-                for key, adder in (
-                    ('legacy', None),
-                    ('existing', 'human:original'),
-                    ('ambiguous', ''),
-                    ('computer', None),
-                    ('unattributed', None),
-                )
-            ],
-        )
-        c.executemany(
-            'INSERT INTO model_subscriptions(id,name,kind,sealed,added_by,created_at,updated_at,credential_id) '
-            "VALUES(?,?,'openai_key','',?,'now','now',?)",
-            [
-                (key, key, adder, key)
-                for key, adder in (('legacy', 'tico'), ('computer', 'tico'), ('existing', 'human:plan-adder'))
-            ],
-        )
-        for action, target, actor in (
-            ('credential.created', 'legacy', 'human:adder'),
-            ('credential.updated', 'legacy', 'human:rotator'),
-            ('credential.created', 'existing', 'human:other'),
-            ('credential.created', 'ambiguous', 'human:adder'),
-            ('credential.created', 'ambiguous', 'human:other'),
-            ('credential.migrated', 'computer', 'runner:computer'),
-            ('credential.created', 'unattributed', 'system'),
-        ):
-            H.event(c, actor, action, target)
-    boot(path)
-    with sqlite3.connect(path) as c:
-        assert dict(c.execute('SELECT id,created_by FROM credentials')) == {
-            'legacy': 'human:adder',
-            'existing': 'human:original',
-            'ambiguous': '',
-            'computer': None,
-            'unattributed': None,
-        }
-        assert dict(c.execute('SELECT id,added_by FROM model_subscriptions')) == {
-            'legacy': 'human:adder',
-            'computer': 'tico',
-            'existing': 'human:plan-adder',
-        }
-
-
-def test_moved_credential_adder_backfill_takes_the_one_person_or_bot_who_granted_it(tmp_path):
-    path = fresh(tmp_path)
-    version = next(m.version for m in migrations.files() if m.version.endswith('_moved_credential_adders'))
-    with sqlite3.connect(path) as c:
-        c.execute('DELETE FROM schema_migrations WHERE version=?', (version,))
-        c.executemany(
-            "INSERT INTO credentials(id,name,kind,created_at,updated_at,updated_by,created_by) "
-            "VALUES(?,?,?,'now','now','runner:old',?)",
-            [
-                (key, key, kind, adder)
-                for key, kind, adder in (
-                    ('moved', 'api_key', None),
-                    ('moved-blank', 'token', ''),
-                    ('bot-moved', 'api_key', None),
-                    ('existing', 'api_key', 'human:original'),
-                    ('two-granters', 'api_key', None),
-                    ('by-runner', 'api_key', None),
-                    ('by-tico', 'api_key', None),
-                    ('service', 'service', None),
-                    ('ungranted', 'api_key', None),
-                )
-            ],
-        )
-        c.executemany(
-            "INSERT INTO credential_grants(id,credential_id,subject,granted_by,created_at,revoked_at) "
-            "VALUES(?,?,?,?,'now',?)",
-            [
-                ('g1', 'moved', 'bot:ops', 'human:mover', None),
-                ('g2', 'moved', 'bot:cpo', 'human:mover', 'later'),
-                ('g3', 'moved-blank', 'bot:ops', 'human:mover', None),
-                ('g4', 'bot-moved', 'bot:ops', 'bot:assistant', None),
-                ('g5', 'existing', 'bot:ops', 'human:mover', None),
-                ('g6', 'two-granters', 'bot:ops', 'human:mover', None),
-                ('g7', 'two-granters', 'bot:cpo', 'human:other', None),
-                ('g8', 'by-runner', 'bot:ops', 'runner:old', None),
-                ('g9', 'by-tico', 'bot:ops', 'tico', None),
-                ('g10', 'service', 'bot:ops', 'human:mover', None),
-            ],
-        )
-    boot(path)
-    with sqlite3.connect(path) as c:
-        assert dict(c.execute('SELECT id,created_by FROM credentials')) == {
-            'moved': 'human:mover',
-            'moved-blank': 'human:mover',
-            'bot-moved': 'bot:assistant',
-            'existing': 'human:original',
-            'two-granters': None,
-            'by-runner': None,
-            'by-tico': None,
-            'service': None,
-            'ungranted': None,
-        }
-
-
 def test_a_migration_written_after_the_baseline_runs_on_a_new_file(tmp_path, monkeypatch):
     """The baseline records the files it holds; one it does not (a later PR's) runs on top of it."""
     directory = tmp_path / "migrations"
@@ -287,7 +180,7 @@ def test_failed_migration_rolls_back_its_ddl_and_row_then_runs_once_fixed(tmp_pa
         conn.close()
 
 
-@pytest.mark.parametrize("name", ["20261116182727_drop_retired_tables.sql", "20261199235959_probe.sql"])
+@pytest.mark.parametrize("name", ["20261202235900_history_log_order_indexes.sql", "20261199235959_probe.sql"])
 def test_a_changed_applied_file_refuses_to_boot(tmp_path, monkeypatch, name):
     """A file the baseline recorded and one a database ran after it: neither may change once applied."""
     directory = tmp_path / "migrations"
@@ -382,6 +275,22 @@ def test_a_database_with_a_migration_this_code_does_not_know_is_refused_untouche
     before = snapshot(path)
     with pytest.raises(migrations.MigrationError, match=re.escape(version)):
         boot(path)
+    assert snapshot(path) == before
+
+
+def test_a_database_missing_an_older_retired_migration_is_refused_untouched(tmp_path):
+    """The floor's newest migration alone does not make a database at the floor: one that lacks an older retired file
+    lacks what it made, so it is refused before anything is written instead of failing later on a missing table."""
+    path = fresh(tmp_path)
+    gone = sorted(migrations.retired())
+    with sqlite3.connect(path) as c:
+        c.execute("DELETE FROM schema_migrations WHERE version=?", (gone[len(gone) // 2],))
+        assert c.execute("SELECT 1 FROM schema_migrations WHERE version=?", (gone[-1],)).fetchone()
+    before = snapshot(path)
+    with pytest.raises(migrations.MigrationError, match="older than 0.6.450"):
+        boot(path)
+    with pytest.raises(migrations.MigrationError, match="older than 0.6.450"):
+        migrations.preflight(path)
     assert snapshot(path) == before
 
 

@@ -12,7 +12,7 @@ alone and shows it as a local server, with no address.
 The server key is a service row of the credential vault (VAULT_ROW, backend/credentials.py `keep_service`), like the
 gateway key; the link's record in `registry_metadata` KEY keeps only a reference to it. No read returns it, and no
 event or log line carries it. A record from before D11-11 that still holds it sealed in itself opens as before until the
-start moves it (backend/migrations/20261117103033_one_encrypted_store.py). With it the
+start moves it (backend/vault_leftovers.py). With it the
 server reads its company and credit (`GET /v1/portal/server`, at most every FRESH_S when Settings asks), says its
 version once a day, and within the hour after it changes (`POST /v1/portal/server/heartbeat`, the `company_heartbeat`
 system routine, no model turn) and disconnects (`DELETE /v1/portal/server`). HQ refusing the key (401) means the link

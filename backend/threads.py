@@ -155,7 +155,7 @@ def _now():
 
 # ----------------------------------------------------------------------------- schema
 # The tables, columns, triggers and indexes are migrations: backend/migrations/0047_native_threads_schema.py, and the
-# message indexes backend/migrations/20261116172132_threads_legacy_out.py.
+# message indexes migration 20261116172132_threads_legacy_out, now in backend/migrations/baseline.sql.
 
 # The room a shared conversation belongs to, as SQL over a row named {r}: rooms.room_bot for a shared room.
 _ROOM_BOT = "substr({r}.room_key,1,instr({r}.room_key||':',':')-1)"

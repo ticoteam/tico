@@ -34,6 +34,11 @@ SEEDS = (
     ("roster_clock", "1", {"value": 0}),
     ("row_clock", "1", {"value": 0}),
     ("sequences", "1", {"value": 0}),
+    # Rows a migration the baseline records put in every database it ran on: the access epoch shared reads compare
+    # against, the built-in Starred tag and the Health Monitor rule.
+    ("acl_epoch", "1", {"value": 0}),
+    ("tags", "kind = 'builtin'"),
+    ("stage_rules", "id LIKE 'builtin:%'"),
     "alert_company_settings",
     "entity_attributes",
     "entity_types",

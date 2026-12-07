@@ -1,55 +1,69 @@
 """Model keys given to computers, as tests seed them: computers that report which key they sign in with, and keys
-kept for computers before they became subscriptions, moved as an upgrade moves them (the two key migrations)."""
+kept for computers before they became subscriptions, as every database since holds them: a Settings > Models
+subscription that points at the key's vault row, given to the computers that ran on it."""
 
-import importlib
+import json
 import uuid
-from datetime import datetime, timezone
 
+from backend import model_subscriptions as MS
 from backend.tests.helpers.computer_signin import store, vault
 from backend.tests.helpers.onboarding import signed_in
 
 
 CAPABLE = ["model_sign_out_v1", "model_keys_v1"]
 SHARED = "sk-team-key-0123456789"
-MOVE = importlib.import_module("backend.migrations.20261117061243_computer_keys_to_subscriptions")
-DROP = importlib.import_module("backend.migrations.20261117085930_drop_computer_keys")
-# The two tables the drop migration removes, as v0.6.0 made them (backend/tests/fixtures/schema_floor.sql).
-LEGACY = (
-    "CREATE TABLE IF NOT EXISTS computer_keys(credential_id TEXT PRIMARY KEY REFERENCES credentials(id), "
-    "runner_id TEXT NOT NULL REFERENCES runners(id), runtime TEXT NOT NULL, state TEXT NOT NULL, login_id TEXT, "
-    "created_at TEXT NOT NULL, created_by TEXT NOT NULL)",
-    "CREATE INDEX IF NOT EXISTS computer_keys_by_runner ON computer_keys(runner_id,runtime,state)",
-    "CREATE TABLE IF NOT EXISTS model_login_key_off(runner_id TEXT NOT NULL REFERENCES runners(id), "
-    "runtime TEXT NOT NULL, profile TEXT NOT NULL DEFAULT '', set_at TEXT NOT NULL, set_by TEXT NOT NULL, "
-    "PRIMARY KEY(runner_id,runtime,profile))",
-)
+# A key's variable -> (subscription kind, the runtime it signs in).
+KINDS = {
+    "OPENAI_API_KEY": ("openai_key", "codex"),
+    "ANTHROPIC_API_KEY": ("anthropic_key", "claude"),
+    "CLAUDE_CODE_OAUTH_TOKEN": ("claude_token", "claude"),
+}
 
 
-def legacy(c):
-    """Put back the tables a database had before the drop migration, to seed what an older install held."""
-    for statement in LEGACY:
-        c.execute(statement)
+def kept(c, cid, runner_ids=(), name=None):
+    """Vault credential `cid` as a subscription that points at it, given to `runner_ids`. The subscription's id."""
+    cred = c.execute("SELECT name,env,preview,created_by,created_at FROM credentials WHERE id=?", (cid,)).fetchone()
+    kind, runtime = KINDS[cred["env"]]
+    sid = uuid.uuid4().hex
+    c.execute(
+        "INSERT INTO model_subscriptions(id,name,kind,sealed,preview,added_by,owner_id,created_at,updated_at,"
+        "credential_at,credential_id) VALUES(?,?,?,'',?,?,'',?,?,?,?)",
+        (
+            sid,
+            name or cred["name"],
+            kind,
+            cred["preview"] or "",
+            cred["created_by"],
+            cred["created_at"],
+            cred["created_at"],
+            cred["created_at"],
+            cid,
+        ),
+    )
+    for runner_id in runner_ids:
+        MS._set(c, runner_id, runtime, sid, cred["created_by"])
+    return sid
 
 
-def upgrade(c):
-    """Run both key migrations, as a database that held computer keys is upgraded."""
-    legacy(c)
-    MOVE.up(c)
-    DROP.up(c)
+def _reported_shared(readiness, runtime, env):
+    try:
+        key = (json.loads(readiness or "{}").get("runtimes") or {}).get(runtime, {}).get("key") or {}
+    except (ValueError, AttributeError):
+        return False
+    return key.get("source") == "shared" and key.get("name") == env
 
 
-def shared_before(api, *cids, subject="computers"):
-    """Keys shared with computers in Credentials before keys became subscriptions (vault grants to `subject`; the
-    team OpenAI key SHARED when none are named), moved as an upgrade moves them: given to the computers enrolled now
-    that run on them. The first credential's id."""
+def shared_before(api, *cids):
+    """Keys shared with every computer in Credentials before keys became subscriptions (the team OpenAI key SHARED
+    when none are named), as they are held since: given to each computer enrolled now that reported signing in with
+    it. The first credential's id."""
     cids = cids or (store(api, "OPENAI_API_KEY", SHARED),)
     with api.app.state.store.transaction() as c:
+        runners = c.execute("SELECT id,readiness FROM runners_with_state WHERE revoked_at IS NULL").fetchall()
         for cid in cids:
-            c.execute(
-                "INSERT INTO credential_grants(id,credential_id,subject,granted_by,created_at) VALUES(?,?,?,?,?)",
-                (uuid.uuid4().hex, cid, subject, "human:owner", datetime.now(timezone.utc).isoformat()),
-            )
-        upgrade(c)
+            env = c.execute("SELECT env FROM credentials WHERE id=?", (cid,)).fetchone()[0]
+            runtime = KINDS[env][1]
+            kept(c, cid, [r["id"] for r in runners if _reported_shared(r["readiness"], runtime, env)])
     return cids[0]
 
 

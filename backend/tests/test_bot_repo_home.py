@@ -160,32 +160,6 @@ def test_a_bot_made_with_a_repository_github_already_had_clones_it_and_a_filled_
     assert _repository(api, scout) == ""
 
 
-def test_the_backfill_records_named_repositories_of_bots_made_before_and_running_it_again_changes_nothing(api, gh):
-    import importlib
-
-    migration = importlib.import_module("backend.migrations.20261117210532_named_bot_repositories_chosen")
-    _ready(api, gh)
-    old = _old(api)
-    _sync(api, gh, **{"marketing-site": {"created_at": old}, "emp-cpo": {"created_at": old}})
-    with api.app_state.store.transaction() as c:  # as create_bot stored it before it recorded the choice
-        c.execute("UPDATE bot_config SET repo='Acme/marketing-site' WHERE bot='cmo'")
-        R.note_repository(c, R.TAKEN, "Acme/marketing-site")
-    assert _repository(api, "cmo") == "" and _repository(api, "cpo") == ""
-    with api.app_state.store.transaction() as c:
-        migration.up(c)
-    assert _repository(api, "cmo") == "Acme/marketing-site"
-    # cpo's emp-cpo is the name Tico gives it unasked: GitHub had it first, so it stays someone else's.
-    assert _repository(api, "cpo") == ""
-    with api.app_state.store.read() as c:
-        assert "acme/marketing-site" not in R.metadata(c, R.TAKEN)
-        before = c.execute("SELECT key, value FROM registry_metadata WHERE key LIKE 'bot-repositories-%'").fetchall()
-    with api.app_state.store.transaction() as c:
-        migration.up(c)
-    with api.app_state.store.read() as c:
-        after = c.execute("SELECT key, value FROM registry_metadata WHERE key LIKE 'bot-repositories-%'").fetchall()
-    assert [tuple(r) for r in after] == [tuple(r) for r in before]
-
-
 def _at(api, bot="cpo", **delta):
     with api.app_state.store.read() as c:
         born = H.parse_ts(c.execute("SELECT created_at FROM bots WHERE id=?", (bot,)).fetchone()[0])

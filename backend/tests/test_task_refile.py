@@ -5,9 +5,6 @@ Synthetic rows only (backend/tests/helpers/engine.py): a Dev pipeline (prefix D)
 a Backlog pipeline with a by-hand On ice, a bot-owned Next up with a limit of one, and a person's OK.
 """
 
-import importlib
-import sqlite3
-
 import pytest
 
 from backend import task_effects
@@ -201,34 +198,3 @@ def test_a_task_made_without_a_prefix_keeps_no_label_after_it_moves(c, boards):
     c.execute("UPDATE tasks SET prefix=NULL WHERE id=?", (row["id"],))  # made before prefixes were kept
     E.refile(c, row["id"], "backlog", None, ANA)
     assert H.ticket_refs(c, [row["id"]])[row["id"]]["label"] is None, "General has no prefix: not B<number> now"
-
-
-def test_the_migration_lets_visits_end_moved_and_keeps_every_row_and_label():
-    migration = importlib.import_module("backend.migrations.20261117015544_task_prefix_and_moved_visits")
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(
-        "CREATE TABLE pipelines (id TEXT PRIMARY KEY, prefix TEXT);"
-        "CREATE TABLE tasks (id TEXT PRIMARY KEY, pipeline_id TEXT, number INTEGER);"
-        "CREATE TABLE visits (id TEXT PRIMARY KEY, task_id TEXT NOT NULL, stage_id TEXT NOT NULL, "
-        "entered_how TEXT NOT NULL CHECK (entered_how IN ('new', 'met', 'pushed_past', 'back', 'closed', 'reopened')), "
-        "left_at TEXT, how TEXT CHECK (how IS NULL OR how IN ('met', 'pushed_past', 'back', 'closed', 'reopened')));"
-        "CREATE INDEX visits_task ON visits(task_id);"
-        "CREATE TABLE log (what TEXT);"
-        "CREATE TRIGGER tasks_logged AFTER UPDATE ON tasks BEGIN INSERT INTO log VALUES ('changed'); END;"
-        "INSERT INTO pipelines VALUES ('dev', 'D'), ('general', NULL);"
-        "INSERT INTO tasks VALUES ('a', 'dev', 7), ('b', 'general', NULL), ('c', NULL, NULL);"
-        "INSERT INTO visits VALUES ('v1', 'a', 's', 'new', 'now', 'met');"
-    )
-    for _ in range(2):  # again: nothing changes
-        migration.up(conn)
-    conn.execute("INSERT INTO visits VALUES ('v2', 'a', 's', 'moved', 'later', 'moved')")
-    with pytest.raises(sqlite3.IntegrityError):
-        conn.execute("INSERT INTO visits VALUES ('v3', 'a', 's', 'jumped', NULL, NULL)")
-    assert conn.execute("SELECT id, how FROM visits ORDER BY id").fetchall() == [("v1", "met"), ("v2", "moved")]
-    assert conn.execute("SELECT id, prefix FROM tasks ORDER BY id").fetchall() == [("a", "D"), ("b", None), ("c", None)]
-    indexes = conn.execute(
-        "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='visits' AND sql IS NOT NULL"
-    )
-    assert indexes.fetchall() == [("visits_task",)]
-    assert conn.execute("SELECT name FROM sqlite_master WHERE type='trigger'").fetchall() == [("tasks_logged",)]
-    assert conn.execute("SELECT COUNT(*) FROM log").fetchone()[0] == 0, "the backfill moved nothing a screen shows"

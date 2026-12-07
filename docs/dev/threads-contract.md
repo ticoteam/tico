@@ -29,7 +29,7 @@ The columns, tables, triggers and indexes below are migration `backend/migration
 also makes the search index and the tables of the thread helpers, the Slack bridge and Tico Meet calls, and tables
 that migration 0058 drops. It runs once; a change to any of that SQL is a new migration. `threads_primary_delivery` is made again by
 `backend/migrations/0048_tasks_conversation.sql` with hubdb's `delivery_counts_sql` (the task-thread mention rule). The
-five message indexes are migration `backend/migrations/20261116172132_threads_legacy_out.py`. The one-time data migration
+five message indexes are from migration `20261116172132_threads_legacy_out`, now in `backend/migrations/baseline.sql`. The one-time data migration
 (§7) ran up to v0.6.0-rc.1, recorded under `registry_metadata` key `threads-migration`; its code is gone, and what it
 left is still read.
 

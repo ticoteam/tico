@@ -5,7 +5,6 @@ the migration gives an existing General its letter and every old task a number.
 Synthetic rows only (backend/tests/helpers/engine.py).
 """
 
-import importlib
 import sqlite3
 
 import pytest
@@ -16,7 +15,6 @@ from backend.store import H
 from backend.tests.helpers import engine as X
 
 ANA = X.ANA
-MIGRATION = "backend.migrations.20261117213811_general_prefix_and_numbers"
 
 
 @pytest.fixture
@@ -99,52 +97,8 @@ def _old_install():
     return conn
 
 
-def test_the_migration_gives_general_g_and_numbers_its_old_tasks_once():
-    migration = importlib.import_module(MIGRATION)
-    conn = _old_install()
-    migration.up(conn)
-    assert conn.execute("SELECT prefix FROM pipelines WHERE id='general'").fetchone()[0] == "G"
-    rows = dict(conn.execute("SELECT id, number || COALESCE(prefix, '') FROM tasks").fetchall())
-    assert rows == {"a": "10G", "b": "11G", "p": "5P", "moved": "3P"}
-    events = conn.execute("SELECT subject_id, actor_id, new, note FROM history_events ORDER BY new").fetchall()
-    assert events == [
-        ("a", "keeper", "10", "Numbered when General got the prefix G"),
-        ("b", "keeper", "11", "Numbered when General got the prefix G"),
-    ]
-    migration.up(conn)
-    assert conn.execute("SELECT COUNT(*) FROM history_events").fetchone()[0] == 2, "running it again changes nothing"
-
-
-def test_the_migration_takes_the_first_free_letter_when_g_is_used():
-    migration = importlib.import_module(MIGRATION)
-    conn = _old_install()
-    conn.execute("INSERT INTO pipelines VALUES ('growth', 'Growth', 'G', NULL, NULL), ('ads', 'Ads', 'A', NULL, NULL)")
-    migration.up(conn)
-    assert conn.execute("SELECT prefix FROM pipelines WHERE id='general'").fetchone()[0] == "B"
-
-
-def test_the_migration_leaves_a_general_that_has_a_prefix():
-    migration = importlib.import_module(MIGRATION)
-    conn = _old_install()
-    conn.execute("UPDATE pipelines SET prefix='T' WHERE id='general'")
-    migration.up(conn)
-    assert conn.execute("SELECT COUNT(*) FROM tasks WHERE number IS NULL").fetchone()[0] == 2
-
-
 def test_a_pipeline_without_a_prefix_numbers_nothing(c):
     (task_id,) = _unnumbered(c, "Stays plain")
     assert H.number_pipeline(c, ANA, "general") == 0
     H.number_task(c, ANA, task_id, "general")
     assert _numbers(c, [task_id]) == [None]
-
-
-def test_the_migration_numbers_general_on_the_real_schema(c):
-    ids = _unnumbered(c, "First", "Second")
-    top = c.execute("SELECT MAX(number) FROM tasks").fetchone()[0] or 0
-    importlib.import_module(MIGRATION).up(c)
-    assert c.execute("SELECT prefix FROM pipelines WHERE id='general'").fetchone()[0] == "G"
-    assert _numbers(c, ids) == [top + 1, top + 2]
-    assert H.ticket_refs(c, [ids[1]])[ids[1]]["label"] == f"G{top + 2}"
-    notes = c.execute("SELECT note FROM history_events WHERE subject_id=? AND kind='number'", (ids[0],)).fetchall()
-    assert [n[0] for n in notes] == ["Numbered when General got the prefix G"]
-    assert X.wakes(c, ids[0]) == []
