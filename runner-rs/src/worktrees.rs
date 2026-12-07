@@ -3323,16 +3323,23 @@ where
     }
     let branch = checked_branch(&own(row, "branch")).await?;
     disk_floor(workspace)?;
+    let mut moved = None;
     if path.exists() {
         let mut probe = value.clone();
         if text_of(&probe["id"]).is_empty() {
             probe["id"] = row.get("link_id").cloned().unwrap_or(Value::Null);
         }
         if inspect(workspace, &probe, env, None).await["state"] != "present" {
-            return Err(WtErr::msg(
-                "Restore path already exists and is not a worktree",
-            ));
+            // A folder cleanup left behind, or one written there since: moved aside whole, never deleted, so the
+            // checkout comes back at its path.
+            moved = Some(move_aside(&path, env).await.map_err(|why| {
+                WtErr::msg(format!(
+                    "Restore path already exists and is not a worktree; {why}"
+                ))
+            })?);
         }
+    }
+    if path.exists() {
         let base = verify_worktree(
             &path,
             workspace,
@@ -3381,7 +3388,106 @@ where
     }
     // Restored by the supervisor for the bot user to work in, as a prepared worktree is.
     crate::isolation::adopt(&[path.clone(), base.clone()]);
+    if let Some(moved) = moved {
+        if let Some(kept) = tidy_left_behind(moved).await {
+            let note = [
+                format!("Kept earlier files in {kept}"),
+                own(row, "restore_source"),
+            ]
+            .into_iter()
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join("; ");
+            // The server keeps at most 100 characters of it.
+            row.insert(
+                "restore_source".into(),
+                json!(note.chars().take(100).collect::<String>()),
+            );
+        }
+    }
     Ok("present")
+}
+
+/// Where a folder found at a checkout's path goes: `.left-behind/` in the same task folder.
+const LEFT_BEHIND: &str = ".left-behind";
+
+/// Move a plain folder found at a checkout's path to `.left-behind/<name>-<UTC time>` beside it, whole. A working
+/// Git checkout, a file, a symlink, or a holder that is not a real folder stay where they are (the reason is
+/// returned), and nothing is deleted.
+async fn move_aside(path: &Path, env: &Env) -> Result<PathBuf, String> {
+    let meta = path
+        .symlink_metadata()
+        .map_err(|e| format!("could not read it: {e}"))?;
+    if !meta.is_dir() {
+        return Err("it is not a folder; left as it is".into());
+    }
+    if path.join(".git").symlink_metadata().is_ok() {
+        let top = git(path, env, &["rev-parse", "--show-toplevel"], false).await;
+        if top.is_ok_and(|o| o.ok() && resolve(Path::new(o.stdout.trim())) == resolve(path)) {
+            return Err("it holds another Git checkout; left as it is".into());
+        }
+    }
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err("it has no folder to move it to".into());
+    };
+    let holder = parent.join(LEFT_BEHIND);
+    if is_symlink(&holder) {
+        return Err(format!("{LEFT_BEHIND} is a symlink; left as it is"));
+    }
+    crate::isolation::mkdir(&holder, 0o755)
+        .map_err(|e| format!("could not make {LEFT_BEHIND}: {e}"))?;
+    let stamp = text_of(&crate::util::iso(&json!(crate::util::epoch_s().floor())))
+        .replace("+00:00", "Z")
+        .replace(['-', ':'], "");
+    let stem = format!("{}-{stamp}", name.to_string_lossy());
+    let mut target = holder.join(&stem);
+    let mut n = 1;
+    while target.symlink_metadata().is_ok() {
+        n += 1;
+        target = holder.join(format!("{stem}-{n}"));
+    }
+    std::fs::rename(path, &target).map_err(|e| format!("could not move it aside: {e}"))?;
+    Ok(target)
+}
+
+/// Clear what a tool can rebuild from a folder `move_aside` kept (the rule finished-task cleanup uses), then remove
+/// the folders that left empty and `.left-behind/` when nothing is in it. The kept folder as `.left-behind/<name>`
+/// while anything else is in it; None when it is gone.
+async fn tidy_left_behind(moved: PathBuf) -> Option<String> {
+    tokio::task::spawn_blocking(move || {
+        let (mut caches, mut checkouts) = (vec![], vec![]);
+        scratch(&moved, 1, &mut caches, &mut checkouts);
+        for dir in caches
+            .iter()
+            .filter(|d| !is_symlink(d) && d.starts_with(&moved))
+        {
+            if std::fs::remove_dir_all(dir).is_ok() {
+                // Folders the cache alone filled (`web/` around `web/node_modules`) go with it.
+                for up in dir
+                    .ancestors()
+                    .skip(1)
+                    .take_while(|a| *a != moved.as_path())
+                {
+                    if std::fs::remove_dir(up).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = std::fs::remove_dir(&moved); // only when nothing else is left
+        if let Some(holder) = moved.parent() {
+            let _ = std::fs::remove_dir(holder);
+        }
+        moved.symlink_metadata().is_ok().then(|| {
+            format!(
+                "{LEFT_BEHIND}/{}",
+                moved.file_name().unwrap_or_default().to_string_lossy()
+            )
+        })
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 fn server_lacks_checkout_fields(e: &ApiError) -> bool {
