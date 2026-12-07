@@ -146,7 +146,9 @@ private let bridgeScript = #"""
   };
   Object.defineProperty(window, '__ticoReceive', {
     value: (channel, payload, g) => {
-      if (g !== gen || !listeners[channel]) return;
+      if (g !== gen) return;
+      if (channel === 'wake') { window.dispatchEvent(new Event('tico:wake')); return; }
+      if (!listeners[channel]) return;
       for (const cb of [...listeners[channel]]) {
         try { cb(payload); } catch (e) { console.error(e); }
       }

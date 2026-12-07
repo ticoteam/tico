@@ -1,6 +1,6 @@
 import { QueryObserver } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ApiError } from '@/api/client';
+import { api, type ApiError } from '@/api/client';
 import { clearHeld, heldCount, hold } from '@/data/held';
 import { quietRoot } from '@/data/optimistic';
 import { queryClient } from '@/data/query-client';
@@ -547,5 +547,99 @@ describe('formal verification regressions', () => {
     // If this new stream stalls, offlineTimer must still flip status to 'offline'.
     vi.advanceTimersByTime(10_000);
     expect(liveStatus()).toBe('offline');
+  });
+
+  it('recovers from a silently hung EventSource via the connect timeout instead of staying stuck offline', () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ actor: 'human:a', email: '', role: 'human' })));
+    startLive();
+    const hung = FakeEventSource.last;
+    // Socket hangs without ready or onerror: offlineTimer marks offline at 10s, connect timeout tears it down at 15s.
+    vi.advanceTimersByTime(10_000);
+    expect(liveStatus()).toBe('offline');
+    expect(hung.readyState).not.toBe(2);
+    vi.advanceTimersByTime(5_000);
+    expect(hung.readyState).toBe(2);
+    // Retry timer fires 250ms later and opens a fresh EventSource that recovers to live.
+    vi.advanceTimersByTime(250);
+    expect(FakeEventSource.all).toHaveLength(2);
+    FakeEventSource.last.feed(opening(900));
+    expect(liveStatus()).toBe('live');
+  });
+
+  it('closes the stream on offline and heals via focus, tico:wake, or any successful HTTP response', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ actor: 'human:a', email: '', role: 'human' })));
+    queryClient.setQueryData(['me'], { id: 'human:a', email: '', role: 'person', slug: null });
+    startLive();
+    const first = FakeEventSource.last;
+    first.feed(opening(900));
+    expect(liveStatus()).toBe('live');
+
+    // Brief offline event whose matching online event was missed while frozen.
+    window.dispatchEvent(new Event('offline'));
+    expect(liveStatus()).toBe('offline');
+    expect(first.readyState).toBe(2);
+
+    // 1) A normal HTTP read succeeding immediately wakes the stream out of offline.
+    await api.get('/api/v2/me', { once: true });
+    expect(FakeEventSource.all).toHaveLength(2);
+    FakeEventSource.last.feed(opening(905, 900));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(liveStatus()).toBe('live');
+
+    // 2) Window focus and native tico:wake recover when offline without waiting for online.
+    window.dispatchEvent(new Event('offline'));
+    expect(liveStatus()).toBe('offline');
+    window.dispatchEvent(new Event('focus'));
+    expect(FakeEventSource.all).toHaveLength(3);
+    FakeEventSource.last.feed(opening(910, 905));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(liveStatus()).toBe('live');
+
+    window.dispatchEvent(new Event('offline'));
+    window.dispatchEvent(new Event('tico:wake'));
+    expect(FakeEventSource.all).toHaveLength(4);
+    FakeEventSource.last.feed(opening(915, 910));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(liveStatus()).toBe('live');
+
+    // 3) Forced tico:wake-force (OS sleep resume) reconnects even when already live, and its 15s connect
+    // timeout still tears down a hung replacement socket even though status stayed 'live'.
+    window.dispatchEvent(new Event('tico:wake-force'));
+    expect(FakeEventSource.all).toHaveLength(5);
+    expect(liveStatus()).toBe('live');
+    const hungAfterWake = FakeEventSource.last;
+    vi.advanceTimersByTime(15_000);
+    expect(hungAfterWake.readyState).toBe(2);
+    expect(liveStatus()).toBe('connecting');
+    vi.advanceTimersByTime(250);
+    expect(FakeEventSource.all).toHaveLength(6);
+    FakeEventSource.last.feed(opening(920, 915));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(liveStatus()).toBe('live');
+  });
+
+  it('does not let normal API traffic or probe(/api/v2/me) interrupt a slow connecting stream', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ actor: 'human:a', email: '', role: 'human' })));
+    queryClient.setQueryData(['me'], { id: 'human:a', email: '', role: 'person', slug: null });
+    startLive();
+    FakeEventSource.last.feed(opening(900));
+    expect(liveStatus()).toBe('live');
+
+    // Drop and let the resumed stream take >10s (past offlineTimer) before sending ready.
+    FakeEventSource.last.fail();
+    vi.advanceTimersByTime(250);
+    expect(FakeEventSource.all).toHaveLength(2);
+    vi.advanceTimersByTime(10_500);
+    expect(liveStatus()).toBe('offline');
+
+    // Normal page HTTP reads while es is still connecting must NOT tear down and restart es.
+    await api.get('/api/v2/me', { once: true });
+    expect(FakeEventSource.all).toHaveLength(2);
+
+    // ready triggers probe(false) -> /api/v2/me 200 OK; stream cleanly transitions to 'live'.
+    FakeEventSource.last.feed(opening(905, 900));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(FakeEventSource.all).toHaveLength(2);
+    expect(liveStatus()).toBe('live');
   });
 });

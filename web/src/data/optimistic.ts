@@ -95,7 +95,10 @@ function finishEntry(keyHash: string, entry: PendingEntry, failed: boolean): voi
  */
 export async function write<T>(w: Write<T>): Promise<T> {
   const holdable = w.offline === 'hold';
-  if (isOffline() && !holdable) throw new NeedsConnection();
+  if (isOffline() && !holdable) {
+    if (typeof window !== 'undefined' && navigator.onLine !== false) window.dispatchEvent(new Event('tico:wake'));
+    throw new NeedsConnection();
+  }
   const keys = keysOf(w.key);
   const idem = w.idempotencyKey ?? newId();
   // The session this write belongs to: after a sign-out its answer, or its refusal, touches no cache (the cleared one

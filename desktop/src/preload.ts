@@ -88,3 +88,6 @@ ipcRenderer.on('frame:fullscreen', (_event, on: unknown) => {
   fullscreen = on === true;
   markFrame();
 });
+ipcRenderer.on('app:wake', (_event, force: unknown) => {
+  window.dispatchEvent(new Event(force === true ? 'tico:wake-force' : 'tico:wake'));
+});

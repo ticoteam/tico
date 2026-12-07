@@ -145,6 +145,11 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
                                     in: nil, in: .page) { _ in }
     }
 
+    /// Wakes the page's live stream after returning from background or switching back to a warm company.
+    func wake() {
+        push("wake", true)
+    }
+
     /// A sign-in the app started: load an address on its origin, as the page. `finished` runs once that load (its
     /// redirects included) has finished, never for a later one.
     func load(_ request: URLRequest, finished: @escaping () -> Void) {

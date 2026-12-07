@@ -936,3 +936,110 @@ def test_each_trigger_is_five_strings_in_the_shape_ensure_reads():
         assert all(isinstance(part, str) for part in (name, event, table, body)), name
         assert when is None or isinstance(when, str), name
         assert event in ("INSERT", "UPDATE", "DELETE") or event.startswith("UPDATE OF "), name
+
+
+def test_a_poll_or_baseline_failure_resets_instead_of_aborting_the_stream(api, live, monkeypatch):
+    """An unexpected baseline or poll error logs and recovers via `ready`/`reset`; repeated failures close cleanly."""
+    with api.app.state.store.read() as c:
+        cursor = E.latest(c)
+    post(api, "tasks", {"owner": "ben", "title": "Trigger poll", "body": "Please."})
+
+    # 1) Failing baseline build still yields `ready` instead of aborting before ready (502 loop).
+    real_baseline = E.needs_baseline
+    monkeypatch.setattr(E, "needs_baseline", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("baseline boom")))
+    stream = live("ben-test", "?topics=needs,tasks&needs=changes")
+    assert ready(stream) > cursor
+    stream.close()
+    monkeypatch.setattr(E, "needs_baseline", real_baseline)
+
+    # 2) First failing poll yields `reset` to newest and keeps the stream alive.
+    real_read_in = E.read_in
+    calls = {"n": 0}
+
+    def boom_once(*args, **kwargs):
+        if args[4] == cursor and calls["n"] == 0:
+            calls["n"] += 1
+            raise RuntimeError("poll boom")
+        return real_read_in(*args, **kwargs)
+
+    monkeypatch.setattr(E, "read_in", boom_once)
+    resumed = live("ben-test", f"?topics=tasks&after={cursor}")
+    reset = resumed.until(topic("reset"))
+    assert reset["data"]["seq"] > cursor
+    after_reset = post(api, "tasks", {"owner": "ben", "title": "After reset", "body": "Works."})
+    assert resumed.until(task_event(after_reset["id"]))
+    resumed.close()
+
+    # 3) Two consecutive poll failures close the stream cleanly so the client backs off instead of reset-storming.
+    monkeypatch.setattr(E, "read_in", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("persistent boom")))
+    failing = live("ben-test", f"?topics=tasks&after={cursor}")
+    assert failing.until(topic("reset"))
+    post(api, "tasks", {"owner": "ben", "title": "Trigger second failure", "body": "Please."})
+    assert failing.until(topic("closed"))
+
+
+def test_trashed_visible_does_not_audit_and_fails_closed_on_malformed_row(api):
+    """_trashed_visible never triggers write-lock chain audits and returns False on KeyError/TypeError."""
+    store = api.app.state.store
+    who = store.settings.test_identities["ana-test"]
+    with store.transaction() as c:
+        c.execute(
+            "INSERT INTO task_trash(task_id,owner,requester,private,readers,rows,deleted_at,deleted_by) "
+            "VALUES('t-bad','human:ben','human:ben',1,'[]','{}',?,?)",
+            (H.now(), "human:ben"),
+        )
+    seen_audit = []
+
+    class FakeAuth:
+        def task_row(self, c, who_, task, *, fresh=True, audit=True):
+            seen_audit.append((fresh, audit))
+            raise KeyError("missing_col")
+
+    with store.read() as c:
+        assert E._trashed_visible(c, FakeAuth(), who, "t-bad") is False
+    assert seen_audit == [(False, False)]
+
+
+def test_rounds_defers_chain_read_audit_off_the_write_lock(api):
+    """Rounds._round collects chain-read audits on the read connection and flushes them asynchronously off the lock."""
+    import asyncio
+    from dataclasses import replace
+
+    from backend import visibility
+
+    store = api.app.state.store
+    auth = api.app.state.auth
+    who = replace(store.settings.test_identities["ana-test"], direct_human=True)
+    served = E.rounds(store)
+    dispatched = []
+    real_flush = E._flush_chain_audits_async
+    E._flush_chain_audits_async = lambda s, b: dispatched.append((s, list(b)))
+    try:
+        # Hold the global writer lock: if Rounds tried to open store.transaction() inline it would deadlock.
+        store.writer.acquire()
+        try:
+
+            def step(c, _snapshot, _cursor):
+                viewer = visibility.viewer_for(c, auth, who)
+                count = visibility.record_chain_reads(store, c, viewer, [("task:t-defer", "human:ben")])
+                return [], 0, False, bool(count)
+
+            async def run_one():
+                return await served.poll(lambda: None, step, 0)
+
+            res = asyncio.run(run_one())
+            assert res == ([], 0, False, True)
+        finally:
+            store.writer.release()
+    finally:
+        E._flush_chain_audits_async = real_flush
+
+    assert len(dispatched) == 1
+    # Exercise the real async flush path end-to-end and confirm the audit row lands durably.
+    fut = E._flush_chain_audits_async(store, dispatched[0][1])
+    assert fut is not None and fut.result(timeout=5) == 1
+    with store.read() as c:
+        row = c.execute(
+            "SELECT object, via FROM audit_log WHERE actor=? AND object='task:t-defer'", (who.actor,)
+        ).fetchone()
+    assert row is not None and row["via"] == "org_chain"
