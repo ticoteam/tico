@@ -361,7 +361,7 @@ def automation_sends_outside(store, method, path, body=None):
         return bool(row) and _sends(row["flow"])
     held = re.fullmatch(r"/api/v2/automations/([^/]+)/held", p)
     if held:
-        if method != "POST" or str(fields.get("action") or "") != "release":
+        if method != "POST" or str(fields.get("action") or "").strip() != "release":
             return False
         aid = held.group(1)
         with store.read() as c:
@@ -980,7 +980,8 @@ def describe(c, method, path, body, viewer=None, admins=()):
         (
             r"/api/v2/automations/([^/]+)/held",
             lambda g: (
-                ("Release held runs of " if body.get("action") == "release" else "Drop held runs of ")
+                ("Release" if str(body.get("action") or "").strip() == "release" else "Drop")
+                + " held runs of "
                 + automation(c, g[0])
             ),
         ),

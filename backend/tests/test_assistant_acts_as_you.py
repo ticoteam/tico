@@ -1013,9 +1013,11 @@ def test_releasing_held_runs_of_an_outside_sending_automation_needs_a_proposable
     token = attempt["token"]
     held_path = f"/api/v2/automations/{aid}/held"
 
-    refused = api.post(held_path, json={"action": "release"}, headers=headers(token))
-    assert refused.status_code == 403 and refused.json()["error"]["code"] == "confirm_required", refused.text
-    proposed = card(api, token, held_path, {"action": "release"}, summary="Release held runs")["action"]
+    for action in ("release", " release "):  # the route strips spaces, so the gate does too
+        refused = api.post(held_path, json={"action": action}, headers=headers(token))
+        assert refused.status_code == 403 and refused.json()["error"]["code"] == "confirm_required", refused.text
+    proposed = card(api, token, held_path, {"action": " release "}, summary="Release held runs")["action"]
+    assert proposed["description"].startswith("Release held runs of"), proposed
     assert proposed["status"] == "pending" and "Outside notifier" in proposed["description"]
     confirmed = post(api, f"assistant/actions/{proposed['id']}/confirm", {}, token="ana-test")["action"]
     assert confirmed["status"] == "done", confirmed
