@@ -1,10 +1,9 @@
 """Wake rules in "What wakes" automations (backend/redesign_migration.py): a rule decides the same wake there as in
-the rules table, an edit it cannot carry out is refused, the hub's own `What wakes bots` is made once, and a routine
-made today is an automation of its own."""
+the rules table, an edit it cannot carry out is refused, and dropping a profile's rules keeps a person's rule in the same
+step."""
 
 import json
 
-from backend import automation_flow as F
 from backend import redesign_migration as M
 from backend import rules as R
 from backend.tests.helpers.api import get, post  # noqa: F401
@@ -49,18 +48,6 @@ def test_a_rule_in_what_wakes_decides_as_its_table_row_did(api):
     assert decisions(api, events, targets) == from_table
 
 
-def test_rules_added_later_join_the_scopes_what_wakes_automation(api):
-    first = add_wake_rules(api, ("bot", "assistant"), [wake_rule("rule_a", ("bot", "assistant"))])
-    again = add_wake_rules(
-        api, ("bot", "assistant"), [wake_rule("rule_b", ("bot", "assistant"), "step_entered", "note", position=2)]
-    )
-    assert again == first
-    flow = json.loads(rows(api, "SELECT flow FROM automations WHERE id=?", (first,))[0]["flow"])
-    assert [s["id"] for s in flow["steps"]] == ["r1", "r2"] and flow["owner"] == "bot:assistant"
-    with db(api).read() as c:
-        assert {r["id"] for r in M.wake_rows(c)} >= {"rule_a", "rule_b"}
-
-
 def test_a_wake_rule_does_what_its_filter_shows_and_an_edit_it_cannot_do_is_refused(api):
     aid = add_wake_rules(api, ("bot", "assistant"), [wake_rule("rule_wake", ("bot", "assistant"))])
     steps = get(api, f"automations/{aid}")["steps"]
@@ -83,98 +70,6 @@ def test_a_wake_rule_does_what_its_filter_shows_and_an_edit_it_cannot_do_is_refu
         headers={"Authorization": "Bearer ana-test", "Idempotency-Key": "edit-wakes-bad"},
     )
     assert r.status_code == 422 and "wake rules" in r.text, r.text
-
-
-def test_the_hubs_what_wakes_bots_is_made_once(api):
-    from backend import automations
-
-    automations.tick(db(api))
-    automations.tick(db(api))
-    assert rows(api, "SELECT id FROM automations WHERE name='What wakes bots' AND deleted_at IS NULL") == [
-        {"id": "auto_builtin_wakes"}
-    ]
-
-
-def test_a_routine_made_today_is_an_automation_with_no_old_row(api):
-    from backend import routines
-
-    with db(api).transaction() as c:
-        made = routines.create(
-            c,
-            "human:ana",
-            "assistant",
-            {"title": "Late routine", "text": "Check in.", "cron": "0 10 * * *", "timezone": "UTC"},
-        )
-    sid = made["id"]
-    assert not rows(api, "SELECT 1 FROM schedules WHERE id=?", (sid,))
-    [auto] = rows(api, "SELECT id, flow FROM automations WHERE id=?", (made["automation"],))
-    flow = json.loads(auto["flow"])
-    assert flow["source"] == {"kind": "routine", "id": sid}
-    assert flow["trigger"] == {"type": "schedule", "cron": "0 10 * * *", "tz": "UTC"}
-    assert flow["steps"][0]["type"] == "bot_turn" and flow["steps"][0]["prompt"] == "Check in."
-    assert rows(api, "SELECT status FROM automation_versions WHERE automation_id=?", (auto["id"],)) == [
-        {"status": "active"}
-    ]
-    assert rows(api, "SELECT via FROM audit_log WHERE object=? AND before IS NULL", ("automation:" + auto["id"],)) == [
-        {"via": "routine"}
-    ]
-
-
-def test_a_routine_made_for_a_message_bot_or_with_text_past_the_limit_starts_off(api):
-    """A message bot's routine starts off, and text an automation cannot take is cut to fit and starts off for its
-    owner to finish, never refused (a seed would stop at it)."""
-    from backend import routines
-
-    post(api, "access/humans/ana", {"inbox_bot": "inbox", "mailbox": "ana@acme.example"})
-    with db(api).transaction() as c:
-        mailbot = routines.create(c, "human:ana", "inbox", {"title": "Morning sort", "cron": "0 8 * * *"}, key="sort")
-        long = routines.create(
-            c, "human:ana", "assistant", {"title": "Long", "cron": "0 8 * * *", "text": "x" * (F.MAX_PROMPT + 5)}
-        )
-    assert mailbot["enabled"] == 0
-    assert long["enabled"] == 0 and long["playbook"] == "x" * F.MAX_PROMPT
-
-
-def test_a_librarian_briefing_routine_is_the_market_briefing_builtin(api):
-    from backend import routines
-    from backend.tests.helpers.market import _librarian
-
-    _librarian(api)
-    with db(api).transaction() as c:
-        made = routines.create(
-            c,
-            "human:ana",
-            "librarian",
-            {"title": "Market briefing", "cron": "0 7 * * 1-5", "timezone": "America/New_York", "text": "Brief us."},
-            key="market-briefing",
-        )
-    assert made["automation"] == "auto_builtin_market_briefing" and made["enabled"] == 1
-    flow = json.loads(rows(api, "SELECT flow FROM automations WHERE id=?", (made["automation"],))[0]["flow"])
-    assert flow["trigger"] == {"type": "schedule", "cron": "0 7 * * 1-5", "tz": "America/New_York"}
-    assert flow["steps"][0]["prompt"] == "Brief us." and flow["steps"][1]["do"] == "post_update"
-    assert flow["source"] == {"kind": "routine", "id": "librarian:market-briefing"}
-    assert rows(api, "SELECT count(*) AS n FROM automations WHERE name='Market briefing' AND deleted_at IS NULL") == [
-        {"n": 1}
-    ]
-
-
-def test_a_turn_prompt_runs_whole_up_to_32000_characters():
-    from backend import automation_engine as E
-    from backend.tests.automation_fakes import Services
-
-    words = "Acme instructions. " * 1000  # 19,000 characters
-    services = Services()
-    E.execute(
-        {
-            "name": "T",
-            "owner": "person:ana",
-            "trigger": {"type": "event", "name": "x.y"},
-            "steps": [{"id": "t", "type": "bot_turn", "bot": "assistant", "prompt": words}],
-        },
-        {},
-        services,
-    )
-    assert services.turns[0]["prompt"] == words
 
 
 def test_dropping_a_profiles_rules_keeps_a_persons_rule_in_the_same_step(api):

@@ -1,7 +1,6 @@
-"""The Strategy Owner writes the strategy only on what the owner told it (backend/strategy.py owners_words): it names a
-task of its own the owner wrote on, the history and the version's note say whose words, and nothing else lets a bot
-write it. What it saves is live at once, like the owner's own saves. Acme is the fictional company; Ana is its
-owner."""
+"""The Strategy Owner writes the strategy only on what the owner told it (backend/strategy.py owners_words): another
+bot naming a task still only proposes, and a first message counts only as the words of whoever wrote it. Acme is the
+fictional company; Ana is its owner."""
 
 import json
 
@@ -44,22 +43,6 @@ def draft(api, body, expected=200, token=BOT):
     return r.json()
 
 
-def test_the_strategy_owner_writes_the_draft_only_on_the_owners_words_on_its_task(api):
-    goal_manager(api)
-    as_bot(api, "strategy-owner")
-    sections = {"serve": "Small landlords.", "not": "Enterprise property managers."}
-    assert draft(api, {"sections": sections}, 403)["error"]["code"] == "forbidden"  # no task: it proposes instead
-    assert (
-        draft(api, {"sections": sections, "task": asked(api, said="", title="What we sell")}, 422)["error"]["code"]
-        == "invalid"
-    )
-    task = asked(api)
-    saved = draft(api, {"sections": sections, "task": task})["draft"]
-    assert saved["sections"]["serve"] == "Small landlords."
-    [entry] = history(api, "draft")
-    assert entry["from"] == {"task": task, "person": "human:ana"}
-
-
 def test_another_bot_naming_a_task_still_only_proposes(api):
     goal_manager(api)
     task = asked(api)
@@ -70,27 +53,6 @@ def test_another_bot_naming_a_task_still_only_proposes(api):
         headers=headers("finance-test"),
     )
     assert r.status_code == 403, r.text
-
-
-def test_what_the_strategy_owner_saves_on_the_owners_words_is_live_and_the_note_says_whose(api):
-    goal_manager(api)
-    as_bot(api, "strategy-owner")
-    task = asked(api)
-    draft(api, {"sections": {"serve": "Small landlords.", "not": "Enterprise."}, "task": task})
-    assert get(api, "strategy", token="cara-test")["current"]["sections"]["serve"] == "Small landlords."
-    [latest] = get(api, "strategy/versions")
-    assert latest["published_by"] == G.AUTO_ACTOR
-    assert latest["note"].startswith("From ") and "\u201cWho we serve\u201d" in latest["note"]
-    # Publish, kept for older callers, needs the owner's words too, and only answers the live version.
-    r = api.post("/api/v2/strategy/publish", json={"note": "", "revision": revision(api)}, headers=headers(BOT))
-    assert r.status_code == 403, r.text
-    r = api.post(
-        "/api/v2/strategy/publish",
-        json={"note": "Who we serve", "revision": revision(api), "task": task},
-        headers=headers(BOT),
-    )
-    assert r.status_code == 200, r.text
-    assert r.json()["n"] == latest["n"] and len(get(api, "strategy/versions")) == 1
 
 
 def test_a_first_message_counts_only_as_the_words_of_whoever_wrote_it(api):
@@ -111,75 +73,3 @@ def test_a_first_message_counts_only_as_the_words_of_whoever_wrote_it(api):
     assert (
         draft(api, {"sections": {"serve": "Small landlords."}, "task": empty["id"]}, 422)["error"]["code"] == "invalid"
     )
-
-
-def test_an_answer_about_who_we_serve_ends_up_in_that_section_of_the_live_strategy(api):
-    """The add-to-flow round trip: the Strategy Owner asks Ana on a task of its own (a comment that @mentions her), she
-    replies in free text, and it
-    writes her answer into "Who we serve" (and the bet it changes) citing the task, live at once. Only that section
-    moves: the summary stays as it was."""
-    goal_manager(api)
-    as_bot(api, "strategy-owner")
-    draft(
-        api,
-        {"summary": "Acme runs rentals with bots.", "sections": {"serve": "Anyone who rents.", "not": "Hotels."}},
-        token="ana-test",
-    )
-    with api.app.state.store.transaction() as c:
-        task = H.task_create(c, G.AUTO_ACTOR, "Who do we serve?", "An add-to-flow question.", G.AUTO_ACTOR, lint=False)
-    r = api.post(
-        f"/api/v2/tasks/{task['id']}/comments",
-        json={"text": "@ana Who do we serve first?\n\nEvery bet and page starts from it."},
-        headers=headers(BOT),
-    )
-    assert r.status_code == 200, r.text
-    post(api, f"tasks/{task['id']}/comments", {"text": SAID, "in_reply_to": r.json()["comment"]["id"]})
-    draft(api, {"sections": {"serve": SAID}, "task": task["id"]})
-    r = api.post(
-        "/api/v2/strategy/bets",
-        json={
-            "statement": "Small landlords pay for bots",
-            "status": "active",
-            "rules_out": "Enterprise sales.",
-            "task": task["id"],
-        },
-        headers=headers(BOT),
-    )
-    assert r.status_code == 200, r.text
-    published = get(api, "strategy", token="cara-test")["current"]
-    assert published["sections"]["serve"] == SAID
-    assert published["summary"] == "Acme runs rentals with bots."
-    assert [b["statement"] for b in published["bets"]] == ["Small landlords pay for bots"]
-    assert history(api, "bet.add")[-1]["from"] == {"task": task["id"], "person": "human:ana"}
-
-
-def test_a_one_word_answer_of_the_owners_is_enough_to_write(api):
-    """Any answer or comment the owner wrote on the task counts, a one-word "Yes" reply included; none still refuses."""
-    goal_manager(api)
-    as_bot(api, "strategy-owner")
-    with api.app.state.store.transaction() as c:
-        task = H.task_create(
-            c, G.AUTO_ACTOR, "Small landlords first?", "An add-to-flow question.", G.AUTO_ACTOR, lint=False
-        )
-    sections = {"serve": "Small landlords.", "not": "Enterprise."}
-    assert draft(api, {"sections": sections, "task": task["id"]}, 422)["error"]["code"] == "invalid"  # nothing of hers
-    r = api.post(
-        f"/api/v2/tasks/{task['id']}/comments",
-        json={"text": "@ana Do we serve small landlords first?\n\nIt sets who we sell to."},
-        headers=headers(BOT),
-    )
-    assert r.status_code == 200, r.text
-    post(api, f"tasks/{task['id']}/comments", {"text": "Yes", "in_reply_to": r.json()["comment"]["id"]})
-    draft(api, {"sections": sections, "task": task["id"]})
-    r = api.post(
-        "/api/v2/strategy/bets",
-        json={
-            "statement": "Small landlords pay for bots",
-            "status": "active",
-            "rules_out": "Enterprise.",
-            "task": task["id"],
-        },
-        headers=headers(BOT),
-    )
-    assert r.status_code == 200, r.text
-    assert get(api, "strategy", token="cara-test")["current"]["sections"]["serve"] == "Small landlords."

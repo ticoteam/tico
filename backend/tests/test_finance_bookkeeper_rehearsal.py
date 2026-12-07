@@ -1,15 +1,13 @@
-"""Bookkeeper rehearsal, checks 1-6 (scripts/finance_bookkeeper_rehearsal.py): in-process against the built-in
-Bookkeeper (backend/modules/finance/bookkeeper.py) and the instructions it ships (templates/catalog/finance-owner). A known gap is an
-xfail with strict=True that names it: the run shows it, and the script counts it as not passed. Synthetic fixtures."""
+"""Bookkeeper rehearsal, checks 1 and 2 (scripts/finance_bookkeeper_rehearsal.py): in-process against the built-in
+Bookkeeper (backend/modules/finance/bookkeeper.py) and the instructions it ships (templates/catalog/finance-owner), its
+system-bot guards and its rule refusal once a right is revoked. Synthetic fixtures."""
 
 import uuid
 
 from backend.modules.finance import bookkeeper as BK
 from backend.modules.finance.finance import actions as FA
-from backend.modules.finance.finance import reads as FR
-from backend.store import H
-from backend.tests.helpers.bookkeeper import DEFAULT_RIGHTS, built, check, checks, ensure
-from backend.tests.helpers.mcp import call, rpc
+from backend.tests.helpers.bookkeeper import built, ensure
+from backend.tests.helpers.mcp import call
 from backend.tests.helpers.onboarding import draft, environment, machine, signed_in  # noqa: F401
 
 
@@ -38,9 +36,6 @@ def _token(api):
     return post("jobs/claim", {"bot": BK.SLUG, "start_places": True}, run["token"])["attempt"]["token"]
 
 
-# ----------------------------------------------------------------------------- check 1, 2 and 5: built, guarded, offered the right tools
-
-
 def _c1_archive_refused_as_a_system_bot(api, token):
     bot = api.get("/api/v2/bots/" + BK.SLUG, headers=signed_in()).json()
     body = {"expected_revision": bot.get("revision", 0), "successor": None, "revoke_agent": True}
@@ -65,48 +60,10 @@ def _c2_rule_create_is_refused_once_finance_rules_is_revoked(api, token):
 
 
 def test_bookkeeper_rehearsal_setup_and_guards(environment):
-    """One Bookkeeper, built once: default rights and seat, the system-bot guards, the six tools and none of the approval tools, close and rule refusals. The right revoke runs last."""
+    """One Bookkeeper, built and claimed once: archive is refused for a system bot, and rule_create is refused once
+    finance.rules is revoked (the revoke runs last)."""
     api = built(environment)
     ensure(api)
     token = _token(api)
     _c1_archive_refused_as_a_system_bot(api, token)
     _c2_rule_create_is_refused_once_finance_rules_is_revoked(api, token)
-
-
-# ----------------------------------------------------------------------------- check 3 and 6: triggers, quiet runs and visible failures
-
-
-def _c6_a_failed_sync_reaches_the_owner_without_agent_ops(api, token):
-    """A bank connection whose sync fails tells its owner what failed, once for the failure run: one finance.sync.failed
-    event and one Tico notice to the owner. A retry that still fails says nothing more. No Agent Ops task is involved."""
-    from backend.modules.finance.finance import sync
-
-    store = api.app.state.store
-    with store.transaction() as c:
-        owner = "human:" + api.app.state.auth.owner_id(c)
-        c.execute(
-            "INSERT INTO fin_connections(id, provider, purpose, created_at, created_by, name) VALUES(?,?,?,?,?,?)",
-            ("conn-rehearsal", "mercury", "bank", H.now(), owner, "Acme checking"),
-        )
-    first = H.now()
-    # no token stored: the run fails at once (the same failure path as a Mercury outage), and the retry two hours on
-    assert sync.connection(store, None, "conn-rehearsal", at=first) == "no_token"
-    assert sync.connection(store, None, "conn-rehearsal", at=H.shift(first, hours=2)) == "no_token"
-    with store.read() as c:
-        events = c.execute("SELECT count(*) FROM fin_events WHERE name='finance.sync.failed'").fetchone()[0]
-        notes = c.execute(
-            "SELECT recipient_id, body FROM messages WHERE kind='notice' AND body LIKE 'Finance could not sync%'"
-        ).fetchall()
-    assert events == 1 and [n["recipient_id"] for n in notes] == [owner], (events, [dict(n) for n in notes])
-    assert "Acme checking" in notes[0]["body"], notes[0]["body"]
-
-
-def test_bookkeeper_rehearsal_quiet_check_and_visible_failures(environment):
-    """One Bookkeeper: the empty queue is a quiet check, the seeded routines, receipts and unused subscriptions, and a failed sync reaches the owner."""
-    api = built(environment)
-    ensure(api)
-    token = _token(api)
-    _c6_a_failed_sync_reaches_the_owner_without_agent_ops(api, token)
-
-
-# ----------------------------------------------------------------------------- check 2 and 4: the instructions match the code

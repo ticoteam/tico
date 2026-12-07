@@ -35,7 +35,6 @@ BINARY |= {".mp4", ".mp3", ".wav", ".webp", ".ttf", ".otf", ".lock", ".svg", ".c
 
 KEEP = {
     "scripts/cleanup/rename_hub_tools_to_tico.py",
-    "backend/tests/test_no_hub_tool_names.py",  # its examples are the old names
     "clients/hermes_agent.py",  # finds the old names in a person's Hermes profile and says the new ones
     "clients/tests/test_hermes_agent.py",
 }

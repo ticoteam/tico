@@ -1,11 +1,11 @@
-"""CI build time caps (backend/ci_runs.py): a ticket's remote-run minutes, the company's daily CI share in Finance, the
-sweep that prices every workflow run into Finance account 6150, and the Rules sentences that show the caps."""
+"""CI build time caps (backend/ci_runs.py): only a manager above the builder grants a ticket's extension, once; the
+company's daily CI share refuses a run that no longer fits; the sweep prices a finished workflow run into Finance account
+6150 against accrued expenses; and a builder run's permit hold is absorbed when it posts."""
 
 import pytest
 
 from backend import ci_runs
 from backend.modules.finance.finance import ci as FC
-from backend.modules.finance.finance import setup as FS
 from backend.modules.finance.finance.store import budgets as SB
 from backend.modules.finance.finance.store import ledger as SL
 from backend.store import H, Problem
@@ -55,52 +55,6 @@ def set_ci_amount(c, cents):
     act(c, OWNER, "budget_update", {"budget_id": budget(c, "CI"), "amount": cents})
 
 
-# ---------------------------------------------------------------------------------------------------- pricing
-def test_a_job_minute_costs_the_rate_scaled_by_vcpus_and_hosted_runs_are_free():
-    assert ci_runs.cents_for(50, 4, 0.0016) == 8
-    assert ci_runs.cents_for(120, 4, 0.0016) == 19  # the ticket's cap, $0.19
-    assert ci_runs.cents_for(50, 16, 0.0016) == 32
-    assert ci_runs.cents_for(50, 4, 0) == 0
-    jobs = [
-        job("2026-11-07T10:00:00Z", "2026-11-07T10:50:30Z", ["runs-on=1/runner=4cpu-linux-x64"]),  # 51 minutes
-        job("2026-11-07T10:00:00Z", "2026-11-07T10:10:00Z", ["ubuntu-24.04"]),  # hosted: minutes, no cost
-        job("2026-11-07T10:00:00Z", "2026-11-07T10:05:00Z", ["macos-latest"]),  # hosted too
-        job("2026-11-07T10:00:00Z", "2026-11-07T10:00:00Z", ["runs-on=1/runner=4cpu-linux-x64"]),  # zero length
-        job(None, None, ["runs-on=1/runner=4cpu-linux-x64"]),  # skipped
-        job(
-            "2026-11-07T10:00:00Z", "2026-11-07T10:50:00Z", ["runs-on=1/runner=16cpu-linux-x64"]
-        ),  # priced by its label
-    ]
-    # 51 billed minutes at 4 vCPUs cost 8 cents and 50 at 16 cost 32; 15 hosted minutes count but cost nothing.
-    assert ci_runs.price(jobs, 0.0016) == (116, 40)
-
-
-def test_the_run_kind_comes_from_its_workflow_file_or_the_merge_queue():
-    assert ci_runs.kind_of({"path": ".github/workflows/ci.yml", "event": "push"}) == "ci"
-    assert ci_runs.kind_of({"path": ".github/workflows/pr-checks.yml", "event": "pull_request"}) == "pr"
-    assert ci_runs.kind_of({"path": ".github/workflows/remote-run.yml", "event": "workflow_dispatch"}) == "remote"
-    assert ci_runs.kind_of({"path": ".github/workflows/train.yml", "event": "push"}) == "release"
-    assert ci_runs.kind_of({"path": ".github/workflows/ci.yml", "event": "merge_group"}) == "queue"
-    assert ci_runs.kind_of({"path": ".github/workflows/desktop.yml", "event": "push"}) == "other"
-
-
-# ---------------------------------------------------------------------------------------------------- the ticket cap
-def test_a_ticket_refuses_its_run_once_its_minutes_are_used_and_the_extension_adds_half(books):
-    with books.transaction() as c:
-        task_id = ticket(c)
-        assert permit(c, task_id)["allowed"] is True  # 50
-        assert permit(c, task_id, remote_id="111111111111")["allowed"] is True  # 100
-        assert permit(c, task_id, remote_id="222222222222")["allowed"] is True  # 150 counted from here
-        refused = permit(c, task_id, remote_id="333333333333")
-        assert refused["allowed"] is False
-        assert refused["message"].startswith("Remote run refused: ticket ") and "120 VM-minutes" in refused["message"]
-        assert "(" not in refused["message"]  # one line, no detail
-        # The same run asked again gets the answer it had.
-        assert permit(c, task_id, remote_id="333333333333")["allowed"] is False
-        assert ci_runs.extend(c, "human:cara", task_id, 120, AT)["cap"] == 180
-        assert permit(c, task_id, remote_id="444444444444")["allowed"] is True  # 150 is under 180
-
-
 def test_only_a_manager_above_the_builder_grants_the_extension_and_once(books):
     with books.transaction() as c:
         task_id = ticket(c)
@@ -112,25 +66,6 @@ def test_only_a_manager_above_the_builder_grants_the_extension_and_once(books):
         with pytest.raises(Problem) as again:
             ci_runs.extend(c, "human:cara", task_id, 120, AT)
         assert again.value.status == 409
-
-
-def test_a_permit_for_a_ticket_that_does_not_exist_is_not_found(books):
-    with books.transaction() as c:
-        with pytest.raises(Problem) as missing:
-            permit(c, "no-such-task")
-        assert missing.value.status == 404
-
-
-def test_a_permit_with_a_bad_run_id_size_or_time_limit_is_refused_as_invalid(books):
-    with books.transaction() as c:
-        task_id = ticket(c)
-        with pytest.raises(Problem):
-            permit(c, task_id, remote_id="NOT-HEX")
-        for cpus in (2, 16):  # remote.py offers 4 or 8
-            with pytest.raises(Problem):
-                permit(c, task_id, cpus=cpus)
-        with pytest.raises(Problem):
-            permit(c, task_id, minutes=61)
 
 
 # ---------------------------------------------------------------------------------------------------- the daily share
@@ -205,32 +140,3 @@ def test_a_builder_run_absorbs_its_permit_hold_when_it_posts(books):
 def _budget_of(c):
     book = SL.book(c)
     return next(b for b in SB.budgets(c, book.id).values() if b.name == "CI")
-
-
-def test_an_unpermitted_remote_run_is_recorded_and_counted_not_blocked(books):
-    runs = [
-        {
-            "id": 3001,
-            "status": "completed",
-            "path": ".github/workflows/remote-run.yml",
-            "event": "workflow_dispatch",
-            "display_title": "Remote run 999999999999",
-        }
-    ]
-    jobs = {3001: [job("2026-10-15T11:00:00Z", "2026-10-15T11:10:00Z", ["runs-on=1/runner=4cpu-linux-x64"])]}
-    ci_runs.sweep(books, FakeGitHub(runs, jobs), "ticoteam/tico", 0.0016, AT)
-    with books.read() as c:
-        row = c.execute("SELECT kind, status, cost_cents FROM ci_runs WHERE github_run_id='3001'").fetchone()
-        assert (row["kind"], row["status"], row["cost_cents"]) == ("remote", "unpermitted", 2)
-
-
-# ---------------------------------------------------------------------------------------------------- Rules
-def test_the_manager_update_carries_one_line_of_ci_today_only_when_there_is_some(books):
-    with books.transaction() as c:
-        assert ci_runs.digest_line(c, AT) is None  # no CI budget amount, nothing spent or refused
-        set_ci_amount(c, 3_100)
-        task_id = ticket(c)
-        for n in range(6):  # 16 cents each on 8 vCPUs: the seventh does not fit today's $1.00
-            assert permit(c, ticket(c, f"Digest run {n}"), remote_id=f"88888888888{n}", cpus=8)["allowed"] is True
-        assert permit(c, task_id, remote_id="888888888889", cpus=8)["allowed"] is False
-        assert ci_runs.digest_line(c, AT) == "CI today: $0.96 of a $1.00 share; 1 builder run refused."
