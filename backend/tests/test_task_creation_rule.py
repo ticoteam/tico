@@ -6,7 +6,6 @@
 - Revalidates actor, recipient, and rule version inside commit transaction; replays idempotency answers without charging.
 """
 
-import dataclasses
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -18,6 +17,8 @@ from backend import person_asks
 from backend import person_asks
 from backend import task_creation_rule as TCR
 from backend.store import H
+from backend.tests.helpers.api import claim
+from backend.tests.helpers.member_bots import agent_ops  # noqa: F401  (fixture)
 from backend.tests.helpers.task_creation_rule import PlainDecide
 from backend.tests.helpers.tasks_board import api, bot_token, headers  # noqa: F401
 from clients import judge as J
@@ -620,30 +621,15 @@ def test_a_saved_handoff_retry_makes_no_decide_call_and_no_second_charge(api):
         assert limits.count(c, "person:ben", TCR.ACTION, 0) == 1
 
 
-def test_a_handoff_agent_ops_makes_as_the_bot_itself_is_checked_by_the_rule(api):
-    """`on_behalf_of` that resolves to the gated bot itself (Agent Ops with no requester to lend) is no way around it."""
-    from backend.auth import Identity
-
+def test_a_handoff_agent_ops_makes_as_the_bot_itself_is_checked_by_the_rule(api, agent_ops):
+    """Agent Ops must pass the rule when its turn has no person's rights to lend."""
     with api.app.state.store.transaction() as c:
-        c.execute("INSERT INTO bots(id,slug,display_name,state) VALUES('botops','botops','Agent Ops','active')")
-        c.execute("INSERT INTO bot_config(bot,owner_id) VALUES('botops','ana')")
-        c.execute(
-            "INSERT OR IGNORE INTO agents(bot,harness,token_hash,created_at,created_by) VALUES(?,?,?,?,?)",
-            ("botops", "test", "x-botops", H.now(), "human:ana"),
-        )
-    token = "bot-botops-test"
-    api.app.state.auth.settings.test_identities[token] = Identity("bot:botops", "bot", agent="test")
-    r = api.post(
-        "/api/v2/tasks",
-        json={"owner": "botops", "title": "Pick the launch date", "body": "Dates and venue."},
-        headers=headers(token),
-    )
-    assert r.status_code == 200, r.text
-    task = r.json()["task"]
+        task = H.task_create(c, "bot:botops", "Pick the launch date", "Dates and venue.", "bot:botops")
+    attempt = claim(api, agent_ops, "botops")
     model = PlainDecide(noul=0.92, reason="It is the bot's own work")
     api.app.state.judge = model
 
-    r = _hand_to_ben(api, token, task, on_behalf_of="turn")
+    r = _hand_to_ben(api, attempt["token"], task, on_behalf_of="turn")
     assert r.status_code == 422 and r.json()["error"]["code"] == "ask_refused", r.text
     assert [call["label"] for call in model.calls] == [TCR.LABEL]
     with api.app.state.store.read() as c:
