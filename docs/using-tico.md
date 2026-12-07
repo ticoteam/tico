@@ -155,10 +155,10 @@ Full rules: [Permissions](permissions.md) and [approval policy](../policies/appr
 ![The team chart with goals](images/org-chart-desktop-light.png)
 
 **How do I rearrange the team chart?**
-Drag a human or a bot in the sidebar onto the human or bot it should report to. The owner can
-move anyone; everyone else can move what reports up to them, under themselves or their own
-reports. The same rule decides whose profile, goals, bot settings and routines you may edit:
-your own, and anyone's below you.
+Ask the Assistant or Agent Ops. For example, “Move Ben to Product,” “Make Ben the lead of Product,” or
+“Have the SEO Owner report to the Head of Marketing.” The change uses your permissions. You can also use
+`tico group update` for groups and leads, and `tico org reports-to` for reporting lines. Changing a teammate's
+group leaves their reporting line as it was. See [Team chart](org-chart.md#groups) for details.
 
 **How do I add a routine?**
 **Automations → + New**: pick a Schedule (a cron in a time zone), an Event, a Webhook or Before a

@@ -19,8 +19,8 @@ muted, and on a narrow sidebar they drop out whole so each row keeps the part th
 whole name. A bot still onboarding has a small amber gear beside its name (**Onboarding**).
 A **Recruiting** seat, a role with no bot yet ([A bot's stages](onboarding.md#a-bots-stages)), is a row with the role's title
 and a **Recruiting** mark where its reporting line puts it: under its bot or human, or under the seat it reports to (a chosen
-chart lays out roles under roles, `reports_to: seat:<id>`). Hover it for its job description. It is not dragged and nothing
-is dropped on it; under a bot you may not see it hangs from the next row up, and it is left out of the recently-opened list.
+chart lays out roles under roles, `reports_to: seat:<id>`). Hover it for its job description. Under a bot you may not see
+it hangs from the next row up, and it is left out of the recently-opened list.
 The sidebar reads seats from `seats` on `GET /api/humans`, the same rows as `seats` on `GET /api/v2/org`.
 The built-in **Strategy Owner** ([Your Strategy Owner](strategy-bot.md)) is on every install. In a company started on the Manager chart it reports to the General Manager and the chart is the reporting lines as they are. Where it reports to a person, the server hangs the bots that report to no one under it, each in its group, and the app shows them under the owner.
 Explicitly marked helper bots stay apart; the built-in bots are in the General group. Only the chart moves: nobody's `reports_to` and
@@ -30,8 +30,8 @@ when nobody is above it. Its mailboxes and Slack channels are listed under its T
 chart, or not nested in the current view, appear in the separate **Message bots** section. Other bots' Slack channels
 are under Slack in Tools on the bot's page.
 Synced Grok Bots, Dots and Muse ([External agent sync](external-agent-sync.md)) are ordinary rows, initially under the
-human who linked them. Move each one under a human or bot, or into a group, with the same chart controls as other bots;
-later syncs preserve that placement. Grok's own sections and pins remain source metadata and do not create nested
+human who linked them. Change their manager or group the same way as for other bots (see [Groups](#groups)).
+Later syncs preserve that placement. Grok's own sections and pins remain source metadata and do not create nested
 groups or control chart ordering. Each row keeps its runtime mark. Your own row shows **Connect** until an external
 agent of yours has reached Tico ([Connect an external agent](connect-an-agent.md)).
 Bots read the same chart through `tico team show` / the `tico_team_show` MCP tool (`GET /api/v2/org`): the humans, and every bot the caller
@@ -50,17 +50,12 @@ chart. Once someone has ordered a manager's reports, a new report, or one that m
 last there, after the ones before it, whatever its name. Under a manager nobody ordered, reports follow the chart's
 own order: humans first, then bots (temporary ones last, a bot's `order` lowest first), then by name, accents and
 case aside. The Goals tree, a person's page, **Updates** and `tico org order` list reports in the same order. A
-manager's reports shown in a group keep that order there, and are dragged into place among the ones beside them.
+manager's reports shown in a group keep that order there.
 
-- **In the app**, drag a human or a bot onto the top or bottom of another report of the same manager to put it above or
-  below; dropping onto the middle of a row still makes it report there. On touch, a long press picks the row up. A drop
-  saves nothing yet: the list shows the new place and asks under the row ("Move Doc Updater under Design?"); **Move**
-  (or Enter) saves, **Cancel**, Escape or a click elsewhere puts it back. By keyboard, move a teammate with the Org
-  chart's **Move to…**.
-- **Who orders them**: whoever may put reports under that manager, as for `reports_to`: the owner, the manager or
-  someone it reports up to, and for a bot manager the person who runs it. A bot orders its own reports. Everyone else
-  sees the order without the handles, and the API refuses them. A drop onto someone you may not put that
-  human or bot under says so and moves nothing.
+- **Ask Agent Ops** to order a manager's direct reports. For example, “List the SEO Owner before the Content Owner
+  under the Head of Marketing.” Agent Ops uses your permissions to make the change.
+- **Who can order reports.** The owner, the manager, anyone above the manager in the reporting line, and the person
+  who runs a bot manager can order that manager's direct reports. A bot can order its own reports.
 - **In the API and the tools**: `GET /api/v2/org/order/{manager}` lists a manager's direct reports in the chart's order
   (`manager` is a bot's slug or a human's id; put `bot:` or `human:` in front when one could be either);
   `PUT /api/v2/org/order/{manager}` with `{"reports": [...]}` puts them in that order. Reports left out keep their
@@ -76,15 +71,16 @@ direct reports' ([Updates](using-tico.md#updates)).
 ## Groups
 
 The **+** beside **Team** opens **Add teammate**: a **New agent** made from scratch (its name, role and computer), **Invite a
-person**, or **Cloud agents** ([Adding a bot later](onboarding.md#adding-a-bot-later)). Each group's **+** offers the same, in
-that group. Open seats (`tico seat create`, or a cloud agent's request) show on the chart under their manager with a
+person**, or **Cloud agents** ([Adding a bot later](onboarding.md#adding-a-bot-later)). To add someone to a specific group,
+choose **Add teammate** from that group's **⋯** menu. The menu also has **Rules** and, for people who manage the group,
+**Access**. Open seats (`tico seat create`, or a cloud agent's request) show on the chart under their manager with a
 **Recruiting** mark.
 
 Clicking a group's name opens its page and unfolds it; its arrow folds it.
 
 A group is an id, a name, an optional parent group, and its teammates. A teammate is in one group at a time: putting a human or bot in a
-group takes it out of the one it was in. Groups are stored with the roster (`org_groups` in `registry/people.yaml` seeds them; from then on
-the app and the API change them):
+group takes it out of the one it was in. The `org_groups` section in `registry/people.yaml` seeds the roster.
+Use the group tools or API to change groups after setup.
 
 ```yaml
 org_groups:
@@ -94,26 +90,28 @@ people:
   - {id: cara, name: Cara Mendes, team: seo}     # a human's group is `team`
 ```
 
-A bot's group is `team` in its entry in `registry/employees.yaml`, and after that in the app. A bot with no group of its own is in its
-manager's; giving it an empty `team` takes it out of every group.
+A bot's group is `team` in its entry in `registry/employees.yaml`. Use the group tools or API to change it after setup.
+A bot with no group of its own is in its manager's group. Giving it an empty `team` takes it out of every group.
 
-Owners and admins change groups; everyone else reads them.
+Owners and admins can create, rename, nest or delete groups, change their membership, and set or clear a group lead.
+A lead can also move teammates within the groups they lead.
 
-- **In the app**, **Team > + > Add section** adds a group, and the **+** on a group adds one inside it. The pencil renames a group in place.
-  The delete button removes a group after confirmation: its people, bots and child groups move to its parent, or **No group** at the top.
-  Teammates, their histories and reporting lines stay.
-  Drag a human or a bot onto a group to put it there, onto **No group** (it appears while you drag) to take it out, and drag a group onto
-  another to nest it. Members see the groups but have none of these handles.
+- **Ask Tico.** Tell the Assistant or Agent Ops what you want to change in plain words. For example, “Move Cara to SEO,”
+  “Make SEO part of Marketing,” “Make Cara the lead of SEO,” or “Have the SEO Owner report to the Head of Marketing.”
+  The change uses your permissions. An owner or admin can change a person's manager directly or approve a **Confirm** card
+  when an agent requests the change.
 - **In the API**: `GET /api/v2/groups` lists them with their humans and the bots you may see; `POST /api/v2/groups` adds one
   (`{"name", "parent", "add": {"people": [], "bots": []}}`); `PATCH /api/v2/groups/{id}` renames it, moves it (`"parent": ""` is the top) and
-  adds or removes teammates (`"add"`, `"remove"`); `DELETE /api/v2/groups/{id}` removes it, and the groups and teammates in it move up to
-  its parent. A group cannot go under itself or a group inside it, and a built-in bot cannot join one. The General group is kept by Tico: it cannot be renamed, moved or deleted (422), and no bot can be added to it by hand.
+  adds or removes teammates (`"add"`, `"remove"`) and sets or clears its `"lead"`. `DELETE /api/v2/groups/{id}` removes the group.
+  Its teammates and child groups move up to its parent, or to the top level if it has no parent. A group cannot go
+  under itself or a group inside it, and a built-in bot cannot join one. Tico keeps the General group in place.
+  The API returns 422 if you try to rename, move or delete it, or add a bot to it by hand.
 - **With the tools**: `tico group list`, `tico group update [<group>] [--name] [--parent] [--lead] [--add-human] [--add-bot] [--remove-human]
   [--remove-bot]` and `tico group delete <group>` (`tico_group_list`, `tico_group_update`, `tico_group_delete`); with no group given, `update`
-  creates one from `--name`. `tico org reports-to <bot:slug|human:id> <manager>` (`tico_org_reports_to`) changes who a teammate reports to.
-  Agent Ops does the same as the person who asked it, with their own rights: a member is refused, an owner or an admin is not.
-- **With the Strategy Owner**: it suggests org changes in plain words in its chat and changes nothing on its own. When the person tells it
-  to make one, it runs the tools above citing their message (`--on-behalf-of turn`), with exactly that person's rights.
+  creates one from `--name`. Use `--lead person:<id>` or `--lead bot:<slug>` to make a member the group's lead, or `--lead ""` to clear it.
+  `tico org reports-to <bot:slug|human:id> <manager>` (`tico_org_reports_to`) changes who a teammate reports to.
+- **With the Strategy Owner.** It suggests org changes in its chat. Ask it to apply a suggestion and it cites your message
+  (`--on-behalf-of turn`) and uses your permissions. To delete a group, use `tico group delete` yourself or ask Agent Ops.
 
 Naming a group in an access list (`group:legal`, [permissions.md](permissions.md)) or in a human's `primary_for` names everyone in that
 group and in the groups nested in it.
@@ -176,8 +174,9 @@ named bot under the meeting's **Share** menu when the work belongs elsewhere. Se
 
 ## Adding a human
 
-Choose **Team > + > Add human** for an email and optional name, or open **Settings > People > Add manually**. **Add and send invite** adds them and emails the invite in one step, where this Tico can send invites; plain **Add** sends no email, and **Send invite** in the person's menu sends one later.
-Owners and admins can add humans outside the team's domain;
+Select **+** beside **Team** to open **Add teammate**, then choose **Invite a person**. Enter their email and, optionally,
+their name, then select **Send invite**.
+Owners and admins can add humans outside the team's domain, and
 members with **Can add humans** can add coworkers in the domain. See [People](people.md) for sign-in and directory sync.
 
 ### First-boot seed files
