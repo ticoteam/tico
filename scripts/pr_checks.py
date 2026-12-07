@@ -35,6 +35,8 @@ CHECK_ALSO = {
     "templates/catalog/*/card.yaml": ("clients/tests/test_catalog.py",),
     # operation_issues builds the issues Health lists; test_health.py reads them through the endpoint, two hops away.
     "backend/views_machines.py": ("backend/tests/test_health.py",),
+    # A replaced machine's stale enrollment code and its bot's reassignment reach enroll and assign through the API.
+    "backend/execution_machines.py": ("backend/tests/test_cloud_machines_replace.py",),
 }
 
 

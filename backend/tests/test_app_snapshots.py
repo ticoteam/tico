@@ -176,6 +176,37 @@ def test_a_value_no_name_finds_or_a_moved_clock_gets_no_shared_copy():
         assert migration_key(patched, set()) is None  # migrations write when they ran
 
 
+def test_a_patch_in_a_package_migrating_never_imports_keeps_the_shared_copy():
+    import boto3
+
+    from backend import pipeline_settings
+
+    patched = pytest.MonkeyPatch()
+    try:
+        plain = migration_key(patched, set())
+        patched.setattr(boto3, "client", lambda service, **options: None)  # Unnamed, and never read by migrating
+        assert migration_key(patched, set()) == plain is not None
+        patched.setattr(pipeline_settings, "ensure_presets", lambda *args, **kwargs: None)  # read by migrations
+        assert migration_key(patched, set()) is None
+    finally:
+        patched.undo()
+
+
+def test_migrating_a_new_file_imports_none_of_the_packages_left_out_of_its_key(tmp_path):
+    import subprocess
+    import sys
+
+    script = (
+        "import sys\n"
+        "from backend import hubdb, store\n"
+        f"hubdb.connect({str(tmp_path / 'hub.db')!r}).close()\n"
+        f"print(sorted(m for m in sys.modules if m.split('.')[0] in {app_snapshots.NEVER_MIGRATING!r}))\n"
+    )
+    root = Path(__file__).resolve().parents[2]
+    done = subprocess.run([sys.executable, "-c", script], cwd=root, capture_output=True, text=True, check=True)
+    assert done.stdout.strip() == "[]"
+
+
 def database(path, value):
     with closing(sqlite3.connect(path)) as c:
         c.execute("CREATE TABLE t(x)")
