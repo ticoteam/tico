@@ -280,9 +280,13 @@ def save_pr(conn: "sqlite3.Connection", repo: str, number: int, metadata: Row, v
 
 def missing_required(checks: list[Row], required: object) -> list[str]:
     """The names in `required` (the base branch's required checks) that no check run or commit status on the head has,
-    in any state. Tico's own check runs never stand in for one. Tico's `tico/merge-ok` is never missing: a ruleset may
-    require it, and it is the Merge stage's gate, posted only once the stage queues the head (`answer_merge_group`)."""
-    have = {str(check.get("name") or "") for check in checks if not check.get("tico")}
+    in any state but skipped: a skipped required check never ran (PR 6228: a late run with a draft payload skipped
+    `checks` at a ready head). Tico's own check runs never stand in for one. Tico's `tico/merge-ok` is never missing: a
+    ruleset may require it, and it is the Merge stage's gate, posted only once the stage queues the head
+    (`answer_merge_group`)."""
+    have = {
+        str(check.get("name") or "") for check in checks if not check.get("tico") and check.get("state") != "skipped"
+    }
     names = required if isinstance(required, list) else []
     return [str(name) for name in names if str(name) not in have and str(name) != MERGE_OK]
 

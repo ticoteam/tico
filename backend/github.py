@@ -1207,11 +1207,11 @@ def _counted(checks, suite_runs=None):
 
 def _missing_required(checks, required):
     """The names in `required` (the checks the PR's base branch requires, `_required`) that the head has no check run
-    or commit status of, in any state. Tico's own `tico/merge-ok` is the Merge stage's gate, never missing CI
-    (item_sources.github.missing_required)."""
+    or commit status of, in any state but skipped: a skipped required check never ran. Tico's own `tico/merge-ok` is
+    the Merge stage's gate, never missing CI (item_sources.github.missing_required)."""
     from .item_sources.github import MERGE_OK
 
-    return [name for name in required or () if name not in checks and name != MERGE_OK]
+    return [name for name in required or () if checks.get(name, "skipped") == "skipped" and name != MERGE_OK]
 
 
 def _required(c, link):

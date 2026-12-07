@@ -72,9 +72,8 @@ def test_a_repo_that_requires_no_check_passes_as_before(c):
     assert E.task(c, task_id)["stage"]["name"] == "Merge"
 
 
-def test_a_required_check_that_failed_or_was_skipped_is_not_missing():
+def test_a_required_check_that_failed_is_not_missing():
     assert F._checks_state([CODERABBIT, {**CHECKS, "state": "failure"}], ["checks"]) == "failure"
-    assert F._checks_state([CODERABBIT, {**CHECKS, "state": "skipped"}], ["checks"]) == "success"
     assert F._checks_state([CODERABBIT], ["checks"]) == "pending"
     assert F._checks_state([{**CODERABBIT, "state": "failure"}], ["checks"]) == "failure"
     # A commit status of the required name counts as that check, as on GitHub.
@@ -155,6 +154,18 @@ def _coderabbit(api):
         },
     )
     _suite(api, "coderabbitai", "completed", "success", id=7)
+
+
+def test_a_required_check_that_was_skipped_has_not_run():
+    """PR 6228, Dec 7: a late run started with a draft payload skipped every job, superseded the ready run, and left
+    `checks` skipped at the head. CodeRabbit passed, and Tico said "Checks finished: passed". A skipped required
+    check never ran, so the head waits for it in both places Tico judges checks."""
+    assert F._checks_state([CODERABBIT, {**CHECKS, "state": "skipped"}], ["checks"]) == "pending"
+    assert F.missing_required([CODERABBIT, {**CHECKS, "state": "skipped"}], ["checks"]) == ["checks"]
+    assert G._overall({"CodeRabbit": "passing", "checks": "skipped"}, required=["checks"]) == "pending"
+    # A skipped check nobody requires still passes beside a passed one.
+    assert F._checks_state([CODERABBIT, {**CHECKS, "state": "skipped"}], []) == "success"
+    assert G._overall({"CodeRabbit": "passing", "checks": "skipped"}) == "passing"
 
 
 def test_only_coderabbit_finished_is_not_checks_passed(api):
