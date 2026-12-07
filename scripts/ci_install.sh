@@ -15,10 +15,10 @@ suite=${1:?suite required}
 system_pid=''
 case $suite in
   browser*)
-    # The cache (pr-checks.yml and pr-cache.yml; its key names the runner image, the lock, this script and the package
-    # list) holds installed.tar: every file those packages installed, the files their install triggers wrote (the
-    # library, font, GLib, MIME and icon caches, alternatives links) and dpkg's records of them. Unpacking it takes about a second, where
-    # dpkg took 25 to 45 (measured on hosted ubuntu-24.04 runners, Nov 17; Chromium and WebKit launch on the result).
+    # $RUNNER_TEMP/playwright-system, when a job restores it from a cache, holds installed.tar: every file those packages
+    # installed, the files their install triggers wrote (the library, font, GLib, MIME and icon caches, alternatives
+    # links) and dpkg's records of them. Unpacking it takes about a second, where dpkg took 25 to 45 (measured on hosted
+    # ubuntu-24.04 runners, Nov 17; Chromium and WebKit launch on the result).
     cache="$RUNNER_TEMP/playwright-system"
     snapshot="$cache/installed.tar"
     work="$RUNNER_TEMP/playwright-system-work"
@@ -89,8 +89,10 @@ if [ "${GITHUB_WORKFLOW:-}" = "Remote run" ]; then
     rust | all) rustup toolchain install 1.99 --profile minimal --component rustfmt ;;
   esac
 fi
-# The types suite installs the Python venv alone (used by the web job to generate API types).
-[ "$suite" != types ] || exit 0
+# The types suite installs the Python venv alone (used by the web job to generate API types). A PR test leg (python-N,
+# contracts, conformance) runs pytest alone: no Python test reads the root packages (they run Node itself, never tsc
+# or the root Playwright), so the leg skips npm.
+case $suite in types | python-* | contracts* | conformance) exit 0 ;; esac
 # The root packages: TypeScript for scripts/check_node_types.py (the merge commit checks) and Playwright for a browser VM.
 npm ci --fetch-retries=1 --no-audit --no-fund --prefer-offline
 # Python tests do not use Playwright. The browser VM also needs Python for its synthetic server.

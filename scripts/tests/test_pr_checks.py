@@ -475,7 +475,7 @@ def test_install_retry_is_bounded_and_warm_browser_or_python_never_downloads_apt
     cache = tmp_path / "playwright-system"
     cache.mkdir()
     (cache / "installed.tar").touch()
-    for suite in ("python", "browser", "types"):
+    for suite in ("python", "browser", "types", "python-3", "contracts-2", "conformance"):
         log.write_text("")
         result = subprocess.run(
             ["bash", str(ROOT / "scripts/ci_install.sh"), "--once", suite], env=env, capture_output=True
@@ -483,8 +483,9 @@ def test_install_retry_is_bounded_and_warm_browser_or_python_never_downloads_apt
         assert result.returncode == 0, result.stderr.decode()
         calls = log.read_text()
         assert "apt-get" not in calls and "--with-deps" not in calls  # a restored snapshot never contacts apt
-        if suite == "types":
-            assert calls == ""  # the venv alone: no npm, no UI build, no system packages
+        if suite in ("types", "python-3", "contracts-2", "conformance"):
+            # The venv alone: no npm (a test leg's Python tests never read the root packages), no system packages.
+            assert calls == "", suite
         elif suite == "python":
             # npm alone: the UI build went with the old web app (ui/).
             assert calls.splitlines() == ["npm ci --fetch-retries=1 --no-audit --no-fund --prefer-offline"]
@@ -1203,9 +1204,6 @@ def test_the_main_cache_warm_up_saves_the_keys_pr_checks_restore():
             "pr-conformance",
             "pinned-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/pinned_tool.sh') }}",
             "everystate-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/check_formal.py') }}",
-            "playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}",
-            "playwright-system-ubuntu24-x64-${{ steps.image.outputs.version }}-${{ hashFiles('package-lock.json', "
-            "'scripts/ci_install.sh', 'scripts/playwright-system-packages.json') }}",
         }
     )
     # The venv key names the exact Python its job set up: each job restoring or saving it sets Python up first, as
@@ -1924,7 +1922,8 @@ def test_the_web_jobs_start_for_a_change_they_read_and_a_pull_request_runs_only_
 
     def web(changed, event="pull_request"):
         plan = checks.web_plan(changed, event, root=tmp_path)
-        assert plan["shards"] == [f"{k}/{checks.WEB_TEST_SHARDS}" for k in range(1, checks.WEB_TEST_SHARDS + 1)]
+        # A related run here starts from at most two files: one VM. The whole suite takes every shard.
+        assert plan["shards"] == (["1/1"] if plan["tests"] == "related" else checks.web_shards())
         return plan["build"], plan["tests"], plan["related"]
 
     # Backend code the API document is not made from, its tests and docs start no web VM.
@@ -1975,6 +1974,26 @@ def test_the_web_jobs_start_for_a_change_they_read_and_a_pull_request_runs_only_
     ):
         assert web(changed) == (True, "full", []), changed
     assert web(["web/src/kit/Button.tsx"], "merge_group") == (True, "full", [])
+
+
+def test_a_related_web_run_starts_only_the_vms_its_files_need_and_the_whole_suite_takes_every_shard(tmp_path):
+    """Each web-tests VM installs the web packages; a related run of a few files on six VMs left five of them with no
+    test (--passWithNoTests). No matrix is empty, and no related run takes more VMs than the whole suite."""
+    assert checks.web_shards() == ["1/4", "2/4", "3/4", "4/4"]
+    for count, vms in ((1, 1), (12, 1), (13, 2), (30, 2), (31, 3), (60, 3), (61, 4), (400, 4)):
+        related = [f"src/m{i}.ts" for i in range(count)]
+        assert checks.web_shards(related) == [f"{k}/{vms}" for k in range(1, vms + 1)], count
+    for count in range(1, 12):
+        source(tmp_path, f"web/src/kit/M{count}.tsx", "export const M = 1;\n")
+    one = checks.web_plan(["web/src/kit/M1.tsx"], "pull_request", root=tmp_path)
+    assert one["tests"] == "related" and one["shards"] == ["1/1"]
+    medium = [f"web/src/kit/M{i}.tsx" for i in range(1, 12)] + [f"web/src/kit/N{i}.tsx" for i in range(1, 9)]
+    for name in medium[11:]:
+        source(tmp_path, name, "export const N = 1;\n")
+    two = checks.web_plan(medium, "pull_request", root=tmp_path)
+    assert two["tests"] == "related" and two["shards"] == ["1/2", "2/2"]
+    full = checks.web_plan(["web/src/kit/M1.tsx"], "merge_group", root=tmp_path)
+    assert full["tests"] == "full" and full["shards"] == checks.web_shards()
 
 
 def test_a_change_that_removes_a_files_last_api_declaration_still_builds_the_web(tmp_path):
@@ -2044,7 +2063,7 @@ def test_every_suite_with_results_uploads_them_split_contracts_lanes_included():
     upload = next(step for step in steps if (step.get("with") or {}).get("name") == "results-${{ matrix.suite }}")
     prefixes = re.findall(r"startsWith\(matrix\.suite, '([^']+)'\)", upload["if"])
     assert "==" not in upload["if"] and upload["if"].startswith("always() && (")
-    for suite in ("python-1", "browser-1", "contracts", "contracts-1", "contracts-2", "conformance"):
+    for suite in ("python-1", "contracts", "contracts-1", "contracts-2", "conformance"):
         assert any(suite.startswith(prefix) for prefix in prefixes), suite
     assert not any("selection".startswith(prefix) for prefix in prefixes)
 
@@ -2211,12 +2230,6 @@ def test_a_queue_group_runs_every_whole_tree_static_check_on_its_merge_commit_be
     static = [str(step.get("run", "")) for step in jobs["static"]["steps"] if step.get("run")]
     found = {re.search(r"scripts/[\w/]+\.(?:py|sh)", run).group(0) for run in static if "scripts/" in run}
     found -= {"scripts/ci_install.sh"}  # the static job's install, which the merge commit checks job has already done
-    # The old web app's checks are no-ops that the static job still lists until its steps go; the merge commit skips them.
-    found -= {
-        "scripts/check_ui_strict.py",
-        "scripts/check_ui_routes.sh",
-        "scripts/check_ui_source_suffixes.py",
-    }
     found |= {"-m backend.openapi_v2 --check", "npm ci --ignore-scripts", "pinned_tool.sh actionlint"}
     assert found >= {
         "scripts/check_migration_order.py",

@@ -16,7 +16,6 @@ on:
       - backend/requirements*.txt
       - package-lock.json
       - scripts/ci_install.sh
-      - scripts/playwright-system-packages.json
       - scripts/rust_checks.sh
       - scripts/pinned_tool.sh
       - scripts/check_formal.py
@@ -36,9 +35,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  python-browser:
-    # pip, the installed venv, npm, the Playwright browsers and the browser system packages: what a browser shard's
-    # Install fills.
+  python:
+    # pip, the installed venv and npm: what the plan and static jobs' Install fills.
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -65,32 +63,10 @@ jobs:
           path: ${{ runner.temp }}/venv
           key: venv-ubuntu24-${{ runner.arch }}-py${{ steps.python.outputs.python-version }}-${{ hashFiles('backend/requirements-dev.txt', 'scripts/ci_install.sh') }}
           lookup-only: true
-      - id: browsers
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
-          lookup-only: true
-      - name: Runner image version
-        id: image
-        run: echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
-      - id: system
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/playwright-system
-          key: playwright-system-ubuntu24-x64-${{ steps.image.outputs.version }}-${{ hashFiles('package-lock.json', 'scripts/ci_install.sh', 'scripts/playwright-system-packages.json') }}
-          lookup-only: true
-      - name: Use the canonical Ubuntu package mirror
-        if: steps.python.outputs.cache-hit != 'true' || steps.venv.outputs.cache-hit != 'true' || steps.node.outputs.cache-hit != 'true' || steps.browsers.outputs.cache-hit != 'true' || steps.system.outputs.cache-hit != 'true'
-        run: |
-          sudo sed -i \
-            -e 's|mirror+file:/etc/apt/apt-mirrors.txt|https://archive.ubuntu.com/ubuntu/|g' \
-            -e 's|http://azure\.archive\.ubuntu\.com/ubuntu/|https://archive.ubuntu.com/ubuntu/|g' \
-            /etc/apt/sources.list.d/ubuntu.sources
       - name: Fill the missing caches (saved when the job ends)
-        if: steps.python.outputs.cache-hit != 'true' || steps.venv.outputs.cache-hit != 'true' || steps.node.outputs.cache-hit != 'true' || steps.browsers.outputs.cache-hit != 'true' || steps.system.outputs.cache-hit != 'true'
+        if: steps.python.outputs.cache-hit != 'true' || steps.venv.outputs.cache-hit != 'true' || steps.node.outputs.cache-hit != 'true'
         timeout-minutes: 11
-        run: bash scripts/ci_install.sh browser-cache
+        run: bash scripts/ci_install.sh python
 
   sqlite:
     # The SQLite build every CI Python job restores (.github/actions/sqlite), per CPU. This is its only writer: those jobs

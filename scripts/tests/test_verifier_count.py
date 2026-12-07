@@ -6,7 +6,7 @@ import subprocess
 
 import pytest
 
-from scripts import check_migration_order
+from scripts import check_migration_order, diff_facts
 from scripts.gates import verifier_count
 
 pytestmark = pytest.mark.slow  # real git
@@ -311,6 +311,38 @@ def test_comments_spacing_old_lines_and_own_commits_are_not_stale_reverts(repo, 
     write(repo, "backend/holds.py", "")
     commit(repo, monkeypatch)
     assert not check(repo, old)["facts"]
+
+
+def test_check_computes_facts_once_and_never_blames_tests_end_to_end_journeys_or_migrations(repo, monkeypatch):
+    """None of them can be stale-revert evidence, and blame on a large change took minutes."""
+    paths = ("backend/holds.py", "backend/tests/test_holds.py", "e2e/holds.spec.ts")
+    migration = "backend/migrations/20260101000000_holds.sql"
+    for path in (*paths, migration):
+        write(repo, path, "old = 1\n")
+    commit(repo, monkeypatch, days=30)
+    for path in (*paths, migration):
+        write(repo, path, "old = 1\nrecent = 2\n")
+    base = commit(repo, monkeypatch, days=2)
+    for path in (*paths, migration):
+        write(repo, path, "old = 1\n")
+    commit(repo, monkeypatch)
+    blamed = []
+    computed = []
+    real_git, real_facts = diff_facts.git, diff_facts.diff_facts
+
+    def recording_git(repo, *args):
+        if args[0] == "blame":
+            blamed.append(args[-1])
+        return real_git(repo, *args)
+
+    def counting_facts(*args, **kwargs):
+        computed.append(args)
+        return real_facts(*args, **kwargs)
+
+    monkeypatch.setattr(diff_facts, "git", recording_git)
+    monkeypatch.setattr(diff_facts, "diff_facts", counting_facts)
+    check(repo, base)
+    assert blamed == ["backend/holds.py"] and len(computed) == 1
 
 
 def test_pyproject_only_counts_verifier_sections(repo, monkeypatch):
