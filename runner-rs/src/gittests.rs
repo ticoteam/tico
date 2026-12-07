@@ -4894,3 +4894,90 @@ async fn a_fifo_in_place_of_a_worktrees_lock_file_never_holds_up_its_turn() {
         ""
     );
 }
+
+/// A checkout its bot left on this computer when it moved to another (task #6829), its task still open.
+fn left_behind(row: &Value) -> serde_json::Map<String, Value> {
+    let mut row = row.as_object().unwrap().clone();
+    let mut detail = worktrees::detail(&Value::Object(row.clone()));
+    detail.insert("left_behind".into(), json!("r2"));
+    row.insert(
+        "detail_json".into(),
+        json!(Value::Object(detail).to_string()),
+    );
+    row.insert("task_status".into(), json!("open"));
+    row.insert("full_name".into(), json!("org/product"));
+    row
+}
+
+#[tokio::test]
+async fn a_left_behind_checkouts_commit_goes_to_its_branch_and_its_loose_file_to_the_wip_copy() {
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    let (bare, workspace, tree, row) = backed_checkout(&tmp, &env).await;
+    let wip = worktrees::wip_branch(&row);
+    let head = commit(&tree, "one.txt");
+    std::fs::write(tree.join("two.txt"), "two\n").unwrap();
+    let mut action_row = left_behind(&row);
+    assert!(worktrees::closed(&Value::Object(action_row.clone())));
+    let removed = worktrees::act(&workspace, &mut action_row, "remove", &env, &[], || async {
+        true
+    })
+    .await;
+    assert!(
+        matches!(removed, Ok("removed")),
+        "{:?}",
+        removed.err().map(|e| e.text())
+    );
+    assert!(!tree.exists());
+    assert_eq!(remote_head(&bare, "tico/feature"), Some(head.clone()));
+    let saved = remote_head(&bare, &wip).expect("the loose file has a wip/ copy");
+    let parent = std::process::Command::new("git")
+        .args([
+            "--git-dir",
+            bare.to_str().unwrap(),
+            "rev-parse",
+            &format!("{saved}^"),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&parent.stdout).trim(), head);
+    let file = std::process::Command::new("git")
+        .args([
+            "--git-dir",
+            bare.to_str().unwrap(),
+            "show",
+            &format!("{saved}:two.txt"),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&file.stdout), "two\n");
+}
+
+#[tokio::test]
+async fn a_left_behind_checkouts_commits_the_branch_refuses_go_to_the_wip_copy() {
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    let (bare, workspace, tree, row) = backed_checkout(&tmp, &env).await;
+    let wip = worktrees::wip_branch(&row);
+    let pushed = commit(&tree, "one.txt");
+    sh(&tree, &["push", "-q", "origin", "tico/feature"]);
+    // A local rebase: the published commit is rewritten, so the branch on GitHub refuses the new history.
+    std::fs::write(tree.join("one.txt"), "one, reworked\n").unwrap();
+    sh(
+        &tree,
+        &["commit", "-q", "-a", "--amend", "-m", "one, reworked"],
+    );
+    let head = sh(&tree, &["rev-parse", "HEAD"]);
+    let mut action_row = left_behind(&row);
+    let removed = worktrees::act(&workspace, &mut action_row, "remove", &env, &[], || async {
+        true
+    })
+    .await;
+    assert!(
+        matches!(removed, Ok("removed")),
+        "{:?}",
+        removed.err().map(|e| e.text())
+    );
+    assert_eq!(remote_head(&bare, "tico/feature"), Some(pushed));
+    assert_eq!(remote_head(&bare, &wip), Some(head));
+}
