@@ -346,3 +346,11 @@ def test_one_connect_task_refused_does_not_stop_the_others_ending(api, monkeypat
     with api.app.state.store.transaction() as c:
         assert setup_tools.settle(c) == [made["hubspot"]]
     assert (_status(api, made["slack"]), _status(api, made["hubspot"])) == ("open", "done")
+
+
+def test_a_passing_check_on_an_already_expired_key_leaves_connect_open(api, monkeypatch):
+    credentials(api)
+    made = _connect(api, [HUBSPOT])
+    gone = (datetime.date.today() - datetime.timedelta(days=1)).isoformat()
+    _checked_tool(api, monkeypatch, "HubSpot", service="hubspot", expires_on=gone)
+    assert _status(api, made["hubspot"]) == "open"

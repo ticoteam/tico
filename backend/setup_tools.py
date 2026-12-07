@@ -160,10 +160,15 @@ def _tool_vendor(tool: Any) -> str:
 
 def _working(c: Any, tool: Any) -> bool:
     """Whether its check passed: Working or Works (limited), a key's coming expiry aside (that warning stays on its
-    own Tools row; it does not keep a Connect task open)."""
+    own Tools row; it does not keep a Connect task open). An expired key is never connected."""
     from . import api_tools
 
-    keys = [{**dict(k), "expires_on": None} for k in api_tools._keys(c, tool["id"])]  # pyright: ignore[reportPrivateUsage] - api_tools' own key read
+    today = api_tools._today()  # pyright: ignore[reportPrivateUsage] - api_tools' own clock
+    keys: list[dict[str, Any]] = []
+    for k in api_tools._keys(c, tool["id"]):  # pyright: ignore[reportPrivateUsage] - api_tools' own key read
+        left = api_tools._days_left(k["expires_on"], today)  # pyright: ignore[reportPrivateUsage] - api_tools' own expiry read
+        # A key that expires soon still connects; one already expired does not (its row reads Key expired).
+        keys.append({**dict(k), "expires_on": None} if left is not None and left >= 0 else dict(k))
     return api_tools.state_of(c, tool, keys=keys)["text"] in FIXED
 
 
