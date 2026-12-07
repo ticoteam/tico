@@ -114,9 +114,12 @@ function collapsedCopy(entry: ApprovalEntry): { title: string; sub: string } {
     return { title, sub: subject };
   }
   // the thing itself, as the card in the chat names it; its ask line only when it says more than the title
-  const title = (item.about?.trim() || task.title || item.title).replace(/^approve:\s*/i, '');
+  const raw = item.about?.trim() || task.title || item.title;
+  const bare = (s: string) => s.replace(/^approve:\s*/i, '').trim();
+  const title = bare(raw) || raw;
   const line = item.ask?.line?.trim() || '';
-  const sub = line && !line.includes(title) ? line : '';
+  // dropped only when it is the title again, never when it merely mentions it
+  const sub = line && bare(line).toLowerCase() !== title.toLowerCase() ? line : '';
   return { title, sub };
 }
 

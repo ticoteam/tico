@@ -254,13 +254,13 @@ html[data-layout="cards"] .modal.new-sheet{margin-bottom:calc(var(--sheet-gap) +
 .card-mark>.check{display:inline-flex}
 .card.is-arch>.card-title{color:var(--ink-2)}
 
-/* Under a pointer: Snooze and Done, then "⋯", over the title's end. A touch screen has none of them: it swipes, and a
-   long press opens "Move to". */
+/* Under a pointer: Snooze and Done, then "⋯", over the title's end. A touch screen has no Snooze and Done; a phone
+   swipes and long-presses instead, a wide touch screen keeps "⋯". */
 .tk-item>.card-quick{position:absolute;top:var(--s-1h);right:calc(var(--card-end) + var(--ctl-sm) + var(--s-0));display:flex;gap:var(--s-0);opacity:0;pointer-events:none}
 .tk-item:hover>.card-quick,.tk-item>.card-quick:focus-within{opacity:1;pointer-events:auto}
 .card-quick>.ib:not(:hover),.tk-item>.card.is-line~.tk-more:not(:hover){background:var(--raised-pressed)}
 @media (hover:none){
-  .tk-item>.card-quick,.tk-item>.card.is-line~.tk-more{display:none}
+  .tk-item>.card-quick{display:none}
 }
 
 /* "N more" under a column's first cards: a quiet text row, never a bar */

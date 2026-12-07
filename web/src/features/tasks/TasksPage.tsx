@@ -190,7 +190,19 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
     search: !cards || finding || search.q ? <TaskFind search={search} focus={finding} placeholder="Find" /> : undefined,
     actions: (
       <>
-        {cards && <IconButton icon="search" label="Find" on={finding || !!search.q} onClick={() => setFinding(!finding)} data-phone="" />}
+        {cards && (
+          <IconButton
+            icon="search"
+            label="Find"
+            on={finding || !!search.q}
+            onClick={() => {
+              const on = finding || !!search.q;
+              setFinding(!on);
+              if (on && search.q) void navigate({ to: '.', search: ((prev: TasksSearch) => ({ ...prev, q: undefined })) as never, replace: true });
+            }}
+            data-phone=""
+          />
+        )}
         <FilterMenu filters={search} phone />
         <IconButton icon="plus" label="New task" onClick={onNew} data-target="tasks:new" data-phone="" />
       </>
@@ -525,7 +537,7 @@ const picker = (toggle: BodyProps['toggle'], id: string) =>
 
 /** Paused, as a mark: the pause sign, its why on hover. The task's own head says it in words, with its Fix. */
 const PausedMark = ({ why }: { why: string | null | undefined }) => (
-  <span className="stuck" title={why ? `Paused: ${why}` : 'Paused'} role="img" aria-label="Paused">
+  <span className="stuck" title={why ? `Paused: ${why}` : 'Paused'} role="img" aria-label={why ? `Paused: ${why}` : 'Paused'}>
     <Icon name="pause" />
   </span>
 );
@@ -601,8 +613,8 @@ function CardQuick({ t }: { t: TaskItem }) {
   const done = useAction('task.done');
   return (
     <span className="card-quick">
-      <IconButton icon="clock" label="Snooze until tomorrow" size="sm" onClick={() => snooze.run({ task: t.id, until: tomorrowMorning() })} />
-      <IconButton icon="check" label="Done" size="sm" onClick={() => done.run({ task: t.id })} />
+      <IconButton icon="clock" label="Snooze until tomorrow" size="sm" busy={snooze.pending} disabled={done.pending} onClick={() => snooze.run({ task: t.id, until: tomorrowMorning() })} />
+      <IconButton icon="check" label="Done" size="sm" busy={done.pending} disabled={snooze.pending} onClick={() => done.run({ task: t.id })} />
     </span>
   );
 }
@@ -632,6 +644,8 @@ function Columns({ p, rows, me, needs, folds, fold, more, moreStage, stageAfter,
     },
   });
   const groups = byStage(p.stages, rows);
+  // Closed shows only while it holds a task: the same read its column makes, so its arrival fits the board again
+  const closedHeld = useQuery({ ...shelfCountQuery(p.id, 'closed', filters), enabled: !opens.includes('closed') }).data;
   // what the fit counts: each column's cards, its fold and what of it waits on you (the arrows say so when it lies past
   // the edge), its Snoozed, and Done and Closed open or shut, so Needs you read late or changed fits the board again
   const shape = [
@@ -640,6 +654,7 @@ function Columns({ p, rows, me, needs, folds, fold, more, moreStage, stageAfter,
       return `${s.id}:${list.length}:${folds.includes(s.id) ? 1 : 0}:${list.filter((t) => waitsOnMe(t, needs)).length}:${snoozed.get(s.id)?.length ?? 0}`;
     }),
     ...opens.filter((x) => x === 'done' || x === 'closed'),
+    closedHeld ? 'closed-held' : '',
   ].join(',');
   return (
     <>

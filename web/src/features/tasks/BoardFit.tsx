@@ -117,11 +117,12 @@ export function BoardFit({ shape }: { shape: string }) {
         // nothing to plan again, or not now: count the edges where the board stands and leave the layout alone
         stale.current = !same;
         const at = moved ? leftmost(cols, scrolled) : Math.min(last.from, Math.max(0, cols.length - 1));
-        const cut = moved ? firstPast(cols, scrolled + board.clientWidth) : Math.min(last.end, cols.length);
+        // a board a hand placed has no planned page: its right edge is where it stands, at the width it has now
+        const cut = moved || last.byHand ? firstPast(cols, scrolled + board.clientWidth) : Math.min(last.end, cols.length);
         if (moved && cols[at]) {
           placed.current = { stage: stageOf(cols[at]), offset: scrolled - leftOf(cols, at), x: scrolled };
           plan.current = { ...last, from: at, end: cut, byHand: true };
-        }
+        } else if (last.byHand && cut !== last.end) plan.current = { ...last, end: cut };
         const counted: Edges | null = wrap.classList.contains('has-more') ? { wrap, prev: edge(cols.slice(0, at)), next: edge(cols.slice(cut)) } : null;
         return setEdges((was) => (was && counted && was.wrap === counted.wrap && sameEdge(was.prev, counted.prev) && sameEdge(was.next, counted.next) ? was : counted));
       }
