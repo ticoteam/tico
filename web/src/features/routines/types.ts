@@ -272,6 +272,8 @@ export interface StageRule {
   stages: string[];
   stage_names?: string[];
   scope: 'stage' | 'pipeline' | 'company';
+  /** A rule on one task: it acts on that task only. */
+  target_id?: string | null;
   event: string;
   timer?: { kind?: string; hours?: number } | null;
   cond?: Record<string, unknown> | null;

@@ -79,3 +79,19 @@ export function skipBlocked(
 /** The stage's one live Skip this stage when rule, if it has one. */
 export const skipRuleOn = (rules: readonly StageRule[], pipeline: string, stage: string) =>
   rules.find((r) => r.then === 'skip' && r.pipeline_id === pipeline && r.stages.includes(stage) && r.status === 'active');
+
+/** Whether a live rule acts on a pipeline's stage, as the server's `listed` reads it: the company's (no pipeline), the
+    whole pipeline's (no stages) or one naming the stage. A rule on one task acts only there, so it is no stage's. */
+export const actsOnStage = (r: StageRule, pipeline: string, stage: string) =>
+  r.status === 'active' && !r.target_id && (!r.pipeline_id || (r.pipeline_id === pipeline && (!r.stages.length || r.stages.includes(stage))));
+
+/** The live rules that act on a stage. */
+export const rulesOnStage = (rules: readonly StageRule[], pipeline: string, stage: string) => rules.filter((r) => actsOnStage(r, pipeline, stage));
+
+/** When a stage rule acts: as a task enters (or its owner changes, or Skip this stage when), or while it is here (a
+    timer, or an agent's snooze). */
+export const stageRuleGroup = (r: Pick<StageRule, 'event' | 'then'>): 'entering' | 'here' => {
+  if (r.then === 'skip') return 'entering';
+  const first = r.event.split(',')[0] ?? '';
+  return first === 'enters' || first === 'owner_changes' ? 'entering' : 'here';
+};

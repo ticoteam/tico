@@ -602,13 +602,33 @@ export type StageEvent = (typeof STAGE_EVENTS)[number]['value'];
 type TimerKind = (typeof STAGE_TIMERS)[number]['value'];
 type Then = (typeof STAGE_THENS)[number]['value'];
 
-/** The stage rule editor: its fields, and Add rule (or Save) and Cancel. */
-export function useStageRuleForm({ rule, onSaved, onCancel }: { rule?: StageRule; onSaved?: () => void; onCancel: () => void }) {
+/** Where a new rule starts: its pipeline, stage and When, as a stage's Rules panel opens the editor. */
+export interface StageRulePreset {
+  pipeline: string;
+  stage: string;
+  event: StageEvent;
+}
+
+/** The stage rule editor: its fields, and Add rule (or Save) and Cancel. `stay` keeps the page where it is after an add
+    (a stage's Rules panel) and calls `onSaved` then too. */
+export function useStageRuleForm({
+  rule,
+  preset,
+  stay,
+  onSaved,
+  onCancel,
+}: {
+  rule?: StageRule;
+  preset?: StageRulePreset;
+  stay?: boolean;
+  onSaved?: () => void;
+  onCancel: () => void;
+}) {
   const pipelines = useQuery(pipelinesQuery).data ?? [];
   const [name, setName] = useState(rule?.name ?? '');
-  const [pipeline, setPipeline] = useState(rule ? (rule.scope !== 'company' ? rule.pipeline_id : '') : '');
-  const [stage, setStage] = useState(rule ? (rule.stages[0] ?? '') : '');
-  const firstEvent = (rule?.event.split(',')[0] ?? 'enters') as StageEvent;
+  const [pipeline, setPipeline] = useState(rule ? (rule.scope !== 'company' ? rule.pipeline_id : '') : (preset?.pipeline ?? ''));
+  const [stage, setStage] = useState(rule ? (rule.stages[0] ?? '') : (preset?.stage ?? ''));
+  const firstEvent = (rule?.event.split(',')[0] ?? preset?.event ?? 'enters') as StageEvent;
   const [event, setEvent] = useState<StageEvent>(STAGE_EVENTS.some((e) => e.value === firstEvent) ? firstEvent : 'enters');
   const [timerKind, setTimerKind] = useState<TimerKind>((rule?.timer?.kind as TimerKind | undefined) ?? 'in_stage');
   const [hours, setHours] = useState(String(rule?.timer?.hours ?? 24));
@@ -647,7 +667,10 @@ export function useStageRuleForm({ rule, onSaved, onCancel }: { rule?: StageRule
       ...(reason.trim() ? { reason: reason.trim() } : {}),
     };
     setBusy(true);
-    const ok = await press(rule ? 'rules.update' : 'rules.add', rule ? { rule: rule.id, kind: 'stage', stage: fields } : { kind: 'stage', stage: fields });
+    const ok = await press(
+      rule ? 'rules.update' : 'rules.add',
+      rule ? { rule: rule.id, kind: 'stage', stage: fields } : { kind: 'stage', stage: fields, ...(stay ? { stay: true } : {}) },
+    );
     setBusy(false);
     if (ok) onSaved?.();
   };
@@ -721,8 +744,22 @@ export function useStageRuleForm({ rule, onSaved, onCancel }: { rule?: StageRule
   return { fields, foot };
 }
 
-function StageEditor({ rule, top, onDone, onClose }: { rule?: StageRule; top?: ReactNode; onDone: () => void; onClose: () => void }) {
-  const form = useStageRuleForm({ rule, onSaved: rule ? onDone : undefined, onCancel: onDone });
+export function StageEditor({
+  rule,
+  preset,
+  stay,
+  top,
+  onDone,
+  onClose,
+}: {
+  rule?: StageRule;
+  preset?: StageRulePreset;
+  stay?: boolean;
+  top?: ReactNode;
+  onDone: () => void;
+  onClose: () => void;
+}) {
+  const form = useStageRuleForm({ rule, preset, stay, onSaved: rule || stay ? onDone : undefined, onCancel: onDone });
   return (
     <SidePanel
       className="rr"

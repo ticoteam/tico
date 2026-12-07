@@ -1192,7 +1192,7 @@ describe("A board's Manager on the board (board settings, part 2)", () => {
     expect(posts[0]!.body).toMatchObject({ stages: [{ id: 's1', name: 'Inbox' }, { id: 's2', name: 'Building' }] });
   });
 
-  it('an empty list and the list\'s empty stages give the same menu; someone who may not change the board gets none', async () => {
+  it('an empty list and the list\'s empty stages give the same menu; someone who may not change the board gets only Rules', async () => {
     serve(() => ({ status: 200, body: {} }));
     seed([task('a1', 7, 'Fix the export', 's1')]);
     queryClient.setQueryData(pipelinesQuery.queryKey, [{ ...PIPE }]);
@@ -1204,7 +1204,10 @@ describe("A board's Manager on the board (board settings, part 2)", () => {
     queryClient.setQueryData(pipelinesQuery.queryKey, [{ ...PIPE, mayChange: false }]);
     show(<TasksPage pipeline="eng" search={{ view: 'list' }} />, '/tasks/eng?view=list');
     expect(await screen.findByText('Nothing in Engineering')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'More, Inbox' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'More, Inbox' }));
+    expect(await screen.findByRole('menuitem', { name: /^Rules/ })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: 'Rename' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'Edit stage' })).toBeNull();
   });
 
   const LOG = {
