@@ -1032,7 +1032,17 @@ def settings_for(c, bot, ctx=None, *, auth=None, who=None):
             "edit": None,
         }
     )
-    out.append({"text": f"{HD.CAP_PER_HOUR} bot-to-bot messages an hour in one chat", "source": "hubdb", "edit": None})
+    from . import limits as RL
+
+    chat_cap = RL.ceilings("bot.message", conn=c).get("hr", HD.CAP_PER_HOUR)
+    if chat_cap:
+        out.append(
+            {
+                "text": f"{chat_cap} bot-to-bot messages an hour in one chat",
+                "source": "hubdb",
+                "edit": company_limits_edit,
+            }
+        )
     return out
 
 
