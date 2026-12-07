@@ -77,12 +77,17 @@ it('reads each shelf count only when a task event may change that shelf (and fai
   const t = (over: Record<string, unknown> = {}) => task('t1', { pipeline_id: 'p1', stage_id: 's1', version: 2, ...over });
   // Routine open-task changes touch none of the three shelf counts
   expect(check({ kind: 'update', kinds: ['update'], task: t({ title: 'Renamed' }) }), 'open rename').toEqual([false, false, false]);
-  expect(check({ kind: 'update', kinds: ['update'], task: t({ stage_id: 's2' }) }), 'open stage move').toEqual([false, false, false]);
+  expect(check({ kind: 'update', kinds: ['update', 'visit'], task: t({ stage_id: 's2' }) }), 'open stage move').toEqual([false, false, false]);
   expect(check({ kind: 'insert', kinds: ['insert'], task: t() }), 'open insert').toEqual([false, false, false]);
-  // Snooze / unsnooze / edits on a snoozed task move only Snoozed
+  expect(check({ kind: 'update', kinds: ['update'], task: t({ owner_id: 'bot:b2' }), was: { owner: 'bot:b1', status: 'open', pipeline: 'p1' } }), 'open owner change').toEqual([false, false, false]);
+  // Snooze / unsnooze / blocking relation / edits on a snoozed task move only Snoozed
   expect(check({ kind: 'snooze', kinds: ['snooze'], task: t({ snoozed: true }) }), 'snoozed').toEqual([false, false, true]);
   expect(check({ kind: 'snooze', kinds: ['snooze'], task: t({ snoozed: false }) }), 'unsnoozed').toEqual([false, false, true]);
+  expect(check({ kind: 'relation', kinds: ['relation'], task: t({ snoozed: false }) }), 'blocking relation').toEqual([false, false, true]);
   expect(check({ kind: 'update', kinds: ['update'], task: t({ snoozed: true, title: 'Still snoozed' }) }), 'snoozed edited').toEqual([false, false, true]);
+  // Coalesced status bounce (open -> done -> open): was.status and task.status are both open, so fail safe
+  expect(check({ kind: 'update', kinds: ['update'], task: t({ status: 'open' }), was: { owner: 'bot:b1', status: 'open', pipeline: 'p1' } }), 'coalesced single-kind bounce').toEqual([true, true, true]);
+  expect(check({ kind: 'update', kinds: ['update', 'visit'], task: t({ status: 'open', owner_id: 'bot:b2' }), was: { owner: 'bot:b1', status: 'open', pipeline: 'p1' } }), 'coalesced multi-kind with was').toEqual([true, true, true]);
   // Status transitions read only the affected shelves
   expect(check({ kind: 'update', kinds: ['update'], task: t({ status: 'done' }), was: { owner: 'bot:b1', status: 'open', pipeline: 'p1' } }), 'open -> done').toEqual([true, false, true]);
   expect(check({ kind: 'update', kinds: ['update'], task: t({ status: 'open' }), was: { owner: 'bot:b1', status: 'done', pipeline: 'p1' } }), 'done -> open').toEqual([true, false, true]);

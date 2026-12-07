@@ -281,15 +281,29 @@ const touches = (e: TaskEvent, pipeline: unknown): boolean =>
   e.task.pipeline_id === pipeline ||
   (!!e.was && (!('pipeline' in e.was) || e.was.pipeline === pipeline));
 
+const SNOOZE_SHELF_KINDS = new Set(['snooze', 'relation']);
+
 /** Whether a change may move a shelf count (`done`, `closed`, `snoozed`), once its pipeline matched. An open task's
-    routine edits never touch Done or Closed; only a task in that status (or leaving it), a snooze change for Snoozed,
-    or a gone/incomplete event reads the shelf again. Fail safe when status or `was.status` is absent. */
+    routine edits never touch Done or Closed; only a task in that status (or leaving it), a snooze/blocking-relation
+    change for Snoozed, a coalesced event that may have bounced status, or a gone/incomplete event reads the shelf
+    again. Fail safe when status or `was.status` is absent. */
 function touchesShelf(e: TaskEvent, params: TaskQueryParams | undefined): boolean {
   if (e.gone || !e.task || !e.task.status) return true;
-  if (e.was && !('status' in e.was)) return true;
+  if (e.was) {
+    if (!('status' in e.was)) return true;
+    // A coalesced batch (e.g. open -> done -> open) keeps only the first `was` snapshot and the final row; fail safe
+    // when multiple kinds coalesced with a `was` snapshot or when `was` fired yet status, pipeline and owner match.
+    if (
+      (e.kinds?.length ?? 0) > 1 ||
+      (e.was.status === e.task.status &&
+        (e.was.pipeline ?? null) === (e.task.pipeline_id ?? null) &&
+        (e.was.owner ?? null) === (e.task.owner_id ?? null))
+    )
+      return true;
+  }
   if (params?.snoozed === 'only') {
     if (e.task.snoozed) return true;
-    if (e.kind === 'snooze' || e.kinds?.includes('snooze')) return true;
+    if ((e.kind && SNOOZE_SHELF_KINDS.has(e.kind)) || e.kinds?.some((k) => SNOOZE_SHELF_KINDS.has(k))) return true;
     return !!e.was && e.was.status !== e.task.status && (typeof params.status !== 'string' || e.was.status === params.status || e.task.status === params.status);
   }
   if (typeof params?.status === 'string') return e.task.status === params.status || e.was?.status === params.status;

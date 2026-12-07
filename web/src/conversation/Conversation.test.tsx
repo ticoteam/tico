@@ -1177,6 +1177,31 @@ describe('an agent answering', () => {
     expect(reads).toBe(2);
   });
 
+  it('ignores payloadless bot_status signals for unopened threads without populating the throttle map', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const other = 't-unopened';
+    let reads = 0;
+    serve((url) => {
+      if (url.includes(`/threads/${other}/bot-status`)) {
+        reads++;
+        return { status: 200, body: { bots: [], version: reads } };
+      }
+      return { status: 200, body: {} };
+    });
+    // Ensure conversation live handlers are installed via the default thread, while `other` has no cached waits query
+    show();
+    const timersBefore = vi.getTimerCount();
+    emit('threads', [{ kind: 'bot_status', thread_id: other }]);
+    emit('threads', [{ kind: 'bot_status', thread_id: other }]);
+    expect(reads).toBe(0);
+    expect(vi.getTimerCount()).toBe(timersBefore);
+    // Opening `other` immediately after still reads right away (was never throttled while unopened)
+    queryClient.setQueryData(['thread', other, 'timeline'], { pages: [{ messages: [], next_cursor: null, read_marks: {} }], pageParams: [null] });
+    render(chat(other), { wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider> });
+    emit('threads', [{ kind: 'bot_status', thread_id: other }]);
+    expect(reads).toBe(1);
+  });
+
   it('reads the status again every few minutes only while a row could still end without the stream saying so', () => {
     const every = waitsQuery(T).refetchInterval as unknown as (q: { state: { data?: { bots: unknown[] } } }) => number | false;
     expect(every({ state: { data: { bots: [wait('replied', 'm2')] } } })).toBe(false);

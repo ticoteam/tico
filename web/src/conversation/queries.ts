@@ -796,7 +796,10 @@ export function installConversationLive(): void {
       if (e.kind !== 'bot_status' || !e.thread_id) continue;
       // a stream that follows the conversation, not the thread, is told only that they moved: an open chat reads them
       if (e.bots) setWaits(e.thread_id, e.bots, e.version);
-      else refetchSoon(waitsKey(e.thread_id), true, true);
+      else {
+        const key = waitsKey(e.thread_id);
+        if (queryClient.getQueryCache().find({ queryKey: key, exact: true })) refetchSoon(key, true, true);
+      }
     }
   });
   onTopic<MessageEvent>('messages', (batch) => {
