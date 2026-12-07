@@ -18,7 +18,7 @@ const LEVEL_LABELS: Record<string, string> = {
 function whenWords(m: PlaceMonitor): string {
   if (m.id === 'floor:quiet-72h') return '3 days quiet';
   if (m.event === 'on_enter') return 'On enter';
-  if (m.event === 'to_leave') return 'To leave';
+  if (m.event === 'to_leave') return 'Move on when';
   if (m.timer) {
     const kind = m.timer.kind ?? 'quiet';
     const hours = m.timer.hours;
@@ -52,14 +52,14 @@ function editHref(m: PlaceMonitor, t: TaskData): string | null {
     const sid = m.stages?.[0] ?? t.stage_id ?? '';
     return `/tasks/${encodeURIComponent(pid)}?panel=${encodeURIComponent(sid ? `stage:${sid}` : 'pipeline')}`;
   }
-  if (m.on_kind === 'pipeline' && (m.pipeline_id || t.pipeline_id)) {
-    return `/tasks/${encodeURIComponent(m.pipeline_id ?? t.pipeline_id ?? '')}?panel=pipeline`;
+  if (m.on_kind === 'pipeline') {
+    return `/rules?panel=${encodeURIComponent(`stage:${m.id}`)}`;
   }
   if (m.on_kind === 'company') {
     if (m.id.startsWith('org:')) {
       return `/rules?panel=${encodeURIComponent(m.id)}`;
     }
-    return '/rules?scope=pipelines';
+    return `/rules?panel=${encodeURIComponent(`stage:${m.id}`)}`;
   }
   if (m.on_kind === 'task') {
     return `/rules?panel=${encodeURIComponent(`stage:${m.id}`)}`;

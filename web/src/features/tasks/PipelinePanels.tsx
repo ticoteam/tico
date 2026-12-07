@@ -1512,7 +1512,7 @@ function StageEditorPanel({
             <div className="sp-box">
               <div className="sp-box-txt">
                 <Field
-                  label="Ready to leave when…"
+                  label={exitTitle}
                   labelHidden
                   area
                   value={rubric}

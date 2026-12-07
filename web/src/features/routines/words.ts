@@ -355,7 +355,7 @@ export const isSkipRule = (r: Pick<StageRule, 'then'>) => r.then === 'skip';
 export function wireWords(text: string): string {
   return text
     .replace(/\b(?:body\.)?(?:stages\[\d+\]\.)?skip_rule\.question\b/g, 'Skip this stage when')
-    .replace(/\b(?:body\.)?(?:stages\[\d+\]\.)?(?:requirements\[\d+\]\.)?settings\.rubric\b/g, 'Ready to leave when')
+    .replace(/\b(?:body\.)?(?:stages\[\d+\]\.)?(?:requirements\[\d+\]\.)?settings\.rubric\b/g, 'Move on when')
     .replace(/\b(?:body\.)?(?:stage\.)?(?:jev|decisionModel)\b/gi, 'decision model question');
 }
 
