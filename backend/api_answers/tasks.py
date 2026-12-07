@@ -333,6 +333,9 @@ class TaskRequirement(TypedDict):
     page: NotRequired[TaskRequirementPage]
     earlier: NotRequired[TaskRequirementEarlier]
     approval: NotRequired[TaskRequirementApproval]
+    via: NotRequired[str]
+    """The agent that wrote what this OK lets go for the person, in their own chat (the Assistant, for an email it
+    queued as them): the chat its card goes in. Its asker is still the person"""
     answer: TaskRequirementAnswer | None
     may: list[Literal["done", "ok", "no", "give", "undo", "withdraw"]]
     """What this reader may do with it: a hint, the engine decides"""

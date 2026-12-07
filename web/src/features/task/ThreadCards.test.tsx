@@ -71,6 +71,7 @@ function answer(url: string): Reply {
   if (url.includes('/needs-you')) return { body: { actor: 'human:me', items: needs } };
   if (url.endsWith('/api/v2/tasks/t1')) return { body: { task: okTask('t1') } };
   if (url.endsWith('/api/v2/tasks/t2')) return { body: { task: okTask('t2', 'bot:other') } };
+  if (url.endsWith('/api/v2/tasks/t3')) return { body: { task: okTask('t3', 'human:me') } };
   if (url.endsWith('/api/v2/tasks/t4')) {
     const ok = (rid: string, send: string) => ({ requirement_id: rid, kind: 'ok', line: 'Send this email?', met: false, may: ['ok', 'no'], shows: [`email:${send}`], asked_by: 'bot:lo' });
     return { body: { task: { ...okTask('t4'), to_leave: [ok('r1', 's1'), ok('r5', 's5')] } } };
@@ -325,6 +326,23 @@ describe('an approval waiting, as a card in the agent’s thread @approvals', ()
 
   it('another agent’s ask stays out of this agent’s thread', async () => {
     needs = [ask('t2', 'bot:other', 's1')];
+    show({ agent: 'bot:lo' });
+    await waitFor(() => expect(queryClient.getQueryData(['flow'])).toBeTruthy());
+    expect(screen.queryByRole('link')).toBeNull();
+  });
+
+  it('an email the person’s Assistant queued for them is a card in the Assistant’s chat, though the person asked it', async () => {
+    // The send gate asks the OK as the person (they send it); `via` names the agent that wrote it in their chat.
+    const own = ask('t3', 'human:me', 's1');
+    needs = [{ ...own, ask: { ...own.ask, via: 'bot:lo' } }];
+    show({ agent: 'bot:lo' });
+    const card = await screen.findByRole('link', { name: /Approve/ });
+    expect(card.textContent).toContain('dana@example.test');
+    expect(card.parentElement?.dataset.from).toBe('bot:lo');
+  });
+
+  it('an email the person queued themselves stays out of every agent’s chat', async () => {
+    needs = [ask('t3', 'human:me', 's1')];
     show({ agent: 'bot:lo' });
     await waitFor(() => expect(queryClient.getQueryData(['flow'])).toBeTruthy());
     expect(screen.queryByRole('link')).toBeNull();
