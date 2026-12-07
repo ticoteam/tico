@@ -11,7 +11,7 @@ export { Decision } from './Answer';
 export { HeldBox } from './Held';
 export { holdQuery } from './holds';
 export { answerAsk, askKey, type AnswerKey } from './queries';
-export { askOf, reviewHref, targetOf } from './model';
+export { askOf, reviewHref, targetOf, thingsOf } from './model';
 export { ChatApprovals } from './ChatApprovals';
 export { SendMark, TaskSend } from './sending';
 export { RequestCard, requestFrom, requestTitle } from './Requests';

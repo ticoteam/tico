@@ -90,6 +90,10 @@ let ok: Reply = {
   },
 };
 let taskStatus = 200;
+/** What a write answers, when not the OK taken. */
+let refuse: Reply | null = null;
+/** Held until the test lets it go: a write's answer arrives after the card has drawn what it does at once. */
+let hold: Promise<void> | null = null;
 let gets: string[] = [];
 const sent: { url: string; body: unknown }[] = [];
 
@@ -99,6 +103,8 @@ beforeEach(() => {
   gets = [];
   sent.length = 0;
   taskStatus = 200;
+  refuse = null;
+  hold = null;
   rows = [OK];
   task = taskOf();
   ok = {
@@ -119,6 +125,7 @@ beforeEach(() => {
         url,
         body: typeof init?.body === 'string' ? JSON.parse(init.body) : null,
       });
+    if (method !== 'GET' && hold) await hold;
     const r: Reply = url.startsWith('/api/v2/needs-you')
       ? { body: { actor: ME, items: rows, next: null } }
       : url.endsWith('/api/v2/tasks/t1') && method === 'GET'
@@ -142,7 +149,7 @@ beforeEach(() => {
               }
             : method === 'GET'
               ? { body: {} }
-              : { body: { task: taskOf({ ...ASK, met: true, may: [] }) } };
+              : (refuse ?? { body: { task: taskOf({ ...ASK, met: true, may: [] }) } });
     return new Response(JSON.stringify(r.body), {
       status: r.status ?? 200,
       headers: { 'Content-Type': 'application/json' },
@@ -223,36 +230,79 @@ describe("Tico's approval card", () => {
     await waitFor(() => expect(sent).toEqual([{ url: '/api/v2/tasks/t1/asks/r1/ok', body: { shown_hash: 'h-shown' } }]));
   });
 
-  it('an OK that shows a page draws that page at the version asked, not a newer one, and Approve answers that version', async () => {
-    const ask = {
-      ...ASK,
-      shows: ['page:pg1@3'],
-      page: { file_id: 'pg1', version: 3 },
-      line: 'Publish v0.5.0',
-    };
-    rows = [
-      {
-        ...OK,
-        ask: { ...OK.ask, shows: ['page:pg1@3'], line: 'Publish v0.5.0' },
-      },
-    ];
-    task = taskOf(ask, { visit_id: 'vis1' });
+  // A document's OK: what it covers is shown in the chat, and it is approved where the whole of it is read.
+  const docOk = (ask: Record<string, unknown>, shows: string[]) => {
+    rows = [{ ...OK, ask: { ...OK.ask, shows, line: 'Publish v0.5.0' } }];
+    task = taskOf(
+      { ...ASK, line: 'Publish v0.5.0', ...ask, shows },
+      { visit_id: 'vis1', documents: [{ file_id: 'pg1', name: 'Release v0.5.0', kind: 'page', version: 3 }] },
+    );
     ok = { status: 404, body: { error: 'not_found' } };
-    await show(msg('Ready to publish: [Release v0.5.0](/tasks/ops/12).'));
+  };
+
+  it('an OK on a page shows that page at the version asked, and opens it to approve: no Approve in the chat before it is read', async () => {
+    docOk({ page: { file_id: 'pg1', version: 3 } }, ['page:pg1@3']);
+    const router = await show(msg('Ready to publish: [Release v0.5.0](/tasks/ops/12).'));
     // the page itself, at the version the OK asks on (3), never the newer one (4) written since
     await waitFor(() => expect(gets).toContain('/api/v2/files/pg1/versions/3'));
     expect(await screen.findByRole('button', { name: 'Release v0.5.0' })).toBeTruthy();
-    const button = await approve();
+    const open = await screen.findByRole('link', { name: /Review and approve/ });
+    expect(open.getAttribute('href')).toMatch(/^\/tasks\/ops\/12\/[\w-]+\?ask=r1$/);
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+    fireEvent.click(open);
+    await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/tasks\/ops\/12/));
     expect(sent).toEqual([]);
-    fireEvent.click(button);
-    await waitFor(() =>
-      expect(sent).toEqual([
-        {
-          url: '/api/v2/tasks/t1/asks/r1/answer',
-          body: { value: 'ok', page_version: 'pg1@3', visit_id: 'vis1' },
+  });
+
+  it('a submission of two pages shows both, and is never approved from the chat', async () => {
+    docOk(
+      {
+        page: {
+          file_id: 'pg1',
+          version: 3,
+          page_version: 'pg1@3,pg2@1',
+          pages: [
+            { file_id: 'pg1', version: 3 },
+            { file_id: 'pg2', version: 1 },
+          ],
         },
-      ]),
+      },
+      ['page:pg1@3', 'page:pg2@1'],
     );
+    await show(msg('Ready to publish: [Release v0.5.0](/tasks/ops/12).'));
+    await waitFor(() => expect(gets).toEqual(expect.arrayContaining(['/api/v2/files/pg1/info', '/api/v2/files/pg2/info'])));
+    await waitFor(() => expect(screen.getByRole('link', { name: /Review and approve/ }).getAttribute('href')).toMatch(/\?ask=r1$/));
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+  });
+
+  it('an OK on a file the chat cannot draw (a PDF) opens the task to approve it', async () => {
+    docOk({}, ['file:f9@1']);
+    ok = { body: { requirement_id: 'r1', subject: 'file:f9@1', content: { file: 'f9', version: 1 }, shown_hash: 'h-pdf', standing: 'waiting' } };
+    await show(msg('Sign this: [Add Builder 3](/tasks/ops/12).'));
+    // the link that opens it with its ask, once the task is read (not the card drawn while it is read)
+    await waitFor(() => expect(screen.getByRole('link', { name: /Review and approve/ }).getAttribute('href')).toMatch(/\?ask=r1$/));
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+    expect(gets.filter((g) => g.includes('/oks/'))).toEqual([]);
+    expect(sent).toEqual([]);
+  });
+
+  it("a refused Request changes keeps the card and the person's note", async () => {
+    refuse = { status: 409, body: { error: 'task_changed', why: 'It moved on' } };
+    let refused = () => {};
+    hold = new Promise<void>((done) => (refused = done));
+    await show(msg('[Add Builder 3](/tasks/ops/12)'));
+    await approve();
+    fireEvent.click(screen.getByRole('button', { name: 'Request changes' }));
+    fireEvent.change(await screen.findByLabelText('What should change?'), { target: { value: 'Use the small machine' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(sent.map((x) => x.url)).toEqual(['/api/v2/tasks/t1/asks/r1/answer']));
+    // while it is sent, Needs you has already let the OK go; the refusal comes after that is drawn
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+      refused();
+    });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send' }).hasAttribute('disabled')).toBe(false));
+    expect((screen.getByLabelText('What should change?') as HTMLTextAreaElement).value).toBe('Use the small machine');
   });
 
   it("Request changes keeps its own line in the card: Tico's message box is never aimed at the OK", async () => {
