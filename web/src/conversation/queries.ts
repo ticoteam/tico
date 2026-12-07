@@ -387,6 +387,22 @@ export async function undoRuleBreak(id: string): Promise<RuleBreak> {
   return r.break;
 }
 
+/** Take back what your reply to a Human approval counted as (POST /api/v2/approvals/{message_id}/undo): the OK waits
+    on you again. A task that already left that stage rejects with the server's words, and nothing moves back. */
+export async function undoApproval(messageId: string): Promise<void> {
+  const r = await operation('POST /api/v2/approvals/{message_id}/undo', { path: { message_id: messageId }, body: {} }, { idempotencyKey: newId() });
+  const timelines = {
+    predicate: (q: { queryKey: readonly unknown[] }) => q.queryKey[0] === 'thread' && q.queryKey[2] === 'timeline',
+  };
+  await queryClient.cancelQueries(timelines);
+  const swap = (m: ChatMessage) => (m.id === messageId && m.approval ? { ...m, approval: { ...m.approval, state: 'undone' as const, line: 'Taken back', can_undo: false } } : m);
+  queryClient.setQueriesData<Timeline>(timelines, (d) =>
+    d?.pages ? { ...d, pages: d.pages.map((p) => (p.messages ? { ...p, messages: p.messages.map(swap) } : p)) } : d,
+  );
+  void queryClient.invalidateQueries({ queryKey: ['flow'] });
+  if (r.task?.id) void queryClient.invalidateQueries({ queryKey: keys.tasks.detail(r.task.id) });
+}
+
 const withRows = (d: Timeline | undefined, fn: (rows: ChatMessage[]) => ChatMessage[]): Timeline | undefined => {
   if (!d?.pages.length) return d;
   const first = d.pages[0] as TimelinePage;

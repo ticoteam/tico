@@ -767,11 +767,16 @@ def test_the_decision_model_steps_name_what_they_checked(monkeypatch):
     ctx = SimpleNamespace(at=datetime(2026, 11, 16, tzinfo=timezone.utc), store=None)
     monkeypatch.setattr(PV, "run", lambda store, at: 2)
     assert HB.jev_verdicts(ctx) == ("Decision model gave 2 verdicts", False)
+    from backend import approval_asks
     from backend import task_verdicts as TV
 
+    monkeypatch.setattr(approval_asks, "run", lambda store, at: 0)
     monkeypatch.setattr(TV, "run", lambda store, at: 4)
     assert HB.task_verdicts(ctx) == ("Decision model gave 4 task verdicts", False)
+    monkeypatch.setattr(approval_asks, "run", lambda store, at: 1)
+    assert HB.task_verdicts(ctx) == ("Decision model gave 4 task verdicts and read 1 approval replies", False)
     monkeypatch.setattr(TV, "run", lambda store, at: 0)
+    monkeypatch.setattr(approval_asks, "run", lambda store, at: 0)
     assert HB.task_verdicts(ctx) == (None, True)
 
 

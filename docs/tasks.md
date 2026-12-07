@@ -160,6 +160,24 @@ there is no task, Tico files one in General.
 
 Work a person has to go and do is a sub-task for them, not an ask. An @ in the conversation never makes a task wait.
 
+### Human approval
+
+A stage's Human approval (the people-only OK the stage panel adds, with no words of its own) is not a Needs you card.
+Once the rest of the stage is met (a Move on when… check is judged after it), the task's bot posts one comment on the
+task's chat: "@<person> ready for your approval", with the stage's Move on when… text. The person is the one the OK
+falls to. They answer with a normal comment. The decision model reads it once:
+
+- Approve counts as their OK and the task moves on. The next stage's wake says who approved.
+- Send back is their "no", with the reply as its notes, and the work goes back to the owner.
+- Unsure or a failed call changes nothing, and the reply shows "Not counted as approval yet".
+
+Only that person's posts after the ask, or a reply to the ask by someone who could answer the OK, are read. No other
+comment is. A counted reply shows "Counted as approval" or "Sent back", with Undo for whoever wrote it. Undo opens the
+OK again while the task is still in that stage. Once it has moved on, Undo moves nothing back and says so. A stage OK
+with its own question, an ask added to one task, and an OK bound to what is spent, sent or published stay as they are.
+An OK that was open before this has its comment posted on the next never-stuck pass. Until a comment is posted (no bot
+could write it), the OK stays in Needs you.
+
 ### Questions
 
 A bot that needs one person's reply asks in a comment on the task's chat that @mentions them
@@ -281,7 +299,7 @@ A person hands a task back to its owner with **Try again** (`POST /api/v2/tasks/
 ## Needs you
 
 Needs you is the one list a person checks, and it holds only what someone asks of them: every open OK with their
-name, and two things only they can fix before a task can move:
+name (a stage's Human approval is asked in the task's chat instead, above), and two things only they can fix before a task can move:
 every Paused cause they can fix (one row per cause, not per task) and a private task that waits on someone being let
 in. A task they own with nothing asked of them is in Tasks, not Needs you, and so is a task the never-stuck ladder could
 take no further. An @ is not on Needs you, a bot's question included: it is in the Inbox's Threads until they reply. No chat, email or push goes to a person about a task.

@@ -130,6 +130,7 @@ POST /api/v2/api-tools/{tool_id}/settings
 POST /api/v2/api-tools/{tool_id}/sign-in
 POST /api/v2/api-tools/{tool_id}/ungroup
 POST /api/v2/app-view
+POST /api/v2/approvals/{message_id}/undo
 POST /api/v2/assistant/actions
 POST /api/v2/assistant/actions/{aid}/cancel
 POST /api/v2/assistant/actions/{aid}/confirm

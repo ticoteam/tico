@@ -20,6 +20,7 @@ from zoneinfo import ZoneInfo
 from fastapi import FastAPI, Request
 
 from . import api_routing
+from . import approval_asks
 from . import models as M
 from . import org_rule_check as _org_rule_check
 from . import person_asks
@@ -1573,6 +1574,33 @@ def answer_undo(request: Request, answer_id: str, body: M.Empty, deps: Injected)
             raise Problem("ok_not_yours", task_asks.NOT_YOURS, 403)
         H.task_answer_undo(c, who.actor, answer_id, own_click=task_asks.own_click(who))
         return _answer(m, c, who, found[0])
+
+    return mutate(request, body, write)
+
+
+@late_router.post(
+    "/api/v2/approvals/{message_id}/undo",
+    **api_v2(
+        "Tasks",
+        "undoApproval",
+        "Take back what a reply to a Human approval counted as (an OK or a send back): only whoever wrote it. The OK waits on them again. 409 task_changed when the task has left that stage: nothing moves back",
+        TaskResult,
+    ),
+)
+def approval_undo(request: Request, message_id: str, body: M.Empty, deps: Injected):
+    """The replier takes back what their reply to a Human approval counted as (backend/approval_asks.py)."""
+    m = _moves(request, deps)
+    auth = deps.auth
+    mutate = deps.mutate
+
+    def write(c: Any) -> dict[str, Any]:
+        who = request.state.identity
+        found = c.execute("SELECT task_id FROM approval_replies WHERE message_id=?", (message_id,)).fetchone()
+        if not found:
+            raise Problem("not_found", approval_asks.NOT_COUNTED_REPLY, 404)
+        auth.task(c, who, found[0])  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
+        approval_asks.undo(c, who.actor, str(found[0]), message_id)
+        return _answer(m, c, who, str(found[0]))
 
     return mutate(request, body, write)
 

@@ -67,6 +67,16 @@ class SentAs(TypedDict):
     until: str | None
 
 
+# What the decision model read a reply to a stage's Human approval as (backend/approval_asks.py): counted as approval,
+# sent back, taken back since, or not counted. `can_undo`: the reader is whoever replied and it still counts.
+@answer
+class MessageApproval(TypedDict):
+    state: Literal["approved", "sent_back", "undone", "not_counted"]
+    line: str
+    by: str
+    can_undo: bool
+
+
 @answer
 class MessageRun(TypedDict):
     job_id: NotRequired[str]
@@ -115,6 +125,8 @@ class Message(TypedDict):
     """On a send: the @mentions it reached nobody by and anyone past the unsolicited cap (objects), and a person's
     writing problems (rule 7's style lint, plain words)"""
     source: NotRequired[MessageSource]
+    approval: NotRequired[MessageApproval]
+    """On a task's thread: what a reply to a Human approval was read as (backend/approval_asks.py)"""
 
 
 @answer

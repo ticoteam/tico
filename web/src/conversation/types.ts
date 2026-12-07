@@ -83,6 +83,18 @@ export interface ChatMessage {
   /** Each Warn rule this bot's message broke, as its reader reads it (backend/rule_breaks.py view): the question
       "Yes, block" or "Don't block" on the message, or its answer. */
   rule_breaks?: RuleBreak[];
+  /** What a reply to a Human approval ask counted as (backend/approval_asks.py views), once the decision model read
+      it: the muted line under it, and Undo for whoever wrote it while it counts. */
+  approval?: MessageApproval;
+}
+
+/** A reply to a stage's Human approval ask, as it counted: `approved` ("Counted as approval"), `sent_back`, `undone`
+    once its writer took it back, or `not_counted` when the model could not tell. */
+export interface MessageApproval {
+  state: 'approved' | 'sent_back' | 'undone' | 'not_counted';
+  line: string;
+  by: string;
+  can_undo: boolean;
 }
 
 /** A Warn rule's break, saved on the rule (backend/rule_breaks.py view). The first line, note and where it was are
