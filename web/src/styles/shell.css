@@ -21,6 +21,10 @@
 .tico-head{height:var(--bar);display:flex;align-items:center;gap:10px;padding:0 8px 0 14px;flex:none}
 .tico-head b{font-size:var(--t-md);font-weight:var(--w-title)}
 .tico .chat-body{padding:12px 16px}
+/* a wide Tico keeps one centred column, the box as wide as the words, so a bubble sits by what it answers */
+.tico{--chat-col:680px}
+.tico .chat-body>.vl-space{max-width:var(--chat-col);margin-left:auto;margin-right:auto}
+.tico .chat-foot{width:100%;max-width:calc(var(--chat-col) + 2 * var(--s-3));align-self:center}
 .tico .msg-meta time{display:none}
 
 /* a second chat: the thread layer */

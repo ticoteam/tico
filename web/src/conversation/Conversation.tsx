@@ -17,10 +17,11 @@ import { usePageName } from '@/tico/pageName';
 import { faultHides, ReadFault } from '@/pagekinds';
 import { AimContext, aimWords, NO_AIM, readAims, writeAims, type Aim, type AimChanges, type AimState } from './aim';
 import { MessageBones } from './Bones';
-import { BlockerLine, DoneRunLine, GroupLine, type FeedBlocker, type FeedGroup, type FeedLine } from './FeedLines';
+import { BlockerLine, DoneRunLine, GroupLine, QuietDayLine, ReportLine, type FeedBlocker, type FeedGroup, type FeedLine } from './FeedLines';
 import { Composer, readDraft, writeDraft } from './Composer';
 import { dayKey, dayLabel } from './dates';
 import { foldDoneRuns, type DoneRun } from './doneRuns';
+import { foldQuietDays, reportsQuiet, type QuietDay, type Report } from './quiet';
 import { isDoneLine } from './taskDots';
 import { Face, LiveRow, Message, ReplyLine, whoOf } from './Message';
 import { jumpTo, onJump } from './Outline';
@@ -144,6 +145,8 @@ type Item =
   | { k: 'day'; key: string; label: string; isNew: boolean }
   | { k: 'did'; key: string; text: string; fault: boolean; done: boolean; at?: string; task?: boolean }
   | DoneRun<Item>
+  | Report
+  | QuietDay
   | { k: 'group'; key: string; group: FeedGroup }
   | { k: 'blocker'; key: string; blocker: FeedBlocker }
   | { k: 'msg'; key: string; m: ChatMessage; cont: boolean; under?: string; prev?: string; ask?: StreamAsk }
@@ -448,10 +451,24 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
     ...feedIn(feed, own, !!timeline.hasNextPage),
   ].sort((a, b) => a.at - b.at);
   const listed = itemsOf(rows, answering, myId, id, marks, comments, inline, { placed, attached, log: variant === 'task' });
-  const items: Item[] = foldDone ? foldDoneRuns(listed) : listed;
   // the folded runs of finished tasks the person opened, by their rows' keys: a run stays open as a new finish joins it
-  // and the oldest leaves the lists (its first row, and so its own key, changes)
+  // and the oldest leaves the lists (its first row, and so its own key, changes); and Tico's quiet days, by their own
   const [openRows, setOpenRows] = useState<ReadonlySet<string>>(() => new Set());
+  // Tico's own chat: its routine lines as quiet rows, and a past day of only those folded (quiet.ts); a link opens its day
+  const items: Item[] = foldDone ? foldDoneRuns(listed) : variant === 'tico' ? foldQuietDays(reportsQuiet(listed, myId), (key) => openRows.has(key), focus) : listed;
+  const toggleDay = (key: string) => {
+    const open = openRows.has(key);
+    setOpenRows((was) => {
+      const next = new Set(was);
+      if (open) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+    if (open) return;
+    // as a run opens (below): the chat stops following its end, and the day comes into view
+    scroller.current?.unpin();
+    requestAnimationFrame(() => scroller.current?.reveal(key));
+  };
   const runOpen = (run: DoneRun<Item>) => run.rows.some((r) => openRows.has(r.key));
   const toggleRun = (run: DoneRun<Item>) => {
     const open = runOpen(run);
@@ -812,6 +829,8 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
               </div>
             );
           if (it.k === 'did') return <DidLine text={it.text} fault={it.fault} done={it.done} />;
+          if (it.k === 'report') return <ReportLine id={it.m.id} text={it.text} detail={it.detail} />;
+          if (it.k === 'quiet-day') return <QuietDayLine day={it.label} n={it.n} open={it.open} onToggle={() => toggleDay(it.key)} />;
           if (it.k === 'group') return <GroupLine group={it.group} />;
           if (it.k === 'done-run')
             return (

@@ -65,10 +65,10 @@
 }
 .org{position:relative;margin-left:var(--s-5);padding-left:var(--s-2);display:grid;gap:calc(var(--s-0) / 2)}
 .org>.tree-node{position:relative}
-.org>.tree-node::before{content:"";position:absolute;left:-8px;top:-2px;bottom:0;border-left:1px solid var(--line-strong)}
+.org>.tree-node::before{content:"";position:absolute;left:-8px;top:-2px;bottom:0;border-left:1px solid var(--line)}
 .org>.tree-node:first-child::before{top:0}
 .org>.tree-node:last-child::before{bottom:auto;height:15px}
-.org>.tree-node>.tree-line::before{content:"";position:absolute;left:-8px;top:15px;width:7px;border-top:1px solid var(--line-strong)}
+.org>.tree-node>.tree-line::before{content:"";position:absolute;left:-8px;top:15px;width:7px;border-top:1px solid var(--line)}
 .ca-src{flex:none;border-top:1px solid var(--line);padding:var(--s-1) 0 var(--s-1h);display:grid;gap:calc(var(--s-0) / 2)}
 /* a Threads row (pass 7): face, title, one quiet mark, then its age or the Dot; Archive on hover, or a swipe */
 /* clip, not hidden: a scroll container's least height is 0, so in the Threads list's grid, once it runs past its sheet,
@@ -118,3 +118,10 @@
 /* on a phone the whole card scrolls: the list is not a scroller of its own */
 .m-scroll .ca{flex:none}
 .m-scroll .ca-list{overflow:visible;-webkit-mask-image:none;mask-image:none}
+/* what waits in the Inbox: the amber pill and mark, as on the desktop's rail (tico/threads .th-n) */
+.nav-n{flex:none;min-width:18px;height:18px;border-radius:var(--r-pill);background:var(--st-ask);color:var(--on-ask);font-size:var(--t-xs);font-weight:var(--w-title);line-height:18px;text-align:center;padding:0 var(--s-1);font-variant-numeric:tabular-nums}
+.nav-item>.ico.is-ask{color:var(--st-ask)}
+/* a phone's closed Team row: who is busy now, ringed, four at most */
+.m-busy{flex:none;display:flex;align-items:center;gap:var(--s-2h);margin-left:auto;padding-right:var(--s-1)}
+.m-busy:empty{display:none}
+.m-busy>:nth-child(n+5){display:none}

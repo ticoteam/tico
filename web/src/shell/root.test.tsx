@@ -487,7 +487,7 @@ describe('the root', () => {
     expect(modes.getByRole('link', { name: 'Tasks' }).hasAttribute('aria-current')).toBe(false);
   });
 
-  it('the rail’s Team: the org chart, or Recent with the teammates you were last with on top; a row opens them over the page, and it folds', async () => {
+  it('the rail’s Team: the org chart, a row with reports closing to its count, or Recent with the teammates you were last with on top; a row opens them over the page, and it folds', async () => {
     const em = { id: 'bot:em', kind: 'agent', name: 'Engineering Manager', slug: 'em', reportsTo: 'human:maya' };
     const qa = { ...QA, reportsTo: 'bot:em' };
     people(MAYA, em, qa);
@@ -500,6 +500,14 @@ describe('the root', () => {
       const names = () => team.queryAllByRole('link').map((l) => l.getAttribute('title'));
       // the chart's order, QA under the manager they report to
       await waitFor(() => expect(names()).toEqual(['Engineering Manager', 'QA Owner']));
+      // a row with reports closes: the rows under it go and its count shows; pressed again, it opens
+      fireEvent.click(team.getByRole('button', { name: "Fold Engineering Manager's reports" }));
+      expect(names()).toEqual(['Engineering Manager']);
+      const shut = team.getByRole('button', { name: '1 under Engineering Manager' });
+      expect(shut.getAttribute('aria-expanded')).toBe('false');
+      expect(shut.textContent).toBe('1');
+      fireEvent.click(shut);
+      expect(names()).toEqual(['Engineering Manager', 'QA Owner']);
       expect(team.getByRole('button', { name: 'Org' }).getAttribute('aria-pressed')).toBe('true');
       expect(team.getByRole('button', { name: 'Message' })).toBeTruthy();
       expect(team.getByRole('button', { name: 'Call' })).toBeTruthy();

@@ -58,6 +58,12 @@ describe('who the thread pings', () => {
     expect(flatOrg(org).map((r) => `${r.node.key}${r.depth}`)).toEqual(['a0', 'b1', 'c2', 'd0']);
   });
 
+  it('leaves out the rows under a closed row, the closed row itself kept', () => {
+    const org = [mate('a', [mate('b', [mate('c')])]), mate('d')];
+    expect(flatOrg(org, (k) => k === 'b').map((r) => r.node.key)).toEqual(['a', 'b', 'd']);
+    expect(flatOrg(org, (k) => k === 'a').map((r) => r.node.key)).toEqual(['a', 'd']);
+  });
+
   it('lists each teammate once for Recent, the latest of a DM or an opened view first, the rest in the chart’s order', () => {
     // d shows twice (under a and on its own); c was written with, b's view opened later; a and d have no time
     const org = [mate('a', [mate('b'), mate('d')]), mate('c'), mate('d')];

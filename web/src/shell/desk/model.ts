@@ -48,13 +48,18 @@ export function pingsOf(
   return out;
 }
 
-/** The org chart's rows top to bottom, each with its depth (the chart draws every row, none folded). */
-export function flatOrg(org: readonly MenuNode[]): { node: MenuNode; depth: number }[] {
+/** `tico-next:desk.team.shut.v1`: the rows of the rail's org chart the person closed, by key (every row is open until
+    then). */
+export const TEAM_SHUT_PREF = 'desk.team.shut.v1';
+
+/** The org chart's rows top to bottom, each with its depth: every row, or with `shut` the ones under a closed row left
+    out. */
+export function flatOrg(org: readonly MenuNode[], shut?: (key: string) => boolean): { node: MenuNode; depth: number }[] {
   const out: { node: MenuNode; depth: number }[] = [];
   const walk = (nodes: readonly MenuNode[], depth: number) => {
     for (const n of nodes) {
       out.push({ node: n, depth });
-      walk(n.kids, depth + 1);
+      if (!shut?.(n.key)) walk(n.kids, depth + 1);
     }
   };
   walk(org, 0);

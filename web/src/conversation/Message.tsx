@@ -506,8 +506,8 @@ function Folded({ frame, fold, onRead, children }: { frame: ((el: HTMLDivElement
   );
 }
 
-/** What someone said. Yours sits in a bubble at the right under "You" (and who wrote it for you, if not you); a failed
-    send says so and offers Retry. In a task's chat ↩ sits beside the time of each. */
+/** What someone said. Yours sits in a bubble at the right under "You" (Tico's chat leaves it out) and who wrote it for
+    you, if not you; a failed send says so and offers Retry. In a task's chat ↩ sits beside the time of each. */
 /** The muted line under a reply to a Human approval ask: "Counted as approval", "Sent back" (with Undo for whoever
     wrote it), "Taken back", or "Not counted as approval yet" (backend/approval_asks.py). An Undo the server refuses (the
     task already moved on) says why in the line. */
@@ -586,9 +586,10 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
           <div className={['msg', 'is-mine', cont && 'is-cont', failed && 'is-failed', m.pending === 'sending' && 'is-sending'].filter(Boolean).join(' ')} data-target={`message:${m.id}`}>
             <Acts reply={acts} read={read} />
             <div className="mine-col" onClick={pics.onClick}>
-              {!cont && (
+              {/* Tico's own chat names no one over your bubble: only who wrote it for you, if not you */}
+              {!cont && (variant !== 'tico' || via) && (
                 <div className="msg-meta">
-                  <b>You</b>
+                  {variant !== 'tico' && <b>You</b>}
                   {via && <span className="msg-via">via {via}</span>}
                   {m.created_at && <time dateTime={m.created_at}>{clock(m.created_at)}</time>}
                   {inline && <ReplyAt reply={reply} />}

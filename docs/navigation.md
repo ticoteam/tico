@@ -62,6 +62,14 @@ See [Using Tico](using-tico.md), [Credentials](credential-vault.md) and [Updates
 
 *Synthetic Acme example. Settings opens on General.*
 
+## The menu's Team list
+
+The menu's **Team** list keeps each face in its colour. A thin ring that breathes marks a teammate working now. In
+**Org**, faint guides show who reports to whom; a row with reports has a chevron at its right that closes them, and a
+closed row shows how many it holds. The list fades out above **Help**. On a phone the menu sheet shows the Inbox count
+in the same amber pill, and the **Team** row shows the faces of those working now (four at most) until it is opened.
+The phone's bottom bar shows Tico's mark with no count.
+
 ## Tags
 
 **Settings > Tasks** (under **Task tags**) lists templates and task tags and creates new ones. Task chips show the

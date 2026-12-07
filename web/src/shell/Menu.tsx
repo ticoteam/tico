@@ -15,7 +15,7 @@ import './Menu.css';
 /* The menu: a port of PK.menu and its rail in the design's system/shell.js, with the mock's classes.
    Calendar holds Meetings, so there is no Meetings row. Pages a person cannot open are not drawn. Under the places,
    Team: the org chart and your DMs, with Message and Call beside it; every other conversation is the Inbox's Threads.
-   No counts, dots or asks there: a face's spinner is its one signal. */
+   No counts, dots or asks there: a face's thin ring while they work is its one signal. */
 
 export type MenuRowId = 'inbox' | 'tasks' | 'alignment' | 'improve' | 'permissions' | 'limits' | 'rules' | 'calendar' | 'company' | 'library';
 
@@ -139,6 +139,13 @@ function Face({ m, size }: { m: MenuMate; size: 16 | 22 }) {
   const live = useLive(m.id) || m.live;
   return <Avatar decorative kind={m.kind} name={m.name} initials={m.short} hue={m.hue} size={size} live={live} />;
 }
+/* a busy teammate's face, ringed, or nothing: Team's row on a phone shows these before it is opened (read by each face,
+   so a turn starting or ending redraws that face alone) */
+function BusyFace({ m }: { m: MenuMate }) {
+  const useLive = useContext(MateLive);
+  const live = useLive(m.id) || m.live;
+  return live ? <Avatar decorative kind={m.kind} name={m.name} initials={m.short} hue={m.hue} size={22} live /> : null;
+}
 /* a folded row's hint: a person mark and how many are underneath */
 function Under({ n }: { n: number }) {
   return (
@@ -210,6 +217,8 @@ export function Menu(p: MenuProps) {
   const recentOn = !!phone && shownSections['talk:team'] === true && sort === 'recent';
   const dms = useRecent(recentOn);
   const recent = useMemo(() => (recentOn ? recentMates(p.org, dms, seen) : []), [recentOn, p.org, dms, seen]);
+  // every teammate once, in the chart's order: the busy ones' faces on a phone's closed Team row
+  const everyone = useMemo(() => (phone ? recentMates(p.org, NO_TIMES, {}) : []), [phone, p.org]);
   const rows = ROWS.filter(r => can(r.id));
   const c = p.counts ?? {};
   const kidsOf = (id: MenuRowId) =>
@@ -334,7 +343,7 @@ export function Menu(p: MenuProps) {
 
   const right = (id: MenuRowId, hasKids: boolean, expanded: boolean) => {
     if (id === 'calendar' && c.next) return <span className="nav-next">{c.next}</span>;
-    if (id === 'inbox' && c.inbox) return <span className="nav-next">{c.inbox}</span>;
+    if (id === 'inbox' && c.inbox) return <span className="nav-n">{c.inbox}</span>;
     if (id === 'improve' && c.improve) return <span className="nav-pill">{c.improve}</span>;
     if (hasKids)
       return (
@@ -380,7 +389,7 @@ export function Menu(p: MenuProps) {
         const here = path === `/${r.id}` || (!expanded && top === r.id) || inside;
         const content = (
           <>
-            <Icon name={r.icon} />
+            <Icon name={r.icon} className={r.id === 'inbox' && c.inbox ? 'is-ask' : undefined} />
             <span className="nav-label">{r.label}</span>
             {right(r.id, hasKids, expanded)}
           </>
@@ -529,13 +538,14 @@ export function Menu(p: MenuProps) {
      (PhoneCards). */
   if (phone) {
     const talkOpen = (id: string) => shownSections[`talk:${id}`] === true;
-    const talk = (id: string, label: string, icon: IconName, body: ReactNode) => {
+    const talk = (id: string, label: string, icon: IconName, body: ReactNode, shut?: ReactNode) => {
       const open = talkOpen(id);
       return (
         <>
           <button type="button" className="nav-item" aria-expanded={open} onClick={() => setSections({ ...shownSections, [`talk:${id}`]: !open })}>
             <Icon name={icon} />
             <span className="nav-label">{label}</span>
+            {open ? null : shut}
             <span className={`nav-chev${open ? ' is-open' : ''}`}>
               <Icon name="chevron" />
             </span>
@@ -580,6 +590,12 @@ export function Menu(p: MenuProps) {
                       ))}
                 </div>
               </>,
+              // closed, the faces of who is busy now (a few at most, CSS)
+              <span className="m-busy" aria-hidden="true">
+                {everyone.map(m => (
+                  <BusyFace key={m.id} m={m} />
+                ))}
+              </span>,
             )}
             <hr className="m-rule" />
             <button type="button" className="nav-item" onClick={p.onHelp}>

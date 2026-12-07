@@ -1388,7 +1388,10 @@ describe('who may see a chat (Guard S3)', () => {
     expect(visibilityText({ audience: 'personal', personal_tainted: true })).toBe(TAINTED_PRIVATE_TEXT);
     expect(visibilityText({ audience: 'company', personal_tainted: false })).toBeNull();
     render(<VisibilityChip label={TAINTED_PRIVATE_TEXT} tainted />);
-    expect(screen.getByText(TAINTED_PRIVATE_TEXT).getAttribute('data-visibility-chip')).toBe('tainted');
+    // a lock, the words its tip and its name
+    const lock = screen.getByRole('img', { name: TAINTED_PRIVATE_TEXT });
+    expect(lock.getAttribute('data-visibility-chip')).toBe('tainted');
+    expect(screen.queryByText(TAINTED_PRIVATE_TEXT)).toBeNull();
   });
 });
 

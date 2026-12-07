@@ -8,10 +8,10 @@ import { readPref, usePref, writePref } from '@/prefs';
 import { MateLive, MateRecent, type MenuMate, type MenuNode, type MenuTeam } from '@/shell/Menu';
 import { revealTeam } from '@/shell/orgTree';
 import { useSheet } from '@/shell/Sheet';
-import { flatOrg, recentMates, TEAM_SEEN_PREF as SEEN_PREF, TEAM_SORT_PREF as SORT_PREF, viewKey, type TeamSort as Sort } from './model';
+import { flatOrg, recentMates, TEAM_SEEN_PREF as SEEN_PREF, TEAM_SHUT_PREF as SHUT_PREF, TEAM_SORT_PREF as SORT_PREF, viewKey, type TeamSort as Sort } from './model';
 
 /* The company as an org chart, every row drawn and readable: the Team page (`/team`) and the rail's Team section. The
-   one live mark is a spinner on a teammate whose turn runs now. A teammate's row opens their view (`/team/<who>`, a
+   one live mark is a thin breathing ring round the face of a teammate whose turn runs now. A teammate's row opens their view (`/team/<who>`, a
    modal over the stage). "+" starts a new chat (Message), the phone a call (Call). A team's row has its More (Add
    teammate, Rules, Access), on a right click too. `?team=` (an old team link) brings the team's first row into view,
    marked. */
@@ -89,7 +89,7 @@ export function RailTeam({ org, onMessage, onCall, reveal, teamMenu }: Omit<Team
             ))}
           </div>
           {sort === 'org' ? (
-            <OrgRows org={org} reveal={reveal} teamMenu={teamMenu} />
+            <OrgRows org={org} reveal={reveal} teamMenu={teamMenu} fold />
           ) : (
             <div className="desk-org">
               {recent.map((m) => (
@@ -106,18 +106,23 @@ export function RailTeam({ org, onMessage, onCall, reveal, teamMenu }: Omit<Team
 }
 
 /** The chart's rows, each indented by its depth; `?team=` brings its team's first row into view, once while the
-    address names it. */
-function OrgRows({ org, reveal, teamMenu }: Pick<TeamProps, 'org' | 'reveal' | 'teamMenu'>) {
-  const rows = useMemo(() => flatOrg(org), [org]);
+    address names it. With `fold` (the rail) a row with reports has a chevron that closes it, and a closed row shows how
+    many are under it; every row is open until the person closes it, and a team the address names is opened down to. */
+function OrgRows({ org, reveal, teamMenu, fold = false }: Pick<TeamProps, 'org' | 'reveal' | 'teamMenu'> & { fold?: boolean }) {
+  const [shut, setShut] = usePref<Record<string, boolean>>(SHUT_PREF, {});
+  const closed = (key: string) => fold && shut[key] === true;
+  const rows = useMemo(() => flatOrg(org, fold ? (k) => shut[k] === true : undefined), [org, fold, shut]);
   const box = useRef<HTMLDivElement>(null);
-  const named = useMemo(() => (reveal ? revealTeam(org, reveal).first : undefined), [org, reveal]);
+  const named = useMemo(() => (reveal ? revealTeam(org, reveal) : undefined), [org, reveal]);
   const revealed = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!reveal) revealed.current = undefined;
-    if (!named || revealed.current === reveal) return;
+    const first = named?.first;
+    if (!first || revealed.current === reveal) return;
     revealed.current = reveal;
-    requestAnimationFrame(() => box.current?.querySelector(`[data-row="${CSS.escape(named)}"]`)?.scrollIntoView?.({ block: 'center' }));
-  }, [named, reveal]);
+    if (fold && named.open.some((k) => shut[k])) setShut({ ...shut, ...Object.fromEntries(named.open.map((k) => [k, false])) });
+    requestAnimationFrame(() => box.current?.querySelector(`[data-row="${CSS.escape(first)}"]`)?.scrollIntoView?.({ block: 'center' }));
+  }, [named, reveal, fold, shut, setShut]);
   return (
     <div className="desk-org" ref={box}>
       {rows.map(({ node, depth }) => {
@@ -162,11 +167,26 @@ function OrgRows({ org, reveal, teamMenu }: Pick<TeamProps, 'org' | 'reveal' | '
           ) : (
             <Mate mate={node.mate} hl={hl} style={style} />
           );
+        const who = node.kind === 'team' ? node.team.name : node.mate.name;
+        const isShut = closed(node.key);
         return (
-          <div key={node.key} className="desk-line" data-row={node.key}>
+          <div key={node.key} className="desk-line" data-row={node.key} style={style}>
             {items ? <ContextMenu items={items}>{row}</ContextMenu> : row}
             {/* a teammate who heads a team: the team's More beside their row */}
             {items && node.kind !== 'team' ? more(`More for ${node.team!.name}`, 'desk-more') : null}
+            {fold && node.kids.length ? (
+              <button
+                type="button"
+                className="desk-fold"
+                aria-expanded={!isShut}
+                aria-label={isShut ? `${node.size} under ${who}` : `Fold ${who}'s reports`}
+                title={isShut ? `${node.size} under ${who}` : undefined}
+                onClick={() => setShut({ ...shut, [node.key]: !isShut })}
+              >
+                {isShut ? <span className="desk-fold-n">{node.size}</span> : null}
+                <Icon name="chevron" />
+              </button>
+            ) : null}
           </div>
         );
       })}
@@ -174,8 +194,8 @@ function OrgRows({ org, reveal, teamMenu }: Pick<TeamProps, 'org' | 'reveal' | '
   );
 }
 
-/** A teammate's row: their face, with a spinner while their turn runs (read by the row itself, so a turn starting or
-    ending redraws it alone), and their name; it opens their view, and is lit while that view is open. */
+/** A teammate's row: their face, ringed while their turn runs (read by the row itself, so a turn starting or ending
+    redraws it alone), and their name; it opens their view, and is lit while that view is open. */
 function Mate({ mate, hl, style }: { mate: MenuMate; hl: boolean; style: CSSProperties }) {
   const useLive = use(MateLive);
   const working = useLive(mate.id) || !!mate.live;
@@ -188,8 +208,7 @@ function Mate({ mate, hl, style }: { mate: MenuMate; hl: boolean; style: CSSProp
       title={mate.name}
     >
       <span className="desk-face">
-        <Avatar decorative kind={mate.kind} name={mate.name} initials={mate.short} hue={mate.hue} size={22} />
-        {working ? <span className="desk-ping desk-spin" aria-hidden="true" /> : null}
+        <Avatar decorative kind={mate.kind} name={mate.name} initials={mate.short} hue={mate.hue} size={22} live={working} />
       </span>
       <span className="desk-name">{mate.name}</span>
     </Link>

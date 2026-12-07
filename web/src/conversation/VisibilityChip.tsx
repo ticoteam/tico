@@ -1,3 +1,7 @@
+import { Icon } from '@/kit/Icon';
+import { Tooltip } from '@/kit/Tooltip';
+import './visibility.css';
+
 export const CHAIN_VISIBLE_TEXT = 'Visible to: participants, their managers, Admins & Owner';
 export const TAINTED_PRIVATE_TEXT = 'Private (personal integration data)';
 
@@ -7,7 +11,7 @@ export interface VisibilitySource {
   visibility_label?: string | null;
 }
 
-/** Header visibility chip text for DM, private member, and Assistant threads (Guard S3). */
+/** Who may read a DM, private member or Assistant thread (Guard S3): the words its head's lock says. */
 export function visibilityText(source: VisibilitySource | null | undefined): string | null {
   if (!source) return null;
   if (source.visibility_label) return source.visibility_label;
@@ -17,10 +21,14 @@ export function visibilityText(source: VisibilitySource | null | undefined): str
   return null;
 }
 
+/** A lock beside the chat's name: who may read it is its tip and its name for screen readers. */
 export function VisibilityChip({ label, tainted = false }: { label: string; tainted?: boolean }) {
   return (
-    <span className="ab-chip" data-visibility-chip={tainted ? 'tainted' : 'chain'} title={label}>
-      {label}
-    </span>
+    <Tooltip label={label} side="bottom">
+      {/* focusable so the keys reach its tip too */}
+      <span className="vis-lock" role="img" tabIndex={0} aria-label={label} data-visibility-chip={tainted ? 'tainted' : 'chain'}>
+        <Icon name="lock" />
+      </span>
+    </Tooltip>
   );
 }
