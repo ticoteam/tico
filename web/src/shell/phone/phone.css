@@ -144,14 +144,24 @@ html:has(.phone),html:has(.phone) body{height:100%;overflow:hidden;overscroll-be
 .phone[data-typing="chat"] .ly-chat .chat-body{padding-bottom:8px}
 .phone[data-typing="page"] .chat-page>.chat-foot{padding-bottom:8px}
 
-/* ---------- teammate Chat | Details top switcher (PhoneCards split) ---------- */
-.phone[data-split]{grid-template-rows:calc(var(--sat) + 48px) minmax(0,1fr) auto auto auto}
-.phone[data-split]>.ph-split{grid-row:1;grid-column:1;height:calc(var(--sat) + 48px);z-index:calc(var(--z-chat) + 1);display:flex;align-items:center;justify-content:center;padding:var(--sat) var(--s-3) 0;background:var(--raised);border-bottom:1px solid var(--line)}
-.phone[data-split]>.ph-split .ph-split-seg{display:inline-grid;grid-template-columns:1fr 1fr;gap:2px;padding:3px;border-radius:var(--r-ctl);background:var(--well);border:1px solid var(--line)}
-.phone[data-split]>.ph-split .ph-split-tab{display:inline-flex;align-items:center;justify-content:center;gap:var(--s-1);height:30px;padding:0 var(--s-3);border:0;border-radius:calc(var(--r-ctl) - 2px);background:none;color:var(--muted);font:inherit;font-size:var(--t-sm);font-weight:var(--w-strong);cursor:pointer;-webkit-tap-highlight-color:transparent;transition:background var(--dur-fast) var(--ease),color var(--dur-fast) var(--ease)}
-.phone[data-split]>.ph-split .ph-split-tab>.ico{width:15px;height:15px}
+/* ---------- teammate unified top bar: [Avatar Name] ... [Chat | Details | Settings] ---------- */
+.phone[data-split]{grid-template-rows:calc(var(--sat) + 52px) minmax(0,1fr) auto auto auto}
+.phone[data-split]>.ph-split{grid-row:1;grid-column:1;height:calc(var(--sat) + 52px);z-index:calc(var(--z-chat) + 1);display:flex;align-items:center;justify-content:space-between;gap:var(--s-2);padding:var(--sat) var(--s-3) 0;background:var(--raised);border-bottom:1px solid var(--line)}
+.phone[data-split]>.ph-split .ph-split-who{display:flex;align-items:center;gap:var(--s-2);min-width:0;flex:1}
+.phone[data-split]>.ph-split .ph-split-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--t-md);font-weight:var(--w-title);color:var(--ink)}
+.phone[data-split]>.ph-split .ph-split-seg{flex:none;display:inline-flex;align-items:center;gap:2px;padding:3px;border-radius:var(--r-ctl);background:var(--well);border:1px solid var(--line)}
+.phone[data-split]>.ph-split .ph-split-tab{display:inline-grid;place-items:center;width:32px;height:30px;padding:0;border:0;border-radius:calc(var(--r-ctl) - 2px);background:none;color:var(--muted);cursor:pointer;-webkit-tap-highlight-color:transparent;transition:background var(--dur-fast) var(--ease),color var(--dur-fast) var(--ease)}
+.phone[data-split]>.ph-split .ph-split-tab>.ico{width:16px;height:16px}
 .phone[data-split]>.ph-split .ph-split-tab.is-on{background:var(--surface);color:var(--ink);box-shadow:var(--lift-1)}
 .phone[data-split]>.ph-split .ph-split-tab:focus-visible{outline:var(--focus-ring);outline-offset:-2px}
+/* hide redundant repeated bot name/avatar/gear headers below the unified top bar */
+.phone[data-split]>.ly-chat .side-head{display:none}
+.phone[data-split]>.pg .rec.is-col>.page-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1) var(--s-2);height:auto;min-height:0;padding:var(--s-2) var(--s-4) var(--s-1)}
+.phone[data-split]>.pg .rec.is-col>.page-head>:is(.pk-back,.av,.pk-title,.pk-acts,.grow){display:none}
+.phone[data-split]>.pg .rec.is-col>.page-head>.col-sub{order:1;margin:0}
+.phone[data-split]>.pg .rec.is-col>.page-head>.col-marks{order:2}
+.phone[data-split]>.pg .rec.is-col>.page-head>.ib{order:3;margin-left:auto}
+.phone[data-split]>.pg .rec.is-col>.page-head>.owns{order:4;flex-basis:100%;margin:0}
 .phone[data-split]>.pg{grid-row:2}
 .phone[data-split]>.ly-chat:not(.is-sheet){grid-row:2/-1;padding-top:0}
 .phone[data-split]>.ph-dock{grid-row:3}

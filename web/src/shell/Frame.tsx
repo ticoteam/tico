@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from 'react';
 import { motionLevel } from '@/motion';
-import { PhoneCards, foldPhoneCard, type PhoneCard } from '@/shell/phone';
+import { PhoneCards, foldPhoneCard, type PhoneCard, type PhoneSplit } from '@/shell/phone';
 import { Dot } from '@/tico/dot';
 import { useArrangement } from './arrangement';
 import { Icon } from '@/kit/Icon';
@@ -66,6 +66,8 @@ export interface FrameProps {
   desk?: DeskParts;
   /* the second chat's address (`?chat=`): on the desk a thread's opens in the Workspace */
   chatKey?: string;
+  /* phone teammate top bar: name + Chat / Details / Settings icon buttons */
+  split?: PhoneSplit;
 }
 
 export interface AgentBar {
@@ -434,7 +436,7 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
     if (p.arr === 'agent' && p.widgets)
       return (
         <CardsContext value={cards}>
-          <PhoneCards page={p.widgets} tico={p.tico} menu={p.menu} chat={p.page} tucked={!p.chatFirst} chatKey={p.pageKey} split {...bar} />
+          <PhoneCards page={p.widgets} tico={p.tico} menu={p.menu} chat={p.page} tucked={!p.chatFirst} chatKey={p.pageKey} split={p.split} {...bar} />
         </CardsContext>
       );
     // the page's Agent bar waits behind the Agent icon with its owner's face, folded or open as the page's fold says (a

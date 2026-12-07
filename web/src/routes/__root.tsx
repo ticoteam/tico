@@ -262,7 +262,9 @@ function App() {
   const arrangement = arrangementFor(at.path, at.chat ? { chat: at.chat } : {}, isActor);
   // An agent's page opens on its chat (paradigms P12), unless the address asks for a part of the page (`?tab=`).
   const isAgent = useDirectory((d) => (who ? d.byId[who]?.kind === 'agent' : false));
-  const pagePart = useLocation({ select: (l) => !!validateTeamSearch(l.search as Record<string, unknown>).tab });
+  const mateName = useDirectory((d) => (who ? (d.byId[who] ?? d.byId[`human:${who}`])?.name : undefined)) ?? who;
+  const teamTab = useLocation({ select: (l) => validateTeamSearch(l.search as Record<string, unknown>).tab });
+  const pagePart = !!teamTab;
   useNotePlaces();
   const trail = useTrailParts(at.path, who);
   useRecentHere(trail, me.data?.id);
@@ -392,6 +394,21 @@ function App() {
           widgets={widgets}
           chatFirst={arrangement === 'agent' && isAgent && !pagePart}
           pageKey={arrangement === 'agent' ? `${at.path}${pagePart ? '?tab' : ''}` : arrangement === 'call' ? at.path : undefined}
+          split={
+            arrangement === 'agent' && a
+              ? {
+                  face: <ChatFace id={chatWho} />,
+                  name: mateName,
+                  settings: teamTab === 'settings',
+                  onDetails: () => {
+                    if (teamTab) void router.navigate({ to: '.', search: (prev: Record<string, unknown>) => ({ ...prev, tab: undefined }) as never, replace: true });
+                  },
+                  onSettings: () => {
+                    if (teamTab !== 'settings') void router.navigate({ to: '.', search: (prev: Record<string, unknown>) => ({ ...prev, tab: 'settings' }) as never, replace: true });
+                  },
+                }
+              : undefined
+          }
           side={side}
           panel={panel ? <PanelHost /> : undefined}
           trail={trail}

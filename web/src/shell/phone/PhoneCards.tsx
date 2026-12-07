@@ -31,6 +31,14 @@ const opensTask = (a: HTMLAnchorElement): boolean => {
 export type PhoneCard = 'none' | 'tico' | 'menu' | 'chat';
 type Slot = Exclude<PhoneCard, 'none'>;
 
+export interface PhoneSplit {
+  face?: ReactNode;
+  name: string;
+  settings: boolean;
+  onDetails: () => void;
+  onSettings: () => void;
+}
+
 export interface PhoneCardsProps {
   /** The page that fills the screen above the bar. */
   page: ReactNode;
@@ -62,8 +70,8 @@ export interface PhoneCardsProps {
   /** A page that comes forward over any card each time this key changes: a call's, by its address (its Leave must show).
       A call is started or joined from a button in Tico's card or the menu's, and only a link puts a card down by itself. */
   front?: string;
-  /** Teammate view on a phone: show a Chat | Details switcher across the top so the sidebar is one tap from chat. */
-  split?: boolean;
+  /** Teammate view on a phone: single top bar with name + Chat / Details / Settings icon buttons. */
+  split?: PhoneSplit;
 }
 
 export interface PhoneCardsControls {
@@ -115,7 +123,7 @@ function Tab({ name, label, on = false, onClick, children }: { name: string; lab
   );
 }
 
-export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tucked = false, chatKey, onSearch, inbox = false, onCloseChat, onCardChange, front, split = false }: PhoneCardsProps) {
+export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tucked = false, chatKey, onSearch, inbox = false, onCloseChat, onCardChange, front, split }: PhoneCardsProps) {
   const router = useRouter({ warn: false });
   // a chat that opens comes up and one that ends goes down. An address that already names one (a shared link, a
   // reload) opens on it. A page's own chat (`tucked`) waits behind its icon unless the address names a chat.
@@ -140,6 +148,7 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
   const [wasTucked, setWasTucked] = useState(tucked);
   const [wasKey, setWasKey] = useState(chatKey);
   const [wasFront, setWasFront] = useState(front);
+  const [stayPage, setStayPage] = useState(false);
   if (seen !== second) {
     setSeen(second);
     if (comesUp()) {
@@ -151,9 +160,10 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
       setUnder(null);
     }
   } else if ((wasTucked !== tucked || wasKey !== chatKey) && second) {
-    // a page's own chat follows its page both ways: one that stops waiting behind its icon comes up (its fold is open,
-    // an ask opened it on a narrow computer, the address names it), and one that waits again goes down
-    if (comesUp()) {
+    // a page's own chat follows its page both ways, unless the Details toggle just cleared ?tab=settings on this teammate
+    if (stayPage) {
+      setStayPage(false);
+    } else if (comesUp()) {
       setCard('chat');
       // a face's chat taking the place of the one in its sheet stays a sheet over Tico
       setUnder(card === 'chat' && under === 'tico' ? 'tico' : null);
@@ -362,25 +372,69 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
   };
 
   const ownChat = !!chat && chatKey !== undefined;
-  const showSplit = split && !!chat;
+  const showSplit = !!split && !!chat;
   const onChat = card === 'chat' || under === 'chat';
+  const onSettings = !onChat && !!split?.settings;
+  const onDetails = !onChat && !split?.settings;
   return (
     <Ctx value={{ card, raise, tuck, overTico }}>
       <DockSlot value={dock}>
         <div ref={root} className="phone" data-card={card} data-under={under ?? undefined} data-sheet={sheet ? '' : undefined} data-tray={tray ? '' : undefined} data-split={showSplit ? '' : undefined} onKeyDown={onKeyDown}>
-          {showSplit && (
-            <div className="ph-split" role="tablist" aria-label="Teammate view" inert={card === 'tico' || card === 'menu' || undefined}>
-              <div className="ph-split-seg">
-                <button type="button" role="tab" className={onChat ? 'ph-split-tab is-on' : 'ph-split-tab'} aria-selected={onChat} onClick={() => raise('chat')}>
+          {showSplit && split && (
+            <header className="ph-split" inert={card === 'tico' || card === 'menu' || undefined}>
+              <div className="ph-split-who">
+                {split.face}
+                <b className="ph-split-name">{split.name}</b>
+              </div>
+              <div className="ph-split-seg" role="tablist" aria-label="Teammate view">
+                <button
+                  type="button"
+                  role="tab"
+                  className={onChat ? 'ph-split-tab is-on' : 'ph-split-tab'}
+                  aria-label="Chat"
+                  title="Chat"
+                  aria-selected={onChat}
+                  onClick={() => {
+                    setStayPage(false);
+                    raise('chat');
+                  }}
+                >
                   <Icon name="message" />
-                  <span>Chat</span>
                 </button>
-                <button type="button" role="tab" className={!onChat ? 'ph-split-tab is-on' : 'ph-split-tab'} aria-selected={!onChat} onClick={tuck}>
+                <button
+                  type="button"
+                  role="tab"
+                  className={onDetails ? 'ph-split-tab is-on' : 'ph-split-tab'}
+                  aria-label="Details"
+                  title="Details"
+                  aria-selected={onDetails}
+                  onClick={() => {
+                    if (split.settings) {
+                      setStayPage(true);
+                      split.onDetails();
+                    }
+                    tuck();
+                  }}
+                >
                   <Icon name="panel" />
-                  <span>Details</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  className={onSettings ? 'ph-split-tab is-on' : 'ph-split-tab'}
+                  aria-label="Settings"
+                  title="Settings"
+                  aria-selected={onSettings}
+                  onClick={() => {
+                    setStayPage(false);
+                    if (!split.settings) split.onSettings();
+                    tuck();
+                  }}
+                >
+                  <Icon name="gear" />
                 </button>
               </div>
-            </div>
+            </header>
           )}
           <div className="pg" inert={card !== 'none'}>
             {page}
