@@ -71,6 +71,7 @@ def test_a_bot_s_message_carries_the_connect_google_card_and_nothing_else_it_nam
         expected=403,
     )
     assert refused["error"]["code"] == "forbidden"
+    assert "an ask is marked by the server" in refused["error"]["detail"]
     for shows in (
         ["connect:slack"],
         "connect:google",
