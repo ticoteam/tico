@@ -83,16 +83,18 @@ export function RulesSheet({ open, onOpenChange, rules: read, previous: readPrev
   const rules = known ? known.answer.rules : read;
   const previous = known ? known.answer.previous_rules : readPrevious;
   const canRevert = known ? known.answer.can_revert : readCanRevert;
-  const [draft, setDraft] = useState(() => parseRules(rules));
   // The page opens the sheet through `open`, which the dialog's onOpenChange never reports, and its rules arrive after
-  // the sheet first mounts: each opening starts from the saved rules, and rules that land show until the person types.
-  const [typed, setTyped] = useState(false);
-  const [shown, setShown] = useState({ open, rules });
-  if (shown.open !== open || shown.rules !== rules) {
-    setShown({ open, rules });
-    const reopened = open && !shown.open;
-    if (reopened) setTyped(false);
-    if (reopened || !typed) setDraft(parseRules(rules));
+  // the sheet first mounts: each opening starts from the saved rules, and newer rules show whenever the boxes say what
+  // they were last filled with (`filled`), so a character typed and deleted while the Inbox loads keeps nothing back.
+  const [filled, setFilled] = useState(rules);
+  const [draft, setDraft] = useState(() => parseRules(rules));
+  const [wasOpen, setWasOpen] = useState(open);
+  const reopened = open && !wasOpen;
+  if (wasOpen !== open) setWasOpen(open);
+  const untouched = composeRules(draft) === composeRules(parseRules(filled));
+  if (reopened || (untouched && filled !== rules)) {
+    setFilled(rules);
+    setDraft(parseRules(rules));
   }
   const [busy, setBusy] = useState(false);
   const save = async (words: string, done: string) => {
@@ -101,8 +103,8 @@ export function RulesSheet({ open, onOpenChange, rules: read, previous: readPrev
       const saved = await saveRules(words);
       const order = saved.after_read + 0.5;
       setNewest((had) => (had && had.order > order ? had : { answer: saved, order }));
+      setFilled(saved.rules);
       setDraft(parseRules(saved.rules));
-      setTyped(false);
       toast({ text: done });
       onOpenChange(false);
     } catch {
@@ -112,7 +114,6 @@ export function RulesSheet({ open, onOpenChange, rules: read, previous: readPrev
     }
   };
   const edit = (part: keyof RuleSections) => (value: string) => {
-    setTyped(true);
     setDraft((d) => ({ ...d, [part]: value }));
   };
   const stored = parseRules(rules);
