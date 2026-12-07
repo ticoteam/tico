@@ -1519,6 +1519,28 @@ describe('the list and the open tool’s states', () => {
     expect(within(await screen.findByRole('group', { name: 'Add by kind' })).getByRole('button', { name: 'API' })).toBeTruthy();
   });
 
+  it('lists the tools named in setup in a group of their own between In use and Unassigned, as not connected, each opening on Connect', async () => {
+    serve();
+    queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'owner', slug: null });
+    tools([
+      indexRow({ id: 'api:t1', name: 'Sample API', who_total: 1 }),
+      indexRow({ id: 'api:t2', name: 'Other API' }),
+      indexRow({ id: 'named:hubspot', kind: 'named', name: 'HubSpot', service: 'hubspot', way: 'Named in setup', status: { tone: 'idle', text: 'Not connected' } }),
+    ]);
+    open('');
+    const named = await screen.findByRole('region', { name: 'Named in setup' });
+    const groups = screen.getAllByRole('region').map((r) => r.getAttribute('aria-label'));
+    expect(groups.filter((g) => ['In use', 'Named in setup', 'Unassigned'].includes(g ?? ''))).toEqual(['In use', 'Named in setup', 'Unassigned']);
+    expect(within(named).getByText('HubSpot').closest('a')?.getAttribute('href')).toBe('/library/tools?tool=named%3Ahubspot');
+    expect(within(screen.getByRole('region', { name: 'Unassigned' })).queryByText('HubSpot')).toBeNull();
+    cleanup();
+    open('named:hubspot');
+    const tool = await page('HubSpot');
+    expect(within(tool).getByText('Not connected')).toBeTruthy();
+    fireEvent.click(within(tool).getByRole('button', { name: 'Connect' }));
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+  });
+
   // A Tools list not shared with you is the router's no-access page (PageFault).
   it('says a tool not shared with you is no access, with nothing to try again', async () => {
     serve((url) => (url === '/api/v2/api-tools/t9' ? refused(403, 'forbidden') : undefined));

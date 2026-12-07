@@ -86,6 +86,15 @@ def onboarding_save(request: Request, body: M.OnboardingDraft, deps: Injected):
     return mutate(request, body, lambda c: onboarding.save(c, who, body))
 
 
+@router.put("/api/v2/setup/tools")
+def onboarding_tools(request: Request, body: M.SetupTools, deps: Injected):
+    """Setup's "What tools do you use?" step: the names the owner gave, or Skip (backend/setup_tools.py)."""
+    mutate = deps.mutate
+    onboarding: Onboarding = request.app.state.onboarding
+    who = request.state.identity
+    return mutate(request, body, lambda c: onboarding.name_tools(c, who, body))
+
+
 @router.post("/api/v2/setup/complete")
 def onboarding_complete(request: Request, body: M.SetupComplete, deps: Injected):
     mutate = deps.mutate

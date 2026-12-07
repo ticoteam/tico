@@ -1236,6 +1236,22 @@ class OnboardingDraft(Contract):
     )  # the chart's 300-seat guard
 
 
+class SetupToolName(Contract):
+    """One tool the owner named in setup's "What tools do you use?" step: a card tool (`id` from its row) or an Other
+    name (`id` empty, made from the name). Names only (backend/setup_tools.py)."""
+
+    id: str = Field(default="", max_length=40)
+    name: str = Field(min_length=1, max_length=40)
+    row: Literal["chat", "tasks", "crm", "also", "other"]
+
+
+class SetupTools(Contract):
+    """The step's Done (`named`, at most 12) or Skip (`skip`)."""
+
+    named: list[SetupToolName] = Field(default_factory=list, max_length=12)
+    skip: bool = False
+
+
 class SetupComplete(Contract):
     """The owner's finish. `hand_off`: the first run in the app ends with the owner's "Set up my company." to their
     Assistant, written with the finish, so Tico takes the setup over in its chat (Onboarding.complete)."""

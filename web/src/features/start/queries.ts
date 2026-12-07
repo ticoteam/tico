@@ -62,6 +62,16 @@ export interface SetupRecord {
   /** A setup file made the company (an install from before setup files were retired); its owner still goes live here
       (backend/onboarding.py `needed`). */
   live_owed?: boolean;
+  /** The tools the owner named in setup, by name only (no sign-in or key): Tools lists them as not connected. */
+  tools?: { named: NamedTool[]; answered: '' | 'done' | 'skipped' };
+}
+
+export type ToolRow = 'chat' | 'tasks' | 'crm' | 'also' | 'other';
+/** A tool named in setup: a pick's own id, or '' for one typed under Other (the server makes its id). */
+export interface NamedTool {
+  id: string;
+  name: string;
+  row: ToolRow | (string & {});
 }
 
 const SETUP = ['setup'] as const;
@@ -102,6 +112,18 @@ export async function finishSetup(): Promise<void> {
     queryClient.invalidateQueries({ queryKey: ['tico'] }),
     queryClient.invalidateQueries({ queryKey: ticoRoomQuery.queryKey }),
   ]);
+}
+
+/** The answer to "What tools do you use?": the names picked, or skipped. Shown once the server has it (a name that looks
+    like a key is refused, 422 `looks_like_key`, and nothing is kept); its answer is the whole record. */
+export function saveTools(named: { id: string; name: string; row: ToolRow }[], skip: boolean): Promise<SetupRecord> {
+  return write<SetupRecord>({
+    key: SETUP,
+    wait: true,
+    optimistic: (current: SetupRecord | undefined) => current,
+    send: (idem) => api.put<SetupRecord>('/api/v2/setup/tools', { named, skip }, { idempotencyKey: idem }),
+    settle: (_current, answer) => answer,
+  });
 }
 
 export type KeyKind = 'anthropic_key' | 'openai_key';

@@ -1,0 +1,190 @@
+"""Setup's "What tools do you use?" step (backend/setup_tools.py, docs/onboarding.md): the owner names their tools, names
+only, on the setup record; finishing setup gives the owner one "Connect <tool>" task for each named tool not yet
+connected, a Tools row under "Named in setup" until it is, and one rule when the team tracks work outside Tico. A
+task ends itself once its tool's check passes. A repeat of the finish makes nothing twice."""
+
+import json
+
+from backend import api_tools, setup_tools
+from backend.store import H
+from backend.tests.helpers.api_tools import key, tool
+from backend.tests.helpers.credentials import setup as credentials
+from backend.tests.helpers.fresh_install import (  # noqa: F401
+    booted,
+    environment,
+    machine,
+    rows,
+    signed_in,
+)
+
+SLACK = {"id": "slack", "name": "Slack", "row": "chat"}
+LINEAR = {"id": "linear", "name": "Linear", "row": "tasks"}
+HUBSPOT = {"id": "hubspot", "name": "HubSpot", "row": "crm"}
+TICO = {"id": "tico", "name": "Tico", "row": "tasks"}
+
+
+def name(api, named, skip=False, expected=200):
+    done = api.put("/api/v2/setup/tools", json={"named": named, "skip": skip}, headers=signed_in())
+    assert done.status_code == expected, done.text
+    return done.json()
+
+
+def finish(api):
+    done = api.post("/api/v2/setup/complete", json={"hand_off": True}, headers=signed_in())
+    assert done.status_code == 200, done.text
+    return done.json()
+
+
+def connect_tasks(api):
+    return rows(
+        api,
+        "SELECT title, owner_id, requester_id, status FROM tasks WHERE title LIKE 'Connect %' ORDER BY title",
+    )
+
+
+def rule_texts(api):
+    return [r["text"] for r in rows(api, "SELECT text FROM org_rules WHERE status='active'")]
+
+
+def named_rows(api):
+    listed = api.get("/api/v2/tool-index", headers=signed_in()).json()["rows"]
+    return [(r["name"], r["status"]["text"], r["way"]) for r in listed if r["kind"] == "named"]
+
+
+def test_done_keeps_the_names_on_the_setup_record_and_tico_or_none_keeps_nothing(environment):
+    api = environment()
+    record = name(api, [SLACK, LINEAR, HUBSPOT, TICO])
+    assert record["tools"]["answered"] == "done"
+    assert record["tools"]["named"] == [SLACK, LINEAR, HUBSPOT]
+    # Read again, as a reload does.
+    assert api.get("/api/v2/setup", headers=signed_in()).json()["tools"]["named"] == [SLACK, LINEAR, HUBSPOT]
+    # A Save of the rest of setup (names, answers) leaves the tools as they were.
+    body = {"names": {"company_name": "Kiln & Co"}, "answers": {}, "selected": {}}
+    assert api.put("/api/v2/setup", json=body, headers=signed_in()).json()["tools"]["named"] == [SLACK, LINEAR, HUBSPOT]
+
+
+def test_an_other_name_gets_its_own_id_and_more_than_twelve_or_a_long_name_is_refused(environment):
+    api = environment()
+    record = name(api, [{"id": "", "name": "Shopify", "row": "other"}])
+    assert record["tools"]["named"] == [{"id": "shopify", "name": "Shopify", "row": "other"}]
+    many = [{"id": "", "name": f"Tool {n}", "row": "other"} for n in range(13)]
+    name(api, many, expected=422)
+    name(api, [{"id": "", "name": "x" * 41, "row": "other"}], expected=422)
+    # A known tool on the wrong row is not that tool.
+    name(api, [{"id": "slack", "name": "Slack", "row": "crm"}], expected=422)
+
+
+def test_a_key_typed_as_a_name_is_refused_and_nothing_is_saved(environment):
+    api = environment()
+    name(api, [SLACK])
+    done = api.put(
+        "/api/v2/setup/tools",
+        json={"named": [{"id": "", "name": "sk_live_51HxQzLkY8aBcDeFgHiJkLmNo", "row": "other"}], "skip": False},
+        headers=signed_in(),
+    )
+    assert done.status_code == 422, done.text
+    assert done.json()["error"]["code"] == "looks_like_key"
+    assert done.json()["error"]["detail"] == "Names only, no keys"
+    assert "sk_live" not in done.text.replace("sk_live_51HxQzLkY8aBcDeFgHiJkLmNo", "")  # never repeated
+    assert api.get("/api/v2/setup", headers=signed_in()).json()["tools"]["named"] == [SLACK]
+
+
+def test_finishing_gives_one_connect_task_each_a_named_row_each_and_the_tasks_tool_rule(environment):
+    api = environment()
+    machine(api)
+    name(api, [LINEAR, HUBSPOT])
+    finish(api)
+    tasks = connect_tasks(api)
+    assert [(t["title"], t["status"]) for t in tasks] == [("Connect HubSpot", "open"), ("Connect Linear", "open")]
+    # The owner's own: they asked for it and they hold it.
+    assert all(t["owner_id"] == t["requester_id"] and t["owner_id"].startswith("human:") for t in tasks)
+    # Each links to its tool's Tools entry, in its first message (a task is a title and a chat).
+    body = rows(
+        api,
+        "SELECT m.body FROM messages m JOIN tasks t ON t.conversation_id=m.conversation_id "
+        "WHERE t.title='Connect HubSpot' ORDER BY m.created_at LIMIT 1",
+    )[0]["body"]
+    assert "/library/tools?tool=named%3Ahubspot" in body
+    # Not in the owner's Needs you: a task that is only theirs is not a wait.
+    needs = api.get("/api/v2/needs-you", headers=signed_in())
+    assert needs.status_code == 200, needs.text
+    assert "Connect HubSpot" not in needs.text
+    assert sorted(named_rows(api)) == [
+        ("HubSpot", "Not connected", "Named in setup"),
+        ("Linear", "Not connected", "Named in setup"),
+    ]
+    assert setup_tools.TASKS_RULE.format(tool="Linear") in rule_texts(api)
+    assert not rows(api, "SELECT 1 FROM automations WHERE lower(name) LIKE '%sync%linear%'")
+
+
+def test_finishing_twice_or_after_a_reload_makes_nothing_twice(environment):
+    api = environment()
+    machine(api)
+    name(api, [LINEAR, HUBSPOT])
+    finish(api)
+    finish(api)
+    name(api, [LINEAR, HUBSPOT])  # Done again after a reload: setup is complete, so it changes nothing
+    finish(api)
+    assert [t["title"] for t in connect_tasks(api)] == ["Connect HubSpot", "Connect Linear"]
+    assert rule_texts(api).count(setup_tools.TASKS_RULE.format(tool="Linear")) == 1
+
+
+def test_skip_makes_no_name_task_row_or_rule(environment):
+    api = environment()
+    machine(api)
+    record = name(api, [], skip=True)
+    assert record["tools"] == {"named": [], "answered": "skipped"}
+    finish(api)
+    assert connect_tasks(api) == []
+    assert named_rows(api) == []
+    assert not [text for text in rule_texts(api) if text.startswith("We track work in")]
+
+
+def test_a_tool_already_connected_at_finish_gets_no_task(environment, monkeypatch):
+    api = environment()
+    machine(api)
+    monkeypatch.setattr(setup_tools, "connected", lambda c, pick: pick == "hubspot")
+    name(api, [LINEAR, HUBSPOT])
+    finish(api)
+    assert [t["title"] for t in connect_tasks(api)] == ["Connect Linear"]
+
+
+def _stored(api, named, made=None):
+    """A completed setup record whose step named `named` (the seeded company is past its first run)."""
+    with api.app.state.store.transaction() as c:
+        row = c.execute("SELECT value FROM registry_metadata WHERE key='onboarding'").fetchone()
+        record = json.loads(row[0]) if row else {}
+        record["tools"] = {"named": named, "answered": "done", "made": made or {}}
+        c.execute(
+            "INSERT INTO registry_metadata VALUES('onboarding',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (json.dumps(record),),
+        )
+
+
+def test_the_connect_task_ends_itself_when_the_tools_check_passes_and_the_row_leaves(api, monkeypatch):
+    credentials(api)
+    with api.app.state.store.transaction() as c:
+        task = H.task_create(c, "human:ana", "Connect HubSpot", "", "human:ana", lint=False)
+    _stored(api, [HUBSPOT], {"hubspot": task["id"]})
+    listed = lambda: [  # noqa: E731
+        r["name"]
+        for r in api.get("/api/v2/tool-index", headers={"Authorization": "Bearer ana-test"}).json()["rows"]
+        if r["kind"] == "named"
+    ]
+    assert listed() == ["HubSpot"]
+
+    def answer(url, hdrs, params):
+        return answer.reply
+
+    answer.reply = api_tools.Reply(401)
+    monkeypatch.setattr(api_tools, "send_check", answer)
+    tid = tool(api, "HubSpot", service="hubspot")["id"]
+    key(api, tid, "acme-hubspot-synthetic-0011223344")
+    api.post(f"/api/v2/api-tools/{tid}/check", json={}, headers={"Authorization": "Bearer ana-test"})
+    with api.app.state.store.read() as c:
+        assert H.task(c, task["id"])["status"] == "open"  # a rejected key is not connected
+    answer.reply = api_tools.Reply(200)
+    api.post(f"/api/v2/api-tools/{tid}/check", json={}, headers={"Authorization": "Bearer ana-test"})
+    with api.app.state.store.read() as c:
+        assert H.task(c, task["id"])["status"] == "done"
+    assert listed() == []

@@ -12,16 +12,18 @@ import { Field } from '@/kit/Field';
 import { Icon } from '@/kit/Icon';
 import { Select } from '@/kit/Select';
 import { ReadFault } from '@/pagekinds';
-import { setupQuery, type KeyKind } from './queries';
+import { setupQuery, type KeyKind, type SetupRecord } from './queries';
+import { ToolsPick } from './ToolsPick';
 import { keepTranscript } from './transcript';
 import './start.css';
 
 /* The first run, in Tico's sheet (deck: walkthrough-v7, slides 12-15). Nothing runs before a plan is connected, so
    Tico's lines here are the app's own, with their cards in the chat: welcome, connect a plan (tested by its sign-in
-   before anything runs), connect Gmail, then live: the finish hands the rest to Tico, which sets the company up in its
-   own chat (its set-up-the-company skill). Each step follows what is true: a connected plan or Google account is done
-   whether it was done here or not. A skipped step is kept on this device, so a reload (a sign-in's return) skips it
-   again. */
+   before anything runs), connect Gmail, name the tools the company uses (ToolsPick, names only), then live: the finish
+   hands the rest to Tico, which sets the company up in its own chat (its set-up-the-company skill). Each step follows
+   what is true: a connected plan or Google account is done whether it was done here or not. A skipped step is kept on
+   this device, so a reload (a sign-in's return) skips it again; the tools answer, done or skipped, is kept on the setup
+   record instead. */
 
 const ConnectPlan = lazy(() => import('@/features/settings/exports').then((m) => ({ default: m.ConnectPlan })));
 const ConnectGoogle = lazy(() => import('@/features/library/exports').then((m) => ({ default: m.ConnectGoogle })));
@@ -31,6 +33,7 @@ const WELCOME = "Hi, I'm Tico. I help companies win, with a team of AI agents.";
 const FAILED = 'That did not go through. Try again.';
 const PLANQ = 'Agents run on your AI plan. Connect Claude or ChatGPT.';
 const EMAILQ = 'Connect Gmail so agents can read and draft your mail.';
+const TOOLSQ = 'What tools do you use?';
 const TOUCHQ = ['I’ll reach you in the ', 'desktop app', ' when you’re needed. Change it anytime.'] as const;
 
 const PLANS = [
@@ -60,7 +63,7 @@ export function SetupChat() {
       </div>
     );
   if (!record.data || !me?.id) return <MessageBones label="Loading setup" />;
-  return <Chat me={me} />;
+  return <Chat me={me} record={record.data} />;
 }
 
 /** The steps skipped on this device, read again after a reload. */
@@ -94,7 +97,7 @@ function useTouchLine(): string {
   return system ? `${before}[${app}](${downloadHref(download.data)})${after}` : `${before}${app}${after}`;
 }
 
-function Chat({ me }: { me: Me }) {
+function Chat({ me, record }: { me: Me; record: SetupRecord }) {
   const subs = useQuery(subscriptionsQuery);
   const mine = useQuery(myGoogleQuery);
   const google = useQuery(googleQuery);
@@ -120,6 +123,23 @@ function Chat({ me }: { me: Me }) {
       card: mailbox ? <Done title="Email" sub={mailbox} /> : skippedIt ? <Done title="Email" skipped /> : <EmailCard onSkip={() => skip('email')} />,
     });
     next = !!mailbox || skippedIt;
+  }
+  if (next) {
+    const tools = record.tools;
+    const names = (tools?.named ?? []).map((t) => t.name).join(', ');
+    lines.push({
+      id: 'tools',
+      text: TOOLSQ,
+      card:
+        tools?.answered === 'done' ? (
+          <Done title="Tools" sub={names || 'None named'} />
+        ) : tools?.answered === 'skipped' ? (
+          <Done title="Tools" skipped />
+        ) : (
+          <ToolsPick failed={FAILED} />
+        ),
+    });
+    next = tools?.answered === 'done' || tools?.answered === 'skipped';
   }
   if (next) lines.push({ id: 'touch', text: touch });
 

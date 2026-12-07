@@ -22,7 +22,7 @@ from clients.manifest import manifest_path, routines_of
 from . import area_hooks
 from . import goals as G
 from . import models as M
-from . import providers, runner_online
+from . import providers, runner_online, setup_tools
 from . import beta, census, changelog, hosted_updates, releases, replication, runner_versions
 from .config import ASSISTANT_NAME
 from . import strategy_bot, lifecycle, rooms, routines, statuses
@@ -363,6 +363,8 @@ def load(c):
         # A setup file made the company and its owner has not gone live in the app yet. Only an install from before
         # setup files were retired holds it; the owner's finish clears it (`Onboarding.complete`).
         "live_owed": bool(stored.get("live_owed")),
+        # Setup's "What tools do you use?" step: the names, and what finishing made of them (backend/setup_tools.py).
+        "tools": setup_tools.held(stored),
         "updated_at": stored.get("updated") or "",
         "updated_by": stored.get("updated_by") or "",
     }
@@ -622,6 +624,7 @@ class Onboarding:
         home = "human:" + owner if owner and H.human(c, owner) else ""
         return {
             **record,
+            "tools": setup_tools.shown(record),
             "home": home,
             "bots": self._bots(c),
             "machine": self._machine(c, self.settings),
@@ -747,6 +750,16 @@ class Onboarding:
         H.event(c, who.actor, "onboarding.saved", "", {"selected": sorted(selected)})
         return self.view(c, who)
 
+    def name_tools(self, c, who, body):
+        """Setup's "What tools do you use?" step: Done with the names, or Skip (backend/setup_tools.py)."""
+        self._owner(who)
+        record = load(c)
+        saved = setup_tools.save(record, [item.model_dump() for item in body.named], body.skip)
+        if saved is not record:
+            self._store(c, saved, who.actor)
+            H.event(c, who.actor, "onboarding.tools", "", {"named": [t["id"] for t in saved["tools"]["named"]]})
+        return self.view(c, who)
+
     def _reports_to_valid(self, c, slug, reports_to):
         """A person on the chart (`human:<id>`), or a bot that exists now or is being created with it."""
         if not reports_to:
@@ -838,6 +851,8 @@ class Onboarding:
         if hand_off and first:
             record["hand_off_owed"] = True  # said to Tico once it runs (`hand_off`, a step of complete_company)
         self._wire(c, record, who.actor)
+        # The tools the owner named: a Connect task each and the Tasks-tool rule, made once (backend/setup_tools.py).
+        record = setup_tools.finish(c, self.auth, who, record)
         self._store(c, record, who.actor)
         self._market_task(c, who, record)
         H.event(c, who.actor, "onboarding.completed", "", {"bots": sorted(plan)})

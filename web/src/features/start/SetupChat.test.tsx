@@ -32,9 +32,18 @@ const NONE = { kinds: [], subscriptions: [] };
 const NO_GOOGLE = { configured: true, mailbox: '', status: 'none', message: null };
 const GOOGLE = { can_admin: true, workspace: null, pending: null, me: null, permissions: {}, oauth: { configured: true, source: 'env', redirect_uri: '', client_id: null } };
 
+/** The record as the server holds it: an answer to the tools question is kept on it, so a read after it says so. */
+let held: SetupRecord;
+
 function serve(record: SetupRecord, subs: unknown = READY) {
+  held = record;
   answers = {
-    'GET /api/v2/setup': { body: record },
+    'GET /api/v2/setup': () => ({ body: held }),
+    'PUT /api/v2/setup/tools': (body) => {
+      const { named, skip } = body as { named: NonNullable<SetupRecord['tools']>['named']; skip: boolean };
+      held = { ...held, tools: { named, answered: skip ? 'skipped' : 'done' } };
+      return { body: held };
+    },
     'GET /api/v2/model-subscriptions': { body: subs },
     'GET /api/v2/mail/google': { body: NO_GOOGLE },
     'GET /api/v2/google': { body: GOOGLE },
@@ -128,6 +137,7 @@ describe('Setup in Tico’s chat, for a company started here', () => {
     expect(JSON.stringify(queryClient.getQueryCache().getAll().map((q) => q.state.data))).not.toContain('sk-ant-made-up');
 
     skipIn(cardUnder(/Connect Gmail/));
+    skipIn(await waitFor(() => cardUnder(/What tools do you use/)));
     // The finish itself hands the setup to Tico (the server says it once Tico runs): nothing is sent from here that a
     // reload could lose
     await waitFor(() => expect(sent('POST', '/api/v2/setup/complete')).toHaveLength(1));
@@ -149,7 +159,7 @@ describe('Setup in Tico’s chat, for a company started here', () => {
   });
 
   it('a finish that fails says so, keeps the chat, and goes again on Try again', async () => {
-    serve(FRESH);
+    serve({ ...FRESH, tools: { named: [], answered: 'skipped' } });
     answers['GET /api/v2/mail/google'] = { body: { ...NO_GOOGLE, status: 'connected', mailbox: 'me@acme.example' } };
     answers['POST /api/v2/setup/complete'] = refusal(409, 'busy', 'Setup is busy');
     show();
@@ -161,6 +171,84 @@ describe('Setup in Tico’s chat, for a company started here', () => {
     await waitFor(() => expect(sent('POST', '/api/v2/setup/complete')).toHaveLength(2));
     expect(await screen.findByRole('log', { name: 'Setup with Tico' })).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+
+describe('What tools do you use?', () => {
+  // A plan connected and Gmail skipped: the tools question is the step before going live.
+  async function atTools() {
+    localStorage.setItem('tico.setup.skipped.here', JSON.stringify(['email']));
+    show();
+    await screen.findByRole('log', { name: 'Setup with Tico' });
+    return waitFor(() => cardUnder(/^What tools do you use\?$/));
+  }
+  const row = (card: HTMLElement, name: string) => within(within(card).getByRole('group', { name }));
+  const press = (card: HTMLElement, rowName: string, pick: string) => fireEvent.click(row(card, rowName).getByRole('button', { name: pick }));
+
+  it('asks after Gmail, with a row for team chat, tasks, CRM and the rest, an Other field, Done and Skip, and does not go live yet', async () => {
+    serve(FRESH);
+    const card = await atTools();
+    expect(row(card, 'Team chat').getAllByRole('button').map((b) => b.textContent)).toEqual(['Slack', 'Microsoft Teams', 'None']);
+    expect(row(card, 'Tasks').getAllByRole('button').map((b) => b.textContent)).toEqual(['Tico', 'Linear', 'Jira', 'Asana']);
+    expect(row(card, 'CRM').getAllByRole('button').map((b) => b.textContent)).toEqual(['HubSpot', 'Pipedrive', 'Attio', 'None']);
+    expect(row(card, 'Also').getAllByRole('button').map((b) => b.textContent)).toEqual(['Google Calendar', 'Google Drive', 'Notion']);
+    expect(within(card).getByLabelText('Other')).toBeTruthy();
+    expect(within(card).getByRole('button', { name: 'Done' })).toBeTruthy();
+    expect(within(card).getByRole('button', { name: 'Skip' })).toBeTruthy();
+    // nothing in it asks for a sign-in or a key
+    expect(within(card).queryByRole('button', { name: /Connect|Sign in/ })).toBeNull();
+    expect(card.querySelector('input[type=password]')).toBeNull();
+    expect(log().queryByText(/desktop app/)).toBeNull();
+    expect(sent('POST', '/api/v2/setup/complete')).toHaveLength(0);
+  });
+
+  it('Done sends the picks with their rows, shows them as done, then goes live once', async () => {
+    serve(FRESH);
+    const card = await atTools();
+    press(card, 'Team chat', 'Slack');
+    press(card, 'Tasks', 'Jira');
+    // one per row: Linear takes Jira's place
+    press(card, 'Tasks', 'Linear');
+    press(card, 'CRM', 'HubSpot');
+    expect(row(card, 'Tasks').getByRole('button', { name: 'Linear' }).getAttribute('aria-pressed')).toBe('true');
+    expect(row(card, 'Tasks').getByRole('button', { name: 'Jira' }).getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(within(card).getByRole('button', { name: 'Done' }));
+    await waitFor(() => expect(sent('PUT', '/api/v2/setup/tools')).toHaveLength(1));
+    expect(sent('PUT', '/api/v2/setup/tools')[0]!.body).toEqual({
+      named: [
+        { id: 'slack', name: 'Slack', row: 'chat' },
+        { id: 'linear', name: 'Linear', row: 'tasks' },
+        { id: 'hubspot', name: 'HubSpot', row: 'crm' },
+      ],
+      skip: false,
+    });
+    const done = await waitFor(() => within(cardUnder(/^What tools do you use\?$/)).getByText('Slack, Linear, HubSpot'));
+    expect(done.closest('.setup-card')?.textContent).toContain('Tools');
+    await waitFor(() => expect(sent('POST', '/api/v2/setup/complete')).toHaveLength(1));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(sent('POST', '/api/v2/setup/complete')).toHaveLength(1);
+  });
+
+  it('a name that looks like a key is refused with "Names only, no keys", keeps the card and does not go live', async () => {
+    serve(FRESH);
+    answers['PUT /api/v2/setup/tools'] = refusal(422, 'looks_like_key', 'That looks like a key');
+    const card = await atTools();
+    fireEvent.change(within(card).getByLabelText('Other'), { target: { value: 'sk-made-up-0000000000000000' } });
+    fireEvent.click(within(card).getByRole('button', { name: 'Done' }));
+    expect((await within(card).findByRole('alert')).textContent).toBe('Names only, no keys');
+    expect(within(card).getByRole('button', { name: 'Done' })).toBeTruthy();
+    expect(sent('POST', '/api/v2/setup/complete')).toHaveLength(0);
+    expect(log().queryByText(/desktop app/)).toBeNull();
+  });
+
+  it('Skip sends nothing named, shows the step skipped and goes on', async () => {
+    serve(FRESH);
+    const card = await atTools();
+    skipIn(card);
+    await waitFor(() => expect(sent('PUT', '/api/v2/setup/tools')).toHaveLength(1));
+    expect(sent('PUT', '/api/v2/setup/tools')[0]!.body).toEqual({ named: [], skip: true });
+    expect(await within(cardUnder(/^What tools do you use\?$/)).findByText('Skipped')).toBeTruthy();
+    await waitFor(() => expect(sent('POST', '/api/v2/setup/complete')).toHaveLength(1));
   });
 });
 

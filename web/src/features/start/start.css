@@ -48,6 +48,9 @@
 .setup-chips{margin-top:var(--s-2)}
 .setup-chips a.qchip{text-decoration:none}
 .setup-wait{color:var(--muted);font-size:var(--t-sm);padding:var(--s-2) 0 0 calc(22px + 10px)}
+.setup-pickrow{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1) var(--s-2)}
+.setup-pickrow>.setup-sub{flex:0 0 100%}
+.setup-pick.is-on{background:var(--well);font-weight:var(--w-strong)}
 
 :where(html[data-layout="cards"]){
   .setup-row{min-height:var(--ctl-lg)}

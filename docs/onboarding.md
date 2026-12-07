@@ -10,10 +10,13 @@ in the chat:
    the key stay offered. Then: "Your plan runs the agents." with the company's Tico Gateway credit when it has some (it
    covers rule checks; agents never run on it).
 3. **Email.** Connect Gmail so agents can read and draft the owner's mail, or Skip.
-4. **Stay in touch.** Desktop app (its download for this computer; left out inside the desktop app), Phone (open Tico
+4. **What tools do you use?** One card, names only, no sign-in or key: Team chat (Slack, Microsoft Teams, None), Tasks
+   (Tico, Linear, Jira, Asana), CRM (HubSpot, Pipedrive, Attio, None), Also (Google Calendar, Google Drive, Notion) and
+   an Other name, then Done or Skip ([What tools do you use?](#what-tools-do-you-use)).
+5. **Stay in touch.** Desktop app (its download for this computer; left out inside the desktop app), Phone (open Tico
    there and add it to the home screen, [push](push.md)), or Not now. Email is in Settings › You: what it sends depends on
    the install ([the thread digest](thread-helper.md)).
-5. **Live.** The finish (`POST /api/v2/setup/complete` with `hand_off`) makes the built-ins and owes the owner's "Set up
+6. **Live.** The finish (`POST /api/v2/setup/complete` with `hand_off`) makes the built-ins and owes the owner's "Set up
    my company." to Tico (`hand_off_owed`). It is said in their chat, once, as soon as the Assistant is active and the
    company has a plan or key that can run it (never Tico Gateway): checked at the end of the finish, at every start, when
    a computer enrolls, on a move onto cloud machines and when a plan or key is saved. A reload or a lost answer never
@@ -79,6 +82,27 @@ keys**, commands appear only for enabled providers. Each tool must support sign-
 | `software_product` | `yes`, `no`, or empty: whether software is the product |
 | `team_size` | Free text, a choice from the wizard's list. Shown to a human; nothing reads it |
 | `work_arrives`, `repetitive_work`, `pains`, `pains_text`, `tools` | Earlier questions. The wizard no longer asks them: "What hurts, and what you use" is gone, so there are no pain chips, no "in your own words" box and no tool checkboxes. An older record keeps them and a custom client may still send them; Tico accepts them and reads none |
+
+### What tools do you use?
+
+The first run's tools card (`web/src/features/start/ToolsPick.tsx`, `backend/setup_tools.py`) saves names, never keys.
+**Done** sends `PUT /api/v2/setup/tools` with `named` ([{id, name, row}], at most 12, each name at most 40 characters;
+an Other name's id is made from it) and the setup record keeps them as `tools.named`, with `tools.answered` `done`;
+**Skip** sends `skip` and keeps nothing (`answered` `skipped`). The answer lives on the record, so a reload shows the
+step answered. Tico's own Tasks pick and None keep nothing. A name the key detector reads as a key is refused with 422
+`looks_like_key`, "Names only, no keys", and nothing is saved. Once setup is complete the step changes nothing.
+
+Finishing setup makes, once each (a second finish or a reload makes nothing twice):
+
+- **A Connect task** for each named tool not connected yet: "Connect HubSpot", owned and asked by the owner, so it is
+  theirs and not in Needs you. Its first line links to the tool's Tools entry. It is done by itself when an API tool of
+  that vendor passes its check. A tool already connected at the finish gets none.
+- **A Tools row** under **Named in setup**, between In use and Unassigned, for the owner only: Not connected, with
+  Connect (Add tool on that service). It leaves once the tool reads Working or Works (limited), or, for Slack, once
+  Slack's app is connected. Jira and Microsoft Teams are not in Tico's service list: Connect opens Add tool, where a
+  person connects one by its MCP address or a key.
+- **One rule** when the Tasks pick is Linear, Jira or Asana: "We track work in Linear. Tico tasks stay the record;
+  agents work in Linear through its connector. Nothing syncs between them." Nothing syncs: there is no sync job.
 
 ### Sort my email
 

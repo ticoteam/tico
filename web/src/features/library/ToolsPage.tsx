@@ -84,7 +84,8 @@ const toolEntry = (r: ToolIndexRow): Entry => ({
   name: r.name,
   kind: r.kind,
   lock: held(r),
-  inUse: r.who_total > 0,
+  // A tool named in setup is a name only: nobody uses it until it is connected.
+  inUse: r.kind !== 'named' && r.who_total > 0,
   problem: bad(r),
   requestable: !!r.requestable,
   vendor: r.vendor,
@@ -330,8 +331,12 @@ export function ToolsPage({ search }: { search: ToolsSearch }) {
               shown.filter((e) => e.inUse && !e.requestable),
             )}
             {group(
+              'Named in setup',
+              shown.filter((e) => e.kind === 'named' && !e.inUse && !e.requestable),
+            )}
+            {group(
               'Unassigned',
-              shown.filter((e) => !e.inUse && !e.requestable),
+              shown.filter((e) => e.kind !== 'named' && !e.inUse && !e.requestable),
             )}
             {group(
               'Everyone',
@@ -417,6 +422,7 @@ function Tool({ id, row, problem }: { id: string; row: ToolIndexRow | undefined;
   if (kind === 'address') return key ? <AddressOne id={key} /> : <CompanyAddress row={row} />;
   if (kind === 'messages') return <MessagesView />;
   if (kind === 'webhook' && key) return <WebhookView id={key} row={row} />;
+  if (kind === 'named' && row) return <NamedView row={row} />;
   return <PlainView row={row} kind={kind} problem={problem} />;
 }
 
@@ -887,6 +893,39 @@ function WebsiteView({ id, row }: { id: string; row: ToolIndexRow | undefined })
           onClose={() => setDialog(null)}
         />
       )}
+    </ToolPage>
+  );
+}
+
+/* ---------------------------------------------------------------- a tool named in setup */
+
+/** A tool the owner named in setup: its name, not connected, and Connect, which opens Add tool on its service. */
+function NamedView({ row }: { row: ToolIndexRow }) {
+  const [finding, setFinding] = useState(false);
+  const [adding, setAdding] = useState<Adding | null>(null);
+  return (
+    <ToolPage
+      name={row.name}
+      kind={row.kind}
+      row={row}
+      target={`tool:${row.id}`}
+      fill={
+        <Button variant="primary" onClick={() => setFinding(true)}>
+          Connect
+        </Button>
+      }
+    >
+      {finding && (
+        <ConnectDialog
+          vendor={row.service}
+          onClose={() => setFinding(false)}
+          onKind={(k) => {
+            setFinding(false);
+            setAdding(k);
+          }}
+        />
+      )}
+      {adding && <AddDialog adding={adding} onClose={() => setAdding(null)} />}
     </ToolPage>
   );
 }
