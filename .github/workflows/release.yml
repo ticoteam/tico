@@ -58,7 +58,7 @@ jobs:
       actions: read     # lists Release validation runs
       contents: read
     outputs:
-      run: ${{ steps.find.outputs.run }}
+      run: ${{ steps.find.outputs.run || steps.select.outputs.run }}
       sha: ${{ steps.find.outputs.sha }}
       version: ${{ steps.find.outputs.version }}
       dry_run: ${{ steps.find.outputs.dry_run }}
@@ -68,7 +68,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - name: A successful Release validation of this exact commit as this version
+      - name: Identify the release candidate or dry-run validation
         id: find
         env:
           DRY_RUN_RUN: ${{ inputs.validation_run }}
@@ -97,16 +97,6 @@ jobs:
               exit 0
             fi
           fi
-          # Only a validation dispatched from main counts: one from another branch runs that branch's edited ci.yml
-          # under the same title, and its binaries and images would skip the frozen-main gate.
-          run="$(gh run list -R "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --event workflow_dispatch --status success --limit 200 --json databaseId,displayTitle \
-            | jq -r --arg want "Validate $GITHUB_SHA as $GITHUB_REF_NAME from " 'first(.[] | select(.displayTitle | startswith($want)) | .databaseId) // empty')"
-          if [ -z "$run" ]; then
-            echo "::error::No successful Release validation of $GITHUB_SHA as $GITHUB_REF_NAME. Validate this exact commit as this version before tagging (docs/releasing.md)."
-            exit 1
-          fi
-          echo "run=$run" >> "$GITHUB_OUTPUT"
-          echo "Release validation run $run passed for $GITHUB_SHA as $GITHUB_REF_NAME."
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.find.outputs.sha }}
@@ -120,6 +110,38 @@ jobs:
           auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" fetch --quiet --no-tags \
             --filter=blob:none --unshallow origin '+refs/tags/*:refs/tags/*'
+      - name: Select a successful main validation with the candidate's page asset mode
+        id: select
+        if: steps.find.outputs.published != 'true' && steps.find.outputs.dry_run != 'true'
+        run: |
+          previous="$(git tag --merged "$GITHUB_SHA" -l 'v[0-9]*' --sort=-v:refname \
+            | awk -v current="$GITHUB_REF_NAME" '$0 != current && /^v[0-9]+\.[0-9]+\.[0-9]+$/ && !found++')"
+          clean=false
+          if [ -n "$previous" ]; then
+            # A change in the marker is part of the frozen fix commit. Compare tree entries so a
+            # blobless checkout does not need to fetch their contents.
+            base_marker="$(git ls-tree "$previous" -- .browser-security-release)"
+            candidate_marker="$(git ls-tree "$GITHUB_SHA" -- .browser-security-release)"
+            if [ "$base_marker" != "$candidate_marker" ]; then clean=true; fi
+          elif [ -n "$(git ls-tree "$GITHUB_SHA" -- .browser-security-release)" ]; then
+            echo "::error::A browser security release requires a stable previous release."
+            exit 1
+          fi
+          # Only a validation dispatched from main counts. For a security fix, an older or newer
+          # validation of the same commit with carryover is ineligible.
+          run="$(gh run list -R "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --event workflow_dispatch --status success --limit 200 --json databaseId,displayTitle \
+            | jq -r --arg prefix "Validate $GITHUB_SHA as $GITHUB_REF_NAME from " --arg previous "$previous" --argjson clean "$clean" '
+                first(.[] | select(if $clean then
+                    .displayTitle == ($prefix + $previous + " (no previous page files)")
+                  else
+                    (.displayTitle | startswith($prefix) and (endswith(" (no previous page files)") | not))
+                  end) | .databaseId) // empty')"
+          if [ -z "$run" ]; then
+            echo "::error::No successful Release validation of $GITHUB_SHA as $GITHUB_REF_NAME (omit_previous_page_assets=$clean). See docs/releasing.md."
+            exit 1
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "Release validation run $run passed for $GITHUB_SHA as $GITHUB_REF_NAME (omit_previous_page_assets=$clean)."
       - id: diff
         env:
           SHA: ${{ steps.find.outputs.sha }}

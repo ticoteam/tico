@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from scripts import carry_web_assets as carry_assets
+from scripts.verify_release_page_assets import verify
 
 DAY = 86400.0
 K = carry_assets.KEEP_DAYS * DAY  # how long a file is kept
@@ -74,3 +75,25 @@ def test_written_apart_the_new_build_is_left_as_it_was(tmp_path):
     assert carry_assets.main([str(a), str(b), "--out", str(out), "--now", "0"]) == 0
     assert names(b) == {"same-2222.js"} and not (b / carry_assets.CARRIED).exists()
     assert names(out) == {"page-aaaa.js"} and (out / carry_assets.CARRIED).is_file()
+
+
+def test_image_inventory_distinguishes_current_and_inherited_page_files(tmp_path):
+    previous = build(tmp_path, "previous", {"old.js": "old code", "shared.js": "shared"})
+    current = {"current.js": "new code", "shared.js": "shared"}
+    clean = build(tmp_path, "clean", current)
+    normal = build(tmp_path, "normal", current)
+    carry_assets.carry(tmp_path / "empty", clean, 0)
+    carry_assets.carry(previous, normal, 0)
+
+    def image(web):
+        record = json.loads((web / carry_assets.CARRIED).read_text())
+        return {**record, "files": names(web), "has_index": True}
+
+    old = {"files": names(previous), "carried": {}}
+    assert verify(image(normal), old, omit=False) == (2, 1)
+    assert verify(image(clean), None, omit=True) == (2, 0)
+    with pytest.raises(ValueError, match="zero carried"):
+        verify(image(normal), None, omit=True)
+    (clean / "assets" / "old.js").write_text("unrecorded old code")
+    with pytest.raises(ValueError, match="inventory"):
+        verify(image(clean), None, omit=True)
