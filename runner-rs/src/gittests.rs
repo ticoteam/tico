@@ -4654,7 +4654,7 @@ async fn a_checkout_rebuilt_on_a_fresh_disk_starts_from_its_wip_copy_not_the_old
 /// A finished task's checkout that cleanup removed (restore on reopen) and a later write left a plain folder at its
 /// path, holding `files` (relative path, contents); returns the workspace, the checkout path, the branch head and
 /// the action row a reopen sends.
-async fn left_behind(
+async fn leftover_folder(
     tmp: &Tmp,
     env: &Env,
     files: &[(&str, &str)],
@@ -4693,7 +4693,7 @@ async fn a_reopened_task_gets_its_checkout_back_and_keeps_a_leftover_folders_fil
     let tmp = Tmp::new();
     let env = turn_env(&tmp.0, &[]);
     let log = "turn 1\n\u{0}binary\u{1}tail";
-    let (workspace, tree, head, mut action_row) = left_behind(
+    let (workspace, tree, head, mut action_row) = leftover_folder(
         &tmp,
         &env,
         &[
@@ -4746,7 +4746,7 @@ async fn a_leftover_folder_with_a_broken_git_file_and_an_edit_is_kept_unchanged_
 ) {
     let tmp = Tmp::new();
     let env = turn_env(&tmp.0, &[]);
-    let (workspace, tree, head, mut action_row) = left_behind(
+    let (workspace, tree, head, mut action_row) = leftover_folder(
         &tmp,
         &env,
         &[
@@ -4788,7 +4788,7 @@ async fn a_leftover_folder_with_a_broken_git_file_and_an_edit_is_kept_unchanged_
 async fn a_restore_that_cannot_move_the_leftover_folder_aside_moves_and_deletes_nothing() {
     let tmp = Tmp::new();
     let env = turn_env(&tmp.0, &[]);
-    let (workspace, tree, _head, mut action_row) = left_behind(
+    let (workspace, tree, _head, mut action_row) = leftover_folder(
         &tmp,
         &env,
         &[("run.log", "kept\n"), ("node_modules/a.js", "x")],
@@ -4826,7 +4826,7 @@ async fn a_restore_that_cannot_move_the_leftover_folder_aside_moves_and_deletes_
 async fn a_restore_path_that_is_a_symlink_or_a_file_is_left_as_it_is() {
     let tmp = Tmp::new();
     let env = turn_env(&tmp.0, &[]);
-    let (workspace, tree, _head, mut action_row) = left_behind(&tmp, &env, &[]).await;
+    let (workspace, tree, _head, mut action_row) = leftover_folder(&tmp, &env, &[]).await;
     let elsewhere = tmp.0.join("elsewhere");
     std::fs::create_dir_all(&elsewhere).unwrap();
     std::fs::write(elsewhere.join("keep.txt"), "mine\n").unwrap();
@@ -4869,7 +4869,7 @@ async fn a_restore_path_that_is_a_symlink_or_a_file_is_left_as_it_is() {
 async fn a_restore_path_holding_a_working_git_checkout_is_never_moved() {
     let tmp = Tmp::new();
     let env = turn_env(&tmp.0, &[]);
-    let (workspace, tree, _head, mut action_row) = left_behind(&tmp, &env, &[]).await;
+    let (workspace, tree, _head, mut action_row) = leftover_folder(&tmp, &env, &[]).await;
     // Someone cloned into the path: a working repository with its own history, not this task's checkout.
     let bare = tmp.0.join("product.git");
     sh(
@@ -4908,7 +4908,7 @@ async fn a_restore_retried_after_its_checkout_was_made_keeps_it_and_still_names_
     let tmp = Tmp::new();
     let env = turn_env(&tmp.0, &[]);
     let (workspace, tree, head, action_row) =
-        left_behind(&tmp, &env, &[("run.log", "kept\n")]).await;
+        leftover_folder(&tmp, &env, &[("run.log", "kept\n")]).await;
     let mut first = action_row.clone();
     let made = worktrees::act(&workspace, &mut first, "restore", &env, &[], || async {
         false
@@ -4948,7 +4948,7 @@ async fn a_restore_that_failed_after_the_move_names_the_kept_folder_when_a_later
     let tmp = Tmp::new();
     let env = turn_env(&tmp.0, &[]);
     let (workspace, tree, head, action_row) =
-        left_behind(&tmp, &env, &[("run.log", "kept\n")]).await;
+        leftover_folder(&tmp, &env, &[("run.log", "kept\n")]).await;
     // The branch is checked out elsewhere, so `git worktree add` fails after the folder was moved.
     let base = workspace
         .join("repos")
