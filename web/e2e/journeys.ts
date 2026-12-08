@@ -647,6 +647,7 @@ test("Health: a check that can't tell sits under Needs a look, and the page neve
   expect(typeof real.unknown).toBe('number');
   expect(typeof real.attention).toBe('number');
   const page = await open(browser, hub, '/tasks');
+  await expect(anyTitle(page)).toBeVisible();
   // One check that could not read its data, the rest Fine
   const health = {
     checked: new Date().toISOString(),
