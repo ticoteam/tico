@@ -124,7 +124,7 @@ RESULTS_RUBRIC = (
 )
 # Growth's Running names the idea:live label, which Growth's numbers read. Success Experiments keeps its own text.
 GROWTH_RUNNING = (
-    "Put it live as the Release report approved it: one approval covers the total spend, audience, allowed edits and "
+    "Put it live as approved: one approval covers the total spend, audience, allowed edits and "
     "end date. Add the idea:live label and the live URL to the task note, then snooze this task to its end date. When "
     "it wakes, measure from the day it went live, tag the result and write its Results. If it is kept and watched, file "
     "a Monitoring task as its follow-up first."
@@ -157,14 +157,15 @@ def _experiments(pid: str, name: str, goal: str, prefix: str) -> Row:
         _stage(
             f"{pid}-building",
             "Building",
-            "Make the real thing, not yet live: the email, the page change, the ad. Write the Release report: what goes "
-            "live. Writing it here submits it; a person approves it before it goes live.",
+            "Make the real thing, not yet live: the email, the page change, the ad. Publish a page showing what goes "
+            "live with a clear label (such as Ad launch or Email draft). Publishing it here submits it; a person "
+            "approves it before it goes live.",
             [
                 _people_only(
                     {
                         "kind": "page",
-                        "line": "Release report",
-                        "settings": {"document": "Release report", "rubric": GO_LIVE_RUBRIC},
+                        "line": "Go-live",
+                        "settings": {"rubric": GO_LIVE_RUBRIC},
                     }
                 )
             ],

@@ -3152,12 +3152,19 @@ def add_requirement(
         _refuse(conn, by, "task_requirement", "An OK is asked of a person", task_id)
     if is_bot(by) and not for_action:
         page = people_page(conn, row, shows)
-        if page and page in R.APPROVED:
-            # A stage's approval is asked by Tico when the bot writes the document, never by the bot.
-            hint = R.DOCUMENT_OK_HINT.format(document=page)
-            _refuse(conn, by, "task_requirement", f"This stage asks a person to approve the {page}. {hint}", task_id)
         if page:
-            _refuse(conn, by, "task_requirement", f"{page} is a person's OK already. {R.PAGE_OK_HINT}", task_id)
+            page_name, is_document = page
+            if is_document:
+                # A stage's approval is asked by Tico when the bot writes the document, never by the bot.
+                hint = R.DOCUMENT_OK_HINT.format(document=page_name)
+                _refuse(
+                    conn,
+                    by,
+                    "task_requirement",
+                    f"This stage asks a person to approve the {page_name}. {hint}",
+                    task_id,
+                )
+            _refuse(conn, by, "task_requirement", f"{page_name} is a person's OK already. {R.PAGE_OK_HINT}", task_id)
     if not for_action:
         if is_bot(by) and not shows_a_file(conn, by, shows):
             # A bot's OK that is not bound to an action approves something it shows: a page or a file it may read. A
@@ -3224,11 +3231,11 @@ def _write_ask(
     return out
 
 
-def people_page(conn: "sqlite3.Connection", row: Row, shows: object) -> str | None:
-    """The name of the stage's people-only page requirement a bot's OK would duplicate, or None: an OK that shows that
-    page or shows nothing, while the stage has one; any OK at all while the stage names a document for a person to
-    approve (its name, task_requirements.APPROVED). A person OKs that page already, every version, so the bot's OK adds a
-    second one and nothing passes on it."""
+def people_page(conn: "sqlite3.Connection", row: Row, shows: object) -> tuple[str, bool] | None:
+    """The (name, is_document) of the stage's people-only page requirement a bot's OK would duplicate, or None: an OK
+    that shows that page or shows nothing, while the stage has one; any OK at all while the stage names a document for
+    a person to approve. A person OKs that page already, every version, so the bot's OK adds a second one and nothing
+    passes on it."""
     from . import task_pages as P
 
     refs = [str(ref) for ref in cast("list[object]", shows)] if isinstance(shows, list) else []
@@ -3238,13 +3245,13 @@ def people_page(conn: "sqlite3.Connection", row: Row, shows: object) -> str | No
             continue
         document = R.document_of(requirement)
         if document:
-            return document
+            return (document, True)
         if not R.people_only(requirement):
             continue
         attached = P.current(conn, row["visit"]["id"], requirement["id"])
         named = bool(attached) and any(str(attached["file_id"]) in ref for ref in refs)
         if named or not refs:
-            return R.name_of(requirement)
+            return (R.name_of(requirement), False)
     return None
 
 

@@ -445,8 +445,10 @@ def submit_linked(conn: "sqlite3.Connection", file_id: str, version: int | None,
 def submit(
     conn: "sqlite3.Connection", task_id: str, document: str, file_id: str, version: int | None, by: str
 ) -> Row | None:
-    """Refresh the open stage's matching approval. A publish supplies its version; a link or archive edit reconciles
-    membership. A publish by a bot that neither owns nor holds the task leaves the submission as it is."""
+    """Refresh the open stage's matching approval (named document first, else the stage's single unnamed page gate).
+    A publish supplies its version; a link or archive edit reconciles membership. A publish by a bot that neither owns
+    nor holds the task leaves the submission as it is."""
+    from . import hubdb
     from . import hubdb_core
     from . import task_engine as E
     from . import task_requirements as TR
@@ -456,10 +458,11 @@ def submit(
     row = E.task(conn, task_id)
     if not row or row["status"] != "open" or not row.get("visit"):
         return None
-    found = next(
-        (r for r in TR.for_visit(conn, row["visit"]) if TR.document_of(r) == document),
-        None,
-    )
+    reqs = TR.for_visit(conn, row["visit"])
+    found = next((r for r in reqs if TR.document_of(r) == document), None)
+    if found is None:
+        unnamed = [r for r in reqs if r["kind"] == "page" and r.get("stage_id") and not TR.document_of(r)]
+        found = unnamed[0] if len(unnamed) == 1 else None
     if found is None:
         return None
     if version is not None and by not in (row.get("owner_id"), W.holder(conn, row)) and not core.is_human(by):
@@ -468,9 +471,18 @@ def submit(
     heads: dict[str, str | None] = context.get("heads") or {}
     if not all(heads.values()):
         # a PR not read yet: leave the write in place until the page can be submitted, but a page that left is gone
-        _retire_departed(conn, row, found, document)
+        if TR.document_of(found):
+            _retire_departed(conn, row, found, document)
         return None
-    return _submit_pages(conn, row, found, document, file_id, version, by)
+    if TR.document_of(found):
+        return _submit_pages(conn, row, found, document, file_id, version, by)
+    if version is None:
+        was = current(conn, row["visit"]["id"], found["id"])
+        if was and str(was["file_id"]) == file_id and file_id not in live_documents(conn, row["id"], document):
+            conn.execute("UPDATE requirement_pages SET replaced_at=? WHERE id=?", (hubdb.now(), was["id"]))
+            E.changed(conn, row["id"], by)
+        return None
+    return _pin(conn, row, found, file_id, version, by, {})
 
 
 def _retire_departed(conn: "sqlite3.Connection", row: Row, found: Row, document: str) -> dict[str, int]:

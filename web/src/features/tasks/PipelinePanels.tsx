@@ -79,16 +79,6 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stri
 const ASKS_FALLS_TO = 'Asks the person this task falls to';
 const gatesOf = (reqs: readonly Req[], on: Record<string, unknown>) => JSON.stringify([reqs.filter((q) => !isCheck(q)), on]);
 
-const APPROVED_DOCUMENTS = [
-  'Spec',
-  'QA report',
-  'Release report',
-  'Invoice',
-  'Proposal',
-  'Results',
-  'Checked in production',
-] as const;
-
 const WHO_OKS_OPTIONS: readonly SelectOption[] = [
   { value: 'people_only', label: 'People only' },
   { value: 'people_with_exceptions', label: 'People (with exceptions)' },
@@ -1033,7 +1023,7 @@ function StageEditorPanel({
       return;
     }
     if (key === 'page') {
-      change({ requirements: [...reqs, { kind: 'page', who_oks: 'people_only', settings: { document: 'QA report' } }] });
+      change({ requirements: [...reqs, { kind: 'page', who_oks: 'people_only', settings: {} }] });
       setEditingReqIdx(nextIdx);
       return;
     }
@@ -1666,27 +1656,23 @@ function StageEditorPanel({
                   const personIds = Array.isArray(x.person_ids)
                     ? x.person_ids.map((id) => String(id)).filter(Boolean)
                     : [];
-                  const docOptions: SelectOption[] = [
-                    ...APPROVED_DOCUMENTS.map((d) => ({ value: d, label: d })),
-                    ...(doc && !(APPROVED_DOCUMENTS as readonly string[]).includes(doc) ? [{ value: doc, label: doc }] : []),
-                    { value: '', label: 'Any page (custom label)' },
-                  ];
                   return (
                     <div key={str(x.id) || `edit-page:${i}`} className="sp-ml-edit" data-target={`gate:${stageId}:edit:${i}`}>
                       <span className="sp-ml-lab">Document</span>
-                      <Select
-                        label="Document"
-                        labelHidden
-                        options={docOptions}
+                      <input
+                        className="sp-inl-input"
+                        aria-label="Document"
+                        placeholder="Any page (agent chooses label)"
                         value={doc}
-                        onValueChange={(nextDoc) =>
+                        onChange={(e) => {
+                          const nextDoc = e.target.value;
                           updateReq(i, (q) => {
                             const nextSettings = { ...settingsOf(q) };
-                            if (nextDoc) nextSettings.document = nextDoc;
+                            if (nextDoc.trim()) nextSettings.document = nextDoc;
                             else delete nextSettings.document;
-                            return { ...q, settings: nextSettings, ...(!nextDoc ? { person_ids: null } : {}) };
-                          })
-                        }
+                            return { ...q, settings: nextSettings, ...(!nextDoc.trim() ? { person_ids: null } : {}) };
+                          });
+                        }}
                       />
                       <span className="sp-ml-lab">Label</span>
                       <input

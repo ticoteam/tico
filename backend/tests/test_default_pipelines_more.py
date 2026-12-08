@@ -151,8 +151,8 @@ def _verdict(c, page):
     V.record(c, owed["id"], {"verdict": "met", "p": 0.9, "reason": ""})
 
 
-def test_an_experiment_goes_live_only_once_a_person_approves_its_release_report(environment):
-    """A person's idea rests in Ideas; Ideas -> Building by its bot owner, a Release report the decision model passes
+def test_an_experiment_goes_live_only_once_a_person_approves_its_go_live_page(environment):
+    """A person's idea rests in Ideas; Ideas -> Building by its bot owner, a Go-live page the decision model passes
     and a person approves, Running, a Results page, Done."""
     api = _new_company(environment)
     assignee = "bot:" + rows(api, "SELECT id FROM bots WHERE slug='general-manager'")[0]["id"]
@@ -175,9 +175,7 @@ def test_an_experiment_goes_live_only_once_a_person_approves_its_release_report(
         assert E.task(c, row["id"])["stage_id"] == "growth-experiments-ideas"
         row = E.move(c, row["id"], "growth-experiments-building", assignee, seen_version=row["version"])
         assert row["owner_id"] == assignee
-        page = P.attach(
-            c, row["id"], "Release report", "page:" + _page(c, "Go live"), assignee, seen_version=row["version"]
-        )
+        page = P.attach(c, row["id"], "Go-live", "page:" + _page(c, "Go live"), assignee, seen_version=row["version"])
         _verdict(c, page)
         row = E.task(c, row["id"])
         assert row["stage_id"] == "growth-experiments-building"  # Jev passed it: it waits on the person

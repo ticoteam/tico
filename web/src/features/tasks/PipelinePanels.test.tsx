@@ -1022,18 +1022,20 @@ describe('Inline Edit stage SidePanel', () => {
       expect(await screen.findByRole('menuitem', { name: label })).toBeTruthy();
     }
 
-    // Add Page approval — opens inline editor with Document, Approval, Approver, Check rubric, and options
+    // Add Page approval — opens inline editor with free-form Document input, Approval, Approver, Check rubric, and options
     fireEvent.click(await screen.findByRole('menuitem', { name: /^Page approval/ }));
+    const docBox = await within(panel).findByRole('textbox', { name: 'Document' });
+    fireEvent.change(docBox, { target: { value: 'Launch plan' } });
     const rubricBox = await within(panel).findByRole('textbox', { name: 'Page check rubric' });
     fireEvent.change(rubricBox, { target: { value: 'Must include test results.' } });
     fireEvent.click(within(panel).getByRole('button', { name: 'Done' }));
 
     // View mode shows clear summary and pencil button to edit again
-    expect(await within(panel).findByText(/Approve QA report/)).toBeTruthy();
+    expect(await within(panel).findByText(/Approve Launch plan/)).toBeTruthy();
     expect(within(panel).getByText(/People only · Checked by model/)).toBeTruthy();
-    expect(within(panel).getByRole('button', { name: 'Edit Approve QA report' })).toBeTruthy();
+    expect(within(panel).getByRole('button', { name: 'Edit Approve Launch plan' })).toBeTruthy();
 
-    // Save sends the exact `page` requirement payload
+    // Save sends the exact `page` requirement payload with the custom document label
     fireEvent.click(within(panel).getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(sent.some((r) => r.url === '/api/v2/pipelines/eng' && r.method === 'POST')).toBe(true));
     const saved = sent.find((r) => r.url === '/api/v2/pipelines/eng' && r.method === 'POST')!.body as {
@@ -1044,7 +1046,7 @@ describe('Inline Edit stage SidePanel', () => {
       {
         kind: 'page',
         who_oks: 'people_only',
-        settings: { document: 'QA report', rubric: 'Must include test results.' },
+        settings: { document: 'Launch plan', rubric: 'Must include test results.' },
       },
     ]);
   });
