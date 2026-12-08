@@ -170,6 +170,124 @@ describe('Message actions, on a phone @s181', () => {
   });
 });
 
+describe('Copy on the hover row, on a computer (#6842)', () => {
+  const writeText = vi.fn(async (_text: string) => {});
+  beforeEach(() => {
+    writeText.mockReset();
+    writeText.mockImplementation(async () => {});
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+  });
+  afterEach(() => vi.useRealTimers());
+  const rowOf = (text: string | RegExp) => screen.findByText(text).then((el) => el.closest('.msg')!.querySelector<HTMLElement>(':scope > .msg-acts'));
+  const names = (row: HTMLElement | null) => (row ? within(row).getAllByRole('button').map((b) => b.getAttribute('aria-label')) : []);
+  // the kit's copy icon is drawn with a rect, its check is one stroke
+  const drawn = (b: HTMLElement) => (b.querySelector('svg rect') ? 'copy' : 'check');
+
+  it('comes first in the row, before Read and Reply', async () => {
+    serve();
+    show([msg(1, 'bot:qa', `Report. ${'Beds sold well this week. '.repeat(80)}`)]);
+    expect(names(await rowOf(/^Report. Beds sold well/))).toEqual(['Copy message', 'Read', 'Reply']);
+  });
+
+  it.each<Variant>(['tico', 'task'])('shows in the %s chat too', async (variant) => {
+    serve();
+    // in Tico's own chat a reply is Tico's; another agent's lone line there is a report, not a message
+    show([msg(1, ME, 'Is the plan ready?'), msg(2, variant === 'tico' ? 'bot:tico' : 'bot:qa', 'The plan is ready')], { variant });
+    expect(names(await rowOf('The plan is ready'))[0]).toBe('Copy message');
+  });
+
+  it('on your own message it is in the row on its left side, as Reply is', async () => {
+    serve();
+    show([msg(1, ME, 'Ship it Friday')]);
+    const mine = (await screen.findByText('Ship it Friday')).closest('.msg')!;
+    expect(mine.className).toContain('is-mine');
+    expect(names(mine.querySelector<HTMLElement>(':scope > .msg-acts'))).toEqual(['Copy message', 'Reply']);
+  });
+
+  it('copies the words as written, the same text the phone takes, and shows a check for 1.5 seconds with no pop-up', async () => {
+    serve();
+    show([msg(1, 'bot:qa', 'Send it **today**\n\n# Plan')]);
+    const button = within((await rowOf('today'))!).getByRole('button', { name: 'Copy message' });
+    expect(drawn(button)).toBe('copy');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    expect(writeText).toHaveBeenCalledWith('Send it **today**\n\n# Plan');
+    expect(drawn(button)).toBe('check');
+    expect(toast).not.toHaveBeenCalled();
+    act(() => {
+      vi.advanceTimersByTime(1499);
+    });
+    expect(drawn(button)).toBe('check');
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(drawn(button)).toBe('copy');
+  });
+
+  it('a second copy shows its own full 1.5 seconds, and a refusal after a copy puts Copy back at once', async () => {
+    serve();
+    show([msg(1, 'bot:qa', 'The plan is ready')]);
+    const button = within((await rowOf('The plan is ready'))!).getByRole('button', { name: 'Copy message' });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    act(() => {
+      vi.advanceTimersByTime(1400);
+    });
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    act(() => {
+      vi.advanceTimersByTime(1499);
+    });
+    expect(drawn(button)).toBe('check');
+    writeText.mockImplementation(async () => {
+      throw new Error('denied');
+    });
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ text: "Couldn't copy", kind: 'failed' }));
+    expect(drawn(button)).toBe('copy');
+  });
+
+  it('a screen reader hears "Copied"', async () => {
+    serve();
+    show([msg(1, 'bot:qa', 'The plan is ready')]);
+    const row = (await rowOf('The plan is ready'))!;
+    fireEvent.click(within(row).getByRole('button', { name: 'Copy message' }));
+    await waitFor(() => expect(within(row).getByRole('status').textContent).toBe('Copied'));
+  });
+
+  it('when the browser refuses the clipboard, "Couldn\'t copy" shows and the icon stays Copy', async () => {
+    writeText.mockImplementation(async () => {
+      throw new Error('denied');
+    });
+    serve();
+    show([msg(1, 'bot:qa', 'The plan is ready')]);
+    const button = within((await rowOf('The plan is ready'))!).getByRole('button', { name: 'Copy message' });
+    fireEvent.click(button);
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ text: "Couldn't copy", kind: 'failed' })));
+    expect(drawn(button)).toBe('copy');
+  });
+
+  it('a message with no words, a deleted one, or one still sending offers no Copy', async () => {
+    serve();
+    const shot = { id: 'f2', name: 'shot.png', content_type: 'image/png' };
+    show([
+      { ...msg(1, 'bot:qa', ''), refs: { attachments: [shot] } } as ChatMessage,
+      msg(2, ANA, 'Gone', { deleted: true }),
+      msg(3, ME, 'On its way', { pending: 'sending' }),
+      msg(4, 'bot:qa', 'Still here'),
+    ]);
+    await screen.findByText('Still here');
+    expect(screen.getAllByRole('button', { name: 'Copy message' })).toHaveLength(1);
+  });
+});
+
 describe('A message that came from a Slack thread @s190', () => {
   const fromSlack = (): ChatMessage => ({
     ...msg(3, 'human:ana', 'Can we ship Friday?'),

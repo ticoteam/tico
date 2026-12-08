@@ -134,19 +134,24 @@ a.head-name:hover{text-decoration-color:var(--line-strong)}
 button.head-name{padding:0;border:0;background:none;font:inherit;color:inherit;cursor:pointer;text-align:left;min-height:44px}
 button.head-name:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
 
-/* Reply on the message under the pointer, at its top corner; a phone has the long press instead. */
+/* Copy and Reply on the message under the pointer, at its top corner; a phone has the long press instead. On a
+   same-sender message with no author row it may cover the end of the first line while shown, as Reply always has: no
+   room is kept at rest, so the chat sits as before and nothing moves. */
 .chat-body .msg{position:relative}
 .msg-acts{position:absolute;top:var(--s-2);right:0;display:flex;gap:var(--s-0);border-radius:var(--r-ctl);background:var(--surface-chat);opacity:0;transition:opacity var(--dur-fast) var(--ease)}
 .msg.is-mine .msg-acts{right:auto;left:0}
-.msg:hover .msg-acts,.msg-acts:focus-within,.msg-acts:has([aria-expanded="true"]){opacity:1}
+/* a click leaves the pressed button focused: only a keyboard's focus keeps the row in view once the pointer leaves */
+.msg:hover .msg-acts,.msg-acts:has(:focus-visible),.msg-acts:has([aria-expanded="true"]){opacity:1}
 @media (hover:none){.msg-acts{display:none}}
 /* a task's comments: Reply is the way to answer one, so a touch screen shows it, not only behind a long press. On a
    comment it ends level with the author row, in room kept above that row for its 44px target, never over the words
-   (yours is a bubble at the right, with Reply in the room at its left) */
+   (yours is a bubble at the right, with Reply in the room at its left). Copy stays a pointer's: the long press has it,
+   and a row holding only Copy keeps no room. */
 @media (hover:none){
-  .chat-body.is-comments .msg-acts{display:flex;opacity:1}
-  .chat-body.is-comments .msg:not(.is-mine):has(> .msg-acts){padding-top:var(--s-6)}
+  .chat-body.is-comments .msg-acts:has(> .ib:not(.msg-copy)){display:flex;opacity:1}
+  .chat-body.is-comments .msg:not(.is-mine):has(> .msg-acts > .ib:not(.msg-copy)){padding-top:var(--s-6)}
   .chat-body.is-comments .msg:not(.is-mine) > .msg-acts{top:0}
+  .msg-acts .msg-copy{display:none}
 }
 
 /* ---------- a card in the timeline (plan/threads-team.html .kcard): a team's update ---------- */
