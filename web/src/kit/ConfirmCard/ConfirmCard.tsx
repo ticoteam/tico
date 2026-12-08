@@ -26,11 +26,13 @@ export type ConfirmCardProps = {
   /** Return the promise of the work: the button stays busy until it settles, and a refusal is said (kit/Button). */
   onAct: () => unknown;
   onNotNow: () => unknown;
+  /** The other button's words, when turning it down has a name of its own ("Keep open"). */
+  notNow?: string;
   busy?: boolean;
 };
 
 /** Tico asks first: money, sending and deleting wait for a yes. */
-export function ConfirmCard({ mark, question, steps, note, act, onAct, onNotNow, busy = false }: ConfirmCardProps) {
+export function ConfirmCard({ mark, question, steps, note, act, onAct, onNotNow, notNow = 'Not now', busy = false }: ConfirmCardProps) {
   return (
     <section className="ask" aria-label="Tico asks first">
       <div className="ask-head t-label-2">
@@ -54,7 +56,7 @@ export function ConfirmCard({ mark, question, steps, note, act, onAct, onNotNow,
           {act}
         </Button>
         <Button disabled={busy} onClick={() => onNotNow()}>
-          Not now
+          {notNow}
         </Button>
       </div>
     </section>

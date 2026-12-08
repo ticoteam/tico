@@ -203,6 +203,10 @@ export interface Proposal {
   body?: Record<string, unknown>;
   status: 'pending' | 'running' | 'done' | 'failed' | 'canceled' | 'expired' | 'outcome_unknown' | 'invalidated' | 'withdrawn';
   by_name?: string;
+  /** The other button's words when turning it down has a name ("Keep open" for a close). */
+  decline?: string;
+  /** What the card lists for its owner alone: the sub-tasks a comment's close closes too, or the file by name. */
+  listed?: string[];
   result?: ProposalResult | null;
 }
 

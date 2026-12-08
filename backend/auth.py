@@ -1032,10 +1032,10 @@ class Auth:
                     if not raw_step.isdigit():
                         raise Problem("assistant_action", "That assistant action is not being confirmed", 403)
                     step_idx = int(raw_step)
-                from .assistant import covers
+                from .assistant import covers, own_click
 
                 row = c.execute(
-                    "SELECT method,path,body,confirm_hash,running_since,proposer FROM assistant_actions "
+                    "SELECT method,path,body,confirm_hash,running_since,proposer,delegation_origin FROM assistant_actions "
                     "WHERE id=? AND owner=? AND status='running'",
                     (aid, who.actor),
                 ).fetchone()
@@ -1054,6 +1054,11 @@ class Auth:
                     raise Problem("assistant_action", "That assistant action is not being confirmed", 403)
                 # Live-recheck caller authority right before running the confirmed action (never trust stale session state).
                 who = self.fresh_identity(c, who)
+                if step_idx is None and own_click(dict(row), path):
+                    # A comment's card for what only the person does themselves (backend/comment_cards.py OWN): the
+                    # server made it from their own comment, it is theirs alone, and this is their own click on it in
+                    # their own session (checked above), so the route sees exactly that and checks it as such.
+                    return replace(who, confirmed=True, action_id=aid, confirm_hash=secret_hash)
                 # Recorded via whoever proposed it (the Assistant, Agent Ops for what a person asked it for, or a page's
                 # owner bot for a page chat's card: backend/page_chat_cards.py).
                 who = replace(

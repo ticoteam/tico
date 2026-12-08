@@ -282,6 +282,15 @@ class TaskMove(Contract):
     why: Why | None = None
     version: Version | None = None
     on_behalf_of: ID | None = None
+    closes_too: list[ID] | None = Field(
+        default=None,
+        max_length=200,
+        description=(
+            "With to closed: every open task this close may close with it (the sub-tasks a Confirm card listed). The "
+            "close is refused (409 task_changed) when it would close any other, so work filed since is never closed "
+            "unseen."
+        ),
+    )
     # A person lets exactly this one see a private task and moves it on (the stuck card's one fix, task #392): `to` is
     # next. Refused when the task now waits on someone else (H.task_let_see).
     let_see: list[ID] | None = Field(default=None, min_length=1, max_length=50)

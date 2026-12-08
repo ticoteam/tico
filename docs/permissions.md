@@ -630,10 +630,29 @@ change with the person's live rights, the same check as their own buttons, so so
 the change themselves, is refused. It reaches no other task, and nothing outside the task's state (sends, spend, OKs,
 deletes): it never lets someone see the task (`let_see` and a move to another pipeline, with its readers, need the
 person's own tap), and it never makes a change that would carry other tasks with it: a close or a move back that would
-close what the task filed or what is open under it, or an Undo that would reopen them. The comment is checked again inside the write, so one deleted since the
-request was lent stops it. Agent Ops on the task the person's comment started its run on takes the same path. Each write
+close what the task filed or what is open under it, or an Undo that would reopen them. The comment is checked again inside the write, so one deleted or edited since the
+request was lent stops it (an edited comment lends nothing: the person asks again). Agent Ops on the task the person's comment started its run on takes the same path. Each write
 records the person as its actor, `via: comment`, the bot, and the comment it came from, and the task's Comments say
 "Closed" or "Done" by that person "via comment".
+
+**What a comment cannot do becomes a card in the task's thread** (backend/comment_cards.py). When the bot cites the comment
+for something it cannot lend, the server makes a card from the call and the verified comment, never from the bot's words,
+and the bot is told a card is waiting instead of being refused:
+- the commenter could not make the change themselves, or could not close every open sub-task a close would close too: an
+  OK card for exactly one person who could, the task's requester, else its person owner, else the team's owner (never the
+  commenter, never a bot);
+- a close with open sub-tasks the commenter could all close: their own Confirm card, listing them, "Close all" or "Keep open".
+  Its tap closes exactly what it listed: a sub-task filed since makes the tap change nothing, and the bot asks again;
+- a call outside the task's state that a Confirm card can carry (a delete on the card list): their own Confirm card;
+- what only the person does themselves: an OK (how a bot's letter or outside send waits for a person), a letter's send or a
+  market research spend: their own card, whose tap is their own click, so the route checks it exactly as if they had
+  clicked it there. An OK on exactly what was asked is opened and given on its own ask, never on a card.
+Each card names the commenter, quotes the comment and says the exact action, in a line everyone in the thread reads; only
+its person can tap it, and the tap runs the action as their own click with their rights checked then. The thread's line,
+the bot's answer and the team's list of waiting cards name only the task and the comment (the list, to its readers); the
+sub-tasks, the file, the letter's recipient or the research by name are on the card, which only its person opens (a
+file or letter only when they could read it as the card was made; a teammate who withdraws the card is answered without them). Each comment's card is its own: the same call
+from another comment, or another task's, gets another card in that thread.
 
 **Agent Ops' own runs manage every bot.** Only a run from Agent Ops' own schedule is its own: the daily update, and a timed routine
 of Agent Ops that the owner (or the product) set and only they changed. Its rights make it a manager of every bot that is not

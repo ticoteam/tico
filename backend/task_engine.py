@@ -19,12 +19,17 @@ import logging
 import re
 from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, NoReturn, cast
 
 from . import approval_asks, hubdb_core, stage_effects, stage_pick, task_effects
 from . import task_requirements as R
 from . import task_depends, task_wakes
 from .hubdb_core import TICO_ACTOR as SYSTEM
+
+# The only tasks a close may close with it, when the close says so (TaskMove.closes_too: what a Confirm card listed);
+# None, any.
+CLOSES_TOO: ContextVar[frozenset[str] | None] = ContextVar("closes_too", default=None)
 
 if TYPE_CHECKING:
     import sqlite3
@@ -1490,6 +1495,15 @@ def move(
     row = task(conn, task_id)
     if not row:
         _refuse(conn, by, "not-found", "No such task")
+    if cascade and not undo_close and (only := CLOSES_TOO.get()) is not None and task_id not in only:
+        _refuse(
+            conn,
+            by,
+            "task_changed",
+            "This close would now also close a task its card did not list (one filed or reopened since): nothing "
+            "changed. Ask again for a card that lists it.",
+            task_id,
+        )
     if cascade and H.VIA.get() == "comment":
         # A person's comment lends their rights on its own task only (backend/comment_lend.py): a change that would
         # carry them to another task (a close or a move back closing what its stage filed or what is under it, however
