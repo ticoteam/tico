@@ -12,6 +12,7 @@ import zipfile
 from zoneinfo import ZoneInfo
 
 import pytest
+import time_machine
 import yaml
 
 from scripts import release_train as rt
@@ -107,6 +108,9 @@ class FakeGitHub:
 
     def validation_runs(self):
         return list(self.runs)
+
+    def daily_validation_runs(self, day):
+        return [item for item in self.recent_runs("ci.yml") if item["created_at"].startswith(day)]
 
     def workflow_run(self, run_id):
         return next(item for item in self.runs if str(item["id"]) == str(run_id))
@@ -2142,6 +2146,40 @@ def test_hotfix_needs_a_real_reason_and_a_commit_on_main(installs):
     with pytest.raises(rt.Fail, match="not on main"):
         rt.hotfix(gh, ENV, D, "Tasks vanish from the board after an update", True)
     assert gh.dispatched == [] and gh.tagged == []
+
+
+def test_hotfix_with_a_spent_full_validation_budget_stops_before_dispatch(installs):
+    gh = hotfix_github()
+    gh.others["ci.yml"] = [run(B, id=i, at=NOW) for i in range(10, 22)]
+
+    with time_machine.travel(NOW, tick=False), pytest.raises(rt.Fail, match="12/day.*00:00 UTC"):
+        rt.hotfix(gh, ENV, "", "Tasks vanish from the board after an update", True)
+
+    assert gh.dispatched == []
+    assert gh.tagged == []
+    assert installs["updated"] == []
+
+
+def test_hotfix_can_use_the_last_slot_ignoring_incremental_runs_and_yesterday(installs):
+    gh = hotfix_github()
+    gh.runs = [run(B, id=i, at=NOW) for i in range(10, 21)]
+    gh.runs.extend([run(B, id=21, at=NOW, anchor=A), run(B, id=22, at=NOW - timedelta(days=1))])
+
+    with time_machine.travel(NOW, tick=False):
+        assert rt.hotfix(gh, ENV, "", "Tasks vanish from the board after an update", True) == "v0.6.501"
+
+    assert gh.dispatched[0][0] == "ci.yml"
+
+
+def test_hotfix_can_reuse_green_validation_with_a_spent_budget(installs):
+    gh = hotfix_github()
+    gh.runs = [run(C, at=NOW), *(run(B, id=i, at=NOW) for i in range(10, 21))]
+
+    with time_machine.travel(NOW, tick=False):
+        assert rt.hotfix(gh, ENV, "", "Tasks vanish from the board after an update", True) == "v0.6.501"
+
+    assert all(workflow != "ci.yml" for workflow, _, _ in gh.dispatched)
+    assert gh.tagged == [("v0.6.501", C)]
 
 
 def test_hotfix_validates_publishes_and_updates_canary_then_stable(installs):

@@ -77,6 +77,7 @@ ROLLOUT_PATH = ROOT / "templates/catalog/release-notes-writer/software/rollout.p
 NOTES_PATH = ROOT / "scripts/release_notes.py"
 LOS_ANGELES = ZoneInfo("America/Los_Angeles")  # times in the log read as the team's clock
 CUT_HOURS = (7, 11, 15, 21)  # 4x/day PT cut windows (America/Los_Angeles)
+DAILY_FULL_CAP = 12  # ci.yml's hard backstop
 DAILY_FULL_PRECHECK = 11  # pre-check below ci.yml's 12/day UTC ceiling so manual/hotfix runs keep headroom
 # A backstop for a missed event (a workflow_run that does not fire, say): it takes a step like a push does, and runs the
 # job for a release waiting for stable or for latest. Minutes 5, 25 and 45.
@@ -371,6 +372,14 @@ def validation_record(run):
     }
 
 
+def full_validations_on(runs, day):
+    return sum(
+        1
+        for run in runs
+        if (run.get("created_at") or "").startswith(day) and parse_anchor(run.get("display_title")) is None
+    )
+
+
 def ceiling_stops(gh, runs, now):
     """The day's validation runs that ci.yml's ceiling stopped: failed runs created on this UTC day whose ceiling job said
     so. The count only grows until 00:00 UTC, so one stopped today means the day's ceiling is reached. The ceiling counts
@@ -494,6 +503,13 @@ class GitHub:
         return self.get("actions/workflows/ci.yml/runs?branch=main&event=workflow_dispatch&per_page=100")[
             "workflow_runs"
         ]
+
+    def daily_validation_runs(self, day):
+        """Validation dispatches on all refs, as counted by the ceiling in ci.yml."""
+        return self.page_items(
+            "actions/workflows/ci.yml/runs?event=workflow_dispatch&created=%s&per_page=100" % day,
+            key="workflow_runs",
+        )
 
     def ceiling_stopped(self, run):
         """Whether ci.yml's ceiling job stopped this validation run: that job failed on the ceiling's message (an API
@@ -1271,11 +1287,7 @@ def plan_step(gh, now, finished=None, manual=False, checkout=None, rerun_infrast
             )
             return plan
         # 4. Ceiling pre-check: stay below ci.yml's 12/day UTC cap so manual/hotfix runs keep headroom.
-        full_today = sum(
-            1
-            for run in runs
-            if (run.get("created_at") or "").startswith(day) and parse_anchor(run.get("display_title")) is None
-        )
+        full_today = full_validations_on(runs, day)
         if full_today >= DAILY_FULL_PRECHECK:
             plan.update(
                 action="wait",
@@ -2113,6 +2125,9 @@ def hotfix(gh, env, sha, reason, promote_stable, override_hold=False, record=Non
             since = parse_time(existing.get("created_at")) or since
             note("Waiting for the running validation: %s" % existing.get("html_url"))
         else:
+            day = since.date().isoformat()
+            if full_validations_on(gh.daily_validation_runs(day), day) >= DAILY_FULL_CAP:
+                raise Fail(CEILING_HOLD)
             inputs = {"candidate_sha": sha, "previous_release": newest, "version": version}
             if omit_previous_page_assets:
                 inputs["omit_previous_page_assets"] = "true"
