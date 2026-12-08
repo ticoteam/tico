@@ -11,6 +11,7 @@ import pytest
 from backend import outbound_actions as OA
 from backend.store import H
 from backend.tests.helpers.company import bot
+from backend.tests.helpers.mcp import call as mcp_call
 from backend.tests.helpers.tasks_board import api, get, headers, post  # noqa: F401 - shared app fixture
 from clients import cli_spec, gateway, hubcli, hubtools
 
@@ -203,13 +204,19 @@ def test_provider_failures_preserve_whether_the_post_might_have_gone(
 
 def test_unconnected_gateway_leaves_posts_queued_and_reports_disconnected(api, store, bot_token):
     store.settings.gateway_key = ""
-    assert api.get("/api/social/status", headers=headers(bot_token)).json() == {
+    disconnected = {
         "configured": False,
         "gateway_connected": False,
         "profile": None,
         "accounts_count": 0,
     }
+    assert api.get("/api/social/status", headers=headers(bot_token)).json() == disconnected
+    assert mcp_call(api, "tico_social_status") == (False, disconnected)
     assert api.get("/api/social/accounts", headers=headers(bot_token)).status_code == 503
+    for tool in ("accounts", "analytics", "connect", "posts"):
+        args = {"platform": "twitter"} if tool == "connect" else {}
+        refused, result = mcp_call(api, "tico_social_" + tool, args)
+        assert refused and result["error"] == "gateway_unconfigured"
     policy(api, "on_their_own")
     row = queue(api, bot_token)["action"]
     assert attempt(store) == "requeued"
