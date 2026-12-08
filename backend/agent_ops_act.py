@@ -1512,8 +1512,8 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
     def cited_card(request, who, ref):
         """A Confirm card for the person whose own comment on a task started this bot's run, when the bot cites it for a
         call it cannot lend (a delete, a send or a spend a card can carry): in that task's thread, run on their own tap.
-        An OK's answer is refused with where theirs waits. None when no comment lends anything here, the call names
-        another task, or no card can carry it."""
+        An OK on exactly what was asked gets a line under the comment that opens its ask (comment_cards.ok_note). None
+        when no comment lends anything here, the call names another task, or no card can carry it."""
         method, path = request.method, normalize(request.url.path)
         if method in ("GET", "HEAD", "OPTIONS") or not path or who.role != "bot" or who.via or not who.attempt_id:
             return None
@@ -1545,7 +1545,9 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
                 bound = task_asks.bound(c, path.rstrip("/").split("/")[-2])
             if bound:
                 # An OK on exactly what was asked is given only once the person has opened it themselves (task_asks
-                # preview): its own card, on its ask, does both, and no other card may skip the opening.
+                # preview): its card under the comment opens that ask, and no card may skip the opening.
+                if note := comment_cards.ok_note(c, row, comment, path.rstrip("/").split("/")[-2]):
+                    return JSONResponse(note)
                 raise Problem(
                     "person_only",
                     f"That OK is on exactly what was asked, so {H.actor_name(c, comment['sender_id'])} opens it and gives "

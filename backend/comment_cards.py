@@ -10,7 +10,10 @@ make one. The card goes in the task's own thread, never somewhere else:
   sub-tasks too ("Close all" or "Keep open"), anything outside the task's own state that a card can carry (a delete on
   the Confirm card list, route_policy.is_proposable), and what only the person does themselves (`OWN`: an OK, which is
   how a bot's send waits for a person too, or a spend): that card's tap is the person's own click, the route's own
-  checks and all.
+  checks and all;
+- for an OK bound to exactly what was asked (`BOUND`), which is given only once its person has opened its preview, a
+  card under the comment for the person it is asked of that opens that ask, where its preview and Approve are
+  (`ok_note`): the OK's own checks all stay, and no card skips the opening.
 
 Each card names the commenter, quotes the comment and says the exact action; tapping it runs that action as the tapper's
 own click (backend/assistant.py confirm), with their rights checked at the tap. What the thread and the calling bot read
@@ -147,8 +150,11 @@ ANSWER = re.compile(r"/api/v2/tasks/[^/]+/asks/[^/]+/answer")
 # one), a send of a letter or a spend on market research. Its card is the commenter's alone, and its tap is their own
 # click: the route sees them as if they had clicked it there (backend/auth.py), so its own checks all apply.
 OWN = re.compile(ANSWER.pattern + r"|/api/v2/letters/[^/]+/send|/api/v2/market/spend/research")
-# An OK bound to exactly what was asked: given only after the person opens it (task_asks.preview), so never on a card.
+# An OK bound to exactly what was asked: given only after the person opens it (task_asks.preview), so never on a Confirm
+# card. Its card opens the ask itself (`ok_note`).
 BOUND = re.compile(r"/api/v2/tasks/[^/]+/asks/[^/]+/ok")
+# The reference a bound OK's card carries in its thread line: written by the server alone (hubdb.check_message_refs).
+OK_REF = "comment_ok"
 FILE = re.compile(r"/api/v2/files/([^/]+)")
 LETTER = re.compile(r"/api/v2/letters/([^/]+)/send")
 # One file's row as files.file_visible checks it: every column of bot_files, none of them large text.
@@ -215,4 +221,66 @@ def told(c: Any, to: str, card: Row) -> Row:
         "message_id": card.get("message_id"),
         "detail": f"Nothing changed yet: {H.actor_name(c, to)} has a card in this task's thread to do it with one tap. "
         "Say so in one line; never send anyone elsewhere to do it.",
+    }
+
+
+def asked_of(c: Any, task_id: str, requirement_id: str) -> str | None:
+    """The person an OK bound to exactly what was asked on `task_id` waits on now, resolved as giving it resolves them
+    (task_asks.give_ok: task_requirements.person_of, which skips anyone who left or cannot sign in), while it still
+    waits. None for an OK with no exact content (no grant), one on another task, given, withdrawn or gone, or one that
+    waits on nobody who is here."""
+    from . import task_asks
+    from . import task_requirements as R
+
+    found = task_asks.grant(c, requirement_id)
+    if not found or task_asks.task_of(c, requirement_id) != task_id:
+        return None
+    state, requirement, visit = task_asks._state(c, found)  # pyright: ignore[reportPrivateUsage] - the state give_ok reads
+    if state != task_asks.WAITING or not requirement or not visit or visit.get("left_at") or found.get("revoked_at"):
+        return None
+    person = R.person_of(c, requirement, str(visit["id"])) or ""
+    return person if person.startswith("human:") else None
+
+
+def ok_note(c: Any, row: Row, comment: Row, requirement_id: str) -> Row | None:
+    """The card for an OK bound to exactly what was asked that a person's comment asked a bot to give: a line from Tico
+    under the comment, in the task's own thread, for the person the OK is asked of, that opens the ask (its preview and
+    Approve) for them. Nothing is given: they open it and approve it themselves. One per comment and OK: a retry is the
+    same line. None when the OK no longer waits on a person."""
+    to = asked_of(c, str(row["id"]), requirement_id)
+    if not to or not row.get("conversation_id"):
+        return None
+    same = c.execute(
+        "SELECT id FROM messages WHERE conversation_id=? AND in_reply_to=? "
+        f"AND json_extract(refs, '$.{OK_REF}.requirement')=?",
+        (row["conversation_id"], comment["id"], requirement_id),
+    ).fetchone()
+    name, said = H.actor_name(c, comment["sender_id"]), quote(comment.get("body"))
+    if same:
+        message_id = str(same[0])
+    else:
+        who = "You" if to == comment["sender_id"] else name
+        line = (
+            f'For {H.actor_name(c, to)}: {who} asked in a comment: "{said}". That OK is on exactly what was asked, so '
+            "it is given from its preview: open it here and approve it. Nothing is approved until then."
+        )
+        message = H._write_message(  # pyright: ignore[reportPrivateUsage] - the server's own card: no caller's refs
+            c,
+            H.TICO_ACTOR,
+            to,
+            line,
+            H.conversation(c, row["conversation_id"]),
+            "notice",
+            {OK_REF: {"task": row["id"], "requirement": requirement_id, "to": to}},
+            comment["id"],
+            None,
+            delivered_at=H.now(),
+        )
+        message_id = str(message["id"])
+    return {
+        "proposed": False,
+        "needs_confirm": True,
+        "message_id": message_id,
+        "detail": f"Nothing changed yet: {H.actor_name(c, to)} has the OK in this task's thread, under the comment, to "
+        "open and approve. Say so in one line; never send anyone elsewhere to do it.",
     }

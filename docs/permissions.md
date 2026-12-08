@@ -646,7 +646,10 @@ and the bot is told a card is waiting instead of being refused:
 - a call outside the task's state that a Confirm card can carry (a delete on the card list): their own Confirm card;
 - what only the person does themselves: an OK (how a bot's letter or outside send waits for a person), a letter's send or a
   market research spend: their own card, whose tap is their own click, so the route checks it exactly as if they had
-  clicked it there. An OK on exactly what was asked is opened and given on its own ask, never on a card.
+  clicked it there;
+- an OK on exactly what was asked (an email, a letter): a line under the comment, for the person the OK is asked of,
+  whose card opens that ask, where its preview and Approve are. Nothing is given until they open it and approve it there,
+  so no card skips the preview.
 Each card names the commenter, quotes the comment and says the exact action, in a line everyone in the thread reads; only
 its person can tap it, and the tap runs the action as their own click with their rights checked then. The thread's line,
 the bot's answer and the team's list of waiting cards name only the task and the comment (the list, to its readers); the

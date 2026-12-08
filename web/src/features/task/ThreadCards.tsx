@@ -32,9 +32,18 @@ interface Approval {
   chat?: string;
   /** What it is about in Needs you's own words ('Add the finance rule …'), when the OK task's title is generic. */
   about?: string;
+  /** The server's line under a person's comment that asked a bot for this OK (backend/comment_cards.py ok_note): drawn
+      only while the OK waits on the reader, an email's from what the OK shows. */
+  comment?: boolean;
 }
 
-const approvalOf = (m: ChatMessage): Approval | null => (m.kind === 'approval' ? ((m.refs?.approval as Approval | undefined) ?? null) : null);
+/** The ask a server's line under a comment names (refs.comment_ok), as the card of that ask. */
+const commentOkOf = (m: ChatMessage): Approval | null => {
+  const ok = m.refs?.comment_ok as { task?: unknown; requirement?: unknown } | undefined;
+  return typeof ok?.task === 'string' && typeof ok.requirement === 'string' ? { task: ok.task, requirement: ok.requirement, send: null, comment: true } : null;
+};
+
+const approvalOf = (m: ChatMessage): Approval | null => (m.kind === 'approval' ? ((m.refs?.approval as Approval | undefined) ?? null) : commentOkOf(m));
 const emailIn = (shows: readonly string[]) => shows.find((x) => x.startsWith('email:'))?.slice(6) || null;
 
 /** Whether the task's read has the requirement a card stands for at all (answered or not): one it lacks is read again. */
@@ -121,12 +130,27 @@ export function useApprovalCards(scope: ApprovalScope, chat?: string): ChatMessa
 /** What a conversation draws for an approval's row (its `card`); nothing for any other message. */
 export function approvalCard(m: ChatMessage) {
   const a = approvalOf(m);
-  return a ? <ApprovalCard {...a} /> : null;
+  if (!a) return null;
+  // The line under a comment is read by everyone in the thread; its card, under it, only by whom the OK waits on.
+  if (a.comment)
+    return (
+      <>
+        <div className="bubble">{m.body}</div>
+        <ApprovalCard {...a} />
+      </>
+    );
+  return <ApprovalCard {...a} />;
 }
 
-function ApprovalCard({ task, send, chat, requirement, about }: Approval) {
+function ApprovalCard({ task, send, chat, requirement, about, comment }: Approval) {
   const sub = useQuery(taskDetailQuery(task)).data;
   if (!sub) return null;
+  if (comment) {
+    // Only while it waits on the one who reads it: another reader, or an OK given since, gets the line alone.
+    const ask = askOf(sub, requirement);
+    if (!ask) return null;
+    send = emailIn(ask.shows ?? []);
+  }
   return send ? <EmailCard sub={sub} send={send} chat={chat} /> : <ThingCard sub={sub} chat={chat} requirement={requirement} about={about} />;
 }
 
@@ -137,6 +161,8 @@ function ThingCard({ sub, chat, requirement, about }: { sub: TaskData; chat?: st
   const decision = askOf(sub, requirement);
   const shown = thingsOf(decision);
   const files = useQuery({ ...taskFilesQuery(sub.id), enabled: shown.size > 0, retry: false });
+  // Named once its files are read, never opening a guess first (useApprovalCards waits the same way).
+  if (files.isPending && files.fetchStatus !== 'idle') return null;
   const chips = (files.data ?? []).filter((f) => shown.has(f.id)).map((f) => ({ key: f.id, name: f.title || f.name, type: typeOf(f.name, undefined) }));
   // It opens on the tab of what it is about (`targetOf`, never a review page it also shows), named as the task's page
   // names its tabs (tabsOf), a file of another task included.
