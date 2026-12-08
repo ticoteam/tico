@@ -1,0 +1,141 @@
+"""A bot moved to another computer while its old one stays live: the old computer saves and hands over the checkouts
+it left there, and the task's held turn starts on the new one (task #6829, synthetic)."""
+
+import json
+
+import pytest
+
+from backend import hubdb as H, worktrees as W
+from backend.auth import Identity
+from backend.tests.helpers.github_app import api, gh  # noqa: F401
+from backend.tests.helpers.worktrees import end, give, prepared, post  # noqa: F401
+
+READY = {'schema_version': 1, 'bots': {}, 'worktrees': True, 'worktree_waits': True, 'worktree_recovery': True}
+OLD = Identity('runner:r1', 'runner', runner_id='r1')
+
+
+def checkout_on_r1(api, tid):
+    """The bot's checkout on r1: one commit not pushed, one file not committed."""
+    link = post(api, f'tasks/{tid}/worktrees', {'repo': 'Acme/product'}, 'bot-test').json()
+    detail = {
+        'owner': 'bot:cmo',
+        'checkout_state': 'ready',
+        'setup_pending': False,
+        'expected_head': 'a' * 40,
+        'checkout_target': 'refs/heads/' + link['branch'],
+        'expected_base': 'b' * 64,
+        'last_commit': 'c' * 40,
+        'pushed': 'a' * 40,
+        'ahead': 1,
+        'dirty_files': 1,
+    }
+    with api.app_state.store.transaction() as c:
+        c.execute(
+            "UPDATE task_links SET computer_id='r1',state='present',detail=? WHERE id=?",
+            (json.dumps(detail), link['link_id']),
+        )
+        c.execute("UPDATE attempts SET state='completed' WHERE id='a1'")  # no turn of the bot runs on r1 now
+    return link
+
+
+def move_bot_to_r2(api, bot='cmo'):
+    """A person moves the bot to a new computer, r2; r1 stays registered and keeps reporting."""
+    with api.app_state.store.transaction() as c:
+        if not c.execute("SELECT 1 FROM runners WHERE id='r2'").fetchone():
+            row = dict(c.execute("SELECT * FROM runners WHERE id='r1'").fetchone())
+            row.update(id='r2', token_hash='r2-token')
+            c.execute(f"INSERT INTO runners({','.join(row)}) VALUES({','.join('?' * len(row))})", tuple(row.values()))
+            c.execute("UPDATE runner_states SET readiness=? WHERE runner_id='r2'", (json.dumps(READY),))
+        c.execute('UPDATE assignments SET runner_id=? WHERE bot=?', ('r2', bot))
+
+
+def beat(c, reports=()):
+    from backend.models import WorktreeStatus
+
+    return W.heartbeat(c, OLD, [WorktreeStatus(**r) for r in reports], True)
+
+
+def link_row(c, link_id):
+    row = dict(c.execute('SELECT * FROM task_links WHERE id=?', (link_id,)).fetchone())
+    return row, json.loads(row['detail'] or '{}')
+
+
+def test_a_moved_bots_checkout_is_saved_on_its_live_old_computer_then_set_up_on_the_new_one(prepared):
+    api, tid, _ = prepared
+    link = checkout_on_r1(api, tid)
+    move_bot_to_r2(api)
+    with api.app_state.store.transaction() as c:
+        # Today: the turn waits for r1, where the bot no longer runs.
+        assert W.worktree_homes(c, 'cmo', tid) == {'r1'}
+        actions = beat(c)
+        row, detail = link_row(c, link['link_id'])
+    # r1 is asked to save and remove it: unpushed commits go to the open task's branch, not only to a wip/ copy.
+    action = next(a for a in actions if a['link_id'] == link['link_id'])
+    assert action['action'] == 'remove' and not action['task_closed'] and not action.get('release')
+    assert detail['left_behind'] == 'r2' and detail['cleanup_requested']
+    # r1 may push for a bot that no longer runs there, only to save this checkout.
+    response = post(api, f'runners/me/worktrees/{link["link_id"]}/token', {}, 'runner-test')
+    assert response.status_code == 200, response.text
+    # Until r1 has saved it, the turn stays held there: nothing is set up on r2 from an unsaved checkout.
+    with api.app_state.store.transaction() as c:
+        assert W.worktree_homes(c, 'cmo', tid) == {'r1'}
+        beat(c, [{'link_id': link['link_id'], 'state': 'removed', 'branch': None}])
+        row, detail = link_row(c, link['link_id'])
+        # Saved and removed on r1: the same recovery a replaced computer gets is queued on r2.
+        assert row['computer_id'] == 'r2' and row['state'] == 'pending'
+        assert detail['checkout_state'] == 'queued' and detail['recovery']['branch'] == link['branch']
+        assert detail['retired_worktree']['computer_id'] == 'r1'
+        assert not any(detail.get(k) for k in (*W.REMOVAL, 'left_behind', 'removed_by'))
+        assert W.preparable(c, row, detail)
+        # The held turn now belongs on r2, where the bot runs.
+        assert W.worktree_homes(c, 'cmo', tid) == {'r2'}
+        # r1 is asked nothing more about it.
+        assert not [a for a in beat(c) if a['link_id'] == link['link_id']]
+
+
+@pytest.mark.parametrize('why', ['done', 'given'])
+def test_a_moved_bots_checkout_of_a_finished_or_handed_over_task_is_saved_and_not_set_up_again(prepared, why):
+    api, tid, _ = prepared
+    link = checkout_on_r1(api, tid)
+    move_bot_to_r2(api)
+    with api.app_state.store.transaction() as c:
+        if why == 'done':
+            end(c, tid, 'done')
+        else:
+            give(c, tid, 'bot:cpo')
+        actions = beat(c)
+    action = next(a for a in actions if a['link_id'] == link['link_id'])
+    assert action['action'] == 'remove'
+    assert post(api, f'runners/me/worktrees/{link["link_id"]}/token', {}, 'runner-test').status_code == 200
+    with api.app_state.store.transaction() as c:
+        beat(c, [{'link_id': link['link_id'], 'state': 'removed', 'branch': None}])
+        row, _ = link_row(c, link['link_id'])
+        assert row['computer_id'] == 'r1' and row['state'] == 'removed'
+        assert W.worktree_homes(c, 'cmo', tid) == set()
+
+
+def test_a_checkout_the_old_computer_cannot_save_stays_there_with_its_error(prepared):
+    api, tid, _ = prepared
+    link = checkout_on_r1(api, tid)
+    move_bot_to_r2(api)
+    failed = 'Worktree action failed; history kept. Check repository access, network, disk space and permissions'
+    with api.app_state.store.transaction() as c:
+        beat(c)
+        beat(c, [{'link_id': link['link_id'], 'state': 'present', 'branch': link['branch'], 'error': failed}])
+        row, detail = link_row(c, link['link_id'])
+        # Nothing is removed or set up elsewhere unsaved: the turn stays held on r1 and the error is kept.
+        assert row['computer_id'] == 'r1' and row['state'] == 'present'
+        assert detail['error'] == failed and detail['left_behind'] == 'r2'
+        assert W.worktree_homes(c, 'cmo', tid) == {'r1'}
+
+
+def test_a_bot_on_this_computer_or_assigned_nowhere_keeps_its_checkouts(prepared):
+    api, tid, _ = prepared
+    link = checkout_on_r1(api, tid)
+    with api.app_state.store.transaction() as c:
+        assert not [a for a in beat(c) if a['link_id'] == link['link_id']]  # still runs on r1
+        c.execute("DELETE FROM assignments WHERE bot='cmo'")  # paused, not moved: nowhere to carry it to
+        assert not [a for a in beat(c) if a['link_id'] == link['link_id']]
+        _, detail = link_row(c, link['link_id'])
+        assert 'left_behind' not in detail
+    assert post(api, f'runners/me/worktrees/{link["link_id"]}/token', {}, 'runner-test').status_code == 403

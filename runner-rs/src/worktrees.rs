@@ -3050,6 +3050,23 @@ where
             .trim()
             .to_string();
         let against = upstreams(&path, env, &branch, &defaults).await?;
+        // Left on a computer its bot no longer runs on, for a task still open: its commits belong on the task
+        // branch, where the bot's new computer picks them up; only what is left (files never committed, or commits
+        // the branch refuses) goes to the wip/ copy (task #6829).
+        let left_open = crate::util::truthy(detail(&value).get("left_behind"))
+            && !crate::util::truthy(row.get("task_closed"))
+            && !crate::util::truthy(row.get("prs_finished"))
+            && current == branch
+            && !defaults.contains(&branch);
+        if left_open && dirty && unpushed(&path, env, &against).await? > 0 {
+            git(
+                &path,
+                env,
+                &["push", "origin", &format!("{branch}:refs/heads/{branch}")],
+                false,
+            )
+            .await?;
+        }
         if crate::util::truthy(row.get("release")) {
             // Released while its task is open: the bot may still use it, so nothing is saved on its behalf.
             if dirty {
@@ -3262,11 +3279,20 @@ where
                 return Err(WtErr::msg(
                     "Unpushed history on another or default branch; kept worktree",
                 ));
-            } else {
+            } else if !git(
+                &path,
+                env,
+                &["push", "origin", &format!("{branch}:refs/heads/{branch}")],
+                !left_open,
+            )
+            .await?
+            .ok()
+            {
+                // The branch refused them (a local rebase): the tree is leaving, so they go to the wip/ copy.
                 git(
                     &path,
                     env,
-                    &["push", "origin", &format!("{branch}:refs/heads/{branch}")],
+                    &["push", "origin", &format!("HEAD:refs/heads/{wip}")],
                     true,
                 )
                 .await?;
@@ -3379,11 +3405,14 @@ fn server_lacks_checkout_fields(e: &ApiError) -> bool {
         .any(|m| d.contains(m))
 }
 
+/// Whether this computer is done with the tree: its task finished, its bot archived, its removal asked, or its bot
+/// moved to another computer (`left_behind`, task #6829), which sets it up again from what this one saves.
 pub(crate) fn closed(row: &Value) -> bool {
     let d = detail(row);
     ["done", "closed", "declined"].contains(&text_of(&row["task_status"]).as_str())
         || row["bot_state"] == "archived"
         || crate::util::truthy(d.get("delete_requested"))
+        || crate::util::truthy(d.get("left_behind"))
 }
 
 /// Remove actions for every finished task's worktree the server already asked to clean up and has not given up on,
