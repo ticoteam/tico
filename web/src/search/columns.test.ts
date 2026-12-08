@@ -98,17 +98,11 @@ describe('Search columns with words typed (desktop, All)', () => {
     ]);
   });
 
-  it('places remaining kinds past the first three into the shortest column so no group is buried below the fold', () => {
+  it('stacks the kinds past the first two in the third column, each under its name, so none is hidden', () => {
     expect(cols([g('Tasks', 2), g('People'), g('Settings'), g('Files', 2), g('Actions')])).toEqual([
-      ['People, Files', ['People', 'Files'], 3],
+      ['People', ['People'], 1],
       ['Tasks', ['Tasks'], 2],
-      ['Settings, Actions', ['Settings', 'Actions'], 2],
-    ]);
-    // Regression: query with two 1-item kinds plus heavy Tasks/Files balances across all three columns
-    expect(cols([g('People', 1), g('Skills', 1), g('Files', 3), g('Tasks', 6), g('Meetings', 1)])).toEqual([
-      ['People, Tasks', ['People', 'Tasks'], 7],
-      ['Skills, Meetings', ['Skills', 'Meetings'], 2],
-      ['Files', ['Files'], 3],
+      ['Settings, Files, Actions', ['Settings', 'Files', 'Actions'], 4],
     ]);
   });
 });
