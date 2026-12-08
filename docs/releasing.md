@@ -578,6 +578,15 @@ Without the secrets that check skips and names them.
 gh workflow run ci.yml --ref main -f candidate_sha=<full-40-character-commit-SHA> -f previous_release=v0.6.263 -f version=v0.6.264
 ```
 
+When the Security Owner marks a fix task as a browser-code security fix, the Release Owner adds a new line with the
+task reference to `.browser-security-release` at the repository root in the **fix PR before it merges**. The train and
+hotfix paths select a full validation without inherited page files for that commit and its successors until the fix ships.
+For a manual **Release validation**, set `omit_previous_page_assets=true`, leave `anchor` empty, and pass the published
+previous release in `previous_release` for install, upgrade and rollback checks. The release uses the successful
+validation titled `Validate <sha> as <version> from <previous> (no previous page files)`, and both architecture jobs
+record the verified server digests and page-file counts in their summaries. Tabs already open may need to reload once.
+For validation without a release, dispatch from the fix branch and use that run's ID for the publication dry run below.
+
 The run is titled `Validate <sha> as <version> from <previous>`, which is how the Release workflow finds it. It builds
 once: the Linux (static, musl) runner and relay binaries, then the server, runner and updater images for
 amd64 and arm64 from those Linux binaries (`--build-arg NATIVE=prebuilt`), pushed to ghcr.io by digest with no tag.

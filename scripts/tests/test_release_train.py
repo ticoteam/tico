@@ -30,11 +30,20 @@ MORNING = pt(2026, 11, 5, 7, 0)  # half an hour before NOW
 
 
 def run(
-    sha, version="v0.6.501", previous="v0.6.500", *, status="completed", conclusion="success", at=NOW, id=1, anchor=None
+    sha,
+    version="v0.6.501",
+    previous="v0.6.500",
+    *,
+    status="completed",
+    conclusion="success",
+    at=NOW,
+    id=1,
+    anchor=None,
+    omit_previous_page_assets=False,
 ):
     return {
         "id": id,
-        "display_title": rt.title(sha, version, previous, anchor),
+        "display_title": rt.title(sha, version, previous, anchor, omit_previous_page_assets=omit_previous_page_assets),
         "status": status,
         "conclusion": conclusion,
         "html_url": "https://github.example/run/%d" % id,
@@ -49,6 +58,7 @@ class FakeGitHub:
     def __init__(self, runs=(), tags=None, head=C, published=MORNING - timedelta(hours=6)):
         self.tags_ = dict(tags if tags is not None else {"v0.6.499": "0" * 40, "v0.6.500": A, "v0.6.0-rc.1": B})
         self.order = [A, B, C]
+        self.browser_security_markers = {}
         self.head_ = head
         self.runs = list(runs)
         self.others = {"ci.yml": [], "hotfix.yml": []}  # runs on other branches/events (recent_runs only)
@@ -80,6 +90,9 @@ class FakeGitHub:
 
     def head(self, ref="main"):
         return self._sha(ref)
+
+    def browser_security_marker(self, ref):
+        return self.browser_security_markers.get(self._sha(ref))
 
     def compare(self, base, head):
         base, head = self._sha(base), self._sha(head)
@@ -334,6 +347,27 @@ def test_versions_order_numerically_and_skip_prereleases():
     assert rt.newest_stable(tags) == "v0.6.10"
     assert rt.next_patch("v0.6.10") == "v0.6.11"
     assert rt.newest_stable({"v0.6.0-rc.1"}) is None
+
+
+def test_automatic_cut_waits_for_clean_pages_on_the_marked_commit():
+    normal = run(C, id=1, at=MORNING)
+    gh = FakeGitHub([normal])
+    gh.browser_security_markers[C] = "browser security fix"
+    assert plan(gh, now=MORNING)["action"] == "wait"
+
+    selected = plan(gh, now=MORNING + timedelta(hours=5))
+    assert selected["action"] == "dispatch"
+    assert selected["omit_previous_page_assets"] is True
+
+    clean = run(C, id=2, at=MORNING, omit_previous_page_assets=True)
+    gh.runs.append(clean)  # The ordinary validation is still first in the list.
+    selected = plan(gh, now=MORNING)
+    assert selected["action"] == "ship"
+    assert selected["run"] == clean
+
+    gh.browser_security_markers[A] = gh.browser_security_markers[C]
+    selected = plan(gh, now=MORNING)
+    assert selected["run"] == normal
 
 
 def test_validation_title_round_trips_for_release_yml():

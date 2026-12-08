@@ -53,6 +53,7 @@ backend/service_keys.py), never /healthz, which a proxy may not route. The HTTP 
 """
 
 import argparse
+import functools
 from datetime import datetime, timedelta, timezone
 import hashlib
 import http.client
@@ -81,6 +82,8 @@ DAILY_FULL_PRECHECK = 11  # pre-check below ci.yml's 12/day UTC ceiling so manua
 # job for a release waiting for stable or for latest. Minutes 5, 25 and 45.
 BACKSTOP_CRON = "5-59/20 * * * *"
 STABLE_TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
+PAGE_SECURITY_MARKER = ".browser-security-release"
+CLEAN_PAGES_SUFFIX = " (no previous page files)"
 TITLE = re.compile(r"^Validate ([0-9a-f]{40}) as (v\S+) from (v\S+)(?: \(incremental on ([0-9a-f]{40})\))?$")
 UNFINISHED = {"queued", "pending", "waiting", "requested", "in_progress"}
 # A candidate that did not pass: refused, or cancelled. Main's head is not validated again until the next push (or a
@@ -232,21 +235,26 @@ def off_line(newest):
     )
 
 
-def title(sha, version, previous, anchor=None):
-    """Release validation's run-name; release.yml finds a run by its prefix. An incremental validation names its anchor."""
+def title(sha, version, previous, anchor=None, *, omit_previous_page_assets=False):
+    """Release validation's run-name identifies its candidate, upgrade base and page asset mode."""
+    label = "Validate %s as %s from %s" % (sha, version, previous)
     if anchor:
-        return "Validate %s as %s from %s (incremental on %s)" % (sha, version, previous, anchor)
-    return "Validate %s as %s from %s" % (sha, version, previous)
+        label += " (incremental on %s)" % anchor
+    return label + CLEAN_PAGES_SUFFIX if omit_previous_page_assets else label
+
+
+def clean_pages(text):
+    return str(text or "").endswith(CLEAN_PAGES_SUFFIX)
 
 
 def parse_title(text):
-    match = TITLE.match(str(text or ""))
+    match = TITLE.fullmatch(str(text or "").removesuffix(CLEAN_PAGES_SUFFIX))
     return match.group(1, 2, 3) if match else None
 
 
 def parse_anchor(text):
     """The anchor commit an incremental validation builds on, or None for a full one (or a title that is not one)."""
-    match = TITLE.match(str(text or ""))
+    match = TITLE.fullmatch(str(text or "").removesuffix(CLEAN_PAGES_SUFFIX))
     return match.group(4) if match else None
 
 
@@ -463,6 +471,11 @@ class GitHub:
 
     def head(self, ref="main"):
         return self.get("commits/" + urllib.parse.quote(ref, safe=""))["sha"]
+
+    def browser_security_marker(self, ref):
+        """Read the marker object from a commit or tag, including in the read-only guard's shallow checkout."""
+        tree = self.get("git/trees/" + urllib.parse.quote(ref, safe=""))["tree"]
+        return next((entry["sha"] for entry in tree if entry["path"] == PAGE_SECURITY_MARKER), None)
 
     def compare(self, base, head):
         """GitHub's status of head against base: ahead, behind, identical or diverged."""
@@ -1119,6 +1132,12 @@ def plan_step(gh, now, finished=None, manual=False, checkout=None, rerun_infrast
         plan.update(action="wait", held=held, why=held)
         return plan
     runs = gh.validation_runs()
+    base_marker = gh.browser_security_marker(newest)
+
+    @functools.cache
+    def needs_clean_pages(sha):
+        return gh.browser_security_marker(sha) != base_marker
+
     # A run the ceiling stopped ran no suite: it is no red candidate and does not consume a cut window.
     stopped = ceiling_stops(gh, runs, now)
     stopped_urls = {run.get("html_url") for run in stopped}
@@ -1133,7 +1152,11 @@ def plan_step(gh, now, finished=None, manual=False, checkout=None, rerun_infrast
     finished_red = None  # the finished red candidate, as the runs list has it (its id and run_attempt)
     if finished and finished["conclusion"] in FAILED and finished["url"] not in stopped_urls:
         parsed = parse_title(finished["title"])
-        if parsed and parsed[1:] == (version, newest):
+        if (
+            parsed
+            and parsed[1:] == (version, newest)
+            and clean_pages(finished["title"]) == needs_clean_pages(parsed[0])
+        ):
             url = finished["url"]
             run = next((run for run in runs if run.get("html_url") == url), None)
             # A delayed finish can reach the train after the UTC reset. Check it before reporting a red.
@@ -1154,6 +1177,7 @@ def plan_step(gh, now, finished=None, manual=False, checkout=None, rerun_infrast
     if gh.compare(newest, head) != "ahead":
         plan["why"] = "main is at %s, nothing new" % newest
         return plan
+    omit_previous_page_assets = needs_clean_pages(head)
     head_failed = None
     for run in runs:
         parsed = parse_title(run.get("display_title"))
@@ -1162,6 +1186,8 @@ def plan_step(gh, now, finished=None, manual=False, checkout=None, rerun_infrast
         if parsed[1:] != (version, newest) or run.get("status") != "completed":
             continue
         sha = parsed[0]
+        if clean_pages(run.get("display_title")) != needs_clean_pages(sha):
+            continue
         if run.get("conclusion") == "success":
             # The newest green candidate of the next release ships: it was validated after the newest release.
             if gh.compare(newest, sha) == "ahead" and gh.contains("main", sha):
@@ -1261,6 +1287,7 @@ def plan_step(gh, now, finished=None, manual=False, checkout=None, rerun_infrast
     plan.update(
         action="dispatch",
         mode="full",
+        omit_previous_page_assets=omit_previous_page_assets,
         anchor=None,
         carried=None,
         why="validate %s as %s from %s: full validation (%s)"
@@ -1383,13 +1410,24 @@ def wait_release(gh, version, since, timeout=RELEASE_WAIT):
 
 
 def dispatch_candidate(
-    gh, sha, version, previous, timeout=DISPATCH_WAIT, anchor=None, carried=None, anchor_previous=""
+    gh,
+    sha,
+    version,
+    previous,
+    timeout=DISPATCH_WAIT,
+    anchor=None,
+    carried=None,
+    anchor_previous="",
+    *,
+    omit_previous_page_assets=False,
 ):
     """Dispatch Release validation and wait until GitHub lists the run, so the next release job (which runs after
     this one, in the same concurrency group) sees it running and does not dispatch it again. An incremental one names
     the anchor it builds on, the failed tests it carries (`carried`) and the release the anchor validated against; it
     makes its own plan from its checkout, so the dispatch stays small. A full one carries no extra inputs."""
     inputs = {"candidate_sha": sha, "previous_release": previous, "version": version}
+    if omit_previous_page_assets:
+        inputs["omit_previous_page_assets"] = "true"
     if anchor is not None:
         inputs.update(
             anchor=anchor,
@@ -1397,7 +1435,7 @@ def dispatch_candidate(
             anchor_previous=anchor_previous or "",
         )
     want, since = (
-        title(sha, version, previous, anchor),
+        title(sha, version, previous, anchor, omit_previous_page_assets=omit_previous_page_assets),
         datetime.now(timezone.utc) - SKEW,
     )
     gh.dispatch("ci.yml", "main", inputs)
@@ -1898,6 +1936,7 @@ def cmd_step(gh, env, now=None):
             anchor=chosen.get("anchor"),
             carried=chosen.get("carried"),
             anchor_previous=chosen.get("anchor_previous"),
+            omit_previous_page_assets=chosen.get("omit_previous_page_assets", False),
         )
 
     step(
@@ -2054,7 +2093,8 @@ def hotfix(gh, env, sha, reason, promote_stable, override_hold=False, record=Non
     if off_line(newest):
         raise Fail(off_line(newest))
     version = next_patch(newest)
-    want = title(sha, version, newest)
+    omit_previous_page_assets = gh.browser_security_marker(sha) != gh.browser_security_marker(newest)
+    want = title(sha, version, newest, omit_previous_page_assets=omit_previous_page_assets)
     since = datetime.now(timezone.utc)
     existing = next(
         (
@@ -2073,7 +2113,10 @@ def hotfix(gh, env, sha, reason, promote_stable, override_hold=False, record=Non
             since = parse_time(existing.get("created_at")) or since
             note("Waiting for the running validation: %s" % existing.get("html_url"))
         else:
-            gh.dispatch("ci.yml", "main", {"candidate_sha": sha, "previous_release": newest, "version": version})
+            inputs = {"candidate_sha": sha, "previous_release": newest, "version": version}
+            if omit_previous_page_assets:
+                inputs["omit_previous_page_assets"] = "true"
+            gh.dispatch("ci.yml", "main", inputs)
             note("Dispatched Release validation: " + want)
         green = wait_validation(gh, want, since - SKEW)
     notes = release_notes_for(gh, env, sha, newest)

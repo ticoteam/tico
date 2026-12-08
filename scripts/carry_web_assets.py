@@ -59,7 +59,8 @@ def carry(previous: Path, new: Path, now: float, out: Path | None = None) -> dic
         shutil.copyfile(entry.path, out / "assets" / entry.name)
         carried[entry.name] = float(when)
     (out / CARRIED).write_text(
-        json.dumps({"keep_days": KEEP_DAYS, "carried": carried}, indent=1, sort_keys=True) + "\n"
+        json.dumps({"keep_days": KEEP_DAYS, "built": sorted(built), "carried": carried}, indent=1, sort_keys=True)
+        + "\n"
     )
     return carried
 

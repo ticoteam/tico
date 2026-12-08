@@ -311,6 +311,63 @@ def test_keeping_the_earlier_blockmaps_is_best_effort(tmp_path, gh, warned):
     assert ("::warning::No earlier blockmaps from v1.0.0" in result.stdout) is warned
 
 
+def test_publication_requires_clean_validation_when_the_candidate_changes_the_security_marker(tmp_path):
+    base = "v0.6.1"
+    version = "v0.6.2"
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+
+    def commit():
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@acme.example",
+                "commit",
+                "-qm",
+                "test",
+                "--allow-empty",
+            ],
+            check=True,
+            cwd=tmp_path,
+        )
+        return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True).strip()
+
+    commit()
+    subprocess.run(["git", "tag", base], check=True, cwd=tmp_path)
+    marker = tmp_path / ".browser-security-release"
+    marker.write_text("test fix task\n")
+    subprocess.run(["git", "add", marker.name], check=True, cwd=tmp_path)
+    sha = commit()
+    output = tmp_path / "output"
+    runs = tmp_path / "runs.json"
+    gh = tmp_path / "gh"
+    gh.write_text('#!/bin/sh\ncat "$RUNS"\n')
+    gh.chmod(0o755)
+    prefix = f"Validate {sha} as {version} from "
+    normal = {"databaseId": 1, "displayTitle": prefix + base}
+    wrong_base = {"databaseId": 2, "displayTitle": prefix + "v0.6.0 (no previous page files)"}
+    clean = {"databaseId": 3, "displayTitle": prefix + base + " (no previous page files)"}
+    select = next(step["run"] for step in JOBS["validated"]["steps"] if step.get("id") == "select")
+    env = {
+        **os.environ,
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "GITHUB_SHA": sha,
+        "GITHUB_REF_NAME": version,
+        "GITHUB_REPOSITORY": "acme/tico",
+        "GITHUB_OUTPUT": str(output),
+        "RUNS": str(runs),
+    }
+    runs.write_text(json.dumps([normal, wrong_base]))
+    refused = subprocess.run(["bash", "-e", "-c", select], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert refused.returncode == 1
+    assert "omit_previous_page_assets=true" in refused.stdout
+    runs.write_text(json.dumps([normal, wrong_base, clean]))
+    subprocess.run(["bash", "-e", "-c", select], cwd=tmp_path, env=env, check=True)
+    assert output.read_text() == "run=3\n"
+
+
 # ---- The release train (train.yml), hotfixes (hotfix.yml) and the validations they dispatch (ci.yml) ----
 
 
@@ -328,6 +385,7 @@ def test_validation_is_dispatch_only_and_keeps_the_title_release_yml_finds():
         ci["run-name"]
         == "Validate ${{ inputs.candidate_sha }} as ${{ inputs.version }} from ${{ inputs.previous_release }}"
         "${{ inputs.anchor != '' && format(' (incremental on {0})', inputs.anchor) || '' }}"
+        "${{ inputs.omit_previous_page_assets && ' (no previous page files)' || '' }}"
     )
     assert release_train.title("s", "v", "p") == "Validate s as v from p"
     assert ci["concurrency"] == {"group": "manual-release-validation", "cancel-in-progress": False}
