@@ -118,6 +118,8 @@ def tasks_lane(c: Any, auth: Any, who: Any, count_only: bool = False) -> list[di
     for it in _waits(c, auth, who, count_only):
         task: dict[str, Any] = it.get("task") or {}
         ask: dict[str, Any] = it.get("ask") or {}
+        sender = ask.get("asked_by") or it.get("from_id") or (it.get("bots") or [None])[0]
+        from_name = str(H.actor_name(c, str(sender))) if sender else ""
         out.append(
             {
                 "item_ref": _ref(it),
@@ -128,7 +130,8 @@ def tasks_lane(c: Any, auth: Any, who: Any, count_only: bool = False) -> list[di
                 "requirement_id": it.get("requirement_id"),
                 "title": _clip(task.get("title") or it.get("about") or it.get("line"), 200),
                 "line": _clip(it.get("line")),
-                "sender": ask.get("asked_by") or it.get("from_id") or (it.get("bots") or [None])[0],
+                "sender": sender,
+                **({"_from": from_name} if from_name else {}),
                 "created_at": str(it.get("since") or ""),
                 "due_at": str(task.get("due_at") or ""),
                 "task_number": task.get("number"),
@@ -141,6 +144,8 @@ def tasks_lane(c: Any, auth: Any, who: Any, count_only: bool = False) -> list[di
             }
         )
     for h in _holds(c, auth, who):
+        author = h.get("author")
+        from_name = str(H.actor_name(c, str(author))) if author else ""
         out.append(
             {
                 "item_ref": "hold:" + str(h["id"]),
@@ -149,7 +154,8 @@ def tasks_lane(c: Any, auth: Any, who: Any, count_only: bool = False) -> list[di
                 "hold_id": str(h["id"]),
                 "title": HOLD_LINES.get(str(h.get("role")), "A write is held for review"),
                 "line": "",
-                "sender": h.get("author"),
+                "sender": author,
+                **({"_from": from_name} if from_name else {}),
                 "created_at": str(h.get("created_at") or ""),
                 "due_at": "",
                 "snoozable": False,
@@ -296,14 +302,14 @@ def build(
 
 
 def _ranked(
-    built: Built, pairs: list[tuple[rank_.Item, rank_.Mark | None]]
+    built: Built, pairs: list[tuple[rank_.Item, rank_.Mark | None]], *, unscored_base: float = rank_.UNSCORED
 ) -> list[tuple[dict[str, Any], rank_.Ranked]]:
     """Every item in its section and order, less the main list's threads past the cap on roots bots alone raised
     (inbox_threads.left_out). The cap reads sections, so a Done, snoozed or hidden root never takes a place of it, and
     a list and a count read the same items."""
     from . import inbox_threads
 
-    ranked = [(built.by_ref[r.item.item_ref], r) for r in rank_.rank(pairs, built.now)]
+    ranked = [(built.by_ref[r.item.item_ref], r) for r in rank_.rank(pairs, built.now, unscored_base=unscored_base)]
     main = [cd for cd, r in ranked if r.section == "main" and not built.pins.get(cd["item_ref"])]
     out = inbox_threads.left_out(main)
     return [(cd, r) for cd, r in ranked if cd["item_ref"] not in out] if out else ranked
@@ -314,15 +320,18 @@ def apply(built: Built, ranking: inbox_cache.Ranking) -> None:
     built.ranked_by, built.scoring = ranking.ranked_by, ranking.scoring
     if not ranking.verdicts:
         return
+    # Once rules scoring has settled, unscored tail items (past TOP or failed) sit below scored normal items
+    # instead of floating ahead of them at 0.50.
+    unscored_base = rank_.UNSCORED_SETTLED if ranking.ranked_by == "rules" and not ranking.scoring else rank_.UNSCORED
     held = sorted((ref, v.priority, v.needs_me, v.hide) for ref, v in ranking.verdicts.items() if ref in built.by_ref)
-    built.order = inbox_cache.digest(held)[:ORDER_CHARS]
+    built.order = inbox_cache.digest((unscored_base, held))[:ORDER_CHARS]
     pairs = []
     for item, mark in built.pairs:
         found = ranking.verdicts.get(item.item_ref)
         if found is not None:
             item = dataclasses.replace(item, p_needs_me=found.needs_me, priority=found.priority, p_hide=found.hide)
         pairs.append((item, mark))
-    built.ranked = _ranked(built, pairs)
+    built.ranked = _ranked(built, pairs, unscored_base=unscored_base)
 
 
 TEXT_CHARS = inbox_cache.TEXT_CHARS

@@ -260,3 +260,78 @@ def test_the_assistants_inbox_tool_shows_personal_mail_and_taints_its_turn(api, 
     assert not err, shown
     assert [i["item_ref"] for i in shown["items"]] == ["mail:box-ben:t1", "mail:box-ben:t2"]
     assert room(api, "ben-test")["personal_tainted"] is True
+
+
+def test_mail_waits_for_queued_automation_filters_and_invalidates_after_archive(api, gmail, monkeypatch):
+    """Mail queued for an automation archive/label action is held out of the Inbox, and executing that action drops the
+    cached Gmail read so the Inbox never shows stale pre-filter mail."""
+    import json
+    from datetime import datetime, timedelta, timezone
+
+    from backend import automation_mail
+
+    assert [i["item_ref"] for i in mail_items(api)["items"]] == ["mail:box-ben:t1", "mail:box-ben:t2"]
+    # Queue an archive action for t2's message (m3): it is held out of the Inbox right away.
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO automation_mail_actions(id, automation_id, mailbox, msg_id, action, args, state, created_at) "
+            "VALUES ('act-1', 'auto-1', 'ben@acme.example', 'm3', 'archive', '{}', 'queued', ?)",
+            (H.now(),),
+        )
+    assert [i["item_ref"] for i in mail_items(api)["items"]] == ["mail:box-ben:t1"]
+
+    # Executing the archive invalidates the kept Gmail read so the next read fetches Gmail fresh.
+    monkeypatch.setattr(api.app.state.store.settings, "rehearsal", False, raising=False)
+    monkeypatch.setattr(gmail_live, "organize", lambda *a, **k: None)
+    monkeypatch.setattr(type(channel_hooks.mail()), "action_refusal", lambda *a, **k: None)
+    row = {
+        "id": "act-1",
+        "automation_id": "auto-1",
+        "run_id": None,
+        "mailbox": "ben@acme.example",
+        "msg_id": "m3",
+        "action": "archive",
+        "args": "{}",
+        "result": "{}",
+    }
+    asked = len(gmail.urls)
+    assert automation_mail._workspace_mail(api.app.state.store, row) == {"ok": True, "detail": "archived"}
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE automation_mail_actions SET state='done' WHERE id='act-1'")
+    mail_items(api)
+    assert len(gmail.urls) > asked, "automation archive invalidated the Inbox mail cache"
+
+    # Brand-new mail on a mailbox with an enabled message automation waits briefly for gmail_watch checked_at.
+    now = datetime.now(timezone.utc)
+    fresh_ms = str(int((now - timedelta(seconds=10)).timestamp() * 1000))
+    gmail.messages = [
+        *MESSAGES,
+        {
+            "id": "m4",
+            "thread": "t4",
+            "from": "Promo <p@spam.example>",
+            "subject": "Sale",
+            "labels": ["INBOX", "UNREAD"],
+            "at": fresh_ms,
+        },
+    ]
+    M.clear()
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO automations(id, name, owner_id, trigger_type, enabled, builtin, flow, version, created_at, created_by_id, updated_at) "
+            "VALUES ('auto-msg', 'Ben inbox', 'person:ben', 'message', 1, 0, ?, 1, ?, ?, ?)",
+            (json.dumps({"trigger": {"type": "message", "inbox": "ben@acme.example"}}), H.now(), BEN, H.now()),
+        )
+        c.execute(
+            "UPDATE mailboxes SET checked_at=? WHERE address='ben@acme.example'",
+            ((now - timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z",),
+        )
+    refs_waiting = [i["item_ref"] for i in mail_items(api)["items"]]
+    assert "mail:box-ben:t4" not in refs_waiting, "held briefly until gmail_watch + pre-filters run"
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "UPDATE mailboxes SET checked_at=? WHERE address='ben@acme.example'",
+            (now.strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z",),
+        )
+    refs_after = [i["item_ref"] for i in mail_items(api)["items"]]
+    assert "mail:box-ben:t4" in refs_after, "surfaced once gmail_watch checked past it"
