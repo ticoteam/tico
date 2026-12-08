@@ -135,7 +135,9 @@ def _words(text: str) -> dict[str, str]:
             if count != 1:
                 parts["INTERVAL"] = str(count)
             rest = words[unit_at + 1 :]
-        elif unit in WEEKDAYS or words[unit_at] in WEEKDAYS:  # "every monday", "every mon and thu"
+        elif len(words) > unit_at and (
+            unit in WEEKDAYS or words[unit_at] in WEEKDAYS
+        ):  # "every monday", "every mon and thu"
             parts["FREQ"], rest = "WEEKLY", ["on", *words[unit_at:]]
             if count != 1:
                 parts["INTERVAL"] = str(count)

@@ -1947,6 +1947,8 @@ def add_link_type(
     name = _required(c, actor, name, "name")
     inverse_name = _required(c, actor, inverse_name, "inverse name")
     description = _required(c, actor, description, "description")
+    from_type = (from_type or "").strip() or None
+    to_type = (to_type or "").strip() or None
     for end in (from_type, to_type):
         if end:
             _type(c, actor, end)

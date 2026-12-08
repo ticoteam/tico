@@ -390,3 +390,13 @@ def test_a_post_answers_the_newest_ask_even_when_two_were_asked_in_the_same_mill
     _say(store, BEN, task_id, "Approved")
     with store.read() as c:
         assert [r[0] for r in c.execute("SELECT ask_id FROM approval_replies WHERE task_id=?", (task_id,))] == [newest]
+
+
+def test_approval_asks_run_notifies_sse_bell(store, monkeypatch):
+    from backend import events
+
+    task_id = _task(store)
+    _say(store, BEN, task_id, "Looks good, ship it")
+    before = events.bell(store).generation
+    assert _judge(store, monkeypatch, APPROVE) == 1
+    assert events.bell(store).generation > before

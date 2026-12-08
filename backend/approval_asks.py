@@ -483,7 +483,7 @@ def run(store: Any, now: str | None = None) -> int:
             task, ask, message = stands
             jobs.append((reply, *_job(task, ask, message, _asked_line(c, ask))))
     if gone or edited:
-        with store.transaction() as c:
+        with store.transaction(notify=True) as c:
             for message_id in gone:
                 _settle(c, message_id, "moot")
             for message_id in edited:
@@ -493,7 +493,7 @@ def run(store: Any, now: str | None = None) -> int:
     results = PJ.judge_many(store, [(asked, attachment) for _reply, asked, attachment in jobs])
     judged = 0
     for (reply, _asked, _attachment), result in zip(jobs, results, strict=True):
-        with store.transaction() as c:
+        with store.transaction(notify=True) as c:
             if record(c, reply, result):
                 judged += 1
     return judged

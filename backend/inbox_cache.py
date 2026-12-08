@@ -164,6 +164,13 @@ class Cache:
             flight.set()
         return kept
 
+    def cancel(self, key: Key) -> None:
+        """End a superseded flight without marking the key failed."""
+        with self._lock:
+            flight = self._flights.pop(key, None)
+        if flight is not None:
+            flight.set()
+
     def clear(self) -> None:
         with self._lock:
             self._found.clear()
@@ -277,7 +284,7 @@ def idle(timeout: float = 10.0) -> bool:
 def _tell(store: Any, person: str) -> None:
     from . import events
 
-    with store.transaction() as c:
+    with store.transaction(notify=True) as c:
         events.inbox_ranked(c, person)
 
 
@@ -306,7 +313,7 @@ def _job(
                 for n in places:
                     if entries[n][0] not in allowed:
                         done.add(n)
-                        CACHE.land(entries[n][0], None)
+                        CACHE.cancel(entries[n][0])
                 places = [n for n in places if entries[n][0] in allowed]
                 if not places:
                     continue

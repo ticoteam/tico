@@ -150,3 +150,17 @@ def test_an_integer_past_64_bits_stays_in_extra_and_reads_back_exactly(tmp_path)
         assert tuple(row) == (None, 2**63 - 1)
         assert BS.read(c, "fresh") == {"turns_per_day": 2**63, "compact_at": 2**63 - 1, "repo_access_mode": "own"}
         assert json.loads(c.execute(BS.ONE_SQL, ("fresh",)).fetchone()[0])["turns_per_day"] == 2**63
+
+
+def test_bot_definition_repo_null_defaults_to_empty_string(api):
+    from backend.tests.helpers.openapi_v2 import headers
+
+    rev = api.get("/api/v2/bots/ops/pause-state", headers=headers("ana-test")).json()["revision"]
+    r = api.post(
+        "/api/v2/bots/ops/definition",
+        json={"repo": None, "expected_revision": rev},
+        headers=headers("ana-test"),
+    )
+    assert r.status_code == 200, r.text
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT repo FROM bot_config WHERE bot='ops'").fetchone()[0] == ""

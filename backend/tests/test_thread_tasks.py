@@ -96,3 +96,13 @@ def test_a_bot_made_task_for_a_person_is_not_news_to_that_person(api):
             (made["conversation_id"], "human:ana"),
         ).fetchone()[0]
     assert delivered == 0 and to_ana == 0
+
+
+def test_blank_title_on_make_task_from_message_returns_422(api):
+    msg = post(api, "chat/ops", {"text": "Turn this into a task"})
+    r = api.post(
+        f"/api/v2/threads/messages/{msg['id']}/task",
+        json={"title": "   ", "owner": "human:ana"},
+        headers=headers("ana-test"),
+    )
+    assert r.status_code == 422, r.text

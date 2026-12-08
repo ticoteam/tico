@@ -1052,3 +1052,71 @@ def test_rounds_defers_chain_read_audit_off_the_write_lock(api):
             "SELECT object, via FROM audit_log WHERE actor=? AND object='task:t-defer'", (who.actor,)
         ).fetchone()
     assert row is not None and row["via"] == "org_chain"
+
+
+def test_needs_held_unchanged_when_read_bytes_cuts_before_needs(api, monkeypatch):
+    # When READ_BYTES cuts a poll before a needs event, needs_held must stay at the client's version so the next poll
+    # sends the real diff instead of base==version with empty changed/removed.
+    from backend import task_engine as TE
+
+    store = api.app.state.store
+    auth = api.app.state.auth
+    who = store.settings.test_identities["ana-test"]
+    task_view = api.app.state.task_view
+
+    with store.read() as c:
+        after = E.latest(c)
+        held = E.needs_baseline(c, auth, who, task_view)
+    base_version, base_marks = held["version"], dict(held["marks"])
+
+    # Create a large message first (lower seq), then add a Needs-you requirement for Ana (higher seq).
+    post(api, "chat/ops", {"text": "x" * 2000})
+    created = post(api, "tasks", {"owner": "ana", "title": "Needs attention", "body": "Please review."})
+    with store.transaction() as c:
+        version = H.task(c, created["id"])["version"]
+        TE.add_requirement(c, created["id"], "human:ana", "ok", "human:ana", "Ready?", seen_version=version)
+
+    monkeypatch.setattr(E, "READ_BYTES", 500)
+    with store.read() as c:
+        batch1, cursor1, reset1, more1 = E.read(
+            c, auth, who, after, topics=("messages", "needs"), task_view=task_view, needs_held=held
+        )
+    assert not reset1 and more1
+    assert [topic for _, topic, _ in batch1] == ["messages"]
+    assert held["version"] == base_version
+    assert held["marks"] == base_marks
+
+    monkeypatch.undo()
+    with store.read() as c:
+        batch2, _cursor2, reset2, _more2 = E.read(
+            c, auth, who, cursor1, topics=("messages", "needs"), task_view=task_view, needs_held=held
+        )
+    assert not reset2
+    needs_events = [data for _, topic, data in batch2 if topic == "needs"]
+    assert len(needs_events) == 1
+    ev = needs_events[0]
+    assert ev["base"] == base_version
+    assert ev["version"] != base_version
+    items = api.get("/api/v2/needs-you", headers=headers()).json()["items"]
+    [item_id] = [x["id"] for x in items if x["task_id"] == created["id"]]
+    assert ev["changed"] == [item_id]
+    assert held["version"] == ev["version"]
+
+
+def test_closing_personal_chat_emits_threads_closed_change(api):
+    # POST /api/v2/chat/{bot}/new sets conversations.closed_at; changes_threads_update must log a threads/closed row.
+    post(api, "chat/ops", {"text": "Hello ops"})
+    with api.app.state.store.read() as c:
+        after = E.latest(c)
+    r = api.post("/api/v2/chat/ops/new", json={}, headers=headers())
+    assert r.status_code == 200, r.text
+    closed = r.json()
+    with api.app.state.store.read() as c:
+        rows = [
+            dict(r)
+            for r in c.execute(
+                "SELECT topic, kind, subject_id FROM changes WHERE seq>? AND topic='threads' AND kind='closed'",
+                (after,),
+            )
+        ]
+    assert rows == [{"topic": "threads", "kind": "closed", "subject_id": closed["archived"]}]

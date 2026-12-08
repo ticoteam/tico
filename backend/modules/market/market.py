@@ -1587,7 +1587,10 @@ def sweep(conn, actor, unverified, *, today=None, owner_email=None):
         H._writer(conn, actor)
     today = today or datetime.now(timezone.utc).date()
     if isinstance(today, str):
-        today = date.fromisoformat(today[:10])
+        try:
+            today = date.fromisoformat(today[:10])
+        except ValueError:
+            raise Problem("validation", f"{today!r} is not a date (YYYY-MM-DD)", 422) from None
     pending = H._rows(
         conn.execute(
             "SELECT * FROM market_insights WHERE status='needs-human' AND filed_task IS NULL ORDER BY reported_at"
@@ -1959,7 +1962,10 @@ def refresh_delta(conn, actor, today=None):
         H._writer(conn, actor)
     today = today or datetime.now(timezone.utc).date()
     if isinstance(today, str):
-        today = date.fromisoformat(today[:10])
+        try:
+            today = date.fromisoformat(today[:10])
+        except ValueError:
+            raise Problem("validation", f"{today!r} is not a date (YYYY-MM-DD)", 422) from None
     current = read_page(conn, "market/weekly-delta")
     if today.weekday() != 0:
         return {"updated": False, "document": current}

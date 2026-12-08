@@ -203,8 +203,13 @@ router = api_routing.router()
 @router.api_route(OLD_PREFIX, methods=["GET", "HEAD"], include_in_schema=False)
 @router.api_route(OLD_PREFIX + "/{rest:path}", methods=["GET", "HEAD"], include_in_schema=False)
 def web_file(request: Request, deps: Injected, rest: str = "") -> Response:
+    if "\x00" in rest:
+        raise Problem("not_found", "Not found", 404)
     root = Path(deps.settings.web_dir).resolve()
-    path = (root / rest).resolve()
+    try:
+        path = (root / rest).resolve()
+    except ValueError:
+        raise Problem("not_found", "Not found", 404) from None
     if rest and root in path.parents and path.is_file():
         hashed = request.url.path.startswith(ASSETS_PREFIX)
         media_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"

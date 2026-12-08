@@ -220,3 +220,19 @@ def test_find_pages_by_name_with_a_cursor_and_says_its_count(api):
         assert page["count"] == 3 and page["approximate"] is False
         rest = ES.find(c, ANA, "organization", name="kilo", limit=2, after=page["next"])
         assert [row["name"] for row in rest["rows"]] == ["Kilo Two"] and rest["next"] is None
+
+
+def test_add_link_type_normalizes_blank_endpoints_to_none(api):
+    with tx(api) as c:
+        key = ES.add_link_type(
+            c,
+            ANA,
+            "blank_end_link",
+            "Blank End",
+            "Blank End Inv",
+            "Allows any endpoint when blank",
+            from_type="",
+            to_type="   ",
+        )
+        row = c.execute("SELECT from_entity_type, to_entity_type FROM link_types WHERE key=?", (key,)).fetchone()
+        assert (row["from_entity_type"], row["to_entity_type"]) == (None, None)

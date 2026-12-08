@@ -1142,6 +1142,7 @@ class SettingsAdmin:
         for field in body.model_fields_set - {"expected_revision", "on_behalf_of"}:
             values[field] = getattr(body, field)
         values["description"] = values.get("description") or ""
+        values["repo"] = values.get("repo") or ""
         values["reports_to"] = (H.resolve_bot(c, values.get("reports_to")) or {}).get("id", values.get("reports_to"))
         # Lifting a quarantine has its own route and rules (status_set, quarantine/clear).
         if before.get("status") == "quarantined" and values.get("status") != "quarantined":

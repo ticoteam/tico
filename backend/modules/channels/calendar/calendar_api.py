@@ -191,24 +191,24 @@ def _window(start: object, end: object, limit: timedelta = WINDOW_MAX) -> tuple[
     return lo, hi
 
 
-def _occ_start(occ: Row) -> datetime:
+def _occ_start(occ: Row, tz: ZoneInfo | None = None) -> datetime:
     value = str(occ.get("start") or "")
     try:
         if len(value) == 10:
-            return datetime.combine(date.fromisoformat(value), time(), timezone.utc)
+            return _utc(datetime.combine(date.fromisoformat(value), time(), tz or timezone.utc))
         return _utc(datetime.fromisoformat(value.replace("Z", "+00:00")))
     except ValueError:
         return datetime.min.replace(tzinfo=timezone.utc)
 
 
-def _occ_end(occ: Row) -> datetime:
+def _occ_end(occ: Row, tz: ZoneInfo | None = None) -> datetime:
     value = str(occ.get("end") or "")
     try:
         if len(value) == 10:
-            return datetime.combine(date.fromisoformat(value), time(), timezone.utc)
+            return _utc(datetime.combine(date.fromisoformat(value), time(), tz or timezone.utc))
         return _utc(datetime.fromisoformat(value.replace("Z", "+00:00")))
     except ValueError:
-        return _occ_start(occ)
+        return _occ_start(occ, tz)
 
 
 def _zone(name: object) -> ZoneInfo | None:
@@ -1301,19 +1301,24 @@ def _free(store: Any, who: Any, refs: list[str], minutes: int, within: str, star
                 continue
             if cal["home"] == "google":
                 google_ids[cal["email"]] = cal
+            settings = _settings_of(c, cal)
+            tz = _zone(settings.get("time_zone")) or ZoneInfo("UTC")
+            read_lo, read_hi = lo - timedelta(days=1), hi + timedelta(days=1)
             ids = [i for i in [_tico_id(c, cal)] if i]
-            occs = cast("list[Row]", cal_store.occurrences(c, ids, lo, hi)) + _attending_copies(c, [cal], lo, hi)
+            occs = cast("list[Row]", cal_store.occurrences(c, ids, read_lo, read_hi)) + _attending_copies(
+                c, [cal], read_lo, read_hi
+            )
             if cal["type"] == "bot":
                 occs += cast("list[Row]", derived.scheduled(c, [cal["id"]], lo, hi, datetime.now(timezone.utc)))
             if cal["type"] == "human":
                 occs += cast(
                     "list[Row]",
                     cal_store.absences(
-                        c, [cal["id"]], lo.date().isoformat(), (hi + timedelta(days=1)).date().isoformat()
+                        c, [cal["id"]], read_lo.date().isoformat(), (read_hi + timedelta(days=1)).date().isoformat()
                     ),
                 )
-            busy += [(_occ_start(o), _occ_end(o)) for o in occs if not _declined(o, cal)]
-            open_hours.append(_working(_settings_of(c, cal), lo, hi))
+            busy += [(_occ_start(o, tz), _occ_end(o, tz)) for o in occs if not _declined(o, cal)]
+            open_hours.append(_working(settings, lo, hi))
         if google_ids:
             reader = viewer or (next(iter(google_ids)) if caller["kind"] == "bot" else None)
             # Times only, so any connected reader will do: the viewer, else each person's own mailbox.

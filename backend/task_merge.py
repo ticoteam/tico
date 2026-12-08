@@ -102,6 +102,13 @@ def why_not(conn: Any, a: Row, b: Row, choice: str) -> str | None:
     # A merge copies one task's content into the other; a new parent shares nothing (privacy does not spread).
     if bool(H.task_private(conn, a)) != bool(H.task_private(conn, b)):
         return "One is private and the other is not."
+    if H.task_private(conn, a):
+        from . import page_access
+
+        if page_access.is_widening_beyond_audience(
+            conn, page_access._task_audience(conn, a["id"]), page_access._task_audience(conn, b["id"])
+        ):
+            return "The target task has readers who cannot read this private task."
     if a.get("pipeline_id") != b.get("pipeline_id"):
         return "Both tasks must be in the same pipeline to merge."
     if _open_pr(conn, a["id"]):
@@ -408,6 +415,9 @@ def merge(
             raise H.Refused("kind", "A new owner needs the hand-over checks")
         reassign(conn, b["id"], owner)
         b = H.task(conn, b["id"])
+        reason = why_not(conn, a, b, MERGE)
+        if reason:
+            H.refuse(conn, actor, "task_cannot_drop", reason)
     for row in (a, b):
         H.hydrate_task_tags(conn, [row])
     ts = H.now()

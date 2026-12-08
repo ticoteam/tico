@@ -355,3 +355,31 @@ def test_assistant_direct_and_agent_ops_owns_task_run_off_the_event_loop(api, mo
     loop_thread = asyncio.run(run())
     assert len(read_threads) >= 2
     assert loop_thread not in read_threads, f"SQLite read ran on event loop thread {loop_thread}: {read_threads}"
+
+
+def test_overflow_int_and_lone_surrogate_return_422(api):
+    # SQLite 64-bit integer overflow returns 422 instead of 500.
+    r_big = api.get("/api/v2/tasks?offset=99999999999999999999999", headers=headers("ana-test"))
+    assert r_big.status_code == 422, r_big.text
+
+    # A lone surrogate in a JSON body returns 422 instead of 500 UnicodeEncodeError.
+    r_surrogate = api.post(
+        "/api/v2/chat/ops",
+        content=b'{"text": "hi \\ud83d"}',
+        headers={**headers("ana-test"), "content-type": "application/json"},
+    )
+    assert r_surrogate.status_code == 422, r_surrogate.text
+
+    # Extreme dates in finance and mail date helpers return clean validation errors.
+    from datetime import date
+
+    from backend.modules.channels.mail.mail import epoch_bound
+    from backend.modules.finance.finance.core import dates as fdates
+    from backend.modules.finance.finance.core.errors import FinanceError
+    from backend.store import Problem
+
+    with pytest.raises(FinanceError):
+        fdates.add_months(date(9999, 12, 31), 1)
+    with pytest.raises(Problem) as mail_err:
+        epoch_bound("0001-01-01", "since")
+    assert mail_err.value.status == 422

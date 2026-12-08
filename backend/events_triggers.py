@@ -933,6 +933,7 @@ NEEDS: dict[str, tuple[str, ...]] = {
         "conversations.archived_at",
         "conversations.audience",
         "conversations.audience_group_id",
+        "conversations.closed_at",
     ),
     "changes_threads_bot_status_posts": ("message_deliveries", "conversations.root_id"),
     "changes_threads_bot_status_attempts_insert": ("jobs", "messages", "conversations.root_id"),

@@ -9,11 +9,11 @@ itself is `POST /api/v2/tasks` (its rule check, privacy refusals, audit and even
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Annotated, Any
 from urllib.parse import quote
 
 from fastapi import FastAPI, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, StringConstraints
 
 from . import api_routing
 from . import hubdb as H
@@ -30,8 +30,8 @@ BODY_MAX = 60_000
 
 
 class MessageTask(BaseModel):
-    title: str = Field(min_length=1, max_length=300)
-    owner: str = Field(min_length=1, max_length=200)
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
+    owner: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 
 
 def source(c, v, message_id):

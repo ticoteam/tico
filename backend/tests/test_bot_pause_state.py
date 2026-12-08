@@ -108,3 +108,8 @@ def test_paused_cache_is_per_gateway_key_and_read_stays_uncached(monkeypatch):
     assert company_billing.paused('k1', 'https://gw.example') is False
     assert company_billing.paused('k2', 'https://gw.example') is False
     assert calls == [('k1', 'https://gw.example'), ('k2', 'https://gw.example')]
+
+
+def test_pause_state_unknown_bot_returns_404(api):
+    r = api.get('/api/v2/bots/nosuch-bot/pause-state', headers=headers('ana-test'))
+    assert r.status_code == 404, r.text

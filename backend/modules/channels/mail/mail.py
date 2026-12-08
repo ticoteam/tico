@@ -208,7 +208,10 @@ def epoch_bound(value, name):
     at = H.parse_ts(text)
     if not at:
         raise Problem("date", f"{name} must be an ISO date/time, a unix epoch, or a duration such as 7d", 422)
-    return int(at.timestamp())
+    try:
+        return int(at.timestamp())
+    except (ValueError, OverflowError, OSError):
+        raise Problem("date", f"{name} is out of range", 422) from None
 
 
 def truthy(value):

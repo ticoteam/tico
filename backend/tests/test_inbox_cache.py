@@ -452,3 +452,27 @@ def test_a_tasks_input_names_who_asked_and_settled_unscored_items_sit_below_scor
     by_req = {i["requirement_id"]: i for i in settled["items"] if i.get("requirement_id")}
     assert by_req[first]["score"] > by_req[second]["score"], "scored item stays ahead of unscored tail"
     assert by_req[second]["score"] <= 0.2001, "unscored tail drops from 0.50 to UNSCORED_SETTLED"
+
+
+def test_superseded_scoring_job_does_not_poison_failed_cache_and_notifies_bell(api, decide):
+    from backend import events
+
+    store = api.app.state.store
+    item = C.Wanted("ask:v:1", False, {"lane": "tasks", "title": "Weekly newsletter"})
+    key = C.key_of(BEN, "Hide newsletters.", item.item_ref, item.state)
+    with store.read() as c:
+        engine = C.engine_for(store, c, BEN)
+    before_gen = events.bell(store).generation
+
+    # check() rejects the key (simulating rules changed before Decide ran): job must cancel, not poison _failed.
+    found = C.rank(store, BEN, "Hide newsletters.", [item], engine, wait=10, check=lambda _keys: set())
+    assert C.idle(10)
+    assert found.verdicts == {} and decide.calls == []
+    assert not C.CACHE.failed(key)
+    assert events.bell(store).generation > before_gen
+
+    # Reverting back to the original rules scores the item immediately instead of waiting NEGATIVE_SECONDS.
+    decide.hidden = {"Weekly newsletter"}
+    reverted = C.rank(store, BEN, "Hide newsletters.", [item], engine, wait=10)
+    assert C.idle(10)
+    assert item.item_ref in reverted.verdicts and len(decide.calls) == 1

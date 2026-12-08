@@ -602,3 +602,24 @@ def test_idle_record_health_skips_writes_inside_keepalive_and_writes_on_work_or_
     # 6. Once cleared, another idle tick inside HEALTH_KEEPALIVE skips again.
     scheduler._record_health(make_ctx(55), time.monotonic())
     assert tx_count == 5
+
+
+def test_next_due_skips_fall_dst_repeat_for_fixed_hour_crons_only():
+    from backend.scheduler import next_due
+
+    # America/New_York fall-back on 2027-11-07: 01:00 happens twice (-04:00 fold=0, then -05:00 fold=1).
+    first_ny = datetime(2027, 11, 7, 5, 0, tzinfo=timezone.utc)  # 01:00-04:00 EDT
+    after_daily_ny = next_due("0 1 * * *", first_ny, "America/New_York")
+    assert after_daily_ny.isoformat() == "2027-11-08T01:00:00-05:00"
+    assert after_daily_ny.fold == 0
+
+    # Hourly and wildcard-hour crons still fire during the repeated hour.
+    after_hourly_ny = next_due("0 * * * *", first_ny, "America/New_York")
+    assert after_hourly_ny.isoformat() == "2027-11-07T01:00:00-05:00"
+    assert after_hourly_ny.fold == 1
+
+    # Europe/London fall-back on 2027-10-31: 01:00 happens twice (+01:00 fold=0, then +00:00 fold=1).
+    first_uk = datetime(2027, 10, 31, 0, 0, tzinfo=timezone.utc)  # 01:00+01:00 BST
+    after_daily_uk = next_due("0 1 * * *", first_uk, "Europe/London")
+    assert after_daily_uk.isoformat() == "2027-11-01T01:00:00+00:00"
+    assert after_daily_uk.fold == 0

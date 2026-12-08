@@ -196,7 +196,8 @@ THREAD_TRIGGERS: list[Trigger] = [
             conversation="NEW.id",
             where="OLD.archived_at IS NOT NULL AND NEW.archived_at IS NULL",
         )
-        + _row("threads", "audience", "NEW.id", conversation="NEW.id", where=_changed("audience", "audience_group_id")),
+        + _row("threads", "audience", "NEW.id", conversation="NEW.id", where=_changed("audience", "audience_group_id"))
+        + _row("threads", "closed", "NEW.id", conversation="NEW.id", where=_changed("closed_at")),
     ),
     (
         "changes_thread_members_insert",

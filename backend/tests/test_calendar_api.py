@@ -593,3 +593,48 @@ def test_a_create_retried_after_a_lost_receipt_adopts_only_the_event_its_own_req
     monkeypatch.setattr(gcal_live, "own_event", busy)
     r = send("Review", "busy-read")
     assert r.status_code == 503 and r.json()["error"]["code"] == "gcal_unavailable", r.text
+
+
+def test_free_times_respect_absences_in_person_timezone(api):
+    # Los Angeles (UTC-8 in early March): absence on 2027-03-10 must block 09:00-17:30 LA on Mar 10,
+    # without eating into Mar 9 16:00-17:30 LA.
+    from backend.modules.channels.calendar import calendar_store as cal_store
+
+    assert (
+        api.put(
+            "/api/v2/calendar/settings",
+            json={"time_zone": "America/Los_Angeles", "work_starts": "09:00", "work_ends": "17:30"},
+            headers=headers("ana-test"),
+        ).status_code
+        == 200
+    )
+    with api.app.state.store.transaction() as c:
+        cal_store.add_absence(c, "ana", "2027-03-10", "2027-03-10", "Day off", "human:ana")
+    r = api.get(
+        "/api/v2/calendar/free?who=human:ana&minutes=30&within=4d&from=2027-03-08T08:00:00Z",
+        headers=headers("ana-test"),
+    )
+    assert r.status_code == 200, r.text
+    slots = r.json()["slots"]
+    # Mar 9 in LA is 17:00Z..Mar 10 01:30Z (full 8.5h day); Mar 10 in LA (Mar 10 17:00Z..Mar 11 01:30Z) has no slots.
+    assert {"start": "2027-03-09T17:00:00Z", "end": "2027-03-10T01:30:00Z"} in slots
+    assert all(not (s["start"] < "2027-03-11T08:00:00Z" and s["end"] > "2027-03-10T08:00:00Z") for s in slots)
+
+    # Sydney (UTC+11): morning hours of 2027-03-10 (starting 2027-03-09T22:00:00Z) must also be blocked.
+    assert (
+        api.put(
+            "/api/v2/calendar/settings",
+            json={"time_zone": "Australia/Sydney", "work_starts": "09:00", "work_ends": "17:30"},
+            headers=headers("ana-test"),
+        ).status_code
+        == 200
+    )
+    r_syd = api.get(
+        "/api/v2/calendar/free?who=human:ana&minutes=30&within=4d&from=2027-03-08T00:00:00Z",
+        headers=headers("ana-test"),
+    )
+    assert r_syd.status_code == 200, r_syd.text
+    # 2027-03-10 00:00..24:00 AEDT = 2027-03-09T13:00:00Z..2027-03-10T13:00:00Z.
+    assert all(
+        not (s["start"] < "2027-03-10T13:00:00Z" and s["end"] > "2027-03-09T13:00:00Z") for s in r_syd.json()["slots"]
+    )

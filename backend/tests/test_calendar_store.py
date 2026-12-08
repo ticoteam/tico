@@ -341,3 +341,200 @@ def test_all_day_events_and_absences_are_dates(cal):
         ]
         assert [a["title"] for a in CS.absences(c, ["ana", "ben"], "2026-11-21", "2026-11-28")] == ["Holiday"]
         assert CS.absences(c, ["ana"], "2026-11-22", "2026-11-28") == []
+
+
+def test_all_and_following_propagate_visibility_attendees_and_unoverridden_content_to_exceptions(cal):
+    store, calendar = cal
+    with store.transaction() as c:
+        made = CS.create_event(
+            c,
+            calendar["id"],
+            {
+                "title": "Comp review",
+                "notes": "salary list",
+                "start": "2027-11-08T09:30:00",
+                "end": "2027-11-08T10:00:00",
+                "time_zone": "America/Los_Angeles",
+                "repeat": "weekly on mon",
+                "attendees": ["human:ben", "human:cara"],
+            },
+            "human:ana",
+        )
+        # Ben declines 15 Nov, creating a live exception row copying the old series fields.
+        CS.set_response(c, made["event_id"], "human:ben", "declined", original_starts_at="2027-11-15T17:30:00Z")
+        # Ana makes the whole series private, removes Cara, and updates notes.
+        CS.update_event(
+            c,
+            made["event_id"],
+            {"visibility": "private", "attendees": ["human:ben"], "notes": "revised list"},
+            "human:ana",
+            scope="all",
+        )
+    with store.read() as c:
+        occs = CS.occurrences(c, [calendar["id"]], utc(2027, 11, 8), utc(2027, 11, 25))
+    by_start = {o["start"]: o for o in occs}
+    exc = by_start["2027-11-15T17:30:00Z"]
+    assert exc["visibility"] == "private"
+    assert exc["notes"] == "revised list"
+    assert [(a["id"], a["response"]) for a in exc["attendees"]] == [("ben", "declined")]
+
+    # Following scope also propagates visibility and attendee removal to future replied-to exceptions.
+    with store.transaction() as c:
+        CS.set_response(c, made["event_id"], "human:ben", "tentative", original_starts_at="2027-11-29T17:30:00Z")
+        CS.update_event(
+            c,
+            made["event_id"],
+            {"visibility": "default", "attendees": ["human:cara"]},
+            "human:ana",
+            original_starts_at="2027-11-22T17:30:00Z",
+            scope="following",
+        )
+    with store.read() as c:
+        later = {o["start"]: o for o in CS.occurrences(c, [calendar["id"]], utc(2027, 11, 22), utc(2027, 12, 2))}[
+            "2027-11-29T17:30:00Z"
+        ]
+    assert later["visibility"] == "default"
+    assert [a["id"] for a in later["attendees"]] == ["cara"]
+
+
+def test_moving_weekly_series_across_weekdays_rotates_byday_and_refuses_ordinal_or_bymonthday(cal):
+    store, calendar = cal
+    # Scope "all": weekly Mon starting 2027-11-08; moving 15 Nov -> Tue 16 Nov shifts all to Tuesdays.
+    with store.transaction() as c:
+        s_all = CS.create_event(
+            c,
+            calendar["id"],
+            {
+                "title": "Weekly sync",
+                "start": "2027-11-08T09:30:00",
+                "end": "2027-11-08T10:00:00",
+                "time_zone": "America/Los_Angeles",
+                "repeat": "weekly on mon",
+            },
+            "human:ana",
+        )
+        CS.update_event(
+            c,
+            s_all["event_id"],
+            {"start": "2027-11-16T09:30:00"},
+            "human:ana",
+            original_starts_at="2027-11-15T17:30:00Z",
+            scope="all",
+        )
+    assert [s for s, _ in starts(store, calendar, utc(2027, 11, 1), utc(2027, 12, 2))] == [
+        "2027-11-09T17:30:00Z",
+        "2027-11-16T17:30:00Z",
+        "2027-11-23T17:30:00Z",
+        "2027-11-30T17:30:00Z",
+    ]
+
+    # Scope "following": 8 Nov stays Monday; 16, 23, 30 Nov are Tuesdays.
+    with store.transaction() as c:
+        CS.cancel_event(c, s_all["event_id"], "human:ana")
+        s_fol = CS.create_event(
+            c,
+            calendar["id"],
+            {
+                "title": "Weekly sync",
+                "start": "2027-11-08T09:30:00",
+                "end": "2027-11-08T10:00:00",
+                "time_zone": "America/Los_Angeles",
+                "repeat": "weekly on mon",
+            },
+            "human:ana",
+        )
+        CS.update_event(
+            c,
+            s_fol["event_id"],
+            {"start": "2027-11-16T09:30:00"},
+            "human:ana",
+            original_starts_at="2027-11-15T17:30:00Z",
+            scope="following",
+        )
+    assert [s for s, _ in starts(store, calendar, utc(2027, 11, 1), utc(2027, 12, 2))] == [
+        "2027-11-08T17:30:00Z",
+        "2027-11-16T17:30:00Z",
+        "2027-11-23T17:30:00Z",
+        "2027-11-30T17:30:00Z",
+    ]
+
+    # Ordinal BYDAY and BYMONTHDAY refuse moving across dates without a new repeat rule.
+    with store.transaction() as c:
+        ordinal = CS.create_event(
+            c,
+            calendar["id"],
+            {
+                "title": "Board",
+                "start": "2027-11-08T09:30:00",
+                "end": "2027-11-08T10:00:00",
+                "time_zone": "America/Los_Angeles",
+                "repeat": "monthly on the 2nd mon",
+            },
+            "human:ana",
+        )
+        with pytest.raises(Problem) as err_ord:
+            CS.update_event(c, ordinal["event_id"], {"start": "2027-11-09T09:30:00"}, "human:ana", scope="all")
+        assert err_ord.value.status == 422
+
+        bymd = CS.create_event(
+            c,
+            calendar["id"],
+            {
+                "title": "Close books",
+                "start": "2027-11-15T09:30:00",
+                "end": "2027-11-15T10:00:00",
+                "time_zone": "America/Los_Angeles",
+                "repeat": "monthly on day 15",
+            },
+            "human:ana",
+        )
+        with pytest.raises(Problem) as err_md:
+            CS.update_event(c, bymd["event_id"], {"start": "2027-11-16T09:30:00"}, "human:ana", scope="all")
+        assert err_md.value.status == 422
+
+
+def test_cancelled_date_stays_cancelled_when_series_time_changes(cal):
+    store, calendar = cal
+    with store.transaction() as c:
+        made = CS.create_event(
+            c,
+            calendar["id"],
+            {
+                "title": "Weekly",
+                "start": "2027-11-08T09:30:00",
+                "end": "2027-11-08T10:00:00",
+                "time_zone": "America/Los_Angeles",
+                "repeat": "weekly on mon",
+            },
+            "human:ana",
+        )
+        CS.cancel_event(c, made["event_id"], "human:ana", original_starts_at="2027-11-22T17:30:00Z", scope="this")
+        CS.update_event(
+            c,
+            made["event_id"],
+            {"start": "2027-11-08T10:00:00"},
+            "human:ana",
+            original_starts_at="2027-11-08T17:30:00Z",
+            scope="all",
+        )
+    assert [s for s, _ in starts(store, calendar, utc(2027, 11, 1), utc(2027, 12, 2))] == [
+        "2027-11-08T18:00:00Z",
+        "2027-11-15T18:00:00Z",
+        "2027-11-29T18:00:00Z",
+    ]
+
+    # Moving future occurrences with scope "following" also preserves cancelled future dates.
+    with store.transaction() as c:
+        CS.update_event(
+            c,
+            made["event_id"],
+            {"start": "2027-11-15T11:00:00"},
+            "human:ana",
+            original_starts_at="2027-11-15T18:00:00Z",
+            scope="following",
+        )
+    assert [s for s, _ in starts(store, calendar, utc(2027, 11, 1), utc(2027, 12, 2))] == [
+        "2027-11-08T18:00:00Z",
+        "2027-11-15T19:00:00Z",
+        "2027-11-29T19:00:00Z",
+    ]

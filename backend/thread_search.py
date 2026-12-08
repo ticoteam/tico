@@ -190,7 +190,17 @@ def _search(c, match, thread_sql, message_sql, readable, args, limit, before):
         f"WHERE message_search MATCH ? AND ({thread_sql}) AND ({message_sql}) AND k.id<? "
         "ORDER BY k.id DESC LIMIT ?"
     )
-    below = int(before) if before else 1 << 62
+    if before in (None, ""):
+        below = 1 << 62
+    else:
+        from .store import Problem
+
+        try:
+            below = int(str(before).strip())
+        except ValueError:
+            raise Problem("cursor", "Invalid cursor", 422) from None
+        if below < 0 or below > (1 << 63) - 1:
+            raise Problem("cursor", "Invalid cursor", 422)
     page, scanned, more, last_key = [], 0, False, None
     while scanned < SCAN_MAX and not more:
         rows = c.execute(sql, (match, *args, below, SCAN_BATCH)).fetchall()

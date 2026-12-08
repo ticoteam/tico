@@ -115,7 +115,13 @@ def changed(c, after, visible_sql):
                 if len(was) == CAP:  # past CAP the answer is a full read whatever the rest says
                     return None
                 was[subject] = []
-            if ref and not was[subject]:
+            if (
+                ref
+                and not was[subject]
+                and kind in ("update", "delete")
+                and isinstance(ref, str)
+                and ref.startswith("[")
+            ):
                 was[subject].append(ref)
     return was, f"{newest}.{tag}"
 
