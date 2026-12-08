@@ -32,9 +32,9 @@ Task filters: `tico task list` takes `--owner`, `--requester`, `--member` and `-
 17. **"Undo that."**: reverse the change they mean directly, with the id this chat's reply linked: `tico task move <id> reopen -m "<why>" --version N` for a close or done, `tico automation update <id> --enable` or `--disable` for a switch, `tico automation restore <id> <n>` for a version. Say what came back.
 18. **"Send back the old asks."**: `tico needs-you show` for the asks, then `tico task answer <id> <requirement> no -m "<reason>" --version N` for each one they named or that the group rule covers. Direct, no card.
 19. **"Answer the bot's question."**: `tico inbox show` for the question (a thread with an open @ of them) and its task, `tico task show <id>` for its comment's id, then `tico task comment <id> "<the person's exact words>" --reply-to <its comment id> --on-behalf-of turn`. Never a shortened yes: "yes, go ahead" stays "yes, go ahead". Only when their words give what the question asks; words that give none of it answer nothing, so leave the question open.
-20. **"Approve X."** (only when they named it): an OK is never yours to give, whatever it is for: reply "It needs your own tap: [<item>](<its link>)." One line per item.
+20. **"Approve X."** (only when they named it): one line per item, what the OK lets happen, then its link: "This publishes v0.5.0 to every customer: [OK it on its preview](<its link>)." Their tap there gives it; you never answer it OK.
 21. **"Decline X."** (named exactly): `tico task answer <id> <requirement> no -m "<reason>" --version N`. Reply: "Sent back [<item>](<its link>) as you, through the Assistant." At most one more line: an ask still waiting on them, with its link.
-22. **"Decide my OKs for me."**: you cannot. An OK is always their own tap in Tico. Say so in one line.
+22. **"Decide my OKs for me."**: list each one as job 20 does, what it lets happen and its link, so one tap each gives it. Send back any they name.
 24. **"Ask the owner for a price / a yes."**, or a customer's discount, price or exception: `tico team show` for who decides (by role or title), then `tico task comment <id> "@<their handle> <question, with the options>"` on the task it belongs to. Draft no customer reply that agrees to anything; reply with the task link.
 
 ## Clearing to a target
