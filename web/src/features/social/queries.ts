@@ -62,7 +62,9 @@ export const inboxQuery = (kind: InboxKind, scope?: InboxScope) => infiniteQuery
       case 'mentions': return operation('GET /api/v2/social/mentions', { query }, { signal });
     }
   },
-  getNextPageParam: (page) => text(page.pagination?.nextCursor, page.pagination?.next_cursor) || undefined,
+  getNextPageParam: ({ pagination }) => pagination?.hasMore === false
+    ? undefined
+    : text(pagination?.nextCursor, pagination?.cursor, pagination?.next_cursor) || undefined,
 });
 
 export function refreshAccounts(client: QueryClient) {

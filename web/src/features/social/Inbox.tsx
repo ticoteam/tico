@@ -7,9 +7,9 @@ import { Pill } from '@/kit/Pill';
 import { Row } from '@/kit/Row';
 import { Segmented } from '@/kit/Segmented';
 import { Section } from '@/pagekinds';
-import { DeliveryFeedback, OutsideLink, ReadBody, useSocialSend } from './parts';
+import { DeliveryFeedback, ReadBody, useSocialSend } from './parts';
 import { inboxQuery, type InboxKind } from './queries';
-import { dateLabel, deliveryProblem, displayState, obj, platformName, text } from './values';
+import { dateLabel, deliveryProblem, displayState, httpUrl, obj, platformName, rows, text } from './values';
 
 const KINDS = [
   { value: 'comments', label: 'Comments' },
@@ -62,11 +62,19 @@ function itemText(item: Record<string, unknown>) {
     item.lastMessage, item.last_message, last.text, last.content, obj(item.post).content);
 }
 
+function InboxTime({ item }: { item: Record<string, unknown> }) {
+  const date = text(item.createdAt, item.createdTime, item.created_at, item.created, item.lastMessageAt, item.timestamp,
+    item.publishedAt, item.updatedTime);
+  const label = dateLabel(date);
+  return label ? <time dateTime={date}>{label}</time> : null;
+}
+
 function InboxRow({ item, fallback, children }: { item: Record<string, unknown>; fallback: string; children?: React.ReactNode }) {
   const body = itemText(item);
   const author = byline(item) || fallback;
   const platform = text(item.platform);
-  const date = text(item.createdAt, item.created_at, item.lastMessageAt, item.timestamp, item.publishedAt);
+  const url = [item.reviewUrl, item.url, item.permalink, item.postUrl].map(httpUrl).find(Boolean);
+  const replies = [...rows(item.replies), obj(item.reply)].filter((reply) => itemText(reply));
   return <div className="social-inbox-item">
     <Row className="social-row" title={author}>
       <div className="social-grow">
@@ -74,12 +82,21 @@ function InboxRow({ item, fallback, children }: { item: Record<string, unknown>;
         <div className="social-meta">
           {platform && <Pill>{platformName(platform)}</Pill>}
           {typeof item.rating === 'number' && <span>{item.rating} / 5</span>}
-          {date && <time dateTime={date}>{dateLabel(date)}</time>}
-          <OutsideLink url={item.url ?? item.permalink ?? item.postUrl}>{item.url || item.permalink || item.postUrl ? 'Open on platform' : null}</OutsideLink>
+          <InboxTime item={item} />
+          {url && <a href={url} target="_blank" rel="noreferrer">{item.reviewUrl === url ? 'Open review' : 'Open on platform'}</a>}
+          {item.hasReply === true && !replies.length && <Pill>Replied</Pill>}
         </div>
         {body && <p>{body}</p>}
       </div>
     </Row>
+    {replies.length > 0 && <div className="social-thread" role="group" aria-label="Existing replies">
+      {replies.map((reply, index) => (
+        <div key={`${text(reply.id, reply.commentId)}:${index}`}>
+          <div className="social-meta"><strong>{byline(reply) || 'Reply'}</strong><InboxTime item={reply} /></div>
+          <p>{itemText(reply)}</p>
+        </div>
+      ))}
+    </div>}
     {children}
   </div>;
 }

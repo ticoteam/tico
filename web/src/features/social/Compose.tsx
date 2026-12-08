@@ -38,9 +38,9 @@ export function Compose() {
   });
   const supportsThread = platforms.some((target) => target.platform === 'twitter');
   const twitterOnly = platforms.every(({ platform }) => platform === 'twitter');
-  const threadItems = supportsThread ? thread.filter((tweet) => tweet.content.trim()).map((tweet) => ({ content: tweet.content })) : [];
+  const threadReplies = supportsThread ? thread.filter((tweet) => tweet.content.trim()).map(({ content }) => ({ content })) : [];
   const media = httpsUrl(mediaUrl.trim());
-  const hasPost = content.trim() || attachments.length || (twitterOnly && threadItems.length);
+  const hasPost = content.trim() || attachments.length || (twitterOnly && threadReplies.length);
   const ready = platforms.length > 0 && hasPost && (timing === 'now' || futureDate(scheduled)) && !upload.isPending;
 
   function submit(event: FormEvent) {
@@ -48,12 +48,17 @@ export function Compose() {
     const first = platforms[0];
     if (!ready || !first || send.isPending) return;
     const time = timing === 'now' ? { publish_now: true } : { scheduled_for: new Date(scheduled).toISOString(), timezone: timezone() };
+    const mediaItems = attachments.map(({ type, url }) => ({ type, url }));
+    // Zernio publishes the root of an X thread from threadItems, along with any media on that item.
+    const threadItems = threadReplies.length && (content.trim() || mediaItems.length)
+      ? [{ content, ...(mediaItems.length ? { mediaItems } : {}) }, ...threadReplies]
+      : threadReplies;
     send.mutate({
       operation: 'post',
       destination: `${first.platform}:${first.account_id}`,
       payload: {
         content, platforms, ...time,
-        ...(attachments.length ? { media_items: attachments.map(({ type, url }) => ({ type, url })) } : {}),
+        ...(mediaItems.length ? { media_items: mediaItems } : {}),
         ...(threadItems.length ? { platform_specific_data: twitterOnly ? { threadItems } : { twitter: { threadItems } } } : {}),
       },
     }, { onSuccess: ({ action }) => {

@@ -28,15 +28,17 @@ export function text(...values: unknown[]): string {
   return values.find((value): value is string => typeof value === 'string' && value.trim().length > 0) ?? '';
 }
 
-export function httpsUrl(value: unknown): string | undefined {
-  if (typeof value !== 'string' || !/^https:\/\//i.test(value) || /\s|\\/.test(value)) return;
+export function httpUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !/^https?:\/\//i.test(value) || /\s|\\/.test(value)) return;
   try {
     const url = new URL(value);
-    if (url.protocol === 'https:' && !url.username && !url.password) return value;
+    if (!url.username && !url.password) return value;
   } catch {
     return;
   }
 }
+
+export const httpsUrl = (value: unknown) => typeof value === 'string' && /^https:\/\//i.test(value) ? httpUrl(value) : undefined;
 
 export const timezone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 

@@ -24,7 +24,10 @@ const TABS = [
   { value: 'analytics', label: 'Analytics & Schedule' },
 ] as const;
 type Tab = typeof TABS[number]['value'];
-const CALLBACK = ['connected', 'username', 'error', 'platform'] as const;
+const CALLBACK = [
+  'connected', 'error', 'platform', 'username', 'profileId', 'accountId', 'request_id', 'stage',
+  'missing_permissions', 'accountNotice', 'billingNotice', 'connect_token',
+] as const;
 
 function callback(search: string) {
   const params = new URLSearchParams(search);

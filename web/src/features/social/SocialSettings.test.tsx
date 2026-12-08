@@ -25,7 +25,11 @@ const QUEUE = {
   profile_id: 'profile-1', next_slots: [],
   schedule: { name: 'Public posts', timezone: 'Etc/UTC', active: true, slots: [{ dayOfWeek: 1, time: '09:30' }] },
 };
-const PAGE = (items: object[]) => ({ items, pagination: null, profile_id: 'profile-1' });
+const PAGE = (items: object[], pagination: Record<string, unknown> | null = null) => ({ items, pagination, profile_id: 'profile-1' });
+const COMMENT_DATE = '2026-09-20T09:00:00Z';
+const REVIEW_DATE = '2026-09-21T10:00:00Z';
+const MESSAGE_DATE = '2026-09-22T11:00:00Z';
+const POST_MEDIA = { type: 'image', url: 'https://public.example.test/media' };
 
 type Call = { path: string; method: string; body: unknown; key: string | null };
 
@@ -44,11 +48,19 @@ function setup(options: { url?: string; who?: 'admin' | 'member'; cached?: boole
     ] }],
     ['outbound-actions', { items: [], next_cursor: null }],
     ['social/queue/slots', QUEUE],
-    ['social/comments', PAGE([{ id: 'post-1', accountId: 'acct-1', platform: 'twitter', content: 'The reading lamp is here' }])],
-    ['social/comments/post-1', PAGE([{ id: 'comment-1', author: { name: 'Jo' }, text: 'Is it dimmable?' }])],
-    ['social/reviews', PAGE([{ id: 'review-1', accountId: 'acct-1', platform: 'googlebusiness', rating: 5, text: 'Fast delivery' }])],
+    ['social/comments', PAGE([{ id: 'post-1', accountId: 'acct-1', platform: 'twitter', content: 'The reading lamp is here' }], { cursor: 'next+page', hasMore: true })],
+    ['social/comments?cursor=next%2Bpage', PAGE([{ id: 'post-2', accountId: 'acct-1', platform: 'twitter', content: 'Our next collection' }], { cursor: 'next+page', hasMore: false })],
+    ['social/comments/post-1', PAGE([{
+      id: 'comment-1', author: { name: 'Jo' }, text: 'Is it dimmable?', createdTime: COMMENT_DATE,
+      replies: [{ id: 'reply-1', text: 'There is a switch on the cord', author: { name: 'Acme Lights' } }],
+    }])],
+    ['social/reviews', PAGE([
+      { id: 'review-1', accountId: 'acct-1', platform: 'googlebusiness', rating: 5, text: 'Fast delivery', created: REVIEW_DATE,
+        reviewUrl: 'http://reviews.example.test/review-1', reply: { id: 'reply-2', text: 'Thanks for the review' } },
+      { id: 'review-2', accountId: 'acct-1', platform: 'googlebusiness', text: 'Well packed', reviewUrl: 'javascript:alert(1)' },
+    ])],
     ['social/conversations', PAGE([{ id: 'dm-1', accountId: 'acct-1', platform: 'twitter', participantName: 'Jo', lastMessage: 'Can you ship it?' }])],
-    ['social/conversations/dm-1/messages', PAGE([{ id: 'message-1', text: 'Can you ship it to Canada?' }])],
+    ['social/conversations/dm-1/messages', PAGE([{ id: 'message-1', text: 'Can you ship it to Canada?', updatedTime: MESSAGE_DATE }])],
     ['social/mentions', PAGE([{ id: 'mention-1', accountId: 'acct-1', platform: 'twitter', text: 'Love the lamp from Acme' }])],
     ['social/analytics', { posts: [{ postId: 'post-1', platform: 'twitter', content: 'A new reading lamp', metrics: { impressions: 950, likes: 40, comments: 5, shares: 6 } }] }],
   ]);
@@ -58,7 +70,7 @@ function setup(options: { url?: string; who?: 'admin' | 'member'; cached?: boole
     const method = init?.method ?? 'GET';
     const data: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body;
     calls.push({ path: rawPath, method, body: data, key: new Headers(init?.headers).get('Idempotency-Key') });
-    let result: unknown = fixtures.get(name) ?? {};
+    let result: unknown = fixtures.get(rawPath.slice(path.length)) ?? fixtures.get(name) ?? {};
     if (name === 'social/accounts') result = { accounts, profile_id: 'profile-1' };
     if (method === 'DELETE' && name === 'social/accounts/acct-1') {
       accounts = [];
@@ -123,7 +135,12 @@ describe('Social in Settings', () => {
   });
 
   it('refreshes both cached reads after OAuth and removes only its query parameters', async () => {
-    const { router, calls } = setup({ url: '/settings/social?connected=linkedin&username=acmelights&keep=yes#panel', cached: true });
+    const params = new URLSearchParams({
+      connected: 'linkedin', error: '', platform: 'linkedin', username: 'acmelights', profileId: 'profile-1',
+      accountId: 'acct-1', request_id: 'request-1', stage: 'complete', missing_permissions: '[]',
+      accountNotice: 'example', billingNotice: 'example', connect_token: 'example-token', keep: 'yes',
+    });
+    const { router, calls } = setup({ url: `/settings/social?${params.toString()}#panel`, cached: true });
     expect(await screen.findByText('LinkedIn connected · @acmelights')).toBeTruthy();
     await waitFor(() => {
       expect(calls.filter(({ path }) => path === '/api/v2/social/status')).toHaveLength(1);
@@ -133,7 +150,7 @@ describe('Social in Settings', () => {
   });
 
   it('shows the Gateway setup link while an OAuth refusal is displayed', async () => {
-    const { router } = setup({ url: '/settings/social?error=access_denied&platform=linkedin', disconnected: true });
+    const { router } = setup({ url: '/settings/social?error=access_denied&platform=linkedin&request_id=request-1&stage=authorize&connect_token=example-token', disconnected: true });
     expect((await screen.findByRole('alert')).textContent).toContain('LinkedIn connection failed');
     expect((await screen.findByRole('link', { name: 'Open Providers' })).getAttribute('href')).toBe('/settings/providers');
     expect(router.history.location.search).toBe('');
@@ -152,17 +169,28 @@ describe('Social in Settings', () => {
     await waitFor(() => expect(select.textContent).toContain('Never'));
   });
 
-  it.each(['single', 'thread', 'scheduled'] as const)('queues a %s post through the outbound gate', async (mode) => {
+  it.each(['single', 'thread', 'thread with media', 'scheduled'] as const)('queues a %s post through the outbound gate', async (mode) => {
     const { write } = setup();
     const compose = await screen.findByRole('region', { name: 'Compose post' });
     const form = within(compose);
     fireEvent.click(await form.findByRole('checkbox', { name: /acmelights/i }));
     fireEvent.change(form.getByRole('textbox', { name: 'Post content' }), { target: { value: 'A brighter desk' } });
     const expected: Record<string, unknown> = { content: 'A brighter desk', platforms: [{ platform: 'twitter', account_id: 'acct-1' }] };
-    if (mode === 'thread') {
+    if (mode === 'thread' || mode === 'thread with media') {
       fireEvent.click(form.getByRole('button', { name: 'Add tweet to thread' }));
       fireEvent.change(form.getByRole('textbox', { name: 'Tweet 2' }), { target: { value: 'It comes in two finishes' } });
-      expected.platform_specific_data = { threadItems: [{ content: 'It comes in two finishes' }] };
+      fireEvent.click(form.getByRole('button', { name: 'Add tweet to thread' }));
+      fireEvent.change(form.getByRole('textbox', { name: 'Tweet 3' }), { target: { value: 'Both ship next week' } });
+      if (mode === 'thread with media') {
+        fireEvent.change(form.getByRole('textbox', { name: 'Media URL' }), { target: { value: POST_MEDIA.url } });
+        fireEvent.click(form.getByRole('button', { name: 'Add URL' }));
+        expected.media_items = [POST_MEDIA];
+      }
+      expected.platform_specific_data = { threadItems: [
+        { content: 'A brighter desk', ...(mode === 'thread with media' ? { mediaItems: [POST_MEDIA] } : {}) },
+        { content: 'It comes in two finishes' },
+        { content: 'Both ship next week' },
+      ] };
     }
     if (mode === 'scheduled') {
       fireEvent.click(form.getByRole('button', { name: 'Schedule' }));
@@ -206,6 +234,8 @@ describe('Social in Settings', () => {
     const posts = await screen.findByText('The reading lamp is here');
     fireEvent.click(screen.getByRole('button', { name: 'View comments' }));
     const comment = await screen.findByText('Is it dimmable?');
+    expect(comment.closest('.social-inbox-item')?.querySelector('time')?.dateTime).toBe(COMMENT_DATE);
+    expect(screen.getByText('There is a switch on the cord')).toBeTruthy();
     const replies = within(comment.closest('.social-inbox-item') as HTMLElement);
     fireEvent.click(replies.getByRole('button', { name: 'Reply' }));
     fireEvent.change(replies.getByRole('textbox', { name: 'Write a reply' }), { target: { value: 'Yes' } });
@@ -215,10 +245,16 @@ describe('Social in Settings', () => {
     }));
     expect(posts).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Reviews' }));
-    expect(await screen.findByText('Fast delivery')).toBeTruthy();
+    const review = await screen.findByText('Fast delivery');
+    expect(review.closest('.social-inbox-item')?.querySelector('time')?.dateTime).toBe(REVIEW_DATE);
+    expect(screen.getByText('Thanks for the review')).toBeTruthy();
+    expect(screen.getAllByRole('link', { name: 'Open review' }).map((link) => link.getAttribute('href'))).toEqual(['http://reviews.example.test/review-1']);
+    const unsafeReview = screen.getByText('Well packed');
+    expect(unsafeReview.closest('.social-inbox-item')?.querySelector('a')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'DMs' }));
     fireEvent.click(await screen.findByRole('button', { name: 'View messages' }));
-    expect(await screen.findByText('Can you ship it to Canada?')).toBeTruthy();
+    const message = await screen.findByText('Can you ship it to Canada?');
+    expect(message.closest('.social-inbox-item')?.querySelector('time')?.dateTime).toBe(MESSAGE_DATE);
     fireEvent.click(screen.getByRole('button', { name: 'Mentions' }));
     expect(await screen.findByText('Love the lamp from Acme')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Analytics & Schedule' }));
@@ -230,5 +266,16 @@ describe('Social in Settings', () => {
     await waitFor(() => expect(write('social/queue/slots', 'PUT')).toMatchObject({
       body: { name: 'Public posts', timezone: 'Etc/UTC', active: true, slots: [{ day_of_week: 1, time: '10:00' }] },
     }));
+  });
+
+  it('loads another comments page with pagination.cursor and stops at the last page', async () => {
+    const { calls } = setup();
+    fireEvent.click(await screen.findByRole('button', { name: 'Inbox & Reviews' }));
+    await screen.findByText('The reading lamp is here');
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more' }));
+    expect(await screen.findByText('Our next collection')).toBeTruthy();
+    expect(screen.getByText('The reading lamp is here')).toBeTruthy();
+    expect(calls.some(({ path }) => path === '/api/v2/social/comments?cursor=next%2Bpage')).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull();
   });
 });
