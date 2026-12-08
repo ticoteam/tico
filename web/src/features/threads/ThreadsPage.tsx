@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Conversation, useDoneLines } from '@/conversation';
 import { callCard } from '@/features/calls/exports';
-import { approvalCard, ChatApprovals, useApprovalCards } from '@/features/task/exports';
+import { approvalCard, useApprovalCards } from '@/features/task/exports';
 import { AgentBox } from './AgentBox';
 import { agentOf, dmAgentOf, outsideOf, readOnlyOf, tasksAgentOf, teamOf } from './model';
 import { useMe, useTitle } from './people';
@@ -36,7 +36,7 @@ function ThreadConversation({ id }: { id: string }) {
   const approvals = useApprovalCards({ agent: agentOf(data, me) }, `thread:${id}`);
   const done = useDoneLines(tasksAgentOf(data, me));
   const team = data && teamOf(data);
-  // its OKs are cards only in the viewer's 1:1 chat with an agent
+  // 1:1 chat with an agent
   const agent = dmAgentOf(data, me);
   if (team) return <TeamThread who={team} />;
   const outside = outsideOf(data);
@@ -53,11 +53,9 @@ function ThreadConversation({ id }: { id: string }) {
       // a 1:1 chat with an agent: every message reaches it, so the box has no @ list
       mentions={!agent}
       foot={
-        <>
-          {/* the viewer's 1:1 chat with an agent only, once the thread is read */}
-          {data && agent && <ChatApprovals agent={agent} chat={`thread:${id}`} canPost={!outside && data.me?.can_post !== false} />}
-          {outside?.handler && <AgentBox agent={outside.handler} from={{ page: 'thread', label: 'Thread', item: { kind: 'thread', id } }} draftId={`agent:/threads/${id}`} />}
-        </>
+        outside?.handler ? (
+          <AgentBox agent={outside.handler} from={{ page: 'thread', label: 'Thread', item: { kind: 'thread', id } }} draftId={`agent:/threads/${id}`} />
+        ) : undefined
       }
     />
   );

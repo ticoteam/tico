@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { directoryQuery, queryClient, type Actor } from '@/data';
@@ -8,9 +8,29 @@ import { NO_SIDEBAR_SKILL, TeammateChat } from './TeammateChat';
 vi.mock('@/conversation', async () => ({
   timelineQuery: (await import('@/conversation/queries')).timelineQuery,
   useDoneLines: () => [],
-  Conversation: ({ id, mentionOnly, mentions, starters, foot }: { id: string; mentionOnly?: readonly string[]; mentions?: boolean; starters?: readonly string[]; foot?: ReactNode }) => (
+  Conversation: ({
+    id,
+    mentionOnly,
+    mentions,
+    starters,
+    extra,
+    foot,
+  }: {
+    id: string;
+    mentionOnly?: readonly string[];
+    mentions?: boolean;
+    starters?: readonly string[];
+    extra?: readonly { id: string }[];
+    foot?: ReactNode;
+  }) => (
     <>
-      <div data-testid="conversation" data-mention-only={mentionOnly?.join(' ')} data-mentions={String(mentions ?? true)} data-starters={starters?.join('|')}>
+      <div
+        data-testid="conversation"
+        data-mention-only={mentionOnly?.join(' ')}
+        data-mentions={String(mentions ?? true)}
+        data-starters={starters?.join('|')}
+        data-extra={extra?.map((m) => m.id).join('|')}
+      >
         {id}
       </div>
       {foot}
@@ -28,7 +48,6 @@ let asked: string[] = [];
 let timeline: unknown[] = [];
 let needs: unknown[] = [];
 let tasks: Record<string, unknown> = {};
-let mailPreview: Record<string, unknown> = {};
 let answerMe: () => void = () => {};
 
 beforeEach(() => {
@@ -38,7 +57,6 @@ beforeEach(() => {
   timeline = [];
   needs = [];
   tasks = {};
-  mailPreview = {};
   queryClient.setQueryData(directoryQuery.queryKey, { actors: [pat, ana], byId: { 'human:p1': pat, p1: pat, 'bot:0190-ana': ana, ana } });
   // /me answers only when the test says so, as on a slow first load.
   const me = new Promise<void>((r) => (answerMe = r));
@@ -55,10 +73,6 @@ beforeEach(() => {
     for (const [id, task] of Object.entries(tasks)) {
       if (u.includes(`/api/v2/tasks/${id}`)) return Response.json({ task });
     }
-    if (u.includes('/api/v2/oks/r1')) {
-      return Response.json({ requirement_id: 'r1', subject: 'email_send:s1', content: {}, shown_hash: 'h-grant', standing: 'waiting', task_id: 't1' });
-    }
-    if (u.includes('/api/v2/email/sends/s1')) return Response.json(mailPreview);
     return Response.json({});
   });
 });
@@ -142,7 +156,7 @@ describe('TeammateChat', () => {
     expect(new Set(skipping)).toEqual(NO_SIDEBAR_SKILL);
   });
 
-  it('pins waiting email approvals in the chat foot without fetching /email/sends/ until Review & send is clicked', async () => {
+  it('shows waiting approvals inline in the chat stream without pinning a dock over the composer', async () => {
     needs = [
       {
         kind: 'ask',
@@ -169,27 +183,13 @@ describe('TeammateChat', () => {
         email_send: { id: 's1', state: 'waiting_approval' },
       },
     };
-    mailPreview = {
-      send: { id: 's1', subject: 'Welcome note', mailbox: 'legal@acme.example', task_id: 't1', state: 'waiting_approval', recipients: ['Dana Price <dana.price@acme.example>'], attachments: [] },
-      to: ['Dana Price <dana.price@acme.example>'],
-      cc: [],
-      bcc: [],
-      body: 'Hello Dana, welcome aboard.',
-      bodies: [],
-      preview_complete: true,
-      shown_hash: 'h-welcome',
-    };
     show('ana');
     await act(async () => {
       answerMe();
     });
-    const dock = await screen.findByRole('region', { name: 'Waiting approval' });
-    expect(within(dock).getByText('Send email to Dana Price')).toBeTruthy();
+    const chat = await screen.findByTestId('conversation');
+    await waitFor(() => expect(chat.getAttribute('data-extra')).toBe('approval:t1:r1'));
+    expect(screen.queryByRole('region', { name: 'Waiting approval' })).toBeNull();
     expect(asked.filter((u) => u.includes('/email/sends/'))).toEqual([]);
-
-    fireEvent.click(within(dock).getByRole('button', { name: 'Review & send' }));
-    const preview = await screen.findByRole('region', { name: 'Email approval preview' });
-    expect(await within(preview).findByText('Hello Dana, welcome aboard.')).toBeTruthy();
-    expect(asked.some((u) => u.includes('/email/sends/s1'))).toBe(true);
   });
 });
