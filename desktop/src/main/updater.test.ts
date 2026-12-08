@@ -717,5 +717,58 @@ describe('the updater', () => {
     await flush();
     await flush();
     expect(updater.state).toEqual({ state: 'ready', version: '0.5.0' });
+
+    // On Linux/Windows, starting a replacement download wipes the single pending-update slot: if it fails,
+    // state moves to 'error' instead of falsely claiming the wiped 0.5.0 is still ready.
+    const next = updater.check();
+    await flush();
+    mocks.autoUpdater.emit('update-available', { version: '0.6.0' });
+    expect(updater.state).toEqual({ state: 'downloading', version: '0.6.0' });
+    mocks.autoUpdater.emit('error', new Error('download dropped'));
+    mocks.finishCheck();
+    await next;
+    expect(updater.state).toEqual({ state: 'error' });
+  });
+
+  it('drains queued post-sign-in rechecks after download error or Squirrel handoff and catches nativeUpdater.checkForUpdates throws', async () => {
+    let release = '0.5.0';
+    const fetchPartition: PartitionFetch = async () => jsonResponse({ service: 'tico', release });
+    const fetchGithub: GithubFetch = async () => textResponse('', 404);
+    const updater = started(false, vi.fn(), {
+      installedVersion: '0.2.0',
+      companies: () => [{ url: 'https://acme.example', partition: 'persist:company-a' }],
+      fetchPartition,
+      fetchGithub,
+      platform: 'darwin',
+    });
+    await flush();
+
+    // Sign-in arrives while downloading, then download fails -> queued recheck drains immediately.
+    mocks.autoUpdater.emit('update-available', { version: '0.5.0' });
+    mocks.finishCheck();
+    await flush();
+    release = '0.6.0';
+    updater.recheckAfterSignIn();
+    mocks.autoUpdater.emit('error', new Error('transient failure'));
+    await flush();
+    expect(mocks.autoUpdater.checkForUpdates).toHaveBeenCalledTimes(2);
+    expect(mocks.autoUpdater.setFeedURL).toHaveBeenLastCalledWith({
+      provider: 'generic',
+      url: 'https://github.com/ticoteam/tico/releases/download/v0.6.0/',
+    });
+
+    // If nativeUpdater.checkForUpdates() throws synchronously during post-sign-in handoff, updater recovers cleanly.
+    mocks.autoUpdater.emit('update-available', { version: '0.6.0' });
+    updater.recheckAfterSignIn();
+    mocks.finishCheck();
+    await flush();
+    mocks.nativeUpdater.checkForUpdates.mockImplementationOnce(() => {
+      throw new Error('Cannot update while running on a read-only volume');
+    });
+    mocks.autoUpdater.emit('update-downloaded', { version: '0.6.0' });
+    await flush();
+    await flush();
+    expect(updater.state).toEqual({ state: 'error' });
+    expect(updater.lastError).toContain('read-only volume');
   });
 });

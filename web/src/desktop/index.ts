@@ -235,6 +235,8 @@ let callWin: CallWindowNow = { id: null, open: false };
 const callWinListeners = new Set<() => void>();
 let returnTo: ((id: string) => void) | null = null;
 let offState: (() => void) | null = null;
+let openSeq = 0;
+let closedDuringOpen = false;
 
 function setCallWin(next: CallWindowNow) {
   callWin = next;
@@ -252,7 +254,11 @@ export function watchCallWindow(onReturn: (id: string) => void): () => void {
   offState = w.onState((st) => {
     sawEvent = true;
     const id = callWin.id;
-    if (st === 'open') return setCallWin({ id, open: true });
+    if (st === 'open') {
+      closedDuringOpen = false;
+      return setCallWin({ id, open: true });
+    }
+    closedDuringOpen = true;
     setCallWin({ id: null, open: false });
     if (st === 'return' && id) returnTo?.(id);
   });
@@ -275,6 +281,8 @@ export function watchCallWindow(onReturn: (id: string) => void): () => void {
 export async function openCallWindow(id: string): Promise<void> {
   const w = desktop()?.callWindow;
   if (!w) throw new Error('only the desktop app opens a call in its own window');
+  const seq = ++openSeq;
+  closedDuringOpen = false;
   const before = callWin;
   callWin = { id, open: callWin.open };
   try {
@@ -283,12 +291,13 @@ export async function openCallWindow(id: string): Promise<void> {
     // The app may have ended the old window before this open failed: ask it which call is out. An older app
     // without that answer leaves what was shown.
     const out = await w.current?.().catch(() => undefined);
-    setCallWin(out === undefined ? before : out ? { id: out, open: true } : { id: null, open: false });
+    if (seq === openSeq) {
+      setCallWin(out === undefined ? before : out ? { id: out, open: true } : { id: null, open: false });
+    }
     throw error;
   }
-  // What the main process sent while it opened (an older app replacing a window here says 'closed' first, which
-  // forgets the id) is settled now: this call is the one out.
-  setCallWin({ id, open: true });
+  // Only mark open if no newer open superseded this invoke and the window did not close/crash after opening.
+  if (seq === openSeq && !closedDuringOpen) setCallWin({ id, open: true });
 }
 
 /** The small window's own controls: keep it above other windows, or close it. */

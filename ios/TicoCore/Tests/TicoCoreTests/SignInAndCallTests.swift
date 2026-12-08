@@ -302,9 +302,11 @@ final class CallMachineTests: XCTestCase {
         for code in [nil, 0, 101, 201, 504, 505, 601] as [Int?] {
             XCTAssertTrue(CallEndReason.fromLiveKit(errorCode: code).ended == ("dropped", false), "\(String(describing: code))")
         }
-        for local in [CallEndReason.lost, .timeout, .left, .replaced, .identityMismatch, .callKitRefused] {
+        for local in [CallEndReason.lost, .timeout, .identityMismatch, .callKitRefused] {
             XCTAssertTrue(local.ended == ("dropped", false), local.rawValue)
         }
+        XCTAssertTrue(CallEndReason.left.ended == ("left", false))
+        XCTAssertTrue(CallEndReason.replaced.ended == ("replaced", false))
         for reason in [CallEndReason.left, .duplicateIdentity, .removed, .serverShutdown, .lost, .micRefused, .noMic, .timeout, .replaced,
                        .identityMismatch, .callKitRefused]
         {

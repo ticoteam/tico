@@ -241,6 +241,9 @@ export class Updater {
         return;
       }
       autoUpdater.autoInstallOnAppQuit = true;
+      // On Windows/Linux, DownloadedUpdateHelper holds a single pending-update slot: starting a new download clears
+      // or overwrites the previously cached installer, so never restore the old version if this download fails/rejects.
+      if (!this.isMac()) this.readyVersion = null;
       this.set({ state: 'downloading', version: info.version });
       void autoUpdater.downloadUpdate().catch((error: unknown) => {
         if (!feedMissing(error)) log('warn', `update download failed: ${(error as Error).message}`);
@@ -259,6 +262,7 @@ export class Updater {
         this.awaitingSquirrelVersion = null;
         this.readyVersion = version;
         this.set({ state: 'ready', version });
+        this.drainQueuedRecheck();
       });
     }
     autoUpdater.on('update-downloaded', (info) => {
@@ -294,10 +298,12 @@ export class Updater {
       }
       if (this.readyVersion && this.state.state === 'downloading') {
         this.set({ state: 'ready', version: this.readyVersion });
+        this.drainQueuedRecheck();
         return;
       }
       const next = stateAfterError(this.state, error);
       if (next !== this.state) this.set(next);
+      this.drainQueuedRecheck();
     });
     void this.check();
     setInterval(() => void this.check(), EVERY).unref();
@@ -326,31 +332,57 @@ export class Updater {
   }
 
   private async verifyDownloadedAfterSignIn(version: string): Promise<void> {
-    try {
-      const target = await this.resolveTarget();
-      this.activeCap = target.cap;
-      const baseline = this.readyVersion ?? this.installedVersion();
-      if (!isVersionEligible(baseline, version, target.cap)) {
-        log('info', `holding downloaded update ${version} above signed-in cap ${target.cap ?? 'latest'}`);
-        autoUpdater.autoInstallOnAppQuit = false;
-        this.awaitingSquirrelVersion = null;
-        this.set(this.readyVersion ? { state: 'ready', version: this.readyVersion } : { state: 'none' });
-        void this.check();
-        return;
+    // Re-probe if another company signed in while resolveTarget() was in flight.
+    for (let attempt = 0; attempt < 4; attempt++) {
+      this.recheckQueued = false;
+      try {
+        const target = await this.resolveTarget();
+        this.activeCap = target.cap;
+        const baseline = this.readyVersion ?? this.installedVersion();
+        if (!isVersionEligible(baseline, version, target.cap)) {
+          log('info', `holding downloaded update ${version} above signed-in cap ${target.cap ?? 'latest'}`);
+          autoUpdater.autoInstallOnAppQuit = false;
+          this.awaitingSquirrelVersion = null;
+          this.set(this.readyVersion ? { state: 'ready', version: this.readyVersion } : { state: 'none' });
+          void this.check();
+          return;
+        }
+      } catch {
+        // Fail open to the already-verified download on transient probe error.
       }
-    } catch {
-      // Fail open to the already-verified download on transient probe error.
+      if (!this.recheckQueued) break;
     }
     autoUpdater.autoInstallOnAppQuit = true;
     if (this.isMac()) {
       // Trigger Squirrel.Mac handoff explicitly because MacUpdater skipped nativeUpdater.checkForUpdates() while
       // autoInstallOnAppQuit was false; nativeUpdater's 'update-downloaded' will move state to 'ready'.
       this.awaitingSquirrelVersion = version;
-      nativeUpdater.checkForUpdates();
+      try {
+        nativeUpdater.checkForUpdates();
+      } catch (error) {
+        this.awaitingSquirrelVersion = null;
+        this.errorDetail = (error as Error).message;
+        log('warn', `native updater handoff failed: ${(error as Error).message}`);
+        if (this.readyVersion) {
+          this.set({ state: 'ready', version: this.readyVersion });
+        } else {
+          const next = stateAfterError(this.state, error);
+          if (next !== this.state) this.set(next);
+        }
+        this.drainQueuedRecheck();
+      }
       return;
     }
     this.readyVersion = version;
     this.set({ state: 'ready', version });
+    this.drainQueuedRecheck();
+  }
+
+  private drainQueuedRecheck(): void {
+    if (this.recheckQueued && !this.checking && !this.isBusyState()) {
+      this.recheckQueued = false;
+      void this.check();
+    }
   }
 
   async check(): Promise<void> {

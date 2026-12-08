@@ -39,6 +39,8 @@
 	<string>Tico uses the camera when you take a photo to share or upload.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Tico uses the microphone so the people and bots in your calls can hear you. It is on only while you are in a call.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Tico saves images and videos you choose to download to your photo library.</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>UIBackgroundModes</key>
