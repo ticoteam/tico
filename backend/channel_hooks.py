@@ -440,12 +440,14 @@ class Calls(Protocol):
         who: Any,
         owner: str,
         *,
-        live_id: str,
-        roles: Any,
+        record: dict[str, Any] | None = None,
+        live_id: str | None = None,
+        roles: Any = None,
         readers: Any = (),
         requester: str | None = None,
+        allow_bot: bool = False,
     ) -> Any:
-        """A task made from a live meeting: which participants read it (None when nobody is added). Refuses an
+        """A task made from a live or saved meeting: which participants read it (None when nobody is added). Refuses an
         audience wider than the meeting's (MEETING_AUDIENCE_REFUSAL)."""
         ...
 

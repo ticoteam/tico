@@ -58,6 +58,7 @@ ORDINARY = [
     "token: getHTTPSUrlForAWSKeyID",
     # A file name, then a note in brackets with `pass` or `pw` after a space: an English word and its punctuation, not a
     # password (QA on task 6573: `(pass four).` was refused as a key).
+    "Mockup: chat-first-mockup.html",
     "Mockup: tico-chat-first-t1.html (pass four).",
     "Mockup: tico-chat-first-t2.html (pass five).",
     "Mockup: tico-board-v3.png (pw reset).",

@@ -569,9 +569,18 @@ def finish_delivery(c, auth, who, rid):
     # Recheck authorization at delivery time, not just when the request was queued.
     slug = delivery["destination"]
     auth.target(c, who, slug, need="write")
+    owner = "bot:" + slug
+    participants = calls().check_audience(c, auth, who, owner, record=record, allow_bot=True)
+    instructions = str(delivery.get("instructions") or "").strip()
     text = "\n\n".join(
         part
-        for part in (meta.get("note"), record["notes"], record["transcript_readable"], calls().meeting_context(record))
+        for part in (
+            instructions,
+            meta.get("note"),
+            record["notes"],
+            record["transcript_readable"],
+            calls().meeting_context(record),
+        )
         if part
     )
     linked = [
@@ -591,9 +600,23 @@ def finish_delivery(c, auth, who, rid):
         who.actor,
         meta["title"] or "Review note",
         text,
-        "bot:" + slug,
-        conversation_id=rooms.task_conversation_id(c, auth, "bot:" + slug, who.actor),
+        owner,
+        private=True if participants is not None else None,
+        conversation_id=rooms.task_conversation_id(c, auth, owner, who.actor),
     )
+    actual = H.task(c, task["id"])
+    if participants is not None and actual is not None:
+        calls().check_audience(
+            c,
+            auth,
+            who,
+            actual["owner_id"],
+            record=record,
+            readers=H.task_readers(actual),
+            requester=actual["requester_id"],
+            allow_bot=True,
+        )
+        calls().grant_audience(c, actual["id"], participants, who.actor)
     for item in linked:
         c.execute("INSERT INTO task_assets VALUES(?,?)", (task["id"], item["id"]))
     c.execute(

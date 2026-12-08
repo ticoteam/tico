@@ -412,13 +412,24 @@ class Calls:
         who: Any,
         owner: str,
         *,
-        live_id: str,
-        roles: Any,
+        record: dict[str, Any] | None = None,
+        live_id: str | None = None,
+        roles: Any = None,
         readers: Any = (),
         requester: str | None = None,
+        allow_bot: bool = False,
     ) -> Any:
         return _meeting_audience.check(
-            c, auth, who, owner, live_id=live_id, roles=roles, readers=readers, requester=requester
+            c,
+            auth,
+            who,
+            owner,
+            record=record,
+            live_id=live_id,
+            roles=roles,
+            readers=readers,
+            requester=requester,
+            allow_bot=allow_bot,
         )
 
     def grant_audience(self, c: Any, task_id: str, participants: Any, author: str) -> None:
