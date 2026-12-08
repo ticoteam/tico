@@ -2443,10 +2443,12 @@ def archive_bot(c, actor, bot, successor="", revoke_agent=True):
     heir = "bot:" + successor if successor else H.human_actor(config["owner_id"])
     gone = "bot:" + bot
     why = f"{H.actor_name(c, gone)} was removed"
-    # Tico gives each open task it owns to the heir, as any reassign is made. One it cannot give stays where it is and
-    # says Paused ("was removed") in the list of whoever can fix it.
-    for task in c.execute("SELECT id FROM tasks WHERE owner_id=? AND status='open'", (gone,)).fetchall():
-        H.attempt(c, H.task_reassign, H.TICO_ACTOR, task["id"], heir, why)
+    # Tico gives each open task it owns or is for to the person's pick, else the pipeline's next builder, else its
+    # operator: owner and assignee together, so later stages follow (backend/task_handover.py). One it cannot give
+    # stays where it is and says Paused ("was removed") in the list of whoever can fix it.
+    from . import task_handover
+
+    heirs = task_handover.archived(c, actor, bot, "bot:" + successor if successor else None)
     # Who asked for a task is not the engine's: it changes here, with its line in the task's history.
     # The shared Assistant is never a private task's requester (hubdb.refuse_shared_assistant): there its owner asks.
     owner_heir = H.human_actor(config["owner_id"] or H.default_human(c))
@@ -2457,7 +2459,8 @@ def archive_bot(c, actor, bot, successor="", revoke_agent=True):
     # A sync it answered for passes to someone still here: after its tasks went to the heir, so the heir comes first.
     issue_sync.owner_gone(c, gone)
     H._recount(c, "bot:" + bot)
-    H._recount(c, heir)
+    for who in sorted({heir, *heirs}):
+        H._recount(c, who)
     # Its tasks' reconnect cards retired as they changed hands; a card for its own account on another bot's task too.
     from . import reconnects
 
