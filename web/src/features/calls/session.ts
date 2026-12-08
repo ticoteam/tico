@@ -557,14 +557,19 @@ function onNative(patch: NativeCallPatch): void {
   if (patch.levels) for (const [id, level] of Object.entries(patch.levels)) nativeLevels.set(id, level);
   if (!isActive(state)) return;
   if (patch.ended) {
+    const cleanLocalEnd = patch.ended.reason === 'left' || patch.ended.reason === 'replaced';
+    const serverId = cleanLocalEnd ? (joinedOnServer ?? state.callId) : null;
     // The server closed the room (byServer), or one of its own reasons ended me here (joined elsewhere, taken out): it
-    // knows already, so Leave sends nothing. A plain drop ('dropped') leaves me listed until I leave.
+    // knows already, so Leave sends nothing. A local system hang-up ('left' / 'replaced') notifies the server now so
+    // the participant isn't stranded on the roster. A plain drop ('dropped') leaves me listed until I leave.
     if (patch.ended.byServer || patch.ended.reason !== 'dropped') joinedOnServer = null;
     gen += 1;
     active = null;
     nativeLevels.clear();
-    set({ phase: patch.ended.byServer ? 'ended' : 'lost', speaking: [], caption: null, screen: null });
-    if (patch.ended.byServer && state.callId) freshCall(state.callId);
+    const endedCleanly = patch.ended.byServer || cleanLocalEnd;
+    set({ phase: endedCleanly ? 'ended' : 'lost', speaking: [], caption: null, screen: null });
+    if (serverId) void tellLeft(serverId).finally(() => freshCall(serverId));
+    else if (patch.ended.byServer && state.callId) freshCall(state.callId);
     return;
   }
   const next = fromNative(patch);

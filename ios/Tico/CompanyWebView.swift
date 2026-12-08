@@ -93,6 +93,7 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
     }
 
     func open(_ url: String) {
+        failSignInLoad()
         guard let webView, let target = URL(string: url) else { return }
         failure = nil
         needsReloadOnForeground = false
@@ -101,6 +102,7 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
     }
 
     func reload() {
+        failSignInLoad()
         failure = nil
         needsReloadOnForeground = false
         AppModel.shared.pool.noteChange()
@@ -183,9 +185,15 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
         signInLoad = (navigation, finished, failed)
     }
 
+    /// Clears a completed sign-in load without triggering its failure callback (e.g. when reportSelf confirmed early).
+    func clearSignInLoad() {
+        signInLoad = nil
+    }
+
     private func failSignInLoad() {
         guard let load = signInLoad else { return }
         signInLoad = nil
+        webView?.stopLoading()
         load.failed()
     }
 
@@ -258,8 +266,22 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
                  decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void)
     {
-        let disposition = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")
+        let http = response.response as? HTTPURLResponse
+        let status = http?.statusCode ?? 0
+        if response.isForMainFrame, signInLoad != nil, status >= 400 || !response.canShowMIMEType {
+            decisionHandler(.cancel)
+            failSignInLoad()
+            return
+        }
+        let disposition = http?.value(forHTTPHeaderField: "Content-Disposition")
         let download = response.isForMainFrame && Navigation.isDownload(canShowMIMEType: response.canShowMIMEType, contentDisposition: disposition)
+        if response.isForMainFrame, !download, status >= 500 {
+            decisionHandler(.cancel)
+            bridgeReady = false
+            failure = "\(Address.hostOf(origin)) is temporarily unavailable (HTTP \(status))."
+            AppModel.shared.pool.noteChange()
+            return
+        }
         decisionHandler(download ? .download : .allow)
     }
 
@@ -290,15 +312,15 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
     }
 
     private func loadFailed(_ error: Error, navigation: WKNavigation?) {
-        let ns = error as NSError
-        // A cancelled load (a decision above, a newer load) is not a failure.
-        if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }
-        if ns.domain == "WebKitErrorDomain" && ns.code == 102 { return }
         if let load = signInLoad, load.navigation === navigation {
             signInLoad = nil
             load.failed()
             return
         }
+        let ns = error as NSError
+        // A cancelled load (a decision above, a newer load) is not a failure.
+        if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }
+        if ns.domain == "WebKitErrorDomain" && ns.code == 102 { return }
         failure = ns.domain == NSURLErrorDomain
             ? "Could not reach \(Address.hostOf(origin)). Check your connection and try again."
             : "\(Address.hostOf(origin)) did not load."
@@ -380,9 +402,16 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
     /// and createWebViewWith (JS `window.open`).
     private func handleNewWindow(_ webView: WKWebView, action: WKNavigationAction) {
         guard let raw = action.request.url?.absoluteString else { return }
-        switch Navigation.decideNewWindow(raw, navContext) {
-        case .stay where action.shouldPerformDownload && Navigation.downloadAllowed(raw, origin: origin):
+        // Handle main-frame target="_blank" downloads first so blob:/data: downloads aren't blocked by HTTP-only rules.
+        if action.shouldPerformDownload, action.sourceFrame.isMainFrame, Navigation.downloadAllowed(raw, origin: origin) {
             webView.startDownload(using: action.request) { [weak self] download in download.delegate = self }
+            return
+        }
+        // A sandboxed iframe (e.g. user-authored filesOrigin page) must never trigger GET /api/v2/logout or /auth/* top-level.
+        if !action.sourceFrame.isMainFrame, Address.originOf(raw) == origin, !Address.isPageURL(raw, origin: origin) {
+            return
+        }
+        switch Navigation.decideNewWindow(raw, navContext) {
         case .stay, .signIn:
             webView.load(action.request)
         case let decision:
@@ -570,8 +599,8 @@ final class KeyboardControls: NSObject, UIGestureRecognizerDelegate {
             center.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main) { [weak self] note in
                 let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
                 MainActor.assumeIsolated {
-                    guard let self, let webView = self.webView, let frame else { return }
-                    let local = webView.convert(frame, from: nil)
+                    guard let self, let webView = self.webView, let window = webView.window, let frame else { return }
+                    let local = webView.convert(frame, from: window.screen.coordinateSpace)
                     self.keyboardTopY = local.height > 0 && local.minY < webView.bounds.height ? Double(local.minY) : nil
                 }
             }

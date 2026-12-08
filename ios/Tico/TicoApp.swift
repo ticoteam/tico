@@ -21,9 +21,13 @@ struct TicoApp: App {
         .onChange(of: phase) { _, now in
             if now == .background {
                 wasBackground = true
-            } else if now == .active, wasBackground {
-                wasBackground = false
-                app.foreground()
+            } else if now == .active {
+                if wasBackground {
+                    wasBackground = false
+                    app.foreground()
+                } else if let active = app.pool.session(app.pool.activeId), active.needsReloadOnForeground {
+                    active.reload()
+                }
             }
         }
     }

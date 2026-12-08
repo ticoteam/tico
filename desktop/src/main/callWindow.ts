@@ -87,10 +87,11 @@ export class CallWindow {
       rule: (raw, base, ctx) => keepOnCall(raw, base, { ...ctx, companyId: company.id, callPath: url.pathname }),
     });
     win.once('ready-to-show', () => win.show());
-    // A page's beforeunload (the held changes queue) may ask before the person's own close, never when the app ends
-    // the window (Leave, Back to the main window, a removed company) or quits: it would cancel that silently.
+    // Electron has no native beforeunload prompt (leaving will-prevent-unload unprevented silently kills the close
+    // button and Cmd+W when held.ts has queued writes). Always allow unload to reach win.on('close'), which prompts
+    // the user before leaving unless ending/quitting.
     win.webContents.on('will-prevent-unload', (e) => {
-      if (this.ending || this.hooks.quitting()) e.preventDefault();
+      e.preventDefault();
     });
     win.webContents.on('render-process-gone', (_e, details) => {
       log('error', `call window for ${company.url} stopped: ${details.reason}`);

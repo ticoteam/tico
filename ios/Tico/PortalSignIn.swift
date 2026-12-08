@@ -18,7 +18,9 @@ import UIKit
 final class PortalSignIn: NSObject, ASWebAuthenticationPresentationContextProviding {
     private(set) var flow = SignInFlow()
     @ObservationIgnored private var sheet: ASWebAuthenticationSession?
+    @ObservationIgnored private var sheetToken = 0
     @ObservationIgnored private var pickerSheet: ASWebAuthenticationSession?
+    @ObservationIgnored private var pickerToken = 0
     @ObservationIgnored private var timer: Task<Void, Never>?
     /// Sign-outs under way, each in its company's own website data store, tagged with its company ID.
     @ObservationIgnored private var revokers: [ObjectIdentifier: (companyId: String, revoker: SessionRevoker)] = [:]
@@ -37,10 +39,12 @@ final class PortalSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
               let url = URL(string: switchAccount ? Portal.switchAccountPage(portal) : Portal.page(portal)),
               let host = WebURL(portal)?.host
         else { return }
+        pickerToken += 1
+        let token = pickerToken
         let session = ASWebAuthenticationSession(url: url, callback: .https(host: host, path: Portal.donePath)) { [weak self] callback, _ in
             Task { @MainActor in
                 guard let self else { return }
-                self.pickerSheet = nil
+                if self.pickerToken == token { self.pickerSheet = nil }
                 guard let callback, let picks = Portal.parsePicks(self.portal, callback.absoluteString), !picks.servers.isEmpty else { return }
                 self.presentSheetAfterAuth(.cloudPicks(picks))
             }
@@ -56,23 +60,27 @@ final class PortalSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
         }
     }
 
-    /// The person confirmed the picks: each server is checked and added; Company 1 signs in now, the rest wait.
-    func addPicks(_ picks: Picks) async {
+    /// The person confirmed the picks: each server is checked and added while the confirmation sheet stays up, then
+    /// `dismissSheet` closes the sheet before Company 1 signs in now and the rest wait. Returns true if at least one
+    /// company was added.
+    func addPicks(_ picks: Picks, dismissSheet: @MainActor () -> Void = {}) async -> Bool {
         let app = AppModel.shared
         var added: [Company] = []
         for server in picks.servers {
             if let company = await app.addServer(server, show: false) { added.append(company) }
         }
-        guard let first = added.first else { return }
+        guard let first = added.first else { return false }
         pickerGeneration += 1
         let gen = pickerGeneration
         lazy.removeValue(forKey: first.id)
         for company in added.dropFirst() where company.signedOut {
             lazy[company.id] = gen
         }
+        dismissSheet()
         await waitForDismissalIfNeeded()
         app.show(first.id, url: nil)
         if first.signedOut, app.probe.caps(first.id).nativeSignIn { start(companyId: first.id, prompt: nil) }
+        return true
     }
 
     /// A company shown for the first time since it was picked signs in now, with one tap on the system's prompt.
@@ -148,6 +156,7 @@ final class PortalSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
                 presentSheetAfterAuth(.signInError(companyId: companyId, kind: kind, email: email))
             case let .signedIn(companyId):
                 timer?.cancel()
+                app.pool.session(companyId)?.clearSignInLoad()
                 app.store.setSignedOut(companyId, false)
             }
         }
@@ -160,10 +169,12 @@ final class PortalSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
             run(flow.handle(.callback(.invalid, authGen: gen)))
             return
         }
+        sheetToken += 1
+        let token = sheetToken
         let session = ASWebAuthenticationSession(url: url, callback: .customScheme(NativeSignIn.callbackScheme)) { [weak self] callback, error in
             Task { @MainActor in
                 guard let self else { return }
-                self.sheet = nil
+                if self.sheetToken == token { self.sheet = nil }
                 if let callback {
                     self.run(self.flow.handle(.callback(NativeSignIn.parseCallback(callback.absoluteString), authGen: gen)))
                 } else if (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin {
@@ -182,7 +193,11 @@ final class PortalSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
         Task { @MainActor [weak self] in
             guard let self else { return }
             await self.waitForDismissalIfNeeded()
-            guard self.sheet === session, self.flow.authGen == gen, self.flow.phase == .sheet else { return }
+            guard self.flow.authGen == gen, self.flow.phase == .sheet else { return }
+            guard self.sheet === session else {
+                self.run(self.flow.handle(.sheetCancelled(authGen: gen)))
+                return
+            }
             if !session.start() {
                 self.sheet = nil
                 self.run(self.flow.handle(.sheetCancelled(authGen: gen)))

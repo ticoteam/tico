@@ -371,7 +371,7 @@ export class Shell {
       log('warn', `could not load ${company.url} (error ${code})`);
       // a quiet retry that failed again leaves the page as it is (and never wipes Add company)
       if (this.file.active === company.id && !this.showingUnreachable(company.id) && this.localState?.page !== 'add') {
-        this.showLocal({ page: 'unreachable', companyId: company.id });
+        this.showLocal({ page: 'unreachable', companyId: company.id }, false);
       }
     });
     // Loaded (a retry, Reload, the network back): Cannot reach goes.
@@ -406,7 +406,7 @@ export class Shell {
       entry.failed = true;
       entry.crashed = true;
       if (this.file.active === company.id && !this.showingUnreachable(company.id) && this.localState?.page !== 'add') {
-        this.showLocal({ page: 'unreachable', companyId: company.id });
+        this.showLocal({ page: 'unreachable', companyId: company.id }, false);
       }
     });
     this.win.contentView.addChildView(view);
@@ -467,10 +467,13 @@ export class Shell {
       this.sendToPage(entry, 'app:wake', false);
     }
     this.unloadExtra();
-    if (entry.failed) this.showLocal({ page: 'unreachable', companyId: id });
-    else this.hideLocal();
-    this.showWindow();
-    wc.focus();
+    if (entry.failed) {
+      this.showLocal({ page: 'unreachable', companyId: id });
+    } else {
+      this.hideLocal();
+      this.showWindow();
+      wc.focus();
+    }
     this.changed();
   }
 
@@ -777,7 +780,7 @@ export class Shell {
     this.localAbort = null;
   }
 
-  showLocal(state: LocalState): void {
+  showLocal(state: LocalState, show = true): void {
     this.find.close('clearSelection', false);
     this.bumpLocal();
     if (!this.local) {
@@ -807,8 +810,12 @@ export class Shell {
     this.local.view.setBounds(this.contentBounds());
     this.local.view.setVisible(true);
     void this.local.view.webContents.loadFile(path.join(LOCAL_DIR, file)).catch(() => undefined);
-    this.showWindow();
-    this.local.view.webContents.focus();
+    if (show) {
+      this.showWindow();
+      this.local.view.webContents.focus();
+    } else if (!this.win.isDestroyed() && this.win.isVisible?.()) {
+      this.local.view.webContents.focus();
+    }
   }
 
   /** Hides the local page and unloads it: a hidden Cannot reach page must not reload a company when the network returns. */

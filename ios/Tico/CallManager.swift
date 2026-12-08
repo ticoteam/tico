@@ -58,8 +58,9 @@ final class CallManager: NSObject {
     @ObservationIgnored private var activityKeeper: Task<Void, Never>?
     /// The call CallKit last gave live audio.
     @ObservationIgnored private var audioTicket: CallTicket?
-    /// True only while a replaced CallKit call's late `didDeactivate` is still expected.
-    @ObservationIgnored private var pendingReplacedDeactivation = false
+    /// Short window while a replaced CallKit call's late `didDeactivate` is still expected; bounded so a real
+    /// subsequent system interruption (Siri, alarm, phone call) is never ignored.
+    @ObservationIgnored private var replacedDeactivationDeadline: ContinuousClock.Instant?
     /// The system route picker on screen, kept until it says it closed.
     @ObservationIgnored private var routePicker: AVRoutePickerView?
     @ObservationIgnored private var levelTimer: Timer?
@@ -407,7 +408,7 @@ final class CallManager: NSObject {
     private func release(_ ticket: CallTicket, _ reason: CallEndReason, fromEndAction: Bool = false) {
         if held == ticket { push(CallPatch.ended(reason, for: ticket), to: ticket.companyId) }
         if usesCallKit, !fromEndAction {
-            if reason == .replaced { pendingReplacedDeactivation = true }
+            if reason == .replaced { replacedDeactivationDeadline = ContinuousClock.now + .seconds(2) }
             provider.reportCall(with: ticket.uuid, endedAt: Date(), reason: reason == .left || reason == .replaced || reason.byServer ? .remoteEnded : .failed)
         }
         tickets.cancel(ticket)
@@ -435,6 +436,7 @@ final class CallManager: NSObject {
         }
         AudioManager.shared.isMicrophoneMuted = false
         if audioTicket == ticket { audioTicket = nil }
+        if machine.endReason != .replaced || tickets.current == nil { replacedDeactivationDeadline = nil }
         screenTrack = nil
         screenSharer = nil
         if AppModel.shared.sheet == .screenShare { AppModel.shared.sheet = nil }
@@ -570,13 +572,15 @@ extension CallManager: CXProviderDelegate {
 
     nonisolated func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
         MainActor.assumeIsolated {
-            // Only skip deactivation when a replaced CallKit call's late deactivation arrives after the new call
+            // Only skip deactivation when a replaced CallKit call's late deactivation arrives briefly after the new call
             // already received audio. Real system interruptions (Siri, alarms, phone calls) must deactivate the engine.
-            if self.pendingReplacedDeactivation, let ticket = self.machine.ticket, ticket == self.audioTicket, self.machine.phase != .ending {
-                self.pendingReplacedDeactivation = false
+            if let deadline = self.replacedDeactivationDeadline, ContinuousClock.now <= deadline,
+               let ticket = self.machine.ticket, ticket == self.audioTicket, self.machine.phase != .ending
+            {
+                self.replacedDeactivationDeadline = nil
                 return
             }
-            self.pendingReplacedDeactivation = false
+            self.replacedDeactivationDeadline = nil
             self.audioTicket = nil
             try? AudioManager.shared.setEngineAvailability(.none)
             self.machine.handle(.audioDeactivated)

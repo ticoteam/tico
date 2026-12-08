@@ -415,4 +415,12 @@ describe('the native engine across accounts, switches and fast presses', () => {
     expect(n.calls.leave).toHaveBeenCalled();
     expect(mocks.leaveCall).toHaveBeenCalledWith('c1');
   });
+
+  it.each(['left', 'replaced'] as const)('system hang-up (%s) tells the server /leave and moves cleanly to ended instead of lost', async (reason) => {
+    const n = await joined(app());
+    act(() => n.push({ ended: { reason, byServer: false } }));
+    await flush();
+    expect(callState().phase).toBe('ended');
+    expect(mocks.leaveCall).toHaveBeenCalledWith('c1');
+  });
 });

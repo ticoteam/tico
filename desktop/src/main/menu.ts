@@ -72,11 +72,19 @@ async function promptForUpdateState(shell: Shell, updater: Updater): Promise<voi
   });
 }
 
+let updatePromptActive = false;
+
 async function handleUpdateMenuClick(shell: Shell, updater: Updater): Promise<void> {
-  if (updater.state.state !== 'downloading') {
-    await updater.waitForCheck();
+  if (updatePromptActive) return;
+  updatePromptActive = true;
+  try {
+    if (updater.state.state !== 'downloading') {
+      await updater.waitForCheck();
+    }
+    await promptForUpdateState(shell, updater);
+  } finally {
+    updatePromptActive = false;
   }
-  await promptForUpdateState(shell, updater);
 }
 
 export function buildMenus(shell: Shell, updater: Updater): void {
