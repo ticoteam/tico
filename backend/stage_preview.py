@@ -69,28 +69,45 @@ def _draft(saved: Row | None, pipeline_id: str, stage_id: str, question: str) ->
 
 
 class Reader:
-    """What the caller may read, for one preview: tasks, pages and messages."""
+    """What the caller may read, for one preview: tasks, pages, blobs and messages."""
 
     def __init__(self, conn: "sqlite3.Connection", who: Any, auth: Any) -> None:
         from . import task_privacy as privacy
 
         self.conn, self.who, self.auth = conn, who, auth
         self.actor: Any = privacy.actor(who)
+        if hasattr(auth, "task_snapshot"):
+            auth.task_snapshot(conn)
 
     def task(self, task_id: str) -> bool:
-        from . import task_privacy as privacy
+        from .store import Problem
 
-        return bool(privacy.task_readable(self.conn, self.who, _h().task(self.conn, task_id)))
+        row = _h().task_untagged(self.conn, task_id)
+        if not row:
+            return False
+        try:
+            self.auth.task_row(self.conn, self.who, row, audit=False)
+            return True
+        except Problem:
+            return False
 
     def page(self, file_id: str) -> bool:
         from . import files as F
 
         return bool(F.page_refs_readable(self.conn, self.auth, self.who, [f"page:{file_id}"]))
 
+    def blob(self, blob_id: str) -> bool:
+        from . import files as F
+        from . import task_privacy as privacy
+
+        return bool(F.page_blob_visible(self.conn, self.auth, self.who, blob_id)) and bool(
+            privacy.blob_readable(self.conn, self.actor, blob_id)
+        )
+
 
 def _snapshot(conn: "sqlite3.Connection", task: Row, rule: Row | None, reader: Reader) -> tuple[Row, str]:
-    """The task as the model would be shown it for this caller: the rule's own PR settings, and only the pages and
-    messages the caller may read."""
+    """The task as the model would be shown it for this caller: the rule's own PR settings, and only the pages,
+    attachments and messages the caller may read."""
     from . import stage_skips as SS
     from . import task_snapshots as TS
 
@@ -104,6 +121,7 @@ def _snapshot(conn: "sqlite3.Connection", task: Row, rule: Row | None, reader: R
         page_readable=reader.page,
         reader=reader.actor,
         task_readable=reader.task,
+        blob_readable=reader.blob,
     )
 
 

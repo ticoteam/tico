@@ -464,10 +464,23 @@ def _owner_done(conn: "sqlite3.Connection", task: Row, requirement: Row, answer:
     return Standing(requirement, NOT_MET, task.get("owner_id"), requirement.get("line") or "Say when the work is done")
 
 
+def _ok_authority_valid(conn: "sqlite3.Connection", requirement: Row, person: str | None, by: str) -> bool:
+    """Whether `by` still has authority to satisfy this OK requirement under its current policy."""
+    if not by:
+        return False
+    if person is not None:
+        if by == person:
+            return True
+        from . import task_asks
+
+        return bool(task_asks.given_by_another_allowed(conn, str(requirement["id"]), "ok"))
+    return str(by).startswith("human:")
+
+
 def _ok(conn: "sqlite3.Connection", task: Row, requirement: Row, answer: Row | None) -> Standing:
     person = person_of(conn, requirement, task["visit"]["id"])
     what = requirement.get("line") or "OK"
-    if answer and answer["answer"] == "ok":
+    if answer and answer["answer"] == "ok" and _ok_authority_valid(conn, requirement, person, str(answer.get("by_id") or "")):
         shows = tuple(str(r) for r in requirement.get("shows") or () if str(r).startswith(("page:", "file:")))
         return Standing(requirement, MET, line="OK'd", approved=shows)
     if answer and answer["answer"] == "no":
@@ -827,9 +840,16 @@ def _one_page(
     if signoff and answer and _reviews_new(requirement, answer):
         answer = _newest_signoff(conn, visit_id, requirement)  # a bot's review of new commits is not the OK
     answer = answer or carried
-    if answer and answer["answer"] == "ok" and shared(requirement):
-        if not _still_approves(conn, task, requirement, str(answer["by_id"])):
-            answer = None  # authority is read again now: an approver taken off the list no longer approves
+    if answer and answer["answer"] == "ok":
+        if shared(requirement):
+            if not _still_approves(conn, task, requirement, str(answer["by_id"])):
+                answer = None  # authority is read again now: an approver taken off the list no longer approves
+        else:
+            named_person = person_of(conn, requirement, visit_id)
+            if named_person is not None and str(answer["by_id"]) != named_person:
+                answer = None  # authority is read again now: a changed named approver requires the new approver's OK
+            elif named_person is None and people_only(requirement) and not str(answer["by_id"]).startswith("human:"):
+                answer = None
     if answer and document_of(requirement):
         from . import task_pages as P
 

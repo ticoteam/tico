@@ -1192,4 +1192,75 @@ describe('Inline Edit pipeline & New pipeline SidePanels', () => {
     // Ensure validateTasksSearch keeps panel
     expect(validateTasksSearch({ panel: 'new-pipeline' })).toEqual({ panel: 'new-pipeline' });
   });
+
+  it('S12: + menu check routes to rubric, In a release edits repo/prereleases, and document approver preserves person_ids', async () => {
+    const withReqs: PipelineSettingsRecord = {
+      ...REC,
+      stages: REC.stages.map((s) =>
+        s.id === 'triage'
+          ? {
+              ...s,
+              requirements: [
+                {
+                  id: 'req-rel',
+                  kind: 'item',
+                  source: 'github',
+                  condition: 'in_release',
+                  settings: { release_repo: 'acme/app', prereleases: true },
+                },
+                {
+                  id: 'req-doc',
+                  kind: 'page',
+                  who_oks: 'people_only',
+                  person_ids: ['human:alex'],
+                  settings: { document: 'QA report' },
+                },
+              ],
+            }
+          : s,
+      ),
+    };
+    serve((url, method, body) => {
+      if (url === '/api/v2/pipelines/eng' && method === 'GET') return { status: 200, body: { pipeline: withReqs } };
+      if (url === '/api/v2/pipelines/eng' && method === 'POST') return { status: 200, body: { pipeline: { ...withReqs, settings_version: 6, ...(body as object) } } };
+      return undefined;
+    });
+
+    await showAt('/tasks/eng?panel=stage:triage');
+    const panel = await screen.findByRole('complementary', { name: 'Edit stage Triage' });
+    const exit = within(panel).getByRole('region', { name: 'Move on when' });
+
+    // 1) + menu includes Decision model check and focuses the existing rubric textarea
+    await plus(panel, 'Move on when', /^Decision model check/);
+    const rubricArea = within(exit).getByRole('textbox', { name: 'Move on when' });
+    await waitFor(() => expect(document.activeElement).toBe(rubricArea));
+
+    // 2) Edit In a release chip: inspect & edit release_repo and prereleases
+    fireEvent.click(within(exit).getByRole('button', { name: 'Edit In a release' }));
+    const repoInput = (await within(exit).findByRole('textbox', { name: 'Release repository' })) as HTMLInputElement;
+    expect(repoInput.value).toBe('acme/app');
+    fireEvent.change(repoInput, { target: { value: 'acme/releases' } });
+    const preCheck = within(exit).getByRole('checkbox', { name: 'Include pre-releases' });
+    fireEvent.click(preCheck);
+    fireEvent.click(within(exit).getByRole('button', { name: 'Done' }));
+
+    // 3) Edit Page approval with person_ids: preserves existing person_ids when adding another approver
+    fireEvent.click(within(exit).getByRole('button', { name: 'Edit Approve QA report' }));
+    expect(await within(exit).findByRole('button', { name: 'Remove approver human:alex' })).toBeTruthy();
+    fireEvent.click(within(exit).getByRole('combobox', { name: 'Add approver' }));
+    const mayaOpt = await screen.findByRole('option', { name: 'Maya Chen' });
+    fireEvent.pointerDown(mayaOpt, { pointerType: 'mouse' });
+    fireEvent.click(mayaOpt);
+    expect(await within(exit).findByRole('button', { name: 'Remove approver Maya Chen' })).toBeTruthy();
+    fireEvent.click(within(exit).getByRole('button', { name: 'Done' }));
+
+    fireEvent.click(within(panel).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(sent.filter((r) => r.url === '/api/v2/pipelines/eng' && r.method === 'POST')).toHaveLength(1));
+    const savedStages = (sent.find((r) => r.method === 'POST')!.body as { stages: Array<{ id: string; requirements: Array<Record<string, unknown>> }> }).stages;
+    const savedTriage = savedStages.find((s) => s.id === 'triage')!;
+    const savedRel = savedTriage.requirements.find((r) => r.id === 'req-rel')!;
+    expect(savedRel.settings).toEqual({ release_repo: 'acme/releases', prereleases: false });
+    const savedDoc = savedTriage.requirements.find((r) => r.id === 'req-doc')!;
+    expect(savedDoc.person_ids).toEqual(['human:alex', 'human:maya']);
+  });
 });

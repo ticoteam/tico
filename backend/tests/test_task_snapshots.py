@@ -369,7 +369,10 @@ def test_snapshot_includes_linked_tickets_blockers_and_board_stage_order(company
             "open_blockers": 0,
             "completed_blockers": 0,
         }
-        assert [s["name"] for s in clean_snap["task"]["pipeline"]["stages"]] == [
+        assert [
+            clean_snap["untrusted_content"]["stage_names"][s["id"]].splitlines()[1]
+            for s in clean_snap["task"]["pipeline"]["stages"]
+        ] == [
             "Build",
             "Bot QA",
             "Human QA",
@@ -377,6 +380,7 @@ def test_snapshot_includes_linked_tickets_blockers_and_board_stage_order(company
             "Done",
             "Closed",
         ]
+        assert all("name" not in s for s in clean_snap["task"]["pipeline"]["stages"])
         assert [s["order"] for s in clean_snap["task"]["pipeline"]["stages"]] == [0, 1, 2, 3, 4, 5]
         assert clean_snap["task"]["stage"]["order"] == 0
 
@@ -403,7 +407,8 @@ def test_snapshot_includes_linked_tickets_blockers_and_board_stage_order(company
         snap_after, digest_after = TS.build_snapshot(c, E.task(c, target["id"]), now=NOW)
 
     assert digest_before != digest_after, "moving a blocker to Human QA must invalidate the snapshot digest"
-    assert snap_before["task"]["stage"]["name"] == "Bot QA"
+    assert "name" not in snap_before["task"]["stage"]
+    assert snap_before["untrusted_content"]["stage_names"][snap_before["task"]["stage"]["id"]].splitlines()[1] == "Bot QA"
     assert snap_before["task"]["stage"]["order"] == 1
 
     # Private blocker is withheld from shared Heartbeat snapshot
@@ -426,14 +431,17 @@ def test_snapshot_includes_linked_tickets_blockers_and_board_stage_order(company
     assert b_before["id"] == blocker["id"]
     assert b_before["number"] == blocker["number"]
     assert b_before["status"] == "open"
-    assert b_before["stage"]["name"] == "Build"
+    assert "name" not in b_before["stage"]
+    assert snap_before["untrusted_content"]["stage_names"][b_before["stage"]["id"]].splitlines()[1] == "Build"
     assert b_before["stage"]["order"] == 0
     assert b_before["stage"]["same_pipeline"] is True
-    assert b_before["title"].startswith("BEGIN_UNTRUSTED_TASK_TITLE\n")
-    assert b_before["title"].count("END_UNTRUSTED_TASK_TITLE") == 1
+    assert "title" not in b_before
+    b_title = snap_before["untrusted_content"]["linked_task_titles"][blocker["id"]]
+    assert b_title.startswith("BEGIN_UNTRUSTED_TASK_TITLE\n")
+    assert b_title.count("END_UNTRUSTED_TASK_TITLE") == 1
 
     (b_after,) = snap_after["blockers"]
-    assert b_after["stage"]["name"] == "Human QA"
+    assert snap_after["untrusted_content"]["stage_names"][b_after["stage"]["id"]].splitlines()[1] == "Human QA"
     assert b_after["stage"]["order"] == 2
 
 
@@ -657,8 +665,10 @@ def test_snapshot_includes_owner_requester_visit_requirements_and_smart_file_exc
     assert by_kind["ok"]["met"] is False
     assert by_kind["ok"]["answer"]["value"] == "no"
     assert by_kind["ok"]["answer"]["by"] == X.ANA
-    assert by_kind["ok"]["answer"]["note"].startswith("BEGIN_UNTRUSTED_REQUIREMENT_NOTE\n")
-    assert by_kind["ok"]["answer"]["note"].count("END_UNTRUSTED_REQUIREMENT_NOTE") == 1
+    assert "note" not in by_kind["ok"]["answer"]
+    ok_note = snapshot["untrusted_content"]["requirement_notes"][by_kind["ok"]["id"]]
+    assert ok_note.startswith("BEGIN_UNTRUSTED_REQUIREMENT_NOTE\n")
+    assert ok_note.count("END_UNTRUSTED_REQUIREMENT_NOTE") == 1
 
     # Smart file excerpts: HTML style/script stripped, markdown capped at 1200, binary omitted, restricted page withheld
     files_by_id = {f["id"]: f for f in snapshot["untrusted_content"]["files"]}
@@ -673,3 +683,315 @@ def test_snapshot_includes_owner_requester_visit_requirements_and_smart_file_exc
     assert len(md_inner) == TS.FILE_EXCERPT_CHARS
     assert "excerpt" not in files_by_id["f-png"]
     assert files_by_id["f-png"]["content_type"] == "image/png"
+
+
+def _insert_file(c, fid, title, filename, kind, mime, raw_bytes, *, task_id=None, audience=None, own_permissions=1):
+    X.bot(c, "b1")
+    put = c.blobs.put(raw_bytes)
+    digest = put.digest if hasattr(put, "digest") else str(put)
+    bid = f"b-{fid}"
+    c.execute(
+        "INSERT INTO blobs (id, owner, name, content_type, digest, size, created_at) VALUES (?,?,?,?,?,?,?)",
+        (bid, X.ANA, filename, mime, digest, len(raw_bytes), NOW),
+    )
+    scope = f"task:{task_id}" if task_id else "bot"
+    c.execute(
+        "INSERT INTO bot_files (id, bot_id, scope, identity, title, kind, mime, locator, task_id, "
+        "current_version, state, archived, first_activity_at, last_activity_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,1,'ready',0,?,?)",
+        (fid, "b1", scope, f"file:{fid}", title, kind, mime, "tico_blob", task_id, NOW, NOW),
+    )
+    c.execute(
+        "INSERT INTO bot_file_versions (file_id, version, blob_id, digest, size, name, mime, actor, created_at) "
+        "VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?)",
+        (fid, bid, digest, len(raw_bytes), filename, mime, X.ANA, NOW),
+    )
+    if audience is not None:
+        c.execute(
+            "INSERT INTO pages (file_id, cadence, audience, own_permissions, created_at, updated_at) "
+            "VALUES (?, 'none', ?, ?, ?, ?)",
+            (fid, json.dumps(audience) if isinstance(audience, dict) else audience, own_permissions, NOW, NOW),
+        )
+    return bid, digest
+
+
+def test_s1_live_snapshot_excludes_linked_task_owned_by_restricted_bot(company):
+    from backend import task_relations as TR
+
+    with company.transaction() as c:
+        X.pipeline(c, "eng", "Engineering", ({"name": "Build"},))
+        X.bot(c, "secret-bot")
+        access_doc = {
+            "see": {"everyone": False, "people": [X.ANA.split(":")[1]], "teams": [], "bots": []},
+            "read": {"everyone": False, "people": [X.ANA.split(":")[1]], "teams": [], "bots": []},
+            "chat": {"everyone": False, "people": [X.ANA.split(":")[1]], "teams": [], "bots": []},
+        }
+        c.execute(
+            "INSERT OR REPLACE INTO bot_config (bot, owner_id, access) VALUES ('secret-bot', ?, ?)",
+            (X.ANA, json.dumps(access_doc)),
+        )
+        public_task = X.new_task(c, X.ANA, "Public task", pipeline_id="eng")
+        restricted_task = X.new_task(c, "bot:secret-bot", "Restricted bot task", pipeline_id="eng")
+        TR.relate(c, X.ANA, public_task["id"], restricted_task["id"], "depends_on")
+        snap, _ = TS.build_snapshot(c, E.task(c, public_task["id"]), now=NOW)
+    assert restricted_task["id"] not in {t["id"] for t in snap["linked_tasks"]}
+    assert restricted_task["id"] not in snap["untrusted_content"]["linked_task_titles"]
+
+
+def test_s2_linked_done_redacts_private_child_id_from_requirements_who(company):
+    with company.transaction() as c:
+        stages = ({"name": "Build", "requirements": [{"kind": "linked_done"}]},)
+        X.pipeline(c, "eng", "Engineering", stages)
+        parent = X.new_task(c, X.ANA, "Parent task", pipeline_id="eng")
+        visit = E.task(c, parent["id"])["visit"]
+        child = H.task_create(c, X.ANA, "Secret child", "Hidden", X.ANA, lint=False, private=True, pipeline="eng")
+        c.execute(
+            "INSERT INTO links (id, from_task_id, to_task_id, visit_id, kind, created_at) VALUES (?,?,?,?,'sub_task',?)",
+            (H.new_id(), parent["id"], child["id"], visit["id"], NOW),
+        )
+        snap, _ = TS.build_snapshot(c, E.task(c, parent["id"]), now=NOW)
+    assert child["id"] not in {t["id"] for t in snap["linked_tasks"]}
+    (req,) = snap["requirements"]
+    assert req["kind"] == "linked_done"
+    assert req["standing"] == "waiting"
+    assert req["who"] is None, "private child id must never leak via requirements[].who"
+
+
+def test_s3_replaced_private_page_still_redacts_old_answer_note(company):
+    from backend import task_requirements as R
+    from backend.blobs import Blobs
+
+    company.blobs = Blobs(company.settings)
+    with company.transaction() as c:
+        stages = ({"name": "Review", "requirements": [{"kind": "page", "who_oks": "people_only", "person": X.ANA}]},)
+        X.pipeline(c, "eng", "Engineering", stages)
+        row = X.new_task(c, X.ANA, "Task with replaced private page", pipeline_id="eng")
+        visit = E.task(c, row["id"])["visit"]
+        page_req = R.for_visit(c, visit)[0]
+        # Private page attached at v1, reviewer sends it back with a secret note, then replaced
+        _insert_file(
+            c,
+            "p-priv",
+            "Secret Page",
+            "secret.html",
+            "page",
+            "text/html",
+            b"<html><body>Private</body></html>",
+            task_id=row["id"],
+            audience={"everyone": False, "people": [X.ANA.split(":")[1]], "teams": [], "bots": []},
+        )
+        c.execute(
+            "INSERT INTO requirement_pages (id, visit_id, requirement_id, file_id, version, attached_by_id, created_at, replaced_at) "
+            "VALUES ('rp1', ?, ?, 'p-priv', 1, ?, ?, ?)",
+            (visit["id"], page_req["id"], X.ANA, NOW, NOW),
+        )
+        c.execute(
+            "INSERT INTO answers (id, visit_id, requirement_id, answer, by_id, notes, page_version, created_at) "
+            "VALUES ('ans1', ?, ?, 'no', ?, 'Secret private page critique', 1, ?)",
+            (visit["id"], page_req["id"], X.ANA, NOW),
+        )
+        snap, _ = TS.build_snapshot(c, E.task(c, row["id"]), now=NOW)
+    assert page_req["id"] not in snap["untrusted_content"]["requirement_notes"]
+
+
+def test_s4_standalone_blob_attached_to_private_message_is_withheld(company):
+    from backend.blobs import Blobs
+
+    company.blobs = Blobs(company.settings)
+    with company.transaction() as c:
+        X.pipeline(c, "eng", "Engineering", ({"name": "Build"},))
+        row = X.new_task(c, X.ANA, "Task with shared blob", pipeline_id="eng")
+        c.execute("INSERT INTO conversations (id, kind, scope, created_at) VALUES ('dm-priv', 'direct', 'direct', ?)", (NOW,))
+        mid = _message(c, row["id"], "DM secret", conversation="dm-priv")
+        put = c.blobs.put(b"Top secret attachment text")
+        digest = put.digest if hasattr(put, "digest") else str(put)
+        c.execute(
+            "INSERT INTO blobs (id, owner, name, content_type, digest, size, created_at) VALUES ('blob-priv', ?, 'secret.txt', 'text/plain', ?, 26, ?)",
+            (X.ANA, digest, NOW),
+        )
+        c.execute("INSERT INTO task_assets (task_id, blob_id) VALUES (?, 'blob-priv')", (row["id"],))
+        c.execute("INSERT INTO message_assets (message_id, blob_id) VALUES (?, 'blob-priv')", (mid,))
+        snap, _ = TS.build_snapshot(c, E.task(c, row["id"]), now=NOW)
+    assert "blob:blob-priv" not in {f["id"] for f in snap["untrusted_content"]["files"]}
+
+
+def test_s5_cjk_excerpts_stay_valid_json_and_judge_passes_not_unsure(company):
+    from backend import pipeline_judges as PJ
+    from backend import task_verdicts as TV
+    from backend.blobs import Blobs
+
+    company.blobs = Blobs(company.settings)
+    with company.transaction() as c:
+        X.pipeline(c, "eng", "Engineering", ({"name": "Build"},))
+        row = X.new_task(c, X.ANA, "CJK heavy task", pipeline_id="eng")
+        for idx in range(13):
+            raw = ("中文测试内容" * 200).encode("utf-8")  # 1,200 CJK chars each
+            _insert_file(c, f"f-cjk-{idx:02d}", f"CJK Doc {idx}", f"doc-{idx}.txt", "doc", "text/plain", raw, task_id=row["id"])
+        task = E.task(c, row["id"])
+        snap, digest = TS.build_snapshot(c, task, now=NOW)
+        assert digest == TS.digest_of(snap)
+        asked, attachment = TV.ask(task, "req-cjk", "CJK Check", "Is it ready?", snap, digest)
+        seen_states = []
+
+        def fake_engine(model, state, questions, label):
+            seen_states.append(state)
+            return {"p": 0.95, "reason": "ok", "provider": "test", "model": model, "cost_usd": 0.0, "latency_ms": 1}
+
+        res = PJ.judge_once(c, asked, attachment, engine=fake_engine)
+    assert res["verdict"] == "met", f"CJK snapshot must pass, not turn unsure: {res}"
+    assert len(seen_states) == 1
+    assert seen_states[0]["attachment"]["truncated"] is False
+    parsed = json.loads(seen_states[0]["attachment"]["text"])
+    assert parsed["task"]["id"] == row["id"]
+
+
+def test_s6_live_snapshot_includes_published_everyone_page_and_linked_page(company):
+    from backend import page_access
+    from backend.blobs import Blobs
+
+    company.blobs = Blobs(company.settings)
+    with company.transaction() as c:
+        X.pipeline(c, "eng", "Engineering", ({"name": "Build"},))
+        row = X.new_task(c, X.ANA, "Task with published & linked pages", pipeline_id="eng")
+        _insert_file(
+            c,
+            "pg-everyone",
+            "Published QA",
+            "pg-everyone.html",
+            "page",
+            "text/html",
+            b"<html><body>Everyone QA</body></html>",
+            task_id=row["id"],
+            audience=page_access.EVERYONE_AUDIENCE,
+        )
+        _insert_file(
+            c,
+            "pg-linked",
+            "Linked Spec",
+            "pg-linked.html",
+            "page",
+            "text/html",
+            b"<html><body>Linked Spec Body</body></html>",
+            task_id=None,
+            audience=page_access.EVERYONE_AUDIENCE,
+        )
+        c.execute(
+            "INSERT INTO page_links (id, page_id, target, role, created_by, created_at) VALUES ('pl1', 'pg-linked', ?, 'related', ?, ?)",
+            (f"task:{row['id']}", X.ANA, NOW),
+        )
+        _insert_file(
+            c,
+            "pg-restricted",
+            "Restricted Page",
+            "pg-restricted.html",
+            "page",
+            "text/html",
+            b"<html><body>Secret</body></html>",
+            task_id=row["id"],
+            audience={"everyone": False, "people": [X.ANA.split(":")[1]], "teams": [], "bots": []},
+        )
+        snap, _ = TS.build_snapshot(c, E.task(c, row["id"]), now=NOW)
+    files_by_id = {f["id"]: f for f in snap["untrusted_content"]["files"]}
+    assert "pg-everyone" in files_by_id and "Everyone QA" in files_by_id["pg-everyone"]["excerpt"]
+    assert "pg-linked" in files_by_id and "Linked Spec Body" in files_by_id["pg-linked"]["excerpt"]
+    assert "pg-restricted" not in files_by_id
+
+
+def test_s8_changing_human_approver_invalidates_prior_approvers_ok(company):
+    from backend import task_requirements as R
+
+    with company.transaction() as c:
+        stages = (
+            {
+                "name": "Review",
+                "requirements": [
+                    {"kind": "ok", "who_oks": "people_only", "person": X.ANA, "line": "Sign off"},
+                    {"kind": "owner_done"},
+                ],
+            },
+        )
+        X.pipeline(c, "eng", "Engineering", stages)
+        c.execute(
+            "INSERT OR IGNORE INTO humans (id, name, email) VALUES ('bob', 'Bob', 'bob@example.com')",
+        )
+        row = X.new_task(c, X.ANA, "Approver policy change", pipeline_id="eng")
+        visit = E.task(c, row["id"])["visit"]
+        ok_req = next(r for r in R.for_visit(c, visit) if r["kind"] == "ok")
+        c.execute(
+            "INSERT INTO answers (id, visit_id, requirement_id, answer, by_id, created_at) VALUES (?,?,?,?,?,?)",
+            (H.new_id(), visit["id"], ok_req["id"], "ok", X.ANA, NOW),
+        )
+        task = E.task(c, row["id"])
+        ans = R.newest_answers(c, visit["id"])[ok_req["id"]]
+        assert R.standing(c, task, ok_req, ans).met is True
+        # Policy changes named approver from Ana to Bob while preserving requirement ID
+        c.execute("UPDATE requirements SET person_id=? WHERE id=?", ("human:bob", ok_req["id"]))
+        updated_req = R.get(c, ok_req["id"])
+        st = R.standing(c, task, updated_req, ans)
+        assert st.met is False
+        assert st.state == R.WAITING
+        assert st.on == "human:bob"
+
+
+def test_s9_pull_request_review_webhook_marks_due_without_speculative_write(company):
+    from backend import github as GH
+    from backend.item_sources import github as GS
+
+    with company.transaction() as c:
+        X.pipeline(c, "eng", "Engineering", ({"name": "Build"},))
+        row = X.new_task(c, X.ANA, "Review webhook task", pipeline_id="eng")
+        H.task_link(c, X.ANA, row["id"], "https://github.com/acme/app/pull/77", title="PR 77", kind="pr")
+        GS.save_pr(c, "acme/app", 77, {"state": "open", "review_decision": "approved", "head_sha": HEAD}, 100)
+        c.execute("UPDATE item_metadata SET due_at=NULL WHERE item_key=?", (GS.pr_key("acme/app", 77),))
+        changed = GH._item_metadata(
+            c,
+            None,
+            "pull_request_review",
+            {
+                "action": "submitted",
+                "repository": {"full_name": "acme/app"},
+                "pull_request": {"number": 77},
+                "review": {"state": "changes_requested"},
+            },
+        )
+        assert changed == []
+        pr = GS.pr(c, "acme/app", 77)
+        assert pr["review_decision"] == "approved", "webhook must not speculatively overwrite aggregate review_decision"
+        due = c.execute("SELECT due_at FROM item_metadata WHERE item_key=?", (GS.pr_key("acme/app", 77),)).fetchone()
+        assert due["due_at"] is not None, "ingress must mark linked PR due for an authoritative read"
+
+
+def test_s11_indexed_text_avoids_blob_io_and_fallback_read_is_bounded(company):
+    from backend import file_library as FL
+    from backend.blobs import Blobs
+
+    class CountingBlobs(Blobs):
+        def __init__(self, settings):
+            super().__init__(settings)
+            self.ranges = []
+
+        def open_range(self, digest, start, end):
+            self.ranges.append((digest, start, end))
+            return super().open_range(digest, start, end)
+
+    company.blobs = CountingBlobs(company.settings)
+    with company.transaction() as c:
+        X.pipeline(c, "eng", "Engineering", ({"name": "Build"},))
+        row = X.new_task(c, X.ANA, "Indexed vs large blob", pipeline_id="eng")
+        # 1) Indexed file: should be read from file_text with ZERO blob reads
+        _bid_idx, d_idx = _insert_file(
+            c, "f-idx", "Indexed", "idx.txt", "doc", "text/plain", b"Indexed summary content", task_id=row["id"]
+        )
+        FL.index(c, "f-idx", 1, "Indexed", "Indexed summary content from FTS")
+
+        # 2) Unindexed large file (200 KiB): fallback read must be capped at FILE_EXCERPT_READ_BYTES (64 KiB)
+        _bid_big, d_big = _insert_file(
+            c, "f-big", "Big", "big.txt", "doc", "text/plain", b"B" * (200 * 1024), task_id=row["id"]
+        )
+
+        snap, _ = TS.build_snapshot(c, E.task(c, row["id"]), now=NOW)
+    files_by_id = {f["id"]: f for f in snap["untrusted_content"]["files"]}
+    assert "Indexed summary content from FTS" in files_by_id["f-idx"]["excerpt"]
+    assert all(d != d_idx for d, _s, _e in company.blobs.ranges), "indexed file must not touch blob store"
+    big_reads = [(s, e) for d, s, e in company.blobs.ranges if d == d_big]
+    assert len(big_reads) == 1 and big_reads[0][1] <= TS.FILE_EXCERPT_READ_BYTES + 1

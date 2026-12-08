@@ -46,6 +46,9 @@ PAGES_AT_MOST = 10
 FILES_AT_MOST = 30
 FILE_EXCERPT_CHARS = 1200  # ~300-token plain-text excerpt per attached file/page
 FILES_EXCERPT_BUDGET = 40_000  # ~10k-token total excerpt budget across all attached files/pages
+FILE_EXCERPT_READ_BYTES = 64 * 1024  # cap fallback blob read per file (never 5 MiB under a write lock)
+FILES_BLOB_READ_BUDGET = 256 * 1024  # cap total fallback blob I/O across one snapshot
+SNAPSHOT_ESCAPED_BUDGET = 60_000  # max escaped JSON chars inside judge state (well under STATE_CHARS=90_000)
 PATHS_SHOWN = 50  # paths of one PR shown to the model; the security fields read them all
 BEGIN, END = "BEGIN_UNTRUSTED_", "END_UNTRUSTED_"
 _MARKER = re.compile(r"(BEGIN|END)_UNTRUSTED", re.IGNORECASE)
@@ -466,29 +469,89 @@ RELATIONSHIP_NAMES: dict[tuple[str, str], str] = {
 }
 
 
-def _pipeline_stages(conn: "sqlite3.Connection", pipeline_id: str | None) -> tuple[list[Row], dict[str, int]]:
-    """Ordered stages for `pipeline_id` and a stage_id -> 0-based order map."""
+def _audience_covers(conn: "sqlite3.Connection", resource_aud: Row, viewer_aud: Row) -> bool:
+    """Whether every actor in `viewer_aud` is permitted by `resource_aud`."""
+    from . import page_access
+
+    try:
+        return not bool(page_access.is_widening_beyond_audience(conn, resource_aud, viewer_aud))
+    except Exception:  # noqa: BLE001 - fail closed when audience tables are unavailable
+        return bool(resource_aud.get("everyone"))
+
+
+def _task_audience(conn: "sqlite3.Connection", task_id: str) -> Row:
+    """Effective readers of `task_id` (matching `Auth.task_row`), failing closed on error."""
+    from . import page_access
+
+    try:
+        return cast(Row, page_access._task_audience(conn, task_id))  # pyright: ignore[reportPrivateUsage]
+    except Exception:  # noqa: BLE001
+        row = _h().task_untagged(conn, task_id)
+        if row and not _h().task_private(conn, row):
+            return dict(page_access.EVERYONE_AUDIENCE)
+        return dict(page_access.EMPTY_LISTED_AUDIENCE)
+
+
+def _make_task_shown(
+    conn: "sqlite3.Connection",
+    task_id: str,
+    task_aud: Row,
+    task_readable: Callable[[str], bool] | None,
+) -> Callable[[str], bool]:
+    """Predicate for whether another task may be revealed in this snapshot (cached per snapshot)."""
+    H = _h()
+    memo: dict[str, bool] = {}
+
+    def _shown_task(other_id: str) -> bool:
+        other_id = str(other_id or "")
+        if not other_id:
+            return False
+        if other_id == task_id:
+            return True
+        if other_id in memo:
+            return memo[other_id]
+        if task_readable is not None:
+            ok = bool(task_readable(other_id))
+        else:
+            other_row = H.task_untagged(conn, other_id)
+            ok = bool(
+                other_row
+                and not H.task_private(conn, other_row)
+                and _audience_covers(conn, _task_audience(conn, other_id), task_aud)
+            )
+        memo[other_id] = ok
+        return ok
+
+    return _shown_task
+
+
+def _pipeline_stages(
+    conn: "sqlite3.Connection", pipeline_id: str | None
+) -> tuple[list[Row], dict[str, int], dict[str, str]]:
+    """Ordered stages for `pipeline_id`, a stage_id -> 0-based order map, and fenced stage names by stage id."""
     if not pipeline_id:
-        return [], {}
+        return [], {}, {}
     from . import task_engine as E
 
     ordered = E.stages(conn, str(pipeline_id))
     stages_out: list[Row] = []
     order_by_id: dict[str, int] = {}
+    stage_names: dict[str, str] = {}
     for idx, s in enumerate(ordered):
         sid = str(s.get("id") or "")
         order_by_id[sid] = idx
+        if sid and s.get("name") is not None:
+            stage_names[sid] = fence("stage_name", s.get("name"))
         stages_out.append(
             {
                 "order": idx,
                 "id": s.get("id"),
-                "name": s.get("name"),
                 "kind": s.get("kind"),
                 "position": s.get("position"),
                 "is_side": bool(s.get("side")),
             }
         )
-    return stages_out, order_by_id
+    return stages_out, order_by_id, stage_names
 
 
 def _linked_tasks(
@@ -497,39 +560,38 @@ def _linked_tasks(
     pipeline_id: str | None,
     stage_orders: dict[str, dict[str, int]],
     *,
-    task_readable: Callable[[str], bool] | None,
-) -> list[Row]:
-    """All linked tasks (blockers, blocks, after/before, parent/children, related, etc.) the snapshot may show."""
+    task_shown: Callable[[str], bool],
+) -> tuple[list[Row], dict[str, str], dict[str, str]]:
+    """All linked tasks the snapshot may show, plus fenced titles and stage names keyed by ID."""
     if not _has(conn, "task_relations"):
-        return []
-    H = _h()
+        return [], {}, {}
     rows = _rows(conn, LINKED_TASKS_SQL, (task_id, task_id))
     out: list[Row] = []
+    titles_by_id: dict[str, str] = {}
+    stage_names_by_id: dict[str, str] = {}
     for row in rows:
         other_id = str(row["id"])
-        if task_readable is not None:
-            if not task_readable(other_id):
-                continue
-        elif H.task_private(conn, row):
+        if not task_shown(other_id):
             continue
         other_pipeline = str(row.get("pipeline_id") or "")
         if other_pipeline and other_pipeline not in stage_orders:
-            _, stage_orders[other_pipeline] = _pipeline_stages(conn, other_pipeline)
+            _, stage_orders[other_pipeline], _ = _pipeline_stages(conn, other_pipeline)
         other_stage_id = row.get("stage_id")
         other_stage_order = stage_orders.get(other_pipeline, {}).get(str(other_stage_id or "")) if other_stage_id else None
         kind = str(row.get("kind") or "")
         direction = str(row.get("direction") or "")
         relationship = RELATIONSHIP_NAMES.get((kind, direction), kind)
+        titles_by_id[other_id] = fence("task_title", row.get("title"))
+        if other_stage_id and row.get("stage_name") is not None:
+            stage_names_by_id[str(other_stage_id)] = fence("stage_name", row.get("stage_name"))
         entry: Row = {
             "id": other_id,
             "number": row.get("number"),
-            "title": fence("task_title", row.get("title")),
             "status": row.get("status"),
             "owner_id": row.get("owner_id"),
             "pipeline_id": row.get("pipeline_id"),
             "stage": {
                 "id": other_stage_id,
-                "name": row.get("stage_name"),
                 "kind": row.get("stage_kind"),
                 "position": row.get("stage_position"),
                 "order": other_stage_order,
@@ -545,7 +607,7 @@ def _linked_tasks(
         if row.get("until"):
             entry["until"] = row["until"]
         out.append(entry)
-    return out
+    return out, titles_by_id, stage_names_by_id
 
 
 def _actor_ref(actor_id: object) -> Row | None:
@@ -561,21 +623,29 @@ def _visit_requirements(
     conn: "sqlite3.Connection",
     task_row: Row,
     *,
+    task_aud: Row,
+    task_shown: Callable[[str], bool],
+    page_readable: Callable[[str], bool] | None = None,
     reader: str | None = None,
     unreadable_req_ids: set[str] | None = None,
-) -> list[Row]:
-    """Current visit's `to_leave` requirements and newest answers (with fenced labels and notes). Skips calling
-    `task_requirements.standing` on `kind == 'check'` to avoid recursive snapshot building, redacts bound per-visit
-    OK labels/notes unless `reader` is a party to that approval, and withholds answer notes on page requirements
-    whose attached page is not readable."""
+) -> tuple[list[Row], dict[str, str], dict[str, str]]:
+    """Current visit's `to_leave` requirements and newest answers, plus fenced labels and notes keyed by requirement ID.
+    Skips calling `task_requirements.standing` on `kind == 'check'` to avoid recursive snapshot building, applies
+    `waiting_on.unnamed` to redact hidden sub-tasks, redacts bound per-visit OK labels/notes unless `reader` is a party,
+    and authorizes the exact page versions recorded by `task_pages.answer_pages` before including a page answer's note."""
     visit: Row | None = task_row.get("visit")
     if not visit or not visit.get("id") or not _has(conn, "requirements"):
-        return []
+        return [], {}, {}
+    from . import task_pages as TP
     from . import task_requirements as R
+    from . import waiting_on as W
 
+    task_id = str(task_row["id"])
     answers = R.newest_answers(conn, str(visit["id"]))
     hidden_pages = unreadable_req_ids or set()
     out: list[Row] = []
+    req_labels: dict[str, str] = {}
+    req_notes: dict[str, str] = {}
     for req in R.for_visit(conn, visit):
         req_id = str(req.get("id") or "")
         ans = answers.get(req_id)
@@ -583,59 +653,83 @@ def _visit_requirements(
         bound_ok = bool(req.get("visit_id")) and kind == "ok"
         parties = {str(p) for p in (req.get("person_id"), req.get("added_by_id")) if p}
         redact_bound = bound_ok and (reader is None or str(reader) not in parties)
-        redact_note = redact_bound or (kind == "page" and req_id in hidden_pages)
         raw_line = "Approval" if redact_bound else R.name_of(req)
-        fenced_line = fence("requirement_label", raw_line)
+        req_labels[req_id] = fence("requirement_label", raw_line)
         if kind == "check":
             entry: Row = {
                 "id": req.get("id"),
                 "kind": kind,
-                "line": fenced_line,
                 "met": None,
                 "standing": "self_check",
                 "who": None,
             }
         else:
-            st = R.standing(conn, task_row, req, ans)
+            st = W.unnamed(R.standing(conn, task_row, req, ans), task_shown)
             entry = {
                 "id": req.get("id"),
                 "kind": kind,
-                "line": fenced_line,
                 "met": st.met,
                 "standing": st.state,
                 "who": st.on,
             }
         if ans:
+            redact_note = redact_bound
+            if not redact_note and kind == "page":
+                covered = TP.answer_pages(conn, task_id, ans)
+                if covered:
+                    redact_note = not all(
+                        _page_ref_allowed(
+                            conn,
+                            task_id,
+                            task_aud,
+                            fid,
+                            ver,
+                            page_readable=page_readable,
+                            task_shown=task_shown,
+                        )
+                        for fid, ver in covered.items()
+                    )
+                else:
+                    redact_note = req_id in hidden_pages
             note = "" if redact_note else str(ans.get("notes") or "").strip()
             answer_obj: Row = {
                 "value": ans.get("answer"),
                 "by": ans.get("by_id"),
             }
             if note:
-                answer_obj["note"] = fence("requirement_note", note[:MESSAGE_CHARS])
+                req_notes[req_id] = fence("requirement_note", note[:MESSAGE_CHARS])
             entry["answer"] = answer_obj
         out.append(entry)
-    return out
+    return out, req_labels, req_notes
 
 
-TASK_FILES_SQL = (
-    "SELECT f.id, f.title, f.kind, f.mime, f.task_id AS file_task_id, f.conversation_id, "
+_FILE_SELECT = (
+    "SELECT f.id, f.bot_id, f.scope, f.title, f.kind, f.mime, f.task_id, f.conversation_id, "
     "v.version AS file_version, v.attempt_id, v.name AS filename, "
     "COALESCE(v.mime, b.content_type, f.mime) AS content_type, b.id AS blob_id, b.digest AS blob_digest, "
-    "COALESCE(v.size, b.size, 0) AS blob_size, pg.audience AS page_audience "
+    "COALESCE(v.size, b.size, 0) AS blob_size, "
+    "pg.file_id AS page_id, pg.audience AS page_audience, pg.own_permissions AS page_own_permissions, "
+    "pg.archived AS page_archived, pg.deleted_at AS page_deleted_at "
     "FROM bot_files f "
     "LEFT JOIN bot_file_versions v ON v.file_id = f.id AND v.version = f.current_version "
     "LEFT JOIN blobs b ON b.id = v.blob_id "
     "LEFT JOIN pages pg ON pg.file_id = f.id "
-    "WHERE f.task_id = ? AND COALESCE(f.state, '') <> 'deleted' AND COALESCE(f.archived, 0) = 0 "
+)
+
+TASK_FILES_DIRECT_SQL = (
+    _FILE_SELECT
+    + "WHERE f.task_id = ? AND COALESCE(f.state, '') <> 'deleted' AND COALESCE(f.archived, 0) = 0 "
+    "AND pg.deleted_at IS NULL AND COALESCE(pg.archived, 0) = 0 "
     "ORDER BY f.id LIMIT ?"
 )
 
 PAGE_FILES_SQL = (
-    "SELECT DISTINCT p.requirement_id, f.id, f.title, f.kind, f.mime, f.task_id AS file_task_id, f.conversation_id, "
-    "COALESCE(p.version, f.current_version) AS file_version, v.attempt_id, v.name AS filename, "
+    "SELECT DISTINCT p.requirement_id, f.id, f.bot_id, f.scope, f.title, f.kind, f.mime, f.task_id, "
+    "f.conversation_id, COALESCE(p.version, f.current_version) AS file_version, v.attempt_id, v.name AS filename, "
     "COALESCE(v.mime, b.content_type, f.mime) AS content_type, b.id AS blob_id, b.digest AS blob_digest, "
-    "COALESCE(v.size, b.size, 0) AS blob_size, pg.audience AS page_audience "
+    "COALESCE(v.size, b.size, 0) AS blob_size, "
+    "pg.file_id AS page_id, pg.audience AS page_audience, pg.own_permissions AS page_own_permissions, "
+    "pg.archived AS page_archived, pg.deleted_at AS page_deleted_at "
     "FROM requirement_pages p JOIN visits vs ON vs.id = p.visit_id "
     "JOIN bot_files f ON f.id = p.file_id "
     "LEFT JOIN bot_file_versions v ON v.file_id = f.id AND v.version = COALESCE(p.version, f.current_version) "
@@ -643,6 +737,19 @@ PAGE_FILES_SQL = (
     "LEFT JOIN pages pg ON pg.file_id = f.id "
     "WHERE vs.task_id = ? AND p.replaced_at IS NULL AND COALESCE(f.state, '') <> 'deleted' "
     "ORDER BY f.id, file_version LIMIT ?"
+)
+
+FILE_VERSION_SQL = (
+    "SELECT f.id, f.bot_id, f.scope, f.title, f.kind, f.mime, f.task_id, f.conversation_id, "
+    "COALESCE(v.version, f.current_version) AS file_version, v.attempt_id, v.name AS filename, "
+    "COALESCE(v.mime, b.content_type, f.mime) AS content_type, b.id AS blob_id, b.digest AS blob_digest, "
+    "pg.file_id AS page_id, pg.audience AS page_audience, pg.own_permissions AS page_own_permissions, "
+    "pg.archived AS page_archived, pg.deleted_at AS page_deleted_at "
+    "FROM bot_files f "
+    "LEFT JOIN bot_file_versions v ON v.file_id = f.id AND v.version = ? "
+    "LEFT JOIN blobs b ON b.id = v.blob_id "
+    "LEFT JOIN pages pg ON pg.file_id = f.id "
+    "WHERE f.id = ? AND COALESCE(f.state, '') <> 'deleted' LIMIT 1"
 )
 
 TASK_ASSETS_SQL = (
@@ -653,40 +760,264 @@ TASK_ASSETS_SQL = (
 )
 
 
-def _file_excerpt(conn: "sqlite3.Connection", content_type: str, blob_digest: str, budget: int) -> tuple[str, bool]:
-    """(excerpt, truncated) up to `min(FILE_EXCERPT_CHARS, budget)` chars (HTML style/script/tags stripped)."""
-    if budget <= 0 or not blob_digest:
-        return "", False
+def _file_row_audience(conn: "sqlite3.Connection", row: Row) -> Row:
+    """Effective read audience of a `bot_files` + `pages` row at its selected version."""
+    from . import page_access
+
+    is_page = bool(row.get("page_id")) or row.get("page_audience") is not None
+    if is_page and row.get("page_own_permissions") and row.get("page_audience") is not None:
+        parsed = page_access.parse_stored_audience(row["page_audience"])
+        return parsed if parsed is not None else dict(page_access.EMPTY_LISTED_AUDIENCE)
+    attempt_ids = (str(row["attempt_id"]),) if row.get("attempt_id") else ()
+    aud = page_access.effective_container_audience(conn, row, attempt_ids=attempt_ids, include_versions=False)
+    if is_page and row.get("page_audience") is not None:
+        legacy = page_access.parse_stored_audience(row["page_audience"])
+        if legacy is not None:
+            aud = page_access.intersect_audiences(conn, aud, legacy)
+    return aud
+
+
+def _blob_pages_cover(conn: "sqlite3.Connection", blob_id: str, task_aud: Row, *, skip_file_id: str | None = None) -> bool:
+    """Whether every page sharing `blob_id`'s bytes has an audience covering `task_aud`."""
+    from . import files as F
+
+    try:
+        shared_pages = F.page_blobs(conn, blob_id)
+    except Exception:  # noqa: BLE001
+        return False
+    for page_row in shared_pages:
+        pid = str(page_row["id"])
+        if skip_file_id and pid == skip_file_id:
+            continue
+        p_info = _rows(
+            conn,
+            "SELECT f.id, f.bot_id, f.scope, f.task_id, f.conversation_id, "
+            "pg.file_id AS page_id, pg.audience AS page_audience, pg.own_permissions AS page_own_permissions "
+            "FROM bot_files f LEFT JOIN pages pg ON pg.file_id = f.id WHERE f.id = ? LIMIT 1",
+            (pid,),
+        )
+        if not p_info:
+            return False
+        if not _audience_covers(conn, _file_row_audience(conn, p_info[0]), task_aud):
+            return False
+    return True
+
+
+def _file_version_allowed(
+    conn: "sqlite3.Connection",
+    task_id: str,
+    task_aud: Row,
+    row: Row,
+    *,
+    pinned_version: Any = None,
+    page_readable: Callable[[str], bool] | None,
+) -> bool:
+    """Whether a `bot_files` row (optionally at `pinned_version`) may be included in this snapshot."""
+    fid = str(row["id"])
+    if page_readable is not None:
+        ref = f"{fid}@{int(pinned_version)}" if isinstance(pinned_version, int) and pinned_version > 0 else fid
+        return bool(page_readable(ref))
+    try:
+        aud = _file_row_audience(conn, row)
+    except Exception:  # noqa: BLE001
+        return False
+    if not _audience_covers(conn, aud, task_aud):
+        return False
+    bid = str(row.get("blob_id") or "")
+    if bid and not _blob_pages_cover(conn, bid, task_aud, skip_file_id=fid):
+        return False
+    return True
+
+
+def _page_ref_allowed(
+    conn: "sqlite3.Connection",
+    task_id: str,
+    task_aud: Row,
+    fid: str,
+    version: int | None,
+    *,
+    page_readable: Callable[[str], bool] | None,
+    task_shown: Callable[[str], bool],
+) -> bool:
+    """Authorize an exact `(file_id, version)` reference (used for `task_pages.answer_pages`)."""
+    del task_shown
+    if page_readable is not None:
+        ref = f"{fid}@{int(version)}" if isinstance(version, int) and version > 0 else fid
+        return bool(page_readable(ref))
+    if not (_has(conn, "bot_files") and _has(conn, "bot_file_versions") and _has(conn, "pages")):
+        return False
+    found = _rows(conn, FILE_VERSION_SQL, (version, fid))
+    if not found:
+        return False
+    return _file_version_allowed(conn, task_id, task_aud, found[0], pinned_version=version, page_readable=None)
+
+
+def _live_blob_readable(
+    conn: "sqlite3.Connection",
+    bid: str,
+    task_id: str,
+    task_aud: Row,
+    task_shown: Callable[[str], bool],
+    *,
+    seen: set[str] | None = None,
+) -> bool:
+    """Live-snapshot provenance check for standalone `task_assets` blobs, mirroring `privacy.blob_readable` and
+    `files.page_blob_visible` against `task_aud`."""
+    from . import page_access
+    from . import task_privacy as privacy
+
+    visited = set() if seen is None else seen
+    if bid in visited:
+        return True
+    if len(visited) >= 100:
+        return False
+    visited.add(bid)
+    try:
+        if not _blob_pages_cover(conn, bid, task_aud):
+            return False
+        if privacy.has_letters(conn) and conn.execute(privacy.LETTER_BLOBS_SQL, (bid, bid)).fetchone():
+            return False
+        for parent in conn.execute(privacy.BLOB_PARENTS_SQL, (bid, bid, bid)).fetchall():
+            if not _live_blob_readable(conn, str(parent[0]), task_id, task_aud, task_shown, seen=visited):
+                return False
+        tids = {str(r[0]) for r in conn.execute(privacy.BLOB_TASKS_SQL, (bid,)).fetchall() if r[0]}
+        for frow in conn.execute(privacy.BLOB_FILES_SQL, (bid, bid, bid, bid)).fetchall():
+            if frow["task_id"]:
+                tids.add(str(frow["task_id"]))
+            scope = str(frow["scope"] or "")
+            if scope.startswith("task:"):
+                tids.add(scope[5:])
+            if frow["attempt_id"]:
+                prov = page_access.provenance_audience(conn, attempt_ids=(str(frow["attempt_id"]),))
+                if not _audience_covers(conn, prov, task_aud):
+                    return False
+        linked = bool(tids)
+        for tid in tids:
+            if not task_shown(tid):
+                return False
+        for mrow in conn.execute(privacy.BLOB_MESSAGES_SQL, (bid,)).fetchall():
+            linked = True
+            msg = dict(mrow)
+            if msg.get("deleted_at") or msg.get("hidden_at") or msg.get("recipient_id") or msg.get("legacy_audience"):
+                return False
+            cid = msg.get("conversation_id")
+            if cid:
+                conv = _h().conversation(conn, str(cid))
+                if not conv or conv.get("deleted_at") or str(conv.get("scope") or "") == "direct":
+                    return False
+                conv_aud = page_access._conversation_audience(conn, str(cid))  # pyright: ignore[reportPrivateUsage]
+                if not _audience_covers(conn, conv_aud, task_aud):
+                    return False
+            if not _shown(conn, msg, task_id, None):
+                return False
+        if not linked and conn.execute(privacy.BLOB_TRASHED_SQL, (bid,)).fetchone():
+            return False
+        return True
+    except Exception:  # noqa: BLE001 - fail closed on provenance error
+        return False
+
+
+def _indexed_file_text(conn: "sqlite3.Connection", file_id: str, version: Any) -> tuple[str | None, bool]:
+    """Return `(indexed_text, source_truncated)` from `file_text` for the exact authorized `(file_id, version)`,
+    or `(None, False)` when not indexed at that version."""
+    if not isinstance(version, int) or version <= 0:
+        return None, False
+    from . import file_library as FL
+
+    try:
+        if not FL.has_fts(conn):
+            return None, False
+        row = conn.execute(
+            "SELECT ft.text FROM file_text_state s JOIN file_text ft ON ft.rowid = s.doc "
+            "WHERE s.file_id = ? AND s.version = ? LIMIT 1",
+            (file_id, version),
+        ).fetchone()
+    except Exception:  # noqa: BLE001
+        return None, False
+    if not row or not row[0]:
+        return None, False
+    text = str(row[0]).strip()
+    if not text:
+        return None, False
+    return text, len(text) >= int(FL.TEXT_MAX)
+
+
+def _file_excerpt(
+    conn: "sqlite3.Connection",
+    content_type: str,
+    blob_digest: str,
+    budget: int,
+    *,
+    file_id: str | None = None,
+    file_version: Any = None,
+    blob_read_budget: int = FILES_BLOB_READ_BUDGET,
+) -> tuple[str, bool, int]:
+    """`(excerpt, truncated, blob_bytes_read)` up to `min(FILE_EXCERPT_CHARS, budget)` chars.
+    Reuses indexed text for the exact authorized `(file_id, file_version)` first (zero blob I/O), and caps
+    fallback blob reads to `FILE_EXCERPT_READ_BYTES` and `blob_read_budget`."""
+    if budget <= 0:
+        return "", False, 0
+    cap = min(FILE_EXCERPT_CHARS, budget)
+    if file_id and file_version:
+        indexed, idx_cut = _indexed_file_text(conn, file_id, file_version)
+        if indexed is not None:
+            return indexed[:cap], idx_cut or len(indexed) > cap, 0
+    if not blob_digest or blob_read_budget <= 0:
+        return "", False, 0
     from . import file_library as FL
 
     clean_mime = content_type.split(";", 1)[0].strip().lower()
     if clean_mime not in FL.TEXT_TYPES and clean_mime not in FL.TABLE_TYPES and clean_mime != "text/html":
-        return "", False
+        return "", False, 0
     blobs = getattr(conn, "blobs", None)
     if blobs is None:
-        return "", False
+        return "", False, 0
+    read_limit = min(FILE_EXCERPT_READ_BYTES, blob_read_budget, int(FL.READ_MAX))
+    if read_limit <= 0:
+        return "", False, 0
     try:
-        data = b"".join(blobs.open_range(blob_digest, 0, FL.READ_MAX + 1))
+        data = b"".join(blobs.open_range(blob_digest, 0, read_limit + 1))
     except Exception:  # noqa: BLE001 - unreadable blob never breaks snapshot building
-        return "", False
+        return "", False, 0
     if not data:
-        return "", False
-    read_cut = len(data) > FL.READ_MAX
-    text = str(FL.extract(clean_mime, data[: FL.READ_MAX], full=True) or "").strip()
+        return "", False, 0
+    read_cut = len(data) > read_limit
+    chunk = data[:read_limit]
+    text = str(FL.extract(clean_mime, chunk, full=True) or "").strip()
     if not text:
-        return "", False
-    cap = min(FILE_EXCERPT_CHARS, budget)
-    return text[:cap], read_cut or len(text) > cap
+        return "", False, len(chunk)
+    return text[:cap], read_cut or len(text) > cap, len(chunk)
+
+
+def _task_files_rows(conn: "sqlite3.Connection", task_id: str, limit: int) -> list[Row]:
+    """Task files and pages linked or pinned to `task_id` (reusing `page_links.TASK_FILE_IDS` when available)."""
+    if _has(conn, "page_links") and _has(conn, "pins"):
+        from . import page_links
+
+        sql = (
+            _FILE_SELECT
+            + "WHERE f.id IN ("
+            + page_links.TASK_FILE_IDS
+            + ") AND COALESCE(f.state, '') <> 'deleted' AND COALESCE(f.archived, 0) = 0 "
+            "AND pg.deleted_at IS NULL AND COALESCE(pg.archived, 0) = 0 "
+            "ORDER BY f.id LIMIT ?"
+        )
+        target = "task:" + task_id
+        return _rows(conn, sql, (task_id, target, target, limit))
+    return _rows(conn, TASK_FILES_DIRECT_SQL, (task_id, limit))
 
 
 def _attached_files(
     conn: "sqlite3.Connection",
     task_id: str,
     *,
+    task_aud: Row,
+    task_shown: Callable[[str], bool],
     page_readable: Callable[[str], bool] | None,
+    blob_readable: Callable[[str], bool] | None,
 ) -> tuple[list[Row], list[Row], set[str]]:
     """(pages_out, files_out, unreadable_req_ids) for `untrusted_content`: readable requirement pages and all readable
-    attached files/pages (plus standalone legacy task_assets) with plain-text excerpts."""
+    attached/linked/pinned files & pages (plus authorized standalone legacy task_assets) with plain-text excerpts."""
     has_files = _has(conn, "bot_files") and _has(conn, "bot_file_versions") and _has(conn, "blobs")
     has_pages_tbl = _has(conn, "pages")
     req_pages: list[Row] = []
@@ -694,29 +1025,15 @@ def _attached_files(
         req_pages = _rows(conn, PAGE_FILES_SQL, (task_id, PAGES_AT_MOST))
     elif _has(conn, "requirement_pages") and _has(conn, "bot_files"):
         req_pages = _rows(conn, PAGES_SQL, (task_id, PAGES_AT_MOST))
-    direct_files: list[Row] = (
-        _rows(conn, TASK_FILES_SQL, (task_id, FILES_AT_MOST)) if (has_files and has_pages_tbl) else []
-    )
+    direct_files: list[Row] = _task_files_rows(conn, task_id, FILES_AT_MOST) if (has_files and has_pages_tbl) else []
     legacy_assets: list[Row] = (
         _rows(conn, TASK_ASSETS_SQL, (task_id, FILES_AT_MOST))
         if (_has(conn, "task_assets") and _has(conn, "blobs") and _has(conn, "bot_file_versions"))
         else []
     )
 
-    def _allowed(row: Row, *, pinned_version: Any = None) -> bool:
-        fid = str(row["id"])
-        if page_readable is not None:
-            ref = f"{fid}@{int(pinned_version)}" if isinstance(pinned_version, int) and pinned_version > 0 else fid
-            return bool(page_readable(ref))
-        if row.get("page_audience") is not None:
-            return False
-        if row.get("conversation_id"):
-            return False
-        if row.get("file_task_id") not in (None, task_id):
-            return False
-        return not row.get("attempt_id")
-
     budget = FILES_EXCERPT_BUDGET
+    blob_read_budget = FILES_BLOB_READ_BUDGET
     seen: set[tuple[str, Any]] = set()
     seen_blobs: set[str] = set()
     unreadable_req_ids: set[str] = set()
@@ -726,7 +1043,14 @@ def _attached_files(
         for row in group:
             fid = str(row["id"])
             ver = row.get("file_version")
-            if not _allowed(row, pinned_version=ver if is_req_page else None):
+            if not _file_version_allowed(
+                conn,
+                task_id,
+                task_aud,
+                row,
+                pinned_version=ver if is_req_page else None,
+                page_readable=page_readable,
+            ):
                 if is_req_page and row.get("requirement_id"):
                     unreadable_req_ids.add(str(row["requirement_id"]))
                 continue
@@ -740,7 +1064,20 @@ def _attached_files(
                 seen_blobs.add(str(row["blob_id"]))
             content_type = str(row.get("content_type") or row.get("mime") or "")
             digest = str(row.get("blob_digest") or "")
-            excerpt, truncated = _file_excerpt(conn, content_type, digest, budget) if digest else ("", False)
+            excerpt, truncated, bytes_read = (
+                _file_excerpt(
+                    conn,
+                    content_type,
+                    digest,
+                    budget,
+                    file_id=fid,
+                    file_version=ver,
+                    blob_read_budget=blob_read_budget,
+                )
+                if (digest or (fid and ver))
+                else ("", False, 0)
+            )
+            blob_read_budget = max(0, blob_read_budget - bytes_read)
             if excerpt:
                 budget -= len(excerpt)
             entry: Row = {
@@ -764,10 +1101,20 @@ def _attached_files(
         bid = str(asset["blob_id"])
         if bid in seen_blobs or len(files_out) >= FILES_AT_MOST:
             continue
+        if blob_readable is not None:
+            if not blob_readable(bid):
+                continue
+        elif not _live_blob_readable(conn, bid, task_id, task_aud, task_shown):
+            continue
         seen_blobs.add(bid)
         content_type = str(asset.get("content_type") or "")
         digest = str(asset.get("blob_digest") or "")
-        excerpt, truncated = _file_excerpt(conn, content_type, digest, budget) if digest else ("", False)
+        excerpt, truncated, bytes_read = (
+            _file_excerpt(conn, content_type, digest, budget, blob_read_budget=blob_read_budget)
+            if digest
+            else ("", False, 0)
+        )
+        blob_read_budget = max(0, blob_read_budget - bytes_read)
         if excerpt:
             budget -= len(excerpt)
         entry = {
@@ -785,6 +1132,46 @@ def _attached_files(
                 entry["excerpt_truncated"] = True
         files_out.append(entry)
     return pages_out, files_out, unreadable_req_ids
+
+
+def _escaped_snapshot_size(snapshot: Row) -> int:
+    """Exact JSON character count `snapshot` occupies when embedded as `attachment.text` in `pipeline_judges`."""
+    serialized = json.dumps(snapshot, indent=1, sort_keys=True, ensure_ascii=False, default=str)
+    return len(json.dumps(serialized))
+
+
+def _fit_snapshot(snapshot: Row, budget: int = SNAPSHOT_ESCAPED_BUDGET) -> Row:
+    """Trim complete fields from `snapshot['untrusted_content']` before serialization and hashing so the escaped
+    judge state never cuts mid-JSON or trips `_cannot_see` on CJK/Unicode-heavy excerpts."""
+    if _escaped_snapshot_size(snapshot) <= budget:
+        return snapshot
+    untrusted = cast(Row, snapshot.get("untrusted_content") or {})
+    files = cast("list[Row]", untrusted.get("files") or [])
+    for entry in reversed(files):
+        if _escaped_snapshot_size(snapshot) <= budget:
+            return snapshot
+        if "excerpt" in entry:
+            del entry["excerpt"]
+            entry["excerpt_truncated"] = True
+    pr_descs = cast("list[Row]", untrusted.get("pr_descriptions") or [])
+    while pr_descs and _escaped_snapshot_size(snapshot) > budget:
+        pr_descs.pop()
+    messages = cast("list[Row]", untrusted.get("messages") or [])
+    while messages and _escaped_snapshot_size(snapshot) > budget:
+        messages.pop(0)
+    if _escaped_snapshot_size(snapshot) > budget and isinstance(untrusted.get("description"), str):
+        raw_desc = str(untrusted["description"])
+        inner = "\n".join(raw_desc.splitlines()[1:-1]) if "\n" in raw_desc else raw_desc
+        low, high = 0, len(inner)
+        while low < high:
+            mid = (low + high + 1) // 2
+            untrusted["description"] = fence("description", inner[:mid])
+            if _escaped_snapshot_size(snapshot) <= budget:
+                low = mid
+            else:
+                high = mid - 1
+        untrusted["description"] = fence("description", inner[:low])
+    return snapshot
 
 
 def _pr_title(link: Row) -> str:
@@ -808,17 +1195,23 @@ def build_snapshot(
     page_readable: Callable[[str], bool] | None = None,
     reader: str | None = None,
     task_readable: Callable[[str], bool] | None = None,
+    blob_readable: Callable[[str], bool] | None = None,
 ) -> tuple[Row, str]:
     """(snapshot, digest) of the task as it is now (`task_engine.task()`'s shape). Read only. `page_readable` (a page
-    id: may the reader see it), `reader` (their actor id, for each message) and `task_readable` (a linked task id:
-    may the reader see it) leave out what a person previewing a rule may not read."""
+    id: may the reader see it), `reader` (their actor id, for each message), `task_readable` (a linked task id:
+    may the reader see it) and `blob_readable` (a standalone attachment blob id: may the reader see it) leave out what
+    a person previewing a rule may not read."""
     H = _h()
     at = str(now or H.now())
     task_id = str(task_row["id"])
+    task_aud = _task_audience(conn, task_id)
+    task_shown = _make_task_shown(conn, task_id, task_aud, task_readable)
     stage: Row = task_row.get("stage") or {}
     pipeline: Row = task_row.get("pipeline") or {}
     pipeline_id = str(pipeline.get("id") or task_row.get("pipeline_id") or "") or None
-    pipeline_stages, stage_order_by_id = _pipeline_stages(conn, pipeline_id)
+    pipeline_stages, stage_order_by_id, stage_names = _pipeline_stages(conn, pipeline_id)
+    if stage.get("id") and stage.get("name") is not None:
+        stage_names[str(stage["id"])] = fence("stage_name", stage.get("name"))
     stage_orders: dict[str, dict[str, int]] = {pipeline_id: stage_order_by_id} if pipeline_id else {}
     linked = linked_prs(conn, task_id)
     open_list = [link for link in linked if (link.get("metadata") or {}).get("state") == "open"]
@@ -845,7 +1238,10 @@ def build_snapshot(
                 conn, link, allowed=allowed, blocked=blocked, now=at, include_facts=False
             )
             shown.append(entry)
-    linked_tasks = _linked_tasks(conn, task_id, pipeline_id, stage_orders, task_readable=task_readable)
+    linked_tasks, linked_task_titles, linked_stage_names = _linked_tasks(
+        conn, task_id, pipeline_id, stage_orders, task_shown=task_shown
+    )
+    stage_names.update(linked_stage_names)
     blockers = [t for t in linked_tasks if t["relationship"] == "blocked_by"]
     open_blockers = sum(
         1 for b in blockers if b.get("status") == "open" or (b.get("status") == "done" and b.get("until") == "released")
@@ -855,8 +1251,23 @@ def build_snapshot(
         for b in blockers
         if b.get("status") == "closed" or (b.get("status") == "done" and b.get("until") != "released")
     )
-    pages_out, files_out, unreadable_req_ids = _attached_files(conn, task_id, page_readable=page_readable)
-    requirements = _visit_requirements(conn, task_row, reader=reader, unreadable_req_ids=unreadable_req_ids)
+    pages_out, files_out, unreadable_req_ids = _attached_files(
+        conn,
+        task_id,
+        task_aud=task_aud,
+        task_shown=task_shown,
+        page_readable=page_readable,
+        blob_readable=blob_readable,
+    )
+    requirements, req_labels, req_notes = _visit_requirements(
+        conn,
+        task_row,
+        task_aud=task_aud,
+        task_shown=task_shown,
+        page_readable=page_readable,
+        reader=reader,
+        unreadable_req_ids=unreadable_req_ids,
+    )
     found = _rows(conn, MESSAGES_SQL, (task_id, MESSAGES_AT_MOST * 4))
     messages = list(reversed([m for m in found if _shown(conn, m, task_id, reader)][:MESSAGES_AT_MOST]))
     labels = [str(r["key"]) for r in _rows(conn, LABELS_SQL, (task_id,))]
@@ -868,24 +1279,29 @@ def build_snapshot(
         "requester": _actor_ref(task_row.get("requester_id")),
         "stage": {
             "id": stage.get("id"),
-            "name": stage.get("name"),
             "kind": stage.get("kind"),
             "position": stage.get("position"),
             "order": stage_order_by_id.get(str(stage.get("id") or "")),
         },
         "pipeline": {
             "id": pipeline.get("id"),
-            "name": pipeline.get("name"),
-            "goal": pipeline.get("goal") or "",
             "stages": pipeline_stages,
         },
-        "labels": [fence("label", label) for label in labels],
     }
     if task_row.get("assignee_id"):
         task_meta["assignee"] = _actor_ref(task_row.get("assignee_id"))
     for extra_key in ("priority", "urgency"):
         if task_row.get(extra_key) is not None:
             task_meta[extra_key] = task_row.get(extra_key)
+    untrusted_pipeline: Row | None = (
+        {
+            "id": pipeline.get("id"),
+            "name": fence("pipeline_name", pipeline.get("name")),
+            "goal": fence("pipeline_goal", pipeline.get("goal") or ""),
+        }
+        if pipeline.get("id") or pipeline.get("name") or pipeline.get("goal")
+        else None
+    )
     snapshot: Row = {
         "notice": NOTICE,
         "task": task_meta,
@@ -904,6 +1320,12 @@ def build_snapshot(
         "untrusted_content": {
             "title": fence("title", task_row.get("title")),
             "description": fence("description", _request(conn, task_id, reader)),
+            "labels": [fence("label", label) for label in labels],
+            **({"pipeline": untrusted_pipeline} if untrusted_pipeline else {}),
+            "stage_names": stage_names,
+            "linked_task_titles": linked_task_titles,
+            "requirement_labels": req_labels,
+            "requirement_notes": req_notes,
             "messages": [
                 {"from": str(m["sender_id"] or ""), "text": fence("message", str(m["body"] or "")[:MESSAGE_CHARS])}
                 for m in messages
@@ -926,6 +1348,7 @@ def build_snapshot(
         },
         "read_at": at,
     }
+    _fit_snapshot(snapshot)
     return snapshot, digest_of(snapshot)
 
 

@@ -2717,7 +2717,7 @@ def _item_metadata(c, github_app, event, payload):
     logged and the 5-minute re-read brings it, and what else the webhook does still happens."""
     from .item_sources import github as GS
 
-    if event not in ("pull_request", "check_run", "status", "release"):
+    if event not in ("pull_request", "pull_request_review", "check_run", "status", "release"):
         return []
     app = github_app.row(c) if github_app is not None else None
     c.execute("SAVEPOINT item_metadata")

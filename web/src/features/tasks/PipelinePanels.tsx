@@ -111,9 +111,11 @@ const MOVE_ON_GATES: readonly {
   { key: 'in_release', label: 'In a release', sub: 'Every linked PR shipped in a release', blocksSkip: true, has: (reqs) => reqs.some((q) => conditionOf(q) === 'in_release') },
   { key: 'linked_done', label: 'Linked work done', sub: 'Every task filed from this stage is done', has: (reqs) => reqs.some((q) => str(q.kind) === 'linked_done') },
   { key: 'related_input', label: 'Related input', sub: 'Asks relevant teammates for one round of comments', has: (reqs) => reqs.some((q) => str(q.kind) === 'related_input') },
+  { key: 'check', label: 'Decision model check', sub: 'Plain-English check evaluated before leaving', has: (reqs) => reqs.some((q) => isCheck(q) && !!rubricOf(q).trim()) },
 ];
 
 const EDITABLE_REQ_KINDS = new Set(['page', 'ok', 'related_input']);
+const isEditableReq = (q: Req) => EDITABLE_REQ_KINDS.has(str(q.kind)) || conditionOf(q) === 'in_release';
 
 function reqSummary(q: Req, actorName: (id: string) => string): string {
   const kind = str(q.kind);
@@ -144,6 +146,9 @@ function reqSummary(q: Req, actorName: (id: string) => string): string {
   } else if (kind === 'related_input') {
     if (typeof s.most === 'number') parts.push(`Up to ${s.most}`);
     if (typeof s.wait_hours === 'number') parts.push(`${s.wait_hours}h wait`);
+  } else if (conditionOf(q) === 'in_release') {
+    if (str(s.release_repo)) parts.push(str(s.release_repo));
+    if (s.prereleases === false) parts.push('Full releases only');
   }
   return parts.join(' · ');
 }
@@ -993,8 +998,19 @@ function StageEditorPanel({
       skip: { ...shown.skip, text },
     });
 
+  const rubricBoxRef = useRef<HTMLDivElement>(null);
   const addGate = (key: string) => {
     if (!shown) return;
+    if (key === 'check') {
+      window.setTimeout(() => {
+        const area = rubricBoxRef.current?.querySelector('textarea');
+        if (area) {
+          area.focus();
+          area.scrollIntoView?.({ block: 'nearest' });
+        }
+      }, 0);
+      return;
+    }
     const nextIdx = reqs.length;
     if (key === 'ok') {
       change({ requirements: [...reqs, { kind: 'ok', who_oks: 'people_only' }] });
@@ -1015,6 +1031,7 @@ function StageEditorPanel({
       return;
     }
     change({ requirements: [...reqs, { kind: 'item', source: 'github', condition: key }] });
+    if (key === 'in_release') setEditingReqIdx(nextIdx);
   };
 
   const updateReq = (idx: number, updater: (q: Req) => Req) => {
@@ -1603,7 +1620,7 @@ function StageEditorPanel({
               )}
             </BlockHead>
             <div className="sp-box">
-              <div className="sp-box-txt">
+              <div className="sp-box-txt" ref={rubricBoxRef}>
                 <Field
                   label={exitTitle}
                   labelHidden
@@ -1619,7 +1636,7 @@ function StageEditorPanel({
               {reqs.map((x, i) => {
                 if (isCheck(x)) return null;
                 const kind = str(x.kind);
-                const editable = mayEdit && !busy && EDITABLE_REQ_KINDS.has(kind);
+                const editable = mayEdit && !busy && isEditableReq(x);
                 const isEditing = editable && editingReqIdx === i;
                 const s = settingsOf(x);
                 const summary = reqSummary(x, actorName);
@@ -1627,6 +1644,9 @@ function StageEditorPanel({
                   const doc = str(s.document);
                   const whoOks = str(x.who_oks) || 'none';
                   const personId = str(x.person_id);
+                  const personIds = Array.isArray(x.person_ids)
+                    ? x.person_ids.map((id) => String(id)).filter(Boolean)
+                    : [];
                   const docOptions: SelectOption[] = [
                     ...APPROVED_DOCUMENTS.map((d) => ({ value: d, label: d })),
                     ...(doc && !(APPROVED_DOCUMENTS as readonly string[]).includes(doc) ? [{ value: doc, label: doc }] : []),
@@ -1674,19 +1694,61 @@ function StageEditorPanel({
                       {whoOks !== 'none' && (
                         <>
                           <span className="sp-ml-lab">Approver</span>
-                          <Select
-                            label="Approver"
-                            labelHidden
-                            options={
-                              personId && !approverChoices.some((o) => o.value === personId)
-                                ? [...approverChoices, { value: personId, label: actorName(personId) }]
-                                : approverChoices
-                            }
-                            value={personId}
-                            onValueChange={(nextPerson) =>
-                              updateReq(i, (q) => ({ ...q, person_id: nextPerson || null, person_ids: null }))
-                            }
-                          />
+                          {personIds.length > 0 ? (
+                            <div className="sp-ml-row">
+                              {personIds.map((pid) => (
+                                <button
+                                  key={pid}
+                                  type="button"
+                                  className="sp-mini"
+                                  aria-label={`Remove approver ${actorName(pid)}`}
+                                  onClick={() =>
+                                    updateReq(i, (q) => {
+                                      const rest = (Array.isArray(q.person_ids) ? q.person_ids.map(String) : []).filter(
+                                        (id) => id !== pid,
+                                      );
+                                      return { ...q, person_ids: rest.length > 0 ? rest : null };
+                                    })
+                                  }
+                                >
+                                  {actorName(pid)} ×
+                                </button>
+                              ))}
+                              <Select
+                                label="Add approver"
+                                labelHidden
+                                options={[
+                                  { value: '', label: 'Add approver…' },
+                                  ...approverChoices.filter((o) => o.value && !personIds.includes(o.value)),
+                                ]}
+                                value=""
+                                onValueChange={(nextPerson) => {
+                                  if (!nextPerson) return;
+                                  updateReq(i, (q) => {
+                                    const cur = Array.isArray(q.person_ids) ? q.person_ids.map(String) : [];
+                                    return {
+                                      ...q,
+                                      person_ids: cur.includes(nextPerson) ? cur : [...cur, nextPerson],
+                                    };
+                                  });
+                                }}
+                              />
+                            </div>
+                          ) : (
+                            <Select
+                              label="Approver"
+                              labelHidden
+                              options={
+                                personId && !approverChoices.some((o) => o.value === personId)
+                                  ? [...approverChoices, { value: personId, label: actorName(personId) }]
+                                  : approverChoices
+                              }
+                              value={personId}
+                              onValueChange={(nextPerson) =>
+                                updateReq(i, (q) => ({ ...q, person_id: nextPerson || null }))
+                              }
+                            />
+                          )}
                         </>
                       )}
                       <span className="sp-ml-lab">Check</span>
@@ -1790,6 +1852,52 @@ function StageEditorPanel({
                         value={whoOks}
                         onValueChange={(nextWho) => updateReq(i, (q) => ({ ...q, who_oks: nextWho }))}
                       />
+                      <div className="sp-ml-acts">
+                        <button type="button" className="sp-mini danger" onClick={() => removeReq(i)}>
+                          Remove
+                        </button>
+                        <span className="grow" />
+                        <button type="button" className="sp-mini" onClick={() => setEditingReqIdx(null)}>
+                          Done
+                        </button>
+                      </div>
+                    </div>
+                  );
+                }
+                if (isEditing && conditionOf(x) === 'in_release') {
+                  return (
+                    <div key={str(x.id) || `edit-rel:${i}`} className="sp-ml-edit" data-target={`gate:${stageId}:edit:${i}`}>
+                      <span className="sp-ml-lab">Release repo</span>
+                      <input
+                        className="sp-inl-input"
+                        aria-label="Release repository"
+                        placeholder="Same as PR (owner/repo)"
+                        value={typeof s.release_repo === 'string' ? s.release_repo : ''}
+                        onChange={(e) =>
+                          updateReq(i, (q) => {
+                            const nextSettings = { ...settingsOf(q) };
+                            const repo = e.target.value.trim();
+                            if (repo) nextSettings.release_repo = repo;
+                            else delete nextSettings.release_repo;
+                            return { ...q, settings: nextSettings };
+                          })
+                        }
+                      />
+                      <span className="sp-ml-lab">Pre-releases</span>
+                      <div className="sp-ml-row">
+                        <Checkbox
+                          label="Include pre-releases"
+                          checked={s.prereleases !== false}
+                          onCheckedChange={(on) =>
+                            updateReq(i, (q) => {
+                              const nextSettings = { ...settingsOf(q) };
+                              if (on) delete nextSettings.prereleases;
+                              else nextSettings.prereleases = false;
+                              return { ...q, settings: nextSettings };
+                            })
+                          }
+                        />
+                      </div>
                       <div className="sp-ml-acts">
                         <button type="button" className="sp-mini danger" onClick={() => removeReq(i)}>
                           Remove

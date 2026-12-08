@@ -985,12 +985,6 @@ def webhook(conn: "sqlite3.Connection", event: str, payload: Row, app_slug: str 
         number = int(_obj(payload.get("pull_request")).get("number") or 0)
         if not number or not IM.linked(conn, SOURCE, PR, pr_key(repo, number)):
             return []
-        action = str(payload.get("action") or "").lower()
-        review_state = str(_obj(payload.get("review")).get("state") or "").lower()
-        if action == "dismissed" or review_state == "changes_requested":
-            next_decision = "changes_requested" if review_state == "changes_requested" and action != "dismissed" else None
-            if save_pr(conn, repo, number, {"review_decision": next_decision}, version):
-                out.append(pr_ref(repo, number))
         IM.mark_due(conn, SOURCE, PR, pr_key(repo, number))
     elif event in ("check_run", "status"):
         if event == "check_run":

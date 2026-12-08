@@ -192,11 +192,31 @@ def _state(requirement: dict[str, Any], attachment: dict[str, Any]) -> dict[str,
 
 
 def _fit(state: dict[str, Any]) -> dict[str, Any]:
-    """`state`, cut to STATE_CHARS of JSON: text that escapes long in JSON can pass it under TEXT_CHARS. The evidence's
-    text is cut first, then the spec, each to the longest start that fits, and flagged."""
+    """`state`, cut to STATE_CHARS of JSON: text that escapes long in JSON can pass it under TEXT_CHARS.
+    For a task snapshot (`attachment.source` starting with `task:`), trim complete fields inside the JSON snapshot
+    before falling back to plain slicing so the model never receives broken mid-JSON text."""
 
     def size() -> int:
         return len(json.dumps(state, default=str))
+
+    if size() > STATE_CHARS and str(state["attachment"].get("source") or "").startswith("task:"):
+        raw = state["attachment"].get("text")
+        if isinstance(raw, str) and raw:
+            try:
+                parsed: object = json.loads(raw)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, dict):
+                from . import task_snapshots as TS
+
+                # Leave room for the non-text parts of `state`.
+                state["attachment"]["text"] = ""
+                overhead = size()
+                available = max(0, STATE_CHARS - overhead)
+                TS._fit_snapshot(cast("dict[str, Any]", parsed), budget=available)  # pyright: ignore[reportPrivateUsage]
+                state["attachment"]["text"] = json.dumps(parsed, indent=1, sort_keys=True, ensure_ascii=False)
+                if size() <= STATE_CHARS:
+                    return state
 
     for part, key, flag in (("attachment", "text", "truncated"), ("work", "spec", "spec_truncated")):
         whole = state[part].get(key)
