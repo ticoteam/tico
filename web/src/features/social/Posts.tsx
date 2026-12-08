@@ -12,13 +12,13 @@ import { toast } from '@/kit/Toast';
 import { Section } from '@/pagekinds';
 import { Confirm, DateTimeField, OutsideLink, ReadBody } from './parts';
 import { actionQuery, actionsQuery, cancelAction, deletePost, postsQuery, refreshDelivery, reschedulePost } from './queries';
-import { dateLabel, displayState, errorMessage, futureDate, inputDate, platformName, rows, text, timezone } from './values';
+import { dateLabel, decodeHtmlEntities, displayState, errorMessage, futureDate, inputDate, platformName, rows, text, timezone } from './values';
 
 type Post = { id: string; content: string; state: string; scheduled: string; platforms: Record<string, unknown>[]; error: string };
 function postOf(value: Record<string, unknown>): Post {
   return {
     id: text(value.post_id, value.id),
-    content: text(value.content, value.title) || 'Media post',
+    content: decodeHtmlEntities(text(value.content, value.title)) || 'Media post',
     state: text(value.status),
     scheduled: text(value.scheduled_for),
     platforms: rows(value.platforms),

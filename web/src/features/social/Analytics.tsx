@@ -12,7 +12,7 @@ import { newId } from '@/lib/ids';
 import { Section } from '@/pagekinds';
 import { OutsideLink, ReadBody } from './parts';
 import { analyticsQuery, saveSlots, slotsQuery } from './queries';
-import { dateLabel, errorMessage, obj, platformName, rows, text, timezone } from './values';
+import { dateLabel, decodeHtmlEntities, errorMessage, obj, platformName, rows, text, timezone } from './values';
 
 const number = new Intl.NumberFormat();
 const metric = (value: unknown) => typeof value === 'number' ? number.format(value) : '—';
@@ -28,7 +28,7 @@ function Metrics() {
             <th scope="col">Likes</th><th scope="col">Comments</th><th scope="col">Shares</th></tr></thead>
           <tbody>{posts.map((post, index) => {
             const analytics = obj(post.analytics ?? post.metrics ?? post);
-            const name = text(post.content, post.title, post.text) || 'Post';
+            const name = decodeHtmlEntities(text(post.content, post.title, post.text)) || 'Post';
             return <tr key={`${text(post.post_id, post.postId, post.id, post._id)}:${index}`}>
               <td className="social-clip" title={name}><OutsideLink url={post.platformPostUrl ?? post.platform_post_url ?? post.url}>{name}</OutsideLink></td>
               <td>{platformName(text(post.platform))}</td>

@@ -33,7 +33,7 @@ const POST_MEDIA = { type: 'image', url: 'https://public.example.test/media' };
 
 type Call = { path: string; method: string; body: unknown; key: string | null };
 
-function setup(options: { url?: string; who?: 'admin' | 'member'; cached?: boolean; disconnected?: boolean } = {}) {
+function setup(options: { url?: string; who?: 'admin' | 'member'; cached?: boolean; disconnected?: boolean; fixtures?: Record<string, unknown> } = {}) {
   const path = '/api/v2/';
   const calls: Call[] = [];
   let accounts = [ACCOUNT];
@@ -63,6 +63,7 @@ function setup(options: { url?: string; who?: 'admin' | 'member'; cached?: boole
     ['social/conversations/dm-1/messages', PAGE([{ id: 'message-1', text: 'Can you ship it to Canada?', updatedTime: MESSAGE_DATE }])],
     ['social/mentions', PAGE([{ id: 'mention-1', accountId: 'acct-1', platform: 'twitter', text: 'Love the lamp from Acme' }])],
     ['social/analytics', { posts: [{ postId: 'post-1', platform: 'twitter', content: 'A new reading lamp', metrics: { impressions: 950, likes: 40, comments: 5, shares: 6 } }] }],
+    ...Object.entries(options.fixtures ?? {}),
   ]);
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     const rawPath = String(url);
@@ -266,6 +267,36 @@ describe('Social in Settings', () => {
     await waitFor(() => expect(write('social/queue/slots', 'PUT')).toMatchObject({
       body: { name: 'Public posts', timezone: 'Etc/UTC', active: true, slots: [{ day_of_week: 1, time: '10:00' }] },
     }));
+  });
+
+  it('decodes provider text once when displaying Social snippets', async () => {
+    const content = 'Owner Identity &amp; Payment &lt;v1&gt; &quot;OK&quot; &#39;go&#39;';
+    const decoded = `Owner Identity & Payment <v1> "OK" 'go'`;
+    const nested = '&amp;lt;';
+    setup({ fixtures: {
+      'social/posts': { posts: [{ post_id: 'post-1', content, platforms: [{ platform: 'twitter', account_id: 'acct-1' }] }] },
+      'social/comments': PAGE([{
+        id: 'post-1', platform: 'twitter', content,
+        replies: [{ id: 'reply-1', text: nested }],
+      }]),
+      'social/analytics': { posts: [
+        { postId: 'post-1', platform: 'twitter', content },
+        { postId: 'post-2', platform: 'twitter', text: nested },
+      ] },
+    } });
+
+    const posts = await screen.findByRole('region', { name: 'Recent and scheduled posts' });
+    expect((await within(posts).findByText(decoded)).textContent).toBe(decoded);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Inbox & Reviews' }));
+    const inbox = await screen.findByRole('region', { name: 'Inbox and reviews' });
+    expect((await within(inbox).findByText(decoded)).textContent).toBe(decoded);
+    expect(within(inbox).getByRole('group', { name: 'Existing replies' }).textContent).toContain('&lt;');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Analytics & Schedule' }));
+    const table = await screen.findByRole('table', { name: 'Post analytics' });
+    expect(within(table).getByRole('cell', { name: decoded }).getAttribute('title')).toBe(decoded);
+    expect(within(table).getByRole('cell', { name: '&lt;' }).textContent).toBe('&lt;');
   });
 
   it('loads another comments page with pagination.cursor and stops at the last page', async () => {
