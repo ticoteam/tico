@@ -260,3 +260,56 @@ def test_a_full_window_of_recent_tasks_is_marked_capped_even_when_few_are_readab
     monkeypatch.setattr(stage_preview, "CANDIDATES", 2)
     got = post(eng, PATH, {**SKIP, "limit": 5}, token="ben-test")
     assert len(got["items"]) == 2 and got["truncated_or_capped"] is True, "older tasks lie past the window read"
+
+
+def test_preview_passes_pr_draft_base_branch_blockers_and_stage_order_to_decision_model(eng, monkeypatch):
+    import json
+
+    from backend import task_engine as E
+    from backend import task_relations as TR
+    from backend.item_sources import github as GS
+    from backend.store import H
+
+    with eng.app.state.store.transaction() as c:
+        blocker = X.new_task(c, OWNER, "Blocker ticket", pipeline_id="eng")
+        target = X.new_task(c, OWNER, "Bot QA candidate", pipeline_id="eng")
+        E.move(c, target["id"], "eng-review", X.ANA, "ready")
+        X.say_done(c, E.task(c, target["id"]))
+        c.execute("UPDATE visits SET entered_at=? WHERE task_id=?", ("2999-01-01T00:00:00.000000Z", target["id"]))
+        TR.relate(c, X.ANA, target["id"], blocker["id"], "depends_on")
+        H.task_link(c, X.ANA, target["id"], "https://github.com/acme/app/pull/55", title="Draft PR", kind="pr")
+        GS.save_pr(
+            c,
+            "acme/app",
+            55,
+            {
+                "state": "open",
+                "draft": True,
+                "base_ref": "develop",
+                "head_ref": "feat/draft-gate",
+                "head_sha": "a" * 40,
+                "base_sha": "b" * 40,
+            },
+            300,
+        )
+
+    calls = []
+    monkeypatch.setattr(PJ, "ENGINE", _engine(0.05, calls))
+    got = post(
+        eng,
+        PATH,
+        {
+            "check_rubric": "Blockers must be in Ship or beyond. Any PR into develop must not be a draft PR.",
+            "limit": 1,
+        },
+        token="ben-test",
+    )
+    assert len(got["items"]) == 1 and got["items"][0]["exit_result"] == "not_yet"
+    assert len(calls) == 1
+    snap = json.loads(calls[0]["attachment"]["text"])
+    assert [s["name"] for s in snap["task"]["pipeline"]["stages"]] == ["Build", "Review", "Ship", "Done", "Closed"]
+    assert snap["prs"][0]["base_ref"] == "BEGIN_UNTRUSTED_BRANCH\ndevelop\nEND_UNTRUSTED_BRANCH"
+    assert snap["prs"][0]["draft"] is True
+    assert snap["blockers"][0]["id"] == blocker["id"]
+    assert snap["blockers"][0]["stage"]["name"] == "Build"
+    assert snap["blockers"][0]["stage"]["order"] == 0

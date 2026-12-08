@@ -103,6 +103,7 @@ def _snapshot(conn: "sqlite3.Connection", task: Row, rule: Row | None, reader: R
         allowed_repos=params.get("repos"),
         page_readable=reader.page,
         reader=reader.actor,
+        task_readable=reader.task,
     )
 
 

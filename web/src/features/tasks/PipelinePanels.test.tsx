@@ -996,6 +996,58 @@ describe('Inline Edit stage SidePanel', () => {
     expect(savedMon.do).toBe('file');
     expect(savedMon.cond).toEqual({ turn: 'bot', label: 'urgent', snooze_hours_over: 12 });
   });
+
+  it('exposes all backend requirement kinds in Move on when + menu and lets users inspect & edit Page approval', async () => {
+    const clean: PipelineSettingsRecord = {
+      ...REC,
+      stages: REC.stages.map((s) => (s.id === 'review' ? { ...s, requirements: [] } : s)),
+    };
+    serve((url, method) => (url === '/api/v2/pipelines/eng' && method === 'GET' ? { status: 200, body: { pipeline: clean } } : undefined));
+    await showAt('/tasks/eng?panel=stage:review');
+    const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
+    await within(panel).findByRole('textbox', { name: 'Move on when' });
+
+    fireEvent.click(panel.querySelector('[data-target="gate:review:add"]')!);
+    for (const label of [
+      /^Human approval/,
+      /^Page approval/,
+      /^Owner says done/,
+      /^PR open/,
+      /^Checks pass/,
+      /^PR merged/,
+      /^In a release/,
+      /^Linked work done/,
+      /^Related input/,
+    ]) {
+      expect(await screen.findByRole('menuitem', { name: label })).toBeTruthy();
+    }
+
+    // Add Page approval — opens inline editor with Document, Approval, Approver, Check rubric, and options
+    fireEvent.click(await screen.findByRole('menuitem', { name: /^Page approval/ }));
+    const rubricBox = await within(panel).findByRole('textbox', { name: 'Page check rubric' });
+    fireEvent.change(rubricBox, { target: { value: 'Must include test results.' } });
+    fireEvent.click(within(panel).getByRole('button', { name: 'Done' }));
+
+    // View mode shows clear summary and pencil button to edit again
+    expect(await within(panel).findByText(/Approve QA report/)).toBeTruthy();
+    expect(within(panel).getByText(/People only · Checked by model/)).toBeTruthy();
+    expect(within(panel).getByRole('button', { name: 'Edit Approve QA report' })).toBeTruthy();
+
+    // Save sends the exact `page` requirement payload
+    fireEvent.click(within(panel).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(sent.some((r) => r.url === '/api/v2/pipelines/eng' && r.method === 'POST')).toBe(true));
+    const saved = sent.find((r) => r.url === '/api/v2/pipelines/eng' && r.method === 'POST')!.body as {
+      stages: Array<{ id: string; requirements?: Array<Record<string, unknown>> }>;
+    };
+    const rev = saved.stages.find((s) => s.id === 'review');
+    expect(rev?.requirements).toEqual([
+      {
+        kind: 'page',
+        who_oks: 'people_only',
+        settings: { document: 'QA report', rubric: 'Must include test results.' },
+      },
+    ]);
+  });
 });
 
 describe('Inline Edit pipeline & New pipeline SidePanels', () => {

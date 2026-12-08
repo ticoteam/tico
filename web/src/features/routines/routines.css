@@ -180,8 +180,8 @@
 .sf-reads ul{margin:var(--s-1) 0 var(--s-2);padding-left:var(--s-4)}
 .sf-reads ul:last-child{margin-bottom:0}
 .sf-try{margin-left:calc(var(--s-1h) * -1);padding-left:var(--s-1h);font-weight:var(--w-strong);color:var(--ink-2)}
-.sf-try .ico{transition:transform var(--dur) var(--spring)}
-.sf-try[aria-expanded="true"] .ico{transform:rotate(180deg)}
+.sf-try .ico:last-child{transition:transform var(--dur) var(--spring)}
+.sf-try[aria-expanded="true"] .ico:last-child{transform:rotate(180deg)}
 .sf-drawer{gap:var(--s-2h)}
 /* folded: drawn as nothing, whatever display the step's body has */
 .sf-drawer[hidden]{display:none}

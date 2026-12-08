@@ -416,7 +416,12 @@ def _files_read(files: object) -> tuple[list[Row], bool, bool]:
             incomplete = True
             if not path:
                 continue
-        out.append({"path": path, "previous_path": previous, "status": status})
+        entry: Row = {"path": path, "previous_path": previous, "status": status}
+        for stat in ("additions", "deletions"):
+            val = found.get(stat)
+            if isinstance(val, int) and not isinstance(val, bool):
+                entry[stat] = val
+        out.append(entry)
     return out, len(listed) >= DIFF_FILES_MAX, incomplete
 
 

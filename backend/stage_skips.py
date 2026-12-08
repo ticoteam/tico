@@ -161,7 +161,8 @@ def security_for(conn: "sqlite3.Connection", row: Row, rule: Row | None) -> Row:
 def code_veto(snapshot: Row) -> str:
     """Why Tico's own PR checks stop a code skip ('' when they pass): read before any model call."""
     security: Row = snapshot.get("security") or {}
-    if not snapshot.get("prs"):
+    prs: list[Row] = list(snapshot.get("prs") or [])
+    if not any(pr.get("state", "open") == "open" and pr.get("metadata_fetched", True) for pr in prs):
         return "No open pull request is linked"
     if security.get("protected_paths_touched"):
         return "A pull request touches a protected path"
