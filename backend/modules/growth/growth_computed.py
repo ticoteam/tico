@@ -155,12 +155,15 @@ def maturity(facts: Iterable[Fact], segs: Segments) -> int:
 def period(became: date, grain: str) -> tuple[str, date, date]:
     """(period key, first day, last day) of the cohort a date falls in. A week runs Monday to Sunday and is keyed by
     its Monday."""
-    if grain == "week":
-        start = became - timedelta(days=became.weekday())
-        return start.isoformat(), start, start + timedelta(days=6)
-    start = became.replace(day=1)
-    nxt = (start + timedelta(days=32)).replace(day=1)
-    return start.isoformat()[:7], start, nxt - timedelta(days=1)
+    try:
+        if grain == "week":
+            start = became - timedelta(days=became.weekday())
+            return start.isoformat(), start, start + timedelta(days=6)
+        start = became.replace(day=1)
+        nxt = (start + timedelta(days=32)).replace(day=1)
+        return start.isoformat()[:7], start, nxt - timedelta(days=1)
+    except OverflowError:
+        raise Problem("validation", "Date out of range", 422) from None
 
 
 def _pct(kept: int, total: int) -> float | None:
@@ -577,8 +580,11 @@ def by_channel_month(c: sqlite3.Connection, month: str | None = None) -> dict[tu
     conf: Row = G.settings(c)
     since = until = None
     if month:
-        since = date.fromisoformat(month + "-01")
-        until = period(since, "month")[2]
+        try:
+            since = date.fromisoformat(month + "-01")
+            until = period(since, "month")[2]
+        except (ValueError, OverflowError):
+            raise Problem("validation", f"{month!r} is not a month (YYYY-MM)", 422) from None
     rows = compute(
         facts(c, since, until),
         today(conf),

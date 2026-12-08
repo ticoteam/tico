@@ -5,6 +5,7 @@ import { groupsQuery } from '@/features/team/routing';
 import { Avatar } from '@/kit/Avatar';
 import { Dialog } from '@/kit/Dialog';
 import { Icon } from '@/kit/Icon';
+import { isComposing } from '@/lib/keyboard';
 import { press, useMe } from './people';
 import './threads.css';
 
@@ -89,6 +90,7 @@ export function MessagePick({ open, onOpenChange }: MessagePickProps) {
             setOn(0);
           }}
           onKeyDown={(e) => {
+            if (isComposing(e)) return;
             if (e.key === 'Enter') {
               e.preventDefault();
               pick(hits[on]);

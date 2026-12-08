@@ -790,4 +790,20 @@ describe('phone: the frame', () => {
     expect(document.documentElement.dataset.layout).toBe('cards');
     expect(seen.at(-1)).toBe(true);
   });
+
+  it('focuses Tico composer textarea when it lazy-mounts on first tap of Message Tico', async () => {
+    function LazyTico() {
+      const p = usePhoneCards();
+      return p?.card === 'tico' ? (
+        <div className="composer">
+          <textarea aria-label="Message Tico" />
+        </div>
+      ) : null;
+    }
+    render(cards({ tico: <LazyTico /> }));
+    expect(document.querySelector('.ly-tico textarea')).toBeNull();
+    fireEvent.click(icon('Message Tico'));
+    const box = await screen.findByRole('textbox', { name: 'Message Tico' });
+    expect(document.activeElement).toBe(box);
+  });
 });

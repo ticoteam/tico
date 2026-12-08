@@ -414,3 +414,10 @@ def test_a_group_owns_no_choose_step_even_nested():
         "a group's flow has no turn to choose with",
     )
     check(flow(drafting(choice()), owner="bot:support", destinations=TWO))
+
+
+def test_impossible_cron_dates_are_refused():
+    for bad in ("0 0 31 2 *", "0 0 30 2 *"):
+        f = flow(act("a"))
+        f["trigger"] = {"type": "schedule", "cron": bad, "tz": "UTC"}
+        refused(f, "cron")

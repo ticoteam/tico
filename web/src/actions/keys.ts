@@ -1,3 +1,4 @@
+import { hasOpenModal, isComposing } from '@/lib/keyboard';
 import { registry } from './registry';
 import { ctxFor, run } from './run';
 import type { AnyAction, Ctx, Result } from './types';
@@ -54,9 +55,7 @@ const typing = (t: EventTarget | null) =>
   t instanceof HTMLElement &&
   (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable || !!t.closest('[contenteditable]:not([contenteditable="false"])'));
 
-const MODAL = '.vw, [role="dialog"]:not(.ly), [role="alertdialog"]';
-const modalOpen = (t: EventTarget | null) =>
-  (t instanceof Element && !!t.closest(MODAL)) || (typeof document !== 'undefined' && !!document.querySelector(MODAL));
+const modalOpen = (t: EventTarget | null) => hasOpenModal(t);
 
 /** The step a key press spells, in the same form as `normal`. */
 export function stepOf(e: KeyboardEvent, mac: boolean): string {
@@ -79,7 +78,7 @@ export function keyHandler(
 ): (e: KeyboardEvent) => Shortcut | null {
   let first: { step: string; at: number } | null = null;
   return (e) => {
-    if (e.defaultPrevented || e.isComposing || e.repeat) return null;
+    if (e.defaultPrevented || isComposing(e) || e.repeat) return null;
     if (['Meta', 'Control', 'Alt', 'Shift'].includes(e.key)) return null;
     const step = stepOf(e, mac);
     const inField = typing(e.target);

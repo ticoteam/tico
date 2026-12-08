@@ -316,6 +316,20 @@ def test_a_deleted_task_with_no_trash_row_is_reported_gone_to_its_reader(api):
     assert made["id"] in delta(api, ACTIVE, cursor)["gone"]
 
 
+def test_delta_reports_gone_after_page_link_and_privacy_change(api):
+    # Linking a page logs topic='tasks', kind='files', ref='<page_id>' before the update/delete snapshot row.
+    # Task delta reads must ignore non-snapshot refs so the real _WAS snapshot still puts the task in `gone`.
+    made = post(api, "tasks", {"owner": "ana", "title": "Shared before link", "body": "Please."})
+    assert made["id"] in {t["id"] for t in tasks(api, ACTIVE, token="cara-test")["tasks"]}
+    cursor = tasks(api, ACTIVE, token="cara-test")["cursor"]
+    page = post(api, "pages", {"name": "notes.html", "text": "<p>Hello</p>"})["page"]
+    post(api, f"pages/{page['file_id']}/links", {"target": "task:" + made["id"], "role": "related"})
+    post(api, f"tasks/{made['id']}", {"private": True})
+    diff = delta(api, ACTIVE, cursor, token="cara-test")
+    assert made["id"] in diff["gone"]
+    assert made["id"] not in {t["id"] for t in diff["tasks"]}
+
+
 def test_an_unknown_filter_is_refused_not_ignored(api):
     """A filter the list does not take answers 422 naming it, never the list without it (#150: `assignee=` read as
     no filter and answered every open task). An assignee that names nobody is refused the same way."""

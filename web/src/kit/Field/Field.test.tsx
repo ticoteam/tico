@@ -36,6 +36,15 @@ describe('Field', () => {
     fireEvent.blur(box);
     expect(onCommit).toHaveBeenCalledTimes(2);
   });
+
+  it('ignores Enter during IME composition (isComposing or keyCode 229)', () => {
+    const onCommit = vi.fn();
+    render(<Field label="Name" defaultValue="にほ" onCommit={onCommit} />);
+    const box = screen.getByRole('textbox', { name: 'Name' });
+    fireEvent.keyDown(box, { key: 'Enter', isComposing: true });
+    fireEvent.keyDown(box, { key: 'Enter', keyCode: 229 });
+    expect(onCommit).not.toHaveBeenCalled();
+  });
 });
 
 function SearchHarness() {
@@ -122,6 +131,26 @@ describe('SettledSearch', () => {
       vi.advanceTimersByTime(250);
     });
     expect(onSettle).toHaveBeenLastCalledWith('foobar');
+    vi.useRealTimers();
+  });
+
+  it('flushes pending search words on blur without double-firing when the debounce timer expires', () => {
+    vi.useFakeTimers();
+    const onSettle = vi.fn();
+    render(<SettledSearch label="Find a task" value="holiday" onSettle={onSettle} />);
+    const box = screen.getByRole('textbox', { name: 'Find a task' }) as HTMLInputElement;
+    fireEvent.change(box, { target: { value: 'firm' } });
+    act(() => {
+      vi.advanceTimersByTime(60);
+    });
+    expect(onSettle).not.toHaveBeenCalled();
+    fireEvent.blur(box);
+    expect(onSettle).toHaveBeenCalledTimes(1);
+    expect(onSettle).toHaveBeenCalledWith('firm');
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(onSettle).toHaveBeenCalledTimes(1);
     vi.useRealTimers();
   });
 });

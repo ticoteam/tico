@@ -31,8 +31,9 @@ button.row-more{width:100%;border:0;background:none;font:inherit;font-size:var(-
 .col[data-drop]{border-radius:var(--r-ctl);background:var(--well)}
 
 /* the head's pipeline pick stands alone, so it is the page's name: in ink, its words on the title's axis */
-.tasks-page .pk-crumb .scope-pick{color:var(--ink)}
+.tasks-page .pk-crumb .scope-pick{color:var(--ink);margin-top:0}
 :where(html:not([data-layout="cards"])) .tasks-page .pk-crumb .scope-pick{margin-left:calc(var(--s-2h) * -1)}
+html[data-layout="cards"] .tasks-page .pk-crumb .scope-pick{margin-left:calc(var(--s-2) * -1)}
 
 /* the board: whole columns only; past an edge, an arrow, how many stages lie that way, and how many wait on you */
 .board-wrap.has-more .board{margin-right:var(--s-12)}
@@ -337,7 +338,8 @@ html[data-layout="cards"] .tasks-page .board{margin:0;padding:0 var(--s-4) calc(
 html[data-layout="cards"] .tasks-page .board-in{flex-direction:column;width:auto;min-width:0;gap:0}
 html[data-layout="cards"] .tasks-page .col{width:auto;align-self:stretch;gap:var(--s-2);padding-bottom:var(--s-2)}
 html[data-layout="cards"] .tasks-page .col.is-fold{width:auto;padding-bottom:0;border-radius:0;background:none;box-shadow:none;border-top:1px solid var(--line)}
-html[data-layout="cards"] .tasks-page .col.is-fold .col-head{height:var(--ctl);flex-direction:row;padding:0 0 0 var(--s-1h)}
+html[data-layout="cards"] .tasks-page .col.is-fold .col-head{height:var(--ctl);flex-direction:row;padding:0 0 0 var(--s-1)}
+html[data-layout="cards"] .tasks-page .col-head .sec-fold{gap:var(--s-2)}
 html[data-layout="cards"] .tasks-page .col.is-fold .sec-name{writing-mode:horizontal-tb}
 html[data-layout="cards"] .tasks-page .col.is-fold .sec-fold{width:auto;padding:0 var(--s-1h)}
 html[data-layout="cards"] .tasks-page .col.is-fold .sec-fold:hover{background:var(--hover)}
@@ -348,7 +350,7 @@ html[data-layout="cards"] .tasks-page .col.is-done::before{display:none}
 html[data-layout="cards"] .tasks-page .col-head .sec-name{font-size:var(--t-md);font-weight:var(--w-title);color:var(--ink)}
 html[data-layout="cards"] .tasks-page .col.is-fold .col-head .sec-name{font-size:var(--t-base);font-weight:var(--w-text);color:var(--ink-2)}
 html[data-layout="cards"] .tasks-page .col.is-shelf .col-head :is(.sec-name,.stage-n){color:var(--muted)}
-html[data-layout="cards"] .tasks-page .snz-head{font-size:var(--t-base)}
+html[data-layout="cards"] .tasks-page .snz-head{font-size:var(--t-base);gap:var(--s-2);padding-left:var(--s-2h)}
 html[data-layout="cards"] .tasks-page .card.is-line{padding:var(--s-3) var(--s-2h) var(--s-3) var(--s-3)}
 html[data-layout="cards"] .tasks-page .snz{border-top:0}
 /* each row leads with its chevron, the open stage's too; an empty stage has nothing to open, so its name lines up past it */

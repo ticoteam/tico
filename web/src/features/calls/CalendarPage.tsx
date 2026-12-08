@@ -383,7 +383,7 @@ function TimeGrid({ view, days, list, now, today, at, open }: GridProps & { view
           );
         })}
       </div>
-      <div className="cv-scroll">
+      <div className="cv-scroll" tabIndex={0} aria-label="Calendar schedule">
         <div className="cv-grid" style={{ height: (h1 - h0) * HOUR }}>
           <div className="cv-hours">
             {Array.from({ length: h1 - h0 }, (_, i) => h0 + i).map((h) =>

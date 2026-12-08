@@ -8,6 +8,7 @@ import { IconButton } from '@/kit/IconButton';
 import { Menu as Drop, MenuItem } from '@/kit/Menu';
 import { useCards } from '@/kit/Popover';
 import { SkeletonRows } from '@/kit/Skeleton';
+import { hasOpenModal, OPEN_DIALOG_SELECTOR } from '@/lib/keyboard';
 import { motionLevel } from '@/motion';
 import { FrameButtons } from '@/pagekinds';
 import { useCommits } from './commits';
@@ -71,7 +72,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   const { data: catchUp } = useQuery({ ...catchUpQuery, enabled: everyThread });
   const [refreshing, setRefreshing] = useState(false);
   const client = useQueryClient();
-  const read = useInfiniteQuery(inboxQuery(lane, section));
+  const read = useInfiniteQuery({ ...inboxQuery(lane, section), enabled: !everyThread });
   const pages = read.data?.pages;
   const first = pages?.[0];
   // Every page carries the person's rules: the page whose read started last has the newest (a next page can land after a
@@ -199,12 +200,13 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   }, [near, hasNextPage, isFetchingNextPage, isFetchNextPageError, isRefetching, fetchNextPage, everyThread]);
 
   // The next mail cards' letters, read while the person is on this one.
-  const ahead = current ? items.slice(items.indexOf(current) + 1).filter((i) => i.lane === 'mail').slice(0, MAIL_AHEAD) : [];
+  const ahead = !everyThread && current ? items.slice(items.indexOf(current) + 1).filter((i) => i.lane === 'mail').slice(0, MAIL_AHEAD) : [];
   const aheadKey = ahead.map((i) => i.item_ref).join(',');
   useEffect(() => {
+    if (everyThread) return;
     for (const i of ahead) if (i.mailbox && i.mail_thread_id) void queryClient.prefetchQuery(letterQuery(i.mailbox, i.mail_thread_id));
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the refs say which cards; the array is new each draw
-  }, [aheadKey]);
+  }, [aheadKey, everyThread]);
 
   // A card changed by a pointer fades in; one changed by the keys snaps (a key pressed many times a day has no motion).
   const by = useRef<'keys' | 'pointer'>('keys');
@@ -229,7 +231,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
     const onKey = (e: KeyboardEvent) => {
       // All threads is a list, not the deck: the deck's keys are off while it shows
       if (typing(e) || e.metaKey || e.ctrlKey || e.altKey || keys.current.everyThread) return;
-      if (document.querySelector('[role="dialog"]:not(.ly), [role="alertdialog"]')) return;
+      if (hasOpenModal(null, OPEN_DIALOG_SELECTOR)) return;
       // the Inbox under a card or a sheet (a phone's, its page inert) is out of reach of the keys too
       if (!deck.current || deck.current.closest('[inert]')) return;
       const { current: item, step: go, triage: t } = keys.current;
@@ -242,8 +244,8 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
       else if (/^[1-3]$/.test(k)) {
         // a key held down presses the answer once
         if (e.repeat) return;
-        // the card's answers, in the order they are drawn
-        const chip = deck.current?.querySelectorAll<HTMLButtonElement>('.ibx-card .askcard-choice')[Number(k) - 1];
+        // the card's answers, in left-to-right order in the footer slot
+        const chip = deck.current?.querySelectorAll<HTMLButtonElement>('.ibx-slot .an-row.is-slotted button')[Number(k) - 1];
         if (!chip || chip.disabled) return;
         chip.click();
       } else if ((k === 'e' || k === 'E') && item.lane !== 'tasks') markRead(t, item, k === 'E' && item.lane === 'mail');

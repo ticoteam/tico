@@ -68,6 +68,7 @@ beforeEach(() => {
     if (method === 'GET') {
       const body = reads(url);
       if (body === null) return new Promise<Response>(() => undefined);
+      if (body instanceof Response) return body;
       return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
     sent.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : null, keepalive: !!init?.keepalive });
@@ -186,6 +187,45 @@ describe('an Inbox card', () => {
     expect(t.held).toEqual(['thread:th1']);
     await waitFor(() => expect(t.release).toHaveBeenCalledWith(THREAD));
     expect(sent).toEqual([{ method: 'PUT', url: expect.stringMatching(/\/api\/v2\/inbox\/marks$/), body: { item_ref: 'thread:th1', clear_state: true }, keepalive: false }]);
+  });
+
+  it('maps system sender "keeper" to Tico with its dot, and passes directory hue to Avatar', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+    const bot = { id: 'bot:builder', kind: 'agent' as const, name: 'Builder', hue: 127 };
+    client.setQueryData(keys.directory(), { actors: [bot], byId: { [bot.id]: bot } });
+    client.setQueryData(['flow'], { items: [], requests: [], order: [], waits: {} });
+    const root = createRootRoute({
+      component: () => (
+        <>
+          <InboxCard item={{ ...THREAD, sender: 'keeper' }} triage={triage()} />
+          <InboxCard item={{ ...THREAD, item_ref: 'thread:th2', thread_id: 'th2', sender: 'bot:builder' }} triage={triage()} />
+        </>
+      ),
+    });
+    const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/inbox'] }) });
+    const { container } = render(
+      <QueryClientProvider client={client}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText('Tico')).toBeTruthy();
+    expect(screen.queryByText('keeper')).toBeNull();
+    expect(container.querySelector('.av-dot')).toBeTruthy();
+    expect(await screen.findByText('Builder')).toBeTruthy();
+    const av = container.querySelector<HTMLElement>('.av');
+    expect(av?.style.getPropertyValue('--h')).toBe('127');
+  });
+
+  it('shows a not-connected message and Email settings link on mail 403 not_connected instead of Retry', async () => {
+    reads = (url) =>
+      url.includes('/api/v2/mail/threads/')
+        ? new Response(JSON.stringify({ error: { code: 'not_connected', detail: 'No Google grant' } }), { status: 403, headers: { 'Content-Type': 'application/json' } })
+        : {};
+    draw(<InboxCard item={MAIL} triage={triage()} />);
+    expect(await screen.findByText(/Mail isn’t connected/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Email settings' }).getAttribute('href')).toBe('/library/tools?tool=mailbox');
+    expect(screen.queryByText(/Gmail didn't answer/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
   });
 });
 

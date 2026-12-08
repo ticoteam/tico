@@ -39,9 +39,23 @@ def stamp(at):
     return at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
+def _fixed_hour_cron(expr):
+    parts = str(expr or "").strip().split()
+    if len(parts) < 5:
+        return parts[:1] != ["@hourly"]
+    hour = parts[1]
+    return "*" not in hour and "/" not in hour
+
+
 def next_due(expr, at, zone):
     # Preserve the existing Tico's AND semantics for day-of-month and day-of-week.
-    return croniter(expr, at.astimezone(ZoneInfo(zone)), day_or=False).get_next(datetime)
+    it = croniter(expr, at.astimezone(ZoneInfo(zone)), day_or=False)
+    nxt = it.get_next(datetime)
+    if _fixed_hour_cron(expr):
+        # Skip the repeated fall-back wall-clock hour so daily/fixed-hour routines fire once per day.
+        while nxt.fold == 1:
+            nxt = it.get_next(datetime)
+    return nxt
 
 
 # The controlled system routines' blocks (backend/system_routines.py CONTROLS), shared by the scheduler and Run now: a

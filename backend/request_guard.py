@@ -461,6 +461,28 @@ def install(
             headers=headers,
         )
 
+    @app.exception_handler(OverflowError)
+    async def overflow_handler(request, exc):
+        return JSONResponse(
+            {"error": {"code": "validation", "detail": "Value out of range", "retryable": False}},
+            status_code=422,
+        )
+
+    @app.exception_handler(UnicodeEncodeError)
+    async def unicode_encode_handler(request, exc):
+        if exc.reason == "surrogates not allowed":
+            return JSONResponse(
+                {
+                    "error": {
+                        "code": "validation",
+                        "detail": "Text contains an invalid Unicode character",
+                        "retryable": False,
+                    }
+                },
+                status_code=422,
+            )
+        raise exc
+
     @app.exception_handler(sqlite3.OperationalError)
     async def storage_handler(request, exc):
         telemetry.capture("request", exc, 503, route=error_route(request))

@@ -266,13 +266,17 @@ function Disputes({ search }: { search: RiskSearch }) {
                 <tbody key={name} aria-label={`${name} disputes`}>
                   <tr className="is-group">
                     <td className="t-mark" />
-                    <td className="t-name" colSpan={2}>
+                    <td className="t-name">
                       <span className="sec-name">
                         <FoldButton name={name} count={list.length} open={!folded} onToggle={() => setShut(folded ? shut.filter((x) => x !== name) : [...shut, name])} />
                       </span>
                     </td>
-                    <td className="num">{name === 'Open' ? openClaimed(list) : ''}</td>
-                    <td colSpan={4} />
+                    <td className="c-risk" />
+                    <td className="num c-amt">{name === 'Open' ? openClaimed(list) : ''}</td>
+                    <td className="c-forum" />
+                    <td className="c-stage" />
+                    <td className="c-next" />
+                    <td className="t-who" />
                   </tr>
                   {!folded &&
                     list.map((m) => (
@@ -284,10 +288,10 @@ function Disputes({ search }: { search: RiskSearch }) {
                           </PanelLink>
                           {isNew(m) && <Pill>New</Pill>}
                         </td>
-                        <td className="t-words">{m.risks.map((r) => r.label).join(', ')}</td>
+                        <td className="t-words c-risk">{m.risks.map((r) => r.label).join(', ')}</td>
                         <td className="num">{money(m.matter?.amount, m.matter?.currency)}</td>
                         <td className="t-words c-forum">{m.matter?.forum}</td>
-                        <td className="t-words">{m.task.stage}</td>
+                        <td className="t-words c-stage">{m.task.stage}</td>
                         <td className="t-words c-next">
                           <NextDate m={m} />
                         </td>

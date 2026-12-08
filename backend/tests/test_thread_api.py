@@ -621,3 +621,13 @@ def test_a_call_transcript_is_read_by_the_threads_members_and_by_no_one_else(mee
     outsider = meet.get(f"/api/v2/conversations/{cid}/messages", headers=headers("cara-test"))
     assert outsider.status_code in (403, 404), outsider.text[:200]
     assert SYNTHETIC_SPEECH not in outsider.text
+
+
+def test_malformed_or_overflow_cursors_return_422(api):
+    room = post(api, "threads", {"title": "Cursor test", "members": ["human:ana", "human:ben"]})
+    tid = room["id"]
+    for bad in ("abc", "%20", "-1", "99999999999999999999999"):
+        r_tl = api.get(f"/api/v2/threads/{tid}/timeline?cursor={bad}", headers=headers("ana-test"))
+        assert r_tl.status_code == 422, (bad, r_tl.text)
+        r_search = api.get(f"/api/v2/threads/search?q=hello&before={bad}", headers=headers("ana-test"))
+        assert r_search.status_code == 422, (bad, r_search.text)

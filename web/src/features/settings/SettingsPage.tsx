@@ -8,6 +8,7 @@ import { AddAgentButton } from '@/features/team/exports';
 import { Empty } from '@/kit/Empty';
 import { Search } from '@/kit/Field';
 import { Link as To } from '@/kit/Link';
+import { isComposing } from '@/lib/keyboard';
 import { Section, Settings, SkRows, StateBody } from '@/pagekinds';
 import { Billing, Changelog, CheckNow, Health } from './Records';
 import { History, type HistoryWho } from './HistoryViews';
@@ -240,7 +241,7 @@ export function SettingsPage({ section, open, who, list = false }: { section: Se
     setAt(-1);
   };
   const keys = (e: KeyboardEvent) => {
-    if (!searching || hits.length === 0) return;
+    if (!searching || hits.length === 0 || isComposing(e)) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       const step = e.key === 'ArrowDown' ? 1 : -1;

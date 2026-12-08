@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from 'react';
 import { motionLevel } from '@/motion';
 import { PhoneCards, foldPhoneCard, type PhoneCard, type PhoneSplit } from '@/shell/phone';
+import { hasOpenModal } from '@/lib/keyboard';
 import { Dot } from '@/tico/dot';
 import { useArrangement } from './arrangement';
 import { Icon } from '@/kit/Icon';
@@ -321,11 +322,7 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
   const onKey = useEffectEvent((e: globalThis.KeyboardEvent) => {
     if (cards || L.mode !== 'sheets') return;
     // a layer over the sheets (a task, a file, a dialog, search) holds the keys: nothing behind it folds or takes the focus
-    if (
-      (e.target instanceof Element && e.target.closest('.vw, [role="dialog"]:not(.ly), [role="alertdialog"]')) ||
-      document.querySelector('.vw, [role="dialog"]:not(.ly), [role="alertdialog"]')
-    )
-      return;
+    if (hasOpenModal(e.target)) return;
     const ticoEl = places.current.get('tico');
     if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'j') {
       e.preventDefault();

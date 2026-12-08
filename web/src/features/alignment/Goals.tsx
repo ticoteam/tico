@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { announce } from '@/kit/Drag';
 import { IconButton } from '@/kit/IconButton';
 import { Menu, MenuItem, MenuRule, MenuSub } from '@/kit/Menu';
+import { isComposing } from '@/lib/keyboard';
 import type { TreeGoal } from '@/features/company/exports';
 import { COLOUR_NAME, isColour, nextColour, stepGoal, type MoveTarget } from './model';
 import { usePress } from './parts';
@@ -115,6 +116,7 @@ function GoalLine({ g, owner, order, arrange, targets, drag, selected }: GoalLin
             if (!hold(() => save(v))) save(v);
           }}
           onKeyDown={(e) => {
+            if (isComposing(e)) return;
             if (e.key === 'Enter') {
               back.current = true;
               e.currentTarget.blur();
@@ -184,6 +186,7 @@ function AddGoal({ owner, label }: { owner: string; label: string }) {
             if (!hold(() => add(v))) add(v);
           }}
         onKeyDown={(e) => {
+          if (isComposing(e)) return;
           if (e.key === 'Enter') e.currentTarget.blur();
           if (e.key === 'Escape') {
             e.stopPropagation();

@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { useIdentities, type ActorIdentity } from '@/data';
 import { Avatar } from '@/kit/Avatar';
 import { Icon } from '@/kit/Icon';
+import { isComposing } from '@/lib/keyboard';
 import { Dot } from '@/tico/dot';
 import { useMe } from './parts';
 
@@ -60,6 +61,7 @@ export function PeoplePick({ value, onChange, tico, quiet, free, autoFocus }: Pe
           autoFocus={autoFocus}
           onChange={(e) => setQ(e.target.value)}
           onKeyDown={(e) => {
+            if (isComposing(e)) return;
             if (e.key === 'Backspace' && !q && value.length) onChange(value.slice(0, -1));
             if (e.key === 'Enter' && q.trim() && (people[0] || outside)) {
               e.preventDefault();

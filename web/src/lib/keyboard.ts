@@ -77,3 +77,21 @@ export function closeKeyboard(): void {
     closing = false;
   }
 }
+
+/** An open modal dialog (excluding phone/sheet `.ly` layers and non-modal `.kit-toast` notifications). */
+export const OPEN_DIALOG_SELECTOR = '[role="dialog"]:not(.ly):not(.kit-toast), [role="alertdialog"]:not(.kit-toast)';
+/** An open modal overlay: a full-screen `<Viewer>` or any open modal dialog. */
+export const OPEN_MODAL_SELECTOR = `.vw, ${OPEN_DIALOG_SELECTOR}`;
+
+/** Whether a modal matching `selector` is open (or contains `target`). */
+export function hasOpenModal(target?: EventTarget | null, selector = OPEN_MODAL_SELECTOR): boolean {
+  return (
+    (target instanceof Element && !!target.closest(selector)) ||
+    (typeof document !== 'undefined' && !!document.querySelector(selector))
+  );
+}
+
+/** Whether a keyboard event is confirming an IME composition (including Safari's post-compositionend `keyCode === 229`). */
+export function isComposing(e: { isComposing?: boolean; nativeEvent?: { isComposing?: boolean; keyCode?: number }; keyCode?: number }): boolean {
+  return !!(e.isComposing || e.nativeEvent?.isComposing || e.keyCode === 229 || e.nativeEvent?.keyCode === 229);
+}

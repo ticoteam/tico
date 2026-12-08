@@ -543,3 +543,8 @@ def test_an_impossible_calendar_day_is_refused_on_apply_to_an_entity_or_a_new_on
         )
         assert c.execute("SELECT COUNT(*) FROM entities WHERE id='company/ghostco'").fetchone()[0] == 0
         assert c.execute("SELECT last_verified_at FROM entities WHERE id='company/acme'").fetchone()[0] == before
+
+
+def test_refresh_delta_with_invalid_today_returns_422(api):
+    r = api.post("/api/v2/market/delta/refresh", json={"today": "1.5"}, headers=headers("ana-test"))
+    assert r.status_code == 422, r.text

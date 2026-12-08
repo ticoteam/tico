@@ -250,3 +250,7 @@ def test_a_spending_hold_is_a_blocker_while_it_holds_then_its_notice_is_news(api
     assert after["blockers"] == []
     [news] = [d for d in after["days"] if d["notices"]]
     assert news["notices"]["count"] == 3, "cleared, its alert is news with the others"
+
+
+def test_overlong_timezone_returns_422(api):
+    get(api, "assistant/feed?tz=" + "A" * 3000, expected=422)

@@ -910,7 +910,15 @@ def timeline(
     row = T.require(c, v, thread_id)
     limit = max(1, min(int(limit or 50), T.MAX_PAGE))
     max_bytes = min(int(max_bytes or T.MAX_PAGE_BYTES), T.MAX_PAGE_BYTES)
-    below = int(cursor) if cursor not in (None, "") else (1 << 62)
+    if cursor in (None, ""):
+        below = 1 << 62
+    else:
+        try:
+            below = int(str(cursor).strip())
+        except ValueError:
+            raise Problem("cursor", "Invalid cursor", 422) from None
+        if below < 0 or below > (1 << 63) - 1:
+            raise Problem("cursor", "Invalid cursor", 422)
     bot = task_privacy.chat_peer(c, v, row)
     # An old reader of a migrated Home opens only its root, for the history they read: there is no branch for them.
     old_only = T.legacy_reader_only(c, v, row)

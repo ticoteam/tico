@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import { useKeyboardHold } from '@/kit/KeyboardHold';
+import { isComposing } from '@/lib/keyboard';
 
 export interface EditableTitleProps {
   title: string;
@@ -32,6 +33,7 @@ export function EditableTitle({ title, label, onDone }: EditableTitleProps) {
       onFocus={release}
       onBlur={() => hold(() => end(value.trim())) || end(value.trim())}
       onKeyDown={(e) => {
+        if (isComposing(e)) return;
         if (e.key === 'Enter') end(value.trim());
         else if (e.key === 'Escape') {
           // the edit's own way out: the layer it sits on stays open

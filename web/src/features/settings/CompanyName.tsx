@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { isComposing } from '@/lib/keyboard';
 import { act } from './parts';
 import { useKeyboardHold } from '@/kit/KeyboardHold';
 
@@ -51,6 +52,7 @@ export function CompanyName({ name }: { name: string }) {
               if (!hold(() => finish(v))) finish(v);
             }}
             onKeyDown={(e) => {
+              if (isComposing(e)) return;
               if (e.key === 'Enter') finish(e.currentTarget.value);
               else if (e.key === 'Escape') finish(null);
             }}

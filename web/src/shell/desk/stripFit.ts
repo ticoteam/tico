@@ -18,3 +18,17 @@ export function fitTabs(widths: readonly number[], gap: number, room: number, mo
   while (k > 0 && span([...all.slice(0, k), on]) > left) k--;
   return [...all.slice(0, k), on];
 }
+
+/** Room kept ahead of the open tab when a phone's strip scrolls to bring it into view (same LEAD as pagekinds/tabFit). */
+const SCROLL_LEAD = 40;
+
+/** Target scrollLeft for a phone's horizontally scrollable tab strip, or null if already in place. */
+export function scrollTabFor(
+  row: { scrollLeft: number; clientWidth: number; scrollWidth: number },
+  on: { left: number; right: number } | null,
+): number | null {
+  if (!on) return null;
+  const max = Math.max(0, row.scrollWidth - row.clientWidth);
+  const to = Math.min(max, Math.max(0, on.left - SCROLL_LEAD));
+  return to === row.scrollLeft ? null : to;
+}

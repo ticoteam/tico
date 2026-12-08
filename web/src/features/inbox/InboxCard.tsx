@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
+import { ApiError } from '@/api/client';
 import { Conversation, MessageBones } from '@/conversation';
 import { useActorIdentity } from '@/data/directory';
 import { AnswerDone, askOf, AskSlot, Decision, HeldBox, holdQuery, RequestCard, reviewHref, targetOf, taskDetailQuery } from '@/features/task/exports';
@@ -10,6 +11,7 @@ import { Button } from '@/kit/Button';
 import { Icon } from '@/kit/Icon';
 import { Link } from '@/kit/Link';
 import { Pill } from '@/kit/Pill';
+import { Dot } from '@/tico/dot';
 import type { InboxItem } from './queries';
 import { answeredHere, inlineOf, nativeHref, type Triage } from './triage';
 
@@ -19,18 +21,28 @@ const mateHref = (id: string | null | undefined) => {
   return m ? `/team/${encodeURIComponent(m[2]!)}` : null;
 };
 
+const isSystemSender = (id: string | null | undefined) => id === 'keeper' || id === 'bot:keeper';
+
 /** Who it is from: a teammate by their directory name, a chip that opens their view; a mail sender by their From line. */
 function From({ item }: { item: InboxItem }) {
-  const actor = useActorIdentity(item.lane === 'mail' ? null : item.sender);
-  const name = item.lane === 'mail' ? senderName({ from_header: item.sender }) : actor?.name ?? item.sender ?? '';
+  const system = item.lane !== 'mail' && isSystemSender(item.sender);
+  const actor = useActorIdentity(item.lane === 'mail' || system ? null : item.sender);
+  const name = item.lane === 'mail' ? senderName({ from_header: item.sender }) : system ? 'Tico' : actor?.name ?? item.sender ?? '';
   if (!name) return null;
   const face = (
     <>
-      <Avatar kind={actor?.kind ?? 'person'} name={name} size={22} decorative />
+      <Avatar
+        kind={system ? 'agent' : actor?.kind ?? 'person'}
+        name={name}
+        hue={actor?.hue}
+        dot={system ? <Dot size={22} still /> : undefined}
+        size={22}
+        decorative
+      />
       <b>{name}</b>
     </>
   );
-  const href = item.lane === 'mail' ? null : mateHref(item.sender);
+  const href = item.lane === 'mail' || system ? null : mateHref(item.sender);
   return href ? (
     <Link className="ibx-from is-link" href={href} title={`Open ${name}`}>
       {face}
@@ -184,17 +196,29 @@ function ThreadBody({ item }: { item: InboxItem }) {
 function MailBody({ item }: { item: InboxItem }) {
   const box = item.mailbox ?? '';
   const id = item.mail_thread_id ?? '';
-  const { data, isPending, isError, refetch } = useQuery({ ...letterQuery(box, id), enabled: !!box && !!id });
+  const { data, isPending, isError, error, refetch } = useQuery({ ...letterQuery(box, id), enabled: !!box && !!id });
+  const notConnected = error instanceof ApiError && (error.status === 403 || error.code === 'not_connected');
   return (
     <div className="ibx-body">
       {isPending ? (
         <MessageBones label="Loading mail" className="ibx-bones" />
       ) : isError ? (
         <div className="ibx-unreachable" role="status">
-          <span>Gmail didn't answer. The mail is still in your inbox.</span>
-          <Button variant="quiet" onClick={() => void refetch()}>
-            Try again
-          </Button>
+          {notConnected ? (
+            <>
+              <span>Mail isn’t connected. Connect Google in Email settings to read this email.</span>
+              <Link className="btn btn-quiet" href="/library/tools?tool=mailbox">
+                Email settings
+              </Link>
+            </>
+          ) : (
+            <>
+              <span>Gmail didn't answer. The mail is still in your inbox.</span>
+              <Button variant="quiet" onClick={() => void refetch()}>
+                Try again
+              </Button>
+            </>
+          )}
         </div>
       ) : (
         data.map((l) => (

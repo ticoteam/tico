@@ -177,7 +177,7 @@ describe('Company @s248 @s250', () => {
     expect(await screen.findByRole('button', { name: 'Set up' })).toBeTruthy();
   });
 
-  it('shows the mock’s Revenue and Agent spend, and no Goals or Needs you figures @s248', async () => {
+  it('shows Revenue, Agent spend, Open tasks, and Waits on you in the figure strip @s248', async () => {
     serve((url) =>
       url.includes('/finance/metrics/revenue')
         ? { status: 200, body: { value: 48210, unit: 'usd' } }
@@ -190,6 +190,10 @@ describe('Company @s248 @s250', () => {
     const figs = await screen.findByRole('group', { name: 'Company figures' });
     await waitFor(() => expect(figs.textContent).toContain('$1,284'));
     expect(figs.textContent).toContain('$48,210');
+    expect(figs.textContent).toContain('Open tasks');
+    expect(figs.textContent).toContain('3');
+    expect(figs.textContent).toContain('Waits on you');
+    expect(figs.textContent).toContain('in Features');
     expect(figs.textContent).not.toMatch(/Goals behind|Needs you/);
   });
 
@@ -198,7 +202,25 @@ describe('Company @s248 @s250', () => {
     queryClient.setQueryData(floorQuery.queryKey, floor);
     show(<CompanyPage search={{}} />, '/company');
     const figs = await screen.findByRole('group', { name: 'Company figures' });
-    expect(within(figs).getByRole('link', { name: '$0' }).classList.contains('is-zero')).toBe(true);
+    const spend = await within(figs).findByRole('link', { name: /Agent spend/ });
+    expect(spend.querySelector('.co-fig-v')?.classList.contains('is-zero')).toBe(true);
+  });
+
+  it('orders active pipelines before idle ones and links pipeline names and waiting counts', async () => {
+    const mixed = {
+      pipelines: [
+        { id: 'p-idle', name: 'Empty Track', manager_id: null, moved_into: 0, in: { day: 0, week: 0 }, out: { day: 0, week: 0 }, stages: [stage('s0', 'Intake', 0)] },
+        ...floor.pipelines,
+      ],
+    } as unknown as CompanyFloor;
+    serve(nothing);
+    queryClient.setQueryData(floorQuery.queryKey, mixed);
+    show(<CompanyPage search={{}} />, '/company');
+    const pipes = await screen.findAllByRole('link', { name: /^(Features|Empty Track)$/ });
+    expect(pipes.map((el) => el.textContent)).toEqual(['Features', 'Empty Track']);
+    expect(href(pipes[0]!)).toBe('/tasks/p1');
+    expect(pipes[1]!.closest('.pipe')?.classList.contains('is-idle')).toBe(true);
+    expect(href(screen.getByRole('link', { name: /1 waits on you/ }))).toBe('/company?panel=stage:p1:s2');
   });
 
   it('says no access, without Try again, when the Floor is closed to the reader', async () => {

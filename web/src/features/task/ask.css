@@ -70,14 +70,14 @@
 
 /* a phone: the card holds the bottom; the ask, what answering does and the face on one line, buttons half the width each */
 :where(html[data-layout="cards"]){
-  .answer.askcard{padding:var(--s-0) 0 0 var(--s-1h)}
+  .dock .answer.askcard{padding:var(--s-0) 0 0 var(--s-1h)}
   .askcard .an-row{margin-top:var(--s-2)}
   .askcard .an-row .btn{flex:1;height:44px}
   .askcard-field{margin-right:0}
   .tv-lead .answer.askcard{padding:var(--s-2h) var(--s-3) var(--s-3) var(--s-3h)}
   .tv-waits .answer.askcard{padding:var(--s-2) var(--s-2) var(--s-2) var(--s-3h)}
   .answer.askcard.is-link{padding:var(--s-2h) var(--s-3)}
-  .askcard.is-asked{padding:var(--s-1h) 0 var(--s-1) var(--s-1h)}
+  .dock .askcard.is-asked{padding:var(--s-1h) 0 var(--s-1) var(--s-1h)}
 }
 /* Snooze and Close are icons (Answer.tsx). Slim, under the thing it decides (a computer's preview), the row is the
    whole card: the two icons at its start, Request changes and Approve at its end, on one line */

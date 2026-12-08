@@ -8,7 +8,8 @@
   display: flex;
   align-items: center;
   gap: var(--s-1);
-  padding: var(--s-2) var(--s-3) 0;
+  min-height: var(--bar);
+  padding: 0 var(--s-3) 0 var(--page-x);
 }
 .ibx-top h1 {
   margin: 0;
@@ -20,8 +21,8 @@
   display: flex;
   align-items: center;
   gap: var(--s-1);
-  margin: 0;
-  padding: 0 var(--s-3);
+  margin: calc(var(--s-2) * -1) 0 0;
+  padding: 0 var(--s-3) 0 var(--page-x);
   color: var(--muted);
   font-size: var(--t-sm);
 }
@@ -35,6 +36,10 @@
   align-items: center;
   gap: var(--s-2);
   padding: var(--s-1) var(--s-3) var(--s-2);
+}
+.ibx-main > .ca-list {
+  width: 100%;
+  max-width: 720px;
 }
 .ibx-foot {
   flex: none;
@@ -380,7 +385,10 @@
 @media (max-width: 640px) {
   .ibx-top {
     gap: var(--s-0);
-    padding: var(--s-2) var(--s-2) 0;
+    padding: 0 var(--s-1) 0 var(--s-4);
+  }
+  .ibx-view {
+    padding-left: var(--s-4);
   }
   .ibx-pager {
     margin-left: var(--s-0);
@@ -412,10 +420,9 @@
   .an-row.is-slotted {
     gap: var(--s-1);
   }
-  .ibx-card[data-lane="tasks"] ~ .ibx-act .ibx-bar,
-  .ibx-slot,
-  .an-row.is-slotted {
-    flex-wrap: nowrap;
+  .ibx-slot {
+    flex: 1 0 auto;
+    max-width: 100%;
   }
   .ibx-slot ~ .btn {
     margin-left: auto;

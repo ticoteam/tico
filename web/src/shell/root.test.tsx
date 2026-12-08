@@ -508,11 +508,13 @@ describe('the root', () => {
       expect(shut.textContent).toBe('1');
       fireEvent.click(shut);
       expect(names()).toEqual(['Engineering Manager', 'QA Owner']);
-      expect(team.getByRole('button', { name: 'Org' }).getAttribute('aria-pressed')).toBe('true');
+      const flip = team.getByRole('button', { name: 'Ordered as the org chart. Show recent first' });
+      expect(flip).toBeTruthy();
       expect(team.getByRole('button', { name: 'Message' })).toBeTruthy();
       expect(team.getByRole('button', { name: 'Call' })).toBeTruthy();
       // Recent: QA Owner, written with, on top
-      fireEvent.click(team.getByRole('button', { name: 'Recent' }));
+      fireEvent.click(flip);
+      expect(team.getByRole('button', { name: 'Ordered by recent. Show the org chart' })).toBeTruthy();
       await waitFor(() => expect(names()).toEqual(['QA Owner', 'Engineering Manager']));
       // a row opens their view as a modal, the rail held behind it, and Esc comes back to the board
       fireEvent.click(team.getByRole('link', { name: 'Engineering Manager' }));

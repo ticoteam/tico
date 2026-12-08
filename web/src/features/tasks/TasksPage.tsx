@@ -12,6 +12,7 @@ import { Empty } from '@/kit/Empty';
 import { FlowMark } from '@/kit/FlowMark';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
+import { isComposing } from '@/lib/keyboard';
 import { Menu, MenuItem, MenuRule } from '@/kit/Menu';
 import { useCards } from '@/kit/Popover';
 import { Pill } from '@/kit/Pill';
@@ -414,7 +415,7 @@ function RenameBox({ p, stage, onDone }: { p: Pipeline; stage: Stage; onDone: ()
   const [from] = useState(stage.name);
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     // Enter or Esc that confirms an input method's candidate belongs to it, not to the rename.
-    if (e.nativeEvent.isComposing) return;
+    if (isComposing(e)) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       onDone();

@@ -658,6 +658,8 @@ def bot_pause_state(request: Request, bot: str, deps: Injected):
         bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
         auth.require_see(c, who, bot)
         row = H.bot(c, bot)
+        if not row:
+            raise Problem("not_found", "Bot not found", 404)
         config = c.execute("SELECT owner_id,revision FROM bot_config WHERE bot=?", (bot,)).fetchone()
         operator = (H.human(c, config["owner_id"]) or {}) if config else {}
         hold = holds.get(c, holds.PAUSED, "bot", bot)  # its own pause, by whom and since when

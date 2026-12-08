@@ -303,10 +303,18 @@ def _check_trigger(trigger):
     for key in TRIGGERS[kind]:
         _text(trigger.get(key), "trigger", key, cap=300)
     if kind == "schedule":
-        from croniter import croniter
+        from datetime import datetime, timezone
+        from croniter import CroniterBadCronError, CroniterBadDateError, croniter
 
+        cron = trigger["cron"]
+        valid = len(cron.split()) == 5 and croniter.is_valid(cron)
+        if valid:
+            try:
+                croniter(cron, datetime.now(timezone.utc), day_or=False).get_next(datetime)
+            except (CroniterBadCronError, CroniterBadDateError, ValueError):
+                valid = False
         _need(
-            len(trigger["cron"].split()) == 5 and croniter.is_valid(trigger["cron"]),
+            valid,
             "trigger",
             "cron is a five-field schedule such as 0 9 * * 1-5",
         )

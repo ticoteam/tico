@@ -3,6 +3,7 @@ import { useEffect, useEffectEvent, useLayoutEffect, useState, type ReactNode } 
 import { CardsContext } from '@/kit/Popover';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
+import { hasOpenModal, OPEN_MODAL_SELECTOR } from '@/lib/keyboard';
 import type { Arrangement } from '@/shell/layout';
 import type { PhoneSplit } from '@/shell/phone';
 import { OpenSheetsContext, SheetContext, type SheetControls } from '@/shell/Sheet';
@@ -58,7 +59,8 @@ export type Center = 'tico' | 'teammate';
 const at = (path: string) => path.replace(/^\/next(?=\/|$)/, '') || '/';
 const to = (path: string) => path as LinkProps['to'];
 // a layer (`.ly`) is a page's own place, as the teammate's view is: only something over it holds the keys
-const blocked = () => !!document.querySelector('.vw, [role="dialog"]:not(.ly), [role="alertdialog"], [data-state="open"][role="menu"]');
+const DESK_BLOCKED = `${OPEN_MODAL_SELECTOR}, [data-state="open"][role="menu"]`;
+const blocked = () => hasOpenModal(null, DESK_BLOCKED);
 
 export function Desk(p: DeskProps) {
   const navigate = useNavigate();

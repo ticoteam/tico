@@ -436,3 +436,10 @@ def test_a_revenue_of_infinity_is_refused_like_any_other_non_number(api):
     rows = [customer(n, "2026-09-01", revenue="inf" if n == 3 else "40") for n in range(4)]
     refused = load(api, rows, expected=422)["error"]
     assert refused["rule"] == "number" and "revenue per month is not a number" in refused["detail"]
+
+
+def test_invalid_month_and_extreme_week_return_422(api):
+    channel(api)
+    load(api, [customer(0, "2026-09-01")])
+    get(api, "growth/cohorts?month=x", expected=422)
+    get(api, "growth/computed?week=9999-12-31", expected=422)

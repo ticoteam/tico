@@ -2016,7 +2016,7 @@ def _needs_list(view, rows, task_view, held=None):
         built[task_view] = needs_shown(view.c, view.auth, view.who, task_view)
     items = built[task_view]  # read only below: each stream's own marks and counts come from it
     if held is None:
-        return [(rows[-1], {"count": len(items), "items": items})]
+        return [(rows[-1], {"count": len(items), "items": items})], None
     # The marks and whole-list facts of one list are the same for each of this identity's streams of the round.
     facts = view.mine.setdefault("needs_facts", {})
     if task_view not in facts:
@@ -2047,8 +2047,7 @@ def _needs_list(view, rows, task_view, held=None):
     # what is new, for a notice of it.
     if [k for k in before if k in marks] != [k for k in marks if k in before]:
         entry["moved"] = True
-    held.update(marks=marks, version=version)  # shared, never changed: the next build replaces it whole
-    return [(rows[-1], entry)]
+    return [(rows[-1], entry)], (marks, version)
 
 
 def _change_rows(c, clauses, args, limit):
@@ -2452,8 +2451,10 @@ def read_in(
         )
     if by_topic.get("bots"):
         picked += _alike(view, "bots", by_topic["bots"], None, lambda: _bots(view, by_topic["bots"]))
+    needs_next = None
     if by_topic.get("needs"):
-        picked += [("needs", r, e) for r, e in _needs_list(view, by_topic["needs"], task_view, needs_held)]
+        needs_items, needs_next = _needs_list(view, by_topic["needs"], task_view, needs_held)
+        picked += [("needs", r, e) for r, e in needs_items]
     if by_topic.get("threads"):
         picked += _alike(
             view,
@@ -2529,6 +2530,8 @@ def read_in(
         if events and size > READ_BYTES:
             return events, events[-1][0], False, True
         events.append((row["seq"], topic, data))
+        if topic == "needs" and needs_held is not None and needs_next is not None:
+            needs_held.update(marks=needs_next[0], version=needs_next[1])
     return events, cursor, False, more
 
 

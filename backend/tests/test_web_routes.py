@@ -219,3 +219,8 @@ def test_a_file_carried_from_an_earlier_release_is_served_like_the_build_s_own(w
     for header in ("cache-control", "x-content-type-options", "content-security-policy"):
         assert old.headers[header] == current.headers[header], header
     assert old.headers["cache-control"] == web_routes.IMMUTABLE
+
+
+def test_next_route_with_null_byte_returns_404(web):
+    r = web.get("/next/%00", headers=AUTH)
+    assert r.status_code == 404, r.text

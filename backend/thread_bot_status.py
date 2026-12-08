@@ -50,6 +50,8 @@ CAPPED = "Waiting: too many bot turns this hour"
 BUSY = "Busy with other work"
 STARTING = "Starting"
 THINKING = "Thinking"
+DEFERRED = "Will see this on its next turn"
+DIGEST = "Will see this in its next digest"
 KEYS = (
     "actor",
     "name",
@@ -120,6 +122,35 @@ _WAKES_SQL = (
 )
 # Each post of these runs in the root by the run's own bot (wake_retry.REPLIES_SQL: read from the runs' own posts).
 _REPLIES_SQL = wake_retry.REPLIES_SQL
+# Pending deferred or digest human deliveries in this root, read solely from partial indexes on unsettled/pending rows
+# (never scanning closed history).
+_DEFERRED_SQL = (
+    "SELECT md.recipient, md.id AS wake_id, md.message_id, md.created_at, df.due_at AS until, 'defer' AS kind "
+    "FROM deferrals df INDEXED BY deferrals_waiting "
+    "JOIN message_deliveries md ON md.message_id=df.item AND md.recipient='bot:'||df.bot "
+    "WHERE df.settled_at IS NULL AND md.root_id=?1 AND md.recipient LIKE 'bot:%' "
+    "AND md.cause='human' AND md.mode='defer' AND md.state IN ('pending','delivered') "
+    "UNION ALL "
+    "SELECT md.recipient, md.id AS wake_id, md.message_id, md.created_at, df.due_at AS until, 'defer' AS kind "
+    "FROM deferrals df INDEXED BY deferrals_waiting "
+    "JOIN message_deliveries md INDEXED BY message_deliveries_carrier "
+    "ON md.carrier_id=df.item AND md.recipient='bot:'||df.bot "
+    "WHERE df.settled_at IS NULL AND md.root_id=?1 AND md.recipient LIKE 'bot:%' "
+    "AND md.cause='human' AND md.mode='defer' AND md.state IN ('pending','delivered') "
+    "UNION ALL "
+    "SELECT md.recipient, md.id AS wake_id, md.message_id, md.created_at, NULL AS until, 'defer' AS kind "
+    "FROM notes n INDEXED BY notes_waiting "
+    "JOIN message_deliveries md ON md.message_id=n.message_id AND md.recipient=n.to_actor "
+    "WHERE n.canceled_at IS NULL AND n.settled_at IS NULL AND n.message_id IS NOT NULL "
+    "AND md.root_id=?1 AND md.recipient LIKE 'bot:%' "
+    "AND md.cause='human' AND md.mode='defer' AND md.state IN ('pending','delivered') "
+    "UNION ALL "
+    "SELECT md.recipient, md.id AS wake_id, md.message_id, md.created_at, NULL AS until, 'digest' AS kind "
+    "FROM message_deliveries md INDEXED BY message_deliveries_digest "
+    "WHERE md.mode='digest' AND md.state='pending' "
+    "AND md.root_id=?1 AND md.recipient LIKE 'bot:%' AND md.cause='human' "
+    "ORDER BY created_at"
+)
 # The root's newest `bot_status` change, the newest of its time first (the partial index changes_bot_status walked
 # back one step), its seq the read's version.
 _LAST_STATUS_SQL = (
@@ -702,6 +733,39 @@ def own_wait(c, bot, detailed, manages=False):
     }
 
 
+def _deferred(c, v, root_id):
+    """Pending deferred or digest human deliveries in `root_id` that viewer `v` reads, grouped per bot (newest message
+    and earliest wait/deadline). Empty in one indexed query when nothing is deferred."""
+    raw = [dict(r) for r in c.execute(_DEFERRED_SQL, (root_id,))]
+    if not raw:
+        return {}
+    seqs = _readable(c, v, [r["message_id"] for r in raw])
+    rows = sorted(
+        (r for r in raw if r["message_id"] in seqs), key=lambda r: (r["created_at"] or "", seqs[r["message_id"]])
+    )
+    out = {}
+    for r in rows:
+        actor = r["recipient"]
+        prev = out.get(actor)
+        if prev is None:
+            out[actor] = {
+                "actor": actor,
+                "wake_id": r["wake_id"],
+                "message_id": r["message_id"],
+                "since": r["created_at"],
+                "until": r["until"],
+                "kind": r["kind"],
+            }
+        else:
+            prev["wake_id"] = r["wake_id"]
+            prev["message_id"] = r["message_id"]
+            if r["kind"] == "defer":
+                prev["kind"] = "defer"
+            if r["until"] and (not prev["until"] or r["until"] < prev["until"]):
+                prev["until"] = r["until"]
+    return out
+
+
 def status(c, v, root):
     """The bot status rows of this root for viewer `v`, who reads it (the caller checked). Nothing for one who reads
     only a migrated Home's old history: what its bots do now is not theirs to see."""
@@ -717,9 +781,18 @@ def status(c, v, root):
     by_bot = {}
     for wake in candidates(c, v, root_id):
         by_bot.setdefault(wake["recipient"], []).append(wake)
-    order = sorted(by_bot.items(), key=lambda kv: (kv[1][0]["created_at"] or "", kv[0]))[:MAX_BOTS]
-    if not order:
+    deferred = _deferred(c, v, root_id)
+    actors = set(by_bot) | set(deferred)
+    if not actors:
         return []
+    first_at = {
+        actor: min(
+            [w["created_at"] or "" for w in by_bot.get(actor, ())]
+            + ([deferred[actor]["since"] or ""] if actor in deferred else [])
+        )
+        for actor in actors
+    }
+    order = [(actor, by_bot.get(actor, [])) for actor in sorted(actors, key=lambda a: (first_at[a], a))[:MAX_BOTS]]
     shown = _runs_shown(c, v, [w for _, wakes in order for w in wakes if w["kind"] == "working"])
     refusals = queue_refusals.states(c, [H.actor_id(actor) for actor, _ in order])
     from .names import lookup
@@ -777,5 +850,18 @@ def status(c, v, root):
                     busy = BUSY if working else STARTING
                     waiting.update(state="up_next", detail=_elsewhere(c, v, bot, root_id) or busy)
             out.append(waiting)
+        elif not working and actor in deferred:
+            d = deferred[actor]
+            out.append(
+                {
+                    **base,
+                    "state": "deferred",
+                    "detail": DIGEST if d["kind"] == "digest" else DEFERRED,
+                    "since": d["since"],
+                    "until": d["until"],
+                    "message_id": d["message_id"],
+                    "wake_id": d["wake_id"],
+                }
+            )
         out.extend(reversed([r for r in runs.values() if r["state"] in ENDED]))  # the newest ending first
     return [{k: row[k] for k in KEYS} for row in out]

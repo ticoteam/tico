@@ -7,10 +7,12 @@ import { liveQuery, liveText, useRootOf, waitsQuery } from './queries';
 import type { BotWait, LiveRun } from './types';
 
 /** What the chat draws for one agent answering: its reply being written (or that it got the message, `doing: 'wait'`),
-    a line that something stops it, or a line that its run ended with no reply. */
+    a line that something stops it, a line that it will see the message on its next turn or digest, or a line that its
+    run ended with no reply. */
 export type Answering =
   | { k: 'live'; key: string; r: LiveRun; text: string }
   | { k: 'stuck'; key: string; bot: string; name: string; detail: string; fix: BotWait['fix']; code: BotWait['code']; until: BotWait['until'] }
+  | { k: 'deferred'; key: string; bot: string; name: string; detail: string; until: BotWait['until'] }
   | { k: 'quiet'; key: string; bot: string; why: 'none' | 'failed'; wake?: string; retry?: WakeRetry };
 
 /** What a Retry of a stopped wake names: its wake and the stopped run (the status row's `retry_id`). */
@@ -56,6 +58,8 @@ export function replyingRows(live: readonly LiveRun[], waits: readonly BotWait[]
     done.add(w.actor);
     if (w.state === 'replied') continue;
     if (w.state === 'cant_reply') out.push({ k: 'stuck', key: `stuck:${w.actor}`, bot: w.actor, name: w.name, detail: w.detail, fix: w.fix ?? null, code: w.code ?? null, until: w.until ?? null });
+    else if (w.state === 'deferred')
+      out.push({ k: 'deferred', key: `deferred:${w.actor}:${w.message_id}`, bot: w.actor, name: w.name, detail: w.detail, until: w.until ?? null });
     else if (w.state === 'no_reply' || w.state === 'stopped')
       out.push({ k: 'quiet', key: `quiet:${w.actor}:${w.message_id}`, bot: w.actor, why: w.state === 'no_reply' ? 'none' : 'failed', wake: w.wake_id, retry: retryOf(w) });
     else {
