@@ -3033,7 +3033,16 @@ where
         )
         .await?
         .stdout;
-        if ignored.split('\0').any(|n| !n.is_empty() && !build_file(n)) {
+        // A tree left on a computer its bot no longer runs on is never worked in here again: its commits and loose
+        // files are saved below before it goes, and what the repository ignores outside build folders is moved to a
+        // kept folder beside it just before it goes. Kept for them, it never left (task #7027).
+        let moved_away = crate::util::truthy(detail(&value).get("left_behind"));
+        let kept_ignored: Vec<String> = ignored
+            .split('\0')
+            .filter(|n| !n.is_empty() && !build_file(n))
+            .map(str::to_string)
+            .collect();
+        if !moved_away && !kept_ignored.is_empty() {
             return Err(WtErr::msg("kept: ignored files"));
         }
         catch_up_moved_branch(&path, &own(row, "id"), env).await?;
@@ -3057,7 +3066,7 @@ where
         // Left on a computer its bot no longer runs on, for a task still open: its commits belong on the task
         // branch, where the bot's new computer picks them up; only what is left (files never committed, or commits
         // the branch refuses) goes to the wip/ copy (task #6829).
-        let left_open = crate::util::truthy(detail(&value).get("left_behind"))
+        let left_open = moved_away
             && !crate::util::truthy(row.get("task_closed"))
             && !crate::util::truthy(row.get("prs_finished"))
             && current == branch
@@ -3316,6 +3325,10 @@ where
                 "Task reopened or bot is running; retry cleanup later".into(),
             ));
         }
+        if moved_away && !kept_ignored.is_empty() {
+            keep_ignored(workspace, &path, &kept_ignored).map_err(WtErr::msg)?;
+            note_left_behind(&path, row);
+        }
         git(
             &base,
             env,
@@ -3471,6 +3484,13 @@ fn move_aside(workspace: &Path, path: &Path) -> Result<PathBuf, String> {
     if !meta.is_dir() {
         return Err("it is not a folder; left as it is".into());
     }
+    let target = kept_slot(workspace, path)?;
+    std::fs::rename(path, &target).map_err(|e| format!("could not move it aside: {e}"))?;
+    Ok(target)
+}
+
+/// A new, not yet made `.left-behind/<name>-<UTC time>` beside the checkout at `path`, with `.left-behind/` made.
+fn kept_slot(workspace: &Path, path: &Path) -> Result<PathBuf, String> {
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return Err("it has no folder to move it to".into());
     };
@@ -3501,7 +3521,26 @@ fn move_aside(workspace: &Path, path: &Path) -> Result<PathBuf, String> {
         n += 1;
         target = holder.join(format!("{stem}-{n}"));
     }
-    std::fs::rename(path, &target).map_err(|e| format!("could not move it aside: {e}"))?;
+    Ok(target)
+}
+
+/// Move the ignored files `names` (paths inside the checkout at `path`, not build output) to a new kept folder beside
+/// it, keeping their paths: a left-behind tree is about to go, and an ignored file may be work kept only on this disk
+/// (notes, a local config). They stay on this computer, never pushed (task #7027).
+fn keep_ignored(workspace: &Path, path: &Path, names: &[String]) -> Result<PathBuf, String> {
+    let target = kept_slot(workspace, path)?;
+    for name in names {
+        let from = path.join(name);
+        if from.symlink_metadata().is_err() {
+            continue;
+        }
+        let to = target.join(name);
+        if let Some(folder) = to.parent() {
+            std::fs::create_dir_all(folder)
+                .map_err(|e| format!("could not keep ignored files: {e}"))?;
+        }
+        std::fs::rename(&from, &to).map_err(|e| format!("could not keep ignored files: {e}"))?;
+    }
     Ok(target)
 }
 
