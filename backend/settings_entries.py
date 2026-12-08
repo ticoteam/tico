@@ -134,6 +134,7 @@ ENTRIES = TEAM_RULES + [
         _card("social"),
         "outbound-actions/policy#effective.social:external",
         words="social replies approvals publishing",
+        why="An owner or admin sets which Social posts and replies need approval",
     ),
     S(
         "social.queue.slots",
@@ -147,6 +148,7 @@ ENTRIES = TEAM_RULES + [
         card=_card("social"),
         read="social/queue/slots#schedule",
         words="recurring schedule social publication",
+        why="An owner or admin changes the Social publishing schedule in person",
     ),
     # General
     S(
