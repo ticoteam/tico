@@ -156,6 +156,7 @@ def test_malformed_payloads_fail_before_queueing(api, bot_token):
     for payload in (
         {"content": " "},
         {"content": "x", "platforms": []},
+        {"content": "x", "platforms": None},
         {"content": "x", "platforms": [{"platform": "twitter", "account_id": 7}]},
         {"content": "x", "publish_now": "yes"},
         {"content": "x", "scheduled_for": "tomorrow"},

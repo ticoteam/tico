@@ -26,8 +26,10 @@ def _text(value: Any) -> TypeGuard[str]:
     return isinstance(value, str) and bool(value.strip())
 
 
-def _platforms(value: Any, destination: str) -> list[dict[str, str]]:
-    if value is None:
+def _platforms(payload: dict[str, Any], destination: str) -> list[dict[str, str]]:
+    if "platforms" in payload:
+        value = payload["platforms"]
+    else:
         platform, _, account_id = destination.partition(":")
         value = [{"platform": platform, "account_id": account_id}]
     if not isinstance(value, list) or not value:
@@ -55,7 +57,7 @@ def _thread(data: Any, platforms: list[dict[str, str]]) -> bool:
 
 
 def _payload(payload: dict[str, Any], destination: str) -> dict[str, Any]:
-    platforms = _platforms(payload.get("platforms"), destination)
+    platforms = _platforms(payload, destination)
     content = payload.get("content", "")
     data = payload.get("platform_specific_data")
     if not isinstance(content, str) or (not content.strip() and not _thread(data, platforms)):
