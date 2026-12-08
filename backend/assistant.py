@@ -2277,6 +2277,9 @@ def _view(app: "FastAPI", settings: "Settings", c, who, room):
         if room
         else {"messages": [], "execution": None, "has_more": False, "next_before": None}
     )
+    snap["messages"] = [
+        m for m in snap["messages"] if not H.run_notice(m.get("sender_id"), m.get("recipient_id"))
+    ]
     visuals.for_reader(app, settings, c, who, snap["messages"])
     ids = [m["refs"]["action"] for m in snap["messages"] if isinstance(m.get("refs"), dict) and m["refs"].get("action")]
     # An Assistant thread beside Main shows its own cards; Main shows the rest, as it did before there were threads.

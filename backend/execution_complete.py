@@ -446,7 +446,13 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         # A reply the turn already sent (a tool message) is not posted again; the rule check's verdict on the final
         # text still applies (held, the run keeps only the note), so `posting` decides only the post.
         posting = not already and not same
-        if source["kind"] in ("say", "ask", "steer") or task:
+        assistant_follow_up = (
+            source["sender_id"] == E.H.TICO_ACTOR
+            and (conv or {}).get("scope") == "personal"
+            and (conv or {}).get("room_key") == "assistant"
+            and (E.H._json(source.get("refs"), {}) or {}).get("wake") == "assistant_follow_up"
+        )
+        if source["kind"] in ("say", "ask", "steer") or task or assistant_follow_up:
             target = source["sender_id"]
             # A bot is answered only when it asked (a message flagged needs_action; an ask before step 6c), except
             # where the thread's wake rule chose to start this run for its message (a carrier): the loop guard,
@@ -511,6 +517,12 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                         aid,
                         {"bot": row["bot_id"], "task": task["id"], "to": target, "reason": "notice_only"},
                     )
+            elif (
+                target == E.H.TICO_ACTOR
+                and (conv or {}).get("scope") == "personal"
+                and (conv or {}).get("room_key") == "assistant"
+            ):
+                target = (conv or {}).get("owner_id") or target
             elif (
                 replyable
                 and task

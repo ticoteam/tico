@@ -2158,16 +2158,30 @@ class Execution:
         return runner_wire.messages(c, history, who=who, auth=self.auth)
 
     @staticmethod
+    def _attempt_read_principal(c, bot_id, msg, aid):
+        principal = privacy.make_page_actor(c, "bot:" + bot_id, msg)
+        refs = H._json((msg or {}).get("refs"), {}) or {}
+        if (
+            principal == H.assistant_actor(c)
+            and isinstance(refs, dict)
+            and (msg or {}).get("sender_id") == H.TICO_ACTOR
+            and refs.get("wake") == "assistant_follow_up"
+        ):
+            return H.run_principal(principal, aid)
+        return principal
+
+    @staticmethod
     def refuse_unreadable(c, row, msg, aid):
         """The access check every call on a run makes (attempt), made once here as the run is handed out. A run its bot
         may not read (its task does not exist, or the bot cannot read it) would be refused at its first call, lapse,
         and go back to the queue to be refused again, ahead of everything queued behind it (#240: 167 refusals of one
         job). It fails now instead, once, with a reason in the bot's run history that names no task, and its job is
         never taken again: the claim takes the next job. The check itself is the same and no wider."""
-        principal = privacy.make_page_actor(c, "bot:" + row["bot_id"], msg)
+        principal = Execution._attempt_read_principal(c, row["bot_id"], msg, aid)
+        refs = H._json((msg or {}).get("refs"), {}) or {}
         # A run of the shared Assistant whose person may no longer sign in reads nothing (rooms.run_scope): no claim. A
         # Make page request is refused before it is handed out, by its own check (the person who asked, chat_person).
-        page = isinstance((H._json((msg or {}).get("refs"), {}) or {}).get("make_page"), dict)
+        page = isinstance(refs.get("make_page"), dict) if isinstance(refs, dict) else False
         gone = not page and "bot:" + row["bot_id"] == H.assistant_actor(c) and rooms.run_scope(c, aid)[0] == "gone"
         if not gone and privacy.attempt_readable(c, principal, aid):
             return False
@@ -2235,7 +2249,7 @@ class Execution:
             self.expire(c, attempt_ids=[aid], completing=True)
             row = read()
         origin = H.message(c, c.execute("SELECT message_id FROM jobs WHERE id=?", (row["job_id"],)).fetchone()[0])
-        principal = privacy.make_page_actor(c, "bot:" + row["bot_id"], origin)
+        principal = self._attempt_read_principal(c, row["bot_id"], origin, aid)
         if not privacy.attempt_readable(c, principal, aid):
             raise Problem("stale_lease", "Task access expired; stop this attempt", 409)
         if (

@@ -613,6 +613,14 @@ def _parser(off):
         action="store_true",
         help="a bot's message to a bot waits for that bot's next run; this wakes it now",
     )
+    s.add_argument(
+        "--wait",
+        dest="wait_s",
+        type=int,
+        default=0,
+        metavar="SECONDS",
+        help="to a bot: wait up to N seconds (at most 60) for its reply in this call; implies --needs-action",
+    )
     s.set_defaults(fn="message send")
     message.add_parser("list", help="the messages and fyis waiting for you").set_defaults(fn="message list")
     s = message.add_parser(
@@ -1415,6 +1423,7 @@ def _parser(off):
     s.add_argument("id")
     s.set_defaults(fn="service-key revoke")
     cli_spec.add(sub, org_commands.SPEND)  # tico usage, billing, reach: clients/commands/org.py
+    cli_spec.add(sub, org_commands.HISTORY)  # tico history list: clients/commands/org.py
     from clients.commands import connections
 
     connections.add_commands(sub)  # `tico github`, and the connection verbs of `tico repo`
@@ -1606,6 +1615,8 @@ def rename_argv(argv):
         return argv, None  # `tico notice list` is new; only `tico notice <text>` is the old send
     if argv[:1] == ["inbox"] and len(argv) > 1 and argv[1] in INBOX_COMMANDS:
         return argv, None  # `tico inbox show|mark` are the person's Inbox; `tico inbox` alone is the old message list
+    if argv[:1] == ["history"] and len(argv) > 1 and (argv[1] in ("list",) or argv[1].startswith("-")):
+        return argv, None  # `tico history list` is the History log; `tico history <cid>` is the old conversation show
     if argv[:2] == ["human", "remove"] and "--preview" in argv:
         # `tico human remove <person> --preview` is the read `tico human leaving <person>`: it removes no one, even
         # with --confirm beside it.

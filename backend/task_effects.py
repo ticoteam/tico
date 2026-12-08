@@ -268,9 +268,10 @@ def _write_report(conn: "sqlite3.Connection", after: Row, by: str, why: str | No
     from . import auth
 
     reads: Any = auth
-    # A system line: names in it mention nobody and it starts no run.
-    refs: Row = {"assistant": True, "report_back": True, "quiet": True, "no_mentions": True}
-    if reads.actor_reads_task(conn, person, after):
+    slug = str(getattr(getattr(conn, "settings", None), "assistant_bot", "") or "assistant")
+    assistant_active = (H.bot(conn, slug) or {}).get("state") == "active"
+    can_read = reads.actor_reads_task(conn, person, after)
+    if can_read:
         title = plain_line(after.get("title"))
         note = (why or "").strip()
         if not note:
@@ -283,16 +284,43 @@ def _write_report(conn: "sqlite3.Connection", after: Row, by: str, why: str | No
             if note
             else f"{title} ended without a result\n\n{link}"
         )
-        body, refs = said, {**refs, "task": task_id}
+        if assistant_active:
+            # Hidden Tico -> Assistant wake in the person's thread (no `task` key, so it runs in MAIN_LANE and is
+            # never canceled by stop_ended_work on a closed task). Assistant summarizes and proposes the next step.
+            refs: Row = {
+                "assistant": True,
+                "report_back": True,
+                "wake": "assistant_follow_up",
+                "about_task": task_id,
+                "caused_by": person,
+                "no_mentions": True,
+            }
+            body = (
+                f"{said}\n\n"
+                "Summarize this concisely for the person and propose one concrete next step if one is needed."
+            )
+            assistant_line(conn, person, body, refs, key, thread=after.get("origin_thread_id"), wake=True)
+            return
+        refs = {"assistant": True, "report_back": True, "quiet": True, "no_mentions": True, "task": task_id}
+        body = said
     else:
+        refs = {"assistant": True, "report_back": True, "quiet": True, "no_mentions": True}
         body = f"{plain_line(filed.get('title'))} has ended"
     assistant_line(conn, person, body, refs, key, thread=after.get("origin_thread_id"))
 
 
 def assistant_line(
-    conn: "sqlite3.Connection", person: str, body: str, refs: Row, key: str, thread: str | None = None
+    conn: "sqlite3.Connection",
+    person: str,
+    body: str,
+    refs: Row,
+    key: str,
+    thread: str | None = None,
+    *,
+    wake: bool = False,
 ) -> None:
-    """One delivered message from the Assistant in the person's Assistant chat, with no run: a report back. It goes to
+    """One message in the person's Assistant chat: either a quiet fallback report line from the Assistant (`wake=False`)
+    or a hidden Tico -> Assistant follow-up wake (`wake=True`, which queues an Assistant run in that thread). It goes to
     `thread`, the Assistant thread the task was made from, while that is still the person's own, open and not archived;
     else to their Main thread (assistant.ensure_room). The room is opened if missing, a paused Assistant too, and a
     deleted one gives up its place first. `key` goes on the message as its wake key: the caller's dedupe record."""
@@ -318,7 +346,12 @@ def assistant_line(
         and not (room.get("closed_at") or room.get("archived_at") or room.get("deleted_at"))
     ):
         room = helper.ensure_room(conn, person, slug, allow_held=True)
-    message = H._write_message(conn, "bot:" + slug, person, body, room, "say", refs, None, None, delivered_at=H.now())
+    if wake:
+        message = H._write_message(conn, H.TICO_ACTOR, "bot:" + slug, body, room, "notice", refs, None, None)
+    else:
+        message = H._write_message(
+            conn, "bot:" + slug, person, body, room, "say", refs, None, None, delivered_at=H.now()
+        )
     conn.execute("UPDATE messages SET wake_key=? WHERE id=?", (key, message["id"]))
 
 

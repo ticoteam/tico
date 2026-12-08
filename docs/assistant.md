@@ -266,12 +266,15 @@ now?"). Say "that's enough" or "later" and it stops offering in that chat. It ne
 
 ## Back on a task you handed off
 
-When work the Assistant handed off for you ends (Done or Closed), it tells you once in your Assistant chat: "Back on
-<title>: <closing note>", or "<title> ended without a result", with a link to the task. The message goes to the thread
+When work the Assistant handed off for you ends (Done or Closed), Tico wakes your Assistant in that thread (via a hidden
+run notice, with no delegated human write rights) so it summarizes the result concisely for you and proposes the next
+step if one is needed. If your Assistant is paused or unavailable (or if you can no longer read the task), Tico falls
+back to posting one plain line directly: "Back on <title>: <closing note>", or "<title> ended without a result", with a
+link to the task. The wake or fallback goes to the thread
 the task was made from (the chat where you asked, spoke in a call or confirmed its card; a sub-task filed outside any of
 these takes its parent's) while that thread is open, and to your Main chat once it is archived or closed. The task
 list's `thread` filter (`GET /api/v2/tasks?thread=`) lists a thread's tasks; `thread=main` also lists every task no
-thread made. A reopened task that ends again is reported again. Nothing is sent when you (or your Assistant for you) closed it, marked it
+thread made. A reopened task that ends again wakes or reports again. Nothing is sent when you (or your Assistant for you) closed it, marked it
 done or moved it there yourself, or for a call's follow-up, which reports in its call. If you can no longer read the
 task, the message names it only by the title it was filed with.
 

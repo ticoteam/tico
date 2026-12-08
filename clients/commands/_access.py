@@ -313,6 +313,7 @@ ASSISTANT_TOOLS = frozenset(
         "tico_bot_status_list",
         "tico_changelog_list",
         "tico_changelog_mark_read",
+        "tico_history_list",
         "tico_doc_search",
         "tico_doc_read",
         "tico_file_search",

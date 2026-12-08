@@ -41,6 +41,35 @@ KINDS = {
     "credential.revealed": "Credential revealed",
     "permission.changed": "Permission change",
     "decision": "Decision",
+    "change": "Change",
+}
+# Company & content changes logged in `events` (strategy, docs, pages, rules, automations, goals, tools, settings, social).
+CHANGES = {
+    "strategy.draft": ("Strategy", "updated", "#/strategy"),
+    "strategy.bet": ("Strategy bet", "updated", "#/strategy"),
+    "docs.created": ("Doc", "created", "#/docs"),
+    "docs.updated": ("Doc", "updated", "#/docs"),
+    "docs.restored": ("Doc", "restored", "#/docs"),
+    "docs.linked": ("Linked doc", "linked", "#/docs"),
+    "page.edit": ("Page", "updated", "#/page/"),
+    "page.converted": ("Page", "converted", "#/page/"),
+    "org_rule.created": ("Rule", "created", "#/company/rules"),
+    "org_rule.updated": ("Rule", "updated", "#/company/rules"),
+    "org_rule.retired": ("Rule", "retired", "#/company/rules"),
+    "org_rule.approved": ("Rule", "approved", "#/company/rules"),
+    "org_rule.suggested": ("Rule", "suggested", "#/company/rules"),
+    "routine.updated": ("Automation", "updated", "#/automations/"),
+    "goal.create": ("Goal", "created", "#/goals/"),
+    "goal.update": ("Goal", "updated", "#/goals/"),
+    "goal.status": ("Goal", "status changed", "#/goals/"),
+    "kpi.create": ("KPI", "created", "#/goals"),
+    "kpi.update": ("KPI", "updated", "#/goals"),
+    "tool.created": ("Tool", "added", "#/tools"),
+    "tool.updated": ("Tool", "updated", "#/tools"),
+    "settings.undo": ("Settings", "undone", "#/settings"),
+    "social.connect": ("Social", "connected", "#/settings/social"),
+    "social.disconnect": ("Social", "disconnected", "#/settings/social"),
+    "social.queue_slots": ("Social", "schedule updated", "#/settings/social"),
 }
 # What one of the engine's moves (history_events kind "move", data.move) did, in words.
 MOVES = {
@@ -204,6 +233,30 @@ def _sources(kinds):
                 for action, check_hidden in actions
             ]
             add(kind, branches if len(branches) > 1 else branches[0], "e.created_at", "e.actor", about)
+    if "change" in kinds:
+        change_branches = [
+            (
+                "SELECT 'change:'||e.id AS rid, e.created_at AS at, e.actor AS actor, NULL AS about, "
+                "e.action AS action, e.target AS target, "
+                "substr(coalesce("
+                "json_extract(e.detail,'$.title'),"
+                "json_extract(e.detail,'$.path'),"
+                "json_extract(e.detail,'$.name'),"
+                "json_extract(e.detail,'$.platform'),"
+                "json_extract(e.detail,'$.url'),"
+                "''"
+                "),1,:text_n) AS label, "
+                "substr(coalesce("
+                "CASE WHEN json_type(e.detail,'$.fields')='array' "
+                "THEN (SELECT group_concat(value, ', ') FROM json_each(e.detail,'$.fields')) END,"
+                "json_extract(e.detail,'$.status'),"
+                "''"
+                "),1,:text_n) AS detail_text "
+                f"FROM events e WHERE e.action='{action}'"
+            )
+            for action in CHANGES
+        ]
+        add("change", change_branches, "e.created_at", "e.actor", None)
     if "decision" in kinds:
         # A person's answer to a question: the answers of people only, never a bot's reply to a person's ask.
         add(
@@ -222,7 +275,7 @@ def _sources(kinds):
     return out
 
 
-def _query(source, actors, first, last, before, limit, people, hidden=()):
+def _query(source, actors, first, last, before, limit, people, hidden=(), *, ident_col=None):
     """Order a source by its indexed time and id; the prefixed id only breaks ties across sources. `hidden` is the keys
     whose credential events the reader never gets."""
     _, select, column, actor, about = source
@@ -240,7 +293,7 @@ def _query(source, actors, first, last, before, limit, people, hidden=()):
         if about:
             match = f"({match} OR {about} IN (SELECT value FROM json_each(:actors)))"
         where.append(match)
-    ident = column.rsplit(".", 1)[0] + ".id"
+    ident = ident_col or (column.rsplit(".", 1)[0] + ".id")
     tail = "".join(" AND " + w for w in where) + f" ORDER BY {column} DESC, {ident} DESC LIMIT :n"
     if isinstance(select, list):
         statement = (
@@ -300,7 +353,41 @@ def _readable_credentials(app, auth, c, who, ids, acted=frozenset()):
     return out
 
 
-def _read(app, store, auth, c, who, kinds, actors, first, last, before, limit):
+def _shared_change_sources():
+    """Shared team change views (`doc_versions` and published `strategy_versions`) pulled when a non-owner explicitly
+    requests `kind=change` (bots and regular members only see their own rows in `events`)."""
+    return [
+        (
+            (
+                "change",
+                "SELECT 'change:docv:'||d.doc_id||':'||d.version AS rid, d.created_at AS at, d.actor AS actor, "
+                "NULL AS about, CASE WHEN d.version=1 THEN 'docs.created' ELSE 'docs.updated' END AS action, "
+                "d.doc_id AS target, substr(coalesce(d.title, d.path, ''),1,:text_n) AS label, "
+                "substr(coalesce(d.note, ''),1,:text_n) AS detail_text "
+                "FROM doc_versions d WHERE d.created_at IS NOT NULL",
+                "d.created_at",
+                "d.actor",
+                None,
+            ),
+            "d.doc_id",
+        ),
+        (
+            (
+                "change",
+                "SELECT 'change:strat:'||s.id AS rid, s.updated_at AS at, s.updated_by AS actor, NULL AS about, "
+                "'strategy.draft' AS action, s.id AS target, substr(coalesce(s.summary, ''),1,:text_n) AS label, "
+                "substr(coalesce(s.note, ''),1,:text_n) AS detail_text "
+                "FROM strategy_versions s WHERE s.updated_at IS NOT NULL AND s.updated_by IS NOT NULL",
+                "s.updated_at",
+                "s.updated_by",
+                None,
+            ),
+            "s.id",
+        ),
+    ]
+
+
+def _read(app, store, auth, c, who, kinds, actors, first, last, before, limit, *, explicit_change=False):
     """Up to `limit` rows newest first, and whether more were left (each source reads `limit + 1`)."""
     cursor_of(before)
     _, seconds = sql.LIMITS[who.role if who.role in sql.LIMITS else "human"]
@@ -311,8 +398,14 @@ def _read(app, store, auth, c, who, kinds, actors, first, last, before, limit):
     vault = getattr(app.state, "vault", None)
     hidden = hidden_keys(c, who, vault.admins if vault is not None else (), auth)
     sources_list = _sources(kinds)
+    shared_changes = _shared_change_sources() if (explicit_change and "change" in kinds and who.role != "owner") else []
     needed = ";\n".join(
-        branch for _, select, _, _, _ in sources_list for branch in (select if isinstance(select, list) else [select])
+        [
+            branch
+            for _, select, _, _, _ in sources_list
+            for branch in (select if isinstance(select, list) else [select])
+        ]
+        + [src[1] for src, _ in shared_changes]
     )
     conn = sql.connect(
         store.settings.db_path,
@@ -330,6 +423,9 @@ def _read(app, store, auth, c, who, kinds, actors, first, last, before, limit):
         conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 2000)
         for source in sources_list:
             statement, args = _query(source, actors, first, last, before, limit, people, hidden)
+            rows += [{**dict(row), "kind": source[0]} for row in conn.execute(statement, args)]
+        for source, ident_col in shared_changes:
+            statement, args = _query(source, actors, first, last, before, limit, people, hidden, ident_col=ident_col)
             rows += [{**dict(row), "kind": source[0]} for row in conn.execute(statement, args)]
     except sqlite3.Error as exc:
         conn._tainted = True
@@ -442,6 +538,18 @@ def _view(app, auth, c, who, rows):
                 subject, result, link = target, PERMISSIONS[action], "#/team/" + target
             else:
                 subject, result, link = "Org", PERMISSIONS.get(action, action), "#/settings/people"
+        elif kind == "change":
+            action, target = r.get("action") or "", r.get("target") or ""
+            base_subject, verb, base_link = CHANGES.get(action, ("Change", action or "updated", ""))
+            label, detail_text = (r.get("label") or "").strip(), (r.get("detail_text") or "").strip()
+            subject = f"{base_subject}: {label}" if label else base_subject
+            result = f"{verb} ({detail_text})" if detail_text else verb
+            if base_link == "#/docs" and target and action != "docs.linked":
+                link = f"#/docs?doc={target}"
+            elif base_link.endswith("/") and target:
+                link = base_link + target
+            else:
+                link = base_link
         else:  # decision
             subject, result = clip(r["asked"]) or "A question", clip(r["answer"])
             if not task and str(r["about"] or "").startswith("bot:"):
@@ -482,10 +590,13 @@ def history(request: Request, deps: Injected, before: str | None = None, limit: 
     who = request.state.identity
     auth.domain(who)
     kinds, kind, ident, first, last = _params(request)
+    explicit_change = bool(request.query_params.get("kind")) and "change" in kinds
     limit = max(1, min(int(limit or LIMIT), 200))
     with store.read() as c:
         actors = _actors_for(auth, c, who, kind, ident)
-        rows, more = _read(request.app, store, auth, c, who, kinds, actors, first, last, before, limit)
+        rows, more = _read(
+            request.app, store, auth, c, who, kinds, actors, first, last, before, limit, explicit_change=explicit_change
+        )
         items, names = _view(request.app, auth, c, who, rows)
     shown, used = [], 256
     for item in items:

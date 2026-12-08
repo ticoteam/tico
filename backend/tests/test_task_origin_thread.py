@@ -58,7 +58,8 @@ def report_room(api, task_id):
     with api.app.state.store.read() as c:
         return c.execute(
             "SELECT conversation_id FROM messages WHERE json_extract(refs,'$.report_back')=1 "
-            "AND json_extract(refs,'$.task')=? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            "AND coalesce(json_extract(refs,'$.about_task'), json_extract(refs,'$.task'))=? "
+            "ORDER BY created_at DESC, rowid DESC LIMIT 1",
             (task_id,),
         ).fetchone()[0]
 

@@ -58,31 +58,68 @@ def result(text):
     return {"answer": text, "citations": parse_citations(text), "covered": covered(text)}
 
 
-def final_reply(snapshot, message_id):
+def final_reply(snapshot, message_id, *, sender="bot:" + LIBRARIAN, allow_after=False):
+    messages = snapshot.get("messages") or []
     replies = [
         message
-        for message in snapshot.get("messages") or []
-        if message.get("in_reply_to") == message_id and message.get("sender_id") == "bot:" + LIBRARIAN
+        for message in messages
+        if message.get("in_reply_to") == message_id and message.get("sender_id") == sender
     ]
+    if not replies and allow_after:
+        seen = False
+        for message in messages:
+            if message.get("id") == message_id:
+                seen = True
+                continue
+            if seen and message.get("sender_id") == sender:
+                replies.append(message)
     execution = snapshot.get("execution") or {}
     if execution.get("state") in ("queued", "leased", "running", "input", "uncertain"):
         return None
     return max(enumerate(replies), key=lambda pair: (pair[1].get("created_at", ""), pair[0]))[1] if replies else None
 
 
-def status(api, conversation_id, message_id, wait_s=0, key=None, sleep=time.sleep, clock=time.monotonic):
-    wait = max(0, min(int(wait_s or 0), getattr(api, "docs_wait_max", WAIT_MAX)))
+def wait_reply(
+    api,
+    conversation_id,
+    message_id,
+    *,
+    sender="bot:" + LIBRARIAN,
+    wait_s=0,
+    wait_max=WAIT_MAX,
+    key=None,
+    allow_after=False,
+    sleep=time.sleep,
+    clock=time.monotonic,
+):
+    cap = min(wait_max, getattr(api, "docs_wait_max", wait_max))
+    wait = max(0, min(int(wait_s or 0), cap))
     deadline = clock() + wait
-    ids = {"conversation_id": conversation_id, "message_id": message_id}
     while True:
         snapshot = api.get(f"conversations/{conversation_id}/snapshot")
-        if answer := final_reply(snapshot, message_id):
+        if answer := final_reply(snapshot, message_id, sender=sender, allow_after=allow_after):
             if api.get("me").get("role") == "bot":
                 api.post(f"messages/{answer['id']}/ack", {}, key=key + ":ack" if key else None)
-            return {**result(answer["body"]), **ids}
+            return answer
         if clock() >= deadline:
-            return {"timeout": True, **ids}
+            return None
         sleep(min(2, max(0, deadline - clock())))
+
+
+def status(api, conversation_id, message_id, wait_s=0, key=None, sleep=time.sleep, clock=time.monotonic):
+    ids = {"conversation_id": conversation_id, "message_id": message_id}
+    if answer := wait_reply(
+        api,
+        conversation_id,
+        message_id,
+        sender="bot:" + LIBRARIAN,
+        wait_s=wait_s,
+        key=key,
+        sleep=sleep,
+        clock=clock,
+    ):
+        return {**result(answer["body"]), **ids}
+    return {"timeout": True, **ids}
 
 
 def ask(api, question, wait_s=120, key=None, sleep=time.sleep, clock=time.monotonic):

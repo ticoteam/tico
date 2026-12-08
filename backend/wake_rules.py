@@ -113,6 +113,8 @@ def always_wakes(conn, actor, target, kind, refs, body, cause=None, in_reply_to=
     cause = CAUSE.get() if cause is None else cause
     if actor == "keeper" and refs.get("wake") == "task_turn":
         return "task_turn"  # the one task engine's wake (backend/task_wakes.py): the task is the bot's to work
+    if actor == "keeper" and refs.get("wake") == "assistant_follow_up":
+        return "person"  # an Assistant follow-up wake for a person's finished handed-off task (backend/task_effects.py)
     if str(actor).startswith("human:") or str(cause).startswith("human:"):
         return "person"
     if refs.get("comment") and str(actor).startswith("bot:") and str(target).startswith("bot:"):

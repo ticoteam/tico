@@ -669,7 +669,20 @@ def task_snoozed(c: Any, task_id: Any):
 def job_message_readable(c: Any, bot: Any, message: Any):
     # Claiming the person's page request does not grant the shared bot later access to its private task.
     E = _E()
-    return E.privacy.message_readable(c, E.privacy.make_page_actor(c, "bot:" + bot, message), message)
+    actor = "bot:" + bot
+    refs = E.H._json((message or {}).get("refs"), {}) or {}
+    if (
+        isinstance(refs, dict)
+        and actor == E.H.assistant_actor(c)
+        and (message or {}).get("sender_id") == E.H.TICO_ACTOR
+        and refs.get("wake") == "assistant_follow_up"
+    ):
+        from . import rooms
+
+        room = rooms.assistant_root(c, (message or {}).get("conversation_id"))
+        owner = str((room or {}).get("owner_id") or "")
+        return bool(owner and rooms.signs_in(c, owner)) and E.privacy.message_readable(c, owner, message)
+    return E.privacy.message_readable(c, E.privacy.make_page_actor(c, actor, message), message)
 
 
 def turn_meeting(msg: Any, bot: Any) -> Any:
