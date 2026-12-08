@@ -829,14 +829,21 @@ function Stopped({ who, thread, retry }: { who: Who; thread?: string; retry?: Wa
   );
 }
 
-/** Where a reply ends without being one: something stops the agent (`stuck`, what), or its run ended with no reply
-    ('none': it finished; 'failed': it stopped, its `wake`, with Retry while `retry` names the stopped run of `thread`).
-    One line, so the person is never left waiting on nothing. */
-export function ReplyLine({ bot, name, variant, why, detail, fix, code, until, thread, wake, retry }: { bot: string; name?: string; variant: Variant; why: 'none' | 'failed' | 'stuck'; detail?: string; fix?: BotFix | null; code?: string | null; until?: string | null; thread?: string; wake?: string; retry?: WakeRetry }) {
+/** Where a reply ends without being one: something stops the agent (`stuck`, what), the message waits for the agent's
+    next turn or digest (`deferred`), or its run ended with no reply ('none': it finished; 'failed': it stopped, its
+    `wake`, with Retry while `retry` names the stopped run of `thread`). One line, so the person is never left waiting
+    on nothing. */
+export function ReplyLine({ bot, name, variant, why, detail, fix, code, until, thread, wake, retry }: { bot: string; name?: string; variant: Variant; why: 'none' | 'failed' | 'stuck' | 'deferred'; detail?: string; fix?: BotFix | null; code?: string | null; until?: string | null; thread?: string; wake?: string; retry?: WakeRetry }) {
   // the server's name for it, where this page has not read the agent
   const said = useActorIdentity(bot);
   const who = whoOf({ sender_id: bot }, variant, undefined, said?.name ?? (name || undefined), said?.hue);
   const [waiting, setWaiting] = useState(false);
+  if (why === 'deferred') {
+    const body = detail ? detail[0]!.toLowerCase() + detail.slice(1) : 'will see this on its next turn';
+    const local = until ? fmtWhen(until) : '';
+    const text = local ? `${who.name} ${body} (by ${local})` : `${who.name} ${body}`;
+    return <DidLine text={text} face={<Face who={who} size={22} />} status />;
+  }
   if (why === 'stuck') {
     if (waiting) return null;
     // The server writes the reset in UTC for agents; a person reads it in their own time.

@@ -445,6 +445,35 @@ describe('Reply with quote @s157', () => {
     expect(screen.queryByRole('button', { name: 'Reply' })).toBeNull();
     expect(screen.queryByRole('button', { name: /How fast are your responses\?/ })).toBeNull();
   });
+
+  it('hides automatic bot turn reply quotes for inline messages, but keeps quotes for explicit Reply threads', async () => {
+    serve();
+    show([
+      msg(1, ME, 'how are the new ways of posting working?'),
+      msg(2, ME, 'just ask me what you want and I can approve at once'),
+      msg(3, 'bot:qa', 'The new posting setup works.', {
+        in_reply_to: 'm1',
+        reply_to: { id: 'm1', author: ME, excerpt: 'how are the new ways of posting working?' },
+        refs: { turn_id: 'r1' },
+      }),
+      msg(4, ME, 'Specifically the Tuesday post', {
+        in_reply_to: 'm3',
+        reply_to: { id: 'm3', author: 'bot:qa', excerpt: 'The new posting setup works.' },
+      }),
+      msg(5, ME, 'And one more unrelated thought'),
+      msg(6, 'bot:qa', 'Tuesday post goes out at 11:00.', {
+        in_reply_to: 'm4',
+        reply_to: { id: 'm4', author: ME, excerpt: 'Specifically the Tuesday post' },
+        refs: { turn_id: 'r2' },
+      }),
+    ]);
+    await screen.findByText('Tuesday post goes out at 11:00.');
+    // m3 is an automatic bot turn reply to inline m1 (across inline m2): no unwanted reply quote
+    expect(screen.queryByRole('button', { name: /how are the new ways of posting working\?/ })).toBeNull();
+    // m4 was an explicit human Reply: its quote is kept, and m6's reply to that Reply thread across m5 keeps its quote
+    expect(screen.getByRole('button', { name: /The new posting setup works\./ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Specifically the Tuesday post/ })).toBeTruthy();
+  });
 });
 
 describe('What a message holds besides words (thread-content.html)', () => {

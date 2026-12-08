@@ -3,7 +3,7 @@ import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type Reac
 import { refusalFor } from '@/actions';
 import { haptic } from '@/desktop';
 import { toast } from '@/kit/Toast';
-import { meQuery, useActorIdentity, type ActorIdentity } from '@/data';
+import { meQuery, queryClient, useActorIdentity, type ActorIdentity } from '@/data';
 import { DidLine } from '@/kit/DidLine';
 import { Link } from '@/kit/Link';
 import { useFollow, type TimelineView } from '@/live';
@@ -28,7 +28,7 @@ import { jumpTo, onJump } from './Outline';
 import { ChatPlace } from './Rich';
 import { agentWords, quoteFrom, quoteOf, Replying } from './Quote';
 import { SessionLine, type Session } from './Session';
-import { installConversationLive, isDmChanged, markRead, postableQuery, rowsOf, sendMessage, timelineQuery, useUnsent, withUnsent, type TaskSend } from './queries';
+import { installConversationLive, isDmChanged, markRead, postableQuery, rootOf, rowsOf, sendMessage, timelineQuery, useUnsent, waitsKey, withUnsent, type TaskSend } from './queries';
 import { useReplying, type Answering, type ShownIn } from './replying';
 import { ReplyBox } from './ReplyBox';
 import { StreamLineRow } from './Stream';
@@ -418,7 +418,25 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
   const own = withUnsent(rowsOf(data), useUnsent(id, view));
   // Every agent answering, the same row in every chat: a session shows its own agent's, and every run of its here; the
   // comments, each agent's answer to a comment shown here (its work for anything else is in its session).
-  const answering = useReplying(id, shownIn(view, own), view && 'session' in view ? view.session : undefined);
+  const directBot = variant === 'tico' ? 'bot:tico' : actor?.startsWith('bot:') && !comments ? actor : undefined;
+  const [sendingBot, setSendingBot] = useState<{ id: string; bot: string } | null>(null);
+  const liveAnswering = useReplying(id, shownIn(view, own), view && 'session' in view ? view.session : undefined);
+  const hasDirectStatus = !!directBot && liveAnswering.some((a) => (a.k === 'live' ? a.r.bot : a.bot) === directBot);
+  const showDirectWait =
+    !!directBot &&
+    !hasDirectStatus &&
+    (own.some((m) => m.pending === 'sending') || (sendingBot?.id === id && sendingBot.bot === directBot));
+  const answering: Answering[] = showDirectWait
+    ? [
+        ...liveAnswering,
+        {
+          k: 'live',
+          key: `sending:${directBot}`,
+          r: { run: `sending:${directBot}`, bot: directBot, parts: [], typing: null, doing: 'wait', ended: false },
+          text: '',
+        },
+      ]
+    : liveAnswering;
   const shown = withoutReported(own, extra, variant === 'tico');
   const rows = withExtra(own, shown, !!timeline.hasNextPage);
   const extraIds = new Set(shown?.map((m) => m.id));
@@ -807,6 +825,7 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
       if (replied && !isDmChanged(e)) setReplying({ id, m: replied, inline: false });
       onMoved?.('');
     };
+    if (directBot) setSendingBot({ id, bot: directBot });
     void sendMessage({
       id,
       variant,
@@ -824,6 +843,15 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
     }).then((sent) => {
       // the org rules held it: said, as everywhere a message is held
       if (toDm && !sent && !failed) toast({ text: 'Held for a check' });
+      if (!directBot) return;
+      if (!sent) {
+        setSendingBot((cur) => (cur?.id === id ? null : cur));
+        return;
+      }
+      const targetThread = sent.conversation_id ?? sent.thread_id ?? under ?? id;
+      void queryClient
+        .refetchQueries({ queryKey: waitsKey(rootOf(targetThread)), exact: true })
+        .finally(() => setSendingBot((cur) => (cur?.id === id ? null : cur)));
     });
   };
 
@@ -890,6 +918,7 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
           if (it.k === 'blocker') return <BlockerLine blocker={it.blocker} />;
           if (it.k === 'live') return <LiveRow r={it.r} variant={variant} text={it.text} />;
           if (it.k === 'stuck') return <ReplyLine key={`${it.key}:${it.code ?? ''}:${it.detail}`} bot={it.bot} name={it.name} variant={variant} why="stuck" detail={it.detail} fix={it.fix} code={it.code} until={it.until} />;
+          if (it.k === 'deferred') return <ReplyLine key={it.key} bot={it.bot} name={it.name} variant={variant} why="deferred" detail={it.detail} until={it.until} />;
           if (it.k === 'quiet') return <ReplyLine bot={it.bot} variant={variant} why={it.why} thread={id} wake={it.wake} retry={it.retry} />;
           if (it.k === 'line') return <StreamLineRow line={it.line} />;
           if (it.k === 'ask') {
@@ -918,16 +947,21 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
               card={card}
               below={below}
               onReply={canReply && !extraIds.has(it.m.id) && (!comments || someones(it.m)) && mayReply(it.m) ? startReply : undefined}
-              // Assistant threads never draw automatic reply quotes; a reply nested under its parent or an automatic
-              // bot reply to the message immediately above needs no quote either (explicit human replies and replies
-              // to older messages still quote what they answer)
-              quote={
-                variant === 'tico' ||
-                (it.under && it.m.in_reply_to === it.under) ||
-                (!!it.m.sender_id?.startsWith('bot:') && !!it.prev && (it.m.in_reply_to === it.prev || it.m.reply_to?.id === it.prev))
-                  ? null
-                  : quoteOf(it.m, byId)
-              }
+              // Assistant threads never draw automatic reply quotes; a reply nested under its parent, an adjacent bot
+              // reply, or an automatic bot turn reply (refs.turn_id) to an inline message (one not itself sent via
+              // Reply) needs no quote either — explicit human replies still quote what they answer
+              quote={(() => {
+                if (variant === 'tico' || (it.under && it.m.in_reply_to === it.under)) return null;
+                const replyTargetId = it.m.in_reply_to || it.m.reply_to?.id;
+                if (it.m.sender_id?.startsWith('bot:') && replyTargetId) {
+                  if (it.prev && replyTargetId === it.prev) return null;
+                  if (it.m.refs?.turn_id) {
+                    const target = byId.get(replyTargetId);
+                    if (!target?.in_reply_to) return null;
+                  }
+                }
+                return quoteOf(it.m, byId);
+              })()}
               onQuote={toQuoted}
             />
           );

@@ -888,3 +888,70 @@ def test_a_thought_after_a_tool_reads_as_thinking():
     assert thread_bot_status._step(c, "a") == thread_bot_status.THINKING
     add(3, "tool", '{"tool": "Bash", "status": "started", "summary": "git", "item_id": "t2"}')
     assert thread_bot_status._step(c, "a") != thread_bot_status.THINKING
+
+
+def test_deferred_and_digest_deliveries_report_deferred_status_and_clear_when_settled(api):
+    """A deferred or digest human message reports `deferred` in bot_status (with deadline when set), emits a
+    `bot_status` change, and clears once carried or delivered."""
+    from backend import delivery as D
+
+    store = api.app.state.store
+    dm = post(api, "threads/dm", {"members": ["bot:ops"], "private": True})
+    dm_id = dm["id"]
+    with store.read() as c:
+        before = E.latest(c)
+    msg = post(
+        api,
+        f"threads/{dm_id}/messages",
+        {"text": "read this on your next wake", "delivery": "defer", "defer_for": "2h"},
+    )
+    rows = bot_status(api, dm_id)
+    assert len(rows) == 1
+    assert rows[0]["actor"] == "bot:ops"
+    assert rows[0]["state"] == "deferred"
+    assert rows[0]["detail"] == thread_bot_status.DEFERRED
+    assert rows[0]["until"] is not None
+    assert rows[0]["message_id"] == msg["id"]
+    with store.read() as c:
+        assert (
+            c.execute(
+                "SELECT COUNT(*) FROM changes WHERE seq>? AND topic='threads' AND kind='bot_status' AND subject_id=?",
+                (before, dm_id),
+            ).fetchone()[0]
+            > 0
+        )
+        after_defer = E.latest(c)
+    # Carrying the deferral settles it and clears the deferred status row live.
+    with store.transaction() as c:
+        D.carried(c, "ops", "att-carry", [dm_id])
+    assert bot_status(api, dm_id) == []
+    with store.read() as c:
+        assert (
+            c.execute(
+                "SELECT COUNT(*) FROM changes WHERE seq>? AND topic='threads' AND kind='bot_status' AND subject_id=?",
+                (after_defer, dm_id),
+            ).fetchone()[0]
+            > 0
+        )
+    # A digest follower gets `deferred` with the digest detail, clearing once delivered.
+    thread = new_thread(api, members=("bot:ops", "bot:cpo"))
+    with store.transaction() as c:
+        c.execute(
+            "INSERT OR REPLACE INTO thread_followers(id,thread_id,actor,following,notify,reason,last_read_seq,created_at,updated_at) "
+            "VALUES('f-cpo',?, 'bot:cpo', 1, 'digest', 'manual', 0, ?, ?)",
+            (thread["id"], H.now(), H.now()),
+        )
+    digest_msg = say(api, thread["id"], "FYI for the daily roundup")
+    rows = bot_status(api, thread["id"])
+    assert len(rows) == 1
+    assert rows[0]["actor"] == "bot:cpo"
+    assert rows[0]["state"] == "deferred"
+    assert rows[0]["detail"] == thread_bot_status.DIGEST
+    assert rows[0]["until"] is None
+    assert rows[0]["message_id"] == digest_msg["id"]
+    with store.transaction() as c:
+        c.execute(
+            "UPDATE message_deliveries SET state='delivered', updated_at=? WHERE message_id=? AND recipient='bot:cpo'",
+            (H.now(), digest_msg["id"]),
+        )
+    assert bot_status(api, thread["id"]) == []

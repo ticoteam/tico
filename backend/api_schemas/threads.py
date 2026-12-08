@@ -311,8 +311,9 @@ SCHEMAS.update(
                 "name": "s",
                 "state": {
                     "type": "string",
-                    "enum": ["up_next", "cant_reply", "working", "replied", "no_reply", "stopped"],
+                    "enum": ["up_next", "cant_reply", "working", "deferred", "replied", "no_reply", "stopped"],
                     "description": "What became of the wake: waiting, stopped by something (`fix`), its run going, "
+                    "waiting for the agent's next turn or digest (`deferred`, optionally with `until`), "
                     "or how that run ended (`replied` and `no_reply` kept a minute; `stopped` until retried, superseded or its task ends)",
                 },
                 "detail": "s",

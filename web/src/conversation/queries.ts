@@ -573,6 +573,10 @@ export async function sendMessage(given: Send): Promise<ChatMessage | null> {
     keepUnsent(timeline, tmp, null);
     const real = answerOf(answer);
     if (real && movedTo(s, real)) s.onMoved?.(real.conversation_id ?? real.thread_id ?? '');
+    if (real) {
+      const target = real.conversation_id ?? real.thread_id ?? s.under ?? s.id;
+      void queryClient.invalidateQueries({ queryKey: waitsKey(rootOf(target)), exact: true });
+    }
     return real;
   } catch (e) {
     const refused = refusedOutright(e);

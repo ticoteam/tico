@@ -886,7 +886,7 @@ describe('scrolled up', () => {
 
 describe('an agent answering', () => {
   const qa: Actor = { id: 'bot:qa', kind: 'agent', name: 'QA Owner', slug: 'qa-owner' };
-  type State = 'up_next' | 'cant_reply' | 'working' | 'replied' | 'no_reply' | 'stopped';
+  type State = 'up_next' | 'cant_reply' | 'working' | 'deferred' | 'replied' | 'no_reply' | 'stopped';
   const wait = (state: State, message: string, more: Record<string, unknown> = {}) => ({
     actor: 'bot:qa', name: 'QA Owner', state, detail: 'Starting', since: at(3), run_id: null, fix: null, message_id: message, ...more,
   });
@@ -974,6 +974,46 @@ describe('an agent answering', () => {
     // a minute on the server lists it no more
     waiting();
     expect(screen.queryByText(/without replying/)).toBeNull();
+  });
+
+  it('shows deferred and digest waiting feedback (with local deadline when set) and immediate post-send feedback in a bot DM', async () => {
+    const until = '2026-12-08T22:00:00Z';
+    let releasePost!: () => void;
+    const postGate = new Promise<void>((r) => {
+      releasePost = r;
+    });
+    serve(async (url) => {
+      if (url.endsWith(`/threads/${T}/messages`)) {
+        await postGate;
+        return { status: 200, body: msg(3, ME, 'Check this later') };
+      }
+      if (url.endsWith(`/threads/${T}/bot-status`)) {
+        return {
+          status: 200,
+          body: {
+            bots: [wait('deferred', 'm3', { detail: 'Will see this on its next turn', until })],
+            version: 1,
+          },
+        };
+      }
+      return { status: 200, body: {} };
+    });
+    seed([msg(1, ME, 'Hi')]);
+    show();
+
+    type('Check this later');
+
+    // Immediate feedback while the send is in flight (no blank silence)
+    await waitFor(() => expect(live()).toContain('Got it'));
+    releasePost();
+
+    // Transitions to the server's deferred status (even without an SSE event)
+    await waitFor(() => expect(screen.getByText(`QA Owner will see this on its next turn (by ${fmtWhen(until)})`)).toBeTruthy());
+    expect(live()).toBeNull();
+
+    // Digest variant without a deadline
+    waiting(wait('deferred', 'm3', { detail: 'Will see this in its next digest', until: null }));
+    expect(screen.getByText('QA Owner will see this in its next digest')).toBeTruthy();
   });
 
   it('says the agent stopped when its run fails before a reply, and its next run takes the line away', () => {

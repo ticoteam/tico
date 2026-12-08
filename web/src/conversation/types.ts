@@ -163,9 +163,10 @@ export interface BotWait {
   actor: string;
   name: string;
   /** 'up_next': it got the message and finishes other work first; 'cant_reply': something stops it (`detail` says
-      what); 'working': a run took it; 'replied', 'no_reply': how that run ended, for a minute; 'stopped': its run
-      stopped before replying, kept until it is retried, a newer message or turn supersedes it, or its task ends. */
-  state: 'up_next' | 'cant_reply' | 'working' | 'replied' | 'no_reply' | 'stopped';
+      what); 'working': a run took it; 'deferred': waiting for its next turn or digest (`until` if a deadline is set);
+      'replied', 'no_reply': how that run ended, for a minute; 'stopped': its run stopped before replying, kept until
+      it is retried, a newer message or turn supersedes it, or its task ends. */
+  state: 'up_next' | 'cant_reply' | 'working' | 'deferred' | 'replied' | 'no_reply' | 'stopped';
   detail: string;
   since: string;
   /** The run, while it works and the reader reads it. */
@@ -176,7 +177,8 @@ export interface BotWait {
   fix?: BotFix | null;
   /** The claim's code for what stops it ('cant_reply' only), e.g. 'payer_wait' (backend/wait_reasons.py). */
   code?: string | null;
-  /** When a plan's usage limit resets (a usage limit's 'cant_reply' only, ISO): the line says it in the reader's time. */
+  /** When a plan's usage limit resets ('cant_reply') or a deferred delivery's deadline ('deferred'), ISO: the line
+      says it in the reader's time. */
   until?: string | null;
   /** The wake of `message_id`: what a Retry names (POST /api/v2/wakes/{wake_id}/retry). */
   wake_id?: string;

@@ -74,7 +74,7 @@ THREAD_TRIGGERS: list[Trigger] = [
         "changes_threads_bot_status_deliveries_insert",
         "INSERT",
         "message_deliveries",
-        "NEW.recipient LIKE 'bot:%' AND NEW.mode IN ('queue','steer') AND NEW.cause='human'",
+        "NEW.recipient LIKE 'bot:%' AND NEW.mode IN ('queue','steer','defer','digest') AND NEW.cause='human'",
         _bot_status("NEW.root_id"),
     ),
     (
@@ -82,8 +82,30 @@ THREAD_TRIGGERS: list[Trigger] = [
         "UPDATE",
         "message_deliveries",
         f"NEW.recipient LIKE 'bot:%' AND NEW.cause='human' AND ({_changed('state', 'mode')}) "
-        "AND (NEW.mode IN ('queue','steer') OR OLD.mode IN ('queue','steer'))",
+        "AND (NEW.mode IN ('queue','steer','defer','digest') OR OLD.mode IN ('queue','steer','defer','digest'))",
         _bot_status("NEW.root_id"),
+    ),
+    (
+        "changes_threads_bot_status_deferrals_insert",
+        "INSERT",
+        "deferrals",
+        "NEW.conversation_id<>''",
+        _bot_status("(SELECT COALESCE(t.root_id,t.id) FROM conversations t WHERE t.id=NEW.conversation_id)"),
+    ),
+    (
+        "changes_threads_bot_status_deferrals_update",
+        "UPDATE",
+        "deferrals",
+        "OLD.settled_at IS NULL AND NEW.settled_at IS NOT NULL AND NEW.conversation_id<>''",
+        _bot_status("(SELECT COALESCE(t.root_id,t.id) FROM conversations t WHERE t.id=NEW.conversation_id)"),
+    ),
+    (
+        "changes_threads_bot_status_notes_update",
+        "UPDATE",
+        "notes",
+        "NEW.message_id IS NOT NULL AND ((OLD.settled_at IS NULL AND NEW.settled_at IS NOT NULL) "
+        "OR (OLD.canceled_at IS NULL AND NEW.canceled_at IS NOT NULL))",
+        _bot_status(_MESSAGE_ROOT.format(mid="NEW.message_id")),
     ),
     (
         "changes_threads_bot_status_posts",
