@@ -1,7 +1,7 @@
 # pyright: strict
 """The stable wire shapes of the Social Gateway routes."""
 
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 
 
 class SocialProfile(TypedDict):
@@ -63,3 +63,15 @@ class SocialPost(TypedDict):
 class SocialPostDeletion(TypedDict):
     deleted: bool
     post_id: str
+
+
+class SocialInboxPage(TypedDict):
+    profile_id: NotRequired[str | None]
+    pagination: dict[str, Any] | None
+    items: list[dict[str, Any]]
+
+
+class SocialQueueSlots(TypedDict):
+    profile_id: str | None
+    schedule: dict[str, Any] | None
+    next_slots: list[str]

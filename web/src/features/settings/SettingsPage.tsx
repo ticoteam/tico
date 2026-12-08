@@ -14,7 +14,7 @@ import { History, type HistoryWho } from './HistoryViews';
 import { Account, General, People, Security } from './Basics';
 import { Contacts } from './Catalog';
 import { AddPersonButton } from './People';
-import { AddComputer, Agents, Computers, Providers, mainQuery } from './main';
+import { AddComputer, Agents, Computers, Providers, SocialSettings, mainQuery } from './main';
 import { NO_ACCESS, isForbidden } from './parts';
 import { accessQuery, settingsCatalogQuery, type SettingHit } from './queries';
 import { NAV, sectionName, type SectionId } from './sections';
@@ -31,6 +31,7 @@ const BODY: Record<SectionId, (p: { open?: string; who?: HistoryWho }) => ReactN
   providers: ({ open }) => <Providers open={open} />,
   'issue-sync': ({ open }) => <IssueSyncSettings open={open} />,
   modules: () => <ModulesSettings />,
+  social: () => <SocialSettings />,
   contacts: ({ open }) => <Contacts open={open} />,
   account: () => <Account />,
   security: () => <Security />,
@@ -80,6 +81,7 @@ const TAB: Record<string, SectionId> = {
   computers: 'computers',
   models: 'providers',
   providers: 'providers',
+  social: 'social',
   subscriptions: 'providers',
   security: 'security',
   billing: 'billing',

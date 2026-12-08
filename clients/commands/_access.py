@@ -68,6 +68,9 @@ AUDIENCE = {
     "tico_settings_burst_autoscale": ("owner", "admin"),
     "tico_social_connect": ("owner", "admin"),
     "tico_social_post": BOTS,
+    "tico_social_reply_comment": BOTS,
+    "tico_social_reply_dm": BOTS,
+    "tico_social_reply_review": BOTS,
     **{
         name: PEOPLE
         for name in (

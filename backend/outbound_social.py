@@ -1,10 +1,11 @@
 # pyright: strict
-"""Publish social posts through the install's Gateway connection and the outbound gate."""
+"""Publish social posts and replies through the install's Gateway connection and the outbound gate."""
 
 import json
+import re
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, TypeGuard, cast
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from clients import gateway as _gateway
 
@@ -17,9 +18,15 @@ if TYPE_CHECKING:
 gateway: Any = _gateway
 connection: Any = _connection
 CHANNEL = "social"
-OPERATIONS = ("send", "post")
+REPLY_PATHS = {
+    "reply_comment": ("post_id", "comments/{}/reply"),
+    "reply_review": ("review_id", "reviews/reply"),
+    "reply_dm": ("conversation_id", "conversations/{}/messages"),
+}
+OPERATIONS = ("send", "post", *REPLY_PATHS)
 DEFAULTS = {"external": "ask_first", "internal": "ask_first"}
-REFUSALS = (400, 401, 403, 404, 422)
+ACCOUNT_ID = re.compile(r"[a-zA-Z0-9_.-]{1,200}")
+UNSAFE_ID = re.compile(r"[\\\x00-\x1f\x7f]")
 RETRY_S = 60.0
 # HQ can take 25 seconds to list accounts and 65 to publish. The claim expires after 120 seconds.
 POST_TIMEOUT = 100
@@ -126,6 +133,35 @@ def _payload(payload: dict[str, Any], destination: str) -> dict[str, Any]:
     return body
 
 
+def _reply(operation: str, payload: dict[str, Any]) -> tuple[str, dict[str, str], str]:
+    resource, path = REPLY_PATHS[operation]
+    ids = [resource, "account_id"]
+    if operation == "reply_comment" and payload.get("comment_id") is not None:
+        ids.append("comment_id")
+    body: dict[str, str] = {}
+    for name in ids:
+        value = payload.get(name)
+        if (
+            not _text(value)
+            or len(value) > 500
+            or UNSAFE_ID.search(value)
+            or any(part in (".", "..") for part in value.split("/"))
+            or (name == "account_id" and not ACCOUNT_ID.fullmatch(value))
+            or (name in ("post_id", "conversation_id") and "/" in value)
+        ):
+            raise Problem("validation", f"Name a valid Social {name}", 422)
+        body[name] = value
+    message = payload.get("message")
+    if not _text(message) or len(message) > 5000:
+        raise Problem("validation", "A Social reply needs a message of up to 5,000 characters", 422)
+    body["message"] = message
+    target = body[resource]
+    if operation != "reply_review":
+        del body[resource]
+        path = path.format(quote(target, safe=""))
+    return path, body, target
+
+
 def prepare(
     c: Any,
     settings: Any,
@@ -137,8 +173,12 @@ def prepare(
     connection_id: str,
     task_id: str | None = None,
 ) -> tuple[str, str]:
-    if (operation.strip() or "send") not in OPERATIONS:
-        raise Problem("validation", "Social actions publish posts", 422)
+    operation = operation.strip() or "send"
+    if operation not in OPERATIONS:
+        raise Problem("validation", "Social actions publish posts or reply to comments, reviews or messages", 422)
+    if operation in REPLY_PATHS:
+        _, body, resource = _reply(operation, payload)
+        return "external", f"{body['account_id']}:{resource}"[:500]
     platforms = _payload(payload, destination)["platforms"]
     if len(platforms) == 1:
         target = platforms[0]
@@ -150,30 +190,43 @@ def dispatch(store: Any, row: Any) -> "dict[str, Any] | SafeRejection":
     from .outbound_actions import Refused, SafeRejection, vault
 
     if store.settings.demo or store.settings.rehearsal:
-        raise Refused("Social posts are disabled in demos and rehearsals")
+        raise Refused("Social posts and replies are disabled in demos and rehearsals")
     try:
         with store.read() as c:
             key, base, _ = connection.target(c, vault(), store.settings)
     except Exception:  # noqa: BLE001 - a connection lookup failure happens before the post is sent
         return SafeRejection(RETRY_S, "The Tico Gateway connection could not be read")
     if not key:
-        return SafeRejection(RETRY_S, "Connect the Tico Gateway to publish social posts")
+        return SafeRejection(RETRY_S, "Connect the Tico Gateway to send social posts and replies")
     try:
         base = gateway.safe_base(base)
     except ValueError:
         raise Refused("The Tico Gateway URL is invalid") from None
-    body = _payload(json.loads(row["payload"]), row["destination"])
+    operation = row["operation"]
+    payload = json.loads(row["payload"])
+    is_reply = operation in REPLY_PATHS
+    what = "social reply" if is_reply else "social post"
+    path, body, _ = _reply(operation, payload) if is_reply else ("posts", _payload(payload, row["destination"]), "")
     try:
-        answer = gateway.social(key, base, "POST", "posts", body=body, idempotency_key=row["id"], timeout=POST_TIMEOUT)
+        answer = gateway.social(key, base, "POST", path, body=body, idempotency_key=row["id"], timeout=POST_TIMEOUT)
     except _gateway.GatewayError as exc:
         wait = RETRY_S if exc.retry_after is None else min(exc.retry_after, 30 * 24 * 3600)
         if exc.status == 429:
-            return SafeRejection(wait, "Tico Gateway rate-limited the social post")
+            return SafeRejection(wait, f"Tico Gateway rate-limited the {what}")
         if exc.status == 503:
-            return SafeRejection(wait, f"Tico Gateway could not accept the social post ({exc.code})")
-        if exc.status in REFUSALS or (exc.status == 409 and exc.code == "idempotency_conflict"):
-            raise Refused(f"Tico Gateway refused the social post ({exc.status}, {exc.code})") from None
-        raise RuntimeError(f"Tico Gateway could not confirm the social post ({exc.status})") from None
+            return SafeRejection(wait, f"Tico Gateway could not accept the {what} ({exc.code})")
+        if (400 <= exc.status < 500 and exc.status not in (408, 409)) or (
+            exc.status == 409 and exc.code == "idempotency_conflict"
+        ):
+            raise Refused(f"Tico Gateway refused the {what} ({exc.status}, {exc.code})") from None
+        raise RuntimeError(f"Tico Gateway could not confirm the {what} ({exc.status})") from None
+    if is_reply:
+        if not isinstance(answer, dict) or not answer:
+            raise RuntimeError("Tico Gateway did not return a social reply receipt")
+        result = cast("dict[str, Any]", answer)
+        if result.get("success") is False or result.get("status") == "failed":
+            raise Refused("Tico Gateway could not send the social reply")
+        return {"status": "sent"}
     post = cast("dict[str, Any]", answer).get("post") if isinstance(answer, dict) else None
     post = cast("dict[str, Any]", post) if isinstance(post, dict) else {}
     post_id = post.get("post_id") or post.get("id")

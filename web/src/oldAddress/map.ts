@@ -96,6 +96,7 @@ const SETTINGS_SECTION: Record<string, string> = {
   health: 'health',
   changelog: 'changelog',
   account: 'account',
+  social: 'social',
 };
 /** Cards that moved out of their tab (ui/app/pages-shell.ts SETTINGS_MOVED_TO_MODELS; tokens are Account's now). */
 const SETTINGS_CARD_SECTION: Record<string, string> = {

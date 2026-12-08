@@ -844,6 +844,8 @@ PUT /api/v2/settings/tool-listing
 PUT /api/v2/setup
 PUT /api/v2/setup/tools
 PUT /api/v2/slack/tokens
+PUT /api/v2/social/posts/{post_id}
+PUT /api/v2/social/queue/slots
 PUT /api/v2/strategy/draft
 PUT /api/v2/subscriptions/name
 PUT /api/v2/subscriptions/weekly

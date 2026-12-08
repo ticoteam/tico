@@ -121,6 +121,35 @@ TEAM_RULES = [
 _USD = "hourly_usd, daily_usd, weekly_usd, monthly_usd"
 
 ENTRIES = TEAM_RULES + [
+    S(
+        "social.posting.policy",
+        "Social posting policy",
+        "Settings > Social",
+        "admin",
+        "person",
+        "PUT",
+        "outbound-actions/policy",
+        "settings.social:external",
+        "choice:on_their_own|ask_first|never",
+        _card("social"),
+        "outbound-actions/policy#effective.social:external",
+        words="social replies approvals publishing",
+        why="An owner or admin sets which Social posts and replies need approval",
+    ),
+    S(
+        "social.queue.slots",
+        "Weekly Social queue slots",
+        "Settings > Social",
+        "admin",
+        "person",
+        "PUT",
+        "social/queue/slots",
+        value="json",
+        card=_card("social"),
+        read="social/queue/slots#schedule",
+        words="recurring schedule social publication",
+        why="An owner or admin changes the Social publishing schedule in person",
+    ),
     # General
     S(
         "team.icon",

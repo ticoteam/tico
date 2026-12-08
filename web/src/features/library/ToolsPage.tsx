@@ -9,6 +9,7 @@ import { Empty } from '@/kit/Empty';
 import { Field, SettledSearch } from '@/kit/Field';
 import { IconButton } from '@/kit/IconButton';
 import { Facts, LabelValue } from '@/kit/LabelValue';
+import { Link } from '@/kit/Link';
 import { Menu, MenuItem, MenuRule, MenuSub } from '@/kit/Menu';
 import { Pill } from '@/kit/Pill';
 import { useCards } from '@/kit/Popover';
@@ -191,6 +192,8 @@ export function ToolsPage({ search }: { search: ToolsSearch }) {
   );
   // A registry row of its own only while no filter of the index's (kind, needs you, who) is on.
   const alone = !search.kind && !search.needs && !who;
+  const showSocial = alone && search.origin !== 'vendor' && !search.category &&
+    (!w || 'social posts and replies'.includes(w));
   const found = alone ? guides.filter((g) => !w || [g.name, g.summary].some((x) => (x ?? '').toLowerCase().includes(w))) : [];
   const email =
     !all.some((r) => r.kind === 'mailbox') &&
@@ -317,9 +320,10 @@ export function ToolsPage({ search }: { search: ToolsSearch }) {
         empty={{
           title: 'No tools yet',
           action: (
-            <Button variant="primary" onClick={() => setFinding(true)}>
-              Add tool
-            </Button>
+            <>
+              <Button variant="primary" onClick={() => setFinding(true)}>Add tool</Button>
+              {showSocial && <Link href="/settings/social">Social settings</Link>}
+            </>
           ),
         }}
         search={
@@ -332,6 +336,11 @@ export function ToolsPage({ search }: { search: ToolsSearch }) {
           <div className="tools-list">
             {/* A phone shows the list until a tool opens: the requests come first in it. */}
             {cards && requests.length > 0 && <Requests items={requests} />}
+            {showSocial && <Row title="Social" className="tl-row trow" href="/settings/social">
+              <KindTile kind="social" />
+              <span className="row-title">Social</span>
+              <span className="row-ctx">Settings</span>
+            </Row>}
             {group(
               'In use',
               shown.filter((e) => e.inUse && !e.requestable),
@@ -348,7 +357,7 @@ export function ToolsPage({ search }: { search: ToolsSearch }) {
               'Everyone',
               shown.filter((e) => e.requestable),
             )}
-            {!shown.length && <Empty title="Nothing matches" />}
+            {!shown.length && !showSocial && <Empty title="Nothing matches" />}
           </div>
         }
         conversation={

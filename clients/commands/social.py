@@ -1,6 +1,7 @@
 """Social account setup, reporting, and posts through the outbound gate."""
 
 import json
+from urllib.parse import quote
 
 from clients.cli_spec import Arg, Command, Group
 from clients.commands._registry import tool
@@ -76,10 +77,16 @@ def social_connect(api, args):
     writes=True,
 )
 def social_post(api, args):
+    return _queue(api, args, "post", args["payload"])
+
+
+def _queue(api, args, operation, payload):
     body = {
         "channel": "social",
-        "operation": "post",
-        **{field: args[field] for field in ("destination", "occurrence_key", "payload")},
+        "operation": operation,
+        "destination": args.get("destination", payload.get("account_id", "")),
+        "occurrence_key": args["occurrence_key"],
+        "payload": payload,
     }
     if args.get("task"):
         body["task_id"] = args["task"]
@@ -112,8 +119,103 @@ def social_analytics(api, args):
     )
 
 
+ACCOUNT = _s("Connected social account ID")
+PAGE = {"limit": {**LIMIT, "maximum": 50}, "cursor": _s("Cursor returned by the previous page")}
+INBOX = {**PAGE, "account_id": ACCOUNT, "platform": _s("Filter by social platform")}
+POST = _s("ID of the social post")
+COMMENT = _s("ID of the comment to answer")
+REVIEW = _s("ID of the review to answer")
+CONVERSATION = _s("ID of the direct message conversation")
+REPLY = {
+    "account_id": ACCOUNT,
+    "message": _s("Text of the reply"),
+    "occurrence_key": _s("Stable key for this reply, e.g. launch:comment-1"),
+    "task": TASK_ID,
+}
+
+
+def _read(api, args, path, keys):
+    return api.get("social/" + path, **{key: args[key] for key in keys if key in args})
+
+
+@tool(
+    "tico_social_comments",
+    "List social posts with comments or read the comments on one post.",
+    {**INBOX, "post_id": POST},
+)
+def social_comments(api, args):
+    if post_id := args.get("post_id"):
+        return _read(api, args, f"comments/{quote(post_id, safe='')}", (*PAGE, "account_id"))
+    return _read(api, args, "comments", INBOX)
+
+
+@tool("tico_social_reviews", "Read reviews on connected social accounts.", INBOX)
+def social_reviews(api, args):
+    return _read(api, args, "reviews", INBOX)
+
+
+@tool(
+    "tico_social_conversations",
+    "List social direct message conversations or read the messages in one conversation.",
+    {**INBOX, "conversation_id": CONVERSATION},
+)
+def social_conversations(api, args):
+    if conversation_id := args.get("conversation_id"):
+        return _read(api, args, f"conversations/{quote(conversation_id, safe='')}/messages", (*PAGE, "account_id"))
+    return _read(api, args, "conversations", INBOX)
+
+
+@tool("tico_social_mentions", "Read mentions of connected social accounts.", INBOX)
+def social_mentions(api, args):
+    return _read(api, args, "mentions", INBOX)
+
+
+def _queue_reply(api, args, operation, *ids):
+    return _queue(
+        api, args, operation, {field: args[field] for field in ("account_id", "message", *ids) if field in args}
+    )
+
+
+@tool(
+    "tico_social_reply_comment",
+    "Queue a reply on a social post or to a specific comment through the outbound gate.",
+    {**REPLY, "post_id": POST, "comment_id": COMMENT},
+    required=("account_id", "message", "occurrence_key", "post_id"),
+    writes=True,
+)
+def social_reply_comment(api, args):
+    return _queue_reply(api, args, "reply_comment", "post_id", "comment_id")
+
+
+@tool(
+    "tico_social_reply_review",
+    "Queue a social review reply through the outbound gate.",
+    {**REPLY, "review_id": REVIEW},
+    required=("account_id", "message", "occurrence_key", "review_id"),
+    writes=True,
+)
+def social_reply_review(api, args):
+    return _queue_reply(api, args, "reply_review", "review_id")
+
+
+@tool(
+    "tico_social_reply_dm",
+    "Queue a reply to a social direct message through the outbound gate.",
+    {**REPLY, "conversation_id": CONVERSATION},
+    required=("account_id", "message", "occurrence_key", "conversation_id"),
+    writes=True,
+)
+def social_reply_dm(api, args):
+    return _queue_reply(api, args, "reply_dm", "conversation_id")
+
+
+@tool("tico_social_queue_slots", "Read the recurring weekly Social posting schedule and its next slots.", {})
+def social_queue_slots(api, args):
+    return api.get("social/queue/slots")
+
+
 CLI = (
-    Group("social", "connected social accounts, outbound posts and analytics"),
+    Group("social", "connected social accounts, posts, inbox and analytics"),
     Command("social status", "Social setup status", example="tico social status"),
     Command("social accounts", "list connected accounts", example="tico social accounts"),
     Command("social connect", "create an account sign-in link", example="tico social connect twitter"),
@@ -129,4 +231,44 @@ CLI = (
     ),
     Command("social posts", "list recent and scheduled posts", example="tico social posts --status scheduled"),
     Command("social analytics", "read social analytics", example="tico social analytics --platform twitter"),
+    Command("social comments", "list social posts with comments", example="tico social comments --platform linkedin"),
+    Command("social reviews", "read reviews", example="tico social reviews --platform googlebusiness"),
+    Command(
+        "social conversations", "read direct message conversations", example="tico social conversations --limit 10"
+    ),
+    Command("social mentions", "read mentions", example="tico social mentions"),
+    Command(
+        "social reply-comment",
+        "queue a comment reply",
+        args=(
+            Arg("account_id", "--account-id"),
+            Arg("post_id", "--post-id"),
+            Arg("message", "--message"),
+            Arg("occurrence_key", "--key"),
+        ),
+        example="tico social reply-comment --account-id acct-1 --post-id post-1 --key launch:comment-1 --message 'Thanks!'",
+    ),
+    Command(
+        "social reply-review",
+        "queue a review reply",
+        args=(
+            Arg("account_id", "--account-id"),
+            Arg("review_id", "--review-id"),
+            Arg("message", "--message"),
+            Arg("occurrence_key", "--key"),
+        ),
+        example="tico social reply-review --account-id acct-1 --review-id rev-1 --key launch:review-1 --message 'Thanks!'",
+    ),
+    Command(
+        "social reply-dm",
+        "queue a direct message reply",
+        args=(
+            Arg("account_id", "--account-id"),
+            Arg("conversation_id", "--conversation-id"),
+            Arg("message", "--message"),
+            Arg("occurrence_key", "--key"),
+        ),
+        example="tico social reply-dm --account-id acct-1 --conversation-id conv-1 --key launch:dm-1 --message 'Thanks!'",
+    ),
+    Command("social queue-slots", "read the recurring posting schedule", example="tico social queue-slots"),
 )

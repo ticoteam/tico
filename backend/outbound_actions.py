@@ -44,6 +44,7 @@ from .api_answers.outbound_actions import (
     OutboundPolicy,
 )
 from .api_contract import api_v2
+from .auth import not_in_person
 from .deps import Injected
 from .models import Contract, Empty
 from .status_values import OUTBOUND_ACTION_STATES as STATES
@@ -355,7 +356,11 @@ def _people_for(c: Any, actor: str) -> list[str]:
 
 
 def _asker(row: Any) -> str:
-    return row["actor"] if H.is_bot(row["actor"]) else H.TICO_ACTOR
+    actor = row["actor"]
+    # A person who queues a Social action owns the private task that asks for its approval.
+    if H.is_bot(actor) or (row["channel"] == "social" and H.is_human(actor)):
+        return actor
+    return H.TICO_ACTOR
 
 
 NOBODY_TO_ASK = "Nobody here may be asked to OK it: give the bot a manager, or set the company's default person"
@@ -1313,7 +1318,7 @@ def set_policy(request: Request, body: OutboundPolicyUpdate, deps: Injected) -> 
     **api_v2(
         "Outbound actions",
         "createOutboundAction",
-        "Queue an outbound action through the gate (a bot); the same occurrence_key answers the existing one",
+        "Queue an outbound action through the gate (a bot, or a person sending on Social); reuse occurrence_key to retry",
         OutboundActionResult,
     ),
 )
@@ -1322,8 +1327,11 @@ def create(request: Request, body: OutboundActionCreate, deps: Injected) -> Any:
     mutate = deps.mutate
     who = request.state.identity
     bot = who.role == "bot" and H.is_bot(who.actor)
-    if not (bot or who.actor == H.TICO_ACTOR):
-        raise Problem("forbidden", "A bot queues outbound actions; a person sends or approves them in Tico", 403)
+    person_sending_social = (
+        body.channel == "social" and who.role in ("owner", "human") and not who.support and not not_in_person(who)
+    )
+    if not (bot or who.actor == H.TICO_ACTOR or person_sending_social):
+        raise Problem("forbidden", "A bot queues outbound actions; a person can queue Social actions in Tico", 403)
 
     def work(c: Any) -> Any:
         if body.channel == "slack":
@@ -1655,7 +1663,7 @@ register(
         outbound_social.prepare,
         outbound_social.dispatch,
         defaults=outbound_social.DEFAULTS,
-        approval_prompt="Publish this social post?",
+        approval_prompt="Send this Social post or reply?",
         provider_name="Tico Social",
     )
 )

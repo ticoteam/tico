@@ -1,8 +1,9 @@
 # pyright: strict
 """Use the same install Gateway connection for every social account and post."""
 
+import json
 from typing import Annotated, Any, cast
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, unquote, urlencode, urlsplit
 
 from fastapi import Path, Query, Request
 from pydantic import Field
@@ -14,10 +15,12 @@ from backend.api_answers.social import (
     SocialAccounts,
     SocialConnect,
     SocialDisconnect,
+    SocialInboxPage,
     SocialMediaUpload,
     SocialPost,
     SocialPostDeletion,
     SocialPosts,
+    SocialQueueSlots,
     SocialStatus,
 )
 from backend.api_contract import KEYLESS, api_v2, error
@@ -32,6 +35,11 @@ connection: Any = _connection
 TAG = "Social"
 LIMIT = 50
 ResourceId = Annotated[str, Path(min_length=1, max_length=200, pattern=r"^[a-zA-Z0-9_-][a-zA-Z0-9._-]*$")]
+InboxId = Annotated[str, Path(min_length=1, max_length=500, pattern=r"^[^/\\\x00-\x1f\x7f]+$")]
+AccountQuery = Annotated[str, Query(min_length=1, max_length=200)]
+PlatformQuery = Annotated[str, Query(min_length=1, max_length=50)]
+CursorQuery = Annotated[str, Query(max_length=2048)]
+PageLimit = Annotated[int, Query(ge=1, le=LIMIT)]
 ADMIN_ERRORS = {"403": error("An owner or admin must make this request in person")}
 
 
@@ -46,11 +54,28 @@ class Presign(Contract):
     size: int | None = Field(default=None, ge=1)
 
 
+class Reschedule(Contract):
+    scheduled_for: str = Field(min_length=11, max_length=64)
+    timezone: str | None = Field(default=None, min_length=1, max_length=80)
+
+
+class WeeklySlot(Contract):
+    day_of_week: int = Field(ge=0, le=6)
+    time: str = Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
+
+
+class QueueSlotsUpdate(Contract):
+    timezone: str = Field(min_length=1, max_length=80)
+    slots: list[WeeklySlot] = Field(max_length=70)
+    active: bool = True
+    name: str = Field(default="", max_length=200)
+
+
 def _admin(request: Request, deps: Injected) -> None:
     who = request.state.identity
     auth: Any = deps.auth
     if who.support or not_in_person(who) or not (who.role == "owner" or (who.role == "human" and auth.bot_admin(who))):
-        raise Problem("forbidden", "Only an owner or admin can manage Social accounts and posts", 403)
+        raise Problem("forbidden", "Only an owner or admin can manage Social accounts, posts and schedules", 403)
 
 
 def _redirect(public_url: str, redirect_url: str | None) -> str:
@@ -83,6 +108,17 @@ def _proxy(
     store: Any = deps.store
     if request.state.identity.role not in ("owner", "human", "bot"):
         raise Problem("forbidden", "Social requires a team member or bot", 403)
+    if deps.settings.demo:
+        if method != "GET":
+            raise Problem("demo", "Social provider changes are disabled in demos", 403)
+        with store.read() as c:
+            record = c.execute("SELECT value FROM registry_metadata WHERE key='demo_social'").fetchone()
+        if record:
+            sample = cast("dict[str, dict[str, Any]]", json.loads(record["value"]))
+            route = unquote(path.partition("?")[0])
+            if route == "status":
+                return {**sample[route], "gateway_connected": True}
+            return sample.get(route, {"profile_id": "demo-social", "items": [], "pagination": None})
     key = ""
     base = ""
     if not (deps.settings.demo or deps.settings.rehearsal):
@@ -99,7 +135,15 @@ def _proxy(
             return {"configured": False, "gateway_connected": False, "profile": None, "accounts_count": 0}
         raise Problem("gateway_unconfigured", "Connect the Tico Gateway to use Social", 503)
     try:
-        answer = gateway.social(key, base, method, path, body=body, timeout=_gateway.SOCIAL_TIMEOUT)
+        answer = gateway.social(
+            key,
+            base,
+            method,
+            path,
+            body=body,
+            idempotency_key=request.headers.get("Idempotency-Key") if method != "GET" else None,
+            timeout=_gateway.SOCIAL_TIMEOUT,
+        )
     except _gateway.GatewayError as exc:
         if exc.status == 401:
             raise Problem(exc.code, "The Tico Gateway rejected the install's credential", 502) from None
@@ -202,6 +246,17 @@ def delete_post(request: Request, deps: Injected, post_id: ResourceId) -> dict[s
     return _proxy(request, deps, "DELETE", f"posts/{post_id}")
 
 
+@router.put(
+    "/api/v2/social/posts/{post_id}",
+    **api_v2(
+        TAG, "rescheduleSocialPost", "Reschedule a social post", SocialPost, responses=ADMIN_ERRORS, idempotency=KEYLESS
+    ),
+)
+def reschedule(request: Request, deps: Injected, post_id: ResourceId, body: Reschedule) -> dict[str, Any]:
+    _admin(request, deps)
+    return _proxy(request, deps, "PUT", f"posts/{post_id}", body=body.model_dump(exclude_none=True))
+
+
 @router.post("/api/social/media/presign")
 @router.post(
     "/api/v2/social/media/presign",
@@ -233,3 +288,131 @@ def analytics(
         if value is not None:
             query[name] = value
     return _proxy(request, deps, "GET", "analytics?" + urlencode(query))
+
+
+def _inbox(
+    request: Request,
+    deps: Injected,
+    path: str,
+    account_id: str | None,
+    platform: str | None,
+    cursor: str | None,
+    limit: int,
+) -> dict[str, Any]:
+    filters = {"account_id": account_id, "platform": platform, "cursor": cursor, "limit": limit}
+    return _proxy(request, deps, "GET", path + "?" + urlencode({k: v for k, v in filters.items() if v is not None}))
+
+
+def _resource(value: str) -> str:
+    if value in (".", "..") or not value.strip():
+        raise Problem("validation", "Name a valid Social resource ID", 422)
+    return quote(value, safe="")
+
+
+@router.get(
+    "/api/v2/social/comments", **api_v2(TAG, "listSocialComments", "Social posts with comments", SocialInboxPage)
+)
+def comments(
+    request: Request,
+    deps: Injected,
+    account_id: AccountQuery | None = None,
+    platform: PlatformQuery | None = None,
+    cursor: CursorQuery | None = None,
+    limit: PageLimit = LIMIT,
+) -> dict[str, Any]:
+    return _inbox(request, deps, "comments", account_id, platform, cursor, limit)
+
+
+@router.get(
+    "/api/v2/social/comments/{post_id}",
+    **api_v2(TAG, "getSocialPostComments", "Comments on a social post", SocialInboxPage),
+)
+def post_comments(
+    request: Request,
+    deps: Injected,
+    post_id: InboxId,
+    account_id: AccountQuery,
+    cursor: CursorQuery | None = None,
+    limit: PageLimit = LIMIT,
+) -> dict[str, Any]:
+    return _inbox(request, deps, f"comments/{_resource(post_id)}", account_id, None, cursor, limit)
+
+
+@router.get("/api/v2/social/reviews", **api_v2(TAG, "listSocialReviews", "Social reviews", SocialInboxPage))
+def reviews(
+    request: Request,
+    deps: Injected,
+    account_id: AccountQuery | None = None,
+    platform: PlatformQuery | None = None,
+    cursor: CursorQuery | None = None,
+    limit: PageLimit = LIMIT,
+) -> dict[str, Any]:
+    return _inbox(request, deps, "reviews", account_id, platform, cursor, limit)
+
+
+@router.get(
+    "/api/v2/social/conversations",
+    **api_v2(TAG, "listSocialConversations", "Social direct message conversations", SocialInboxPage),
+)
+def conversations(
+    request: Request,
+    deps: Injected,
+    account_id: AccountQuery | None = None,
+    platform: PlatformQuery | None = None,
+    cursor: CursorQuery | None = None,
+    limit: PageLimit = LIMIT,
+) -> dict[str, Any]:
+    return _inbox(request, deps, "conversations", account_id, platform, cursor, limit)
+
+
+@router.get(
+    "/api/v2/social/conversations/{conversation_id}/messages",
+    **api_v2(TAG, "listSocialMessages", "Messages in a social conversation", SocialInboxPage),
+)
+def messages(
+    request: Request,
+    deps: Injected,
+    conversation_id: InboxId,
+    account_id: AccountQuery,
+    cursor: CursorQuery | None = None,
+    limit: PageLimit = LIMIT,
+) -> dict[str, Any]:
+    return _inbox(
+        request, deps, f"conversations/{_resource(conversation_id)}/messages", account_id, None, cursor, limit
+    )
+
+
+@router.get("/api/v2/social/mentions", **api_v2(TAG, "listSocialMentions", "Social mentions", SocialInboxPage))
+def mentions(
+    request: Request,
+    deps: Injected,
+    account_id: AccountQuery | None = None,
+    platform: PlatformQuery | None = None,
+    cursor: CursorQuery | None = None,
+    limit: PageLimit = LIMIT,
+) -> dict[str, Any]:
+    return _inbox(request, deps, "mentions", account_id, platform, cursor, limit)
+
+
+@router.get(
+    "/api/v2/social/queue/slots",
+    **api_v2(TAG, "getSocialQueueSlots", "Recurring social publishing slots", SocialQueueSlots),
+)
+def queue_slots(request: Request, deps: Injected) -> dict[str, Any]:
+    return _proxy(request, deps, "GET", "queue/slots")
+
+
+@router.put(
+    "/api/v2/social/queue/slots",
+    **api_v2(
+        TAG,
+        "setSocialQueueSlots",
+        "Set recurring social publishing slots",
+        SocialQueueSlots,
+        responses=ADMIN_ERRORS,
+        idempotency=KEYLESS,
+    ),
+)
+def set_queue_slots(request: Request, deps: Injected, body: QueueSlotsUpdate) -> dict[str, Any]:
+    _admin(request, deps)
+    return _proxy(request, deps, "PUT", "queue/slots", body=body.model_dump(exclude_unset=True))

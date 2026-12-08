@@ -23,6 +23,7 @@ describe('settings search', () => {
   });
 
   it('opens each hit in its section here, or leaves it out', () => {
+    expect(hitHref('#/settings/social')).toBe('/settings/social');
     expect(hitHref('#/settings/bots/settings-bots')).toBe('/settings/agents');
     expect(hitHref('#/settings/models/settings-subs')).toBe('/settings/providers');
     expect(hitHref('#/settings/models/settings-defaults')).toBe('/settings/agents');
