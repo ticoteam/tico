@@ -1,7 +1,6 @@
 """A person's task reaches Agent Ops with their rights only when they gave it to Agent Ops themselves. A bot that reassigns a
 person's task to Agent Ops lends only its own rights: what they refuse goes to the person as a Confirm card."""
 
-from backend.tests.helpers.agent_ops_confirm_cards import confirm
 from backend.tests.helpers.api import assign, claim, get, headers, post, ready  # noqa: F401  (fixture)
 from backend.tests.helpers.member_bots import agent_ops, finish  # noqa: F401  (fixture)
 from backend.store import H
@@ -118,7 +117,7 @@ def test_a_later_wake_run_citing_a_task_a_bot_moved_to_agent_ops_lends_nothing(a
     assert get(api, "bots/ops/repositories", "ana-test") == before
 
 
-def test_the_persons_comment_on_a_task_a_bot_moved_requires_repo_grant_confirmation(api, agent_ops):
+def test_the_persons_comment_on_a_task_a_bot_moved_cannot_grant_repo_access(api, agent_ops):
     assign(api, agent_ops, "ops")
     ready(api, agent_ops, ["botops", "ops"])
     task = post(api, "tasks", {"owner": "ops", "title": "Write the release notes", "body": "For 0.4"}, token="ana-test")
@@ -135,19 +134,8 @@ def test_the_persons_comment_on_a_task_a_bot_moved_requires_repo_grant_confirmat
     later = claim(api, agent_ops, "botops")
     before = get(api, "bots/ops/repositories", "ana-test")
     tried = _write_everywhere(api, later["token"])
-    assert tried.status_code == 200, tried.text
-    card = tried.json()
-    assert card["needs_confirm"] is True and card["action"]["status"] == "pending"
+    assert tried.status_code == 403, tried.text
+    assert tried.json()["error"]["code"] == "on_behalf_of"
     assert get(api, "bots/ops/repositories", "ana-test") == before
     with api.app.state.store.read() as c:
-        stored = c.execute(
-            "SELECT owner, conversation_id FROM assistant_actions WHERE id=?", (card["action"]["id"],)
-        ).fetchone()
-        assert (stored["owner"], stored["conversation_id"]) == (
-            "human:ana",
-            H.task(c, task["id"])["conversation_id"],
-        )
-    confirmed = confirm(api, card, "ana-test")
-    assert confirmed["action"]["status"] == "done"
-    granted = get(api, "bots/ops/repositories", "ana-test")
-    assert (granted["mode"], granted["all_access"]) == ("all", "write")
+        assert c.execute("SELECT COUNT(*) FROM assistant_actions").fetchone()[0] == 0

@@ -147,7 +147,7 @@ def test_a_member_may_not_add_someone_outside_the_company_domain(api, agent_ops)
     assert call(api, "post", "access/humans/cara", "ana-test", {"role": "admin"}).status_code == 200
 
 
-def test_agent_ops_requires_confirmation_to_register_for_a_non_requester(api, agent_ops):
+def test_agent_ops_refuses_registration_without_a_request_that_lends_rights(api, agent_ops):
     post(
         api,
         "bots",
@@ -181,7 +181,7 @@ def test_agent_ops_requires_confirmation_to_register_for_a_non_requester(api, ag
     via_started = claim(api, agent_ops, "botops")
     assert register(api, via_started, "sneaky").json()["error"]["code"] == "on_behalf_of"
     finish(api, agent_ops, via_started)
-    # A non-requester's own comment can ask for a card in the task thread.
+    # A non-requester's comment cannot lend registration rights or open a card for that action.
     task = post(api, "tasks", {"owner": "botops", "title": "Review the bot list", "body": "Please look."}, "cara-test")
     finish(api, agent_ops, claim(api, agent_ops, "botops"))
     post(
@@ -192,26 +192,11 @@ def test_agent_ops_requires_confirmation_to_register_for_a_non_requester(api, ag
     )
     task_started = claim(api, agent_ops, "botops")
     tried = register(api, task_started, "sneaky")
-    assert tried.status_code == 200, tried.text
-    card = tried.json()
-    assert card["needs_confirm"] is True and card["action"]["status"] == "pending"
+    assert tried.status_code == 403, tried.text
+    assert tried.json()["error"]["code"] == "on_behalf_of"
     with api.app.state.store.read() as c:
         assert H.bot(c, "sneaky") is None
-        stored = c.execute(
-            "SELECT owner, conversation_id FROM assistant_actions WHERE id=?", (card["action"]["id"],)
-        ).fetchone()
-        assert (stored["owner"], stored["conversation_id"]) == (
-            "human:ben",
-            H.task(c, task["id"])["conversation_id"],
-        )
-    wrong_person = call(api, "post", f"assistant/actions/{card['action']['id']}/confirm", "cara-test", {})
-    assert wrong_person.status_code == 404, wrong_person.text
-    with api.app.state.store.read() as c:
-        assert H.bot(c, "sneaky") is None
-    confirmed = confirm(api, card, "ben-test")
-    assert confirmed["action"]["status"] == "done"
-    made = next(b for b in get(api, "bots", "ben-test") if b["slug"] == "sneaky")
-    assert {owner["id"] for owner in made["bot_owners"]} == {"ben"}
+        assert c.execute("SELECT COUNT(*) FROM assistant_actions").fetchone()[0] == 0
     # And a cited message still has to be a person's own chat message to Agent Ops.
     finish(api, agent_ops, task_started)
     person_started = turn(api, agent_ops)
