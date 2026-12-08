@@ -49,6 +49,11 @@ class Refused(Failure):
 class Slack(Protocol):
     """What Core needs of Slack (backend/modules/channels/slack/)."""
 
+    @property
+    def silent_seconds(self) -> int:
+        """How long a connected gateway may go without rewriting its Health line before Health says Can't tell."""
+        ...
+
     def status(self, c: Any) -> dict[str, Any]:
         """The gateway's state for Settings, Health and Diagnostics: configured, state, never a token."""
         ...

@@ -555,10 +555,10 @@ GITHUB_WRITES = (("git push", ("write",)),)
 WRITE_VERBS = {"write", "pull_requests", "issues"}
 
 
-def harness_denies(c: Any, settings: Any) -> Any:
+def harness_denies(c: Any, settings: Any, unread: list[Any] | None = None) -> Any:
     """(bot, command, repositories) for each GitHub write in GITHUB_WRITES (a push) a bot's access allows on a
     repository other than its own but its Claude Code settings deny. Its own repository is left out, so a bot that
-    only reads keeps its denies."""
+    only reads keeps its denies. A bot whose tools could not be read is skipped, and added to `unread` when given."""
     HE = _HE()
     from .bot_tools import listing, prime_state  # pyright: ignore[reportUnknownVariableType] - untyped module
     from .github_app import repo_of  # pyright: ignore[reportUnknownVariableType] - untyped module
@@ -588,6 +588,8 @@ def harness_denies(c: Any, settings: Any) -> Any:
         try:
             tools = cast(Any, listing)(c, settings, bot, reads=reads)["tools"]
         except Exception:
+            if unread is not None and bot not in unread:
+                unread.append(bot)
             continue
         row = configs.get(bot)
         own = (
@@ -635,9 +637,32 @@ def harness_denies(c: Any, settings: Any) -> Any:
     return out
 
 
-def _harness_denies_check(c: Any, settings: Any):
+def _harness_denies_checks(c: Any, settings: Any) -> list[Any]:
+    """The Harness permissions rows: a warning for the denies found, and a Can't tell row naming the bots whose tools
+    could not be read, so a failed read never leaves the page saying every part is fine."""
     HE = _HE()
-    rows = HE.harness_denies(c, settings)
+    unread: list[Any] = []
+    rows = HE.harness_denies(c, settings, unread)
+    out: list[Any] = []
+    if unread:
+        names = sorted(HE._bot_name(c, bot) for bot in unread)
+        who = HE._listing(names) if len(names) <= 2 else f"{names[0]} and {len(names) - 1} more"
+        out.append(
+            HE._check(
+                "harness_unread",
+                "Harness permissions",
+                "unknown",
+                f"Could not read the tools of {who}.",
+                [HE._fix("Open bots", "#/settings", "bots")],
+            )
+        )
+    if denies := _harness_denies_check(c, rows):
+        out.append(denies)
+    return out
+
+
+def _harness_denies_check(c: Any, rows: Any):
+    HE = _HE()
     if not rows:
         return None
     by_bot: dict[Any, Any] = {}
