@@ -48,7 +48,9 @@ import {
   type PipelineSettingsRecord,
   type StageDraft,
 } from './queries';
+import { mayChangeLine } from './many';
 import { StagePreviewTray } from './StagePreviewTray';
+import { MoreStageRules, StageRulesPanel } from './StageRules';
 
 type Req = Record<string, unknown>;
 type StageRow = StageDraft & { k: string };
@@ -179,10 +181,6 @@ function groupOf(stage: object): string[] {
   return Array.isArray(bots) ? bots.filter((b): b is string => typeof b === 'string') : [];
 }
 
-function mayChangeLine(manager: string): string {
-  return manager ? `Only ${manager} (Manager) and Admins can change this board.` : 'Only Admins can change this board.';
-}
-
 /** Rebase stage requirements and on_enter edits onto someone else's newer pipeline record (Save mine). */
 function rebase(mine: StageRow[], base: PipelineSettingsRecord, theirs: PipelineSettingsRecord): { rows: StageRow[]; both: string[] } {
   const both: string[] = [];
@@ -252,6 +250,8 @@ export interface TasksEditorPanelProps {
   fromPipeline: boolean;
   onOpenPipeline: () => void;
   onOpenStage: (stageId: string, pushed?: boolean) => void;
+  /** Opens a stage's Rules beside the board. */
+  onOpenRules?: (stageId: string) => void;
   onClose: () => void;
 }
 
@@ -265,6 +265,7 @@ export function TasksEditorPanel({
   fromPipeline,
   onOpenPipeline,
   onOpenStage,
+  onOpenRules,
   onClose,
 }: TasksEditorPanelProps) {
   if (panel === 'new-pipeline') {
@@ -291,6 +292,18 @@ export function TasksEditorPanel({
       />
     );
   }
+  if (panel.startsWith('rules:') && p) {
+    const stageId = panel.slice('rules:'.length);
+    return (
+      <StageRulesPanel
+        key={`rules:${pipeline}:${stageId}`}
+        p={p}
+        stageId={stageId}
+        onEditStage={p.mayChange ? () => onOpenStage(stageId) : undefined}
+        onClose={onClose}
+      />
+    );
+  }
   if (panel.startsWith('stage:')) {
     const stageId = panel.slice('stage:'.length);
     return (
@@ -302,6 +315,7 @@ export function TasksEditorPanel({
         pipes={pipes}
         onBack={fromPipeline ? onOpenPipeline : undefined}
         onOpenPipeline={onOpenPipeline}
+        onOpenRules={onOpenRules ? () => onOpenRules(stageId) : undefined}
         onClose={onClose}
       />
     );
@@ -856,6 +870,7 @@ function StageEditorPanel({
   pipes,
   onBack,
   onOpenPipeline,
+  onOpenRules,
   onClose,
 }: {
   pipeline: string;
@@ -864,6 +879,7 @@ function StageEditorPanel({
   pipes: readonly Pipeline[];
   onBack?: () => void;
   onOpenPipeline: () => void;
+  onOpenRules?: () => void;
   onClose: () => void;
 }) {
   const rec = useQuery({ ...pipelineSettingsQuery(pipeline), enabled: !!p });
@@ -1309,6 +1325,7 @@ function StageEditorPanel({
     .slice(0, MAX_PREVIEW_WATCH_RULES);
 
   const handleClose = () => guard(onBack ?? onClose);
+  const openRules = onOpenRules && (() => guard(onOpenRules));
 
   let body: ReactNode;
   if (!rec.data) {
@@ -1582,6 +1599,7 @@ function StageEditorPanel({
                   </StageLine>
                 ))}
             </div>
+            {p && <MoreStageRules p={p} stageId={stageId} group="entering" onOpenRules={openRules} />}
             {skipKept && (
               <p className="sp-tnote" data-target={`skip:${stageId}:locked`}>
                 {blocked}
@@ -1590,6 +1608,7 @@ function StageEditorPanel({
           </section>
 
           <MonitorList
+            extra={p && <MoreStageRules p={p} stageId={stageId} group="here" onOpenRules={openRules} />}
             saved={savedStageWatches}
             edits={watchEdits}
             loading={monitorsQ.isPending}

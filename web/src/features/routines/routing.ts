@@ -13,5 +13,5 @@ export {
   type StagePreviewWatchRuleDraft,
   watchesQuery,
 } from './queries';
-export { leaveWords, lockedReq, RULE_TEXT_MAX, skipBlocked, skipRuleOn, type SkipDraft } from './stageHelpers';
+export { actsOnStage, leaveWords, lockedReq, RULE_TEXT_MAX, rulesOnStage, skipBlocked, skipRuleOn, stageRuleGroup, type SkipDraft } from './stageHelpers';
 export { wireWords } from './words';

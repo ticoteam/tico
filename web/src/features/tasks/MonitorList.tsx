@@ -230,6 +230,8 @@ interface MonitorListProps {
   managerName?: string;
   managerIsAgent?: boolean;
   onChange: (next: WatchEdits) => void;
+  /** More rules acting while a task is here that this list does not edit (an agent's snooze, the board's, the company's). */
+  extra?: ReactNode;
 }
 
 export function MonitorList({
@@ -242,6 +244,7 @@ export function MonitorList({
   managerName,
   managerIsAgent,
   onChange,
+  extra,
 }: MonitorListProps) {
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [tagInputFor, setTagInputFor] = useState<string | null>(null);
@@ -427,6 +430,7 @@ export function MonitorList({
           })}
         </div>
       )}
+      {extra}
     </section>
   );
 }
