@@ -408,17 +408,21 @@ class Calls:
         who: Any,
         owner: str,
         *,
-        live_id: str,
-        roles: Any,
+        record: dict[str, Any] | None = None,
+        live_id: str | None = None,
+        roles: Any = None,
         readers: Any = (),
         requester: str | None = None,
     ) -> Any:
         return _meeting_audience.check(
-            c, auth, who, owner, live_id=live_id, roles=roles, readers=readers, requester=requester
+            c, auth, who, owner, record=record, live_id=live_id, roles=roles, readers=readers, requester=requester
         )
 
     def grant_audience(self, c: Any, task_id: str, participants: Any, author: str) -> None:
         _meeting_audience.grant(c, task_id, participants, author)
+
+    def record_sent_link(self, c: Any, meeting_id: str, task_id: str, author: str) -> None:
+        _meeting_audience.record_sent_link(c, meeting_id, task_id, author)
 
     def meeting(self, c: Any, rid: str) -> dict[str, Any] | None:
         return _meetings.get(rid, c)

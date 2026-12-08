@@ -5,6 +5,7 @@ import threading
 import httpx
 
 from backend.tests.helpers.api import assign, claim, get, headers, post, ready, runner  # noqa: F401
+from backend.tests.helpers.live_meetings import attach, chunk, live  # noqa: F401
 from backend.tests.helpers.media import import_meeting
 
 
@@ -51,3 +52,68 @@ def test_chat_upload_runs_sqlite_reads_off_the_event_loop(api, monkeypatch):
     loop_thread = asyncio.run(run())
     assert len(read_threads) >= 1
     assert loop_thread not in read_threads, f"SQLite read ran on event loop thread {loop_thread}: {read_threads}"
+
+
+def test_sending_a_meeting_includes_typed_instructions_at_the_top_of_the_task(api):
+    rid = import_meeting(
+        api,
+        "ben-test",
+        title="Q2 planning",
+        private=False,
+        transcript="Ben: We need to track three delivery risks before launch.",
+    )["id"]
+    sent = api.post(
+        f"/api/meetings/{rid}/send",
+        json={"bot_id": "ops", "instructions": "Pull out the top three Q2 risks."},
+        headers=headers("ben-test"),
+    )
+    assert sent.status_code == 200, sent.text
+    tid = sent.json()["task"]
+    task = get(api, f"tasks/{tid}", "ben-test")["task"]
+    body = task["request"]["text"]
+    assert body.startswith("Pull out the top three Q2 risks.\n\n")
+    assert "three delivery risks before launch" in body
+
+
+def test_sending_a_private_meeting_preserves_audience_and_refuses_bots_outside_it(live):
+    # A private meeting where the destination bot is not in the meeting's audience is refused,
+    # so sending it cannot leak the transcript to everyone who reads that bot's tasks.
+    unattached = import_meeting(
+        live,
+        "ben-test",
+        title="Comp review",
+        private=True,
+        participants=["cara@acme.example"],
+        transcript="Ben: Keep these salary bands confidential.",
+    )["id"]
+    refused = live.post(
+        f"/api/meetings/{unattached}/send",
+        json={"bot_id": "ops", "instructions": "Summarize the bands."},
+        headers=headers("ben-test"),
+    )
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["error"]["code"] == "meeting_audience"
+
+    # A private live meeting with the destination bot attached creates a private task readable
+    # only by the meeting's participants (and the bot), with the typed instructions preserved.
+    mid = post(live, "live-meetings", {"title": "Exec sync", "visibility": "private"})["id"]
+    post(live, f"live-meetings/{mid}/access", {"add": ["ben"]})
+    attach(live, mid, "ops")
+    chunk(live, mid, 1, 0, 1000, "Private board numbers for Q2.")
+    post(live, f"live-meetings/{mid}/control", {"action": "end"})
+    rid = post(live, f"live-meetings/{mid}/finalize", {})["meeting_id"]
+    post(live, f"meetings/{rid}/review", {"action": "approve", "private": True, "audience": "participants"})
+
+    sent = live.post(
+        f"/api/meetings/{rid}/send",
+        json={"bot_id": "ops", "instructions": "Draft the board memo."},
+        headers=headers(),
+    )
+    assert sent.status_code == 200, sent.text
+    tid = sent.json()["task"]
+    task = get(live, f"tasks/{tid}")["task"]
+    assert task["private"] is True
+    assert task["request"]["text"].startswith("Draft the board memo.\n\n")
+    assert "Private board numbers for Q2." in task["request"]["text"]
+    assert get(live, f"tasks/{tid}", "ben-test")["task"]["id"] == tid
+    assert live.get(f"/api/v2/tasks/{tid}", headers=headers("cara-test")).status_code in (403, 404)
