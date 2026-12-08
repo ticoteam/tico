@@ -431,3 +431,24 @@ def test_mail_input_is_its_stored_metadata_alone_and_task_text_is_clipped():
     task = {"lane": "tasks", "kind": "ask", "sender": ANA, "title": "Plan", "line": "x" * 1000, "due_at": "soon"}
     got = I.score_input(task, set())
     assert len(got["text"]) <= C.TEXT_CHARS and "due_at" not in json.dumps(got)
+
+
+def test_a_tasks_input_names_who_asked_and_settled_unscored_items_sit_below_scored_ones(api, decide, monkeypatch):
+    """Tasks pass the resolved actor name to Decide, and once rules scoring settles, an unscored item past TOP does
+    not cut ahead of a scored normal item at 0.50."""
+    first = ask_ben(api, "Urgent task")
+    second = ask_ben(api, "Tail task")
+    put(api, "inbox/rules", {"rules": "Prioritize urgent tasks."}, token="ben-test")
+    decide.low = {"Urgent task"}  # priority=1, needs_me=0.9 -> score ~0.6167; still below 0.50 if low enough:
+    monkeypatch.setattr(C, "TOP", 1)
+    inbox(api)
+    assert C.idle(10)
+    with api.app.state.store.read() as c:
+        ana_name = H.actor_name(c, ANA)
+    [asked] = [one for call in decide.calls for one in call]
+    assert asked["from"] == ana_name and ana_name != ANA
+    settled = inbox(api)
+    assert settled["scoring"] is False
+    by_req = {i["requirement_id"]: i for i in settled["items"] if i.get("requirement_id")}
+    assert by_req[first]["score"] > by_req[second]["score"], "scored item stays ahead of unscored tail"
+    assert by_req[second]["score"] <= 0.2001, "unscored tail drops from 0.50 to UNSCORED_SETTLED"

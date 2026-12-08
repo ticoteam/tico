@@ -31,6 +31,9 @@ from datetime import datetime, timedelta, timezone
 DUE_SOON_HOURS = 48
 HIDE_AT = 0.70
 UNSCORED = 0.50
+# When rules have settled, an unscored tail item (past TOP or failed) sits below scored normal items rather than
+# jumping ahead of them at 0.50, while due/blocking/direct boosts still lift genuinely urgent unscored items.
+UNSCORED_SETTLED = 0.20
 SECTIONS = ("main", "hidden", "snoozed")  # the lists the Inbox shows; `done` is never listed
 
 
@@ -85,12 +88,12 @@ def scored(item: Item) -> bool:
     return item.p_needs_me is not None and item.priority is not None
 
 
-def score(item: Item, now: datetime) -> float:
+def score(item: Item, now: datetime, *, unscored_base: float = UNSCORED) -> float:
     """`base + boost` (see the module's docstring), rounded to four places so equal scores compare equal."""
     if scored(item):
         base = 0.50 * float(item.p_needs_me or 0.0) + 0.50 * (max(0.0, min(3.0, float(item.priority or 0.0))) / 3.0)
     else:
-        base = UNSCORED
+        base = unscored_base
     boost = 0.0
     due = _moment(item.due_at)
     if due is not None:
@@ -132,8 +135,10 @@ def order_key(score_: float, created_at: str, item_ref: str) -> tuple[float, dat
     return (-score_, _moment(created_at) or datetime.max.replace(tzinfo=timezone.utc), item_ref)
 
 
-def rank(items: list[tuple[Item, Mark | None]], now: datetime) -> list[Ranked]:
+def rank(items: list[tuple[Item, Mark | None]], now: datetime, *, unscored_base: float = UNSCORED) -> list[Ranked]:
     """Every item with its section and score, each section in its order (sections interleave: filter by `section`)."""
-    out = [Ranked(item, section(item, mark, now), score(item, now)) for item, mark in items]
+    out = [
+        Ranked(item, section(item, mark, now), score(item, now, unscored_base=unscored_base)) for item, mark in items
+    ]
     out.sort(key=lambda r: order_key(r.score, r.item.created_at, r.item.item_ref))
     return out

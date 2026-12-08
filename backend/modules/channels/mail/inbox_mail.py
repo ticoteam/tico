@@ -26,6 +26,7 @@ from backend.store import H, Problem
 LOG = logging.getLogger("tico.inbox_mail")
 TTL = 30 * 60  # seconds a mailbox's read is kept
 LIMIT = 50  # unread messages read per mailbox
+FILTER_GRACE_SECONDS = 90  # wait briefly for a mailbox's enabled message automation before surfacing brand-new mail
 DEMO_PREF = "inbox.demo_mail"  # a demo person's mail rows (preferences), in gmail_live.inbox_unread's shape
 DEMO_MAILBOX = "demo"
 SYSTEM_LABEL = re.compile(r"[A-Z][A-Z_]{1,40}")
@@ -61,11 +62,74 @@ def own_mailbox(c, who):
     if who.role not in ("owner", "human"):
         return None
     row = c.execute(
-        "SELECT id, address FROM mailboxes WHERE kind='personal' AND person_id=? AND status='active' "
+        "SELECT id, address, checked_at FROM mailboxes WHERE kind='personal' AND person_id=? AND status='active' "
         "ORDER BY address LIMIT 1",
         (H.actor_id(who.actor),),
     ).fetchone()
     return dict(row) if row else None
+
+
+def _has_message_automation(c, address):
+    """Whether an enabled message automation watches `address` (so brand-new mail settles through its pre-filters)."""
+    for row in c.execute(
+        "SELECT flow FROM automations WHERE trigger_type='message' AND enabled=1 AND deleted_at IS NULL"
+    ):
+        try:
+            flow = json.loads(row["flow"])
+        except (TypeError, ValueError):
+            continue
+        trig = flow.get("trigger") if isinstance(flow, dict) else None
+        if isinstance(trig, dict) and _key(trig.get("inbox")) == address:
+            return True
+    return False
+
+
+def _pending_filter_ids(c, address):
+    """Message ids in `address` with an archive/label/leave automation action queued or in flight."""
+    return {
+        str(row[0])
+        for row in c.execute(
+            "SELECT msg_id FROM automation_mail_actions "
+            "WHERE lower(mailbox)=? AND state IN ('queued','claimed') AND action IN ('archive','label','leave')",
+            (address,),
+        )
+        if row[0]
+    }
+
+
+def _parse_iso(value):
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _after_filters(c, address, checked_at, threads):
+    """Hold back threads whose newest message is still being pre-filtered by `address`'s message automation:
+    either it has an archive/label/leave action queued/claimed, or it just arrived (within FILTER_GRACE_SECONDS)
+    and has not yet been seen by gmail_watch (`checked_at`)."""
+    if not threads:
+        return threads
+    pending = _pending_filter_ids(c, address)
+    watch_grace = _has_message_automation(c, address)
+    checked = _parse_iso(checked_at) if watch_grace else None
+    now = datetime.now(timezone.utc) if watch_grace else None
+    out = []
+    for t in threads:
+        if t.get("item_version") in pending:
+            continue
+        if watch_grace and now is not None:
+            created = _parse_iso(t.get("created_at"))
+            if created is not None:
+                age = (now - created).total_seconds()
+                if 0 <= age < FILTER_GRACE_SECONDS and (checked is None or created > checked):
+                    continue
+        out.append(t)
+    return out
 
 
 def _iso(internal_date):
@@ -157,7 +221,11 @@ def lane(c, who, *, demo=False, refresh=False):
         kept = _CACHE.get(address)
         gen = _GEN.get(address, 0)
     if kept is not None and time.monotonic() - kept[0] < TTL:
-        return {"status": "ok", "mailbox": address, "threads": [_copy(t) for t in kept[1]]}
+        return {
+            "status": "ok",
+            "mailbox": address,
+            "threads": _after_filters(c, address, box.get("checked_at"), [_copy(t) for t in kept[1]]),
+        }
     try:
         messages = gmail_live.inbox_unread(c, address, LIMIT)
     except Problem as failed:
@@ -171,7 +239,11 @@ def lane(c, who, *, demo=False, refresh=False):
     with _LOCK:
         if _GEN.get(address, 0) == gen:
             _CACHE[address] = (time.monotonic(), threads)
-    return {"status": "ok", "mailbox": address, "threads": [_copy(t) for t in threads]}
+    return {
+        "status": "ok",
+        "mailbox": address,
+        "threads": _after_filters(c, address, box.get("checked_at"), [_copy(t) for t in threads]),
+    }
 
 
 def owns(c, who, mailbox_id):
