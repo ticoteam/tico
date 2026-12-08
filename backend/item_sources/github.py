@@ -280,7 +280,15 @@ def save_pr(conn: "sqlite3.Connection", repo: str, number: int, metadata: Row, v
     values.update(
         {
             name: merged[name]
-            for name in ("base_ref", "base_sha", "head_ref", "mergeable", "merge_state_status", "review_decision", "body")
+            for name in (
+                "base_ref",
+                "base_sha",
+                "head_ref",
+                "mergeable",
+                "merge_state_status",
+                "review_decision",
+                "body",
+            )
             if merged.get(name)
         }
     )

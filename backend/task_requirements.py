@@ -474,14 +474,22 @@ def _ok_authority_valid(conn: "sqlite3.Connection", requirement: Row, person: st
         from . import task_asks
 
         found = task_asks.grant(conn, str(requirement["id"]))
-        return bool(found) and task_asks.kind_of(found["subject"]) in task_asks.ANY_ALLOWED and str(by).startswith("human:")
+        return (
+            bool(found)
+            and task_asks.kind_of(found["subject"]) in task_asks.ANY_ALLOWED
+            and str(by).startswith("human:")
+        )
     return str(by).startswith("human:")
 
 
 def _ok(conn: "sqlite3.Connection", task: Row, requirement: Row, answer: Row | None) -> Standing:
     person = person_of(conn, requirement, task["visit"]["id"])
     what = requirement.get("line") or "OK"
-    if answer and answer["answer"] == "ok" and _ok_authority_valid(conn, requirement, person, str(answer.get("by_id") or "")):
+    if (
+        answer
+        and answer["answer"] == "ok"
+        and _ok_authority_valid(conn, requirement, person, str(answer.get("by_id") or ""))
+    ):
         shows = tuple(str(r) for r in requirement.get("shows") or () if str(r).startswith(("page:", "file:")))
         return Standing(requirement, MET, line="OK'd", approved=shows)
     if answer and answer["answer"] == "no":

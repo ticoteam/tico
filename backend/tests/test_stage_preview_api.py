@@ -337,7 +337,9 @@ def test_s1_preview_excludes_restricted_bot_candidates_and_linked_tasks(eng, mon
         )
         secret_candidate = X.new_task(c, "bot:restricted-bot", "Restricted bot candidate", pipeline_id="eng")
         E.move(c, secret_candidate["id"], "eng-review", X.ANA, "ready")
-        c.execute("UPDATE visits SET entered_at=? WHERE task_id=?", ("2999-01-02T00:00:00.000000Z", secret_candidate["id"]))
+        c.execute(
+            "UPDATE visits SET entered_at=? WHERE task_id=?", ("2999-01-02T00:00:00.000000Z", secret_candidate["id"])
+        )
 
         visible = X.new_task(c, OWNER, "Visible task", pipeline_id="eng")
         E.move(c, visible["id"], "eng-review", X.ANA, "ready")

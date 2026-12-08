@@ -471,9 +471,13 @@ def test_a_pass_starts_no_read_past_its_budget(company, monkeypatch):
 def test_s7_file_summaries_read_merged_pr_and_legacy_cache_independently(company, monkeypatch):
     with company.transaction() as c:
         # PR 10: merged PR first linked after merge (no paths_meta yet)
-        assert F.save_pr(c, REPO, 10, {"state": "merged", "draft": False, "head_sha": HEAD, "base_sha": BASE}, F.version_now())
+        assert F.save_pr(
+            c, REPO, 10, {"state": "merged", "draft": False, "head_sha": HEAD, "base_sha": BASE}, F.version_now()
+        )
         # PR 11: open PR with legacy paths_meta lacking `files` per-file totals
-        assert F.save_pr(c, REPO, 11, {"state": "open", "draft": False, "head_sha": HEAD, "base_sha": BASE}, F.version_now())
+        assert F.save_pr(
+            c, REPO, 11, {"state": "open", "draft": False, "head_sha": HEAD, "base_sha": BASE}, F.version_now()
+        )
         assert GF.save_labels(c, REPO, 11, labels_at(F.version_now(), at=F._h().now()))
         legacy = {
             "version": F.version_now(),

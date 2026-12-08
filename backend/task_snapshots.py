@@ -137,11 +137,7 @@ def _checks_summary(fields: Row) -> Row | None:
     raw = fields.get("checks")
     if not isinstance(raw, list) or not raw:
         return None
-    real = [
-        cast(Row, c)
-        for c in cast("list[object]", raw)
-        if isinstance(c, dict) and not cast(Row, c).get("tico")
-    ]
+    real = [cast(Row, c) for c in cast("list[object]", raw) if isinstance(c, dict) and not cast(Row, c).get("tico")]
     if not real:
         return None
     counts: dict[str, int] = {
@@ -255,7 +251,9 @@ def _pr_entry(
     repo, number = str(link["repo"]), int(link["number"])
     fetched = bool(fields)
     paths: Row | None = GF.changed_paths(conn, repo, number) if fetched else None
-    labels: list[Row] = GF.evaluate_trusted_labels(fields, allowed, blocked, now=now) if (fetched and include_facts) else []
+    labels: list[Row] = (
+        GF.evaluate_trusted_labels(fields, allowed, blocked, now=now) if (fetched and include_facts) else []
+    )
     listed: list[str] = [str(p) for p in cast("list[object]", (paths or {}).get("paths") or [])]
     state = fields.get("state") if fetched else None
     raw_base_ref = fields.get("base_ref") or detail.get("base_ref") or None
@@ -484,7 +482,7 @@ def _task_audience(conn: "sqlite3.Connection", task_id: str) -> Row:
     from . import page_access
 
     try:
-        return cast(Row, page_access._task_audience(conn, task_id))  # pyright: ignore[reportPrivateUsage]
+        return page_access._task_audience(conn, task_id)  # pyright: ignore[reportPrivateUsage]
     except Exception:  # noqa: BLE001
         row = _h().task_untagged(conn, task_id)
         if row and not _h().task_private(conn, row):
@@ -577,7 +575,9 @@ def _linked_tasks(
         if other_pipeline and other_pipeline not in stage_orders:
             _, stage_orders[other_pipeline], _ = _pipeline_stages(conn, other_pipeline)
         other_stage_id = row.get("stage_id")
-        other_stage_order = stage_orders.get(other_pipeline, {}).get(str(other_stage_id or "")) if other_stage_id else None
+        other_stage_order = (
+            stage_orders.get(other_pipeline, {}).get(str(other_stage_id or "")) if other_stage_id else None
+        )
         kind = str(row.get("kind") or "")
         direction = str(row.get("direction") or "")
         relationship = RELATIONSHIP_NAMES.get((kind, direction), kind)
@@ -717,8 +717,7 @@ _FILE_SELECT = (
 )
 
 TASK_FILES_DIRECT_SQL = (
-    _FILE_SELECT
-    + "WHERE f.task_id = ? AND COALESCE(f.state, '') <> 'deleted' AND COALESCE(f.archived, 0) = 0 "
+    _FILE_SELECT + "WHERE f.task_id = ? AND COALESCE(f.state, '') <> 'deleted' AND COALESCE(f.archived, 0) = 0 "
     "AND pg.deleted_at IS NULL AND COALESCE(pg.archived, 0) = 0 "
     "ORDER BY f.id LIMIT ?"
 )
@@ -777,7 +776,9 @@ def _file_row_audience(conn: "sqlite3.Connection", row: Row) -> Row:
     return aud
 
 
-def _blob_pages_cover(conn: "sqlite3.Connection", blob_id: str, task_aud: Row, *, skip_file_id: str | None = None) -> bool:
+def _blob_pages_cover(
+    conn: "sqlite3.Connection", blob_id: str, task_aud: Row, *, skip_file_id: str | None = None
+) -> bool:
     """Whether every page sharing `blob_id`'s bytes has an audience covering `task_aud`."""
     from . import files as F
 
