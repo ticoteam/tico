@@ -110,6 +110,24 @@ def test_live_mail_waits_for_metadata_batches_without_changing_other_routes():
     assert gmail_read_timeout("POST", "/api/v2/email/sends/s1/cancel", 15) == 15
 
 
+def test_social_client_waits_past_the_gateway_deadline(monkeypatch):
+    class Opener:
+        def __init__(self):
+            self.timeouts = []
+
+        def open(self, request, timeout=None):
+            self.timeouts.append(timeout)
+            return _Response({})
+
+    client = Client("https://runner.example", "tok")
+    opener = Opener()
+    monkeypatch.setattr(client, "opener", opener)
+    client.get("social/accounts")
+    client.post("social/connect", {"platform": "twitter"})
+    client.get("me")
+    assert opener.timeouts == [40, 40, 15]
+
+
 if __name__ == "__main__":
     unittest.main()
 

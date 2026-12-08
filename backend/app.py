@@ -1978,6 +1978,10 @@ def _configure_features(
 
     letters.wire(app)
     api_routing.include(app, letters.router)
+
+    from .modules.channels.social import routes as social_routes
+
+    api_routing.include(app, social_routes.router)
     from . import sleep_idle
 
     sleep_idle.wire(app, settings=settings, store=store, auth=auth)

@@ -15,7 +15,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-from clients.gateway import DATA_SERVICES, DATA_TIMEOUT
+from clients.gateway import DATA_SERVICES, DATA_TIMEOUT, SOCIAL_TIMEOUT
 
 
 def _sleep(seconds):
@@ -225,6 +225,8 @@ class Client:
         timeout = inbound_wait_timeout(method, path, body, self.timeout)
         timeout = gmail_read_timeout(method, path, timeout)
         timeout = gateway_data_timeout(method, path, timeout)
+        if path.startswith("/api/v2/social/"):
+            timeout = max(timeout, SOCIAL_TIMEOUT + 10)
         if method == "POST" and path in SLOW_POSTS:
             timeout = max(timeout, SLOW_WAIT)
         if hasattr(data, "read"):

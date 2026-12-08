@@ -1,7 +1,7 @@
 # Outbound actions
 
 The outbound gate queues Jira transitions and comments, Twilio and Close texts, Help replies, Slack posts,
-replies and DMs, and Gmail sends.
+replies and DMs, Gmail sends, and social posts.
 See `backend/outbound_actions.py` and the `outbound_actions` table.
 
 The Slack gateway sends Slack actions. The server's email drain sends email actions.
@@ -92,7 +92,7 @@ A bot that is onboarding, paused or archived queues nothing, and its queued acti
 
 ## The worker
 
-One thread per server (`start`, restarted by the scheduler's tick) handles Jira, SMS and Help actions.
+One thread per server (`start`, restarted by the scheduler's tick) handles Jira, SMS, Help and Social actions.
 A commit that queues or approves one wakes the worker. At most once a minute, it recovers stale claims, cancels
 actions whose OK was sent back, and makes a few provider lookups for unknown rows. Sleep when idle stays up for
 a row in flight or due within 15 minutes and wakes for a later one. A dev copy empties the table.
@@ -107,6 +107,28 @@ Use the [email routes and commands](mail.md#turning-sending-on) for the mailbox-
 On upgrade, queued mail keeps its send ID, deadline, frozen content and approval. In-flight mail becomes unknown
 and its approval, automation and invoice records receive an unconfirmed outcome. The operation ledger keeps its
 request hashes and send IDs for retries. The legacy `email_sends` table holds the pre-upgrade audit with MIME removed.
+
+## Social
+
+Social uses the install's existing Tico Gateway connection. Owners and admins connect accounts with
+`tico social connect twitter` and open the returned sign-in link. Members and bots can check `tico social status`,
+list `tico social accounts`, and read `tico social posts` and `tico social analytics`. Owners and admins can disconnect
+accounts or delete posts through the Social API. The API gives members and active, onboarded bots signed media
+upload URLs when the company permits external Social posting.
+
+```sh
+tico social post --to twitter:acct-1 --key launch:announcement --payload '{"content":"We are live!"}'
+```
+
+Bots use the command or `tico_social_post` to queue an action on `social:external`, which defaults to Ask first.
+Use `platforms` to target several accounts, `scheduled_for` to schedule publication, or
+`platform_specific_data` to supply X thread items for `twitter`. Media items contain an image or video `type` and an
+HTTPS `url`. They can accompany text or make up the entire post.
+
+The occurrence key identifies the action in Tico. The worker sends the action ID to the Gateway as the idempotency
+key for every attempt. Rate limits and Gateway 503 responses requeue the action. A failed post ends as `failed`.
+A partial publication ends as `done` with a `partial` receipt and the outcome for each platform. A timeout or an
+uncertain provider failure leaves the action `unknown` for a person to check.
 
 ## Help tickets
 

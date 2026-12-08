@@ -1625,7 +1625,7 @@ def superseded(request: Request, oid: str, body: OutboundSupersede, deps: Inject
 
 
 # The channels that ship. Each module imports this one only inside its functions, so either may be imported first.
-from . import outbound_jira, outbound_linear, outbound_sms
+from . import outbound_jira, outbound_linear, outbound_sms, outbound_social
 
 register(
     Adapter(
@@ -1649,3 +1649,13 @@ register(
 )
 outbound_sms.register_adapters()
 register(Adapter(outbound_slack.CHANNEL, None, outbound_slack.dispatch, defaults=outbound_slack.DEFAULTS))
+register(
+    Adapter(
+        outbound_social.CHANNEL,
+        outbound_social.prepare,
+        outbound_social.dispatch,
+        defaults=outbound_social.DEFAULTS,
+        approval_prompt="Publish this social post?",
+        provider_name="Tico Social",
+    )
+)

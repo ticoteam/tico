@@ -97,6 +97,7 @@ TAGS = {
     'Outbound actions': "The outbound gate (docs/outbound-actions.md): one queue for sends and outside writes, each "
     "decided by the company's policy per channel and audience, approved once where it asks first, and settled from the "
     "provider's answer.",
+    'Social': 'Connected social accounts, posts, media uploads and analytics through the Tico Gateway (docs/outbound-actions.md).',
     'Webhooks': "Outgoing webhooks: endpoints a person owns, the events Tico sends them, and each send's log (docs/webhooks.md).",
     'Cards and pins': "Tico's built-in cards and the pages and cards pinned to a bot's sidebar (docs/overview.md). A "
     "card shows each reader only what they may see, and a pin widens nobody's read.",
