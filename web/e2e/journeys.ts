@@ -675,10 +675,11 @@ test("Health: a check's reason and fix stay whole inside its card at every width
   const computer = `ci-${'x'.repeat(97)}`;
   const health = {
     checked: new Date().toISOString(),
-    attention: 2,
+    attention: 3,
     checks: [
       { id: 'turns', label: 'Turns', status: 'bad', summary: `Since 09:12, checkout is on ${computer}`, fixes: [{ label: `Open ${computer}`, href: '#/bot/alpha/computer' }] },
       { id: 'models', label: 'Models', status: 'bad', summary: 'Sign-in rejected', fixes: [{ label: 'Open Keys', href: '#/tools/keys?show=credentials' }, { label: 'Open Shared cloud machine', href: '#/bot/alpha/computer' }] },
+      { id: 'queue', label: 'Queued work ready', status: 'warn', summary: 'Task waiting for an owner to assign a computer before it can run' },
       { id: 'db', label: 'Database', status: 'ok', summary: 'Answers in 12 ms' },
     ],
     stuck: [],
@@ -692,17 +693,18 @@ test("Health: a check's reason and fix stay whole inside its card at every width
     const page = await open(browser, hub, '/tasks', options);
     await page.route('**/api/v2/health', (r) => r.fulfill({ json: health }));
     await page.goto(`${hub.url}/settings/health`);
-    // the phone keeps today's layout (the spec's scope is the desktop), so there only the ordinary row is held to this
-    for (const check of name === 'phone' ? ['models'] : ['turns', 'models']) {
+    for (const check of ['turns', 'models', 'queue']) {
       const row = target(page, `check:${check}`);
-      await expect(row.locator('.hl-act > *').first()).toBeVisible();
+      if (check !== 'queue') await expect(row.locator('.hl-act > *').first()).toBeVisible();
       const box = await row.evaluate((el) => {
+        const title = el.querySelector('.row-title')!;
         const sub = el.querySelector('.row-sub')!;
         const card = el.closest('section') ?? el.parentElement!;
         const s = sub.getBoundingClientRect();
         const els = [...el.querySelectorAll('.hl-act > *')];
         const fixes = els.map((f) => f.getBoundingClientRect());
         return {
+          titleClipped: title.scrollWidth > title.clientWidth + 1,
           clipped: sub.scrollWidth > sub.clientWidth + 1,
           // a fix capped at its row's width could still spill its label past its own box
           fixSpills: els.some((f) => f.scrollWidth > f.clientWidth + 1),
@@ -711,6 +713,7 @@ test("Health: a check's reason and fix stay whole inside its card at every width
           fixesBelow: fixes.every((f) => f.top >= s.bottom - 1),
         };
       });
+      expect(box.titleClipped, `${name} ${check}: the check name is cut`).toBe(false);
       expect(box.clipped, `${name} ${check}: the reason is cut`).toBe(false);
       expect(box.fixSpills, `${name} ${check}: a fix's label runs past its button`).toBe(false);
       expect(box.right, `${name} ${check}: the row or its fix runs past its card`).toBeLessThanOrEqual(box.edge + 1);
