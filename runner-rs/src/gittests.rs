@@ -5324,6 +5324,87 @@ async fn a_left_behind_checkouts_commit_goes_to_its_branch_and_its_loose_file_to
 }
 
 #[tokio::test]
+async fn a_left_behind_checkout_saved_on_its_old_computer_comes_back_with_its_loose_file_on_the_new_one(
+) {
+    // Task #7027, end to end on the runner: the old computer saves and removes the tree its moved bot left there; the
+    // bot's new computer recovers it from the queued recovery record Tico hands it (carry_over, the same link), and
+    // the commit and the file never committed are both there.
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    // It holds ignored files too (generated types, test output, notes), as every Builder checkout does.
+    let (bare, workspace, tree, row) = backed_checkout(&tmp, &env).await;
+    let published = sh(&tree, &["rev-parse", "HEAD"]);
+    std::fs::write(tree.join(".gitignore"), "schema.d.ts\nci-results/\n").unwrap();
+    let head = commit(&tree, "one.txt");
+    std::fs::write(tree.join("schema.d.ts"), "export type A = 1;\n").unwrap();
+    std::fs::create_dir_all(tree.join("ci-results")).unwrap();
+    std::fs::write(tree.join("ci-results/junit.xml"), "<testsuite/>\n").unwrap();
+    std::fs::write(tree.join("two.txt"), "two\n").unwrap();
+    let mut action_row = left_behind(&row);
+    let removed = worktrees::act(&workspace, &mut action_row, "remove", &env, &[], || async {
+        true
+    })
+    .await;
+    assert!(
+        matches!(removed, Ok("removed")),
+        "{:?}",
+        removed.err().map(|e| e.text())
+    );
+    let saved =
+        remote_head(&bare, &worktrees::wip_branch(&row)).expect("the loose file has a wip/ copy");
+
+    // The new computer: its own workspace, the same origin.
+    let url = "https://github.com/org/product.git";
+    let other = tmp.0.join("ws-new");
+    let base = other
+        .join("repos")
+        .join(crate::repositories::base_folder("org/product"));
+    std::fs::create_dir_all(base.parent().unwrap()).unwrap();
+    sh(
+        &tmp.0,
+        &[
+            "clone",
+            "-q",
+            bare.to_str().unwrap(),
+            base.to_str().unwrap(),
+        ],
+    );
+    sh(&base, &["remote", "set-url", "origin", url]);
+    sh(
+        &base,
+        &["config", &format!("url.{}.insteadOf", bare.display()), url],
+    );
+    let recovered = json!({
+        "id": row["id"], "task_id": row["task_id"], "path": row["path"], "repo": "org/product",
+        "branch": "tico/feature", "owner": "bot:ops", "state": "pending",
+        "detail_json": json!({"checkout_state": "queued", "setup_pending": true, "recovery": {
+            "branch": "tico/feature", "published_head": published, "published_heads": [published],
+            "fallback_branch": "tico/task-000-recovery"}}).to_string(),
+    });
+    let mut repo = serde_json::Map::new();
+    repo.insert("full_name".into(), json!("org/product"));
+    repo.insert("default_branch".into(), json!("main"));
+    let (client, _seen) = recording_server().await;
+    let proof = worktrees::prepare(&other, &recovered, &mut repo, &env, &client).await;
+    let (ready_head, _, _) = proof.unwrap_or_else(|e| panic!("{}", e.text()));
+    let back = other.join(text_of(&row["path"]));
+    assert_eq!(ready_head, saved);
+    assert_eq!(sh(&back, &["rev-parse", "HEAD^"]), head);
+    assert_eq!(
+        sh(&back, &["symbolic-ref", "--short", "HEAD"]),
+        "tico/feature"
+    );
+    assert_eq!(
+        std::fs::read_to_string(back.join("one.txt")).unwrap(),
+        "one.txt\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(back.join("two.txt")).unwrap(),
+        "two\n"
+    );
+}
+
+#[tokio::test]
 async fn a_left_behind_checkouts_commits_the_branch_refuses_go_to_the_wip_copy() {
     let tmp = Tmp::new();
     let env = turn_env(&tmp.0, &[]);
