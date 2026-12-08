@@ -189,11 +189,10 @@ def _recipients(c, who, row, body, session, replied):
     return [a for a in dict.fromkeys(out) if a and a != who.actor]
 
 
-def _addressed_bot(c, who, row, text, replied, *, needs_action=False):
+def _addressed_bot(c, who, row, text, replied):
     """The first bot a comment addresses (threads.plan): one it @mentions that reads the task, or the bot a
-    person's Reply answers, or (with needs_action and no @mention or reply) the task's owner bot. A plain comment
-    addresses nobody. On a task with no thread of its own (filed into a shared chat) every comment goes to its
-    holder bot (hubdb.task_comment)."""
+    person's Reply answers. A plain comment addresses nobody. On a task with no thread of its own (filed into a shared
+    chat) every comment goes to its holder bot (hubdb.task_comment)."""
     from . import task_followers, threads
 
     conv = H.conversation(c, row["conversation_id"]) if row.get("conversation_id") else None
@@ -203,14 +202,7 @@ def _addressed_bot(c, who, row, text, replied, *, needs_action=False):
         owner = row["owner_id"]
         return owner if H.is_bot(owner) and owner != who.actor else None
     found = threads.with_reply_mention(c, conv, who.actor, replied, threads.mentions(c, conv, text, author=who.actor))
-    target = next((a for a, _ in found if H.is_bot(a) and H.task_private_readable(c, a, row)), None)
-    if target:
-        return target
-    if needs_action and not replied:
-        owner = row["owner_id"]
-        if H.is_bot(owner) and owner != who.actor and H.task_private_readable(c, owner, row):
-            return owner
-    return None
+    return next((a for a, _ in found if H.is_bot(a) and H.task_private_readable(c, a, row)), None)
 
 
 def _comment_write(app, auth, s, c, who, tid, body, rc=None, reader=None, prepared=None):
@@ -253,11 +245,9 @@ def _comment_write(app, auth, s, c, who, tid, body, rc=None, reader=None, prepar
     else:
         conv_row = H.conversation(c, row["conversation_id"]) if row.get("conversation_id") else None
         wake_owner = _needs_action_owner(c, who, row, body, session, replied, conv_row)
-        bot = session or _addressed_bot(
-            c, who, row, body.text, replied and replied["id"], needs_action=bool(body.needs_action)
-        )
+        bot = session or _addressed_bot(c, who, row, body.text, replied and replied["id"]) or wake_owner
     directs = who.role == "bot" or may_direct(c, who, row)
-    if (body.delivery in ("steer", "queue") or (body.needs_action and who.role != "bot")) and bot and not directs:
+    if body.delivery in ("steer", "queue") and bot and not directs:
         raise Problem("delivery", "Only someone on this task can wake its bots: send it with defer", 403)
     if body.delivery == "goal" and who.role != "bot" and not may_direct(c, who, row):
         raise Problem("delivery", "Only someone on this task can set its goal: send it with defer", 403)

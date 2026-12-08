@@ -71,7 +71,11 @@ def final_reply(snapshot, message_id, *, sender="bot:" + LIBRARIAN, allow_after=
             if message.get("id") == message_id:
                 seen = True
                 continue
-            if seen and message.get("sender_id") == sender:
+            if (
+                seen
+                and message.get("sender_id") == sender
+                and (not message.get("in_reply_to") or message.get("in_reply_to") == message_id)
+            ):
                 replies.append(message)
     execution = snapshot.get("execution") or {}
     if execution.get("state") in ("queued", "leased", "running", "input", "uncertain"):

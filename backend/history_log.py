@@ -53,11 +53,12 @@ CHANGES = {
     "docs.linked": ("Linked doc", "linked", "#/docs"),
     "page.edit": ("Page", "updated", "#/page/"),
     "page.converted": ("Page", "converted", "#/page/"),
-    "org_rule.created": ("Rule", "created", "#/company/rules"),
-    "org_rule.updated": ("Rule", "updated", "#/company/rules"),
+    "org_rule.added": ("Rule", "added", "#/company/rules"),
+    "org_rule.edited": ("Rule", "edited", "#/company/rules"),
+    "org_rule.accepted": ("Rule", "accepted", "#/company/rules"),
+    "org_rule.skipped": ("Rule", "skipped", "#/company/rules"),
     "org_rule.retired": ("Rule", "retired", "#/company/rules"),
-    "org_rule.approved": ("Rule", "approved", "#/company/rules"),
-    "org_rule.suggested": ("Rule", "suggested", "#/company/rules"),
+    "org_rule.replaced": ("Rule", "replaced", "#/company/rules"),
     "routine.updated": ("Automation", "updated", "#/automations/"),
     "goal.create": ("Goal", "created", "#/goals/"),
     "goal.update": ("Goal", "updated", "#/goals/"),
@@ -67,7 +68,7 @@ CHANGES = {
     "tool.created": ("Tool", "added", "#/tools"),
     "tool.updated": ("Tool", "updated", "#/tools"),
     "settings.undo": ("Settings", "undone", "#/settings"),
-    "social.connect": ("Social", "connected", "#/settings/social"),
+    "social.connect": ("Social", "sign-in started", "#/settings/social"),
     "social.disconnect": ("Social", "disconnected", "#/settings/social"),
     "social.queue_slots": ("Social", "schedule updated", "#/settings/social"),
 }
@@ -169,7 +170,7 @@ def moment(value):
         raise Problem("range", "from and to are out of range", 422) from None
 
 
-def _sources(kinds):
+def _sources(kinds, *, skip_change_actions=frozenset()):
     """(kind, SELECT, its time column, its actor and its about expressions) for each kind asked for. Each SELECT names
     `rid` (unique across kinds, the cursor's tie-break), `at`, `actor` and `about`; `read` adds the window, the cursor
     and the scope over its own columns."""
@@ -255,6 +256,7 @@ def _sources(kinds):
                 f"FROM events e WHERE e.action='{action}'"
             )
             for action in CHANGES
+            if action not in skip_change_actions
         ]
         add("change", change_branches, "e.created_at", "e.actor", None)
     if "decision" in kinds:
@@ -374,12 +376,12 @@ def _shared_change_sources():
         (
             (
                 "change",
-                "SELECT 'change:strat:'||s.id AS rid, s.updated_at AS at, s.updated_by AS actor, NULL AS about, "
+                "SELECT 'change:strat:'||s.id AS rid, s.published_at AS at, s.published_by AS actor, NULL AS about, "
                 "'strategy.draft' AS action, s.id AS target, substr(coalesce(s.summary, ''),1,:text_n) AS label, "
                 "substr(coalesce(s.note, ''),1,:text_n) AS detail_text "
-                "FROM strategy_versions s WHERE s.updated_at IS NOT NULL AND s.updated_by IS NOT NULL",
-                "s.updated_at",
-                "s.updated_by",
+                "FROM strategy_versions s WHERE s.published_at IS NOT NULL AND s.published_by IS NOT NULL",
+                "s.published_at",
+                "s.published_by",
                 None,
             ),
             "s.id",
@@ -397,8 +399,11 @@ def _read(app, store, auth, c, who, kinds, actors, first, last, before, limit, *
 
     vault = getattr(app.state, "vault", None)
     hidden = hidden_keys(c, who, vault.admins if vault is not None else (), auth)
-    sources_list = _sources(kinds)
     shared_changes = _shared_change_sources() if (explicit_change and "change" in kinds and who.role != "owner") else []
+    sources_list = _sources(
+        kinds,
+        skip_change_actions=frozenset(("docs.created", "docs.updated")) if shared_changes else frozenset(),
+    )
     needed = ";\n".join(
         [
             branch
