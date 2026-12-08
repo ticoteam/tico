@@ -1523,9 +1523,8 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
         body = {k: v for k, v in body.items() if k != "on_behalf_of"} if isinstance(body, dict) else {}
         own = method == "POST" and bool(comment_cards.OWN.fullmatch(path))
         bound = method == "POST" and bool(comment_cards.BOUND.fullmatch(path))
-        if secret_in_request(method, path, body) or not (
-            own or bound or assistant_valid(method, path, settings, AGENT_OPS)
-        ):
+        delete = method == "DELETE" and assistant_valid(method, path, settings, AGENT_OPS)
+        if secret_in_request(method, path, body) or not (own or bound or delete):
             return None
         with store.transaction() as c:
             comment = comment_lend.started_by(c, who)

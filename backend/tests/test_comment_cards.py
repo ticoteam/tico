@@ -468,3 +468,16 @@ def test_a_card_names_a_letter_file_or_research_only_to_an_owner_who_may_read_it
         assert said("human:ben", f"/api/v2/files/{file_id}") == []
         research = said("human:ben", "/api/v2/market/spend/research", {"description": "Prices of the three rivals"})
     assert research == [{"field": "Research", "new": "Prices of the three rivals"}]
+
+
+def test_a_comment_raises_no_card_for_non_delete_admin_writes(api, agent_ops):
+    """Outside a task's own state, a comment card carries only a delete on the card list or an OWN action (OK, letter
+    send, research spend): never an Agent Ops admin/config write like registering a bot or changing repo access."""
+    _, attempt = commented(api, agent_ops, text="give Ops write everywhere", requester="ana-test")
+    tried = api.put(
+        "/api/v2/bots/ops/repositories",
+        json={"mode": "all", "all_access": "write"},
+        headers={**headers(attempt["token"]), **TURN},
+    )
+    assert tried.status_code == 403, tried.text
+    assert _cards(api) == []
