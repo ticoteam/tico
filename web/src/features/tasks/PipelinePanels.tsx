@@ -1923,13 +1923,13 @@ function StageEditorPanel({
                       />
                       <span className="sp-ml-lab">Limits</span>
                       <div className="sp-ml-row">
-                        <span className="sp-ml-lab">Max bots</span>
+                        <span className="sp-ml-lab">Max teammates</span>
                         <input
                           type="number"
                           min={1}
                           max={5}
                           className="sp-inl-input sp-hrs"
-                          aria-label="Max bots"
+                          aria-label="Max teammates"
                           placeholder="2"
                           value={typeof s.most === 'number' ? String(s.most) : ''}
                           onChange={(e) => {

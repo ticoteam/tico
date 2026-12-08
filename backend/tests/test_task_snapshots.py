@@ -1000,3 +1000,175 @@ def test_s11_indexed_text_avoids_blob_io_and_fallback_read_is_bounded(company):
     assert all(d != d_idx for d, _s, _e in company.blobs.ranges), "indexed file must not touch blob store"
     big_reads = [(s, e) for d, s, e in company.blobs.ranges if d == d_big]
     assert len(big_reads) == 1 and big_reads[0][1] <= TS.FILE_EXCERPT_READ_BYTES + 1
+
+
+def test_pipeline_judges_fit_trims_task_snapshot_fields_preserving_valid_json():
+    from backend import pipeline_judges as PJ
+
+    long_desc = TS.fence("description", "D" * (PJ.STATE_CHARS + 5000))
+    snapshot = {
+        "task": {"id": "t1"},
+        "untrusted_content": {
+            "files": [
+                {"id": "f1", "excerpt": TS.fence("file_excerpt", "E" * 4000)},
+            ],
+            "pr_descriptions": [
+                {"repo": "acme/app", "number": 1, "body": TS.fence("pr_description", "P" * 4000)},
+            ],
+            "messages": [
+                {"id": "m1", "body": TS.fence("message", "M" * 4000)},
+                {"id": "m2", "body": TS.fence("message", "N" * 4000)},
+            ],
+            "description": long_desc,
+        },
+    }
+    state = {
+        "work": {"spec": "Check readiness", "spec_truncated": False},
+        "attachment": {
+            "source": "task:t1",
+            "text": json.dumps(snapshot, indent=1, sort_keys=True, ensure_ascii=False),
+            "truncated": False,
+        },
+    }
+    fitted = PJ._fit(state)
+    assert len(json.dumps(fitted, default=str)) <= PJ.STATE_CHARS
+    assert fitted["attachment"]["truncated"] is False
+    parsed = json.loads(fitted["attachment"]["text"])
+    assert parsed["task"]["id"] == "t1"
+    assert parsed["untrusted_content"]["files"][0]["excerpt_truncated"] is True
+    assert parsed["untrusted_content"]["pr_descriptions"] == []
+    assert parsed["untrusted_content"]["messages"] == []
+    assert parsed["untrusted_content"]["description"].startswith("BEGIN_UNTRUSTED_DESCRIPTION\n")
+
+    # Malformed JSON falls back to binary-search slicing cleanly
+    bad_state = {
+        "work": {"spec": "Check", "spec_truncated": False},
+        "attachment": {"source": "task:t1", "text": "{" + ("x" * PJ.STATE_CHARS), "truncated": False},
+    }
+    bad_fitted = PJ._fit(bad_state)
+    assert len(json.dumps(bad_fitted, default=str)) <= PJ.STATE_CHARS
+    assert bad_fitted["attachment"]["truncated"] is True
+
+
+def test_live_snapshot_includes_readable_standalone_blob_attachments(company):
+    from backend.blobs import Blobs
+
+    company.blobs = Blobs(company.settings)
+    with company.transaction() as c:
+        X.pipeline(c, "eng", "Engineering", ({"name": "Build"},))
+        row = X.new_task(c, X.ANA, "Task with public standalone blobs", pipeline_id="eng")
+        c.execute(
+            "INSERT INTO conversations (id, kind, scope, audience, created_at) "
+            "VALUES ('conv-pub', 'channel', 'company', 'company', ?)",
+            (NOW,),
+        )
+        mid = _message(c, row["id"], "Public channel note", conversation="conv-pub")
+
+        raw_pub = b"Standalone attachment body " + (b"Z" * 2000)
+        put = c.blobs.put(raw_pub)
+        digest = put.digest if hasattr(put, "digest") else str(put)
+        c.execute(
+            "INSERT INTO blobs (id, owner, name, content_type, digest, size, created_at) "
+            "VALUES ('blob-pub', ?, 'notes.txt', 'text/plain', ?, ?, ?)",
+            (X.ANA, digest, len(raw_pub), NOW),
+        )
+        c.execute("INSERT INTO task_assets (task_id, blob_id) VALUES (?, 'blob-pub')", (row["id"],))
+        c.execute("INSERT INTO message_assets (message_id, blob_id) VALUES (?, 'blob-pub')", (mid,))
+        snap, _ = TS.build_snapshot(c, E.task(c, row["id"]), now=NOW)
+    files_by_id = {f["id"]: f for f in snap["untrusted_content"]["files"]}
+    assert "blob:blob-pub" in files_by_id
+    entry = files_by_id["blob:blob-pub"]
+    assert "notes.txt" in entry["filename"]
+    assert "Standalone attachment body" in entry["excerpt"]
+    assert entry["excerpt_truncated"] is True
+
+
+def test_pr_webhook_extracts_stats_and_body_and_snapshot_matches_url_link(company):
+    from backend.item_sources import github as GS
+
+    meta, dropped = GS._pr_metadata_of(
+        {
+            "action": "synchronize",
+            "pull_request": {
+                "state": "open",
+                "draft": False,
+                "head": {"sha": HEAD, "ref": "feat/x"},
+                "base": {"ref": "main", "sha": HEAD},
+                "additions": 42,
+                "deletions": 7,
+                "body": "  PR summary body text  ",
+            },
+        }
+    )
+    assert dropped is False
+    assert meta["additions"] == 42
+    assert meta["deletions"] == 7
+    assert meta["body"] == "PR summary body text"
+
+    with company.transaction() as c:
+        X.pipeline(c, "eng", "Engineering", ({"name": "Build"},))
+        row = X.new_task(c, X.ANA, "PR URL matching", pipeline_id="eng")
+        GS.save_pr(c, "acme/app", 91, {"state": "open", "head_sha": HEAD, "body": "Body 91"}, 100)
+        c.execute(
+            "INSERT INTO task_links (id, task_id, kind, url, title, repo, number, created_at) "
+            "VALUES (?, ?, 'pr', 'https://github.com/acme/app/pull/91', 'URL-only PR', NULL, NULL, ?)",
+            (H.new_id(), row["id"], NOW),
+        )
+        c.execute(
+            "INSERT INTO task_links (id, task_id, kind, url, title, repo, number, created_at) "
+            "VALUES (?, ?, 'pr', 'https://example.com/not-a-pr', 'Not a PR', NULL, NULL, ?)",
+            (H.new_id(), row["id"], NOW),
+        )
+        snap, _ = TS.build_snapshot(c, E.task(c, row["id"]), now=NOW)
+    assert [(p["repo"], p["number"]) for p in snap["prs"]] == [("acme/app", 91)]
+    assert snap["prs"][0]["url"] == "https://github.com/acme/app/pull/91"
+
+
+def test_s8_page_requirement_read_time_authority_check_for_named_and_people_only(company):
+    from backend import task_requirements as R
+    from backend.blobs import Blobs
+
+    company.blobs = Blobs(company.settings)
+    with company.transaction() as c:
+        stages = (
+            {
+                "name": "Review",
+                "requirements": [
+                    {"kind": "page", "who_oks": "people_only", "person": X.ANA},
+                    {"kind": "owner_done"},
+                ],
+            },
+        )
+        X.pipeline(c, "eng", "Engineering", stages)
+        c.execute("INSERT OR IGNORE INTO humans (id, name, email) VALUES ('bob', 'Bob', 'bob@example.com')")
+        row = X.new_task(c, X.ANA, "Page approver policy change", pipeline_id="eng")
+        visit = E.task(c, row["id"])["visit"]
+        page_req = next(r for r in R.for_visit(c, visit) if r["kind"] == "page")
+        _insert_file(c, "pg-auth", "Auth Page", "auth.html", "page", "text/html", b"<html>ok</html>", task_id=row["id"])
+        c.execute(
+            "INSERT INTO requirement_pages (id, visit_id, requirement_id, file_id, version, attached_by_id, created_at) "
+            "VALUES ('rp-auth', ?, ?, 'pg-auth', 1, ?, ?)",
+            (visit["id"], page_req["id"], X.ANA, NOW),
+        )
+        c.execute(
+            "INSERT INTO answers (id, visit_id, requirement_id, answer, by_id, page_version, created_at) "
+            "VALUES ('ans-ana', ?, ?, 'ok', ?, 1, ?)",
+            (visit["id"], page_req["id"], X.ANA, NOW),
+        )
+        task = E.task(c, row["id"])
+        ans_ana = R.newest_answers(c, visit["id"])[page_req["id"]]
+        assert R.standing(c, task, page_req, ans_ana).met is True
+
+        # 1) Named approver changes to Bob -> Ana's OK is invalidated
+        c.execute("UPDATE requirements SET person_id='human:bob' WHERE id=?", (page_req["id"],))
+        assert R.standing(c, task, R.get(c, page_req["id"]), ans_ana).met is False
+
+        # 2) Named approver cleared while who_oks='people_only' -> a bot's OK is invalidated
+        c.execute("UPDATE requirements SET person_id=NULL WHERE id=?", (page_req["id"],))
+        c.execute(
+            "INSERT INTO answers (id, visit_id, requirement_id, answer, by_id, page_version, created_at) "
+            "VALUES ('ans-bot', ?, ?, 'ok', 'bot:b1', 1, '2099-01-01T00:00:00Z')",
+            (visit["id"], page_req["id"]),
+        )
+        ans_bot = R.newest_answers(c, visit["id"])[page_req["id"]]
+        assert R.standing(c, task, R.get(c, page_req["id"]), ans_bot).met is False
