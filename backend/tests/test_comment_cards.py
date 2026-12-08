@@ -294,23 +294,68 @@ def _ok_notes(api, task):
         return [{**dict(r), "refs": json.loads(r["refs"])} for r in rows]
 
 
-def test_an_ok_on_exactly_what_was_asked_gets_its_card_beside_the_comment(api, agent_ops):
-    """Criterion 7, an OK bound to what was asked: nothing is given, and the thread gets a card under the comment for
-    the person it is asked of, pointing at that ask, where its preview and Approve are. The bot is told so."""
-    task, attempt = commented(api, agent_ops, text="yes, approved")
-    rid = _ok_ask(api, task)
-    ok = lambda: api.post(  # noqa: E731
+def _bound_ask(api, task, to="human:cara"):
+    """A real OK bound to exact content, asked of `to` on the task (task_asks.ask_ok): its id."""
+    from backend import task_asks
+
+    with api.app.state.store.transaction() as c:
+        asked = task_asks.ask_ok(
+            c,
+            "bot:ops",
+            to,
+            "Post this reply?",
+            shows=[],
+            subject="hq_reply:note-1",
+            content={"text": "Friday"},
+            task_id=task["id"],
+        )
+    return asked["requirement_id"]
+
+
+def _ok(api, attempt, task, rid):
+    return api.post(
         f"/api/v2/tasks/{task['id']}/asks/{rid}/ok",
         json={"shown_hash": "x"},
         headers={**headers(attempt["token"]), **TURN},
     )
-    said = ok()
+
+
+def test_an_ok_on_exactly_what_was_asked_gets_its_card_beside_the_comment(api, agent_ops):
+    """Criterion 7, an OK bound to what was asked: nothing is given, and the thread gets a card under the comment for
+    the person it is asked of, pointing at that ask, where its preview and Approve are. The bot is told so."""
+    task, attempt = commented(api, agent_ops, text="yes, approved")
+    rid = _bound_ask(api, task)
+    said = _ok(api, attempt, task, rid)
     assert said.status_code == 200 and said.json()["needs_confirm"] is True, said.text
     assert "Cara" in said.json()["detail"] and _answers(api, rid) == [] and _cards(api) == []
     [note] = _ok_notes(api, task)
     assert note["refs"]["comment_ok"] == {"task": task["id"], "requirement": rid, "to": "human:cara"}
     assert note["in_reply_to"] and '"yes, approved"' in note["body"] and note["sender_id"] == H.TICO_ACTOR
-    assert ok().json()["message_id"] == note["id"] and len(_ok_notes(api, task)) == 1  # a retry is the same card
+    assert _ok(api, attempt, task, rid).json()["message_id"] == note["id"] and len(_ok_notes(api, task)) == 1
+
+
+def test_an_ordinary_ok_on_the_bound_route_gets_no_card(api, agent_ops):
+    """The bound route names an OK with no exact content: no card claims a preview it does not have (the route itself
+    would answer "No such OK")."""
+    task, attempt = commented(api, agent_ops, text="yes, approved")
+    rid = _ok_ask(api, task)
+    said = _ok(api, attempt, task, rid)
+    assert said.status_code == 403 and said.json()["error"]["code"] == "person_only", said.text
+    assert _ok_notes(api, task) == [] and _cards(api) == [] and _answers(api, rid) == []
+
+
+def test_no_card_for_a_bound_ok_whose_person_has_left(api, agent_ops):
+    """The card goes to whom the OK waits on now, as the OK itself resolves them (task_requirements.person_of): a
+    person who left is skipped, and with nobody left no card claims one is waiting."""
+    from backend.tests.helpers import engine as X
+
+    task, attempt = commented(api, agent_ops, text="yes, approved")
+    rid = _bound_ask(api, task, to="human:ana")
+    with api.app.state.store.transaction() as c:
+        X.left(c, "human:ana")
+    said = _ok(api, attempt, task, rid)
+    assert said.status_code == 403 and said.json()["error"]["code"] == "person_only", said.text
+    assert _ok_notes(api, task) == []
 
 
 def test_a_bound_ok_card_is_built_by_the_server_alone():
@@ -422,14 +467,11 @@ def test_each_card_says_the_exact_change(api):
     }
 
 
-def test_a_plain_ok_answer_on_exactly_what_was_asked_gets_the_same_card(api, agent_ops, monkeypatch):
+def test_a_plain_ok_answer_on_exactly_what_was_asked_gets_the_same_card(api, agent_ops):
     """The plain answer route's OK on a bound ask is that same bound OK: its card points at the ask, never a Confirm
     card whose tap the engine would refuse."""
-    from backend import task_asks
-
     task, attempt = commented(api, agent_ops, text="yes, approved")
-    rid = _ok_ask(api, task)
-    monkeypatch.setattr(task_asks, "bound", lambda c, requirement_id: requirement_id == rid)
+    rid = _bound_ask(api, task)
     said = api.post(
         f"/api/v2/tasks/{task['id']}/asks/{rid}/answer",
         json={"value": "ok", "version": _task(api, task["id"])["version"]},

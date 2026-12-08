@@ -225,22 +225,21 @@ def told(c: Any, to: str, card: Row) -> Row:
 
 
 def asked_of(c: Any, task_id: str, requirement_id: str) -> str | None:
-    """The person an OK on `task_id` waits on, while it still waits: not withdrawn, not answered, and, when bound to
-    what was asked, not given or gone (task_asks.standing). None for any other requirement."""
-    row = c.execute(
-        "SELECT r.person_id FROM requirements r JOIN visits v ON v.id = r.visit_id WHERE r.id=? AND v.task_id=? "
-        "AND r.kind='ok' AND r.withdrawn_at IS NULL AND NOT EXISTS "
-        "(SELECT 1 FROM answers a WHERE a.requirement_id = r.id AND a.undone_at IS NULL)",
-        (requirement_id, task_id),
-    ).fetchone()
-    person = str(row[0] or "") if row else ""
-    if not person.startswith("human:"):
-        return None
+    """The person an OK bound to exactly what was asked on `task_id` waits on now, resolved as giving it resolves them
+    (task_asks.give_ok: task_requirements.person_of, which skips anyone who left or cannot sign in), while it still
+    waits. None for an OK with no exact content (no grant), one on another task, given, withdrawn or gone, or one that
+    waits on nobody who is here."""
     from . import task_asks
+    from . import task_requirements as R
 
-    if task_asks.grant(c, requirement_id) and task_asks.standing(c, requirement_id) != "waiting":
+    found = task_asks.grant(c, requirement_id)
+    if not found or task_asks.task_of(c, requirement_id) != task_id:
         return None
-    return person
+    state, requirement, visit = task_asks._state(c, found)  # pyright: ignore[reportPrivateUsage] - the state give_ok reads
+    if state != task_asks.WAITING or not requirement or not visit or visit.get("left_at") or found.get("revoked_at"):
+        return None
+    person = R.person_of(c, requirement, str(visit["id"])) or ""
+    return person if person.startswith("human:") else None
 
 
 def ok_note(c: Any, row: Row, comment: Row, requirement_id: str) -> Row | None:
