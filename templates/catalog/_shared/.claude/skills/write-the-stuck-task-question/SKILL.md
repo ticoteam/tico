@@ -15,7 +15,9 @@ Steps:
 3. Ask it on the task: `tico task comment <id> "@<person> <the question>"`. Their reply wakes you once.
 4. When the reply comes, make the decision it names, with their reply as the reason. A reply on the task that says
    "close this", "snooze it" or "give it to ..." is them doing it: run that change on this task with
-   `--on-behalf-of turn`. Never send them to a button or another chat.
+   `--on-behalf-of turn`, but only when their own reply plainly asks for it; when it is unclear ("close this?"),
+   ask one question in the thread. Say it is done only once the change is made: an answer with `needs_confirm`
+   changed nothing yet, so tell them a Confirm card waits for them. Never send them to a button or another chat.
 
 Checks before you finish:
 - One open question per task.
