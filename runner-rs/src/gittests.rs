@@ -4651,6 +4651,376 @@ async fn a_checkout_rebuilt_on_a_fresh_disk_starts_from_its_wip_copy_not_the_old
     );
 }
 
+/// A finished task's checkout that cleanup removed (restore on reopen) and a later write left a plain folder at its
+/// path, holding `files` (relative path, contents); returns the workspace, the checkout path, the branch head and
+/// the action row a reopen sends.
+async fn leftover_folder(
+    tmp: &Tmp,
+    env: &Env,
+    files: &[(&str, &str)],
+) -> (PathBuf, PathBuf, String, serde_json::Map<String, Value>) {
+    let (_bare, workspace, tree, row) = backed_checkout(tmp, env).await;
+    let head = commit(&tree, "one.txt");
+    sh(&tree, &["push", "-q", "origin", "tico/feature"]);
+    let base = workspace
+        .join("repos")
+        .join(crate::repositories::base_folder("org/product"));
+    sh(&base, &["worktree", "remove", tree.to_str().unwrap()]);
+    for (name, body) in files {
+        let file = tree.join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, body).unwrap();
+    }
+    let mut action_row = row.as_object().unwrap().clone();
+    action_row.insert("full_name".into(), json!("org/product"));
+    action_row.insert("state".into(), json!("removed"));
+    (workspace, tree, head, action_row)
+}
+
+/// The folders `.left-behind/` holds beside a checkout, by name.
+fn kept_beside(tree: &Path) -> Vec<String> {
+    std::fs::read_dir(tree.parent().unwrap().join(".left-behind"))
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn a_reopened_task_gets_its_checkout_back_and_keeps_a_leftover_folders_files_beside_it() {
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    let log = "turn 1\n\u{0}binary\u{1}tail";
+    let (workspace, tree, head, mut action_row) = leftover_folder(
+        &tmp,
+        &env,
+        &[
+            ("run.log", log),
+            ("node_modules/left/index.js", "x"),
+            ("web/node_modules/pad/index.js", "y"),
+        ],
+    )
+    .await;
+    let restored = worktrees::act(
+        &workspace,
+        &mut action_row,
+        "restore",
+        &env,
+        &[],
+        || async { false },
+    )
+    .await;
+    assert!(
+        matches!(restored, Ok("present")),
+        "{:?}",
+        restored.err().map(|e| e.text())
+    );
+    assert_eq!(sh(&tree, &["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        sh(&tree, &["symbolic-ref", "--short", "HEAD"]),
+        "tico/feature"
+    );
+    let kept = kept_beside(&tree);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!(kept[0].starts_with("product-"), "{kept:?}");
+    let moved = tree.parent().unwrap().join(".left-behind").join(&kept[0]);
+    assert_eq!(
+        std::fs::read(moved.join("run.log")).unwrap(),
+        log.as_bytes()
+    );
+    // Moved whole: build folders go only through a later, handle-bound cleanup, not this restore.
+    assert!(moved.join("node_modules/left/index.js").is_file());
+    assert!(moved.join("web/node_modules/pad/index.js").is_file());
+    let note = text_of(&action_row["restore_source"]);
+    assert!(
+        note.contains(&format!(".left-behind/{}", kept[0])),
+        "{note}"
+    );
+    assert!(note.len() <= 100, "the server takes 100 characters: {note}");
+}
+
+#[tokio::test]
+async fn a_leftover_folder_with_a_broken_git_file_and_an_edit_is_kept_unchanged_while_the_checkout_comes_back(
+) {
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    let (workspace, tree, head, mut action_row) = leftover_folder(
+        &tmp,
+        &env,
+        &[
+            (".git", "gitdir: /nonexistent/worktree\n"),
+            ("src/edited.rs", "fn unsaved() {}\n"),
+        ],
+    )
+    .await;
+    let restored = worktrees::act(
+        &workspace,
+        &mut action_row,
+        "restore",
+        &env,
+        &[],
+        || async { false },
+    )
+    .await;
+    assert!(
+        matches!(restored, Ok("present")),
+        "{:?}",
+        restored.err().map(|e| e.text())
+    );
+    assert_eq!(sh(&tree, &["rev-parse", "HEAD"]), head);
+    let kept = kept_beside(&tree);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    let moved = tree.parent().unwrap().join(".left-behind").join(&kept[0]);
+    assert_eq!(
+        std::fs::read_to_string(moved.join(".git")).unwrap(),
+        "gitdir: /nonexistent/worktree\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(moved.join("src/edited.rs")).unwrap(),
+        "fn unsaved() {}\n"
+    );
+    assert!(text_of(&action_row["restore_source"]).contains(".left-behind/"));
+}
+
+#[tokio::test]
+async fn a_restore_that_cannot_move_the_leftover_folder_aside_moves_and_deletes_nothing() {
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    let (workspace, tree, _head, mut action_row) = leftover_folder(
+        &tmp,
+        &env,
+        &[("run.log", "kept\n"), ("node_modules/a.js", "x")],
+    )
+    .await;
+    // The rename has nowhere to go: a file already holds the name of the folder it moves into.
+    std::fs::write(tree.parent().unwrap().join(".left-behind"), "not a folder").unwrap();
+    let restored = worktrees::act(
+        &workspace,
+        &mut action_row,
+        "restore",
+        &env,
+        &[],
+        || async { false },
+    )
+    .await;
+    let text = restored.err().map(|e| e.text()).unwrap_or_default();
+    assert!(
+        text.contains("Restore path already exists and is not a worktree"),
+        "{text}"
+    );
+    assert!(
+        text.len() > "Restore path already exists and is not a worktree".len(),
+        "names the reason: {text}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(tree.join("run.log")).unwrap(),
+        "kept\n"
+    );
+    assert!(tree.join("node_modules/a.js").exists());
+    assert!(!tree.join(".git").exists());
+}
+
+#[tokio::test]
+async fn a_restore_path_that_is_a_symlink_or_a_file_is_left_as_it_is() {
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    let (workspace, tree, _head, mut action_row) = leftover_folder(&tmp, &env, &[]).await;
+    let elsewhere = tmp.0.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("keep.txt"), "mine\n").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &tree).unwrap();
+    let linked = worktrees::act(
+        &workspace,
+        &mut action_row.clone(),
+        "restore",
+        &env,
+        &[],
+        || async { false },
+    )
+    .await;
+    assert!(linked.is_err());
+    assert!(std::fs::symlink_metadata(&tree)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(
+        std::fs::read_to_string(elsewhere.join("keep.txt")).unwrap(),
+        "mine\n"
+    );
+    std::fs::remove_file(&tree).unwrap();
+    std::fs::write(&tree, "a file\n").unwrap();
+    let file = worktrees::act(
+        &workspace,
+        &mut action_row,
+        "restore",
+        &env,
+        &[],
+        || async { false },
+    )
+    .await;
+    assert!(file.is_err());
+    assert_eq!(std::fs::read_to_string(&tree).unwrap(), "a file\n");
+    assert!(kept_beside(&tree).is_empty());
+}
+
+#[tokio::test]
+async fn a_restore_path_holding_a_working_git_checkout_is_never_moved() {
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    let (workspace, tree, _head, mut action_row) = leftover_folder(&tmp, &env, &[]).await;
+    // Someone cloned into the path: a working repository with its own history, not this task's checkout.
+    let bare = tmp.0.join("product.git");
+    sh(
+        &tmp.0,
+        &[
+            "clone",
+            "-q",
+            bare.to_str().unwrap(),
+            tree.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(tree.join("unsaved.txt"), "work\n").unwrap();
+    let restored = worktrees::act(
+        &workspace,
+        &mut action_row,
+        "restore",
+        &env,
+        &[],
+        || async { false },
+    )
+    .await;
+    let text = restored.err().map(|e| e.text()).unwrap_or_default();
+    assert!(
+        text.contains("Restore path already exists and is not a worktree"),
+        "{text}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(tree.join("unsaved.txt")).unwrap(),
+        "work\n"
+    );
+    assert!(kept_beside(&tree).is_empty());
+}
+
+#[tokio::test]
+async fn a_restore_retried_after_its_checkout_was_made_keeps_it_and_still_names_the_kept_folder() {
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    let (workspace, tree, head, action_row) =
+        leftover_folder(&tmp, &env, &[("run.log", "kept\n")]).await;
+    let mut first = action_row.clone();
+    let made = worktrees::act(&workspace, &mut first, "restore", &env, &[], || async {
+        false
+    })
+    .await;
+    assert!(
+        matches!(made, Ok("present")),
+        "{:?}",
+        made.err().map(|e| e.text())
+    );
+    // The checkout is made but its record never reached the server: the next sync sends the same restore again.
+    let mut again = action_row.clone();
+    let retried = worktrees::act(&workspace, &mut again, "restore", &env, &[], || async {
+        false
+    })
+    .await;
+    assert!(
+        matches!(retried, Ok("present")),
+        "{:?}",
+        retried.err().map(|e| e.text())
+    );
+    assert_eq!(sh(&tree, &["rev-parse", "HEAD"]), head);
+    let kept = kept_beside(&tree);
+    assert_eq!(
+        kept.len(),
+        1,
+        "the checkout itself is never moved: {kept:?}"
+    );
+    assert_eq!(
+        text_of(&again["restore_source"]),
+        format!("Kept earlier files in .left-behind/{}", kept[0])
+    );
+}
+
+#[tokio::test]
+async fn a_restore_that_failed_after_the_move_names_the_kept_folder_when_a_later_try_succeeds() {
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    let (workspace, tree, head, action_row) =
+        leftover_folder(&tmp, &env, &[("run.log", "kept\n")]).await;
+    // The branch is checked out elsewhere, so `git worktree add` fails after the folder was moved.
+    let base = workspace
+        .join("repos")
+        .join(crate::repositories::base_folder("org/product"));
+    let elsewhere = tmp.0.join("elsewhere");
+    sh(
+        &base,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            elsewhere.to_str().unwrap(),
+            "tico/feature",
+        ],
+    );
+    let mut first = action_row.clone();
+    let failed = worktrees::act(&workspace, &mut first, "restore", &env, &[], || async {
+        false
+    })
+    .await;
+    assert!(failed.is_err());
+    let kept = kept_beside(&tree);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    let moved = tree.parent().unwrap().join(".left-behind").join(&kept[0]);
+    assert_eq!(
+        std::fs::read_to_string(moved.join("run.log")).unwrap(),
+        "kept\n"
+    );
+    sh(&base, &["worktree", "remove", elsewhere.to_str().unwrap()]);
+    let mut again = action_row.clone();
+    let restored = worktrees::act(&workspace, &mut again, "restore", &env, &[], || async {
+        false
+    })
+    .await;
+    assert!(
+        matches!(restored, Ok("present")),
+        "{:?}",
+        restored.err().map(|e| e.text())
+    );
+    assert_eq!(sh(&tree, &["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        text_of(&again["restore_source"]),
+        format!("Kept earlier files in .left-behind/{}", kept[0])
+    );
+}
+
+#[tokio::test]
+async fn finished_task_cleanup_leaves_folders_a_restore_kept_untouched() {
+    let tmp = Tmp::new();
+    let workspace = tmp.0.join("ws");
+    let kept = workspace.join("tasks/abcd1234/.left-behind/product-20261128T201000Z");
+    std::fs::create_dir_all(kept.join("node_modules/a")).unwrap();
+    std::fs::create_dir_all(kept.join(".venv")).unwrap();
+    std::fs::write(kept.join(".venv/pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+    std::fs::write(kept.join("run.log"), "kept\n").unwrap();
+    let elsewhere = workspace.join("tasks/abcd1234/node_modules");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+
+    worktrees::clear_task_scratch(&workspace, "tasks/abcd1234/product", &turn_env(&tmp.0, &[]))
+        .await;
+
+    assert!(
+        !elsewhere.exists(),
+        "the rest of the task folder is still cleared"
+    );
+    assert!(kept.join("node_modules/a").is_dir() && kept.join(".venv/pyvenv.cfg").is_file());
+    assert_eq!(
+        std::fs::read_to_string(kept.join("run.log")).unwrap(),
+        "kept\n"
+    );
+}
+
 /// A task's worktree as a `git worktree add` stopped mid-checkout leaves it (the runner's git timeout kills the whole
 /// process group): still locked "initializing", no index but its lock, some files not written yet and the one being
 /// written cut short.
