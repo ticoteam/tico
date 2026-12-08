@@ -13,6 +13,8 @@ import { Face, press, when } from './parts';
 import { docQuery, docVersionQuery, docVersionsQuery, externalDocAtQuery, externalDocQuery, type Doc } from './queries';
 import type { DocSearch } from './search';
 import './library.css';
+import { useKeyboardHold } from '@/kit/KeyboardHold';
+import { readPref, removePref, writePref } from '@/prefs';
 
 /* One doc (files.js docPage): its text at the reading measure, an outline beside it, the version in the head. There is
    no edit mode: the title renames in place, and pressing the text types in it; leaving it saves. `/library/new` is a
@@ -26,10 +28,11 @@ export function DocPage({ doc, search }: { doc: string; search: DocSearch }) {
 }
 
 /** Save a change against the version it started from, so a doc changed meanwhile is refused. */
-async function keep(from: Doc, change: { title?: string; body?: string }): Promise<Doc | null> {
+async function keep(from: Doc, change: { title?: string; body?: string }, refused?: string): Promise<Doc | null> {
   const r = await run('docs.save', { doc: from.id, version: from.version, ...change }, { via: 'click' });
   if (!r.ok) {
-    toast(/stale|conflict|version/.test(r.error ?? '') ? { text: 'Someone changed it meanwhile. Copy your text and open it again.', kind: 'failed' } : refusal(r, 'Not saved'));
+    if (refused) toast({ text: refused, kind: 'failed' });
+    else toast(/stale|conflict|version/.test(r.error ?? '') ? { text: 'Someone changed it meanwhile. Copy your text and open it again.', kind: 'failed' } : refusal(r, 'Not saved'));
     return null;
   }
   const saved = (r.out as { doc?: Doc } | undefined)?.doc;
@@ -134,26 +137,66 @@ function OneDoc({ id, search }: { id: string; search: DocSearch }) {
 
 /** The text as it reads; pressed (or reached by Tab), the same place takes typing, and leaving it saves. A refused
     save keeps what was typed. A link in the text still opens. */
+/** Text held by the iPhone keyboard's drag whose save on leaving is not answered yet, and the version it was typed on. */
+type HeldDraft = { text: string; version: number };
+
 function TypeHere({ doc }: { doc: Doc }) {
+  // Text the iPhone keyboard's drag held is saved only once the doc is gone from the screen, so until that save is
+  // answered it is kept on this device too, with the version it was typed on. Refused, it comes back here the next
+  // time this person opens the doc: straight into the editor while the doc is still that version, and otherwise
+  // beside the newer text, which no blur may overwrite; the person uses it or drops it.
+  const who = useQuery(meQuery).data?.id ?? '';
+  const heldKey = `doc-draft.v2:${who}:${doc.id}`;
+  const [held, setHeld] = useState(() => readPref<HeldDraft | null>(heldKey, null));
+  const stale = held != null && held.text !== doc.body && held.version !== doc.version ? held : null;
   // The doc as typing began: a save shows at once and a refusal puts it back, but the version sent stays this one.
-  const [typing, setTyping] = useState<{ from: Doc; text: string } | null>(null);
-  const textRef = useRef('');
+  const [typing, setTyping] = useState<{ from: Doc; text: string; back?: true } | null>(() =>
+    held != null && held.text !== doc.body && held.version === doc.version ? { from: doc, text: held.text, back: true } : null,
+  );
+  const textRef = useRef(typing?.text ?? '');
   const focusedRef = useRef(false);
-  if (!typing)
-    return (
-      <div
-        className="doc-type"
-        tabIndex={0}
-        aria-label="Text"
-        onFocus={(e) => {
-          if (e.target !== e.currentTarget) return;
-          focusedRef.current = true;
-          textRef.current = doc.body;
-          setTyping({ from: doc, text: doc.body });
+  // text the iPhone keyboard's drag left unsaved stays on screen, and is saved when the doc is left
+  const { hold, release } = useKeyboardHold();
+  const drop = () => {
+    removePref(heldKey);
+    setHeld(null);
+  };
+  const kept = stale && !typing && (
+    <div className="doc-held" role="status">
+      <span>Your text from before was not saved: this doc changed meanwhile.</span>
+      <Button
+        variant="quiet"
+        onClick={() => {
+          textRef.current = stale.text;
+          setTyping({ from: doc, text: stale.text, back: true });
+          setHeld(null);
         }}
       >
-        <Markdown text={unTitled(doc.body, doc.title)} />
-      </div>
+        Use mine
+      </Button>
+      <Button variant="quiet" onClick={drop}>
+        Drop it
+      </Button>
+    </div>
+  );
+  if (!typing)
+    return (
+      <>
+        {kept}
+        <div
+          className="doc-type"
+          tabIndex={0}
+          aria-label="Text"
+          onFocus={(e) => {
+            if (e.target !== e.currentTarget) return;
+            focusedRef.current = true;
+            textRef.current = doc.body;
+            setTyping({ from: doc, text: doc.body });
+          }}
+        >
+          <Markdown text={unTitled(doc.body, doc.title)} />
+        </div>
+      </>
     );
   const done = async () => {
     const savedText = typing.text;
@@ -164,6 +207,7 @@ function TypeHere({ doc }: { doc: Doc }) {
     }
     const next = await keep(savedFrom, { body: savedText });
     if (!next) return;
+    if (typing.back) removePref(heldKey);
     if (!focusedRef.current && textRef.current === savedText) {
       setTyping(null);
     } else {
@@ -177,6 +221,7 @@ function TypeHere({ doc }: { doc: Doc }) {
       value={typing.text}
       onFocus={() => {
         focusedRef.current = true;
+        release();
       }}
       onChange={(e) => {
         const v = e.target.value;
@@ -185,9 +230,18 @@ function TypeHere({ doc }: { doc: Doc }) {
       }}
       onBlur={() => {
         focusedRef.current = false;
-        void done();
+        const from = typing.from;
+        const later = () => {
+          const text = textRef.current;
+          if (text === from.body) return removePref(heldKey);
+          writePref<HeldDraft>(heldKey, { text, version: from.version });
+          void keep(from, { body: text }, 'Not saved. Your text is kept: open the doc again to finish it.').then((saved) => {
+            if (saved && readPref<HeldDraft | null>(heldKey, null)?.text === text) removePref(heldKey);
+          });
+        };
+        if (!hold(later)) void done();
       }}
-      autoFocus
+      autoFocus={!typing.back}
       spellCheck
     />
   );

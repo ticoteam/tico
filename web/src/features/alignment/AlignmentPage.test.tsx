@@ -1,9 +1,10 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from '@tanstack/react-router';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient, type Actor } from '@/data';
 import { goalsTreeQuery } from '@/features/company/exports';
+import { closeKeyboard } from '@/lib/keyboard';
 import { AlignmentPage } from './AlignmentPage';
 import { takesGoal } from './parts';
 import { alignmentSearch } from './routing';
@@ -226,6 +227,53 @@ describe('Alignment', () => {
     fireEvent.click(within(row('Bo')).getByRole('button', { name: 'More for Answer every lead in a day' }));
     await screen.findByRole('menuitem', { name: 'Mark done' });
     expect(screen.queryByRole('menuitem', { name: 'Move to' })).toBeNull();
+  });
+
+  it('closing the iPhone keyboard with a drag saves nothing and keeps the draft, new goal or edited title', async () => {
+    await show();
+    const dev = await waitFor(() => row('Dev'));
+    fireEvent.click(within(dev).getByRole('button', { name: '+ Add goal' }));
+    const box = within(dev).getByRole<HTMLInputElement>('textbox', { name: 'New goal' });
+    fireEvent.change(box, { target: { value: 'Fix the oven' } });
+    act(() => closeKeyboard());
+    expect(document.activeElement).not.toBe(box);
+    expect(within(row('Dev')).getByRole<HTMLInputElement>('textbox', { name: 'New goal' }).value).toBe('Fix the oven');
+    const bo = row('Bo');
+    fireEvent.click(within(bo).getByRole('button', { name: 'Close the books by the 5th' }));
+    const title = within(bo).getByRole<HTMLInputElement>('textbox', { name: 'Goal' });
+    fireEvent.change(title, { target: { value: 'Close the books by the 3rd' } });
+    act(() => closeKeyboard());
+    expect(within(row('Bo')).getByRole<HTMLInputElement>('textbox', { name: 'Goal' }).value).toBe('Close the books by the 3rd');
+    // the field's own save still works, and it is the only write: neither drag saved the new goal or the title
+    const again = within(row('Bo')).getByRole<HTMLInputElement>('textbox', { name: 'Goal' });
+    act(() => again.focus());
+    fireEvent.keyDown(again, { key: 'Enter' });
+    await waitFor(() => expect(posts).toEqual([{ path: '/goals/g2', body: { title: 'Close the books by the 3rd' } }]));
+  });
+
+  it('a new goal the iPhone keyboard’s drag left unsaved is saved when the page is left, not lost', async () => {
+    await show();
+    const dev = await waitFor(() => row('Dev'));
+    fireEvent.click(within(dev).getByRole('button', { name: '+ Add goal' }));
+    fireEvent.change(within(dev).getByRole('textbox', { name: 'New goal' }), { target: { value: 'Fix the oven' } });
+    act(() => closeKeyboard());
+    expect(posts).toEqual([]);
+    cleanup();
+    await waitFor(() => expect(posts).toContainEqual({ path: '/goals', body: expect.objectContaining({ title: 'Fix the oven', owner: 'human:dev' }) }));
+  });
+
+  it('a goal the iPhone keyboard’s drag left unsaved is saved when a filter hides its row, as leaving the field does', async () => {
+    const router = await show();
+    const dev = await waitFor(() => row('Dev'));
+    fireEvent.click(within(dev).getByRole('button', { name: '+ Add goal' }));
+    fireEvent.change(within(dev).getByRole('textbox', { name: 'New goal' }), { target: { value: 'Fix the oven' } });
+    act(() => closeKeyboard());
+    expect(posts).toEqual([]);
+    // Yellow & red leaves Dev (no goal in trouble) off the chart: the held goal is saved once, not dropped
+    fireEvent.click(screen.getByRole('button', { name: /Yellow & red/ }));
+    await waitFor(() => expect(router.state.location.search).toMatchObject({ status: 'at_risk' }));
+    expect(named()).not.toContain('Dev');
+    await waitFor(() => expect(posts).toEqual([{ path: '/goals', body: expect.objectContaining({ title: 'Fix the oven', owner: 'human:dev' }) }]));
   });
 
   it('hands the focus back to the title after Enter or Escape', async () => {

@@ -54,3 +54,26 @@ export function stuckToBottom(el: Element | null): HTMLElement[] {
     (s) => s.scrollHeight - s.scrollTop - s.clientHeight < AT_BOTTOM,
   );
 }
+
+let closing = false;
+
+/** True while the iPhone app closes the keyboard (closeKeyboard): a field that saves when it loses focus checks this
+    and keeps its draft, unsaved, instead. Everything else a blur does (the phone bar, the composer's offline notice)
+    runs as for any blur. */
+export function closingKeyboard(): boolean {
+  return closing;
+}
+
+/** The iPhone app has no Done bar over the keyboard (ios/TicoCore KeyboardBar): a drag down the page calls this to close
+    the keyboard. The field loses focus as usual, but a field that saves on blur does not save (closingKeyboard); its
+    own Enter or Save still saves. */
+export function closeKeyboard(): void {
+  const field = document.activeElement;
+  if (!(field instanceof HTMLElement) || field === document.body) return;
+  closing = true;
+  try {
+    field.blur();
+  } finally {
+    closing = false;
+  }
+}

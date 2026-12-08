@@ -33,6 +33,7 @@ import {
   type MeetingItem,
   type MeetingMore,
 } from './queries';
+import { useKeyboardHold } from '@/kit/KeyboardHold';
 
 /* ---------------------------------------------------------------- an event */
 
@@ -662,6 +663,7 @@ function Item({ meeting, it, task, canPush, canEdit }: { meeting: string; it: Me
   const made = task && it.status === 'pushed' ? taskOf(it) : null;
   const tmp = it.id.startsWith('tmp:');
   const [editing, setEditing] = useState(false);
+  const { hold, release } = useKeyboardHold();
   const done = (text: string | null) => {
     setEditing(false);
     const t = text?.trim();
@@ -676,7 +678,11 @@ function Item({ meeting, it, task, canPush, canEdit }: { meeting: string; it: Me
           aria-label="Change it"
           defaultValue={it.text}
           autoFocus
-          onBlur={(e) => done(e.currentTarget.value)}
+          onFocus={release}
+          onBlur={(e) => {
+            const v = e.currentTarget.value;
+            if (!hold(() => done(v))) done(v);
+          }}
           onKeyDown={(e) => {
             if (e.key === 'Enter') done(e.currentTarget.value);
             if (e.key === 'Escape') {

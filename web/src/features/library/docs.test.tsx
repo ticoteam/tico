@@ -9,6 +9,7 @@ import type { DocSource } from '@/api/schema';
 import { bind } from '@/actions/bind';
 import { queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
+import { closeKeyboard } from '@/lib/keyboard';
 import { PagePending } from '@/pagekinds';
 // eslint-disable-next-line no-restricted-imports -- the router's error component, as the app wires it
 import { PageFault } from '@/shell/PageFault';
@@ -217,6 +218,110 @@ describe('a doc', () => {
     expect(writes(sent)[0]).toMatchObject({ url: '/api/v2/docs/d1', method: 'PATCH', body: { version: 3, body: 'Grow fast.' } });
     expect(await screen.findByText('Grow fast.')).toBeTruthy();
     expect(screen.queryByRole('textbox', { name: 'Text' })).toBeNull();
+  });
+
+  it('the iPhone keyboard closed by a drag saves nothing yet; leaving the doc then saves what was typed', async () => {
+    const sent = serve((url) => (url === '/api/v2/docs/d1' ? { doc: full({ body: 'Grow fast.', version: 4 }) } : { docs: [], next_cursor: null, versions: [] }));
+    queryClient.setQueryData(docQuery('d1').queryKey, full());
+    queryClient.setQueryData(docVersionsQuery('d1').queryKey, []);
+    const router = at('/library/d1', <DocPage doc="d1" search={{}} />);
+    fireEvent.focus(await screen.findByLabelText('Text'));
+    const text = await screen.findByRole('textbox', { name: 'Text' });
+    fireEvent.change(text, { target: { value: 'Grow fast.' } });
+    act(() => text.focus());
+    act(() => closeKeyboard());
+    expect(document.activeElement).not.toBe(text);
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Text' }).value).toBe('Grow fast.');
+    expect(writes(sent)).toEqual([]);
+    await act(() => router.navigate({ to: '/library' }));
+    await waitFor(() => expect(writes(sent)).toHaveLength(1));
+    expect(writes(sent)[0]).toMatchObject({ url: '/api/v2/docs/d1', method: 'PATCH', body: { version: 3, body: 'Grow fast.' } });
+    // saved, the device keeps no copy: opening the doc again reads it, not an editor of the old draft
+    await waitFor(() => expect(localStorage.length).toBe(0));
+    act(() => router.history.push('/library/d1'));
+    expect(await screen.findByLabelText('Text')).not.toBeInstanceOf(HTMLTextAreaElement);
+  });
+
+  it('a held draft whose save is refused after the doc is left comes back when the doc is opened again', async () => {
+    const sent = serve((url, method) =>
+      method === 'PATCH' ? Response.json({ error: { code: 'doc_version_conflict', detail: 'Changed meanwhile' } }, { status: 409 }) : url === '/api/v2/docs/d1' ? { doc: full() } : { docs: [], next_cursor: null, versions: [] },
+    );
+    queryClient.setQueryData(docQuery('d1').queryKey, full());
+    queryClient.setQueryData(docVersionsQuery('d1').queryKey, []);
+    const router = at('/library/d1', <DocPage doc="d1" search={{}} />);
+    fireEvent.focus(await screen.findByLabelText('Text'));
+    const text = await screen.findByRole('textbox', { name: 'Text' });
+    fireEvent.change(text, { target: { value: 'Grow fast.' } });
+    act(() => text.focus());
+    act(() => closeKeyboard());
+    await act(() => router.navigate({ to: '/library' }));
+    await waitFor(() => expect(writes(sent)).toHaveLength(1));
+    expect(await screen.findByText(/your text is kept/i)).toBeTruthy();
+    act(() => router.history.push('/library/d1'));
+    expect((await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Text' })).value).toBe('Grow fast.');
+  });
+
+  it('a held draft refused because someone saved meanwhile never overwrites their text; it waits to be used or dropped', async () => {
+    const sent = serve((url, method) =>
+      method === 'PATCH'
+        ? Response.json({ error: { code: 'doc_version_conflict', detail: 'Changed meanwhile' } }, { status: 409 })
+        : url === '/api/v2/docs/d1'
+          ? { doc: full({ body: 'Their newer text.', version: 4 }) }
+          : { docs: [], next_cursor: null, versions: [] },
+    );
+    queryClient.setQueryData(docQuery('d1').queryKey, full());
+    queryClient.setQueryData(docVersionsQuery('d1').queryKey, []);
+    const router = at('/library/d1', <DocPage doc="d1" search={{}} />);
+    fireEvent.focus(await screen.findByLabelText('Text'));
+    const text = await screen.findByRole('textbox', { name: 'Text' });
+    fireEvent.change(text, { target: { value: 'Grow fast.' } });
+    act(() => text.focus());
+    act(() => closeKeyboard());
+    await act(() => router.navigate({ to: '/library' }));
+    await waitFor(() => expect(writes(sent)).toHaveLength(1));
+    queryClient.setQueryData(docQuery('d1').queryKey, full({ body: 'Their newer text.', version: 4 }));
+    act(() => router.history.push('/library/d1'));
+    // the newer text is what shows, and pressing into it and leaving writes nothing
+    const shown = await screen.findByLabelText('Text');
+    expect(shown.textContent).toContain('Their newer text.');
+    fireEvent.focus(shown);
+    fireEvent.blur(await screen.findByRole('textbox', { name: 'Text' }));
+    expect(writes(sent)).toHaveLength(1);
+    // the held text is still there, for the person to take on purpose
+    fireEvent.click(await screen.findByRole('button', { name: 'Use mine' }));
+    expect((await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Text' })).value).toBe('Grow fast.');
+    expect(writes(sent)).toHaveLength(1);
+  });
+
+  it('a held draft left while an earlier save is in flight is saved on top of that save, not against the old version', async () => {
+    const first = holdResponse();
+    const patches: unknown[] = [];
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body));
+        patches.push(body);
+        if (patches.length === 1) return first.response;
+        return Response.json({ doc: full({ body: body.body, version: 5 }) });
+      }
+      if (String(url) === '/api/v2/docs/d1') return Response.json({ doc: full({ body: 'First draft', version: 4 }) });
+      return Response.json({ docs: [], next_cursor: null, versions: [] });
+    });
+    queryClient.setQueryData(docQuery('d1').queryKey, full());
+    queryClient.setQueryData(docVersionsQuery('d1').queryKey, []);
+    const router = at('/library/d1', <DocPage doc="d1" search={{}} />);
+    fireEvent.focus(await screen.findByLabelText('Text'));
+    const text = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Text' });
+    fireEvent.change(text, { target: { value: 'First draft' } });
+    fireEvent.blur(text);
+    await waitFor(() => expect(patches).toHaveLength(1));
+    act(() => text.focus());
+    fireEvent.change(text, { target: { value: 'Second draft' } });
+    act(() => closeKeyboard());
+    await act(() => router.navigate({ to: '/library' }));
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Text' })).toBeNull());
+    first.send(Response.json({ doc: full({ body: 'First draft', version: 4 }) }));
+    await waitFor(() => expect(patches).toHaveLength(2));
+    expect(patches[1]).toEqual({ version: 4, body: 'Second draft' });
   });
 
   it('keeps editing and updates base version when the user refocuses and types while a blur save is in flight', async () => {

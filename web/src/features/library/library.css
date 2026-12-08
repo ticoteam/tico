@@ -67,6 +67,7 @@
 .lib .pk-doc-side:has(.outline){border-left:0}
 /* typed in place: the text stays where it reads, in its own type; no box, no edit mode */
 .lib .doc-type{cursor:text;outline:none}
+.lib .doc-held{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1) var(--s-2);margin:0 0 var(--s-3);padding:var(--s-2) var(--s-3);border-radius:var(--r-card);background:var(--desk);color:var(--ink-2);font-size:var(--t-sm)}
 .lib .doc-text{display:block;width:100%;min-height:60vh;padding:0;border:0;background:none;color:var(--ink-2);font-size:var(--t-base);line-height:var(--lh-read);resize:none;outline:none}
 
 /* ---------- files: drop anywhere on the page; a file large with its facts beside it ---------- */
