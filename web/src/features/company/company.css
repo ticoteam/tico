@@ -1,45 +1,67 @@
 /* Company, Strategy, Products and Risk: the mock's rules (pages/3-company/company.css, pages/10-records/records.css)
    on the token scale. Page rules sit under `.co`; a panel is drawn in the shell's place, so its rules sit under `.pnl`. */
 
-/* ---------- the head: no title (the trail names the page), the figures on one quiet line in its place ---------- */
+/* ---------- the head: no title (the trail names the page), the figures in a ruled strip in its place ---------- */
 .co-floor>.pk-head>.pk-title{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-.co-figs{flex:0 1 auto;min-width:0;display:flex;align-items:baseline;gap:calc(var(--s-8) + var(--s-1));overflow:hidden;white-space:nowrap}
-.co-fig{display:inline-flex;align-items:baseline;gap:var(--s-2);font-size:var(--t-base);color:var(--muted)}
-.co-fig-v{font-family:var(--font-display);font-size:var(--t-fig);font-weight:var(--w-title);line-height:var(--lh-display);font-feature-settings:"ss09";font-variant-numeric:tabular-nums;color:var(--ink)}
+.co.co-floor>.pk-head{height:auto;position:relative;align-items:flex-start;padding:var(--s-4) var(--page-x)}
+.co-floor>.pk-head>.grow{display:none}
+.co-floor>.pk-head>.ib{position:absolute;right:var(--s-3);top:var(--s-3)}
+/* four cells on the pipelines' two columns: a cell's words start where the pipeline under it starts */
+.co-figs{flex:1;min-width:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));white-space:nowrap}
+.co-fig{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:baseline;column-gap:var(--s-2);row-gap:var(--s-0);min-width:0;padding:0 calc((var(--s-12) + var(--s-2)) / 2);border-left:1px solid var(--line);font-size:var(--t-sm);color:var(--muted);transition:color var(--dur-fast) var(--ease)}
+.co-fig:first-child{padding-left:0;border-left:0}
+.co-fig-l{grid-column:1/-1}
+.co-fig-v{display:inline-flex;align-items:center;gap:var(--s-1h);font-family:var(--font-display);font-size:var(--t-lg);font-weight:var(--w-title);line-height:var(--lh-display);font-feature-settings:"ss09";letter-spacing:var(--track-fig);font-variant-numeric:tabular-nums;color:var(--ink)}
 .co-fig-v.is-zero{color:var(--faint)}
-.co-fig-v:hover{text-decoration:underline;text-underline-offset:3px}
-.co-fig-sub{font-size:var(--t-sm);color:var(--faint-text)}
+.co-fig-sub{min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:var(--t-xs);color:var(--faint-text)}
+.co-fig:hover{color:var(--ink)}
+.co-fig:hover .co-fig-v{text-decoration:underline;text-decoration-thickness:1.5px;text-underline-offset:4px}
+.co-fig:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
 
-/* ---------- the Floor: every live pipeline, two to a row; a narrower sheet, one ---------- */
-.co .floor{padding:0 0 var(--s-2h)}
+/* ---------- the Floor: the pipelines with work, two to a row, then the ones with nothing open, drawn short ---------- */
+.co .floor{padding:0 0 var(--s-1)}
 .co .pipes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:calc(var(--s-12) + var(--s-2))}
 @container page (max-width:760px){
   .co .pipes{grid-template-columns:minmax(0,1fr)}
 }
-.co .pipe{min-width:0;padding:var(--s-3h) 0 var(--s-3);border-top:1px solid var(--line)}
-.co .pipe-hd{display:flex;align-items:baseline;gap:var(--s-2);height:20px;line-height:20px}
-.co .pipe-name{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--ink);font-weight:var(--w-strong)}
-.co .rate{flex:none;font-size:var(--t-sm);color:var(--muted);font-variant-numeric:tabular-nums}
-/* the track: piles over the nodes, the line through them (pile 46 + half a node), an arrow at its end */
-.co .line{position:relative;display:flex;min-height:84px}
-.co .line::before{content:"";position:absolute;left:0;right:0;top:51px;height:1px;background:var(--line-strong)}
-.co .line::after{content:"";position:absolute;right:-1px;top:47.5px;width:7px;height:7px;border-top:1px solid var(--faint);border-right:1px solid var(--faint);transform:rotate(45deg)}
+.co .pipe{min-width:0;padding:var(--s-3h) 0 var(--s-2h);border-top:1px solid var(--line)}
+.co .pipe-hd{display:flex;align-items:center;gap:var(--s-2);height:24px;line-height:var(--lh-tight)}
+.co .pipe-name{flex:0 1 auto;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--ink);font-size:var(--t-sec);font-weight:var(--w-title)}
+.co a.pipe-name:hover{text-decoration:underline;text-underline-offset:3px}
+.co .pipe-n{flex:none;font-size:var(--t-sm);color:var(--muted);font-variant-numeric:tabular-nums}
+.co .pipe-hd .grow{flex:1}
+.co .pipe-wait{flex:none;display:inline-flex;align-items:center;gap:var(--s-1h);height:20px;padding:0 var(--s-2);border-radius:var(--r-chip);box-shadow:inset 0 0 0 1px var(--line-strong);font-size:var(--t-xs);font-weight:var(--w-strong);color:var(--ink);font-variant-numeric:tabular-nums;white-space:nowrap;transition:background var(--dur-fast) var(--ease)}
+.co .pipe-wait:hover{background:var(--hover)}
+.co .rate{flex:none;display:inline-flex;align-items:center;height:20px;padding:0 var(--s-2);border-radius:var(--r-pill);background:var(--well);font-size:var(--t-xs);color:var(--ink-2);font-variant-numeric:tabular-nums}
+/* the track: piles over the nodes, the line through them (the pile and half a node), an arrow at its end */
+.co .line{--pile-h:60px;position:relative;display:flex;min-height:calc(var(--pile-h) + 32px);margin-top:var(--s-1)}
+.co .line::before{content:"";position:absolute;left:0;right:0;top:calc(var(--pile-h) + 5px);height:1px;background:var(--line-strong)}
+.co .line::after{content:"";position:absolute;right:-1px;top:calc(var(--pile-h) + 1.5px);width:7px;height:7px;border-top:1px solid var(--faint);border-right:1px solid var(--faint);transform:rotate(45deg)}
 .co .st{flex:1 1 0;min-width:0;position:relative;display:flex;flex-direction:column;align-items:center}
-.co .pile{height:46px;display:flex;flex-direction:column-reverse;align-items:center;gap:var(--s-0);padding-bottom:var(--s-1);flex:none}
-.co .pile i{width:15px;height:3px;flex:none;border-radius:var(--r-pill);background:var(--stack);transition:background var(--dur-fast) var(--ease)}
+.co .pile{height:var(--pile-h);display:flex;flex-direction:column-reverse;align-items:center;gap:var(--s-0);padding-bottom:var(--s-1);flex:none}
+.co .pile i{width:22px;height:4px;flex:none;border-radius:var(--r-pill);background:var(--stack-top);transition:background var(--dur-fast) var(--ease)}
 .co .pile.is-capped i:nth-last-of-type(1){opacity:.3}
 .co .pile.is-capped i:nth-last-of-type(2){opacity:.6}
-.co .pile-n{font-size:var(--t-micro);line-height:12px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
-.co .node{width:10px;height:10px;flex:none;position:relative;border-radius:50%;background:var(--surface);box-shadow:inset 0 0 0 1.5px var(--faint)}
-.co .st-name{max-width:100%;margin-top:var(--s-1h);font-size:var(--t-sm);line-height:16px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:color var(--dur-fast) var(--ease)}
-.co .st.is-zero .node{box-shadow:inset 0 0 0 1.5px var(--line-strong)}
+.co .pile-n{margin-bottom:var(--s-0);font-size:var(--t-xs);font-weight:var(--w-strong);line-height:14px;color:var(--ink);font-variant-numeric:tabular-nums;white-space:nowrap}
+/* a node is filled where work sits and a ring where none does */
+.co .node{width:10px;height:10px;flex:none;position:relative;border-radius:50%;background:var(--ink-2)}
+.co .st-name{max-width:100%;margin-top:var(--s-1h);font-size:var(--t-sm);line-height:16px;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:color var(--dur-fast) var(--ease)}
+.co .st.is-zero .node{background:var(--surface);box-shadow:inset 0 0 0 1.5px var(--line-strong)}
 .co .st.is-zero .st-name{color:var(--faint-text)}
-/* what waits on you: the node in amber, and beside the pile how many of its tasks wait on you (never the whole pile) */
+/* what waits on you: the node in amber, and beside the pile how many of its tasks wait on you (never the whole pile);
+   the Dot carries the amber and the number is ink, which amber text on a light sheet cannot be read as */
 .co .st.needs .node{background:var(--st-ask);box-shadow:0 0 0 3px color-mix(in srgb,var(--st-ask) 20%,transparent)}
-.co .st-wait{position:absolute;top:27px;left:calc(50% + 16px);display:flex;align-items:center;gap:var(--s-1);font-size:var(--t-micro);font-weight:var(--w-strong);line-height:12px;color:var(--st-ask);font-variant-numeric:tabular-nums}
-.co .st:hover .pile i,.co .st.is-open .pile i{background:var(--stack-top)}
+.co .st-wait{position:absolute;top:calc(var(--pile-h) - 20px);left:calc(50% + 18px);display:flex;align-items:center;gap:var(--s-1);font-size:var(--t-xs);font-weight:var(--w-strong);line-height:14px;color:var(--ink);font-variant-numeric:tabular-nums}
+.co .st:hover .pile i,.co .st.is-open .pile i{background:var(--ink-2)}
 .co .st:hover .st-name,.co .st.is-open .st-name{color:var(--ink)}
-.co .st:not(.needs):is(:hover,.is-open) .node{box-shadow:inset 0 0 0 1.5px var(--ink-2)}
+.co .st:not(.is-zero,.needs):is(:hover,.is-open) .node{background:var(--ink)}
+.co .st.is-zero:is(:hover,.is-open) .node{box-shadow:inset 0 0 0 1.5px var(--ink-2)}
+/* nothing open: no pile, a quieter name, a short track */
+.co .pipe.is-idle{padding:var(--s-3) 0 var(--s-2h)}
+.co .pipe.is-idle .pipe-hd{height:20px}
+.co .pipe.is-idle .pipe-name{font-size:var(--t-base);font-weight:var(--w-strong);color:var(--ink-2)}
+.co .pipe.is-idle .line{--pile-h:6px;margin-top:0}
+.co .pipe.is-idle .pile{visibility:hidden}
 .co .widget b a{color:inherit}
 
 /* ---------- a phone: each pipeline on one line, a bubble a stage, no stage names ---------- */
@@ -278,10 +300,11 @@
 
 /* ---------- a narrower sheet: a chat or a panel open beside it ---------- */
 :where(html[data-layout="cards"]){
-  /* the figures on the head's one line, a size smaller */
-  .co-figs{gap:calc(var(--s-4) + var(--s-0))}
-  .co-fig{gap:var(--s-1h);font-size:var(--t-sm)}
-  .co-fig-v{font-size:var(--t-md)}
+  /* the figures in a 2x2 ruled strip on a phone */
+  .co.co-floor>.pk-head{padding:var(--s-3) var(--page-x)}
+  .co-figs{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:var(--s-3)}
+  .co-fig:nth-child(odd){padding-left:0;border-left:0}
+  .co-fig-v{font-size:var(--t-fig)}
   .co .rk-r,.co .rk-r.is-live{grid-template-columns:12px minmax(0,1fr) auto}
   .co .rk-what,.co .rk-fig,.co .rk-rules,.co .rk-stage,.co .rk-forum,.co .rk-basis,.co .rk-amt,.co .rk-proof{display:none}
   .co .rk-m,.co .rk-m.is-one{grid-template-columns:12px minmax(0,1fr) auto var(--av-sm) 34px}
