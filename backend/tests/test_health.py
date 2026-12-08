@@ -34,7 +34,9 @@ def test_all_good(environment, monkeypatch):
     api = environment()
     runner = enrolled(api)
     heartbeat(api, runner, seconds_ago=5, runtimes=SIGNED_IN)
-    with_backup(monkeypatch, {"mode": "remote", "last_replicated_at": H.now(), "target_kind": "s3"})
+    with_backup(
+        monkeypatch, {"mode": "remote", "checked_at": H.now(), "last_replicated_at": H.now(), "target_kind": "s3"}
+    )
     health.record_never_stuck(api.app.state.store)  # the hourly reading
     body, checks = health_of(api)
     assert {k: v["status"] for k, v in checks.items() if k != "signin"} == {
@@ -158,7 +160,7 @@ def test_backups_are_judged_by_how_long_they_have_been_behind_and_how_many_files
     from types import SimpleNamespace
 
     remote = SimpleNamespace(loopback=False)
-    base = {"mode": "remote", "target_kind": "s3", "last_replicated_at": H.now()}
+    base = {"mode": "remote", "checked_at": H.now(), "target_kind": "s3", "last_replicated_at": H.now()}
 
     def check(**extra):
         return health._backups({"backup": {**base, **extra}}, remote)
@@ -397,7 +399,7 @@ def test_a_local_credential_key_that_is_not_backed_up_is_a_warning_or_a_note():
 
     from backend import health
 
-    remote = {"mode": "remote", "last_replicated_at": H.now(), "target_kind": "s3"}
+    remote = {"mode": "remote", "checked_at": H.now(), "last_replicated_at": H.now(), "target_kind": "s3"}
     server, local = SimpleNamespace(loopback=False), SimpleNamespace(loopback=True)
     check = lambda backup, where=server: health._backups({"backup": backup}, where)
     # No local key (a KMS install, or no credential saved yet): as before.

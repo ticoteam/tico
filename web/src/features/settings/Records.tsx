@@ -197,7 +197,15 @@ export function Billing() {
   );
 }
 
-const SAY: Record<string, string> = { ok: 'Fine', info: 'Note', warn: 'Look', bad: 'Broken', resting: 'Paused', rest: 'Paused' };
+const SAY: Record<string, string> = {
+  ok: 'Fine',
+  info: 'Note',
+  warn: 'Look',
+  bad: 'Broken',
+  unknown: "Can't tell",
+  resting: 'Paused',
+  rest: 'Paused',
+};
 
 /** A link where the new app has the page, else the fix's words. */
 function Fix({ f }: { f: HealthFix }) {

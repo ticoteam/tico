@@ -80,6 +80,10 @@ _meetings: Any = meetings
 
 
 class Slack:
+    @property
+    def silent_seconds(self) -> int:
+        return int(_slack_app.SILENT_SECONDS)
+
     def status(self, c: Any) -> dict[str, Any]:
         return _slack_app.status(c)
 

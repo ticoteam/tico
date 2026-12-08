@@ -106,6 +106,19 @@ def _backups(config: Any, settings: Any):
     # The loop writes checked_at every round, even when the listing fails; an old one means it has stopped or cannot reach
     # the backup location, so nothing it last reported (copies, lag) can be trusted.
     checked = HE._age_status(backup.get("checked_at"))
+    if not backup.get("checked_at") and backup.get("listing_error"):
+        # No listing has worked yet: the failures in a row are judged by when they began, by the same age rule.
+        failing = backup.get("listing_failing_since") or backup.get("listing_failed_at")
+        checked = HE._age_status(failing)
+        if checked != "ok":
+            return HE._check(
+                "backups",
+                "Backups",
+                checked,
+                f"Could not read the backup location since {HE._clock(failing)} ({backup['listing_error']}); it has "
+                "never been read.",
+                [fix],
+            )
     if checked != "ok":
         return HE._check(
             "backups",
@@ -124,6 +137,35 @@ def _backups(config: Any, settings: Any):
             "bad" if behind == "bad" else "warn",
             f"Backups are stuck: Litestream has {unsent:,} unsent files. Restart the server; if it continues, "
             "see the backup docs.",
+            [fix],
+        )
+    if backup.get("listing_error"):
+        # The last read failed (a first one too, with no check time yet). The age rule above turns it to Look, then
+        # Broken, once it lasts past the warning time. Lag the last good read already saw still counts.
+        if behind != "ok":
+            return HE._check(
+                "backups",
+                "Backups",
+                behind,
+                f"Copies to {target or 'the remote'} have been behind the database since {HE._clock(since)}, and the "
+                f"backup location could not be read at {HE._clock(backup.get('listing_failed_at') or HE.H.now())} "
+                f"({backup['listing_error']}).",
+                [fix],
+            )
+        return HE._check(
+            "backups",
+            "Backups",
+            "unknown",
+            f"Could not read the backup location at {HE._clock(backup.get('listing_failed_at') or HE.H.now())} "
+            f"({backup['listing_error']}). Newest copy known: {HE._clock(last) if last else 'none'}.",
+            [fix],
+        )
+    if mode == "remote" and not backup.get("checked_at"):
+        return HE._check(
+            "backups",
+            "Backups",
+            "unknown",
+            "This server has not read its backup location yet, so whether copies arrive is not known.",
             [fix],
         )
     if mode in ("local-only", "local"):

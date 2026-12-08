@@ -104,7 +104,7 @@ SCHEMAS.update(
             required=["id"],
         ),
         "Health": obj(
-            {"audience": "s", "checks": items(ref("HealthCheck")), "attention": "i", "checked": "s"},
+            {"audience": "s", "checks": items(ref("HealthCheck")), "attention": "i", "unknown": "i", "checked": "s"},
             computers=items(ref("HealthComputer")),
             stalled_runs=items(
                 obj(
@@ -119,7 +119,7 @@ SCHEMAS.update(
                     }
                 )
             ),
-            required=["audience", "checks", "attention", "checked"],
+            required=["audience", "checks", "attention", "unknown", "checked"],
             storage={
                 **ref("Storage"),
                 "description": "Read-only file storage usage and copy progress; Team owners only",

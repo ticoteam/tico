@@ -62,6 +62,9 @@ tag_of = HM.tag_of
 # production checks, which the invariant reader files as `inv:<id>`; refused queued work is the code check's per-bot
 # `queue_refused` task, and slow runner requests are the code check's `runner_route_latency` Tico bug report.
 PAGE_LEFT_OUT = {"invariant", "queue_refused", "runner_route_latency"}
+# A Can't tell row whose failed reads were another row's: bots whose tools could not be read may hold the denies that
+# Harness permissions files, so that finding neither clears nor files again while they cannot be read.
+CANT_TELL_HOLDS = {"harness_unread": ("harness_denies",)}
 FIX_PAGE = (
     "Agent Ops: open the check on Settings > Health for the detail, fix the cause it names, and the check clears on the "
     "next run. A fix only a person can make: one comment on this task that @mentions the person who can make it, with "
@@ -273,6 +276,12 @@ def _page_findings(c, ctx, notes, stuck=frozenset()):
     out = []
     for check in page.get("checks", []):
         base = str(check.get("id", "")).split(":", 1)[0]
+        if check.get("status") == "unknown":
+            # It could not read what it checks: its finding, if one is open, neither files again nor clears. A Can't tell
+            # row that stands for another row's reads (CANT_TELL_HOLDS) holds that row's finding too.
+            for held in (str(check.get("id")), *CANT_TELL_HOLDS.get(base, ())):
+                notes.setdefault("cant_tell", []).append(f"page:{held}")
+            continue
         if check.get("status") not in ("warn", "bad") or base in PAGE_LEFT_OUT:
             continue
         summary = str(check.get("summary", ""))
@@ -411,13 +420,14 @@ def apply(c, ctx, checked, found, notes, fresh=None, record=False, limit=True, r
     # that outage, so the aggregate is not cleared for it. Without the page's read this run, the offline state is left as it is.
     gone_sigs = set()
     unread = set(notes.get("unread", []))
+    cant_tell = set(notes.get("cant_tell", []))  # page checks that could not read: their findings hold as they are
     offline = notes.get("offline")
     silent = set(offline["silent"]) if offline is not None else set()
     named = HM.offline_state(c) if offline is not None else {}
     stuck = set(offline.get("stuck", [])) if offline is not None else set()  # its own finding's: no aggregate names it
     held, held_sigs, kept_offline = {}, set(), {}
     for row in c.execute("SELECT key,signature,pending FROM health_findings WHERE present=1").fetchall():
-        if row["key"] in seen or _unread_key(row["key"], unread):
+        if row["key"] in seen or row["key"] in cant_tell or _unread_key(row["key"], unread):
             continue
         if row["signature"] in fenced:
             if row["key"] in OFFLINE_KEYS and row["key"] in named:
