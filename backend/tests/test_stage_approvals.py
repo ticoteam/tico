@@ -745,3 +745,56 @@ def test_deleting_the_page_that_failed_moves_the_task_on_the_one_that_passed(api
         file_row = c.execute("SELECT * FROM bot_files WHERE id=?", (second["file_id"],)).fetchone()
         file_library.purge_rows(c, "human:ana", file_row)
         assert E.task(c, row["id"])["stage_id"] == "approvals-build"
+
+
+def test_stage_page_approval_accepts_any_custom_document_label(api):
+    """A stage may name any valid 1..40 char document label (not a fixed allowlist), and rejects reserved roles."""
+    from backend import pipeline_settings as PS
+
+    _, row = _flow(api, "Launch plan")
+    _, attempt = turn(api)
+    written = _write(api, row["id"], "<h1>Retargeting ad</h1><p>$50/day.</p>", attempt["token"], "Launch plan")
+    assert written["submitted"]["version"] == 1
+    _verdict(api, row["id"], "met")
+    entry = _entry(api, row["id"])
+    assert entry["approval"]["document"] == "Launch plan"
+    assert _approve(api, row["id"], entry, 1).status_code == 200
+    assert get(api, "tasks/" + row["id"])["task"]["stage_id"] == "approvals-build"
+
+    with api.app.state.store.transaction() as c:
+        record = PS.read(c, "approvals")
+        record["stages"][0]["requirements"][0]["settings"]["document"] = "writer"
+        with pytest.raises(H.Refused, match="not document names"):
+            PS.save(c, ANA, record)
+
+
+def test_unnamed_page_gate_auto_submits_under_whatever_label_the_agent_publishes(api):
+    """When a stage has one unnamed page approval (`document` unset), publishing a page under any label submits it."""
+    stages = (
+        {
+            "name": "Building",
+            "owner": OPS,
+            "requirements": [
+                {"kind": "page", "line": "Go-live", "settings": {"rubric": "Shows the ad."}, "who_oks": "people_only"}
+            ],
+        },
+        {"name": "Running", "owner": OPS},
+    )
+    with api.app.state.store.transaction() as c:
+        X.pipeline(c, "ads", "Ads", stages)
+        row = X.new_task(c, ANA, "Retarget /rentals visitors", "ads", assignee=OPS)
+    _, attempt = turn(api)
+    written = _write(
+        api, row["id"], "<h1>Retarget /rentals</h1><p>Budget $30/day.</p>", attempt["token"], "Retargeting ad"
+    )
+    assert written["submitted"]["version"] == 1
+    _verdict(api, row["id"], "met")
+    entry = _entry(api, row["id"])
+    assert entry["page"]["file_id"] == written["file_id"]
+    ok = api.post(
+        f"/api/v2/tasks/{row['id']}/asks/{entry['requirement_id']}/answer",
+        json={"value": "ok", "page_version": f"{written['file_id']}@1", "visit_id": row["visit"]["id"]},
+        headers=headers("ana-test"),
+    )
+    assert ok.status_code == 200, ok.text
+    assert get(api, "tasks/" + row["id"])["task"]["stage_id"] == "ads-running"

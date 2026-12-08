@@ -1071,9 +1071,8 @@ def ok_kept(conn: "sqlite3.Connection", task: Row, requirement: Row, page: Row) 
 
 
 def document_of(requirement: Row) -> str | None:
-    """The task document a stage's page requirement approves (`settings.document`: one of APPROVED, such as Spec or
-    Invoice), or None for a page attached by hand. A bot writing that document while the task is in the stage submits
-    it (task_pages.submit)."""
+    """The task document a stage's page requirement approves (`settings.document`, any task document name), or None for
+    an unnamed page gate. A bot writing that document while the task is in the stage submits it (task_pages.submit)."""
     settings: Row = requirement.get("settings") or {}
     found = settings.get("document")
     return str(found) if requirement.get("kind") == "page" and isinstance(found, str) and found else None
@@ -1573,7 +1572,7 @@ KINDS: dict[str, Callable[["sqlite3.Connection", Row, Row, "Row | None"], Standi
     "check": _check,
 }
 # The keys a requirement's `settings` may hold, by kind. Anything else is refused at save (pipeline_settings).
-# - page: `document` (the task document a person approves, APPROVED: writing it in the stage submits it), `rubric` (Jev's "what to check"; empty means the requirement's line), `at_head` (the page is for the newest
+# - page: `document` (optional fixed task document name; unset lets an agent publish under any label), `rubric` (Jev's "what to check"; empty means the requirement's line), `at_head` (the page is for the newest
 #   commit of every linked PR: a new commit puts it back to the owner), `with_release` (Jev is also shown the release
 #   of the task's PRs and of the tasks it filed, so "production is older than the release" is judged against what
 #   GitHub says).
@@ -1581,8 +1580,6 @@ KINDS: dict[str, Callable[["sqlite3.Connection", Row, Row, "Row | None"], Standi
 # - related_input: `bar` (Jev's score a bot needs to be asked, 0 to 1), `most` (bots asked at most), `wait_hours` (how
 #   long the stage waits for their comments before it is met anyway). Defaults in backend/related_input.py.
 # - check: `rubric`, the plain-English question the decision model checks the task against (never empty).
-# The documents a stage may name for a person to approve (task_documents: the fixed names a stage approves).
-APPROVED = ("Spec", "QA report", "Release report", "Invoice", "Proposal", "Results", "Checked in production")
 SETTINGS: dict[str, tuple[str, ...]] = {
     "owner_done": (),
     "ok": (),

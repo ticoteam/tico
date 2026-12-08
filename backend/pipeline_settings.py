@@ -136,7 +136,7 @@ def _page(line: str, rubric: str, **settings: bool | str) -> Row:
 
 
 def _approval(document: str, rubric: str) -> Row:
-    """A stage's document a person approves (task_requirements.APPROVED): the bot writing it in the stage submits it,
+    """A stage's document a person approves: the bot writing it in the stage submits it,
     the decision model checks it, then any person approves that version."""
     return {"kind": "page", "line": document, "settings": {"document": document, "rubric": rubric}}
 
@@ -816,8 +816,17 @@ def _check_settings(req: Row, label: str, problems: list[str]) -> None:
             problems.append(f"{name} has no setting {key} (on {label}).")
         elif key in ("at_head", "with_release", "prereleases") and not isinstance(value, bool):
             problems.append(f"{key} on {label} is on or off.")
-        elif key == "document" and value not in R.APPROVED:
-            problems.append(f"The document approved on {label} is one of {', '.join(R.APPROVED)}.")
+        elif key == "document":
+            from . import task_documents as TD
+            from .store import Problem
+
+            if not isinstance(value, str):
+                problems.append(f"The document approved on {label} must be text.")
+            else:
+                try:
+                    req["settings"]["document"] = TD.canonical(value)
+                except Problem as exc:
+                    problems.append(f"{exc} (on {label}).")
         elif key == "rubric" and not isinstance(value, str):
             problems.append(f"What the Decision model checks on {label} must be text.")
         elif key == "release_repo" and (

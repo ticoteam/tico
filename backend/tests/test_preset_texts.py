@@ -618,6 +618,26 @@ def test_a_task_past_fixes_2_when_qa_is_added_keeps_the_persons_ok_for_its_relea
     assert [GR.unsigned(c, E.task(c, t)) for t in tasks] == [None, "QA"]
 
 
+def test_experiments_freeform_page_approval_migration_drops_release_report_and_keeps_edits(c):
+    """Unedited Growth/Success Experiments Building gates drop hardcoded 'Release report'; user-edited stages stay."""
+    mig = importlib.import_module("backend.migrations.20261208204500_experiments_freeform_page_approval")
+    c.execute("UPDATE stages SET purpose=? WHERE id='growth-experiments-building'", (mig.OLD_BUILDING_PURPOSE,))
+    c.execute("UPDATE stages SET purpose=? WHERE id='growth-experiments-running'", (mig.OLD_GROWTH_RUNNING_PURPOSE,))
+    c.execute(
+        "UPDATE requirements SET line='Release report', settings=json_set(settings, '$.document', 'Release report') "
+        "WHERE stage_id='growth-experiments-building' AND kind='page' AND visit_id IS NULL"
+    )
+    c.execute("UPDATE stages SET purpose='Our custom success gate.' WHERE id='success-experiments-building'")
+    mig.up(c)
+    mig.up(c)  # idempotent
+    building = PS.read(c, "growth-experiments")["stages"][1]
+    assert building["purpose"] == mig.NEW_BUILDING_PURPOSE
+    assert building["requirements"][0]["line"] == "Go-live"
+    assert "document" not in building["requirements"][0]["settings"]
+    assert PS.read(c, "growth-experiments")["stages"][2]["purpose"] == mig.NEW_GROWTH_RUNNING_PURPOSE
+    assert PS.read(c, "success-experiments")["stages"][1]["purpose"] == "Our custom success gate."
+
+
 def test_every_changed_preset_line_keeps_its_old_text_and_the_record_is_current():
     """A preset line whose shipped text changed has that text in a migration's PRESET_EARLIER, or a company still on it
     would keep it; and the
