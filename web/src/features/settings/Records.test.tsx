@@ -367,13 +367,14 @@ function cascaded(el: Element, prop: string): string | undefined {
   return best?.value;
 }
 
-describe('Settings › Health on a desktop: a check with a fix keeps its reason readable @s1082', () => {
+describe('Settings › Health: wrapping on desktop and phone @s1082', () => {
   const HEALTH = {
     checked: new Date().toISOString(),
-    attention: 1,
+    attention: 3,
     checks: [
       { id: 'turns', label: 'Turns', status: 'bad', summary: 'Since 09:12, checkout is on Shared cloud machine', fixes: [{ label: 'Open Shared cloud machine', href: '#/bot/alpha/computer' }] },
       { id: 'mail', label: 'Mail', status: 'bad', summary: 'Nothing received today', fixes: [{ label: 'Read how', href: 'https://example.test/mail' }, { label: 'Open Keys', href: '#/tools/keys' }] },
+      { id: 'queue', label: 'Queued work ready', status: 'warn', summary: 'Task waiting for an owner to assign a computer before it can run' },
       { id: 'db', label: 'Database', status: 'ok', summary: 'Answers in 12 ms' },
     ],
   };
@@ -383,8 +384,14 @@ describe('Settings › Health on a desktop: a check with a fix keeps its reason 
     queryClient.setQueryData(healthQuery.queryKey, HEALTH as never);
     show(<SettingsPage section="health" />, '/settings/health');
     const bad = await screen.findByRole('region', { name: 'Needs a look' });
-    return { turns: within(bad).getByTitle('Turns'), mail: within(bad).getByTitle('Mail'), db: within(screen.getByRole('region', { name: 'Fine' })).getByTitle('Database') };
+    return {
+      turns: within(bad).getByTitle('Turns'),
+      mail: within(bad).getByTitle('Mail'),
+      queue: within(bad).getByTitle('Queued work ready'),
+      db: within(screen.getByRole('region', { name: 'Fine' })).getByTitle('Database'),
+    };
   }
+  const title = (row: HTMLElement) => row.querySelector('.row-title')!;
   const sub = (row: HTMLElement) => row.querySelector('.row-sub')!;
   const fixes = (row: HTMLElement) => row.querySelector('.hl-act')!;
   afterEach(() => delete document.documentElement.dataset.layout);
@@ -395,38 +402,52 @@ describe('Settings › Health on a desktop: a check with a fix keeps its reason 
     expect(cascaded(turns, 'grid-template-areas')).toBe('"name word" "sub sub" "fixes fixes"');
     expect(cascaded(turns, '--g')).toBe('minmax(0,1fr) auto');
     expect(cascaded(turns, 'height')).toBe('auto');
+    expect(cascaded(title(turns), 'white-space')).toBe('normal');
     expect(cascaded(sub(turns), 'white-space')).toBe('normal');
     expect(cascaded(fixes(turns), 'justify-content')).toBe('flex-start');
     // a computer's name may be 100 characters with no space: the reason and its fix break it rather than overflow
     expect(cascaded(sub(turns), 'overflow-wrap')).toBe('anywhere');
+    expect(cascaded(fixes(turns), 'min-width')).toBe('0');
     expect(cascaded(fixes(turns).firstElementChild!, 'overflow-wrap')).toBe('anywhere');
     expect(cascaded(fixes(turns).firstElementChild!, 'max-width')).toBe('100%');
   });
 
-  it('lays a check with two fixes out the same way, and leaves a Fine row with no fix on its one line', async () => {
-    const { mail, db } = await rows();
+  it('wraps Needs a look rows with no fix button on desktop, while leaving Fine rows on one line', async () => {
+    const { mail, queue, db } = await rows();
     expect(cascaded(mail, 'grid-template-areas')).toBe('"name word" "sub sub" "fixes fixes"');
     expect(cascaded(sub(mail), 'white-space')).toBe('normal');
+    // Needs a look row without a fix button stacks and wraps both check name and reason (#6939)
+    expect(cascaded(queue, 'grid-template-areas')).toBe('"name word" "sub sub"');
+    expect(cascaded(queue, '--g')).toBe('minmax(0,1fr) auto');
+    expect(cascaded(queue, 'height')).toBe('auto');
+    expect(cascaded(title(queue), 'white-space')).toBe('normal');
+    expect(cascaded(title(queue), 'overflow-wrap')).toBe('anywhere');
+    expect(cascaded(sub(queue), 'white-space')).toBe('normal');
+    expect(cascaded(sub(queue), 'overflow-wrap')).toBe('anywhere');
+    // Fine row stays on its single line
     expect(cascaded(db, 'grid-template-areas')).toBe('"name sub fixes word"');
     expect(cascaded(db, '--g')).toBe('120px minmax(0,1fr) auto 92px');
+    expect(cascaded(title(db), 'white-space')).toBeUndefined();
     expect(cascaded(sub(db), 'white-space')).toBe('nowrap');
   });
 
-  it('on a phone, every row keeps the stacked layout it has today', async () => {
+  it('on a phone, every row stacks and breaks long unbroken computer names inside the viewport', async () => {
     document.documentElement.dataset.layout = 'cards';
-    const { turns, mail, db } = await rows();
+    const { turns, mail, queue, db } = await rows();
     for (const row of [turns, mail]) {
       expect(cascaded(row, 'grid-template-areas')).toBe('"name word" "sub sub" "fixes fixes"');
       expect(cascaded(row, '--g')).toBe('minmax(0,1fr) auto');
+      expect(cascaded(title(row), 'white-space')).toBe('normal');
       expect(cascaded(sub(row), 'white-space')).toBe('normal');
       expect(cascaded(sub(row), 'line-height')).toBe('1.35');
+      expect(cascaded(sub(row), 'overflow-wrap')).toBe('anywhere');
     }
+    expect(cascaded(queue, 'grid-template-areas')).toBe('"name word" "sub sub"');
     expect(cascaded(db, 'grid-template-areas')).toBe('"name word" "sub sub"');
-    // the desktop's long-name breaks stay off the phone: its rows look as they did
-    expect(cascaded(sub(turns), 'overflow-wrap')).toBeUndefined();
-    expect(cascaded(fixes(turns), 'min-width')).toBeUndefined();
-    expect(cascaded(fixes(turns).firstElementChild!, 'overflow-wrap')).toBeUndefined();
-    expect(cascaded(fixes(turns).firstElementChild!, 'max-width')).toBeUndefined();
+    // long unbroken computer names wrap instead of clipping or pushing the fix button off screen (#6867)
+    expect(cascaded(fixes(turns), 'min-width')).toBe('0');
+    expect(cascaded(fixes(turns).firstElementChild!, 'overflow-wrap')).toBe('anywhere');
+    expect(cascaded(fixes(turns).firstElementChild!, 'max-width')).toBe('100%');
   });
 });
 
