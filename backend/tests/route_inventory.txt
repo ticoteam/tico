@@ -49,6 +49,8 @@ DELETE /api/v2/reach/lines/{line_id}
 DELETE /api/v2/skills/devices/{device_id}
 DELETE /api/v2/skills/installs/{iid}
 DELETE /api/v2/slack/links/{link_id}
+DELETE /api/v2/social/accounts/{account_id}
+DELETE /api/v2/social/posts/{post_id}
 DELETE /api/v2/support/tickets/{ticket_id}
 DELETE /api/v2/system/storage
 DELETE /api/v2/task-caps
@@ -638,6 +640,8 @@ POST /api/v2/slack/links
 POST /api/v2/slack/links/{link_id}/resume
 POST /api/v2/slack/posts
 POST /api/v2/sleep
+POST /api/v2/social/connect
+POST /api/v2/social/media/presign
 POST /api/v2/sql
 POST /api/v2/stage-rules
 POST /api/v2/stage-rules/{rule_id}
