@@ -12,7 +12,7 @@
   background: var(--well);
 }
 
-.social-platforms, .social-accounts {
+.social-platforms {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
   gap: var(--s-2);
@@ -28,20 +28,11 @@
   gap: var(--s-3);
 }
 
-fieldset.social-form, fieldset.social-accounts {
+fieldset.social-form {
   min-width: 0;
   padding: 0;
   margin: 0;
   border: 0;
-}
-
-.social-form legend {
-  padding: 0;
-  margin-bottom: var(--s-1);
-}
-
-.social-form input[type="file"] {
-  max-width: 100%;
 }
 
 .social-tabs {

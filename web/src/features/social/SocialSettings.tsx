@@ -10,7 +10,6 @@ import { Row } from '@/kit/Row';
 import { Segmented } from '@/kit/Segmented';
 import { Accounts, PostingPolicy } from './Accounts';
 import { Analytics } from './Analytics';
-import { Compose } from './Compose';
 import { Inbox } from './Inbox';
 import { ReadBody } from './parts';
 import { Posts } from './Posts';
@@ -77,7 +76,6 @@ export function SocialSettings() {
         </Row>
         <Accounts admin={admin} />
         <PostingPolicy admin={admin} />
-        {canSend && <Compose />}
         <div className="social-tabs"><Segmented label="Social view" options={TABS} value={tab} onValueChange={setTab} /></div>
         {tab === 'posts' && <Posts admin={admin} actor={me?.id} />}
         {tab === 'inbox' && <Inbox canSend={canSend} />}
