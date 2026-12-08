@@ -5352,18 +5352,26 @@ async fn a_left_behind_checkouts_commits_the_branch_refuses_go_to_the_wip_copy()
     assert_eq!(remote_head(&bare, &wip), Some(head));
 }
 
-/// A checkout holding ignored files that are not build folders: generated files the repository ignores
-/// (`schema.d.ts`) and a check's output (`ci-results/`), beside one unpushed commit and one loose file.
+/// A checkout holding ignored files: generated files the repository ignores (`schema.d.ts`), a check's output
+/// (`ci-results/`, build output, like `node_modules/`), a bot's own notes (`notes.local.md`), beside one unpushed
+/// commit and one loose file.
 async fn checkout_with_ignored_files(
     tmp: &Tmp,
     env: &Env,
 ) -> (PathBuf, PathBuf, PathBuf, Value, String) {
     let (bare, workspace, tree, row) = backed_checkout(tmp, env).await;
-    std::fs::write(tree.join(".gitignore"), "schema.d.ts\nci-results/\n").unwrap();
+    std::fs::write(
+        tree.join(".gitignore"),
+        "schema.d.ts\nci-results/\n*.local.md\nnode_modules/\n",
+    )
+    .unwrap();
     let head = commit(&tree, "one.txt");
     std::fs::write(tree.join("schema.d.ts"), "export type A = 1;\n").unwrap();
     std::fs::create_dir_all(tree.join("ci-results")).unwrap();
     std::fs::write(tree.join("ci-results/junit.xml"), "<testsuite/>\n").unwrap();
+    std::fs::write(tree.join("notes.local.md"), "what I tried\n").unwrap();
+    std::fs::create_dir_all(tree.join("node_modules/pkg")).unwrap();
+    std::fs::write(tree.join("node_modules/pkg/index.js"), "x\n").unwrap();
     std::fs::write(tree.join("two.txt"), "two\n").unwrap();
     (bare, workspace, tree, row, head)
 }
@@ -5404,8 +5412,29 @@ async fn a_left_behind_checkout_with_ignored_files_is_saved_and_removed() {
     let files = String::from_utf8_lossy(&files.stdout).to_string();
     assert!(files.lines().any(|f| f == "two.txt"), "{files}");
     assert!(
-        !files.contains("schema.d.ts") && !files.contains("ci-results"),
+        !files.contains("schema.d.ts") && !files.contains("ci-results") && !files.contains("notes"),
         "ignored files are never pushed: {files}"
+    );
+    // They stay on this computer instead, in a kept folder beside the checkout; build output goes with the tree.
+    let holder = tree.parent().unwrap().join(".left-behind");
+    let kept: Vec<PathBuf> = std::fs::read_dir(&holder)
+        .expect("a kept folder")
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(
+        std::fs::read_to_string(kept[0].join("notes.local.md")).unwrap(),
+        "what I tried\n"
+    );
+    assert!(kept[0].join("schema.d.ts").is_file());
+    assert!(!kept[0].join("node_modules").exists() && !kept[0].join("ci-results").exists());
+    let note = action_row
+        .get("restore_source")
+        .map(text_of)
+        .unwrap_or_default();
+    assert!(
+        note.starts_with("Kept earlier files in .left-behind/"),
+        "{note}"
     );
 }
 

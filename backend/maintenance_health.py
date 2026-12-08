@@ -775,36 +775,46 @@ def _bot_checks(c, settings=None):
             )
     from .worktrees import current_error, finished_and_retired, statuses
 
+    failing = {}  # one finding per bot and error, naming every task it holds (spec #7027 AC-5)
     for r in statuses(
         c,
         c.execute(
-            "SELECT t.owner_id,t.status AS task_status,l.* FROM task_links l JOIN tasks t ON t.id=l.task_id "
-            "WHERE l.kind='worktree' AND l.state<>'removed'"
+            "SELECT t.owner_id,t.status AS task_status,t.number AS task_number,l.* FROM task_links l "
+            "JOIN tasks t ON t.id=l.task_id WHERE l.kind='worktree' AND l.state<>'removed'"
         ),
     ):
         if finished_and_retired(r):
             continue
-        error = current_error(r["state"], json.loads(r["detail"] or "{}"))
+        detail = json.loads(r["detail"] or "{}")
+        error = current_error(r["state"], detail)
         if error:
             bot = H.actor_id(r["owner_id"])
-            label = (H.bot(c, bot) or {}).get("slug", bot)
             digest = hashlib.sha256(error.encode()).hexdigest()[:8]
-            out.append(
-                _finding(
-                    f"worktree_error:{bot}:{digest}",
-                    "worktree_error",
-                    SETUP,
-                    f"A task worktree of {label} failed",
-                    f"{label}: {error[:400]}",
-                    (
-                        f"Run `tico task worktree add {r['repo']} --task {r['task_id']}` on the owner's current computer. "
-                        "Unpushed work stayed on the retired computer."
-                        if r['state'] == 'retired'
-                        else "Agent Ops: save any unique work in that worktree on a branch, then remove its link so "
-                        "the computer can make it again (docs/worktrees.md)."
-                    ),
-                )
+            seen = failing.setdefault(f"worktree_error:{bot}:{digest}", (bot, error, r, detail, []))
+            seen[4].append(f"#{r['task_number']}" if r["task_number"] else r["task_id"])
+    for key, (bot, error, r, detail, tasks) in failing.items():
+        label = (H.bot(c, bot) or {}).get("slug", bot)
+        which = f"task{'s' if len(tasks) > 1 else ''} {', '.join(tasks[:20])}"
+        out.append(
+            _finding(
+                key,
+                "worktree_error",
+                SETUP,
+                f"A task worktree of {label} failed",
+                f"{label}, {which}: {error[:400]}",
+                (
+                    f"Run `tico task worktree add {r['repo']} --task {r['task_id']}` on the owner's current computer. "
+                    "Unpushed work stayed on the retired computer."
+                    if r['state'] == 'retired'
+                    else f"{label} was moved to another computer and this one could not save {which} to GitHub, so "
+                    "it keeps the checkout and the task's turn waits. Fix the error above (repository access, network, "
+                    "disk); the computer tries again by itself."
+                    if detail.get('left_behind')
+                    else "Agent Ops: save any unique work in that worktree on a branch, then remove its link so "
+                    "the computer can make it again (docs/worktrees.md)."
+                ),
             )
+        )
     out.extend(_stop_checks(c))
     out.extend(_session_checks(c))
     out.extend(_profile_checks(c))

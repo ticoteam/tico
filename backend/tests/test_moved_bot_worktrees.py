@@ -2,16 +2,19 @@
 it left there, and the task's held turn starts on the new one (task #6829, synthetic)."""
 
 import json
+import uuid
 
 import pytest
 
 from backend import hubdb as H, worktrees as W
 from backend.auth import Identity
-from backend.tests.helpers.github_app import api, gh  # noqa: F401
+from backend.models import WorktreeStatus
+from backend.tests.helpers.github_app import api, auth, gh  # noqa: F401
 from backend.tests.helpers.worktrees import end, give, prepared, post  # noqa: F401
 
 READY = {'schema_version': 1, 'bots': {}, 'worktrees': True, 'worktree_waits': True, 'worktree_recovery': True}
 OLD = Identity('runner:r1', 'runner', runner_id='r1')
+NEW = Identity('runner:r2', 'runner', runner_id='r2')
 
 
 def checkout_on_r1(api, tid):
@@ -50,8 +53,6 @@ def move_bot_to_r2(api, bot='cmo'):
 
 
 def beat(c, reports=()):
-    from backend.models import WorktreeStatus
-
     return W.heartbeat(c, OLD, [WorktreeStatus(**r) for r in reports], True)
 
 
@@ -91,6 +92,31 @@ def test_a_moved_bots_checkout_is_saved_on_its_live_old_computer_then_set_up_on_
         assert W.worktree_homes(c, 'cmo', tid) == {'r2'}
         # r1 is asked nothing more about it.
         assert not [a for a in beat(c) if a['link_id'] == link['link_id']]
+        # r2 is asked to set it up from what r1 saved (runner-rs recover_retired restores the branch and the newer
+        # wip/ copy, tested there).
+        asked = W.heartbeat(c, NEW, [], True)
+        assert [a['action'] for a in asked if a['link_id'] == link['link_id']] == ['prepare']
+    # r2 reports it set up.
+    api.app_state.store.settings.test_identities['runner-r2'] = NEW
+    ready = api.patch(
+        f'/api/v2/tasks/{tid}/links/{link["link_id"]}',
+        json={
+            'state': 'present',
+            'checkout_state': 'ready',
+            'setup_pending': False,
+            'expected_head': 'a' * 40,
+            'checkout_target': 'refs/heads/' + link['branch'],
+            'expected_base': 'b' * 64,
+        },
+        headers={**auth('runner-r2'), 'Idempotency-Key': uuid.uuid4().hex},
+    )
+    assert ready.status_code == 200, ready.text
+    with api.app_state.store.transaction() as c:
+        row, detail = link_row(c, link['link_id'])
+        assert row['computer_id'] == 'r2' and row['state'] == 'present' and detail['checkout_state'] == 'ready'
+        # The held turn starts on r2 with the checkout: its home is r2 and a claimed turn there carries it.
+        assert W.worktree_homes(c, 'cmo', tid) == {'r2'}
+        assert [t['repo'] for t in W.attached(c, tid, 'r2', 'cmo')] == ['Acme/product']
 
 
 @pytest.mark.parametrize('why', ['done', 'given'])
@@ -178,3 +204,46 @@ def test_a_left_behind_checkout_gets_fresh_tries_after_cleanup_gave_up_before_th
         assert not [a for a in beat(c) if a['link_id'] == link['link_id']]  # waiting for its retry time
         _, detail = link_row(c, link['link_id'])
         assert detail['cleanup_attempts'] == 1
+
+
+def test_a_left_behind_checkout_given_up_on_an_older_runner_gets_fresh_tries_once_it_is_updated(prepared):
+    """The server is updated before the old computer: its older runner still refuses (here 'kept: ignored files')
+    until the new tries run out. The runner update that removes such a tree must be asked again (task #7027)."""
+    api, tid, _ = prepared
+    link = checkout_on_r1(api, tid)
+    move_bot_to_r2(api)
+    with api.app_state.store.transaction() as c:
+        beat(c)
+        row, detail = link_row(c, link['link_id'])
+        detail.update(
+            error='Worktree action failed; history kept. kept: ignored files',
+            cleanup_attempts=W.CLEANUP_TRIES,
+            cleanup_retry_at='2026-12-08T22:00:00Z',
+        )
+        c.execute('UPDATE task_links SET detail=? WHERE id=?', (json.dumps(detail), link['link_id']))
+        assert not [a for a in beat(c) if a['link_id'] == link['link_id']]
+        _, detail = link_row(c, link['link_id'])
+        assert detail['cleanup_gave_up']  # spent on the older runner
+        c.execute("UPDATE runner_states SET version='2' WHERE runner_id='r1'")
+        actions = beat(c)
+        _, detail = link_row(c, link['link_id'])
+    assert [a['action'] for a in actions if a['link_id'] == link['link_id']] == ['remove']
+    assert not detail.get('cleanup_gave_up') and detail['cleanup_attempts'] == 1
+
+
+def test_health_names_the_task_whose_left_behind_checkout_cannot_be_saved(prepared):
+    api, tid, _ = prepared
+    link = checkout_on_r1(api, tid)
+    move_bot_to_r2(api)
+    failed = 'Worktree action failed; history kept. Check repository access, network, disk space and permissions'
+    from backend import maintenance_health
+
+    with api.app_state.store.transaction() as c:
+        beat(c)
+        beat(c, [{'link_id': link['link_id'], 'state': 'present', 'branch': link['branch'], 'error': failed}])
+        number = H.task(c, tid)['number']
+        [finding] = [
+            f for f in maintenance_health.findings(c, api.app_state.store.settings) if f['check_id'] == 'worktree_error'
+        ]
+    assert f'task #{number}: {failed}' in finding['detail']
+    assert f'could not save task #{number} to GitHub' in finding['fix']

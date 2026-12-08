@@ -359,7 +359,8 @@ def relative(path):
 
 
 LIMIT = 100  # live worktrees per bot; the computer's free-disk floor can stop it sooner
-# The computer a left-behind checkout's cleanup tries were last counted afresh for (task #7027).
+# The computer a left-behind checkout goes to and the runner version of the one it is on, when its cleanup tries were
+# last counted afresh (task #7027).
 LEFT_BEHIND_TRIES = 'left_behind_tries'
 CLEANUP_TRIES = 6  # a refused worktree cleanup is asked again after 2, 4, ... 64 minutes, then left
 READINGS = ('last_activity', 'size_mb', 'activity_at')  # a worktree report's readings that move as a bot works
@@ -977,6 +978,7 @@ def heartbeat(c, who, reports, capable, default_org="", live_tasks=None):
     # inside this transaction: fifty finished trees must not walk the same hundred runs fifty times.
     live_tasks = {} if live_tasks is None else live_tasks
     moved_to = {}  # each owner's computer when it is not this one, read once per pass
+    runner_version = None  # this computer's runner version, read once per pass when a checkout is left behind
     for row in rows.values():
         detail = json.loads(row['detail'] or '{}')
         stored = dict(detail)
@@ -990,11 +992,17 @@ def heartbeat(c, who, reports, capable, default_org="", live_tasks=None):
             away = moved_to[row['owner_id']] = left_behind(c, row, who.runner_id)
         if away:
             detail['left_behind'] = away
-            if detail.get(LEFT_BEHIND_TRIES) != away:
+            if runner_version is None:
+                found = c.execute('SELECT version FROM runner_states WHERE runner_id=?', (who.runner_id,)).fetchone()
+                runner_version = (found and found[0]) or ''
+            tries_for = f'{away} {runner_version}'.strip()
+            if detail.get(LEFT_BEHIND_TRIES) != tries_for:
                 # Saving and removing a left-behind checkout is a new job: refusals before the move (a finished task's
                 # ignored files, the token the bot's old assignment was refused) must not have used up its tries. A
-                # checkout marked before this key existed gets its fresh count once too (task #7027).
-                detail[LEFT_BEHIND_TRIES] = away
+                # checkout marked before this key existed gets its fresh count once too. So does one whose computer
+                # was updated since: an older runner refuses what a newer one saves and removes, and a server updated
+                # first must not have spent the tries on it (task #7027).
+                detail[LEFT_BEHIND_TRIES] = tries_for
                 for key in ('cleanup_attempts', 'cleanup_retry_at', 'cleanup_gave_up'):
                     detail.pop(key, None)
         else:
