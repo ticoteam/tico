@@ -270,14 +270,25 @@ class GatewayError(Exception):
 
 SOCIAL_CODES = frozenset(
     {
+        "account_not_found",
+        "post_not_found",
+        "profile_not_found",
+        "profile_conflict",
+        "in_progress",
+        "idempotency_conflict",
+        "reconciliation_required",
+        "platform_disabled",
+        "provider_unavailable",
+        "provider_rate_limited",
+        "provider_forbidden",
+        "provider_error",
+        "invalid_request",
+        "invalid_idempotency_key",
         "unconfigured",
-        "unsupported_platform",
+        "unavailable",
+        "install_required",
         "invalid",
         "not_found",
-        "provider_rejected",
-        "provider_error",
-        "idempotency_conflict",
-        "idempotency_key_abandoned",
         RATE_LIMITED,
         CAP_REACHED,
         OUT_OF_CREDIT,
@@ -285,6 +296,7 @@ SOCIAL_CODES = frozenset(
         UNKNOWN_KEY,
     }
 )
+SOCIAL_TIMEOUT = 30
 
 
 def _retry_after(value: str) -> float | None:
@@ -296,7 +308,7 @@ def _retry_after(value: str) -> float | None:
         return None
 
 
-def social(key, base, method, path="", *, body=None, idempotency_key=None, timeout=TIMEOUT, opener=None):
+def social(key, base, method, path="", *, body=None, idempotency_key=None, timeout=SOCIAL_TIMEOUT, opener=None):
     """Tico HQ's install-scoped Social API, using the install's Gateway key."""
     headers = {"Authorization": "Bearer " + key}
     if idempotency_key:
@@ -312,8 +324,6 @@ def social(key, base, method, path="", *, body=None, idempotency_key=None, timeo
         opener=opener,
         error_headers=error_headers,
     )
-    if code == "too_large":
-        raise GatewayError(502, "response_too_large")
     if not status:
         raise GatewayError(502, "gateway_unavailable")
     if not 200 <= status < 300:
@@ -323,6 +333,8 @@ def social(key, base, method, path="", *, body=None, idempotency_key=None, timeo
             code if code in SOCIAL_CODES else "gateway_error",
             _retry_after(error_headers.get("Retry-After", "")),
         )
+    if code == "too_large":
+        raise GatewayError(502, "response_too_large")
     try:
         return json.loads(answer) if status != 204 else {}
     except ValueError:

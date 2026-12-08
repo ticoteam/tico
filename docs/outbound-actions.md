@@ -113,17 +113,22 @@ request hashes and send IDs for retries. The legacy `email_sends` table holds th
 Social uses the install's existing Tico Gateway connection. Owners and admins connect accounts with
 `tico social connect twitter` and open the returned sign-in link. Members and bots can check `tico social status`,
 list `tico social accounts`, and read `tico social posts` and `tico social analytics`. Owners and admins can disconnect
-accounts or delete posts through the Social API. The API also gives members and bots signed media upload URLs.
+accounts or delete posts through the Social API. The API gives members and active, onboarded bots signed media
+upload URLs when the company permits external Social posting.
 
 ```sh
 tico social post --to twitter:acct-1 --key launch:announcement --payload '{"content":"We are live!"}'
 ```
 
 Bots use the command or `tico_social_post` to queue an action on `social:external`, which defaults to Ask first.
-Use `platforms` in the payload to target several accounts, `scheduled_for` to schedule publication, and
-`platform_specific_data` to supply X thread items. After approval, the worker passes the occurrence key to the Gateway
-as its idempotency key. A rate limit or an explicit setup refusal requeues the action. A timeout or an uncertain
-provider failure leaves the action `unknown` for a person to check.
+Use `platforms` to target several accounts, `scheduled_for` to schedule publication, or
+`platform_specific_data` to supply X thread items for `twitter`. Media items contain an image or video `type` and an
+HTTPS `url`. They can accompany text or make up the entire post.
+
+The occurrence key identifies the action in Tico. The worker sends the action ID to the Gateway as the idempotency
+key for every attempt. Rate limits and Gateway 503 responses requeue the action. A failed post ends as `failed`.
+A partial publication ends as `done` with a `partial` receipt and the outcome for each platform. A timeout or an
+uncertain provider failure leaves the action `unknown` for a person to check.
 
 ## Help tickets
 

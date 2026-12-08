@@ -45,7 +45,7 @@ def social_connect(api, args):
             "description": "Post content and optional scheduling, media, thread items or platform settings. "
             "With platforms omitted, the post goes to the single account in destination.",
             "properties": {
-                "content": _s("Post text"),
+                "content": _s("Post text, optional for media-only posts and X threads"),
                 "platforms": {
                     "type": "array",
                     "items": {
@@ -57,7 +57,15 @@ def social_connect(api, args):
                 "publish_now": {"type": "boolean"},
                 "scheduled_for": _s("ISO timestamp for scheduled publication"),
                 "timezone": _s("Time zone, e.g. America/Los_Angeles"),
-                "media_items": {"type": "array", "items": {"type": "object"}},
+                "media_items": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {"type": _s("Media type", enum=["image", "video"]), "url": _s("HTTPS media URL")},
+                        "required": ["type", "url"],
+                        "additionalProperties": False,
+                    },
+                },
                 "platform_specific_data": {"type": "object"},
                 "title": _s("Post title"),
             },
@@ -81,7 +89,7 @@ def social_post(api, args):
 @tool(
     "tico_social_posts",
     "List recent and scheduled social posts.",
-    {"status": _s("Filter by post status"), "limit": LIMIT},
+    {"status": _s("Filter by post status"), "limit": {**LIMIT, "maximum": 50}},
 )
 def social_posts(api, args):
     return api.get("social/posts", **{field: args[field] for field in ("status", "limit") if field in args})

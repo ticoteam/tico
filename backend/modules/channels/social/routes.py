@@ -9,7 +9,7 @@ from pydantic import Field
 
 from clients import gateway as _gateway
 
-from backend import api_routing, gateway_connection as _connection
+from backend import api_routing, gateway_connection as _connection, outbound_actions
 from backend.api_answers.social import (
     SocialAccounts,
     SocialConnect,
@@ -87,14 +87,22 @@ def _proxy(
     base = ""
     if not (deps.settings.demo or deps.settings.rehearsal):
         with store.read() as c:
+            if path == "media/presign":
+                who = request.state.identity
+                if stopped := outbound_actions.bot_stopped(c, who.task_actor or who.actor):
+                    raise Problem("onboarding" if "onboarding" in stopped else "bot_inactive", stopped, 409)
+                if outbound_actions.company_policy(c).get("social:external") == "never":
+                    raise Problem("forbidden", "The company never sends Social posts to external audiences", 403)
             key, base, _ = connection.target(c, request.app.state.vault, deps.settings)
     if not key:
         if path == "status":
             return {"configured": False, "gateway_connected": False, "profile": None, "accounts_count": 0}
         raise Problem("gateway_unconfigured", "Connect the Tico Gateway to use Social", 503)
     try:
-        answer = gateway.social(key, base, method, path, body=body)
+        answer = gateway.social(key, base, method, path, body=body, timeout=_gateway.SOCIAL_TIMEOUT)
     except _gateway.GatewayError as exc:
+        if exc.status == 401:
+            raise Problem(exc.code, "The Tico Gateway rejected the install's credential", 502) from None
         status = exc.status if 400 <= exc.status <= 599 else 502
         raise Problem(exc.code, f"Tico Gateway could not complete the Social request ({status})", status) from None
     except ValueError:
@@ -168,7 +176,7 @@ def posts(
     request: Request,
     deps: Injected,
     status: str | None = Query(default=None, max_length=50),
-    limit: int = Query(default=LIMIT, ge=1, le=100),
+    limit: int = Query(default=LIMIT, ge=1, le=LIMIT),
 ) -> dict[str, Any]:
     query = {"limit": str(limit)}
     if status is not None:
@@ -197,7 +205,14 @@ def delete_post(request: Request, deps: Injected, post_id: ResourceId) -> dict[s
 @router.post("/api/social/media/presign")
 @router.post(
     "/api/v2/social/media/presign",
-    **api_v2(TAG, "presignSocialMedia", "Create a media upload URL", SocialMediaUpload, idempotency=KEYLESS),
+    **api_v2(
+        TAG,
+        "presignSocialMedia",
+        "Create a media upload URL",
+        SocialMediaUpload,
+        responses={"403": error("Company outbound policy forbids Social posting"), "409": error("The bot cannot send")},
+        idempotency=KEYLESS,
+    ),
 )
 def presign(request: Request, deps: Injected, body: Presign) -> dict[str, Any]:
     return _proxy(request, deps, "POST", "media/presign", body=body.model_dump(exclude_none=True))

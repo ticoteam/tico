@@ -4,6 +4,7 @@
 import json
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, TypeGuard, cast
+from urllib.parse import urlsplit
 
 from clients import gateway as _gateway
 
@@ -20,6 +21,8 @@ OPERATIONS = ("send", "post")
 DEFAULTS = {"external": "ask_first", "internal": "ask_first"}
 REFUSALS = (400, 401, 403, 404, 422)
 RETRY_S = 60.0
+# HQ can take 25 seconds to list accounts and 65 to publish. The claim expires after 120 seconds.
+POST_TIMEOUT = 100
 
 
 def _text(value: Any) -> TypeGuard[str]:
@@ -45,23 +48,49 @@ def _platforms(payload: dict[str, Any], destination: str) -> list[dict[str, str]
 
 
 def _thread(data: Any, platforms: list[dict[str, str]]) -> bool:
-    if not isinstance(data, dict) or not any(item["platform"] in ("twitter", "x") for item in platforms):
+    if not isinstance(data, dict) or any(item["platform"] != "twitter" for item in platforms):
         return False
     fields = cast("dict[str, Any]", data)
-    for location in (fields, fields.get("twitter"), fields.get("x")):
-        if isinstance(location, dict):
-            items = cast("dict[str, Any]", location).get("threadItems")
-            if isinstance(items, list) and items:
-                return True
+    specific = fields.get("twitter", fields)
+    if not isinstance(specific, dict):
+        return False
+    items = cast("dict[str, Any]", specific).get("threadItems")
+    if not isinstance(items, list):
+        return False
+    for entry in cast("list[Any]", items):
+        item = cast("dict[str, Any]", entry) if isinstance(entry, dict) else {}
+        media = item.get("mediaItems")
+        if _text(item.get("content")) or (isinstance(media, list) and media):
+            return True
     return False
+
+
+def _https_media_url(value: Any) -> bool:
+    if not _text(value) or any(char.isspace() or not char.isprintable() or char == "\\" for char in value):
+        return False
+    try:
+        url = urlsplit(value)
+        return url.scheme == "https" and bool(url.hostname) and url.username is None and url.port != 0
+    except ValueError:
+        return False
+
+
+def _check_media(items: list[Any]) -> None:
+    for entry in items:
+        media = cast("dict[str, Any]", entry) if isinstance(entry, dict) else {}
+        if (
+            media.keys() != {"type", "url"}
+            or media["type"] not in ("image", "video")
+            or not _https_media_url(media["url"])
+        ):
+            raise Problem("validation", "Each social media item needs an image or video type and an HTTPS URL", 422)
 
 
 def _payload(payload: dict[str, Any], destination: str) -> dict[str, Any]:
     platforms = _platforms(payload, destination)
     content = payload.get("content", "")
-    data = payload.get("platform_specific_data")
-    if not isinstance(content, str) or (not content.strip() and not _thread(data, platforms)):
-        raise Problem("validation", "A social post needs content or threadItems for X", 422)
+    if not isinstance(content, str):
+        raise Problem("validation", "Social post content must be text", 422)
     body: dict[str, Any] = {"content": content, "platforms": platforms}
     for name, kind in (
         ("publish_now", bool),
@@ -76,7 +105,13 @@ def _payload(payload: dict[str, Any], destination: str) -> dict[str, Any]:
             if not isinstance(value, kind):
                 raise Problem("validation", f"Invalid social post field {name}", 422)
             body[name] = value
+    media = body.get("media_items", [])
+    _check_media(media)
+    if not (content.strip() or media or _thread(body.get("platform_specific_data"), platforms)):
+        raise Problem("validation", "A social post needs content, media or threadItems for X", 422)
     if "scheduled_for" in body:
+        if body.get("publish_now"):
+            raise Problem("validation", "Choose immediate or scheduled publication", 422)
         try:
             scheduled: str = body["scheduled_for"]
             if len(scheduled) <= 10:
@@ -85,6 +120,8 @@ def _payload(payload: dict[str, Any], destination: str) -> dict[str, Any]:
         except ValueError:
             raise Problem("validation", "scheduled_for must be an ISO timestamp", 422) from None
     else:
+        if body.get("publish_now") is False:
+            raise Problem("validation", "Scheduled publication needs scheduled_for", 422)
         body.setdefault("publish_now", True)
     return body
 
@@ -127,18 +164,30 @@ def dispatch(store: Any, row: Any) -> "dict[str, Any] | SafeRejection":
         raise Refused("The Tico Gateway URL is invalid") from None
     body = _payload(json.loads(row["payload"]), row["destination"])
     try:
-        answer = gateway.social(key, base, "POST", "posts", body=body, idempotency_key=row["occurrence_key"])
+        answer = gateway.social(key, base, "POST", "posts", body=body, idempotency_key=row["id"], timeout=POST_TIMEOUT)
     except _gateway.GatewayError as exc:
         wait = RETRY_S if exc.retry_after is None else min(exc.retry_after, 30 * 24 * 3600)
         if exc.status == 429:
             return SafeRejection(wait, "Tico Gateway rate-limited the social post")
-        if exc.status == 503 and exc.code == "unconfigured":
-            return SafeRejection(wait, "Social posting is not configured at the Tico Gateway")
-        if exc.status in REFUSALS:
-            raise Refused(f"Tico Gateway refused the social post ({exc.status})") from None
+        if exc.status == 503:
+            return SafeRejection(wait, f"Tico Gateway could not accept the social post ({exc.code})")
+        if exc.status in REFUSALS or (exc.status == 409 and exc.code == "idempotency_conflict"):
+            raise Refused(f"Tico Gateway refused the social post ({exc.status}, {exc.code})") from None
         raise RuntimeError(f"Tico Gateway could not confirm the social post ({exc.status})") from None
     post = cast("dict[str, Any]", answer).get("post") if isinstance(answer, dict) else None
     post = cast("dict[str, Any]", post) if isinstance(post, dict) else {}
-    if not _text(post.get("id")) or not _text(post.get("status")):
+    post_id = post.get("post_id") or post.get("id")
+    status = post.get("status")
+    category, message = post.get("error_category"), post.get("error_message")
+    if status == "failed":
+        details = ": ".join(detail for detail in (category, message) if _text(detail))
+        raise Refused(f"Social post failed: {details}" if details else "Social post failed")
+    if not _text(post_id) or not _text(status):
         raise RuntimeError("Tico Gateway did not return a social post receipt")
-    return {"post_id": post["id"], "status": post["status"], "platforms": body["platforms"]}
+    return {
+        "post_id": post_id,
+        "status": status,
+        "platforms": post.get("platforms", []),
+        "error_category": category,
+        "error_message": message,
+    }
