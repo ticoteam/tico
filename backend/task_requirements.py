@@ -473,7 +473,8 @@ def _ok_authority_valid(conn: "sqlite3.Connection", requirement: Row, person: st
             return True
         from . import task_asks
 
-        return bool(task_asks.given_by_another_allowed(conn, str(requirement["id"]), "ok"))
+        found = task_asks.grant(conn, str(requirement["id"]))
+        return bool(found) and task_asks.kind_of(found["subject"]) in task_asks.ANY_ALLOWED and str(by).startswith("human:")
     return str(by).startswith("human:")
 
 

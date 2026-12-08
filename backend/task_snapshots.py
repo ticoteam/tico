@@ -769,7 +769,7 @@ def _file_row_audience(conn: "sqlite3.Connection", row: Row) -> Row:
         parsed = page_access.parse_stored_audience(row["page_audience"])
         return parsed if parsed is not None else dict(page_access.EMPTY_LISTED_AUDIENCE)
     attempt_ids = (str(row["attempt_id"]),) if row.get("attempt_id") else ()
-    aud = page_access.effective_container_audience(conn, row, attempt_ids=attempt_ids, include_versions=False)
+    aud = page_access.effective_container_audience(conn, row, attempt_ids=attempt_ids, include_versions=True)
     if is_page and row.get("page_audience") is not None:
         legacy = page_access.parse_stored_audience(row["page_audience"])
         if legacy is not None:
