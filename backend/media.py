@@ -570,7 +570,7 @@ def finish_delivery(c, auth, who, rid):
     slug = delivery["destination"]
     auth.target(c, who, slug, need="write")
     owner = "bot:" + slug
-    participants = calls().check_audience(c, auth, who, owner, record=record)
+    participants = calls().check_audience(c, auth, who, owner, record=record, allow_bot=True)
     instructions = str(delivery.get("instructions") or "").strip()
     text = "\n\n".join(
         part
@@ -614,9 +614,9 @@ def finish_delivery(c, auth, who, rid):
             record=record,
             readers=H.task_readers(actual),
             requester=actual["requester_id"],
+            allow_bot=True,
         )
         calls().grant_audience(c, actual["id"], participants, who.actor)
-    calls().record_sent_link(c, rid, task["id"], who.actor)
     for item in linked:
         c.execute("INSERT INTO task_assets VALUES(?,?)", (task["id"], item["id"]))
     c.execute(

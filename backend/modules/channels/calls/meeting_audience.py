@@ -42,7 +42,19 @@ def audience(c, auth, *, record=None, live=None):
     return allowed
 
 
-def check(c, auth, who, owner, *, record=None, live_id=None, roles=None, readers=(), requester=None):
+def check(
+    c,
+    auth,
+    who,
+    owner,
+    *,
+    record=None,
+    live_id=None,
+    roles=None,
+    readers=(),
+    requester=None,
+    allow_bot=False,
+):
     live = None
     if live_id:
         live = c.execute("SELECT * FROM live_meetings WHERE id=?", (live_id,)).fetchone()
@@ -72,7 +84,10 @@ def check(c, auth, who, owner, *, record=None, live_id=None, roles=None, readers
     readers |= H.reader_actors(c, {"readers": sorted(listed)}) if listed else set()
     parties = {owner, requester}
     readers.update(actor for actor, _ in actors(c, auth) if task_rights.private_subjects(c, actor) & parties)
-    if not readers <= allowed:
+    # Sending a saved meeting directly to an agent shares it with that agent (and its bot reporting chain);
+    # every human who would see the private task must still be in the meeting's audience.
+    checked = {a for a in readers if H.is_human(a)} if allow_bot and str(owner).startswith("bot:") else readers
+    if not checked <= allowed:
         raise Problem('meeting_audience', REFUSAL, 409)
     return sorted(a for a in allowed if H.is_human(a))
 
@@ -123,6 +138,12 @@ def participant_sql(c, actor_sql, table='tasks'):
             "ON mr.meeting_id=l.meeting_id "
             f"WHERE l.task_id={table}.id AND l.kind='sent' AND mr.human_id=substr(r.actor,7)) THEN 1 "
         )
+    if read_cache.one(c, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='meeting_deliveries'"):
+        sent += (
+            "WHEN EXISTS (SELECT 1 FROM meeting_deliveries d JOIN meeting_participant_readers mr "
+            "ON mr.meeting_id=d.meeting_id "
+            f"WHERE d.task_id={table}.id AND mr.human_id=substr(r.actor,7)) THEN 1 "
+        )
     sent += (
         "WHEN EXISTS (SELECT 1 FROM live_meetings lm "
         f"WHERE lm.id={table}.live_meeting_id AND {live_read_sql('r.actor', 'lm')} "
@@ -142,6 +163,9 @@ def revoke_saved(c, rid):
     args = [rid, rid]
     if c.execute("SELECT 1 FROM sqlite_master WHERE name='meeting_task_links'").fetchone():
         sources += " UNION SELECT task_id FROM meeting_task_links WHERE meeting_id=? AND kind='sent'"
+        args.append(rid)
+    if c.execute("SELECT 1 FROM sqlite_master WHERE name='meeting_deliveries'").fetchone():
+        sources += " UNION SELECT task_id FROM meeting_deliveries WHERE meeting_id=? AND task_id IS NOT NULL"
         args.append(rid)
     revoke_unreadable(c, sources, args)
 

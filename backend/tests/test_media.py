@@ -76,29 +76,34 @@ def test_sending_a_meeting_includes_typed_instructions_at_the_top_of_the_task(ap
 
 
 def test_sending_a_private_meeting_preserves_audience_and_refuses_bots_outside_it(live):
-    # A private meeting where the destination bot is not in the meeting's audience is refused,
-    # so sending it cannot leak the transcript to everyone who reads that bot's tasks.
-    unattached = import_meeting(
+    # A participants-only meeting sent to a bot whose manager (ana) is outside the meeting is refused,
+    # so sending it cannot leak the transcript to someone who wasn't in the meeting.
+    mid_restricted = post(live, "live-meetings", {"title": "Comp review", "visibility": "private"}, token="ben-test")[
+        "id"
+    ]
+    post(live, f"live-meetings/{mid_restricted}/access", {"add": ["cara"]}, token="ben-test")
+    chunk(live, mid_restricted, 1, 0, 1000, "Keep these salary bands confidential.", token="ben-test")
+    post(live, f"live-meetings/{mid_restricted}/control", {"action": "end"}, token="ben-test")
+    restricted = post(live, f"live-meetings/{mid_restricted}/finalize", {}, token="ben-test")["meeting_id"]
+    post(
         live,
-        "ben-test",
-        title="Comp review",
-        private=True,
-        participants=["cara@acme.example"],
-        transcript="Ben: Keep these salary bands confidential.",
-    )["id"]
+        f"meetings/{restricted}/review",
+        {"action": "approve", "private": True, "audience": "participants"},
+        token="ben-test",
+    )
     refused = live.post(
-        f"/api/meetings/{unattached}/send",
+        f"/api/meetings/{restricted}/send",
         json={"bot_id": "ops", "instructions": "Summarize the bands."},
         headers=headers("ben-test"),
     )
     assert refused.status_code == 409, refused.text
     assert refused.json()["error"]["code"] == "meeting_audience"
 
-    # A private live meeting with the destination bot attached creates a private task readable
-    # only by the meeting's participants (and the bot), with the typed instructions preserved.
+    # A private meeting where every human who sees the destination bot's tasks is in the meeting
+    # creates a private task readable only by the meeting's participants (and the bot), with
+    # the typed instructions preserved at the top.
     mid = post(live, "live-meetings", {"title": "Exec sync", "visibility": "private"})["id"]
     post(live, f"live-meetings/{mid}/access", {"add": ["ben"]})
-    attach(live, mid, "ops")
     chunk(live, mid, 1, 0, 1000, "Private board numbers for Q2.")
     post(live, f"live-meetings/{mid}/control", {"action": "end"})
     rid = post(live, f"live-meetings/{mid}/finalize", {})["meeting_id"]

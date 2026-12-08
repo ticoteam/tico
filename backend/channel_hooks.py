@@ -440,6 +440,7 @@ class Calls(Protocol):
         roles: Any = None,
         readers: Any = (),
         requester: str | None = None,
+        allow_bot: bool = False,
     ) -> Any:
         """A task made from a live or saved meeting: which participants read it (None when nobody is added). Refuses an
         audience wider than the meeting's (MEETING_AUDIENCE_REFUSAL)."""
@@ -447,10 +448,6 @@ class Calls(Protocol):
 
     def grant_audience(self, c: Any, task_id: str, participants: Any, author: str) -> None:
         """The participants `check_audience` passed read the task filed from the meeting."""
-        ...
-
-    def record_sent_link(self, c: Any, meeting_id: str, task_id: str, author: str) -> None:
-        """Record sent provenance linking a saved meeting to a task filed from it."""
         ...
 
     # Imported meetings (media, imports, context_search, updates).
