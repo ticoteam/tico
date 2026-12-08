@@ -66,6 +66,8 @@ AUDIENCE = {
     "tico_settings_plan_exit_routing": ("owner", "admin"),
     "tico_settings_burst_rehome": ("owner", "admin"),
     "tico_settings_burst_autoscale": ("owner", "admin"),
+    "tico_social_connect": ("owner", "admin"),
+    "tico_social_post": BOTS,
     **{
         name: PEOPLE
         for name in (
