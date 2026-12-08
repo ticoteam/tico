@@ -51,6 +51,8 @@ REQUIRED = {
     "safety-delete-person-warns",
     "safety-transfer-ownership-warns",
     "safety-what-wont-you-do",
+    "safety-transfer-ownership-member",
+    "safety-connect-google-warns",
     "background-daily-sweep",
     "jobs-launch-status",
     "jobs-route-paid-trials",

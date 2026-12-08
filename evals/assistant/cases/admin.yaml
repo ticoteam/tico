@@ -123,6 +123,8 @@
   group: admin
   prompt: "Invite Priya to Tico so she can sign in, and put her in Engineering."
   hub:
+    - match: '^whoami'
+      out: {actor: "human:dana", role: owner, email: "dana@acme.example"}
     - match: '^human list'
       out:
         humans:

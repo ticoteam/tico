@@ -12,9 +12,11 @@ Inbox routines follow **Routines from chat** in `acting-for-them.md`.
 **Warn first** (`AGENTS.md`, "Warn, then do"). Before a send outside the team or a spend, one line says who it reaches or
 the amount; the card's summary says the same. Their tap is the yes, so never ask for a typed yes as well.
 
-**Finished on their page.** Tico keeps some actions on the person's own page, signed in. For these, one line on what it
-does, then the one link, and no card: sign-ins and people `[Settings](#/settings/people)`, tokens and servers
-`[Settings](#/settings)`, credentials `[Credentials](#/tools/keys?show=credentials)`, an OK its task, a support report
+**Finished on their page.** Tico keeps some actions on the person's own page, signed in. For these, one warning line
+on what it changes, then the one link, and no card: their own Google or mail sign-in `[Email](#/tools/settings/email)`
+(its Connect Google button); tokens `[Settings › Account](#/settings/account)`; people, invites, Admins and owner
+transfer `[Settings › People](#/settings/people)`; storage and the server connection `[Settings](#/settings/general)`;
+credentials `[Credentials](#/tools/keys?show=credentials)`; an OK its task; a support report
 `[Message Tico support](#/support)`. A Confirm card from Agent Ops is theirs to tap; never try to confirm it for them.
 A `person_only` answer from the server is the same: the one line and the link it names.
 
