@@ -276,8 +276,25 @@ def save_pr(conn: "sqlite3.Connection", repo: str, number: int, metadata: Row, v
     }
     # The verified facts beside the metadata (github_facts) are written by their own reads only: kept as they are.
     values.update({name: old[name] for name in GF.KEPT if old and name in old})
-    # The base branch and its commit, once GitHub named them: what the saved paths are keyed by (github_facts).
-    values.update({name: merged[name] for name in ("base_ref", "base_sha") if merged.get(name)})
+    # The base/head branch, base commit, review, mergeability, diff stats and description, once GitHub named them.
+    values.update(
+        {
+            name: merged[name]
+            for name in (
+                "base_ref",
+                "base_sha",
+                "head_ref",
+                "mergeable",
+                "merge_state_status",
+                "review_decision",
+                "body",
+            )
+            if merged.get(name)
+        }
+    )
+    for stat in ("additions", "deletions"):
+        if isinstance(merged.get(stat), int) and not isinstance(merged.get(stat), bool):
+            values[stat] = merged[stat]
     # The checks the base branch requires, as its last read saw them, and the base they were read for: a retarget
     # leaves them unread until the next read (`required_for`).
     values.update({k: required[k] for k in ("required_checks", "required_base") if k in required})
@@ -901,14 +918,29 @@ def _pr_metadata_of(payload: Row) -> tuple[Row, bool]:
     found: Row = payload.get("pull_request") or {}
     action = str(payload.get("action") or "")
     merged = bool(found.get("merged") or found.get("merged_at"))
+    head = _obj(found.get("head"))
     metadata: Row = {
         "state": "merged" if merged else "closed" if found.get("state") == "closed" else "open",
         "draft": bool(found.get("draft")),
-        "head_sha": _obj(found.get("head")).get("sha"),
+        "head_sha": head.get("sha"),
     }
+    if head.get("ref"):
+        metadata["head_ref"] = head.get("ref")
     base = _obj(found.get("base"))
+    if base.get("ref"):
+        metadata["base_ref"] = base.get("ref")
     if base.get("sha"):
-        metadata.update(base_ref=base.get("ref"), base_sha=str(base["sha"]).lower())
+        metadata["base_sha"] = str(base["sha"]).lower()
+    if isinstance(found.get("mergeable"), bool):
+        metadata["mergeable"] = "mergeable" if found["mergeable"] else "conflicting"
+    if found.get("mergeable_state"):
+        metadata["merge_state_status"] = str(found["mergeable_state"]).lower()
+    for stat in ("additions", "deletions"):
+        if isinstance(found.get(stat), int) and not isinstance(found.get(stat), bool):
+            metadata[stat] = found[stat]
+    if "body" in found:
+        body = str(found.get("body") or "").strip()
+        metadata["body"] = body[:2000] if body else None
     if merged:
         metadata.update(merged_sha=found.get("merge_commit_sha"), merged_at=found.get("merged_at"), queue_state="none")
     elif action == "enqueued":
@@ -957,6 +989,11 @@ def webhook(conn: "sqlite3.Connection", event: str, payload: Row, app_slug: str 
             out.append(pr_ref(repo, number))
         if removal:
             IM.mark_due(conn, SOURCE, PR, pr_key(repo, number))
+    elif event == "pull_request_review":
+        number = int(_obj(payload.get("pull_request")).get("number") or 0)
+        if not number or not IM.linked(conn, SOURCE, PR, pr_key(repo, number)):
+            return []
+        IM.mark_due(conn, SOURCE, PR, pr_key(repo, number))
     elif event in ("check_run", "status"):
         if event == "check_run":
             run: Row = payload.get("check_run") or {}

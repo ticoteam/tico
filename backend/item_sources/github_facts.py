@@ -416,7 +416,12 @@ def _files_read(files: object) -> tuple[list[Row], bool, bool]:
             incomplete = True
             if not path:
                 continue
-        out.append({"path": path, "previous_path": previous, "status": status})
+        entry: Row = {"path": path, "previous_path": previous, "status": status}
+        for stat in ("additions", "deletions"):
+            val = found.get(stat)
+            if isinstance(val, int) and not isinstance(val, bool):
+                entry[stat] = val
+        out.append(entry)
     return out, len(listed) >= DIFF_FILES_MAX, incomplete
 
 
@@ -619,23 +624,65 @@ def facts_wanted(conn: "sqlite3.Connection", now: str, limit: int | None = None)
     return out
 
 
+def file_summaries_wanted(conn: "sqlite3.Connection", now: str, limit: int | None = None) -> list[Row]:
+    """Bounded metadata-only file-summary reads for demanded PRs (terminal PRs first linked after merge/close,
+    and legacy path caches lacking per-file totals), independent of open-PR `code_veto` facts."""
+    at = _when(now)
+    wanted_max = FACTS_BATCH if limit is None else limit
+    if wanted_max <= 0:
+        return []
+    out: list[Row] = []
+    for repo, number in demanded(conn):
+        if len(out) >= wanted_max:
+            break
+        found = _fields(conn, repo, number)
+        fields = found["fields"] if found else {}
+        head = str(fields.get("head_sha") or "").lower()
+        if not found or not head:
+            continue
+        retry = _when(_obj(fields.get(RETRY)).get("next_try_at"))
+        if retry is not None and at is not None and retry > at:
+            continue
+        paths = _obj(fields.get(PATHS))
+        is_open = fields.get("state") == "open"
+        # Open PRs with missing paths are handled by `facts_wanted`; terminal PRs and legacy caches lacking `files`
+        # are handled here.
+        missing_terminal = not is_open and not paths.get("version")
+        legacy_without_files = bool(paths.get("version")) and "files" not in paths
+        if missing_terminal or legacy_without_files:
+            out.append({"repo": repo, "number": number, "head_sha": head, "labels": False, "paths": True})
+    return out
+
+
 def refresh_facts(store: Any, github: object, now: str | None = None, *, budget_s: float = FACTS_BUDGET_S) -> int:
-    """Read the wanted facts (`facts_wanted`), at most FACTS_BATCH PRs a pass and no new read after `budget_s`, with no
-    transaction held, and save each with the version taken before its read. A read that fails or finds no PR marks
-    the labels untrusted and backs the PR off (`_failed`); so does a paths read that fell short (`paths_incomplete`),
-    saved failing closed and stale. A GitHub without the calls, or no demand, reads nothing. Returns how many facts
-    were saved."""
+    """Read the wanted facts (`facts_wanted`) and missing/legacy file summaries (`file_summaries_wanted`), at most
+    FACTS_BATCH PRs a pass and no new read after `budget_s`, with no transaction held, and save each with the version
+    taken before its read. A read that fails or finds no PR marks the labels untrusted and backs the PR off
+    (`_failed`); so does a paths read that fell short (`paths_incomplete`), saved failing closed and stale. A GitHub
+    without the calls, or no demand, reads nothing. Returns how many facts were saved."""
     from . import github as GS
 
     if not _DEMANDS or not (hasattr(github, "read_pr_labels") and hasattr(github, "pr_paths")):
         return 0
     client = cast(FactsGitHub, github)
     H = _h()
+    at = now or H.now()
     with store.read() as conn:
-        wanted = facts_wanted(conn, now or H.now())
+        wanted = facts_wanted(conn, at)
+        seen_keys = {(str(w["repo"]).lower(), int(w["number"])) for w in wanted}
+        remaining = max(0, FACTS_BATCH - len(wanted))
+        summaries = (
+            [
+                w
+                for w in file_summaries_wanted(conn, at, limit=remaining + len(seen_keys))
+                if (str(w["repo"]).lower(), int(w["number"])) not in seen_keys
+            ][:remaining]
+            if remaining > 0
+            else []
+        )
     started = time.monotonic()
     saved = 0
-    for want in wanted:
+    for want in [*wanted, *summaries]:
         repo, number, head = str(want["repo"]), int(want["number"]), str(want["head_sha"])
         failed = False
         for kind in ("labels", "paths"):

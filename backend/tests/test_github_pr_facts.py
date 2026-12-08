@@ -468,6 +468,43 @@ def test_a_pass_starts_no_read_past_its_budget(company, monkeypatch):
     assert GF.refresh_facts(company, gh, budget_s=-1) == 0 and gh.asked == []
 
 
+def test_s7_file_summaries_read_merged_pr_and_legacy_cache_independently(company, monkeypatch):
+    with company.transaction() as c:
+        # PR 10: merged PR first linked after merge (no paths_meta yet)
+        assert F.save_pr(
+            c, REPO, 10, {"state": "merged", "draft": False, "head_sha": HEAD, "base_sha": BASE}, F.version_now()
+        )
+        # PR 11: open PR with legacy paths_meta lacking `files` per-file totals
+        assert F.save_pr(
+            c, REPO, 11, {"state": "open", "draft": False, "head_sha": HEAD, "base_sha": BASE}, F.version_now()
+        )
+        assert GF.save_labels(c, REPO, 11, labels_at(F.version_now(), at=F._h().now()))
+        legacy = {
+            "version": F.version_now(),
+            "read_at": NOW,
+            "base_ref": "main",
+            "base_sha": BASE,
+            "head_sha": HEAD,
+            "paths": ["src/legacy.py"],
+            "paths_truncated": False,
+            "dirty": False,
+        }
+        assert GF.save_paths(c, REPO, 11, legacy)
+    monkeypatch.setattr(GF, "_DEMANDS", {})
+    GF.register_demand("skips", lambda conn: [(REPO, 10), (REPO, 11)])
+    # Open-PR `code_veto` facts_wanted stays empty (PR 10 is terminal, PR 11 already has fresh labels & paths)
+    assert wanted(company) == []
+    with company.read() as c:
+        summaries = GF.file_summaries_wanted(c, F._h().now())
+    assert [(s["number"], s["labels"], s["paths"]) for s in summaries] == [(10, False, True), (11, False, True)]
+    gh = FactsGitHub()
+    assert GF.refresh_facts(company, gh) == 2
+    assert gh.asked == [("paths", 10), ("paths", 11)]
+    with company.read() as c:
+        assert "files" in GF.changed_paths(c, REPO, 10)
+        assert "files" in GF.changed_paths(c, REPO, 11)
+
+
 def test_facts_are_read_in_their_own_step_after_the_merge_queue_not_in_the_metadata_reread(company, monkeypatch):
     """S8: a slow facts read never delays the PR re-read or the queue's calls."""
     keys = [step.key for step in HB.STEPS]

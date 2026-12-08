@@ -2717,7 +2717,7 @@ def _item_metadata(c, github_app, event, payload):
     logged and the 5-minute re-read brings it, and what else the webhook does still happens."""
     from .item_sources import github as GS
 
-    if event not in ("pull_request", "check_run", "status", "release"):
+    if event not in ("pull_request", "pull_request_review", "check_run", "status", "release"):
         return []
     app = github_app.row(c) if github_app is not None else None
     c.execute("SAVEPOINT item_metadata")
@@ -2814,8 +2814,8 @@ def _merge_group(headers, payload, app: FastAPI, store):
 # ----------------------------------------------------------------------------- the engine's GitHub (item_sources.github.GitHub)
 FACT_READ = """query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){
 mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
-pullRequest(number:$number){id state merged isDraft headRefOid baseRefName baseRefOid mergedAt mergeCommit{oid}
-isInMergeQueue isMergeQueueEnabled autoMergeRequest{enabledAt} mergeable mergeStateStatus
+pullRequest(number:$number){id state merged isDraft headRefName headRefOid baseRefName baseRefOid mergedAt mergeCommit{oid}
+isInMergeQueue isMergeQueueEnabled autoMergeRequest{enabledAt} mergeable mergeStateStatus reviewDecision additions deletions body
 timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT,AUTO_MERGE_ENABLED_EVENT,
 AUTO_MERGE_DISABLED_EVENT]){nodes{__typename ... on RemovedFromMergeQueueEvent{reason createdAt}
 ... on AutoMergeDisabledEvent{reason reasonCode createdAt}}}}}}"""
@@ -2909,9 +2909,16 @@ class AppGitHub:
         meta = {
             "state": state,
             "draft": bool(found.get("isDraft")),
+            "head_ref": found.get("headRefName") or None,
             "head_sha": str(found.get("headRefOid") or "").lower() or None,
             "base_ref": found.get("baseRefName") or None,
             "base_sha": str(found.get("baseRefOid") or "").lower() or None,
+            "mergeable": str(found.get("mergeable") or "").lower() or None,
+            "merge_state_status": str(found.get("mergeStateStatus") or "").lower() or None,
+            "review_decision": str(found.get("reviewDecision") or "").lower() or None,
+            "additions": found.get("additions") if isinstance(found.get("additions"), int) else None,
+            "deletions": found.get("deletions") if isinstance(found.get("deletions"), int) else None,
+            "body": str(found.get("body") or "")[:2000] or None,
             "merged_sha": ((found.get("mergeCommit") or {}).get("oid") or None) if merged else None,
             "merged_at": found.get("mergedAt") if merged else None,
             "queue_state": "none",
