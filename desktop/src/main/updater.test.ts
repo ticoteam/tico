@@ -36,6 +36,7 @@ const mocks = vi.hoisted(() => {
     emit(event: string) {
       for (const fn of nativeHandlers.get(event) ?? []) fn();
     },
+    checkForUpdates: vi.fn(),
   };
   const app = { getVersion: vi.fn(() => '0.1.0') };
   const session = {
@@ -100,10 +101,15 @@ beforeEach(() => {
   mocks.autoUpdater.checkForUpdates.mockClear();
   mocks.autoUpdater.downloadUpdate.mockClear();
   mocks.autoUpdater.quitAndInstall.mockClear();
+  mocks.nativeUpdater.checkForUpdates.mockClear();
 });
 
-function started(callLive = false, quitting = vi.fn(), deps: UpdaterDeps = { installedVersion: '0.1.0', companies: () => [] }) {
-  const updater = new Updater(true, () => callLive, vi.fn(), quitting, deps);
+function started(
+  callLive = false,
+  quitting = vi.fn(),
+  deps: UpdaterDeps = { installedVersion: '0.1.0', companies: () => [], platform: 'linux' },
+) {
+  const updater = new Updater(true, () => callLive, vi.fn(), quitting, { platform: 'linux', ...deps });
   updater.start(); // its first check is now in flight
   return updater;
 }
@@ -599,19 +605,117 @@ describe('the updater', () => {
     mocks.finishCheck();
     await flush();
 
-    // Download completes for 0.6.0: autoInstallOnAppQuit is disabled synchronously before async /healthz completes
+    // Download completes for 0.6.0 on macOS: autoInstallOnAppQuit is disabled synchronously before async /healthz completes
     // (closing the MacUpdater / Squirrel race), then updater re-probes, sees cap 0.4.0 < 0.6.0, and re-checks v0.4.0.
+    const macUpdater = started(false, vi.fn(), {
+      installedVersion: '0.2.0',
+      companies: () => [{ url: 'https://acme.example', partition: 'persist:company-a' }],
+      fetchPartition,
+      fetchGithub,
+      platform: 'darwin',
+    });
+    await flush();
+    signedIn = false;
+    mocks.finishCheck();
+    await flush();
+    const check2 = macUpdater.check();
+    await flush();
+    mocks.autoUpdater.emit('update-available', { version: '0.6.0' });
+    signedIn = true;
+    macUpdater.recheckAfterSignIn();
+    mocks.finishCheck();
+    await check2;
     mocks.autoUpdater.emit('update-downloaded', { version: '0.6.0' });
     expect(mocks.autoUpdater.autoInstallOnAppQuit).toBe(false);
     await flush();
     await flush();
     expect(mocks.autoUpdater.autoInstallOnAppQuit).toBe(false);
-    expect(updater.state).toEqual({ state: 'none' });
+    expect(macUpdater.state).toEqual({ state: 'none' });
     expect(mocks.autoUpdater.setFeedURL).toHaveBeenLastCalledWith({
       provider: 'generic',
       url: 'https://github.com/ticoteam/tico/releases/download/v0.4.0/',
     });
     mocks.finishCheck();
     await flush();
+  });
+
+  it('on macOS waits for Squirrel nativeUpdater update-downloaded before ready, surfaces Squirrel errors, and triggers Squirrel after sign-in approval', async () => {
+    let signedIn = false;
+    const fetchPartition: PartitionFetch = async () =>
+      signedIn
+        ? jsonResponse({ service: 'tico', release: '0.6.0' })
+        : ({ type: 'opaqueredirect', status: 0 } as unknown as Response);
+    const fetchGithub: GithubFetch = async () => textResponse('', 404);
+
+    const updater = started(false, vi.fn(), {
+      installedVersion: '0.2.0',
+      companies: () => [{ url: 'https://acme.example', partition: 'persist:company-a' }],
+      fetchPartition,
+      fetchGithub,
+      platform: 'darwin',
+    });
+    await flush();
+
+    // Download 0.5.0: autoUpdater emits update-downloaded before Squirrel verifies; stay in 'downloading' until nativeUpdater finishes.
+    mocks.autoUpdater.emit('update-available', { version: '0.5.0' });
+    mocks.finishCheck();
+    await flush();
+    mocks.autoUpdater.emit('update-downloaded', { version: '0.5.0' });
+    expect(updater.state).toEqual({ state: 'downloading', version: '0.5.0' });
+    // A Squirrel verification error while awaiting handoff surfaces as 'error' instead of sticking in 'ready'.
+    mocks.autoUpdater.emit('error', new Error('Code signature invalid'));
+    expect(updater.state).toEqual({ state: 'error' });
+
+    // Retry 0.5.0 with a post-sign-in recheck that approves 0.5.0 <= 0.6.0: must call nativeUpdater.checkForUpdates()
+    // so Squirrel actually stages the update, then transition to 'ready' on nativeUpdater's update-downloaded.
+    const next = updater.check();
+    await flush();
+    mocks.autoUpdater.emit('update-available', { version: '0.5.0' });
+    signedIn = true;
+    updater.recheckAfterSignIn();
+    mocks.finishCheck();
+    await next;
+    mocks.autoUpdater.emit('update-downloaded', { version: '0.5.0' });
+    expect(mocks.autoUpdater.autoInstallOnAppQuit).toBe(false);
+    await flush();
+    await flush();
+    expect(mocks.autoUpdater.autoInstallOnAppQuit).toBe(true);
+    expect(mocks.nativeUpdater.checkForUpdates).toHaveBeenCalledTimes(1);
+    expect(updater.state).toEqual({ state: 'downloading', version: '0.5.0' });
+    mocks.nativeUpdater.emit('update-downloaded');
+    expect(updater.state).toEqual({ state: 'ready', version: '0.5.0' });
+
+    // If a newer download (0.6.0) later fails, the already-staged 0.5.0 ready state is restored.
+    const third = updater.check();
+    await flush();
+    mocks.autoUpdater.emit('update-available', { version: '0.6.0' });
+    expect(updater.state).toEqual({ state: 'downloading', version: '0.6.0' });
+    mocks.autoUpdater.emit('error', new Error('network reset'));
+    mocks.finishCheck();
+    await third;
+    expect(updater.state).toEqual({ state: 'ready', version: '0.5.0' });
+  });
+
+  it('on Linux/Windows keeps autoInstallOnAppQuit true synchronously during update-downloaded so BaseUpdater registers its quit handler', async () => {
+    const fetchPartition: PartitionFetch = async () => jsonResponse({ service: 'tico', release: '0.6.0' });
+    const fetchGithub: GithubFetch = async () => textResponse('', 404);
+    const updater = started(false, vi.fn(), {
+      installedVersion: '0.2.0',
+      companies: () => [{ url: 'https://acme.example', partition: 'persist:company-a' }],
+      fetchPartition,
+      fetchGithub,
+      platform: 'linux',
+    });
+    await flush();
+    mocks.autoUpdater.emit('update-available', { version: '0.5.0' });
+    updater.recheckAfterSignIn();
+    mocks.finishCheck();
+    await flush();
+    mocks.autoUpdater.emit('update-downloaded', { version: '0.5.0' });
+    // Must stay true synchronously so BaseUpdater.addQuitHandler() registers onQuit.
+    expect(mocks.autoUpdater.autoInstallOnAppQuit).toBe(true);
+    await flush();
+    await flush();
+    expect(updater.state).toEqual({ state: 'ready', version: '0.5.0' });
   });
 });

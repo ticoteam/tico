@@ -87,6 +87,8 @@ export interface TicoDesktop {
   /** The desktop app's updater, log and open at login; the iPhone app has none. */
   app?: {
     updateState(): Promise<UpdateState>;
+    /** Optional: older desktop shells lack the push event and rely on polling. */
+    onUpdateState?(cb: (state: UpdateState) => void): () => void;
     restartToUpdate(): Promise<void>;
     checkForUpdates(): Promise<void>;
     showLog(): Promise<void>;
@@ -128,6 +130,7 @@ export interface DesktopApp {
   version: string;
   platform: DesktopPlatform;
   updateState(): Promise<UpdateState>;
+  onUpdateState?(cb: (state: UpdateState) => void): () => void;
   /** Refused while a call is live. */
   restartToUpdate(): Promise<void>;
   checkForUpdates(): Promise<void>;
@@ -146,6 +149,7 @@ export function desktopApp(): DesktopApp | null {
     version: t.version,
     platform: t.platform,
     updateState: () => a.updateState(),
+    onUpdateState: a.onUpdateState ? (cb) => a.onUpdateState!(cb) : undefined,
     restartToUpdate: () => a.restartToUpdate(),
     checkForUpdates: () => a.checkForUpdates(),
     showLog: () => a.showLog(),

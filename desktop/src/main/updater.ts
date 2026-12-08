@@ -206,6 +206,10 @@ export class Updater {
   /** Upper bound enforced on `update-available`; null when 0 companies answered and `latest` is used directly. */
   private activeCap: string | null = null;
   private errorDetail: string | null = null;
+  /** Last update fully staged and ready to install; restored if a newer download fails. */
+  private readyVersion: string | null = null;
+  /** macOS: zip downloaded by electron-updater, waiting for Squirrel.Mac's nativeUpdater to unzip & verify signature. */
+  private awaitingSquirrelVersion: string | null = null;
 
   constructor(
     readonly enabled: boolean,
@@ -228,10 +232,12 @@ export class Updater {
     autoUpdater.on('update-available', (info) => {
       if (this.state.state === 'downloading') return;
       this.errorDetail = null;
-      const baseline = this.state.state === 'ready' && this.state.version ? this.state.version : this.installedVersion();
+      const baseline = this.readyVersion ?? this.installedVersion();
       if (!isVersionEligible(baseline, info.version, this.activeCap)) {
         log('info', `ignoring update ${info.version} (baseline ${baseline}, cap ${this.activeCap ?? 'latest'})`);
-        if (this.state.state !== 'none' && this.state.state !== 'ready') this.set({ state: 'none' });
+        if (this.state.state !== 'none' && this.state.state !== 'ready') {
+          this.set(this.readyVersion ? { state: 'ready', version: this.readyVersion } : { state: 'none' });
+        }
         return;
       }
       autoUpdater.autoInstallOnAppQuit = true;
@@ -243,28 +249,52 @@ export class Updater {
     // electron-updater emits this on Electron's autoUpdater only when the install goes ahead: after the installer
     // started (Windows, Linux), or from Squirrel.Mac's own quitAndInstall, before any window closes.
     nativeUpdater.on('before-quit-for-update', () => this.quitting());
+    if (this.isMac()) {
+      // On macOS, electron-updater emits 'update-downloaded' before Squirrel.Mac unzips and verifies the signature.
+      // Wait for Electron's nativeUpdater to finish verifying so unsigned/corrupt builds report 'error' instead of
+      // sticking in 'ready', and so restart() never races Squirrel's handoff.
+      nativeUpdater.on('update-downloaded', () => {
+        const version = this.awaitingSquirrelVersion;
+        if (!version) return;
+        this.awaitingSquirrelVersion = null;
+        this.readyVersion = version;
+        this.set({ state: 'ready', version });
+      });
+    }
     autoUpdater.on('update-downloaded', (info) => {
       if (!this.recheckQueued) {
-        this.set({ state: 'ready', version: info.version });
+        if (this.isMac()) {
+          this.awaitingSquirrelVersion = info.version;
+        } else {
+          this.readyVersion = info.version;
+          this.set({ state: 'ready', version: info.version });
+        }
         return;
       }
-      // MacUpdater hands off to Squirrel synchronously after emitting update-downloaded; block auto-install
-      // synchronously until verifyDownloadedAfterSignIn confirms the version is within the signed-in cap.
-      autoUpdater.autoInstallOnAppQuit = false;
+      // On macOS, MacUpdater hands off to Squirrel synchronously after emitting update-downloaded; disable
+      // autoInstallOnAppQuit synchronously until verifyDownloadedAfterSignIn confirms the version is within the
+      // signed-in cap. On Windows/Linux, keep autoInstallOnAppQuit true here so BaseUpdater.addQuitHandler()
+      // registers its quit listener (it checks autoInstallOnAppQuit again at quit time if we later reject).
+      if (this.isMac()) autoUpdater.autoInstallOnAppQuit = false;
       this.recheckQueued = false;
       void this.verifyDownloadedAfterSignIn(info.version);
     });
     // No newer release: an earlier error is over. A download under way or a ready update is kept.
     autoUpdater.on('update-not-available', () => {
       this.errorDetail = null;
-      if (this.state.state === 'error') this.set({ state: 'none' });
+      if (this.state.state === 'error') this.set(this.readyVersion ? { state: 'ready', version: this.readyVersion } : { state: 'none' });
     });
     autoUpdater.on('error', (error) => {
+      this.awaitingSquirrelVersion = null;
       if (feedMissing(error)) {
         log('info', 'no update feed on the target release yet');
       } else {
         this.errorDetail = error.message;
         log('warn', `update failed: ${error.message}`);
+      }
+      if (this.readyVersion && this.state.state === 'downloading') {
+        this.set({ state: 'ready', version: this.readyVersion });
+        return;
       }
       const next = stateAfterError(this.state, error);
       if (next !== this.state) this.set(next);
@@ -299,10 +329,12 @@ export class Updater {
     try {
       const target = await this.resolveTarget();
       this.activeCap = target.cap;
-      if (!isVersionEligible(this.installedVersion(), version, target.cap)) {
+      const baseline = this.readyVersion ?? this.installedVersion();
+      if (!isVersionEligible(baseline, version, target.cap)) {
         log('info', `holding downloaded update ${version} above signed-in cap ${target.cap ?? 'latest'}`);
         autoUpdater.autoInstallOnAppQuit = false;
-        this.set({ state: 'none' });
+        this.awaitingSquirrelVersion = null;
+        this.set(this.readyVersion ? { state: 'ready', version: this.readyVersion } : { state: 'none' });
         void this.check();
         return;
       }
@@ -310,6 +342,14 @@ export class Updater {
       // Fail open to the already-verified download on transient probe error.
     }
     autoUpdater.autoInstallOnAppQuit = true;
+    if (this.isMac()) {
+      // Trigger Squirrel.Mac handoff explicitly because MacUpdater skipped nativeUpdater.checkForUpdates() while
+      // autoInstallOnAppQuit was false; nativeUpdater's 'update-downloaded' will move state to 'ready'.
+      this.awaitingSquirrelVersion = version;
+      nativeUpdater.checkForUpdates();
+      return;
+    }
+    this.readyVersion = version;
     this.set({ state: 'ready', version });
   }
 
@@ -395,6 +435,10 @@ export class Updater {
     if (this.state.state !== 'ready') throw new Error('No update is ready.');
     if (this.callLive()) throw new Error('A call is live. Restart after it ends.');
     autoUpdater.quitAndInstall();
+  }
+
+  private isMac(): boolean {
+    return (this.deps.platform ?? process.platform) === 'darwin';
   }
 
   private installedVersion(): string {

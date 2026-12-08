@@ -169,8 +169,10 @@ public struct SignInFlow: Equatable, Sendable {
         case sheetCancelled(authGen: Int)
         case callback(SignInCallback, authGen: Int)
         case sessionLoaded(authGen: Int)
+        case sessionFailed(authGen: Int)
         case reportSelf(companyId: String, signedOut: Bool)
         case timeout(authGen: Int)
+        case cancelCompany(String)
         case dismissError
     }
 
@@ -245,6 +247,11 @@ public struct SignInFlow: Equatable, Sendable {
             // The page's wait starts once it loaded, not while the POST was still on its way.
             return [.startTimer(authGen: gen, seconds: NativeSignIn.verifyTimeout)]
 
+        case let .sessionFailed(gen):
+            guard gen == authGen, phase == .finishing, let id = companyId else { return [] }
+            reset(to: .failed(.failed))
+            return [.revoke(companyId: id), .showError(companyId: id, .failed, email: nil)]
+
         case let .reportSelf(id, signedOut):
             guard id == companyId, phase == .finishing || phase == .checking, !signedOut else { return [] }
             reset(to: .signedIn)
@@ -254,6 +261,12 @@ public struct SignInFlow: Equatable, Sendable {
             guard gen == authGen, phase == .finishing || phase == .checking, let id = companyId else { return [] }
             reset(to: .failed(.failed))
             return [.revoke(companyId: id), .showError(companyId: id, .failed, email: nil)]
+
+        case let .cancelCompany(id):
+            guard companyId == id else { return [] }
+            let close: [Effect] = phase == .sheet ? [.closeSheet] : []
+            reset(to: .idle)
+            return close
 
         case .dismissError:
             if case .failed = phase { phase = .idle }

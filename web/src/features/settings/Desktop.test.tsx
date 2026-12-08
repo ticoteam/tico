@@ -118,6 +118,29 @@ describe('Settings › the desktop app', () => {
     expect(await screen.findByText('v9.9.9 · v9.9.10 ready')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Restart to update' })).toBeTruthy();
   });
+
+  it('updates Settings live when the desktop shell pushes update:state changes', async () => {
+    let push: ((s: { state: 'none' | 'downloading' | 'ready' | 'error'; version?: string }) => void) | null = null;
+    const t = {
+      ...bridge(async () => {}),
+      app: {
+        ...bridge(async () => {}).app,
+        updateState: vi.fn(async () => ({ state: 'none' as const })),
+        onUpdateState: vi.fn((cb: (s: { state: 'none' | 'downloading' | 'ready' | 'error'; version?: string }) => void) => {
+          push = cb;
+          return () => {
+            push = null;
+          };
+        }),
+      },
+    };
+    (window as { tico?: unknown }).tico = t;
+    show(<TicoSection version="9.9.9" />);
+    expect(await screen.findByText('v9.9.9 · up to date')).toBeTruthy();
+    await act(async () => push?.({ state: 'ready', version: '9.9.11' }));
+    expect(await screen.findByText('v9.9.9 · v9.9.11 ready')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Restart to update' })).toBeTruthy();
+  });
 });
 
 describe('Settings › Tico Gateway @s710', () => {

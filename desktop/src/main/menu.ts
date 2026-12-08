@@ -1,6 +1,6 @@
 // The app menu and the Dock menu. Cmd 1 to 9 switch companies here, in the main process, so they work wherever focus
 // is (platforms.md 4.4). The page's own shortcuts live in web/; nothing here takes a key the page uses.
-import { app, type BaseWindow, BrowserWindow, dialog, Menu, shell as electronShell, type MenuItemConstructorOptions } from 'electron';
+import { app, BrowserWindow, dialog, Menu, shell as electronShell, type MenuItemConstructorOptions } from 'electron';
 import { hostOf } from './address';
 import { log, logPath } from './log';
 import type { Shell } from './shell';
@@ -8,7 +8,10 @@ import type { Updater } from './updater';
 
 const vPrefix = (v: string) => (/^\d/.test(v) ? `v${v}` : v);
 
-async function promptForUpdateState(win: BaseWindow, updater: Updater): Promise<void> {
+async function promptForUpdateState(shell: Shell, updater: Updater): Promise<void> {
+  const win = shell.win;
+  if (win.isDestroyed()) return;
+  shell.showWindow();
   const installed = vPrefix(updater.currentVersion);
   const s = updater.state;
   if (s.state === 'ready') {
@@ -30,7 +33,14 @@ async function promptForUpdateState(win: BaseWindow, updater: Updater): Promise<
       defaultId: 0,
       cancelId: 1,
     });
-    if (response === 0) updater.restart();
+    if (response === 0) {
+      try {
+        updater.restart();
+      } catch (error) {
+        log('warn', `restart to update skipped: ${(error as Error).message}`);
+        if (!win.isDestroyed()) await promptForUpdateState(shell, updater);
+      }
+    }
     return;
   }
   if (s.state === 'downloading') {
@@ -66,7 +76,7 @@ async function handleUpdateMenuClick(shell: Shell, updater: Updater): Promise<vo
   if (updater.state.state !== 'downloading') {
     await updater.waitForCheck();
   }
-  await promptForUpdateState(shell.win, updater);
+  await promptForUpdateState(shell, updater);
 }
 
 export function buildMenus(shell: Shell, updater: Updater): void {
@@ -112,13 +122,21 @@ export function buildMenus(shell: Shell, updater: Updater): void {
                     updater.restart();
                   } catch (error) {
                     log('warn', `restart to update skipped: ${(error as Error).message}`);
-                    void promptForUpdateState(shell.win, updater);
+                    void promptForUpdateState(shell, updater).catch((err: unknown) =>
+                      log('warn', `update dialog failed: ${(err as Error).message}`),
+                    );
                   }
                 },
               },
             ]
           : []),
-        { label: checkLabel, click: () => void handleUpdateMenuClick(shell, updater) },
+        {
+          label: checkLabel,
+          click: () =>
+            void handleUpdateMenuClick(shell, updater).catch((err: unknown) =>
+              log('warn', `update menu check failed: ${(err as Error).message}`),
+            ),
+        },
       ]
     : [];
 

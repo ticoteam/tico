@@ -13,6 +13,18 @@ final class KeyboardTests: XCTestCase {
     func testDoesNotWrapAContentViewTwice() {
         XCTAssertEqual(KeyboardBar.barless("WKContentView"), "WKContentView_TicoNoBar")
         XCTAssertNil(KeyboardBar.barless("WKContentView_TicoNoBar"))
+        XCTAssertTrue(KeyboardBar.isKVOSubclass("NSKVONotifying_WKContentView"))
+        XCTAssertNil(KeyboardBar.barless("NSKVONotifying_WKContentView"))
+    }
+
+    func testOnlyClosesWhenDragReachesTheKeyboardRegion() {
+        // Scrolling back up a list or textarea well above the keyboard leaves it open.
+        XCTAssertFalse(KeyboardBar.reachesKeyboard(locationY: 320, keyboardTopY: 540))
+        // Dragging down to or into the keyboard closes it.
+        XCTAssertTrue(KeyboardBar.reachesKeyboard(locationY: 520, keyboardTopY: 540))
+        XCTAssertTrue(KeyboardBar.reachesKeyboard(locationY: 600, keyboardTopY: 540))
+        // Fallback when keyboard frame is unknown.
+        XCTAssertTrue(KeyboardBar.reachesKeyboard(locationY: 200, keyboardTopY: nil))
     }
 
     func testADragDownClosesTheKeyboard() {

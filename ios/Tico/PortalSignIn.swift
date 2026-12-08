@@ -20,8 +20,8 @@ final class PortalSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
     @ObservationIgnored private var sheet: ASWebAuthenticationSession?
     @ObservationIgnored private var pickerSheet: ASWebAuthenticationSession?
     @ObservationIgnored private var timer: Task<Void, Never>?
-    /// Sign-outs under way, each in its company's own website data store.
-    @ObservationIgnored private var revokers: [ObjectIdentifier: SessionRevoker] = [:]
+    /// Sign-outs under way, each in its company's own website data store, tagged with its company ID.
+    @ObservationIgnored private var revokers: [ObjectIdentifier: (companyId: String, revoker: SessionRevoker)] = [:]
     /// Cloud companies picked but not yet signed in, tagged with the Cloud picker generation they came from. If the
     /// user switches Cloud accounts before opening a lazy company, it asks for `prompt=select_account` directly.
     private(set) var lazy: [String: Int] = [:]
@@ -98,6 +98,25 @@ final class PortalSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
         run(flow.handle(.sessionLoaded(authGen: gen)))
     }
 
+    /// The POST /auth/session load of attempt `gen` failed, terminated, or redirected away before finishing.
+    func sessionFailed(authGen gen: Int) {
+        run(flow.handle(.sessionFailed(authGen: gen)))
+    }
+
+    /// Cancels any in-flight sign-in, pending lazy sign-in, or active revoker for a company being removed.
+    func cancelCompany(_ companyId: String) {
+        lazy.removeValue(forKey: companyId)
+        if flow.companyId == companyId {
+            timer?.cancel()
+            run(flow.handle(.cancelCompany(companyId)))
+        }
+        let matching = revokers.filter { $0.value.companyId == companyId }
+        for (key, entry) in matching {
+            revokers.removeValue(forKey: key)
+            entry.revoker.cancel()
+        }
+    }
+
     func dismissError() {
         run(flow.handle(.dismissError))
     }
@@ -149,6 +168,7 @@ final class PortalSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
                     self.run(self.flow.handle(.callback(NativeSignIn.parseCallback(callback.absoluteString), authGen: gen)))
                 } else if (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin {
                     self.run(self.flow.handle(.sheetCancelled(authGen: gen)))
+                    AppModel.shared.pool.session(companyId)?.markSignInCancelled()
                 } else {
                     self.run(self.flow.handle(.callback(.error(.unavailable), authGen: gen)))
                 }
@@ -166,6 +186,7 @@ final class PortalSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
             if !session.start() {
                 self.sheet = nil
                 self.run(self.flow.handle(.sheetCancelled(authGen: gen)))
+                AppModel.shared.pool.session(companyId)?.markSignInCancelled()
             }
         }
     }
@@ -203,7 +224,7 @@ final class PortalSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
         guard let company = app.store.company(companyId), let url = URL(string: company.origin + NativeSignIn.logoutPath) else { return }
         let revoker = SessionRevoker(origin: company.origin, store: app.store.dataStore(for: company))
         let key = ObjectIdentifier(revoker)
-        revokers[key] = revoker
+        revokers[key] = (companyId: companyId, revoker: revoker)
         revoker.start(url) { [weak self] in self?.revokers[key] = nil }
     }
 
@@ -212,9 +233,20 @@ final class PortalSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
         let app = AppModel.shared
         guard let company = app.store.company(companyId),
               let request = NativeSignIn.sessionRequest(origin: company.origin, code: code, verifier: verifier, next: next)
-        else { return }
+        else {
+            sessionFailed(authGen: gen)
+            return
+        }
         app.show(companyId, url: nil)
-        app.pool.session(companyId)?.load(request) { [weak self] in self?.sessionLoaded(authGen: gen) }
+        guard let session = app.pool.session(companyId) else {
+            sessionFailed(authGen: gen)
+            return
+        }
+        session.load(request, finished: { [weak self] in
+            self?.sessionLoaded(authGen: gen)
+        }, failed: { [weak self] in
+            self?.sessionFailed(authGen: gen)
+        })
     }
 
     nonisolated func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {

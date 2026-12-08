@@ -13,6 +13,7 @@ struct ScreenShareSheet: View {
                 Color.black.ignoresSafeArea()
                 if let track = app.calls.screenTrack {
                     SwiftUIVideoView(track, layoutMode: .fit, pinchToZoomOptions: [.zoomIn, .zoomOut])
+                        .id(ObjectIdentifier(track))
                         .ignoresSafeArea(edges: .bottom)
                 } else {
                     ContentUnavailableView("The screen share ended", systemImage: "rectangle.on.rectangle.slash")

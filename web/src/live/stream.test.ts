@@ -642,4 +642,39 @@ describe('formal verification regressions', () => {
     expect(FakeEventSource.all).toHaveLength(2);
     expect(liveStatus()).toBe('live');
   });
+
+  it('recovers a hidden warm tab whose forced wake stalled unconfirmed, and coalesces rapid iOS foreground double-wakes', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ actor: 'human:a', email: '', role: 'human' })));
+    queryClient.setQueryData(['me'], { id: 'human:a', email: '', role: 'person', slug: null });
+
+    const setHidden = (state: 'visible' | 'hidden') => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: state });
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+
+    // Start hidden (like a background warmed company view in Desktop).
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    startLive();
+    FakeEventSource.last.feed(opening(900));
+    expect(liveStatus()).toBe('live');
+
+    // OS sleep/wake sends tico:wake-force while hidden: replacement EventSource never confirms ready.
+    window.dispatchEvent(new Event('tico:wake-force'));
+    expect(FakeEventSource.all).toHaveLength(2);
+    const stalled = FakeEventSource.last;
+    vi.advanceTimersByTime(5_000);
+
+    // User switches to the company: visibilitychange sees !liveConfirmed and reconnects instead of staying wedged.
+    setHidden('visible');
+    expect(FakeEventSource.all).toHaveLength(3);
+    expect(stalled.readyState).toBe(2);
+
+    // Immediate back-to-back tico:wake (within 1.5s while handshake is fresh) coalesces instead of tearing down ES #3.
+    window.dispatchEvent(new Event('tico:wake'));
+    expect(FakeEventSource.all).toHaveLength(3);
+
+    FakeEventSource.last.feed(opening(910, 900));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(liveStatus()).toBe('live');
+  });
 });

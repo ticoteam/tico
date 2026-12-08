@@ -92,6 +92,11 @@ export class CallWindow {
     win.webContents.on('will-prevent-unload', (e) => {
       if (this.ending || this.hooks.quitting()) e.preventDefault();
     });
+    win.webContents.on('render-process-gone', (_e, details) => {
+      log('error', `call window for ${company.url} stopped: ${details.reason}`);
+      if (details.reason === 'clean-exit' || this.win !== win) return;
+      this.destroy();
+    });
     win.on('close', (e) => {
       if (this.ending || this.hooks.quitting()) return;
       e.preventDefault();

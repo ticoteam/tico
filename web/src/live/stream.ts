@@ -395,6 +395,8 @@ function suspend(): void {
   liveConfirmed = false;
 }
 
+const WAKE_COALESCE_MS = 1_500;
+
 function onVisibility(): void {
   clearTimeout(hiddenTimer);
   hiddenTimer = document.visibilityState === 'hidden' && inIosApp() ? setTimeout(suspend, IOS_HIDDEN_MS) : undefined;
@@ -404,7 +406,7 @@ function onVisibility(): void {
   }
   const away = hiddenAt ? Date.now() - hiddenAt : 0;
   hiddenAt = 0;
-  if (status !== 'live' || !es || away > AWAY_MS || (away > 0 && inIosApp())) wake();
+  if (status !== 'live' || !es || !liveConfirmed || away > AWAY_MS || (away > 0 && inIosApp())) wakeIfStale();
 }
 const onPageShow = (e: PageTransitionEvent) => {
   if (e.persisted) {
@@ -424,7 +426,7 @@ const onFocus = () => {
   if (started && status !== 'signed-out' && (status === 'offline' || !es)) wake();
 };
 const onNativeWake = () => {
-  if (started && status !== 'signed-out' && (status !== 'live' || !es || inIosApp())) wake();
+  if (started && status !== 'signed-out' && (status !== 'live' || !es || !liveConfirmed || inIosApp())) wakeIfStale();
 };
 const onForcedWake = () => {
   if (started && status !== 'signed-out') wake();
@@ -433,6 +435,22 @@ const onReachable = () => {
   if (!started || status !== 'offline' || probesInFlight > 0 || es) return;
   wake();
 };
+
+/** Coalesce rapid non-forced wakes (e.g., iOS visibilitychange + tico:wake) while a fresh handshake is already in flight. */
+function wakeIfStale(): void {
+  if (es && !liveConfirmed && Date.now() - openedAt < WAKE_COALESCE_MS) {
+    if (document.visibilityState !== 'hidden' && connectTimer === undefined) {
+      const source = es;
+      clearTimeout(connectTimer);
+      connectTimer = setTimeout(function onConnectTimeout() {
+        connectTimer = undefined;
+        if (es === source && !liveConfirmed && document.visibilityState !== 'hidden') handleFailure(source);
+      }, CONNECT_TIMEOUT_MS);
+    }
+    return;
+  }
+  wake();
+}
 
 // ---------------------------------------------------------------- the API
 
@@ -447,6 +465,7 @@ export function startLive(): void {
     return;
   }
   started = true;
+  hiddenAt = document.visibilityState === 'hidden' ? Date.now() : 0;
   setStatus('connecting');
   installPatchers();
   installNotices();

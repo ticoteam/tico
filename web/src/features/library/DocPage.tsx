@@ -239,7 +239,15 @@ function TypeHere({ doc }: { doc: Doc }) {
             if (saved && readPref<HeldDraft | null>(heldKey, null)?.text === text) removePref(heldKey);
           });
         };
-        if (!hold(later)) void done();
+        const held = hold(later);
+        if (held) {
+          // Persist the held draft immediately so a background iOS app kill cannot lose unsaved text.
+          const text = textRef.current;
+          if (text === from.body) removePref(heldKey);
+          else writePref<HeldDraft>(heldKey, { text, version: from.version });
+        } else {
+          void done();
+        }
       }}
       autoFocus={!typing.back}
       spellCheck
