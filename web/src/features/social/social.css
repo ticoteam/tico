@@ -1,0 +1,146 @@
+.social {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: var(--s-3);
+}
+
+.social-notice {
+  padding: var(--s-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--well);
+}
+
+.social-platforms, .social-accounts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+  gap: var(--s-2);
+}
+
+.social-platforms, .social-tabs, .social-form {
+  padding: var(--s-2);
+}
+
+.social-form {
+  display: grid;
+  min-width: 0;
+  gap: var(--s-3);
+}
+
+fieldset.social-form, fieldset.social-accounts {
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+
+.social-form legend {
+  padding: 0;
+  margin-bottom: var(--s-1);
+}
+
+.social-form input[type="file"] {
+  max-width: 100%;
+}
+
+.social-tabs {
+  min-width: 0;
+}
+
+.social-inline-field, .social-actions, .social-meta, .social-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+  min-width: 0;
+}
+
+.social-inline-field {
+  align-items: end;
+}
+
+.social-inline-field > .f {
+  flex: 1 1 128px;
+  min-width: 0;
+}
+
+.social-row {
+  height: auto;
+  min-height: var(--row);
+  padding-block: var(--s-2);
+}
+
+.social-grow {
+  flex: 1 1 128px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.social-meta, .social-muted {
+  color: var(--muted);
+  font-size: var(--t-sm);
+}
+
+.social-clip {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.social-avatar {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--r-chip);
+  object-fit: cover;
+}
+
+.social-inbox-item {
+  padding: var(--s-2);
+  border-bottom: 1px solid var(--line);
+}
+
+.social-inbox-item .social-row {
+  padding-inline: 0;
+}
+
+.social-inbox-item p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.social-thread {
+  padding-inline-start: var(--s-3);
+  margin: var(--s-2) 0;
+  border-inline-start: 1px solid var(--line);
+}
+
+.social-table {
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.social-table table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.social-table th, .social-table td {
+  padding: var(--s-2);
+  border-bottom: 1px solid var(--line);
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.social-table :is(th, td):nth-child(-n + 2) {
+  max-width: 22ch;
+  text-align: start;
+}
+
+.social-table th {
+  color: var(--muted);
+  font-size: var(--t-sm);
+  font-weight: var(--w-text);
+}

@@ -21,11 +21,13 @@ export const Agents = lazyRouteComponent(loadFleet, 'Agents');
 export const Computers = lazyRouteComponent(loadFleet, 'Computers');
 export const AddComputer = lazyRouteComponent(loadFleet, 'AddComputer');
 export const Providers = lazyRouteComponent(() => import('./Providers'), 'Providers');
+export const SocialSettings = lazyRouteComponent(() => import('@/features/social/SocialSettings'), 'SocialSettings');
 
 const fleetParts: Partial<Record<SectionId, readonly Pick<AsyncRouteComponent<object>, 'preload'>[]>> = {
   agents: [Agents],
   computers: [Computers, AddComputer],
   providers: [Providers],
+  social: [SocialSettings],
 };
 
 /** The server said this read is for owners and admins. */
@@ -68,6 +70,7 @@ export function mainQuery(section: SectionId) {
       return healthQuery;
     case 'changelog':
       return changelogQuery;
+    case 'social':
     case 'account':
       return meQuery;
   }

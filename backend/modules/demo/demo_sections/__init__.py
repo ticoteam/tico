@@ -25,6 +25,7 @@ from . import (
     schedules,
     services,
     skills,
+    social,
     software,
     strategy,
     threads_rules,
@@ -55,6 +56,7 @@ SECTIONS = (
     software,
     floor,
     inbox,
+    social,
     improve,
 )
 

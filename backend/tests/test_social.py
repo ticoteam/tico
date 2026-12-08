@@ -361,7 +361,17 @@ def test_unconnected_gateway_leaves_posts_queued_and_reports_disconnected(api, s
     assert api.get("/api/social/status", headers=headers(bot_token)).json() == disconnected
     assert mcp_call(api, "tico_social_status") == (False, disconnected)
     assert api.get("/api/social/accounts", headers=headers(bot_token)).status_code == 503
-    for tool in ("accounts", "analytics", "connect", "posts"):
+    for tool in (
+        "accounts",
+        "analytics",
+        "connect",
+        "posts",
+        "comments",
+        "reviews",
+        "conversations",
+        "mentions",
+        "queue_slots",
+    ):
         args = {"platform": "twitter"} if tool == "connect" else {}
         refused, result = mcp_call(api, "tico_social_" + tool, args)
         assert refused and result["error"] == "gateway_unconfigured"
@@ -502,3 +512,211 @@ def test_cli_and_mcp_queue_through_the_same_gate():
     media = post_properties["media_items"]["items"]
     assert set(media["required"]) == {"type", "url"} and not media["additionalProperties"]
     assert media["properties"]["type"]["enum"] == ["image", "video"]
+
+
+def test_social_inbox_reads_proxy_the_hq_pages(api, network, bot_token):
+    seen, answers, _ = network
+    page = {"profile_id": "profile-1", "items": [{"id": "item-1"}], "pagination": {"nextCursor": "next+/="}}
+    slots = {"profile_id": "profile-1", "schedule": None, "next_slots": []}
+    paths = (
+        "comments",
+        "comments/post-1?account_id=acct-1",
+        "reviews",
+        "conversations",
+        "conversations/conv-1/messages?account_id=acct-1",
+        "mentions",
+    )
+    for path in paths:
+        assert api.get("/api/v2/social/" + path).status_code == 401
+        sep = "&" if "?" in path else "?"
+        answers.append(page)
+        assert get(api, f"social/{path}{sep}limit=2&cursor=next%2B%2F%3D", bot_token) == page
+        target = urlsplit(seen[-1].full_url)
+        assert target.path == "/v1/gateway/social/" + path.partition("?")[0]
+        query = {"limit": ["2"], "cursor": ["next+/="]}
+        if "?account_id" in path:
+            query["account_id"] = ["acct-1"]
+        assert parse_qs(target.query) == query
+    answers.append(slots)
+    assert get(api, "social/queue/slots", bot_token) == slots
+    assert seen[-1].full_url == BASE + "/social/queue/slots"
+    assert get(api, "social/comments/post-1", bot_token, expected=422)["error"]["code"] == "validation"
+    assert get(api, "social/conversations/conv-1/messages", bot_token, expected=422)["error"]["code"] == "validation"
+    assert api.get("/api/v2/social/reviews?limit=51", headers=headers(bot_token)).status_code == 422
+    assert len(seen) == len(paths) + 1
+
+
+def test_social_settings_writes_require_an_owner_or_admin_in_person(api, network, bot_token):
+    seen, answers, _ = network
+    edits = (
+        ("posts/post-1", {"scheduled_for": "2027-01-02T12:00:00Z", "timezone": "Etc/UTC"}, PUBLISHED),
+        (
+            "queue/slots",
+            {"timezone": "Etc/UTC", "slots": [{"day_of_week": 1, "time": "09:30"}]},
+            {"profile_id": "profile-1", "schedule": {"timezone": "Etc/UTC"}, "next_slots": []},
+        ),
+    )
+    for path, body, answer in edits:
+        for token in ("priya-test", bot_token, "ben-via-agent-ops"):
+            assert api.put("/api/v2/social/" + path, json=body, headers=headers(token)).status_code == 403
+        for token in ("ana-test", "ben-test"):
+            answers.append(answer)
+            assert (
+                api.put(
+                    "/api/v2/social/" + path,
+                    json=body,
+                    headers={**headers(token), "Idempotency-Key": "settings-write"},
+                ).json()
+                == answer
+            )
+            request = seen[-1]
+            assert request.get_method() == "PUT" and request.full_url == BASE + "/social/" + path
+            assert request.get_header("Idempotency-key") == "settings-write"
+            assert json.loads(request.data) == body
+    assert len(seen) == 4
+
+
+@pytest.mark.parametrize(
+    ("operation", "resource", "path", "expected_body"),
+    [
+        (
+            "reply_comment",
+            {"post_id": "post-1", "comment_id": "comment-1"},
+            "comments/post-1/reply",
+            {"comment_id": "comment-1"},
+        ),
+        (
+            "reply_review",
+            {"review_id": "accounts/123/locations/456/reviews/789"},
+            "reviews/reply",
+            {"review_id": "accounts/123/locations/456/reviews/789"},
+        ),
+        ("reply_dm", {"conversation_id": "inbox:123"}, "conversations/inbox%3A123/messages", {}),
+    ],
+)
+def test_replies_use_the_outbound_gate(api, store, network, bot_token, operation, resource, path, expected_body):
+    seen, answers, _ = network
+    payload = {"account_id": "acct-1", "message": "Thanks for writing!", **resource}
+    body = {
+        "channel": "social",
+        "operation": operation,
+        "destination": DESTINATION,
+        "occurrence_key": "reply",
+        "payload": payload,
+    }
+    waiting = post(api, "outbound-actions", {**body, "occurrence_key": "wait"}, "priya-test")["action"]
+    assert waiting["state"] == "waiting_approval" and waiting["approval_task_id"]
+    assert waiting["actor"] == "human:priya"
+    assert OA.claim(store) is None
+    policy(api, "never")
+    assert (
+        post(api, "outbound-actions", {**body, "occurrence_key": "blocked"}, bot_token)["action"]["state"] == "blocked"
+    )
+    assert OA.claim(store) is None and not seen
+    policy(api, "on_their_own")
+    row = post(api, "outbound-actions", body, bot_token)["action"]
+    answers.extend([error(503, "provider_unavailable", "0"), {"success": True}])
+    assert attempt(store) == "requeued"
+    assert attempt(store) == "done"
+    assert get(api, "outbound-actions/" + row["id"])["action"]["receipt"] == {"status": "sent"}
+    assert all(request.get_header("Idempotency-key") == row["id"] for request in seen)
+    assert all(request.full_url == BASE + "/social/" + path and request.get_method() == "POST" for request in seen)
+    assert json.loads(seen[-1].data) == {"account_id": "acct-1", "message": payload["message"], **expected_body}
+
+
+def test_only_social_admits_people_and_replies_validate_before_queueing(api, store, network, bot_token):
+    seen, answers, _ = network
+    body = {
+        "channel": "social",
+        "operation": "reply_dm",
+        "destination": DESTINATION,
+        "occurrence_key": "dm",
+        "payload": {"account_id": "acct-1", "conversation_id": "conv-1", "message": "Thank you"},
+    }
+    assert post(api, "outbound-actions", body, "ben-via-agent-ops", expected=403)["error"]["code"] == "forbidden"
+    assert (
+        post(api, "outbound-actions", {**body, "channel": "jira"}, "priya-test", expected=403)["error"]["code"]
+        == "forbidden"
+    )
+    for patch in ({"message": " "}, {"account_id": []}, {"conversation_id": "../acct-2"}):
+        assert (
+            post(
+                api,
+                "outbound-actions",
+                {**body, "payload": {**body["payload"], **patch}},
+                bot_token,
+                expected=422,
+            )["error"]["code"]
+            == "validation"
+        )
+    assert not seen
+    policy(api, "on_their_own")
+    row = post(api, "outbound-actions", body, "priya-test")["action"]
+    answers.append(error(404, "not_found"))
+    assert attempt(store) == "failed"
+    assert "404, not_found" in get(api, "outbound-actions/" + row["id"])["action"]["last_error"]
+
+
+def test_person_can_queue_and_approve_the_same_social_post(api, store, network):
+    seen, answers, _ = network
+    body = {
+        "channel": "social",
+        "operation": "post",
+        "destination": DESTINATION,
+        "occurrence_key": "owner-post",
+        "payload": {"content": "New lamp"},
+    }
+    queued = post(api, "outbound-actions", body)["action"]
+    assert queued["state"] == "waiting_approval"
+    endpoint = "outbound-actions/" + queued["id"]
+    assert get(api, endpoint)["action"]["approval_task_id"] == queued["approval_task_id"]
+    detail = get(api, endpoint)
+    approved = post(api, endpoint + "/approve", {"shown_hash": detail["shown_hash"]})["action"]
+    assert approved["state"] == "queued"
+    assert post(api, "outbound-actions", body)["action"]["id"] == queued["id"]
+    answers.append(PUBLISHED)
+    assert attempt(store) == "done"
+    assert len(seen) == 1
+
+
+def test_cli_and_mcp_send_replies_with_a_stable_occurrence_key():
+    class Recorder:
+        def post(self, path, body=None, key=None):
+            return path, body
+
+        def get(self, path, **query):
+            return path, query
+
+    args = hubcli.parser().parse_args(
+        [
+            "social",
+            "reply-comment",
+            "--account-id",
+            "acct-1",
+            "--post-id",
+            "post-1",
+            "--message",
+            "Thanks",
+            "--key",
+            "reply-1",
+        ]
+    )
+    command = cli_spec.of(args)
+    assert command is not None
+    assert command.call(Recorder(), args) == (
+        "outbound-actions",
+        {
+            "channel": "social",
+            "operation": "reply_comment",
+            "destination": "acct-1",
+            "occurrence_key": "reply-1",
+            "payload": {"account_id": "acct-1", "post_id": "post-1", "message": "Thanks"},
+        },
+    )
+    for name, field in (("reply_review", "review_id"), ("reply_dm", "conversation_id")):
+        args = {"account_id": "acct-1", "message": "Thanks", "occurrence_key": "rep-1", field: "example"}
+        path, body = hubtools.BY_NAME["tico_social_" + name]["fn"](Recorder(), args)
+        assert path == "outbound-actions" and body["operation"] == name and body["payload"][field] == "example"
+    assert hubtools.BY_NAME["tico_social_conversations"]["fn"](
+        Recorder(), {"conversation_id": "thread:4", "account_id": "acct-1", "cursor": "next"}
+    ) == ("social/conversations/thread%3A4/messages", {"account_id": "acct-1", "cursor": "next"})

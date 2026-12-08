@@ -184,6 +184,14 @@ def test_settings_catalog_zero_drift_with_route_policy():
             )
 
 
+@pytest.mark.parametrize("leaf", ("posts/example", "queue/slots"))
+def test_social_management_changes_are_in_person(leaf):
+    path = "/api/v2/social/" + leaf
+    assert route_policy.assistant_verdict("PUT", path) == "person"
+    assert route_policy.agent_ops_classify("PUT", path) is None
+    assert route_policy.support_allowed("app", "PUT", path)[0] is False
+
+
 def test_tools_delegation_and_support_access_zero_drift():
     """`tools_delegation` and `support_access` derive directly from `route_policy` with zero drift."""
     for method, path, expected in (

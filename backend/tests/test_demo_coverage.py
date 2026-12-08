@@ -132,6 +132,7 @@ PAGES = {
     "limits": page("limits", "pace"),
     "changelog": page("changelog", "entries"),
     "settings": page("bots"),
+    "settings-social": page("social/accounts", "accounts"),
     "permissions": page("permissions/me", "bots"),
     "settings-inboxes-letters-out": page("letters", "items"),
     # History reuses the runs, task changes and decisions the existing demo sections record.

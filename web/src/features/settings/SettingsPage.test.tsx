@@ -160,6 +160,14 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('Settings', () => {
+  it('offers Social in the Settings navigation and opens its Gateway setup state', async () => {
+    serve((url) => url === '/api/v2/social/status' ? ok({ gateway_connected: false, configured: false, accounts_count: 0 }) : undefined);
+    show(<SettingsPage section="social" />, '/settings/social');
+    const link = await screen.findByRole('link', { name: 'Social', current: 'page' });
+    expect(link.getAttribute('href')).toBe('/settings/social');
+    expect((await screen.findByRole('link', { name: 'Open Providers' })).getAttribute('href')).toBe('/settings/providers');
+  });
+
   it('ignores results for the previous search while new words settle', async () => {
     serve((url) => (url === '/api/v2/directory' ? undefined : ok(ACCESS)));
     queryClient.setQueryData(accessQuery.queryKey, ACCESS);

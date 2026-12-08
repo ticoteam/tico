@@ -24,7 +24,7 @@ Or over the API, CLI or MCP:
 
 | | |
 |---|---|
-| `POST /api/v2/outbound-actions` | queue one, as a bot (`tico outbound send`, `tico_outbound_send`) |
+| `POST /api/v2/outbound-actions` | queue one as a bot (`tico outbound send`, `tico_outbound_send`) or queue Social posts and replies in person |
 | `GET /api/v2/outbound-actions` | yours, or all for the owner or an admin (`tico outbound list`) |
 | `GET /api/v2/outbound-actions/{id}` | one, with its payload and the `shown_hash` its OK sends back |
 | `POST /api/v2/outbound-actions/{id}/approve` | the person asked OKs it, by their own click in Tico |
@@ -110,20 +110,34 @@ request hashes and send IDs for retries. The legacy `email_sends` table holds th
 
 ## Social
 
-Social uses the install's existing Tico Gateway connection. Owners and admins connect accounts with
-`tico social connect twitter` and open the returned sign-in link. Members and bots can check `tico social status`,
-list `tico social accounts`, and read `tico social posts` and `tico social analytics`. Owners and admins can disconnect
-accounts or delete posts through the Social API. The API gives members and active, onboarded bots signed media
-upload URLs when the company permits external Social posting.
+Open **Settings → Social** or **Library → Tools → Social**. Owners and admins connect and disconnect accounts,
+set the posting policy, delete or reschedule posts, and edit weekly queue slots. Members can compose and schedule
+posts, attach images or video, and reply to comments, reviews and direct messages. Posts & Queue shows delivery
+and approval states, links to approval tasks, and lets the sender or an admin cancel an unsent action.
+Social uses the install's existing Tico Gateway connection.
+
+Owners and admins can also run `tico social connect twitter` and open the returned sign-in link. Members and bots
+can read `tico social status`, `accounts`, `posts`, `comments`, `reviews`, `conversations`, `mentions`,
+`analytics` and `queue-slots`. To read a comment thread, pass `--post-id` and `--account-id` to `tico social comments`.
+To read direct messages, pass `--conversation-id` and `--account-id` to `tico social conversations`.
 
 ```sh
 tico social post --to twitter:acct-1 --key launch:announcement --payload '{"content":"We are live!"}'
 ```
 
-Bots use the command or `tico_social_post` to queue an action on `social:external`, which defaults to Ask first.
+People in Settings and bots using the CLI or MCP queue actions on `social:external`, which defaults to Ask first.
 Use `platforms` to target several accounts, `scheduled_for` to schedule publication, or
 `platform_specific_data` to supply X thread items for `twitter`. Media items contain an image or video `type` and an
-HTTPS `url`. They can accompany text or make up the entire post.
+HTTPS `url`. They can accompany text or make up the entire post. `POST /api/v2/social/media/presign` gives members and
+active, onboarded bots a signed upload URL when company policy permits external Social posting.
+
+Use `tico social reply-comment`, `reply-review` or `reply-dm` with the account ID, the item ID, a message and a stable
+`--key`. The equivalent MCP tools are `tico_social_reply_comment`, `tico_social_reply_review` and
+`tico_social_reply_dm`. Each queues a reply through the outbound gate.
+
+`GET /api/v2/social/comments/{post_id}` and `GET /api/v2/social/conversations/{conversation_id}/messages` require
+`account_id`. Inbox reads accept a page size and cursor. `PUT /api/v2/social/posts/{post_id}` moves a scheduled post
+to a new time. `GET /api/v2/social/queue/slots` shows the recurring schedule, and `PUT` replaces its weekly slots.
 
 The occurrence key identifies the action in Tico. The worker sends the action ID to the Gateway as the idempotency
 key for every attempt. Rate limits and Gateway 503 responses requeue the action. A failed post ends as `failed`.
