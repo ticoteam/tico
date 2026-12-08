@@ -12,12 +12,13 @@
 .desk-tm.is-open::after{content:"";position:absolute;left:0;right:0;bottom:0;height:var(--s-8);background:linear-gradient(transparent,var(--ground));pointer-events:none}
 .desk-tm.is-open+.grow{flex:none}
 .desk-tm-head{flex:none;display:flex;align-items:center;gap:var(--s-0);padding-right:var(--s-1)}
-.desk-tm-fold{flex:1;min-width:0}
 .desk-tm-fold>.ico{transition:rotate var(--dur-fast) var(--ease)}
 .desk-tm-fold[aria-expanded="true"]>.ico{rotate:90deg}
+/* the order's one button at the header row's end, on the fold chevrons' column */
+.desk-tm-flip{margin-left:auto;margin-right:calc(-1 * var(--s-0))}
 .desk-tm-sort{flex:none;display:flex;gap:var(--s-0);margin:var(--s-1) var(--s-2) var(--s-1) var(--s-2);padding:var(--s-0);border-radius:var(--r-ctl);background:var(--well)}
 .desk-tm-sort>button{flex:1;height:22px;border:0;border-radius:var(--r-ctl);background:none;color:var(--muted);font:inherit;font-size:var(--t-xs);cursor:pointer}
-.desk-tm-sort>button[aria-pressed="true"]{background:var(--raised);color:var(--ink);box-shadow:var(--lift-1)}
+.desk-tm-sort>button[aria-pressed="true"]{background:var(--seg-on);color:var(--ink);box-shadow:var(--lift-ctl)}
 .desk-tm-sort>button:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
 /* the list fades out above Help rather than cutting its last row in half; its end scrolls clear of the fade */
 .desk-tm>.desk-org{flex:1;min-height:0;overflow-y:auto;padding:0 var(--s-1) var(--s-8) 0;scrollbar-width:thin}

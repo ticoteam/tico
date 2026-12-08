@@ -4,6 +4,7 @@ import { Avatar } from '@/kit/Avatar';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { ContextMenu, Menu as Drop } from '@/kit/Menu';
+import { Tooltip } from '@/kit/Tooltip';
 import { readPref, usePref, writePref } from '@/prefs';
 import { MateLive, MateRecent, type MenuMate, type MenuNode, type MenuTeam } from '@/shell/Menu';
 import { revealTeam } from '@/shell/orgTree';
@@ -60,8 +61,8 @@ export function noteTeammate(path: string): void {
   writePref(SEEN_PREF, Object.fromEntries(kept));
 }
 
-/** The rail's Team section: a header that folds it, with Message and Call; under it Org | Recent, and the org chart
-    or every teammate with the ones you were last with on top. Its list scrolls in the rail's room above Help. */
+/** The rail's Team section: a header that folds it, with Message, Call and an Org/Recent flip icon; under it the org
+    chart or every teammate with the ones you were last with on top. Its list scrolls in the rail's room above Help. */
 export function RailTeam({ org, onMessage, onCall, reveal, teamMenu }: Omit<TeamProps, 'note'>) {
   const [open, setOpen] = usePref<boolean>(OPEN_PREF, true);
   const [sort, setSort] = usePref<Sort>(SORT_PREF, 'org');
@@ -78,29 +79,31 @@ export function RailTeam({ org, onMessage, onCall, reveal, teamMenu }: Omit<Team
         </button>
         {onMessage && <IconButton icon="plus" label="Message" size="sm" quiet onClick={onMessage} />}
         {onCall && <IconButton icon="call" label="Call" size="sm" quiet onClick={onCall} />}
+        {open && (
+          <Tooltip label={sort === 'org' ? 'Org chart. Click for Recent' : 'Recent. Click for Org chart'}>
+            <button
+              type="button"
+              className="ib ib-sm desk-tm-flip"
+              aria-label={sort === 'org' ? 'Ordered as the org chart. Show recent first' : 'Ordered by recent. Show the org chart'}
+              onClick={() => setSort(sort === 'org' ? 'recent' : 'org')}
+            >
+              <Icon name={sort === 'org' ? 'org' : 'clock'} />
+            </button>
+          </Tooltip>
+        )}
       </div>
-      {open && (
-        <>
-          <div className="desk-tm-sort" role="group" aria-label="Order the team">
-            {(['org', 'recent'] as const).map((s) => (
-              <button key={s} type="button" aria-pressed={sort === s} onClick={() => setSort(s)}>
-                {s === 'org' ? 'Org' : 'Recent'}
-              </button>
+      {open &&
+        (sort === 'org' ? (
+          <OrgRows org={org} reveal={reveal} teamMenu={teamMenu} fold />
+        ) : (
+          <div className="desk-org">
+            {recent.map((m) => (
+              <div key={m.id} className="desk-line" data-row={m.id}>
+                <Mate mate={m} hl={false} style={{ '--depth': 0 } as CSSProperties} />
+              </div>
             ))}
           </div>
-          {sort === 'org' ? (
-            <OrgRows org={org} reveal={reveal} teamMenu={teamMenu} fold />
-          ) : (
-            <div className="desk-org">
-              {recent.map((m) => (
-                <div key={m.id} className="desk-line" data-row={m.id}>
-                  <Mate mate={m} hl={false} style={{ '--depth': 0 } as CSSProperties} />
-                </div>
-              ))}
-            </div>
-          )}
-        </>
-      )}
+        ))}
     </section>
   );
 }
