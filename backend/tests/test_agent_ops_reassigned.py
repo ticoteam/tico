@@ -1,6 +1,7 @@
 """A person's task reaches Agent Ops with their rights only when they gave it to Agent Ops themselves. A bot that reassigns a
 person's task to Agent Ops lends only its own rights: what they refuse goes to the person as a Confirm card."""
 
+from backend.tests.helpers.agent_ops_confirm_cards import confirm
 from backend.tests.helpers.api import assign, claim, get, headers, post, ready  # noqa: F401  (fixture)
 from backend.tests.helpers.member_bots import agent_ops, finish  # noqa: F401  (fixture)
 from backend.store import H
@@ -146,3 +147,7 @@ def test_the_persons_comment_on_a_task_a_bot_moved_requires_repo_grant_confirmat
             "human:ana",
             H.task(c, task["id"])["conversation_id"],
         )
+    confirmed = confirm(api, card, "ana-test")
+    assert confirmed["action"]["status"] == "done"
+    granted = get(api, "bots/ops/repositories", "ana-test")
+    assert (granted["mode"], granted["all_access"]) == ("all", "write")

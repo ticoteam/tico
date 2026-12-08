@@ -204,6 +204,14 @@ def test_agent_ops_requires_confirmation_to_register_for_a_non_requester(api, ag
             "human:ben",
             H.task(c, task["id"])["conversation_id"],
         )
+    wrong_person = call(api, "post", f"assistant/actions/{card['action']['id']}/confirm", "cara-test", {})
+    assert wrong_person.status_code == 404, wrong_person.text
+    with api.app.state.store.read() as c:
+        assert H.bot(c, "sneaky") is None
+    confirmed = confirm(api, card, "ben-test")
+    assert confirmed["action"]["status"] == "done"
+    made = next(b for b in get(api, "bots", "ben-test") if b["slug"] == "sneaky")
+    assert {owner["id"] for owner in made["bot_owners"]} == {"ben"}
     # And a cited message still has to be a person's own chat message to Agent Ops.
     finish(api, agent_ops, task_started)
     person_started = turn(api, agent_ops)
