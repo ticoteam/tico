@@ -387,9 +387,9 @@ and Confirm and Cancel still require your own click in Tico.
 Tell it how you like things ranked and summarised ("launches matter more than hiring news", "numbers first") and it
 saves that as one short line in your own words and says so in its reply. **What it has learned** at the top of your DM
 (`#/assistant/learned`) lists everything it saved about you, under **About you**; edit a line or delete it there (delete
-asks once more). Only you see this layer: not the owner, not administrators, not SQL, not another person's
-Assistant, and not a bot doing other work for you, Agent Ops included; a bot you let view your chat reads it only if you
-tick **Include what it has learned about me** ([Private to you](#private-to-you)). The audit log names an entry by id, never by its words. It goes with you: it stays yours if you become the owner, and back again.
+asks once more). Only you and your own Assistant's turns read this layer: not the owner, not administrators, not SQL,
+not another person's Assistant, and not a bot doing other work for you, Agent Ops included. The audit log names an
+entry by id, never by its words. It goes with you: it stays yours if you become the owner, and back again.
 
 Each turn in your DM is handed the layer as it is when the turn starts, so a line you delete is not used from the
 next reply on. It holds up to 100 lines of up to 280 characters; saving the same line twice keeps one. The Assistant
