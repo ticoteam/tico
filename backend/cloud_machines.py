@@ -1,5 +1,6 @@
 """Tico cloud machines (phase B): the bots of a Tico Cloud company run on cloud machines, started when there is work
-and stopped when there is none. Every bot shares the company's one Always-on Large machine (Base) unless a person
+and stopped when there is none. Every bot shares the company's one Large machine (Base, which pauses after
+PAUSE_MINUTES idle unless set Always on) unless a person
 gives it its own; when Base is busy, bots spill onto Large overflow computers (compute_pool).
 
 A machine is a boat.dev VM Tico HQ owns (tico-services); HQ keeps the boat key, billing, caps, the boat-side ttl and the
@@ -27,7 +28,8 @@ shared one, so each is made once. HQ counts the shared machine as one machine ag
 One row per bot (`cloud_machines`): where it runs (`mode` cloud, or computer: any other Computer), on which cloud
 machine (`placement` shared, the default, or own), its own machine's size, Always on and Pause after, and that machine
 as HQ last described it. The shared machine is one more row, keyed SHARED, with the company's size, Always on and Pause
-after for it: Large and Always on when Tico makes it (`ensure_shared`). Every bot's placement defaults to `shared`
+after for it: Large with Always on off when Tico makes it (`ensure_shared`), so Base pauses after PAUSE_MINUTES idle
+instead of spending credit while idle; a person may turn Always on on in Settings > Computers. Every bot's placement defaults to `shared`
 (`default_placement`), Builders and the Video Owner included: heavy turns spill onto the company's Large overflow
 computers (`_burst:<n>`, compute_pool) when Base is busy. A person may still give a bot its own machine, and rows
 already `own` keep it. Off a cloud company (cloud_access.state is None) there are no rows, the option
@@ -801,11 +803,11 @@ def adopt(c, bot, actor=H.TICO_ACTOR):
 
 
 def ensure_shared(c):
-    """The shared machine's row, made once: Large and Always on, so Base never pauses and wakes between bursts of
-    work (out of credit still stops it)."""
+    """The shared machine's row, made once: Large with Always on off, so Base pauses after PAUSE_MINUTES idle instead
+    of spending credit while idle. A person may turn Always on on in Settings > Computers."""
     c.execute(
         "INSERT OR IGNORE INTO cloud_machines(bot,mode,placement,size,always_on,changed_by,updated_at) "
-        "VALUES(?,?,?,?,1,?,?)",
+        "VALUES(?,?,?,?,0,?,?)",
         (SHARED, "cloud", "shared", BURST_SIZE, H.TICO_ACTOR, H.now()),
     )
 

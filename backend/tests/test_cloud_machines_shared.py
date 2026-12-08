@@ -83,11 +83,13 @@ def test_every_new_bot_defaults_to_the_shared_machine_and_a_person_switches_it(c
         assert CM.members(c) == ["assistant", "finance"]
 
 
-def test_the_shared_machine_is_made_large_and_always_on(cloud_store):
-    adopt(cloud_store, "ops", "shared")
-    assert cloud_store.row(CM.SHARED)["always_on"] and cloud_store.row(CM.SHARED)["size"] == "large"
-    assert cloud_store.tick() == ["create"]  # no work yet: Base is up before the first turn, and stays up
-    _, key, size, _, _ = cloud_store.hq.calls[-1]
+def test_the_shared_machine_is_made_large_and_pauses_when_idle(cloud):
+    adopt(cloud, "ops", "shared")
+    assert not cloud.row(CM.SHARED)["always_on"] and cloud.row(CM.SHARED)["size"] == "large"
+    assert cloud.tick() == []  # no work yet: Base stays asleep until work arrives
+    work(cloud, "ops")
+    assert cloud.tick() == ["create"]
+    _, key, size, _, _ = cloud.hq.calls[-1]
     assert (key, size) == (CM.SHARED, "large")
 
 

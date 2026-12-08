@@ -737,7 +737,7 @@ def agent_heartbeat(request: Request, body: M.AgentHeartbeat, deps: Injected):
 @after_go_live_router.get("/api/v2/agents/setup-script", response_class=PlainTextResponse)
 @api_routing.guarded(public_auth="sign_in")
 def agent_setup_script(request: Request):
-    """The one-file connector the agent's box downloads (clients/hermes_agent.py). Source available, holds no
+    """The one-file connector the agent's box downloads (clients/hermes_agent.py). Open source, holds no
     secret, and needs no sign-in: a profile with no credential yet fetches it to pair."""
     return (Path(__file__).resolve().parents[1] / "clients" / "hermes_agent.py").read_text()
 
@@ -746,7 +746,7 @@ def agent_setup_script(request: Request):
 @api_routing.guarded(public_auth="sign_in")
 def agent_sync_skill():
     """The "Tico sync" skill (skills/tico-sync/SKILL.md) the connector installs next to the agent and refreshes on
-    `update`. Source available, no secret, no sign-in: the same door as the connector."""
+    `update`. Open source, no secret, no sign-in: the same door as the connector."""
     return (Path(__file__).resolve().parents[1] / "skills" / "tico-sync" / "SKILL.md").read_text()
 
 

@@ -588,26 +588,26 @@ describe('Settings › Billing @s1081', () => {
     show(<SettingsPage section="billing" />, '/settings/billing');
     const link = await screen.findByRole('link', { name: 'Add credit' });
     expect(link.getAttribute('href')).toBe('https://book.example.test');
-    expect(screen.queryByRole('link', { name: 'Change plan' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Pay now' })).toBeNull();
   });
 
-  it('Billing shows the balance, the credit left and where the plan changes', async () => {
+  it('Billing shows the balance, the credit left, pay-as-you-go copy and Add credit', async () => {
     serve();
     queryClient.setQueryData(billingQuery.queryKey, {
       state: 'active',
       month: '2026-11',
       balance_micros: 12_000_000,
       min_balance_micros: 0,
-      cloud: { plan: 'Team', billing_url: 'https://billing.example.test' },
-      credits: [{ label: 'Welcome credit', amount_micros: 20_000_000, left_micros: 12_000_000, expires: null, current: true }],
+      cloud: { plan: '', access: 'open', billing_url: 'https://billing.example.test' },
+      credits: [{ label: 'Welcome credit', amount_micros: 5_000_000, left_micros: 5_000_000, expires: null, current: true }],
       usage: [{ period: '2026-11', total_micros: 8_000_000 }],
       statement: { opening_micros: 0, closing_micros: 0, debits_by_product: {} },
       months: ['2026-11'],
     });
     show(<SettingsPage section="billing" />, '/settings/billing');
     expect(await screen.findByTitle('Welcome credit')).toBeTruthy();
-    expect(screen.getByText('Team')).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Change plan' }).getAttribute('href')).toBe('https://billing.example.test');
+    expect(screen.getAllByText('Pay as you go').length).toBeGreaterThan(0);
+    expect(screen.getByRole('link', { name: 'Add credit' }).getAttribute('href')).toBe('https://billing.example.test');
   });
 
   it('in the iPhone app, shows the balance with no link to pay outside the App Store', async () => {
@@ -621,13 +621,13 @@ describe('Settings › Billing @s1081', () => {
     try {
       show(<SettingsPage section="billing" />, '/settings/billing');
       expect(await screen.findByText('$7.00')).toBeTruthy();
-      for (const name of ['Change plan', 'Add credit', 'Pay now']) expect(screen.queryByRole('link', { name })).toBeNull();
+      for (const name of ['Add credit', 'Pay now']) expect(screen.queryByRole('link', { name })).toBeNull();
     } finally {
       delete (window as { tico?: unknown }).tico;
     }
   });
 
-  it('rejects non-https billing_url for Change plan link', async () => {
+  it('rejects non-https billing_url for Add credit link', async () => {
     serve();
     queryClient.setQueryData(billingQuery.queryKey, {
       ...BILL,
@@ -636,6 +636,6 @@ describe('Settings › Billing @s1081', () => {
     } as never);
     show(<SettingsPage section="billing" />, '/settings/billing');
     expect(await screen.findByText('$7.00')).toBeTruthy();
-    expect(screen.queryByRole('link', { name: 'Change plan' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Add credit' })).toBeNull();
   });
 });

@@ -1,23 +1,30 @@
 # Tico
 
-Tico is a source-available operating system for a team of humans and bots, licensed under
-[PolyForm Perimeter 1.0.1](LICENSE). Humans file
-work, answer bots and approve actions in a web app; bots pick the work up, run it with
-the team's own model subscriptions, and report back. It is built for teams from a handful of bots up.
-A small pilot is what has been measured ([sizing](docs/sizing.md)).
+Tico is an open-source ([Apache-2.0](LICENSE)) operating system for teams of humans and AI bots. Humans file work, answer bots, and approve actions in a web or desktop app; bots pick work up on your Mac, Linux box, or cloud computer, run it inside their own git repository using your team's own model subscriptions or API keys, and report back.
 
-- **A small server holds the team.** One Docker install (the server, HTTPS through Caddy or a
-  Cloudflare Tunnel, Litestream backups, an optional updater) keeps tasks, chats,
-  automations, files and humans in SQLite. The server never runs a bot or a model CLI; when decisions (or Slack routing) are on, it sends the text of each
-  question to the decision model: the Tico AI Gateway on Tico HQ with a gateway key, then your own TypeSafe key if you set one, then OpenAI, Anthropic, Gemini, xAI or OpenRouter with a key stored on the server.
-- **Computers run the bots.** A Mac (the native runner) or any Linux or cloud computer (the
-  `tico-runner` image) joins with a one-time code, claims work over HTTPS, and runs each bot's run
-  in that bot's own git repository. Model sign-ins stay on the computer; granted bot credentials can also come from Tico's encrypted vault.
-- **Harnesses are installed per computer, on demand.** Codex, Claude Code, Antigravity, or a
-  multi-provider catch-all; each bot picks one. Humans sign in with built-in Google or Microsoft
-  sign-in, and GitHub access comes from a per-team GitHub App scoped to each bot's own repository.
+## Who's running Tico today
+
+Tico is in daily production use across small and mid-size teams:
+
+- **GoParkPlay** — 2-person influencer shop
+- **HyperDrive Bio** — 8-person health tech startup
+- **Tidy.com** — 35-person AI property management company
+- **Fat Walrus Studio** — 8-person game studio
+- **Stealth** — 12-person media tech company
+
+## Architecture
+
+- **One small server holds the team's state.** A single Docker install (FastAPI + SQLite + Litestream backups, HTTPS via Caddy or Cloudflare Tunnel, optional updater) stores tasks, chats, automations, files, and permissions ([sizing](docs/sizing.md), [architecture](docs/architecture.md)). The server never runs a bot or a model CLI; when server-side decisions or Slack routing are enabled, it sends the question text to your configured decision model (Tico AI Gateway, TypeSafe, or your own OpenAI, Anthropic, Gemini, xAI, or OpenRouter key).
+- **Computers run each bot in an isolated git repository.** A Mac (native Rust runner) or any Linux or cloud computer (`tico-runner`) joins with a one-time code, leases work over HTTPS, and runs each bot inside its own git repository (`bot-<slug>`). Model sign-ins stay on the computer; granted bot credentials can also come from Tico's encrypted vault.
+- **Harnesses install on demand per computer.** Claude Code, Codex, Antigravity, or a multi-provider harness—each bot picks one. Humans sign in with built-in Google or Microsoft OIDC, and GitHub access uses a per-team GitHub App scoped to each bot's own repository.
 
 ## Quick start
+
+### Option 1: Tico Cloud
+
+Start at [tico.dev](https://tico.dev) with **$5 free starting credit** and **no monthly subscription**—pure pay-as-you-go credits ($20 top-ups or optional auto-recharge). Connect your own Claude or ChatGPT subscription during setup so your $5 credit goes purely to compute, or run through the Tico AI Gateway.
+
+### Option 2: Self-host (local or Linux server)
 
 On your own computer (a Mac with Docker Desktop, or Linux), with no domain and no sign-in setup, run the installer with `--local`:
 
@@ -330,13 +337,7 @@ running (`scripts/tico-computer status` says so explicitly). Do development in a
 
 ## License
 
-Tico is available under the [PolyForm Perimeter License 1.0.1](LICENSE). You may use and modify it
-for your team's internal use, and redistribute it for purposes permitted by the license. You may
-not provide a competing product to others, including a free competing product.
-
-This is a source-available license. It has no automatic change date. Earlier versions and
-contributions released under [Apache 2.0](licenses/Apache-2.0.txt) retain those grants; third-party components retain their own
-licenses, listed in [NOTICE](NOTICE). See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution terms.
+Tico is open source under the [Apache License, Version 2.0](LICENSE). Third-party components retain their own licenses, listed in [NOTICE](NOTICE). See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution terms and the DCO sign-off.
 
 ## Contributing
 

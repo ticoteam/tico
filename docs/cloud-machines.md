@@ -30,7 +30,9 @@ it again too.
 ## Shared or own
 
 A bot in cloud mode is either on the company's **shared** cloud machine (Base) or on its **own**. Every new bot starts
-on the shared one, Builders and the Video Owner included: Tico makes Base Large and Always on, and when it is busy, heavy
+on the shared one, Builders and the Video Owner included: Tico makes Base Large with **Always on** off (so it pauses after
+30 minutes idle instead of spending credit while idle; owners and admins can turn **Always on** on anytime in Settings >
+Computers), and when it is busy, heavy
 turns spill onto the company's Large overflow computers (see [Overflow computers](#overflow-computers)) instead of each
 bot keeping a machine of its own. That default is read once, when the bot first gets a cloud machine row; after that a
 person switches it in the bot editor ("Shared cloud machine" / "Own cloud machine" under Computer), and a bot already

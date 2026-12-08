@@ -109,19 +109,14 @@ function Pay({ b }: { b: BillingMonth }) {
   if (!pay && !book) return null;
   return (
     <Foot>
-      {pay && (
-        <a className="verb" href={pay} target="_blank" rel="noreferrer">
-          Change plan
-        </a>
-      )}
-      {cloud && pay && cloud.access === 'frozen' && (
-        <a className="verb" href={pay} target="_blank" rel="noreferrer">
-          Add credit
-        </a>
-      )}
       {cloud && pay && cloud.access === 'locked' && (
         <a className="verb" href={pay} target="_blank" rel="noreferrer">
           Pay now
+        </a>
+      )}
+      {cloud && pay && cloud.access !== 'locked' && (
+        <a className="verb" href={pay} target="_blank" rel="noreferrer">
+          Add credit
         </a>
       )}
       {!cloud && book && (
@@ -131,6 +126,13 @@ function Pay({ b }: { b: BillingMonth }) {
       )}
     </Foot>
   );
+}
+
+/** Label for the third billing figure: pay-as-you-go on Tico Cloud unless HQ names a custom plan. */
+function billingPlan(b: BillingMonth): string {
+  if (!b.cloud) return 'Your own servers';
+  const raw = b.cloud.plan?.trim() ?? '';
+  return !raw || /^(?:pay[\s_-]*as[\s_-]*you[\s_-]*go|payg|starter)$/i.test(raw) ? 'Pay as you go' : raw;
 }
 
 export function Billing() {
@@ -165,9 +167,17 @@ export function Billing() {
         figures={[
           { label: 'Balance', value: micros(b.balance_micros), target: 'setting:balance', sub: status(b) },
           { label: month ? monthWords(b.month) : 'This month', value: micros(total) },
-          { label: 'Plan', value: b.cloud?.plan ?? 'Your own servers' },
+          { label: 'Billing', value: billingPlan(b) },
         ]}
       />
+      {b.cloud && (
+        <Section name="Pay as you go" target="setting:payg">
+          <Facts label="Pay as you go">
+            <LabelValue label="Credits">No monthly subscription. Start with $5 credit; add $20 top-ups or turn on auto-recharge anytime.</LabelValue>
+            <LabelValue label="AI plans">Connect your own Claude or ChatGPT subscription in Settings, Providers so credit goes purely to compute.</LabelValue>
+          </Facts>
+        </Section>
+      )}
       <Section name="Credit" count={credits.length} target="setting:credit">
         {credits.length === 0 ? (
           <Empty title="No credit" />

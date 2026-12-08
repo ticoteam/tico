@@ -1,6 +1,6 @@
 # Tico
 
-Tico is a source-available operating system for a team of humans and bots (PolyForm Perimeter 1.0.1): a FastAPI
+Tico is an open-source operating system for a team of humans and bots (Apache-2.0): a FastAPI
 server in `backend/`, the web app in `web/` (React, built by Vite into build/web and served at `/`), the runner in `runner-rs/` (Python helpers in `runner_support/`), the `tico`
 CLI and MCP tool table in `clients/`, and the Electron desktop shell in `desktop/`. `README.md` says how to
 run it and `docs/how-it-works.md` describes the system.

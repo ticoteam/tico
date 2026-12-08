@@ -1,13 +1,9 @@
 # Contributing to Tico
 
-Thanks for helping. Tico is released under the [PolyForm Perimeter License 1.0.1](LICENSE).
-By submitting a contribution, you license that contribution under both PolyForm Perimeter 1.0.1
-and [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0). This lets the maintainers
-include your contribution in the current Tico or in a future Apache 2.0 release. It does not
-license Tico as a whole under Apache 2.0.
-
-There is no separate contributor license agreement (CLA): outside contributors sign off each
-commit instead (see below). Please follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+Thanks for helping. Tico is released under the [Apache License, Version 2.0](LICENSE);
+your contribution is under that same license. There is no separate contributor license
+agreement (CLA): outside contributors sign off each commit instead (see below). Please
+follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Before you start
 
@@ -129,7 +125,7 @@ those two inventories. Run `python3 scripts/osv_gate.py scan` to check locally.
 ## Developer Certificate of Origin
 
 Every commit in an outside contributor's pull request must be signed off, which says you wrote it or have the right to
-submit it under the contribution licenses above, as set out in the
+submit it under the project's license, as set out in the
 [Developer Certificate of Origin](https://developercertificate.org/). Add the sign-off with `-s`:
 
 ```bash
