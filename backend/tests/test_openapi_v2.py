@@ -119,6 +119,8 @@ PUT_WITHOUT_KEY = {
     "/api/v2/postal/settings",
     "/api/v2/repositories/settings",
     "/api/v2/repositories/{owner}/{repo}",
+    "/api/v2/social/posts/{post_id}",
+    "/api/v2/social/queue/slots",
 }
 
 
