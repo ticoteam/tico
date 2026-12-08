@@ -94,21 +94,6 @@ export const savePolicy = (value: 'on_their_own' | 'ask_first' | 'never') => ope
   body: { settings: { 'social:external': value } },
 }, { idempotencyKey: newId() });
 
-export type MediaItem = { type: 'image' | 'video'; url: string };
-
-export async function uploadMedia(file: File): Promise<MediaItem> {
-  const { upload_url, public_url } = await operation('POST /api/v2/social/media/presign', {
-    body: { filename: file.name, content_type: file.type, size: file.size },
-  }, { once: true });
-  const upload = httpsUrl(upload_url), url = httpsUrl(public_url);
-  if (!upload || !url) throw new Error('The Tico Gateway returned an invalid media URL');
-  const response = await fetch(upload, {
-    method: 'PUT', headers: { 'Content-Type': file.type }, body: file, credentials: 'omit', redirect: 'error',
-  });
-  if (!response.ok) throw new Error(`Media upload failed (${response.status})`);
-  return { type: file.type.startsWith('video/') ? 'video' : 'image', url };
-}
-
 export const submitSocial = (body: Pick<OutboundActionCreate, 'operation' | 'destination' | 'payload' | 'occurrence_key'>) =>
   operation('POST /api/v2/outbound-actions', { body: { ...body, channel: 'social' } }, { idempotencyKey: body.occurrence_key });
 

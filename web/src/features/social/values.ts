@@ -17,7 +17,6 @@ export const PLATFORMS = [
 export const platformName = (value: string) => PLATFORMS.find((platform) => platform.value === value)?.label ?? value;
 export const handle = (value: string) => value.startsWith('@') ? value : `@${value}`;
 export const accountName = (account: SocialAccount) => account.display_name || (account.username && handle(account.username)) || platformName(account.platform);
-export const accountActive = (account: SocialAccount) => account.is_active && !account.needs_reconnection;
 
 export const obj = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};

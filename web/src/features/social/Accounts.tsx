@@ -93,8 +93,8 @@ export function PostingPolicy({ admin }: { admin: boolean }) {
   const choice = read.data?.effective['social:external'] ?? read.data?.settings['social:external'] ?? 'ask_first';
   return <Section name="Posting policy">
     <ReadBody read={read} name="posting policy">
-      <Row className="social-row" title="Posts and replies">
-        <span className="row-title social-grow">Posts and replies</span>
+      <Row className="social-row" title="Agents sending posts and replies">
+        <span className="row-title social-grow">Agents sending posts and replies</span>
         {admin
           ? <Select label="Social posting policy" labelHidden look="quiet" options={CHOICES} value={choice} disabled={save.isPending}
               onValueChange={(next) => { if (next !== choice) save.mutate(next); }} />

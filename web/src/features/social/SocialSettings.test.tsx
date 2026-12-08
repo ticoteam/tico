@@ -29,7 +29,6 @@ const PAGE = (items: object[], pagination: Record<string, unknown> | null = null
 const COMMENT_DATE = '2026-09-20T09:00:00Z';
 const REVIEW_DATE = '2026-09-21T10:00:00Z';
 const MESSAGE_DATE = '2026-09-22T11:00:00Z';
-const POST_MEDIA = { type: 'image', url: 'https://public.example.test/media' };
 
 type Call = { path: string; method: string; body: unknown; key: string | null };
 
@@ -83,9 +82,6 @@ function setup(options: { url?: string; who?: 'admin' | 'member'; cached?: boole
       result = { settings: { ...POLICY.settings, ...changed }, effective: changed };
     }
     if (method === 'POST' && name === 'outbound-actions') result = { action: { state: 'waiting_approval' }, created: true };
-    if (method === 'POST' && name === 'social/media/presign') result = {
-      upload_url: 'https://upload.example.test/media', public_url: 'https://public.example.test/media', expires_in: 120,
-    };
     return new Response(JSON.stringify(result), { headers: { 'Content-Type': 'application/json' } });
   }));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
@@ -170,60 +166,11 @@ describe('Social in Settings', () => {
     await waitFor(() => expect(select.textContent).toContain('Never'));
   });
 
-  it.each(['single', 'thread', 'thread with media', 'scheduled'] as const)('queues a %s post through the outbound gate', async (mode) => {
-    const { write } = setup();
-    const compose = await screen.findByRole('region', { name: 'Compose post' });
-    const form = within(compose);
-    fireEvent.click(await form.findByRole('checkbox', { name: /acmelights/i }));
-    fireEvent.change(form.getByRole('textbox', { name: 'Post content' }), { target: { value: 'A brighter desk' } });
-    const expected: Record<string, unknown> = { content: 'A brighter desk', platforms: [{ platform: 'twitter', account_id: 'acct-1' }] };
-    if (mode === 'thread' || mode === 'thread with media') {
-      fireEvent.click(form.getByRole('button', { name: 'Add tweet to thread' }));
-      fireEvent.change(form.getByRole('textbox', { name: 'Tweet 2' }), { target: { value: 'It comes in two finishes' } });
-      fireEvent.click(form.getByRole('button', { name: 'Add tweet to thread' }));
-      fireEvent.change(form.getByRole('textbox', { name: 'Tweet 3' }), { target: { value: 'Both ship next week' } });
-      if (mode === 'thread with media') {
-        fireEvent.change(form.getByRole('textbox', { name: 'Media URL' }), { target: { value: POST_MEDIA.url } });
-        fireEvent.click(form.getByRole('button', { name: 'Add URL' }));
-        expected.media_items = [POST_MEDIA];
-      }
-      expected.platform_specific_data = { threadItems: [
-        { content: 'A brighter desk', ...(mode === 'thread with media' ? { mediaItems: [POST_MEDIA] } : {}) },
-        { content: 'It comes in two finishes' },
-        { content: 'Both ship next week' },
-      ] };
-    }
-    if (mode === 'scheduled') {
-      fireEvent.click(form.getByRole('button', { name: 'Schedule' }));
-      fireEvent.change(form.getByLabelText(/Publish date and time/), { target: { value: '2099-01-02T13:30' } });
-      expected.scheduled_for = new Date('2099-01-02T13:30').toISOString();
-      expected.timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    } else expected.publish_now = true;
-    fireEvent.click(compose.querySelector('button[type="submit"]')!);
-    expect(await form.findByText('Waiting for approval')).toBeTruthy();
-    const call = write('outbound-actions');
-    expect(call).toMatchObject({
-      body: { channel: 'social', operation: 'post', destination: 'twitter:acct-1', occurrence_key: call?.key, payload: expected },
-      key: expect.stringMatching(/^ui-social:/),
-    });
-  });
-
-  it('uploads media directly and attaches the public URL to the queued post', async () => {
-    const { calls, write } = setup();
-    const compose = await screen.findByRole('region', { name: 'Compose post' });
-    const form = within(compose);
-    fireEvent.click(await form.findByRole('checkbox', { name: /acmelights/i }));
-    const file = new File(['abc'], 'lamp.png', { type: 'image/png' });
-    fireEvent.change(form.getByLabelText('Upload an image or video'), { target: { files: [file] } });
-    expect(await form.findByText('lamp.png')).toBeTruthy();
-    expect(write('social/media/presign')).toMatchObject({
-      body: { filename: 'lamp.png', content_type: 'image/png', size: 3 }, key: expect.any(String),
-    });
-    expect(calls.find(({ path }) => path === 'https://upload.example.test/media')).toMatchObject({ method: 'PUT', body: file, key: null });
-    fireEvent.submit(compose.querySelector('form')!);
-    await waitFor(() => expect(write('outbound-actions')).toMatchObject({
-      body: { payload: { media_items: [{ type: 'image', url: 'https://public.example.test/media' }] } },
-    }));
+  it('omits the manual composer even with an active account', async () => {
+    setup();
+    await screen.findByRole('combobox', { name: 'Social posting policy' });
+    await screen.findByRole('link', { name: '@acmelights' });
+    expect(screen.queryByRole('region', { name: 'Compose post' })).toBeNull();
   });
 
   it('opens posts, comments, reviews, DMs and analytics and replies through the queue', async () => {

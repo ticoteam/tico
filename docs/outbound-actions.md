@@ -111,9 +111,10 @@ request hashes and send IDs for retries. The legacy `email_sends` table holds th
 ## Social
 
 Open **Settings → Social** or **Library → Tools → Social**. Owners and admins connect and disconnect accounts,
-set the posting policy, delete or reschedule posts, and edit weekly queue slots. Members can compose and schedule
-posts, attach images or video, and reply to comments, reviews and direct messages. Posts & Queue shows delivery
-and approval states, links to approval tasks, and lets the sender or an admin cancel an unsent action.
+set the posting policy, delete or reschedule posts, and edit weekly queue slots. Agents can publish or schedule
+new posts with `tico_social_post`. Members can reply to comments, reviews and direct messages in Inbox & Reviews.
+Posts & Queue shows delivery and approval states, links to approval tasks, and lets the sender or an admin cancel
+an unsent action.
 Social uses the install's existing Tico Gateway connection.
 
 Owners and admins can also run `tico social connect twitter` and open the returned sign-in link. Members and bots
@@ -125,7 +126,8 @@ To read direct messages, pass `--conversation-id` and `--account-id` to `tico so
 tico social post --to twitter:acct-1 --key launch:announcement --payload '{"content":"We are live!"}'
 ```
 
-People in Settings and bots using the CLI or MCP queue actions on `social:external`, which defaults to Ask first.
+Replies from Settings and posts or replies from the CLI or MCP go through the `social:external` policy, which
+defaults to Ask first.
 Use `platforms` to target several accounts, `scheduled_for` to schedule publication, or
 `platform_specific_data` to supply X thread items for `twitter`. Media items contain an image or video `type` and an
 HTTPS `url`. They can accompany text or make up the entire post. `POST /api/v2/social/media/presign` gives members and
