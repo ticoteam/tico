@@ -28,6 +28,20 @@ export function text(...values: unknown[]): string {
   return values.find((value): value is string => typeof value === 'string' && value.trim().length > 0) ?? '';
 }
 
+const HTML_ENTITIES: Record<string, string> = {
+  '&amp;': '&',
+  '&lt;': '<',
+  '&gt;': '>',
+  '&quot;': '"',
+  '&#39;': "'",
+  '&#x27;': "'",
+};
+
+export function decodeHtmlEntities(value: string): string {
+  // A single replacement pass preserves escaped entity text such as &amp;lt;.
+  return value.replace(/&(?:amp|lt|gt|quot|#39|#x27);/g, (entity) => HTML_ENTITIES[entity] ?? entity);
+}
+
 export function httpUrl(value: unknown): string | undefined {
   if (typeof value !== 'string' || !/^https?:\/\//i.test(value) || /\s|\\/.test(value)) return;
   try {

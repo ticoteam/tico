@@ -9,7 +9,7 @@ import { Segmented } from '@/kit/Segmented';
 import { Section } from '@/pagekinds';
 import { DeliveryFeedback, ReadBody, useSocialSend } from './parts';
 import { inboxQuery, type InboxKind } from './queries';
-import { dateLabel, deliveryProblem, displayState, httpUrl, obj, platformName, rows, text } from './values';
+import { dateLabel, decodeHtmlEntities, deliveryProblem, displayState, httpUrl, obj, platformName, rows, text } from './values';
 
 const KINDS = [
   { value: 'comments', label: 'Comments' },
@@ -86,14 +86,14 @@ function InboxRow({ item, fallback, children }: { item: Record<string, unknown>;
           {url && <a href={url} target="_blank" rel="noreferrer">{item.reviewUrl === url ? 'Open review' : 'Open on platform'}</a>}
           {item.hasReply === true && !replies.length && <Pill>Replied</Pill>}
         </div>
-        {body && <p>{body}</p>}
+        {body && <p>{decodeHtmlEntities(body)}</p>}
       </div>
     </Row>
     {replies.length > 0 && <div className="social-thread" role="group" aria-label="Existing replies">
       {replies.map((reply, index) => (
         <div key={`${text(reply.id, reply.commentId)}:${index}`}>
           <div className="social-meta"><strong>{byline(reply) || 'Reply'}</strong><InboxTime item={reply} /></div>
-          <p>{itemText(reply)}</p>
+          <p>{decodeHtmlEntities(itemText(reply))}</p>
         </div>
       ))}
     </div>}
