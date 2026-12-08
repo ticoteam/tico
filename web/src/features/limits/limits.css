@@ -6,6 +6,10 @@
   container-type: inline-size;
 }
 
+:where(html:not([data-layout="cards"])) .lim-stack {
+  margin-left: var(--page-x);
+}
+
 .lim-sub {
   margin: 0;
   font-size: var(--t-sm);

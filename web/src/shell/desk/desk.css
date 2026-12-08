@@ -7,7 +7,7 @@
 .desk-rail{flex:none;width:252px;min-height:0;display:flex;flex-direction:column;gap:var(--s-0);padding:var(--s-2) 0 var(--s-1) var(--s-2);overflow-x:hidden;overflow-y:auto;scrollbar-width:thin}
 .desk-rail>.grow{flex:1;min-height:var(--s-2)}
 /* the open Team section takes the room left above Help, its list scrolling in it */
-.desk-tm{position:relative;flex:none;display:flex;flex-direction:column;min-height:0;margin-top:var(--s-2);padding-top:var(--s-2);border-top:1px solid var(--line)}
+.desk-tm{position:relative;flex:none;display:flex;flex-direction:column;min-height:0;margin-top:var(--s-2);padding-top:var(--s-2);border-top:1px solid var(--line-ground)}
 .desk-tm.is-open{flex:1 1 0;min-height:0}
 .desk-tm.is-open::after{content:"";position:absolute;left:0;right:0;bottom:0;height:var(--s-8);background:linear-gradient(transparent,var(--ground));pointer-events:none}
 .desk-tm.is-open+.grow{flex:none}
@@ -36,7 +36,7 @@
 .desk-tm .desk-mate.is-team{color:var(--muted);font-size:var(--t-xs)}
 /* the teammate whose view is open */
 .desk-mate[data-status="active"]{background:var(--raised);color:var(--ink);box-shadow:var(--lift-1)}
-.desk-modes{flex:none;display:flex;flex-direction:column;gap:var(--s-0);margin-top:var(--s-2);padding-top:var(--s-2);border-top:1px solid var(--line)}
+.desk-modes{flex:none;display:flex;flex-direction:column;gap:var(--s-0);margin-top:var(--s-2);padding-top:var(--s-2);border-top:1px solid var(--line-ground)}
 .desk-mode{position:relative;flex:none;height:30px;display:flex;align-items:center;gap:var(--s-2);padding:0 var(--s-2);border:0;border-radius:var(--r-row);background:none;color:var(--ink-2);font:inherit;font-size:var(--t-sm);text-align:left;text-decoration:none;cursor:pointer;
   transition:color var(--dur-fast) var(--ease),background var(--dur-fast) var(--ease)}
 .desk-mode>.ico{flex:none;width:16px;height:16px;color:var(--muted)}
@@ -54,6 +54,9 @@
 .desk-tico{flex:1 1 0;min-width:0;display:flex;animation:desk-in var(--dur) var(--desk-ease) both}
 .desk-tico[hidden]{display:none}
 .desk-tico>.pane{flex:1;min-width:0;box-shadow:var(--lift-2)}
+/* on Tico's sheet the page's fills lose their step: the field rises to --raised, the bubble and chips go a step down */
+.desk-tico .bubble,.desk-tico .qchip{background:var(--bubble-low)}
+.desk-tico .composer{background:var(--raised)}
 .desk-ws{flex:1 1 0;min-width:0;display:flex;gap:var(--gap-pane);animation:desk-in var(--dur) var(--desk-ease) both}
 .desk-wspage{flex:1;min-width:0;display:flex;flex-direction:column;gap:var(--s-1);min-height:0}
 .desk-wspage>.pane,.desk-wspage>main{flex:1;min-height:0;min-width:0}

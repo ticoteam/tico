@@ -33,6 +33,10 @@
 .lib .frow{grid-template-columns:32px minmax(0,1fr) auto var(--av-sm) 52px}
 /* a row with a star keeps its last track empty for the star, a button beside the row's link (FilesPage FileLine) */
 .lib .frow.has-star{grid-template-columns:32px minmax(0,1fr) auto var(--av-sm) 52px 28px}
+/* a file's name starts on the section name's edge: 8 of row padding and a 24 lead (parts.css .stage-head, 32) */
+:where(html:not([data-layout="cards"])) .lib .lrow{--rule-from:32px}
+:where(html:not([data-layout="cards"])) .lib .frow{grid-template-columns:24px minmax(0,1fr) auto var(--av-sm) 52px}
+:where(html:not([data-layout="cards"])) .lib .frow.has-star{grid-template-columns:24px minmax(0,1fr) auto var(--av-sm) 52px 28px}
 .lib .star-row{position:relative}
 .lib .star-row>.star-btn{position:absolute;right:10px;top:50%;transform:translateY(-50%)}
 .lib .frow .row-title{color:inherit}

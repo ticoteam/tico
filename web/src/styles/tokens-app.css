@@ -38,5 +38,16 @@
    reads louder than the one chosen; Tico's tucked edge shows it too. */
 :root,[data-theme="light"]{--nav-hover:#EFEFEF}
 [data-theme="dark"]{--nav-hover:#1D1D1D}
+/* Tico's sheet is the darkest sheet, so a fill tuned for the white page loses its step there. Your own bubble and a
+   quick chip on Tico's sheet take this one. Dark already separates, so it keeps --bubble's value. */
+:root,[data-theme="light"]{--bubble-low:#E3E3E3}
+[data-theme="dark"]{--bubble-low:#2C2C2C}
+/* A hairline drawn straight on the ground (the rail's rules, the title bar's search): --line is tuned for a sheet and
+   disappears on the light ground. Dark keeps the previous ground hairline value, which already shows there. */
+:root,[data-theme="light"]{--line-ground:#D6D6D6}
+[data-theme="dark"]{--line-ground:#262626}
+/* Quiet words that are still read: 4.5:1 or better on every sheet. --faint (about 3:1) stays for marks only. */
+:root,[data-theme="light"]{--faint-text:#6F6F6F}
+[data-theme="dark"]{--faint-text:#8A8A8A}
 /* A control on the full-screen dim's bar (the Viewer) under the pointer: a light wash over the scrim, in both themes. */
 :root{--scrim-hover:rgba(255,255,255,.14);--scrim-active:rgba(255,255,255,.22)}

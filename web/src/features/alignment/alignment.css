@@ -2,6 +2,8 @@
    left, indented by depth, with their goals; their cadence and newest update on the right. */
 
 .al .al-bar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-2);margin-bottom:var(--s-4)}
+/* the page margin: the bar, the company's goals and the chart start on the title's edge */
+:where(html:not([data-layout="cards"])) .al :is(.al-bar,.al-co,.al-org){margin-left:var(--page-x)}
 .al .al-risk,.al .al-props{display:inline-flex;align-items:center;gap:var(--s-1);height:var(--pill-h);border:0;line-height:1;cursor:pointer;background:none}
 .al .al-risk[aria-pressed="true"],.al .al-props[aria-pressed="true"]{color:var(--ink);background:var(--selected)}
 .al .al-props b{font-weight:var(--w-strong);color:var(--ink)}

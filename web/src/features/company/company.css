@@ -8,7 +8,7 @@
 .co-fig-v{font-family:var(--font-display);font-size:var(--t-fig);font-weight:var(--w-title);line-height:var(--lh-display);font-feature-settings:"ss09";font-variant-numeric:tabular-nums;color:var(--ink)}
 .co-fig-v.is-zero{color:var(--faint)}
 .co-fig-v:hover{text-decoration:underline;text-underline-offset:3px}
-.co-fig-sub{font-size:var(--t-sm);color:var(--faint)}
+.co-fig-sub{font-size:var(--t-sm);color:var(--faint-text)}
 
 /* ---------- the Floor: every live pipeline, two to a row; a narrower sheet, one ---------- */
 .co .floor{padding:0 0 var(--s-2h)}
@@ -33,7 +33,7 @@
 .co .node{width:10px;height:10px;flex:none;position:relative;border-radius:50%;background:var(--surface);box-shadow:inset 0 0 0 1.5px var(--faint)}
 .co .st-name{max-width:100%;margin-top:var(--s-1h);font-size:var(--t-sm);line-height:16px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:color var(--dur-fast) var(--ease)}
 .co .st.is-zero .node{box-shadow:inset 0 0 0 1.5px var(--line-strong)}
-.co .st.is-zero .st-name{color:var(--faint)}
+.co .st.is-zero .st-name{color:var(--faint-text)}
 /* what waits on you: the node in amber, and beside the pile how many of its tasks wait on you (never the whole pile) */
 .co .st.needs .node{background:var(--st-ask);box-shadow:0 0 0 3px color-mix(in srgb,var(--st-ask) 20%,transparent)}
 .co .st-wait{position:absolute;top:27px;left:calc(50% + 16px);display:flex;align-items:center;gap:var(--s-1);font-size:var(--t-micro);font-weight:var(--w-strong);line-height:12px;color:var(--st-ask);font-variant-numeric:tabular-nums}

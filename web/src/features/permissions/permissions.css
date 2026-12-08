@@ -6,6 +6,10 @@
   margin-bottom: var(--s-4);
 }
 
+:where(html:not([data-layout="cards"])) :is(.perm-bar, .perm-list, .perm-chips, .perm-note) {
+  margin-left: var(--page-x);
+}
+
 .perm-list {
   display: flex;
   flex-direction: column;
