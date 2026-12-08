@@ -5351,3 +5351,97 @@ async fn a_left_behind_checkouts_commits_the_branch_refuses_go_to_the_wip_copy()
     assert_eq!(remote_head(&bare, "tico/feature"), Some(pushed));
     assert_eq!(remote_head(&bare, &wip), Some(head));
 }
+
+/// A checkout holding ignored files that are not build folders: generated files the repository ignores
+/// (`schema.d.ts`) and a check's output (`ci-results/`), beside one unpushed commit and one loose file.
+async fn checkout_with_ignored_files(
+    tmp: &Tmp,
+    env: &Env,
+) -> (PathBuf, PathBuf, PathBuf, Value, String) {
+    let (bare, workspace, tree, row) = backed_checkout(tmp, env).await;
+    std::fs::write(tree.join(".gitignore"), "schema.d.ts\nci-results/\n").unwrap();
+    let head = commit(&tree, "one.txt");
+    std::fs::write(tree.join("schema.d.ts"), "export type A = 1;\n").unwrap();
+    std::fs::create_dir_all(tree.join("ci-results")).unwrap();
+    std::fs::write(tree.join("ci-results/junit.xml"), "<testsuite/>\n").unwrap();
+    std::fs::write(tree.join("two.txt"), "two\n").unwrap();
+    (bare, workspace, tree, row, head)
+}
+
+#[tokio::test]
+async fn a_left_behind_checkout_with_ignored_files_is_saved_and_removed() {
+    // Task #7027: on the Shared cloud machine each moved Builder checkout was kept for "ignored files" (build output
+    // the bot never runs again), so nothing was handed over. Its commits and loose files are saved; ignored files are
+    // not work and go with the tree.
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    let (bare, workspace, tree, row, head) = checkout_with_ignored_files(&tmp, &env).await;
+    let wip = worktrees::wip_branch(&row);
+    let mut action_row = left_behind(&row);
+    let removed = worktrees::act(&workspace, &mut action_row, "remove", &env, &[], || async {
+        true
+    })
+    .await;
+    assert!(
+        matches!(removed, Ok("removed")),
+        "{:?}",
+        removed.err().map(|e| e.text())
+    );
+    assert!(!tree.exists());
+    assert_eq!(remote_head(&bare, "tico/feature"), Some(head));
+    let saved = remote_head(&bare, &wip).expect("the loose file has a wip/ copy");
+    let files = std::process::Command::new("git")
+        .args([
+            "--git-dir",
+            bare.to_str().unwrap(),
+            "ls-tree",
+            "-r",
+            "--name-only",
+            &saved,
+        ])
+        .output()
+        .unwrap();
+    let files = String::from_utf8_lossy(&files.stdout).to_string();
+    assert!(files.lines().any(|f| f == "two.txt"), "{files}");
+    assert!(
+        !files.contains("schema.d.ts") && !files.contains("ci-results"),
+        "ignored files are never pushed: {files}"
+    );
+}
+
+#[tokio::test]
+async fn a_left_behind_checkout_that_cannot_be_saved_keeps_its_ignored_files() {
+    // The save comes first: a push GitHub refuses keeps the whole tree, ignored files included.
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    let (bare, workspace, tree, row, _) = checkout_with_ignored_files(&tmp, &env).await;
+    std::fs::rename(&bare, bare.with_extension("gone")).unwrap();
+    let mut action_row = left_behind(&row);
+    let removed = worktrees::act(&workspace, &mut action_row, "remove", &env, &[], || async {
+        true
+    })
+    .await;
+    assert!(removed.is_err());
+    assert!(tree.join("schema.d.ts").exists() && tree.join("two.txt").exists());
+}
+
+#[tokio::test]
+async fn a_finished_checkout_on_its_bots_own_computer_still_keeps_ignored_files() {
+    // Only a left-behind tree lets them go: on the computer the bot still runs on, they may be its own notes.
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    let (_, workspace, tree, row, _) = checkout_with_ignored_files(&tmp, &env).await;
+    let mut action_row = row.as_object().unwrap().clone();
+    action_row.insert("task_status".into(), json!("done"));
+    action_row.insert("task_closed".into(), json!(true));
+    action_row.insert("full_name".into(), json!("org/product"));
+    let removed = worktrees::act(&workspace, &mut action_row, "remove", &env, &[], || async {
+        true
+    })
+    .await;
+    assert_eq!(
+        removed.err().map(|e| e.text()).as_deref(),
+        Some("kept: ignored files")
+    );
+    assert!(tree.join("schema.d.ts").exists());
+}

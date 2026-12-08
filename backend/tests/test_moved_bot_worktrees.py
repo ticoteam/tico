@@ -139,3 +139,42 @@ def test_a_bot_on_this_computer_or_assigned_nowhere_keeps_its_checkouts(prepared
         _, detail = link_row(c, link['link_id'])
         assert 'left_behind' not in detail
     assert post(api, f'runners/me/worktrees/{link["link_id"]}/token', {}, 'runner-test').status_code == 403
+
+
+@pytest.mark.parametrize('task', ['open', 'done'])
+@pytest.mark.parametrize('marked', [False, True], ids=['before-the-move', 'marked-by-an-earlier-release'])
+def test_a_left_behind_checkout_gets_fresh_tries_after_cleanup_gave_up_before_the_move(prepared, task, marked):
+    """Earlier refusals (here a finished task's 'kept: ignored files', or the old token refusal) had used up the
+    checkout's cleanup tries before the move. Once it is left behind, its save-and-remove is a new job: it is asked
+    again, and r1 gets the token for it (task #7027; on the Shared cloud machine these sat given up since 28 Nov)."""
+    api, tid, _ = prepared
+    link = checkout_on_r1(api, tid)
+    with api.app_state.store.transaction() as c:
+        row, detail = link_row(c, link['link_id'])
+        detail.update(
+            cleanup_requested=True,
+            release_reason='task finished',
+            error='Worktree action failed; history kept. No worktree action on this computer',
+            cleanup_attempts=W.CLEANUP_TRIES,
+            cleanup_retry_at='2026-11-28T16:09:57.813796Z',
+            cleanup_gave_up=True,
+        )
+        if marked:  # the first release marked it left behind, then gave up at once on the old count
+            detail['left_behind'] = 'r2'
+        c.execute('UPDATE task_links SET detail=? WHERE id=?', (json.dumps(detail), link['link_id']))
+        if task == 'done':
+            end(c, tid, 'done')
+    move_bot_to_r2(api)
+    with api.app_state.store.transaction() as c:
+        actions = beat(c)
+        _, detail = link_row(c, link['link_id'])
+    assert [a['action'] for a in actions if a['link_id'] == link['link_id']] == ['remove']
+    assert detail['left_behind'] == 'r2' and not detail.get('cleanup_gave_up')
+    assert detail['cleanup_attempts'] == 1  # this try counts; the ones before the move do not
+    response = post(api, f'runners/me/worktrees/{link["link_id"]}/token', {}, 'runner-test')
+    assert response.status_code == 200, response.text
+    # The fresh count is kept: a refusal now backs off and gives up as any other cleanup does.
+    with api.app_state.store.transaction() as c:
+        assert not [a for a in beat(c) if a['link_id'] == link['link_id']]  # waiting for its retry time
+        _, detail = link_row(c, link['link_id'])
+        assert detail['cleanup_attempts'] == 1

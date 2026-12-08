@@ -3033,7 +3033,11 @@ where
         )
         .await?
         .stdout;
-        if ignored.split('\0').any(|n| !n.is_empty() && !build_file(n)) {
+        // A tree left on a computer its bot no longer runs on is never worked in here again: its commits and loose
+        // files are saved below before it goes, and what the repository ignores (generated files, a check's output)
+        // is not work to keep. Kept for them, it never left (task #7027).
+        let moved_away = crate::util::truthy(detail(&value).get("left_behind"));
+        if !moved_away && ignored.split('\0').any(|n| !n.is_empty() && !build_file(n)) {
             return Err(WtErr::msg("kept: ignored files"));
         }
         catch_up_moved_branch(&path, &own(row, "id"), env).await?;
@@ -3057,7 +3061,7 @@ where
         // Left on a computer its bot no longer runs on, for a task still open: its commits belong on the task
         // branch, where the bot's new computer picks them up; only what is left (files never committed, or commits
         // the branch refuses) goes to the wip/ copy (task #6829).
-        let left_open = crate::util::truthy(detail(&value).get("left_behind"))
+        let left_open = moved_away
             && !crate::util::truthy(row.get("task_closed"))
             && !crate::util::truthy(row.get("prs_finished"))
             && current == branch

@@ -359,6 +359,8 @@ def relative(path):
 
 
 LIMIT = 100  # live worktrees per bot; the computer's free-disk floor can stop it sooner
+# The computer a left-behind checkout's cleanup tries were last counted afresh for (task #7027).
+LEFT_BEHIND_TRIES = 'left_behind_tries'
 CLEANUP_TRIES = 6  # a refused worktree cleanup is asked again after 2, 4, ... 64 minutes, then left
 READINGS = ('last_activity', 'size_mb', 'activity_at')  # a worktree report's readings that move as a bot works
 READINGS_EVERY = 300
@@ -988,8 +990,16 @@ def heartbeat(c, who, reports, capable, default_org="", live_tasks=None):
             away = moved_to[row['owner_id']] = left_behind(c, row, who.runner_id)
         if away:
             detail['left_behind'] = away
+            if detail.get(LEFT_BEHIND_TRIES) != away:
+                # Saving and removing a left-behind checkout is a new job: refusals before the move (a finished task's
+                # ignored files, the token the bot's old assignment was refused) must not have used up its tries. A
+                # checkout marked before this key existed gets its fresh count once too (task #7027).
+                detail[LEFT_BEHIND_TRIES] = away
+                for key in ('cleanup_attempts', 'cleanup_retry_at', 'cleanup_gave_up'):
+                    detail.pop(key, None)
         else:
             detail.pop('left_behind', None)
+            detail.pop(LEFT_BEHIND_TRIES, None)
         # A worktree whose pull requests are all merged or closed has done its job even while its task waits on
         # something else (a release, an acceptance): it is released so it stops counting against the bot's limit.
         # The computer removes it only while no turn runs on its task and only when it is clean and pushed (runner-rs worktrees.rs).
@@ -1215,6 +1225,7 @@ def _reallocate(c, existing, detail, computer, owner, attaching=False):
         'error',
         'held',
         'left_behind',
+        LEFT_BEHIND_TRIES,
     ):
         detail.pop(key, None)
     detail['allocation_started'] = H.now()
