@@ -117,7 +117,7 @@ def test_a_later_wake_run_citing_a_task_a_bot_moved_to_agent_ops_lends_nothing(a
     assert get(api, "bots/ops/repositories", "ana-test") == before
 
 
-def test_the_persons_comment_on_a_task_a_bot_moved_says_why_it_lends_nothing(api, agent_ops):
+def test_the_persons_comment_on_a_task_a_bot_moved_cannot_grant_repo_access(api, agent_ops):
     assign(api, agent_ops, "ops")
     ready(api, agent_ops, ["botops", "ops"])
     task = post(api, "tasks", {"owner": "ops", "title": "Write the release notes", "body": "For 0.4"}, token="ana-test")
@@ -132,6 +132,10 @@ def test_the_persons_comment_on_a_task_a_bot_moved_says_why_it_lends_nothing(api
         token="ana-test",
     )
     later = claim(api, agent_ops, "botops")
+    before = get(api, "bots/ops/repositories", "ana-test")
     tried = _write_everywhere(api, later["token"])
     assert tried.status_code == 403, tried.text
-    assert "A bot gave this task to Agent Ops" in tried.json()["error"]["detail"]
+    assert tried.json()["error"]["code"] == "on_behalf_of"
+    assert get(api, "bots/ops/repositories", "ana-test") == before
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT COUNT(*) FROM assistant_actions").fetchone()[0] == 0
