@@ -139,10 +139,10 @@ def _message_send(api, args):
     if local and isinstance(sent, dict):
         sent = {**sent, "visuals_local": local}
     if wait_s > 0 and isinstance(sent, dict):
+        if sent.get("warning") or sent.get("held") or (sent.get("sent_as") or {}).get("delivery") == "defer":
+            return {**sent, "wait_status": "unavailable"}
         recipient = str(sent.get("recipient_id") or "")
         if recipient.startswith("bot:"):
-            if sent.get("warning") or sent.get("held"):
-                return {**sent, "wait_status": "unavailable"}
             if sent.get("conversation_id") and sent.get("id"):
                 from clients import docs_ask
 

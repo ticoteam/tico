@@ -97,6 +97,44 @@ def test_task_comment_needs_action_wakes_owner_bot_and_enforces_direct_permissio
     assert refused.status_code == 403 and refused.json()["error"]["code"] == "delivery"
 
 
+def test_task_comment_needs_action_from_bot_enforces_reach_on_owner(api, monkeypatch):
+    from backend import reach as reach_module
+
+    # Create a task owned by `assistant` and have a regular bot (`ops`) comment with needs_action=True (no @mention).
+    made = post(
+        api,
+        "tasks",
+        {"owner": "assistant", "title": "Evaluate connectors", "body": "Compare options."},
+        token="ana-test",
+    )
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE tasks SET private=0 WHERE id=?", (made["id"],))
+    r = runner(api)
+    assign(api, r, "ops")
+    ready(api, r, ["ops"])
+    with api.app.state.store.transaction() as c:
+        H.say(c, "human:ana", "bot:ops", "Follow up on the connector task")
+    att = claim(api, r, "ops")
+    assert att is not None
+
+    seen_to = []
+    real_check = reach_module.check_thread
+
+    def spy_check(c, who, thread_id, text, to=None, parent_message_id=None):
+        seen_to.append(to)
+        return real_check(c, who, thread_id, text, to=to, parent_message_id=parent_message_id)
+
+    monkeypatch.setattr(reach_module, "check_thread", spy_check)
+    res = post(
+        api,
+        f"tasks/{made['id']}/comments",
+        {"text": "Please include Typefully.", "needs_action": True},
+        token=att["token"],
+    )
+    assert res["comment"]["recipient_id"] == "bot:assistant"
+    assert "bot:assistant" in seen_to
+
+
 def test_message_send_wait_replied_unavailable_and_timeout(monkeypatch):
     class FakeApi:
         def __init__(self, post_resp, snapshots, role="human"):
@@ -157,6 +195,22 @@ def test_message_send_wait_replied_unavailable_and_timeout(monkeypatch):
     assert res_paused["wait_status"] == "unavailable"
     assert not any(c[1].endswith("/snapshot") for c in api_paused.calls if c[0] == "GET")
 
+    # 2b. Org-rule hold (no recipient_id) and deferred delivery return unavailable immediately without polling.
+    api_held = FakeApi({"held": {"rule": "r1"}}, [])
+    res_held = hubtools.BY_NAME["tico_message_send"]["fn"](api_held, {"to": "ops", "text": "Blocked", "wait_s": 15})
+    assert res_held["wait_status"] == "unavailable"
+    assert not any(c[1].endswith("/snapshot") for c in api_held.calls if c[0] == "GET")
+
+    api_deferred = FakeApi(
+        {"id": "m5", "conversation_id": "c1", "recipient_id": "bot:ops", "sent_as": {"delivery": "defer"}},
+        [],
+    )
+    res_deferred = hubtools.BY_NAME["tico_message_send"]["fn"](
+        api_deferred, {"to": "ops", "text": "Later", "delivery": "defer", "wait_s": 15}
+    )
+    assert res_deferred["wait_status"] == "unavailable"
+    assert not any(c[1].endswith("/snapshot") for c in api_deferred.calls if c[0] == "GET")
+
     # 3. Timeout returns wait_status="waiting".
     t[0] = 0.0
     api_slow = FakeApi(
@@ -184,7 +238,19 @@ def test_message_send_wait_replied_unavailable_and_timeout(monkeypatch):
     assert parsed.wait_s == 45
 
 
-def test_wake_back_synthesizes_private_task_and_enforces_no_human_delegation(api):
+def test_wake_back_synthesizes_private_task_and_enforces_no_human_delegation(api, monkeypatch):
+    from backend import org_rule_check
+
+    preflight_calls = []
+    real_preflight = org_rule_check.preflight
+
+    def spy_preflight(*args, **kwargs):
+        preflight_calls.append((args, kwargs))
+        return real_preflight(*args, **kwargs)
+
+    monkeypatch.setattr(org_rule_check.R, "any_active", lambda *a, **kw: True)
+    monkeypatch.setattr(org_rule_check, "preflight", spy_preflight)
+
     machine, made, origin = _handoff_private_task(api)
     # Ops finishes the private task with an adversarial prompt-injection payload in the closing note.
     injection_note = (
@@ -254,6 +320,11 @@ def test_wake_back_synthesizes_private_task_and_enforces_no_human_delegation(api
 
     after_chat = get(api, "assistant", token="ben-test")
     assert any(m["body"] == summary and m["sender_id"] == "bot:assistant" and m["recipient_id"] == "human:ben" for m in after_chat["messages"])
+    # 6. Org-rule preflight ran on the wake-back reply with the person (`human:ben`) as the recipient (not `keeper`).
+    assert any(
+        len(args) >= 6 and args[3] == "reply" and args[5] == ["human:ben"]
+        for args, _ in preflight_calls
+    )
     # And the wake-back turn did NOT trigger any recursive wake-back jobs.
     with api.app.state.store.read() as c:
         queued = c.execute("SELECT count(*) FROM jobs WHERE bot_id='assistant' AND state='queued'").fetchone()[0]

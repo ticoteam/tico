@@ -1005,7 +1005,7 @@ def task_comment(
     if reach is not None:
         from . import reach as R
 
-        cast(Any, R).check_thread(conn, reach, conv["id"], text, to=session)
+        cast(Any, R).check_thread(conn, reach, conv["id"], text, to=to)
     with H.session_of(session, actor):
         msg: Any = cast(Any, threads).post(
             conn, actor, conv["id"], text, refs=refs, to_actor=to, in_reply_to=in_reply_to
