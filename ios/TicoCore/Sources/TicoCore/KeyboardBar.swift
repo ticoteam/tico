@@ -16,15 +16,28 @@ public enum KeyboardBar {
         className.hasPrefix("WKContent")
     }
 
-    /// The name of the barless subclass of `className`, or nil when the view already is one.
+    /// True when the runtime isa class is a KVO dynamic subclass that must not be overwritten with `object_setClass`.
+    public static func isKVOSubclass(_ className: String) -> Bool {
+        className.hasPrefix("NSKVONotifying_")
+    }
+
+    /// The name of the barless subclass of `className`, or nil when the view already is one or is KVO-swizzled.
     public static func barless(_ className: String) -> String? {
-        className.hasSuffix(suffix) ? nil : className + suffix
+        if className.hasSuffix(suffix) || isKVOSubclass(className) { return nil }
+        return className + suffix
     }
 
     /// A drag by (dx, dy) points closes the keyboard: far enough down, and more down than sideways. Upward drags
-    /// (reading back up a list) leave it open, as in Messages.
+    /// leave it open.
     public static func closes(dx: Double, dy: Double) -> Bool {
         dy >= closeDistance && dy > abs(dx)
+    }
+
+    /// Matches iOS interactive keyboard dismissal: a downward drag closes the keyboard only once the finger reaches
+    /// (or passes into) the keyboard's top edge, so scrolling back up a chat list or inside a textarea keeps typing.
+    public static func reachesKeyboard(locationY: Double, keyboardTopY: Double?) -> Bool {
+        guard let keyboardTopY else { return true }
+        return locationY >= keyboardTopY - 24.0
     }
 
     /// Asks the page to close the keyboard (web/src/lib/keyboard.ts closeKeyboard): the field loses focus as usual, but

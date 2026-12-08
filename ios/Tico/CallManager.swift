@@ -36,7 +36,7 @@ final class CallManager: NSObject {
     private(set) var title = ""
     /// Whose shared screen is coming in, and its track: the page shows "View shared screen", `showScreen()` opens it.
     private(set) var screenSharer: String?
-    @ObservationIgnored private(set) var screenTrack: VideoTrack?
+    private(set) var screenTrack: VideoTrack?
 
     @ObservationIgnored private let provider: CXProvider
     @ObservationIgnored private let controller = CXCallController()
@@ -56,8 +56,10 @@ final class CallManager: NSObject {
     @ObservationIgnored private var activity: Activity<CallActivityAttributes>?
     /// Moves the Live Activity's stale date on while the call lasts, so only a call the app stopped tending goes stale.
     @ObservationIgnored private var activityKeeper: Task<Void, Never>?
-    /// The call CallKit last gave live audio: a deactivation that comes after it is the call it replaced, ending late.
+    /// The call CallKit last gave live audio.
     @ObservationIgnored private var audioTicket: CallTicket?
+    /// True only while a replaced CallKit call's late `didDeactivate` is still expected.
+    @ObservationIgnored private var pendingReplacedDeactivation = false
     /// The system route picker on screen, kept until it says it closed.
     @ObservationIgnored private var routePicker: AVRoutePickerView?
     @ObservationIgnored private var levelTimer: Timer?
@@ -405,6 +407,7 @@ final class CallManager: NSObject {
     private func release(_ ticket: CallTicket, _ reason: CallEndReason, fromEndAction: Bool = false) {
         if held == ticket { push(CallPatch.ended(reason, for: ticket), to: ticket.companyId) }
         if usesCallKit, !fromEndAction {
+            if reason == .replaced { pendingReplacedDeactivation = true }
             provider.reportCall(with: ticket.uuid, endedAt: Date(), reason: reason == .left || reason == .replaced || reason.byServer ? .remoteEnded : .failed)
         }
         tickets.cancel(ticket)
@@ -431,6 +434,7 @@ final class CallManager: NSObject {
             machine.handle(.audioDeactivated)
         }
         AudioManager.shared.isMicrophoneMuted = false
+        if audioTicket == ticket { audioTicket = nil }
         screenTrack = nil
         screenSharer = nil
         if AppModel.shared.sheet == .screenShare { AppModel.shared.sheet = nil }
@@ -566,9 +570,13 @@ extension CallManager: CXProviderDelegate {
 
     nonisolated func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
         MainActor.assumeIsolated {
-            // Without holding, CallKit takes a live call's audio only by ending it. A call still live that already has
-            // its own audio is hearing the call it replaced deactivate late: turning the engine off would silence it.
-            if let ticket = self.machine.ticket, ticket == self.audioTicket, self.machine.phase != .ending { return }
+            // Only skip deactivation when a replaced CallKit call's late deactivation arrives after the new call
+            // already received audio. Real system interruptions (Siri, alarms, phone calls) must deactivate the engine.
+            if self.pendingReplacedDeactivation, let ticket = self.machine.ticket, ticket == self.audioTicket, self.machine.phase != .ending {
+                self.pendingReplacedDeactivation = false
+                return
+            }
+            self.pendingReplacedDeactivation = false
             self.audioTicket = nil
             try? AudioManager.shared.setEngineAvailability(.none)
             self.machine.handle(.audioDeactivated)
@@ -635,6 +643,14 @@ extension CallManager: RoomDelegate {
         Task { @MainActor in self.refreshParticipants(room) }
     }
 
+    nonisolated func room(_ room: Room, participant: RemoteParticipant, didPublishTrack publication: RemoteTrackPublication) {
+        Task { @MainActor in self.refreshParticipants(room) }
+    }
+
+    nonisolated func room(_ room: Room, participant: RemoteParticipant, didUnpublishTrack publication: RemoteTrackPublication) {
+        Task { @MainActor in self.refreshParticipants(room) }
+    }
+
     nonisolated func room(_ room: Room, participant: Participant, trackPublication: TrackPublication,
                           didReceiveTranscriptionSegments segments: [TranscriptionSegment])
     {
@@ -660,8 +676,14 @@ extension CallManager: RoomDelegate {
 
     nonisolated func room(_ room: Room, participant: RemoteParticipant, didUnsubscribeTrack publication: RemoteTrackPublication) {
         guard publication.source == .screenShareVideo else { return }
+        let unsubscribed = publication.track as? VideoTrack
+        let who = participant.identity?.stringValue
         Task { @MainActor in
             guard let ticket = self.ticket(of: room) else { return }
+            if let current = self.screenTrack {
+                if let unsubscribed, unsubscribed !== current { return }
+                if unsubscribed == nil, let who, let sharer = self.screenSharer, who != sharer { return }
+            }
             self.screenTrack = nil
             self.screenSharer = nil
             if AppModel.shared.sheet == .screenShare { AppModel.shared.sheet = nil }

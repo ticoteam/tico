@@ -32,23 +32,30 @@ struct PageAlert: Identifiable {
     let confirm: Bool
     private let reply: Reply
 
-    init(message: String, confirm: Bool, completion: @escaping (Bool) -> Void) {
+    init(message: String, confirm: Bool, completion: @escaping @MainActor @Sendable (Bool) -> Void) {
         self.message = message
         self.confirm = confirm
         reply = Reply(completion)
     }
 
     /// Answers the page; any later answer is ignored.
+    @MainActor
     func complete(_ ok: Bool) { reply.run(ok) }
 
     private final class Reply {
-        private var completion: ((Bool) -> Void)?
-        init(_ completion: @escaping (Bool) -> Void) { self.completion = completion }
+        private var completion: (@MainActor @Sendable (Bool) -> Void)?
+        init(_ completion: @escaping @MainActor @Sendable (Bool) -> Void) { self.completion = completion }
 
+        @MainActor
         func run(_ ok: Bool) {
             let completion = self.completion
             self.completion = nil
             completion?(ok)
+        }
+
+        deinit {
+            guard let completion else { return }
+            Task { @MainActor in completion(false) }
         }
     }
 }
@@ -72,6 +79,8 @@ final class AppModel {
     /// A company the person asked to remove: the confirmation is up.
     var pendingRemoval: Company?
     var pageAlert: PageAlert?
+    /// Queued by SignInErrorView before dismissing its sheet so ASWebAuthenticationSession starts after UIKit finishes dismissing.
+    @ObservationIgnored var pendingSignInRetry: (companyId: String, prompt: String?)?
     @ObservationIgnored private var launched = false
     @ObservationIgnored private var healthGate = HealthRefreshGate()
 
@@ -93,7 +102,13 @@ final class AppModel {
     /// less) loads again.
     func foreground() {
         guard launched else { return }
-        pool.session(pool.activeId)?.wake()
+        if let active = pool.session(pool.activeId) {
+            if active.needsReloadOnForeground {
+                active.reload()
+            } else {
+                active.wake()
+            }
+        }
         askServers(force: false)
     }
 
@@ -193,11 +208,15 @@ final class AppModel {
         pendingRemoval = store.company(id)
     }
 
-    /// Removes a company the person confirmed: its call ends, its page closes, then its data store is deleted.
+    /// Removes a company the person confirmed: its sign-ins/calls end, its page closes, then its data store is deleted.
     func remove(_ id: String) async {
+        signIn.cancelCompany(id)
         await calls.endIfOwned(by: id)
         pool.tearDown(id)
         probe.forget(id)
+        // Let SwiftUI drop the old view hierarchy reference before WebKit removes the website data store.
+        await Task.yield()
+        try? await Task.sleep(for: .milliseconds(50))
         await store.remove(id)
         if let next = store.activeId { show(next, url: nil) } else { chromeColor = .systemBackground }
         pushCompanies()
@@ -242,7 +261,7 @@ final class AppModel {
 
     /// A dialog that arrives while another is up answers the earlier one first (Cancel for a confirm), so its page
     /// is never left waiting on a handler that would otherwise never run.
-    func presentAlert(message: String, confirm: Bool, completion: @escaping (Bool) -> Void) {
+    func presentAlert(message: String, confirm: Bool, completion: @escaping @MainActor @Sendable (Bool) -> Void) {
         let previous = pageAlert
         pageAlert = nil
         previous?.complete(false)

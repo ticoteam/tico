@@ -46,6 +46,8 @@ type Entry = {
   signedInReported: boolean;
   filesOrigin: string | null;
   failed: boolean;
+  /** Crash-reload cap reached: retryFailed() leaves it alone until the person retries or switches back. */
+  crashed: boolean;
   /** The page reported it is in a call; it ends with the page (another document, a crash, sign-out). */
   callLive: boolean;
   /** Its page is loaded (memory.ts: past six companies the one shown longest ago is unloaded until it is shown). */
@@ -275,7 +277,7 @@ export class Shell {
   }
 
   private createEntry(company: C.Company, load: boolean): Entry {
-    const entry: Entry = { company, view: null, needs: 0, signedOut: false, signedInReported: false, filesOrigin: null, failed: false, callLive: false, loaded: false, shownAt: 0, crashes: [] };
+    const entry: Entry = { company, view: null, needs: 0, signedOut: false, signedInReported: false, filesOrigin: null, failed: false, crashed: false, callLive: false, loaded: false, shownAt: 0, crashes: [] };
     this.entries.set(company.id, entry);
     if (load) this.loadEntry(entry, company.lastUrl ?? appUrl(company.url));
     return entry;
@@ -353,6 +355,7 @@ export class Shell {
       committed: (url) => {
         if (this.entries.get(company.id) !== entry) return;
         entry.failed = false;
+        entry.crashed = false;
         this.file = C.setLastUrl(this.file, company.id, url);
         entry.company = this.file.companies.find((x) => x.id === company.id) ?? entry.company;
         this.persistSoon();
@@ -375,6 +378,7 @@ export class Shell {
     wc.on('did-finish-load', () => {
       if (loadFailed) return;
       entry.failed = false;
+      entry.crashed = false;
       if (this.showingUnreachable(company.id)) this.hideLocal();
     });
     wc.on('dom-ready', () => {
@@ -395,10 +399,12 @@ export class Shell {
       entry.crashes = entry.crashes.filter((t) => now - t < CRASH_WINDOW_MS);
       if (entry.crashes.length < MAX_CRASH_RELOADS) {
         entry.crashes.push(now);
-        wc.reload();
+        if (wc.getURL()) wc.reload();
+        else void wc.loadURL(entry.company.lastUrl ?? appUrl(company.url)).catch(() => undefined);
         return;
       }
       entry.failed = true;
+      entry.crashed = true;
       if (this.file.active === company.id && !this.showingUnreachable(company.id) && this.localState?.page !== 'add') {
         this.showLocal({ page: 'unreachable', companyId: company.id });
       }
@@ -449,10 +455,12 @@ export class Shell {
     const to = url && url !== wc.getURL() ? url : entry.loaded ? null : (entry.company.lastUrl ?? appUrl(entry.company.url));
     if (to) {
       entry.failed = false;
+      entry.crashed = false;
       entry.loaded = true;
       void wc.loadURL(to).catch(() => undefined);
     } else if (entry.failed) {
       // it may answer by now: Cannot reach shows until it does
+      entry.crashed = false;
       this.retry(entry);
     } else {
       // Switching back to a warm company view: wake its SSE stream in case it dropped while hidden.
@@ -474,7 +482,7 @@ export class Shell {
   }
 
   private retryFailed(): void {
-    for (const e of this.entries.values()) if (e.failed && e.loaded) this.retry(e);
+    for (const e of this.entries.values()) if (e.failed && e.loaded && !e.crashed) this.retry(e);
   }
 
   /** Past six loaded companies, the one shown longest ago with no call unloads; it loads again where it was when shown. */
@@ -491,6 +499,7 @@ export class Shell {
       if (!e) continue;
       e.loaded = false;
       e.failed = false;
+      e.crashed = false;
       e.needs = 0;
       e.crashes = [];
       unloaded = true;
@@ -833,6 +842,7 @@ export class Shell {
     // only a company still failing and still loaded: never one that came back or was unloaded meanwhile
     if (!entry?.failed || !entry.loaded) return;
     entry.failed = false;
+    entry.crashed = false;
     this.hideLocal();
     this.loadEntry(entry, entry.company.lastUrl ?? appUrl(entry.company.url));
   }

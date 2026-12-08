@@ -52,6 +52,7 @@ export interface TicoDesktop {
   signingOut(): Promise<void>;
   app: {
     updateState(): Promise<UpdateState>;
+    onUpdateState(cb: (state: UpdateState) => void): () => void;
     /** Refused while a call is live. */
     restartToUpdate(): Promise<void>;
     checkForUpdates(): Promise<void>;

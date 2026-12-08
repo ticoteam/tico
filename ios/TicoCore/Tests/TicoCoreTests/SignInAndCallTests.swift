@@ -140,6 +140,27 @@ final class NativeSignInTests: XCTestCase {
         XCTAssertEqual(flow.phase, .failed(.failed))
     }
 
+    func testFailsFastWhenSessionPostFailsAndCancelsRemovedCompanySignIn() {
+        var flow = SignInFlow()
+        _ = flow.handle(.start(companyId: "ctidy", prompt: nil))
+        _ = flow.handle(.callback(.code("code1234"), authGen: 1))
+        // Stale gen ignored
+        XCTAssertEqual(flow.handle(.sessionFailed(authGen: 0)), [])
+        XCTAssertEqual(flow.phase, .finishing)
+        // Current gen fails fast without waiting 45s
+        XCTAssertEqual(flow.handle(.sessionFailed(authGen: 1)), [.revoke(companyId: "ctidy"), .showError(companyId: "ctidy", .failed)])
+        XCTAssertFalse(flow.inFlight)
+        _ = flow.handle(.dismissError)
+
+        // Removing a company while its sign-in sheet is up closes the sheet and frees SignInFlow
+        _ = flow.handle(.start(companyId: "ctidy", prompt: nil))
+        XCTAssertEqual(flow.handle(.cancelCompany("chotmic")), [])
+        XCTAssertTrue(flow.inFlight)
+        XCTAssertEqual(flow.handle(.cancelCompany("ctidy")), [.closeSheet])
+        XCTAssertFalse(flow.inFlight)
+        XCTAssertEqual(flow.phase, .idle)
+    }
+
     func testSignsInWhenThePageReportsBeforeItsLoadFinished() {
         var flow = SignInFlow()
         _ = flow.handle(.start(companyId: "ctidy", prompt: nil))

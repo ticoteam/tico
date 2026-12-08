@@ -9,6 +9,7 @@ struct TicoApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @Environment(\.scenePhase) private var phase
     @State private var app = AppModel.shared
+    @State private var wasBackground = false
 
     var body: some Scene {
         WindowGroup {
@@ -18,7 +19,12 @@ struct TicoApp: App {
                 .onAppear { app.launch() }
         }
         .onChange(of: phase) { _, now in
-            if now == .active { app.foreground() }
+            if now == .background {
+                wasBackground = true
+            } else if now == .active, wasBackground {
+                wasBackground = false
+                app.foreground()
+            }
         }
     }
 }
@@ -44,10 +50,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 /// Quick Actions arrive through the scene: at launch in its connection options, later as an action.
 final class SceneDelegate: NSObject, UIWindowSceneDelegate {
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
-        let url = options.urlContexts.first?.url
+        // URLs at cold launch are delivered to SwiftUI's `.onOpenURL`; only Quick Actions come through SceneDelegate.
         let item = options.shortcutItem
         MainActor.assumeIsolated {
-            if let url { AppModel.shared.router.handle(url: url) }
             if let item { _ = AppModel.shared.router.handle(shortcut: item) }
         }
     }

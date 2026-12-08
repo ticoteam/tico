@@ -44,19 +44,26 @@ function Desktop() {
   const [refused, setRefused] = useState('');
   const onCall = isCallActive(call) || away.open;
 
-  // The bridge has no change event: read again whenever this tab comes back on screen, and while downloading.
+  // Read update state when this tab becomes visible and subscribe to live push events when the shell provides them.
   useEffect(() => {
     if (!visible) return;
     let on = true;
-    const read = () =>
-      desktopApp()
-        ?.updateState()
-        .then((s) => on && setUpdate(s), () => undefined);
-    void read();
-    if (update?.state !== 'downloading') return () => {
+    const app = desktopApp();
+    void app?.updateState().then((s) => on && setUpdate(s), () => undefined);
+    const off = app?.onUpdateState?.((s) => on && setUpdate(s));
+    return () => {
       on = false;
+      off?.();
     };
-    const timer = setInterval(() => void read(), 2000);
+  }, [visible]);
+
+  // Fallback polling while downloading for older shells that lack onUpdateState.
+  useEffect(() => {
+    if (!visible || update?.state !== 'downloading') return;
+    const app = desktopApp();
+    if (!app || app.onUpdateState) return;
+    let on = true;
+    const timer = setInterval(() => void app.updateState().then((s) => on && setUpdate(s), () => undefined), 2000);
     return () => {
       on = false;
       clearInterval(timer);

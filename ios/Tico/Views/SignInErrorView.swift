@@ -64,8 +64,7 @@ struct SignInErrorView: View {
     }
 
     private func retry(prompt: String?) {
+        app.pendingSignInRetry = (companyId, prompt)
         dismiss()
-        app.signIn.dismissError()
-        app.signIn.start(companyId: companyId, prompt: prompt)
     }
 }

@@ -14,7 +14,7 @@ struct RootView: View {
             } else {
                 // The page lifts its own content over the keyboard (web/src/lib/keyboard.ts): a web view SwiftUI also
                 // shrinks would be squeezed twice.
-                CompanyWebContainer(webView: app.pool.activeWebView)
+                CompanyWebContainer(activeId: app.pool.activeId, revision: app.pool.revision, pool: app.pool)
                     .ignoresSafeArea(.keyboard)
                 if let failure = app.pool.activeFailure {
                     UnreachableView(name: Companies.displayName(app.store.active?.name ?? ""), message: failure) {
@@ -90,6 +90,10 @@ struct RootView: View {
 
     private func sheetDismissed() {
         if case .failed = app.signIn.flow.phase { app.signIn.dismissError() }
+        if let retry = app.pendingSignInRetry {
+            app.pendingSignInRetry = nil
+            app.signIn.start(companyId: retry.companyId, prompt: retry.prompt)
+        }
     }
 
     @ViewBuilder

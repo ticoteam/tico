@@ -48,6 +48,7 @@ const tico: TicoDesktop = {
   signingOut: () => ipcRenderer.invoke('session:signing-out') as Promise<void>,
   app: {
     updateState: () => ipcRenderer.invoke('app:update-state') as Promise<UpdateState>,
+    onUpdateState: listen<UpdateState>('update:state'),
     restartToUpdate: () => ipcRenderer.invoke('app:restart') as Promise<void>,
     checkForUpdates: () => ipcRenderer.invoke('app:check') as Promise<void>,
     showLog: () => ipcRenderer.invoke('app:show-log') as Promise<void>,

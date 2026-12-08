@@ -276,6 +276,7 @@ describe('App menu update item and manual check feedback', () => {
   function makeShell() {
     return {
       win: makeWin(),
+      showWindow: vi.fn(),
       activeId: 'cacme',
       companies: [{ id: 'cacme', url: 'https://acme.example', name: 'Acme', email: '', partition: 'persist:company-cacme' }],
       contentsOf: vi.fn(() => makeWc()),
@@ -341,6 +342,34 @@ describe('App menu update item and manual check feedback', () => {
       type: 'warning',
       message: "Couldn't check for updates",
       detail: expect.stringContaining('net::ERR_INTERNET_DISCONNECTED'),
+    });
+  });
+
+  it('catches restart errors if a live call starts while the Restart now dialog is open and shows the window before prompting', async () => {
+    mocks.showMessageBox.mockResolvedValueOnce({ response: 0 }).mockResolvedValueOnce({ response: 0 });
+    const shell = makeShell();
+    const updater = {
+      enabled: true,
+      state: { state: 'ready', version: '0.6.467' } as Updater['state'],
+      currentVersion: '0.6.460',
+      lastError: null,
+      cap: '0.6.467',
+      isCallLive: false,
+      waitForCheck: vi.fn(async () => {}),
+      restart: vi.fn(() => {
+        (updater as { isCallLive: boolean }).isCallLive = true;
+        throw new Error('A call is live. Restart after it ends.');
+      }),
+    } as unknown as Updater;
+
+    buildMenus(shell, updater);
+    const item = findMenuItem(appMenuLabel(), 'Check for updates…');
+    (item.click as () => void)();
+    await vi.waitFor(() => expect(mocks.showMessageBox).toHaveBeenCalledTimes(2));
+    expect((shell as unknown as { showWindow: ReturnType<typeof vi.fn> }).showWindow).toHaveBeenCalled();
+    expect(mocks.showMessageBox.mock.calls[1]?.[1]).toMatchObject({
+      message: 'Tico v0.6.467 is ready to install',
+      buttons: ['OK'],
     });
   });
 });
