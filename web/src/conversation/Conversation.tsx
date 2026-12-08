@@ -948,7 +948,7 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
 
   // Jump to latest floats over the messages, centred above the box; it rides the foot's top edge.
   const footer = (
-    <footer className="chat-foot" data-dock data-up={where.up || undefined} ref={footRef}>
+    <footer className="chat-foot" data-dock data-up={where.up || undefined} data-posting={canPost || undefined} ref={footRef}>
       <div className={!hide && where.far ? 'jump is-on' : 'jump'}>
         <IconButton icon="chevdown" label={!hide && fresh ? `Jump to latest, ${fresh} new` : 'Jump to latest'} onClick={toLatest} />
         {!hide && fresh > 0 && (

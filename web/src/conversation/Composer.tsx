@@ -8,6 +8,7 @@ import { MenuItemBody } from '@/kit/Menu';
 import { useCards } from '@/kit/Popover';
 import { setOfflineSlot } from '@/kit/OfflineBar';
 import { toast } from '@/kit/Toast';
+import { isComposing } from '@/lib/keyboard';
 import { readPref, writePref } from '@/prefs';
 import { mentionAt, mentionMatches, mentionText } from './mentions';
 
@@ -299,7 +300,7 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
   };
 
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (open && !e.nativeEvent.isComposing) {
+    if (open && !isComposing(e)) {
       const step = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
       if (step) {
         e.preventDefault();
@@ -319,7 +320,7 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
         return;
       }
     }
-    if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return;
+    if (e.key !== 'Enter' || e.shiftKey || isComposing(e)) return;
     e.preventDefault();
     send();
   };
@@ -393,12 +394,12 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
           // Tab's key comes up in the box it moved to; Cmd+J's and the Tico button's focus brings no Tab
           onKeyUp={(e) => e.key === 'Tab' && setEntered(true)}
           onKeyDown={onKey}
-          // a pasted picture or file goes in the tray, not its name in the words
+          // a pasted picture or file goes in the tray, unless clipboard also carries text/plain (spreadsheet cells)
           onPaste={
             attach
               ? (e) => {
                   const pasted = [...e.clipboardData.files];
-                  if (!pasted.length) return;
+                  if (!pasted.length || e.clipboardData.getData?.('text/plain')) return;
                   e.preventDefault();
                   add(pasted);
                 }

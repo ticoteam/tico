@@ -41,7 +41,7 @@ export function useReplyTo(item: InboxItem | undefined): { to: string; ready?: b
       },
     };
   }
-  const to = who?.name ?? 'them';
+  const to = who?.name ?? (item.sender === 'keeper' || item.sender === 'bot:keeper' ? 'Tico' : 'them');
   if (item.lane === 'threads') {
     const thread = item.thread_id;
     if (!thread) return null;

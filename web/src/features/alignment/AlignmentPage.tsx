@@ -173,7 +173,7 @@ function Teammate({ s, goals, update, cadence, folded, onFold, drag, mayAdd, tar
     <div className={s.context ? 'al-row is-context' : 'al-row'} style={{ '--d': depth } as CSSProperties} data-target={`teammate:${actor.id}`}>
       <div className="al-who">
         {onFold ? (
-          <IconButton icon="chevdown" size="sm" quiet className={folded ? 'al-fold is-folded' : 'al-fold'} label={folded ? `Show ${reports} under ${actor.name}` : `Hide ${reports} under ${actor.name}`} on={!folded} onClick={onFold} />
+          <IconButton icon="chevdown" size="sm" quiet className={folded ? 'al-fold is-folded' : 'al-fold'} label={folded ? `Show ${reports} under ${actor.name}` : `Hide ${reports} under ${actor.name}`} aria-expanded={!folded} onClick={onFold} />
         ) : (
           <span className="al-fold" aria-hidden />
         )}

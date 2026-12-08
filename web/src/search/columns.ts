@@ -78,16 +78,28 @@ export interface Column {
 const MAX_COLS = 3;
 
 /** With words typed, under All: People first when a teammate is found, then the other kinds by their best answer. Up
-    to three kinds get a column each; past that, the first two keep theirs and the rest stack in the third, each under
-    its name, so every kind that found something is in sight. */
+    to three kinds get a column each; past that, each remaining kind goes into the shortest column, each under its
+    name, so every kind that found something stays near the top and in sight. */
 export function resultColumns(pills: readonly Pill[], groups: readonly Group[]): Column[] {
   const by = new Map(pills.filter((p) => p.hits.length).map((p) => [p.group, p]));
   const order = [...(by.has(PEOPLE) ? [PEOPLE] : []), ...groups.map((g) => g.name).filter((n) => n !== PEOPLE && by.has(n))];
   const part = (n: string): Group => ({ name: by.get(n)!.label, hits: by.get(n)!.hits });
-  const own = order.length > MAX_COLS ? order.slice(0, MAX_COLS - 1) : order;
-  const cols: Column[] = own.map((n) => ({ ...part(n), parts: [part(n)] }));
-  const rest = order.slice(own.length).map(part);
-  if (rest.length) cols.push({ name: rest.map((r) => r.name).join(', '), hits: rest.flatMap((r) => r.hits), parts: rest });
+  const seed = order.slice(0, MAX_COLS);
+  const cols: Column[] = seed.map((n) => {
+    const p = part(n);
+    return { name: p.name, hits: [...p.hits], parts: [p] };
+  });
+  for (const n of order.slice(MAX_COLS)) {
+    const p = part(n);
+    let best = cols[0]!;
+    for (let i = 1; i < cols.length; i++) {
+      const c = cols[i]!;
+      if (c.hits.length + c.parts.length < best.hits.length + best.parts.length) best = c;
+    }
+    best.parts.push(p);
+    best.hits.push(...p.hits);
+    best.name = best.parts.map((r) => r.name).join(', ');
+  }
   return cols;
 }
 

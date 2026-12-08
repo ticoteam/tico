@@ -3,6 +3,7 @@ import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } fr
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
+import { AskCard, AskSlot } from '@/features/task/exports';
 import { InboxPage } from './InboxPage';
 import type { Inbox, InboxItem } from './queries';
 import type { Triage } from './triage';
@@ -17,15 +18,24 @@ const chose = vi.hoisted(() => vi.fn());
 // each card's triage as it was handed to it, by title: what an answer started on that card calls once it settles
 const drawnWith = vi.hoisted(() => new Map<string, Triage>());
 vi.mock('./InboxCard', () => ({
-  InboxCard: ({ item, triage }: { item: InboxItem; triage: Triage }) => (
+  InboxCard: ({ item, triage, slot }: { item: InboxItem; triage: Triage; slot?: HTMLElement | null }) => (
     drawnWith.set(item.title, triage),
     <article className="ibx-card">
       <div data-testid="card">{item.title}</div>
-      {['Tuesday', 'Thursday'].map((c) => (
-        <button key={c} type="button" className="askcard-choice" onClick={() => chose(item.title, c)}>
-          {c}
-        </button>
-      ))}
+      <AskSlot value={slot === undefined ? false : slot}>
+        <AskCard
+          name={item.title}
+          actions={
+            <>
+              {['Tuesday', 'Thursday', 'Friday'].map((c) => (
+                <button key={c} type="button" onClick={() => chose(item.title, c)}>
+                  {c}
+                </button>
+              ))}
+            </>
+          }
+        />
+      </AskSlot>
     </article>
   ),
 }));
@@ -298,5 +308,30 @@ describe('the Inbox page', () => {
     fireEvent.keyDown(window, { key: '1' });
     fireEvent.keyDown(window, { key: '1', repeat: true });
     expect(chose).toHaveBeenCalledOnce();
+  });
+
+  it('a visible toast (.kit-toast[role="dialog"]) never blocks Inbox keyboard shortcuts', async () => {
+    chose.mockClear();
+    answer = page([item(1, 0.5), item(2, 0.4)]);
+    draw();
+    await screen.findByTestId('card');
+    const toast = document.body.appendChild(document.createElement('div'));
+    toast.className = 'toast kit-toast';
+    toast.setAttribute('role', 'dialog');
+    fireEvent.keyDown(window, { key: '3' });
+    expect(chose).toHaveBeenCalledWith('Thread 1', 'Friday');
+    fireEvent.keyDown(window, { key: 'j' });
+    expect(screen.getByTestId('card').textContent).toBe('Thread 2');
+    toast.remove();
+  });
+
+  it('opening All threads (?lane=threads) skips inbox list fetches and mail prefetches', async () => {
+    const mail: InboxItem = { ...base, item_ref: 'mail:box:m1', lane: 'mail', kind: 'mail', mailbox: 'ana@acme.example', mail_thread_id: 'm1', title: 'Invoice', score: 0.6 };
+    answer = page([mail]);
+    vi.mocked(fetch).mockClear();
+    draw({ lane: 'threads' });
+    expect(await screen.findByText('every thread')).toBeTruthy();
+    const urls = vi.mocked(fetch).mock.calls.map(([u]) => String(u instanceof Request ? u.url : u));
+    expect(urls.some((u) => u.includes('/api/v2/inbox') || u.includes('/api/v2/mail/'))).toBe(false);
   });
 });

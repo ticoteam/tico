@@ -31,6 +31,7 @@ import {
   type MarketSpend,
   type ValueChain,
 } from './queries';
+import './company.css';
 
 /* Market (pages/3-company/company.js marketPage; the old ui/app/redesign-market.ts): a Dashboard. Its figures, buyer
    posts a day, what each segment spends, what changed this week, how the market reaches buyers, and the organizations
@@ -84,7 +85,7 @@ export function MarketPage({ search, watches }: { search: { panel?: string }; wa
   ];
   // The owner's set-up questions load in their own place when the watches are on the page, so the watches stay mounted.
   const setupPending = blank && owner && setup.isPending;
-  const pending = (spend.isPending && brief.isPending) || (setupPending && !watches);
+  const pending = spend.isPending || brief.isPending || (setupPending && !watches);
   const failed = spend.isError && brief.isError;
   // With the watches on the page, an empty market or a failed read says so in place of the market's widgets.
   const state = pending ? 'loading' : watches ? 'ready' : failed ? 'fault' : blank && !owner ? 'empty' : 'ready';

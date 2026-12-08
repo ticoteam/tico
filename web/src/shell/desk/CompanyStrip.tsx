@@ -1,11 +1,11 @@
 import { Link, useLocation, useNavigate, type LinkProps } from '@tanstack/react-router';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { Icon } from '@/kit/Icon';
 import { Menu, MenuItem } from '@/kit/Menu';
 import { useCards } from '@/kit/Popover';
 import { KIDS } from '@/shell/Menu';
 import { isCompany } from './model';
-import { fitTabs } from './stripFit';
+import { fitTabs, scrollTabFor } from './stripFit';
 
 const at = (path: string) => path.replace(/^\/next(?=\/|$)/, '') || '/';
 const to = (path: string) => path as LinkProps['to'];
@@ -99,10 +99,17 @@ function Row({ items, counts, onOf, label, cls }: { items: Sub[]; counts: { impr
     };
   }, [cards, on, key]);
 
-  // a phone's row fades at the edge it runs off, the left too once scrolled
-  useEffect(() => {
+  // a phone's row scrolls to the open tab and fades at the edge it runs off, the left too once scrolled
+  useLayoutEffect(() => {
     const el = row.current;
     if (!el || !cards) return;
+    const active = el.querySelector<HTMLElement>(':scope > .doc-tab.is-on');
+    if (active) {
+      const box = el.getBoundingClientRect();
+      const tab = active.getBoundingClientRect();
+      const target = scrollTabFor(el, { left: tab.left - box.left + el.scrollLeft, right: tab.right - box.left + el.scrollLeft });
+      if (target !== null) el.scrollLeft = target;
+    }
     const mark = () => {
       el.classList.toggle('is-scrolled', el.scrollLeft > 0);
       el.classList.toggle('is-end', el.scrollLeft + el.clientWidth >= el.scrollWidth - 1);
@@ -110,7 +117,7 @@ function Row({ items, counts, onOf, label, cls }: { items: Sub[]; counts: { impr
     mark();
     el.addEventListener('scroll', mark, { passive: true });
     return () => el.removeEventListener('scroll', mark);
-  }, [cards, key]);
+  }, [cards, on, key]);
 
   // drawn hidden while every tab fits, so the row knows its width before it needs it
   const more = (hidden: boolean) => (
@@ -132,6 +139,7 @@ function Row({ items, counts, onOf, label, cls }: { items: Sub[]; counts: { impr
               key={k.to}
               className={['doc-tab', isOn && 'is-on', hid && 'is-over'].filter(Boolean).join(' ')}
               to={to(k.to)}
+              activeOptions={k.to === '/company' ? { exact: true } : undefined}
               aria-current={isOn ? 'page' : undefined}
               aria-label={n ? `${k.label}, ${n}` : undefined}
               aria-hidden={hid || undefined}

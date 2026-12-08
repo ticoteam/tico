@@ -93,6 +93,7 @@ b{font-weight:var(--w-strong)}
 .switch.is-on i{background:var(--on-fill)}
 .switch.is-on i{transform:translateX(16px)}
 .pill{height:20px;line-height:20px;padding:0 7px;border-radius:var(--r-chip);font-size:var(--t-xs);color:var(--muted);white-space:nowrap;box-shadow:inset 0 0 0 1px var(--line-strong)}
+button.pill{border:0;background:none}
 /* every other flag (Offline, Stopped, Failed, Signed out, No reply): the plain outline pill, its words one step up in ink-2 */
 .pill-flag{color:var(--ink-2)}
 .count{font-size:var(--t-xs);color:var(--muted);font-variant-numeric:tabular-nums}
@@ -169,7 +170,7 @@ h1{font-family:var(--font-display);font-size:var(--t-title);font-weight:var(--w-
 .stage-head.is-stuck{box-shadow:0 1px 0 var(--line)}
 .stage-head h2{font-family:var(--font-text);font-size:var(--t-sec);font-weight:var(--w-title);line-height:var(--lh-tight);color:var(--ink)}
 .stage-n{font-size:var(--t-sm);color:var(--muted);font-variant-numeric:tabular-nums;position:relative;top:.5px}
-.task{grid-template-columns:24px minmax(0,1fr) fit-content(45%) var(--av-sm) 46px}   /* the age column holds "Nov 17" clear of the face; the pills never take more than 45% from the title */
+.task{grid-template-columns:24px minmax(0,1fr) fit-content(45%) minmax(var(--av-sm),max-content) 46px}   /* the age column holds "Nov 17" clear of the face; the pills never take more than 45% from the title */
 .row-mark{display:flex;align-items:center}
 .row-pills{display:flex;gap:6px;padding:0 14px 0 16px;min-width:0;overflow:hidden}
 .row-pills>.pill{min-width:0;overflow:hidden;text-overflow:ellipsis}
@@ -396,11 +397,11 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
 
   .tasks-body{padding:0 8px 96px}
   .stage-head{height:40px;padding-left:8px}
-  .task{height:auto;min-height:var(--row);grid-template-columns:minmax(0,1fr) 20px var(--av-sm) 46px;grid-template-areas:"title mark av age" "pills pills pills pills";padding:9px 8px;row-gap:6px}
+  .task{height:auto;min-height:var(--row);grid-template-columns:minmax(0,1fr) 20px minmax(var(--av-sm),max-content) 46px;grid-template-areas:"title mark av age" "pills pills pills pills";padding:9px 8px;row-gap:6px}
   /* one line: a title wraps only in the task view */
   .task .row-title{grid-area:title;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.35;padding-right:10px}
   .task .row-mark{grid-area:mark;justify-content:flex-start}
-  .task .av{grid-area:av}
+  .task .av,.task .card-faces{grid-area:av}
   .task .row-age{grid-area:age}
   .task .row-pills{grid-area:pills;padding:0;flex-wrap:wrap;row-gap:var(--s-1)}
   .task .row-pills:empty{display:none}
@@ -693,7 +694,7 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
   .seg{padding:0}
   .seg button{width:44px;height:var(--ctl)}
   /* the mark leads on a phone too, as on a desk and in the task view's list (the mock put it after the title) */
-  .task{grid-template-columns:20px minmax(0,1fr) var(--av-sm) 46px;grid-template-areas:"mark title av age" ". pills pills pills"}
+  .task{grid-template-columns:20px minmax(0,1fr) minmax(var(--av-sm),max-content) 46px;grid-template-areas:"mark title av age" ". pills pills pills"}
   .task .row-mark{align-self:start;height:calc(var(--t-base)*1.35)}
   .toasts{bottom:84px}
   .toast{height:48px;border-radius:14px}

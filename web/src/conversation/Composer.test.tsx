@@ -281,6 +281,30 @@ describe('files', () => {
     expect(freed).toEqual(['blob:0', 'blob:1']);
   });
 
+  it('lets spreadsheet paste with both text/plain and image paste text without attaching the picture', () => {
+    mount();
+    const shot = file('image.png', 'image/png');
+    const ev = fireEvent.paste(box(), {
+      clipboardData: {
+        files: [shot],
+        types: ['text/plain', 'Files'],
+        getData: (t: string) => (t === 'text/plain' ? 'Col A\tCol B' : ''),
+      },
+    });
+    expect(ev).toBe(true);
+    expect(tray()).toEqual([]);
+  });
+
+  it('ignores Enter while confirming an IME composition (isComposing or Safari keyCode 229)', () => {
+    const onSend = mount();
+    type('にほん');
+    fireEvent.keyDown(box(), { key: 'Enter', isComposing: true });
+    fireEvent.keyDown(box(), { key: 'Enter', keyCode: 229 });
+    expect(onSend).not.toHaveBeenCalled();
+    fireEvent.keyDown(box(), { key: 'Enter' });
+    expect(onSend).toHaveBeenCalledWith('にほん', []);
+  });
+
   it('keeps to the server caps and says which one left a file out', async () => {
     mount();
     render(<Toasts />);

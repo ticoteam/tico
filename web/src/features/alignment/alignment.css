@@ -91,4 +91,5 @@
 :root[data-layout="cards"] .al .al-row{grid-template-columns:minmax(0,1fr);gap:var(--s-1);padding:var(--s-2) 0}
 :root[data-layout="cards"] .al .al-row .al-goals,:root[data-layout="cards"] .al .al-row .al-up{padding-left:calc(var(--d, 0) * var(--s-3) + var(--s-6))}
 :root[data-layout="cards"] .al .al-who{padding-left:calc(var(--d, 0) * var(--s-3))}
+:root[data-layout="cards"] .al .al-fold{width:32px;height:32px}
 :root[data-layout="cards"] .al .al-more{opacity:1}

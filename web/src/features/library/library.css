@@ -231,9 +231,10 @@ html:not([data-layout="cards"]) .modal.sk-edit{width:var(--measure)}
 :where(html:not([data-layout="cards"])) .tools .tl-list .trow{margin-left:calc(var(--page-x) - var(--s-2) - var(--s-3))}
 .tools .trow-name{display:flex;align-items:center;gap:var(--s-1h);min-width:0;margin-left:var(--s-0)}
 .tools .trow .row-title{margin-left:0}
+.tools .trow-name>.row-title{flex:0 0 auto;max-width:60%}
 .tools .trow.is-off{color:var(--ink-2)}
 .tools .trow.is-off .kind{background:none;color:var(--muted)}
-.tools .trow .trow-sum{padding-right:0}
+.tools .trow .trow-sum{flex:1 1 0;min-width:0;padding-right:0}
 .tools .trow>.row-fig{color:var(--muted);font-size:var(--t-sm)}
 /* a tool's guide: its summary, instructions and guidance as text on the facts' edge */
 .tools .tool-read{padding:0 var(--s-2) var(--s-2)}

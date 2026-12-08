@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { run } from '@/actions';
 import { Icon } from '@/kit/Icon';
 import { Menu } from '@/kit/Menu';
+import { isComposing } from '@/lib/keyboard';
 import { reasonOf } from './model';
 
 /* One fact in Details (more.js dKv): a muted name, then its value. A value edits in place (a field opens where it
@@ -63,6 +64,7 @@ export function Inline({
           autoFocus
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={(e) => {
+            if (isComposing(e)) return;
             if (e.key === 'Enter') void save();
             else if (e.key === 'Escape') {
               e.preventDefault();

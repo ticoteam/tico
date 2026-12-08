@@ -262,23 +262,53 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
       foldHand = null;
     };
   }, []);
+  // pending focus into Tico's composer when tapped before lazy TicoChat has mounted its textarea
+  const focusTicoBox = useRef(false);
   /* Tico from the bar: its card comes up at its latest message with the cursor in its box. iOS raises the keyboard
      only for a focus() inside the tap's own handler, so the box (drawn all along, out of reach while the card is down)
-     is let out and focused here, before the card moves. */
+     is let out and focused here, before the card moves; on first open while TicoChat lazy-mounts, focus transfers on mount. */
   const typeToTico = () => {
     noteOpener();
     const ly = root.current?.querySelector<HTMLElement>(':scope > .ly-tico');
     const box = ly?.querySelector<HTMLElement>('.composer textarea, textarea, [contenteditable="true"]');
     if (ly && box) {
+      focusTicoBox.current = false;
       ly.inert = false;
       ly.classList.add('is-up'); // seen, or the focus does not take
       box.focus({ preventScroll: true });
+    } else {
+      focusTicoBox.current = true;
     }
     toLatest([...(ly?.querySelectorAll<HTMLElement>('[data-scroll], .chat-body') ?? [])]);
     raise('tico');
   };
+  useEffect(() => {
+    if (card !== 'tico') {
+      focusTicoBox.current = false;
+      return;
+    }
+    if (!focusTicoBox.current) return;
+    const ly = root.current?.querySelector<HTMLElement>(':scope > .ly-tico');
+    if (!ly) return;
+    const focusBox = () => {
+      if (!focusTicoBox.current || ly.inert) return false;
+      const box = ly.querySelector<HTMLElement>('.composer textarea, textarea, [contenteditable="true"]');
+      if (!box) return false;
+      focusTicoBox.current = false;
+      box.focus({ preventScroll: true });
+      toLatest([...ly.querySelectorAll<HTMLElement>('[data-scroll], .chat-body')]);
+      return true;
+    };
+    if (focusBox()) return;
+    const ob = new MutationObserver(() => {
+      if (focusBox()) ob.disconnect();
+    });
+    ob.observe(ly, { childList: true, subtree: true, attributes: true, attributeFilter: ['inert'] });
+    return () => ob.disconnect();
+  }, [card]);
   /* The mark: Tico's card with the sheet of its threads (Inbox, Main, search); again, the sheet goes. */
   const toThreads = () => {
+    focusTicoBox.current = false;
     if (card === 'tico' && threadsUp) return setThreadSheet(false);
     setThreadSheet(true);
     raise('tico');

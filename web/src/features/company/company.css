@@ -222,9 +222,9 @@
 .co .table tr.is-group td.t-name{overflow:visible}
 .co .table tr.is-group .sec-name{display:inline-flex;vertical-align:bottom}
 .co .table tr.is-group td.num{padding-bottom:var(--s-2h);color:var(--ink-2)}
-/* a narrower sheet (a chat or a panel beside it) drops Tax kind, Forum, Next and the owner's name */
+/* a narrower sheet (a chat, a panel beside it, or a phone) drops secondary columns and the owner's name so Name keeps readable width */
 @container page (max-width:760px){
-  .co .table .c-tax,.co .table .c-forum,.co .table .c-next{display:none}
+  .co .table .c-kind,.co .table .c-agr,.co .table .c-tax,.co .table .c-risk,.co .table .c-forum,.co .table .c-stage,.co .table .c-next{display:none}
   .co .table .c-owner{width:44px}
   .co .who-name{display:none}
 }

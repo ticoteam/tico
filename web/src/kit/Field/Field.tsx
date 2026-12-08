@@ -3,6 +3,7 @@ import { Field as BaseField } from '@base-ui/react/field';
 import { Input } from '@base-ui/react/input';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
+import { isComposing } from '@/lib/keyboard';
 
 type IconName = ComponentProps<typeof Icon>['name'];
 
@@ -88,7 +89,7 @@ export function Field({
             onKeyDown={
               onCommit
                 ? (e) => {
-                    if (e.key === 'Enter') onCommit(e.currentTarget.value);
+                    if (e.key === 'Enter' && !isComposing(e)) onCommit(e.currentTarget.value);
                   }
                 : undefined
             }
@@ -110,6 +111,7 @@ export type SearchProps = {
   label: string;
   value: string;
   onValueChange: (value: string) => void;
+  onBlur?: () => void;
   placeholder?: string;
   /** Full width inside a menu or a sheet. */
   wide?: boolean;
@@ -118,7 +120,7 @@ export type SearchProps = {
 };
 
 /** The search well: a magnifier, the words, and a clear button once there are words. */
-export function Search({ label, value, onValueChange, placeholder, wide = false, autoFocus, ref }: SearchProps) {
+export function Search({ label, value, onValueChange, onBlur, placeholder, wide = false, autoFocus, ref }: SearchProps) {
   const own = useRef<HTMLInputElement | null>(null);
   // a press anywhere on the well but the words and Clear puts the cursor in it: the magnifier too, which is all a head
   // search squeezed to its icon shows
@@ -141,6 +143,7 @@ export function Search({ label, value, onValueChange, placeholder, wide = false,
         placeholder={placeholder}
         value={value}
         autoFocus={autoFocus}
+        onBlur={onBlur}
         onValueChange={(v) => onValueChange(v)}
         onKeyDown={(e) => {
           if (e.key === 'Escape' && value) {
@@ -189,14 +192,31 @@ export function SettledSearch({ value, onSettle, wait = 250, ...rest }: SettledS
     }
   }
   const settle = useEffectEvent(onSettle);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     const next = words.trim();
     if (next === value) return;
-    const t = setTimeout(() => {
+    timer.current = setTimeout(() => {
+      timer.current = null;
       setSent((prev) => [...prev, next]);
       settle(next);
     }, wait);
-    return () => clearTimeout(t);
+    return () => {
+      if (timer.current) {
+        clearTimeout(timer.current);
+        timer.current = null;
+      }
+    };
   }, [words, value, wait]);
-  return <Search {...rest} value={words} onValueChange={setWords} />;
+  const flush = () => {
+    if (timer.current) {
+      clearTimeout(timer.current);
+      timer.current = null;
+    }
+    const next = words.trim();
+    if (next === value || sent.at(-1) === next) return;
+    setSent((prev) => [...prev, next]);
+    onSettle(next);
+  };
+  return <Search {...rest} value={words} onValueChange={setWords} onBlur={flush} />;
 }

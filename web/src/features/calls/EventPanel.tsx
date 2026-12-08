@@ -3,6 +3,7 @@ import { Link, useRouter } from '@tanstack/react-router';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { CalendarOccurrence } from '@/api/schema';
 import { copyText } from '@/lib/clipboard';
+import { isComposing } from '@/lib/keyboard';
 import { useActorIdentity, useIdentities } from '@/data';
 import { useFollow } from '@/live/follow';
 import { Avatar } from '@/kit/Avatar';
@@ -684,6 +685,7 @@ function Item({ meeting, it, task, canPush, canEdit }: { meeting: string; it: Me
             if (!hold(() => done(v))) done(v);
           }}
           onKeyDown={(e) => {
+            if (isComposing(e)) return;
             if (e.key === 'Enter') done(e.currentTarget.value);
             if (e.key === 'Escape') {
               e.stopPropagation();
