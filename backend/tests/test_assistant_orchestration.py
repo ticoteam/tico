@@ -172,8 +172,8 @@ def test_message_send_wait_replied_unavailable_and_timeout(monkeypatch):
     )
     from clients import docs_ask
 
-    monkeypatch.setattr(docs_ask.time, "sleep", lambda dt: t.__setitem__(0, t[0] + dt))
-    monkeypatch.setattr(docs_ask.time, "monotonic", lambda: t[0])
+    monkeypatch.setattr(docs_ask, "_sleep", lambda dt: t.__setitem__(0, t[0] + dt))
+    monkeypatch.setattr(docs_ask, "_clock", lambda: t[0])
 
     res = hubtools.BY_NAME["tico_message_send"]["fn"](
         api_ok, {"to": "ops", "text": "Does Buffer use official APIs?", "wait_s": 10}
@@ -284,7 +284,9 @@ def test_wake_back_synthesizes_private_task_and_enforces_no_human_delegation(api
 
     # 3. Another person's private task stays strictly unreadable.
     with api.app.state.store.transaction() as c:
-        anas_secret = H.task_create(c, "human:ana", "Ana confidential HR plan", "", "human:ana", lint=False, private=True)
+        anas_secret = H.task_create(
+            c, "human:ana", "Ana confidential HR plan", "", "human:ana", lint=False, private=True
+        )
     read_other = api.get(f"/api/v2/tasks/{anas_secret['id']}", headers=headers(wake_attempt["token"]))
     assert read_other.status_code in (403, 404)
 
@@ -319,12 +321,12 @@ def test_wake_back_synthesizes_private_task_and_enforces_no_human_delegation(api
     )
 
     after_chat = get(api, "assistant", token="ben-test")
-    assert any(m["body"] == summary and m["sender_id"] == "bot:assistant" and m["recipient_id"] == "human:ben" for m in after_chat["messages"])
-    # 6. Org-rule preflight ran on the wake-back reply with the person (`human:ben`) as the recipient (not `keeper`).
     assert any(
-        len(args) >= 6 and args[3] == "reply" and args[5] == ["human:ben"]
-        for args, _ in preflight_calls
+        m["body"] == summary and m["sender_id"] == "bot:assistant" and m["recipient_id"] == "human:ben"
+        for m in after_chat["messages"]
     )
+    # 6. Org-rule preflight ran on the wake-back reply with the person (`human:ben`) as the recipient (not `keeper`).
+    assert any(len(args) >= 6 and args[3] == "reply" and args[5] == ["human:ben"] for args, _ in preflight_calls)
     # And the wake-back turn did NOT trigger any recursive wake-back jobs.
     with api.app.state.store.read() as c:
         queued = c.execute("SELECT count(*) FROM jobs WHERE bot_id='assistant' AND state='queued'").fetchone()[0]
@@ -353,7 +355,12 @@ def test_wake_back_never_folds_with_human_turn_in_either_direction(api):
     assert inputs_a["messages"] == []
 
     # Complete the human turn so Assistant claims the queued wake-back turn next.
-    post(api, f"attempts/{human_attempt['id']}/started", {"thread_id": f"main-{human_attempt['id']}"}, token=machine["token"])
+    post(
+        api,
+        f"attempts/{human_attempt['id']}/started",
+        {"thread_id": f"main-{human_attempt['id']}"},
+        token=machine["token"],
+    )
     post(
         api,
         f"attempts/{human_attempt['id']}/complete",
@@ -376,7 +383,12 @@ def test_wake_back_never_folds_with_human_turn_in_either_direction(api):
     assert inputs_b["messages"] == []
 
     # Complete the wake-back turn; Ben's queued reply then claims as its own human-privileged turn!
-    post(api, f"attempts/{wake_attempt['id']}/started", {"thread_id": f"main-{wake_attempt['id']}"}, token=machine["token"])
+    post(
+        api,
+        f"attempts/{wake_attempt['id']}/started",
+        {"thread_id": f"main-{wake_attempt['id']}"},
+        token=machine["token"],
+    )
     post(
         api,
         f"attempts/{wake_attempt['id']}/complete",
@@ -435,8 +447,7 @@ def test_wake_back_fallback_when_failed_empty_or_assistant_held(api):
     )
     chat2 = get(api, "assistant", token="ben-test")
     assert any(
-        "Back on Check SSL cert:" in m["body"] and "Cert valid for 80 days." in m["body"]
-        for m in chat2["messages"]
+        "Back on Check SSL cert:" in m["body"] and "Cert valid for 80 days." in m["body"] for m in chat2["messages"]
     )
 
     # Case 3: Assistant is paused when task finishes -> writes plain quiet `Back on ...` line directly.
@@ -446,10 +457,7 @@ def test_wake_back_fallback_when_failed_empty_or_assistant_held(api):
         row = E.task(c, made3["id"])
         H.task_done(c, "bot:ops", made3["id"], "Backups verified.", row["version"])
     chat3 = get(api, "assistant", token="ben-test")
-    assert any(
-        "Back on Verify backups:" in m["body"] and "Backups verified." in m["body"]
-        for m in chat3["messages"]
-    )
+    assert any("Back on Verify backups:" in m["body"] and "Backups verified." in m["body"] for m in chat3["messages"])
 
 
 def test_history_list_kind_change_pulls_recent_changes_for_owner_and_bots(api):
@@ -468,7 +476,13 @@ def test_history_list_kind_change_pulls_recent_changes_for_owner_and_bots(api):
             "VALUES('doc-social',1,'Social media approach','social-approach.md','Use Zernio.','human:ana',?,'Updated approach')",
             (H.now(),),
         )
-        H.event(c, "human:ana", "docs.updated", "doc-social", {"path": "social-approach.md", "title": "Social media approach"})
+        H.event(
+            c,
+            "human:ana",
+            "docs.updated",
+            "doc-social",
+            {"path": "social-approach.md", "title": "Social media approach"},
+        )
         # Also seed a doc edit authored by non-owner human Ben to verify no duplicate rows when kind=change.
         c.execute(
             "INSERT INTO docs(id,path,title,body,locked,version,created_by_id,created_at,updated_by_id,updated_at,archived) "

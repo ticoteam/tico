@@ -1569,11 +1569,7 @@ def require_destination(c, who, to, conversation_id, refs, reply=None):
     for row in private:
         if all(reads_task(actor, row) for actor in audience):
             continue
-        if not (
-            target
-            and H.subtask_flows_up(c, row, target)
-            and all(reads_task(actor, target) for actor in audience)
-        ):
+        if not (target and H.subtask_flows_up(c, row, target) and all(reads_task(actor, target) for actor in audience)):
             raise Problem("privacy", "Private task content stays with its requester and current owner", 403)
     if (conv or {}).get("scope") == "shared":
         raise Problem("privacy", "Discuss private tasks in their task conversation", 403)

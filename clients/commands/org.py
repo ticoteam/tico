@@ -787,7 +787,9 @@ def _since_iso(value):
     "tico_history_list",
     "Pull recent changes (kind='change': strategy, docs, pages, rules, automations, goals, tools, social) or activity from History.",
     {
-        "kind": _s("Comma-separated kinds: change, task, run, decision, permission.changed, outbound.blocked, credential.revealed"),
+        "kind": _s(
+            "Comma-separated kinds: change, task, run, decision, permission.changed, outbound.blocked, credential.revealed"
+        ),
         "person": _s("Person id, or `me`"),
         "bot": _s("Bot slug"),
         "team": _s("Team id"),

@@ -405,11 +405,7 @@ def _read(app, store, auth, c, who, kinds, actors, first, last, before, limit, *
         skip_change_actions=frozenset(("docs.created", "docs.updated")) if shared_changes else frozenset(),
     )
     needed = ";\n".join(
-        [
-            branch
-            for _, select, _, _, _ in sources_list
-            for branch in (select if isinstance(select, list) else [select])
-        ]
+        [branch for _, select, _, _, _ in sources_list for branch in (select if isinstance(select, list) else [select])]
         + [src[1] for src, _ in shared_changes]
     )
     conn = sql.connect(

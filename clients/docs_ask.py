@@ -83,6 +83,14 @@ def final_reply(snapshot, message_id, *, sender="bot:" + LIBRARIAN, allow_after=
     return max(enumerate(replies), key=lambda pair: (pair[1].get("created_at", ""), pair[0]))[1] if replies else None
 
 
+def _sleep(seconds):
+    time.sleep(seconds)
+
+
+def _clock():
+    return time.monotonic()
+
+
 def wait_reply(
     api,
     conversation_id,
@@ -93,9 +101,11 @@ def wait_reply(
     wait_max=WAIT_MAX,
     key=None,
     allow_after=False,
-    sleep=time.sleep,
-    clock=time.monotonic,
+    sleep=None,
+    clock=None,
 ):
+    sleep = _sleep if sleep is None else sleep
+    clock = _clock if clock is None else clock
     cap = min(wait_max, getattr(api, "docs_wait_max", wait_max))
     wait = max(0, min(int(wait_s or 0), cap))
     deadline = clock() + wait

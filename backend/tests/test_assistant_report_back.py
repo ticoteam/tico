@@ -84,9 +84,7 @@ def test_each_end_wakes_active_assistant_once_and_falls_back_when_paused(api):
     assert all_reports[1]["body"].startswith(f"Draft the launch post ended without a result\n\n{link}")
     assert all_reports[2]["body"].startswith(f"Back on Draft the launch post:\n\n{link}\n\nNot needed after all")
     with api.app.state.store.read() as c:
-        assert (
-            c.execute("SELECT state FROM jobs WHERE message_id=?", (all_reports[2]["id"],)).fetchone()[0] == "queued"
-        )
+        assert c.execute("SELECT state FROM jobs WHERE message_id=?", (all_reports[2]["id"],)).fetchone()[0] == "queued"
     assert len({r["wake_key"] for r in all_reports}) == 3
 
     # Paused Assistant falls back to a quiet system line with zero jobs queued.
@@ -270,7 +268,9 @@ def test_a_multiline_title_is_one_plain_line_before_the_link(api):
         c.execute("UPDATE tasks SET title=? WHERE id=?", ("Fix\n```the *fence*", made["id"]))
     end(api, made["id"], E.DONE, why="Fixed.")
     [report] = reports(api)
-    assert report["body"].startswith(f"Back on Fix \\`\\`\\`the \\*fence\\*:\n\n[Open task](#/task/{made['id']})\n\nFixed.")
+    assert report["body"].startswith(
+        f"Back on Fix \\`\\`\\`the \\*fence\\*:\n\n[Open task](#/task/{made['id']})\n\nFixed."
+    )
 
 
 def test_a_bad_create_audit_skips_the_report_and_the_move_still_commits(api):

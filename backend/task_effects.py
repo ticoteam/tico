@@ -236,9 +236,7 @@ def plain_line(text: object, empty: str = "A task") -> str:
     return re.sub(r"^(\d+)([.)])", r"\1\\\2", re.sub(r"^([-+])", r"\\\1", flat))
 
 
-FOLLOW_UP_PROMPT = (
-    "\n\nSummarize this concisely for the person and propose one concrete next step if one is needed."
-)
+FOLLOW_UP_PROMPT = "\n\nSummarize this concisely for the person and propose one concrete next step if one is needed."
 
 
 def _write_report(conn: "sqlite3.Connection", after: Row, by: str, why: str | None, key: str) -> None:
