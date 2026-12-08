@@ -69,6 +69,11 @@ def check_message_refs(refs: Any, *, make_page: Any = False):
             raise Problem(
                 "forbidden", "To ask a person, @mention them in a comment: an ask is marked by the server", 403
             )
+    if refs and "comment_ok" in refs:
+        from .store import Problem
+
+        # A bound OK's card under a person's comment (backend/comment_cards.py ok_note) is built by the server alone.
+        raise Problem("forbidden", "An OK's card in a thread is built by the server alone", 403)
     if refs and any(card in refs or refs.get("card") == card for card in ("key_grant", "access_request")):
         from . import key_grants
         from .store import Problem

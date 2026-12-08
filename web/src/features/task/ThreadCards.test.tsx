@@ -5,6 +5,7 @@ import { queryClient } from '@/data';
 import { approvalCard, useApprovalCards, type ApprovalScope } from './ThreadCards';
 import type { TaskData } from './queries';
 import { plainTaskUrl } from '@/test/taskReads';
+import type { ChatMessage } from '@/conversation';
 
 /* An approval an agent asked for, as a card in its thread: it names the case and who the email goes to, shows the
    letter, opens the email, and never decides. Made-up rows only; every answer is stubbed. */
@@ -359,5 +360,38 @@ describe('an approval waiting, as a card in the agent’s thread @approvals', ()
     needs = [];
     await act(() => queryClient.refetchQueries({ queryKey: ['flow'] }));
     await waitFor(() => expect(screen.queryByRole('link')).toBeNull());
+  });
+});
+
+/* A person's comment asked a bot to give an OK bound to exactly what was asked: the server's line under the comment
+   (backend/comment_cards.py ok_note) carries the ask, and is drawn as that ask's card, opening its preview and Approve. */
+describe('a comment’s OK on exactly what was asked, as a card under the comment @approvals', () => {
+  const line = (task: string, requirement: string): ChatMessage => ({ id: 'm9', kind: 'notice', sender_id: 'tico', body: 'For Cara: …', refs: { comment_ok: { task, requirement, to: 'human:me' } } });
+  const draw = (m: ChatMessage) =>
+    render(
+      <QueryClientProvider client={queryClient}>
+        <div role="log">{approvalCard(m)}</div>
+      </QueryClientProvider>,
+    );
+
+  it('opens the ask it names, where its preview and Approve are', async () => {
+    draw(line('p1', 'r2'));
+    const card = await screen.findByRole('link', { name: /Approve/ });
+    expect(card.getAttribute('href')).toBe('/tasks/ops/41/release-report?ask=r2');
+  });
+
+  it('an email’s OK opens that email, as its own card does', async () => {
+    draw(line('t1', 'r1'));
+    const card = await screen.findByRole('link', { name: /Approve/ });
+    expect(card.getAttribute('href')).not.toContain('?ask=');
+  });
+
+  it('draws nothing once the OK no longer waits on the reader', async () => {
+    draw(line('p1', 'gone'));
+    await waitFor(() => expect(read.some((u) => u.endsWith('/api/v2/tasks/p1'))).toBe(true));
+    await act(async () => {});
+    expect(screen.queryByRole('link')).toBeNull();
+    // the line itself stays, for everyone in the thread
+    expect(screen.getByRole('log').textContent).toContain('For Cara: …');
   });
 });
