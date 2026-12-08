@@ -373,10 +373,11 @@ def validation_record(run):
 
 
 def full_validations_on(runs, day):
+    # ci.yml's ceiling excludes any dispatch title with this marker, even if its anchor is invalid.
     return sum(
         1
         for run in runs
-        if (run.get("created_at") or "").startswith(day) and parse_anchor(run.get("display_title")) is None
+        if (run.get("created_at") or "").startswith(day) and " (incremental on " not in (run.get("display_title") or "")
     )
 
 
@@ -2125,7 +2126,7 @@ def hotfix(gh, env, sha, reason, promote_stable, override_hold=False, record=Non
             since = parse_time(existing.get("created_at")) or since
             note("Waiting for the running validation: %s" % existing.get("html_url"))
         else:
-            day = since.date().isoformat()
+            day = datetime.now(timezone.utc).date().isoformat()
             if full_validations_on(gh.daily_validation_runs(day), day) >= DAILY_FULL_CAP:
                 raise Fail(CEILING_HOLD)
             inputs = {"candidate_sha": sha, "previous_release": newest, "version": version}

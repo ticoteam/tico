@@ -2163,9 +2163,29 @@ def test_hotfix_with_a_spent_full_validation_budget_stops_before_dispatch(instal
 def test_hotfix_can_use_the_last_slot_ignoring_incremental_runs_and_yesterday(installs):
     gh = hotfix_github()
     gh.runs = [run(B, id=i, at=NOW) for i in range(10, 21)]
-    gh.runs.extend([run(B, id=21, at=NOW, anchor=A), run(B, id=22, at=NOW - timedelta(days=1))])
+    malformed = run(B, id=23, at=NOW)
+    malformed["display_title"] += " (incremental on invalid-anchor)"
+    gh.runs.extend([run(B, id=21, at=NOW, anchor=A), run(B, id=22, at=NOW - timedelta(days=1)), malformed])
 
     with time_machine.travel(NOW, tick=False):
+        assert rt.hotfix(gh, ENV, "", "Tasks vanish from the board after an update", True) == "v0.6.501"
+
+    assert gh.dispatched[0][0] == "ci.yml"
+
+
+def test_hotfix_uses_the_new_budget_if_reuse_lookup_crosses_utc_midnight(installs):
+    gh = hotfix_github()
+    midnight = NOW.replace(hour=0, minute=0) + timedelta(days=1)
+    gh.runs = [run(B, id=i, at=NOW) for i in range(10, 22)]
+    validation_runs = gh.validation_runs
+
+    with time_machine.travel(midnight - timedelta(seconds=1), tick=False) as clock:
+
+        def lookup():
+            clock.move_to(midnight)
+            return validation_runs()
+
+        gh.validation_runs = lookup
         assert rt.hotfix(gh, ENV, "", "Tasks vanish from the board after an update", True) == "v0.6.501"
 
     assert gh.dispatched[0][0] == "ci.yml"
