@@ -35,11 +35,11 @@ import time
 from html.parser import HTMLParser
 from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
 
-MAX_REDIRECTS = 5
-MAX_BYTES = 5 * 1024 * 1024
+MAX_REDIRECTS = 10
+MAX_BYTES = 25 * 1024 * 1024
 PDF_MAX_MB = 50
 PDF_MAX_BYTES = PDF_MAX_MB * 1024 * 1024
-TIMEOUT_S = 20
+TIMEOUT_S = 60
 DEFAULT_MAX_CHARS = 30_000
 MAX_LINKS = 200
 PORTS = {80, 443, 8080, 8443}

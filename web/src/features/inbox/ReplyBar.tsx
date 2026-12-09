@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
-import { Composer, readDraft, sendFailed, sendMessage, writeDraft } from '@/conversation';
+import { refusalFor } from '@/actions';
+import { Composer, readDraft, sendFailure, sendMessage, writeDraft } from '@/conversation';
 import { meQuery } from '@/data';
 import { useActorIdentity } from '@/data/directory';
 import { answerAsk, askKey, taskDetailQuery, type AnswerKey } from '@/features/task/exports';
@@ -12,7 +13,7 @@ import { inlineOf, type ReadMark } from './triage';
 
 /** What became of a reply: sent (a thread's, with the message it became), held by a company rule (nothing sent yet,
     why), or failed (kept for Retry). */
-type Outcome = 'sent' | 'failed' | { held: string } | { read: ReadMark };
+type Outcome = 'sent' | { failed: string } | { held: string } | { read: ReadMark };
 
 /** The key an ask's reply was first sent under, by its request identity: a Retry gives the version the person saw then,
     not one read since. */
@@ -52,7 +53,8 @@ export function useReplyTo(item: InboxItem | undefined): { to: string; ready?: b
         const tmp = `tmp:${id}`;
         const m = await sendMessage({ id: thread, variant: 'side', text, me, retry: tmp });
         if (m) return typeof m.seq === 'number' ? { read: { thread_id: m.conversation_id ?? thread, seq: m.seq } } : 'sent';
-        return sendFailed(thread, tmp) ? 'failed' : { held: 'Held for review' };
+        const why = sendFailure(thread, tmp);
+        return why ? { failed: why } : { held: 'Held for review' };
       },
     };
   }
@@ -97,12 +99,14 @@ export function ReplyBar({ item, onSent }: { item: InboxItem | undefined; onSent
     let out: Outcome;
     try {
       out = await reply.send(text, r.id);
-    } catch {
-      out = 'failed';
-    }
-    if (out === 'failed') {
+    } catch (e) {
       settleReply(card, true);
-      toast({ text: 'Not sent. Try again.', kind: 'failed' });
+      toast(refusalFor(e, 'Not sent. Try again.'));
+      return false;
+    }
+    if (typeof out === 'object' && 'failed' in out) {
+      settleReply(card, true);
+      toast({ text: out.failed, kind: 'failed' });
       return false;
     }
     // sent or held: the words leave the draft first, so the box drawn again as it settles comes up empty

@@ -664,6 +664,21 @@ describe('the decision', () => {
     await waitFor(() => expect(sent.at(-1)).toEqual({ url: '/api/v2/tasks/t1/asks/r1/answer', body: { value: 'ok', page_version: 'f9@2', visit_id: 'v4' } }));
   });
 
+  it('Approve sends the revision open in the preview when it differs from the submitted revision @approvals', async () => {
+    reply = (url, method) => {
+      if (url.endsWith('/oks/r1')) return { status: 404, body: { error: { code: 'not_found' } } };
+      if (method === 'POST' && url.endsWith('/asks/r1/answer')) return { status: 409, body: { error: { code: 'task_changed', detail: 'The page changed. Look again.' } } };
+      return null;
+    };
+    const page = { file_id: 'f9', version: 2, ref: 'page:f9@2' };
+    shown = task({ visit_id: 'v4', to_leave: [req({ kind: 'page', shows: [], line: 'Go live page', page })] });
+    show(<TaskPage task="12" tab="file" />, '/tasks/p1/12/file?v=1');
+    const box = await decision();
+    fireEvent.click(await ready(box));
+    await waitFor(() => expect(sent.at(-1)?.body).toEqual({ value: 'ok', page_version: 'f9@1', visit_id: 'v4' }));
+    expect(await within(box).findByText('The page changed. Look again.')).toBeTruthy();
+  });
+
   /** The task, drawn only while the address is the task's: the list it was opened from is another page. Its page
       opens the thing the address names (Review ›, a card) in the preview; `comments` draws Comments beside it. */
   function OnTask({ comments = false }: { comments?: boolean }) {
@@ -1002,6 +1017,18 @@ describe('Close and Snooze beside Approve', () => {
     await waitFor(() => expect(sent.at(-1)).toEqual({ url: '/api/v2/inbox/marks', body: { item_ref: 'ask:v4:r1', state: 'snoozed', until: tomorrow.toISOString(), expected_version: 'iv1' } }));
     expect(sent).toHaveLength(1);
     expect(await screen.findByText(/^Snoozed until tomorrow/)).toBeTruthy();
+  });
+
+  it('shows the server’s reason when snoozing fails @approvals', async () => {
+    shown = specTask();
+    reply = (url, method) => method === 'PUT' && url.endsWith('/inbox/marks')
+      ? { status: 409, body: { error: { code: 'item_changed', detail: 'The ask already changed.' } } }
+      : snoozing(url, method);
+    show(<TaskPage task="12" tab="file" />, '/tasks/p1/12/file');
+    const box = await decision();
+    fireEvent.click(within(box).getByRole('button', { name: 'Snooze' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Tomorrow' }));
+    expect(await within(box).findByText('The ask already changed.')).toBeTruthy();
   });
 
   it('a rule’s OK has no Close, and Snooze stays @approvals', async () => {

@@ -1,13 +1,14 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '@/api/client';
 import { composeRules, parseRules, RulesSheet } from './RulesSheet';
 
 /* The Inbox Rules sheet: a box each for Prioritize, Deprioritize and Hide, read from and saved as one text with those
    headings; older rules written under no heading are shown in their own box and saved back as they are, so nothing the
    person wrote is lost; Revert puts the previous text back whole. Fictional words only. */
-const saveRules = vi.hoisted(() => vi.fn());
+const { saveRules, toast } = vi.hoisted(() => ({ saveRules: vi.fn(), toast: vi.fn() }));
 vi.mock('./queries', () => ({ saveRules }));
-vi.mock('@/kit/Toast', () => ({ toast: vi.fn() }));
+vi.mock('@/kit/Toast', () => ({ toast }));
 
 const box = (name: string) => screen.getByRole('textbox', { name }) as HTMLTextAreaElement;
 
@@ -20,6 +21,7 @@ function sheet(rules: string, previous: string | null = null) {
 afterEach(() => {
   cleanup();
   saveRules.mockReset();
+  toast.mockReset();
 });
 
 describe('parseRules / composeRules', () => {
@@ -79,6 +81,16 @@ describe('RulesSheet', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
     expect(saveRules).toHaveBeenCalledWith(`${legacy}\n\nHide:\nNewsletters.`);
+  });
+
+  it('shows the reason a save was refused and keeps the edit', async () => {
+    saveRules.mockRejectedValueOnce(new ApiError(422, 'validation', 'The inbox rule is too long.'));
+    const onOpenChange = sheet('');
+    fireEvent.change(box('Hide'), { target: { value: 'Newsletters.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith({ text: "Couldn't save your rules", name: 'The inbox rule is too long.', kind: 'failed' }));
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(box('Hide').value).toBe('Newsletters.');
   });
 
   it('shows no Other box without older words, and Revert puts the previous text back whole', async () => {

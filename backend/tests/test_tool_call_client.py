@@ -1,9 +1,11 @@
 """clients/tool_call.py, the bot side of a proxied tool call: what it sends."""
 
 import base64
+import io
 import json
 import os
 import threading
+import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
@@ -49,6 +51,32 @@ def test_call_names_itself_so_cloudflare_lets_it_through():
     assert seen["auth"] == "Bearer " + token
     assert seen["agent"] == tool_call.USER_AGENT
     assert not seen["agent"].startswith("Python-urllib")
+
+
+def test_large_json_tool_answer_is_read_whole(monkeypatch):
+    sizes = []
+
+    class Answer(io.BytesIO):
+        status = 200
+        headers = {"content-type": "application/json"}
+
+        def read(self, size=-1):
+            sizes.append(size)
+            return super().read(size)
+
+    class Proxy:
+        def open(self, request, timeout):
+            return Answer(b'{"data":"' + b"x" * 1_100_000 + b'"}')
+
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *handlers: Proxy())
+    environ = {
+        "TICO_TOOL_GITHUB_URL": "https://proxy.acme.example/api/v2/tool-proxy/github",
+        "GITHUB_TOKEN": token_for("github"),
+    }
+    out = tool_call.call("github", "GET", "/repos/acme/app", environ=environ)
+    assert sizes == [25_000_001]
+    assert out["body"] == {"data": "x" * 1_100_000}
+    assert not out.get("truncated")
 
 
 def test_a_write_carries_one_idempotency_key_and_a_read_none():

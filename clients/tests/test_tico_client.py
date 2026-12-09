@@ -1,5 +1,6 @@
 """The HTTP client's retry rule (clients/tico.py): 429 and every 5xx retry, the rest do not."""
 
+import hashlib
 import io
 import json
 import unittest
@@ -130,6 +131,31 @@ def test_social_client_waits_past_the_gateway_deadline(monkeypatch):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_a_signed_video_redirect_uses_the_route_timeout_and_accepts_a_larger_file():
+    contents = b"x" * 50_000_000
+    calls = []
+
+    class Redirecting:
+        def open(self, req, timeout=None):
+            calls.append((timeout, req.has_header("Authorization")))
+            if len(calls) == 1:
+                headers = {
+                    "Location": "https://files.acme.example/video?Signature=s&Expires=1&Key-Pair-Id=k",
+                    "X-Content-SHA256": hashlib.sha256(contents).hexdigest(),
+                }
+                raise urllib.error.HTTPError(req.full_url, 302, "Found", headers, io.BytesIO())
+            return io.BytesIO(contents)
+
+    client = Client("https://runner.example", "tok", retries=0)
+    client.opener = Redirecting()
+    path = "/api/v2/gateway/videos/gv_" + "a" * 24 + "/content"
+    assert client.request("GET", path, binary=True) == contents
+    assert calls == [(150, True), (150, False)]
+    calls.clear()
+    with pytest.raises(APIError, match="size or integrity"):
+        client.request("GET", path, binary=True, limit=49_999_999)
 
 
 def test_a_file_redirect_that_is_not_a_signed_https_link_is_refused():
