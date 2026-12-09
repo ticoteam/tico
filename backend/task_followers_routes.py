@@ -9,7 +9,7 @@ from . import models as M
 from .store import Problem
 from fastapi import Request
 from . import api_routing
-from . import org_rule_check
+from . import org_rule_check, rule_breaks
 from . import task_privacy as privacy
 from .api_contract import api_v2
 from .auth import delegated_unconfirmed
@@ -183,6 +183,7 @@ def _comment_edit_write(auth, visual_view, c, who, tid, mid, body, rc=None):
     from .task_reads import comment_rights
 
     comment_rights(c, auth, who, row["id"])
+    before = H.message(c, mid)
     # Held, the comment keeps its old text.
     rule = org_rule_check.apply(
         c, rc, body.text, {"task": row["id"], "message": mid, "body": body.model_dump(mode="json", by_alias=True)}
@@ -190,8 +191,13 @@ def _comment_edit_write(auth, visual_view, c, who, tid, mid, body, rc=None):
     if rule and rule.get("held"):
         return org_rule_check.held_answer(c, who, rule, auth=auth)
     msg = H.task_comment_edit(
-        c, who.actor, row["id"], mid, org_rule_check.warned_text(rule, body.text), approval_id=body.approval_id
+        c, who.actor, row["id"], mid, org_rule_check.chat_text(rule, body.text), approval_id=body.approval_id
     )
+    if msg["body"] == before["body"]:
+        rule_breaks.drop(c, rule)
+    else:
+        rule_breaks.retire(c, mid)
+        rule_breaks.link(c, rule, message=mid, task=row["id"])
     return {
         "comment": visual_view(c, who, [msg])[0],
         "comments": visual_view(c, who, H.task_comments(c, row["id"], actor=privacy.actor(who))),

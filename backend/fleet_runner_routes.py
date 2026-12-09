@@ -372,7 +372,7 @@ def completion(
                 c,
                 bot.actor,
                 target,
-                text,
+                org_rule_check.chat_text(gate, text),
                 conversation_id=conv["id"],
                 in_reply_to=msg["id"],
                 refs=refs,

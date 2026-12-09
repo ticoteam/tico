@@ -728,8 +728,10 @@ def check_as(
                     formats[formats_for_rule] = org_rule_format.broken(formats_for_rule, output)
                 if formats[formats_for_rule]:
                     broken.append(rule["id"])
+                elif judgment := org_rule_format.judgment(rule["text"]):
+                    judged_rules.append({**rule, "text": judgment})
             # Old model verdicts must never override a local check for the same text and rule version.
-            label = qset["label"] + "+format@1" if formats else qset["label"]
+            label = qset["label"] + "+format@2" if formats else qset["label"]
             key = digest(operation, author, recipients, output, obj, rules, label, level, ctx)
             verdict = {
                 "author": author,
@@ -1941,11 +1943,14 @@ def warned_text(gate, text):
     return text
 
 
-def chat_text(gate: dict[str, Any] | None, text: str, author: str) -> str:
-    """Bot warnings are linked to chat messages. Human posts keep their existing warning presentation."""
-    if H.is_human(author) and gate and gate.get("warn"):
-        return f"{gate['warn']}\n\n{text}"
-    return text
+def chat_text(gate: dict[str, Any] | None, text: str) -> str:
+    """Keep the text clean when the reader has a saved rule check to answer."""
+    return warned_text(gate, text) if warning_fallback(gate) else text
+
+
+def warning_fallback(gate):
+    """The inline line is still the reader's warning when no answerable check was saved."""
+    return warn_line(gate) if not (gate or {}).get("breaks") else ""
 
 
 def warn_line(gate):

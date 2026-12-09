@@ -31,14 +31,34 @@ _INLINE = (
 _ESCAPED = re.compile(r"\\[\\`*_{}\[\]()#+.!>~|-]")
 _WEB_URL = re.compile(r"(?:\b(?:https?|ftp)://|\bwww\.)[^\s<>]+", re.I)
 _LOCAL_PATH = re.compile(r"(?<![\w:/.-])(?:\.{1,2}|~|[a-z]:)/[\w.@-]|\bfile://[^\s<>]+", re.I)
+# Common Unix root names are recognizable even alone. A dotted component also looks like a file;
+# leave ambiguous slash words such as "and /or" as prose.
+_ABSOLUTE = re.compile(
+    r"(?<![\w:/.-])/(?:bin|boot|dev|etc|home|lib(?:32|64)?|media|mnt|opt|proc|root|run|sbin|srv|sys|tmp|"
+    r"usr|var|Applications|Library|System|Users|Volumes|private|[\w@-]*\.[\w@-]+)(?![\w@/-]|\.\w)"
+)
+_RUNTIME_NAME = re.compile(r"(?<![\w./\\-])node\.js\b", re.I)
+_ASK_RULE = ASKS_TO_A_PERSON.rstrip(".").casefold()
+ASK_JUDGMENT = (
+    "A bot's ask or task for a person is in plain words and says in one line why it matters. Choices are optional."
+)
+
+
+def judgment(sentence: str) -> str:
+    """The built-in rule's clauses that need a model, without the format checks."""
+    return ASK_JUDGMENT if _normalized(sentence) == _ASK_RULE else ""
+
+
+def _normalized(sentence: str) -> str:
+    return sentence.strip().rstrip(".").casefold().replace("’", "'")
 
 
 def checks(sentence: str) -> tuple[str, ...]:
     """Recognize known sentences without guessing the meaning of arbitrary company rules."""
-    text = sentence.strip().rstrip(".").casefold().replace("’", "'")
-    if text == ASKS_TO_A_PERSON.rstrip(".").casefold():
+    text = _normalized(sentence)
+    if text == _ASK_RULE:
         return ("markdown", "paths")
-    for start in ("no ", "do not use ", "never use "):
+    for start in ("no ", "do not use ", "don't use ", "never use "):
         if text.startswith(start):
             return _FORMATS.get(text.removeprefix(start), ())
     return ()
@@ -47,7 +67,7 @@ def checks(sentence: str) -> tuple[str, ...]:
 def broken(formats: tuple[str, ...], output: str) -> bool:
     if "paths" in formats:
         plain = _WEB_URL.sub(" ", output)
-        if LINT_PATH.search(plain) or _LOCAL_PATH.search(plain):
+        if _ABSOLUTE.search(plain) or _LOCAL_PATH.search(plain) or LINT_PATH.search(_RUNTIME_NAME.sub(" ", plain)):
             return True
     if "markdown" in formats:
         plain = _ESCAPED.sub("x", output)

@@ -20,7 +20,7 @@ export { windowOf, type StreamWindow } from './window';
 export { FileRefCard, PageCard } from './Rich';
 export { LivePage, liveSrc, LIVE_SANDBOX } from './LivePage';
 export { AppActSheet } from './AppActSheet';
-export { RuleCheck, answerLine } from './RuleBreaks';
+export { RuleCheck, TaskRuleChecks, answerLine } from './RuleBreaks';
 export { agentWords } from './Quote';
 export { CHAIN_VISIBLE_TEXT, TAINTED_PRIVATE_TEXT, VisibilityChip, visibilityText, type VisibilitySource } from './VisibilityChip';
 export type { Variant, ChatMessage, LiveRun, BotWait, RuleBreak, StreamAsk, StreamLine } from './types';

@@ -1370,7 +1370,7 @@ def edit_message(request: Request, deps: Injected, message_id: str, body: Messag
         if gate and gate.get("held"):
             return org_rule_check.held_answer(c, who, gate, auth=deps.auth)
         reach.check_edit(c, who, message_id, body.text, viewer)
-        edited = threads.edit_message(c, viewer, message_id, body.text)
+        edited = threads.edit_message(c, viewer, message_id, org_rule_check.chat_text(gate, body.text))
         assert edited is not None  # the message just edited
         rule_breaks.link(c, gate, message=message_id)  # an edit that breaks a Warn rule is asked too
         return {**_pages_as_read(c, deps.auth, who, _thread_message(edited)), **org_rule_check.answer(gate)}
@@ -2094,7 +2094,7 @@ def messages(
             )
         if rule and rule.get("held"):
             return org_rule_check.held_answer(c, who, rule, auth=auth)
-        text = org_rule_check.chat_text(rule, body.text, who.actor)
+        text = org_rule_check.chat_text(rule, body.text)
         sent = body.model_copy(update={"text": text}) if text != body.text else body
         message = send(c, who, sent, prepared=prepared)
         rule_breaks.link(c, rule, message=str(message.get("id") or ""))

@@ -630,14 +630,19 @@ function OrgEditor({
   const sources =
     useQuery({ ...ruleSourcesQuery, enabled: outside }).data ?? [];
   const existingWhere = rule?.where ?? [];
-  const initialWhere = existingWhere.length ? existingWhere[0]! : null;
+  const initialWhere = existingWhere.find((term) => INTERNAL_WHENS.some((option) => option.value === term)) ?? existingWhere[0] ?? null;
+  const extraWhere = existingWhere.filter((term) => term !== initialWhere);
   const [text, setText] = useState(rule?.text ?? "");
   const [whereTerm, setWhereTerm] = useState<string | null>(initialWhere);
   const scopeOptions =
     initialWhere && !INTERNAL_WHENS.some((option) => option.value === initialWhere)
       ? [...INTERNAL_WHENS, { value: initialWhere, label: whereLabel(existingWhere) }]
       : INTERNAL_WHENS;
-  const nextWhere = whereTerm === initialWhere ? existingWhere : whereTerm ? [whereTerm] : [];
+  const nextWhere = whereTerm === initialWhere
+    ? existingWhere
+    : whereTerm === "anywhere"
+      ? ["anywhere"]
+      : [...(whereTerm ? [whereTerm] : []), ...extraWhere];
   const [broken, setBroken] = useState<"block" | "escalate" | "warn">(
     rule?.if_broken ?? "block",
   );
@@ -734,6 +739,9 @@ function OrgEditor({
             placeholder={needsScope ? "Choose where this rule blocks" : "Every message or action"}
             onValueChange={setWhereTerm}
           />
+        )}
+        {extraWhere.length > 0 && whereTerm !== "anywhere" && (
+          <p>Also applies {whereLabel(extraWhere)}.</p>
         )}
         {needsScope && (
           <p>For task handoffs, add a requirement to the pipeline stage the task leaves.</p>

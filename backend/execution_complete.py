@@ -580,10 +580,10 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                         )
                 # The org rule check's verdict (backend/org_rule_check.py), whether the reply is posted now or
                 # waits on the run until Done: held, the run keeps only the note, never the reply.
+                from . import org_rule_check
+
                 rule_gate = None
                 if rule_check and not refused:
-                    from . import org_rule_check
-
                     checked = (
                         rule_check
                         if target in rule_check["recipients"]
@@ -622,7 +622,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                                 c,
                                 actor,  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
                                 target,
-                                text,
+                                org_rule_check.chat_text(rule_gate, text),  # pyright: ignore[reportUnknownArgumentType] - untyped org_rule_check.apply result
                                 conv,
                                 source,
                                 refs,

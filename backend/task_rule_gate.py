@@ -191,9 +191,8 @@ def not_asked(rule: Row) -> str:
 def note_first(
     c: Any, who: Any, task_id: str, gate: Row | None, version: int | str | None = None, mover: bool | None = None
 ) -> Any:
-    """A warned write with no words of its own the recipient reads (a hand-off alone, an ask's line): the warning
-    line goes before the task's note, which stays whole. Returns the version to send the write itself with."""
-    if not (gate and gate.get("warn")):
+    """A warning with no saved check and no text field of its own goes before the task note. Returns the version to send the write itself with."""
+    if not org_rule_check.warning_fallback(gate):
         return version
     row: Row = H.task(c, task_id) or {}
     H.task_update(
@@ -214,7 +213,7 @@ def held(gate: Row | None) -> bool:
 
 def warn_on(gate: Row | None, text: str) -> str:
     """A field the recipient reads, with the warning line first when the write was warned."""
-    return org_rule_check.warned_text(gate, text) if gate and gate.get("warn") else text
+    return org_rule_check.chat_text(gate, text)
 
 
 class Place:

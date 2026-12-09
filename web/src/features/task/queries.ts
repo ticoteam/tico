@@ -24,6 +24,7 @@ const taskPath = (id: string) => `/api/v2/tasks/${enc(id)}` as const;
     patch of the row lands. */
 export type TaskData = TaskDetail['task'] & {
   runs: NonNullable<TaskDetail['runs']>;
+  rule_breaks?: TaskDetail['rule_breaks'];
   parent: TaskDetail['parent'];
   children: TaskChild[];
   can_comment: boolean;
@@ -59,6 +60,7 @@ function flat(d: TaskDetail): TaskData {
   return {
     ...d.task,
     runs: d.runs ?? [],
+    rule_breaks: d.rule_breaks,
     parent: d.parent ?? null,
     children: d.children ?? [],
     can_comment: d.can_comment ?? false,

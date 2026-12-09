@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import type { TaskRequirement } from '@/api/schema';
-import { AimContext, FileRefCard, tasksIn, type ChatMessage } from '@/conversation';
+import { AimContext, FileRefCard, TaskRuleChecks, tasksIn, type ChatMessage } from '@/conversation';
 import { AnswerFrom, AskCard, askOf, Decision, reviewHref, taskAddress, taskDetailQuery, targetOf, thingsOf } from '@/features/task/exports';
 import { flowQuery, type ApprovalItem, type FlowItem } from '@/features/tasks/routing';
 
@@ -104,6 +104,7 @@ function OkHere({ ok, live }: { ok: ApprovalItem; live: boolean }) {
     if (!live || !askOf(t, rid)) return null;
     return (
       <>
+        <TaskRuleChecks breaks={t.rule_breaks} />
         {pagesOf(r).map((p) => (
           <FileRefCard key={p.id} file={p.id} version={p.version} />
         ))}
@@ -114,6 +115,7 @@ function OkHere({ ok, live }: { ok: ApprovalItem; live: boolean }) {
   return (
     // Request changes keeps its own line in the card: Tico's message box is never aimed at the OK.
     <AimContext value={null}>
+      <TaskRuleChecks breaks={t.rule_breaks} />
       <Decision t={t} requirement={rid} preview />
     </AimContext>
   );

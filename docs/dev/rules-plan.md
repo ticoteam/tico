@@ -299,14 +299,15 @@ ahead of time so it doesn't try.
     toward no quarantine (`hubdb.refuse` would). Nobody is pinged. The bot gets the rule and "Think it's wrong? Ask
     <manager>: `tico rules appeal <hold-id>`", naming the same person Escalate would. No override toggle.
   - **Escalate** (for serious rules): not delivered, plus one review task (Keep blocked / Send anyway / Edit rule).
-  - **Warn**: a bot's chat message or task comment keeps its original body. The conversation shows the saved
-    rule break beside the message, where eligible people can choose Yes, block or Don't block. Channels without
-    those controls may still carry a warning line.
+  - **Warn**: a bot's chat message or task write keeps its original words when there is a saved rule check.
+    Eligible readers can choose Yes, block or Don't block on the message or task. Blocking a task update
+    asks the bot to correct it. An unchecked message that carries a warning, or a channel without these controls,
+    still uses a warning line.
   - **Block scope**: choose where a rule blocks when creating, activating, or changing the scope of a block.
     Use `where: ["anywhere"]` to explicitly apply it everywhere. For handoffs between task stages, add a
     requirement to the stage the task leaves.
   - **Formatting**: the built-in ask rule checks Markdown and file paths locally. Its plain-language and
-    one-line rationale clauses guide the author. Format-only rules such as “No Markdown” or “Do not use file paths”
+    one-line rationale clauses are judged separately. Format-only rules such as “No Markdown” or “Do not use file paths”
     also use local checks. Free-form policy still uses Decide.
   - **On a completion reply**, the person waiting sees one line in the thread, without the text: "Marketing Bot's
     reply was held: it broke the rule 'X'." Same as the privacy withhold, so they don't re-ask.

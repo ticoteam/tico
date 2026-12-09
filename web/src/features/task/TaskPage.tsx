@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { run, useAction } from '@/actions';
 import { ApiError } from '@/api/client';
 import type { TaskRequirement } from '@/api/schema';
-import { agentWords, Conversation, MessageBones, SessionLine, type AimChanges, type ChatMessage, type ConversationProps, type Session } from '@/conversation';
+import { agentWords, Conversation, MessageBones, SessionLine, TaskRuleChecks, type AimChanges, type ChatMessage, type ConversationProps, type Session } from '@/conversation';
 import { meQuery, readJustNow, taskMoved, useActorIdentity } from '@/data';
 import { FlowMark } from '@/kit/FlowMark';
 import { Icon } from '@/kit/Icon';
@@ -563,6 +563,7 @@ function TaskView({ t, tab, file, bare = false, fresh, full, onFull }: TaskViewP
                 <AddMenu onAdding={setAdding} />
                 <ArchiveMenu t={t} />
               </div>
+              {!bare && <TaskRuleChecks breaks={t.rule_breaks} />}
               <Details t={t} adding={adding} onAdding={setAdding} things={things} stage={bare} />
             </div>
           )
@@ -634,6 +635,7 @@ export function TaskChat({ task }: TaskChatProps) {
         <span className="grow" />
         {session && <IconButton icon="close" label="Back to comments" size="sm" onClick={toComments} />}
       </header>
+      <TaskRuleChecks breaks={t.rule_breaks} />
       {t.conversation_id && room.failed ? (
         <ChatNotRead read={room.room} />
       ) : t.conversation_id && own === undefined ? (

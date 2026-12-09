@@ -4,6 +4,7 @@ tells the bot. Synthetic rows only: the fictional company's people and bots."""
 
 import pytest
 
+from backend import org_rule_format as F
 from backend import org_rules as OR
 from backend import rule_breaks as RB
 from backend.store import H
@@ -214,7 +215,20 @@ def test_switched_off_no_break_is_saved(ruled, monkeypatch):
     color_rule(api, if_broken="warn")
     asked = ask_on(api, task_for_ops(api))
     assert breaks(api) == []
-    assert sql(api, "SELECT body FROM messages WHERE id=?", (asked["comment"]["id"],))[0]["body"] == "@ana " + COLORED
+    body = sql(api, "SELECT body FROM messages WHERE id=?", (asked["comment"]["id"],))[0]["body"]
+    assert body.startswith("Warning: ") and body.endswith("@ana " + COLORED)
+
+
+def test_an_oversize_chat_post_has_a_visible_warning_without_an_answerable_break(ruled, monkeypatch):
+    from clients import judge as J
+
+    api, _ = ruled
+    color_rule(api, if_broken="warn")
+    monkeypatch.setattr(J, "MAX_STATE_CHARS", 200)
+    posted = ask_direct(api, text="Here is the launch note. " * 35)
+    body = sql(api, "SELECT body FROM messages WHERE id=?", (posted["id"],))[0]["body"]
+    assert "was too long to check" in body
+    assert breaks(api) == []
 
 
 def test_a_warned_comment_saves_its_break_on_the_comment_and_sends_the_bot_no_note(ruled):
@@ -495,11 +509,36 @@ def test_format_check_ignores_plain_punctuation_and_public_urls_but_warns_on_a_f
     api, judge = ruled
     task = task_for_ops(api)
     judge.needles = {OR.ASKS_TO_A_PERSON: "should"}
-    asked = ask_on(api, task, text=r"Should QA retest at 3/4 scale (see https://example.com/logs/test.log)? \*")
+    asked = ask_on(
+        api, task, text=r"Should QA retest node.js at 3/4 scale (and /or check https://example.com/logs/test.log)? \*"
+    )
     assert "rule_warning" not in asked
     assert breaks(api) == []
+    [call] = judge.calls
+    assert [r["text"] for r in call["state"]["rules"]] == [F.ASK_JUDGMENT]
 
-    asked = ask_on(api, task, text="Should QA retest using reports/run.txt?")
+    judge.calls.clear()
+    asked = ask_on(api, task, text="Should QA retest using /tmp?")
     [found] = breaks(api)
     assert found["message_id"] == asked["comment"]["id"]
     assert judge.calls == []
+
+    judge.needles = {F.ASK_JUDGMENT: "proceed"}
+    asked = ask_on(api, task, text="Proceed?")
+    assert asked["rule_warning"]["rules"][0]["text"] == OR.ASKS_TO_A_PERSON
+
+
+def test_a_warned_task_comment_edit_links_the_check_to_its_new_text(ruled):
+    api, _ = ruled
+    color_rule(api, if_broken="warn")
+    task = task_for_ops(api)
+    mid = ask_on(api, task, text=PLAIN)["comment"]["id"]
+    edited = api.post(
+        f"/api/v2/tasks/{task['id']}/comments/{mid}",
+        json={"text": COLORED},
+        headers=headers("ops-test"),
+    )
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["comment"]["body"] == COLORED
+    [found] = breaks(api)
+    assert (found["message_id"], found["task_id"]) == (mid, task["id"])

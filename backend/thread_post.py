@@ -283,7 +283,7 @@ def _post_making(
         if gate and gate.get("held"):
             T._emit_message_held(c, T.thread_row(c, thread_id) if thread_id else None, actor, gate)  # pyright: ignore[reportPrivateUsage]
             return {"held": T._held_answer(c, v, gate)}  # pyright: ignore[reportPrivateUsage]
-        text = org_rule_check.chat_text(gate, text, actor)
+        text = org_rule_check.chat_text(gate, text)
     if plan is not None:
         thread_id = got(T._create_from(c, principal, plan))["id"]  # pyright: ignore[reportPrivateUsage]
     elif start is None:
@@ -534,7 +534,7 @@ def _post(
         if gate and gate.get("held"):
             T._emit_message_held(c, thread, actor, gate)  # pyright: ignore[reportPrivateUsage]
             return T._held_answer(c, v, gate)  # pyright: ignore[reportPrivateUsage]
-        text = org_rule_check.chat_text(gate, text, actor)
+        text = org_rule_check.chat_text(gate, text)
     assert thread is not None  # found above, or its sub-thread
     token = T.POSTING.set({"origin": origin or {}, "attachments": bool(attachments), "via": via})
     try:

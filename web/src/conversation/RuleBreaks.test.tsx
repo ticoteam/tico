@@ -6,6 +6,7 @@ import { bind } from '@/actions/bind';
 import { keys, queryClient } from '@/data';
 import type * as Live from '@/live';
 import { Conversation } from './Conversation';
+import { TaskRuleChecks } from './RuleBreaks';
 import { timelineKey, timelineQuery } from './queries';
 import type { ChatMessage, RuleBreak } from './types';
 
@@ -291,4 +292,14 @@ describe('Review fixes, round 2', () => {
     await screen.findByText(`You said this doesn't break \u201c${RULE}\u201d`, { exact: false });
     expect(queryClient.getQueryState(timelineKey('t2'))?.fetchStatus).toBe('fetching');
   });
+});
+
+it('saves a task-only check answer without offering to fold a message', async () => {
+  const b = brk({ message_id: null, task_id: 'task-1', first_line: 'Please approve the launch note.' });
+  serve(() => answered({ ...b, answer: 'block', may_answer: false, may_undo: true }));
+  render(<TaskRuleChecks breaks={[b]} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Yes, block' }));
+  expect(await screen.findByRole('button', { name: 'Undo' })).toBeTruthy();
+  expect(screen.getByText('Please approve the launch note.')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Show message' })).toBeNull();
 });

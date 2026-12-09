@@ -293,7 +293,7 @@ def _comment_write(app, auth, s, c, who, tid, body, rc=None, reader=None, prepar
         c,
         who.actor,
         task_id,
-        org_rule_check.chat_text(rule, body.text, who.actor),
+        org_rule_check.chat_text(rule, body.text),
         wake=way != "defer",
         public=body.public,
         approval_id=body.approval_id,

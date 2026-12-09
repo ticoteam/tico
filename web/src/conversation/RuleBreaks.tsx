@@ -29,6 +29,7 @@ const by = (b: RuleBreak) => [b.answered_by_name, b.answered_at ? fmtDate(b.answ
 
 export function answerLine(b: RuleBreak): string {
   const who = by(b);
+  if (b.answer === 'block' && b.task_id && !b.message_id) return `Marked for correction under “${b.rule_text}”${who ? ` · ${who}` : ''}`;
   if (b.answer === 'block') return `Blocked by your rule “${b.rule_text}”${who ? ` · ${who}` : ''}${b.bot_told ? ' · the bot was asked to rewrite it' : ''}`;
   if (b.answer === 'pass') return `You said this doesn't break “${b.rule_text}”${who ? ` · ${who}` : ''}`;
   return `Your rule “${b.rule_text}” would block this`;
@@ -57,6 +58,7 @@ export function RuleCheck({ b, onChange, shown, onShow }: { b: RuleBreak; onChan
   return (
     <div className={['rule-check', b.answer && `is-${b.answer}`].filter(Boolean).join(' ')} role="group" aria-label="Rule check" data-target={`rule-break:${b.id}`}>
       <p className="rule-check-line">{answerLine(b)}</p>
+      {!b.message_id && b.task_id && b.first_line && <p className="rule-check-line">{b.first_line}</p>}
       {open && b.may_answer && (
         <div className="rule-check-acts">
           <Button variant="primary" busy={busy === 'block'} disabled={!!busy} onClick={() => void act('block')}>
@@ -94,7 +96,7 @@ export function RuleCheck({ b, onChange, shown, onShow }: { b: RuleBreak; onChan
 /** A message's breaks, one question per rule, as answered here since its read (`m` changes: its read wins again).
     Show message opens the message for the blocks it was pressed on: a new block (another rule's, or one undone and
     given again) folds it again. */
-export function useRuleBreaks(breaks: readonly RuleBreak[] | undefined) {
+export function useRuleBreaks(breaks: readonly RuleBreak[] | undefined, foldMessage = true) {
   const [kept, setKept] = useState<{ from: readonly RuleBreak[] | undefined; by: Record<string, RuleBreak> }>({ from: breaks, by: {} });
   const [shownFor, setShownFor] = useState<string | null>(null);
   const mine = kept.from === breaks ? kept.by : {};
@@ -109,9 +111,15 @@ export function useRuleBreaks(breaks: readonly RuleBreak[] | undefined) {
   const node = now.length ? (
     <div className="rule-checks">
       {now.map((b) => (
-        <RuleCheck key={b.id} b={b} onChange={keep} shown={shown} onShow={(open) => setShownFor(open ? blocks : null)} />
+        <RuleCheck key={b.id} b={b} onChange={keep} shown={shown} onShow={foldMessage ? (open) => setShownFor(open ? blocks : null) : undefined} />
       ))}
     </div>
   ) : null;
   return { breaks: now, folded, node };
+}
+
+/** Task writes without their own message stay in the task's history. A block asks the writer to correct it. */
+export function TaskRuleChecks({ breaks }: { breaks?: readonly RuleBreak[] }) {
+  const { node } = useRuleBreaks(breaks, false);
+  return node;
 }
