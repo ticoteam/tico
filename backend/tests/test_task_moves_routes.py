@@ -1215,6 +1215,64 @@ def test_company_task_collaboration_does_not_grant_people_only_push_past(api):
     assert post(api, path, body)["stage"]["name"] == "Ship"
 
 
+def test_company_task_collaborator_cannot_close_a_private_subtask_by_moving_its_parent(api):
+    boards(api)
+    parent = idea(api, "Build the importer", owner="ops")
+    path = f"tasks/{parent['id']}/move"
+    assert post(api, path, {"to": "Build"})["stage"]["name"] == "Build"
+    with api.app.state.store.transaction() as c:
+        child = H.task_create(
+            c, X.ANA, "Review private data", "Check the import fields.", "bot:ops", parent_id=parent["id"], private=True
+        )
+    hidden = api.get(f"/api/v2/tasks/{child['id']}", headers=headers("cara-test"))
+    assert hidden.status_code == 404
+
+    body = {"to": "Ideas", "why": "The design is changing."}
+    error = refused(api, path, body, token="cara-test")
+    assert error["error"] == "task_needs_person"
+    assert child["id"] not in json.dumps(error) and child["title"] not in json.dumps(error)
+    assert show(api, parent["id"])["stage"]["name"] == "Build"
+    assert show(api, child["id"])["status"] == "open"
+
+    assert post(api, path, body)["stage"]["name"] == "Ideas"
+    assert show(api, child["id"])["status"] == "closed"
+
+
+def test_exiting_a_side_stage_enforces_fixed_requirements_and_audits_an_owner_override(api):
+    stages = (
+        {"name": "Merge", "owner": "bot:ops", "requirements": [X.github("pr_merged")]},
+        {"name": "Hold", "owner": "bot:ops", "by_hand": True},
+        {"name": "Ship", "by_hand": True},
+    )
+    with api.app.state.store.transaction() as c:
+        pipeline = X.pipeline(c, "release", "Release", stages)
+        c.execute("UPDATE stages SET side=1 WHERE id=?", (pipeline["stages"]["Hold"],))
+        made = H.task_create(
+            c, X.ANA, "Ship the importer", "Release the importer.", "bot:ops", pipeline="release", private=False
+        )
+    path = f"tasks/{made['id']}/move"
+    held = post(api, path, {"to": "Hold"}, token="cara-test")
+    assert held["stage"]["name"] == "Hold"
+
+    why = "The change shipped in a different pull request."
+    body = {"to": "next", "why": why, "version": held["version"]}
+    assert refused(api, path, body, token="cara-test")["error"] == "task_no_push_past"
+    assert refused(api, path, body, token=as_bot(api))["error"] == "task_no_push_past"
+    for _ in range(2):
+        response = api.post(f"/api/v2/{path}", json={"to": "next"}, headers=headers(key="hold-exit"))
+        assert response.status_code == 409, response.text
+        assert response.json()["error"] == "task_not_met" and "PR merged" in response.json()["missing"][0]
+    assert show(api, made["id"])["stage"]["name"] == "Hold"
+
+    assert post(api, path, body)["stage"]["name"] == "Ship"
+    with api.app.state.store.transaction() as c:
+        event = [e for e in H.task_history(c, made["id"], provenance=True) if e["field"] == "move"][-1]
+    assert event["actor"] == X.ANA and event["note"] == why
+    assert json.loads(event["data"])["pushed_past"] == [
+        {"id": pipeline["requirements"]["Merge"][0], "name": "PR merged"}
+    ]
+
+
 def test_an_external_agent_token_does_not_get_direct_teammate_rights(api):
     api.app.state.auth.settings.test_identities["cara-agent"] = Identity(
         "human:cara", "human", email="cara@acme.example", via_token=True, agent_token=True

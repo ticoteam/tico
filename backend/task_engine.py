@@ -165,7 +165,10 @@ def refusal_extra(conn: "sqlite3.Connection", viewer: str, again: Row) -> Row | 
         target = stage(conn, str(again["to"])) if again.get("to") else None
         missing = R.unmet(conn, row)
         if target and target["pipeline_id"] == row["pipeline_id"]:
-            missing += _skipped(conn, row, target)
+            if row["stage"].get("side"):
+                missing = _fixed_gates(_detour_standings(conn, row, target))
+            else:
+                missing += _skipped(conn, row, target)
     if "push" in names and not _may_push(conn, viewer, row, missing):
         names.remove("push")  # as `_may_push_past` offers it, from what is missing now
     if _runs_commands(viewer):
@@ -175,11 +178,15 @@ def refusal_extra(conn: "sqlite3.Connection", viewer: str, again: Row) -> Row | 
     return out
 
 
-def _needs_person_signoff(conn: "sqlite3.Connection", by: str, row: Row) -> bool:
+def _collaborator_only(conn: "sqlite3.Connection", by: str, row: Row) -> bool:
     from . import task_calls
 
     H = _h()
-    return not is_human(by) or (H.company_task_collaborator(by, row) and not task_calls.can_work(conn, by, row))
+    return bool(H.company_task_collaborator(by, row) and not task_calls.can_work(conn, by, row))
+
+
+def _needs_person_signoff(conn: "sqlite3.Connection", by: str, row: Row) -> bool:
+    return not is_human(by) or _collaborator_only(conn, by, row)
 
 
 def _push_restrictions(
@@ -1281,11 +1288,40 @@ def _skipped(conn: "sqlite3.Connection", row: Row, target: Row, passed: Iterable
     for between in work[at + 1 : end]:
         if between["id"] in allowed:
             continue
-        for requirement in R.on_stage(conn, between["id"]):
-            out.append(
-                R.Standing(requirement, R.NOT_MET, None, f"{between['name']} was skipped: {R.name_of(requirement)}")
-            )
+        out.extend(_unvisited_requirements(conn, between))
     return out
+
+
+def _unvisited_requirements(conn: "sqlite3.Connection", stage: Row) -> Iterable[R.Standing]:
+    for requirement in R.on_stage(conn, stage["id"]):
+        yield R.Standing(requirement, R.NOT_MET, None, f"{stage['name']} was skipped: {R.name_of(requirement)}")
+
+
+def _detour_standings(conn: "sqlite3.Connection", row: Row, target: Row) -> Iterable[R.Standing]:
+    """Unmet requirements from the last main visit through any work the detour would skip."""
+    origin = conn.execute(
+        "SELECT v.*, s.position AS _stage_pos, s.id AS _stage_id FROM visits v JOIN stages s ON s.id=v.stage_id "
+        "WHERE v.task_id=? AND s.pipeline_id=? AND s.kind='work' AND s.side=0 "
+        "ORDER BY v.rowid DESC LIMIT 1",
+        (row["id"], row["pipeline_id"]),
+    ).fetchone()
+    origin_at = (origin["_stage_pos"], origin["_stage_id"]) if origin else (-1, "")
+    target_at = (target["position"], target["id"]) if target["kind"] == "work" else None
+    for st in main_work(stages(conn, row["pipeline_id"])):
+        st_at = (st["position"], st["id"])
+        if target_at is not None and st_at >= target_at:
+            break
+        if st_at < origin_at:
+            continue
+        if origin and st_at == origin_at:
+            if origin["how"] != "met":
+                yield from R.unmet(conn, {**row, "stage_id": st["id"], "stage": st, "visit": dict(origin)})
+        else:
+            yield from _unvisited_requirements(conn, st)
+
+
+def _fixed_gates(standings: Iterable[R.Standing]) -> list[R.Standing]:
+    return [s for s in standings if not R.can_push_past(s.requirement)]
 
 
 def _said(conn: "sqlite3.Connection", viewer: str | None, row: Row, missing: Sequence[R.Standing]) -> list[str]:
@@ -1374,7 +1410,7 @@ def _push_past(
     pushed: list[Row] = []
     for standing in missing:
         requirement = standing.requirement
-        if requirement.get("stage_id") == row["stage_id"] or requirement.get("visit_id"):
+        if requirement.get("stage_id") == row["stage_id"] or requirement.get("visit_id") == row["visit"]["id"]:
             conn.execute(
                 "INSERT INTO answers (id, visit_id, requirement_id, by_id, answer, notes, created_at) "
                 "VALUES (?,?,?,?,?,?,?)",
@@ -1548,6 +1584,21 @@ def move(
     if kind == "done" and is_bot(by) and (reason_is_probe or is_probe_text(why)):
         _refuse(conn, by, "probe_text", "Give the actual completion note. Use --dry-run to check a CLI write.", task_id)
     side = kind == "side" or (kind == "done" and bool(row["stage"].get("side")))
+    undo_stage = kind in ("back", "closed") or (kind == "side" and is_main_work(row["stage"]))
+    if (
+        undo_stage
+        and _collaborator_only(conn, by, row)
+        and any(stage_effects.tasks_to_close(conn, row["visit"]["id"], by))
+    ):
+        _refuse(
+            conn,
+            by,
+            "task_needs_person",
+            "This move would close other tasks. Ask someone who can manage this task to move it.",
+            task_id,
+            row=row,
+            version=row.get("version"),
+        )
     from . import stage_skips
     from .item_sources import github as GS
 
@@ -1593,7 +1644,8 @@ def move(
     decided: list[R.Standing] = []
     missing: list[R.Standing] = []
     met_reasons: list[str] = []
-    if kind in ("forward", "done") and not side:
+    forward = kind in ("forward", "done") and not side
+    if forward:
         missing = R.unmet(conn, row) + _skipped(conn, row, target, [s["stage"]["id"] for s in skips])
         met_reasons = [
             _met_reason(s)
@@ -1609,51 +1661,28 @@ def move(
             decided = [s for s in missing if R.asked_to_decide(s, by)]
             missing = [s for s in missing if not R.asked_to_decide(s, by)]
         _may_push_past(conn, by, row, why, missing, target["id"])
-    if (
-        (side or kind == "reopen")
-        and target["kind"] in ("work", "done")
-        and not target.get("side")
-        and _needs_person_signoff(conn, by, row)
-    ):
-        # Leaving a side stage or reopening into a later main stage (or Done) must never bypass an unmet person's OK.
-        work = main_work(stages(conn, row["pipeline_id"]))
-        origin_row = conn.execute(
-            "SELECT v.*, s.position AS _stage_pos, s.id AS _stage_id FROM visits v JOIN stages s ON s.id=v.stage_id "
-            "WHERE v.task_id=? AND s.pipeline_id=? AND s.kind='work' AND s.side=0 "
-            "ORDER BY v.rowid DESC LIMIT 1",
-            (row["id"], row["pipeline_id"]),
-        ).fetchone()
-        origin = dict(origin_row) if origin_row else None
-        origin_at = (origin["_stage_pos"], origin["_stage_id"]) if origin else (-1, "")
-        origin_met = bool(origin and origin.get("how") == "met")
-        target_at = (target["position"], target["id"]) if target["kind"] == "work" else None
-        for st in work:
-            st_at = (st["position"], st["id"])
-            if origin_met and st_at <= origin_at:
-                continue
-            if not origin_met and st_at < origin_at:
-                continue
-            if target_at is not None and st_at >= target_at:
-                break
-            if origin and st_at == origin_at:
-                unmet_person = any(
-                    R.people_only(standing.requirement)
-                    for standing in R.unmet(conn, {**row, "stage_id": st["id"], "stage": st, "visit": origin})
-                )
-            else:
-                unmet_person = any(R.people_only(r) for r in R.on_stage(conn, st["id"]))
-            if unmet_person:
+    leaves_detour = side and not target.get("side")
+    if leaves_detour or (kind == "reopen" and not target.get("side")):
+        needs_person = _needs_person_signoff(conn, by, row)
+        if leaves_detour or needs_person:
+            standings = list(_detour_standings(conn, row, target))
+            if leaves_detour:
+                missing = _fixed_gates(standings)
+                _may_push_past(conn, by, row, why, missing, target["id"])
+            person = next((s for s in standings if R.people_only(s.requirement)), None)
+            if needs_person and person is not None:
                 _refuse(
                     conn,
                     by,
                     "task_needs_person",
-                    f"{st['name']} needs a person's OK first",
+                    f"{person.name} needs a person's OK first",
                     task_id,
                     row=row,
                     version=row.get("version"),
                 )
-    if kind in ("forward", "done") and not side:
+    if forward:
         _decide(conn, by, row, why, decided)
+    if forward or leaves_detour:
         pushed = _push_past(conn, by, row, why, missing, ts)
     elif kind == "reopen" and not restored:
         _need_why(conn, by, why, "reopen it", task_id, everyone=True)
@@ -1682,7 +1711,7 @@ def move(
     outbound = (
         int(conn.execute("SELECT coalesce(max(rowid), 0) FROM outbound_actions").fetchone()[0]) if ends_done else 0
     )
-    if kind in ("back", "closed") or (kind == "side" and is_main_work(row["stage"])):
+    if undo_stage:
         stage_effects.undo(conn, row, by, closed_with)
     if kind == "back" or (kind == "side" and is_main_work(target)):
         stage_skips.revoke(conn, row, target, by, why or "Moved back")
