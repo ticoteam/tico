@@ -28,7 +28,8 @@ owed line in one wake (`deliver`, or folded into the next wake H._wake sends it)
   link. The computer still reports that login signed in, so no heartbeat fixes it: a run on that login that completes
   does, a fallback's included. Until then the task's turn waits for a person to write on it (`verify_waits`,
   execution.job_refusal). `verify:subscription:<id>`: the same for a company subscription the turn was handed, for its
-  owner; a turn on that subscription that completes fixes it.
+  owner; a turn on that subscription that completes fixes it. An eligible spare of the same runtime bypasses
+  the subscription's wait.
 - `secret:<bot>:<ENV>`: a credential the task's bot asked for (Agent Ops may ask for another bot's: the card's `bot` is the
   one it is for, the task's `owner` is Agent Ops) (backend/credential_cards.py); fixed when that variable is stored for
   or granted to that bot (backend/credentials.py). Canceling its credential card ends the wait with a wake that
@@ -121,8 +122,8 @@ def line(c, bot, service, label, fix=None):
             # does not make it payable again, a new sign-in does.
             where = f"Verify it at {link}" if link else "Open Antigravity signed in with that account to verify it"
             return (
-                f"{name} can't go on until a person verifies the Google account for {label}. {where}, sign the "
-                "subscription in again in Settings > Providers, then reply here and it tries again."
+                f"The Google account for {label} needs verification. {where}, sign the subscription in again in "
+                "Settings > Providers, then reply here. The task can retry on an eligible spare before you reply."
             )
         where = f"Verify it at {link}" if link else "Open Antigravity on that computer to verify it"
         return (
@@ -819,7 +820,7 @@ def verify_needed(c, settings, bot, runner_id, runtime, task_id, profile="", lin
     """A run on `task_id` ended because the provider wants a person to verify the account `runtime` signs in with: the
     company `subscription` the turn was handed, else the computer's login on `profile`. A card with the provider's link
     (none unless it is Google's own, `google_link`). Each such failure marks the card (`fix.failed_at`), and the task's
-    turn waits until a person writes on the task after it (`verify_waits`)."""
+    turn waits until a person writes on the task after it or a spare plan can run it (`verify_waits`)."""
     link = link if google_link(link) else ""
     key = verify_key(runner_id, runtime, profile, subscription["id"] if subscription else "")
     standing = c.execute(
@@ -864,10 +865,12 @@ def prime_verify(c, task_ids):
     prime(c, VERIFY_SQL, {(t,): found.get(t) for t in ids})
 
 
-def verify_waits(c, task_id):
+def verify_waits(c, task_id, *, runtime="", payer=None):
     """Whether the task's turn waits for a person to verify an account (`verify_needed`): its card stands and nobody
     has written on the task since the last turn the provider refused for it. Retrying before then is refused the same
-    way, so a person's message is the one sign the account may be verified."""
+    way, so a person's message is the one sign the account may be verified. A claim paid by a different plan may
+    pass a refused subscription of the same `runtime`."""
+    from .model_subscriptions import owned
     from .read_cache import one
 
     if not task_id or not _present(c) or one(c, VERIFY_SQL, (task_id,)) is None:
@@ -875,13 +878,20 @@ def verify_waits(c, task_id):
     H = _H()
     live, args = _live()
     rows = c.execute(
-        f"SELECT json_extract(r.fix,'$.failed_at') AS failed_at FROM task_reconnects r "
-        f"WHERE r.task_id=? AND r.key LIKE 'verify:%' AND {live}",
+        f"SELECT r.fix FROM task_reconnects r WHERE r.task_id=? AND r.key LIKE 'verify:%' AND {live}",
         (task_id, *args),
     ).fetchall()
-    if not rows:
+    spare = payer["id"] if payer and owned(payer["kind"]) else ""
+    failures = []
+    for row in rows:
+        fix = json.loads(row["fix"] or "{}")
+        subscription = fix.get("subscription")
+        if spare and subscription and subscription != spare and fix.get("runtime") == runtime:
+            continue
+        failures.append(fix.get("failed_at") or "")
+    if not failures:
         return False
-    since = max(r["failed_at"] or "" for r in rows)
+    since = max(failures)
     task = H.task(c, task_id)
     if not task or not task.get("conversation_id"):
         return True
