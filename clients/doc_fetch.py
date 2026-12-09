@@ -11,7 +11,7 @@ What it enforces, on every hop of every request:
   them (an address that cannot be reached falls back to the next), so the name cannot be re-resolved to
   something else between the check and the connection (DNS rebinding);
 * at most 10 redirects, each one checked as if it were the first request;
-* 50 MiB for PDF, 25 MiB for other types, 60 seconds for the whole fetch, and only text, markdown, HTML, JSON, XML (a sitemap) and PDF;
+* a shared 60-second deadline, up to 50 MiB for PDF and 25 MiB for text, markdown, HTML, JSON and XML (including sitemaps);
 * credentials only where they belong: the GitHub token goes to api.github.com and nowhere else, a Google
   token to googleapis.com and docs.google.com and nowhere else. Every hop builds its own headers from
   its own host, so a redirect can never carry one along.
@@ -166,7 +166,7 @@ def credential_headers(host, env):
 
 
 class Fetcher:
-    """One fetch: a shared 20 second deadline over every request it makes."""
+    """Share one TIMEOUT_S deadline across every request a fetch makes."""
 
     def __init__(self, env=None, resolver=resolve, opener=connect, clock=time.monotonic):
         self.env = os.environ if env is None else env
