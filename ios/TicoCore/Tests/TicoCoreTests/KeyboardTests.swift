@@ -10,11 +10,18 @@ final class KeyboardTests: XCTestCase {
         XCTAssertFalse(KeyboardBar.isContentView("UIView"))
     }
 
-    func testDoesNotWrapAContentViewTwice() {
-        XCTAssertEqual(KeyboardBar.barless("WKContentView"), "WKContentView_TicoNoBar")
-        XCTAssertNil(KeyboardBar.barless("WKContentView_TicoNoBar"))
+    func testOnlySwizzlesRealContentViewClassNeverKVOSubclass() {
+        XCTAssertTrue(KeyboardBar.canSwizzle("WKContentView"))
         XCTAssertTrue(KeyboardBar.isKVOSubclass("NSKVONotifying_WKContentView"))
-        XCTAssertNil(KeyboardBar.barless("NSKVONotifying_WKContentView"))
+        XCTAssertFalse(KeyboardBar.canSwizzle("NSKVONotifying_WKContentView"))
+        XCTAssertFalse(KeyboardBar.canSwizzle("UIView"))
+    }
+
+    func testRetriesProbeOnlyOnAppPageBeforeBarIsHidden() {
+        XCTAssertTrue(KeyboardBar.shouldRetryProbe(offApp: false, barHidden: false))
+        XCTAssertFalse(KeyboardBar.shouldRetryProbe(offApp: false, barHidden: true))
+        XCTAssertFalse(KeyboardBar.shouldRetryProbe(offApp: true, barHidden: false))
+        XCTAssertFalse(KeyboardBar.shouldRetryProbe(offApp: true, barHidden: true))
     }
 
     func testOnlyClosesWhenDragReachesTheKeyboardRegion() {

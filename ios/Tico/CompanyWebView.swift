@@ -173,6 +173,11 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
         push("wake", true)
     }
 
+    /// Re-checks whether the loaded app page can close the keyboard itself (e.g. once React mounts and reports in).
+    func recheckKeyboardBar() {
+        keyboard?.recheckIfNeeded()
+    }
+
     /// A sign-in the app started: load an address on its origin, as the page. `finished` runs once that load (its
     /// redirects included) has finished; `failed` runs if the load fails, terminates, or is redirected back to sign-in.
     func load(_ request: URLRequest, finished: @escaping () -> Void, failed: @escaping () -> Void) {
@@ -258,6 +263,8 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
                 bridgeReady = false
                 keyboard?.restoreBar()
                 AppModel.shared.pool.noteChange()
+            } else {
+                keyboard?.onAppCommit()
             }
             AppModel.shared.store.setLastUrl(companyId, url)
         }
@@ -575,19 +582,28 @@ struct CompanyWebContainer: UIViewRepresentable {
 
 /// Takes the grey previous, next and Done bar off the keyboard for this web view's fields, and closes the keyboard on a
 /// drag down the page instead, keeping the field's draft unsaved (TicoCore KeyboardBar). WebKit has no setting for the
-/// bar: it is the `inputAccessoryView` of WebKit's content view, the fields' first responder, so that view's class is
-/// swapped for a subclass whose bar is nil. Only a page that can close the keyboard itself loses the bar: each loaded
-/// page is asked, and a page from an older server keeps its Done.
+/// bar: it is the `inputAccessoryView` of WebKit's content view, the fields' first responder. Rather than calling
+/// `object_setClass` (which breaks or must bail out when KVO wraps `WKContentView` in `NSKVONotifying_WKContentView`),
+/// this swizzles `WKContentView.inputAccessoryView` once and checks a per-`WKWebView` associated flag, calling the
+/// original implementation whenever the bar should stay (off-app pages or older servers without `closeKeyboard`).
 @MainActor
 final class KeyboardControls: NSObject, UIGestureRecognizerDelegate {
+    private nonisolated(unsafe) static var hideBarKey: UInt8 = 0
+    private static var swizzledClasses: Set<ObjectIdentifier> = []
+
     private weak var webView: WKWebView?
     private var closedThisDrag = false
     private var keyboardTopY: Double?
+    private var offApp = false
+    private var barHidden = false
+    private var probing = false
+    private var probeGen = 0
     private nonisolated(unsafe) var observers: [NSObjectProtocol] = []
 
     init(_ webView: WKWebView) {
         self.webView = webView
         super.init()
+        Self.installSwizzleIfNeeded(in: webView)
         let drag = UIPanGestureRecognizer(target: self, action: #selector(dragged(_:)))
         drag.cancelsTouchesInView = false
         drag.delaysTouchesBegan = false
@@ -595,6 +611,14 @@ final class KeyboardControls: NSObject, UIGestureRecognizerDelegate {
         drag.delegate = self
         webView.addGestureRecognizer(drag)
         let center = NotificationCenter.default
+        observers.append(
+            center.addObserver(forName: UIResponder.keyboardWillShowNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let webView = self.webView, webView.window != nil else { return }
+                    self.recheckIfNeeded()
+                }
+            }
+        )
         observers.append(
             center.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main) { [weak self] note in
                 let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
@@ -616,21 +640,47 @@ final class KeyboardControls: NSObject, UIGestureRecognizerDelegate {
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
     }
 
+    /// A new app-origin document committed: allow probing again once it loads.
+    func onAppCommit() {
+        offApp = false
+        barHidden = false
+        probing = false
+        probeGen &+= 1
+        if let webView { Self.setBarHidden(false, in: webView) }
+    }
+
     /// Restores the accessory bar immediately when navigating to an auth or off-app page.
     func restoreBar() {
+        offApp = true
+        barHidden = false
+        probing = false
+        probeGen &+= 1
         guard let webView else { return }
-        Self.showBar(true, in: webView)
+        Self.setBarHidden(false, in: webView)
     }
 
     /// A page finished loading: the bar comes off when it can close the keyboard itself, and is back when it cannot.
     func pageLoaded() {
-        webView?.evaluateJavaScript(KeyboardBar.probeScript) { [weak self] answer, _ in
+        guard !offApp, let webView else { return }
+        probeGen &+= 1
+        let gen = probeGen
+        probing = true
+        webView.evaluateJavaScript(KeyboardBar.probeScript) { [weak self] answer, _ in
             let closes = KeyboardBar.pageCloses(answer)
             MainActor.assumeIsolated {
-                guard let self, let webView = self.webView else { return }
-                Self.showBar(!closes, in: webView)
+                guard let self, self.probeGen == gen else { return }
+                self.probing = false
+                guard !self.offApp, let webView = self.webView else { return }
+                self.barHidden = closes
+                Self.setBarHidden(closes, in: webView)
             }
         }
+    }
+
+    /// Re-probes if an app page has not yet hidden the bar (e.g. `didFinish` fired before module scripts finished).
+    func recheckIfNeeded() {
+        guard !probing, KeyboardBar.shouldRetryProbe(offApp: offApp, barHidden: barHidden) else { return }
+        pageLoaded()
     }
 
     @objc private func dragged(_ drag: UIPanGestureRecognizer) {
@@ -661,38 +711,53 @@ final class KeyboardControls: NSObject, UIGestureRecognizerDelegate {
         webView.scrollView.subviews.first { KeyboardBar.isContentView(NSStringFromClass(type(of: $0))) }
     }
 
-    /// Swaps the content view between WebKit's own class (the bar) and its barless subclass, made once per class.
-    /// Uses `object_getClass` to avoid clobbering KVO dynamic subclasses (`NSKVONotifying_*`).
-    private static func showBar(_ show: Bool, in webView: WKWebView) {
-        guard let content = contentView(of: webView), let now: AnyClass = object_getClass(content) else { return }
-        let name = NSStringFromClass(now)
-        if KeyboardBar.isKVOSubclass(name) { return }
-        var swapped = false
-        if show {
-            // the barless subclass's superclass is WebKit's own
-            if KeyboardBar.barless(name) == nil, let base = class_getSuperclass(now) {
-                object_setClass(content, base)
-                swapped = true
-            }
-        } else if let barless = KeyboardBar.barless(name) {
-            if let made: AnyClass = NSClassFromString(barless) {
-                object_setClass(content, made)
-                swapped = true
-            } else {
-                let getter = #selector(getter: UIResponder.inputAccessoryView)
-                if let method = class_getInstanceMethod(UIResponder.self, getter),
-                   let made = objc_allocateClassPair(now, barless, 0)
-                {
-                    let noBar: @convention(block) (AnyObject) -> UIView? = { _ in nil }
-                    class_addMethod(made, getter, imp_implementationWithBlock(unsafeBitCast(noBar, to: AnyObject.self)),
-                                    method_getTypeEncoding(method))
-                    objc_registerClassPair(made)
-                    object_setClass(content, made)
-                    swapped = true
+    /// Updates the per-webView bar flag, ensures `WKContentView.inputAccessoryView` is swizzled once, and reloads input
+    /// views if the content view is already first responder.
+    private static func setBarHidden(_ hidden: Bool, in webView: WKWebView) {
+        let wasHidden = (objc_getAssociatedObject(webView, &hideBarKey) as? NSNumber)?.boolValue == true
+        objc_setAssociatedObject(webView, &hideBarKey, hidden ? NSNumber(value: true) : nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        installSwizzleIfNeeded(in: webView)
+        if wasHidden != hidden, let content = contentView(of: webView), content.isFirstResponder {
+            content.reloadInputViews()
+        }
+    }
+
+    /// Swizzles `inputAccessoryView` once on WebKit's real content-view class (`type(of:)` hides KVO subclasses, so
+    /// `NSKVONotifying_WKContentView` inherits the swizzle safely without touching `object_setClass`).
+    private static func installSwizzleIfNeeded(in webView: WKWebView) {
+        guard let content = contentView(of: webView) else { return }
+        let cls: AnyClass = type(of: content)
+        guard KeyboardBar.canSwizzle(NSStringFromClass(cls)) else { return }
+        guard swizzledClasses.insert(ObjectIdentifier(cls)).inserted else { return }
+        let getter = #selector(getter: UIResponder.inputAccessoryView)
+        guard let method = class_getInstanceMethod(cls, getter) else { return }
+        let origIMP = method_getImplementation(method)
+        let encoding = method_getTypeEncoding(method)
+        typealias Getter = @convention(c) (AnyObject, Selector) -> UIView?
+        let orig = unsafeBitCast(origIMP, to: Getter.self)
+        let replacement: @convention(block) (AnyObject) -> UIView? = { obj in
+            MainActor.assumeIsolated {
+                if let view = obj as? UIView, Self.isBarHidden(for: view) {
+                    return nil
                 }
+                return orig(obj, getter)
             }
         }
-        if swapped, content.isFirstResponder { content.reloadInputViews() }
+        let newIMP = imp_implementationWithBlock(unsafeBitCast(replacement, to: AnyObject.self))
+        if !class_addMethod(cls, getter, newIMP, encoding) {
+            method_setImplementation(method, newIMP)
+        }
+    }
+
+    private static func isBarHidden(for contentView: UIView) -> Bool {
+        var current = contentView.superview
+        while let view = current {
+            if let webView = view as? WKWebView {
+                return (objc_getAssociatedObject(webView, &hideBarKey) as? NSNumber)?.boolValue == true
+            }
+            current = view.superview
+        }
+        return false
     }
 }
 
