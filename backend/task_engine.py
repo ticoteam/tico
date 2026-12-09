@@ -166,7 +166,7 @@ def refusal_extra(conn: "sqlite3.Connection", viewer: str, again: Row) -> Row | 
         missing = R.unmet(conn, row)
         if target and target["pipeline_id"] == row["pipeline_id"]:
             missing += _skipped(conn, row, target)
-    if "push" in names and not _may_push(conn, viewer, missing):
+    if "push" in names and not _may_push(conn, viewer, row, missing):
         names.remove("push")  # as `_may_push_past` offers it, from what is missing now
     if _runs_commands(viewer):
         out["next"] = _then(row, *names) if names else []
@@ -175,21 +175,30 @@ def refusal_extra(conn: "sqlite3.Connection", viewer: str, again: Row) -> Row | 
     return out
 
 
+def _needs_person_signoff(conn: "sqlite3.Connection", by: str, row: Row) -> bool:
+    from . import task_calls
+
+    H = _h()
+    return not is_human(by) or (H.company_task_collaborator(by, row) and not task_calls.can_work(conn, by, row))
+
+
 def _push_restrictions(
-    conn: "sqlite3.Connection", by: str, missing: Sequence[R.Standing]
+    conn: "sqlite3.Connection", by: str, row: Row, missing: Sequence[R.Standing]
 ) -> tuple[R.Standing | None, R.Standing | None]:
     """The first fixed gate and the first people-only gate the caller cannot push past."""
     H = _h()
     direct = bool(H.direct_task_human(by))
     owner_or_admin = direct and bool(H.can_move(conn, by))
     fixed = next((s for s in missing if not R.can_push_past(s.requirement, owner_or_admin=owner_or_admin)), None)
-    person = next((s for s in missing if R.people_only(s.requirement)), None) if not is_human(by) else None
+    person = next((s for s in missing if R.people_only(s.requirement)), None)
+    if person is not None and not _needs_person_signoff(conn, by, row):
+        person = None
     return fixed, person
 
 
-def _may_push(conn: "sqlite3.Connection", by: str, missing: Sequence[R.Standing]) -> bool:
+def _may_push(conn: "sqlite3.Connection", by: str, row: Row, missing: Sequence[R.Standing]) -> bool:
     """Whether `by` may push a forward move past everything `missing`, with a reason (`_may_push_past`)."""
-    return bool(missing) and _push_restrictions(conn, by, missing) == (None, None)
+    return bool(missing) and _push_restrictions(conn, by, row, missing) == (None, None)
 
 
 def _part(row: Row, key: str) -> Row:
@@ -1311,7 +1320,7 @@ def _may_push_past(
     version = row.get("version")
     if not missing:
         return
-    fixed, person = _push_restrictions(conn, by, missing)
+    fixed, person = _push_restrictions(conn, by, row, missing)
     if fixed is not None:
         _refuse(
             conn,
@@ -1602,9 +1611,9 @@ def move(
         _may_push_past(conn, by, row, why, missing, target["id"])
     if (
         (side or kind == "reopen")
-        and not is_human(by)
         and target["kind"] in ("work", "done")
         and not target.get("side")
+        and _needs_person_signoff(conn, by, row)
     ):
         # Leaving a side stage or reopening into a later main stage (or Done) must never bypass an unmet person's OK.
         work = main_work(stages(conn, row["pipeline_id"]))

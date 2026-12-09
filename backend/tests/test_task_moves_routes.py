@@ -1162,11 +1162,8 @@ def test_a_database_from_before_pipelines_with_tasks_in_every_status_is_refused_
 
 
 def test_direct_teammate_edits_labels_and_moves_a_readable_company_task(api):
-    made = post(
-        api,
-        "tasks",
-        {"title": "Plan the team offsite", "body": "Pick a date and a place.", "owner": "ops", "private": False},
-    )
+    boards(api)
+    made = idea(api, "Plan the team offsite", owner="ops")
     task_id = made["id"]
     path = f"tasks/{task_id}"
     with api.app.state.store.transaction() as c:
@@ -1184,15 +1181,38 @@ def test_direct_teammate_edits_labels_and_moves_a_readable_company_task(api):
         assert error["error"]["code"] == "label"
     assert show(api, task_id)["labels"] == edited["labels"]
 
-    blocker = refused(api, path + "/move", {"to": "next"}, token="cara-test")
-    assert blocker["error"] == "task_not_met"
-    moved = post(api, path + "/move", {"to": "next", "why": "The venue is booked."}, token="cara-test")
-    assert moved["status"] == "done"
+    moved = post(api, path + "/move", {"to": "next"}, token="cara-test")
+    assert moved["stage"]["id"] == "build"
+    for to in ("next", "done", moved["pipeline"]["id"] + "-done"):
+        error = refused(api, path + "/move", {"to": to, "why": "The venue is booked."}, token="cara-test", status=403)
+        assert error["error"]["code"] == "identity"
+    assert show(api, task_id)["stage"]["id"] == "build"
 
     hidden = post(
         api, "tasks", {"title": "Plan the surprise", "body": "Book the room.", "owner": "ops", "private": True}
     )
     refused(api, f"tasks/{hidden['id']}", {"labels": ["planning"]}, token="cara-test", status=404)
+
+
+def test_company_task_collaboration_does_not_grant_people_only_push_past(api):
+    stages = (
+        {
+            "name": "Sign",
+            "owner": "bot:ops",
+            "requirements": [{"kind": "ok", "person": X.ANA, "who_oks": "people_only"}],
+        },
+        {"name": "Ship", "by_hand": True},
+    )
+    with api.app.state.store.transaction() as c:
+        X.pipeline(c, "signoff", "Sign-off", stages)
+        made = H.task_create(
+            c, X.ANA, "Send the quote", "Review the quote.", "bot:ops", pipeline="signoff", private=False
+        )
+    path = f"tasks/{made['id']}/move"
+    body = {"to": "next", "why": "Send the quote today."}
+    assert refused(api, path, body, token="cara-test")["error"] == "task_needs_person"
+    assert show(api, made["id"])["stage"]["name"] == "Sign"
+    assert post(api, path, body)["stage"]["name"] == "Ship"
 
 
 def test_an_external_agent_token_does_not_get_direct_teammate_rights(api):

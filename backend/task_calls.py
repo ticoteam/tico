@@ -295,11 +295,11 @@ def task_move(
     H = _h()
     row = _open(conn, actor, task_id, mover, work=False)
     if not can_work(conn, actor, row, mover):
-        # Stage collaboration does not grant authority to close or reopen someone else's task.
+        # Stage collaboration does not grant authority to finish, close or reopen someone else's task.
         if not H.company_task_collaborator(actor, row) or row["status"] != "open":
             _may_work(conn, actor, row, mover)
         current = E.task(conn, task_id)
-        if current is None or E.move_target(conn, actor, current, to)[1] == CLOSED:
+        if current is None or E.move_target(conn, actor, current, to)[1] in (DONE, CLOSED):
             _may_work(conn, actor, row, mover)
     closer = row.get("closed_by_id")
     if row.get("status") == "closed" and is_bot(actor) and is_human(closer) and str(to) not in (CLOSED,):
