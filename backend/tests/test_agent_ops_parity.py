@@ -1172,6 +1172,9 @@ def test_health_creation_and_follow_up_are_agent_ops_own_work(api, agent_ops):
     follow_up = claim(api, agent_ops, "botops")
     managed = act(api, follow_up, "PUT", "bots/ops/repositories", {"mode": "own"})
     assert managed.status_code == 200, (follow_up["message"]["refs"], managed.text)
+    with api.app.state.store.transaction() as c:
+        H.task_comment(c, "human:ben", task["id"], "Relayed text.", wake=False, extra_refs={"routing": "inbound"})
+    assert act(api, follow_up, "PUT", "bots/ops/repositories", {"mode": "own"}).status_code == 403
 
 
 def test_an_own_run_never_changes_people_repository_or_status(api, agent_ops):

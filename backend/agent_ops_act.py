@@ -172,10 +172,12 @@ def _trusted_legacy_routine(c, auth, schedule_id):
 
 
 def _trusted_task_words(c, auth, task_id):
-    """A trusted wake can retain fleet rights after a direct Owner or Admin adds context."""
+    """A trusted wake retains fleet rights after direct Owner or Admin comments whose authorship is intact."""
     writers = c.execute(
         "SELECT actor_id,via FROM history_events WHERE subject_type='task' AND subject_id=? AND kind IN ('title','body') "
-        "UNION SELECT sender_id,json_extract(refs,'$.via') FROM message_refs "
+        "UNION SELECT sender_id,coalesce(nullif(json_extract(refs,'$.via'),''), "
+        "json_extract(refs,'$.assistant'),json_extract(refs,'$.slack'),json_extract(refs,'$.routing'),"
+        "json_extract(refs,'$.live_meeting'),edited_at) FROM message_refs "
         "WHERE ref_task_id=? AND sender_id NOT IN (?,?)",
         (task_id, task_id, H.TICO_ACTOR, "bot:" + H.FLEET_MAINTAINER),
     )
