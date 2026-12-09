@@ -28,6 +28,7 @@ export function computerState(c: { online: boolean; restarting?: unknown }): str
 }
 
 export function computerKind(c: Computer): string {
+  if (c.overflow) return 'Overflow';
   if (!c.cloud_machine) return 'Your own';
   return c.cloud_machine.shared ? 'Cloud shared' : 'Cloud';
 }
@@ -55,6 +56,7 @@ export function ComputerPanel({ id, onClose }: { id: string; onClose: () => void
   const label = c.label || c.id;
   const manage = c.may_manage !== false;
   const on = agentsOnComputer(c, roster.data ?? []);
+  const autoOverflow = !!c.overflow;
   const restart = async () => {
     setAsking(null);
     const r = await run('computers.restart', { id: c.id }, { via: 'click' });
@@ -87,7 +89,7 @@ export function ComputerPanel({ id, onClose }: { id: string; onClose: () => void
               <Button disabled={!!c.restarting} onClick={() => setAsking('restart')}>
                 Restart
               </Button>
-              {admin && (
+              {admin && !autoOverflow && (
                 <Button
                   variant="quiet"
                   onClick={() => {
@@ -138,11 +140,12 @@ export function ComputerPanel({ id, onClose }: { id: string; onClose: () => void
         </div>
         <div className="rail-sec">
           <h3>
-            Agents<span className="cp-n">{on.length}</span>
+            {autoOverflow ? 'Visiting agents' : 'Agents'}
+            <span className="cp-n">{on.length}</span>
           </h3>
           {on.length === 0 ? (
             <div className="row is-off">
-              <span className="row-title">No agents yet</span>
+              <span className="row-title">{autoOverflow ? 'No visiting agents' : 'No agents yet'}</span>
             </div>
           ) : (
             on.map((r) => {

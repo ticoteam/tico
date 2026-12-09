@@ -106,7 +106,7 @@ function Info({ c, onRestart }: { c: Computer; onRestart: () => void }) {
           <span key={x}>{x}</span>
         ))}
       </p>
-      <Section name="Agents on this computer" count={on.length}>
+      <Section name={c.overflow ? 'Visiting agents' : 'Agents on this computer'} count={on.length}>
         {on.length > 1 && (
           <div className="row bm">
             <span className="row-mark" />
@@ -139,8 +139,8 @@ function Info({ c, onRestart }: { c: Computer; onRestart: () => void }) {
       <SignIns c={c} />
       <Section name="Computer">
         <Facts label="Computer">
-          <LabelValue label="Kind">{c.cloud_machine ? 'Cloud machine' : 'Own computer'}</LabelValue>
-          {c.cloud_machine && <LabelValue label="Shared">{c.cloud_machine.shared ? 'Yes' : 'No'}</LabelValue>}
+          <LabelValue label="Kind">{c.overflow ? 'Overflow' : c.cloud_machine ? 'Cloud machine' : 'Own computer'}</LabelValue>
+          {c.cloud_machine && !c.overflow && <LabelValue label="Shared">{c.cloud_machine.shared ? 'Yes' : 'No'}</LabelValue>}
           {c.cloud_machine?.size && <LabelValue label="Size">{c.cloud_machine.size}</LabelValue>}
           {c.platform && <LabelValue label="Platform">{c.platform}</LabelValue>}
           {c.version && <LabelValue label="Version">{c.version}</LabelValue>}

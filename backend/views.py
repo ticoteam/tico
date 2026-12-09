@@ -1249,11 +1249,12 @@ def operations(request: Request, deps: Injected):
         repo_status = computer_repositories(c)
         from . import cloud_machines
 
-        # {runner: {bot, shared, size, state}} for computers that are a cloud machine: a bot's own (`bot`), or the
-        # company's shared one (`shared`, bot None).
+        # {runner: {bot, shared, size, state}} for computers that are a cloud machine: a bot's own (`bot`), the
+        # company's shared one (`shared`, bot None), or an overflow pool machine (`overflow`, bot None).
+        overflow_ids = cloud_machines.overflow_runner_ids(c)
         cloud_of = {
             r["runner_id"]: {
-                "bot": None if r["bot"] == cloud_machines.SHARED else r["bot"],
+                "bot": None if (r["bot"] == cloud_machines.SHARED or cloud_machines.burst_key(r["bot"])) else r["bot"],
                 "shared": r["bot"] == cloud_machines.SHARED,
                 "size": r["machine_size"] or r["size"],
                 "state": r["state"],
@@ -1398,6 +1399,7 @@ def operations(request: Request, deps: Injected):
                     "harness_actions": harness_recent.get(row["id"]) or [],
                     "harness_choices": harness_choice.get(row["id"]) or {},
                     "cloud_machine": cloud_of.get(row["id"]),
+                    "overflow": row["id"] in overflow_ids,
                 }
             )
         health = [

@@ -1573,3 +1573,37 @@ def test_shorter_renewal_preserves_cutoff_until_it_runs_low(api, fleet, scaler, 
         "run_seconds": 179,
         "draining": True,
     }
+
+
+def test_overflow_computer_visibility_in_operations_and_computers_api(api, fleet):
+    _, base, burst = fleet
+    queue_prepared(api, burst)
+    assert claim(api, burst, "ops") is not None
+
+    ops = get(api, "operations", "ana-test")
+    by_id = {c["id"]: c for c in ops["computers"]}
+    assert by_id[base["runner_id"]]["overflow"] is False
+    assert by_id[base["runner_id"]]["bots"] == []
+    assert by_id[burst["runner_id"]]["overflow"] is True
+    assert by_id[burst["runner_id"]]["bots"] == ["ops"]
+    assert by_id[burst["runner_id"]]["cloud_machine"]["bot"] is None
+    assert by_id[burst["runner_id"]]["cloud_machine"]["shared"] is False
+
+    listed = {c["id"]: c for c in get(api, "computers", "ana-test")["computers"]}
+    assert listed[base["runner_id"]]["overflow"] is False
+    assert listed[base["runner_id"]]["bots"] == []
+    assert listed[burst["runner_id"]]["overflow"] is True
+    assert listed[burst["runner_id"]]["bots"] == ["ops"]
+
+
+def test_revoke_blocks_overflow_computer_with_active_guests_until_confirmed(api, fleet):
+    _, _, burst = fleet
+    queue_prepared(api, burst)
+    assert claim(api, burst, "ops") is not None
+
+    blocked = post(api, f"computers/{burst['runner_id']}/revoke", {}, "ana-test", expected=409)
+    assert blocked["error"]["code"] == "computer_has_active_bots"
+    assert "ops" in blocked["error"]["detail"]
+
+    confirmed = post(api, f"computers/{burst['runner_id']}/revoke", {"confirm_assigned": True}, "ana-test")
+    assert confirmed["revoked"] is True

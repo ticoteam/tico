@@ -684,6 +684,13 @@ def replacement_runner(c, key, old_id):
     return found["runner_id"] if found else None
 
 
+def overflow_runner_ids(c):
+    """Runner ids currently backing non-deleted overflow (`_burst:*`) cloud machines (uses cached `rows(c)`)."""
+    return {
+        r["runner_id"] for r in rows(c).values() if r["runner_id"] and r["state"] != "deleted" and burst_key(r["bot"])
+    }
+
+
 def visible_rows(c):
     """Live runner contact proves a boot finished, but cannot undo HQ's stop or deletion."""
     online = {

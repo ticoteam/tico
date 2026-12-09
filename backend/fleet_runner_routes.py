@@ -242,6 +242,7 @@ def placement(
         readable = auth.bot_accesses(c, who)
         # One pass for every computer's bots (not one SELECT per runner).
         placed, _ = views.assignments_by_runner(c)
+        overflow_ids = cloud_machines.overflow_runner_ids(c)
         rows = []
         # One Default for the whole listing: each computer's summary reuses pools/groups/spend memos.
         limits = usage_limits.company(c)
@@ -287,6 +288,7 @@ def placement(
                     "owner_id": r["owner_id"],
                     "accepts_member_bots": bool(r["accepts_member_bots"]),
                     "bots": bots,
+                    "overflow": r["id"] in overflow_ids,
                     "turns_at_once": r["turns_at_once"],
                     "turn_limit": start_places.turn_limit(r),
                     **screen_listing(r),
