@@ -3148,12 +3148,11 @@ impl ClaudeHost {
                         inner.reply.insert(turn.into(), text.clone());
                     }
                     drop(inner);
-                    self.emit(event(
-                        "message",
-                        Some(tid),
-                        Some(turn),
-                        json!({"text": text, "final": false, "progress": progress, "item_id": id}),
-                    ));
+                    let mut fields = json!({"text": text, "final": false, "item_id": id});
+                    if progress {
+                        fields["progress"] = json!(true);
+                    }
+                    self.emit(event("message", Some(tid), Some(turn), fields));
                 }
             }
             "system" if msg["subtype"] == "background_tasks_changed" => {

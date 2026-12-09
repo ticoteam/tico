@@ -174,7 +174,7 @@
       {
         "kind": "message",
         "final": true,
-        "text": "started\n\nFour\n\nThe background command finished. It's reported as \"failed\" with exit code 124, but that's expected: `timeout` returns 124 when it stops a command at its time limit. `tail -f /dev/null` never exits by itself, so it ran the full 30 seconds and was stopped as planned."
+        "text": "The background command finished. It's reported as \"failed\" with exit code 124, but that's expected: `timeout` returns 124 when it stops a command at its time limit. `tail -f /dev/null` never exits by itself, so it ran the full 30 seconds and was stopped as planned."
       },
       {
         "kind": "turn_completed",

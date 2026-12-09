@@ -38,7 +38,7 @@
  },
  {
   "kind": "message",
-  "text": "Checking.\n\nAntigravity asked a question during the run that no one could answer, so it was cancelled: Which branch should I use? (choices: main, dev). Ask it on the task to get an answer.\n\nDone.",
+  "text": "Done.",
   "final": true
  },
  {

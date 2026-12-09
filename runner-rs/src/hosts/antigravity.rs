@@ -1676,8 +1676,9 @@ struct Stream {
     session: String,
     /// The prompt has gone: updates from here on are the turn's events.
     prompting: bool,
-    /// The current assistant text block, cleared when a tool call supersedes it.
+    /// Live text keeps paragraph breaks across messages. The final reply starts after the last tool or message boundary.
     streamed: String,
+    reply_start: usize,
     new_message: bool,
     /// The `messageId` of the last text chunk.
     message: Option<String>,
@@ -3113,7 +3114,7 @@ impl AntigravityHost {
                     let moved = acp::new_message(&mut stream.message, u);
                     let new_message = std::mem::take(&mut stream.new_message) || moved;
                     if moved {
-                        stream.streamed.clear();
+                        stream.reply_start = stream.streamed.trim_end().len();
                     }
                     let piece = super::add_piece(&mut stream.streamed, new_message, text);
                     let _ = inner.tx.send(acp::text_delta(tid, turn, &piece));
@@ -3150,7 +3151,7 @@ impl AntigravityHost {
                     _ => {}
                 }
                 if id.is_null() || !stream.tools.contains(&id) {
-                    stream.streamed.clear();
+                    stream.reply_start = stream.streamed.trim_end().len();
                     stream.new_message = true;
                     if !id.is_null() {
                         stream.tools.push(id);
@@ -3200,7 +3201,7 @@ impl AntigravityHost {
             "message",
             Some(tid),
             Some(turn),
-            json!({"text": stream.streamed.trim(), "final": true}),
+            json!({"text": stream.streamed[stream.reply_start..].trim(), "final": true}),
         ));
         self.end(
             tid,
