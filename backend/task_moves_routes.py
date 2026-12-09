@@ -1150,8 +1150,7 @@ def _ask_said(body: Any) -> list[tuple[str, Any]]:
 def _ask_words_refused(m: _Moves, request: Request, tid: str, body: M.TaskAsk | M.TaskOkAsk) -> None:
     """An empty or oversized ask from a bot to a person, or one containing a credential or internal storage link,
     is refused before the rule check's call, and nothing is written but the refusal (rule `lint`: fixed by rewriting, never
-    counted toward quarantine). Whether it is clear is the rule check's to judge; what an OK shows is the engine's
-    (task_engine.shows_a_file)."""
+    counted toward quarantine). The rule check judges whether it is clear."""
     store = m.deps.store
     caller: Any = request.state.identity
     if caller.role != "bot":
@@ -1201,7 +1200,7 @@ _says("task_ask", M.TaskAsk, _ask_said, _ask_call, to=lambda body: body.to, ask=
     **api_v2(
         "Tasks",
         "askOnTask",
-        "Ask a person on the task for an OK of what it shows, in one sentence. The task stays in its stage until they "
+        "Ask a person on the task for an OK in one sentence. The task stays in its stage until they "
         "answer; carries requirement_id. A question to a person is a comment that @mentions them "
         "(POST /api/v2/tasks/{tid}/comments)",
         TaskResult,

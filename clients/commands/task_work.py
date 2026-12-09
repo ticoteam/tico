@@ -629,8 +629,7 @@ REPLACES_ALONE = "replaces is for a file: a document or a page requirement conti
     "names OKs that version. Attaching again replaces it; on a document approval (QA report, Spec) a different page "
     "also replaces the pages attached to it in this stage, unless add is true (then every page is judged together). "
     "With a new version after a send back, say what changed "
-    "(changed: up to 15 bullets of 500 characters each) and what you did with each of their points (answered: "
-    "\"<point>: done|not done, <why>\"); up to 12 entries of 1000 characters each. "
+    "(changed: up to 15 bullets of 500 characters each) and what you did with each point (answered: up to 12 entries of 1000 characters each). "
     "With document instead, the HTML in text or the .html file at path is that document: a page linked to the task "
     "with that name as its role, the same as tico page publish --task --as. Say what changed in a comment; a document "
     "takes no note. Spec, QA report (the proof), Release report, Invoice, Proposal, Results and Checked in production "
@@ -662,7 +661,7 @@ REPLACES_ALONE = "replaces is for a file: a document or a page requirement conti
             "type": "array",
             "items": {"type": "string", "maxLength": 1000},
             "maxItems": 12,
-            "description": 'With a page: each point of the last send back, as "<point>: done|not done, <why>"',
+            "description": 'With a page: what you did about each point from the last send back',
         },
         "add": {
             "type": "boolean",

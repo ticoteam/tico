@@ -223,7 +223,7 @@ def _first_task(c, who, text):
     if not text:
         return ""
     try:
-        return H.task_create(c, who.actor, _task_title(text), text, who.actor, deduplicate=False)["id"]
+        return H.task_create(c, who.actor, _task_title(text), text, who.actor, same=lambda _conn, _task: True)["id"]
     except H.Refused as exc:
         if exc.rule == "duplicate":
             raise Problem(

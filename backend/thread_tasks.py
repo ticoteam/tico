@@ -6,7 +6,6 @@ private task, makes a private task. The body ends with where it came from (autho
 itself is `POST /api/v2/tasks` (its rule check, privacy refusals, audit and events), handed in as `create_task`.
 """
 
-import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Annotated, Any
@@ -108,11 +107,4 @@ def message_task(request: Request, message_id: str, body: MessageTask, deps: Inj
     create = M.TaskFile(
         title=body.title.strip(), body=text, owner=body.owner, private=True if keep_private else None, links=links
     )
-    try:
-        return create_task(request, create)
-    except Problem as refused:
-        # The refusal's words name the task it repeats, when the viewer may know it: Make task links to it.
-        twin = re.match(r"(\S+) already asks ", refused.detail) if refused.code == "duplicate" else None
-        if twin:
-            refused.extra = {**refused.extra, "task_id": twin.group(1)}
-        raise
+    return create_task(request, create)

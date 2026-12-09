@@ -1,6 +1,4 @@
-"""A bot does not multiply what it asks of people: a near-duplicate task for a person is refused whoever filed the
-first (hubdb_tasks.find_similar), and one run asks people for at most three things (backend/run_asks.py). People, and
-a bot acting for a person, are never held to either. Synthetic rows only: the fictional company's people and bots."""
+"""A bot run asks people for at most three things (backend/run_asks.py). People and bots acting for them are exempt."""
 
 import pytest
 
@@ -41,32 +39,14 @@ def test_titles_match_without_case_punctuation_or_spacing_and_keep_their_words()
     assert H.title_key("Ship v1.2") != H.title_key("Ship v12")
 
 
-def test_a_bot_does_not_file_a_person_the_same_work_another_bot_already_filed(c):
-    first = _file(c, MANAGER, "Connect Google Calendar")
-    with pytest.raises(H.Refused) as refused:
-        _file(c, BUILDER, "connect google-calendar.")
-    assert refused.value.rule == "duplicate" and first["id"] in str(refused.value)
-    assert _file(c, BUILDER, "Connect Google Drive")["owner_id"] == ANA  # other work still lands
-    assert _file(c, BUILDER, "Connect Google Calendar", owner=BEN)["owner_id"] == BEN  # another person's own copy
-    assert H.find_similar(c, ANA, "CONNECT google calendar", BUILDER)["id"] == first["id"]
-    H.task_close(c, ANA, first["id"])
-    assert H.find_similar(c, ANA, "Connect Google Calendar", BUILDER) is None  # only open work counts
-
-
-def test_people_and_a_bot_acting_for_a_person_are_not_held_to_another_requesters_copy(c):
-    _file(c, MANAGER, "Connect Google Calendar")
-    assert _file(c, BEN, "Connect Google Calendar!")["requester_id"] == BEN
-    via = H.VIA.set("assistant")
-    try:
-        assert _file(c, BUILDER, "connect google calendar")["requester_id"] == BUILDER
-    finally:
-        H.VIA.reset(via)
-
-
-def test_a_private_copy_the_bot_cannot_read_is_not_named(c):
-    private = H.task_create(c, BEN, "Review the payroll export", "What to do.", ANA, private=True)
-    assert H.find_similar(c, ANA, "Review the payroll export", BUILDER) is None
-    assert H.find_similar(c, ANA, "Review the payroll export", BEN)["id"] == private["id"]
+def test_bots_can_file_recurring_work_for_the_same_person(c):
+    tasks = [
+        _file(c, MANAGER, "Approve weekly payroll"),
+        _file(c, BUILDER, "Approve weekly payroll"),
+        _file(c, BUILDER, "Approve weekly payroll"),
+    ]
+    assert len({task["id"] for task in tasks}) == 3
+    assert all(task["owner_id"] == ANA for task in tasks)
 
 
 def test_one_run_asks_people_for_three_things_and_the_fourth_is_refused_with_429(c, run):

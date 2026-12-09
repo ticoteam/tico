@@ -239,7 +239,7 @@ def ok_ask(c, task_id, by, person, line, shows=None, ends=False):
 
 
 def shown(c, title="Launch note", bot=None, task_id=None):
-    """A page a bot's OK can show (task_engine.shows_a_file): one version of a file of `bot`'s (its slug or actor; else
+    """A page a bot's OK can show: one version of a file of `bot`'s (its slug or actor; else
     the company's first bot), bot-wide, or a task's when `task_id` is given. Rows only, no bytes. Returns
     `["page:<id>"]`, as an OK's shows."""
     bot = H.actor_id(bot) if bot else c.execute("SELECT id FROM bots ORDER BY id LIMIT 1").fetchone()[0]
