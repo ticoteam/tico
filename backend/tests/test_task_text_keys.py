@@ -493,6 +493,9 @@ def test_whitespace_context_needs_both_length_and_entropy_but_password_assignmen
         f"API key is {secret}",
         "password: sunshine!",
         "DB_PASSWORD=\"correct horse 9\"",
+        "DB_PASSWORD_STAGING=sunshine!",
+        f"export API_KEY_STAGING={secret}",
+        "MODEL=" + KEY,  # a known token format is recognized independently of the variable name
     ):
         assert K.found(line), line
     for line in (
