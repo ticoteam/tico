@@ -216,8 +216,9 @@ def test_a_private_tico_event_is_busy_to_a_non_attendee(api, google):
     assert [o["title"] for o in on_caras_own] == ["Salary talk"]  # an invitation shows on the attendee's calendar
 
 
-def test_a_window_over_62_days_is_refused(api, google):
-    r = api.get("/api/v2/calendar/events?from=2026-01-01&to=2026-03-10", headers=headers())
+def test_a_year_of_calendar_events_is_allowed(api, google):
+    assert events(api, "from=2026-01-01&to=2027-01-01")["occurrences"] == []
+    r = api.get("/api/v2/calendar/events?from=2026-01-01&to=2027-01-02", headers=headers())
     assert r.status_code == 422 and r.json()["error"]["code"] == "range"
 
 

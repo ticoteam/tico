@@ -100,8 +100,29 @@ RESERVED_ENV = {
     "DYLD_INSERT_LIBRARIES",
     "CODEX_HOME",
     "CLAUDE_CONFIG_DIR",
+    "TICO_AGENT_CONFIG_DIR",
+    "TICO_BROWSER_PROXY",
+    "TICO_CATALOG_DIR",
+    "TICO_CONFIG",
+    "TICO_CRED_SOCKET",
+    "TICO_ENVIRONMENTS_DIR",
+    "TICO_PROFILE",
+    "TICO_PROJECTS",
+    "TICO_PROJECTS_DIR",
+    "TICO_REGISTRY_DIR",
 } | RUNNER_HUB_ENV
-RESERVED_PREFIXES = ("TICO_", "DYLD_", "LD_")
+RESERVED_PREFIXES = (
+    "TICO_RUNNER_",
+    "TICO_TOOL_",
+    "TICO_TURN_",
+    "TICO_CREDENTIAL_",
+    "TICO_ROOT",
+    "TICO_HUB_",
+    "TICO_GITHUB_",
+    "TICO_TOKEN",
+    "DYLD_",
+    "LD_",
+)
 
 # Key shapes seen in the wild, and a URL with a password in it.
 SECRET_SHAPES = re.compile(

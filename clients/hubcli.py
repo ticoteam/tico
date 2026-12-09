@@ -1121,7 +1121,7 @@ def _parser(off):
     s.add_argument("--calendar", default="", help="roster email; default the company owner's")
     s.add_argument("--who", help="comma-separated people or bots, refs or emails; default you")
     s.add_argument("--from", dest="from_", metavar="ISO", help="window start: ISO time, or YYYY-MM-DD")
-    s.add_argument("--to", metavar="ISO", help="window end, exclusive; at most 62 days after --from")
+    s.add_argument("--to", metavar="ISO", help="window end, exclusive; at most 365 days after --from")
     s.add_argument("--kinds", help="comma-separated: event, run, due, away (default all)")
     s.add_argument("--json", action="store_true", help="print the API response as JSON")
     s.set_defaults(fn="calendar list")

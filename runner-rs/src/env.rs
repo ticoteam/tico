@@ -91,8 +91,29 @@ pub const RESERVED_ENV: &[&str] = &[
     "DYLD_INSERT_LIBRARIES",
     "CODEX_HOME",
     "CLAUDE_CONFIG_DIR",
+    "TICO_AGENT_CONFIG_DIR",
+    "TICO_BROWSER_PROXY",
+    "TICO_CATALOG_DIR",
+    "TICO_CONFIG",
+    "TICO_CRED_SOCKET",
+    "TICO_ENVIRONMENTS_DIR",
+    "TICO_PROFILE",
+    "TICO_PROJECTS",
+    "TICO_PROJECTS_DIR",
+    "TICO_REGISTRY_DIR",
 ];
-pub const RESERVED_PREFIXES: &[&str] = &["TICO_", "DYLD_", "LD_"];
+pub const RESERVED_PREFIXES: &[&str] = &[
+    "TICO_RUNNER_",
+    "TICO_TOOL_",
+    "TICO_TURN_",
+    "TICO_CREDENTIAL_",
+    "TICO_ROOT",
+    "TICO_HUB_",
+    "TICO_GITHUB_",
+    "TICO_TOKEN",
+    "DYLD_",
+    "LD_",
+];
 /// Keys a turn never inherits unless a grant brings them (`runner_support/op.py` SECRET_KEYS).
 pub const SECRET_KEYS: &[&str] = &[
     "OPENROUTER_API_KEY",
@@ -778,8 +799,12 @@ async fn environment_from(
             env.remove(*key);
         }
     }
-    env.retain(|k, _| !(k.starts_with("TICO_") || k == "HUB_DB" || k == "HUB_HUMAN_OVERRIDE"));
-    // After the TICO_ sweep: the proxy's address is Tico's own variable, set only from a grant that names one.
+    env.retain(|k, _| {
+        !(k.starts_with("TICO_") && !vault.names.contains(k)
+            || k == "HUB_DB"
+            || k == "HUB_HUMAN_OVERRIDE")
+    });
+    // The proxy address is set only by a proxy grant.
     for tool in &vault.tools {
         env.insert(tool.url_env.clone(), tool.url.clone());
     }
@@ -1038,7 +1063,19 @@ pub(crate) mod tests {
             "HOME",
             "PATH",
             "HUB_TOKEN",
-            "TICO_X",
+            "TICO_RUNNER_X",
+            "TICO_TOOL_X",
+            "TICO_TURN_X",
+            "TICO_CREDENTIAL_X",
+            "TICO_ROOT",
+            "TICO_HUB_X",
+            "TICO_GITHUB_TOKENS",
+            "TICO_BROWSER_PROXY",
+            "TICO_CONFIG",
+            "TICO_CRED_SOCKET",
+            "TICO_PROFILE",
+            "TICO_PROJECTS_DIR",
+            "TICO_TOKEN",
             "DYLD_X",
             "LD_PRELOAD",
             "lower",
@@ -1048,13 +1085,19 @@ pub(crate) mod tests {
         ] {
             assert!(reserved_credential(k), "{k}");
         }
-        for k in ["GOOGLE_SA_KEY", "OPENROUTER_API_KEY", "_X", ""] {
+        for k in [
+            "GOOGLE_SA_KEY",
+            "OPENROUTER_API_KEY",
+            "TICO_API_KEY",
+            "_X",
+            "",
+        ] {
             assert!(!reserved_credential(k), "{k}");
         }
     }
 
     #[tokio::test]
-    async fn a_credential_granted_as_claude_config_dir_never_reaches_the_turn() {
+    async fn grants_using_internal_names_never_reach_the_turn() {
         let dir = std::env::temp_dir().join(format!(
             "tico-env-reserved-{}",
             uuid::Uuid::new_v4().simple()
@@ -1067,7 +1110,9 @@ pub(crate) mod tests {
         };
         let granted = serde_json::json!({"credentials": [
             {"id": "c1", "name": "Elsewhere", "env": "CLAUDE_CONFIG_DIR", "kind": "env", "value": "/elsewhere/.claude"},
-            {"id": "c2", "name": "Acme", "env": "ACME_API_KEY", "kind": "env", "value": "acme-synthetic"},
+            {"id": "c2", "name": "Acme", "env": "TICO_API_KEY", "kind": "env", "value": "acme-synthetic"},
+            {"id": "c3", "name": "Profile", "env": "TICO_PROFILE", "kind": "env", "value": "elsewhere"},
+            {"id": "c4", "name": "Socket", "env": "TICO_CRED_SOCKET", "kind": "env", "value": "/elsewhere/socket"},
         ]});
         let mut vault = Vault::default();
         let env = environment_with(
@@ -1078,9 +1123,11 @@ pub(crate) mod tests {
         )
         .await
         .unwrap();
-        assert!(!env.contains_key("CLAUDE_CONFIG_DIR"), "{env:?}");
-        assert!(!vault.names.contains("CLAUDE_CONFIG_DIR"));
-        assert_eq!(env["ACME_API_KEY"], "acme-synthetic");
+        for name in ["CLAUDE_CONFIG_DIR", "TICO_PROFILE", "TICO_CRED_SOCKET"] {
+            assert!(!env.contains_key(name), "{name}");
+            assert!(!vault.names.contains(name), "{name}");
+        }
+        assert_eq!(env["TICO_API_KEY"], "acme-synthetic");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

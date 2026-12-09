@@ -504,7 +504,8 @@ def test_local_rules_refuse_traversal_links_env_and_oversize(tmp_path):
     os.symlink(tmp_path / "outside.md", root / "reports" / "link.md")
     with open(root / "reports" / "huge.csv", "wb") as stream:
         stream.truncate(BF.MAX_BYTES + 1)
-    assert BF.local_file(root, "reports/ok.md")[1] == "reports/ok.md"
+    os.link(root / "reports" / "ok.md", root / "reports" / "copy.md")
+    assert BF.read_local(root, "reports/copy.md")[2] == b"fine"
     for bad in (
         "../outside.md",
         str(tmp_path / "outside.md"),

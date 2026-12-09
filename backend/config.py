@@ -314,7 +314,7 @@ class Settings:
     decisions_jev_usd_per_mtok_output: float = 0.0
     # Org rule checks (backend/org_rule_check.py) spend from Decide's monthly cap above. How many checks run at once
     # (past that, an output goes through unchecked, `busy`).
-    rule_check_concurrency: int = 8
+    rule_check_concurrency: int = 24
     # Each API client's fair share of the server (backend/fair_share.py): requests running at once and requests a
     # minute, for one API token or service key, and for one bot or one person's Assistant. 0 turns that limit off.
     # The app itself reads a task once when it opens and once per change after that, a few a minute.
@@ -624,7 +624,7 @@ class Settings:
             decisions_jev_usd_per_mtok_output=max(
                 0.0, float(os.environ.get("TICO_DECISIONS_JEV_USD_PER_MTOK_OUTPUT", "") or 0)
             ),
-            rule_check_concurrency=max(1, int(os.environ.get("TICO_RULE_CHECK_CONCURRENCY", "") or 8)),
+            rule_check_concurrency=max(1, int(os.environ.get("TICO_RULE_CHECK_CONCURRENCY", "") or 24)),
             fair_share_token_concurrent=max(0, int(os.environ.get("TICO_FAIR_SHARE_TOKEN_CONCURRENT", "") or 4)),
             fair_share_token_per_minute=max(0, int(os.environ.get("TICO_FAIR_SHARE_TOKEN_PER_MINUTE", "") or 240)),
             fair_share_bot_concurrent=max(0, int(os.environ.get("TICO_FAIR_SHARE_BOT_CONCURRENT", "") or 8)),

@@ -235,7 +235,7 @@ def local_file(root, rel, extra_types=(), *, max_bytes=None):
     """(real path, relative posix name) of a file inside `root` a bot may publish, or Refused.
 
     Refuses a path that leaves the root, any symlink on the way, anything that is not a regular
-    file, a hard-linked file, a credential-like name, a program and a file over the size cap.
+    file, a credential-like name, a program and a file over the size cap.
     """
     root = Path(root).resolve()
     text = str(rel)
@@ -264,10 +264,7 @@ def local_file(root, rel, extra_types=(), *, max_bytes=None):
             raise Refused(f"{walk.name} looks like a credential, which is never published")
     else:
         check_name(walk.name)
-    info = walk.stat()
-    if info.st_nlink > 1:
-        raise Refused(f"{'/'.join(parts)} has more than one hard link, so it may be another file under a new name")
-    check_size(info.st_size, walk.name, max_bytes=max_bytes)
+    check_size(walk.stat().st_size, walk.name, max_bytes=max_bytes)
     return walk, "/".join(parts)
 
 

@@ -200,12 +200,12 @@ ahead of time so it doesn't try.
 
 - **Shape: preflight/apply**, as the retired ask ingest had and the Task Creation Rule keeps
   (`backend/task_creation_rule.py`). One Decide call outside the write's transaction
-  (`preflight`), plain code deciding inside it (`apply`), a deadline per level (Low 5 s, Medium 10 s, High 15 s) that
+  (`preflight`), plain code deciding inside it (`apply`), a deadline per level (Low 15 s, Medium 10 s, High 15 s) that
   the engine call itself stops at (`J.within`), one `judge.call` row per call, fail open. It
   borrows screening's verdict cache and budget helpers (`backend/screening.py`). Screening's deferred thread can't stop
   an output before delivery, so it isn't the model. No engine call inside `store.transaction()`.
-  - **Bounded:** at most `TICO_RULE_CHECK_CONCURRENCY` checks (default 8) run at once; a write that finds them all
-    busy goes through unchecked at once (reason `busy`), never waiting. After 5 timeouts or errors in a row, checks
+  - **Bounded:** at most `TICO_RULE_CHECK_CONCURRENCY` checks (default 24 per pool) run at once. A task write that finds them all
+    busy goes through with a warning at once (reason `busy`). A task check that times out also warns. After 5 timeouts or errors in a row, checks
     stop for 60 s (reason `breaker`); the first one after that is a probe. Both are per process.
   - No active rule at all: one `SELECT ... LIMIT 1` and nothing else, no roster read and no engine.
 - **One gate helper** judges every bot-authored string a teammate or the public will read. The HTTP routes, the hubdb

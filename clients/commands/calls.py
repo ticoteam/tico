@@ -287,12 +287,12 @@ def _clean(fields):
 @tool(
     "tico_calendar_events",
     "Events, bot runs, due dates and time away on the calendars in `who` (default: yours), in a "
-    "window of up to 62 days. Everyone in the company reads a Tico calendar; a Google calendar "
+    "window of up to 365 days. Everyone in the company reads a Tico calendar; a Google calendar "
     "shows what Google's sharing allows. A busy-only event shows as Busy. Returns occurrences.",
     {
         "who": CALENDAR_WHO,
         "from": _s("Window start: ISO-8601 with zone, or YYYY-MM-DD. Default: today"),
-        "to": _s("Window end, exclusive; at most 62 days after from"),
+        "to": _s("Window end, exclusive; at most 365 days after from"),
         "kinds": _s("Comma-separated: event, run, due, away. Default: all"),
     },
 )

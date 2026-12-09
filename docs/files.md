@@ -146,7 +146,7 @@ Automatic file publishing (the runner's) keeps its 25 MiB cap. Task attachments 
 Agents attach and publish any work file, as people do (captions, code, archives, hidden files like `.gitignore`),
 except a program, known by its extension (`.exe`, `.sh`, `.dmg` and the like) or its first bytes (ELF, Mach-O, or
 `#!` on a file with no extension; `clients/bot_files.py` check_program). Credential files such as `.env` and `.pem` are refused. Common document and media extensions can
-use words such as “credentials” in their names. Symbolic links, files with more than one hard link,
+use words such as “credentials” in their names. Symbolic links
 and paths outside the checkout are refused. Uploads go through a durable outbox in the runner's own state with an
 idempotency key per file and content, so a restart or a lost reply retries safely and lands once. A
 file that could not be uploaded is not linked and never opens nothing.

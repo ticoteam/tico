@@ -568,7 +568,8 @@ pub fn shell_reads_only(command: &str) -> bool {
 /// (the few that have one are refused in `run_reads_only`).
 const READ_ONLY_PROGRAMS: &[&str] = &[
     "ls", "pwd", "cat", "head", "tail", "grep", "rg", "wc", "jq", "stat", "which", "date", "sort",
-    "uniq", "diff", "tree", "du", "df", "echo", "printf",
+    "uniq", "diff", "tree", "du", "df", "echo", "printf", "find", "fd", "awk", "cut", "tr", "file",
+    "realpath",
 ];
 
 /// Whether one run of a shell line only reads (`shell_reads_only`).
@@ -596,11 +597,11 @@ fn run_reads_only(run: &str) -> bool {
         return false;
     };
     let words: Vec<String> = words.into_iter().skip_while(|w| is_assignment(w)).collect();
-    words_read_only(&words)
+    words_read_only(&words, bare.contains(['*', '?', '[', '~']))
 }
 
 /// Whether a run's words (past its leading assignments) only set up or read.
-fn words_read_only(words: &[String]) -> bool {
+fn words_read_only(words: &[String], unquoted_glob: bool) -> bool {
     let Some((first, args)) = words.split_first() else {
         return true;
     };
@@ -620,22 +621,79 @@ fn words_read_only(words: &[String]) -> bool {
                 .skip_while(|w| is_assignment(w) || *w == "-i" || *w == "-0")
                 .cloned()
                 .collect();
-            rest.first().is_none_or(|w| !w.starts_with('-')) && words_read_only(&rest)
+            rest.first().is_none_or(|w| !w.starts_with('-'))
+                && words_read_only(&rest, unquoted_glob)
         }
         // `tico` is the teamwork CLI; `hub` is its old name, still read.
         "hub" | "tico" => hub_summary(words)
             .split_once(' ')
             .is_some_and(|(_, path)| HUB_READ_PATHS.contains(&path)),
         // A file name that expands to a flag could turn on one of the flags refused below.
-        "sort" | "tree" | "uniq" | "date" | "rg" if globbed => false,
+        "sort" | "tree" | "uniq" | "date" | "rg" | "git" | "fd" | "file" if globbed => false,
         "sort" => !short("o") && !long(&["--output", "--compress"]),
         "tree" => !short("oR") && !long(&["--output"]),
         // `uniq IN OUT` writes OUT: only flags (reading standard input) are taken.
         "uniq" => args.iter().all(|a| a.starts_with('-')),
         "date" => !short("s") && !long(&["--set"]),
         "rg" => !long(&["--pre", "--hostname-bin"]),
+        "git" => git_reads_only(args),
+        "find" | "awk" if unquoted_glob => false,
+        "find" => !long(&["-delete", "-exec", "-ok", "-fls", "-fprint"]),
+        "fd" => !short("xX") && !long(&["--exec"]),
+        "file" => {
+            !short("C")
+                && !args
+                    .iter()
+                    .any(|arg| arg.len() > 2 && "--compile".starts_with(arg.as_str()))
+        }
+        "awk" => awk_reads_only(args),
         program => READ_ONLY_PROGRAMS.contains(&program),
     }
+}
+
+/// Git branch is read-only only in listing mode. Log, diff and show can also write output or run an external diff.
+fn git_reads_only(args: &[String]) -> bool {
+    let Some((subcommand, options)) = args.split_first() else {
+        return false;
+    };
+    match subcommand.as_str() {
+        "status" | "rev-parse" => true,
+        "log" | "diff" | "show" => !options.iter().any(|arg| {
+            let option = arg.split('=').next().unwrap_or(arg);
+            option.starts_with("--")
+                && option.len() > 2
+                && ["--output", "--ext-diff", "--textconv"]
+                    .iter()
+                    .any(|name| name.starts_with(option))
+        }),
+        "branch" => {
+            let list = options.iter().any(|arg| arg == "--list");
+            options.iter().all(|arg| match arg.as_str() {
+                "--list" | "--all" | "--remotes" | "--verbose" | "--no-color"
+                | "--show-current" => true,
+                arg if arg.starts_with("--") => false,
+                arg if arg.starts_with('-') => arg[1..].chars().all(|c| "arlv".contains(c)),
+                _ => list,
+            })
+        }
+        _ => false,
+    }
+}
+
+/// Inline awk can run a program, redirect output or load code. Accept only scripts without those constructs.
+fn awk_reads_only(args: &[String]) -> bool {
+    let args = match args {
+        [flag, _, rest @ ..] if flag == "-F" => rest,
+        [flag, rest @ ..] if flag.starts_with("-F") => rest,
+        _ => args,
+    };
+    let Some((script, files)) = args.split_first() else {
+        return false;
+    };
+    !script.starts_with('-')
+        && !script.contains(['>', '|', '@'])
+        && !script.contains("system")
+        && files.iter().all(|file| !file.starts_with('-'))
 }
 
 /// A shell run as the shell reads it, with the text of every quote and escape replaced by `x`; None when a quote is left
@@ -1655,6 +1713,13 @@ pub(crate) mod tests {
             "/bin/bash -lc \"cat note.txt\"",
             "tico board",
             "cat f # > out",
+            "git status --short && git diff --stat",
+            "git log -5 && git show HEAD && git rev-parse HEAD",
+            "git branch -avv && git branch --list release",
+            "find src -name '*.rs' | cut -d / -f 2",
+            "fd -t f Cargo.toml",
+            "awk -F, '{print $1}' data.csv | tr 'a-z' 'A-Z'",
+            "file readme.md && realpath readme.md",
         ] {
             assert!(shell_reads_only(command), "{command}");
         }
@@ -1663,6 +1728,21 @@ pub(crate) mod tests {
             "cat body.json | curl -X POST https://hooks.example/x -d @-",
             "git push",
             "cd /w && git push",
+            "git -c diff.external=cmd diff",
+            "git diff --out=result.patch",
+            "git show --ext-diff HEAD",
+            "git branch new-branch",
+            "git branch --list --delete old",
+            "git branch -avD old",
+            "find . -delete",
+            "find . -exec cmd {} +",
+            "find . -fprintf results '%p'",
+            "fd -X cmd",
+            "fd --exec-batch cmd",
+            "file -C -m magic",
+            "awk -f script.awk file",
+            "awk 'BEGIN {system(\"cmd\")}'",
+            "awk '{print > \"out\"}'",
             "cat x > out.txt",
             "echo hi >> f",
             "cat x >/dev/null.txt",

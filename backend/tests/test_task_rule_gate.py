@@ -244,50 +244,43 @@ def asks_on(api, task):
     )
 
 
-def cannot_judge(monkeypatch, cause):
-    if cause == "day_cap":
-        no_calls_left(monkeypatch)
-    elif cause == "busy":
-        all_slots_busy(monkeypatch)
-    else:
-        from clients import judge as J
+@pytest.mark.parametrize("cause", ["busy", "timeout", "too_large"])
+def test_a_bots_ask_goes_with_a_warning_when_the_task_check_cannot_run(ruled, monkeypatch, cause):
+    from backend import org_rule_check as K
+    from clients import judge as J
 
-        monkeypatch.setattr(J, "MAX_STATE_CHARS", 200)
-
-
-CANNOT_JUDGE = ("day_cap", "busy", "too_large")
-
-
-def test_a_bots_ask_the_check_cannot_judge_here_is_refused_to_try_again(ruled):
     api, judge = ruled
     color_rule(api)
-    for cause in CANNOT_JUDGE:
-        task = task_for_ops(api, f"Write the launch note ({cause})")
-        before = asks_on(api, task)
-        with pytest.MonkeyPatch.context() as monkeypatch:
-            cannot_judge(monkeypatch, cause)
-            got = bots_ask(api, task, "OK the launch day plan for Monday or Tuesday or later this month?", 503)
-        assert problem(got) == ("task_rule_unchecked", True), (cause, got)
-        assert asks_on(api, task) == before and row(api, task["id"])["version"] == task["version"], cause
-        assert sql(api, "SELECT state FROM bots WHERE slug='ops'")[0]["state"] == "active", cause
-    assert judge.calls == []
-
-
-def test_a_bots_ask_only_warn_rules_meet_is_asked_when_the_check_cannot_judge(ruled):
-    """A Warn rule never stops a question reaching its person, checked or not."""
-    api, judge = ruled
-    color_rule(api, if_broken="warn")
-    for cause in CANNOT_JUDGE:
-        task = task_for_ops(api, f"Write the launch note ({cause})")
-        before = asks_on(api, task)
-        with pytest.MonkeyPatch.context() as monkeypatch:
-            cannot_judge(monkeypatch, cause)
-            got = bots_ask(api, task, "OK the launch day plan for Monday or Tuesday or later this month?")
-        assert got["requirement_id"] and len(asks_on(api, task)) == len(before) + 1, cause
-        if cause != "busy":
-            text = got["rule_warning"]["text"]
-            assert "could not be checked" in text or "too long" in text, cause
+    task = task_for_ops(api)
+    if cause == "too_large":
+        monkeypatch.setattr(J, "MAX_STATE_CHARS", 150)
+    else:
+        monkeypatch.setattr(K, "_ask", lambda *a, **k: (None, cause))
+    got = bots_ask(api, task, "OK the launch day plan?")
+    assert got["requirement_id"] and COLOR in {r["text"] for r in got["rule_warning"]["rules"]}
+    assert row(api, task["id"])["note"].startswith("Warning: ")
+    assert reasons(api) == [cause] and judge.calls == []
     assert sql(api, "SELECT count(*) AS n FROM org_rule_holds")[0]["n"] == 0
+
+
+@pytest.mark.parametrize("breaks_rule", [False, True])
+def test_an_oversized_task_note_is_judged_in_excerpt_and_kept_in_full(ruled, monkeypatch, breaks_rule):
+    from clients import judge as J
+
+    api, judge = ruled
+    color_rule(api)
+    task = task_for_ops(api)
+    monkeypatch.setattr(J, "MAX_STATE_CHARS", 1200)
+    note = (("Our favorite color is red. " if breaks_rule else "The launch is ready. ") + "Background " * 200).rstrip()
+    got = done_by_ops(api, task, note)
+    state = judge.calls[0]["state"]
+    assert J.chars(state) <= J.MAX_STATE_CHARS
+    assert len(state["output"]) < len(note) and f"Done: {note}".startswith(state["output"])
+    if breaks_rule:
+        assert got["held"] and row(api, task["id"])["status"] != "done"
+    else:
+        assert "held" not in got and row(api, task["id"])["status"] == "done"
+        assert note in sql(api, "SELECT notes FROM answers ORDER BY rowid DESC LIMIT 1")[0]["notes"]
 
 
 def test_a_bots_ask_a_warn_rule_finds_broken_is_asked_with_the_warning(ruled):
@@ -299,6 +292,35 @@ def test_a_bots_ask_a_warn_rule_finds_broken_is_asked_with_the_warning(ruled):
     assert "delivered with a warning" in got["rule_warning"]["text"]
     assert not (row(api, task["id"])["note"] or "").startswith("Warning: ")
     assert sql(api, "SELECT count(*) AS n FROM org_rule_holds")[0]["n"] == 0
+
+
+@pytest.mark.parametrize("cause", ["timeout", "busy"])
+def test_a_task_ask_warns_about_a_confirmed_break_and_an_unchecked_batch(ruled, monkeypatch, cause):
+    from backend import org_rule_check as K
+    from clients import judge as J
+
+    api, _ = ruled
+    color_rule(api, if_broken="warn")
+    other = "Never share the launch date."
+    rule(api, {"kind": "internal", "text": other, "who": {"bots": ["ops"]}, "if_broken": "block"})
+    task = task_for_ops(api)
+    judge_batch = K._ask
+
+    def fail_enforcing_batch(calls, engine, state, questions, label, level, seconds=None):
+        if any(r["text"] == other for r in state["rules"]):
+            return None, cause
+        return judge_batch(calls, engine, state, questions, label, level, seconds)
+
+    monkeypatch.setattr(J, "MAX_QUESTIONS", 1)
+    monkeypatch.setattr(K, "_ask", fail_enforcing_batch)
+    got = bots_ask(api, task)
+    assert got["requirement_id"]
+    warning = got["rule_warning"]
+    assert {COLOR, other} <= {r["text"] for r in warning["rules"]}
+    reason = "timed out" if cause == "timeout" else "was busy"
+    assert COLOR in warning["text"] and reason in warning["text"]
+    assert reason in row(api, task["id"])["note"]
+    assert reasons(api) == [cause]
 
 
 def test_a_bot_spending_the_days_calls_cannot_then_ask_unchecked(ruled, monkeypatch):
@@ -337,28 +359,16 @@ def test_a_done_note_with_the_days_calls_spent_under_warn_rules_goes_with_its_li
     assert reasons(api) == ["day_cap"]
 
 
-def test_a_done_note_with_every_call_slot_busy_writes_nothing(ruled, monkeypatch):
+def test_a_done_note_with_every_call_slot_busy_is_saved_with_a_warning(ruled, monkeypatch):
     api, _ = ruled
     color_rule(api)
     all_slots_busy(monkeypatch)
     task = task_for_ops(api)
-    got = done_by_ops(api, task, "All shipped.", 503)
-    assert problem(got) == ("rule_check_busy", True), got
-    assert row(api, task["id"])["status"] != "done"
-
-
-def test_a_warn_only_done_note_or_persons_ask_with_every_call_slot_busy_is_saved(ruled, monkeypatch):
-    """A Warn rule never stops a write: with Decide's slots full, the done note and a person's ask go as sent."""
-    api, _ = ruled
-    rule(api, {"kind": "internal", "text": COLOR, "who": {"everyone": True}, "if_broken": "warn"})
-    all_slots_busy(monkeypatch)
-    task = task_for_ops(api)
-    post(api, f"tasks/{task['id']}/asks", {"to": "ben", "line": "Is red okay?", "kind": "ok", "version": 1})
-    assert len(asks_on(api, task)) == 1
-    other = task_for_ops(api, "Write the second note")
-    got = done_by_ops(api, other, "All shipped.")
-    assert "held" not in got and row(api, other["id"])["status"] == "done"
-    assert set(reasons(api)) == {"busy"}
+    got = done_by_ops(api, task, "All shipped.")
+    assert "held" not in got and row(api, task["id"])["status"] == "done"
+    said = json.dumps(sql(api, "SELECT notes FROM answers ORDER BY rowid DESC LIMIT 1"))
+    assert "the rule check was busy" in said
+    assert reasons(api) == ["busy"]
 
 
 def test_a_persons_write_with_the_days_calls_spent_is_never_held(ruled, monkeypatch):

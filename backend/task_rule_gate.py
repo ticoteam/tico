@@ -10,9 +10,9 @@ applied inside it.
   (`org_rule_check.send`): only whoever may send a hold today, and it replays the same write (`TaskRules.replay`).
 - An ask a rule covers (docs/dev/pipelines-v3.md, "How a rule stops the next one"): a bot's ask a Block or Escalate rule
   finds broken is refused with the rule's words, under `COVERS`, an engine-style refusal that never counts toward
-  quarantine. With the judge out the ask goes; a cause here (`LOCAL`: every call slot busy, the day's calls spent, too
-  long to check) refuses it to try again. A Warn rule never stops an ask: the ask reaches its person and the bot is told
-  the rule (`rule_warning`), whether it was found broken or could not be checked.
+  quarantine. Busy slots and timeouts let the write through with a warning. A long input is trimmed for the judge.
+  The day's calls being spent refuses an ask that meets a Block or Escalate rule. A Warn rule never stops an ask:
+  the ask reaches its person, and a warning (`rule_warning`) says what was found or could not be checked.
 - The check cannot run (an error here, not the judge being out): nothing is written (fail closed).
 
 The hold's text is what the write says. A hand-off also says the task to its new owner, so the judge reads the task's
@@ -108,40 +108,20 @@ def only_warns(verdict: Row | None) -> bool:
     return bool(rules) and all(r.get("if_broken") == "warn" for r in rules)
 
 
-# A check that could not run for a cause here, not the judge being out: nothing about the judge's health, so it never
-# fails open (docs/dev/pipelines-v3.md's "if it can't be reached, the ask goes" is the judge being out).
-# - `busy`: every call slot is in use. Nothing is written; the writer tries again (503, retryable).
-# - `day_cap`: the day's rule-check calls are spent; `too_large`: the text is past what one call can read. These take
-#   the hold path a too-long output already takes: held when a Block or Escalate rule matches, delivered with a line
-#   saying it could not be checked when every rule is Warn.
-# A bot's ask (or OK ask) with any of them is refused, nothing written, never counted toward quarantine: an ask is
-# never let through unchecked by a cap the bot itself can spend, when a rule it meets could hold it. When every rule it
-# meets only warns, the ask goes, with the line saying it could not be checked (busy: unchecked, as the judge out is).
-LOCAL = ("busy", "day_cap", "too_large")
-NOT_ASKED_LOCAL = {
-    "busy": "Not asked yet: the rule check is busy. Try again in a minute.",
-    "day_cap": "Not asked: the rule check has no calls left today, so this ask cannot be checked. Do the work without "
-    "asking, or ask tomorrow.",
-    "too_large": "Not asked: this ask is too long to check against the company's rules. Shorten it and ask again.",
-}
-BUSY = "The rule check is busy, so nothing was written. Try again in a minute."
+NOT_ASKED_DAY_CAP = (
+    "Not asked: the rule check has no calls left today, so this ask cannot be checked. Do the work without asking, "
+    "or ask tomorrow."
+)
 
 
-def local_cause(verdict: Row | None) -> str | None:
-    """Why a verdict could not be judged for a cause here (`LOCAL`), or None. A structured verdict reads its judged
-    part."""
-    if not verdict or "refused" in verdict or "applied" in verdict:
-        return None
+def day_cap_spent(verdict: Row) -> bool:
+    """Whether an ask could not be judged in full because the day's calls were spent."""
     if verdict.get("check") == "structured":
-        return local_cause(verdict.get("judged"))
-    if verdict.get("local"):
-        return str(verdict["local"])
-    if verdict.get("outcome") == "too_large":
-        return "too_large"
-    # Unchecked whole, or in part (some of its calls answered, `unchecked_rules` the rest).
-    if (verdict.get("outcome") == "unchecked" or verdict.get("unchecked_rules")) and verdict.get("error") in LOCAL:
-        return str(verdict["error"])
-    return None
+        judged: Row = verdict.get("judged") or {}
+        return day_cap_spent(judged)
+    return verdict.get("local") == "day_cap" or bool(
+        (verdict.get("outcome") == "unchecked" or verdict.get("unchecked_rules")) and verdict.get("error") == "day_cap"
+    )
 
 
 def held_locally(verdict: Row | None) -> Row | None:
@@ -309,6 +289,7 @@ class TaskRules:
                     context={"task": row["title"]},
                     place=self.place(row, ask),
                     track_route=True,  # the audience is kept even when no rule matches: apply compares it
+                    task_gate=True,
                 )
             )
         except Exception:  # fail closed: the write is refused, never sent unchecked
@@ -378,18 +359,12 @@ class TaskRules:
 
     @staticmethod
     def _refused(c: Any, who: Any, verdict: Row, ask: bool) -> None:
-        """What stops a write before the gate: a cause here (`LOCAL`) refuses a bot's ask and makes any write wait out
-        a busy check; a bot's ask a rule covers is refused with the rule's words. A write that only Warn rules meet (a
-        bot's ask, a done note, a person's ask) is never refused here, busy or not: it is saved, with its warning when
-        one was found (org_rule_check.apply lets an unchecked Warn-only write through)."""
+        """Refuse a bot's ask when an enforcing rule found a break or the day's calls are spent."""
         if only_warns(verdict):
             return
-        cause = local_cause(verdict)
         bot_ask = ask and H.is_bot(str(verdict.get("author") or ""))
-        if bot_ask and cause:
-            raise Problem("task_rule_unchecked", NOT_ASKED_LOCAL[cause], 503, retryable=True)
-        if cause == "busy":
-            raise Problem("rule_check_busy", BUSY, 503, retryable=True)
+        if bot_ask and day_cap_spent(verdict):
+            raise Problem("task_rule_unchecked", NOT_ASKED_DAY_CAP, 503, retryable=True)
         if bot_ask:
             rules = covering(verdict)
             if rules:
@@ -413,7 +388,9 @@ class TaskRules:
             with self.store.read() as c:
                 if not org_rule_check.in_force(c):
                     return None
-            return held_locally(self.rule_check(who, operation, text, reach, context=context, track_route=True))
+            return held_locally(
+                self.rule_check(who, operation, text, reach, context=context, track_route=True, task_gate=True)
+            )
         except Exception:
             LOG.exception("Task rule check failed")
             return org_rule_check.refused(Problem("rule_check", FAILED, 503, retryable=True))

@@ -39,34 +39,34 @@ def test_a_setting_reaches_every_run_holding_a_level_on_its_tool_and_never_count
     key(api, other, SECRET + "-other")
     explicit_only(api)  # what explicit grants alone give
     level(api, tid, "bot:ops", "read")
-    setting(api, tid, "CLOSE_REGION", "eu")
+    setting(api, tid, "TICO_REGION", "eu")
     setting(api, other, "ACME_PROJECT_ID", "acme-7")  # ops holds nothing of Acme internal
     machine, attempt = turn(api)
     items = delivered(api, attempt)
-    assert items["CLOSE_REGION"]["value"] == "eu" and items["CLOSE_REGION"]["kind"] == "setting"
+    assert items["TICO_REGION"]["value"] == "eu" and items["TICO_REGION"]["kind"] == "setting"
     assert items["CLOSE_API_KEY"]["value"].startswith("tpx1.")  # the key itself stays on the proxy
     assert "ACME_PROJECT_ID" not in items
     watched = get(api, "runner-watcher-credentials?bot=ops", machine["token"])["credentials"]
-    assert {i["env"]: i["value"] for i in watched if i["kind"] == "setting"} == {"CLOSE_REGION": "eu"}
-    assert "CLOSE_REGION" in get(api, "runner-credential-grants", machine["token"])["bots"]["ops"]
+    assert {i["env"]: i["value"] for i in watched if i["kind"] == "setting"} == {"TICO_REGION": "eu"}
+    assert "TICO_REGION" in get(api, "runner-credential-grants", machine["token"])["bots"]["ops"]
     # In the clear on the tool, not a key; the tool's status is its keys' alone.
     page = get(api, f"api-tools/{tid}")
-    assert [(s["name"], s["value"]) for s in page["settings"]] == [("CLOSE_REGION", "eu")]
+    assert [(s["name"], s["value"]) for s in page["settings"]] == [("TICO_REGION", "eu")]
     assert [k["env"] for k in page["keys"]] == ["CLOSE_API_KEY"]
     # A key the run holds under the same variable wins: a run never gets two values for one name.
     post(
         api,
         f"api-tools/{other}/keys",
-        {"name": "Region", "value": "acme-synthetic-region-4455", "access_level": "read", "env": "CLOSE_REGION"},
+        {"name": "Region", "value": "acme-synthetic-region-4455", "access_level": "read", "env": "TICO_REGION"},
     )
     level(api, other, "bot:ops", "read")
     items = get(api, "credential-runtime", attempt["token"])["credentials"]
-    assert [i["kind"] for i in items if i["env"] == "CLOSE_REGION"] == ["api_key"]
+    assert [i["kind"] for i in items if i["env"] == "TICO_REGION"] == ["api_key"]
     assert next(i for i in items if i["env"] == "ACME_PROJECT_ID")["value"] == "acme-7"  # a level on Acme now
     # Taken away with the level; gone with the tool.
     level(api, tid, "bot:ops", "none")
     level(api, other, "bot:ops", "none")
-    assert "CLOSE_REGION" not in delivered(api, attempt)
+    assert "TICO_REGION" not in delivered(api, attempt)
     assert api.delete(f"/api/v2/api-tools/{tid}", headers=headers()).json()["deleted"]
     with api.app.state.store.read() as c:
         assert c.execute("SELECT count(*) FROM tool_settings WHERE tool_id=?", (tid,)).fetchone()[0] == 0
@@ -81,7 +81,7 @@ def test_only_a_plain_value_under_a_free_name_is_a_setting_and_only_a_manager_ch
     setting(api, tid, "CLOSE_HOST", "sk-synthetic0123456789abcdef", expected=422)
     setting(api, tid, "CLOSE_HOST", "line one\nline two", expected=422)
     setting(api, tid, "CLOSE_SESSION_TOKEN", "plain", expected=422)
-    setting(api, tid, "TICO_REGION", "eu", expected=422)  # Tico's own names stay Tico's
+    setting(api, tid, "TICO_PROFILE", "eu", expected=422)  # The CLI owns this name
     setting(api, tid, "CLOSE_API_KEY", "eu", expected=409)  # the tool's key variable
     made = setting(api, tid, "CLOSE_HOST", "api.close.acme.example")
     setting(api, tid, "CLOSE_HOST", "again.acme.example", expected=409)

@@ -66,7 +66,7 @@ const ENV_SKIP: &[&str] = &[
     "TERM_SESSION_ID",
     "SSH_AUTH_SOCK",
 ];
-const ENV_MAX_VALUE: usize = 8000;
+const ENV_MAX_VALUE: usize = 32768;
 const NOOP_COMMAND: &str = "/usr/bin/true";
 /// Thread items that are not tool calls. Any other item type, including one added later, is reported as a tool,
 /// because an unreported call would let a stopped run look safe to repeat.
@@ -3432,14 +3432,15 @@ pub(crate) mod tests {
         let env: Env = [
             ("PWD", "/x"),
             ("ACME_KEY", "v"),
-            ("BIG", &"x".repeat(9000)[..]),
+            ("TICO_API_KEY", &"x".repeat(32_768)),
+            ("BIG", &"x".repeat(32_769)),
         ]
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
         assert_eq!(
             Value::Object(env_for_config(&env)),
-            json!({"ACME_KEY": "v"})
+            json!({"ACME_KEY": "v", "TICO_API_KEY": "x".repeat(32_768)})
         );
         std::fs::remove_dir_all(dir).unwrap();
     }
