@@ -109,6 +109,36 @@ def test_pool_uses_next_reset_with_headroom_and_waits_without_falling_back(api):
         assert paid_by.resolve(c, bot, "codex", "") is None
 
 
+def test_reconnecting_plan_rotates_only_to_eligible_plans_in_its_pool_or_company(api):
+    setup(api)
+    first = add(api, name="Selected plan")["id"]
+    other = add(api, name="Other person's plan", token="ben-test")["id"]
+    shared = add(api, name="Company plan")["id"]
+    second = add(api, name="Pool spare")["id"]
+    add(api, "codex_login", codex_file(), name="Different runtime")
+    add(api, "anthropic_key", "sk-ant-synthetic-test-key-0000")
+    store = api.app.state.store
+    with store.transaction() as c:
+        bot = bot_id(c, "ops")
+        c.execute("UPDATE model_subscriptions SET owner_id='' WHERE id=?", (shared,))
+        c.execute("UPDATE model_subscriptions SET status='needs_reconnect' WHERE id=?", (first,))
+    choose(api, "ops", {"kind": "plan", "subscription_id": first})
+    with store.transaction() as c:
+        assert paid_by.resolve(c, bot, "claude", "sonnet").subscription["id"] == second
+        reading(c, second, 100, datetime.now(timezone.utc) + timedelta(hours=2))
+        assert paid_by.resolve(c, bot, "claude", "sonnet").subscription["id"] == shared
+    choose(api, "ops", {"kind": "pool", "person": "ana"})
+    with store.transaction() as c:
+        assert paid_by.resolve(c, bot, "claude", "sonnet").subscription["id"] == shared
+        c.execute("UPDATE model_subscriptions SET status='needs_reconnect' WHERE id=?", (shared,))
+        assert paid_by.resolve(c, bot, "claude", "sonnet").subscription is None
+        assert MS.row(c, other)["status"] != "needs_reconnect"
+    choose(api, "ops", {"kind": "plan", "subscription_id": first})
+    with store.transaction() as c:
+        c.execute("UPDATE model_subscriptions SET status='new' WHERE id=?", (first,))
+        assert paid_by.resolve(c, bot, "claude", "sonnet").subscription["id"] == first
+
+
 def test_removing_last_plan_confirms_and_clears_exact_and_pool_picks(api):
     setup(api)
     plan = add(api)["id"]

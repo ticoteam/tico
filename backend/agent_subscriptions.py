@@ -238,6 +238,7 @@ class Inputs:
     picks: dict[str, dict[str, Row]]
     candidates: dict[tuple[str, str], list[Row]]
     parked: set[tuple[str, str]] = field(default_factory=set)
+    reconnecting: set[tuple[str, str]] = field(default_factory=set)
     # Each provider's answers in `resolve` (available, probing, its usage windows), asked once however many agents
     # pick it: 181 agents on one pool asked each member's once per agent. Kept while the connection writes nothing.
     memo: dict[Any, Any] = field(default_factory=dict, repr=False, compare=False)
@@ -284,22 +285,63 @@ def read(c: Connection, bots: list[str], job: str | None = None) -> Inputs:
     joining the providers to every (agent, pool member) pair read each wide provider row once per agent (181 agents on
     one pool took 0.6 s a read). Each candidate is its own dict, the provider's columns beside the pick's."""
     result = Inputs({bot: {} for bot in bots}, {})
+    reconnect_owners: dict[tuple[str, str], str] = {}
     for batch in H.chunks(bots):
         marks = ",".join("?" for _ in batch)
         for row in c.execute(
-            f"SELECT * FROM agent_subscriptions WHERE bot IN ({marks}) AND runtime IN ({MS.KNOWN_RUNTIMES_SQL})", batch
+            "SELECT p.*,s.owner_id AS reconnect_owner,s.kind AS reconnect_kind FROM agent_subscriptions p "
+            "LEFT JOIN model_subscriptions s ON s.id=p.subscription_id AND s.status='needs_reconnect' "
+            "AND p.kind='plan' AND p.parent_grant IS NULL "
+            f"WHERE p.bot IN ({marks}) AND p.runtime IN ({MS.KNOWN_RUNTIMES_SQL})",
+            batch,
         ):
-            result.picks[row["bot"]][row["runtime"]] = dict(row)
+            pick = dict(row)
+            owner, kind = pick.pop("reconnect_owner"), pick.pop("reconnect_kind")
+            if kind in MS.POOL_KINDS and MS.KINDS[kind]["runtime"] == pick["runtime"]:
+                reconnect_owners[(pick["bot"], pick["runtime"])] = owner
+            result.picks[pick["bot"]][pick["runtime"]] = pick
     chosen = [pick for bot in bots for pick in result.picks[bot].values()]
     if not chosen:
         return result
-    members = _pool_members(c, {p["person"] for p in chosen if p["kind"] == "pool" and p["person"] is not None})
-    wanted = {p["subscription_id"] for p in chosen if p["kind"] != "pool" and p["subscription_id"] is not None}
-    wanted.update(sid for ids in members.values() for sid in ids)
-    subs = _providers(c, sorted(wanted))
+    people = {p["person"] for p in chosen if p["kind"] == "pool"} | set(reconnect_owners.values())
+    members = _pool_members(c, people)
+    for pick in chosen:
+        if (
+            pick["kind"] == "pool"
+            and pick["parent_grant"] is None
+            and any(
+                status == "needs_reconnect" and MS.KINDS[kind]["runtime"] == pick["runtime"]
+                for _, kind, status in members.get(pick["person"], ())
+            )
+        ):
+            reconnect_owners[(pick["bot"], pick["runtime"])] = pick["person"]
+    if reconnect_owners and "" not in people:
+        members.update(_pool_members(c, {""}))
+
+    selected: dict[tuple[str, str], list[str]] = {}
+    for pick in chosen:
+        key = (pick["bot"], pick["runtime"])
+        person = pick["person"]
+        if pick["kind"] == "pool":
+            ids = [sid for sid, _, _ in members.get(person, ())]
+        else:
+            ids = [pick["subscription_id"]]
+        if key in reconnect_owners:
+            # Personal plans belong to their pool, while legacy plans without an owner are shared.
+            owner = reconnect_owners[key]
+            spares = [
+                sid
+                for pool_owner in dict.fromkeys((owner, ""))
+                for sid, kind, status in members.get(pool_owner, ())
+                if status != "needs_reconnect" and MS.KINDS[kind]["runtime"] == pick["runtime"]
+            ]
+            ids = list(dict.fromkeys([*ids, *spares]))
+        selected[key] = ids
+    result.reconnecting.update(reconnect_owners)
+    subs = _providers(c, sorted({sid for ids in selected.values() for sid in ids}))
     grants = _grants(c, [p for p in chosen if p["parent_grant"] is not None])
     for pick in chosen:
-        ids = members.get(pick["person"], []) if pick["kind"] == "pool" else [pick["subscription_id"]]
+        ids = selected[(pick["bot"], pick["runtime"])]
         parent = pick["parent_grant"]
         for sid in ids:
             sub = subs.get(sid)
@@ -328,16 +370,16 @@ def read(c: Connection, bots: list[str], job: str | None = None) -> Inputs:
     return result
 
 
-def _pool_members(c: Connection, people: set[str]) -> dict[str, list[str]]:
-    """{person: their pool's provider ids}, in the model_subscriptions_plan_pool index's order."""
-    found: dict[str, list[str]] = {}
+def _pool_members(c: Connection, people: set[str]) -> dict[str, list[tuple[str, str, str]]]:
+    """{person: (id, kind, status) for each plan}, in the model_subscriptions_plan_pool index's order."""
+    found: dict[str, list[tuple[str, str, str]]] = {}
     for batch in H.chunks(sorted(people)):
-        for owner, sid in c.execute(
-            "SELECT owner_id,id FROM model_subscriptions INDEXED BY model_subscriptions_plan_pool "
+        for owner, sid, kind, status in c.execute(
+            "SELECT owner_id,id,kind,status FROM model_subscriptions INDEXED BY model_subscriptions_plan_pool "
             f"WHERE owner_id IN ({','.join('?' * len(batch))}) AND kind IN ({POOL_KINDS_SQL}) ORDER BY owner_id,kind,id",
             batch,
         ):
-            found.setdefault(owner, []).append(sid)
+            found.setdefault(owner, []).append((sid, kind, status))
     return found
 
 
@@ -467,6 +509,7 @@ def resolve(
     inputs: Inputs | None = None,
     exclude: str = "",
     enforce_live_limit: bool = True,
+    runner: Any = None,
 ) -> Payment | None:
     """None means unset. A choice without a payable subscription must wait."""
     snapshot = inputs if inputs is not None else (loads.payers if loads is not None else None)
@@ -479,9 +522,12 @@ def resolve(
     if pick is None:
         return None
     pool = pick["kind"] == "pool"
+    reconnecting = (bot, runtime) in snapshot.reconnecting
 
     def payer_label() -> str:
-        return f"{MS._name_of(c, pick['person'])}'s pool" if pool else str(rows[0]["name"]) if rows else "Paid by"
+        if pool:
+            return f"{MS._name_of(c, pick['person'])}'s pool"
+        return str(rows[0]["name"]) if rows and rows[0]["id"] == pick["subscription_id"] else "Paid by"
 
     rows = snapshot.candidates.get((bot, runtime), [])
     catalog = PROVIDERS.MODEL_BY_ID.get(model)
@@ -489,12 +535,12 @@ def resolve(
         return Payment(None, f"{payer_label()}: choose a model this provider can run")
     if not rows:
         return Payment(None, f"{payer_label()}: no provider for {MS.RUNTIME_LABELS.get(runtime, runtime)}")
-    eligible: list[tuple[datetime, str, str, Row]] = []
-    full: list[tuple[datetime, str, str, Row]] = []
+    eligible: list[tuple[bool, datetime, str, str, Row]] = []
+    full: list[tuple[bool, datetime, str, str, Row]] = []
     resets: list[tuple[datetime, str]] = []
     probing = refreshing = False
     for sub in rows:
-        if sub["id"] == exclude or MS.KINDS[sub["kind"]]["runtime"] != runtime:
+        if sub["id"] == exclude or sub["status"] == "needs_reconnect" or MS.KINDS[sub["kind"]]["runtime"] != runtime:
             continue
         sid = sub["id"]
         # Every candidate of one provider is the same provider row beside a different pick: its answers are shared.
@@ -526,7 +572,7 @@ def resolve(
         ):
             probing = True
             continue
-        if pool:
+        if pool or reconnecting:
             windows = snapshot.remembered(c, ("windows", sid, runtime), _windows, c, sub, runtime)
             next_reset, blocked = _usage(windows, model)
         else:
@@ -534,16 +580,29 @@ def resolve(
         if blocked:
             resets.append((blocked, ""))
             continue
-        rank = (next_reset or datetime.max.replace(tzinfo=timezone.utc), sub["created_at"], sub["id"], sub)
+        rank = (
+            reconnecting and not sub["owner_id"],
+            next_reset or datetime.max.replace(tzinfo=timezone.utc),
+            sub["created_at"],
+            sub["id"],
+            sub,
+        )
         if enforce_live_limit and MS.owned(sub["kind"]) and sub["live_turns"] >= sub["max_live_turns"]:
             full.append(rank)
         else:
             eligible.append(rank)
-    for _, _, _, sub in sorted(eligible, key=lambda candidate: candidate[:3]):
+    cannot_deliver = None
+    for entry in sorted(eligible, key=lambda entry: entry[:4]):
+        sub = entry[-1]
         if MS.payer_readable(c, sub):
-            return Payment(sub)
+            payment = Payment(sub) if runner is None else _runner_payment(c, runner, runtime, Payment(sub))
+            if payment.subscription or not reconnecting:
+                return payment
+            cannot_deliver = cannot_deliver or payment
+    if cannot_deliver:
+        return cannot_deliver
     readable_full = [
-        sub for _, _, _, sub in sorted(full, key=lambda candidate: candidate[:3]) if MS.payer_readable(c, sub)
+        entry[-1] for entry in sorted(full, key=lambda entry: entry[:4]) if MS.payer_readable(c, entry[-1])
     ]
     if readable_full:
         turns = sum(sub["live_turns"] for sub in readable_full)
@@ -598,7 +657,7 @@ def for_runner(
     # A turn's payer reaches it only as that turn's own credential (attempt_credentials_v1), whatever the plans' state.
     if CAPABILITY not in caps:
         return Payment(None, f"Update {runner['label'] or 'this computer'}", update=True)
-    payment = resolve(
+    return resolve(
         c,
         bot,
         runtime,
@@ -607,10 +666,14 @@ def for_runner(
         job=job,
         inputs=snapshot,
         enforce_live_limit=enforce_live_limit,
+        runner=runner,
     )
-    if payment is None or payment.subscription is None:
-        return payment
+
+
+def _runner_payment(c: Connection, runner: Any, runtime: str, payment: Payment) -> Payment:
     sub = payment.subscription
+    assert sub is not None
+    caps: list[str] = H._json(runner["capabilities"], []) or []
     if not MS.carries(sub["kind"], caps):
         return Payment(None, f"Update {runner['label'] or 'this computer'}", update=True)
     if MS.KINDS[sub["kind"]].get("capability") and not MS.cli_current(runner, runtime):

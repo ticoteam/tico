@@ -50,7 +50,7 @@ def test_the_claims_recheck_under_the_write_lock_reads_no_whole_hold_or_grant_ta
     assert inside, "the claim wrote"
     assert EVERY_HOLD not in inside
     # The chosen agent's payer follows it, so a narrow recheck never needs the whole legacy binding table.
-    payer_reads = [s for s in inside if s.startswith("SELECT * FROM agent_subscriptions WHERE bot IN")]
+    payer_reads = [s for s in inside if s.startswith("SELECT p.*,s.owner_id AS reconnect_owner")]
     assert payer_reads and all(answer["attempt"]["bot"] in s for s in payer_reads)
     assert not [
         s

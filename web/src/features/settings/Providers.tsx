@@ -286,7 +286,7 @@ function ProviderRow({
             {plan ? s.label : 'API key'}
           </div>
         )}
-        {badge.label !== 'Reconnect needed' && badge.label !== 'Problem' ? (
+        {!needsReconnect(s) && !s.problem ? (
           <Usage s={s} canRefresh={canRefreshUsage} />
         ) : (
           <span className="provider-usage" />

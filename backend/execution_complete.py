@@ -1340,6 +1340,8 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         if rejected
         else None
     )
+    # A rejected plan is skipped on the next claim. Backing off the whole bot would also delay its spare plans.
+    plan_rejected = requeue and subscription and E.model_subscriptions.owned(subscription["kind"])
     if rejected:
         if not subscription:
             self.mark_rejected(  # pyright: ignore[reportUnknownMemberType] - untyped attempt row from Execution.attempt
@@ -1705,7 +1707,9 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             "idle" if requeue else "crashed",
             f"{rejection.runtime} sign-in was rejected; "
             + (
-                f"reconnect {subscription['name']} in Settings > Providers"
+                f"{subscription['name']} needs connection in Settings > Providers"
+                if plan_rejected
+                else f"reconnect {subscription['name']} in Settings > Providers"
                 if subscription and requeue
                 else "sign in on this computer to continue"
                 if requeue
@@ -1827,7 +1831,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         aid,
         conv,
         failure,
-        counts=not (stopped or limited or busy or yielded or outage or voice_restart or recovery),
+        counts=not (stopped or limited or busy or yielded or outage or voice_restart or recovery or plan_rejected),
     )
     if not stopped and timeout_cut:
         self.auto_reconcile(c, attempt_id=aid)
@@ -1854,7 +1858,7 @@ def account_failure(self: "Execution", c: Any, row: Any, body: Any, aid: Any, co
     count over; a failure within a minute of starting makes the bot wait, and holds it after five in a row; a
     prompt too large to send makes the next run compact its session first, and only a second one in a row starts a fresh
     session. A Stop, a usage limit, a busy model, a
-    yield and a Gateway outage (`counts` False) are none of that."""
+    yield, a Gateway outage and a requeued plan sign-in refusal (`counts` False) are none of that."""
     from . import execution as E
 
     too_long = body.outcome == "failed" and counts and failure == E.run_failures.PROMPT_TOO_LONG

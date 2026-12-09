@@ -701,19 +701,18 @@ class TestModelKeys:
         # (none of this agent's) are read the same way, by their own statements.
         found.update(keys_plans(c, lambda: paid_by._pool_members(c, {"human:ana"})))
         found.update(keys_plans(c, lambda: paid_by._grants(c, [{"bot": bots[1]}])))
-        [picks] = [p for sql, p in found.items() if sql.startswith("SELECT * FROM agent_subscriptions WHERE bot IN")]
+        [picks] = [p for sql, p in found.items() if sql.startswith("SELECT p.*,s.owner_id AS reconnect_owner")]
         [providers] = [p for sql, p in found.items() if sql.startswith("SELECT s.*,m.value AS payer_usage")]
         [pool] = [p for sql, p in found.items() if "model_subscriptions_plan_pool" in sql]
         [grants] = [p for sql, p in found.items() if "JOIN credential_grants parent" in sql]
         assert picks == [
-            "SEARCH agent_subscriptions USING INDEX sqlite_autoindex_agent_subscriptions_1 (bot=? AND runtime=?)"
+            "SEARCH p USING INDEX sqlite_autoindex_agent_subscriptions_1 (bot=? AND runtime=?)",
+            "SEARCH s USING INDEX sqlite_autoindex_model_subscriptions_1 (id=?) LEFT-JOIN",
         ], picks
         assert any(p.startswith("SEARCH s USING INDEX sqlite_autoindex_model_subscriptions_1") for p in providers), (
             providers
         )
-        assert any(
-            p.startswith("SEARCH model_subscriptions USING COVERING INDEX model_subscriptions_plan_pool") for p in pool
-        )
+        assert any(p.startswith("SEARCH model_subscriptions USING INDEX model_subscriptions_plan_pool") for p in pool)
         assert any(p.startswith("SEARCH p USING INDEX sqlite_autoindex_agent_subscriptions_1") for p in grants), grants
         # By its id, or (stale stats) by its subject, the agent's owner: either way one person's grants, never all.
         assert any(p.startswith("SEARCH parent USING INDEX") for p in grants), grants
