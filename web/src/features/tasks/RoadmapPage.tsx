@@ -1,6 +1,6 @@
 import { useSuspenseQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import { useAction } from '@/actions';
 import { useFollow } from '@/live/follow';
 import { Button } from '@/kit/Button';
@@ -13,12 +13,12 @@ import { Row } from '@/kit/Row';
 import { faultHides, List, PageMore, ReadFault, Section } from '@/pagekinds';
 import { usePref } from '@/prefs';
 import { fmtDate } from '@/lib';
-import { Capped, LIST_CAP, LIST_SHOW, RowMore, ROW_H } from './capped';
+import { AllRows, ReadOn, ROW_H } from './capped';
 import { FilterItems, FilterMenu } from './FilterMenu';
 import { landsIn, NewTask } from './NewTask';
 import { useNeedsYou } from './needs';
 import { Face, isPending, taskHref, waitsOnMe } from './parts';
-import { isFiltered, loadMore, loadMoreOf, pipelinesQuery, pipelineTasksQuery, shelfParams, shelfQuery, shelfTotal, type Filters, type Pipeline, type TaskItem } from './queries';
+import { isFiltered, listParams, loadMore, loadMoreOf, loadStageMore, perStage, pipelinesQuery, pipelineTasksQuery, shelfParams, shelfQuery, shelfTotal, stageCount, type Filters, type Pipeline, type TaskItem, type TaskPage } from './queries';
 import { RequestersDialog } from './Requesters';
 import { byHorizon, horizonOf, HORIZONS, roadmapPipeline, stageName, trackOf, type Horizon } from './roadmap';
 import { filtersOf, type RoadmapSearch } from './search';
@@ -96,7 +96,7 @@ function Roadmap({ p, pipes, search }: { p: Pipeline; pipes: readonly Pipeline[]
               needs={needs}
               folds={folds}
               fold={fold}
-              cut={!hidden && !!open.data.next_after}
+              page={hidden ? undefined : open.data}
               shippedHidden={shippedHidden}
               shippedCut={!shippedHidden && !!shipped.data.next_after}
               shippedCount={shippedHidden ? undefined : shelfTotal(shipped.data)}
@@ -167,8 +167,8 @@ interface HorizonsProps {
   needs: ReadonlySet<string> | undefined;
   folds: readonly Horizon[];
   fold: (h: Horizon, open: boolean) => void;
-  /** The server holds more open features than were read. */
-  cut: boolean;
+  /** The open features' read, as far as it was read; none when it failed. */
+  page: TaskPage | undefined;
   shippedHidden: boolean;
   shippedCut: boolean;
   /** How many shipped, past what was read too; none when unknown. */
@@ -176,41 +176,62 @@ interface HorizonsProps {
   filters: Filters;
 }
 
-function Horizons({ p, rows, done, needs, folds, fold, cut, shippedHidden, shippedCut, shippedCount, filters }: HorizonsProps) {
+/** The stages whose features were not all read: the server reads a board a few rows a stage. */
+const cutStages = (p: Pipeline, page: TaskPage) => {
+  const held = perStage(page.tasks);
+  return p.stages.filter((s) => {
+    const after = page.stageAfter?.[s.id];
+    if (after !== undefined) return after !== null;
+    const total = stageCount(page, s.id, held[s.id] ?? 0);
+    return total !== undefined && (held[s.id] ?? 0) < total;
+  });
+};
+
+function Horizons({ p, rows, done, needs, folds, fold, page, shippedHidden, shippedCut, shippedCount, filters }: HorizonsProps) {
   const cards = useCards();
   const groups = { ...byHorizon(p, rows), shipped: [...done] };
-  const more = cut ? () => void loadMore(p.id, filters) : undefined;
-  const moreShipped = shippedCut ? () => void loadMoreOf(shelfParams(p.id, 'done', filters)) : undefined;
+  const stages = page ? cutStages(p, page) : [];
+  const cut = !!page?.next_after || stages.length > 0;
+  // Now, Next and Later are one read of every stage: its next rows, for each stage that holds more
+  const more = cut
+    ? () =>
+        Promise.all([...(page?.next_after ? [loadMore(p.id, filters)] : []), ...stages.map((s) => loadStageMore(p.id, s.id, filters))]).then((oks) =>
+          oks.every(Boolean),
+        )
+    : undefined;
+  const moreShipped = shippedCut ? () => loadMoreOf(shelfParams(p.id, 'done', filters)) : undefined;
   return (
     <>
       {HORIZONS.map(([h, name]) => {
         const list = groups[h];
-        if (h === 'shipped' ? shippedHidden : !list.length) return null;
-        // A phone folds Shipped to one line that opens the pipeline's Archived (more.js: "14 since Oct 1").
-        if (h === 'shipped' && cards && list.length) {
-          const n = shippedCount ?? list.length;
+        const section = () => {
+          if (h === 'shipped' ? shippedHidden : !list.length) return null;
+          // A phone folds Shipped to one line that opens the pipeline's Archived (more.js: "14 since Oct 1").
+          if (h === 'shipped' && cards && list.length) {
+            const n = shippedCount ?? list.length;
+            return (
+              <div className="stage-fold">
+                <span className="fold-label">Shipped</span>
+                <Link to="/tasks/$pipeline" params={{ pipeline: p.id }} search={{ view: 'archived' }}>
+                  {`${n}${shippedCount === undefined ? '+' : ''} ${n === 1 ? 'feature' : 'features'}`}
+                </Link>
+              </div>
+            );
+          }
+          const count = h === 'shipped' ? shippedCount : cut ? undefined : list.length;
           return (
-            <div key={h} className="stage-fold">
-              <span className="fold-label">Shipped</span>
-              <Link to="/tasks/$pipeline" params={{ pipeline: p.id }} search={{ view: 'archived' }}>
-                {`${n}${shippedCount === undefined ? '+' : ''} ${n === 1 ? 'feature' : 'features'}`}
-              </Link>
-            </div>
+            <Section name={name} count={count} open={!folds.includes(h)} onOpenChange={(o) => fold(h, o)} target={`horizon:${h}`}>
+              <AllRows list={list} height={ROW_H} draw={(t) => <RoadmapRow key={t.id} t={t} p={p} needs={needs} />} />
+              {h === 'shipped' && <ReadOn of={shelfParams(p.id, 'done', filters)} more={moreShipped} />}
+            </Section>
           );
-        }
-        const count = h === 'shipped' ? shippedCount : cut ? undefined : list.length;
+        };
         return (
-          <Section key={h} name={name} count={count} open={!folds.includes(h)} onOpenChange={(o) => fold(h, o)} target={`horizon:${h}`}>
-            <Capped
-              list={list}
-              cap={LIST_CAP}
-              show={LIST_SHOW}
-              height={ROW_H}
-              more={h === 'shipped' ? moreShipped : more}
-              draw={(t) => <RoadmapRow key={t.id} t={t} p={p} needs={needs} />}
-              moreRow={(n, open) => <RowMore key="more" n={n} cut={h === 'shipped' ? shippedCut : cut} onClick={open} />}
-            />
-          </Section>
+          <Fragment key={h}>
+            {/* where Now, Next and Later end, the open features' next rows come in */}
+            {h === 'shipped' && <ReadOn of={listParams(p.id, filters)} more={more} />}
+            {section()}
+          </Fragment>
         );
       })}
     </>

@@ -32,13 +32,16 @@ export const test = base.extend<{ hub: Seeded }>({
 export type OpenOptions = BrowserContextOptions & {
   /** Optional app theme preference (`'light' | 'dark' | 'system'`) written to localStorage before boot.js runs. */
   appTheme?: 'light' | 'dark' | 'system';
+  /** Runs on the new context before the first page loads (a journey's `context.route`). */
+  prep?: (context: BrowserContext) => Promise<void>;
 };
 
 /** A page signed in as Dana (the local owner link, as a loopback install signs in), watched from its first load. */
 export async function open(browser: Browser, hub: Seeded, at: string, options: OpenOptions = DESKTOP): Promise<Watched> {
-  const { appTheme, ...contextOptions } = options;
+  const { appTheme, prep, ...contextOptions } = options;
   const context = await browser.newContext(contextOptions);
   openedContexts.get(hub)?.push(context);
+  await prep?.(context);
   if (appTheme) {
     await context.addInitScript((t) => {
       try {

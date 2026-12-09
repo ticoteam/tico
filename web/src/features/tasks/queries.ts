@@ -1,4 +1,4 @@
-import { infiniteQueryOptions, queryOptions, useQueries, useQuery, type InfiniteData, type QueryKey } from '@tanstack/react-query';
+import { infiniteQueryOptions, queryOptions, useQueries, useQuery, type InfiniteData, type Query, type QueryKey } from '@tanstack/react-query';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { ApiError, operation, type OperationInput } from '@/api/client';
 import type { NeedsYouItem, TagCreate, TagResult, TagUpdate } from '@/api/schema';
@@ -113,7 +113,7 @@ export interface TaskPage {
   stageAfter?: Record<string, string | null>;
 }
 
-const perStage = (tasks: readonly TaskItem[], into: Record<string, number> = {}) => {
+export const perStage = (tasks: readonly TaskItem[], into: Record<string, number> = {}) => {
   for (const t of tasks) if (t.stage_id) into[t.stage_id] = (into[t.stage_id] ?? 0) + 1;
   return into;
 };
@@ -363,7 +363,7 @@ export const taskHitsQuery = (words: string, limit: number) => {
   });
 };
 
-const loading = new Set<string>();
+const loading = new Map<string, Promise<boolean>>();
 
 /** The next page of a pipeline's open list, added to the same cache entry (so the stream keeps patching it). */
 export const loadMore = (pipeline: string, f: Filters) => loadMoreOf(listParams(pipeline, f));
@@ -374,29 +374,46 @@ export const loadStageMore = (pipeline: string, stage: string, f: Filters) => ap
 /** The next page of any list read with these params. */
 export const loadMoreOf = (params: TaskListParams) => appendTaskPage(params);
 
-async function appendTaskPage(params: TaskListParams, stage?: string): Promise<void> {
+/** Adds the next page (of the whole list, or of one stage) to the list's cache entry. Resolves false when the read
+    failed, true otherwise (also when there was nothing to read); a read of the same page already running is joined. */
+function appendTaskPage(params: TaskListParams, stage?: string): Promise<boolean> {
   const key = keys.tasks.list(params);
   const id = JSON.stringify([key, stage]);
+  const running = loading.get(id);
+  if (running) return running;
   const cache = queryClient.getQueryCache();
   const list = cache.find<TaskPage>({ queryKey: key, exact: true });
   const have = list?.state.data;
-  if (!list || !have || loading.has(id)) return;
+  if (!list || !have) return Promise.resolve(true);
   const started = list.state;
-  if (faultHides({ isError: started.status === 'error', error: started.error, data: have })) return;
+  if (faultHides({ isError: started.status === 'error', error: started.error, data: have })) return Promise.resolve(true);
   const after = stage === undefined ? have.next_after : have.stageAfter?.[stage];
-  if (after === null || (stage === undefined && !after)) return;
+  if (after === null || (stage === undefined && !after)) return Promise.resolve(true);
   const { per_stage_limit: _psl, counts: _c, ...base } = params;
   const query = stage === undefined ? { ...params, after } : { ...base, stage, limit: PAGE, ...(after ? { after } : {}) };
-  loading.add(id);
+  const read = readPage(key, list, have, query, after, stage).finally(() => loading.delete(id));
+  loading.set(id, read);
+  return read;
+}
+
+async function readPage(
+  key: QueryKey,
+  list: Query<TaskPage>,
+  have: TaskPage,
+  query: TaskListParams,
+  after: string | undefined,
+  stage: string | undefined,
+): Promise<boolean> {
+  const cache = queryClient.getQueryCache();
   let reread = false;
   const unsubscribe = cache.subscribe((event) => {
     if (event.query === list && event.type === 'updated' && event.action.type === 'success' && !event.action.manual) reread = true;
   });
   try {
     const page = await operation('GET /api/v2/tasks', { query });
-    if (cache.find({ queryKey: key, exact: true }) !== list) return;
+    if (cache.find({ queryKey: key, exact: true }) !== list) return true;
     const state = list.state;
-    if (faultHides({ isError: state.status === 'error', error: state.error, data: state.data })) return;
+    if (faultHides({ isError: state.status === 'error', error: state.error, data: state.data })) return true;
     queryClient.setQueryData<TaskPage>(key, (cur) => {
       if (!cur) return cur;
       // A newer read can restart a list while this page is in flight.
@@ -412,18 +429,20 @@ async function appendTaskPage(params: TaskListParams, stage?: string): Promise<v
         ...(counted && { counted }),
       };
     });
+    return true;
   } catch (error) {
     if (error instanceof Error && faultHides({ isError: true, error, data: have })) {
-      // Only a successful list fetch supersedes a refusal. A live or optimistic write is not a read.
-      if (cache.find({ queryKey: key, exact: true }) !== list) return;
+      // Only a successful list fetch supersedes a refusal. A live or optimistic write is not a read. The list's own
+      // fault takes its place, so its end has nothing to try again.
+      if (cache.find({ queryKey: key, exact: true }) !== list) return true;
       if (!reread) refuseCachedRead(list, error);
       else void queryClient.invalidateQueries({ queryKey: key, exact: true }, { cancelRefetch: false });
-    } else {
-      toast({ text: "Couldn't read more", kind: 'failed' });
+      return true;
     }
+    toast({ text: "Couldn't read more", kind: 'failed' });
+    return false;
   } finally {
     unsubscribe();
-    loading.delete(id);
   }
 }
 

@@ -23,7 +23,7 @@ import { usePref, writePref } from '@/prefs';
 import { ArchivedSections, ShelfColumn, ShelfSection, shelfRows, SnoozedFold, useShelves } from './Archived';
 import { BoardLog } from './BoardLog';
 import { BoardFit } from './BoardFit';
-import { Capped, CARD_H, COL_CAP, COL_SHOW, LIST_CAP, LIST_SHOW, moreText, PHONE_ROW_H, RowMore, ROW_H } from './capped';
+import { AllRows, CARD_H, PHONE_ROW_H, ReadOn, ROW_H } from './capped';
 import { FilterMenu } from './FilterMenu';
 import { SelectBar, StageMenu } from './many';
 import { useNeedsYou, yoursFirst } from './needs';
@@ -235,9 +235,10 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
   const toggleOpen = (id: string) => setOpens(opens.includes(id) ? opens.filter((x) => x !== id) : [...opens, id]);
   const snoozed = new Map<string, TaskItem[]>();
   for (const t of faultHides(snoozedRead) ? [] : shelfRows(snoozedRead.data)) if (t.stage_id) snoozed.set(t.stage_id, [...(snoozed.get(t.stage_id) ?? []), t]);
-  const snoozedMore = snoozedRead.data?.next_after ? () => void loadMoreOf(shelfParams(pipeline, 'snoozed', filters)) : undefined;
-  const more = cut ? () => void loadMore(pipeline, filters) : undefined;
-  const moreStage = (stage: string) => void loadStageMore(pipeline, stage, filters);
+  const snoozedMore = snoozedRead.data?.next_after ? () => loadMoreOf(shelfParams(pipeline, 'snoozed', filters)) : undefined;
+  const more = cut ? () => loadMore(pipeline, filters) : undefined;
+  const moreStage = (stage: string) => loadStageMore(pipeline, stage, filters);
+  const of = listParams(pipeline, filters);
   const stageAfter = tasks.stageAfter;
   const body: BodyProps | null = p
     ? {
@@ -250,7 +251,7 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
         more,
         moreStage,
         stageAfter,
-        cut,
+        of,
         countOf,
         picking,
         toggle,
@@ -495,14 +496,14 @@ interface BodyProps {
   needs: ReadonlySet<string> | undefined;
   folds: readonly string[];
   fold: (stage: string, open: boolean) => void;
-  /** Read the next page; only while the server has one. */
-  more: (() => void) | undefined;
-  /** Read remaining rows for one truncated stage. */
-  moreStage: (stage: string) => void;
+  /** Read the next page; only while the server has one. Resolves false when the read failed. */
+  more: (() => Promise<boolean>) | undefined;
+  /** Read the next rows of one truncated stage; resolves false when the read failed. */
+  moreStage: (stage: string) => Promise<boolean>;
   /** Per-stage continuation cursors returned after loading more for a stage. */
   stageAfter?: Record<string, string | null>;
-  /** The server holds more than was read. */
-  cut: boolean;
+  /** Which list `more` reads (its query's params): a filter change starts each stage's end over. */
+  of: TaskListParams;
   /** A stage's count: what was read when that is all, else the Floor's, else none. */
   countOf: (stage: string, loaded: number) => number | undefined;
   /** Select is on: the picked ids. A click picks instead of opening. */
@@ -511,8 +512,8 @@ interface BodyProps {
   filters: Filters;
   /** Each stage's snoozed tasks, as read. */
   snoozed: ReadonlyMap<string, readonly TaskItem[]>;
-  /** Read the next page of snoozed tasks; only while the server has one. */
-  snoozedMore: (() => void) | undefined;
+  /** Read the next page of snoozed tasks; only while the server has one. Resolves false when the read failed. */
+  snoozedMore: (() => Promise<boolean>) | undefined;
   /** What is drawn open past the stages (OPEN_PREF): `done`, `closed`, `snoozed:<stage>`. */
   opens: readonly string[];
   toggleOpen: (id: string) => void;
@@ -639,7 +640,7 @@ const COLUMN = '.col[data-target^="stage:"]';
  * thin column too; a stage's snoozed tasks fold under its cards. On a phone the same columns stack as rows that open on
  * tap (tasks.css), and a linear pipeline's cards swipe on and back a stage (swipe.tsx).
  */
-function Columns({ p, rows, me, needs, folds, fold, more, moreStage, stageAfter, cut, countOf, picking, toggle, onEdit, onRules, filters, snoozed, snoozedMore, opens, toggleOpen }: BodyProps) {
+function Columns({ p, rows, me, needs, folds, fold, more, moreStage, stageAfter, of, countOf, picking, toggle, onEdit, onRules, filters, snoozed, snoozedMore, opens, toggleOpen }: BodyProps) {
   const move = useAction('tasks.move');
   const cards = useCards();
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -675,7 +676,6 @@ function Columns({ p, rows, me, needs, folds, fold, more, moreStage, stageAfter,
         const asleep = snoozed.get(s.id) ?? [];
         const total = countOf(s.id, list.length);
         const stageTruncated = Boolean(stageAfter?.[s.id]) || (stageAfter?.[s.id] !== null && total !== undefined && list.length < total);
-        const stageCut = stageTruncated || cut;
         const stageMore = stageTruncated ? () => moreStage(s.id) : more;
         const waits = list.filter((t) => waitsOnMe(t, needs)).length;
         const empty = !list.length && !asleep.length;
@@ -687,7 +687,7 @@ function Columns({ p, rows, me, needs, folds, fold, more, moreStage, stageAfter,
             count={total}
             folded={folded}
             className={empty && !total ? 'is-quiet' : undefined}
-            onToggle={!empty ? () => fold(s.id, folded) : stageTruncated ? () => moreStage(s.id) : undefined}
+            onToggle={!empty ? () => fold(s.id, folded) : stageTruncated ? () => void moreStage(s.id) : undefined}
             target={`stage:${s.id}`}
             editing={renaming === s.id ? <RenameBox p={p} stage={s} onDone={() => setRenaming(null)} /> : undefined}
             menu={
@@ -711,11 +711,8 @@ function Columns({ p, rows, me, needs, folds, fold, more, moreStage, stageAfter,
               )
             }
           >
-            <Capped
+            <AllRows
               list={yoursFirst(list, needs)}
-              cap={COL_CAP}
-              show={COL_SHOW}
-              more={stageMore}
               height={CARD_H}
               measure
               draw={(t) => (
@@ -731,13 +728,10 @@ function Columns({ p, rows, me, needs, folds, fold, more, moreStage, stageAfter,
                   </Movable>
                 </StepSwipe>
               )}
-              moreRow={(n, open) => (
-                <button key="more" className="col-more" type="button" onClick={open}>
-                  {moreText(n, stageCut)}
-                </button>
-              )}
             />
-            <SnoozedFold p={p} stage={s.id} rows={asleep} open={opens.includes(`${SNOOZED}${s.id}`)} onToggle={() => toggleOpen(`${SNOOZED}${s.id}`)} more={snoozedMore} />
+            {/* the stage's own end: its next cards come in as it nears the screen */}
+            <ReadOn of={[of, s.id]} more={stageMore} look="col" />
+            <SnoozedFold p={p} stage={s.id} rows={asleep} open={opens.includes(`${SNOOZED}${s.id}`)} onToggle={() => toggleOpen(`${SNOOZED}${s.id}`)} more={snoozedMore} of={shelfParams(p.id, 'snoozed', filters)} />
           </BoardColumn>
         );
       })}
@@ -748,7 +742,7 @@ function Columns({ p, rows, me, needs, folds, fold, more, moreStage, stageAfter,
   );
 }
 
-function Sections({ p, rows, needs, folds, fold, more, moreStage, stageAfter, cut, countOf, picking, toggle, onNew, onEdit, onRules, edit, filters, snoozed, snoozedMore, opens, toggleOpen }: BodyProps & { edit?: boolean }) {
+function Sections({ p, rows, needs, folds, fold, more, moreStage, stageAfter, of, countOf, picking, toggle, onNew, onEdit, onRules, edit, filters, snoozed, snoozedMore, opens, toggleOpen }: BodyProps & { edit?: boolean }) {
   const cards = useCards();
   const [renaming, setRenaming] = useState<string | null>(null);
   const groups = byStage(p.stages, rows);
@@ -760,7 +754,6 @@ function Sections({ p, rows, needs, folds, fold, more, moreStage, stageAfter, cu
         const list = groups.get(s.id) ?? [];
         const total = countOf(s.id, list.length);
         const stageTruncated = Boolean(stageAfter?.[s.id]) || (stageAfter?.[s.id] !== null && total !== undefined && list.length < total);
-        const stageCut = stageTruncated || cut;
         const stageMore = stageTruncated ? () => moreStage(s.id) : more;
         return (
           <Section
@@ -785,16 +778,13 @@ function Sections({ p, rows, needs, folds, fold, more, moreStage, stageAfter, cu
               </>
             }
           >
-            <Capped
+            <AllRows
               list={yoursFirst(list, needs)}
-              cap={LIST_CAP}
-              show={LIST_SHOW}
-              more={stageMore}
               height={cards ? PHONE_ROW_H : ROW_H}
               measure={cards}
               draw={(t) => <ListRow key={t.id} t={t} p={p} needs={needs} picking={picking} toggle={toggle} />}
-              moreRow={(n, open) => <RowMore key="more" n={n} cut={stageCut} onClick={open} />}
             />
+            <ReadOn of={[of, s.id]} more={stageMore} />
             <SnoozedFold
               p={p}
               stage={s.id}
@@ -802,6 +792,7 @@ function Sections({ p, rows, needs, folds, fold, more, moreStage, stageAfter, cu
               open={opens.includes(`${SNOOZED}${s.id}`)}
               onToggle={() => toggleOpen(`${SNOOZED}${s.id}`)}
               more={snoozedMore}
+              of={shelfParams(p.id, 'snoozed', filters)}
             />
           </Section>
         );

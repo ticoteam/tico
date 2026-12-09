@@ -12,7 +12,7 @@ import { Swipe } from '@/kit/Swipe';
 import { fmtDate } from '@/lib';
 import { stripTitleTags } from '@/lib/titleTags';
 import { BoardColumn, faultHides, ReadFault, Section } from '@/pagekinds';
-import { Capped, CARD_H, COL_CAP, COL_SHOW, LIST_CAP, LIST_SHOW, moreText, PHONE_ROW_H, RowMore, ROW_H } from './capped';
+import { AllRows, CARD_H, PHONE_ROW_H, ReadOn, ROW_H } from './capped';
 import { Face, taskHref } from './parts';
 import { unsnoozeTaskSide } from './swipe';
 import { loadMoreOf, shelfCountQuery, shelfParams, shelfQuery, shelfTotal, type Filters, type Pipeline, type Shelf, type TaskItem } from './queries';
@@ -44,19 +44,16 @@ export function ArchivedSections({ p, filters, shelves }: { p: Pipeline; filters
     if (faultHides(read)) return <ReadFault key={shelf} what={name} reads={[read]} inline />;
     const page = read.data;
     if (!page.tasks.length) return null;
-    const cut = !!page.next_after;
+    const params = shelfParams(p.id, shelf, filters);
     return (
       <Section key={shelf} name={name} count={shelfTotal(page)} target={`archived:${shelf}`}>
-        <Capped
+        <AllRows
           list={page.tasks}
-          cap={LIST_CAP}
-          show={LIST_SHOW}
           height={cards ? PHONE_ROW_H : ROW_H}
           measure={cards}
-          more={cut ? () => void loadMoreOf(shelfParams(p.id, shelf, filters)) : undefined}
           draw={(t) => <ArchRow key={t.id} t={t} p={p} shelf={shelf} stage={t.stage_id ? names.get(t.stage_id) : undefined} />}
-          moreRow={(n, open) => <RowMore key="more" n={n} cut={cut} onClick={open} />}
         />
+        <ReadOn of={params} more={page.next_after ? () => loadMoreOf(params) : undefined} />
       </Section>
     );
   });
@@ -77,31 +74,30 @@ export function ShelfRows({ p, filters, shelf }: { p: Pipeline; filters: Filters
   const page = read.data;
   if (!page.tasks.length) return <p className="flow-shelf-state">Nothing {name.toLowerCase()} in {p.name}</p>;
   const names = new Map<string, string>([...p.stages, ...(p.done ? [p.done] : []), ...(p.closed ? [p.closed] : [])].map((s) => [s.id, s.name]));
-  const cut = !!page.next_after;
+  const params = shelfParams(p.id, shelf, filters);
   return (
-    <Capped
-      list={page.tasks}
-      cap={LIST_CAP}
-      show={LIST_SHOW}
-      height={cards ? PHONE_ROW_H : ROW_H}
-      measure={cards}
-      more={cut ? () => void loadMoreOf(shelfParams(p.id, shelf, filters)) : undefined}
-      // the Snoozed pill's rows swipe right to unsnooze (swipe.tsx)
-      draw={(t) =>
-        shelf === 'snoozed' ? (
-          // the task is read as the person takes hold of its row (a press, or focus), never as a pointer passes over it,
-          // so its Undo knows what snooze it ends (timedSnoozeShown); Unsnooze waits on that read (swipe.tsx pressRead)
-          <div key={t.id} onPointerDownCapture={() => readTask(t.id)} onFocusCapture={() => readTask(t.id)}>
-            <Swipe right={unsnoozeTaskSide(t, p)}>
-              <ArchRow t={t} p={p} shelf={shelf} stage={t.stage_id ? names.get(t.stage_id) : undefined} />
-            </Swipe>
-          </div>
-        ) : (
-          <ArchRow key={t.id} t={t} p={p} shelf={shelf} stage={t.stage_id ? names.get(t.stage_id) : undefined} />
-        )
-      }
-      moreRow={(n, open) => <RowMore key="more" n={n} cut={cut} onClick={open} />}
-    />
+    <>
+      <AllRows
+        list={page.tasks}
+        height={cards ? PHONE_ROW_H : ROW_H}
+        measure={cards}
+        // the Snoozed pill's rows swipe right to unsnooze (swipe.tsx)
+        draw={(t) =>
+          shelf === 'snoozed' ? (
+            // the task is read as the person takes hold of its row (a press, or focus), never as a pointer passes over it,
+            // so its Undo knows what snooze it ends (timedSnoozeShown); Unsnooze waits on that read (swipe.tsx pressRead)
+            <div key={t.id} onPointerDownCapture={() => readTask(t.id)} onFocusCapture={() => readTask(t.id)}>
+              <Swipe right={unsnoozeTaskSide(t, p)}>
+                <ArchRow t={t} p={p} shelf={shelf} stage={t.stage_id ? names.get(t.stage_id) : undefined} />
+              </Swipe>
+            </div>
+          ) : (
+            <ArchRow key={t.id} t={t} p={p} shelf={shelf} stage={t.stage_id ? names.get(t.stage_id) : undefined} />
+          )
+        }
+      />
+      <ReadOn of={params} more={page.next_after ? () => loadMoreOf(params) : undefined} />
+    </>
   );
 }
 
@@ -141,7 +137,17 @@ const wakeOf = (t: TaskItem) => (t.turn?.state === 'snoozed' ? t.turn.until : nu
  * A stage's snoozed tasks, under its cards: "Snoozed N", shut until opened, then a quiet row each, its title and the
  * day it wakes. On a phone a row swipes right to unsnooze (swipe.tsx), as the old Snoozed pill's rows did.
  */
-export function SnoozedFold({ p, stage, rows, open, onToggle, more }: { p: Pipeline; stage: string; rows: readonly TaskItem[]; open: boolean; onToggle: () => void; more?: () => void }) {
+export function SnoozedFold({ p, stage, rows, open, onToggle, more, of }: {
+  p: Pipeline;
+  stage: string;
+  rows: readonly TaskItem[];
+  open: boolean;
+  onToggle: () => void;
+  /** The next page of the pipeline's snoozed tasks; resolves false when the read failed. */
+  more?: () => Promise<boolean>;
+  /** Which read `more` adds to (its params), so a filter change starts the fold's end over. */
+  of?: unknown;
+}) {
   const cards = useCards();
   const id = useId();
   if (!rows.length) return null;
@@ -167,11 +173,8 @@ export function SnoozedFold({ p, stage, rows, open, onToggle, more }: { p: Pipel
               <SnoozedRow key={t.id} t={t} p={p} />
             ),
           )}
-          {more && (
-            <button className="col-more" type="button" onClick={more}>
-              {moreText(0)}
-            </button>
-          )}
+          {/* one read for every stage's snoozed tasks: where this stage's rows end, its next page comes in */}
+          <ReadOn of={[of, stage]} more={more} look="col" />
         </div>
       )}
     </div>
@@ -206,20 +209,10 @@ export function ShelfColumn({ p, shelf, filters, open, onToggle }: { p: Pipeline
           <ReadFault what={shelfName(shelf)} reads={[read]} inline />
         </p>
       ) : (
-        <Capped
-          list={shelfRows(read.data)}
-          cap={COL_CAP}
-          show={COL_SHOW}
-          height={CARD_H}
-          measure
-          more={read.data.next_after ? () => void loadMoreOf(shelfParams(p.id, shelf, filters)) : undefined}
-          draw={(t) => <ShelfCard key={t.id} t={t} p={p} />}
-          moreRow={(more, show) => (
-            <button key="more" className="col-more" type="button" onClick={show}>
-              {moreText(more, !!read.data?.next_after)}
-            </button>
-          )}
-        />
+        <>
+          <AllRows list={shelfRows(read.data)} height={CARD_H} measure draw={(t) => <ShelfCard key={t.id} t={t} p={p} />} />
+          <ReadOn of={shelfParams(p.id, shelf, filters)} more={read.data.next_after ? () => loadMoreOf(shelfParams(p.id, shelf, filters)) : undefined} look="col" />
+        </>
       )}
     </BoardColumn>
   );
