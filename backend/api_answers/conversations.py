@@ -60,6 +60,12 @@ class PostWarning(TypedDict):
     detail: NotRequired[str]
 
 
+@answer
+class ThreadMessagePreview(TypedDict):
+    dry_run: Literal[True]
+    allowed: Literal[True]
+
+
 # The way a send went (backend/delivery.py): steer, queue or defer, and a defer's deadline (null: none).
 @answer
 class SentAs(TypedDict):
