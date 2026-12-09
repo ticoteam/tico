@@ -709,14 +709,12 @@ def test_a_measure_definition_someone_changed_after_the_read_back_saves_nothing(
 
 
 def test_a_replaced_read_backs_card_stops_waiting_and_frees_its_pending_slot(api):
-    """S10: each new read-back withdraws the older one's card in the same write, so read-backs never fill the cap."""
-    from backend import assistant
-
+    """S10: each new read-back withdraws the older one's card in the same write, leaving only the latest pending."""
     strategy_bot(api)
     row = goal(api, "Launch the docs")
     r, attempt = turn(api, "assistant", "ana-test", "Rename the docs goal")
     backs = []
-    for n in range(assistant.MAX_PENDING + 2):
+    for n in range(5):
         backs.append(read_back(api, attempt, {"kind": "goal_update", "goal_id": row["id"], "title": f"Docs {n}"}))
     with api.app.state.store.read() as c:
         pending = [
