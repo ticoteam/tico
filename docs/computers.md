@@ -62,7 +62,11 @@ no usage reading rank after measured plans. A plan whose credential cannot be op
 **Max live turns** defaults to 20 leased or running turns across all computers. The plan's owner or an admin can
 set it to 1–200 on the plan's Providers row. A pool skips a plan at its limit and an exact plan pick waits for a
 turn to finish. API keys have no turn limit.
-When no provider in the choice can pay, the turn waits and Health shows the reason and next known reset.
+A plan that needs reconnecting shows **Needs connection** in Providers. When that plan is picked directly, the next
+turn tries other available plans for the same tool in its owner's pool, then shared plans under **No owner**.
+A pool with a plan that needs reconnecting can also use those shared plans when it has no eligible plan of its own.
+The saved choice stays in place, so a direct pick uses the original plan again when it reconnects.
+When no eligible provider can pay, the turn waits and Health shows the reason and next known reset.
 With **Paid by** unset, the computer's sign-in and Gateway still work where configured. Fallbacks can only
 hop to tools with **Paid by** unset. A saved fallback session waits if its tool gains a **Paid by** choice.
 A computer that needs a runner update can use an explicitly configured

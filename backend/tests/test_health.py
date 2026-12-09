@@ -984,6 +984,12 @@ def test_models_check_recognises_agent_subscriptions_per_runtime_and_only_for_ac
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE model_subscriptions SET status='working' WHERE id='sub1'")
     assert models()["status"] == "ok"
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE model_subscriptions SET status='needs_reconnect' WHERE id='sub1'")
+        c.execute("UPDATE model_subscriptions SET owner_id='', status='working' WHERE id='claude-sub'")
+    assert (models()["status"], models()["summary"]) == ("ok", "Claude Code runs on your AI subscriptions.")
+    reconnect = health_of(api)[1]["plans_need_connection"]
+    assert reconnect["status"] == "warn" and reconnect["summary"] == "Company Max"
 
 
 def test_a_bot_over_the_daily_token_threshold_is_flagged(environment):

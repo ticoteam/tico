@@ -132,6 +132,36 @@ def test_an_agent_picks_one_compatible_provider_per_runtime(api):
     assert get(api, "bots/cpo/subscriptions")["subscriptions"]["claude"]["subscription_id"] == first
 
 
+def test_auth_rejection_requeues_an_exact_pick_on_another_plan_without_changing_the_pick(api):
+    setup(api)
+    company(api)
+    on(api, "ops", "claude", "claude-sonnet-5-5")
+    first = add(api, name="Selected plan")["id"]
+    spare = add(api, secret=OTHER, name="Spare plan")["id"]
+    m = machine(api)
+    pick(api, "ops", "claude", first)
+    post(api, "chat/ops", {"text": "Summarize the Acme account."})
+    turn = claim(api, m)
+    assert turn["attempt_credential"]["id"] == first
+    post(api, f"attempts/{turn['id']}/started", {"thread_id": "t-sub"}, m["token"])
+    post(
+        api,
+        f"attempts/{turn['id']}/complete",
+        {
+            "outcome": "failed",
+            "last_seq": 0,
+            "auth_rejected": {"runtime": "claude", "reason": "OAuth token was revoked"},
+        },
+        m["token"],
+    )
+    retried = claim(api, m)
+    assert retried is not None
+    assert retried["job_id"] == turn["job_id"]
+    assert retried["attempt_credential"]["id"] == spare
+    assert get(api, "bots/ops/subscriptions")["subscriptions"]["claude"]["subscription_id"] == first
+    assert {sub["id"]: sub["status"] for sub in listed(api)}[first] == "needs_reconnect"
+
+
 def test_a_turn_uses_its_exact_pick_and_waits_after_the_provider_refuses_it(api):
     setup(api)
     company(api)

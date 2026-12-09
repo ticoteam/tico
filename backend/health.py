@@ -1101,6 +1101,29 @@ def _payer_waits(c, who, auth, loads, settings):
     return _check("paid_by_wait", "Waiting for Paid by", "warn", "", items=items) if items else None
 
 
+def _plans_needing_connection(c, who, full):
+    from .agent_subscriptions import POOL_KINDS_SQL
+
+    plans = c.execute(
+        "SELECT s.name FROM model_subscriptions s LEFT JOIN credentials v ON v.id=s.credential_id "
+        f"WHERE s.status='needs_reconnect' AND s.kind IN ({POOL_KINDS_SQL}) AND (? OR s.owner_id=?) "
+        "AND (v.source IS NULL OR v.source NOT LIKE 'computer:%') ORDER BY s.name,s.id LIMIT 6",
+        (full, who.actor),
+    ).fetchall()
+    if not plans:
+        return None
+    names = [row["name"] for row in plans[:5]]
+    if len(plans) > 5:
+        names.append("more plans")
+    return _check(
+        "plans_need_connection",
+        "Needs connection",
+        "warn",
+        _listing(names),
+        [_fix("Open Providers", "#/settings/providers")],
+    )
+
+
 def _lost_payers(c, who, auth):
     """Only unresolved removals on active agents. An explicit clear supersedes an older removal."""
     from .model_subscriptions import RUNTIME_LABELS
@@ -1173,6 +1196,9 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
     checks = []
     if wait := _payer_waits(c, who, auth, loads, settings):
         checks.append(wait)
+    if not filing and not who.support and who.role in ("owner", "human"):
+        if plans := _plans_needing_connection(c, who, full):
+            checks.append(plans)
     if full and not who.support and (lost := _lost_payers(c, who, auth)):
         checks.append(lost)
     # What bots run on when it is not what they are set to: two reviewers set to different models that both run on
@@ -1925,7 +1951,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
                     [_fix("Open Providers", "#/settings/providers")],
                 )
             )
-        elif online and not signed and sub_ok and _has_working_subscription(c, sub_ok):
+        elif online and not signed and sub_ok and _has_working_subscription(c, sub_ok, loads):
             checks.append(
                 _check(
                     "models",

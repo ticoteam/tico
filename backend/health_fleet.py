@@ -487,33 +487,17 @@ def _subscription_runtimes(c: Any, computers: Any, wanted: Any, settings: Any) -
     )
 
 
-def _has_working_subscription(c: Any, runtime: str) -> bool:
-    """Whether at least one active bot has a working ``model_subscriptions`` row backing its
-    ``agent_subscriptions`` choice for *runtime*."""
-    from . import model_subscriptions as MS  # pyright: ignore[reportUnknownVariableType] - untyped module
+def _has_working_subscription(c: Any, runtime: str, loads: Any) -> bool:
+    """Whether an active bot has a working plan or key among its Paid by candidates."""
+    from .model_subscriptions import KINDS
 
-    pool_kinds = [k for k in MS.POOL_KINDS if MS.KINDS[k]["runtime"] == runtime]
-    if not pool_kinds:
-        return bool(
-            c.execute(
-                "SELECT 1 FROM agent_subscriptions a JOIN bots b ON b.id=a.bot AND b.state='active' "
-                "WHERE a.runtime=? AND a.kind<>'pool' AND a.subscription_id<>'' AND EXISTS ("
-                "SELECT 1 FROM model_subscriptions s WHERE s.id=a.subscription_id AND s.status='working') LIMIT 1",
-                (runtime,),
-            ).fetchone()
-        )
-    pool_sql = ",".join(f"'{k}'" for k in pool_kinds)
-    return bool(
-        c.execute(
-            "SELECT 1 FROM agent_subscriptions a JOIN bots b ON b.id=a.bot AND b.state='active' "
-            "WHERE a.runtime=? AND ("
-            "(a.kind<>'pool' AND a.subscription_id<>'' AND EXISTS ("
-            "SELECT 1 FROM model_subscriptions s WHERE s.id=a.subscription_id AND s.status='working')) OR "
-            "(a.kind='pool' AND a.person<>'' AND EXISTS ("
-            f"SELECT 1 FROM model_subscriptions s WHERE s.owner_id=a.person AND s.kind IN ({pool_sql}) "
-            "AND s.status='working'))) LIMIT 1",
+    return any(
+        candidate["status"] == "working" and KINDS[candidate["kind"]]["runtime"] == runtime
+        for (bot,) in c.execute(
+            "SELECT p.bot FROM agent_subscriptions p JOIN bots b ON b.id=p.bot AND b.state='active' WHERE p.runtime=?",
             (runtime,),
-        ).fetchone()
+        )
+        for candidate in loads.payers.candidates.get((bot, runtime), ())
     )
 
 
