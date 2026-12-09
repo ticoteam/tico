@@ -11,7 +11,7 @@ bot-scope built-in wake rows (rules.PROFILE_RULES) and a few numbers and flags:
     manager    people, work given to it, its timers,   note                 no                yes     any
                its roundup
     responder  people                                  note                 no                no      none
-    monitor    its watcher, people                     note                 yes               no      its watcher's tasks
+    monitor    its watcher, people, given work         note                 yes               no      all
     custom     as set: the rows are in the rules table
 
 A profile has no wake numbers of its own (spec v4, Product #248): a notice a rule batches waits the one built-in wait,
@@ -147,8 +147,7 @@ SPEC = {
         **BASE,
         "label": "Watcher",
         "sweeps": False,
-        "takes": "watcher",
-        "description": "Watches something. Wakes for its watcher and for people; takes its watcher's tasks only.",
+        "description": "Watches something. Wakes for its watcher, for people and for tasks given to it.",
     },
     CUSTOM: {
         **BASE,
@@ -352,8 +351,8 @@ def refusal(c, name, config, actor, title=None, parent=None, routine=False, *, o
         )
     return (
         "profile",
-        f"{name} is a monitor: its watcher files its tasks. Give this task to a bot that does the work, "
-        f"or change {name}'s profile.",
+        f"{name}'s custom profile only takes tasks filed by Tico. Give this task to another bot, "
+        f"or change {name}'s profile settings.",
     )
 
 

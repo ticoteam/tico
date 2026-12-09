@@ -47,7 +47,7 @@ MAX_DEPTH = 5  # sub-tasks nest at most this deep (C20)
 # A bot's snooze ends within BOT_SNOOZE_DAYS, and one it gives no end ends after BOT_SNOOZE_DEFAULT_DAYS: no bot sets a
 # task aside for good. How often it may snooze one is the `task.snooze` limit (backend/limits.py). A person's snooze may
 # have no end.
-BOT_SNOOZE_DAYS = 90
+BOT_SNOOZE_DAYS = 30
 BOT_SNOOZE_DEFAULT_DAYS = 7
 # What a bot whose snooze is refused is told: a wait that another task ends is a dependency, and a wait on a person is
 # an ask (the spec "A blocked task shows as Blocked, never Snoozed"). A snooze is only "look again on a date".
@@ -2976,7 +2976,10 @@ def snooze_limit(row: Row, until: str | None, ts: str) -> str:
         return ""
     start, end = _h().parse_ts(ts), _h().parse_ts(until)
     if start and end and (end - start).total_seconds() > BOT_SNOOZE_DAYS * 86_400:
-        return f"A bot snoozes a task for {BOT_SNOOZE_DAYS} days at most. {BLOCKED}"
+        return (
+            f"A bot snoozes a task for {BOT_SNOOZE_DAYS} days at most. "
+            f"For a reminder further out, add it to the calendar instead. {BLOCKED}"
+        )
     return ""
 
 

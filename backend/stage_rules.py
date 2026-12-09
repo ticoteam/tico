@@ -145,8 +145,8 @@ DEFAULTS: list[dict[str, Any]] = [
 BUILT_IN: list[dict[str, str]] = [
     {
         "name": "Snooze limits",
-        "what": "A bot's snooze ends within 30 days (7 when it gives no end), and a task is snoozed at most 6 times a "
-        "day and 15 a week: past either it is refused, and the bot depends on the task it waits for or asks a person.",
+        "what": "A bot's snooze ends within 30 days (7 when it gives no end). For longer reminders, use the "
+        "calendar. The default task snooze rate limit is 20 per day and 60 per week.",
         "where": "backend/task_engine.py snooze (snooze_limit, task.snooze)",
     },
     {

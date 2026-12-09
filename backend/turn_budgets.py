@@ -1,6 +1,6 @@
 """Turn budgets: a bot that starts too many runs is held (quiet task flow, section 8).
 
-Every bot has a budget of runs per hour and per day, `turns_per_hour` (default 300) and `turns_per_day` (default 2500).
+Every bot has a budget of runs per hour and per day, `turns_per_hour` (default 900) and `turns_per_day` (default 7500).
 The team sets the defaults (Settings API, owner and admins); a bot's owner, operator or Agent Ops may override either on
 the bot, and a bot with no override of its own follows the team. 0 is no limit for that window; `null`/"default" on a
 bot clears its override.
@@ -44,7 +44,7 @@ if TYPE_CHECKING:
 
 MAX = 100_000
 KEYS = ("turns_per_hour", "turns_per_day")
-DEFAULTS = {"turns_per_hour": 300, "turns_per_day": 2500}
+DEFAULTS = {"turns_per_hour": 900, "turns_per_day": 7500}
 WINDOWS = (("hour", "turns_per_hour", 3600, "hour"), ("day", "turns_per_day", 86400, "day"))
 RUNAWAY_ACTION = "runaway"
 _KEY_TO_WINDOW = {"turns_per_hour": "hr", "turns_per_day": "day"}

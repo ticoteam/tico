@@ -619,7 +619,7 @@ _PROFILES = ["doer", "reviewer", "lead", "manager", "responder", "monitor", "cus
     "tico_bot_profile",
     "Read or set a bot's profile, as the person who asked you: what wakes the bot and which tasks it takes. "
     "doer works its tasks (news batched); reviewer takes review and QA requests only; lead hears the rest once a day; "
-    "manager runs on its schedule over its exceptions list and hears ticket news only then; responder answers people in chat and takes no tasks; monitor takes its watcher's tasks; custom keeps its own wake "
+    "manager runs on its schedule over its exceptions list and hears ticket news only then; responder answers people in chat and takes no tasks; monitor wakes for its watcher and tasks given to it; custom keeps its own wake "
     "rules on the Rules page. With no profile it reads the bot's and the choices. Leaving custom deletes the wake rules "
     "it copied into the rules table, so say confirm_drop_rules.",
     {

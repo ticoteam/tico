@@ -461,7 +461,7 @@ class OkUse(Contract):
 
     subject: Annotated[str, Field(min_length=3, max_length=200)]
     content: Any
-    note: Annotated[str, Field(max_length=300)] = ""
+    note: str = ""
 
 
 class TaskAskAnswer(Contract):
@@ -491,7 +491,7 @@ class TaskPageAttach(Contract):
     requirement: Annotated[str, Field(min_length=1, max_length=500)]
     page: Annotated[str, Field(min_length=1, max_length=200)]
     add: bool = False
-    note: str | None = Field(default=None, max_length=2000)
+    note: str | None = None
     changed: list[Annotated[str, Field(max_length=2000)]] | None = Field(default=None, max_length=50)
     answered: list[Annotated[str, Field(max_length=2000)]] | None = Field(default=None, max_length=50)
     version: Version | None = None
@@ -587,7 +587,7 @@ class ReleaseScheduleUpdate(Contract):
 class ReleaseNow(Contract):
     """Ask the Release Owner for a release now; `note` goes in its task."""
 
-    note: str | None = Field(default=None, max_length=1000)
+    note: str | None = None
 
 
 class FileReview(Contract):
@@ -604,7 +604,7 @@ class FileReview(Contract):
 
 
 class FileVersionEdit(Contract):
-    note: Annotated[StrictStr, Field(max_length=500)] | None = None
+    note: StrictStr | None = None
 
 
 class TaskComment(Contract):

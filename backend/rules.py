@@ -246,7 +246,7 @@ def _profile_rules():
     timers("manager", OWN_TIMERS + OWN_WORK)
     add("manager", MANAGER_NOTE, "*", NOTE, "anything else: task news waits for its next run")
     add("responder", "profile_responder_note", "*", NOTE, "anything but a person")
-    add("monitor", "profile_monitor_assignment", "assignment", WAKE, "its watcher filed a task", {"actor": ["keeper"]})
+    add("monitor", "profile_monitor_assignment", "assignment", WAKE, "a task was given to it")
     timers("monitor", OWN_TIMERS + OWN_WORK)
     add("monitor", "profile_monitor_note", "*", NOTE, "anything else")
     return {name: tuple(found) for name, found in rows.items()}
