@@ -303,6 +303,31 @@ def test_report_summarizes_long_notes_and_keeps_only_the_verified_task_link(api)
     assert summary == "The copy button is live. It works on phones. Readers can copy replies in one click."
 
 
+def test_completion_note_wins_over_progress_and_is_not_reused_after_reopen(api):
+    [made], _ = handoff(api)
+    tid = made["id"]
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE tasks SET note=? WHERE id=?", ("Checks are running.", tid))
+    end(api, tid, E.DONE, notes="The new total is correct.")
+    assert "The new total is correct." in reports(api)[-1]["body"]
+    end(api, tid, E.REOPEN, by="human:ana", why="One more pass")
+    end(api, tid, E.DONE)
+    assert "The task is complete." in reports(api)[-1]["body"]
+
+
+def test_quiet_report_preserves_the_outcome_in_long_or_technical_notes(api):
+    (long, mixed, linked), _ = handoff(api, "Update the instructions", "Fix the total", "Publish the report")
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bots SET state='paused' WHERE slug='assistant'")
+    end(api, long["id"], E.DONE, notes="The instructions now cover changing an address " + "and related details " * 20)
+    end(api, mixed["id"], E.DONE, notes="The fix is live and CI passed in commit abc1234.")
+    end(api, linked["id"], E.DONE, notes="Fixed the totals on [the report](https://example.com).")
+    result = [r["body"].split("\n\n", 2)[2] for r in reports(api)]
+    assert result[0].startswith("The instructions now cover changing an address") and len(result[0]) <= 260
+    assert "The fix is live" in result[1] and "CI" not in result[1] and "abc1234" not in result[1]
+    assert result[2] == "Fixed the totals on the report."
+
+
 def test_done_falls_back_to_the_latest_visible_comment_of_this_cycle(api):
     [made], _ = handoff(api)
     tid = made["id"]
@@ -313,6 +338,8 @@ def test_done_falls_back_to_the_latest_visible_comment_of_this_cycle(api):
     with api.app.state.store.transaction() as c:
         H.task_comment(c, "bot:ops", tid, "The draft is ready.", wake=False)
         H.task_comment(c, "bot:ops", tid, "The new version shipped. Readers can use it now.", wake=False)
+        H.task_comment(c, "human:ben", tid, "Please also check it on mobile.", wake=False)
+        H.task_comment(c, "bot:ops", tid, "Waiting for one more screenshot.", wake=False)
         H.task_comment(c, H.TICO_ACTOR, tid, "System notice.", wake=False)
         hidden = H.task_comment(c, "bot:ops", tid, "Hidden comment.", wake=False)
         c.execute("UPDATE messages SET hidden_at=? WHERE id=?", (H.now(), hidden["id"]))
