@@ -170,7 +170,8 @@ def test_the_rule_judges_a_bots_ok_and_a_style_rule_never_stops_it(ruled):
     [call] = judge.calls  # AC-9: one ask is 1 rule-check call
     assert [rule_row["text"] for rule_row in call["state"]["rules"]] == [OR.ASKS_TO_A_PERSON]
     assert r.json()["rule_warning"]["rules"][0]["text"] == OR.ASKS_TO_A_PERSON
-    assert version(api, task) > task["version"], "asked"
+    req_id = r.json().get("requirement_id")
+    assert req_id and sql(api, "SELECT id FROM requirements WHERE id=?", (req_id,)), "asked"
     assert sql(api, "SELECT count(*) AS n FROM org_rule_holds")[0]["n"] == 0
 
 
