@@ -77,8 +77,8 @@ ROLLOUT_PATH = ROOT / "templates/catalog/release-notes-writer/software/rollout.p
 NOTES_PATH = ROOT / "scripts/release_notes.py"
 LOS_ANGELES = ZoneInfo("America/Los_Angeles")  # times in the log read as the team's clock
 CUT_HOURS = (7, 11, 15, 21)  # 4x/day PT cut windows (America/Los_Angeles)
-DAILY_FULL_CAP = 12  # ci.yml's hard backstop
-DAILY_FULL_PRECHECK = 11  # pre-check below ci.yml's 12/day UTC ceiling so manual/hotfix runs keep headroom
+DAILY_FULL_CAP = 20  # ci.yml's hard backstop
+DAILY_FULL_PRECHECK = 19  # pre-check below ci.yml's 20/day UTC ceiling so manual/hotfix runs keep headroom
 # A backstop for a missed event (a workflow_run that does not fire, say): it takes a step like a push does, and runs the
 # job for a release waiting for stable or for latest. Minutes 5, 25 and 45.
 BACKSTOP_CRON = "5-59/20 * * * *"
@@ -1287,12 +1287,12 @@ def plan_step(gh, now, finished=None, manual=False, checkout=None, rerun_infrast
                 % (head[:12], head_failed.get("conclusion"), head_failed.get("html_url")),
             )
             return plan
-        # 4. Ceiling pre-check: stay below ci.yml's 12/day UTC cap so manual/hotfix runs keep headroom.
+        # 4. Ceiling pre-check: stay below ci.yml's 20/day UTC cap so manual/hotfix runs keep headroom.
         full_today = full_validations_on(runs, day)
         if full_today >= DAILY_FULL_PRECHECK:
             plan.update(
                 action="wait",
-                why="Full runs: %d already started today UTC (pre-check limit %d/12); waiting for 00:00 UTC"
+                why="Full runs: %d already started today UTC (pre-check limit %d/20); waiting for 00:00 UTC"
                 % (full_today, DAILY_FULL_PRECHECK),
             )
             return plan
