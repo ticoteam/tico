@@ -45,6 +45,11 @@ _RULE_NAMES = {
     "managers_manage_reports": ("Managers change their reports' model, tasks, name and description", "confirm", ""),
     "members_add_bots_and_keys": ("Members add bots and store vault keys", "confirm", ""),
     "support_access": ("Owners and admins may let Tico support in", "confirm", ""),
+    "personal_token_approvals": (
+        "Personal API approvals",
+        "person",
+        "Allow people to use their own API credentials to approve outbound actions and give OKs",
+    ),
     "health_monitor_reports": ("Health monitor reports", "direct", ""),
     "bot_reports_direct": ("Bots send reports to Tico support without asking", "confirm", ""),
     "topic_fresh": ("Keep topics fresh", "direct", ""),

@@ -172,7 +172,7 @@ yes, as below.
    report to Tico support?", and prints the OK's id. Nothing is sent, and the draft is refused while support is off
    (demo, rehearsal, `TICO_SUPPORT=off`).
 2. The person asked sees the ask in [Needs you](tasks.md#needs-you), with the whole message, what goes with it and the
-   host it goes to, and OKs it with their own click in Tico. Their Assistant and a token cannot give this OK. Saying
+   host it goes to, and gives their own OK. A personal API token can give this OK when Personal API approvals is on. Saying
    no sends nothing. The ask goes to the person whose token or Assistant drafted the report, else the owner of its task
    when that is a person, else the install's default person.
 3. After the OK, `tico support send --ok <id>` (MCP `tico_support_send`,

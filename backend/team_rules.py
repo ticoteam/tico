@@ -1,14 +1,15 @@
-"""Company permission rules (5 toggles) and operational rule compatibility shims.
+"""Company permission rules (6 toggles) and operational rule compatibility shims.
 
 One record, `rules`, holds only what the owner (or an admin for ADMIN_RULES) changed.
 
-The 5 real company permission toggles (`PERMISSION_RULES`):
+The 6 real company permission toggles (`PERMISSION_RULES`):
   1. `delegated_bots_direct`     Assistant, Agent Ops, and Tools Owner run safe Direct writes without a Confirm card
                                  (merges legacy `assistant_direct`, `assistant_approvals`, `agent_ops_direct` via AND)
   2. `agent_ops_manages_bots`    Agent Ops, in its own scheduled runs, manages every non-built-in bot
   3. `managers_manage_reports`   Manager bots manage their direct reports' model, task model, name and description
   4. `members_add_bots_and_keys` Members add bots (within Limits) and store vault keys for bots they manage
   5. `support_access`            An owner or admin may let Tico support in from a ticket
+  6. `personal_token_approvals` A person may give their own OK using a personal API credential
 
 Non-permission operational settings (`RELOCATED_DEFAULTS`, `NUMBERS`) remain stored here as compatibility shims for
 their owning surfaces (Tasks, Rules, Limits, Support outbound) so nothing breaks while those surfaces own them.
@@ -23,6 +24,7 @@ import os
 from .store import H, Problem
 
 KEY = "rules"
+PERSONAL_TOKEN_APPROVALS = "personal_token_approvals"
 # What ends when the owner turns Support access off, fn(c, actor, reason): every live support session
 # (backend/modules/support/registration.py).
 SUPPORT_ACCESS_OFF = []
@@ -33,13 +35,14 @@ def register_support_access_off(end):
         SUPPORT_ACCESS_OFF.append(end)
 
 
-# The 5 real company permission toggles.
+# The 6 real company permission toggles.
 PERMISSION_RULES = {
     "delegated_bots_direct": True,  # Assistant, Agent Ops, and Tools Owner run safe Direct writes without a Confirm card
     "agent_ops_manages_bots": True,  # Agent Ops, in its own runs, manages every bot that is not built in
     "managers_manage_reports": True,  # a bot changes its direct reports' model, task model, name and description
     "members_add_bots_and_keys": True,  # members add bots and store credentials for bots they manage
     "support_access": True,  # an owner or admin may let Tico support in from a ticket
+    PERSONAL_TOKEN_APPROVALS: True,
 }
 
 # Non-permission operational toggles kept as compatibility shims for their owning surfaces.
@@ -50,7 +53,7 @@ RELOCATED_DEFAULTS = {
     "org_rule_checks": True,  # Rules: a bot's outputs are checked against the org rules that apply to them
 }
 
-# Legacy keys consolidated into the 5 canonical permission toggles.
+# Legacy keys consolidated into the 6 canonical permission toggles.
 DELEGATED_DIRECT_LEGACY = ("assistant_direct", "assistant_approvals", "agent_ops_direct")
 MEMBERS_BOTS_KEYS_LEGACY = ("members_store_credentials",)
 # Every pre-consolidation name a stored record may still hold: read, never written (`save` refuses them).
@@ -77,7 +80,7 @@ RETIRED_META = {
     },
 }
 
-# Active boolean rules (5 permission toggles + relocated operational shims).
+# Active boolean rules (6 permission toggles + relocated operational shims).
 DEFAULTS = {**PERMISSION_RULES, **RELOCATED_DEFAULTS}
 
 # Rules an admin may change too, not only the owner (Settings > General / Rules).
@@ -148,7 +151,7 @@ def _resolve_members_add_bots_and_keys(stored):
 
 
 def load(c):
-    """Every rule with its effective value: the 5 canonical toggles, relocated operational keys, legacy aliases, and
+    """Every rule with its effective value: the 6 canonical toggles, relocated operational keys, legacy aliases, and
     any still-enforced retired restrictive keys."""
     stored = _stored(c)
     delegated_direct = _resolve_delegated_direct(stored)
@@ -173,7 +176,7 @@ def load(c):
 
 
 def company_rules(c):
-    """The 5 real company permission toggles."""
+    """The 6 real company permission toggles."""
     loaded = load(c)
     return {name: loaded[name] for name in PERMISSION_RULES}
 

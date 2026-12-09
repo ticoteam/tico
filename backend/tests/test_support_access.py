@@ -11,7 +11,6 @@ from datetime import datetime, timedelta, timezone
 import httpx
 import pytest
 
-from backend import task_asks
 from backend.modules.support import support, support_access
 from backend.auth import Identity
 from backend.store import H, Problem, digest
@@ -409,13 +408,11 @@ def test_the_gate_reads_only_the_plain_path_form(path):
     "path", ["/api/v2/tasks/t1/asks/r1/ok", "/api/v2/tasks/t1/asks/r1/answer", "/api/v2/oks/r1/use"]
 )
 def test_support_never_gives_an_ok_or_answers_for_a_person(path):
-    """Money, mail and access OKs are a person's own click: even full support access is refused, and an OK given in
-    a support session would not count (task_asks.own_click)."""
+    """The support route gate refuses personal approval writes even with full support access."""
     who = Identity(support_access.SUPPORT_ACTOR, "owner", support="full")
     with pytest.raises(Problem) as refused:
         support_access.gate(who, path, "POST")
     assert refused.value.status == 403 and refused.value.code == "support_access"
-    assert not task_asks.own_click(Identity("human:ana", "owner", support="full"))
 
 
 def test_the_worker_runs_what_hq_carries_as_the_session_and_logs_it(environment, hq):

@@ -117,7 +117,7 @@ def _may_answer(
 ) -> None:
     """Refuses an answer that does not fit the requirement or comes from someone it is not asked of. Writes nothing.
     An OK added to one task is a person's: a bot never answers one, and the one who asked it OKs it only as a person,
-    by their own click in their own session (`own_click`), never through the Assistant, Agent Ops or a token."""
+    with their own authorized credential (`own_click`)."""
     task_id = row["id"]
     kind = requirement["kind"]
     if value == PUSHED_PAST:

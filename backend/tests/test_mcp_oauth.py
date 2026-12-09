@@ -5,10 +5,15 @@ import base64
 from contextlib import contextmanager
 import hashlib
 import re
+import secrets
 import threading
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
+import pytest
+
+from backend import setup_handoff, task_asks, team_rules
+from backend.store import H, digest
 
 from backend.tests.helpers.api import get, headers, post, put  # noqa: F401
 from backend.tests.helpers.retired_rules import store_retired
@@ -110,6 +115,53 @@ def test_an_agent_discovers_signs_in_and_works_as_the_person(api):
         ]
         == "invalid_grant"
     )
+
+
+@pytest.mark.parametrize("source", ["oauth", "setup_handoff"])
+def test_agent_credentials_cannot_record_a_preview_or_give_a_persons_ok(api, source):
+    store = api.app.state.store
+    if source == "oauth":
+        client_id = register(api)
+        issued = token(
+            api,
+            grant_type="authorization_code",
+            code=approve(api, client_id)["code"],
+            client_id=client_id,
+            redirect_uri=REDIRECT,
+            code_verifier=VERIFIER,
+        )
+        credential = issued.json()["access_token"]
+    else:
+        secret = secrets.token_urlsafe(32)
+        settings = api.app.state.auth.settings
+        settings.setup_handoff_hash = digest(secret)
+        setup_handoff.place_first(settings, store)
+        issued = api.post("/api/v2/setup/handoff", json={"secret": secret})
+        credential = issued.json()["token"]
+    assert issued.status_code == 200 and whoami(api, credential)[0] == 200
+
+    with store.transaction() as c:
+        asked = task_asks.ask_ok(
+            c,
+            H.TICO_ACTOR,
+            "human:ana",
+            "Post the reply?",
+            shows=[],
+            subject="hq_reply:agent-approval",
+            content={"text": "Thanks for the update."},
+        )
+    rid = asked["requirement_id"]
+    path = f"tasks/{asked['task_id']}/asks/{rid}/ok"
+    for enabled in (True, False):
+        if not enabled:
+            put(api, "access/rules", {team_rules.PERSONAL_TOKEN_APPROVALS: False})
+        shown = get(api, f"oks/{rid}", token=credential)
+        with store.read() as c:
+            assert not c.execute("SELECT 1 FROM ok_shown WHERE requirement_id=?", (rid,)).fetchone()
+        refused = post(api, path, {"shown_hash": shown["shown_hash"]}, token=credential, expected=403)
+        assert refused["error"]["code"] == "identity"
+    shown = get(api, f"oks/{rid}")
+    post(api, path, {"shown_hash": shown["shown_hash"]})
 
 
 def test_a_code_works_once_and_a_second_use_ends_the_first(api):

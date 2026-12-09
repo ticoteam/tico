@@ -55,6 +55,11 @@ const RULE_LABELS: readonly { key: string; label: string; detail: string }[] = [
   { key: 'agent_ops_manages_bots', label: 'Agent Ops manages agents', detail: 'Allow Agent Ops runs to manage non-built-in agents' },
   { key: 'managers_manage_reports', label: 'Managers manage reports', detail: 'Allow manager agents to update their direct reports' },
   { key: 'members_add_bots_and_keys', label: 'Members add agents and keys', detail: 'Allow members to add agents and store keys for agents they manage' },
+  {
+    key: 'personal_token_approvals',
+    label: 'Personal API approvals',
+    detail: 'Allow people to use their own API credentials to approve outbound actions and give OKs',
+  },
   { key: 'support_access', label: 'Tico support access', detail: 'Allow owners or admins to grant time-limited support sessions' },
   { key: 'delegated_bots_direct', label: 'Direct delegated writes', detail: 'Allow Tico, Agent Ops and the Tools Owner to make safe changes without confirmation cards' },
   { key: 'org_rule_checks', label: 'Org rule checks', detail: 'Check outputs against company rules' },

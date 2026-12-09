@@ -1562,11 +1562,12 @@ def detail(request: Request, letter_id: str, deps: Injected):
     with store.read() as c:
         row = get(c, auth, who, letter_id, metadata=True)
         waiting = row["status"] == "waiting_for_ok" and not row["_redacted"] and row["approval_id"]
+        own = waiting and task_asks.own_click(who, c)
     out = public(row)
-    if waiting and task_asks.own_click(who):
+    if own:
         with store.transaction() as c:
             current = get(c, auth, who, letter_id, metadata=True)
-            if current["approval_id"] == row["approval_id"]:
+            if current["approval_id"] == row["approval_id"] and task_asks.own_click(who, c):
                 out["shown_hash"] = task_asks.show(c, who.actor, row["approval_id"], content(current), own_click=True)
     return out
 

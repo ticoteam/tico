@@ -46,6 +46,10 @@ For a correction to your active Agent Ops request, send `tico_message_send` with
 the original message id, or `steer: true` in the same thread. The message stays queued until
 the Computer delivers it into the active run; thread status shows when the follow-up is added.
 
+Credentials issued through MCP OAuth or the setup-agent handoff cannot give personal approvals.
+A personal API token you copy into an agent carries your own approval rights while **Personal API approvals** is on.
+Tico cannot distinguish a manually shared bearer token from the same token used directly.
+
 The token cannot create tokens, make other credentials (a bot's agent credential, a pairing approval) or click
 Confirm cards. Those need the human signed in to Tico. It can list its human's own tokens and revoke them
 (`tico token list`, `tico token revoke <id>`, or `tico_token_list` / `tico_token_revoke`), itself included.

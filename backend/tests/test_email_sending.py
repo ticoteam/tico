@@ -210,6 +210,31 @@ def test_an_ok_from_the_preview_releases_the_frozen_send_and_is_used(inbox):
         assert task_asks.standing(c, queued["approval_id"]) == task_asks.USED
 
 
+def test_a_personal_token_approves_the_exact_email_by_default_and_the_owner_can_disable_it(inbox):
+    token = post(inbox, "me/tokens", {"label": "CLI"})["token"]
+    rule = {"personal_token_approvals": False}
+    for caller in ("ben-test", token):
+        denied = inbox.put("/api/v2/access/rules", json=rule, headers=headers(caller))
+        assert denied.status_code == 403, denied.text
+
+    first = queue(inbox, actor="bot:ops")
+    approved(inbox, first, token=token)
+    second = queue(inbox, raw=mime("A different reply"), actor="bot:ops")
+    preview = inbox.get("/api/v2/email/sends/" + second["id"], headers=headers(token))
+    assert preview.status_code == 200, preview.text
+
+    updated = inbox.put("/api/v2/access/rules", json=rule, headers=headers())
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["company_rules"]["personal_token_approvals"] is False
+    # Even a hash from a preview recorded before the switch flipped gives no token approval.
+    with inbox.app.state.store.read() as c:
+        task = task_asks.task_of(c, second["approval_id"])
+    path = f"tasks/{task}/asks/{second['approval_id']}/ok"
+    refused = post(inbox, path, {"shown_hash": preview.json()["shown_hash"]}, token=token, expected=403)
+    assert refused["error"]["code"] == "identity"
+    approved(inbox, second)
+
+
 def test_an_approval_id_tico_does_not_know_neither_approves_nor_blocks(inbox):
     # A GitHub issue number, say: under Ask first the email waits for a Tico approval of its own.
     policy(inbox, undo_seconds=0, pacing_seconds=0)

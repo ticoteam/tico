@@ -38,8 +38,8 @@ NO_READ = re.compile(
 
 DETAIL_PERSON_ONLY = ": its value never goes to a bot, so Agent Ops does not do this for you."
 
-# Team rules governing delegated bots' own powers or inbound support access: never changed by an Assistant turn.
-ASSISTANT_RULES = (*team_rules.OWN_POWER_RULES, "support_access")
+# These team rules require a person in Settings.
+ASSISTANT_RULES = (*team_rules.OWN_POWER_RULES, "support_access", team_rules.PERSONAL_TOKEN_APPROVALS)
 
 # Fields on POST /api/v2/access/humans/{pid} that only the owner signed in may change on an Assistant turn.
 ROLE_FIELDS = ("role", "bot_admin")
@@ -918,8 +918,11 @@ def agent_ops_person_only(method: Any, path: Any, body: Any = None) -> str:
     m = str(method or "").upper()
     if not norm:
         return ""
-    if m == "PUT" and norm == API + "access/rules" and clears_retired_rules(body):
-        return "Only the owner clears a retired rule override in Settings" + DETAIL_PERSON_ONLY
+    if m == "PUT" and norm == API + "access/rules":
+        if clears_retired_rules(body):
+            return "Only the owner clears a retired rule override in Settings" + DETAIL_PERSON_ONLY
+        if isinstance(body, dict) and body.get(team_rules.PERSONAL_TOKEN_APPROVALS) is not None:
+            return "Only the owner changes personal API approvals in Settings" + DETAIL_PERSON_ONLY
     for h in _matches(SURFACE_POLICIES, m, norm):
         if h.person_only_reason:
             return h.person_only_reason + DETAIL_PERSON_ONLY

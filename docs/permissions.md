@@ -220,8 +220,7 @@ automation; otherwise it shows “An automation”. Export CSV (`GET /api/v2/his
 
 ## Team rules
 
-The product favours getting going fast, and the owner tightens it later. Settings > People (owner only, saved as they change;
-`GET` and `PUT /api/v2/access/rules`) has twelve switches, all **on** by default:
+Settings > People links to Permissions > Rules & defaults. Changes are saved through `PUT /api/v2/access/rules`.
 
 | Rule | On (default) | Off |
 | --- | --- | --- |
@@ -233,10 +232,11 @@ The product favours getting going fast, and the owner tightens it later. Setting
 | **Members store credentials for their bots** | anyone on the team stores a credential for a bot they own or manage, granted to that bot | only credential administrators store credentials |
 | **Admins see SQL** | Admins open the SQL page | the SQL page is the owner's |
 | **Members make personal tokens** | any human makes a personal API token, which sees what they see | the owner and the Admins do |
+| **Personal API approvals** (`personal_token_approvals`) | people can preview and approve outbound actions and give their own OKs with a personal API credential | people give those approvals in their own browser session |
 | **Owners and admins may let Tico support in** (`support_access`) | an owner or admin may open a time-limited support session from their own request ([below](#tico-support)) | nobody can, and a live session ends |
 | **Bots send reports to Tico support without asking** (`bot_reports_direct`, Settings > General > Team) | a bot's report to Tico support is decided by this rule as the install's default person and sent at once, with the same checks and limits as a drafted one ([Support](support.md#a-bots-report)) | a bot's report is a `support` approval a person says yes to in Needs you first ([Support](support.md#a-bots-report)) |
 
-Only the Owner changes them, directly in Settings or by asking Agent Ops to act with the Owner's rights.
+The owner changes **Personal API approvals** from their own browser session.
 
 `task_stale_hours` (6 by default, 1 to 168) is a number the owner sets the same way, through `PUT /api/v2/access/rules`
 or Agent Ops: an open task with no update for that many hours counts as stale. The heads' marks (an agent's, and
