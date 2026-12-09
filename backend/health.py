@@ -3,8 +3,8 @@
 Nothing here is stored but one note the owner still has to read (backend/access.py). A check is `ok`, `warn`, `bad`, `info` or `unknown`; `unknown` means the thing
 that would tell us is not reporting, which is not the same as fine, and `info` is an optional thing
 that is not set up (neither fine nor a problem). Each check may carry fixes,
-which the page turns into one-click links. People who are not administrators see counts only; a bot sees the same
-counts plus which computers are up and the day's failed runs, so it can check the team's health itself.
+which the page turns into one-click links. Task diagnostics name only tasks the viewer can read. A bot also sees
+which computers are up and the day's failed runs, so it can check the team's health itself.
 """
 
 import json
@@ -852,7 +852,7 @@ def _unreviewed_runs(c, who, auth):
     )
 
 
-NEVER_STUCK_COUNTS = ("waiting_on_nothing", "retry", "manager", "person", "cant_run", "no_one", "broken")
+NEVER_STUCK_COUNTS = ("waiting_on_nothing", "retry", "manager", "person", "cant_run", "idle_bot", "no_one", "broken")
 # registry_metadata: the hourly never-stuck reading (record_never_stuck). Its numbers sit under NEVER_STUCK_KEY, which an
 # Admin's SQL reads; which tasks each counts, and the breaks' words, sit under NEVER_STUCK_TASKS_KEY, which no SQL reads
 # (backend/sql.py), since they name tasks the Admin may not read.
@@ -868,9 +868,9 @@ def never_stuck_reading(c):
     there, with its bot), can't run.
     `tasks` keeps which tasks each number counts, and `broken_tasks` the tasks each break is about (never_stuck.Break,
     tied when it was found), so someone who reads only some tasks is shown only those. A private task no person who
-    reads it can move is held, not a break: it counts under `no_one`, a number only. It reads every open task, so it
-    runs hourly (record_never_stuck), not on each page load."""
-    from . import never_stuck, task_depends, waiting_on
+    reads it can move counts under `no_one`. Idle bot turns are reported even after their original wake ran.
+    The reading runs hourly (record_never_stuck), so page loads do not have to read every open task."""
+    from . import never_stuck, task_depends, task_wakes, waiting_on
 
     found = never_stuck.rules_hold(c)
     breaks = [line for line in found if not getattr(line, "held", False)]
@@ -884,23 +884,33 @@ def never_stuck_reading(c):
     ):
         if level in ("retry", "manager", "person"):
             tasks[level].append(task_id)
+    busy = task_wakes.live_bots(c) | {
+        bot for (bot,) in c.execute("SELECT DISTINCT bot_id FROM jobs INDEXED BY jobs_queued WHERE state='queued'")
+    }
     ids = [row[0] for row in c.execute("SELECT id FROM tasks WHERE status='open'")]
     for part in H.chunks(ids):
-        waits = waiting_on.waiting_on_many(c, part)
-        tasks["cant_run"] += [tid for tid, found in waits.items() if found and found[0].state == "paused"]
+        for tid, waits in waiting_on.waiting_on_many(c, part).items():
+            if not waits:
+                continue
+            turn = waits[0]
+            if turn.state == waiting_on.PAUSED:
+                tasks["cant_run"].append(tid)
+            elif turn.state == waiting_on.BOT and H.actor_id(turn.who) not in busy:
+                tasks["idle_bot"].append(tid)
     about = [list(getattr(line, "tasks", ())) for line in breaks]
     for line, ids in zip(breaks, about, strict=True):
         if line.startswith("1:"):
             tasks["waiting_on_nothing"] += ids
     return {
         "at": H.now(),
-        "breaks": breaks[:DIAGNOSTIC_LIMIT],
+        "breaks": breaks,
         "broken": len(breaks),
         "waiting_on_nothing": sum(1 for line in breaks if line.startswith("1:")),
         "retry": len(tasks["retry"]),
         "manager": len(tasks["manager"]),
         "person": len(tasks["person"]),
         "cant_run": len(tasks["cant_run"]),
+        "idle_bot": len(tasks["idle_bot"]),
         "no_one": len(set(tasks["no_one"])),
         "tasks": {key: sorted(set(found)) for key, found in tasks.items() if key != "broken"},
         "broken_tasks": about,
@@ -913,7 +923,7 @@ NEVER_STUCK_TASKS_FIELDS = ("breaks", "tasks", "broken_tasks")
 def record_never_stuck(store):
     """The hourly reading (backend/scheduler.py), kept for Health to show: its numbers under NEVER_STUCK_KEY, what
     names a task under NEVER_STUCK_TASKS_KEY."""
-    with store.read() as c:
+    with store.read_transaction() as c:
         reading = never_stuck_reading(c)
     numbers = {k: v for k, v in reading.items() if k not in NEVER_STUCK_TASKS_FIELDS}
     named = {k: reading[k] for k in NEVER_STUCK_TASKS_FIELDS}
@@ -926,10 +936,8 @@ def record_never_stuck(store):
     return reading
 
 
-def _never_stuck_check(c, visible_sql=None):
-    """Health · Tasks (S15): the last hourly reading, as numbers only. Bad when any of the rules that hold at all times
-    is broken. A rule break names a task and a bot, so its words are never shown: the owner and Admins (no
-    `visible_sql`) get the company's numbers; anyone else gets the numbers over the tasks they may read."""
+def _never_stuck_check(c, task_sql, *, full, filing):
+    """Company counts for admins, task details only for readers of every task named by the finding."""
 
     def stored(key):
         row = c.execute("SELECT value FROM registry_metadata WHERE key=?", (key,)).fetchone()
@@ -937,33 +945,59 @@ def _never_stuck_check(c, visible_sql=None):
 
     reading = stored(NEVER_STUCK_KEY)
     named = stored(NEVER_STUCK_TASKS_KEY)
-    if not reading or (visible_sql and not (named and "broken_tasks" in named)):
+    if not reading or (not full and not (named and "broken_tasks" in named)):
         return _check("never_stuck", "Tasks", "unknown", "The hourly never-stuck reading has not run yet.")
+    items = []
     if named and "broken_tasks" in named:
-        # The reading is up to an hour old: a task done since then no longer counts, so the numbers never say a task
-        # is stuck after it closed. A task that got stuck since then waits for the next reading.
+        # A task done after the reading no longer counts as waiting. A broken rule may still concern a done task.
         listed, breaks = named["tasks"], named["broken_tasks"]
         ids = {tid for found in listed.values() for tid in found} | {tid for found in breaks for tid in found}
-        # One read gives both: the tasks the reader may read, and which of them are still open.
-        readable, still_open = set(), set()
+        readable, still_open = {}, set()
         if ids:
-            for tid, is_open in c.execute(
-                "SELECT id, status='open' FROM tasks WHERE id IN (SELECT value FROM json_each(?)) "
-                f"AND ({visible_sql or '1'})",
+            for tid, number, is_open, can_read in c.execute(
+                f"SELECT id, number, status='open', ({task_sql}) FROM tasks "
+                "WHERE id IN (SELECT value FROM json_each(?))",
                 (json.dumps(sorted(ids)),),
             ):
-                readable.add(tid)
-                if is_open:
+                if can_read:
+                    readable[tid] = number
+                if is_open and (full or can_read):
                     still_open.add(tid)
-        counts = {key: sum(1 for tid in listed.get(key, []) if tid in still_open) for key in NEVER_STUCK_COUNTS}
-        counts["no_one"] = len({tid for tid in listed.get("no_one", []) if tid in still_open})
-        # A break can be about a done task (a wake queued after it closed), so it counts until the next reading. It
-        # counts for a reader of every task it is about; one about no task is the company's alone.
+        counts = {key: len(still_open.intersection(listed.get(key, []))) for key in NEVER_STUCK_COUNTS}
         counts["broken"] = (
-            sum(1 for found in breaks if found and all(tid in readable for tid in found))
-            if visible_sql
-            else int(reading.get("broken") or 0)
+            int(reading.get("broken") or 0)
+            if full
+            else sum(1 for found in breaks if found and all(tid in readable for tid in found))
         )
+        if not filing:
+            # Older readings capped the sentences but kept every break's task IDs for counting.
+            for line, found in zip(named.get("breaks", []), breaks, strict=False):
+                if (found or full) and all(tid in readable for tid in found):
+                    rule, _, words = line.partition(": ")
+                    items.append(
+                        {
+                            "kind": "rule_break",
+                            "rule": int(rule),
+                            "tasks": found,
+                            "text": f"Rule {rule}: {words}",
+                            "fixes": [_fix("Open task", "#/tasks/" + tid) for tid in found],
+                        }
+                    )
+            for key, reason in (
+                ("no_one", "has no reader who can move it"),
+                ("idle_bot", "waits for a bot with no active run or queued work"),
+            ):
+                for tid in listed.get(key, []):
+                    if tid in still_open and tid in readable:
+                        label = f"#{readable[tid]}" if readable[tid] else tid
+                        items.append(
+                            {
+                                "kind": key,
+                                "task": tid,
+                                "text": f"Task {label} {reason}.",
+                                "fixes": [_fix("Open task", "#/tasks/" + tid)],
+                            }
+                        )
     else:
         counts = {key: int(reading.get(key) or 0) for key in NEVER_STUCK_COUNTS}
     summary = (
@@ -977,16 +1011,17 @@ def _never_stuck_check(c, visible_sql=None):
         summary = f"The hourly reading last ran {_dated(at)}. " + summary
     elif at and at < H.shift(H.now(), minutes=-NEVER_STUCK_FRESH_MINUTES):
         summary += f" Read at {_dated(at)}; tasks closed since are left out."
+    if counts["idle_bot"]:
+        summary += f" {_plural(counts['idle_bot'], 'task waits', 'tasks wait')} for an idle bot with no queued work."
     if counts["no_one"]:
-        # The company's owner and Admins learn how many, never which: no one who reads them can move them.
         them = "it" if counts["no_one"] == 1 else "them"
         summary += f" {_plural(counts['no_one'], 'private task has', 'private tasks have')} no one to move {them}."
     if counts["broken"]:
         summary += f" {_plural(counts['broken'], 'rule break')}."
-    status = "bad" if counts["broken"] else "warn" if counts["no_one"] else "ok"
+    status = "bad" if counts["broken"] else "warn" if counts["no_one"] or counts["idle_bot"] else "ok"
     if stale and status == "ok":  # a break or a stranded task it saw still shows as it was
         status = "unknown"
-    check = _check("never_stuck", "Tasks", status, summary)
+    check = _check("never_stuck", "Tasks", status, _diagnostic_summary(summary, items), items=items[:DIAGNOSTIC_LIMIT])
     # The same numbers as fields, so a screen reads them rather than the sentence.
     check["counts"] = counts
     check["at"] = reading.get("at")
@@ -2291,9 +2326,9 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
             )
         )
 
-    # Tasks (S15): where the never-stuck ladder has them, from its hourly reading, as numbers: the company's for the
-    # owner and Admins, the tasks they may read for anyone else.
-    checks.append(_never_stuck_check(c, None if full else auth.task_sql(c, who)))
+    checks.append(
+        _never_stuck_check(c, auth.task_sql(c, who) if not (full and filing) else "0", full=full, filing=filing)
+    )
     if full:
         checks.append(_claimed_oks_check(c))
         if page_approvers := _page_approvers_check(c):

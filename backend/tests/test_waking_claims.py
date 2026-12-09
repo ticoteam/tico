@@ -60,3 +60,19 @@ def test_work_its_release_policy_holds_is_a_wait_on_the_computer_not_queued_work
     assert (counts["queued"], counts["waiting"]) == (1, 1), machine["turn_summary"]
     assert [w["reason"] for w in counts["waits"]] == [start_places.HELD_WAIT]
     assert "1 waiting for a scheduled release" in machine["turn_summary"]
+
+
+def test_health_ignores_a_stale_wait_after_its_job_ended(api):
+    computer = runner(api)
+    assign(api, computer, "finance")
+    ready(api, computer, ["finance"])
+    post(api, "chat/finance", {"text": "Are you there?"})
+    turn = claim(api, computer, "finance")
+    with api.app.state.store.transaction() as c:
+        start_places.waiting(c, turn["id"], "shared login")
+        assert start_places.is_waiting(c, turn["id"])
+        c.execute("UPDATE jobs SET state='canceled' WHERE attempt_id=?", (turn["id"],))
+    machine = next(m for m in get(api, "health")["computers"] if m["id"] == computer["runner_id"])
+    counts = machine["turn_counts"]
+    assert (counts["starting"], counts["queued"], counts["waiting"]) == (0, 0, 0)
+    assert counts["waits"] == []

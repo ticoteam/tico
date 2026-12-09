@@ -131,6 +131,43 @@ def next_turn(api, machine):
     return claim(api, machine)
 
 
+def test_chat_sign_in_failure_is_shown_once_and_the_original_job_retries(api):
+    machine = codex_bot(api)
+    sent = post(api, "chat/ops", {"text": "Summarize Acme."})
+    first = next_turn(api, machine)
+    turn = first
+    for _ in range(2):
+        # A provider refusal can complete before the runner acknowledges starting.
+        post(
+            api,
+            f"attempts/{turn['id']}/complete",
+            {
+                "outcome": "failed",
+                "last_seq": 0,
+                "auth_rejected": {"runtime": "codex", "reason": "Private provider detail"},
+            },
+            machine["token"],
+        )
+        assert next_turn(api, machine) is None
+        heartbeat(api, machine, True)
+        turn = next_turn(api, machine)
+        assert turn["job_id"] == first["job_id"]
+
+    messages = get(api, f"threads/{sent['conversation_id']}/timeline")["messages"]
+    [notice] = [message for message in messages if message["kind"] == "notice"]
+    assert notice["in_reply_to"] == sent["id"]
+    assert "sign-in" in notice["body"] and "retried automatically" in notice["body"]
+    assert "Private provider detail" not in notice["body"]
+    post(api, f"attempts/{turn['id']}/started", {"thread_id": "restored"}, machine["token"])
+    done = post(
+        api,
+        f"attempts/{turn['id']}/complete",
+        {"outcome": "completed", "last_seq": 0, "text": "The Acme summary."},
+        machine["token"],
+    )
+    assert done["message"]["in_reply_to"] == sent["id"]
+
+
 def report(api, machine, codex):
     post(
         api,

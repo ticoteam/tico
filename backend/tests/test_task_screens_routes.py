@@ -269,7 +269,7 @@ def _never_stuck(api, token):
     return next(c for c in get(api, "health", token=token)["checks"] if c["id"] == "never_stuck")
 
 
-def test_health_counts_tasks_without_naming_them_and_a_member_counts_only_what_they_read(api):
+def test_health_names_only_tasks_the_viewer_can_read(api):
     import json
 
     from backend import health
@@ -281,7 +281,7 @@ def test_health_counts_tasks_without_naming_them_and_a_member_counts_only_what_t
         c.execute(
             "UPDATE visits SET level='person' WHERE left_at IS NULL AND task_id IN (?,?)", (seen["id"], hidden["id"])
         )
-    # A broken rule names its task and a bot: an Admin sees how many, never which.
+    # The admin can count the break, but cannot read the task it concerns.
     broke = post(api, "tasks", {"title": "Quiet payroll", "body": "x", "owner": "ops", "private": True})
     _wake_left_queued(api, broke["id"])
     reading = health.record_never_stuck(api.app.state.store)
@@ -293,6 +293,28 @@ def test_health_counts_tasks_without_naming_them_and_a_member_counts_only_what_t
     member = _never_stuck(api, "cara-test")
     assert member["counts"]["person"] == 1 and member["counts"]["broken"] == 0
     assert hidden["id"] not in json.dumps(member) and broke["id"] not in json.dumps(member)
+
+
+def test_health_finds_idle_bot_work_after_the_stage_wake_already_ran(api):
+    from backend import health
+    from backend.tests.helpers.engine import ran
+
+    machine = runner(api)
+    assign(api, machine, "ops")
+    ready(api, machine, ["ops"])
+    task = post(api, "tasks", {"title": "Book the barn", "body": "x", "owner": "ops"})
+    assert get(api, f"tasks/{task['id']}")["task"]["turn"]["state"] == "bot"
+    store = api.app.state.store
+    health.record_never_stuck(store)
+    assert _never_stuck(api, "ana-test")["counts"]["idle_bot"] == 0
+
+    with store.transaction() as c:
+        assert ran(c, task["id"], "bot:ops", runner=machine["runner_id"])
+    health.record_never_stuck(store)
+    check = _never_stuck(api, "ana-test")
+    assert check["status"] == "warn" and check["counts"]["idle_bot"] == 1
+    assert check["counts"]["broken"] == check["counts"]["waiting_on_nothing"] == 0
+    assert [item["task"] for item in check["items"] if item["kind"] == "idle_bot"] == [task["id"]]
 
 
 def test_the_screens_reads_are_in_the_served_document_and_answer_as_it_says(api):
@@ -339,6 +361,8 @@ def test_a_real_rule_break_counts_for_whoever_reads_its_task(api):
         assert [line[:2] for line in never_stuck.rules_hold(c)] == ["7:"]
     member = _never_stuck(api, "cara-test")
     assert member["counts"]["broken"] == 1 and member["status"] == "bad"
+    [item] = member["items"]
+    assert item["rule"] == 7 and item["tasks"] == [seen["id"]]
 
 
 def test_no_sql_reads_a_task_or_a_break_from_the_never_stuck_reading(api):

@@ -580,8 +580,9 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
     marks = ",".join("?" * len(runner_ids))
     for row in c.execute(
         "SELECT a.runner_id,a.state,a.created_at,a.lease_until,p.start_until,p.wait_reason,"
-        "p.waiting_since,p.managed FROM attempts a LEFT JOIN start_places p ON p.attempt_id=a.id "
-        f"WHERE a.runner_id IN ({marks}) AND a.state IN ('leased','running')",
+        "p.waiting_since,p.managed FROM attempts a JOIN jobs j ON j.id=a.job_id AND j.attempt_id=a.id "
+        "LEFT JOIN start_places p ON p.attempt_id=a.id "
+        f"WHERE a.runner_id IN ({marks}) AND a.state IN ('leased','running') AND j.state=a.state",
         runner_ids,
     ):
         rid = row['runner_id']

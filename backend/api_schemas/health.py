@@ -42,6 +42,7 @@ SCHEMAS.update(
                 "status": {"enum": ["ok", "info", "warn", "bad", "unknown"]},
                 "summary": "s",
                 "fixes": items(ref("HealthFix")),
+                "counts": {"type": "object", "additionalProperties": {"type": "integer"}},
                 "items": items({"type": "object", "additionalProperties": True}),
             },
             required=["id", "label", "status", "summary", "fixes"],
