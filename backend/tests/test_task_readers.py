@@ -324,8 +324,11 @@ def test_a_company_task_is_public_and_has_no_reader_list(api):
         "readers": [],
         "shared_with": [],
     }
-    r = change(api, open_task["id"], {"add": ["ben"]})
-    assert r.status_code == 422 and "make it private to choose who sees it" in r.text, r.text
+    for method, body in (("post", {"add": ["ben"]}), ("put", {"readers": ["ben"]})):
+        before = who_sees(api, open_task["id"])
+        r = change(api, open_task["id"], body, method=method)
+        assert r.status_code == 200 and r.json() == {**before, "note": "company task: visible to all"}, r.text
+        assert who_sees(api, open_task["id"]) == before
 
 
 def test_a_group_reads_through_whoever_is_in_it_now(api):
@@ -357,18 +360,18 @@ def test_create_a_private_task_with_readers(api):
     assert made["private"] and made["readers"] == ["human:ben"]
     assert readers(api, made["id"]) == {"ana", "ben"}
     assert any(e["field"] == "reader" and e["new"] == "human:ben" for e in get(api, "tasks/" + made["id"])["events"])
-    r = api.post(
-        "/api/v2/tasks",
-        json={
-            "owner": "ops",
-            "title": "Draft the offer letter again",
-            "body": "Again.",
-            "private": False,
-            "readers": ["ben"],
-        },
-        headers=headers(),
-    )
-    assert r.status_code == 422 and "make it private" in r.text, r.text
+    company_body = {
+        "owner": "ops",
+        "title": "Draft the offer letter again",
+        "body": "Again.",
+        "private": False,
+        "readers": ["former-teammate"],
+    }
+    assert not dry_run(api, company_body, "ana-test")
+    assert dry_run(api, {**company_body, "private": True}, "ana-test")
+    created = post(api, "tasks", company_body)
+    assert created["note"] == "company task: visible to all"
+    assert not created["task"]["private"] and not created["task"]["readers"]
 
 
 def test_shared_with_is_the_reader_list_by_its_newer_name(api):

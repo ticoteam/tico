@@ -2217,15 +2217,16 @@ How each one works on the engine.
 - **Moving a task to another pipeline.** The same task moves, keeping its number and label, into the stage picked (the
   first by default) ([The moves](#the-moves)).
 - **Goals.** Not tasks. A goal links to the tasks that serve it.
-- **Private tasks.** Same engine. Who can see them doesn't change, except that entering a private pipeline adds its
-  manager and the company's owner. The bot a pipeline names for a stage (its fixed owner bot, or a bot on its "One of
+- **Private tasks.** Entering a private pipeline adds its manager and the company's owner. A handoff to an assignee
+  bot adds it to Who can see when the assigner can manage readers. On automatic moves, Tico uses the current holder's
+  sharing rights when nobody initiated the handoff. The bot a pipeline names for a stage (its fixed owner bot, or a bot on its "One of
   several" list; never a person, a group, an "assignee" stage's assignee or the General Manager) reads a private task
   while it holds that stage, as its owner, and its managers with it. That read is not on Who can see, ends when the
   task moves on, and is a line on the task's history ("Reviewer 1 can read this while it holds Review"). A bot that
   reads only that way shares nothing: it adds no reader, gives the task to nobody, and what it files from the task is
   private with the task's readers, for itself or for someone who already reads the task. The filer keeps reading what
   it filed after it leaves the stage, as any requester does, and shares that no more than the task it came from. On a pipeline holding an open private task only a person changes who holds a stage.
-  Anyone else a stage needs (a person asked for an OK, an assignee, the General Manager) must already
+  Anyone else a stage needs (a person asked for an OK, an unshared assignee the assigner could not add, the General Manager) must already
   read the task: until someone shares it, the task waits and the line names who can. Whoever files a private task
   into a pipeline is told, before Create, who reads it that way and, when a stage waits on an open PR, that its code
   and pull request go to GitHub: a line in the new-task window, under Private in Visible to, and in `tico task create`

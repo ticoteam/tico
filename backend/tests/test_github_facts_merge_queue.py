@@ -1036,7 +1036,8 @@ def test_queue_again_refuses_until_it_can_and_then_owes_a_fresh_queue(company):
         assert [(e["state"], e["pinned"]) for e in owed] == [("owed", head)]
         assert effects(c, task_id) == [("act", "moot"), ("act", "owed")]
         assert line(c, task_id, "pr_merged") == (R.WAITING, "github", "Queuing the PR")
-        assert E.task(c, task_id)["version"] == version + 1
+        assert E.task(c, task_id)["version"] == version
+        assert H.task_update(c, RM, task_id, note="Queued the reviewed PR.", seen_version=version)["note"]
     MQ.run(company, gh)
     with company.transaction() as c:
         assert F.pr(c, REPO, 1)["queue_state"] == "queued"

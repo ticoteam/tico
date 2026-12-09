@@ -270,3 +270,48 @@ def test_a_pipeline_without_a_manager_cannot_be_made_private(api):
         assert not c.execute('SELECT 1 FROM pipelines WHERE private<>0').fetchone()
         assert not c.execute("SELECT 1 FROM pipelines WHERE id='legal'").fetchone()
     assert get(api, 'pipelines/general')['pipeline']['private'] is False
+
+
+@pytest.mark.parametrize("admin", ["ana", "ben"])
+def test_a_direct_owner_or_admin_can_publish_only_a_bot_request_they_can_read(api, admin):
+    from dataclasses import replace
+
+    from backend.tests.helpers.api import unrelated_task_managers
+
+    token = f"{admin}-test"
+    browser = f"{admin}-browser"
+    identities = api.app.state.store.settings.test_identities
+    identities[browser] = replace(identities[token], direct_human=True)
+    with api.app.state.store.transaction() as c:
+        unrelated_task_managers(c)
+        reader = f"human:{admin}"
+        bot_request = H.task_create(
+            c, "bot:cpo", "Review the release draft", "Proof it.", "bot:cpo", private=True, lint=False
+        )
+        browser_request = H.task_create(
+            c, "bot:cpo", "Review the next draft", "Proof it.", "bot:cpo", private=True, lint=False
+        )
+        human_request = H.task_create(
+            c, "human:priya", "Review my draft", "Proof it.", "bot:cpo", private=True, readers=[reader], lint=False
+        )
+
+    bot_path = f"tasks/{bot_request['id']}"
+    human_path = f"tasks/{human_request['id']}"
+    post(api, bot_path, {"private": False}, token=token, expected=404)
+    with api.app.state.store.transaction() as c:
+        H.set_task_readers(c, "bot:cpo", bot_request["id"], add=[reader])
+        delegated = H.VIA.set("botops")
+        try:
+            with pytest.raises(H.Refused):
+                H.task_update(c, reader, bot_request["id"], private=False)
+        finally:
+            H.VIA.reset(delegated)
+    post(api, human_path, {"private": False}, token=token, expected=422)
+    published = post(api, bot_path, {"private": False}, token=token)
+    assert not published["private"] and not published["readers"]
+    assert get(api, bot_path, token="priya-test")["task"]["id"] == bot_request["id"]
+
+    browser_path = f"tasks/{browser_request['id']}"
+    assert get(api, browser_path, token=browser)["task"]["private"]
+    post(api, browser_path, {"private": False, "note": "Edited through chain access"}, token=browser, expected=404)
+    assert not post(api, browser_path, {"private": False}, token=browser)["private"]

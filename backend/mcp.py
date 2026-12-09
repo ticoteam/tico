@@ -752,8 +752,16 @@ def task_dry_run(c, auth, who, body):
                 auth.resolve_task(c, who, ref)
         except Problem as exc:
             problems.append(exc.detail)
-        if body.readers:
-            # The create's reader refusals (hubdb.new_readers, task_privacy.require_readers), none of them counted.
+        if body.readers and H.new_task_private(
+            c,
+            who.actor,
+            target,
+            body.private,
+            bot=who.task_actor or (who.actor if who.role == "bot" else None),
+            parent=H.task(c, parent_id) if parent_id else None,
+            pipeline=pipeline,
+        ):
+            # The create checks only readers it will add; company tasks already have a company audience.
             from . import task_privacy as privacy
 
             probe = H.CLOSE_PROBE.set(True)

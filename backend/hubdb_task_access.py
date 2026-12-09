@@ -45,6 +45,8 @@ __all__ = [
     "task_parties",
     "new_readers",
     "may_change_readers",
+    "may_add_assignment_reader",
+    "COMPANY_READERS_NOTE",
     "set_task_readers",
     "MAX_TASK_READERS",
     "bot_only",
@@ -465,6 +467,32 @@ def may_change_readers(conn: Any, actor: Any, row: Any, mover: Any = None):
     return actor == H.TICO_ACTOR or H._task_party(conn, actor, row) or bool(H.task_mover(conn, actor, row, mover))
 
 
+def may_add_assignment_reader(conn: Any, actor: Any, row: Any, bot: Any, mover: Any = None) -> bool:
+    """Whether an assignment may add a new bot to the reader list, using the assigner's existing access."""
+    H = _H()
+    if H.is_human(actor) and H.VIA.get():
+        from .auth import CURRENT_CONFIRMED_IDENTITY
+
+        confirmed = CURRENT_CONFIRMED_IDENTITY.get()
+        if not confirmed or confirmed.actor != actor:
+            return False
+    return bool(
+        actor
+        and H.is_bot(bot)
+        and bot != H.assistant_actor(conn)
+        and bot not in (row.get("owner_id"), row.get("requester_id"))
+        and H.task_private(conn, row)
+        and (actor == H.TICO_ACTOR or H.task_private_readable(conn, actor, row))
+        and H.may_change_readers(conn, actor, row, mover)
+        and not H.stage_read_only(conn, actor, row)
+        and bot not in (readers := H.task_readers(row))
+        and len(readers) < H.MAX_TASK_READERS
+    )
+
+
+COMPANY_READERS_NOTE = "company task: visible to all"
+
+
 def set_task_readers(
     conn: Any,
     actor: Any,
@@ -485,7 +513,7 @@ def set_task_readers(
         H.refuse(conn, actor, "not-found", f"no task {task_id}")
     H._task_private_writer(conn, actor, row)
     if not H.task_private(conn, row):
-        H.refuse(conn, actor, "private", "A company task is seen by everyone: make it private to choose who sees it")
+        return []
     H.refuse_stage_reader(conn, actor, row)
     if not H.may_change_readers(conn, actor, row, mover):
         H.refuse(

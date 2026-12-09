@@ -926,7 +926,8 @@ def task_list(api, args):
         "labels": {"type": "array", "items": {"type": "string"}, "description": "Replace the labels"},
         "private": {
             "type": "boolean",
-            "description": "Tighten visibility; only the direct human requester can publish",
+            "description": "True restricts visibility. False shares with the company when the human requester acts "
+            "directly, or when an Owner or Admin who can read a bot-requested task acts directly.",
         },
         "goal_id": _s("The goal this task serves; an empty string takes it off"),
         "entity": _s("The Contacts entity it is for: its id, email or domain; an empty string takes it off"),

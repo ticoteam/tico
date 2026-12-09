@@ -236,3 +236,33 @@ def test_with_no_private_task_a_bot_still_changes_a_stage_owner(c):
             stage["owner"] = R3
     saved = PS.save(c, MANAGER, record, record["settings_version"])
     assert next(s for s in saved["stages"] if s["name"] == "Review 1")["owner"] == R3
+
+
+def test_assigning_a_bot_adds_it_as_a_reader_and_preserves_access_after_it_leaves(c):
+    _engineering(c)
+    row = _private(c)
+    given = H.task_reassign(c, RULES, row["id"], R3, "Hand over the build.", row["version"])
+    assert given["owner_id"] == R3 and H.task_readers(H.task(c, row["id"])) == [BEN, R3]
+    assert _done(c, row, R3)["owner_id"] == R1
+    assert _reads(c, R3, row["id"])
+
+
+def test_pipeline_manager_with_read_access_alone_cannot_give_a_bot_private_access(c):
+    _engineering(c)
+    row = _private(c, readers=[MANAGER])
+    assert _reads(c, MANAGER, row["id"]) and not _reads(c, R3, row["id"])
+    with pytest.raises(H.Refused, match="task_not_shared"):
+        H.task_reassign(c, MANAGER, row["id"], R3, "Hand over the build.", row["version"])
+    assert H.task(c, row["id"])["owner_id"] == BUILDER
+    assert H.task_readers(H.task(c, row["id"])) == [MANAGER] and not _reads(c, R3, row["id"])
+
+
+def test_automatic_move_adds_the_assignee_when_the_current_holder_can_share(c):
+    _engineering(c, {"name": "Review 1", "owner": "assignee", "requirements": DONE})
+    row = _private(c, by=BUILDER)
+    # A legacy assignee set before it was added to the task's readers.
+    c.execute("UPDATE tasks SET assignee_id=? WHERE id=?", (R3, row["id"]))
+    assert not _reads(c, R3, row["id"])
+    moved = _done(c, row, BUILDER)
+    assert moved["stage"]["name"] == "Review 1" and moved["owner_id"] == R3
+    assert H.task_readers(H.task(c, row["id"])) == [BEN, R3]

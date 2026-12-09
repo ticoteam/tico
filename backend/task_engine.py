@@ -25,6 +25,7 @@ from . import approval_asks, hubdb_core, stage_effects, stage_pick, task_effects
 from . import task_requirements as R
 from . import task_depends, task_wakes
 from .hubdb_core import TICO_ACTOR as SYSTEM
+from .hubdb_task_access import may_add_assignment_reader
 from .models_base import is_probe_text
 
 # The only tasks a close may close with it, when the close says so (TaskMove.closes_too: what a Confirm card listed);
@@ -502,16 +503,39 @@ def stage_read(conn: "sqlite3.Connection", task_id: str, stage_row: Row) -> None
     _event(conn, task_id, SYSTEM, "stage_read", None, bot, line, {"stage": stage_row["id"], "bot": bot})
 
 
+def _assigner(row: Row, by: str) -> str | None:
+    """An automatic handoff uses the current holder's sharing rights when nobody initiated the move."""
+    actor = task_effects.cause(by)
+    return row.get("owner_id") if actor == SYSTEM else actor
+
+
+def _stage_assignment(target: Row, owner: str | None, fields: Row) -> bool:
+    """A bot named by the pipeline reads while it holds a stage. A task assignment can follow it to later stages."""
+    return is_bot(owner) and (target.get("owner") == "assignee" or fields.get("assignee_id") == owner)
+
+
+def _add_assignment_reader(
+    conn: "sqlite3.Connection", row: Row, by: str | None, bot: str | None, mover: bool | None = None
+) -> bool:
+    if may_add_assignment_reader(conn, by, row, bot, mover):
+        _h().set_task_readers(conn, by, row["id"], add=[bot], mover=mover)
+        return True
+    return False
+
+
 def shut_out(
-    conn: "sqlite3.Connection", row: Row, target: Row, owner: str | None = None, *, new: bool = False
+    conn: "sqlite3.Connection",
+    row: Row,
+    target: Row,
+    owner: str | None = None,
+    *,
+    new: bool = False,
+    by: str | None = SYSTEM,
 ) -> Row | None:
-    """Why private task `row` may not go into work stage `target`, as a plain `{"who", "cause", "fix"}`, or None when
-    it may. The engine never adds a reader, an owner or a party to a private task (docs/dev/pipelines-v3.md, "Private
-    tasks. Same engine. Who can see them doesn't change."), so the task stops before a stage whose owner, or someone the
-    stage asks, cannot read it, and waits until a person who can see it shares it. A bot the pipeline names for the
-    stage (`names`) is the exception: it reads the task while it holds the stage, and only then (`stage_read`).
-    `owner` is who would own it there (`owner_for`). A task the new owner keeps private by default is judged as it will
-    be: private. `new`: the task is being made (`enter`), so whoever makes it is told to add the reader as they do."""
+    """Why private task `row` may not go into work stage `target`, or None when everyone there can read it.
+    A bot the pipeline names for the stage reads while it holds it. An assignee bot can be added as a reader
+    when the assigner can share the task. This check also runs in previews, so the move saves that reader
+    when it writes the new owner. Creating or restoring a task checks its readers as they are."""
     H = _h()
     if target["kind"] != "work":
         return None
@@ -525,7 +549,18 @@ def shut_out(
     full: Row = H.task_untagged(conn, row["id"]) or row  # who may read it: no tag says
     after: Row = {**full, "owner_id": owner, "private": 1}
     blocked: list[tuple[str, str]] = []
-    if private and new_owner and not names(target, new_owner) and not H.task_private_readable(conn, new_owner, full):
+    if (
+        private
+        and new_owner
+        and not names(target, new_owner)
+        and not H.task_private_readable(conn, new_owner, full)
+        and not (
+            by is not None
+            and not new
+            and target.get("owner") == "assignee"
+            and may_add_assignment_reader(conn, _assigner(full, by), full, new_owner)
+        )
+    ):
         blocked.append((new_owner, "owns"))
     for requirement in R.on_stage(conn, target["id"]):
         who = R.person_of(conn, requirement, "") if requirement["kind"] == "ok" else None
@@ -706,7 +741,7 @@ def _undoes_done(
         no("Its Done was also your OK. Take the OK back instead.")
     before: Row = done.get("before") or {}
     holder = before.get("owner")
-    if holder and shut_out(conn, row, target, str(holder)):
+    if holder and shut_out(conn, row, target, str(holder), by=None):
         no("Who held it can't read it now. Reopen it with a reason.")
     return left, done
 
@@ -1548,7 +1583,9 @@ def move(
         restored = _undoes_close(conn, row, target, by)
     # Who held it, and its snooze, before the Done its Undo takes back: they come back with the visit.
     before: Row = done_was.get("before") or {}
-    held = shut_out(conn, row, target, str(before["owner"]) if before.get("owner") else None)
+    held = shut_out(
+        conn, row, target, str(before["owner"]) if before.get("owner") else None, by=None if restored else by
+    )
     if held:
         _refuse(
             conn,
@@ -1686,6 +1723,8 @@ def move(
         owner = picked[0].bot
         if picked[1].owns_task:
             extra["assignee_id"] = owner  # the pick becomes the task's owner, for life
+    if not restored and _stage_assignment(target, owner, extra):
+        _add_assignment_reader(conn, row, _assigner(row, by), owner)
     _write(
         conn,
         task_id,
@@ -1908,7 +1947,7 @@ def refile(
             )
         private_pipelines.admit(conn, task_id, pipe)  # undone with the move if the move is refused
         row = task(conn, task_id) or row
-    held = shut_out(conn, row, target)
+    held = shut_out(conn, row, target, by=by)
     if held:
         _refuse(
             conn,
@@ -1946,6 +1985,8 @@ def refile(
     if row.get("prefix") is None:
         # The label keeps the letters of the pipeline the task was made in ('' when that one had none).
         extra["prefix"] = _part(row, "pipeline").get("prefix") or ""
+    if _stage_assignment(target, owner, extra):
+        _add_assignment_reader(conn, row, _assigner(row, by), owner)
     _write(
         conn,
         task_id,
@@ -2417,6 +2458,7 @@ def reassign(
     *,
     set_anyway: bool = False,
     assignee_from: str | None = None,
+    mover: bool | None = None,
 ) -> Row:
     """Change who owns the task for this visit. Same writer, so it is logged and raises the version. It resets the
     tries, drops the old owner's queued wakes for the task (a bot that still has a turn, named on an OK, keeps its
@@ -2446,6 +2488,11 @@ def reassign(
         fields["assignee_id"] = owner
     elif assignee_from and row.get("assignee_id") == assignee_from:
         fields["assignee_id"] = owner
+    if owner and is_bot(owner) and H.task_private(conn, row):
+        H.refuse_shared_assistant(conn, by, owner, task=task_id)
+        shared = _add_assignment_reader(conn, row, by, owner, mover)
+        if not shared and (held := not_shared(conn, row, owner)):
+            _refuse(conn, by, "task_not_shared", told(conn, by, row, held), task_id)
     _write(conn, task_id, **fields)
     if pick:
         # Whoever has it now holds this stage: a task back here goes to them, and it no longer waits for a pick.
@@ -2485,6 +2532,7 @@ def hand_assignee(conn: "sqlite3.Connection", task_id: str, was: str, to: str, b
     row = task(conn, task_id)
     if not row or row["status"] != "open" or row.get("assignee_id") != was:
         return None
+    _add_assignment_reader(conn, row, by, to)
     _write(conn, task_id, assignee_id=to, version=int(row.get("version") or 0) + 1, updated_at=_h().now())
     _event(conn, task_id, by, "assignee_id", was, to, why)
     return _task(conn, task_id)
@@ -2743,7 +2791,7 @@ def _restore_stage(conn: "sqlite3.Connection", by: str, row: Row, work: Sequence
     for stage in (saved, first):
         if not stage or (stage is saved and stage is not first and not has_room(conn, stage)):
             continue
-        out = shut_out(conn, row, stage, owner_for(stage, row.get("assignee_id")))
+        out = shut_out(conn, row, stage, owner_for(stage, row.get("assignee_id")), by=None)
         if not out:
             return stage
         held = held or out

@@ -465,7 +465,7 @@ def task_reassign(
         H._learner(conn, actor)
         H._learning(conn, actor, target)
     return E.reassign(
-        conn, task_id, target, actor, why, seen_version, set_anyway=set_anyway, assignee_from=assignee_from
+        conn, task_id, target, actor, why, seen_version, set_anyway=set_anyway, assignee_from=assignee_from, mover=mover
     )
 
 

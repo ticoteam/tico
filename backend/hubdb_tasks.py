@@ -2327,10 +2327,15 @@ def task_update(
     if seen_version is not None and int(seen_version) != int(row.get("version") or 0):
         H.refuse(conn, actor, "task_changed", "The task changed since you looked. Read it again.", task=task_id)
     if private is not None and bool(private) != H.task_private(conn, row):
-        if not H.task_participant(conn, actor, row):
+        if private and not H.task_participant(conn, actor, row):
             H.refuse(conn, actor, "private", "Only the requester, assignee or their managers can change task privacy")
-        if not private and (actor != row["requester_id"] or not H.is_human(actor) or H.VIA.get()):
-            H.refuse(conn, actor, "private", "Only the human requester can publish a private task")
+        requester = row["requester_id"]
+        if not private and not (
+            H.is_human(actor)
+            and not H.VIA.get()
+            and (actor == requester or H.is_bot(requester) and H.can_move(conn, actor))
+        ):
+            H.refuse(conn, actor, "private", "Only the requester or an Owner or Admin on a bot's task can publish it")
         # A private parent does not keep it private: privacy does not spread (new_task_private).
         from . import private_pipelines
 
