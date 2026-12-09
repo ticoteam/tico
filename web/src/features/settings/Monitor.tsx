@@ -269,10 +269,12 @@ export function Monitor({ search }: { search: MonitorSearch }) {
   const firstActivity = activityPages[0]?.data;
   const lastActivity = activityPages.at(-1);
   const items = activityPages.flatMap((p) => p.data?.items ?? []);
-  const counts = firstActivity?.counts ?? peopleQ.data?.counts ?? refusalsQ.data?.counts;
+  const activeCounts =
+    tab === 'people' ? peopleQ.data?.counts : tab === 'refusals' ? refusalsQ.data?.counts : firstActivity?.counts;
+  const counts = activeCounts ?? firstActivity?.counts ?? peopleQ.data?.counts ?? refusalsQ.data?.counts;
   const botOptions = firstActivity?.bots ?? [];
   const nextCursor = lastActivity?.data?.next ?? null;
-  const selectedId = (open && items.some((i) => i.id === open) ? open : open) || items[0]?.id;
+  const selectedId = open || items[0]?.id;
   const selectedPersonName = person ? items.find((i) => i.person_id === person)?.person_name ?? person.replace(/^human:/, '') : '';
 
   const capMark = counts?.capped ? '+' : '';
@@ -344,7 +346,7 @@ export function Monitor({ search }: { search: MonitorSearch }) {
                 className={`mon-pill${filter === 'refusals' ? ' is-active' : ''}`}
                 onClick={() => setSearch({ filter: 'refusals', open: undefined })}
               >
-                Refusals{counts ? ` (${counts.refusals})` : ''}
+                Refusals
               </button>
             </div>
 

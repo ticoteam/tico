@@ -242,3 +242,75 @@ def test_monitor_enforces_per_reader_privacy_views(api):
     assert ben_refs.status_code == 200
     assert ben_refs.json()["counts"]["refusals_partial"] is True
     assert not any(r["rule"] == "owner_only_rule" for r in ben_refs.json()["refusals"])
+
+
+def test_monitor_gates_raw_tool_output_and_keeps_user_retry_in_detail(api):
+    """Non-owner Admin gets tool_error metadata without raw command/output_tail; User Retry persists on detail."""
+    store = api.app.state.store
+    now = H.now()
+    with store.transaction() as c:
+        th = T.create(c, "human:ana", title="Shared ops check", audience="company")["id"]
+        m_tool = T.post(c, "human:ana", th, "@ops check the failing integration")["id"]
+        att_tool = H.new_id()
+        c.execute(
+            "INSERT INTO attempts(id, bot_id, state, created_at, started_at, finished_at, model, exit, writes, did_nothing, message_id) "
+            "VALUES(?, 'ops', 'completed', ?, ?, ?, 'claude-sonnet-5.5', 'completed', 0, 0, ?)",
+            (att_tool, H.shift(now, seconds=-40), H.shift(now, seconds=-40), H.shift(now, seconds=-35), m_tool),
+        )
+        c.execute(
+            "INSERT INTO attempt_diagnostics(attempt_id, failed_tools, failed_tools_at) VALUES(?, ?, ?)",
+            (
+                att_tool,
+                json.dumps(
+                    [
+                        {
+                            "item_id": "t1",
+                            "tool": "shell",
+                            "command": "cat /private/export.csv",
+                            "exit_code": 2,
+                            "output_tail": "RAW-DIAGNOSTIC-ONLY-FOR-OWNER",
+                        }
+                    ]
+                ),
+                H.shift(now, seconds=-35),
+            ),
+        )
+        m_first = H.new_id()
+        m_retry = H.new_id()
+        att_retry = H.new_id()
+        c.execute(
+            "INSERT INTO messages(id, conversation_id, sender_id, recipient_id, kind, body, created_at, channel) "
+            "VALUES(?, ?, 'human:ana', 'bot:ops', 'say', 'Update the deck', ?, 'web')",
+            (m_first, th, H.shift(now, seconds=-25)),
+        )
+        c.execute(
+            "INSERT INTO messages(id, conversation_id, sender_id, recipient_id, kind, body, created_at, channel) "
+            "VALUES(?, ?, 'human:ana', 'bot:ops', 'say', 'No, I meant update the existing deck', ?, 'web')",
+            (m_retry, th, H.shift(now, seconds=-10)),
+        )
+        c.execute(
+            "INSERT INTO attempts(id, bot_id, state, created_at, started_at, finished_at, model, exit, writes, did_nothing, message_id) "
+            "VALUES(?, 'ops', 'completed', ?, ?, ?, 'claude-sonnet-5.5', 'completed', 1, 0, ?)",
+            (att_retry, H.shift(now, seconds=-10), H.shift(now, seconds=-10), H.shift(now, seconds=-8), m_retry),
+        )
+        c.execute(
+            "INSERT INTO messages(id, conversation_id, sender_id, recipient_id, kind, body, refs, created_at) "
+            "VALUES(?, ?, 'bot:ops', 'human:ana', 'say', 'Updated the existing deck.', ?, ?)",
+            (H.new_id(), th, json.dumps({"turn_id": att_retry}), H.shift(now, seconds=-8)),
+        )
+
+    owner_tool = get(api, f"debug/activity/{m_tool}:ops")
+    assert owner_tool["status"] == "tool_error"
+    assert "RAW-DIAGNOSTIC-ONLY-FOR-OWNER" in json.dumps(owner_tool)
+
+    admin_tool = api.get(f"/api/v2/debug/activity/{m_tool}:ops", headers=headers("ben-test"))
+    assert admin_tool.status_code == 200
+    body = admin_tool.json()
+    assert body["status"] == "tool_error"
+    assert "RAW-DIAGNOSTIC-ONLY-FOR-OWNER" not in json.dumps(body)
+    assert "/private/export.csv" not in json.dumps(body)
+    assert any(s["meta"] == "exit 2" for s in body["steps"])
+
+    retry_detail = get(api, f"debug/activity/{m_retry}:ops")
+    assert retry_detail["status"] == "user_retry"
+    assert any("Correction cue" in s["text"] for s in retry_detail["steps"])

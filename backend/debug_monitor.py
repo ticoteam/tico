@@ -20,7 +20,7 @@ from fastapi import Request
 
 from . import api_routing
 from . import hubdb as _hubdb
-from . import queue_refusals, run_diagnostics, sql
+from . import org_rule_check, queue_refusals, run_diagnostics, sql, threads
 from .api_answers.monitor import (
     MonitorActivityDetail,
     MonitorActivityItem,
@@ -250,6 +250,29 @@ def _open_reader_sql(app: Any, store: Any, auth: Any, c: Any, who: Any) -> tuple
     return conn, deadline, seconds
 
 
+def _may_read_raw_tool(c: Any, who: Any, attempt: dict[str, Any], conv_id: str) -> bool:
+    """Match stream_capture.export raw-tool visibility: owner only, never hides_run or audience='entity'."""
+    if who.role != "owner":
+        return False
+    if org_rule_check.hides_run(c, attempt):
+        return False
+    if conv_id:
+        root = threads.root_of(c, conv_id)
+        if root and threads.audience_of(root) == "entity":
+            return False
+    aid = str(attempt.get("id") or "")
+    if (
+        aid
+        and c.execute(
+            "SELECT 1 FROM attempt_conversations ac JOIN conversations t ON t.id=ac.conversation_id "
+            "JOIN conversations r ON r.id=coalesce(t.root_id,t.id) WHERE ac.attempt_id=? AND r.audience='entity' LIMIT 1",
+            (aid,),
+        ).fetchone()
+    ):
+        return False
+    return True
+
+
 def _load_snapshot(
     app: Any,
     store: Any,
@@ -286,6 +309,31 @@ def _load_snapshot(
         capped = len(messages) > SCAN_CAP
         messages = messages[:SCAN_CAP]
 
+        if message_id is not None and not messages:
+            return {
+                "messages": [],
+                "capped": False,
+                "refusals_partial": who.role != "owner",
+                "humans": {},
+                "bots": {},
+                "convs": {},
+                "deliveries": [],
+                "jobs": [],
+                "attempt_inputs": [],
+                "attempts": {},
+                "replies_by_run": {},
+                "replies_by_parent": {},
+                "refusals": [],
+                "queue_events": [],
+                "feedbacks_by_subject": {},
+                "feedbacks_by_attempt": {},
+                "diags_by_attempt": {},
+                "raw_tool_allowed": set(),
+                "runners": {},
+                "live_qref": {},
+                "prior_retry_msgs": set(),
+            }
+
         humans = {
             "human:" + str(r["id"]): str(r["name"] or r["email"] or r["id"])
             for r in conn.execute("SELECT id, name, email FROM humans")
@@ -294,7 +342,6 @@ def _load_snapshot(
             str(r["id"]): str(r["display_name"] or r["slug"] or r["id"])
             for r in conn.execute("SELECT id, slug, display_name FROM bots")
         }
-        bot_slugs = {str(r["id"]): str(r["slug"] or r["id"]) for r in conn.execute("SELECT id, slug FROM bots")}
 
         msg_ids = [str(m["id"]) for m in messages]
         conv_ids = [str(m["conversation_id"]) for m in messages if m.get("conversation_id")]
@@ -337,7 +384,7 @@ def _load_snapshot(
         for row in _in_query(
             conn,
             "SELECT id, job_id, bot_id, runner_id, state, created_at, started_at, finished_at, "
-            "final_text, model, handed_model, exit, writes, outcome, did_nothing, message_id, task_id "
+            "result, final_text, model, handed_model, exit, writes, outcome, did_nothing, message_id, task_id "
             "FROM attempts WHERE id IN ({marks})",
             candidate_attempt_ids,
         ):
@@ -345,7 +392,7 @@ def _load_snapshot(
         for row in _in_query(
             conn,
             "SELECT id, job_id, bot_id, runner_id, state, created_at, started_at, finished_at, "
-            "final_text, model, handed_model, exit, writes, outcome, did_nothing, message_id, task_id "
+            "result, final_text, model, handed_model, exit, writes, outcome, did_nothing, message_id, task_id "
             "FROM attempts WHERE job_id IN ({marks})",
             candidate_job_ids,
         ):
@@ -353,7 +400,7 @@ def _load_snapshot(
         for row in _in_query(
             conn,
             "SELECT id, job_id, bot_id, runner_id, state, created_at, started_at, finished_at, "
-            "final_text, model, handed_model, exit, writes, outcome, did_nothing, message_id, task_id "
+            "result, final_text, model, handed_model, exit, writes, outcome, did_nothing, message_id, task_id "
             "FROM attempts WHERE message_id IN ({marks})",
             msg_ids,
         ):
@@ -399,26 +446,82 @@ def _load_snapshot(
                 replies_by_parent.setdefault((parent_id, str(row.get("sender_id") or "")), row)
 
         # Refusals and historical queue-refusal events read through sql.connect per-reader views.
-        refusal_since = min((str(m["created_at"]) for m in messages), default=since) if message_id else since
-        refusals_rows = [
-            dict(r)
-            for r in conn.execute(
-                "SELECT id, created_at, actor, rule, detail, severity FROM refusals "
-                "WHERE created_at>=? ORDER BY created_at DESC LIMIT ?",
-                (refusal_since, SCAN_CAP + 1),
+        prior_retry_msgs: set[str] = set()
+        if message_id is not None:
+            m0 = messages[0]
+            m0_conv = str(m0.get("conversation_id") or "")
+            m0_sender = str(m0.get("sender_id") or "")
+            m0_at = str(m0.get("created_at") or "")
+            if m0_conv and m0_sender and m0_at and RETRY_CUE.search(str(m0.get("body") or "")):
+                win_start = str(H.shift(m0_at, seconds=-RETRY_WINDOW_S))
+                prior = conn.execute(
+                    "SELECT 1 FROM messages WHERE conversation_id=? AND sender_id=? AND id<>? "
+                    "AND deleted_at IS NULL AND created_at>=? AND created_at<? LIMIT 1",
+                    (m0_conv, m0_sender, str(m0["id"]), win_start, m0_at),
+                ).fetchone()
+                if prior:
+                    prior_retry_msgs.add(str(m0["id"]))
+
+            starts = [
+                str(a.get("started_at") or a.get("created_at") or "")
+                for a in attempts_by_id.values()
+                if a.get("started_at") or a.get("created_at")
+            ]
+            ends = [str(a.get("finished_at") or H.now()) for a in attempts_by_id.values()]
+            if starts:
+                refusals_rows = [
+                    dict(r)
+                    for r in conn.execute(
+                        "SELECT id, created_at, actor, rule, detail, severity FROM refusals "
+                        "WHERE created_at>=? AND created_at<=? ORDER BY created_at ASC LIMIT ?",
+                        (min(starts), max(ends), SCAN_CAP + 1),
+                    )
+                ]
+            else:
+                refusals_rows = []
+            if len(refusals_rows) > SCAN_CAP:
+                capped = True
+            refusals = refusals_rows[:SCAN_CAP]
+
+            q_targets = list(
+                dict.fromkeys(
+                    [str(j["id"]) for j in jobs]
+                    + [str(j["message_id"]) for j in jobs]
+                    + msg_ids
+                    + [str(d["carrier_id"]) for d in deliveries if d.get("carrier_id")]
+                )
             )
-        ]
-        if len(refusals_rows) > SCAN_CAP:
-            capped = True
-        refusals = refusals_rows[:SCAN_CAP]
-        queue_events = [
-            dict(r)
-            for r in conn.execute(
-                "SELECT id, created_at, actor, target, detail FROM events "
-                "WHERE action=? AND created_at>=? ORDER BY created_at DESC LIMIT ?",
-                (queue_refusals.EVENT, refusal_since, SCAN_CAP),
-            )
-        ]
+            queue_events: list[dict[str, Any]] = []
+            if q_targets:
+                marks = ",".join("?" * len(q_targets))
+                queue_events = [
+                    dict(r)
+                    for r in conn.execute(
+                        f"SELECT id, created_at, actor, target, detail FROM events "
+                        f"WHERE action=? AND target IN ({marks}) ORDER BY created_at DESC LIMIT ?",
+                        (queue_refusals.EVENT, *q_targets, SCAN_CAP),
+                    )
+                ]
+        else:
+            refusals_rows = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT id, created_at, actor, rule, detail, severity FROM refusals "
+                    "WHERE created_at>=? ORDER BY created_at DESC LIMIT ?",
+                    (since, SCAN_CAP + 1),
+                )
+            ]
+            if len(refusals_rows) > SCAN_CAP:
+                capped = True
+            refusals = refusals_rows[:SCAN_CAP]
+            queue_events = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT id, created_at, actor, target, detail FROM events "
+                    "WHERE action=? AND created_at>=? ORDER BY created_at DESC LIMIT ?",
+                    (queue_refusals.EVENT, since, SCAN_CAP),
+                )
+            ]
     except sqlite3.Error as exc:
         conn._tainted = True
         if time.monotonic() > deadline or "interrupted" in str(exc):
@@ -455,6 +558,14 @@ def _load_snapshot(
     ):
         diags_by_attempt[str(row["attempt_id"])] = row
 
+    msg_conv_by_id = {str(m["id"]): str(m.get("conversation_id") or "") for m in messages}
+    raw_tool_allowed: set[str] = set()
+    for aid_k, att_row in attempts_by_id.items():
+        if aid_k in diags_by_attempt and diags_by_attempt[aid_k].get("failed_tools"):
+            conv_for_att = msg_conv_by_id.get(str(att_row.get("message_id") or ""), "")
+            if _may_read_raw_tool(c, who, att_row, conv_for_att):
+                raw_tool_allowed.add(aid_k)
+
     runner_ids = list(dict.fromkeys(str(a["runner_id"]) for a in attempts_by_id.values() if a.get("runner_id")))
     runners = {
         str(r["id"]): str(r["label"] or r["id"])
@@ -474,7 +585,6 @@ def _load_snapshot(
         "refusals_partial": who.role != "owner",
         "humans": humans,
         "bots": bots,
-        "bot_slugs": bot_slugs,
         "convs": convs,
         "deliveries": deliveries,
         "jobs": jobs,
@@ -487,8 +597,10 @@ def _load_snapshot(
         "feedbacks_by_subject": feedbacks_by_subject,
         "feedbacks_by_attempt": feedbacks_by_attempt,
         "diags_by_attempt": diags_by_attempt,
+        "raw_tool_allowed": raw_tool_allowed,
         "runners": runners,
         "live_qref": live_qref,
+        "prior_retry_msgs": prior_retry_msgs,
     }
 
 
@@ -505,8 +617,10 @@ def _build_records(snap: dict[str, Any]) -> list[dict[str, Any]]:
     fb_subj: dict[str, list[dict[str, Any]]] = snap["feedbacks_by_subject"]
     fb_att: dict[str, list[dict[str, Any]]] = snap["feedbacks_by_attempt"]
     diags: dict[str, dict[str, Any]] = snap["diags_by_attempt"]
+    raw_tool_allowed: set[str] = snap["raw_tool_allowed"]
     runners: dict[str, str] = snap["runners"]
     live_qref: dict[str, dict[str, Any]] = snap["live_qref"]
+    prior_retry_msgs: set[str] = snap["prior_retry_msgs"]
 
     deliveries_by_msg: dict[str, list[dict[str, Any]]] = {}
     for d in snap["deliveries"]:
@@ -587,9 +701,9 @@ def _build_records(snap: dict[str, Any]) -> list[dict[str, Any]]:
             continue
 
         # Detect implicit user correction cue within RETRY_WINDOW_S of a prior message by same human in same thread.
-        is_retry_cue = False
+        is_retry_cue = mid in prior_retry_msgs
         m_dt = _parse_dt(m.get("created_at"))
-        if m_dt and RETRY_CUE.search(body):
+        if not is_retry_cue and m_dt and RETRY_CUE.search(body):
             peers = prior_human_ts.get((str(m.get("conversation_id") or ""), sender), [])
             for p_dt, p_id in peers:
                 if p_id != mid and 0 < (m_dt - p_dt).total_seconds() <= RETRY_WINDOW_S:
@@ -717,7 +831,12 @@ def _build_records(snap: dict[str, Any]) -> list[dict[str, Any]]:
                 issue_title = f"Tool error in {t_name}" + (
                     f" ({len(failed_tools)} failed)" if len(failed_tools) > 1 else ""
                 )
-                err_txt = run_diagnostics.scrub(str(first_tool.get("output_tail") or first_tool.get("command") or ""))
+                allow_raw = bool(aid and aid in raw_tool_allowed)
+                err_txt = (
+                    run_diagnostics.scrub(str(first_tool.get("output_tail") or first_tool.get("command") or ""))
+                    if allow_raw
+                    else ""
+                )
                 issue_body = _clip(err_txt, ERROR_CLIP) or f"{bot_name} hit a failed tool call during this run."
             elif (
                 att_state in FAILED_STATES
@@ -756,8 +875,10 @@ def _build_records(snap: dict[str, Any]) -> list[dict[str, Any]]:
                 status = "user_retry"
                 rule = "signal:thumbs_down" if thumbs_down else "signal:user_retry"
                 if thumbs_down:
+                    rater_id = str(thumbs_down[0].get("person_id") or "")
+                    rater_name = humans.get(rater_id, rater_id.removeprefix("human:") or person_name)
                     reason = str(thumbs_down[0].get("reason") or "").strip()
-                    issue_title = "Thumbs down from " + person_name
+                    issue_title = "Thumbs down from " + rater_name
                     issue_body = reason or "Person rated this response negatively."
                 else:
                     issue_title = "User correction within 2 minutes"
@@ -832,10 +953,15 @@ def _build_records(snap: dict[str, Any]) -> list[dict[str, Any]]:
                     }
                 )
 
+            allow_raw_tools = bool(aid and aid in raw_tool_allowed)
             for ft in failed_tools[:5]:
                 t_name = str(ft.get("tool") or ft.get("name") or "tool")
-                t_cmd = _clip(run_diagnostics.scrub(str(ft.get("command") or "")), 100)
-                t_tail = _clip(run_diagnostics.scrub(str(ft.get("output_tail") or "")), ERROR_CLIP)
+                t_cmd = _clip(run_diagnostics.scrub(str(ft.get("command") or "")), 100) if allow_raw_tools else ""
+                t_tail = (
+                    _clip(run_diagnostics.scrub(str(ft.get("output_tail") or "")), ERROR_CLIP)
+                    if allow_raw_tools
+                    else ""
+                )
                 exit_code = ft.get("exit_code")
                 meta = f"exit {exit_code}" if exit_code is not None else "error"
                 step_t: MonitorTraceStep = {
@@ -869,17 +995,21 @@ def _build_records(snap: dict[str, Any]) -> list[dict[str, Any]]:
                 )
 
             if thumbs_down:
+                rater_id = str(thumbs_down[0].get("person_id") or "")
+                rater_name = humans.get(rater_id, rater_id.removeprefix("human:") or person_name)
                 reason = _clip(str(thumbs_down[0].get("reason") or ""), ERROR_CLIP)
                 step_fb: MonitorTraceStep = {
                     "state": "bad",
-                    "text": f"{person_name} rated thumbs down",
+                    "text": f"{rater_name} rated thumbs down",
                     "meta": "feedback",
                 }
                 if reason:
                     step_fb["error"] = reason
                 steps.append(step_fb)
             elif thumbs_up:
-                steps.append({"state": "ok", "text": f"{person_name} rated thumbs up", "meta": "feedback"})
+                rater_id = str(thumbs_up[0].get("person_id") or "")
+                rater_name = humans.get(rater_id, rater_id.removeprefix("human:") or person_name)
+                steps.append({"state": "ok", "text": f"{rater_name} rated thumbs up", "meta": "feedback"})
             elif is_retry_cue:
                 steps.append(
                     {"state": "warn", "text": "Correction cue detected shortly after prior turn", "meta": "retry"}
