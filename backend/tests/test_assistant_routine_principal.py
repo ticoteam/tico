@@ -451,6 +451,7 @@ def test_a_routine_turn_reads_only_the_routine_that_started_it_and_never_writes_
     assert get(api, "automations/" + auto["id"], token)["id"] == auto["id"]
     # Another of Ana's routines is not its to read: there it is the shared Assistant, which may not.
     assert api.get("/api/v2/automations/" + other["id"], headers=headers(token)).status_code in (403, 404)
+    assert other["id"] not in {item["id"] for item in get(api, "automations", token)["automations"]}
     with api.app.state.store.read() as c:
         before = c.execute("SELECT version, flow, deleted_at FROM automations WHERE id=?", (auto["id"],)).fetchone()
     for method, path, body in (

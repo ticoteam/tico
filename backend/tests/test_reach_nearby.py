@@ -642,7 +642,7 @@ def test_a_task_for_the_person_goes_through_the_manager_who_passes_it_on_and_the
         r = api.post(f"/api/v2/tasks/{tid}/{verb}", json={**body, "version": version}, headers=headers(token))
         assert r.status_code == 200, r.text
 
-    until = H.shift(H.now(), days=7)  # a bot snoozes 30 days at most
+    until = H.shift(H.now(), days=7)
     post_task(bet["id"], "snooze", "pd-test", until=until, why="Waiting for the sitemap to be applied")
     post_task(filed["id"], "owner", "cpo-test", owner="human:ben", why="Only a person can change the site")
     with api.app.state.store.read() as c:

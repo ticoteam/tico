@@ -374,12 +374,12 @@ def test_facts_only_support_sla_sweeps_cover_human_tasks_batch_once_and_suppress
 
 
 # ----------------------------------------------------------------------------- the engine without its ladder
-def test_a_bots_snooze_with_no_end_is_a_week_and_one_past_thirty_days_is_refused(store):
+def test_a_bots_snooze_with_no_end_is_a_week_and_one_past_ninety_days_is_refused(store):
     with store.transaction() as c:
         task_id = X.new_task(c, ANA, "Chase the vendor", assignee=BUILDER)["id"]
-        with pytest.raises(H.Refused, match="30 days at most"):
+        with pytest.raises(H.Refused, match="90 days at most"):
             E.snooze(
-                c, task_id, BUILDER, "Away", until=H.shift(H.now(), days=31), seen_version=E.task(c, task_id)["version"]
+                c, task_id, BUILDER, "Away", until=H.shift(H.now(), days=91), seen_version=E.task(c, task_id)["version"]
             )
         E.snooze(c, task_id, BUILDER, "The vendor is away", seen_version=E.task(c, task_id)["version"])
         assert E.task(c, task_id)["snooze"]["until_at"] == H.shift(H.now(), days=E.BOT_SNOOZE_DEFAULT_DAYS)
