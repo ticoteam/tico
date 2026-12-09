@@ -10,7 +10,7 @@ vision they reply with, strategy.save_asked_vision). One per proposal, kind and 
 files what is new and closes what is resolved: a proposal decided, or the thing now someone else's. A task the person
 closed while the cause stands is left alone, and asked again only once the cause has cleared and come back. An
 out-of-date measure or a proposed Why line is shown on the Goals page and never filed: an ask of a kind nothing files
-any more closes (`RETIRED`).
+any more closes (`RETIRED`). A bot marking its proposal task done leaves the proposal waiting on the same person.
 
 A company goal or KPI is the environment owner's to act on; a proposal about a bot's goal or KPI goes to the nearest
 person above the bot on the org chart, as only a person decides one."""
@@ -382,6 +382,26 @@ def _resolved(conn, kind, ref):
 LIVE = ("open", "done")  # a task that is still asking, or was marked done: not closed
 
 
+def _done_by_bot(conn, task_id, done_at):
+    """Who marked it done is on the visit it left. The engine can also move it after an owner answers Done."""
+    visit = conn.execute(
+        "SELECT id, by_id FROM visits WHERE task_id=? AND left_at=? ORDER BY rowid DESC LIMIT 1",
+        (task_id, done_at),
+    ).fetchone()
+    if not visit:
+        return False
+    by = visit["by_id"]
+    if by == H.TICO_ACTOR:
+        answer = conn.execute(
+            "SELECT a.by_id FROM answers a JOIN requirements r ON r.id=a.requirement_id "
+            "WHERE a.visit_id=? AND r.kind='owner_done' AND a.answer='done' AND a.undone_at IS NULL "
+            "ORDER BY a.rowid DESC LIMIT 1",
+            (visit["id"],),
+        ).fetchone()
+        by = answer["by_id"] if answer else by
+    return H.is_bot(by)
+
+
 def _free_title(conn, owner, title):
     """task_create refuses a second live task with the same requester, owner and title; two different proposals
     can word the same, so the second one is numbered instead of refused."""
@@ -454,8 +474,13 @@ def sync(conn, owner_id, at=None, reads=None):
                 conn.execute("DELETE FROM goal_asks WHERE kind=? AND ref=? AND owner=?", key)
                 del have[key]
             continue
-        # Marked done while its cause stands: accepted and asked again, so it does not sit done and hidden.
-        again = key in want and task and task["status"] == "done"
+        # A person's Done re-asks while the cause stands. A bot's Done leaves the same proposal for the person.
+        again = (
+            key in want
+            and task
+            and task["status"] == "done"
+            and (key[0] != "proposal" or not _done_by_bot(conn, task["id"], task["done_at"]))
+        )
         if key in want and not again:
             if key[0] == "proposal" and task and task["status"] in LIVE and want[key]["proposal"]["kind"] in GOAL_KINDS:
                 _reword(conn, task, want[key])
@@ -524,7 +549,17 @@ def for_person(conn, actor, items):
     for item in items:
         task_id = rows.get((item["kind"], item["ref"]))
         task = H.task(conn, task_id) if task_id else None
-        if task_id and not (task and task["status"] == "open"):
+        if task_id and not (
+            task
+            and (
+                task["status"] == "open"
+                or (
+                    item["kind"] == "proposal"
+                    and task["status"] == "done"
+                    and _done_by_bot(conn, task_id, task["done_at"])
+                )
+            )
+        ):
             continue
         view = {k: v for k, v in item.items() if k not in ("owner", "measure_name", "private")}
         if task:
@@ -541,13 +576,15 @@ FOR_YOU = ("proposal",)
 
 def asked_of(conn, person, owner_id=None, reads=None):
     """[{kind, ref, task_id, title, created_at}] of the decisions filed for `person` (goal_asks) that still wait on
-    them: the task that asks it open and the proposal still pending. Only `person`'s own: a decision asked of a teammate is theirs.
+    them: the proposal is pending and its task is open or a bot marked it done. Only `person`'s own decisions.
     `owner_id` and `reads` are unused (kept for callers that pass them)."""
     if not H.is_human(person):
         return []
     rows = conn.execute(
-        "SELECT g.kind, g.ref, g.task_id, g.created_at, t.title FROM goal_asks g JOIN tasks t ON t.id = g.task_id "
-        f"WHERE g.owner=? AND g.kind IN ({','.join('?' * len(FOR_YOU))}) AND t.status='open' ORDER BY g.created_at",
+        "SELECT g.kind, g.ref, g.task_id, g.created_at, t.title, t.status, t.done_at "
+        "FROM goal_asks g JOIN tasks t ON t.id = g.task_id "
+        f"WHERE g.owner=? AND g.kind IN ({','.join('?' * len(FOR_YOU))}) AND t.status IN ('open','done') "
+        "ORDER BY g.created_at",
         (person, *FOR_YOU),
     ).fetchall()
     if not rows:
@@ -560,7 +597,11 @@ def asked_of(conn, person, owner_id=None, reads=None):
             "SELECT id FROM goal_proposals WHERE status='pending' AND id IN (%s)" % ",".join("?" * len(part)), part
         )
     }
-    return [{k: r[k] for k in ("kind", "ref", "task_id", "title", "created_at")} for r in rows if r["ref"] in pending]
+    return [
+        {k: r[k] for k in ("kind", "ref", "task_id", "title", "created_at")}
+        for r in rows
+        if r["ref"] in pending and (r["status"] == "open" or _done_by_bot(conn, r["task_id"], r["done_at"]))
+    ]
 
 
 def decided(conn, proposal):
