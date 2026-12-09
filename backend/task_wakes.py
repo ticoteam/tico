@@ -755,8 +755,8 @@ def live_bots(conn: "sqlite3.Connection", now: str | None = None) -> LiveBots:
     live = LiveBots()
     live.tasks = {}
     for bot, task_id in conn.execute(
-        "SELECT j.bot_id, a.task_id FROM attempts a JOIN jobs j ON j.attempt_id = a.id "
-        "WHERE a.state IN ('leased','running') AND a.lease_until > ?",
+        "SELECT j.bot_id, a.task_id FROM attempts a JOIN jobs j ON j.id=a.job_id AND j.attempt_id=a.id "
+        "WHERE a.state IN ('leased','running') AND j.state=a.state AND a.lease_until > ?",
         (now or H.now(),),
     ).fetchall():
         live.add(str(bot))
@@ -792,8 +792,11 @@ def live_run(
             "UNION SELECT r.message_id FROM attempts t JOIN jobs r ON r.id = t.job_id WHERE t.task_id = ? "
             "AND t.state IN ('leased', 'running')) w "
             "CROSS JOIN jobs j ON j.message_id = w.id JOIN attempts a ON a.id = j.attempt_id "
+            "JOIN jobs owner ON owner.id=a.job_id AND owner.attempt_id=a.id AND owner.state=a.state "
             "JOIN messages m ON m.id = w.id "
-            f"WHERE j.bot_id=? AND a.state IN ('leased', 'running') AND a.lease_until > ? AND {_ON_TASK_ROW} LIMIT 1",
+            "WHERE j.bot_id=? AND a.state IN ('leased', 'running') AND a.lease_until > ? "
+            "AND (j.id=owner.id OR j.state='input') "
+            f"AND {_ON_TASK_ROW} LIMIT 1",
             (
                 *_range(task["id"]),
                 on_task[-1] if on_task[-2] else "",  # the conversation's messages, only when it is this task's alone

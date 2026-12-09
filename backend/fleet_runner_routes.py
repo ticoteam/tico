@@ -474,9 +474,14 @@ def health_checks(request, deps, who):
         for check in checks:
             if check["status"] not in ("warn", "bad", "unknown") and not check.get("items"):
                 continue
-            items = check.get("items") or [
-                {"bot": "", "name": check["label"], "text": check["summary"], "fixes": check["fixes"]}
-            ]
+            items: list[dict[str, Any]] = list(check.get("items") or ())
+            counts = check.get("counts") or {}
+            # The detailed task rows are permission-filtered and capped; preserve the aggregate warning.
+            if not items or (
+                check["id"] == "never_stuck"
+                and sum(counts.get(key, 0) for key in ("broken", "no_one", "idle_bot")) > len(items)
+            ):
+                items.append({"bot": "", "name": check["label"], "text": check["summary"], "fixes": check["fixes"]})
             for item in items:
                 fixes = item.get("fixes") or []
                 result["issues"].append(

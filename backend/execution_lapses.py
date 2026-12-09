@@ -425,16 +425,17 @@ def settle_unstarted(
             "SELECT message_id FROM jobs WHERE id=? AND attempt_id=? AND state='leased'", (row["job_id"], row["id"])
         ).fetchone()
         if job:
-            msg = E.H.message(c, job["message_id"])
-            if E.H.is_human(msg["sender_id"]):
+            msg = E.H.message(c, job["message_id"], include_deleted=True)
+            source = E.reply_source(c, msg) if msg else None
+            if source and not source["deleted_at"] and E.H.is_human(source["sender_id"]):
                 E.H.say(
                     c,
                     "bot:" + row["bot_id"] if bot else E.H.TICO_ACTOR,
-                    msg["sender_id"],
+                    source["sender_id"],
                     reason,
                     kind="notice",
-                    conversation_id=msg["conversation_id"],
-                    in_reply_to=msg["id"],
+                    conversation_id=source["conversation_id"],
+                    in_reply_to=source["id"],
                     refs={"turn_id": row["id"]},
                 )
     requeued = c.execute(

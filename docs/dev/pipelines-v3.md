@@ -1987,13 +1987,17 @@ On a bot's page the words Blocked, Waiting on a human and Waiting on a bot go aw
 
 ### S15. Health
 
-**Health · Tasks:** five lines, each a big number then words:
+**Health · Tasks** shows the hourly reading:
 
 - "0" waiting on nothing
 - "3" on a retry
 - "1" with a manager
 - "1" at the ladder's end
 - "6" can't run
+- Tasks waiting on a bot that has no live run or queued work, including when its last wake already ran
+- Rule breaks and private tasks with no one to move them
+
+Health names the rules and tasks for readers who can open the affected tasks. Company-wide counts remain visible to admins.
 
 ### S16. What bots see
 

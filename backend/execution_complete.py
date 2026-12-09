@@ -218,6 +218,37 @@ def run_usage(self: "Execution", c: Any, row: Any, body: Any):
     return result
 
 
+def tell_start_failure(c: Any, source: Any, conv: Any, actor: str, reason: str, next_step: str, state: str) -> None:
+    """Tell the person who sent the message. A queued retry can fail again without adding another notice."""
+    from . import execution as E
+
+    if (
+        not conv
+        or conv.get("archived_at")
+        or not source
+        or source["deleted_at"]
+        or not E.H.is_human(source["sender_id"])
+    ):
+        return
+    if c.execute(
+        "SELECT 1 FROM messages WHERE in_reply_to=? AND kind='notice' AND sender_id=? "
+        "AND json_extract(refs,'$.start_failure.bot')=? AND json_extract(refs,'$.start_failure.state')=? LIMIT 1",
+        (source["id"], E.H.TICO_ACTOR, actor, state),
+    ).fetchone():
+        return
+    E.H._write_message(  # pyright: ignore[reportPrivateUsage] - system notices use the same thread write as replies
+        c,
+        E.H.TICO_ACTOR,
+        source["sender_id"],
+        f"{E.H.actor_name(c, actor)} couldn't answer your message. {reason} {next_step}",
+        conv,
+        "notice",
+        {"start_failure": {"bot": actor, "state": state}},
+        source["id"],
+        None,
+    )
+
+
 def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_check: Any = None):  # pyright: ignore[reportUnknownParameterType] - returns dicts that hold a bare {}, no declared type
     """`rule_check`: the org rule check of the reply (backend/org_rule_check.py), made before this write."""
     from . import execution as E
@@ -311,8 +342,8 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         return self.hand_back(c, row, body, burst_return=True)
     if planned and (row["stop_requested_at"] or not E.planned_yield_available(c, row)):
         body = body.model_copy(update={"yielded": False})
-    # The one turn that ends before it starts: a Tico model on a runner that can't run one (clients/gateway.py
-    # NOT_ISOLATED). Settled now, so the bot says why once rather than its lease lapsing into a retry.
+    # A provider sign-in refusal, or a Tico model on a runner that can't run one (clients/gateway.py NOT_ISOLATED),
+    # can fail while leased. Settle it now so the person sees what happened.
     # Likewise a turn sent away from a held login (`primary_held`) that found no fallback ready after all: nothing
     # ran, and it goes back to wait out the hold (backend/login_holds.py after_turn).
     # And a turn stopped while it waited before it started, failed or interrupted: either settles the Stop.
@@ -324,7 +355,8 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         or row["state"] == "leased"
         and body.outcome == "failed"
         and (
-            any(E.gateway.run_code(error) == E.gateway.NOT_ISOLATED for error in E.limit_errors(c, aid))  # pyright: ignore[reportUnknownMemberType] - untyped clients.gateway.run_code
+            body.auth_rejected is not None
+            or any(E.gateway.run_code(error) == E.gateway.NOT_ISOLATED for error in E.limit_errors(c, aid))  # pyright: ignore[reportUnknownMemberType] - untyped clients.gateway.run_code
             or body.primary_held
             and body.limited
             and not body.fallback
@@ -824,9 +856,13 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             "'$.capacity_continue',json('true')) WHERE id=?",
             (aid,),
         )
-    source = body.source_continuation
+    continuation = body.source_continuation
     saved_source = (
-        (source_pause or continues) and source and body.fallback and source.harness == body.fallback and not notice_only
+        (source_pause or continues)
+        and continuation
+        and body.fallback
+        and continuation.harness == body.fallback
+        and not notice_only
     )
     if saved_source:
         c.execute("UPDATE attempts SET result=json_set(result,'$.source_continue',json('true')) WHERE id=?", (aid,))
@@ -883,22 +919,22 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     started_gateway = E.gateway_connection.is_tico(gateway_handed.get("model"))  # pyright: ignore[reportUnknownMemberType] - untyped gateway_connection.is_tico and gateway_connection.handed result
     ran_gateway = E.gateway_connection.ran_tico(gateway_handed, body)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped gateway_connection.ran_tico and gateway_connection.handed result
     E.gateway_connection.forget(c, aid)  # pyright: ignore[reportUnknownMemberType] - untyped gateway_connection.forget
-    silent = False
-    # A continuation already acted in its earlier turn: a quiet missing-session failure is held, never retried.
-    if body.outcome == "failed" and not limited and not retryable and not stopped and not continuing:
+    no_work = False
+    if body.outcome in ("failed", "interrupted") and not limited and not stopped and not continuing:
         kinds = {r[0] for r in c.execute("SELECT DISTINCT kind FROM attempt_events WHERE attempt_id=?", (aid,))}
+        no_work = notice_only or (kinds <= E.SILENT_KINDS and not E.positive_effect(c, aid, body))
+    silent = False
+    # Notify even after the time for a safe retry has passed. A continuation already acted in its earlier turn.
+    if body.outcome == "failed" and no_work and not retryable:
         tries = E.retry_attempts(c, row["job_id"])
-        quick = (row["started_at"] or row["created_at"]) >= E.H.shift(E.H.now(), seconds=-E.NO_EFFECT_WITHIN)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped hubdb.shift
+        quick = (row["started_at"] or row["created_at"]) >= E.H.shift(E.H.now(), seconds=-E.NO_EFFECT_WITHIN)  # pyright: ignore[reportUnknownMemberType] - untyped hubdb.shift
         silent = (  # pyright: ignore[reportUnknownVariableType] - untyped attempt row and clients.gateway.run_code
-            (kinds <= E.SILENT_KINDS or notice_only)
-            and (quick or tico_code == E.gateway.UNAVAILABLE)
+            (quick or tico_code == E.gateway.UNAVAILABLE)
             and tries < E.NO_EFFECT_TRIES
             and tico_code not in E.gateway.FINAL
             # A request the harness said fails the same way again (an HTTP 413) is not retried for its silence.
             and not E.run_failures.terminal(body)  # pyright: ignore[reportUnknownMemberType] - untyped run_failures.terminal
         )
-        if silent and not notice_only and E.positive_effect(c, aid, body):
-            silent = False
     # A refused key or sign-in blocks this profile until its credential changes.
     # Only runs with no evidence of actions may wait queued rather than held for review.
     rejection = body.auth_rejected if body.outcome == "failed" and not stopped else None
@@ -921,13 +957,19 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         )
     # A refused sign-in invalidates readiness even mid-turn. Model output or tools
     # mean the run may have acted; signing in cannot make replay safe.
-    rejected_acted = (
-        rejected
-        and c.execute(
-            "SELECT 1 FROM attempt_events WHERE attempt_id=? AND kind IN ('delta','message','tool','tokens') LIMIT 1",
-            (aid,),
-        ).fetchone()
-        is not None
+    rejected_acted = rejected and (
+        bool(continuing)
+        or (
+            not notice_only
+            and (
+                E.positive_effect(c, aid, body)
+                or c.execute(
+                    "SELECT 1 FROM attempt_events WHERE attempt_id=? AND kind IN ('delta','message','tool','tokens') LIMIT 1",
+                    (aid,),
+                ).fetchone()
+                is not None
+            )
+        )
     )
     if rejected:
         silent = False
@@ -1347,6 +1389,40 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                 turn_task_id,
                 body.profile_used or "",
             )
+        from .bot_tools import HARNESS_NAMES
+
+        provider = HARNESS_NAMES.get(rejection.runtime, "The AI provider")
+        tell_start_failure(
+            c,
+            source,
+            conv,
+            actor,
+            f"{provider} rejected its sign-in.",
+            "Your message will be retried automatically when the connection works again."
+            if job_state == "queued"
+            else "The run is saved for review.",
+            "auth_queued" if job_state == "queued" else "held",
+        )
+    elif (
+        not stopped
+        and not limited
+        and not token_gap
+        and not yielded
+        and not reset_wait
+        and not voice_restart
+        and (no_work or body.outcome == "failed" and (retryable or unstarted))
+    ):
+        tell_start_failure(
+            c,
+            source,
+            conv,
+            actor,
+            "The model failed before it could respond.",
+            "Your message is queued to try again automatically."
+            if job_state == "queued"
+            else "The run is saved for review.",
+            job_state,
+        )
     elif body.outcome == "completed" and not check and not body.fallback:
         # A run that completed on the bot's own login (not a fallback's) shows that profile's login works, or
         # the subscription it was handed.

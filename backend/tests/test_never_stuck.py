@@ -1072,7 +1072,7 @@ def test_a_private_task_no_person_can_read_goes_to_no_one_and_health_counts_it_w
 ):
     """A bot asked for it, a bot has it, and no person who can act reads it (the bots' person, Bo, cannot sign in).
     When the Quiet floor finds it it stays with its bot: nobody is made a reader, it is in nobody's Needs you, and the
-    rules check reports it held for that cause. Health tells the company's owner and Admins only how many, never which.
+    rules check reports it held for that cause. Health tells company counts to admins and details to people who can read the task.
     Once the Ops group, Cy's, is on its reader list, someone reads it: the floor asks them, and it is held no more."""
     from backend import health
 
@@ -1096,9 +1096,11 @@ def test_a_private_task_no_person_can_read_goes_to_no_one_and_health_counts_it_w
     assert broken == [f"3: private task {task_id} has no one who reads it to move it"]
     assert getattr(broken[0], "held", False)  # held for a cause, not a broken rule
     health.record_never_stuck(_Store(c))
-    check = health._never_stuck_check(c)
+    check = health._never_stuck_check(c, "0", full=True, filing=False)
     assert check["counts"]["no_one"] == 1 and check["counts"]["broken"] == 0 and check["status"] == "warn"
-    assert "1 private task has no one to move it." in check["summary"] and "salary" not in repr(check)
+    assert task_id not in repr(check)
+    readable = health._never_stuck_check(c, "1", full=False, filing=False)
+    assert any(item["kind"] == "no_one" and item["task"] == task_id for item in readable["items"])
     # A person who reads it only through a group: found through the group's members, on the next pass.
     c.execute("UPDATE tasks SET readers=? WHERE id=?", (H._dump(["group:ops"]), task_id))
     cy = "human:cy"
@@ -1112,7 +1114,7 @@ def test_a_private_task_no_person_can_read_goes_to_no_one_and_health_counts_it_w
     # read (Globex rc.4: "14 can't run" stood after all 14 were done).
     E.move(c, task_id, E.CLOSED, REVIEWER, "Not needed", seen_version=H.task(c, task_id)["version"])
     time_machine.shift(timedelta(minutes=1))
-    closed = health._never_stuck_check(c)
+    closed = health._never_stuck_check(c, "0", full=True, filing=False)
     assert closed["counts"]["no_one"] == 0 and closed["status"] == "ok" and closed["at"] == check["at"]
     assert "Read at" in closed["summary"] and "Read at" not in check["summary"]
 
@@ -1123,10 +1125,10 @@ class _Store:
     def __init__(self, conn):
         self.conn = conn
 
-    def read(self):
+    def read_transaction(self):
         return _Here(self.conn)
 
-    transaction = read
+    transaction = read_transaction
 
 
 class _Here:
