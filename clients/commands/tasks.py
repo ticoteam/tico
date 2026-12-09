@@ -562,7 +562,6 @@ def task_reassign(api, args):
         "on_behalf_of": ASKED_ON_TASK,
     },
     writes=True,
-    pack='code',
 )
 def task_snooze(api, args):
     stage = _from_stage(args, "Snoozing")
@@ -765,7 +764,6 @@ def task_give(api, args):
     },
     required=("parent", "title"),
     writes=True,
-    pack='code',
 )
 def task_file(api, args):
     fields = ("parent", "title", "message", "body", "pipeline", "due", "labels", "private", "after", "operation_id")
@@ -976,7 +974,6 @@ def _roles(api, args):
     {"id": TASK_ID, "version": VERSION, "on_behalf_of": ASKED},
     required=("id",),
     writes=True,
-    pack="code",
 )
 def task_queue(api, args):
     return _asked(api, args).post(f"tasks/{args['id']}/queue", {"version": _seen(args)}, key=_key(args))
@@ -996,7 +993,6 @@ def task_queue(api, args):
     },
     required=("id",),
     writes=True,
-    pack="code",
 )
 def task_release(api, args):
     body = {"version": _seen(args), **({"tag": args["tag"]} if args.get("tag") else {})}
@@ -1049,7 +1045,6 @@ def task_after(api, args):
     },
     required=("id", "task"),
     writes=True,
-    pack='code',
 )
 def task_relate(api, args):
     kind = args.get("kind") or "related"

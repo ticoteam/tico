@@ -189,7 +189,6 @@ def goal_refresh(api, args):
     },
     required=("id", "body"),
     writes=True,
-    pack='code',
 )
 def goal_checkin(api, args):
     body = {
@@ -346,7 +345,6 @@ def kpi_list(api, args):
     "check-ins. `effective` leaves out the readings a correction replaced.",
     {"id": _s("KPI id"), "effective": {"type": "boolean", "default": False}},
     required=("id",),
-    pack='feature',
 )
 def kpi_show(api, args):
     kpi = api.get("kpis/" + args["id"])
@@ -512,7 +510,6 @@ def kpi_unlink(api, args):
     },
     required=("kpi_id", "value"),
     writes=True,
-    pack='feature',
 )
 def kpi_log(api, args):
     body = {

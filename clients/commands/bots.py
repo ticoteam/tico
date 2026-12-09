@@ -22,7 +22,6 @@ from clients.commands._requester import ON_BEHALF_OF, _as_person, _for_person
     {"bot": _s("Bot slug"), "successor": _s("Bot taking over its open work")},
     required=("bot",),
     writes=True,
-    pack='ops',
 )
 def bot_archive(api, args):
     person = _as_person(api)
@@ -152,7 +151,6 @@ def bot_set(api, args):
         ),
     },
     writes=True,
-    pack='ops',
 )
 def bot_register(api, args):
     body = {
@@ -183,7 +181,6 @@ def bot_register(api, args):
     },
     required=("slug",),
     writes=True,
-    pack='ops',
 )
 def bot_access(api, args):
     return _teammate_access(api, f"bots/{args['slug']}", args)
@@ -215,7 +212,6 @@ def bot_mail(api, args):
     },
     required=("slug",),
     writes=True,
-    pack='ops',
 )
 def bot_owners(api, args):
     body = {"add": list(args.get("add") or []), "remove": list(args.get("remove") or []), **_for_person(api)}
@@ -232,7 +228,6 @@ def bot_owners(api, args):
     "person to archive a bot or ask an admin.",
     {"slug": _s("The bot; you, when you leave it out")},
     writes=True,
-    pack='code',
 )
 def bot_onboarded(api, args):
     slug = args.get("slug") or str(api.get("me").get("actor", "")).removeprefix("bot:")
@@ -263,7 +258,6 @@ def bot_ready(api, args):
     {"bot": _s("The bot's slug"), "computer": _s("A computer's label or id; leave out to pick one")},
     required=("bot",),
     writes=True,
-    pack='ops',
 )
 def bot_place(api, args):
     return _as_person(api).post(f"bots/{args['bot']}/place", {"computer": args.get("computer") or ""}, key=_key(args))
@@ -282,7 +276,6 @@ def bot_place(api, args):
     },
     required=("bot",),
     writes=True,
-    pack='ops',
 )
 def bot_go_live(api, args):
     return _as_person(api).post(
@@ -300,7 +293,6 @@ def bot_go_live(api, args):
     {"bot": _s("The archived bot's slug")},
     required=("bot",),
     writes=True,
-    pack='ops',
 )
 def bot_restore(api, args):
     return _as_person(api).post(f"bots/{args['bot']}/restore", {}, key=_key(args))
@@ -315,7 +307,6 @@ def bot_restore(api, args):
     {"bot": _s("The original bot"), "runner_id": _s("Your computer's id; omit to create a planned branch")},
     required=("bot",),
     writes=True,
-    pack='ops',
 )
 def bot_branch(api, args):
     body = {"runner_id": args["runner_id"]} if args.get("runner_id") else {}
@@ -345,7 +336,6 @@ def bot_branch(api, args):
     required=("bot",),
     writes=True,
     local=True,
-    pack='ops',
 )
 def bot_copy(api, args):
     from clients import botcopy
@@ -387,7 +377,6 @@ def skill_list(api, args):
     required=("skill", "bot", "to"),
     writes=True,
     local=True,
-    pack='ops',
 )
 def skill_copy(api, args):
     from clients import botcopy
@@ -426,7 +415,6 @@ def skill_submit(api, args):
     "Preview a pairing code: profile, host, harness and expiry, without changing a credential.",
     {"code": _s("The pairing code the profile printed")},
     required=("code",),
-    pack='ops',
 )
 def agent_pair_show(api, args):
     return _as_person(api).get("agents/pairing-preview", code=args["code"])
@@ -441,7 +429,6 @@ def agent_pair_show(api, args):
     {"code": _s("The pairing code the profile printed, like K7QM-4F2P"), "bot": _s("The bot's slug")},
     required=("code", "bot"),
     writes=True,
-    pack='ops',
 )
 def agent_pair_approve(api, args):
     return _as_person(api).post("agents/pairings/approve", {"code": args["code"], "bot": args["bot"]}, key=_key(args))
@@ -453,7 +440,6 @@ def agent_pair_approve(api, args):
     {"code": _s("The pairing code the profile printed")},
     required=("code",),
     writes=True,
-    pack='ops',
 )
 def agent_pair_decline(api, args):
     return _as_person(api).post("agents/pairings/decline", {"code": args["code"]}, key=_key(args))
@@ -555,7 +541,6 @@ def bot_app_view(api, args):
     ("out",),
     writes=True,
     local=True,
-    pack='code',
 )
 def bot_app_shot(api, args):
     import json
@@ -856,7 +841,6 @@ tool(
     {"bot": _s("The bot's slug")},
     required=("bot",),
     writes=True,
-    pack='ops',
 )(_control("pause"))
 
 
@@ -866,7 +850,6 @@ tool(
     {"bot": _s("The bot's slug")},
     required=("bot",),
     writes=True,
-    pack='ops',
 )(_control("resume"))
 
 
@@ -904,7 +887,6 @@ def _bot_scope(api, args):
     },
     required=("focus",),
     writes=True,
-    pack='code',
 )
 def status_set(api, args):
     bot = args.get("bot") or api.get("me")["actor"].split(":", 1)[-1]
@@ -1084,7 +1066,6 @@ def status_history(api, args):
     "Read a bot’s own, all or chosen repository access.",
     {"bot": _s("Bot slug")},
     required=("bot",),
-    pack='ops',
 )
 def bot_repos_get(api, args):
     return _as_person(api).get(f"bots/{args['bot']}/repositories")
@@ -1123,7 +1104,6 @@ def bot_repos_get(api, args):
     },
     required=("bot", "mode"),
     writes=True,
-    pack='ops',
 )
 def bot_repos_set(api, args):
     return _as_person(api).call(
@@ -1150,7 +1130,6 @@ def bot_repos_set(api, args):
     },
     required=("slug",),
     writes=True,
-    pack='ops',
 )
 def github_create_bot_repo(api, args):
     body = (

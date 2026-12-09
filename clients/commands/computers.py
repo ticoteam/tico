@@ -350,7 +350,6 @@ def computer_performance(api, args):
     "queued work, computers low on disk. Includes Health's checks, with their fixes. Fix what you "
     "may, then report. The Assistant also gets the live snapshot of the team's bots.",
     {},
-    pack='ops',
 )
 def health_check(api, args):
     return _as_person(api).get("health/issues")
@@ -385,7 +384,6 @@ def health_metrics(api, args):
     {"message": _s("What happened and what is missing, in plain words")},
     required=("message",),
     writes=True,
-    pack='ops',
 )
 def support_file(api, args):
     return _as_person(api).post(

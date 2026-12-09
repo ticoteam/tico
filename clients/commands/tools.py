@@ -272,7 +272,6 @@ def slack_channel_remove(api, args):
     },
     required=("env",),
     writes=True,
-    pack='core',
 )
 def credential_request(api, args):
     body = {k: args[k] for k in ("env", "for_bot", "label", "format", "help_url", "kind") if args.get(k)}
@@ -301,7 +300,6 @@ def credential_request(api, args):
     },
     required=("resource",),
     writes=True,
-    pack='code',
 )
 def access_request(api, args):
     body = {k: args[k] for k in ("resource", "level", "for_bot", "why", "task") if args.get(k)}
@@ -344,7 +342,6 @@ ACCESS = (
     },
     required=("env", "for_bot", "value"),
     writes=True,
-    pack='ops',
 )
 def credential_set(api, args):
     body = {
@@ -363,7 +360,6 @@ def credential_set(api, args):
     "tico_credential_list",
     "The credentials this person may see: name, variable, kind and which bots have each. Never a value.",
     {},
-    pack='ops',
 )
 def credential_list(api, args):
     listing = _as_person(api).get("credentials")
@@ -494,7 +490,6 @@ def credential_delete(api, args):
     },
     required=("env", "from_bot"),
     writes=True,
-    pack='ops',
 )
 def credential_import(api, args):
     import time
@@ -601,7 +596,6 @@ def repo_list(api, args):
     {"full_name": _s("owner/repo"), "enabled": {"type": "boolean"}, "setup_command": _s("Setup command")},
     required=("full_name",),
     writes=True,
-    pack='ops',
 )
 def repo_update(api, args):
     return _as_person(api).call(
@@ -626,7 +620,6 @@ def repo_update(api, args):
     },
     required=("repository", "number", "head", "verdict", "body"),
     writes=True,
-    pack='code',
 )
 def repo_review(api, args):
     body = {key: args[key] for key in ("repository", "number", "head", "verdict", "body")}

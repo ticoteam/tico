@@ -35,7 +35,7 @@ INSTRUCTIONS = (
 
 
 TOOLS = []
-PACKS = frozenset({"core", "code", "feature", "ops", "people", "unlisted"})
+PACKS = frozenset({"core", "people", "unlisted"})
 
 
 CLI_TOOL_ALIASES = {

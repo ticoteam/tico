@@ -159,7 +159,6 @@ def tag_list(api, args):
     "A tag's metadata, markdown, version and the tasks you may read.",
     {"id": _s("Tag id or key"), "offset": {"type": "integer", "description": "Skip this many of its tasks"}},
     required=("id",),
-    pack='code',
 )
 def tag_show(api, args):
     return api.get("tags/" + quote(args["id"], safe=""), offset=args.get("offset"))
@@ -180,7 +179,6 @@ def tag_show(api, args):
     },
     required=("key",),
     writes=True,
-    pack='code',
 )
 def tag_create(api, args):
     body = {
@@ -211,7 +209,6 @@ def tag_create(api, args):
     },
     required=("id", "version"),
     writes=True,
-    pack="code",
 )
 def tag_update(api, args):
     fields = ("version", "label", "metadata", "markdown", "owner", "bot_writers")
@@ -226,7 +223,6 @@ def tag_update(api, args):
     required=("repo",),
     writes=True,
     local=True,
-    pack="code",
 )
 def task_worktree_add(api, args):
     return worktree('add', args['repo'], args.get('task'))
@@ -239,7 +235,6 @@ def task_worktree_add(api, args):
     required=("path",),
     writes=True,
     local=True,
-    pack="code",
 )
 def task_worktree_attach(api, args):
     return worktree('attach', args['path'], args.get('task'))
@@ -479,7 +474,6 @@ def task_restore(api, args):
     },
     required=("id",),
     writes=True,
-    pack='code',
 )
 def task_label(api, args):
     current = api.get("tasks/" + args["id"])["task"]  # the labels it adds to or takes from
@@ -673,7 +667,6 @@ REPLACES_ALONE = "replaces is for a file: a document or a page requirement conti
     },
     required=("id",),
     writes=True,
-    pack='code',
 )
 def task_attach(api, args):
     if args.get("replaces") is not None and (args.get("document") or args.get("req") or args.get("page")):

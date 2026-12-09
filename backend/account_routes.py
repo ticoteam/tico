@@ -232,7 +232,7 @@ def me(request: Request, deps: Injected):
         if who.role == "bot":  # the bot's label beside its id (the actor), for a client that shows it
             slug = (H.bot(c, H.actor_id(who.actor)) or {}).get("slug")
             profile = tool_profile(c, auth, who)
-        packs = tool_packs(c, auth, who, profile=profile)
+        packs = tool_packs(c, auth, who)
     return {
         "actor": who.actor,
         "role": who.role,

@@ -1,5 +1,6 @@
 """Tool packs and per-company short MCP tool listing (`clients/commands/_registry.py`, `_access.py`, `_mcp.py`, `backend/mcp.py`)."""
 
+import argparse
 import json
 import re
 import sqlite3
@@ -15,7 +16,7 @@ from backend.tests.helpers.assistant import assistant_turn
 from backend.tests.helpers.counsel import counsel_on, counsel_run
 from backend.tests.helpers.mcp import call, rpc
 from backend.tests.helpers.member_bots import agent_ops, turn  # noqa: F401
-from clients import hubtools
+from clients import hubcli, hubtools
 from clients.commands._registry import INSTRUCTIONS
 from clients.tico import APIError
 
@@ -55,9 +56,9 @@ class _LocalBridgeApi:
         return r.json()
 
 
-def _stored_tool_listing(db_path, key=MCP.TOOL_LISTING_KEY):
+def _stored_tool_listing(db_path):
     with closing(sqlite3.connect(db_path)) as c:
-        row = c.execute("SELECT value FROM registry_metadata WHERE key=?", (key,)).fetchone()
+        row = c.execute("SELECT value FROM registry_metadata WHERE key=?", (MCP.TOOL_LISTING_KEY,)).fetchone()
     return None if row is None else row[0]
 
 
@@ -131,52 +132,16 @@ def test_pack_definitions_and_caps():
     assert hubtools.BY_NAME["tico_api"]["pack"] == "unlisted"
     assert hubtools.BY_NAME["tico_find"]["pack"] == "core"
     assert hubtools.BY_NAME["tico_call"]["pack"] == "core"
-    # Everyday code-agent tools stay explicitly in the code pack.
-    code_tools = {t["name"] for t in hubtools.TOOLS if t["pack"] == "code"}
-    assert {
-        "tico_task_worktree_add",
-        "tico_task_worktree_attach",
-        "tico_task_queue",
-        "tico_task_release",
-        "tico_tag_update",
-    } <= code_tools
-    for dropped in (
-        "tico_bot_app_view",
-        "tico_tool_guide_write",
-        "tico_tool_mine_add",
-        "tico_tool_mine_remove",
-        "tico_pin_update",
-    ):
-        assert hubtools.BY_NAME[dropped]["pack"] == "unlisted", dropped
-    # Local-only tools follow their pack like any other tool.
-    assert hubtools.BY_NAME["tico_bot_app_shot"]["local"] is True
-    assert hubtools.BY_NAME["tico_bot_app_shot"]["pack"] == "code"
-    assert hubtools.BY_NAME["tico_task_worktree_add"]["local"] is True
-    assert hubtools.BY_NAME["tico_task_worktree_attach"]["local"] is True
-    assert hubtools.BY_NAME["tico_bot_copy"]["local"] is True
-    assert hubtools.BY_NAME["tico_bot_copy"]["pack"] == "ops"
-    assert hubtools.BY_NAME["tico_doc_fetch"]["local"] is True
-    assert hubtools.BY_NAME["tico_doc_fetch"]["pack"] == "unlisted"
     with pytest.raises(ValueError, match="Unknown tool pack"):
         hubtools.tool("tico_test_bad_pack", "desc", {}, pack="nonsense")
 
 
 def test_every_packed_tool_is_listed_to_at_least_one_caller_in_short_mode():
     """No non-unlisted pack holds a dead tool that none of the pack's short-mode callers can see."""
-    callers = (
-        ("owner", ""),
-        ("admin", ""),
-        ("member", ""),
-        ("agent", ""),
-        ("bot", ""),
-        ("bot", hubtools.DEVELOPER),
-        ("bot", hubtools.FEATURE),
-        ("botops", ""),
-    )
     listed_by_caller = [
-        (set(packs), {t["name"] for t in hubtools.listing(True, kind, profile, packs=packs)})
-        for kind, profile in callers
-        if (packs := MCP.packs_for_caller(kind, profile)) is not None
+        (set(packs), {t["name"] for t in hubtools.listing(True, kind, packs=packs)})
+        for kind in ("owner", "admin", "member", "agent", "bot", "botops")
+        if (packs := MCP.packs_for_caller(kind)) is not None
     ]
     unseen = [
         (t["name"], t["pack"])
@@ -235,9 +200,8 @@ def test_tool_listing_route_permissions_and_audit(api, agent_ops):
     # Default is full and reading writes nothing.
     for person in ("owner", "admin"):
         r = api.get("/api/v2/settings/tool-listing", headers=headers(callers[person]))
-        assert r.status_code == 200 and r.json() == {"mode": "full", "cli_only": []}
+        assert r.status_code == 200 and r.json() == {"mode": "full"}
     assert _stored_tool_listing(db_path) is None
-    assert _stored_tool_listing(db_path, MCP.TOOL_LISTING_CLI_ONLY_KEY) is None
 
     # Member, agents, Agent Ops (direct and acting for an owner), Rules Owner, and Assistant are refused.
     for role in ("member", "bot", "code_bot", "agent", "botops", "counsel", "assistant"):
@@ -251,21 +215,17 @@ def test_tool_listing_route_permissions_and_audit(api, agent_ops):
     assert _stored_tool_listing(db_path) is None
 
     # Invalid values are refused with 422.
-    for bad in ({}, {"mode": "compact"}, {"mode": "short", "extra": True}):
+    for bad in ({}, {"mode": "compact"}, {"mode": "short", "cli_only": []}):
         r = api.put("/api/v2/settings/tool-listing", json=bad, headers=headers(callers["owner"]))
         assert r.status_code == 422, (bad, r.status_code, r.text)
 
     # Admin enables short mode; owner reads and switches back to full; both changes emit audit events.
     r_on = api.put("/api/v2/settings/tool-listing", json={"mode": "short"}, headers=headers(callers["admin"]))
-    assert r_on.status_code == 200 and r_on.json() == {"mode": "short", "cli_only": []}
-    assert api.get("/api/v2/settings/tool-listing", headers=headers(callers["owner"])).json() == {
-        "mode": "short",
-        "cli_only": [],
-    }
+    assert r_on.status_code == 200 and r_on.json() == {"mode": "short"}
+    assert api.get("/api/v2/settings/tool-listing", headers=headers(callers["owner"])).json() == {"mode": "short"}
 
     r_off = api.put("/api/v2/settings/tool-listing", json={"mode": "full"}, headers=headers(callers["owner"]))
-    assert r_off.status_code == 200 and r_off.json() == {"mode": "full", "cli_only": []}
-    assert _stored_tool_listing(db_path, MCP.TOOL_LISTING_CLI_ONLY_KEY) is None
+    assert r_off.status_code == 200 and r_off.json() == {"mode": "full"}
 
     with api.app.state.store.read() as c:
         events = [
@@ -327,11 +287,11 @@ def test_switch_off_and_on_both_doors(api, agent_ops):
         "owner": ["core", "people"],
         "admin": ["core", "people"],
         "member": ["core", "people"],
-        "bot": ["core"],
-        "code_bot": ["core", "code"],
-        "feature_bot": ["core", "code", "feature"],
+        "bot": [],
+        "code_bot": [],
+        "feature_bot": [],
         "agent": ["core"],
-        "botops": ["core", "ops"],
+        "botops": [],
         "assistant": None,
         "counsel": None,
     }
@@ -346,7 +306,9 @@ def test_switch_off_and_on_both_doors(api, agent_ops):
 
         got_http = _http_tools(api, tok)
         got_local = _local_tools(api, tok)
-        if packs is None:
+        if packs == []:
+            assert got_http == [] and got_local == [], label
+        elif packs is None:
             assert json.dumps(got_http, sort_keys=True) == json.dumps(expected_full_http[label], sort_keys=True), label
             assert json.dumps(got_local, sort_keys=True) == json.dumps(expected_full_local[label], sort_keys=True), (
                 label
@@ -362,20 +324,7 @@ def test_switch_off_and_on_both_doors(api, agent_ops):
             assert {"tico_find", "tico_call"} <= local_names, label
             assert "tico_api" not in http_names and "tico_api" not in local_names, label
 
-    # Local-only tools follow their pack: in pack -> listed on local door only; unlisted -> never listed.
-    code_http_names = {t["name"] for t in _http_tools(api, callers["code_bot"])}
-    code_local_names = {t["name"] for t in _local_tools(api, callers["code_bot"])}
-    assert "tico_bot_app_shot" in code_local_names and "tico_bot_app_shot" not in code_http_names
-    assert "tico_doc_fetch" not in code_local_names
-
-    ops_http_names = {t["name"] for t in _http_tools(api, callers["botops"])}
-    ops_local_names = {t["name"] for t in _local_tools(api, callers["botops"])}
-    assert {"tico_bot_copy", "tico_skill_copy"} <= ops_local_names
-    assert not ({"tico_bot_copy", "tico_skill_copy"} & ops_http_names)
-
     # 3. Tools outside the short listing still run by name and through tico_call (both doors).
-    plain_http_names = {t["name"] for t in _http_tools(api, callers["bot"])}
-    assert "tico_computer_list" not in plain_http_names
     err_direct, res_direct = call(api, "tico_computer_list", {}, token=callers["bot"])
     assert not err_direct and isinstance(res_direct, dict), res_direct
     err_bridge, res_bridge = call(
@@ -384,13 +333,8 @@ def test_switch_off_and_on_both_doors(api, agent_ops):
     assert not err_bridge and res_bridge == res_direct
 
     local_protocol = hubtools.Protocol(_LocalBridgeApi(api, callers["bot"]), api_error=APIError, local=True)
-    local_listed = {
-        t["name"]
-        for t in local_protocol.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})["result"][
-            "tools"
-        ]
-    }
-    assert "tico_computer_list" not in local_listed
+    listed = local_protocol.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
+    assert listed["result"]["tools"] == []
     r_direct = local_protocol.handle(
         {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "tico_computer_list", "arguments": {}}}
     )
@@ -485,179 +429,20 @@ def test_local_protocol_reads_packs_once_per_session_and_recovers_from_me_failur
     assert {t["name"] for t in recovered} == {t["name"] for t in hubtools.listing(True, "owner", packs=("core",))}
 
 
-def test_cli_only_storage_defaults_warnings_and_error_propagation(company, caplog):
-    db_path = company.settings.db_path
-    assert _stored_tool_listing(db_path, MCP.TOOL_LISTING_CLI_ONLY_KEY) is None
-    with company.read() as c:
-        assert MCP.tool_listing_cli_only(c) == []
-    assert _stored_tool_listing(db_path, MCP.TOOL_LISTING_CLI_ONLY_KEY) is None  # reading writes nothing
+def test_every_tool_an_agent_may_use_has_a_command():
+    """Agents Tico runs are listed no MCP tools in short mode, so the `tico` command line must reach every tool."""
+    reached = set()
 
-    for bad in ("", "not-json", "{}", "123", "[123]", '["ops"]', '["bot:"]', '["human:ana"]'):
-        with company.transaction() as c:
-            c.execute(
-                "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                (MCP.TOOL_LISTING_CLI_ONLY_KEY, bad),
-            )
-        caplog.clear()
-        with caplog.at_level("WARNING", logger="tico.mcp"), company.read() as c:
-            assert MCP.tool_listing_cli_only(c) == [], bad
-        assert any(MCP.TOOL_LISTING_CLI_ONLY_KEY in r.message for r in caplog.records), bad
+    def walk(parser, name):
+        subs = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
+        for word, sub in ((w, p) for a in subs for w, p in a.choices.items()):
+            walk(sub, f"{name}_{word.replace('-', '_')}")
+        if not subs:
+            reached.update((name, *hubtools.CLI_TOOL_ALIASES.get(name, ())))
+        if command := parser.get_default("_spec"):
+            reached.update((command.tool, *command.tools))
 
-    with closing(sqlite3.connect(":memory:")) as empty:
-        with pytest.raises(sqlite3.OperationalError):
-            MCP.tool_listing_cli_only(empty)
-
-
-def test_cli_only_route_refusals_keep_on_mode_put_and_audit(api, agent_ops):
-    callers = _setup_callers(api, agent_ops)
-
-    # Prepare one paused agent, one archived agent, and 11 active agents for the cap check.
-    with api.app.state.store.transaction() as c:
-        c.execute("UPDATE bots SET state='paused' WHERE id='doc-updater'")
-        c.execute(
-            "INSERT INTO bots (id, slug, display_name, state, created_at) VALUES ('retired', 'retired', 'Retired', 'archived', '2026-01-01T00:00:00Z')"
-        )
-        for i in range(11):
-            bid = f"cli-agent-{i}"
-            c.execute(
-                "INSERT INTO bots (id, slug, display_name, state, created_at) VALUES (?, ?, ?, 'active', '2026-01-01T00:00:00Z')",
-                (bid, bid, f"Agent {i}"),
-            )
-
-    # Refusals: missing/inactive/non-agent ids, protected agents, non-list/non-str, over 10 cap.
-    refused = [
-        {"cli_only": "bot:ops"},
-        {"cli_only": [123]},
-        {"cli_only": ["ops"]},
-        {"cli_only": ["human:ana"]},
-        {"cli_only": ["bot:"]},
-        {"cli_only": ["bot:does-not-exist"]},
-        {"cli_only": ["bot:doc-updater"]},
-        {"cli_only": ["bot:retired"]},
-        {"cli_only": ["bot:assistant"]},
-        {"cli_only": ["bot:rules-owner"]},
-        {"cli_only": ["bot:botops"]},
-        {"cli_only": [f"bot:cli-agent-{i}" for i in range(11)]},
-        {"mode": "short", "cli_only": ["bot:does-not-exist"]},
-    ]
-    for bad in refused:
-        r = api.put("/api/v2/settings/tool-listing", json=bad, headers=headers(callers["owner"]))
-        assert r.status_code == 422, (bad, r.status_code, r.text)
-    # Failed combined PUT did not partially write mode.
-    assert api.get("/api/v2/settings/tool-listing", headers=headers(callers["owner"])).json() == {
-        "mode": "full",
-        "cli_only": [],
-    }
-
-    # Setting cli_only deduplicates and preserves mode; PUT mode alone keeps cli_only; [] clears it.
-    r_set = api.put(
-        "/api/v2/settings/tool-listing", json={"cli_only": ["bot:ops", "bot:ops"]}, headers=headers(callers["owner"])
-    )
-    assert r_set.status_code == 200 and r_set.json() == {"mode": "full", "cli_only": ["bot:ops"]}
-
-    r_mode = api.put("/api/v2/settings/tool-listing", json={"mode": "short"}, headers=headers(callers["admin"]))
-    assert r_mode.status_code == 200 and r_mode.json() == {"mode": "short", "cli_only": ["bot:ops"]}
-    assert api.get("/api/v2/settings/tool-listing", headers=headers(callers["owner"])).json() == {
-        "mode": "short",
-        "cli_only": ["bot:ops"],
-    }
-
-    r_clear = api.put("/api/v2/settings/tool-listing", json={"cli_only": []}, headers=headers(callers["owner"]))
-    assert r_clear.status_code == 200 and r_clear.json() == {"mode": "short", "cli_only": []}
-
-    with api.app.state.store.read() as c:
-        events = [
-            (r[0], r[1], json.loads(r[2]))
-            for r in c.execute(
-                "SELECT actor, target, detail FROM events WHERE action='settings.tool_listing' ORDER BY rowid"
-            ).fetchall()
-        ]
-    assert events == [
-        ("human:ana", MCP.TOOL_LISTING_CLI_ONLY_KEY, {"before": [], "after": ["bot:ops"]}),
-        ("human:ben", MCP.TOOL_LISTING_KEY, {"before": "full", "after": "short"}),
-        ("human:ana", MCP.TOOL_LISTING_CLI_ONLY_KEY, {"before": ["bot:ops"], "after": []}),
-    ]
-
-
-def test_cli_only_both_doors_full_and_short_modes_and_call_by_name(api, agent_ops):
-    callers = _setup_callers(api, agent_ops)
-
-    # Baseline with empty default: byte-identical for every caller.
-    baseline_http = {label: _http_tools(api, tok) for label, tok in callers.items()}
-    baseline_local = {label: _local_tools(api, tok) for label, tok in callers.items()}
-
-    # Put a plain agent ("ops"), a developer-profile agent ("finance"), and the Hermes host bot on cli_only.
-    # The Hermes caller is kind="agent" (not "bot"), so it must stay unaffected.
-    hermes_actor = get(api, "me", token=callers["agent"])["actor"]
-    r = api.put(
-        "/api/v2/settings/tool-listing",
-        json={"cli_only": ["bot:ops", "bot:finance", hermes_actor]},
-        headers=headers(callers["owner"]),
-    )
-    assert r.status_code == 200
-
-    # 1. Full mode: listed kind="bot" agents get tool_packs=[] on /me and [] on both doors; everyone else is unchanged.
-    for label in ("bot", "code_bot"):
-        me = get(api, "me", token=callers[label])
-        assert me["tool_packs"] == [] and me["tool_packs"] is not None, (label, me)
-        assert _http_tools(api, callers[label]) == [], label
-        assert _local_tools(api, callers[label]) == [], label
-    for label in ("owner", "admin", "member", "feature_bot", "agent", "botops", "assistant", "counsel"):
-        me = get(api, "me", token=callers[label])
-        assert me["tool_packs"] is None, (label, me)
-        assert json.dumps(_http_tools(api, callers[label]), sort_keys=True) == json.dumps(
-            baseline_http[label], sort_keys=True
-        ), label
-        assert json.dumps(_local_tools(api, callers[label]), sort_keys=True) == json.dumps(
-            baseline_local[label], sort_keys=True
-        ), label
-
-    # 2. Short mode (PUT mode alone keeps cli_only): cli_only bots still get []; others get their short packs.
-    assert (
-        api.put("/api/v2/settings/tool-listing", json={"mode": "short"}, headers=headers(callers["owner"])).status_code
-        == 200
-    )
-    for label in ("bot", "code_bot"):
-        assert get(api, "me", token=callers[label])["tool_packs"] == [], label
-        assert _http_tools(api, callers[label]) == [], label
-        assert _local_tools(api, callers[label]) == [], label
-    assert get(api, "me", token=callers["feature_bot"])["tool_packs"] == ["core", "code", "feature"]
-    assert get(api, "me", token=callers["agent"])["tool_packs"] == ["core"]
-    assert len(_http_tools(api, callers["agent"])) > 0 and len(_local_tools(api, callers["agent"])) > 0
-
-    # 3. Calls by name still run through both doors even when tools/list is [].
-    err_http, res_http = call(api, "tico_computer_list", {}, token=callers["bot"])
-    assert not err_http and isinstance(res_http, dict), res_http
-
-    local_bridge = _LocalBridgeApi(api, callers["bot"])
-    local_proto = hubtools.Protocol(local_bridge, api_error=APIError, local=True)
-    assert (
-        local_proto.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})["result"]["tools"] == []
-    )
-    assert local_bridge.me_reads == 1
-    r_local_call = local_proto.handle(
-        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "tico_computer_list", "arguments": {}}}
-    )
-    assert r_local_call["result"]["isError"] is False
-    assert r_local_call["result"]["structuredContent"] == res_http
-    reads_after_call = local_bridge.me_reads
-
-    # 4. Clearing cli_only to [] leaves the already-open local session pinned at [] (once per session),
-    # while a new session gets its full listing back byte-identically.
-    assert (
-        api.put(
-            "/api/v2/settings/tool-listing", json={"mode": "full", "cli_only": []}, headers=headers(callers["owner"])
-        ).status_code
-        == 200
-    )
-    assert (
-        local_proto.handle({"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}})["result"]["tools"] == []
-    )
-    assert local_bridge.me_reads == reads_after_call
-    for label, tok in callers.items():
-        assert json.dumps(_http_tools(api, tok), sort_keys=True) == json.dumps(baseline_http[label], sort_keys=True), (
-            label
-        )
-        assert json.dumps(_local_tools(api, tok), sort_keys=True) == json.dumps(
-            baseline_local[label], sort_keys=True
-        ), label
+    walk(hubcli.parser(), "tico")
+    agents = {t["name"] for kind in ("bot", "botops") for t in hubtools.listing(True, kind)}
+    # `tico_call` runs another tool by name; on the command line that is the tool's own command.
+    assert agents - reached == {"tico_call"}
