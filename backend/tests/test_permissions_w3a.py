@@ -838,7 +838,7 @@ def test_sol_r1_private_bot_lifecycle_closed_seats_ordering_and_cycles(api):
 
 def test_sol_r1_replies_only_third_party_task_and_task_caps_sync_and_legacy_api(api):
     """Blockers 9, 10 & Should-fix 1:
-    - replies_only refuses peer bot on a third-party shared task (on_task=True, solicited=False).
+    - replies_only allows peer chat about shared work while keeping other contact restricted.
     - task_caps per_day=0 preserves existing positive reach_lines.per_day, synchronously blocks human senders,
       helper bots, and may_book (including helpers), and is fully manageable via GET/PUT/DELETE /api/v2/task-caps.
     """
@@ -856,9 +856,12 @@ def test_sol_r1_replies_only_third_party_task_and_task_caps_sync_and_legacy_api(
         peer_id = H.resolve_bot(c, "peer2")["id"]
         c.execute("UPDATE tasks SET readers=? WHERE id=?", (encode(["bot:" + peer_id]), shared["id"]))
         assert reach.on_task(c, shared["id"], "bot:" + peer_id, "bot:" + H.resolve_bot(c, "quiet2")["id"]) is True
-    # Peer2 commenting on third-party shared task MUST be refused by replies_only!
-    refused = post(api, f"tasks/{shared['id']}/comments", {"text": "Hey quiet2"}, token=peer_tok, expected=409)
+    post(api, f"tasks/{shared['id']}/comments", {"text": "Hey quiet2"}, token=peer_tok)
+    refused = post(api, "chat/quiet2", {"text": "Unrelated note"}, token=peer_tok, expected=409)
     assert refused["error"]["code"] == "reach_replies_only"
+    post(api, "reach/lines", {"sender": "bot:peer2", "receiver": "bot:quiet2", "blocked": True})
+    refused = post(api, f"tasks/{shared['id']}/comments", {"text": "Blocked note"}, token=peer_tok, expected=409)
+    assert refused["error"]["code"] == "reach_line"
 
     # Blocker 10 + Should-fix 1: Existing positive reach line per_day=5 preserved across task_caps 0 -> positive -> delete!
     with api.app.state.store.transaction() as c:

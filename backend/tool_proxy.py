@@ -470,10 +470,10 @@ def read_only_detail(who, name, mcp=''):
         )
     if mcp:
         return (
-            f"{who}'s level on {name} is Read: GET calls and MCP calls that only read, and {mcp} may write. "
+            f"{who}'s level on {name} is Read: only reads are allowed, and {mcp} may write. "
             'Add a read key or set Read and write.'
         )
-    return f"{who}'s level on {name} is Read: only GET calls. Add a read key or set Read and write."
+    return f"{who}'s level on {name} is Read: this call may write. Add a read key or set Read and write."
 
 
 def refused(status, code, detail):
@@ -675,7 +675,8 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
     # Read authorization parses a Read caller's POST whatever its size, as before; other POSTs are parsed up to 1 MB.
     # What the gate takes of that parse is `gate_calls`, below.
     small = total <= rule_links.MAX_JUDGED
-    calls = rpc_calls(b''.join(chunks)) if method == 'POST' and (small or ready['reads_only']) else None
+    post_body = b''.join(chunks) if method == 'POST' and (small or ready['reads_only']) else None
+    calls = rpc_calls(post_body) if post_body is not None else None
     url = tool['base_url'].rstrip('/') + '/' + rest.lstrip('/')
     # Everything before forwarding reads the address without the key's own query parameters (`without_key`): the key
     # goes in only after the gate. So a tool whose key goes in the query has an exact MCP address too.
@@ -686,10 +687,23 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
     mcp = rule_links.mcp_endpoint(tool, seen)
     # An administrator's Only reads marks count as reads only there, at Read and at the gate alike.
     marked = ready['marked'] if mcp else frozenset()
-    posthog_read = TS.posthog_query(method, seen)
-    if ready['reads_only'] and method == 'POST' and not posthog_read:
+    path = urlsplit(seen).path
+    content_types = request.headers.getlist('content-type')
+    graphql_body = (
+        post_body
+        if path == '/graphql'
+        and small
+        and len(content_types) == 1
+        and content_types[0].lower().split(';', 1)[0].strip() == 'application/json'
+        and not request.headers.get('content-encoding')
+        else None
+    )
+    vendor_read = TS.vendor_read(tool.get('service'), method, path, seen, graphql_body=graphql_body)
+    if ready['reads_only'] and method == 'POST' and not vendor_read:
         # Other POSTs pass at Read only as MCP calls that only read.
-        write = mcp_write(tool_id, calls, marked=marked) if calls is not None else 'not MCP'
+        write = (
+            mcp_write(tool_id, calls, marked=marked) if calls is not None and (path != '/graphql' or mcp) else 'not MCP'
+        )
         if write:
             detail = read_only_detail(ready['who'], ready['name'], '' if calls is None else write)
             await log(403, 'refused', detail)
@@ -718,8 +732,7 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
         return refused(403, 'tool_address', exc.reason)
     if (
         method not in SAFE
-        and not posthog_read
-        and not TS.vendor_read(tool.get('service'), method, urlsplit(seen).path, seen)
+        and not vendor_read
         and not (mcp and gate_calls is not None and not mcp_write(hinted, gate_calls, GATE_READ_ONLY, marked))
     ):
         # The destination checked and pinned, a write meets the org rules on its names only (the tool, the method,

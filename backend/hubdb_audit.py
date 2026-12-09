@@ -328,7 +328,7 @@ def refuse(
 ) -> NoReturn:
     """Record a refusal, escalate it (rule 8), and raise. Never returns. `context` is what a person
     reviewing the refusal reads; a private task write keeps only what was refused. `task` is the task
-    a `label` refusal was about, which _escalate counts it by. `extra` goes out with the refusal, unrecorded: what the
+    the refusal was about. `extra` goes out with the refusal, unrecorded: what the
     caller needs to act on it (`Refused.extra`). `stored` is {"detail", "extra"} as kept on record, when the caller
     is told more than may be kept (`Refused.stored`)."""
     H = _H()

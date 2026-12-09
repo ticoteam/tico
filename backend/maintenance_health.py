@@ -1172,7 +1172,7 @@ def report(c_factory, support, auth, settings, who, key):
 
     store = c_factory
     if H.is_bot(who.actor) and support.from_source():
-        # Only the owner's own click reports from a copy run from source (support.from_source).
+        # Reports from a source copy require a person unless it names an HQ URL.
         raise Problem(
             support.SOURCE_COPY, "A copy run from source sends no automatic report; set TICO_HQ_URL to send them.", 409
         )
@@ -1446,11 +1446,11 @@ def health_findings(request: Request, deps: Injected):
     store = deps.store
     auth = deps.auth
     who = request.state.identity
-    if who.role not in ("owner", "human") and who.actor != "bot:" + AGENT_OPS:
-        raise Problem("forbidden", "People and Agent Ops read the health findings", 403)
+    from . import views
+
+    if not (auth.bot_admin(who) or views.ops_health_reader(who)):
+        raise Problem("forbidden", "Owners, admins, Agent Ops and Health Monitor read the health findings", 403)
     with store.read() as c:
-        if who.role == "human" and not auth.bot_admin(who):
-            raise Problem("forbidden", "Owners and admins read the health findings", 403)
         return findings_view(c)
 
 
@@ -1459,7 +1459,7 @@ def health_findings(request: Request, deps: Injected):
     **api_v2(
         "Health",
         "reportHealthFinding",
-        "People and Agent Ops: report a finding (key or signature) as a Tico bug: one ticket per problem with the redacted diagnostics, a message on it when it comes back, or a support approval when the team rule is off",
+        "Owners, admins, Agent Ops and Health Monitor can report a finding (key or signature) as a Tico bug: one ticket per problem with the redacted diagnostics, a message on it when it comes back, or a support approval when the team rule is off",
     ),
 )
 def report_finding(request: Request, key: str, body: M.Empty, deps: Injected):
@@ -1467,8 +1467,10 @@ def report_finding(request: Request, key: str, body: M.Empty, deps: Injected):
     auth = deps.auth
     settings = deps.settings
     who = request.state.identity
-    if who.actor != "bot:" + AGENT_OPS and who.role != "owner":
-        raise Problem("forbidden", "Only Agent Ops or the owner reports a finding", 403)
+    from . import views
+
+    if not (auth.bot_admin(who) or views.ops_health_reader(who)):
+        raise Problem("forbidden", "Owners, admins, Agent Ops and Health Monitor can report a finding", 403)
     support = getattr(request.app.state, "support", None)
     if support is None:
         raise Problem("support_off", "Contact support is not available here.", 409)

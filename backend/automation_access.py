@@ -18,6 +18,7 @@ __all__ = [
     "_may_end_intake_hold",
     "readable_intake_ids",
     "may_see",
+    "readable_owners",
     "may_reference",
     "_seen_if_builtin",
     "deletable",
@@ -121,7 +122,7 @@ def _managers_down(chart: Any, me: Any, head: Any):
 
 def may_change(c: Any, who: Any, flow: Any, chart: Any = None):
     """The one rule for the UI, the CLI and MCP: the top of the org; the owner; anyone above the owner; the lead of the
-    automation's group (or of a group it is in) and anyone above that lead. A peer is refused. Seeing follows it.
+    automation's group (or of a group it is in) and anyone above that lead. A peer is refused.
     A bot above it changes it only while the bots between manage their reports (_managers_down).
     A `readonly` built-in (one the migration shows for work Tico still runs elsewhere) is changed by nobody."""
     AU = _AU()
@@ -183,11 +184,35 @@ def readable_intake_ids(c: Any, who: Any, *, inboxes: Any = None):
     }
 
 
-def may_see(c: Any, who: Any, flow: Any, chart: Any = None, *, aid: Any = ""):
-    """Seeing follows the change rule."""
+def _ops_reader(who: Any) -> bool:
+    AU = _AU()
+    return who.role == "bot" and who.actor in (AU.AGENT_OPS, AU.H.bot_actor(AU.H.HEALTH_MONITOR))
+
+
+def readable_owners(c: Any, who: Any, owners: Any) -> frozenset[str]:
+    """Resolve the teammate Read grants for an automation list in one pass."""
+    if who.role != "bot" or _ops_reader(who):
+        return frozenset()
+    from . import teammate_access
+
+    targets = {owner for owner in owners if _key(owner).startswith(("p:", "b:", "g:"))}
+    if not targets:
+        return frozenset()
+    levels = teammate_access.levels_many(c, who, targets)
+    return frozenset(owner for owner, access in levels.items() if access["read"])
+
+
+def may_see(c: Any, who: Any, flow: Any, chart: Any = None, *, aid: Any = "", readable: Any = None):
+    """People see what they oversee. Bots can also see automations owned by teammates they may read."""
     AU = _AU()
     if aid.startswith(AU.INTAKE_AUTOMATION):
         return AU._intake_inbox(c, who, aid) is not None
+    if _ops_reader(who):
+        return True
+    if who.role == "bot":
+        owner = flow["owner"]
+        if owner in (readable_owners(c, who, (owner,)) if readable is None else readable):
+            return True
     return AU.may_change(c, who, {**flow, "readonly": False}, chart)
 
 

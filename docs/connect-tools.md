@@ -103,6 +103,10 @@ consent screen:
 
 Ask the Tools Owner: "Connect Jira to `<bot>` with a service account key." / "Give `<bot>` read access to Confluence."
 
+For proxied tools at **Read**, Tico allows documented POST queries on hosted PostHog, Notion, Jira and Datadog, and
+`_search` on tools configured as Elasticsearch. A JSON POST to `/graphql` can include query operations and their
+fragments. Every operation in the request must be a query.
+
 ## Linear
 
 Linear's official MCP server is `https://mcp.linear.app/mcp` (streamable HTTP; SSE is its older fallback). It signs in with OAuth

@@ -237,7 +237,7 @@ a key: put it under Settings.
   there, or the card is not enough (a key that needs a new scope, a vendor account that is gone: say so on the task).
 - **Check failed**: the address or check path is wrong, the vendor is down, or the address is not public (the proxy
   only sends to public https addresses). Read the check's detail before blaming the key.
-- **Proxy 403 "<bot>'s level on <tool> is Read: only GET calls"**: the bot holds Read and the tool has no Read key. Add a
+- **Proxy 403 "<bot>'s level on <tool> is Read: this call may write"**: the bot holds Read and the tool has no Read key. Add a
   read-only key at Read, or a person sets Read and write. **403 `tool_access` "has no access"**: no level; **"has no stored
   key"**: the tool has none. **401 `token_ended`**: the token's run is over; the next run gets a new one.
 - **Turn diagnostics "<service>: MCP server not passed, <VAR> is not granted to this bot"**: bot.yaml names a server

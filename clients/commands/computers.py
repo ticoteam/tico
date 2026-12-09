@@ -464,7 +464,8 @@ def support_send(api, args):
 @tool(
     "tico_health_findings",
     "What Check health found on this install: each open problem with its count, last seen time and "
-    "Tico-bug report, whether Agent Ops is there to take findings, and whether bug reports go without asking.",
+    "Tico-bug report, whether Agent Ops is there to take findings, and whether bug reports go without asking. "
+    "Available to owners, admins, Agent Ops and Health Monitor.",
     {},
 )
 def health_findings(api, args):
@@ -488,8 +489,7 @@ HEALTH_KEY_HELP = (
 def health_report(api, args):
     key = str(args.get("key") or "").strip()
     if not key:
-        # A refusal, not a success: the CLI exits 1 and MCP answers isError. The key is on the finding's task, which a
-        # bot can read even though `tico health findings` is for people and Agent Ops.
+        # A missing key exits 1 in the CLI and answers isError over MCP.
         raise APIError("validation", HEALTH_KEY_HELP)
     return api.post("health/findings/" + quote(key, safe="") + "/report", {}, key=_key(args))
 

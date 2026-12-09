@@ -221,8 +221,7 @@ def test_completed_attempt_breaks_the_consecutive_cut_streak(api, time_machine):
     # A later delivery of the same job has a completed attempt between its two time-limit cuts.
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE jobs SET state='queued' WHERE id=?", (first['job_id'],))
-    # A minute on, its computer reporting all along: the task's automatic runs (limits `task.auto_run`, two a minute)
-    # have room for a third.
+    # A minute on, its computer reporting all along.
     time_machine.move_to(datetime.now(timezone.utc) + timedelta(seconds=61), tick=True)
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE runner_states SET last_seen_at=?,awake_since=NULL", (H.now(),))

@@ -54,10 +54,10 @@ def test_a_change_to_what_it_does_is_a_version_a_rename_or_pause_is_not(api):
 def test_a_bot_proposes_and_a_person_restores_or_discards(api):
     aid = make(api)["id"]
     bot = as_bot(api, "finance")
-    get(api, f"automations/{aid}", bot, expected=403)  # not its own, so not shown
+    assert get(api, f"automations/{aid}", bot)["can_edit"] is False
     patch(api, aid, {"enabled": False}, bot, expected=403)  # and not changed
     proposed = patch(api, aid, {"trigger": EVENING, "summary": "Evenings instead"}, bot)
-    assert proposed == {"id": aid, "pending": 2, "can_edit": False}
+    assert proposed["id"] == aid and proposed["pending"] == 2 and proposed["can_edit"] is False
     assert get(api, f"automations/{aid}")["trigger"]["cron"] == "0 9 * * *"
     second = patch(api, aid, {"steps": [NOTE_STEP | {"args": {"bot": "ops", "text": "Again"}}]}, bot)["pending"]
     pending = get(api, f"automations/{aid}/versions?status=pending")["versions"]
@@ -82,8 +82,9 @@ def test_a_bot_without_rights_proposes_and_a_bot_with_them_saves(api):
         c.execute("UPDATE bot_config SET reports_to='human:ben' WHERE bot IN ('ops','finance')")
         c.execute("UPDATE bot_config SET reports_to='bot:ops' WHERE bot='assistant'")
     peer, boss = as_bot(api, "finance"), as_bot(api, "assistant")
-    get(api, f"automations/{aid}", peer, expected=403)
-    assert patch(api, aid, {"trigger": EVENING}, peer) == {"id": aid, "pending": 2, "can_edit": False}
+    assert get(api, f"automations/{aid}", peer)["can_edit"] is False
+    proposed = patch(api, aid, {"trigger": EVENING}, peer)
+    assert proposed["id"] == aid and proposed["pending"] == 2 and proposed["can_edit"] is False
     patch(api, aid, {"name": "Mine now"}, peer, expected=403)
     assert patch(api, aid, {"trigger": EVENING}, as_bot(api, "ops"))["version"] == 3  # its own: saved, not proposed
     assert patch(api, aid, {"trigger": EVENING}, boss)["pending"] == 4  # assistant is under ops, not above

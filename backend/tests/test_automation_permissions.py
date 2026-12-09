@@ -1,10 +1,10 @@
 """Who may see and change an automation (backend/automations.py `may_change`), one rule for the UI, the CLI and MCP:
 the top of the org; the owner; anyone above the owner; the lead of its group and anyone above that lead. Peers are
-refused, and seeing follows the same rule. Agent Ops has whoever asked it's rights (test_agent_ops_automations.py)."""
+refused writes. Read access lets bots see teammate-owned automations. Agent Ops has whoever asked it's rights (test_agent_ops_automations.py)."""
 
 from backend import automations as AU
 from backend.auth import Identity
-from backend.tests.helpers.api import get, headers, post  # noqa: F401
+from backend.tests.helpers.api import get, headers, post, restrict  # noqa: F401
 from backend.tests.helpers.automation_api import as_bot
 
 
@@ -67,7 +67,7 @@ def test_the_top_of_the_org_may_change_anything_and_a_runner_nothing():
     assert not may(Identity("runner:1", "runner"), "bot:builder-a")
 
 
-def test_seeing_follows_the_same_rule_on_every_surface(api):
+def test_read_access_does_not_grant_automation_writes(api):
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE bot_config SET reports_to='human:ben' WHERE bot='ops'")
     aid = post(
@@ -82,7 +82,24 @@ def test_seeing_follows_the_same_rule_on_every_surface(api):
     post(api, f"automations/{aid}/run", {}, "cara-test", expected=403)
     assert api.delete(f"/api/v2/automations/{aid}", headers=headers("cara-test")).status_code == 403
     assert get(api, f"automations/{aid}", as_bot(api, "ops"))["can_edit"] is True
-    assert get(api, "automations", as_bot(api, "finance"))["automations"] == []
+    peer = as_bot(api, "finance")
+    botops = as_bot(api, "botops")
+    monitor = as_bot(api, "health-monitor")
+    with api.app.state.store.transaction() as c:
+        restrict(c, "ops", see={"everyone": True}, read={"bots": ["finance"]}, write={})
+    assert [a["id"] for a in get(api, "automations", peer)["automations"]] == [aid]
+    assert get(api, f"automations/{aid}", peer)["can_edit"] is False
+    get(api, f"automations/{aid}/runs", peer)
+    with api.app.state.store.transaction() as c:
+        restrict(c, "ops", see={"everyone": True}, read={}, write={})
+    assert get(api, "automations", peer)["automations"] == []
+    get(api, f"automations/{aid}", peer, expected=403)
+    for token in (botops, monitor):
+        assert [a["id"] for a in get(api, "automations", token)["automations"]] == [aid]
+        assert get(api, f"automations/{aid}", token)["can_edit"] is False
+    for token in (peer, botops, monitor):
+        post(api, f"automations/{aid}/run", {}, token, expected=403)
+        assert api.delete(f"/api/v2/automations/{aid}", headers=headers(token)).status_code == 403
 
 
 def test_automations_follow_their_owner_into_a_new_group(api):

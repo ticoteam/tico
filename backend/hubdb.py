@@ -625,9 +625,6 @@ TASK_LANES = ("company", "product")
 # Labels are a mover's (Owner or Admin) too, except that a bot may change a classification label on a task it manages
 # (_label_writer). Labels Tico acts on stay a mover's: a task goal (execution.task_goal).
 WORKFLOW_LABELS = ("goal:on", "goal:off")
-# A label refusal counts toward a quarantine once per task in this window (_escalate), so a bot
-# retrying a refusal it already had cannot quarantine itself in seconds.
-LABEL_REFUSAL_WINDOW_S = 3600
 # A task link's kind; the API's TaskLinkView (backend/api_answers/tasks.py) declares the same type.
 LinkKind = Literal["pr", "issue", "url", "doc", "worktree", "session"]
 LINK_KINDS: tuple[str, ...] = get_args(LinkKind)
