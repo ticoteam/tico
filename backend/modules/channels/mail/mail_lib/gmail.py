@@ -6,7 +6,7 @@ date in America/Los_Angeles, thread, labels, subject, snippet, a plain-text body
 attachments listed, and whether the message carries an unsubscribe link.
 
 `attachment_refs()` names the downloadable parts of one message (a1, a2, ...) and `attachment_bytes()` decodes one,
-bounded before and after decoding.
+with an optional size budget for callers composing outbound mail.
 """
 
 import base64
@@ -24,7 +24,6 @@ from . import DEFAULT_TZ, INTERNAL_DOMAIN, MAX_BODY, TRUNCATED, Failure, zone
 Json = dict[str, Any]
 BodyLoader = Callable[[str], Json | None]
 
-MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 ATTACHMENT_REF_RE = re.compile(r"a[1-9][0-9]{0,5}\Z")
 
 UNSUB_HREF_RE = re.compile(r"""href\s*=\s*["']([^"']+)["']""", re.I)
@@ -160,14 +159,13 @@ def attachment_refs(payload: Json | None) -> list[Json]:
     return found
 
 
-def attachment_bytes(encoded: Any, declared_size: Any = 0, limit: int = MAX_ATTACHMENT_BYTES) -> bytes:
-    """Strictly decode a Gmail base64url payload, bounded before and after decoding. Failure when it is too big, has no
-    data or is not valid base64url."""
+def attachment_bytes(encoded: Any, declared_size: Any = 0, limit: int | None = None) -> bytes:
+    """Strictly decode a Gmail base64url payload, checking its size when the caller provides a limit."""
     try:
         declared = max(0, int(declared_size or 0))
     except (TypeError, ValueError):
         declared = 0
-    if declared > limit:
+    if limit is not None and declared > limit:
         raise Failure(
             f"attachment is {declared} bytes; the download limit is {limit} bytes.",
             "Retrieve unusually large files directly in Gmail.",
@@ -184,8 +182,7 @@ def attachment_bytes(encoded: Any, declared_size: Any = 0, limit: int = MAX_ATTA
             "Gmail returned invalid attachment encoding.",
             "Try the download again; if it repeats, open the message in Gmail.",
         ) from e
-    max_encoded = ((limit + 2) // 3) * 4 + 4
-    if len(raw) > max_encoded:
+    if limit is not None and len(raw) > ((limit + 2) // 3) * 4 + 4:
         raise Failure(
             f"attachment exceeds the {limit}-byte download limit.", "Retrieve unusually large files directly in Gmail."
         )
@@ -197,7 +194,7 @@ def attachment_bytes(encoded: Any, declared_size: Any = 0, limit: int = MAX_ATTA
             "Gmail returned invalid attachment encoding.",
             "Try the download again; if it repeats, open the message in Gmail.",
         ) from e
-    if len(decoded) > limit:
+    if limit is not None and len(decoded) > limit:
         raise Failure(
             f"attachment exceeds the {limit}-byte download limit.", "Retrieve unusually large files directly in Gmail."
         )

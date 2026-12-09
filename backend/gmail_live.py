@@ -44,9 +44,6 @@ MUTABLE_SYSTEM_LABELS = frozenset(("INBOX", "UNREAD", "STARRED", "IMPORTANT"))
 PROTECTED_LABELS = frozenset(("TRASH", "SPAM", "SENT", "DRAFT", "DRAFTS"))
 
 
-ATTACHMENT_MAX_BYTES = 6 * 1024 * 1024  # one attachment read through Tico; a bigger one is opened in Gmail
-
-
 def _use_mcp():
     """Whether the current mode + monkeypatch state says to try MCP for reads."""
     return google_mcp.use_mcp("gmail", gmail_call, _ORIGINAL_GMAIL_CALL)
@@ -78,7 +75,7 @@ def gmail_call(url, *, token, data=None, max_bytes=HTTP_MAX_BYTES, method=None):
         return 0, {}
     if not reply.ok:
         return reply.status, {}
-    if len(reply.content) > max_bytes:
+    if max_bytes is not None and len(reply.content) > max_bytes:
         raise Problem("gmail_size", "This Gmail response is too large; open it in Gmail", 502)
     if not reply.content.strip() and reply.status in (200, 204):
         # An empty success is an empty object: a search that finds nothing, read with a `fields` mask, comes back as a
@@ -104,7 +101,7 @@ def gmail_delete_call(url, *, token):
 _ORIGINAL_GMAIL_CALL = gmail_call
 
 
-def _call(mailbox, path, token, *, data=None, max_bytes=None, method=None, **query):
+def _call(mailbox, path, token, *, data=None, max_bytes=HTTP_MAX_BYTES, method=None, **query):
     url = BASE + urllib.parse.quote(mailbox, safe="") + "/" + path
     if query:
         url += "?" + urllib.parse.urlencode(query, doseq=True)
@@ -112,7 +109,7 @@ def _call(mailbox, path, token, *, data=None, max_bytes=None, method=None, **que
         url,
         token=token,
         **({"data": data} if data is not None else {}),
-        **({"max_bytes": max_bytes} if max_bytes else {}),
+        **({"max_bytes": max_bytes} if max_bytes != HTTP_MAX_BYTES else {}),
         **({"method": method} if method else {}),
     )
     if status in (200, 201, 204) and isinstance(body, dict) and "error" not in body:
@@ -966,9 +963,15 @@ def send(mailbox, token, raw, thread_id=""):
     return "unknown", "", "Gmail did not confirm delivery", ""
 
 
-def payload(c, mailbox, message_id):
-    """One message as Gmail has it (format full): its parts tree, for the attachments a message carries."""
-    raw = _get(mailbox, "messages/" + urllib.parse.quote(message_id, safe=""), _token(c, mailbox), format="full")
+def payload(c, mailbox, message_id, *, max_bytes=HTTP_MAX_BYTES):
+    """The message parts tree, which can include inline attachment data."""
+    raw = _call(
+        mailbox,
+        "messages/" + urllib.parse.quote(message_id, safe=""),
+        _token(c, mailbox),
+        max_bytes=max_bytes,
+        format="full",
+    )
     if not isinstance(raw, dict) or not raw.get("id"):
         raise Problem("gmail_unavailable", "Gmail returned an incomplete message; try again", 502, retryable=True)
     return raw
@@ -1003,15 +1006,16 @@ def raw_message(c, mailbox, message_id):
         raise Problem("gmail_unavailable", "Gmail returned an unreadable message", 502) from bad
 
 
-def attachment(c, mailbox, message_id, attachment_id):
-    """One attachment's base64url data and size, at most ATTACHMENT_MAX_BYTES."""
-    found = _get(
+def attachment(c, mailbox, message_id, attachment_id, *, max_bytes=None):
+    """One Gmail attachment's base64url data and size."""
+    found = _call(
         mailbox,
         "messages/"
         + urllib.parse.quote(message_id, safe="")
         + "/attachments/"
         + urllib.parse.quote(attachment_id, safe=""),
         _token(c, mailbox),
+        max_bytes=max_bytes,
     )
     data, size = found.get("data"), found.get("size")
     if not isinstance(data, str):
@@ -1021,7 +1025,7 @@ def attachment(c, mailbox, message_id, attachment_id):
 
 def _body_attachment(c, mailbox, message_id, ref):
     try:
-        return attachment(c, mailbox, message_id, ref)
+        return attachment(c, mailbox, message_id, ref, max_bytes=HTTP_MAX_BYTES)
     except Problem as exc:
         if exc.code != "gmail_size" and exc.status not in (404, 422):
             raise

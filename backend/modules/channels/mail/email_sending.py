@@ -1256,14 +1256,13 @@ def turn_task(c, who):
     return H.message_task_id(message, H.conversation(c, message["conversation_id"])) if message else None
 
 
-def lint_findings(c, actor, mailbox, snap, reply_id):
+def lint_findings(c, actor, snap, reply_id):
     """The deterministic lint (backend/modules/channels/mail/mail_lib/lint.py) on an email's frozen copy: {errors, warnings}, each finding
     {id, severity, message, fix}. A bot's signature is checked against its own name."""
     from .mail_lib import lint
 
     bot = (H.bot(c, H.actor_id(actor)) or {}) if str(actor).startswith("bot:") else {}
     groups = snap["recipient_headers"]
-    domains = tuple(str(d) for d in access.company_domains(c)) or (str(mailbox).rpartition("@")[2],)
     found = lint.run(
         snap["body"],
         snap["subject"],
@@ -1272,7 +1271,6 @@ def lint_findings(c, actor, mailbox, snap, reply_id):
         slug=bot.get("slug", ""),
         reply_to=reply_id,
         is_reply=bool(reply_id),
-        internal_domains=domains,
     )
     keep = ("id", "severity", "message", "fix")
     return {
@@ -1281,9 +1279,9 @@ def lint_findings(c, actor, mailbox, snap, reply_id):
     }
 
 
-def lint_errors(c, actor, mailbox, snap, reply_id):
+def lint_errors(c, actor, snap, reply_id):
     """The deterministic lint's error ids on a bot's own email, read on the frozen copy."""
-    return sorted({item["id"] for item in lint_findings(c, actor, mailbox, snap, reply_id)["errors"]})
+    return sorted({item["id"] for item in lint_findings(c, actor, snap, reply_id)["errors"]})
 
 
 def review_context(c, auth, actor, body, mailbox, snap):
@@ -2176,11 +2174,7 @@ def queue(request: Request, body: Enqueue, deps: Injected):
         # A bot's own email (not one Tico composed for an automation or the calendar) is linted and reviewed.
         writing = actor.startswith("bot:") and not body.automation_action_id and not body.calendar_action_id
         review = review_context(c, auth, actor, body, mailbox, snap) if writing else None
-        lint = (
-            lint_errors(c, actor, mailbox, snap, resolve_reply(c, mailbox, snap, body.reply_to_id, body.thread_id)[0])
-            if writing
-            else []
-        )
+        lint = lint_errors(c, actor, snap, reply_id) if writing else []
     classification = {**classify(request.app, store, snap, review), "lint": lint}
     # Every bot's writing, the Assistant's for its person included, meets the org rules (`rule_gate` answers None
     # for a person's own mail); Tico's own automation and calendar email does not.

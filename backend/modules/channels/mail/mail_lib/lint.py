@@ -5,7 +5,6 @@ Pure: text in, findings out. No network, no Google, no model. Tico runs it on ev
 (backend/modules/channels/mail/email_sending.py), where an error asks a person. A rule id never changes meaning, because playbooks and Issues quote them; a retired id is never reused.
 
     id    severity  what it catches
-    L010  error     a URL on a host that is not acme.example
     L011  error     a forbidden URL (calendly, go.acme.example/get-demo, S3, presigned)
     L020  error     a placeholder survived ({{ }}, [NAME], TODO, XXX, lorem ipsum, <insert)
     L030  error     something shaped like a secret (xoxb-, AKIA, sk-, ghp_, -----BEGIN)
@@ -22,7 +21,7 @@ so it is recorded rather than blocking, and the owner can see it in the audit. E
 leak, a broken send, or a time the calendar cannot keep. How a message reads (its subject, length,
 signature, tone) and which hours a team offers are the team's own rules, not this lint's.
 
-Retired: L001 (forbidden phrases), L012 (a standing allowance's required CTA; allowances are gone), L050-L055
+Retired: L001 (forbidden phrases), L010 (outside URLs), L012 (a standing allowance's required CTA; allowances are gone), L050-L055
 (subject, body length, exclamation marks, signature), L056 (more than one outside recipient; Tico's sending policy
 asks a person about that on the queued send), and L060, L061 and L063-L065 (one team's scheduling habits: two
 times offered, in order, on weekdays, in its business hours, with the zone named). L067 stays: a message that
@@ -219,7 +218,6 @@ def run(
     reply_to: object = "",
     is_reply: bool | None = None,
     thread_participants: Iterable[object] | None = None,
-    internal_domains: Iterable[str] = ("acme.example",),
     now: datetime | None = None,
     tz_name: str = DEFAULT_TZ,
     busy: Iterable[tuple[datetime, datetime]] | None = None,
@@ -241,23 +239,6 @@ def run(
 
     # -- content ----------------------------------------------------
     urls = URL_RE.findall(body)
-    allowed_hosts = tuple(h for d in internal_domains for h in (d, "www." + d))
-    bad_hosts: list[str] = []
-    for u in urls:
-        host = re.sub(r"^https?://", "", u, flags=re.I).split("/")[0].split("@")[-1]
-        host = host.split(":")[0].lower()
-        if host not in allowed_hosts:
-            bad_hosts.append(u)
-    if bad_hosts:
-        f.append(
-            finding(
-                "L010",
-                "error",
-                "URL on a host that is not an internal domain: " + ", ".join(bad_hosts[:3]),
-                "Only " + " and ".join(allowed_hosts) + " may appear in mail the hub "
-                "writes. Link the product page, not a third party.",
-            )
-        )
     bad_urls = [
         u for u in urls if any(p in u.lower() for p in FORBIDDEN_URL_PARTS) or any(p in u.lower() for p in PRESIGNED)
     ]
