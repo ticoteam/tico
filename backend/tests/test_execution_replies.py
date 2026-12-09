@@ -82,7 +82,48 @@ def test_runner_notices_leave_the_reply_text(api):
     assert row["refs"]["warnings"] == ["not pushed: a commit made this turn contains a secret"]
 
 
-@pytest.mark.parametrize("route", ["linked"])
+def test_server_card_written_as_the_bot_does_not_replace_its_reply(api):
+    machine, origin, attempt = setup_attempt(api)
+    start(api, machine, attempt)
+    with api.app.state.store.transaction() as c:
+        run = H.RUN.set(attempt["id"])
+        try:
+            card = H._write_message(
+                c,
+                "bot:ops",
+                "human:ana",
+                "Connect your account",
+                H.conversation(c, origin["conversation_id"]),
+                "say",
+                {"credential_request": "card", "turn_post": True},
+                None,
+                None,
+            )
+        finally:
+            H.RUN.reset(run)
+        assert card["refs"]["by_run"] == attempt["id"]
+        assert "turn_post" not in card["refs"]
+    assert finish(api, machine, attempt, "The report is ready.")["body"] == "The report is ready."
+
+
+@pytest.mark.parametrize("text", ["", "I pushed the update.\n\n"])
+def test_runner_warning_is_delivered_after_an_explicit_post(api, text):
+    machine, origin, attempt = setup_attempt(api)
+    start(api, machine, attempt)
+    post(
+        api,
+        f"conversations/{origin['conversation_id']}/messages",
+        {"text": "The update is ready."},
+        attempt["token"],
+    )
+    warning = "not pushed: a commit made this turn contains a secret"
+    assert finish(api, machine, attempt, text + warning) is None
+    rows = get(api, f"conversations/{origin['conversation_id']}/messages")
+    assert [row["body"] for row in rows if row["sender_id"] == "bot:ops"] == ["The update is ready."]
+    assert [row["kind"] for row in rows if row["body"] == warning] == ["notice"]
+
+
+@pytest.mark.parametrize("route", ["linked", "messages", "conversation"])
 def test_current_attempt_tool_reply_is_not_duplicated(api, route):
     runner, origin, attempt = setup_attempt(api)
     start(api, runner, attempt)
@@ -94,7 +135,7 @@ def test_current_attempt_tool_reply_is_not_duplicated(api, route):
         if route == "linked":
             body["in_reply_to"] = origin["id"]
         sent = post(api, "messages", body, attempt["token"])
-    assert finish(api, runner, attempt, "Different summary" if route == "linked" else "Tool answer") is None
+    assert finish(api, runner, attempt, "A paraphrase of the tool answer") is None
     rows = get(api, f"conversations/{origin['conversation_id']}/messages")
     assert [m["id"] for m in rows if m["sender_id"] == "bot:ops"] == [sent["id"]]
     ready(api, runner, ["ops"])
@@ -102,6 +143,42 @@ def test_current_attempt_tool_reply_is_not_duplicated(api, route):
     attempt = claim(api, runner)
     start(api, runner, attempt)
     assert finish(api, runner, attempt, "Tool answer")["in_reply_to"] == second["id"]
+
+
+@pytest.mark.parametrize("write", ["comment", "done", "other-task"])
+def test_only_this_runs_task_post_in_the_trigger_conversation_suppresses_the_reply(api, write):
+    machine = runner(api)
+    assign(api, machine, "ops")
+    ready(api, machine, ["ops"])
+    task = post(api, "tasks", {"owner": "ops", "title": "Check the packet", "body": "Anything missing?"})
+    other = post(api, "tasks", {"owner": "ops", "title": "Check the archive", "body": "Anything missing?"})
+    attempt = claim(api, machine)
+    assert attempt["task"]["id"] == task["id"]
+    start(api, machine, attempt)
+    if write != "other-task":
+        post(
+            api,
+            f"tasks/{task['id']}/done",
+            {"version": attempt["task"]["version"], "note": "The packet is complete." if write == "done" else ""},
+            attempt["token"],
+        )
+    if write != "done":
+        destination = other if write == "other-task" else task
+        post(
+            api,
+            f"tasks/{destination['id']}/comments",
+            {"text": "The packet is complete."},
+            attempt["token"],
+        )
+    final_text = "All required documents are present."
+    reply = finish(api, machine, attempt, final_text)
+    assert bool(reply) == (write == "other-task")
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT final_text FROM attempts WHERE id=?", (attempt["id"],)).fetchone()[0] == final_text
+        rows = c.execute(
+            "SELECT body FROM messages WHERE sender_id='bot:ops' AND conversation_id=?", (task["conversation_id"],)
+        )
+        assert [r[0] for r in rows] == [final_text if write == "other-task" else "The packet is complete."]
 
 
 def test_untrusted_attempt_reference_cannot_suppress_a_new_answer(api):

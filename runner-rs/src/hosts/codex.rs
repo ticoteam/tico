@@ -1490,13 +1490,12 @@ impl CodexHost {
                     self.compaction_ended(t, Ok(()));
                 }
                 if item["type"] == "agentMessage" {
-                    self.emit(event(
-                        "message",
-                        t,
-                        u,
-                        json!({"text": item["text"].as_str().unwrap_or_default(), "final": item["phase"] == "final_answer",
-                               "item_id": item.get("id").cloned().unwrap_or(Value::Null)}),
-                    ));
+                    let mut fields = json!({"text": item["text"].as_str().unwrap_or_default(),
+                        "final": item["phase"] == "final_answer", "item_id": item["id"]});
+                    if item["phase"] == "commentary" {
+                        fields["progress"] = json!(true);
+                    }
+                    self.emit(event("message", t, u, fields));
                 }
             }
             "thread/tokenUsage/updated" => {

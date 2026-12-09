@@ -310,6 +310,7 @@ def post(
     in_reply_to: Any = None,
     reach: Any = False,
     unmarked: Any = None,
+    turn_post: bool = False,
 ):
     """Write a message (contract §3.1). Inside the caller's write transaction; `checked` is the org-rule verdict its
     preflight returned outside it.
@@ -348,6 +349,7 @@ def post(
                 in_reply_to=in_reply_to,
                 reach=reach,
                 unmarked=unmarked,
+                turn_post=turn_post or bool(reach),
             ),
         )
 
@@ -387,6 +389,7 @@ def _post(
     in_reply_to: Any,
     reach: Any,
     unmarked: Any = None,
+    turn_post: bool = False,
 ):
     T = _T()
     actor, v = T._actor_of(principal)  # pyright: ignore[reportPrivateUsage]
@@ -541,9 +544,11 @@ def _post(
     token = T.POSTING.set({"origin": origin or {}, "attachments": bool(attachments), "via": via})
     try:
         if target and not str(target).startswith(T.OUTSIDE_PREFIXES):
-            message = H.say(c, actor, target, text, thread["id"], kind, refs, in_reply_to=in_reply_to)
+            message = H.say(
+                c, actor, target, text, thread["id"], kind, refs, in_reply_to=in_reply_to, turn_post=turn_post
+            )
         else:
-            message = T._write_open(c, actor, text, thread, kind, refs, target, in_reply_to)  # pyright: ignore[reportPrivateUsage]
+            message = T._write_open(c, actor, text, thread, kind, refs, target, in_reply_to, turn_post=turn_post)  # pyright: ignore[reportPrivateUsage]
     finally:
         T.POSTING.reset(token)
     if message and (gate or made_gate):
@@ -658,13 +663,24 @@ def _emit_message_held(c: Any, thread: Any, actor: Any, verdict: Any):
     )
 
 
-def _write_open(c: Any, actor: Any, text: Any, thread: Any, kind: Any, refs: Any, target: Any, in_reply_to: Any = None):
+def _write_open(
+    c: Any,
+    actor: Any,
+    text: Any,
+    thread: Any,
+    kind: Any,
+    refs: Any,
+    target: Any,
+    in_reply_to: Any = None,
+    *,
+    turn_post: bool = False,
+):
     """A message addressed to nobody (or to an outside destination): the guards hubdb.say runs that do not need a
     recipient, then the same insert."""
     on_task = H.message_task_id({"refs": refs}, thread)
     H._writer(c, actor, task_id=on_task)  # pyright: ignore[reportPrivateUsage]
     H.path_mentioned(c, actor, "task note" if on_task else "message", text, on_task)
-    return H._write_message(c, actor, target, text, thread, kind, refs, in_reply_to, None)  # pyright: ignore[reportPrivateUsage]
+    return H._write_message(c, actor, target, text, thread, kind, refs, in_reply_to, None, turn_post=turn_post)  # pyright: ignore[reportPrivateUsage]
 
 
 def _message_view(c: Any, message: Any, warnings: Any = None):

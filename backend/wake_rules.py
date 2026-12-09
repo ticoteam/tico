@@ -82,6 +82,7 @@ NEWS_REFS = frozenset(
         "unsolicited",
         "turn_id",
         "by_run",
+        "turn_post",
         "warnings",
         "via",
         FLAG,

@@ -458,16 +458,17 @@ def _finish(api, machine, turn, text):
     return rows(api, "SELECT recipient_id FROM messages WHERE sender_id='bot:ops' AND body=?", text)
 
 
-@pytest.mark.parametrize("mid_turn", ["Uploaded the bank export.", "@ana uploaded the bank export."])
-def test_a_turn_answers_the_person_who_started_it_unless_its_post_already_reached_someone(api, mid_turn):
+@pytest.mark.parametrize("same_run", [True, False])
+def test_a_turn_answers_a_session_message_unless_it_posted_in_the_same_room(api, same_run):
     row = ticket(api)
     machine, turn = _turn_for(api, row, "Please reconcile the bank feed.")
-    agent_says(api, "bot:ops", row["id"], mid_turn)  # a comment with files, say: the turn may post those
-    answered = _finish(api, machine, turn, "Reconciled; two items differ.")
-    if mid_turn == "Uploaded the bank export.":
-        assert answered == [{"recipient_id": "human:ana"}], "a post that reached nobody is no answer"
+    mid_turn = "@ana uploaded the bank export."
+    if same_run:
+        post(api, f"conversations/{row['conversation_id']}/messages", {"text": mid_turn}, turn["token"])
     else:
-        assert answered == [], "its mention already reached ana: the turn does not post twice"
+        agent_says(api, "bot:ops", row["id"], mid_turn)
+    answered = _finish(api, machine, turn, "Reconciled; two items differ.")
+    assert answered == ([] if same_run else [{"recipient_id": "human:ana"}])
 
 
 def test_the_demo_answers_a_session_message_in_that_agents_session(api):

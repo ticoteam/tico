@@ -583,7 +583,7 @@ pub fn session_dir(bot: &str, settings: &Settings) -> PathBuf {
     path
 }
 
-/// An assistant message's text: a plain string, or its text blocks joined.
+/// The last text block in an assistant message after its last tool call.
 fn assistant_text(message: &Value) -> String {
     match message {
         Value::String(s) if !s.trim().is_empty() => s.clone(),
@@ -597,8 +597,10 @@ fn assistant_text(message: &Value) -> String {
                 Some(Value::String(s)) => s.clone(),
                 Some(Value::Array(blocks)) => blocks
                     .iter()
-                    .filter_map(|b| match b {
-                        Value::String(s) => Some(s.clone()),
+                    .rev()
+                    .take_while(|block| block["type"] != "toolCall")
+                    .find_map(|b| match b {
+                        Value::String(s) if !s.trim().is_empty() => Some(s.clone()),
                         Value::Object(b)
                             if b.get("type").is_none_or(|t| t.is_null() || t == "text")
                                 && truthy(b.get("text")) =>
@@ -607,7 +609,7 @@ fn assistant_text(message: &Value) -> String {
                         }
                         _ => None,
                     })
-                    .collect(),
+                    .unwrap_or_default(),
                 _ => String::new(),
             }
         }
@@ -804,6 +806,9 @@ impl Pi {
             // pi compacted the session (threshold, overflow or /compact); an aborted or failed one has no result.
             "compaction_end" if truthy(m.get("result")) => turn.compacted = true,
             kind @ ("tool_execution_start" | "tool_execution_end") => {
+                if kind == "tool_execution_start" {
+                    turn.reply.clear();
+                }
                 let name = m
                     .get("toolName")
                     .filter(|v| truthy(Some(v)))
@@ -2772,6 +2777,36 @@ mod tests {
             400_000
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_tool_call_discards_pi_s_pre_tool_text() {
+        let mut turn = Turn::default();
+        Pi::on_event(
+            &json!({"type": "message_end", "message": {"role": "assistant", "content": "Waiting."}}),
+            &mut turn,
+        );
+        assert_eq!(turn.reply, "Waiting.");
+        Pi::on_event(
+            &json!({"type": "tool_execution_start", "toolName": "read"}),
+            &mut turn,
+        );
+        Pi::on_event(
+            &json!({"type": "turn_end", "message": {"role": "assistant", "content": [
+                {"type": "text", "text": "Still waiting."}, {"type": "toolCall", "name": "read"}
+            ]}}),
+            &mut turn,
+        );
+        assert!(turn.reply.is_empty());
+        Pi::on_event(
+            &json!({"type": "turn_end", "message": {"role": "assistant", "content": [
+                {"type": "text", "text": "Still waiting."},
+                {"type": "thinking", "thinking": "The check has settled."},
+                {"type": "text", "text": "Checks passed."}
+            ]}}),
+            &mut turn,
+        );
+        assert_eq!(turn.reply, "Checks passed.");
     }
 
     #[test]

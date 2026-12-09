@@ -454,6 +454,12 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     # Keep-warm turns are gone. One still out on a computer at the upgrade answers its hidden notice ("ok"): nothing
     # is posted for it, and its text stays on the run.
     kept_warm = row["purpose"] == "keep warm"  # pyright: ignore[reportUnknownVariableType] - untyped attempt row from Execution.attempt
+    # An explicit post by this attempt counts even when it did not notify anyone. The final text stays on the run.
+    posted = bool(
+        conv
+        and (assistant_follow_up or (body.text and body.outcome == "completed" and not kept_warm))
+        and E.turn_wrote(c, aid, conv["id"], actor)
+    )
     if (
         body.text
         and not kept_warm
@@ -463,30 +469,8 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         and source["deleted_at"] is None
     ):
         text, notices = E.split_runner_notices(body.text)
-        already = c.execute(
-            "SELECT id FROM messages WHERE sender_id=? AND in_reply_to IN (?,?)", (actor, msg["id"], source["id"])
-        ).fetchone()
-        # Tool sends need not name in_reply_to. Their authenticated mutation receipt,
-        # unlike caller-supplied refs or matching historical text, proves this attempt sent it.
-        same = c.execute(
-            "SELECT m.id FROM idempotency i JOIN messages m "
-            "ON m.id=coalesce(json_extract(i.response,'$.id'),json_extract(i.response,'$.message.id')) "
-            "WHERE i.binding IS NULL AND i.actor=? AND i.operation IN (?,?,?) "
-            "AND m.conversation_id=? AND m.sender_id=? AND m.body=?",
-            (
-                actor + ":" + aid,
-                "/api/v2/messages",
-                "/api/v2/conversations/" + conv["id"] + "/messages",
-                "/api/v2/threads/" + conv["id"] + "/messages",
-                conv["id"],
-                actor,
-                text,
-            ),
-        ).fetchone()
         task = E.H.task(c, E.work_task_id(source, conv)) if E.work_task_id(source, conv) else None  # pyright: ignore[reportUnknownMemberType] - untyped execution.work_task_id
-        # A reply the turn already sent (a tool message) is not posted again; the rule check's verdict on the final
-        # text still applies (held, the run keeps only the note), so `posting` decides only the post.
-        posting = not already and not same
+        posting = not posted
         if source["kind"] in ("say", "ask", "steer") or task or assistant_follow_up:
             target = source["sender_id"]
             # A bot is answered only when it asked (a message flagged needs_action; an ask before step 6c), except
@@ -511,25 +495,15 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                 # reads (Nov 18: a codex check finished its task and its findings were only on the run).
                 own_check = bool(check and check_task == task["id"] and target == actor)  # pyright: ignore[reportUnknownArgumentType] - untyped check_models.handed_out and hubdb.task results
                 # A task in the bot's chat room always delivers, and so does one filed from a chat into
-                # its own room (H.task_from_chat). Any other dedicated task thread hears its owner's turn: on
-                # the open task; once the owner marked the work done; or, for a finished turn that came in after
-                # its lease lapsed, once the task was closed under it: no later turn will answer that room. On
-                # its own open task, a turn that already reached someone from that room (a mention, a Reply)
-                # posts nothing more, wherever the room is; a plain comment reached nobody, so it answers nobody.
-                wrote = (  # pyright: ignore[reportUnknownVariableType] - untyped execution_retry_facts.turn_wrote
-                    actor == task["owner_id"]
-                    and task["status"] == "open"
-                    and E.turn_wrote(c, aid, (conv or {}).get("id"), actor, reached=True)  # pyright: ignore[reportUnknownMemberType] - untyped hubdb.conversation result and attempt row
-                )
+                # its own room (H.task_from_chat). Other task threads take their owner's reply on an open or done
+                # task, or a late reply if the task was closed during the turn.
                 if conv.get("kind") == "chat" or (
                     conv.get("task_id") == task["id"] and E.H.task_from_chat(c, task["id"])
                 ):
-                    replyable = (target not in (E.H.TICO_ACTOR, actor) or own_check) and not wrote
+                    replyable = target not in (E.H.TICO_ACTOR, actor) or own_check
                 else:
                     replyable = actor == task["owner_id"] and (  # pyright: ignore[reportUnknownVariableType] - untyped hubdb.task result and attempt row
-                        task["status"] == "done"
-                        or (late and task["status"] == "closed")
-                        or (task["status"] == "open" and not wrote)
+                        task["status"] in ("open", "done") or (late and task["status"] == "closed")
                     )
                 # Woken by Tico on a task finished before it started, a turn that wrote nothing has no news: the
                 # person would only read "nothing changed" again. Its text stays on the run (Dev 359).
@@ -554,17 +528,6 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                     )
             elif assistant_follow_up:
                 target = (conv or {}).get("owner_id") or target
-            elif (
-                replyable
-                and task
-                and task["status"] == "open"
-                and (conv or {}).get("task_id") == task["id"]  # pyright: ignore[reportUnknownMemberType] - untyped hubdb.conversation and hubdb.task results
-                and E.turn_wrote(c, aid, conv["id"], actor, reached=True)
-            ):
-                # Any turn on an open task that already reached someone from its room (a mention, a Reply)
-                # posts nothing more: an agent woken on a task never posts twice. A post that reached nobody (a
-                # plain comment with files) is no answer: the person who started the turn still gets one.
-                replyable = False
             # A turn a Stop reached after its task was closed (end_task_work) files its answer on the run
             # instead: the closed room takes no more posts from work that was stopped.
             if task and task["status"] == "closed" and row["stop_requested_at"]:
@@ -573,6 +536,10 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             reaches = replyable  # pyright: ignore[reportUnknownVariableType] - replyable reads untyped task and attempt rows
             replyable = replyable and posting  # pyright: ignore[reportUnknownVariableType] - replyable reads untyped task and attempt rows
             if target not in (E.H.TICO_ACTOR, actor) or own_check:
+                warning_only = []
+                if reaches and posted:
+                    # If the runner returned only notices, the splitter leaves the first one in the reply.
+                    warning_only = ([text.strip()] if E.RUNNER_NOTICE.fullmatch(text.strip()) else []) + notices
                 refs = {
                     "turn_id": aid,
                     **({"task": task["id"]} if task else {}),
@@ -580,7 +547,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                 }
                 refused = False
                 try:
-                    if replyable and E.privacy.make_page_actor(c, actor, msg) != target:  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped task_privacy.make_page_actor
+                    if (replyable or warning_only) and E.privacy.make_page_actor(c, actor, msg) != target:  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped task_privacy.make_page_actor
                         E.privacy.require_destination(  # pyright: ignore[reportUnknownMemberType] - untyped task_privacy.require_destination
                             c,
                             E.Identity(actor, "bot", attempt_id=aid),  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
@@ -648,6 +615,18 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                     elif rule_gate and rule_gate.get("warn"):  # pyright: ignore[reportUnknownMemberType] - untyped org_rule_check.apply result
                         text = org_rule_check.warned_text(rule_gate, text)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType] - untyped org_rule_check.warned_text
                         body = body.model_copy(update={"text": org_rule_check.warned_text(rule_gate, body.text)})  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped org_rule_check.warned_text
+                if warning_only and not refused and not held:
+                    E.H._write_message(  # pyright: ignore[reportPrivateUsage] - same authorized destination as the reply
+                        c,
+                        E.H.TICO_ACTOR,
+                        None if own_check else target,
+                        "\n\n".join(warning_only),
+                        conv,
+                        "notice",
+                        {"quiet": True, "turn_id": aid, **({"task": task["id"]} if task else {})},
+                        source["id"],
+                        None,
+                    )
                 if replyable and not refused:
 
                     def post_reply():  # pyright: ignore[reportUnknownParameterType] - returns the untyped Execution._say_reply result
@@ -1027,28 +1006,17 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         else "uncertain"
     )
     c.execute("UPDATE jobs SET state=? WHERE id=?", (job_state, row["job_id"]))
-    if follow_up_source is not None and job_state != "queued" and not held and not privacy_refused and reply is None:
-        already_reached = c.execute(
-            "SELECT 1 FROM messages WHERE conversation_id=? AND sender_id=? AND deleted_at IS NULL "
-            "AND (in_reply_to IN (?,?) OR json_extract(refs,'$.turn_id')=? OR id IN ("
-            "SELECT coalesce(json_extract(response,'$.id'),json_extract(response,'$.message.id')) "
-            "FROM idempotency WHERE binding IS NULL AND actor=? AND operation IN (?,?,?))) LIMIT 1",
-            (
-                conv["id"],
-                actor,
-                msg["id"],
-                follow_up_source["id"],
-                aid,
-                actor + ":" + aid,
-                "/api/v2/messages",
-                "/api/v2/conversations/" + conv["id"] + "/messages",
-                "/api/v2/threads/" + conv["id"] + "/messages",
-            ),
-        ).fetchone()
-        if not already_reached:
-            from . import task_effects
+    if (
+        follow_up_source is not None
+        and job_state != "queued"
+        and not held
+        and not privacy_refused
+        and reply is None
+        and not posted
+    ):
+        from . import task_effects
 
-            task_effects.fallback_follow_up(c, follow_up_source, conv)
+        task_effects.fallback_follow_up(c, follow_up_source, conv)
     acted = (
         c.execute(
             "SELECT 1 FROM attempts WHERE id=? AND (coalesce(writes,0)>0 OR EXISTS("

@@ -1676,8 +1676,11 @@ struct Stream {
     session: String,
     /// The prompt has gone: updates from here on are the turn's events.
     prompting: bool,
-    /// The turn's streamed reply, a paragraph between its messages (a tool call ends one).
+    /// Live text keeps paragraph breaks across messages.
     streamed: String,
+    /// The latest assistant block, separate from runner-authored question notices.
+    reply: String,
+    questions: Vec<String>,
     new_message: bool,
     /// The `messageId` of the last text chunk.
     message: Option<String>,
@@ -2821,6 +2824,7 @@ impl AntigravityHost {
             // What agy said while kept after its wake went starts this turn's reply: the thread sees it too.
             let after = std::mem::take(&mut c.agent.waiting().after);
             if !after.trim().is_empty() {
+                super::add_piece(&mut c.stream.reply, false, after.trim());
                 let piece = super::add_piece(&mut c.stream.streamed, false, after.trim());
                 c.stream.new_message = true;
                 self.emit(acp::text_delta(Some(c.tid), Some(c.turn), &piece));
@@ -3090,7 +3094,9 @@ impl AntigravityHost {
         question: &str,
         scrub: &crate::redact::Redactor,
     ) {
-        let piece = super::add_piece(&mut stream.streamed, true, &question_note(question, scrub));
+        let note = question_note(question, scrub);
+        let piece = super::add_piece(&mut stream.streamed, true, &note);
+        stream.questions.push(note);
         stream.new_message = true;
         self.emit(acp::text_delta(Some(tid), Some(turn), &piece));
     }
@@ -3112,6 +3118,10 @@ impl AntigravityHost {
                 if let Some(text) = text.and_then(Value::as_str) {
                     let moved = acp::new_message(&mut stream.message, u);
                     let new_message = std::mem::take(&mut stream.new_message) || moved;
+                    if moved {
+                        stream.reply.clear();
+                    }
+                    super::add_piece(&mut stream.reply, new_message, text);
                     let piece = super::add_piece(&mut stream.streamed, new_message, text);
                     let _ = inner.tx.send(acp::text_delta(tid, turn, &piece));
                 }
@@ -3126,9 +3136,6 @@ impl AntigravityHost {
             // from its update when that comes first, so a tool that ran always counts as one.
             kind @ ("tool_call" | "tool_call_update") => {
                 stream.worked = true;
-                if kind == "tool_call" {
-                    stream.new_message = true;
-                }
                 let id = u.get("toolCallId").cloned().unwrap_or(Value::Null);
                 // A child agent works on after its launch completes, and agy says nothing of its end; a launch that
                 // failed started none (T3 Code's subagent status).
@@ -3150,6 +3157,8 @@ impl AntigravityHost {
                     _ => {}
                 }
                 if id.is_null() || !stream.tools.contains(&id) {
+                    stream.reply.clear();
+                    stream.new_message = true;
                     if !id.is_null() {
                         stream.tools.push(id);
                     }
@@ -3194,11 +3203,16 @@ impl AntigravityHost {
         if let Some(failure) = failure {
             return self.fail(tid, turn, &failure.text, failure.verify.as_deref(), stderr);
         }
+        let reply = std::iter::once(stream.reply.trim())
+            .filter(|text| !text.is_empty())
+            .chain(stream.questions.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join("\n\n");
         self.emit(event(
             "message",
             Some(tid),
             Some(turn),
-            json!({"text": stream.streamed.trim(), "final": true}),
+            json!({"text": reply, "final": true}),
         ));
         self.end(
             tid,
@@ -5285,6 +5299,41 @@ for line in sys.stdin:
         host.start_turn(&thread, "hi", None).await.unwrap();
         let events = turn_events(&mut rx).await;
         (host, thread, events)
+    }
+
+    #[tokio::test]
+    async fn a_tool_boundary_excludes_earlier_chunks_from_the_final_message() {
+        let rig = Rig::new();
+        let update = |u: Value| {
+            json!({"jsonrpc": "2.0", "method": "session/update",
+            "params": {"sessionId": "@SID@", "update": u}})
+        };
+        let chunk = |text: &str| {
+            update(json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": text}}))
+        };
+        let tool = update(json!({"sessionUpdate": "tool_call_update",
+            "toolCallId": "t1", "status": "completed"}));
+        let end = json!({"jsonrpc": "2.0", "id": "@ID@", "result": {"stopReason": "end_turn"}});
+        let (host, _, events) = played(
+            &rig,
+            "post-tool",
+            &[
+                chunk("Waiting for the tests."),
+                tool,
+                chunk("All tests "),
+                chunk("passed."),
+                end,
+            ],
+            None,
+        )
+        .await;
+        assert!(
+            events
+                .contains(&json!({"kind": "message", "text": "All tests passed.", "final": true})),
+            "{events:?}"
+        );
+        host.stop().await;
     }
 
     #[tokio::test]

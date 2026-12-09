@@ -54,11 +54,11 @@ def start_and_complete(api, machine, turn, text, during=None):
     )
 
 
-def finish_check(api, check, sub):
+def finish_check(api, check, sub, note="Findings are in the review reply."):
     return lambda: post(
         api,
         "tasks/" + sub["id"] + "/done",
-        {"note": "Findings are in the review reply.", "version": check["task"]["version"]},
+        {"note": note, "version": check["task"]["version"]},
         check["token"],
     )
 
@@ -77,10 +77,33 @@ def room(api, sub):
 def test_a_check_that_finishes_its_task_posts_its_findings_in_its_room(api):
     machine, sub, check = filed_check(api)
     findings = "**Clarify the last sentence.** Deadline: the remaining records are due at 3:04 p.m."
-    start_and_complete(api, machine, check, findings, during=finish_check(api, check, sub))
+    start_and_complete(api, machine, check, findings, during=finish_check(api, check, sub, note=""))
     said = [m for m in room(api, sub) if m["sender_id"] == "bot:ops" and m["body"] == findings]
     assert said, room(api, sub)
     assert said[0]["recipient_id"] is None, "open in the check's room, not a message to itself"
+
+
+def test_a_check_with_findings_in_its_done_note_posts_no_second_reply(api):
+    machine, sub, check = filed_check(api)
+    before = len(room(api, sub))
+    findings = "Clarify the last sentence."
+    start_and_complete(
+        api, machine, check, "The last sentence needs clarification.", during=finish_check(api, check, sub, findings)
+    )
+    said = [m["body"] for m in room(api, sub)[before:] if m["sender_id"] == "bot:ops"]
+    assert said == [findings]
+    assert not any("check_unanswered" in (m["refs"] or "") for m in room(api, sub))
+
+
+def test_a_check_that_points_to_a_suppressed_reply_keeps_the_fallback(api):
+    machine, sub, check = filed_check(api)
+    findings = "Clarify the last sentence."
+    start_and_complete(api, machine, check, findings, during=finish_check(api, check, sub))
+    rows = room(api, sub)
+    notes = [m for m in rows if m["kind"] == "notice" and "check_unanswered" in (m["refs"] or "")]
+    assert len(notes) == 1
+    assert "It is kept on run " + check["id"][:8] in notes[0]["body"]
+    assert not any(m["body"] == findings for m in rows)
 
 
 def test_a_check_that_ends_with_no_reply_says_why_in_its_room(api):
