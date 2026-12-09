@@ -27,6 +27,7 @@ from .blobs import Blobs, brief, register
 from .file_metadata import PREVIEW_PENDING, Metadata, preview_missing
 from .files import adopt_title, is_file_id
 from clients import bot_files as BF
+from clients.judge import MAX_STATE_CHARS
 from . import rooms
 from . import visuals
 from .store import H, P, Problem, encode, digest as request_digest
@@ -291,6 +292,28 @@ def _upload_fields(model, fields, multipart=False):
         raise Problem("validation", "Invalid request fields or attachments", 422) from exc
 
 
+def message_rule_text(text, files):
+    """Include uploaded plain text in the message's rule check without copying it into the chat body."""
+    parts = [text]
+    remaining = MAX_STATE_CHARS + 1 - len(text)
+    for part in files.values():
+        mime = part["mime"].split(";", 1)[0].strip().lower()
+        name = part["filename"]
+        if mime != "text/plain" and not name.lower().endswith(".txt"):
+            continue
+        if remaining <= 0:
+            break
+        stream = part["stream"]
+        # A code point takes up to four bytes. Past the judge's limit, keep enough text to trigger its
+        # existing too-large verdict, never a partial input that could pass.
+        content = stream.read(remaining * 4).decode("utf-8", errors="replace")
+        stream.seek(0)
+        addition = f"\n\n{name}:\n{content}"[:remaining]
+        parts.append(addition)
+        remaining -= len(addition)
+    return "".join(parts) if len(parts) > 1 else None
+
+
 async def form(request, model, blobs, store, admit=None):
     """Check fields and rights before making the spooled files durable. Receipts hash the same metadata on retries."""
     from .file_upload import parse, parser_work
@@ -339,7 +362,7 @@ async def form(request, model, blobs, store, admit=None):
         body, prepared = await parser_work(prepare)
         if await asyncio.to_thread(replay_upload, store, request, {**body.model_dump(), "uploads": prepared}) is None:
             if admit is not None:
-                await asyncio.to_thread(admit, body)
+                await asyncio.to_thread(admit, body, files)
             for part, upload in zip(files.values(), prepared, strict=True):
                 await parser_work(
                     blobs.put_staged, part["stream"], upload["digest"], upload["size"], upload["content_type"]

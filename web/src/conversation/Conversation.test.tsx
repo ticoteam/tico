@@ -149,9 +149,9 @@ afterEach(() => {
 });
 
 describe('Conversation', () => {
-  it('sends a pasted transcript in Message Tico with no accompanying text and shows a validation refusal', async () => {
+  it.each([422, 413])('sends a pasted transcript in Message Tico with no accompanying text and shows a %s refusal', async (status) => {
     const detail = 'This attachment could not be accepted';
-    serve(() => ({ status: 422, body: { error: { code: 'validation', detail } } }));
+    serve(() => ({ status, body: { error: { code: status === 422 ? 'validation' : 'too_large', detail } } }));
     render(<Conversation id={T} variant="tico" />, {
       wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
     });

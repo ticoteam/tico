@@ -307,7 +307,7 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
 
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     // ClipboardEvent has no modifier keys. The shortcut's keydown comes before paste.
-    inlinePaste.current = e.key.toLowerCase() === 'v' && e.shiftKey && (e.metaKey || e.ctrlKey);
+    inlinePaste.current = e.shiftKey && (e.metaKey || e.ctrlKey) && (e.code === 'KeyV' || e.key.toLowerCase() === 'v');
     if (open && !isComposing(e)) {
       const step = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
       if (step) {
@@ -403,7 +403,7 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
           // Tab's key comes up in the box it moved to; Cmd+J's and the Tico button's focus brings no Tab
           onKeyUp={(e) => {
             if (e.key === 'Tab') setEntered(true);
-            if (e.key === 'Shift' || e.key.toLowerCase() === 'v') inlinePaste.current = false;
+            if (e.key === 'Shift' || e.code === 'KeyV' || e.key.toLowerCase() === 'v') inlinePaste.current = false;
           }}
           onKeyDown={onKey}
           onPaste={

@@ -22,6 +22,7 @@ from . import area_hooks
 from . import models as M
 from . import rooms
 from .assistant import Internal
+from .docs import SEARCH_QUERY_MAX_LENGTH
 from .store import H, Problem
 from .api_contract import api_v2
 from .deps import Injected
@@ -324,5 +325,6 @@ async def ask(request: Request, body: M.DocsAsk, deps: Injected):
     auth = deps.auth
     mutate = deps.mutate
     who = person(request)
-    results = await _search(request, body.question)
+    # Instant search uses the search route's bounded query. The Librarian gets the whole question.
+    results = await _search(request, body.question[:SEARCH_QUERY_MAX_LENGTH])
     return await asyncio.to_thread(_send, auth, mutate, request, body, who, results)

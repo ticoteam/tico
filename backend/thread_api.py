@@ -655,7 +655,7 @@ def dm_still(c, who, body, found):
         )
 
 
-def dm_start(store, rule_check, who, body):
+def dm_start(store, rule_check, who, body, *, judged=None):
     """The first message of the poster's DM with `to_dm`: its start (as `POST /threads/dm` makes one) and its rule
     check, outside the write, as a first message is checked."""
     start = {"dm": [body.to_dm], "private": True}
@@ -664,7 +664,7 @@ def dm_start(store, rule_check, who, body):
     rc = rule_check(
         who,
         "threads",
-        body.text,
+        judged or body.text,
         lambda c: org_rule_check.thread_people(c, {"start": start}),
         "",
         {},
@@ -683,7 +683,7 @@ def _snapshot_rule_route(c, who, audience, place, assistant_bot):
     return lambda _c: people, where
 
 
-def check(store, auth, rule_check, who, thread_id, body, *, preview=False):
+def check(store, auth, rule_check, who, thread_id, body, *, preview=False, judged=None):
     """The org-rule check of one message, for a person or a bot alike (operation `threads`), outside the write. A
     bot's post to someone out of its reach is refused first (reach.check_thread), so it spends no judgment; so is a
     reply to a message the poster can't reply to. A key in a message to the Tools owner is refused before anything
@@ -714,7 +714,7 @@ def check(store, auth, rule_check, who, thread_id, body, *, preview=False):
             audience, place = _snapshot_rule_route(c, who, audience, place, store.settings.assistant_bot)
     if not preview:
         reach.precheck(store, who, reached)
-    return rule_check(who, "threads", body.text, audience, "", {"thread_id": thread_id}, place=place)
+    return rule_check(who, "threads", judged or body.text, audience, "", {"thread_id": thread_id}, place=place)
 
 
 @dataclass(frozen=True)
@@ -1690,7 +1690,7 @@ async def thread_upload(request: Request, deps: Injected, thread_id: str):
     """A person's or a bot's message with files in a thread, stored as a chat's files are: each one linked to the
     message, under the same upload limit. Who may post is checked and the rule check runs before any byte is stored."""
     from .blobs import register
-    from .media import write_upload
+    from .media import message_rule_text, write_upload
 
     who = request.state.identity
     if who.role not in ("owner", "human", "bot"):
@@ -1700,7 +1700,7 @@ async def thread_upload(request: Request, deps: Injected, thread_id: str):
     target: str | None = None if to_dm else bot_home_merge.named_home(deps.store, thread_id)
     checked = {}
 
-    def admit(body):
+    def admit(body, files):
         nonlocal target
         _delivery_words(body)
         page_owners.check_from({"from_page": body.from_page})
@@ -1711,14 +1711,16 @@ async def thread_upload(request: Request, deps: Injected, thread_id: str):
                 if found:
                     threads.require(c, threads.viewer(deps.auth, who), found, write=True)
             target = bot_home_merge.named_home(deps.store, found) if found else None
-            if not target:  # the first message to that agent makes the DM, only if it goes (`dm_start`)
-                checked["start"], checked["rc"] = dm_start(deps.store, services(request).rule_check, who, body)
-                return
         else:
             with deps.store.read() as c:
                 threads.require(c, threads.viewer(deps.auth, who), target, write=True)
                 _no_task_to(c, target, body)
-        checked["rc"] = check(deps.store, deps.auth, services(request).rule_check, who, target, body)
+        judged = checked["judged"] = message_rule_text(body.text, files)
+        rule_check = services(request).rule_check
+        if to_dm and not target:  # the first message makes this DM only if it goes
+            checked["start"], checked["rc"] = dm_start(deps.store, rule_check, who, body, judged=judged)
+        else:
+            checked["rc"] = check(deps.store, deps.auth, rule_check, who, target, body, judged=judged)
 
     body, uploads = await request.app.state.uploads.form(request, ThreadUpload, admit)
     if not body.text.strip() and not uploads and not body.attachments:
@@ -1746,6 +1748,7 @@ async def thread_upload(request: Request, deps: Injected, thread_id: str):
             refs={**marks, **({"from_page": body.from_page} if body.from_page else {})} or None,
             parent_message_id=body.parent_message_id,
             checked=checked["rc"],
+            judged=checked["judged"],
             attachments=items or None,
             in_reply_to=replying,
             **({"start": start} if start else {}),

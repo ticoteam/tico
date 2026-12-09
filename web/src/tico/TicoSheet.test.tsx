@@ -19,6 +19,35 @@ import { ticoPowerQuery } from './queries';
 import { archive } from './threads/act';
 import { setOpenNow } from './threads/state';
 import { TicoSheet } from './TicoSheet';
+import { NewThread } from './TicoChat';
+
+it('starts an Assistant thread with a pasted transcript and no accompanying text', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+  client.setQueryData(['me'], { id: 'human:ana' });
+  const posts: { url: string; body: RequestInit['body'] }[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (init?.method === 'POST') posts.push({ url, body: init.body });
+    const body = url === '/api/v2/assistant/threads' ? { id: 'thread-new', title: '' } : { message: { id: 'm1' } };
+    return new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json' } });
+  });
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+    queryClient.clear();
+  });
+  render(<QueryClientProvider client={client}><NewThread /></QueryClientProvider>);
+  fireEvent.paste(screen.getByLabelText('Message Tico'), {
+    clipboardData: { files: [], getData: () => 'x'.repeat(32 * 1024) },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  await waitFor(() => expect(posts.map((post) => post.url)).toEqual([
+    '/api/v2/assistant/threads',
+    '/api/v2/uploads/assistant/messages',
+  ]));
+  const form = posts[1]!.body as FormData;
+  expect(form.get('thread')).toBe('thread-new');
+  expect(form.get('text')).toBe('');
+  expect(form.get('files')).toMatchObject({ name: 'pasted-text.txt' });
+});
 
 /** The last show()'s query client. */
 let shown: QueryClient;

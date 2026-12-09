@@ -358,7 +358,7 @@ describe('files', () => {
     expect(tray()).toEqual([]);
   });
 
-  it.each([{ ctrlKey: true }, { metaKey: true }])('keeps Shift-paste inline and attaches the next ordinary paste (%o)', (modifier) => {
+  it.each([{ ctrlKey: true }, { metaKey: true }, { ctrlKey: true, key: 'М', code: 'KeyV' }])('keeps Shift-paste inline and attaches the next ordinary paste (%o)', (modifier) => {
     mount();
     fireEvent.keyDown(box(), { key: 'V', shiftKey: true, ...modifier });
     expect(pasteText(largePaste)).toBe(true);

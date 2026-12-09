@@ -218,7 +218,16 @@ def _held_answer(c: Any, v: Any, gate: Any) -> dict[str, Any]:
 
 
 def _post_making(
-    c: Any, principal: Any, thread_id: Any, body: Any, start: Any, parent_message_id: Any, checked: Any, args: Any
+    c: Any,
+    principal: Any,
+    thread_id: Any,
+    body: Any,
+    start: Any,
+    parent_message_id: Any,
+    checked: Any,
+    args: Any,
+    *,
+    judged: str | None = None,
 ) -> dict[str, Any]:
     """The part of a post that makes its thread: everything is checked, then the org-rule verdict is applied, and only
     a message that goes makes the thread (or the sub-thread). Returns {"held": answer} or the thread to post in."""
@@ -274,7 +283,9 @@ def _post_making(
         }
         gate = cast(
             "dict[str, Any] | None",
-            org_rule_check.apply(c, checked, text, replay, audience_now=org_rule_check.thread_people(c, replay)),  # pyright: ignore[reportUnknownMemberType]
+            org_rule_check.apply(  # pyright: ignore[reportUnknownMemberType]
+                c, checked, text, replay, audience_now=org_rule_check.thread_people(c, replay), judged=judged
+            ),
         )
         if gate and gate.get("moved"):
             raise Problem(
@@ -305,6 +316,7 @@ def post(
     via: Any = None,
     origin: Any = None,
     checked: Any = None,
+    judged: str | None = None,
     attachments: Any = None,
     start: Any = None,
     in_reply_to: Any = None,
@@ -340,6 +352,7 @@ def post(
                 via=via,
                 origin=origin,
                 checked=checked,
+                judged=judged,
                 attachments=attachments,
                 start=start,
                 in_reply_to=in_reply_to,
@@ -379,6 +392,7 @@ def _post(
     via: Any,
     origin: Any,
     checked: Any,
+    judged: str | None = None,
     attachments: Any,
     start: Any,
     in_reply_to: Any,
@@ -421,6 +435,7 @@ def _post(
                 attachments=attachments,
                 in_reply_to=in_reply_to,
             ),
+            judged=judged,
         )
         if made.get("held") is not None:
             return made["held"]
@@ -523,7 +538,9 @@ def _post(
         }
         gate = cast(
             "dict[str, Any] | None",
-            org_rule_check.apply(c, checked, text, replay, audience_now=org_rule_check.thread_people(c, replay)),  # pyright: ignore[reportUnknownMemberType]
+            org_rule_check.apply(  # pyright: ignore[reportUnknownMemberType]
+                c, checked, text, replay, audience_now=org_rule_check.thread_people(c, replay), judged=judged
+            ),
         )
         if gate and gate.get("moved"):
             raise Problem(

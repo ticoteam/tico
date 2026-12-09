@@ -422,7 +422,7 @@ const markRow = (tmp: string, state: Pick<ChatMessage, 'pending' | 'sendError'>)
 
 const failedSend = (error: unknown) => ({
   pending: 'failed' as const,
-  ...(error instanceof ApiError && error.status === 422 && { sendError: error.message }),
+  ...(error instanceof ApiError && (error.status === 422 || error.status === 413) && { sendError: error.message }),
 });
 
 /**

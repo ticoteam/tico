@@ -1244,6 +1244,9 @@ def create_doc(request: Request, body: DocCreate, deps: Injected):
     )
 
 
+SEARCH_QUERY_MAX_LENGTH = 4000
+
+
 @router.get(
     "/api/v2/docs/search",
     **api_v2(
@@ -1255,7 +1258,7 @@ def create_doc(request: Request, body: DocCreate, deps: Injected):
 )
 def search_docs(
     request: Request,
-    q: str = Query(min_length=1, max_length=4000),
+    q: str = Query(min_length=1, max_length=SEARCH_QUERY_MAX_LENGTH),
     limit: int = Query(default=20, ge=1, le=50),
     collection: str = Query(default="company", pattern="^(team|company|manual|all)$"),
     source_id: str = Query(default="", max_length=100),

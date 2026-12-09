@@ -93,6 +93,15 @@ def test_a_question_goes_to_the_persons_private_docs_conversation_and_is_answere
     assert "`printf '\\n'`" in reply["body"]
 
 
+def test_a_long_question_gets_instant_results_and_reaches_the_librarian_in_full(desk):
+    question = "What is our refund policy? " + "x" * 5000
+    sent = ask(desk, question)
+    assert sent["results"] == RESULTS
+    assert desk.seen == [question[:4000]]
+    with desk.app.state.store.read() as c:
+        assert H.message(c, sent["message_id"])["body"] == question
+
+
 def test_nobody_else_reads_or_posts_in_a_persons_docs_conversation_the_owner_included(desk):
     ana, ben = ask(desk, "What is our refund policy?"), ask(desk, "What is Ben's private question?", token="ben-test")
     assert ana["conversation_id"] != ben["conversation_id"]

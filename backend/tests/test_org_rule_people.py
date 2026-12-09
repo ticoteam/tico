@@ -344,6 +344,70 @@ def test_a_message_to_the_assistant_is_held_as_its_person_and_posted_only_when_s
     assert (row["sender_id"], row["recipient_id"]) == ("human:cara", "bot:" + settings.assistant_bot)
 
 
+def test_an_attached_assistant_transcript_is_held_before_a_message_or_turn_and_replays_its_file(ruled):
+    api, judge = ruled
+    block_everyone(api)
+    bot = api.app.state.store.settings.assistant_bot
+    as_bot(api, bot, "coo-test")
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bots SET state='active' WHERE slug=?", (bot,))
+    transcript = ("Meeting notes\n" * 2500 + "Our favorite color is gold.").encode()
+    before = sql(api, "SELECT COUNT(*) AS n FROM jobs")
+    response = api.post(
+        "/api/v2/uploads/assistant/messages",
+        data={"text": ""},
+        files={"files": ("pasted-text.txt", transcript, "text/plain")},
+        headers=headers("cara-test"),
+    )
+    assert response.status_code == 200, response.text
+    held = response.json()["held"]
+    assert held["outcome"] == "blocked" and len(judge.calls) == 1
+    assert sql(api, "SELECT COUNT(*) AS n FROM jobs") == before
+    assert not sql(api, "SELECT id FROM messages WHERE sender_id=? AND recipient_id=?", ("human:cara", "bot:" + bot))
+    payload = json.loads(hold_row(api, held["id"])["payload"])
+    assert payload["input"]["text"].endswith(transcript.decode())
+    view = get(api, f"rule-holds/{held['id']}", token="ana-test")
+    post(api, f"rule-holds/{held['id']}/send", {"nonce": view["nonce"]}, token="ana-test")
+    [message] = sql(
+        api, "SELECT body, refs FROM messages WHERE sender_id=? AND recipient_id=?", ("human:cara", "bot:" + bot)
+    )
+    assert message["body"] == ""
+    [file] = json.loads(message["refs"])["attachments"]
+    assert api.get(file["url"], headers=headers("cara-test")).content == transcript
+
+
+def test_a_thread_upload_checks_attachment_text_even_with_a_caption(ruled):
+    api, judge = ruled
+    thread = new_thread(api)["id"]
+    block_everyone(api)
+    response = api.post(
+        f"/api/v2/uploads/threads/{thread}/messages",
+        data={"text": "Meeting notes"},
+        files={"files": ("pasted-text.txt", b"Our favorite color is gold.", "text/plain")},
+        headers=headers("ana-test"),
+    )
+    assert response.status_code == 200, response.text
+    held = response.json()["held"]
+    assert held["outcome"] == "blocked"
+    assert len(judge.calls) == 1
+    assert not bodies(api, "Meeting notes")
+
+
+def test_a_text_upload_too_large_for_the_judge_is_held_without_approving_an_excerpt(ruled):
+    api, judge = ruled
+    thread = new_thread(api)["id"]
+    block_everyone(api)
+    response = api.post(
+        f"/api/v2/uploads/threads/{thread}/messages",
+        files={"files": ("pasted-text.txt", b"a" * 150_000 + b"Our favorite color is gold.", "text/plain")},
+        headers=headers("ana-test"),
+    )
+    assert response.status_code == 200, response.text
+    held = response.json()["held"]
+    assert held["outcome"] == "blocked" and held["too_large"]
+    assert not judge.calls
+
+
 def test_a_held_answer_is_the_hold_its_sender_can_act_on_and_the_rule_author_can_send_her_own(ruled):
     api, _ = ruled
     block_everyone(api)  # Ana wrote the rule
