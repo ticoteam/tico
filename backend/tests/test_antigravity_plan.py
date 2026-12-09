@@ -3,11 +3,13 @@ computer has agy, one computer turned on to install it while the page asks again
 
 import json
 
+import pytest
+
 from backend import agent_subscriptions as AS
 from backend import cloud_machines as CM
 from backend import model_login as ML
 from backend.store import H
-from backend.tests.helpers.api import assign, get, headers, post, runner
+from backend.tests.helpers.api import assign, claim, get, headers, post, runner
 from backend.tests.helpers.cloud_machines import cloud  # noqa: F401 - fixture
 from backend.tests.helpers.credentials import setup
 from backend.tests.helpers.model_subscriptions import company, on, pick
@@ -36,13 +38,13 @@ ENDED = (
 START = {"kind": "antigravity_login"}
 
 
-def beat(api, m, installed=False, state="idle", harness=True, caps=CAPS, version="1.5.15", managed=True):
+def beat(api, m, installed=False, state="idle", harness=True, caps=CAPS, version="1.5.15", managed=True, bots=None):
     """The computer checks in: agy installed or not, and its install's state (`harness` False: a runner too old to
     know Antigravity; `caps` OLD: one that knows it but not its plans)."""
     readiness = {
         "schema_version": 1,
         "runtimes": {"antigravity": {"installed": installed, "authenticated": "missing"}},
-        "bots": {},
+        "bots": bots or {},
     }
     if harness:
         readiness["harnesses"] = {
@@ -364,6 +366,85 @@ def test_status_reads_a_bot_ready_through_its_plan_sign_in_on_a_computer_that_ru
     reply = api.get("/api/status", headers=headers("ana-test"))
     assert reply.status_code == 200, reply.text
     assert not any("sign-in needed" in str(issue) for issue in reply.json()["health_issues"])
+
+
+@pytest.mark.parametrize("with_spare", [True, False])
+def test_account_verification_holds_the_same_task_only_without_a_spare(api, with_spare):
+    setup(api)
+    company(api, enabled=("anthropic", "openai", "google"))
+    m = computer(api, "Ana Mac", installed=True)
+    on(api, "ops", "antigravity", "gemini-4-neon")
+    assign(api, m, "ops")
+    beat(api, m, installed=True, bots={"ops": {"runtime": "antigravity", "ready": True}})
+
+    def save_plan(value):
+        login = connect(api)
+        report = f"runner-logins/{login['id']}"
+        post(api, f"{report}/report", {"state": "waiting", "url": LINK}, m["token"])
+        post(api, f"computers/{m['runner_id']}/logins/{login['id']}/code", {"code": ENDED})
+        post(api, f"{report}/subscription", {"value": value}, m["token"])
+
+    save_plan(VALUE)
+    [original] = get(api, "model-subscriptions")["subscriptions"]
+    sid = original["id"]
+    if with_spare:
+        save_plan(VALUE.replace("synthetic-access-token", "synthetic-spare-token"))
+        [spare] = [s["id"] for s in get(api, "model-subscriptions")["subscriptions"] if s["id"] != sid]
+    pick(api, "ops", "antigravity", sid)
+    task = post(api, "tasks", {"owner": "ops", "title": "Check the Acme quote"})
+    sent = post(api, f"tasks/{task['id']}/comments", {"text": "Summarize the quote.", "to": "bot:ops"})["comment"]
+    turn = claim(api, m)
+    assert turn["task"]["id"] == task["id"]
+    assert turn["attempt_credential"]["id"] == sid
+    aid = turn["id"]
+    verify_url = "https://accounts.google.com/signin/continue"
+    reason = "Authentication required: verify the Google account Antigravity signs in with (VALIDATION_REQUIRED)"
+    post(api, f"attempts/{aid}/started", {"thread_id": "verify"}, m["token"])
+    post(
+        api,
+        f"attempts/{aid}/events",
+        {"events": [{"seq": 1, "kind": "error", "payload": {"error": reason, "verify_url": verify_url}}]},
+        m["token"],
+    )
+    post(
+        api,
+        f"attempts/{aid}/complete",
+        {"outcome": "failed", "last_seq": 1, "auth_rejected": {"runtime": "antigravity", "reason": reason}},
+        m["token"],
+    )
+    assert {s["id"]: s["status"] for s in get(api, "model-subscriptions")["subscriptions"]}[sid] == "needs_reconnect"
+    with api.app.state.store.read() as c:
+        card = c.execute("SELECT * FROM task_reconnects WHERE task_id=?", (task["id"],)).fetchone()
+        assert (card["key"], card["person"], card["fixed_at"]) == (f"verify:subscription:{sid}", "human:ana", None)
+        assert json.loads(card["fix"])["url"] == verify_url
+        [state] = [
+            row[0]
+            for row in c.execute(
+                "SELECT json_extract(refs,'$.start_failure.state') FROM messages WHERE recipient_id='human:ana' "
+                "AND in_reply_to=? AND json_extract(refs,'$.start_failure') IS NOT NULL",
+                (sent["id"],),
+            )
+        ]
+    assert state == ("auth_spare_queued" if with_spare else "auth_queued")
+    retry = claim(api, m)
+    if with_spare:
+        assert retry["job_id"] == turn["job_id"] and retry["task"]["id"] == task["id"]
+        assert retry["attempt_credential"]["id"] == spare
+        post(api, f"attempts/{retry['id']}/started", {"thread_id": "spare"}, m["token"])
+        post(api, f"attempts/{retry['id']}/complete", {"outcome": "completed", "last_seq": 0}, m["token"])
+        with api.app.state.store.read() as c:
+            assert (
+                c.execute("SELECT fixed_at FROM task_reconnects WHERE task_id=?", (task["id"],)).fetchone()[0] is None
+            )
+    else:
+        assert retry is None
+        # A fresh sign-in makes the original plan payable, and the task still waits for the owner's reply.
+        with api.app.state.store.transaction() as c:
+            c.execute("UPDATE model_subscriptions SET status='working' WHERE id=?", (sid,))
+        assert claim(api, m) is None
+        post(api, f"tasks/{task['id']}/comments", {"text": "Verified it", "to": "bot:ops"})
+        retry = claim(api, m)
+        assert retry["job_id"] == turn["job_id"] and retry["attempt_credential"]["id"] == sid
 
 
 def test_connect_signs_in_on_the_agy_tico_installed_before_a_hand_installed_one(api):

@@ -1368,7 +1368,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         refused_by = body.auth_rejected.runtime if body.auth_rejected else ""
         if link is not None:
             # The account the login (or the company subscription it was handed) signs in with needs a person to
-            # verify it: a card with the provider's link, and the task waits for them.
+            # verify it. The card stays open even when a spare can take the queued retry.
             E.reconnects.verify_needed(  # pyright: ignore[reportUnknownMemberType] - untyped reconnects.verify_needed and Store.settings
                 c,
                 self.store.settings,  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped Store.settings
@@ -1394,17 +1394,29 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         from .bot_tools import HARNESS_NAMES
 
         provider = HARNESS_NAMES.get(rejection.runtime, "The AI provider")
-        tell_start_failure(
-            c,
-            source,
-            conv,
-            actor,
-            f"{provider} rejected its sign-in.",
-            "Your message will be retried automatically when the connection works again."
-            if job_state == "queued"
-            else "The run is saved for review.",
-            "auth_queued" if job_state == "queued" else "held",
-        )
+        notice_state, next_step = "held", "The run is saved for review."
+        if job_state == "queued":
+            notice_state = "auth_queued"
+            next_step = "Your message will be retried automatically when the connection works again."
+            if plan_rejected:
+                next_step = "Your message is queued to retry when an eligible plan can run."
+                if link is not None and turn_task_id and source and E.H.is_human(source["sender_id"]):
+                    from .shared_bots import follow
+
+                    bot = row["bot_id"]  # pyright: ignore[reportUnknownVariableType] - untyped attempt row
+                    job = c.execute("SELECT * FROM jobs WHERE id=?", (row["job_id"],)).fetchone()
+                    followed = follow(c, bot, json.loads(config[0] or "{}") if config else {})
+                    wanted = E.check_models.of(c, turn_task_id, bot)
+                    retry_config, payment = E.queued_payer(
+                        c, self.store.settings, self.runner(c, who), job, followed, msg, conv, turn_task_id, wanted
+                    )
+                    payer = payment.subscription if payment else None
+                    if E.reconnects.verify_waits(c, turn_task_id, runtime=retry_config["runtime"], payer=payer):
+                        next_step = "Your message will wait for verification unless another eligible plan can run it."
+                    elif payer and retry_config["runtime"] == refused_by and payer["id"] != subscription["id"]:
+                        notice_state = "auth_spare_queued"
+                        next_step = "Your message is queued to retry on another plan."
+        tell_start_failure(c, source, conv, actor, f"{provider} rejected its sign-in.", next_step, notice_state)
     elif (
         not stopped
         and not limited

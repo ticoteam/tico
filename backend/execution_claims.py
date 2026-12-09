@@ -838,8 +838,6 @@ def job_refusal(
         # Tico wakes no bot about a snoozed task (docs/dev/pipelines-v3.md, rule 7); a person still can, through the
         # Tico's carrier of their own message too (task_wakes.may_start).
         return "task_wait"
-    if E.reconnects.verify_waits(c, task_id):
-        return "verify_wait"  # a person verifies the account its login signs in with, then writes on the task
     if E.setup_drafts.status(c, task_id, loads) == E.setup_drafts.WAITING:
         return E.setup_drafts.DRAFT_WAIT  # a setup draft runs only after its person's Send, whoever wrote since
     refs = message.get("refs") or cast("dict[Any, Any]", {})
@@ -855,17 +853,22 @@ def job_refusal(
         return (
             E.setup_drafts.DRAFT_NEEDS_PLAN if E.setup_drafts.status(c, task_id, loads) else E.setup_drafts.NEEDS_PLAN
         )
-    if runner is not None and settings is not None:
-        bot = job["bot_id"]
-        choices = (
-            E.agent_subscriptions.loaded_picks(c, bot, loads)
-            if bot != E.relationship_runs.BOT
-            else cast("dict[Any, Any]", {})
+    bot = job["bot_id"]
+    choices = (
+        E.agent_subscriptions.loaded_picks(c, bot, loads)
+        if runner is not None and settings is not None and bot != E.relationship_runs.BOT
+        else cast("dict[Any, Any]", {})
+    )
+    payment = None
+    if choices:
+        config, payment = E.queued_payer(
+            c, settings, runner, job, followed, message, conversation, task_id, wanted, loads
         )
+    payer = payment.subscription if payment else None
+    if E.reconnects.verify_waits(c, task_id, runtime=config.get("runtime", ""), payer=payer):
+        return "verify_wait"
+    if runner is not None and settings is not None:
         if choices:
-            config, payment = E.queued_payer(
-                c, settings, runner, job, followed, message, conversation, task_id, wanted, loads
-            )
             record = loads.record if loads is not None else E.providers.load(c, settings)
             machine = E.bot_readiness(ready, bot)
             runtime = config["runtime"]
