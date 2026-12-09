@@ -19,7 +19,7 @@ this cap, send this report) waits on an OK from a named person. The OK is a requ
 
 What an OK has to be, every check the old approval objects made (hubdb.approval_* before the cut-over):
 - asked of a person by name, never "anyone", and given by that person (the one it was given to, after a give);
-- given by the person's own click in their own session: not a token, an Assistant, Agent Ops, a run, Tico support;
+- given directly by the person in their own session or with a personal credential allowed by the company;
 - for exactly the content they were shown: the preview they opened (`show`, recorded by the server) has the hash of
   the content asked about, and that is the hash they send back;
 - used only by whoever asked, for the same subject and exactly the same content, once. A push past is never an OK, a
@@ -474,7 +474,20 @@ def own_click(who: object, conn: "sqlite3.Connection") -> bool:
         return True
     from . import team_rules
 
-    return team_rules.load(conn)[team_rules.PERSONAL_TOKEN_APPROVALS]
+    if not team_rules.load(conn)[team_rules.PERSONAL_TOKEN_APPROVALS]:
+        return False
+
+    token_id = getattr(who, "token_id", "")
+    if not token_id:
+        return True
+    # Agent credentials use the same bearer format as personal tokens. The issuance record, not the label,
+    # identifies these credentials, including tokens issued before the approval rule was introduced.
+    delegated = conn.execute(
+        "SELECT EXISTS(SELECT 1 FROM oauth_grants WHERE token_id=?) "
+        "OR EXISTS(SELECT 1 FROM setup_handoffs WHERE human_token_id=?)",
+        (token_id, token_id),
+    ).fetchone()
+    return not delegated[0]
 
 
 # ----------------------------------------------------------------------------- reads
