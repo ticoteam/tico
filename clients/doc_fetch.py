@@ -1,5 +1,5 @@
-"""`tico doc fetch <url>`: read one public link for the Librarian (docs/librarian.md). Runs on the
-computer that runs the bot, never on the Tico server, and never with more reach than a stranger has.
+"""Read one public link (docs/librarian.md). `tico doc fetch <url>` runs on the bot's computer.
+Server features that read public links also use this fetcher.
 
 What it enforces, on every hop of every request:
 
@@ -10,8 +10,8 @@ What it enforces, on every hop of every request:
   IPv6. The connection then goes to the addresses that were checked, in the order the system resolved
   them (an address that cannot be reached falls back to the next), so the name cannot be re-resolved to
   something else between the check and the connection (DNS rebinding);
-* at most 5 redirects, each one checked as if it were the first request;
-* 50 MB for PDF, 5 MB for other types, 20 seconds for the whole fetch, and only text, markdown, HTML, JSON, XML (a sitemap) and PDF;
+* at most 10 redirects, each one checked as if it were the first request;
+* 50 MiB for PDF, 25 MiB for other types, 60 seconds for the whole fetch, and only text, markdown, HTML, JSON, XML (a sitemap) and PDF;
 * credentials only where they belong: the GitHub token goes to api.github.com and nowhere else, a Google
   token to googleapis.com and docs.google.com and nowhere else. Every hop builds its own headers from
   its own host, so a redirect can never carry one along.
@@ -212,7 +212,7 @@ class Fetcher:
         return found
 
     def get(self, url, accept="*/*", extra=None):
-        """(final_url, content_type, body bytes, truncated) after following at most 5 redirects."""
+        """Return (final_url, content_type, body bytes, truncated) after following up to MAX_REDIRECTS redirects."""
         for _ in range(MAX_REDIRECTS + 1):
             parts, host, port = self.check_url(url)
             ips = self.addresses(host, port)

@@ -532,6 +532,8 @@ async def upload_task_session_comment(request: Request, tid: str, deps: Injected
     app, who, s = request.app, request.state.identity, _services(request)
     if who.role not in ("owner", "human", "bot"):
         raise Problem("identity", "A person or a bot posts files on a task", 403)
+    if delegated_unconfirmed(who):
+        raise Problem("forbidden", "Attach files to a session message using your own access", 403)
     store, auth = deps.store, deps.auth
     checked = {}
 
