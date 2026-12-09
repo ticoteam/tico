@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from backend import task_rules
+from backend import org_rules, task_rules
 from backend.store import H
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.api import get, headers, post
@@ -63,20 +63,21 @@ def test_a_held_move_why_snooze_why_and_answer_note_leave_the_task_unchanged(rul
     assert ops_ == {"task_move", "task_snooze", "task_ask_answer"}
 
 
-def test_a_warned_done_note_and_snooze_why_carry_the_line_and_go_through(ruled):
+def test_a_warned_done_note_and_snooze_why_stay_clean_and_have_task_checks(ruled):
     api, _ = ruled
     color_rule(api, if_broken="warn")
     task = task_for_ops(api)
     got = ops(api, f"tasks/{task['id']}/done", {"version": task["version"], "note": "Done: favorite color is red."})
-    # Under rules that only warn, a done note is checked before it is saved, inline: the line is on the saved note.
     assert got["rule_warning"] and row(api, task["id"])["status"] == "done"
     said = json.dumps(sql(api, "SELECT notes FROM answers ORDER BY rowid DESC LIMIT 1"))
-    assert "Warning:" in said and "favorite color is red" in said
+    assert "Warning:" not in said and "favorite color is red" in said
+    assert get(api, f"tasks/{task['id']}")["rule_breaks"][0]["rule_text"] == COLOR
     task = task_for_ops(api, "Write the second note")
     got = ops(api, f"tasks/{task['id']}/snooze", {"version": task["version"], "why": "Our favorite color is red."})
     assert got["rule_warning"] and got["task"]["snooze"]
     [snooze] = sql(api, "SELECT why FROM snoozes WHERE task_id=?", (task["id"],))
-    assert snooze["why"].startswith("Warning:") and snooze["why"].endswith("Our favorite color is red.")
+    assert snooze["why"] == "Our favorite color is red."
+    assert get(api, f"tasks/{task['id']}")["rule_breaks"][0]["rule_text"] == COLOR
 
 
 def test_send_anyway_of_a_held_done_note_finishes_the_task_for_the_reviewer_only(ruled):
@@ -273,9 +274,9 @@ def test_a_bots_ask_the_check_cannot_judge_here_is_refused_to_try_again(ruled):
     assert judge.calls == []
 
 
-def test_a_bots_ask_only_warn_rules_meet_is_asked_when_the_check_cannot_judge(ruled):
-    """A Warn rule never stops a question reaching its person, checked or not."""
+def test_a_bots_ask_is_delivered_after_passing_a_local_block_when_a_warn_cannot_be_judged(ruled):
     api, judge = ruled
+    rule(api, {"kind": "internal", "text": "No Markdown.", "who": {"bots": ["ops"]}, "where": ["kind:ask"]})
     color_rule(api, if_broken="warn")
     for cause in CANNOT_JUDGE:
         task = task_for_ops(api, f"Write the launch note ({cause})")
@@ -285,7 +286,9 @@ def test_a_bots_ask_only_warn_rules_meet_is_asked_when_the_check_cannot_judge(ru
             got = bots_ask(api, task, "OK the launch day plan for Monday or Tuesday or later this month?")
         assert got["requirement_id"] and len(asks_on(api, task)) == len(before) + 1, cause
         if cause != "busy":
-            text = got["rule_warning"]["text"]
+            warning = got["rule_warning"]
+            assert {rule["text"] for rule in warning["rules"]} == {COLOR, org_rules.ASKS_TO_A_PERSON}, cause
+            text = warning["text"]
             assert "could not be checked" in text or "too long" in text, cause
     assert sql(api, "SELECT count(*) AS n FROM org_rule_holds")[0]["n"] == 0
 
@@ -297,7 +300,11 @@ def test_a_bots_ask_a_warn_rule_finds_broken_is_asked_with_the_warning(ruled):
     got = bots_ask(api, task)
     assert got["requirement_id"] and got["rule_warning"]["rules"][0]["text"] == COLOR
     assert "delivered with a warning" in got["rule_warning"]["text"]
-    assert row(api, task["id"])["note"].startswith("Warning: ")
+    assert "Warning:" not in row(api, task["id"])["note"]
+    [check] = get(api, f"tasks/{task['id']}?view=detail", token="ana-test")["rule_breaks"]
+    assert (check["rule_text"], check["message_id"], check["may_answer"]) == (COLOR, None, True)
+    answered = post(api, f"rule-breaks/{check['id']}/answer", {"answer": "block"}, token="ana-test")
+    assert answered["break"]["answer"] == "block"
     assert sql(api, "SELECT count(*) AS n FROM org_rule_holds")[0]["n"] == 0
 
 
@@ -842,3 +849,40 @@ def test_send_anyway_of_a_held_close_closes_only_the_sub_tasks_it_listed(ruled):
     view = get(api, f"rule-holds/{held['id']}", token="ben-test")
     api.post(f"/api/v2/rule-holds/{held['id']}/send", json={"nonce": view["nonce"]}, headers=headers("ben-test"))
     assert {row(api, t["id"])["status"] for t in (task, later)} == {"open"}
+
+
+def test_format_rules_check_the_content_shown_with_a_bound_ok(ruled):
+    api, judge = ruled
+    made = rule(api, {"kind": "internal", "text": "No file paths.", "who": {"bots": ["ops"]}, "if_broken": "warn"})
+    task = task_for_ops(api)
+    asked = ops(
+        api,
+        f"tasks/{task['id']}/oks",
+        {
+            "to": "ana",
+            "line": "Please approve the launch note so it can ship.",
+            "version": task["version"],
+            "show": X.shown_on(api),
+            "subject": "hq_reply:t-1",
+            "content": {"file": "reports/launch.md"},
+        },
+    )
+    assert asked["requirement_id"]
+    assert made["id"] in [r["id"] for r in asked["rule_warning"]["rules"]]
+    assert judge.calls == []
+    assert "Warning:" not in row(api, task["id"])["note"]
+
+
+def test_warned_bot_task_creation_and_update_save_checks_without_changing_the_words(ruled):
+    api, _ = ruled
+    color_rule(api, if_broken="warn")
+    body = "Our favorite color is red."
+    made = ops(api, "tasks", {"title": "Write the launch note", "body": body, "owner": "ops"})
+    task = made["task"]
+    path = f"tasks/{task['id']}"
+    updated = ops(api, path, {"note": body, "version": task["version"]})
+    detail = get(api, path)
+    assert updated["rule_warning"] and made["rule_warning"]
+    assert detail["task"]["note"] == body
+    assert detail["task"]["request"]["text"] == body
+    assert [b["rule_text"] for b in detail["rule_breaks"]] == [COLOR, COLOR]

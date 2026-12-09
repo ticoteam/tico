@@ -85,6 +85,30 @@ class MessageRun(TypedDict):
 
 
 @answer
+class RuleBreak(TypedDict):
+    """A saved Warn rule check, as the reader of a message or task sees it."""
+
+    id: str
+    rule_id: str
+    rule_text: str
+    bot: str
+    bot_name: str
+    first_line: str
+    message_id: str | None
+    task_id: str | None
+    conversation_id: str | None
+    created_at: str
+    answer: Literal["block", "pass"] | None
+    answered_by: str | None
+    answered_by_name: str | None
+    answered_at: str | None
+    note: str | None
+    bot_told: bool | None
+    may_answer: bool
+    may_undo: bool
+
+
+@answer
 class Message(TypedDict):
     id: str
     conversation_id: str
@@ -125,6 +149,7 @@ class Message(TypedDict):
     """On a send: the @mentions it reached nobody by and anyone past the unsolicited cap (objects), and a person's
     writing problems (rule 7's style lint, plain words)"""
     source: NotRequired[MessageSource]
+    rule_breaks: NotRequired[list[RuleBreak]]
     approval: NotRequired[MessageApproval]
     """On a task's thread: what a reply to a Human approval was read as (backend/approval_asks.py)"""
 

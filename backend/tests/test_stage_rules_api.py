@@ -190,8 +190,12 @@ def test_the_rules_page_lists_every_kind_of_rule_in_its_group_with_a_count(api):
         {"name": "From a bot", "pipeline": "eng", "stages": [BUILD], **QUIET, "then": "tell_manager"},
         token="ops-test",
     )
-    post(api, "rules", {"kind": "internal", "text": "Log every refund.", "who": {"groups": ["support"]}})
-    post(api, "rules", {"kind": "internal", "text": "Cite sources."}, token="ops-test")
+    post(
+        api,
+        "rules",
+        {"kind": "internal", "text": "Log every refund.", "where": ["anywhere"], "who": {"groups": ["support"]}},
+    )
+    post(api, "rules", {"kind": "internal", "text": "Cite sources.", "if_broken": "warn"}, token="ops-test")
 
     got = get(api, "rule-groups", token="cara-test")
     keys = [g["key"] for g in got["groups"]]

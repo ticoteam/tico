@@ -11,7 +11,7 @@ from typing_extensions import TypeAliasType
 from ..hubdb import LinkKind
 from ..task_documents import NAMES as DOCUMENT_NAMES
 from ._base import ONE_OF, DateTime, answer, hand_written
-from .conversations import Message, MessageSource, PostWarning, ReviewAnswer, SentAs, TaskReviewAskView
+from .conversations import Message, MessageSource, PostWarning, ReviewAnswer, RuleBreak, SentAs, TaskReviewAskView
 from .pages import PageLinkView, PageWriter
 from .risk import Matter
 from .tags import Tag
@@ -712,6 +712,7 @@ class TaskSession(TypedDict):
 class TaskDetail(TypedDict):
     task: TaskDetailTask
     events: list[TaskDetailEvent]
+    rule_breaks: NotRequired[list[RuleBreak]]
     children: list[TaskDetailChild]
     parent: NotRequired[TaskDetailParent | None]
     comments: list[Message]

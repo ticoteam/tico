@@ -257,7 +257,14 @@ def test_a_direct_message_the_org_rules_hold_reaches_no_bot_until_the_hold_is_se
             c,
             Auth(hub),
             owner,
-            {"kind": "internal", "text": COLOR, "who": {"everyone": True}, "with": {}, "if_broken": "block"},
+            {
+                "kind": "internal",
+                "where": ["anywhere"],
+                "text": COLOR,
+                "who": {"everyone": True},
+                "with": {},
+                "if_broken": "block",
+            },
         )
     gateway._judge = BothJudges(Judge(hub), gateway.engine)
     send(gateway, "The favorite color is teal", judge_answer=answers(legal=0.9), channel=DM, kind="message")

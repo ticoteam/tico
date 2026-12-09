@@ -227,8 +227,10 @@ describe('Rules: zero-tab flat table, pills, action filter, /limits link', () =>
     // Switch back to Internal, choose a real backend When (`kind:ask`), and create a rule
     fireEvent.click(within(within(extPanel).getByRole('group', { name: 'Where' })).getByRole('button', { name: 'Internal' }));
     const intPanel = await screen.findByRole('complementary', { name: 'New rule' });
-    await pick('When', 'Before asking a person', intPanel);
     fireEvent.change(within(intPanel).getByRole('textbox', { name: 'Only if' }), { target: { value: 'Ask before a refund' } });
+    expect((within(intPanel).getByRole('button', { name: 'Add rule' }) as HTMLButtonElement).disabled).toBe(true);
+    await pick('When', 'Before asking a person', intPanel);
+    expect((within(intPanel).getByRole('button', { name: 'Add rule' }) as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(within(within(intPanel).getByRole('group', { name: 'Do' })).getByRole('button', { name: 'Escalate' }));
     fireEvent.click(within(intPanel).getByRole('button', { name: 'Add rule' }));
 

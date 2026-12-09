@@ -98,13 +98,19 @@ def covering(verdict: Row | None) -> list[Row]:
 
 
 def only_warns(verdict: Row | None) -> bool:
-    """Whether every rule a verdict met only warns: nothing it finds, or fails to check, can stop the write."""
+    """Whether the rules still in play after a partial check only warn."""
     if not verdict or "refused" in verdict or "applied" in verdict:
         return False
-    rules: list[Row] = list(verdict.get("rules") or [])
     judged: Row | None = verdict.get("judged") if verdict.get("check") == "structured" else None
-    if judged:
-        rules += list(judged.get("rules") or [])
+    rules: list[Row] = []
+    for part in (verdict, judged):
+        if not part:
+            continue
+        unchecked = part.get("unchecked_rules") or []
+        relevant = None
+        if unchecked or part.get("outcome") == "too_large":
+            relevant = {*unchecked, *(part.get("broken") or [])}
+        rules.extend(r for r in (part.get("rules") or []) if relevant is None or r["id"] in relevant)
     return bool(rules) and all(r.get("if_broken") == "warn" for r in rules)
 
 
@@ -145,7 +151,7 @@ def local_cause(verdict: Row | None) -> str | None:
 
 
 def held_locally(verdict: Row | None) -> Row | None:
-    """A bot's verdict whose day's calls were spent, on the hold path: every rule it meets broken as `too_large` is,
+    """A bot's verdict whose day's calls were spent, on the hold path: each unchecked rule treated as `too_large`,
     the cause kept (`local`), so `org_rule_check.apply` holds it or warns that it went unchecked. A person's own write
     stays unchecked (it is never held for a check that could not run), its judged part included."""
     if not verdict or "refused" in verdict or "applied" in verdict:
@@ -161,7 +167,7 @@ def held_locally(verdict: Row | None) -> Row | None:
             **verdict,
             "outcome": "too_large",
             "local": "day_cap",
-            "broken": [r["id"] for r in rules],
+            "broken": verdict.get("unchecked_rules") or [r["id"] for r in rules],
         }
     return verdict
 
@@ -185,9 +191,8 @@ def not_asked(rule: Row) -> str:
 def note_first(
     c: Any, who: Any, task_id: str, gate: Row | None, version: int | str | None = None, mover: bool | None = None
 ) -> Any:
-    """A warned write with no words of its own the recipient reads (a hand-off alone, an ask's line): the warning
-    line goes before the task's note, which stays whole. Returns the version to send the write itself with."""
-    if not (gate and gate.get("warn")):
+    """A warning with no saved check and no text field of its own goes before the task note. Returns the version to send the write itself with."""
+    if not org_rule_check.warning_fallback(gate):
         return version
     row: Row = H.task(c, task_id) or {}
     H.task_update(
@@ -208,7 +213,7 @@ def held(gate: Row | None) -> bool:
 
 def warn_on(gate: Row | None, text: str) -> str:
     """A field the recipient reads, with the warning line first when the write was warned."""
-    return org_rule_check.warned_text(gate, text) if gate and gate.get("warn") else text
+    return org_rule_check.chat_text(gate, text)
 
 
 class Place:

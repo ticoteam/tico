@@ -37,7 +37,7 @@ ask what is written down.
 6. **First drafts.** Say that each owner drafts its first work toward its goal, and the drafts wait for them in Needs you
    (`tico needs-you show`): one decision at a time in Flow, Approve, Edit or Drop.
 7. **Feedback becomes rules.** When they say how something should always go ("Reply to good reviews without asking
-   me"), add it in their words: `tico rules add --kind internal --text "<the rule>"`. Say it once: "Every agent follows
+   me"), add it in their words: `tico rules add --kind internal --text "<the rule>" --if-broken warn`. Say it once: "Every agent follows
    it."
 8. **Done.** One line: "You're live. Open any page and I'll show you around it the first time." Then stop.
 

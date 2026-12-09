@@ -14,7 +14,7 @@ from . import teammate_access
 from . import task_documents, task_followers
 from . import sources as SRC
 from . import delivery
-from . import org_rule_check, task_creation_rule
+from . import org_rule_check, rule_breaks, task_creation_rule
 from .roadmaps import exact_approval
 from . import bot_stops, holds, task_caps, reach
 from . import check_models, task_run_models, usage_limits
@@ -535,6 +535,7 @@ def core(
         if hidden:
             raise Problem("primary_link", IS.ALREADY_FILED, 409)
         if found:
+            rule_breaks.drop(c, rule_gate)
             held = H.task(c, found)
             return {
                 "task": task_view(held, c, visible_sql=auth.task_sql(c, who), who=who),
@@ -542,7 +543,7 @@ def core(
                 **org_rule_check.answer(rule_gate),
             }
         public_warning = ""
-        if rule_gate and rule_gate.get("warn"):
+        if org_rule_check.warning_fallback(rule_gate):
             approved = exact_approval(c, who.actor)
             body = body.model_copy(update=rule_warned_fields(rule_gate, body, approved=approved))
             # Whether the task is public is the store's to say (its type's default included): it adds the line there.
@@ -646,6 +647,7 @@ def core(
         if routed and not (H.task(c, row["id"]) or {}).get("owner_id"):
             # A stage rule held its person out: routed work always has a named owner, so nothing is filed.
             raise Problem("route", "The stage's rules held it; routed work needs a named owner", 422)
+        rule_breaks.link_task(c, rule_gate, row["id"])
         c.execute("UPDATE tasks SET acceptance=? WHERE id=?", (encode(body.acceptance_criteria), row["id"]))
         if asks_person:
             person_asks.ask_on(c, who.actor, row, owner, body.title, person_asks.HANDED_WHY)
@@ -1051,7 +1053,7 @@ def core(
         if rule_gate and rule_gate.get("held"):
             return org_rule_check.answer(rule_gate)
         allowance = 0
-        if rule_gate and rule_gate.get("warn"):
+        if org_rule_check.warning_fallback(rule_gate):
             # The warning line goes on the change itself, where the recipient reads it.
             warned = rule_warned_fields(rule_gate, body, row, approved=exact_approval(c, who.actor))
             body, allowance = body.model_copy(update=warned), rule_summary_allowance(rule_gate, warned)
@@ -1072,6 +1074,7 @@ def core(
             public_allowance=allowance,
             seen_version=body.version,
         )
+        rule_breaks.link_task(c, rule_gate, task_id)
         warnings = after.get("warnings") if after else None
         return {
             "task": task_view(H.task(c, task_id), c, visible_sql=auth.task_sql(c, who), who=who),
@@ -1259,6 +1262,7 @@ def task(request: Request, tid: str, deps: Injected, view: Literal["detail"] | N
         # its timeline on this without reading the thread first.
         own_thread = bool(cid) and ((H.conversation(c, cid) or {}).get("task_id") == tid)
         slim = view == "detail"
+        checks = rule_breaks.for_task(c, auth, who, tid)
         return {
             "task": {
                 **s.task_view(row, c, visible_sql=related_sql, who=who),
@@ -1272,6 +1276,7 @@ def task(request: Request, tid: str, deps: Injected, view: Literal["detail"] | N
                 else None,
             },
             "events": history,
+            **({"rule_breaks": checks} if checks else {}),
             "can_comment": can_comment,
             # Whether this reader may message an agent's session on it (`to` on POST .../comments; may_direct).
             "can_direct": can_comment and (who.role == "bot" or may_direct(c, who, row)),

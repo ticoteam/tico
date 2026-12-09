@@ -301,6 +301,7 @@ def test_normal_company_block_rule_still_holds_independently_of_task_creation_ru
         json={
             "kind": "internal",
             "text": "Never mention the secret launch codename.",
+            "where": ["anywhere"],
             "who": {"all_bots": True},
             "if_broken": "block",
         },
@@ -416,6 +417,7 @@ def test_company_block_activated_during_preflight_is_not_skipped(api):
                 json={
                     "kind": "internal",
                     "text": "Never mention Project Orion.",
+                    "where": ["anywhere"],
                     "who": {"all_bots": True},
                     "if_broken": "block",
                 },
@@ -658,6 +660,7 @@ def test_send_anyway_on_a_held_bot_handoff_is_checked_by_the_task_creation_rule(
         json={
             "kind": "internal",
             "text": "Never mention the secret launch codename.",
+            "where": ["anywhere"],
             "who": {"all_bots": True},
             "if_broken": "block",
         },

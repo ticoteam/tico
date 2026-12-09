@@ -115,12 +115,14 @@ def _has(scope):
 
 WHERE_MAX = 20  # terms one rule's `where` may name
 WHERE_THREAD_CHARS = 100
+ANYWHERE = "anywhere"
+ANYWHERE_ONLY = _json([ANYWHERE])
 
 
 def _where_terms(c, value):
     """A rule's `where` as stored: `thread:<id>` (a conversation's id), `team:<group>` (by its id or name, resolved to
-    the group's id), `kind:dm`, `kind:ask` (a bot's question to a person on a task) and `has_outside_members`. Any other term is refused, never kept: a rule that silently
-    matched nothing would look like a rule that never fires."""
+    the group's id), `kind:dm`, `kind:ask` (a bot's question to a person on a task), `has_outside_members`,
+    `kind:task_for_person`, or `anywhere` by itself. Reject terms the matcher would silently ignore."""
     if not value:
         return []
     if not isinstance(value, list) or len(value) > WHERE_MAX:
@@ -130,7 +132,7 @@ def _where_terms(c, value):
         text = str(raw or "").strip()
         head, sep, rest = text.partition(":")
         rest = rest.strip()
-        if text in ("has_outside_members", "kind:dm", ASK, TASK_FOR_PERSON):
+        if text in (ANYWHERE, "has_outside_members", "kind:dm", ASK, TASK_FOR_PERSON):
             term = text
         elif head == "thread" and sep and rest and len(rest) <= WHERE_THREAD_CHARS:
             term = "thread:" + rest
@@ -140,11 +142,13 @@ def _where_terms(c, value):
         else:
             raise Problem(
                 "validation",
-                f"Where takes thread:<id>, team:<group>, kind:dm, kind:ask, kind:task_for_person or has_outside_members, not {text or raw}",
+                f"Where takes anywhere, thread:<id>, team:<group>, kind:dm, kind:ask, kind:task_for_person or has_outside_members, not {text or raw}",
                 422,
             )
         if term not in out:
             out.append(term)
+    if ANYWHERE in out and len(out) > 1:
+        raise Problem("validation", "Anywhere cannot be combined with other Where terms", 422)
     if TASK_FOR_PERSON in out and len(out) > 1:
         raise Problem("validation", "kind:task_for_person cannot be combined with other Where terms", 422)
     return out
@@ -241,10 +245,19 @@ def exact_broken(check, action, params):
     return None
 
 
+def _block_scope(where, if_broken, toward_scope):
+    if if_broken == "block" and not where and not toward_scope:
+        raise Problem(
+            "validation",
+            "Choose where this rule blocks. Set Where to [\"anywhere\"] to block in every context. "
+            "For a task handoff, add a requirement to the pipeline stage it leaves.",
+            422,
+        )
+
+
 def _where_hits(terms, place):
-    """Whether a write's place meets a rule's `where`. No terms: every write. Otherwise one term must hold, and a write
-    with no place (a task, a mail) meets none."""
-    if not terms:
+    """Empty and explicit anywhere scopes match every write. A specific scope matches when one term holds."""
+    if not terms or ANYWHERE in terms:
         return True
     if not place:
         return False
@@ -632,8 +645,8 @@ def any_where(c):
     """Whether a rule in force names a place (`where`): a write's place is read only then."""
     return (
         c.execute(
-            "SELECT 1 FROM org_rules WHERE status='active' AND where_terms NOT IN ('[]', ?) LIMIT 1",
-            (TASK_FOR_PERSON_ONLY,),
+            "SELECT 1 FROM org_rules WHERE status='active' AND where_terms NOT IN ('[]', ?, ?) LIMIT 1",
+            (TASK_FOR_PERSON_ONLY, ANYWHERE_ONLY),
         ).fetchone()
         is not None
     )
@@ -858,6 +871,7 @@ def view(c, auth, who, row, ctx, dues=None, quote=True):
         "who": _scope_view(ctx, row["who"]),
         "with": _scope_view(ctx, row["with"], flags=False) if row["kind"] == "internal" else None,
         "where": row["where"],
+        "has_toward_scope": bool(row["toward_scope"]),
         "source": ctx["sources"].get(row["source_id"]) if row["source_id"] else None,
         "if_broken": row["if_broken"],
         "reviewer": reviewer,
@@ -1177,6 +1191,7 @@ def add_rule(c, auth, who, body):
     exact_parsed = exact_check_in(body.get("exact_check"))
     _exact_fits(toward, exact_parsed)
     if_broken_val = _if_broken(body.get("if_broken") or "block")
+    _block_scope(where, if_broken_val, toward)
     _task_for_person_fits(where, text, if_broken_val, exact_parsed, toward)
     # A bot's add is a suggestion, and so is a person's add they may not manage (the rule is theirs to suggest). Whoever may
     # manage the rule, Everyone included, makes it active at once.
@@ -1194,7 +1209,7 @@ def add_rule(c, auth, who, body):
         "where_terms": _json(where),
         "toward_scope": _json(toward),
         "applies_when": applies,
-        "if_broken": _if_broken(body.get("if_broken") or "block"),
+        "if_broken": if_broken_val,
         "reviewer": _reviewer(c, body.get("reviewer")),
         "exact_check": _exact_json(body.get("exact_check")),
         "questions": _questions_json(body.get("questions")),
@@ -1271,6 +1286,8 @@ def edit_rule(c, auth, who, rule_id, body):
     final_where = json.loads(changes["where_terms"]) if "where_terms" in changes else (row.get("where") or [])
     final_text = changes.get("text", row["text"])
     final_broken = changes.get("if_broken", row["if_broken"])
+    if any(field in changes for field in ("where_terms", "if_broken", "text", "who", "with_scope", "exact_check")):
+        _block_scope(final_where, final_broken, row["toward_scope"])
     _task_for_person_fits(final_where, final_text, final_broken, final_check, row["toward_scope"])
     if not changes:
         return view(c, auth, who, row, ctx, quote=False)
@@ -1309,6 +1326,7 @@ def decide_rule(c, auth, who, rule_id, body, action, by_ok=False, decide=None):
         _check_manage(c, auth, who, scope, ctx)
         _exact_fits(row["toward_scope"], row["exact_check"])  # the check it is accepted with
         _check_version(row, body.get("version"))
+        _block_scope(row["where"], row["if_broken"], row["toward_scope"])
         if decide is None:
             from . import judge as B
 
@@ -1622,9 +1640,8 @@ def seed_external(c, who, text, source_name, source_kind):
 # The built-in rule "Asks to a person" (Tasks spec "Bots ask people a question with choices", AC-7 and AC-8): added
 # once to every team, on, followed by all bots and met only by a bot's question to a person (`kind:ask`). The team edits
 # it or turns it off on the Rules page like any rule; the marker stays, so it is never added again.
-# It is the one judge of whether an ask is clear and short; code checks only that it carries no paths, ids or hashes
-# (hubdb_text.plain_ask_refusal). It only warns: a style rule never stops a question reaching its person (the ask is delivered
-# and the bot is told the rule). A team's stored copy still in earlier built-in words is brought up to date by
+# The formatting clauses are checked in code. The judge reads only the plain-words and rationale clauses. It only warns,
+# so a style rule never stops a question reaching its person. A team's stored copy still in earlier built-in words is brought up to date by
 # migrations 20261116234252_asks_to_a_person_choices_optional and 20261120223442_asks_to_a_person_warns; one the team
 # edited keeps its words and its setting.
 ASKS_TO_A_PERSON = (
@@ -1919,6 +1936,7 @@ def ask_ok(c, auth, who, rule_id, task_id):
     if row["toward_scope"] or row["applies_when"]:
         # the OK card shows every field it binds; a rule checked in code is added on Rules, not through a clerk's OK
         raise Problem("validation", "A clerk's draft takes no toward scope or condition", 422)
+    _block_scope(row["where"], row["if_broken"], row["toward_scope"])
     task = H.task(c, task_id) or {}
     person = _adopter(c, auth, who.actor, task)
     if not person:
@@ -2354,7 +2372,11 @@ class RuleCreate(Contract):
     cite: RuleCite | None = None
     if_broken: Literal["block", "escalate", "warn"] | None = None
     reviewer: str | None = Field(default=None, max_length=200)
-    where: list[str] = Field(default_factory=list, max_length=WHERE_MAX)
+    where: list[str] = Field(
+        default_factory=list,
+        max_length=WHERE_MAX,
+        description="Required for Block unless a structured Toward scope is set. Use [anywhere] to block in every context.",
+    )
     toward_scope: list[str] = Field(default_factory=list, max_length=WHERE_MAX)
     applies_when: str | None = Field(default=None, max_length=200)
     exact_check: dict | None = Field(default=None, description=EXACT_FIELD)

@@ -25,9 +25,9 @@ and the answer is saved on the rule. The stored setting stays `warn`; its label 
   the bot already had is not taken back.
 - The bot is told about a break once: the person's "Yes, block". org_rule_check sends no note of its own for a break
   saved here.
-- Off switch: SWITCH=off is today's warning for every break, old and new: no new break is saved, no question shows on
-  any message, and answers and undos are refused (409). Answers already given stay on the rule's list and tally, read
-  only, and a message a "Yes, block" folded stays folded. On again, the unanswered questions show again.
+- With SWITCH=off, no new break is saved, open questions are hidden, and answers and undos are refused (409).
+  Answers already given stay on the rule's list and tally. A message folded by "Yes, block" stays folded, and open
+  questions return when the switch is on again.
 """
 
 import json
@@ -53,6 +53,7 @@ ANSWERS = ("block", "pass")
 UNDO_HOURS = 24
 LIST_DAYS = 30
 LIST_MAX = 100
+TASK_LIST_MAX = 20
 LINE_MAX = 300
 NOTE_MAX = 1000
 NOT_YOURS = "Only the person it went to, an Admin or the rule's editors can answer this"
@@ -216,6 +217,11 @@ def view(c: Any, auth: Any, who: Any, row: Row, ctx: Any = None, shown: bool | N
     """One break as its reader reads it. Its first line, note and where it was only for a reader of that write now
     (`shown`: the caller already knows, as the timeline does for the messages it shows)."""
     seen = readable(c, auth, who, row) if shown is None else shown
+    # A task's readers may not all have been shown an ask's bound content.
+    actor = getattr(who, "actor", "")
+    seen_words = seen and (
+        row.get("message_id") or not row.get("task_id") or actor == row["author"] or actor in _asked(c, row)
+    )
     undoable = (
         on()
         and row.get("answered_by") == getattr(who, "actor", None)
@@ -228,7 +234,7 @@ def view(c: Any, auth: Any, who: Any, row: Row, ctx: Any = None, shown: bool | N
         "rule_text": row.get("rule_text") or "",
         "bot": row["author"],
         "bot_name": _name(c, row["author"]),
-        "first_line": row["first_line"] if seen else "",
+        "first_line": row["first_line"] if seen_words else "",
         "message_id": (row["message_id"] or None) if seen else None,
         "task_id": (row["task_id"] or None) if seen else None,
         "conversation_id": (row["conversation_id"] or None) if seen else None,
@@ -237,7 +243,7 @@ def view(c: Any, auth: Any, who: Any, row: Row, ctx: Any = None, shown: bool | N
         "answered_by": row["answered_by"],
         "answered_by_name": _name(c, row["answered_by"]) if row.get("answered_by") else None,
         "answered_at": row["answered_at"],
-        "note": row["note"] if seen else None,
+        "note": row["note"] if seen_words else None,
         "bot_told": None if row.get("bot_told") is None else bool(row["bot_told"]),
         "may_answer": on() and not row["answer"] and may_answer(c, auth, who, row, ctx),
         "may_undo": undoable,
@@ -288,9 +294,13 @@ def undo(c: Any, auth: Any, who: Any, break_id: str) -> Row:
 
 def feedback(c: Any, row: Row) -> str:
     said = f' Their note: "{row["note"]}".' if row.get("note") else ""
+    who = _name(c, row["answered_by"])
+    rule = row.get("rule_text") or "a rule"
+    if row.get("task_id") and not row.get("message_id"):
+        return f'{who} said the rule "{rule}" would block your task update "{row["first_line"]}".{said} Review and correct the task.'
     return (
-        f'{_name(c, row["answered_by"])} said your rule "{row.get("rule_text") or "a rule"}" would block your message '
-        f'"{row["first_line"]}", so it was taken back.{said} Rewrite it so it keeps the rule, then send it again.'
+        f'{who} said your rule "{rule}" would block your message "{row["first_line"]}", '
+        f'so it was taken back.{said} Rewrite it so it keeps the rule, then send it again.'
     )
 
 
@@ -359,6 +369,19 @@ def for_messages(c: Any, auth: Any, who: Any, message_ids: list[str]) -> dict[st
         row: Row = dict(found)
         out.setdefault(row["message_id"], []).append(view(c, auth, who, row, shown=True))
     return out
+
+
+def for_task(c: Any, auth: Any, who: Any, task_id: str) -> list[Row]:
+    """Recent checks on a readable task write that has no message of its own."""
+    rows: list[Any] = c.execute(
+        "SELECT b.*, r.text AS rule_text, r.who AS rule_who FROM org_rule_breaks b "
+        "LEFT JOIN org_rules r ON r.id=b.rule_id "
+        "WHERE b.task_id=? AND b.task_id<>'' AND b.message_id='' AND b.retired=0 AND b.created_at>=?"
+        + ("" if on() else " AND b.answer='block'")
+        + " ORDER BY b.created_at DESC, b.rowid DESC LIMIT ?",
+        (task_id, H.shift(H.now(), days=-LIST_DAYS), TASK_LIST_MAX),
+    ).fetchall()
+    return [view(c, auth, who, dict(row)) for row in rows]
 
 
 def of_rule(c: Any, auth: Any, who: Any, rule_id: str, limit: int = LIST_MAX) -> Row:

@@ -580,6 +580,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                         )
                 # The org rule check's verdict (backend/org_rule_check.py), whether the reply is posted now or
                 # waits on the run until Done: held, the run keeps only the note, never the reply.
+                posted_text = text
                 rule_gate = None
                 if rule_check and not refused:
                     from . import org_rule_check
@@ -592,6 +593,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                     rule_gate = org_rule_check.apply(  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped org_rule_check.apply
                         c, checked, text, {"attempt": aid, "message": msg["id"], "text": body.text}, tell=True
                     )
+                    posted_text = org_rule_check.chat_text(rule_gate, text)  # pyright: ignore[reportUnknownArgumentType] - untyped org_rule_check.apply result
                     if rule_gate and rule_gate.get("held"):  # pyright: ignore[reportUnknownMemberType] - untyped org_rule_check.apply result
                         held = True
                         note = org_rule_check.held_note(c, actor, rule_gate["rule"])  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped org_rule_check.held_note
@@ -613,9 +615,6 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                         body = body.model_copy(update={"text": note})
                         self.forget_held_reply(c, row, aid, conv["id"], note)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped attempt row and org_rule_check.held_note result
                         replyable = False
-                    elif rule_gate and rule_gate.get("warn"):  # pyright: ignore[reportUnknownMemberType] - untyped org_rule_check.apply result
-                        text = org_rule_check.warned_text(rule_gate, text)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType] - untyped org_rule_check.warned_text
-                        body = body.model_copy(update={"text": org_rule_check.warned_text(rule_gate, body.text)})  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped org_rule_check.warned_text
                 if replyable and not refused:
 
                     def post_reply():  # pyright: ignore[reportUnknownParameterType] - returns the untyped Execution._say_reply result
@@ -625,7 +624,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                                 c,
                                 actor,  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
                                 target,
-                                text,
+                                posted_text,
                                 conv,
                                 source,
                                 refs,

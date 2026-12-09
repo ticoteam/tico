@@ -149,7 +149,9 @@ def seed(b: Any) -> None:  # backend.modules.demo.demo_seed.Builder
             b.at(days=days - 3)
             b.call("POST", f"tasks/{tid}/done", {"note": "Settled."})
     b.at(days=1)
-    rule = b.call("POST", "rules", {"kind": "internal", "text": RULE, "who": {"everyone": True}})["id"]
+    rule = b.call(
+        "POST", "rules", {"kind": "internal", "text": RULE, "who": {"everyone": True}, "where": ["anywhere"]}
+    )["id"]
     b.call("POST", f"risks/{_key('Product safety')}/links", {"linkable_type": "org_rule", "linkable_id": rule})
     document = b.call("POST", "entities", {"type": "document", "match": {"name": SOURCE}, "name": SOURCE})["id"]
     b.call("POST", f"risks/{_key('Customer disputes')}/links", {"linkable_type": "entity", "linkable_id": document})
@@ -161,7 +163,9 @@ def seed(b: Any) -> None:  # backend.modules.demo.demo_seed.Builder
         b.call("POST", f"tasks/{b.tasks['risk:' + KEY_DATES_MATTER]}/matter/dates", {"label": label, field: on})
     for text, risk, dates in DATES:
         b.at(days=30)
-        standing = b.call("POST", "rules", {"kind": "internal", "text": text, "who": {"everyone": True}})["id"]
+        standing = b.call(
+            "POST", "rules", {"kind": "internal", "text": text, "who": {"everyone": True}, "where": ["anywhere"]}
+        )["id"]
         b.call("POST", f"risks/{_key(risk)}/links", {"linkable_type": "org_rule", "linkable_id": standing})
         for offset, title, basis, matter, link in dates:
             on = (today + timedelta(days=offset)).isoformat()

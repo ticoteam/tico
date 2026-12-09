@@ -299,7 +299,16 @@ ahead of time so it doesn't try.
     toward no quarantine (`hubdb.refuse` would). Nobody is pinged. The bot gets the rule and "Think it's wrong? Ask
     <manager>: `tico rules appeal <hold-id>`", naming the same person Escalate would. No override toggle.
   - **Escalate** (for serious rules): not delivered, plus one review task (Keep blocked / Send anyway / Edit rule).
-  - **Warn** (optional): delivered with a warning line on the recipient's copy.
+  - **Warn**: a bot's chat message or task write keeps its original words when there is a saved rule check.
+    Eligible readers can choose Yes, block or Don't block on the message or task. Blocking a task update
+    asks the bot to correct it. An unchecked message that carries a warning, or a channel without these controls,
+    still uses a warning line.
+  - **Block scope**: choose where a rule blocks when creating, activating, or changing the scope of a block.
+    Use `where: ["anywhere"]` to explicitly apply it everywhere. For handoffs between task stages, add a
+    requirement to the stage the task leaves.
+  - **Formatting**: the built-in ask rule checks Markdown and file paths locally. Its plain-language and
+    one-line rationale clauses are judged separately. Format-only rules such as “No Markdown” or “Do not use file paths”
+    also use local checks. Free-form policy still uses Decide.
   - **On a completion reply**, the person waiting sees one line in the thread, without the text: "Marketing Bot's
     reply was held: it broke the rule 'X'." Same as the privacy withhold, so they don't re-ask.
   - **Repeats:** each block is recorded (`rules.blocked`), cache hits included; a bot that keeps writing what a rule
@@ -426,8 +435,8 @@ tico rules due [--next 90d]                                                     
 tico rules due add <rule> --on 2027-01-31 --repeats yearly --owner finance-owner [--task-days 30]
 tico rules due satisfied <rule|due-id> [--on 2027-01-31]
 tico rules edit <id> [--text ...] [--description ...] [--who ...] [--with ...] [--if-broken ...] [--reviewer ...]
-tico rules add "<sentence>" --who all-bots --with chris [--if-broken escalate --reviewer chris]   # internal
-tico rules add "<sentence>" --from twilio --who marketing[,bot:x]               # external
+tico rules add "<sentence>" --who all-bots --with chris --where kind:ask   # internal
+tico rules add "<sentence>" --from twilio --who marketing[,bot:x] --if-broken warn               # external
 tico rules read <file-id|url> --from twilio [--kind vendor] [--note "..."]     # starts a Rules Owner review
 tico rules suggested [--from F]   tico rules accept <id> [--who ...]   tico rules skip <id>   tico rules retire <id>
 tico rules check "<draft>" --to <teammate> [--as message|comment|task|assign]  # same check Decide runs on send
@@ -577,7 +586,7 @@ government rules with citations into the same Suggested tab. Tico works fully wi
   - Escalate: not delivered, one review task to `person_above` (or operator) even when `reports_to` is a bot; Send
     anyway delivers once.
   - The 3rd same-rule block in a day opens one review task, not one per block.
-  - Warn: delivered with the warning line.
+  - Warn: chat shows review controls beside the original message.
   - Fail open on timeout, budget and error, with `rules.unchecked`.
   - The same output isn't paid for twice (cache); `tico rules check` then send is one Decide call.
   - No engine call inside `store.transaction()` (a lint the reliability plan can hold).

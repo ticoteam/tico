@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { ApiError } from '@/api/client';
-import { Conversation, MessageBones } from '@/conversation';
+import { Conversation, MessageBones, TaskRuleChecks } from '@/conversation';
 import { useActorIdentity } from '@/data/directory';
 import { AnswerDone, askOf, AskSlot, Decision, HeldBox, holdQuery, RequestCard, reviewHref, targetOf, taskDetailQuery } from '@/features/task/exports';
 import { flowQuery } from '@/features/tasks/routing';
@@ -98,12 +98,18 @@ function AskHere({ task, requirement, line }: { task: string; requirement: strin
     return (
       <>
         {line && <p className="ibx-ask">{line}</p>}
+        <TaskRuleChecks breaks={t.data.rule_breaks} />
         <Link className="btn btn-fill ibx-review" href={reviewHref(t.data, r)}>
           Review the document ↗
         </Link>
       </>
     );
-  return <Decision t={t.data} requirement={requirement} preview />;
+  return (
+    <>
+      <TaskRuleChecks breaks={t.data.rule_breaks} />
+      <Decision t={t.data} requirement={requirement} preview />
+    </>
+  );
 }
 
 /** A held write: what was held, the rule it broke, Keep blocked or Send anyway, decided on its review task. */

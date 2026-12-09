@@ -1138,7 +1138,7 @@ def _ask_call(m: _Moves, c: Any, who: Any, task_id: str, body: Any, gate: Any, p
     lifecycle: Any = _lifecycle
     # An onboarding bot puts nothing to anyone but its manager and the people above it.
     lifecycle.refuse_send(c, who, H.resolve_actor(c, body.to) or body.to, what="a question")
-    # An ask's line is one plain sentence: a warning line goes before the task's note instead.
+    # Keep the ask line intact. Only a warning without a saved check goes on the task note.
     version = task_rule_gate.note_first(c, who, task_id, gate, body.version, mover(c, who) or None)
     made = H.task_ask(
         c,
@@ -1237,7 +1237,7 @@ def _answer_call(m: _Moves, c: Any, who: Any, task_id: str, body: Any, gate: Any
     asked = _requirement_on(c, task_id, params["requirement_id"])
     # A warned answer carries the line in its own notes, with or without a note of its own: answering never needs
     # the right to edit the task.
-    note = task_rule_gate.warn_on(gate, body.note) if body.note else org_rule_check.warn_line(gate) or body.note
+    note = task_rule_gate.warn_on(gate, body.note) if body.note else org_rule_check.warning_fallback(gate) or body.note
     done = H.task_answer(
         c,
         who.actor,
@@ -1486,7 +1486,7 @@ def _ok_ask_call(m: _Moves, c: Any, who: Any, task_id: str, body: Any, gate: Any
     if not row:
         raise Problem("not_found", "No such task", 404)
     task_engine.check_version(c, who.actor, row, body.version)
-    # The OK's line and content are exactly what is OK'd: a warning line goes before the task's note instead.
+    # Keep the OK's line and content intact, including when a check is saved on the task.
     task_rule_gate.note_first(c, who, task_id, gate, body.version, mover(c, who) or None)
     asked = task_asks.ask_ok(
         c,

@@ -494,6 +494,7 @@ def _native_propose(
                 "text": text,
                 "who": change.get("who") or {},
                 "if_broken": change.get("if_broken") or "warn",
+                "where": change.get("where"),
                 "description": change.get("description") or None,
             }
             made = org_rules.add_rule(c, auth, who, body)

@@ -25,12 +25,13 @@ from pydantic import Field
 
 from . import api_routing
 from . import hubdb as _hubdb
-from . import monitor_actions, monitor_core
+from . import monitor_actions, monitor_core, org_rule_format
 from . import stage_rules as _stage_rules
 from . import stage_rules_api
 from .api_contract import api_v2
 from .deps import Injected
 from .models import Contract
+from .org_rules import TASK_FOR_PERSON
 from .store import Problem
 
 if TYPE_CHECKING:
@@ -48,6 +49,14 @@ SCOPES = ("all", "internal", "external", "pipelines", "agents", "system")
 ON_A_STAGE = stage_rules_api.ON_A_STAGE
 PREVIEW_TASKS = 5  # open tasks a preview asks about, at most
 LISTED = 200  # rules one scoped listing returns, at most
+
+
+def _org_rule_cost(rule: Row) -> str:
+    if rule.get("exact_check") or rule.get("toward_scope"):
+        return "free"
+    if TASK_FOR_PERSON not in (rule.get("where") or ()) and org_rule_format.checks(rule["text"]):
+        return "free"
+    return "decision_model"
 
 
 class MonitorDraft(Contract):
@@ -338,7 +347,7 @@ def listing(c: Any, actor: str, place: Row, auth: Any = None, who: Any = None) -
                     "event": str(r.get("applies_when") or "Before sending or acting"),
                     "reason": "",
                     "builtin": False,
-                    "cost": "free" if r.get("exact_check") else "decision_model",
+                    "cost": _org_rule_cost(r),
                     "not_acting": None,
                     "on_kind": "company",
                     "can_edit": False,
@@ -501,7 +510,7 @@ def _flat_inventory(
                 "only_if": str(r.get("text") or ""),
                 "do": if_broken,
                 "action": "hold" if if_broken == "escalate" else ("note" if if_broken == "warn" else "block"),
-                "cost": "free" if r.get("exact_check") else "decision_model",
+                "cost": _org_rule_cost(r),
                 "last": r.get("updated_at") or r.get("created_at"),
                 "enabled": True,
                 "scope": kind,

@@ -339,7 +339,7 @@ def test_an_appeal_on_a_hold_whose_review_task_closed_opens_a_new_one(ruled):
     assert again["task_id"] == task
 
 
-def test_warn_delivers_with_a_line_and_a_named_reviewer_round_trips(ruled):
+def test_warn_preserves_the_body_and_a_named_reviewer_round_trips(ruled):
     api, _ = ruled
     made = color_rule(api, if_broken="warn", reviewer="ben")
     read = get(api, f"rules/{made['id']}")
@@ -347,7 +347,7 @@ def test_warn_delivers_with_a_line_and_a_named_reviewer_round_trips(ruled):
     got = say(api, "Our favorite color is gold")
     assert "held" not in got and got["rule_warning"]
     body = sql(api, "SELECT body FROM messages WHERE body LIKE '%favorite color is gold%'")[0]["body"]
-    assert body.startswith("Warning:")
+    assert body == "Our favorite color is gold"
     assert len(events(api, "rules.warned")) == 1
 
 
@@ -1561,7 +1561,7 @@ class _AssistantTurn:
 
 
 def _add_via_assistant(turn, args):
-    return hubtools.BY_NAME["tico_rules_add"]["fn"](turn, {**args, "on_behalf_of": "turn"})
+    return hubtools.BY_NAME["tico_rules_add"]["fn"](turn, {"where": ["anywhere"], **args, "on_behalf_of": "turn"})
 
 
 def test_the_assistant_adds_a_rule_its_owner_may_make_and_refuses_a_citation_that_is_not_theirs(api):
@@ -1623,3 +1623,16 @@ def test_a_rule_added_since_an_approval_is_checked_on_the_mails_addresses_and_ho
     assert post(api, "bots/ops/mail-check", mail, token="ops-test")["outcome"] == "pass"
     assert len(judge.calls) == calls
     assert post(api, "bots/ops/mail-check", mail, token="ops-test")["outcome"] == "held"
+
+
+def test_local_format_warning_survives_an_unavailable_model_for_a_separate_rule(ruled):
+    api, judge = ruled
+    color_rule(api, if_broken="warn")
+    local = rule(api, {"kind": "internal", "text": "No Markdown.", "who": {"bots": ["ops"]}, "if_broken": "warn"})
+    judge.fail = RuntimeError("model unavailable")
+
+    posted = say(api, "The report is **ready**.")
+    assert [r["id"] for r in posted["rule_warning"]["rules"]] == [local["id"]]
+    [call] = judge.calls
+    assert [r["text"] for r in call["state"]["rules"]] == [COLOR]
+    assert sql(api, "SELECT body FROM messages WHERE id=?", (posted["id"],))[0]["body"] == "The report is **ready**."

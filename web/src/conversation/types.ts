@@ -1,3 +1,5 @@
+import type { RuleBreak } from '@/api/schema';
+export type { RuleBreak } from '@/api/schema';
 import type { ReactNode } from 'react';
 import type { IconName } from '@/kit/Icon';
 import type { FromPage } from '@/shell/pageOwner';
@@ -95,29 +97,6 @@ export interface MessageApproval {
   line: string;
   by: string;
   can_undo: boolean;
-}
-
-/** A Warn rule's break, saved on the rule (backend/rule_breaks.py view). The first line, note and where it was are
-    empty for a reader who may not read that message now. */
-export interface RuleBreak {
-  id: string;
-  rule_id: string;
-  rule_text: string;
-  bot: string;
-  bot_name: string;
-  first_line: string;
-  message_id: string | null;
-  task_id: string | null;
-  conversation_id: string | null;
-  created_at: string;
-  answer: 'block' | 'pass' | null;
-  answered_by: string | null;
-  answered_by_name: string | null;
-  answered_at: string | null;
-  note: string | null;
-  bot_told: boolean | null;
-  may_answer: boolean;
-  may_undo: boolean;
 }
 
 export interface TimelinePage {
