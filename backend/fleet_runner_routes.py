@@ -273,7 +273,6 @@ def placement(
                             "version": r["version"] or "",
                             "release": update["release"],
                             "update": update,
-                            "overflow": r["id"] in overflow_ids,
                             **loads[r["id"]],
                             **turns,
                         }
