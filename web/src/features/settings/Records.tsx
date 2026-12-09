@@ -128,11 +128,21 @@ function Pay({ b }: { b: BillingMonth }) {
   );
 }
 
-/** Label for the third billing figure: pay-as-you-go on Tico Cloud unless HQ names a custom plan. */
+const PAYG_PLAN = /^(?:pay[\s_-]*as[\s_-]*you[\s_-]*go|payg)$/i;
+
+/** Whether this Tico Cloud company is on a no-period, zero-price pay-as-you-go plan. */
+function isPayAsYouGo(cloud: BillingMonth['cloud']): boolean {
+  if (!cloud) return false;
+  if (cloud.period_end || (cloud.price_micros != null && cloud.price_micros !== 0)) return false;
+  const raw = cloud.plan?.trim() ?? '';
+  return !raw || PAYG_PLAN.test(raw) || /^starter$/i.test(raw);
+}
+
+/** Label for the third billing figure: pay-as-you-go on Tico Cloud unless HQ names a priced or custom plan. */
 function billingPlan(b: BillingMonth): string {
   if (!b.cloud) return 'Your own servers';
-  const raw = b.cloud.plan?.trim() ?? '';
-  return !raw || /^(?:pay[\s_-]*as[\s_-]*you[\s_-]*go|payg|starter)$/i.test(raw) ? 'Pay as you go' : raw;
+  if (isPayAsYouGo(b.cloud)) return 'Pay as you go';
+  return b.cloud.plan?.trim() || 'Tico Cloud';
 }
 
 export function Billing() {
@@ -170,11 +180,12 @@ export function Billing() {
           { label: 'Billing', value: billingPlan(b) },
         ]}
       />
-      {b.cloud && (
+      {!inIosApp() && isPayAsYouGo(b.cloud) && (
         <Section name="Pay as you go" target="setting:payg">
           <Facts label="Pay as you go">
-            <LabelValue label="Credits">No monthly subscription. Start with $5 credit; add $20 top-ups or turn on auto-recharge anytime.</LabelValue>
-            <LabelValue label="AI plans">Connect your own Claude or ChatGPT subscription in Settings, Providers so credit goes purely to compute.</LabelValue>
+            <LabelValue label="Credits">
+              No monthly subscription. Add credit or turn on auto-recharge on your billing page, or connect your own Claude or ChatGPT subscription in Settings, Providers so your agents' model calls run on your subscription.
+            </LabelValue>
           </Facts>
         </Section>
       )}

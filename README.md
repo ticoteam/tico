@@ -22,7 +22,7 @@ Tico is in daily production use across small and mid-size teams:
 
 ### Option 1: Tico Cloud
 
-Start at [tico.dev](https://tico.dev) with **$5 free starting credit** and **no monthly subscription**—pure pay-as-you-go credits ($20 top-ups or optional auto-recharge). Connect your own Claude or ChatGPT subscription during setup so your $5 credit goes purely to compute, or run through the Tico AI Gateway.
+Start at [tico.dev](https://tico.dev) with **$5 free starting credit** and **no monthly subscription**—pure pay-as-you-go credits ($20 top-ups or optional auto-recharge). Connect your own Claude or ChatGPT subscription during setup so your agents' model calls run on your subscription (leaving your credit for cloud compute and optional Tico services), or run through the Tico AI Gateway.
 
 ### Option 2: Self-host (local or Linux server)
 

@@ -7,8 +7,8 @@ in the chat:
 1. **Welcome.** "Hi, I'm Tico. I help companies win, with a team of AI agents."
 2. **Connect your plan.** Claude or ChatGPT, signed in on a computer, or **Use an API key**. A plan counts once the
    server says it is ready; a sign-in that fails offers Try again or its token pasted instead, and the other provider and
-   the key stay offered. Connecting your own Claude or ChatGPT subscription keeps your Tico Cloud $5 starting credit
-   purely for compute (agents run on your subscription, not Gateway credit).
+   the key stay offered. Connect your own Claude or ChatGPT subscription so your agents' model calls run on your
+   subscription (leaving your credit for cloud compute and optional Tico services).
 3. **Email.** Connect Gmail so agents can read and draft the owner's mail, or Skip.
 4. **What tools do you use?** One card, names only, no sign-in or key: Team chat (Slack, Microsoft Teams, None), Tasks
    (Tico, Linear, Jira, Asana), CRM (HubSpot, Pipedrive, Attio, None), Also (Google Calendar, Google Drive, Notion) and

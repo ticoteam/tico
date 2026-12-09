@@ -85,12 +85,17 @@ def test_every_new_bot_defaults_to_the_shared_machine_and_a_person_switches_it(c
 
 def test_the_shared_machine_is_made_large_and_pauses_when_idle(cloud):
     adopt(cloud, "ops", "shared")
-    assert not cloud.row(CM.SHARED)["always_on"] and cloud.row(CM.SHARED)["size"] == "large"
+    assert cloud.row(CM.SHARED)["always_on"] == 0 and cloud.row(CM.SHARED)["size"] == "large"
     assert cloud.tick() == []  # no work yet: Base stays asleep until work arrives
     work(cloud, "ops")
     assert cloud.tick() == ["create"]
-    _, key, size, _, _ = cloud.hq.calls[-1]
+    _, key, size, code, _ = cloud.hq.calls[-1]
     assert (key, size) == (CM.SHARED, "large")
+    post(cloud.api, "runners/enroll", {"code": code, "label": "boat-vm", "platform": "linux"})
+    idle(cloud)
+    cloud.hq.calls.clear()
+    cloud.tick(400)
+    assert cloud.hq.actions()[-1] == "stop" and cloud.row(CM.SHARED)["state"] == "stopped"
 
 
 def test_one_shared_machine_wakes_for_any_member_and_hosts_them_all(cloud):

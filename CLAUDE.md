@@ -161,8 +161,8 @@ ratchet (L43: a new database helper goes in a `backend/hubdb_<domain>.py` module
   stands alone and must not depend on another unmerged migration's schema; pending files run even below applied ones.
 - Format the Python files you change with `uvx ruff@0.15.9 format <files>` before committing; `scripts/lint.sh` fails on unformatted code. Branches older than the format commit: `scripts/format_rebase.sh`.
 - The Python lint and type baselines are per source file: `baselines/ruff/<path>.json` and `baselines/ty/<path>.json`. After fixing findings, run `python3 scripts/lint_baseline.py --write` (types: `scripts/check_types.sh --writebaseline`). Never commit `ruff-baseline.toml` or `.ty/baseline.json`: they are generated and git-ignored. A bare `uvx ruff@0.15.9 check` reads `ruff.toml` alone and reports every finding, baselined or not; `scripts/lint.sh` is the gate that counts them against the baseline (`ruff-baseline.toml` extends `ruff.toml`, never the other way round). A bare `uvx ty@1.0.0 check` similarly reports every finding; `scripts/check_types.sh` checks against `.ty/baseline.json`.
-- Keep real team names, human names, domains, buckets and credentials out of the repository. Examples use
-  the fictional team Acme (`acme.example`).
+- Keep real team names, human names, domains, buckets and credentials out of the repository (except the approved
+  public customer list in `README.md`). Examples use the fictional team Acme (`acme.example`).
 - The web app (`web/`) builds into `build/web/` (`npm ci && npm run build` in web/; `npm run dev` serves it at
   127.0.0.1:5173 against a server on 8765). The server serves that build at `/` (backend/web_routes.py), and `/` is a
   404 until it is built. The icons the server's own pages use live in `backend/assets/`.

@@ -258,7 +258,7 @@ def shared_enrolled(cloud, *bots):
 
 
 def pausing(cloud):
-    """Ensure the shared machine has Always on off so it pauses once its members are idle."""
+    """Explicitly pin always_on=0 on the shared machine so idle-stop tests stay independent of the default."""
     with cloud.store.transaction() as c:
         c.execute("UPDATE cloud_machines SET always_on=0 WHERE bot=?", (CM.SHARED,))
 

@@ -569,6 +569,7 @@ describe('Settings › Billing @s1081', () => {
     expect(screen.getByRole('link', { name: 'Download CSV' }).getAttribute('href')).toBe('/api/v2/billing/statements/2026-11.csv');
     expect(screen.getByRole('link', { name: 'Add credit' }).getAttribute('href')).toBe('https://billing.example.test/pay');
     expect(screen.getByText('Credit, Grant')).toBeTruthy();
+    expect(screen.queryByText(/No monthly subscription/)).toBeNull();
   });
 
   it('another month reads that month, its total and its statement', async () => {
@@ -598,7 +599,7 @@ describe('Settings › Billing @s1081', () => {
       month: '2026-11',
       balance_micros: 12_000_000,
       min_balance_micros: 0,
-      cloud: { plan: '', access: 'open', billing_url: 'https://billing.example.test' },
+      cloud: { plan: 'starter', access: 'open', price_micros: 0, period_end: null, billing_url: 'https://billing.example.test' },
       credits: [{ label: 'Welcome credit', amount_micros: 5_000_000, left_micros: 5_000_000, expires: null, current: true }],
       usage: [{ period: '2026-11', total_micros: 8_000_000 }],
       statement: { opening_micros: 0, closing_micros: 0, debits_by_product: {} },
@@ -607,14 +608,27 @@ describe('Settings › Billing @s1081', () => {
     show(<SettingsPage section="billing" />, '/settings/billing');
     expect(await screen.findByTitle('Welcome credit')).toBeTruthy();
     expect(screen.getAllByText('Pay as you go').length).toBeGreaterThan(0);
+    expect(screen.getByText(/No monthly subscription/)).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Add credit' }).getAttribute('href')).toBe('https://billing.example.test');
   });
 
-  it('in the iPhone app, shows the balance with no link to pay outside the App Store', async () => {
+  it('hides pay-as-you-go billing copy for priced starter or custom plans', async () => {
     serve();
     queryClient.setQueryData(billingQuery.queryKey, {
       ...BILL,
-      cloud: { plan: 'Team', access: 'locked', billing_url: 'https://billing.example.test' },
+      cloud: { plan: 'starter', access: 'open', price_micros: 20_000_000, period_end: null, billing_url: 'https://billing.example.test' },
+    });
+    show(<SettingsPage section="billing" />, '/settings/billing');
+    expect(await screen.findByText('$7.00')).toBeTruthy();
+    expect(screen.getByText('starter')).toBeTruthy();
+    expect(screen.queryByText(/No monthly subscription/)).toBeNull();
+  });
+
+  it('in the iPhone app, shows the balance with no link to pay or pay-as-you-go copy outside the App Store', async () => {
+    serve();
+    queryClient.setQueryData(billingQuery.queryKey, {
+      ...BILL,
+      cloud: { plan: 'starter', access: 'locked', price_micros: 0, period_end: null, billing_url: 'https://billing.example.test' },
       booking_url: 'https://book.example.test',
     } as never);
     (window as { tico?: unknown }).tico = { platform: 'ios' };
@@ -622,6 +636,7 @@ describe('Settings › Billing @s1081', () => {
       show(<SettingsPage section="billing" />, '/settings/billing');
       expect(await screen.findByText('$7.00')).toBeTruthy();
       for (const name of ['Add credit', 'Pay now']) expect(screen.queryByRole('link', { name })).toBeNull();
+      expect(screen.queryByText(/No monthly subscription/)).toBeNull();
     } finally {
       delete (window as { tico?: unknown }).tico;
     }

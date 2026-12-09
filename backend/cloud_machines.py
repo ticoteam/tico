@@ -29,7 +29,7 @@ One row per bot (`cloud_machines`): where it runs (`mode` cloud, or computer: an
 machine (`placement` shared, the default, or own), its own machine's size, Always on and Pause after, and that machine
 as HQ last described it. The shared machine is one more row, keyed SHARED, with the company's size, Always on and Pause
 after for it: Large with Always on off when Tico makes it (`ensure_shared`), so Base pauses after PAUSE_MINUTES idle
-instead of spending credit while idle; a person may turn Always on on in Settings > Computers. Every bot's placement defaults to `shared`
+instead of spending credit while idle; a person may turn Always on on with `tico cloud set --always-on` or `tico_cloud_set`. Every bot's placement defaults to `shared`
 (`default_placement`), Builders and the Video Owner included: heavy turns spill onto the company's Large overflow
 computers (`_burst:<n>`, compute_pool) when Base is busy. A person may still give a bot its own machine, and rows
 already `own` keep it. Off a cloud company (cloud_access.state is None) there are no rows, the option
@@ -804,7 +804,7 @@ def adopt(c, bot, actor=H.TICO_ACTOR):
 
 def ensure_shared(c):
     """The shared machine's row, made once: Large with Always on off, so Base pauses after PAUSE_MINUTES idle instead
-    of spending credit while idle. A person may turn Always on on in Settings > Computers."""
+    of spending credit while idle. A person may turn Always on on with `tico cloud set --always-on` or `tico_cloud_set`."""
     c.execute(
         "INSERT OR IGNORE INTO cloud_machines(bot,mode,placement,size,always_on,changed_by,updated_at) "
         "VALUES(?,?,?,?,0,?,?)",

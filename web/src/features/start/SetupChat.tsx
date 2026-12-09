@@ -31,7 +31,7 @@ const ConnectGoogle = lazy(() => import('@/features/library/exports').then((m) =
 const TICO = 'bot:tico';
 const WELCOME = "Hi, I'm Tico. I help companies win, with a team of AI agents.";
 const FAILED = 'That did not go through. Try again.';
-const PLANQ = 'Connect your own Claude or ChatGPT subscription so agents run on your plan (on Tico Cloud, your $5 starting credit then goes purely to compute).';
+const PLANQ = "Connect your own Claude or ChatGPT subscription (or an API key) so your agents' model calls run on your subscription.";
 const EMAILQ = 'Connect Gmail so agents can read and draft your mail.';
 const TOOLSQ = 'What tools do you use?';
 const TOUCHQ = ['I’ll reach you in the ', 'desktop app', ' when you’re needed. Change it anytime.'] as const;

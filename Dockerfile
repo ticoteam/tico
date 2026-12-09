@@ -165,7 +165,6 @@ COPY runner-rs/src ./src
 # The harness manifests are compiled in (harness_tools.rs BUILT_IN) and are part of the source fingerprint
 # (build.rs, `tico-runner --build-id`).
 COPY runner-rs/harnesses ./harnesses
-COPY LICENSE /src/LICENSE
 RUN cargo build --release --locked && install -D -m 0755 target/release/tico-runner /out/tico-runner \
     && { [ "$TICO_VERSION" = dev ] || [ "$(/out/tico-runner --release)" = "${TICO_VERSION#v}" ]; }
 
@@ -238,7 +237,6 @@ CMD ["run"]
 
 FROM rust:1.99.1-slim-trixie@sha256:f6c4a35d21dbb3c89d7a8d056c193e94fc09037f2b58dd858b09c39a47dd02d7 AS screen-bin-compiled
 WORKDIR /src/relay-rs
-COPY LICENSE /src/LICENSE
 COPY relay-rs/Cargo.toml relay-rs/Cargo.lock relay-rs/build.rs ./
 COPY relay-rs/src ./src
 RUN cargo build --release --locked && install -D -m 0755 target/release/tico-screen-relay /out/tico-screen-relay
