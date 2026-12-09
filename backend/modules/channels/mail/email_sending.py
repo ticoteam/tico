@@ -107,9 +107,11 @@ UNANSWERED = {
     "so it gave no verdict. Draft it again with the same words to review it again; queued as it is, it waits for a "
     "person's OK.",
 }
-# A sentence of the email's own (not a quoted line) that says something is attached or enclosed.
-SAYS_ATTACHED = re.compile(r"\b(?:attached|attaching|attachments?|enclosed|enclosing|enclosures?)\b", re.I)
-NOT_ATTACHED = re.compile(r"\b(?:not|no|without|never)\s+(?:\w+\s+){0,2}(?:attached|attachments?|enclosed)\b", re.I)
+SAYS_ATTACHED = re.compile(
+    r"\b(?:(?:I|we)(?:(?:['’]ve| have)? (?:attached|enclosed)|(?:['’](?:m|re)| am| are) (?:attaching|enclosing))"
+    r"|(?:please )?(?:see|find) (?:the )?attached)\b",
+    re.I,
+)
 QUOTE_START = re.compile(r"^\s*(?:On .{0,300}wrote:|-{2,} ?Original Message ?-{2,}|From: .+)\s*$", re.I | re.M)
 THREAD_CHARS = 6000
 INSTRUCTION_CHARS = 2000
@@ -382,6 +384,7 @@ def seen(c, actor, row):
     )
 
 
+REPLY_DUPLICATE_MINUTES = 10
 REFERENCES_READ = 5  # the newest Message-IDs of a reply's References that are looked up in Gmail
 
 
@@ -509,8 +512,6 @@ def decision(c, auth, row, *, dispatch=False, wait_for_gmail=False):
         and original["from_addr"].lower() != row["mailbox"]
     )
     legality = checks.get("legal_or_money")
-    if not isinstance(legality, bool):
-        reasons.append("legal_or_money_or_unclassified")
     if policy["mode"] == "ask_first":
         reasons.append("ask_first")
     if policy["what"] == "replies_only" and not is_reply and not (row["reply_to_id"] and unchecked):
@@ -525,7 +526,7 @@ def decision(c, auth, row, *, dispatch=False, wait_for_gmail=False):
         reasons.append("outside_recipients")
     if policy["ask_outside_cc"] and set(checks.get("copied") or ()) & set(outside):
         reasons.append("outside_cc")
-    if policy["ask_legal_money"] and legality is True:
+    if policy["ask_legal_money"] and legality is not False:
         reasons.append("legal_or_money_or_unclassified")
     if own_writing(row) and policy["ask_lint"] and checks.get("lint"):
         reasons.append("lint")
@@ -569,21 +570,12 @@ def decision(c, auth, row, *, dispatch=False, wait_for_gmail=False):
         blocked.append("bounce_suppression")
     if original:
         headers = original.get("send_facts") or {}
-        auto = str(headers.get("auto-submitted") or "").lower()
-        sender = original["from_addr"].lower()
-        # Header facts come from Gmail; the sender check also catches a bounce without them.
-        if (
-            (auto and auto != "no")
-            or sender.startswith(("mailer-daemon@", "postmaster@"))
-            or str(headers.get("precedence") or "").lower() in ("bulk", "list", "junk")
-        ):
+        auto = str(headers.get("auto-submitted") or "").strip().lower()
+        precedence = str(headers.get("precedence") or "").strip().lower()
+        if original["from_addr"].lower().startswith(("mailer-daemon@", "postmaster@")):
             blocked.append("reply_loop")
-        if c.execute(
-            "SELECT 1 FROM outbound_email WHERE mailbox=? AND reply_to_id=? AND id<>? "
-            "AND queue_state IN ('queued','attempting','done','unknown') LIMIT 1",
-            (row["mailbox"], row["reply_to_id"], row["id"]),
-        ).fetchone():
-            blocked.append("already_replied")
+        elif (auto and auto != "no") or precedence in ("bulk", "list", "junk"):
+            reasons.append("reply_loop")
     lifted = approved(c, auth, row, policy)
     if unchecked and not blocked:
         return {
@@ -905,6 +897,16 @@ def existing(c, auth, actor, body, operation_key="", request=None, draft_verifie
     }
 
 
+def reuses_send(row):
+    """Same-content retries reuse active or uncertain sends. A delivered reply can be repeated after ten minutes."""
+    if not row:
+        return False
+    if row["state"] == "sent" and row["reply_to_id"]:
+        delivered = row["finished_at"] or row["provider_attempted_at"] or row["created_at"]
+        return delivered > H.shift(H.now(), minutes=-REPLY_DUPLICATE_MINUTES)
+    return row["state"] in (*ACTIVE, "sent", "unknown")
+
+
 def duplicate(c, auth, actor, body, operation_key="", request=None, draft_verified=True, snap=None):
     """Read only, before the rule check: whether `enqueue` will queue nothing new for this email (`existing`: a send it
     has, by its receipt, its draft or its key, another sender's included, which it refuses), or refuse it outright (a
@@ -913,8 +915,7 @@ def duplicate(c, auth, actor, body, operation_key="", request=None, draft_verifi
         found = existing(c, auth, actor, body, operation_key, request, draft_verified, snap)
     except Problem:
         return True
-    old = found["old"]
-    return bool(found["prior"] or found["same_draft"] or (old and old["state"] in (*ACTIVE, "sent", "unknown")))
+    return bool(found["prior"] or found["same_draft"] or reuses_send(found["old"]))
 
 
 def enqueue(
@@ -963,12 +964,31 @@ def enqueue(
         return public(drafts[0])
     # Whether a version it replaces had an OK asked for it: the new one needs its own, whatever the edit took out.
     ok_again = any(r["approval_id"] or json.loads(r["classification"]).get("ok_again") for r in drafts)
-    if old and old["state"] in (*ACTIVE, "sent", "unknown"):
+    if old and reuses_send(old):
         if old["actor"] != actor:
             raise Problem("duplicate", "This email is already queued or sent", 409)
         if operation_key:
             remember(c, actor, operation_key, old["id"], asked)
         return public(old)
+    if (
+        reply_id
+        and c.execute(
+            "SELECT 1 FROM outbound_email WHERE mailbox=? AND thread_id=? AND recipients=? "
+            "AND (content_sha256=? OR json_extract(classification,'$.source_sha256')=?) "
+            "AND queue_state IN ('queued','waiting_approval','attempting','done','unknown') "
+            "AND coalesce(finished_at,provider_attempted_at,created_at)>? LIMIT 1",
+            (
+                mailbox,
+                thread_id,
+                dump(snap["recipients"]),
+                snap["content_sha256"],
+                snap["content_sha256"],
+                H.shift(H.now(), minutes=-REPLY_DUPLICATE_MINUTES),
+            ),
+        ).fetchone()
+    ):
+        # Drafts and cases have distinct keys. Refuse a recent copy without returning another context's send.
+        raise Problem("duplicate", "An identical reply is already queued or was recently sent", 409)
     if old:
         OE.update(c, old["id"], idempotency_key="retired:" + old["id"])
     if (
@@ -1256,7 +1276,7 @@ def turn_task(c, who):
     return H.message_task_id(message, H.conversation(c, message["conversation_id"])) if message else None
 
 
-def lint_findings(c, actor, snap, reply_id):
+def lint_findings(c, actor, snap, reply_id, *, thread_participants=None):
     """The deterministic lint (backend/modules/channels/mail/mail_lib/lint.py) on an email's frozen copy: {errors, warnings}, each finding
     {id, severity, message, fix}. A bot's signature is checked against its own name."""
     from .mail_lib import lint
@@ -1270,7 +1290,7 @@ def lint_findings(c, actor, snap, reply_id):
         [*groups["cc"], *groups["bcc"]],
         slug=bot.get("slug", ""),
         reply_to=reply_id,
-        is_reply=bool(reply_id),
+        thread_participants=thread_participants,
     )
     keep = ("id", "severity", "message", "fix")
     return {
@@ -1319,11 +1339,7 @@ def says_attached_without_files(snap):
     text = str(snap.get("body") or "")
     found = QUOTE_START.search(text)
     own = text[: found.start()] if found else text
-    return any(
-        SAYS_ATTACHED.search(line) and not NOT_ATTACHED.search(line)
-        for line in own.splitlines()
-        if not line.lstrip().startswith(">")
-    )
+    return any(SAYS_ATTACHED.search(line) for line in own.splitlines() if not line.lstrip().startswith(">"))
 
 
 def reviewed(found, snap, why=None):
@@ -1342,7 +1358,7 @@ def reviewed(found, snap, why=None):
 def classify(app, store, snap, review=None):
     """One decision-model call: whether the email concerns legal or money matters and, for a bot's own email
     (`review`, its thread and approver's instruction), the second reviewer's verdict and its reason (`reviewed`).
-    Unknown asks a person: this is triage, not a defense against malicious mail."""
+    The sending policy decides which unanswered questions require a person."""
     from backend.judge import audit_detail, server_engine
     from clients.judge import JudgeError
 

@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import mimetypes
+import re
 from email import policy
 from email.parser import BytesParser
 from email.utils import getaddresses
@@ -16,11 +17,18 @@ MAX_RAW = MAX_RAW_EMAIL
 MAX_PREVIEW = 256 * 1024
 TEXT_MARKUP = frozenset(
     "a abbr address article aside b big blockquote body br caption center cite code col colgroup "
-    "dd del div dl dt em figcaption figure footer h1 h2 h3 h4 h5 h6 head header hr html i ins kbd "
+    "dd del div dl dt em figcaption figure footer h1 h2 h3 h4 h5 h6 head header hr html i img ins kbd "
     "li main mark nav ol p pre q rp rt ruby s samp section small span strong sub summary sup "
     "table tbody td tfoot th thead title tr tt u ul var wbr".split()
 )
-TEXT_ATTRIBUTES = frozenset(("alt", "title", "href", "src", "value", "label", "placeholder", "aria-label"))
+TEXT_ATTRIBUTES = frozenset("alt title href src style value label placeholder aria-label".split())
+PRESENTATION_ATTRIBUTES = frozenset(
+    "class id dir target rel width height align valign border cellpadding cellspacing lang role "
+    "colspan rowspan bgcolor".split()
+)
+KNOWN_ATTRIBUTES = TEXT_ATTRIBUTES | PRESENTATION_ATTRIBUTES
+# Generated CSS content can replace the extracted text.
+CSS_CONTENT = re.compile(r"(?<![\w-])content\s*:", re.I)
 
 
 class Refused(ValueError):
@@ -44,18 +52,16 @@ class VisibleHTML(HTMLParser):
         self.complete = True
 
     def handle_starttag(self, tag, attrs):
-        if (tag not in TEXT_MARKUP and tag != "script") or any(name not in TEXT_ATTRIBUTES for name, _ in attrs):
+        if (tag not in TEXT_MARKUP and tag != "script") or any(
+            name not in KNOWN_ATTRIBUTES or (name == "style" and CSS_CONTENT.search(value or ""))
+            for name, value in attrs
+        ):
             self.complete = False
         if tag == "script":
             self.ignored += 1
         if not self.ignored:
             self.text.append("\n")
-            self.text.extend(
-                value
-                for name, value in attrs
-                if name in ("alt", "title", "href", "src", "style", "value", "label", "placeholder", "aria-label")
-                and value
-            )
+            self.text.extend(value + "\n" for name, value in attrs if name in TEXT_ATTRIBUTES and value)
 
     def handle_endtag(self, tag):
         if tag == "script" and self.ignored:

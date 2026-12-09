@@ -313,7 +313,7 @@ def test_external_links_pass_lint_and_queue_without_a_link_approval(api, box):
     token = as_bot(api, "ops")
     grant(api, "ops", "read_write")
     autonomous(api, ask_lint=True)
-    links = ["https://acme.zoom.us/j/441122", "https://filings.example/exhibit"]
+    links = ["https://calendly.com/acme/demo", "https://s3.amazonaws.com/acme/exhibit"]
     body = {"mailbox": BOX, "to": [SENDER], "subject": "Hearing links", "body": "\n".join(links)}
 
     lint = post(api, "mail/lint", body, token)
@@ -322,7 +322,17 @@ def test_external_links_pass_lint_and_queue_without_a_link_approval(api, box):
     queued = post(api, "email/sends", {"mailbox": BOX, "draft_id": made["draft"]}, token)["send"]
     assert queued["state"] == "pending" and queued["classification"]["lint"] == []
     assert all(link.encode() in box.drafts(BOX)[made["draft"]] for link in links)
-    post(api, "mail/drafts", {**body, "body": "https://s3.amazonaws.com/acme/exhibit"}, token, expected=422)
+    post(api, "mail/drafts", {**body, "body": links[1] + "?X-Amz-Signature=example"}, token, expected=422)
+
+
+def test_reply_lint_warns_without_refusing_drafts(api, box):
+    token = as_bot(api, "ops")
+    grant(api, "ops", "read_write")
+    body = {"mailbox": BOX, "to": ["new@vendor.example"], "subject": "Re: Update", "body": "Thanks."}
+    for reply, warning in [({}, "L070"), ({"reply_to": "t1"}, "L071")]:
+        result = post(api, "mail/lint", {**body, **reply}, token)
+        assert result["ok"] and [finding["id"] for finding in result["warnings"]] == [warning]
+        assert post(api, "mail/drafts", {**body, **reply}, token)["created"]
 
 
 def test_a_draft_is_sent_as_gmail_holds_it_when_queued(api, box):
