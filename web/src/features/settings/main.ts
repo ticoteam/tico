@@ -11,6 +11,7 @@ import {
   contactTypesQuery,
   healthQuery,
   historyQuery,
+  monitorQuery,
   screeningQuery,
   subscriptionsQuery,
 } from './queries';
@@ -21,12 +22,14 @@ export const Agents = lazyRouteComponent(loadFleet, 'Agents');
 export const Computers = lazyRouteComponent(loadFleet, 'Computers');
 export const AddComputer = lazyRouteComponent(loadFleet, 'AddComputer');
 export const Providers = lazyRouteComponent(() => import('./Providers'), 'Providers');
+export const Monitor = lazyRouteComponent(() => import('./Monitor'), 'Monitor');
 export const SocialSettings = lazyRouteComponent(() => import('@/features/social/SocialSettings'), 'SocialSettings');
 
 const fleetParts: Partial<Record<SectionId, readonly Pick<AsyncRouteComponent<object>, 'preload'>[]>> = {
   agents: [Agents],
   computers: [Computers, AddComputer],
   providers: [Providers],
+  monitor: [Monitor],
   social: [SocialSettings],
 };
 
@@ -66,6 +69,8 @@ export function mainQuery(section: SectionId) {
       return billingQuery;
     case 'history':
       return historyQuery;
+    case 'monitor':
+      return monitorQuery;
     case 'health':
       return healthQuery;
     case 'changelog':

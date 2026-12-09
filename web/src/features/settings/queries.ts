@@ -400,6 +400,82 @@ export const historyPage = (before = '') =>
 
 export const historyQuery = historyPage();
 
+export type MonitorTab = 'activity' | 'people' | 'refusals';
+export type MonitorRange = '24h' | '7d' | '30d';
+export type MonitorFilter = 'all' | 'issues' | 'refusals';
+
+export interface MonitorSearch {
+  tab?: MonitorTab;
+  range?: MonitorRange;
+  filter?: MonitorFilter;
+  person?: string;
+  bot?: string;
+  q?: string;
+  open?: string;
+}
+
+export const monitorActivityQuery = (params: {
+  range?: MonitorRange;
+  filter?: MonitorFilter;
+  person?: string;
+  bot?: string;
+  q?: string;
+  before?: string;
+} = {}) =>
+  queryOptions({
+    queryKey: [
+      'settings',
+      'monitor',
+      'activity',
+      params.range ?? '24h',
+      params.filter ?? 'all',
+      params.person ?? '',
+      params.bot ?? '',
+      params.q ?? '',
+      params.before ?? '',
+    ] as const,
+    queryFn: ({ signal }) =>
+      operation(
+        'GET /api/v2/debug/activity',
+        {
+          query: {
+            range: params.range ?? '24h',
+            filter: params.filter ?? 'all',
+            ...(params.person ? { person: params.person } : {}),
+            ...(params.bot ? { bot: params.bot } : {}),
+            ...(params.q ? { q: params.q } : {}),
+            ...(params.before ? { before: params.before } : {}),
+          },
+        },
+        { signal },
+      ),
+  });
+
+export const monitorQuery = monitorActivityQuery();
+
+export const monitorDetailQuery = (itemId: string) =>
+  queryOptions({
+    queryKey: ['settings', 'monitor', 'detail', itemId] as const,
+    queryFn: ({ signal }) => operation('GET /api/v2/debug/activity/{item_id}', { path: { item_id: itemId } }, { signal }),
+  });
+
+export const monitorPeopleQuery = (range: MonitorRange = '24h') =>
+  queryOptions({
+    queryKey: ['settings', 'monitor', 'people', range] as const,
+    queryFn: ({ signal }) => operation('GET /api/v2/debug/people', { query: { range } }, { signal }),
+  });
+
+export const monitorRefusalsQuery = (range: MonitorRange = '24h') =>
+  queryOptions({
+    queryKey: ['settings', 'monitor', 'refusals', range] as const,
+    queryFn: ({ signal }) => operation('GET /api/v2/debug/refusals', { query: { range } }, { signal }),
+  });
+
+export async function createMonitorFixTask(input: { title: string; body: string; owner: string }) {
+  const r = await operation('POST /api/v2/tasks', { body: { title: input.title, message: input.body, owner: input.owner } });
+  return r.task;
+}
+
 /** A check, and what to do about it (`fixes`): the old app's address (`#/settings` + `tab`), an outside page, or only a
     label; an unused one is ''. */
 export type { HealthCheck, HealthFix };

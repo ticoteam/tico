@@ -17,6 +17,7 @@ from . import (
     improve,
     inbox,
     meeting_links,
+    monitor,
     pages,
     products,
     recruit,
@@ -58,6 +59,7 @@ SECTIONS = (
     inbox,
     social,
     improve,
+    monitor,
 )
 
 
