@@ -699,7 +699,7 @@ def test_cli_and_mcp_permissions_flat_kwargs_and_discovery(acme):
     """Blocker 1 & Should-fix 10: Flat kwargs match real tico.py/mcp.py; MCP discovery includes permissions tools."""
     api_client, _tokens = acme
 
-    # MCP discovery profiles (default, developer, feature, assistant) all list permissions tools
+    # The permissions tools are offered to agents and listed to the Assistant
     expected_tools = {
         "tico_permissions_me",
         "tico_permissions_show",
@@ -709,8 +709,7 @@ def test_cli_and_mcp_permissions_flat_kwargs_and_discovery(acme):
     for name in expected_tools:
         assert name in hubtools.BY_NAME
         assert hubtools.BY_NAME[name]["writes"] is False
-    assert expected_tools <= {t["name"] for t in cmd_access.listing(kind="bot", profile="developer")}
-    assert expected_tools <= {t["name"] for t in cmd_access.listing(kind="bot", profile="feature")}
+    assert expected_tools <= {t["name"] for t in cmd_access.listing(kind="bot")}
     assert expected_tools <= {t["name"] for t in cmd_access.listing(kind="assistant")}
 
     # Strict API adapter matching clients/tico.py:315 & backend/mcp.py:192 `get(self, path, /, **query)`
