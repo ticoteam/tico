@@ -44,6 +44,10 @@ These sit alongside `handoffs.md` and `approvals.md`.
   minimum notice, allowed hours and time zone, and buffers are set in the calendar policy of the
   inbox bot, not improvised. When someone needs to book the owner directly, use the owner's
   booking link from the team's own configuration.
+- **Keep shared computers light.** Several bots share one cloud computer. Run only fast, targeted
+  checks locally (small single-file tests, linters, type checks). Offload full test suites, heavy
+  compiles, container builds and slow suites to the repository's remote runner (such as RunsOn via
+  `scripts/remote.py` when present) or pull-request CI checks.
 - **Where things live:** strategy and work log where the team keeps them; tasks in Tico
   database. No parallel wiki. Secrets never go in chat, Tico tasks, or git.
 
