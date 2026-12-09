@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
-import { useContext, type ReactNode } from 'react';
+import { useContext, useState, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { timelineKey } from '@/conversation';
 import { keys, queryClient } from '@/data';
@@ -160,7 +160,7 @@ describe('an Inbox card', () => {
   it('answers a task’s ask and offers no Done', async () => {
     draw(<InboxDeck items={[ASK]} current={ASK} triage={triage()} onStep={() => undefined} />);
     expect(await screen.findByRole('button', { name: 'Answer' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: /Snooze/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Snooze' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: /done|mark read/i })).toBeNull();
   });
 
@@ -182,7 +182,7 @@ describe('an Inbox card', () => {
     const t = triage();
     draw(<InboxDeck items={[THREAD, MAIL]} current={THREAD} triage={t} onStep={() => undefined} section="snoozed" />);
     const bar = within(await screen.findByRole('toolbar', { name: 'Triage' }));
-    expect(bar.getAllByRole('button').map((b) => b.textContent)).toEqual(['Unsnooze']);
+    expect(bar.getAllByRole('button').filter((b) => !b.classList.contains('ibx-guide-btn')).map((b) => b.textContent)).toEqual(['Unsnooze']);
     fireEvent.click(bar.getByRole('button', { name: 'Unsnooze' }));
     expect(t.held).toEqual(['thread:th1']);
     await waitFor(() => expect(t.release).toHaveBeenCalledWith(THREAD));
@@ -258,7 +258,7 @@ describe('answered on the card', () => {
     expect(await screen.findByLabelText('decision r2')).toBeTruthy();
     // its bar puts it aside or pushes it back, Approve is the card's; the ↗ beside the title opens the task
     const bar = within(screen.getByRole('toolbar', { name: 'Triage' }));
-    expect(bar.getAllByRole('button').map((b) => b.textContent)).toEqual(['Snooze', 'Push back']);
+    expect(bar.getAllByRole('button').filter((b) => !b.classList.contains('ibx-guide-btn')).map((b) => b.textContent)).toEqual(['Snooze', 'Push back']);
     expect(screen.getByRole('link', { name: 'Open task' }).getAttribute('href')).toBe('/task/7');
     fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
     expect(t.held).toEqual(['ask:v1:r2']);
@@ -430,5 +430,90 @@ describe('a pending triage', () => {
     expect(leftCount(5, [THREAD, ASK], p, 'main')).toBe(4);
     expect(leftCount(4, [ASK], p, 'main')).toBe(4);
     expect(leftCount(5, [THREAD], p, 'snoozed')).toBe(5);
+  });
+});
+
+describe('card swiping and action info popovers', () => {
+  function deck(item: InboxItem, opts: { items?: InboxItem[]; onStep?: (by: 1 | -1) => void; section?: 'main' | 'snoozed' } = {}) {
+    const commits = new Commits();
+    const t: Triage = { hold: vi.fn(), release: vi.fn(), commits };
+    const onStep = opts.onStep ?? vi.fn();
+    const list = opts.items ?? [item];
+    const root = createRootRoute({
+      component: () => (
+        <>
+          <InboxDeck items={list} current={item} triage={t} onStep={onStep} section={opts.section} />
+          <Toasts />
+        </>
+      ),
+    });
+    const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/inbox'] }) });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+    return { t, onStep, commits };
+  }
+
+  function swipeTouch(el: HTMLElement, fromX: number, toX: number) {
+    fireEvent.pointerDown(el, { pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: fromX, clientY: 120 });
+    fireEvent.pointerMove(el, { pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: toX, clientY: 122 });
+    fireEvent.pointerUp(el, { pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: toX, clientY: 122 });
+  }
+
+  it('swipes left on Mail to mark read and archive, and opens the single (i) guide explaining all actions', async () => {
+    const { t, commits } = deck(MAIL);
+    const stage = await screen.findByTestId('inbox-card-swipe');
+    fireEvent.click(screen.getByRole('button', { name: 'What these actions do' }));
+    expect(await screen.findByText(/moves it out of your Gmail Inbox to All Mail/)).toBeTruthy();
+
+    swipeTouch(stage, 260, 120);
+    expect(t.hold).toHaveBeenCalledWith(MAIL, 'read');
+    commits.flush();
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]?.body).toMatchObject({ action: 'read_and_archive' });
+  });
+
+  it('swipes left on a Task to skip to the next card without changing it, and right on a snoozable Task to snooze', async () => {
+    const { onStep, t } = deck(ASK, { items: [ASK, THREAD] });
+    const stage = await screen.findByTestId('inbox-card-swipe');
+    swipeTouch(stage, 260, 120);
+    expect(onStep).toHaveBeenCalledWith(1);
+    expect(sent).toHaveLength(0);
+
+    swipeTouch(stage, 80, 220);
+    await vi.waitFor(() => expect(t.hold).toHaveBeenCalledWith(ASK, 'snooze'));
+    await vi.waitFor(() => expect(sent.some((s) => s.method === 'PUT')).toBe(true));
+  });
+
+  it('aborts an in-flight drag cleanly if the active card changes mid-swipe', async () => {
+    const commits = new Commits();
+    const t: Triage = { hold: vi.fn(), release: vi.fn(), commits };
+    const onStep = vi.fn();
+    let setActive: ((next: InboxItem | undefined) => void) | null = null;
+    const Host = () => {
+      const [cur, setCur] = useState<InboxItem | undefined>(MAIL);
+      setActive = setCur;
+      return <InboxDeck items={cur ? [cur] : []} current={cur} triage={t} onStep={onStep} />;
+    };
+    const root = createRootRoute({ component: Host });
+    const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/inbox'] }) });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+    const stage = await screen.findByTestId('inbox-card-swipe');
+    fireEvent.pointerDown(stage, { pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: 260, clientY: 120 });
+    fireEvent.pointerMove(stage, { pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: 120, clientY: 122 });
+    // Deck empties mid-drag and later gets a new card: neither commits the old swipe nor wedges future swipes
+    act(() => setActive?.(undefined));
+    expect(await screen.findByText('Nothing waiting on you')).toBeTruthy();
+    act(() => setActive?.(THREAD));
+    const nextStage = await screen.findByTestId('inbox-card-swipe');
+    expect(t.hold).not.toHaveBeenCalled();
+    swipeTouch(nextStage, 260, 120);
+    expect(t.hold).toHaveBeenCalledWith(THREAD, 'read');
   });
 });

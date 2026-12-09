@@ -1,0 +1,197 @@
+import type { IconName } from '@/kit/Icon';
+import type { InboxItem } from './queries';
+import { inlineOf } from './triage';
+
+export interface ActionGuideRow {
+  icon: IconName;
+  label: string;
+  gesture?: string;
+  body: string;
+}
+
+export interface CardActionGuide {
+  title: string;
+  rows: ActionGuideRow[];
+}
+
+/** Exact plain-English guide for the single (i) indicator on an Inbox card, covering every button and swipe gesture
+    for this lane, task kind and section. */
+export function cardActionGuide(
+  item: InboxItem,
+  section: 'main' | 'snoozed' = 'main',
+  opts: { holdAway?: boolean } = {},
+): CardActionGuide {
+  if (section === 'snoozed') {
+    return {
+      title: 'Snoozed actions',
+      rows: [
+        {
+          icon: 'clock',
+          label: 'Unsnooze',
+          gesture: 'Swipe right',
+          body: 'Moves this item back to your Main Inbox right now.',
+        },
+        {
+          icon: 'chevron',
+          label: 'Next card',
+          gesture: 'Swipe left',
+          body: 'Moves to the next snoozed card without changing its snooze.',
+        },
+      ],
+    };
+  }
+
+  if (item.lane === 'mail') {
+    return {
+      title: 'Email actions',
+      rows: [
+        {
+          icon: 'archive',
+          label: 'Mark read & archive',
+          gesture: 'Swipe left',
+          body: 'Marks this thread read in Gmail and moves it out of your Gmail Inbox to All Mail (never deleted; Undo restores both).',
+        },
+        {
+          icon: 'clock',
+          label: 'Snooze',
+          gesture: 'Swipe right',
+          body: 'Hides this email from your Inbox until the time you pick (tomorrow morning on swipe). Returns early if a new reply arrives.',
+        },
+        {
+          icon: 'issue',
+          label: 'Keep unread',
+          body: 'Leaves this email unread in Gmail and moves on to the next card.',
+        },
+      ],
+    };
+  }
+
+  if (item.lane === 'threads') {
+    return {
+      title: 'Thread actions',
+      rows: [
+        {
+          icon: 'check',
+          label: 'Mark read',
+          gesture: 'Swipe left',
+          body: item.mention
+            ? 'Marks seen messages read and closes your @mention so this thread leaves your Inbox. Returns if someone replies.'
+            : 'Marks seen messages read and clears this card from your Inbox. Returns if someone replies.',
+        },
+        {
+          icon: 'clock',
+          label: 'Snooze',
+          gesture: 'Swipe right',
+          body: 'Hides this thread until the time you pick (tomorrow morning on swipe). Returns early if someone posts a new message.',
+        },
+        {
+          icon: 'issue',
+          label: 'Keep unread',
+          body: 'Leaves this thread unread in your Inbox and moves on to the next card.',
+        },
+      ],
+    };
+  }
+
+  const inline = inlineOf(item);
+  const rows: ActionGuideRow[] = [];
+
+  if (item.snoozable) {
+    rows.push({
+      icon: 'clock',
+      label: 'Snooze',
+      gesture: 'Swipe right',
+      body: 'Hides this wait from your Inbox and Needs you until the time you pick (tomorrow morning on swipe). Does not change the task or wake any agent; returns early if the ask changes or the agent writes on it.',
+    });
+  }
+
+  if (inline === 'ask') {
+    rows.push({
+      icon: 'reply',
+      label: 'Push back',
+      body: 'Sends "I don\'t have enough context to act on this. Please clarify…" as Request changes and hands the ask back to whoever asked.',
+    });
+  }
+
+  rows.push({
+    icon: 'chevron',
+    label: 'Next card',
+    gesture: 'Swipe left',
+    body: 'Skips to the next card without answering or changing anything — this task stays waiting in your Inbox.',
+  });
+
+  if (inline === 'hold' && !opts.holdAway) {
+    rows.push({
+      icon: 'tasks',
+      label: 'Keep blocked / Send anyway',
+      body: 'Decides this held write right here. Held writes cannot be snoozed.',
+    });
+  } else if (inline === 'ask') {
+    rows.push({
+      icon: 'tasks',
+      label: 'Answer buttons',
+      body: 'Approving or requesting changes answers the ask right here and clears this card from your Inbox.',
+    });
+  } else if (inline === 'request') {
+    rows.push({
+      icon: 'tasks',
+      label: 'Request buttons',
+      body: item.snoozable
+        ? 'Answers this request right here and clears it from your Inbox.'
+        : 'Resolves this request right here. This wait cannot be snoozed.',
+    });
+  } else {
+    rows.push({
+      icon: 'arrow',
+      label: item.kind === 'hold' ? 'Review' : item.kind === 'task' ? 'Open task' : 'Answer',
+      body:
+        item.kind === 'hold'
+          ? 'Opens where this held write is reviewed. Held writes cannot be snoozed.'
+          : item.kind === 'task'
+            ? 'Opens this task so you can decide its share there. Cannot be snoozed.'
+            : 'Opens where this wait is answered.',
+    });
+  }
+
+  return { title: 'Task actions', rows };
+}
+
+export type SwipeActionKind = 'archive_mail' | 'mark_read' | 'skip' | 'snooze' | 'unsnooze';
+
+export interface CardSwipeSide {
+  label: string;
+  icon: IconName;
+  action: SwipeActionKind;
+  tone: 'clear' | 'defer' | 'skip';
+}
+
+export interface CardSwipeSpec {
+  left: CardSwipeSide | null;
+  right: CardSwipeSide | null;
+}
+
+/** What swiping the current card left or right does, for every lane, task kind and section. */
+export function swipeSpec(item: InboxItem, section: 'main' | 'snoozed' = 'main', hasNext = true): CardSwipeSpec {
+  if (section === 'snoozed') {
+    return {
+      left: hasNext ? { label: 'Next', icon: 'chevron', action: 'skip', tone: 'skip' } : null,
+      right: { label: 'Unsnooze', icon: 'clock', action: 'unsnooze', tone: 'clear' },
+    };
+  }
+  if (item.lane === 'mail') {
+    return {
+      left: { label: 'Archive', icon: 'archive', action: 'archive_mail', tone: 'clear' },
+      right: { label: 'Snooze', icon: 'clock', action: 'snooze', tone: 'defer' },
+    };
+  }
+  if (item.lane === 'threads') {
+    return {
+      left: { label: 'Mark read', icon: 'check', action: 'mark_read', tone: 'clear' },
+      right: { label: 'Snooze', icon: 'clock', action: 'snooze', tone: 'defer' },
+    };
+  }
+  return {
+    left: hasNext ? { label: 'Next', icon: 'chevron', action: 'skip', tone: 'skip' } : null,
+    right: item.snoozable ? { label: 'Snooze', icon: 'clock', action: 'snooze', tone: 'defer' } : null,
+  };
+}

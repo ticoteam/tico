@@ -43,4 +43,13 @@ describe('Inbox reads and a rules save', () => {
     expect(page!.read_seq).toBeLessThanOrEqual(saved.after_read);
     void refreshing.catch(() => undefined);
   });
+
+  it('patches cached Inbox pages in place when saveRules is called with reread: false', async () => {
+    queryClient.setQueryData(inboxKeys.list('all', 'main'), { pages: [inbox('Old.')], pageParams: [null] });
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(json({ rules: 'New.', previous_rules: 'Old.', can_revert: true }));
+    await saveRules('New.', { reread: false });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const [cached] = queryClient.getQueryData<{ pages: InboxRead[] }>(inboxKeys.list('all', 'main'))!.pages;
+    expect(cached).toMatchObject({ rules: 'New.', previous_rules: 'Old.', can_revert: true });
+  });
 });

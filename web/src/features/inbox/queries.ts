@@ -1,4 +1,4 @@
-import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query';
+import { infiniteQueryOptions, queryOptions, type InfiniteData } from '@tanstack/react-query';
 import { ApiError, operation } from '@/api/client';
 import type { Inbox, InboxCount, InboxItem, InboxMark, InboxRules } from '@/api/schema';
 import { queryClient, quietRoot } from '@/data';
@@ -54,11 +54,11 @@ export const inboxCountQuery = queryOptions({
 /** "99+" past the badge's cap. */
 export const countText = (n: number, capped: boolean) => (capped || n > 99 ? '99+' : String(n));
 
-/** Read the Inbox again from Gmail and the server (the Refresh button): the mail lane's kept read is dropped. */
-export async function refreshInbox(lane: Lane, section: Section) {
+/** Read the Inbox again from Gmail and the server (re-prioritize after rule changes): the mail lane's kept read is dropped. */
+export async function refreshInbox(lane: Lane, section: Section, client = queryClient) {
   const fresh = await numbered(operation('GET /api/v2/inbox', { query: { lane: lane === 'all' ? undefined : lane, section, refresh: true, limit: PAGE } }), ++readsStarted);
-  queryClient.setQueryData(inboxKeys.list(lane, section), { pages: [fresh], pageParams: [null] });
-  await queryClient.invalidateQueries({ queryKey: inboxKeys.root });
+  client.setQueryData(inboxKeys.list(lane, section), { pages: [fresh], pageParams: [null] });
+  await client.invalidateQueries({ queryKey: inboxKeys.root });
 }
 
 /** How a triage write goes: `keepalive` lets it outlive the page (sent as the tab hides or closes). */
@@ -80,12 +80,30 @@ export function markItem(body: InboxMark, opts: SendOptions = {}) {
 }
 
 /** Save the person's Inbox Rules. `after_read` is the number of the last Inbox read started when the save's answer came:
-    reads numbered past it saw the save. */
-export async function saveRules(rules: string): Promise<InboxRules & { after_read: number }> {
+    reads numbered past it saw the save. Pass `reread: false` when the caller asks the person whether to re-prioritize
+    (in which case cached pages are patched in place so navigating away and back still shows the saved rules). */
+export async function saveRules(rules: string, opts: { reread?: boolean } = {}): Promise<InboxRules & { after_read: number }> {
   try {
-    return { ...(await operation('PUT /api/v2/inbox/rules', { body: { rules } }, { idempotencyKey: newId() })), after_read: readsStarted };
+    const saved = await operation('PUT /api/v2/inbox/rules', { body: { rules } }, { idempotencyKey: newId() });
+    const after_read = readsStarted;
+    if (opts.reread === false) {
+      queryClient.setQueriesData<InfiniteData<InboxRead>>({ queryKey: ['inbox', 'list'] }, (data) =>
+        data
+          ? {
+              ...data,
+              pages: data.pages.map((p) => ({
+                ...p,
+                rules: saved.rules,
+                previous_rules: saved.previous_rules,
+                can_revert: saved.can_revert,
+              })),
+            }
+          : data,
+      );
+    }
+    return { ...saved, after_read };
   } finally {
-    void rereadInbox();
+    if (opts.reread !== false) void rereadInbox();
   }
 }
 

@@ -41,9 +41,14 @@ vi.mock('./InboxCard', () => ({
 }));
 vi.mock('./HiddenDrawer', () => ({ HiddenDrawer: () => null }));
 // what the page hands the rules sheet (RulesSheet.test.tsx tests the sheet itself)
-const sheetGot = vi.hoisted(() => ({ props: null as null | { rules: string; previous: string | null; canRevert: boolean; readSeq: number } }));
+const sheetGot = vi.hoisted(() => ({
+  props: null as null | { rules: string; previous: string | null; canRevert: boolean; readSeq: number; onSaved?: (kind: 'saved' | 'reverted') => void },
+}));
 vi.mock('./RulesSheet', () => ({
-  RulesSheet: (props: { rules: string; previous: string | null; canRevert: boolean; readSeq: number }) => ((sheetGot.props = props), null),
+  RulesSheet: (props: { rules: string; previous: string | null; canRevert: boolean; readSeq: number; onSaved?: (kind: 'saved' | 'reverted') => void }) => (
+    (sheetGot.props = props),
+    null
+  ),
 }));
 // every thread, as All threads draws them (features/threads tests the list itself)
 vi.mock('@/features/threads/exports', () => ({ MenuThreads: () => <p>every thread</p> }));
@@ -323,6 +328,29 @@ describe('the Inbox page', () => {
     fireEvent.keyDown(window, { key: 'j' });
     expect(screen.getByTestId('card').textContent).toBe('Thread 2');
     toast.remove();
+  });
+
+  it('places the Rules icon next to Inbox, omits Refresh, and re-prioritizes to the newly top-ranked card after rules change', async () => {
+    answer = page([item(1, 0.5), item(2, 0.4)]);
+    draw();
+    expect((await screen.findByTestId('card')).textContent).toBe('Thread 1');
+    expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull();
+    const head = document.querySelector('header.ibx-top')!;
+    const kids = [...head.children];
+    expect(kids[0]?.tagName).toBe('H1');
+    expect(kids[1]?.getAttribute('aria-label')).toBe('Inbox rules');
+
+    vi.mocked(fetch).mockClear();
+    act(() => sheetGot.props?.onSaved?.('saved'));
+    expect(await screen.findByText(/Re-prioritize\?/)).toBeTruthy();
+    expect(vi.mocked(fetch)).not.toHaveBeenCalled();
+
+    answer = page([item(2, 0.9), item(1, 0.2)]);
+    fireEvent.click(screen.getByRole('button', { name: 'Re-prioritize' }));
+    await waitFor(() => expect(screen.queryByText(/Re-prioritize\?/)).toBeNull());
+    await waitFor(() => expect(screen.getByTestId('card').textContent).toBe('Thread 2'));
+    const urls = vi.mocked(fetch).mock.calls.map(([u]) => String(u instanceof Request ? u.url : u));
+    expect(urls.some((u) => u.includes('refresh=true'))).toBe(true);
   });
 
   it('opening All threads (?lane=threads) skips inbox list fetches and mail prefetches', async () => {

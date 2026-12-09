@@ -4,9 +4,9 @@ import { Dialog } from '@/kit/Dialog';
 import { Field } from '@/kit/Field';
 import { toast } from '@/kit/Toast';
 import type { InboxRules } from '@/api/schema';
+import { saveRules } from './queries';
 
 type SheetRules = Pick<InboxRules, 'rules' | 'previous_rules' | 'can_revert'>;
-import { saveRules } from './queries';
 
 /** What hiding does not reach: pull hiding changes this list alone. */
 export const PUSH_NOTE = 'Pull hiding does not silence mobile or Slack push notifications — use Mute or a Push rule for that.';
@@ -83,18 +83,22 @@ export interface RulesSheetProps {
   canRevert: boolean;
   /** The number of the read that brought these rules, in the order reads started (`read_seq`); 0 while loading. */
   readSeq: number;
+  /** Called after rules are saved or reverted so the page can ask whether to re-prioritize. */
+  onSaved?: (kind: 'saved' | 'reverted') => void;
 }
 
-/** The person's Inbox Rules: a box each for what to rank higher, lower and hide, and the words of older rules written
-    under no heading, kept until they move or clear them. Saving sends the one text the boxes make; each save keeps the
-    text it replaced, so one press puts the previous rules back. */
-export function RulesSheet({ open, onOpenChange, rules: read, previous: readPrevious, canRevert: readCanRevert, readSeq }: RulesSheetProps) {
-  // The newest word on the rules this sheet has seen, by when it was asked for: a read by the number it started with, a
-  // save just past every read started before its answer came. So the page's read that lags a save, a view still
-  // loading (0) or read before the save, and a Refresh sent before the save that lands after it never replace the save;
-  // a read started after it does, even when its text matches the older one (another session put those rules back), and
-  // nothing older brings the save back after that.
-  // Only the parts a read gives: the save's answer also says why nothing is hidden, which the sheet does not show.
+/** The person's Inbox Rules: a plain-text box each for what to rank higher, lower and hide, and the words of older rules
+    written under no heading, kept until they move or clear them. Saving sends the one text the boxes make; each save
+    keeps the text it replaced, so one press puts the previous rules back. */
+export function RulesSheet({
+  open,
+  onOpenChange,
+  rules: read,
+  previous: readPrevious,
+  canRevert: readCanRevert,
+  readSeq,
+  onSaved,
+}: RulesSheetProps) {
   const [newest, setNewest] = useState<{ answer: SheetRules; order: number } | null>(null);
   const fromRead = readSeq > (newest?.order ?? 0) ? { answer: { rules: read, previous_rules: readPrevious, can_revert: readCanRevert }, order: readSeq } : null;
   if (fromRead) setNewest(fromRead);
@@ -102,9 +106,7 @@ export function RulesSheet({ open, onOpenChange, rules: read, previous: readPrev
   const rules = known ? known.answer.rules : read;
   const previous = known ? known.answer.previous_rules : readPrevious;
   const canRevert = known ? known.answer.can_revert : readCanRevert;
-  // The page opens the sheet through `open`, which the dialog's onOpenChange never reports, and its rules arrive after
-  // the sheet first mounts: each opening starts from the saved rules, and newer rules show whenever the boxes say what
-  // they were last filled with (`filled`), so a character typed and deleted while the Inbox loads keeps nothing back.
+
   const [filled, setFilled] = useState(rules);
   const [draft, setDraft] = useState(() => parseRules(rules));
   const [wasOpen, setWasOpen] = useState(open);
@@ -115,28 +117,33 @@ export function RulesSheet({ open, onOpenChange, rules: read, previous: readPrev
     setFilled(rules);
     setDraft(parseRules(rules));
   }
+
   const [busy, setBusy] = useState(false);
-  const save = async (words: string, done: string) => {
+  const save = async (words: string, kind: 'saved' | 'reverted') => {
     setBusy(true);
     try {
-      const saved = await saveRules(words);
+      const saved = onSaved ? await saveRules(words, { reread: false }) : await saveRules(words);
       const order = saved.after_read + 0.5;
       setNewest((had) => (had && had.order > order ? had : { answer: saved, order }));
       setFilled(saved.rules);
       setDraft(parseRules(saved.rules));
-      toast({ text: done });
       onOpenChange(false);
+      if (onSaved) onSaved(kind);
+      else toast({ text: kind === 'reverted' ? 'Previous rules back' : 'Rules saved' });
     } catch {
       toast({ text: "Couldn't save your rules", kind: 'failed' });
     } finally {
       setBusy(false);
     }
   };
+
   const edit = (part: keyof RuleSections) => (value: string) => {
     setDraft((d) => ({ ...d, [part]: value }));
   };
+
   const stored = parseRules(rules);
   const composed = composeRules(draft);
+
   return (
     <Dialog
       open={open}
@@ -146,11 +153,11 @@ export function RulesSheet({ open, onOpenChange, rules: read, previous: readPrev
       actions={
         <>
           {canRevert && (
-            <Button disabled={busy} onClick={() => void save(previous ?? '', 'Previous rules back')}>
+            <Button disabled={busy} onClick={() => void save(previous ?? '', 'reverted')}>
               Revert rules
             </Button>
           )}
-          <Button variant="primary" busy={busy} disabled={composed === composeRules(stored)} onClick={() => void save(composed, 'Rules saved')}>
+          <Button variant="primary" busy={busy} disabled={composed === composeRules(stored)} onClick={() => void save(composed, 'saved')}>
             Save
           </Button>
         </>
