@@ -17,7 +17,7 @@ else:  # docs_import_worker.py runs it as a script, with this folder on sys.path
     import html_convert
 
 EXTENSIONS = (".md", ".markdown", ".txt", ".html", ".htm", ".docx", ".pdf")
-MAX_BYTES = 20_000_000
+MAX_BYTES = 50_000_000
 MAX_XML = 30_000_000
 MAX_PDF_PAGES = 500
 
@@ -150,7 +150,7 @@ def to_markdown(filename, data):
     if not name.endswith(EXTENSIONS):
         raise ValueError("Import a .md, .markdown, .txt, .html, .htm, .docx or .pdf file")
     if len(data) > MAX_BYTES:
-        raise ValueError("That file is larger than 20 MB")
+        raise ValueError("That file is larger than 50 MB")
     if name.endswith(".pdf"):
         return from_pdf(data)
     if name.endswith(".docx"):

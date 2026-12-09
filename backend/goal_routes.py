@@ -2106,7 +2106,7 @@ def proposal_turned_down(request: Request, body: M.GoalProposal, deps: Injected)
     **api_v2(
         "Goals",
         "addGoalProposalReason",
-        "After a reject, the person who turned the suggestion down adds one line on why (at most 280 characters), once, while it has none; a pending or confirmed suggestion, anyone else, a second reason or an empty one is refused. The Strategy Owner reads it before suggesting again",
+        "After a reject, the person who turned the suggestion down adds one line on why (at most 1,000 characters), once, while it has none; a pending or confirmed suggestion, anyone else, a second reason or an empty one is refused. The Strategy Owner reads it before suggesting again",
         "GoalProposalResult",
     ),
 )

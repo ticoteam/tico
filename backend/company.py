@@ -16,9 +16,9 @@ Unversioned and idempotent (`ensure`), like the task trash: an older release nev
 
 from . import hubdb as H
 
-VISION_MAX = 400  # one or two sentences
+VISION_MAX = 2000  # one or two sentences
 DESCRIPTION_MAX = 2000  # a short paragraph
-WHY_MAX = 200  # one line
+WHY_MAX = 1000  # one line
 FIELDS = ("vision", "description")
 
 

@@ -205,9 +205,9 @@ operator changes the numbers with `TICO_FAIR_SHARE_TOKEN_CONCURRENT`, `TICO_FAIR
 stream costs the server a small read every second. [custom-frontend.md](custom-frontend.md#rate-limits) has the
 guidance.
 
-File imports have limits of their own. A conversion stops after 30 seconds, or when it needs more than 1 GiB of memory.
-The import then fails with `422 import_failed`, and its `detail` says to split the file. Two conversions run at once.
-A third import gets `503 imports_busy` at once, and it is retryable. A converted file over 1,000,000 characters also fails
+File imports have limits of their own. A conversion stops after 120 seconds, or when it needs more than 1 GiB of memory.
+The import then fails with `422 import_failed`, and its `detail` says to split the file. Three conversions run at once.
+A fourth import gets `503 imports_busy` at once, and it is retryable. A converted file over 1,000,000 characters also fails
 with `422 import_failed`. The accepted types and the menu are in [Docs](docs.md#internal-docs).
 
 ## Tags
@@ -403,7 +403,7 @@ Requests, acceptance and cancellation never buy a number. Direct `POST inboxes` 
 returns `409 phone_approval_required`, including for an owner or admin. These controls are absent
 from agent tools; the server binds the actor to the signed-in owner/admin, not a supplied identity.
 
-`GET /api/v2/inbound/messages` returns previews, up to 100 rows and 96 KB, newest first. Filters:
+`GET /api/v2/inbound/messages` returns previews, up to 100 rows and 256 KiB, newest first. Filters:
 `inbox_ids` (comma-separated; absent means all, one unknown id fails the request), `kind`, `from`,
 `q`, `has_code`, `spam`, `after` and `before` (message sequence numbers). `next` is the `before`
 for the next older page. Bodies and revealed codes are excluded; previews mask an extracted code.

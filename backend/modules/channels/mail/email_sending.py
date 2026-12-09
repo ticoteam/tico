@@ -91,8 +91,8 @@ NO_REASON = (
     "again to review it again. Queued as it is, it waits for a person's OK."
 )
 UNANSWERED = {
-    "incomplete_content": "The second reviewer could not read the whole email (a part that is not plain text or HTML, "
-    "or over 16,000 characters), so it gave no verdict. Queued as it is, it waits for a person's OK.",
+    "incomplete_content": "The second reviewer could not read the whole email because it contains unsupported "
+    "content or exceeds the review size limit. Queued as it is, it waits for a person's OK.",
     "unavailable": "The second reviewer did not answer (the decision model is off, at its spend cap or did not reply), "
     "so it gave no verdict. Draft it again with the same words to review it again; queued as it is, it waits for a "
     "person's OK.",
@@ -1310,7 +1310,7 @@ def classify(app, store, snap, review=None):
     (`review`, its thread and approver's instruction), the second reviewer's verdict and its reason (`reviewed`).
     The sending policy decides which unanswered questions require a person."""
     from backend.judge import audit_detail, server_engine
-    from clients.judge import JudgeError
+    from clients.judge import JudgeError, fits
 
     def done(found, why=None):
         return found if review is None else reviewed(found, why)
@@ -1318,7 +1318,7 @@ def classify(app, store, snap, review=None):
     with store.read() as c:
         engine = server_engine(store, c, app.state.judge)
     visible = snap["visible_bodies"]
-    if not snap["classification_complete"] or not visible or sum(len(part["text"]) for part in visible) > 16000:
+    if not snap["classification_complete"] or not visible or sum(len(part["text"]) for part in visible) > 64_000:
         return done({"legal_or_money": None, "review": None, "status": "incomplete_content"})
     if engine is None:
         return done({"legal_or_money": None, "review": None, "status": "unavailable"})
@@ -1349,6 +1349,8 @@ def classify(app, store, snap, review=None):
             attachments=[f["name"] for f in snap["attachments"]] or "(no files attached)",
             **({"approver_instruction": review["approver_instruction"]} if review["approver_instruction"] else {}),
         )
+    if not fits(state, questions):
+        return done({"legal_or_money": None, "review": None, "status": "incomplete_content"})
     try:
         result = engine(state, questions, "email.sending")
         answers = result.get("answers") or {}

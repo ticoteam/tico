@@ -619,7 +619,7 @@ class Inbound:
             item = dict(row)
             item['from'] = item.pop('sender')
             size = len(encode(item).encode())
-            if used + size > 96 * 1024:
+            if used + size > 256 * 1024:
                 break
             result.append(item)
             used += size

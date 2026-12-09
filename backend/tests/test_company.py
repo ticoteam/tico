@@ -158,10 +158,11 @@ def test_the_strategy_bot_proposes_a_why_and_the_owner_accepts_or_edits_it(api):
     post(api, f"proposals/{p2['id']}/decide", {"decision": "reject", "why": "x"}, expected=422)
     post(api, f"proposals/{p2['id']}/decide", {"decision": "confirm", "why": "   "}, expected=422)
     # Written by hand: the waiting proposal is settled, so nobody is asked about it again.
-    post(api, f"goals/{c}/why", {"why": "x" * 201}, expected=422)
+    post(api, f"goals/{c}/why", {"why": "x" * 1001}, expected=422)
     post(api, f"goals/{c}/why", {"why": "Ben's line."}, token="ben-test", expected=403)
-    written = post(api, f"goals/{c}/why", {"why": "Good support keeps landlords on Tico."}, token="cara-test")["goal"]
-    assert written["why"] == "Good support keeps landlords on Tico." and written["why_by_id"] == "human:cara"
+    why = "x" * 1000
+    written = post(api, f"goals/{c}/why", {"why": why}, token="cara-test")["goal"]
+    assert written["why"] == why and written["why_by_id"] == "human:cara"
     settled = get(api, "proposals?status=all")["proposals"]
     assert {(x["id"], x["status"], x["decision_note"]) for x in settled if x["id"] == p2["id"]} == {
         (p2["id"], "rejected", "The Why was set")
@@ -169,4 +170,4 @@ def test_the_strategy_bot_proposes_a_why_and_the_owner_accepts_or_edits_it(api):
     # Cleared: not tied to the vision again, and that is a change in the history too.
     cleared = post(api, f"goals/{c}/why", {"why": ""}, token="cara-test")["goal"]
     assert cleared["why"] == "" and cleared["why_by_id"] is None
-    assert [e["new"] for e in cleared["events"] if e["field"] == "why"] == ["Good support keeps landlords on Tico.", ""]
+    assert [e["new"] for e in cleared["events"] if e["field"] == "why"] == [why, ""]

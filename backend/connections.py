@@ -24,7 +24,7 @@ no row is lost past a page and no page is empty while more follow.
 from .store import H, Problem, encode
 
 LIMIT_MAX = 100
-BYTES_MAX = 96 * 1024
+BYTES_MAX = 256 * 1024
 BOTS_MAX = 20  # bots named on one row; `more_bots` counts the rest
 SCAN_MAX = 500  # bots read for one row (GitHub repository access)
 KINDS = ("slack", "github", "mailbox", "inbox", "meetings", "trigger", "webhook", "postal", "listening", "slack_link")

@@ -183,7 +183,7 @@ It is the live version's vision. Each save and server startup bring the SQL valu
 
 ### A goal's Why
 
-Each goal in its owner's panel has a **Why** line: one sentence, up to 200 characters, on
+Each goal in its owner's panel has a **Why** line: one sentence, up to 1,000 characters, on
 how the goal serves the vision. Hover a goal in the tree to see its Why in the tooltip.
 
 The Strategy Owner proposes a Why when you ask it, and without being asked. It shows under the goal as "Strategy Owner proposes" with the line and its reason. A person
@@ -222,7 +222,7 @@ Only a human can; confirming makes the change as that human.
 | `kpi_definition` | any of `name`, `definition`, `unit`, `direction`, `cadence`, `source_note` | the KPI's owner |
 | `kpi_target` | the target fields, with `goal_id` | the goal's owner or the KPI's |
 | `flag` | `issue`: `vague` or `duplicate`, and a `note` | the goal's owner |
-| `goal_why` | `why`: one line, up to 200 characters ([A goal's Why](#a-goals-why)); never for a goal tied to a bet | whoever may change the goal |
+| `goal_why` | `why`: one line, up to 1,000 characters ([A goal's Why](#a-goals-why)); never for a goal tied to a bet | whoever may change the goal |
 | `strategy_draft` | partial `summary`, `vision`, `sections`, `bets` ([Strategy](strategy.md#who-may-do-what)); confirming writes it, live at once as one version | the team owner |
 
 Pending proposals appear under **Needs you** on the Goals page for the human who decides them, except a Why, which
@@ -375,7 +375,7 @@ The stable v2 routes are in [the v2 spec](api.md#the-contract):
 | `GET/POST /api/v2/kpis/{id}/readings` | the readings (`?effective=true` leaves out corrected ones); post one |
 | `GET /api/v2/bots/{bot}/kpis` | a bot's automatic KPIs |
 | `GET/POST /api/v2/proposals`, `POST .../{id}/decide` | list, propose, confirm or reject |
-| `POST /api/v2/proposals/{id}/note` | after a reject, its decider adds one line (up to 280 characters) on why, once |
+| `POST /api/v2/proposals/{id}/note` | after a reject, its decider adds one line (up to 1,000 characters) on why, once |
 | `GET/POST /api/v2/company` | read the Vision and Description (with whether you may edit); save them (owner). Kept for older clients: the vision now lives on the [Strategy](strategy.md) page |
 | `GET /api/v2/company/history` | every change to the Vision and Description, newest first, with who and when |
 | `POST /api/v2/goals/{id}/why` | set a goal's Why (`{"why": "..."}`; empty clears it); a person who may change the goal |

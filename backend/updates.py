@@ -53,7 +53,7 @@ FORMAT_VERSION = 2
 # BULLETS_MAX also bounds a rolling window that automations keep (automation_actions._pointer).
 BULLETS_MAX = 3
 LIMITS = {"words": 90, "bullet": 25}
-MAX_CHARS = 2000  # a sanity bound on one post, far past the shape the request asks for
+MAX_CHARS = 8000  # a sanity bound on one post, far past the shape the request asks for
 MD_LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 
 
