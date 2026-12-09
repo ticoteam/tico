@@ -61,6 +61,28 @@ def test_parse_answered_takes_the_point_before_the_last_done_and_the_why_after()
         assert PR.parse_answered(bad) is None, bad
 
 
+@pytest.mark.parametrize(
+    ("entry", "point", "why"),
+    [
+        ("Sources: not done, follow-up - done - see logs", "Sources", "follow-up - done - see logs"),
+        ("Docs: not done, needs a well-done, polished page", "Docs", "needs a well-done, polished page"),
+    ],
+)
+def test_an_answer_in_the_colon_form_keeps_its_status_when_its_why_has_a_separator_and_done(entry, point, why):
+    assert PR.parse_answered(entry) == {"point": point, "done": False, "why": why}
+    saying, refused = PR.said(None, None, [entry])
+    assert refused is None
+    assert saying["answered"] == [{"point": point, "done": False, "why": why}]
+
+
+def test_a_flexible_answer_takes_the_first_status_so_its_why_cannot_flip_it():
+    assert PR.parse_answered("Sources - not done - follow-up; done; later") == {
+        "point": "Sources",
+        "done": False,
+        "why": "follow-up; done; later",
+    }
+
+
 @pytest.mark.parametrize("separator", ["-", "—", ";", ","])
 def test_parse_answered_accepts_flexible_separators(separator):
     assert PR.parse_answered(f"Sources {separator} done {separator} links added") == {
