@@ -289,6 +289,7 @@ def _tell(store: Any, person: str) -> None:
 
 
 Check = Callable[[list[Key]], set[Key]]
+OnVerdict = Callable[[str, Verdict], None]
 
 
 def _job(
@@ -298,6 +299,7 @@ def _job(
     entries: list[tuple[Key, dict[str, Any]]],
     size: int,
     check: Check | None = None,
+    on_verdict: OnVerdict | None = None,
 ) -> Callable[[], None]:
     """One queued ask. Right before each call, `check` says which of its keys may still be asked (the person's rules
     are still these, and they may still read the item): the others are never sent, and nothing is reserved for them."""
@@ -324,7 +326,13 @@ def _job(
                         H.event(c, H.TICO_ACTOR, "judge.call", label, DG.audit_row(call, label, about="inbox"))
                 for n, reply in zip(places, replies, strict=True):
                     done.add(n)
-                    CACHE.land(entries[n][0], verdict_of(reply))
+                    verdict = verdict_of(reply)
+                    kept = CACHE.land(entries[n][0], verdict)
+                    if kept and verdict is not None and on_verdict is not None:
+                        try:
+                            on_verdict(entries[n][0][3], verdict)
+                        except Exception as exc:  # noqa: BLE001 - auto-clear failure never breaks scoring
+                            LOG.warning("Inbox auto-clear failed: %s", type(exc).__name__)
         finally:
             for n, (key, _state) in enumerate(entries):
                 if n not in done:
@@ -347,6 +355,7 @@ def rank(
     wait: float | None = None,
     ask: bool = True,
     check: Check | None = None,
+    on_verdict: OnVerdict | None = None,
 ) -> Ranking:
     """The kept answers for `wanted` (at most TOP of them), asking about the rest when `ask` (a read of the Inbox; a
     count only looks) and waiting at most `wait` seconds (WAIT_SECONDS) for them. `check` is each queued ask's last
@@ -379,7 +388,7 @@ def rank(
         pack = internal[start : start + DG.MOST]
         jobs.append((pack[0][0], [entry for _place, entry in pack], DG.MOST))
     for _place, entries, size in sorted(jobs, key=lambda job: job[0]):
-        _submit(_job(store, engine, person, entries, size, check))
+        _submit(_job(store, engine, person, entries, size, check, on_verdict))
     deadline = time.monotonic() + max(0.0, WAIT_SECONDS if wait is None else wait)
     for flight in flights.values():
         if not flight.wait(max(0.0, deadline - time.monotonic())):

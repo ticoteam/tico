@@ -230,6 +230,11 @@ class Mail(Protocol):
         """The mailbox changed (new mail heard, or Tico organized it): the next Inbox reads it again."""
         ...
 
+    def inbox_mail_archive(self, c: Any, who: Any, mailbox_id: str, thread_id: str) -> list[str]:
+        """Reversibly archive one personal-mailbox thread in Gmail (remove INBOX) when `who` has organize access and
+        the thread is not `needs_owner`; returns the archived message ids (or [])."""
+        ...
+
     def taint_personal_read(self, store: Any, who: Any, mailbox: str) -> None:
         """Personal mail's words reached `who` (`mailbox` was personal when read): an Assistant turn is tainted, without
         reading the mailbox's kind again."""

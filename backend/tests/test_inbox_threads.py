@@ -304,3 +304,50 @@ def test_a_mention_of_a_dotted_id_names_only_that_person_and_a_trailing_full_sto
         assert threads.mentions(c, None, "@ana.lee can you check?") == [("human:ana.lee", "mention")]
         assert threads.mentions(c, None, "Ask @ana.") == [("human:ana", "mention")]
         assert threads.names(c, "human:ana", "cc @ana.lee") is False
+
+
+def test_finished_dream_threads_without_open_mentions_are_left_out_of_inbox(api):
+    """Completed bot self-maintenance Dreams do not clutter Inbox Threads, while open Dreams or Dreams with an open
+    @mention still appear."""
+    from backend import dream
+
+    setup_attempt(api, "finance")
+    now = H.now()
+
+    def follow(c, root):
+        c.execute(
+            "INSERT OR REPLACE INTO thread_followers(id,thread_id,actor,following,notify,reason,created_at,updated_at) "
+            "VALUES (?,?,?,1,'live','manual',?,?)",
+            (f"f-{root}", root, "human:ana", now, now),
+        )
+
+    with api.app.state.store.transaction() as c:
+        done_dream = H.task_create(
+            c, "human:ana", "Tidy Finance's instructions and memory", "Details.", "bot:finance", lint=False
+        )
+        H.event(c, "human:ana", dream.MARK, done_dream["id"], {})
+        done_root = done_dream["conversation_id"]
+        follow(c, done_root)
+        H.task_done(c, "bot:finance", done_dream["id"], "Tidied.", seen_version=done_dream["version"])
+
+        open_dream = H.task_create(
+            c, "human:ana", "Tidy Finance's instructions and memory", "Details.", "bot:finance", lint=False
+        )
+        H.event(c, "human:ana", dream.MARK, open_dream["id"], {})
+        open_root = open_dream["conversation_id"]
+        follow(c, open_root)
+
+        mentioned_dream = H.task_create(c, "human:ana", "Dream", "Details.", "bot:finance", lint=False)
+        H.event(c, H.TICO_ACTOR, dream.AUTO_MARK, mentioned_dream["id"], {})
+        mention_root = mentioned_dream["conversation_id"]
+        follow(c, mention_root)
+        H.task_done(c, "bot:finance", mentioned_dream["id"], "Tidied.", seen_version=mentioned_dream["version"])
+
+        threads.post(c, "human:ben", done_root, "Finished tidying memory.")
+        threads.post(c, "human:ben", open_root, "Checking memory.")
+        threads.post(c, "bot:finance", mention_root, "@ana quick question on memory.")
+
+    listed, _ = lane(api)
+    assert done_root not in listed, "finished Dream without @mention is excluded"
+    assert open_root in listed, "open Dream stays visible"
+    assert mention_root in listed, "Dream with open @mention stays visible"

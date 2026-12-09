@@ -538,29 +538,38 @@ def organize(c, mailbox, ids, add=(), remove=()):
         raise Problem("gmail_label", "Tico may only change INBOX, UNREAD, STARRED, IMPORTANT or user labels", 422)
     if not ids:
         return
+    remaining = builtins.list(ids)
     if _use_mcp():
         try:
             token = _token(c, mailbox, write=True)
             add_list = builtins.list(add)
             remove_list = builtins.list(remove)
-            for mid in ids:
+            for idx, mid in enumerate(remaining):
                 args = {"messageId": mid}
                 if add_list:
                     args["addLabelIds"] = add_list
                 if remove_list:
                     args["removeLabelIds"] = remove_list
-                google_mcp.gmail("update_message_labels", args, token=token, identity=mailbox)
+                try:
+                    google_mcp.gmail("update_message_labels", args, token=token, identity=mailbox)
+                except Problem as exc:
+                    # Gmail MCP may reject specific label updates (e.g. removing INBOX) with an RPC/HTTP error
+                    # without a policy, approval, auth, not_found or quota reason; in auto mode, fall back to REST.
+                    if google_mcp.mode() == "auto" and exc.code == "google_mcp_error":
+                        remaining = remaining[idx:]
+                        raise google_mcp.McpFallback() from None
+                    raise
             return
         except google_mcp.McpFallback:
             pass
     token = _token(c, mailbox, write=True)
-    for start in range(0, len(ids), 1000):
+    for start in range(0, len(remaining), 1000):
         _call(
             mailbox,
             "messages/batchModify",
             token,
             data={
-                "ids": ids[start : start + 1000],
+                "ids": remaining[start : start + 1000],
                 "addLabelIds": builtins.list(add),
                 "removeLabelIds": builtins.list(remove),
             },
@@ -570,22 +579,29 @@ def organize(c, mailbox, ids, add=(), remove=()):
 def spam(c, mailbox, ids, restore=False):
     """Report these messages as spam (out of the inbox), or with `restore` bring them back to the inbox. Gmail keeps
     spam 30 days; nothing here deletes."""
+    remaining = builtins.list(ids)
     if _use_mcp():
         try:
             token = _token(c, mailbox, write=True)
             tool = "unmark_message_spam" if restore else "mark_message_spam"
-            for mid in ids:
-                google_mcp.gmail(tool, {"messageId": mid}, token=token, identity=mailbox)
+            for idx, mid in enumerate(remaining):
+                try:
+                    google_mcp.gmail(tool, {"messageId": mid}, token=token, identity=mailbox)
+                except Problem as exc:
+                    if google_mcp.mode() == "auto" and exc.code == "google_mcp_error":
+                        remaining = remaining[idx:]
+                        raise google_mcp.McpFallback() from None
+                    raise
             return
         except google_mcp.McpFallback:
             pass
-    for start in range(0, len(ids), 1000):
+    for start in range(0, len(remaining), 1000):
         _call(
             mailbox,
             "messages/batchModify",
             _token(c, mailbox, write=True),
             data={
-                "ids": ids[start : start + 1000],
+                "ids": remaining[start : start + 1000],
                 "addLabelIds": ["INBOX"] if restore else ["SPAM"],
                 "removeLabelIds": ["SPAM"] if restore else ["INBOX"],
             },

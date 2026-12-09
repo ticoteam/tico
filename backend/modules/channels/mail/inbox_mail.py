@@ -252,3 +252,30 @@ def owns(c, who, mailbox_id):
         return bool(c.execute("SELECT 1 FROM preferences WHERE actor=? AND key=?", (who.actor, DEMO_PREF)).fetchone())
     box = own_mailbox(c, who)
     return box is not None and box["id"] == mailbox_id
+
+
+def archive_thread(c, who, mailbox_id, thread_id):
+    """Reversibly archive `thread_id` in `who`'s own personal mailbox (remove INBOX) when `who` has organize access,
+    Gmail is covered, and the cached thread is not marked `needs_owner`. Returns archived message ids, else []."""
+    from backend import google_tokens
+    from backend.modules.channels.mail import mailbox_access
+
+    box = own_mailbox(c, who)
+    if box is None or box["id"] != mailbox_id:
+        return []
+    address = _key(box["address"])
+    if not mailbox_access.may(c, who, address).get("organize") or not google_tokens.covered(c, address):
+        return []
+    with _LOCK:
+        kept = _CACHE.get(address)
+    if kept is None:
+        return []
+    thread = next((t for t in kept[1] if t.get("thread_id") == thread_id), None)
+    if thread is None or thread.get("needs_owner"):
+        return []
+    msg_ids = [str(mid) for mid in (thread.get("msg_ids") or []) if mid]
+    if not msg_ids:
+        return []
+    gmail_live.organize(c, address, msg_ids, remove=("INBOX",))
+    invalidate(address)
+    return msg_ids

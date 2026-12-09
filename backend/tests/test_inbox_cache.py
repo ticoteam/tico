@@ -454,6 +454,92 @@ def test_a_tasks_input_names_who_asked_and_settled_unscored_items_sit_below_scor
     assert by_req[second]["score"] <= 0.2001, "unscored tail drops from 0.50 to UNSCORED_SETTLED"
 
 
+def test_high_confidence_hide_auto_clears_unmentioned_threads_and_mail_but_never_tasks_or_mentions(
+    api, decide, monkeypatch
+):
+    """p_hide >= AUTO_CLEAR_AT (0.85) marks unmentioned threads Done and archives eligible mail in Gmail (reversible),
+    while Tasks and @mention threads stay safely in Hidden."""
+    from backend import gmail_live, gmail_watch, google_tokens
+    from backend.modules.channels.mail import inbox_mail as M, mailbox_access
+
+    monkeypatch.setattr(api.app.state.store.settings, "rehearsal", False, raising=False)
+    M.clear()
+    # 1) Unmentioned thread (should auto-mark Done) and @mention thread (must stay in Hidden).
+    fyi_tid = members_thread(api, members=(ANA, BEN), title="Noisy bot digest")
+    say(api, fyi_tid, "Routine status update.")
+    at_tid = members_thread(api, members=(ANA, BEN), title="Direct question")
+    say(api, at_tid, "@ben please look.")
+    # 2) Task ask (must stay in Hidden, never closed).
+    task_req = ask_ben(api, "Task newsletter")
+    # 3) Personal mail: one plain promo (should auto-archive) and one needs_owner (must stay in Hidden).
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO mailboxes(id, address, person_id, kind, status, created_by, created_at, updated_at) "
+            "VALUES ('box-ben', 'ben@acme.example', 'ben', 'personal', 'active', ?, ?, ?)",
+            (BEN, H.now(), H.now()),
+        )
+    mail_rows = [
+        {
+            "id": "m-spam",
+            "thread_id": "t-spam",
+            "from": "Promo <p@ad.example>",
+            "subject": "Big Sale",
+            "list_id": "",
+            "internal_date": "1764900000000",
+            "label_ids": ["INBOX", "UNREAD"],
+        },
+        {
+            "id": "m-vip",
+            "thread_id": "t-vip",
+            "from": "Founder <f@vip.example>",
+            "subject": "Owner Mail",
+            "list_id": "",
+            "internal_date": "1764900100000",
+            "label_ids": ["INBOX", "UNREAD", "Label_9"],
+        },
+    ]
+    archived = []
+    monkeypatch.setattr(gmail_watch, "watched", lambda c, addr: True)
+    monkeypatch.setattr(
+        gmail_live, "inbox_unread", lambda c, addr, limit: [m for m in mail_rows if m["id"] not in archived]
+    )
+    monkeypatch.setattr(
+        gmail_live, "labels", lambda c, addr: [{"id": "Label_9", "name": "hub/needs-owner", "type": "user"}]
+    )
+    monkeypatch.setattr(
+        gmail_live,
+        "organize",
+        lambda c, addr, ids, add=(), remove=(): archived.extend(ids) if "INBOX" in remove else None,
+    )
+    monkeypatch.setattr(mailbox_access, "may", lambda *a: {"organize": True})
+    monkeypatch.setattr(google_tokens, "covered", lambda *a: True)
+
+    put(api, "inbox/rules", {"rules": "Hide noisy digests, promos, and newsletters."}, token="ben-test")
+    decide.hidden = {"Noisy bot digest", "Direct question", "Task newsletter", "Big Sale", "Owner Mail"}
+    inbox(api)
+    assert C.idle(10)
+
+    # Unmentioned thread is marked Done (gone from main and hidden), while @mention thread, task, and needs_owner mail stay in Hidden.
+    after_main = {i["item_ref"] for i in inbox(api)["items"]}
+    after_hidden = {i["item_ref"] for i in inbox(api, section="hidden")["items"]}
+    assert f"thread:{fyi_tid}" not in after_main and f"thread:{fyi_tid}" not in after_hidden
+    assert archived == ["m-spam"], "plain high-confidence hidden mail archived; needs_owner mail untouched"
+    assert "mail:box-ben:t-spam" not in after_main and "mail:box-ben:t-spam" not in after_hidden
+    assert f"thread:{at_tid}" in after_hidden, "@mention thread stays safely in Hidden"
+    assert "mail:box-ben:t-vip" in after_hidden, "needs_owner mail stays safely in Hidden"
+    assert any(i.get("requirement_id") == task_req for i in inbox(api, section="hidden")["items"]), (
+        "task stays in Hidden"
+    )
+
+    # A new reply on the auto-cleared thread brings it right back (reversible!).
+    decide.hidden.discard("Noisy bot digest")
+    say(api, fyi_tid, "@ben actually need you here.")
+    inbox(api)
+    assert C.idle(10)
+    assert f"thread:{fyi_tid}" in {i["item_ref"] for i in inbox(api)["items"]}
+    M.clear()
+
+
 def test_superseded_scoring_job_does_not_poison_failed_cache_and_notifies_bell(api, decide):
     from backend import events
 

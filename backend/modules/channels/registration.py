@@ -236,6 +236,9 @@ class Mail:
     def inbox_mail_heard(self, mailbox: str) -> None:
         _inbox_mail.invalidate(mailbox)
 
+    def inbox_mail_archive(self, c: Any, who: Any, mailbox_id: str, thread_id: str) -> list[str]:
+        return list(_inbox_mail.archive_thread(c, who, mailbox_id, thread_id))
+
     def taint_personal_read(self, store: Any, who: Any, mailbox: str) -> None:
         _mail.taint_personal(store, who, mailbox)
 
