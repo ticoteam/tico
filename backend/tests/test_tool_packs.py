@@ -440,7 +440,7 @@ def test_every_tool_an_agent_may_use_has_a_command():
         if not subs:
             reached.update((name, *hubtools.CLI_TOOL_ALIASES.get(name, ())))
         if command := parser.get_default("_spec"):
-            reached.add(command.tool)
+            reached.update((command.tool, *command.tools))
 
     walk(hubcli.parser(), "tico")
     agents = {t["name"] for kind in ("bot", "botops") for t in hubtools.listing(True, kind)}
