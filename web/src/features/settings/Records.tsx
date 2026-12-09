@@ -109,19 +109,14 @@ function Pay({ b }: { b: BillingMonth }) {
   if (!pay && !book) return null;
   return (
     <Foot>
-      {pay && (
-        <a className="verb" href={pay} target="_blank" rel="noreferrer">
-          Change plan
-        </a>
-      )}
-      {cloud && pay && cloud.access === 'frozen' && (
-        <a className="verb" href={pay} target="_blank" rel="noreferrer">
-          Add credit
-        </a>
-      )}
       {cloud && pay && cloud.access === 'locked' && (
         <a className="verb" href={pay} target="_blank" rel="noreferrer">
           Pay now
+        </a>
+      )}
+      {cloud && pay && cloud.access !== 'locked' && (
+        <a className="verb" href={pay} target="_blank" rel="noreferrer">
+          Add credit
         </a>
       )}
       {!cloud && book && (
@@ -131,6 +126,23 @@ function Pay({ b }: { b: BillingMonth }) {
       )}
     </Foot>
   );
+}
+
+const PAYG_PLAN = /^(?:pay[\s_-]*as[\s_-]*you[\s_-]*go|payg)$/i;
+
+/** Whether this Tico Cloud company is on a no-period, zero-price pay-as-you-go plan. */
+function isPayAsYouGo(cloud: BillingMonth['cloud']): boolean {
+  if (!cloud) return false;
+  if (cloud.period_end || (cloud.price_micros != null && cloud.price_micros !== 0)) return false;
+  const raw = cloud.plan?.trim() ?? '';
+  return !raw || PAYG_PLAN.test(raw) || /^starter$/i.test(raw);
+}
+
+/** Label for the third billing figure: pay-as-you-go on Tico Cloud unless HQ names a priced or custom plan. */
+function billingPlan(b: BillingMonth): string {
+  if (!b.cloud) return 'Your own servers';
+  if (isPayAsYouGo(b.cloud)) return 'Pay as you go';
+  return b.cloud.plan?.trim() || 'Tico Cloud';
 }
 
 export function Billing() {
@@ -165,9 +177,18 @@ export function Billing() {
         figures={[
           { label: 'Balance', value: micros(b.balance_micros), target: 'setting:balance', sub: status(b) },
           { label: month ? monthWords(b.month) : 'This month', value: micros(total) },
-          { label: 'Plan', value: b.cloud?.plan ?? 'Your own servers' },
+          { label: 'Billing', value: billingPlan(b) },
         ]}
       />
+      {!inIosApp() && isPayAsYouGo(b.cloud) && (
+        <Section name="Pay as you go" target="setting:payg">
+          <Facts label="Pay as you go">
+            <LabelValue label="Credits">
+              No monthly subscription. Add credit or turn on auto-recharge on your billing page, or connect your own Claude or ChatGPT subscription in Settings, Providers so your agents' model calls run on your subscription.
+            </LabelValue>
+          </Facts>
+        </Section>
+      )}
       <Section name="Credit" count={credits.length} target="setting:credit">
         {credits.length === 0 ? (
           <Empty title="No credit" />

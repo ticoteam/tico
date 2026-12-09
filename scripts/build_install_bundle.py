@@ -32,7 +32,6 @@ FILES = (
     "scripts/tico-setup",
     "LICENSE",
     "NOTICE",
-    "licenses/Apache-2.0.txt",
     "backend/redaction.py",
 )
 WIZARD_DIR = "setup"

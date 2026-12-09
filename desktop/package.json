@@ -6,7 +6,7 @@
   "description": "Tico on your desk: a thin frame around each company's own web app.",
   "author": "Tico",
   "homepage": "https://github.com/ticoteam/tico",
-  "license": "SEE LICENSE IN ../LICENSE",
+  "license": "Apache-2.0",
   "main": "dist/main/main.js",
   "engines": {
     "node": ">=24.15"

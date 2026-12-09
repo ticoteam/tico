@@ -113,11 +113,14 @@ def parse(value):
     value = untrial(value)
     if not isinstance(value, dict) or value.get("access") not in ACCESS or value.get("reason") not in REASONS:
         raise ValueError("not a cloud access answer")
+    period_end = value.get("period_end")
     return {
         "access": value["access"],
         "reason": value["reason"],
         "plan": str(value.get("plan") or "")[:20],
         "balance_micros": _int(value.get("balance_micros")) or 0,
+        "price_micros": _int(value.get("price_micros")),
+        "period_end": period_end[:40] if isinstance(period_end, str) and period_end else None,
         "billing_url": _url(value.get("billing_url")),
     }
 

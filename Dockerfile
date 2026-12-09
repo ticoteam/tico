@@ -107,14 +107,13 @@ FROM python AS updater
 COPY --from=dockercli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=dockercli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/lib/docker/cli-plugins/docker-compose
 COPY LICENSE NOTICE /usr/share/doc/tico/
-COPY licenses/Apache-2.0.txt /usr/share/doc/tico/licenses/
 COPY docker/updater.py /usr/local/bin/tico-updater
 COPY docker/runner-memory.sh /usr/local/bin/tico-runner-memory
 ARG TICO_VERSION=dev
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 LABEL org.opencontainers.image.version=${TICO_VERSION} \
       org.opencontainers.image.source=https://github.com/ticoteam/tico \
-      org.opencontainers.image.licenses=LicenseRef-PolyForm-Perimeter-1.0.1
+      org.opencontainers.image.licenses=Apache-2.0
 EXPOSE 8080
 CMD ["python", "/usr/local/bin/tico-updater"]
 
@@ -166,7 +165,6 @@ COPY runner-rs/src ./src
 # The harness manifests are compiled in (harness_tools.rs BUILT_IN) and are part of the source fingerprint
 # (build.rs, `tico-runner --build-id`).
 COPY runner-rs/harnesses ./harnesses
-COPY LICENSE /src/LICENSE
 RUN cargo build --release --locked && install -D -m 0755 target/release/tico-runner /out/tico-runner \
     && { [ "$TICO_VERSION" = dev ] || [ "$(/out/tico-runner --release)" = "${TICO_VERSION#v}" ]; }
 
@@ -230,7 +228,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 TICO_VERSION=${TICO_VERSION} TI
     PATH=/opt/tico/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/runner/tools/bin
 LABEL org.opencontainers.image.version=${TICO_VERSION} \
       org.opencontainers.image.source=https://github.com/ticoteam/tico \
-      org.opencontainers.image.licenses=LicenseRef-PolyForm-Perimeter-1.0.1
+      org.opencontainers.image.licenses=Apache-2.0
 USER 10002:10002
 VOLUME /home/runner
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --start-interval=2s --retries=3 CMD pgrep -f '(python -m runner_support|tico-runner) .* run$' >/dev/null
@@ -239,7 +237,6 @@ CMD ["run"]
 
 FROM rust:1.99.1-slim-trixie@sha256:f6c4a35d21dbb3c89d7a8d056c193e94fc09037f2b58dd858b09c39a47dd02d7 AS screen-bin-compiled
 WORKDIR /src/relay-rs
-COPY LICENSE /src/LICENSE
 COPY relay-rs/Cargo.toml relay-rs/Cargo.lock relay-rs/build.rs ./
 COPY relay-rs/src ./src
 RUN cargo build --release --locked && install -D -m 0755 target/release/tico-screen-relay /out/tico-screen-relay
@@ -296,7 +293,7 @@ ENV MALLOC_ARENA_MAX=2
 LABEL org.opencontainers.image.version=${TICO_VERSION} \
       org.opencontainers.image.revision=${TICO_COMMIT} \
       org.opencontainers.image.source=https://github.com/ticoteam/tico \
-      org.opencontainers.image.licenses=LicenseRef-PolyForm-Perimeter-1.0.1
+      org.opencontainers.image.licenses=Apache-2.0
 EXPOSE 8765
 USER 10001:10001
 HEALTHCHECK --interval=15s --timeout=5s --start-period=40s --start-interval=2s --retries=4 CMD curl -fsS --max-time 4 http://127.0.0.1:8765/healthz >/dev/null
