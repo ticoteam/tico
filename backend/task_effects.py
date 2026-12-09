@@ -236,6 +236,69 @@ def plain_line(text: object, empty: str = "A task") -> str:
     return re.sub(r"^(\d+)([.)])", r"\1\\\2", re.sub(r"^([-+])", r"\\\1", flat))
 
 
+def _closing_comment(conn: "sqlite3.Connection", task: Row, person: str) -> str:
+    """Read only this cycle's comments and the finishing stage's bot replies, as the recipient."""
+    from . import threads
+
+    thread: Any = threads
+    viewer = thread.actor_viewer(conn, person)
+    if viewer is None or not thread.thread_readable(conn, viewer, task.get("conversation_id") or ""):
+        return ""
+    rows = conn.execute(
+        """SELECT m.* FROM messages m
+           WHERE m.conversation_id=:room AND m.kind='say'
+             AND (m.sender_id LIKE 'bot:%' OR m.sender_id LIKE 'human:%')
+             AND m.deleted_at IS NULL AND m.hidden_at IS NULL AND m.superseded_at IS NULL
+             AND json_extract(m.refs,'$.task')=:task
+             AND coalesce(json_extract(m.refs,'$.request'),0)=0
+             AND m.created_at>=coalesce((SELECT max(entered_at) FROM visits
+                                         WHERE task_id=:task AND entered_how='reopened'),'')
+             AND (json_extract(m.refs,'$.comment')=1
+                  OR (json_extract(m.refs,'$.run.run_id') IS NOT NULL
+                      AND m.created_at>=(SELECT max(entered_at) FROM visits
+                                         WHERE task_id=:task AND left_at=:done)))
+             AND trim(coalesce(m.body,''),char(9,10,13,32))<>''
+           ORDER BY m.created_at DESC, m.rowid DESC""",
+        {"room": task["conversation_id"], "task": task["id"], "done": task.get("done_at")},
+    )
+    for row in rows:
+        if thread.message_readable(conn, viewer, dict(row), thread_checked=True):
+            return str(row["body"]).strip()
+    return ""
+
+
+_REPORT_DETAIL = re.compile(
+    r"\b(?:CI(?:/CD)?|CodeRabbit|GitHub Actions|SHA(?:-?256)?|PR checks|merge queue|rebas(?:e|ed)|smoke tests?)\b", re.I
+)
+_REPORT_LINK = re.compile(r"!?\[[^\]\n]*\]\([^\n)]*\)|(?:https?://|/?#/task/)\S+")
+_REPORT_CHARS = 260
+
+
+def _report_summary(note: str) -> str:
+    """Keep up to three short outcome sentences and leave the technical details on the task."""
+    from . import hubdb_text
+
+    prose = re.sub(r"(?ms)^\s*(?:```|~~~).*?(?:^\s*(?:```|~~~)[^\S\n]*$|\Z)", "", note[:NOTE_CHARS])
+    lines = re.split(r"\n\s*\n|\n(?=\s*(?:[-*+] |\d+[.)] ))", prose)
+    summary: list[str] = []
+    remaining = _REPORT_CHARS
+    lint: Any = hubdb_text.lint_plain
+    for line in lines:
+        text = re.sub(r"^\s*(?:[-*+] |\d+[.)] )", "", line)
+        text = " ".join(_REPORT_LINK.sub("", text).split())
+        for part in re.split(r"(?<=[.!?])\s+", text):
+            sentence = part.strip().strip("*_` ")
+            if not any(char.isalnum() for char in sentence) or len(sentence) > remaining:
+                continue
+            if _REPORT_DETAIL.search(sentence) or lint(sentence):
+                continue
+            summary.append(plain_line(re.sub(r"[*_`]+", "", sentence), ""))
+            remaining -= len(sentence) + 1
+            if len(summary) == 3:
+                return " ".join(summary)
+    return " ".join(summary)
+
+
 def _write_report(conn: "sqlite3.Connection", after: Row, by: str, why: str | None, key: str) -> None:
     """The report itself. The person's read right is checked now (auth.actor_reads_task): a task they can no longer
     read is named by the title it was filed with, alone, since its current title, a link or a task reference would tell
@@ -270,20 +333,26 @@ def _write_report(conn: "sqlite3.Connection", after: Row, by: str, why: str | No
     reads: Any = auth
     # A system line: names in it mention nobody and it starts no run.
     refs: Row = {"assistant": True, "report_back": True, "quiet": True, "no_mentions": True}
-    if reads.actor_reads_task(conn, person, after):
-        title = plain_line(after.get("title"))
+    task = H.task_untagged(conn, task_id)
+    if task and reads.actor_reads_task(conn, person, task):
+        title = plain_line(task.get("title"))
+        done = task["status"] == "done"
         note = (why or "").strip()
+        if not note and done:
+            note = str(task.get("note") or "").strip()
         if not note:
             found = conn.execute(_CYCLE_NOTE_SQL, (task_id,)).fetchone()
-            note = str(found[0]).strip() if found else ""
-        # The link is its own paragraph before the note, so nothing the note's Markdown leaves open can swallow it.
+            note = str(found[0] or "").strip() if found else ""
+        if not note and done:
+            note = _closing_comment(conn, task, person)
         link = f"[Open task](#/task/{task_id})"
-        said = (
-            f"Back on {title}:\n\n{link}\n\n{note[:NOTE_CHARS]}"
-            if note
-            else f"{title} ended without a result\n\n{link}"
-        )
-        body, refs = said, {**refs, "task": task_id}
+        if note or done:
+            # The final reply from a finishing run can arrive after this move commits.
+            summary = _report_summary(note) or ("The task is complete." if done else "The task was closed.")
+            body = f"Back on {title}:\n\n{link}\n\n{summary}"
+        else:
+            body = f"{title} ended without a result\n\n{link}"
+        refs["task"] = task_id
     else:
         body = f"{plain_line(filed.get('title'))} has ended"
     assistant_line(conn, person, body, refs, key, thread=after.get("origin_thread_id"))
