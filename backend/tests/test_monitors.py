@@ -1264,6 +1264,7 @@ def test_task_monitors_lists_stage_checks_participant_org_rules_and_floor(api):
         {
             "kind": "internal",
             "text": "Never expose customer PII in summaries",
+            "where": ["anywhere"],
             "who": {"all_bots": True},
             "if_broken": "block",
         },

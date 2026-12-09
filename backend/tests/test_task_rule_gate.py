@@ -273,9 +273,9 @@ def test_a_bots_ask_the_check_cannot_judge_here_is_refused_to_try_again(ruled):
     assert judge.calls == []
 
 
-def test_a_bots_ask_only_warn_rules_meet_is_asked_when_the_check_cannot_judge(ruled):
-    """A Warn rule never stops a question reaching its person, checked or not."""
+def test_a_bots_ask_is_delivered_after_passing_a_local_block_when_a_warn_cannot_be_judged(ruled):
     api, judge = ruled
+    rule(api, {"kind": "internal", "text": "No Markdown.", "who": {"bots": ["ops"]}, "where": ["kind:ask"]})
     color_rule(api, if_broken="warn")
     for cause in CANNOT_JUDGE:
         task = task_for_ops(api, f"Write the launch note ({cause})")
@@ -285,7 +285,9 @@ def test_a_bots_ask_only_warn_rules_meet_is_asked_when_the_check_cannot_judge(ru
             got = bots_ask(api, task, "OK the launch day plan for Monday or Tuesday or later this month?")
         assert got["requirement_id"] and len(asks_on(api, task)) == len(before) + 1, cause
         if cause != "busy":
-            text = got["rule_warning"]["text"]
+            warning = got["rule_warning"]
+            assert [rule["text"] for rule in warning["rules"]] == [COLOR], cause
+            text = warning["text"]
             assert "could not be checked" in text or "too long" in text, cause
     assert sql(api, "SELECT count(*) AS n FROM org_rule_holds")[0]["n"] == 0
 

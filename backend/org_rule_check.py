@@ -759,10 +759,11 @@ def check_as(
             def unchecked(error, ids, call=None):
                 if not formats and len(ids) == len(rules):
                     return {**verdict, "outcome": "unchecked", "error": error, "call": call}
+                outcome = "unchecked" if len(ids) == len(judged_rules) else "pass"
                 return {
                     **verdict,
                     "broken": broken,
-                    "outcome": "broken" if broken else "pass",
+                    "outcome": "broken" if broken else outcome,
                     "call": call,
                     "error": error,
                     "unchecked_rules": ids,
@@ -796,7 +797,7 @@ def check_as(
                 ),
             )
             if batches is None:
-                if formats:
+                if broken:
                     return unchecked("too_large", judged_ids)
                 return {**verdict, "outcome": "too_large", "broken": judged_ids}
             if most_calls is not None and len(batches) > most_calls:
@@ -1937,6 +1938,13 @@ def warned_text(gate, text):
     """The recipient's copy: the warning line, then the text."""
     if gate and gate.get("warn"):
         return gate["warn"] + "\n\n" + (text or "")
+    return text
+
+
+def chat_text(gate: dict[str, Any] | None, text: str, author: str) -> str:
+    """Bot warnings are linked to chat messages. Human posts keep their existing warning presentation."""
+    if H.is_human(author) and gate and gate.get("warn"):
+        return f"{gate['warn']}\n\n{text}"
     return text
 
 

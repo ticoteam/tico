@@ -98,13 +98,19 @@ def covering(verdict: Row | None) -> list[Row]:
 
 
 def only_warns(verdict: Row | None) -> bool:
-    """Whether every rule a verdict met only warns: nothing it finds, or fails to check, can stop the write."""
+    """Whether the rules still in play after a partial check only warn."""
     if not verdict or "refused" in verdict or "applied" in verdict:
         return False
-    rules: list[Row] = list(verdict.get("rules") or [])
     judged: Row | None = verdict.get("judged") if verdict.get("check") == "structured" else None
-    if judged:
-        rules += list(judged.get("rules") or [])
+    rules: list[Row] = []
+    for part in (verdict, judged):
+        if not part:
+            continue
+        unchecked = part.get("unchecked_rules") or []
+        relevant = None
+        if unchecked or part.get("outcome") == "too_large":
+            relevant = {*unchecked, *(part.get("broken") or [])}
+        rules.extend(r for r in (part.get("rules") or []) if relevant is None or r["id"] in relevant)
     return bool(rules) and all(r.get("if_broken") == "warn" for r in rules)
 
 
@@ -145,7 +151,7 @@ def local_cause(verdict: Row | None) -> str | None:
 
 
 def held_locally(verdict: Row | None) -> Row | None:
-    """A bot's verdict whose day's calls were spent, on the hold path: every rule it meets broken as `too_large` is,
+    """A bot's verdict whose day's calls were spent, on the hold path: each unchecked rule treated as `too_large`,
     the cause kept (`local`), so `org_rule_check.apply` holds it or warns that it went unchecked. A person's own write
     stays unchecked (it is never held for a check that could not run), its judged part included."""
     if not verdict or "refused" in verdict or "applied" in verdict:
@@ -161,7 +167,7 @@ def held_locally(verdict: Row | None) -> Row | None:
             **verdict,
             "outcome": "too_large",
             "local": "day_cap",
-            "broken": [r["id"] for r in rules],
+            "broken": verdict.get("unchecked_rules") or [r["id"] for r in rules],
         }
     return verdict
 

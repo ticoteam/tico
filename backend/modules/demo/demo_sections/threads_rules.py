@@ -2,6 +2,8 @@
 added (three for everyone, four working agreements between teammates, each with a With), Ben's rule suggestion, and one
 draft that a rule held for Ben. A teammate a rule names is written @slug, so the Rules page shows them as mentions."""
 
+from typing import Any, cast
+
 from backend import org_rule_check as OC
 from backend import org_rules as R
 from backend import threads as T
@@ -30,6 +32,7 @@ CONTENT = {
             "ago": 149,
             "text": "Customer messages are drafts until a person sends them, unless sending is turned on for that inbox.",
             "if_broken": "block",
+            "where": ["anywhere"],
         },
         # Working agreements between teammates: each has a With, the teammate it is about.
         {
@@ -39,6 +42,7 @@ CONTENT = {
             "with": {"bots": ["finance-owner"]},
             "text": "Don't ask @finance-owner to pay anything; send bills to @accounts-payable-specialist.",
             "if_broken": "block",
+            "where": ["anywhere"],
         },
         {
             "key": "ben-tasks",
@@ -451,17 +455,17 @@ def seed(b):
     from ..demo_seed import TOKENS  # the demo's own sign-ins: Ben's suggestion goes in as Ben, through the API
 
     rules = {}
-    for item in CONTENT["rules"]:
+    for item in cast("list[dict[str, Any]]", CONTENT["rules"]):
         _when(b, item["ago"])
         body = {"kind": "internal", "text": item["text"], "who": item.get("who") or {"everyone": True}}
-        body.update({k: item[k] for k in ("with", "if_broken", "reviewer", "exact_check") if k in item})
+        body.update({k: item[k] for k in ("with", "where", "if_broken", "reviewer", "exact_check") if k in item})
         rules[item["key"]] = b.call("POST", "rules", body)["id"]
     suggestion = CONTENT["suggestion"]
     _when(b, suggestion["ago"])
     b.call(
         "POST",
         "rules",
-        {"kind": "internal", "text": suggestion["text"], "who": {"bots": [suggestion["bot"]]}},
+        {"kind": "internal", "text": suggestion["text"], "who": {"bots": [suggestion["bot"]]}, "where": ["anywhere"]},
         token=TOKENS[suggestion["by"]],
     )
     b.write(lambda c: _threads(b, c, rules))

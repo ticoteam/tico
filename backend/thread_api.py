@@ -2094,7 +2094,9 @@ def messages(
             )
         if rule and rule.get("held"):
             return org_rule_check.held_answer(c, who, rule, auth=auth)
-        message = send(c, who, body, prepared=prepared)
+        text = org_rule_check.chat_text(rule, body.text, who.actor)
+        sent = body.model_copy(update={"text": text}) if text != body.text else body
+        message = send(c, who, sent, prepared=prepared)
         rule_breaks.link(c, rule, message=str(message.get("id") or ""))
         return {**message, **org_rule_check.answer(rule)}
 
