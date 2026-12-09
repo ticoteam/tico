@@ -236,8 +236,7 @@ def test_read_grants_open_private_letters_and_scans_through_api_and_mcp_and_revo
     assert scan(api, row, token) == 404
     assert call(api, "tico_mail_list", {}, token=token)[1]["items"] == []
     assert call(api, "tico_mail_read", {"item_id": row["id"]}, token=token)[0] is True
-    offered = {t["name"] for t in rpc(api, "tools/list", token=token)["result"]["tools"]}
-    assert {"tico_mail_list", "tico_mail_read"} <= offered
+    assert rpc(api, "tools/list", token=token)["result"]["tools"] == []  # an agent is listed nothing; calls still run
 
     path = "postal/addresses/all/grants/bot/ops"
     grant = put(api, path, {"level": "read"})["grant"]

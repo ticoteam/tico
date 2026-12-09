@@ -543,7 +543,6 @@
   "backend/tests/test_derived_waiting.py": 6.93,
   "backend/tests/test_destination_binding.py": 37.99,
   "backend/tests/test_devcopy.py": 27.04,
-  "backend/tests/test_developer_tools.py": 1.3,
   "backend/tests/test_diagnostics.py": 30.14,
   "backend/tests/test_directory.py": 30.46,
   "backend/tests/test_directory_page_reads.py": 4.81,

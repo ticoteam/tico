@@ -156,9 +156,9 @@ class Protocol:
     is a bug and surfaces as a JSON-RPC error.
     """
 
-    def __init__(self, api, api_error=Exception, local=False, kind=None, profile=None, off=None, packs=None):
+    def __init__(self, api, api_error=Exception, local=False, kind=None, off=None, packs=None):
         self.api, self.api_error, self.local = api, api_error, local
-        self._kind, self._profile, self._me, self._off = kind, profile, None, off
+        self._kind, self._me, self._off = kind, None, off
         self._packs = tuple(packs) if packs is not None else None
         self._packs_loaded = packs is not None or kind is not None
 
@@ -198,16 +198,6 @@ class Protocol:
             return resolved or None
         return self._kind or None
 
-    def profile(self):
-        """The tool list a bot's own turn is offered (`GET /me` `tool_profile`: `developer` for a code bot, `feature` for a Feature Owner), or None for
-        the whole list. Only a bot has one."""
-        if self._profile is None:
-            kind = self.kind()
-            if kind is None:
-                return None
-            self._profile = str(self.me().get("tool_profile") or "") if kind == "bot" else ""
-        return self._profile or None
-
     def packs(self):
         """Tool packs for this caller (`GET /me` `tool_packs`), or None for the full listing.
         Cached once `/me` succeeds so a session's list stays fixed; not cached on `/me` failure."""
@@ -246,13 +236,10 @@ class Protocol:
             return self._result(rid, {})
         if method == "tools/list":
             kind = self.kind()
-            profile = self.profile()
             packs = self.packs()
             if kind is None and self._me is not None:
                 kind = self.kind()
-                if profile is None:
-                    profile = self.profile()
-            return self._result(rid, {"tools": listing(self.local, kind, profile, self.off(), packs=packs)})
+            return self._result(rid, {"tools": listing(self.local, kind, self.off(), packs=packs)})
         if method == "tools/call":
             return self._call(rid, params)
         return self._error(rid, -32601, f"Method not found: {method}")

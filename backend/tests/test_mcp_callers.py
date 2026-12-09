@@ -32,10 +32,15 @@ def test_each_caller_is_offered_only_the_tools_it_can_use(api, agent_ops):
         "owner": offered(api, "ana-test"),
         "admin": offered(api, "ben-test"),
         "member": offered(api, "cara-test"),
-        "bot": offered(api, setup_attempt(api, "ops")[2]["token"]),
-        "botops": offered(api, turn(api, agent_ops, person="ana-test")["token"]),
         "agent": offered(api, credential(api)["token"]),
     }
+    # An agent Tico runs is listed nothing (it works through the `tico` CLI), so its offer is read from the kind.
+    for who, token in (
+        ("bot", setup_attempt(api, "ops")[2]["token"]),
+        ("botops", turn(api, agent_ops, person="ana-test")["token"]),
+    ):
+        assert offered(api, token) == set(), who
+        lists[who] = {t["name"] for t in hubtools.listing(kind=who)}
     me = get(api, "me", token="cara-test")
     assert me["kind"] == "member" and get(api, "me", token="ben-test")["kind"] == "admin"
     everything = {n for n, t in hubtools.BY_NAME.items() if not t["local"]}

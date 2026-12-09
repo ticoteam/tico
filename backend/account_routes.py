@@ -223,15 +223,13 @@ def observability_config(request: Request, deps: Injected):
 def me(request: Request, deps: Injected):
     store = deps.store
     auth = deps.auth
-    from .mcp import caller_kind, tool_packs, tool_profile
+    from .mcp import caller_kind, tool_packs
 
     who = request.state.identity
     slug = None
-    profile = ""
     with store.read() as c:
         if who.role == "bot":  # the bot's label beside its id (the actor), for a client that shows it
             slug = (H.bot(c, H.actor_id(who.actor)) or {}).get("slug")
-            profile = tool_profile(c, auth, who)
         packs = tool_packs(c, auth, who)
     return {
         "actor": who.actor,
@@ -242,9 +240,6 @@ def me(request: Request, deps: Injected):
         "agent": who.agent,
         "kind": caller_kind(auth, who),
         **({"slug": slug} if slug else {}),
-        # The tool list this caller's MCP server offers: `developer` for a code bot, `feature` for a Feature Owner
-        # (backend/mcp.py tool_profile).
-        **({"tool_profile": profile} if profile else {}),
         "tool_packs": packs,
     }
 

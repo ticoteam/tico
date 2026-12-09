@@ -240,26 +240,29 @@ def test_tool_listing_route_permissions_and_audit(api, agent_ops):
     ]
 
 
+# Agents Tico runs, whatever their template: listed no tools in any mode.
+AGENTS_TICO_RUNS = {"bot", "code_bot", "feature_bot", "botops"}
+
+
 def test_switch_off_and_on_both_doors(api, agent_ops):
     callers = _setup_callers(api, agent_ops)
 
-    # 1. Switch off (key missing): every caller gets tool_packs=null and byte-identical listings on both doors.
+    # 1. Switch off (key missing): an agent Tico runs is listed nothing in every company; every other caller gets
+    # tool_packs=null and byte-identical listings on both doors.
     expected_full_http = {}
     expected_full_local = {}
     for label, tok in callers.items():
         me = get(api, "me", token=tok)
+        assert "tool_profile" not in me, (label, me)
+        if label in AGENTS_TICO_RUNS:
+            assert me["tool_packs"] == [], (label, me)
+            assert _http_tools(api, tok) == [] and _local_tools(api, tok) == [], label
+            continue
         assert "tool_packs" in me and me["tool_packs"] is None, (label, me)
-        if label == "code_bot":
-            assert me["tool_profile"] == "developer"
-        elif label == "feature_bot":
-            assert me["tool_profile"] == "feature"
-        else:
-            assert "tool_profile" not in me
 
         kind = me["kind"]
-        profile = me.get("tool_profile")
-        ref_http = hubtools.listing(False, kind, profile)
-        ref_local = hubtools.listing(True, kind, profile)
+        ref_http = hubtools.listing(False, kind)
+        ref_local = hubtools.listing(True, kind)
         got_http = _http_tools(api, tok)
         got_local = _local_tools(api, tok)
         assert json.dumps(got_http, sort_keys=True) == json.dumps(ref_http, sort_keys=True), label
@@ -272,6 +275,9 @@ def test_switch_off_and_on_both_doors(api, agent_ops):
         api.put("/api/v2/settings/tool-listing", json={"mode": "full"}, headers=headers("ana-test")).status_code == 200
     )
     for label, tok in callers.items():
+        if label in AGENTS_TICO_RUNS:
+            assert _http_tools(api, tok) == [] and _local_tools(api, tok) == [], label
+            continue
         assert json.dumps(_http_tools(api, tok), sort_keys=True) == json.dumps(
             expected_full_http[label], sort_keys=True
         )
@@ -299,10 +305,6 @@ def test_switch_off_and_on_both_doors(api, agent_ops):
         me = get(api, "me", token=tok)
         packs = expected_packs[label]
         assert me["tool_packs"] == packs, (label, me)
-        if label == "code_bot":
-            assert me["tool_profile"] == "developer"
-        elif label == "feature_bot":
-            assert me["tool_profile"] == "feature"
 
         got_http = _http_tools(api, tok)
         got_local = _local_tools(api, tok)
@@ -314,8 +316,8 @@ def test_switch_off_and_on_both_doors(api, agent_ops):
                 label
             )
         else:
-            ref_http = hubtools.listing(False, me["kind"], me.get("tool_profile"), packs=packs)
-            ref_local = hubtools.listing(True, me["kind"], me.get("tool_profile"), packs=packs)
+            ref_http = hubtools.listing(False, me["kind"], packs=packs)
+            ref_local = hubtools.listing(True, me["kind"], packs=packs)
             assert json.dumps(got_http, sort_keys=True) == json.dumps(ref_http, sort_keys=True), label
             assert json.dumps(got_local, sort_keys=True) == json.dumps(ref_local, sort_keys=True), label
             http_names = {t["name"] for t in got_http}
@@ -389,14 +391,13 @@ def test_local_protocol_reads_packs_once_per_session_and_recovers_from_me_failur
                 return {"features": {}}
             return {}
 
-    dev_api = _TransientMeApi(1, {"kind": "bot", "tool_profile": "developer", "tool_packs": None})
+    dev_api = _TransientMeApi(1, {"kind": "bot", "tool_packs": []})
     dev_protocol = hubtools.Protocol(dev_api, api_error=APIError, local=True)
     dev_first = dev_protocol.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})["result"][
         "tools"
     ]
-    assert {t["name"] for t in dev_first} == {t["name"] for t in hubtools.listing(True, "bot", "developer")}
-    assert dev_api.me_reads == 2
-    dev_api.payload = {"kind": "bot", "tool_profile": "", "tool_packs": ["core"]}
+    assert dev_first == [] and dev_api.me_reads == 2
+    dev_api.payload = {"kind": "bot", "tool_packs": ["core"]}
     dev_second = dev_protocol.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})["result"][
         "tools"
     ]
