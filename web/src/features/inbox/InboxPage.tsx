@@ -18,7 +18,7 @@ import { InboxDeck } from './InboxDeck';
 import { countText, inboxKeys, inboxQuery, refreshInbox, type InboxItem, type Lane, type Section } from './queries';
 import { ReplyBar } from './ReplyBar';
 import { RulesSheet } from './RulesSheet';
-import { Sources, useSourcesOff } from './Sources';
+import { Sources } from './Sources';
 import { answeredHere, inlineOf, leftCount, markRead, pendingKey, readAfterReply, snooze, snoozeTimes, visible, type Pending, type ReadMark, type Triage } from './triage';
 import './inbox.css';
 
@@ -98,10 +98,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
     const seen = new Set<string>();
     return (pages ?? []).flatMap((p) => p.items).filter((i) => !seen.has(i.item_ref) && !!seen.add(i.item_ref));
   }, [pages]);
-  // a source turned off leaves its cards out of the feed here, unless the address narrowed it to one
-  const [off, setSource, allOn] = useSourcesOff();
-  const filtered = lane === 'all' && !everyThread && off.size > 0;
-  const listed = useMemo(() => visible(loaded, pending, section).filter((i) => !filtered || !off.has(i.lane)), [loaded, pending, section, filtered, off]);
+  const listed = useMemo(() => visible(loaded, pending, section), [loaded, pending, section]);
   // The card on screen stays on screen when the Inbox is read again (answers about other items landed and moved them):
   // `at` names it from its first draw. Moved past the pages loaded, it is kept where it was while the list may still
   // hold it; it goes when the whole list is read without it, its thread is lost, or it is triaged, and the card that
@@ -123,10 +120,6 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   const restart = () => {
     setAt(null);
     setLast(0);
-  };
-  const allSources = () => {
-    allOn();
-    restart();
   };
   // the whole feed again, from a narrowed view
   const everything = () => {
@@ -194,8 +187,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   };
 
   // The next page, read as the cards near the end of what is loaded: the deck goes on without a More.
-  // (filtered: every card loaded may be left out, so the next page is read until one shows)
-  const near = current ? items.length - items.indexOf(current) <= READ_AHEAD : filtered && !!pages;
+  const near = current ? items.length - items.indexOf(current) <= READ_AHEAD : false;
   // A page that failed is not asked for again by itself (the person's Retry does), nor while the list is read again.
   const { hasNextPage, isFetchingNextPage, fetchNextPage, isFetchNextPageError, isRefetching } = read;
   useEffect(() => {
@@ -285,9 +277,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
     setReorgPrompt(kind);
   };
   const counts = first?.counts;
-  const lanes = counts?.lanes;
-  const offCount = filtered ? [...off].reduce((n, s) => n + (lanes?.[s] ?? 0), 0) : 0;
-  const left = leftCount(counts?.main ?? 0, loaded, pending, section) - offCount;
+  const left = leftCount(counts?.main ?? 0, loaded, pending, section);
   const of = Math.max(section === 'main' ? left : 0, items.length);
   // on a computer the box replies under the sheet's row; on a phone it is the bar's box at the foot
   const cards = useCards();
@@ -309,10 +299,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
           </span>
         )}
         <span className="grow" />
-        {!everyThread && lane === 'all' && <Sources counts={lanes} off={off} onChange={(s, on) => {
-              setSource(s, on);
-              restart();
-            }} />}
+        {!everyThread && lane === 'all' && <Sources onChanged={restart} />}
         <Drop trigger={<IconButton icon="more" label="More" quiet />} side="bottom" align="end">
           <MenuItem label="Snoozed" icon="clock" on={section === 'snoozed'} onSelect={() => showSnoozed(section !== 'snoozed')} />
           <MenuItem label="Hidden" icon="filter" meta={counts?.hidden ? countText(counts.hidden, !!counts.capped) : undefined} onSelect={() => setHiddenOpen(true)} />
@@ -332,14 +319,6 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
         <p className="ibx-view" role="status">
           {view}
           <Button variant="quiet" onClick={everything}>
-            Show all
-          </Button>
-        </p>
-      )}
-      {!view && filtered && (
-        <p className="ibx-view" role="status">
-          Filtered by Sources
-          <Button variant="quiet" onClick={allSources}>
             Show all
           </Button>
         </p>

@@ -1,44 +1,55 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
-import { useMemo, useState } from 'react';
-import { mailboxesQuery } from '@/features/threads/routing';
+import { useState } from 'react';
 import { Button } from '@/kit/Button';
-import { Icon, type IconName } from '@/kit/Icon';
-import { IconButton } from '@/kit/IconButton';
+import { Icon } from '@/kit/Icon';
 import { Popover } from '@/kit/Popover';
 import { Switch } from '@/kit/Switch';
-import { usePref } from '@/prefs';
-import type { Lane } from './queries';
+import { toast } from '@/kit/Toast';
+import { inboxSourcesQuery, saveInboxSources, type SlackChannelMode } from './queries';
 
-export type Source = Exclude<Lane, 'all'>;
-
-/** `tico-next:inbox.sources.off.v1`: the sources turned off here, whose cards the feed leaves out (every one is on at
-    first). */
-const OFF_PREF = 'inbox.sources.off.v1';
-
-/** The sources turned off, a way to turn one on or off, and a way to turn them all on. */
-export function useSourcesOff(): [ReadonlySet<Source>, (s: Source, on: boolean) => void, () => void] {
-  const [off, setOff] = usePref<Source[]>(OFF_PREF, []);
-  // read again on each draw, the same set while the same sources are off
-  const key = off.join(',');
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- the key says which sources; the array is new each draw
-  const set = useMemo(() => new Set(off), [key]);
-  return [set, (s, on) => setOff(on ? off.filter((x) => x !== s) : [...new Set([...off, s])]), () => setOff([])];
-}
-
-const ROWS: { id: Source; label: string; icon: IconName }[] = [
-  { id: 'tasks', label: 'Tasks & Approvals', icon: 'tasks' },
-  { id: 'threads', label: 'Team DMs & Threads', icon: 'threads' },
-  { id: 'mail', label: 'Email', icon: 'mail' },
+const MODES: { value: SlackChannelMode; label: string }[] = [
+  { value: 'mentions', label: 'Mentions' },
+  { value: 'all', label: 'All' },
+  { value: 'off', label: 'Off' },
 ];
 
-/** What feeds the Inbox, each with how many of its cards wait and a switch that leaves its cards out of the feed here;
-    Email names the mailboxes connected. Add source opens the tools to connect one. */
-export function Sources({ counts, off, onChange }: { counts?: Partial<Record<Source, number>>; off: ReadonlySet<Source>; onChange: (s: Source, on: boolean) => void }) {
+/** Top-of-Inbox selector for what feeds the person's Inbox: Tico tasks, threads and Slack DMs always appear;
+    readable email inboxes toggle on/off; each linked Slack channel chooses Mentions, All or Off. */
+export function Sources({ onChanged }: { onChanged?: () => void }) {
   const navigate = useNavigate();
+  const client = useQueryClient();
   const [open, setOpen] = useState(false);
-  const boxes = useQuery({ ...mailboxesQuery, enabled: open }).data;
-  const mail = boxes === undefined ? '' : boxes.length ? boxes.map((b) => b.address).join(', ') : 'Not connected';
+  const [saving, setSaving] = useState<string | null>(null);
+  const { data, isLoading } = useQuery({ ...inboxSourcesQuery, enabled: open });
+
+  const mailboxes = data?.mailboxes ?? [];
+  const slackChannels = data?.slack_channels ?? [];
+
+  const toggleMailbox = async (address: string, enabled: boolean) => {
+    setSaving(`mail:${address}`);
+    try {
+      await saveInboxSources({ mailboxes: { [address]: enabled } }, client);
+      onChanged?.();
+    } catch {
+      toast({ text: "Couldn't update email source", kind: 'failed' });
+    } finally {
+      setSaving(null);
+    }
+  };
+
+  const setChannelMode = async (threadId: string, mode: SlackChannelMode) => {
+    setSaving(`slack:${threadId}`);
+    try {
+      await saveInboxSources({ slack_channels: { [threadId]: mode } }, client);
+      onChanged?.();
+    } catch {
+      toast({ text: "Couldn't update Slack channel source", kind: 'failed' });
+    } finally {
+      setSaving(null);
+    }
+  };
+
   return (
     <Popover
       open={open}
@@ -48,33 +59,85 @@ export function Sources({ counts, off, onChange }: { counts?: Partial<Record<Sou
       className="ibx-sources"
       label="Inbox sources"
       trigger={
-        <IconButton icon="sliders" label={off.size ? `Sources, ${off.size} off` : 'Sources'} quiet className={off.size ? 'ibx-src-on' : undefined} />
+        <Button variant="quiet" icon="sliders" aria-label="Sources" className="ibx-src-btn">
+          Sources
+        </Button>
       }
     >
       <p className="ibx-sources-t">What feeds your Inbox</p>
-      <ul className="ibx-sources-l">
-        {ROWS.map((r) => {
-          const n = counts?.[r.id];
-          return (
-            <li key={r.id}>
+      <div className="ibx-src-always">
+        <Icon name="tasks" />
+        <span>
+          <b>Tico &amp; Slack DMs</b>
+          <small>Always included</small>
+        </span>
+      </div>
+
+      <p className="ibx-src-sec">Email</p>
+      {isLoading ? (
+        <p className="ibx-src-empty">Loading…</p>
+      ) : mailboxes.length === 0 ? (
+        <p className="ibx-src-empty">No email inboxes connected</p>
+      ) : (
+        <ul className="ibx-sources-l">
+          {mailboxes.map((box) => (
+            <li key={box.id}>
               <Switch
-                checked={!off.has(r.id)}
-                onCheckedChange={(on) => onChange(r.id, on)}
+                checked={box.enabled}
+                disabled={saving === `mail:${box.address}`}
+                onCheckedChange={(on) => void toggleMailbox(box.address, on)}
                 label={
                   <span className="ibx-source-row">
-                    <Icon name={r.icon} />
-                    <span>
-                      <b>{r.label}</b>
-                      {r.id === 'mail' && mail && <small>{mail}</small>}
+                    <Icon name="mail" />
+                    <span className="ibx-src-text">
+                      <b>{box.address}</b>
+                      {box.sync === 'signin' ? (
+                        <small className="ibx-src-warn">Reconnect Google in Tools</small>
+                      ) : box.kind === 'shared' ? (
+                        <small>Shared inbox</small>
+                      ) : null}
                     </span>
-                    {n ? <span className="ibx-source-n">{n}</span> : null}
                   </span>
                 }
               />
             </li>
-          );
-        })}
-      </ul>
+          ))}
+        </ul>
+      )}
+
+      <p className="ibx-src-sec">Slack channels</p>
+      {isLoading ? (
+        <p className="ibx-src-empty">Loading…</p>
+      ) : slackChannels.length === 0 ? (
+        <p className="ibx-src-empty">No linked Slack channels</p>
+      ) : (
+        <ul className="ibx-sources-l ibx-src-scroll">
+          {slackChannels.map((ch) => (
+            <li key={ch.thread_id} className="ibx-src-slack-row">
+              <span className="ibx-src-ch-name" title={ch.name}>
+                {ch.name}
+              </span>
+              <span className="ibx-seg" role="group" aria-label={`${ch.name} inbox feed`}>
+                {MODES.map((m) => (
+                  <button
+                    key={m.value}
+                    type="button"
+                    className={ch.mode === m.value ? 'ibx-seg-b is-on' : 'ibx-seg-b'}
+                    aria-pressed={ch.mode === m.value}
+                    disabled={saving === `slack:${ch.thread_id}`}
+                    onClick={() => {
+                      if (ch.mode !== m.value) void setChannelMode(ch.thread_id, m.value);
+                    }}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+
       <Button
         variant="quiet"
         icon="plus"

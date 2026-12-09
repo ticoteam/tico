@@ -217,9 +217,21 @@ class Mail(Protocol):
         """A message read live from Gmail, as the messaging pages show it."""
         ...
 
-    def inbox_mail(self, c: Any, who: Any, *, demo: bool = False, refresh: bool = False) -> dict[str, Any]:
-        """The Inbox's Mail lane: {status, mailbox, threads}, the person's own mailbox's unread INBOX threads as
-        metadata alone, kept in memory for half an hour (inbox_mail.lane)."""
+    def inbox_mail(
+        self,
+        c: Any,
+        who: Any,
+        *,
+        demo: bool = False,
+        refresh: bool = False,
+        selected: dict[str, bool] | None = None,
+    ) -> dict[str, Any]:
+        """The Inbox's Mail lane: {status, mailbox, threads}, unread INBOX threads from the person's enabled mailboxes
+        as metadata alone, kept in memory for half an hour (inbox_mail.lane)."""
+        ...
+
+    def inbox_mail_sources(self, c: Any, who: Any, selected: dict[str, bool] | None = None) -> list[dict[str, Any]]:
+        """The mailboxes `who` may include in their Inbox, with whether each is enabled now (inbox_mail.sources)."""
         ...
 
     def inbox_mail_owns(self, c: Any, who: Any, mailbox_id: str) -> bool:

@@ -52,6 +52,7 @@ PAGE_BYTES = 64 * 1024
 COUNT_SHOWN = 99  # thread_rail.CATCH_UP_SHOWN: the badge says 99+ past it
 HOLDS_SHOWN = 500  # thread_rail.ATTENTION_SCAN: held writes read for one Inbox
 RULES_PREF = "inbox.rules"
+SOURCES_PREF = "inbox.sources"
 RULES_MAX = 4000
 LINE_MAX = 240
 SECTIONS = ("main", "hidden", "snoozed")
@@ -238,14 +239,17 @@ def build(
         return found if found in ("done", "snoozed") else None
 
     cards: list[dict[str, Any]] = []
+    src = sources_of(c, me)
     if lane in ("all", "tasks"):
         cards += tasks_lane(c, auth, who, count_only=count_only)
     if lane in ("all", "threads"):
         pins = {ref.partition(":")[2] for ref, row in held.items() if ref.startswith("thread:") and row.get("pinned")}
-        found, out.partial = inbox_threads.items(c, auth, who, marked, pins)
+        found, out.partial = inbox_threads.items(c, auth, who, marked, pins, slack_modes=src["slack_channels"])
         cards += found
     if lane in ("all", "mail"):
-        mail = channel_hooks.mail().inbox_mail(c, who, demo=bool(store.settings.demo), refresh=refresh)
+        mail = channel_hooks.mail().inbox_mail(
+            c, who, demo=bool(store.settings.demo), refresh=refresh, selected=src["mailboxes"]
+        )
         out.mail_status = str(mail.get("status") or "unavailable")
         out.mailbox = mail.get("mailbox")
         for t in mail.get("threads") or []:
@@ -308,14 +312,57 @@ def _ranked(
     built: Built, pairs: list[tuple[rank_.Item, rank_.Mark | None]], *, unscored_base: float = rank_.UNSCORED
 ) -> list[tuple[dict[str, Any], rank_.Ranked]]:
     """Every item in its section and order, less the main list's threads past the cap on roots bots alone raised
-    (inbox_threads.left_out). The cap reads sections, so a Done, snoozed or hidden root never takes a place of it, and
-    a list and a count read the same items."""
+    (inbox_threads.left_out) and less duplicate task-thread rows whose task already has an active Tasks card in main
+    (carrying the higher of the two scores so an urgent comment on the task never loses rank)."""
     from . import inbox_threads
 
     ranked = [(built.by_ref[r.item.item_ref], r) for r in rank_.rank(pairs, built.now, unscored_base=unscored_base)]
     main = [cd for cd, r in ranked if r.section == "main" and not built.pins.get(cd["item_ref"])]
     out = inbox_threads.left_out(main)
-    return [(cd, r) for cd, r in ranked if cd["item_ref"] not in out] if out else ranked
+    if out:
+        ranked = [(cd, r) for cd, r in ranked if cd["item_ref"] not in out]
+    # Collapse duplicate task-thread cards when the same task already has an active Tasks card in main.
+    task_in_main = {
+        str(cd["task_id"]) for cd, r in ranked if r.section == "main" and cd["lane"] == "tasks" and cd.get("task_id")
+    }
+    if not task_in_main:
+        return ranked
+    thread_boost: dict[str, float] = {}
+    collapsed: list[tuple[dict[str, Any], rank_.Ranked]] = []
+    dropped = False
+    for cd, r in ranked:
+        tid = str(cd.get("task_id") or "")
+        if (
+            r.section == "main"
+            and cd["lane"] == "threads"
+            and tid in task_in_main
+            and not built.pins.get(cd["item_ref"])
+        ):
+            prev = thread_boost.get(tid)
+            if prev is None or r.score > prev:
+                thread_boost[tid] = r.score
+            dropped = True
+            continue
+        collapsed.append((cd, r))
+    if not dropped:
+        return ranked
+    boosted = False
+    for i, (cd, r) in enumerate(collapsed):
+        if r.section == "main" and cd["lane"] == "tasks":
+            tid = str(cd.get("task_id") or "")
+            hi = thread_boost.get(tid)
+            if hi is not None and hi > r.score:
+                collapsed[i] = (cd, dataclasses.replace(r, score=hi))
+                boosted = True
+    if boosted:
+        collapsed.sort(
+            key=lambda pair: (
+                pair[1].section != "main",
+                not built.pins.get(pair[0]["item_ref"], False),
+                rank_.order_key(pair[1].score, pair[1].item.created_at, pair[1].item.item_ref),
+            )
+        )
+    return collapsed
 
 
 def apply(built: Built, ranking: inbox_cache.Ranking) -> None:
@@ -323,9 +370,9 @@ def apply(built: Built, ranking: inbox_cache.Ranking) -> None:
     built.ranked_by, built.scoring = ranking.ranked_by, ranking.scoring
     if not ranking.verdicts:
         return
-    # Once rules scoring has settled, unscored tail items (past TOP or failed) sit below scored normal items
-    # instead of floating ahead of them at 0.50.
-    unscored_base = rank_.UNSCORED_SETTLED if ranking.ranked_by == "rules" and not ranking.scoring else rank_.UNSCORED
+    # With rules active, keep unscored items below scored normal items even while a new scoring pass is running,
+    # so fresh Slack/email chatter never jumps to #1 ahead of scored urgent items during `scoring=True`.
+    unscored_base = rank_.UNSCORED_SETTLED if ranking.ranked_by == "rules" else rank_.UNSCORED
     held = sorted((ref, v.priority, v.needs_me, v.hide) for ref, v in ranking.verdicts.items() if ref in built.by_ref)
     built.order = inbox_cache.digest((unscored_base, held))[:ORDER_CHARS]
     pairs = []
@@ -582,6 +629,41 @@ def rules_of(c: Any, actor: str) -> dict[str, Any]:
     return {"rules": str(found.get("text") or ""), "previous_rules": previous if isinstance(previous, str) else None}
 
 
+def sources_of(c: Any, actor: str) -> dict[str, dict[str, Any]]:
+    """{mailboxes: {addr: bool}, slack_channels: {thread_id: 'mentions'|'all'|'off'}} saved for `actor`."""
+    from . import inbox_threads
+
+    row = c.execute("SELECT value FROM preferences WHERE actor=? AND key=?", (actor, SOURCES_PREF)).fetchone()
+    try:
+        found = json.loads(row[0]) if row else {}
+    except ValueError:
+        found = {}
+    found = found if isinstance(found, dict) else {}
+    raw_boxes = found.get("mailboxes")
+    raw_slack = found.get("slack_channels")
+    mailboxes = (
+        {str(k).strip().lower(): bool(v) for k, v in raw_boxes.items() if str(k).strip()}
+        if isinstance(raw_boxes, dict)
+        else {}
+    )
+    slack_channels = (
+        {str(k).strip(): str(v) for k, v in raw_slack.items() if str(k).strip() and str(v) in inbox_threads.SLACK_MODES}
+        if isinstance(raw_slack, dict)
+        else {}
+    )
+    return {"mailboxes": mailboxes, "slack_channels": slack_channels}
+
+
+def _sources_view(c: Any, auth: Any, who: Any, actor: str) -> dict[str, Any]:
+    from . import channel_hooks, inbox_threads
+
+    saved = sources_of(c, actor)
+    return {
+        "mailboxes": channel_hooks.mail().inbox_mail_sources(c, who, selected=saved["mailboxes"]),
+        "slack_channels": inbox_threads.slack_channels(c, auth, who, saved_modes=saved["slack_channels"]),
+    }
+
+
 def _lane(value: str) -> str:
     if value not in LANE_FILTERS:
         raise Problem("lane", "lane is all, tasks, threads or mail", 422)
@@ -641,10 +723,9 @@ def get_inbox(
         apply(built, inbox_cache.rank(store, me, rules["rules"], asked, engine, check=check, on_verdict=clear))
         with store.read_transaction() as c:
             shown = page(c, built, section, cursor, size, lane)
-    # The Mail lane reads only the person's personal mailbox: any mail shown is personal mail, whatever the mailbox is
-    # by now.
+    # Taint an Assistant turn when personal mail is shown (shared mailboxes do not taint personal read).
     mail_shown = [it for it in shown["items"] if it["lane"] == "mail"]
-    if mail_shown and built.mailbox and not store.settings.demo:
+    if built.mailbox and not store.settings.demo and any(it.get("mailbox") == built.mailbox for it in mail_shown):
         channel_hooks.mail().taint_personal_read(store, who, built.mailbox)
     return {
         **shown,
@@ -776,5 +857,71 @@ def put_inbox_rules(request: Request, body: InboxRulesBody, deps: Injected) -> d
         # changed, never what they say.
         H.event(c, inbox_marks.by_of(who), "inbox.rules", me, {"changed": True, "length": len(text)})
         return {"rules": text, "previous_rules": before, "can_revert": True, "changed": True, **hiding}
+
+    return deps.mutate(request, body, run)
+
+
+@router.get(
+    "/api/v2/inbox/sources",
+    **api_v2(
+        "Inbox",
+        "getInboxSources",
+        "Which email inboxes and linked Slack channels feed your Inbox. Tico tasks, threads and Slack DMs always appear; "
+        "each readable mailbox can be turned on or off (personal on by default, shared opt-in) and each active linked "
+        "Slack channel is set to mentions (default), all or off",
+        answers.InboxSources,
+    ),
+)
+def get_inbox_sources(request: Request, deps: Injected) -> dict[str, Any]:
+    store: Any = deps.store
+    auth: Any = deps.auth
+    who = request.state.identity
+    me = inbox_marks.person(who)
+    with store.read_transaction() as c:
+        return _sources_view(c, auth, who, me)
+
+
+class InboxSourcesBody(Contract):
+    mailboxes: dict[str, bool] | None = None
+    slack_channels: dict[str, answers.SlackChannelMode] | None = None
+
+
+@router.put(
+    "/api/v2/inbox/sources",
+    **api_v2(
+        "Inbox",
+        "setInboxSources",
+        "Update which email inboxes and linked Slack channels feed your Inbox: pass `mailboxes` ({address: bool}) and/or "
+        "`slack_channels` ({thread_id: 'mentions'|'all'|'off'}) to merge into your saved Inbox source settings",
+        answers.InboxSources,
+    ),
+)
+def put_inbox_sources(request: Request, body: InboxSourcesBody, deps: Injected) -> dict[str, Any]:
+    auth: Any = deps.auth
+    who = request.state.identity
+    me = inbox_marks.person(who)
+
+    def run(c: Any) -> dict[str, Any]:
+        cur = sources_of(c, me)
+        boxes = dict(cur["mailboxes"])
+        chans = dict(cur["slack_channels"])
+        if body.mailboxes is not None:
+            for addr, on in body.mailboxes.items():
+                key = str(addr or "").strip().lower()
+                if key:
+                    boxes[key] = bool(on)
+        if body.slack_channels is not None:
+            for tid, mode in body.slack_channels.items():
+                key = str(tid or "").strip()
+                if key:
+                    chans[key] = mode
+        value = json.dumps({"mailboxes": boxes, "slack_channels": chans})
+        c.execute(
+            "INSERT INTO preferences(actor,key,value,updated_at) VALUES(?,?,?,?) "
+            "ON CONFLICT(actor,key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            (me, SOURCES_PREF, value, H.now()),
+        )
+        H.event(c, inbox_marks.by_of(who), "inbox.sources", me, {"mailboxes": len(boxes), "slack_channels": len(chans)})
+        return _sources_view(c, auth, who, me)
 
     return deps.mutate(request, body, run)

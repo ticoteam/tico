@@ -474,14 +474,14 @@
   min-width: var(--s-2);
 }
 
-/* the Sources: what feeds the Inbox, each on or off */
+/* the Sources: what feeds the Inbox (email inboxes and linked Slack channels; Tico & Slack DMs always appear) */
 .ibx-sources {
   --surface: var(--raised);
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: var(--s-1);
-  width: 320px;
+  gap: var(--s-2);
+  width: 360px;
   max-width: calc(100vw - var(--s-4));
   padding: var(--s-3);
   border-radius: var(--r-card);
@@ -490,8 +490,38 @@
 }
 .ibx-sources-t {
   margin: 0;
-  color: var(--muted);
+  color: var(--ink);
   font-size: var(--t-sm);
+  font-weight: var(--w-strong);
+}
+.ibx-src-sec {
+  margin: var(--s-1) 0 0;
+  color: var(--muted);
+  font-size: var(--t-xs);
+  font-weight: var(--w-strong);
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+.ibx-src-always {
+  display: flex;
+  align-self: stretch;
+  align-items: center;
+  gap: var(--s-2);
+  padding: var(--s-1h) var(--s-2);
+  border-radius: var(--r-ctl);
+  background: var(--well);
+  color: var(--ink);
+  font-size: var(--t-sm);
+}
+.ibx-src-always small {
+  display: block;
+  color: var(--muted);
+  font-size: var(--t-xs);
+}
+.ibx-src-empty {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--t-xs);
 }
 .ibx-sources-l {
   align-self: stretch;
@@ -502,12 +532,29 @@
 .ibx-sources-l .opt {
   justify-content: space-between;
 }
+.ibx-src-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+  max-height: 240px;
+  overflow-y: auto;
+}
 .ibx-source-row {
   display: flex;
   flex: 1;
   align-items: center;
   gap: var(--s-2);
   min-width: 0;
+}
+.ibx-src-text {
+  flex: 1;
+  min-width: 0;
+}
+.ibx-src-text b {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .ibx-source-row small {
   display: block;
@@ -517,11 +564,54 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.ibx-source-n {
-  margin-left: auto;
-  color: var(--muted);
+.ibx-source-row small.ibx-src-warn {
+  color: var(--st-ask);
+}
+.ibx-src-slack-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+  padding: 2px 0;
+}
+.ibx-src-ch-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
   font-size: var(--t-sm);
-  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ibx-seg {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--r-ctl);
+  background: var(--well);
+}
+.ibx-seg-b {
+  padding: 3px 8px;
+  border: 0;
+  border-radius: calc(var(--r-ctl) - 2px);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--t-xs);
+  cursor: pointer;
+}
+.ibx-seg-b:hover:not(:disabled) {
+  color: var(--ink);
+}
+.ibx-seg-b.is-on {
+  background: var(--raised);
+  color: var(--ink);
+  font-weight: var(--w-strong);
+  box-shadow: var(--lift-1);
+}
+.ibx-seg-b:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 .ibx-note {
   color: var(--muted);

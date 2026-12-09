@@ -227,8 +227,19 @@ class Mail:
     def mailbox_listing(self, c: Any, who: Any) -> dict[str, Any]:
         return _mailboxes.listing(c, who)
 
-    def inbox_mail(self, c: Any, who: Any, *, demo: bool = False, refresh: bool = False) -> dict[str, Any]:
-        return dict(_inbox_mail.lane(c, who, demo=demo, refresh=refresh))
+    def inbox_mail(
+        self,
+        c: Any,
+        who: Any,
+        *,
+        demo: bool = False,
+        refresh: bool = False,
+        selected: dict[str, bool] | None = None,
+    ) -> dict[str, Any]:
+        return dict(_inbox_mail.lane(c, who, demo=demo, refresh=refresh, selected=selected))
+
+    def inbox_mail_sources(self, c: Any, who: Any, selected: dict[str, bool] | None = None) -> list[dict[str, Any]]:
+        return list(_inbox_mail.sources(c, who, selected=selected))
 
     def inbox_mail_owns(self, c: Any, who: Any, mailbox_id: str) -> bool:
         return bool(_inbox_mail.owns(c, who, mailbox_id))

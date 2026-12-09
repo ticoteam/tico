@@ -592,3 +592,107 @@ def test_a_state_and_clear_state_together_are_refused_and_change_nothing(api):
     assert item["item_ref"] in refs(api)
     err, refused = call(api, "tico_inbox_mark", both, token="ben-test")
     assert err and refused["error"] == "clear_state", refused
+
+
+def test_inbox_sources_roundtrip_controls_slack_channels_and_mailboxes(api, monkeypatch):
+    """GET/PUT /api/v2/inbox/sources lists readable mailboxes and active Slack channels and applies saved modes."""
+    from backend import gmail_live, gmail_watch
+    from backend.modules.channels.mail import inbox_mail
+
+    inbox_mail.clear()
+    now = H.now()
+    with api.app.state.store.transaction() as c:
+        ch_id = threads.create(c, ANA, audience="company", title="#sales")["id"]
+        c.execute(
+            "INSERT INTO slack_thread_links(id,thread_id,channel_ref,channel_id,channel_name,state,linked_by,"
+            "created_at,updated_at) VALUES ('lnk-sales',?,'#sales','C000999999','sales','active',?,?,?)",
+            (ch_id, ANA, now, now),
+        )
+        c.execute(
+            "INSERT OR REPLACE INTO thread_followers(id,thread_id,actor,following,notify,reason,created_at,updated_at) "
+            "VALUES ('fl-sales',?,?,1,'live','manual',?,?)",
+            (ch_id, BEN, now, now),
+        )
+        threads.post(c, ANA, ch_id, "General channel chatter")
+        c.execute(
+            "INSERT INTO mailboxes(id, address, person_id, kind, status, created_by, created_at, updated_at) "
+            "VALUES ('box-ben', 'ben@acme.example', 'ben', 'personal', 'active', 'human:ben', ?, ?)",
+            (now, now),
+        )
+        c.execute(
+            "INSERT INTO mailboxes(id, address, person_id, kind, status, created_by, created_at, updated_at) "
+            "VALUES ('box-shared', 'team@acme.example', NULL, 'shared', 'active', 'human:ana', ?, ?)",
+            (now, now),
+        )
+        c.execute(
+            "INSERT INTO mailbox_accesses(id, mailbox_id, grantee_type, grantee_id, level, granted_by, created_at, updated_at) "
+            "VALUES ('ma-1', 'box-shared', 'person', 'ben', 'read', 'human:ana', ?, ?)",
+            (now, now),
+        )
+
+    monkeypatch.setattr(gmail_watch, "watched", lambda c, addr: True)
+    monkeypatch.setattr(gmail_live, "labels", lambda c, addr: [])
+    monkeypatch.setattr(
+        gmail_live,
+        "inbox_unread",
+        lambda c, addr, limit: [
+            {
+                "id": f"m-{addr}",
+                "thread_id": f"t-{addr}",
+                "from": f"Sender <s@{addr.split('@')[0]}.example>",
+                "subject": f"Mail for {addr}",
+                "internal_date": "1764928800000",
+                "label_ids": ["INBOX", "UNREAD"],
+            }
+        ],
+    )
+
+    got = get(api, "inbox/sources", token="ben-test")
+    boxes = {b["address"]: b for b in got["mailboxes"]}
+    assert boxes["ben@acme.example"]["enabled"] is True and boxes["ben@acme.example"]["kind"] == "personal"
+    assert boxes["team@acme.example"]["enabled"] is False and boxes["team@acme.example"]["kind"] == "shared"
+    assert [c["thread_id"] for c in got["slack_channels"]] == [ch_id]
+    assert got["slack_channels"][0]["mode"] == "mentions"
+
+    # Defaults: personal mail included, shared mail off, Slack channel mentions-only (quiet chatter excluded).
+    default_refs = refs(api)
+    assert "mail:box-ben:t-ben@acme.example" in default_refs
+    assert "mail:box-shared:t-team@acme.example" not in default_refs
+    assert f"thread:{ch_id}" not in default_refs
+
+    # Enable shared mailbox, disable personal mailbox, set Slack channel to 'all'.
+    saved = put(
+        api,
+        "inbox/sources",
+        {
+            "mailboxes": {"ben@acme.example": False, "team@acme.example": True},
+            "slack_channels": {ch_id: "all"},
+        },
+        token="ben-test",
+    )
+    assert {b["address"]: b["enabled"] for b in saved["mailboxes"]} == {
+        "ben@acme.example": False,
+        "team@acme.example": True,
+    }
+    assert saved["slack_channels"][0]["mode"] == "all"
+
+    updated_refs = refs(api)
+    assert "mail:box-ben:t-ben@acme.example" not in updated_refs
+    assert "mail:box-shared:t-team@acme.example" in updated_refs
+    assert f"thread:{ch_id}" in updated_refs
+
+
+def test_duplicate_task_thread_collapses_into_active_task_ask_keeping_higher_score(api):
+    """When a task has both an open ask and an active @mention thread in main, main shows one row (the task ask),
+    carrying the higher score."""
+    asked = ask_ben(api)
+    tid = asked["task_id"]
+    with api.app.state.store.transaction() as c:
+        conv_id = c.execute("SELECT conversation_id FROM tasks WHERE id=?", (tid,)).fetchone()[0]
+        threads.post(c, ANA, conv_id, "@ben urgent follow-up on the launch note")
+
+    items = inbox(api)["items"]
+    matching = [i for i in items if i.get("task_id") == tid]
+    assert len(matching) == 1
+    assert matching[0]["lane"] == "tasks" and matching[0]["item_ref"] == asked["item_ref"]
+    assert f"thread:{conv_id}" not in [i["item_ref"] for i in items]

@@ -815,6 +815,7 @@ PUT /api/v2/humans/{pid}/availability
 PUT /api/v2/inbound/inboxes/{ident}/audience
 PUT /api/v2/inbox/marks
 PUT /api/v2/inbox/rules
+PUT /api/v2/inbox/sources
 PUT /api/v2/issue-sync/maps/{mid}
 PUT /api/v2/letters/bots/{bot_id}/settings
 PUT /api/v2/letters/outboxes/{outbox_id}/grants/{grantee_type}/{grantee_id}

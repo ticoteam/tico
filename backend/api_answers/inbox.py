@@ -133,3 +133,32 @@ class InboxRules(TypedDict):
 
 class InboxRulesSaved(InboxRules):
     changed: bool  # false when the text was already saved: `previous_rules` is still the last real change's
+
+
+SlackChannelMode = Literal["mentions", "all", "off"]
+
+
+@answer
+class InboxSourceMailbox(TypedDict):
+    id: str
+    address: str
+    kind: Literal["personal", "shared"]
+    enabled: bool
+    watched: bool
+    sync: str
+    sync_error: str
+
+
+@answer
+class InboxSourceSlackChannel(TypedDict):
+    thread_id: str
+    channel_id: str
+    name: str
+    mode: SlackChannelMode
+    read_only: bool
+
+
+@answer
+class InboxSources(TypedDict):
+    mailboxes: list[InboxSourceMailbox]
+    slack_channels: list[InboxSourceSlackChannel]

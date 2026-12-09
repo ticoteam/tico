@@ -279,23 +279,44 @@ describe('the Inbox page', () => {
     expect(urls().some((u) => !u.includes('lane='))).toBe(true);
   });
 
-  it('a source turned off in Sources leaves its cards out here and says so; Show all brings them back, the server asked nothing new', async () => {
-    localStorage.clear();
-    const mail: InboxItem = { ...base, item_ref: 'mail:box:m1', lane: 'mail', kind: 'mail', mailbox: 'ana@acme.example', mail_thread_id: 'm1', title: 'Invoice', score: 0.6 };
-    answer = page([mail, item(1, 0.5)], { counts: { main: 2, hidden: 0, snoozed: 0, capped: false, lanes: { tasks: 0, threads: 1, mail: 1 } } });
+  it('Sources lets the person toggle email inboxes and pick Mentions/All/Off per Slack channel while Tico stays on', async () => {
+    let sources = {
+      mailboxes: [
+        { id: 'b1', address: 'ana@acme.example', kind: 'personal' as const, enabled: true, watched: true, sync: '', sync_error: '' },
+        { id: 'b2', address: 'legal@acme.example', kind: 'shared' as const, enabled: false, watched: true, sync: '', sync_error: '' },
+      ],
+      slack_channels: [
+        { thread_id: 'th-1', channel_id: 'C1', name: '#concierge-main', mode: 'mentions' as 'mentions' | 'all' | 'off', read_only: false },
+      ],
+    };
+    const puts: unknown[] = [];
+    answer = page([item(1, 0.5)]);
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input instanceof Request ? input.url : input);
+      const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+      if (url.includes('/api/v2/inbox/sources')) {
+        if (method === 'PUT') {
+          const body = JSON.parse(String(init?.body ?? '{}')) as { mailboxes?: Record<string, boolean>; slack_channels?: Record<string, 'mentions' | 'all' | 'off'> };
+          puts.push(body);
+          sources = {
+            mailboxes: sources.mailboxes.map((b) => (body.mailboxes && b.address in body.mailboxes ? { ...b, enabled: !!body.mailboxes[b.address] } : b)),
+            slack_channels: sources.slack_channels.map((c) => (body.slack_channels && c.thread_id in body.slack_channels ? { ...c, mode: body.slack_channels[c.thread_id]! } : c)),
+          };
+        }
+        return new Response(JSON.stringify(sources), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response(JSON.stringify(answer), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
     draw();
-    expect((await screen.findByTestId('card')).textContent).toBe('Invoice');
-    expect(screen.getByText('1 of 2')).toBeTruthy();
+    await screen.findByTestId('card');
     fireEvent.click(screen.getByRole('button', { name: 'Sources' }));
-    fireEvent.click(await screen.findByRole('switch', { name: /Email/ }));
-    await waitFor(() => expect(screen.getByTestId('card').textContent).toBe('Thread 1'));
-    expect(screen.getByText('1 of 1')).toBeTruthy();
-    expect(screen.getByRole('status').textContent).toContain('Filtered by Sources');
-    fireEvent.click(screen.getByRole('button', { name: 'Show all' }));
-    await waitFor(() => expect(screen.getByTestId('card').textContent).toBe('Invoice'));
-    const urls = vi.mocked(fetch).mock.calls.map(([u]) => String(u instanceof Request ? u.url : u));
-    expect(urls.every((u) => !u.includes('lane='))).toBe(true);
-    localStorage.clear();
+    expect(await screen.findByText(/Tico & Slack DMs/)).toBeTruthy();
+    expect(screen.getByText('Always included')).toBeTruthy();
+    fireEvent.click(await screen.findByRole('switch', { name: /legal@acme\.example/ }));
+    await waitFor(() => expect(puts).toContainEqual({ mailboxes: { 'legal@acme.example': true } }));
+    fireEvent.click(screen.getByRole('button', { name: 'Off' }));
+    await waitFor(() => expect(puts).toContainEqual({ slack_channels: { 'th-1': 'off' } }));
   });
 
   it('the keys do nothing to a card out of reach (the page inert under a phone’s card or sheet), and a held key answers once', async () => {

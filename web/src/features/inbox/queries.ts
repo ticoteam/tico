@@ -1,10 +1,11 @@
 import { infiniteQueryOptions, queryOptions, type InfiniteData } from '@tanstack/react-query';
 import { ApiError, operation } from '@/api/client';
-import type { Inbox, InboxCount, InboxItem, InboxMark, InboxRules } from '@/api/schema';
+import type { Inbox, InboxCount, InboxItem, InboxMark, InboxRules, InboxSources, InboxSourcesBody } from '@/api/schema';
 import { queryClient, quietRoot } from '@/data';
 import { newId } from '@/lib/ids';
 
-export type { Inbox, InboxCount, InboxItem };
+export type { Inbox, InboxCount, InboxItem, InboxSources, InboxSourcesBody };
+export type SlackChannelMode = 'mentions' | 'all' | 'off';
 /** A page of the Inbox with `read_seq`: its read's number in the order this browser started reads. The rules it carries
     are the server's as of some moment after that start, so a read numbered past a save's `after_read` saw the save,
     and one at or below it may not have (a Refresh sent before the save can land after it). */
@@ -24,6 +25,7 @@ export const inboxKeys = {
   root: ['inbox'] as const,
   list: (lane: Lane, section: Section) => ['inbox', 'list', lane, section] as const,
   count: ['inbox', 'count'] as const,
+  sources: ['inbox', 'sources'] as const,
 };
 
 /** One page size: the deck draws one card at a time, the list a screenful. */
@@ -50,6 +52,20 @@ export const inboxCountQuery = queryOptions({
   queryKey: inboxKeys.count,
   queryFn: ({ signal }): Promise<InboxCount> => operation('GET /api/v2/inbox/count', {}, { signal }),
 });
+
+/** Which email inboxes and linked Slack channels feed this person's Inbox. */
+export const inboxSourcesQuery = queryOptions({
+  queryKey: inboxKeys.sources,
+  queryFn: ({ signal }): Promise<InboxSources> => operation('GET /api/v2/inbox/sources', {}, { signal }),
+});
+
+/** Update which email inboxes and linked Slack channels feed this person's Inbox, then re-read the feed. */
+export async function saveInboxSources(body: InboxSourcesBody, client = queryClient): Promise<InboxSources> {
+  const saved = await operation('PUT /api/v2/inbox/sources', { body }, { idempotencyKey: newId() });
+  client.setQueryData(inboxKeys.sources, saved);
+  void client.invalidateQueries({ queryKey: inboxKeys.root });
+  return saved;
+}
 
 /** "99+" past the badge's cap. */
 export const countText = (n: number, capped: boolean) => (capped || n > 99 ? '99+' : String(n));
