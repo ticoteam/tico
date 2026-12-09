@@ -274,6 +274,11 @@ OFFLINE_KEYS = ("page:computers", "page:waiting")
 OFFLINE_STATE = "health-offline:state"  # registry_metadata: per offline finding, the computers its last text named
 
 
+# A Can't tell row that stands for another check's finding: the bots whose tools could not be read may be the ones whose
+# harness denies were found before, so that finding is held too.
+CANT_TELL_HOLDS = {"harness_unread": ("harness_denies",)}
+
+
 def _page_findings(c, ctx, notes, stuck=frozenset()):
     """The Health page's warn and bad checks, read as the owner (a read). Their id and summary are the finding."""
     auth = ctx.get("auth")
@@ -298,7 +303,9 @@ def _page_findings(c, ctx, notes, stuck=frozenset()):
         base = str(check.get("id", "")).split(":", 1)[0]
         if check.get("status") == "unknown":
             # It could not read what it checks: its finding, if one is open, neither files again nor clears (apply).
-            notes.setdefault("cant_tell", []).append(f"page:{check.get('id')}")
+            notes.setdefault("cant_tell", []).extend(
+                f"page:{key}" for key in (check.get("id"), *CANT_TELL_HOLDS.get(str(check.get("id")), ()))
+            )
             continue
         if check.get("status") not in ("warn", "bad") or base in PAGE_LEFT_OUT:
             continue

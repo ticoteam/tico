@@ -2013,9 +2013,29 @@ def test_a_check_that_cannot_tell_neither_files_nor_clears_its_finding(environme
     page = {"checks": [slack]}
     monkeypatch.setattr(health, "view", lambda c, *a, **k: page)
     run(api)
+    run(api)  # a noisy check files on its second run
     assert finding(api, "page:slack")["present"] == 1
     tasks = task_count(api)
+    assert tasks > 0
     page["checks"] = [dict(slack, status="unknown", summary="The Slack service has not reported since 14:02 UTC.")]
     result = run(api)
     assert finding(api, "page:slack")["present"] == 1
     assert "page:slack" not in result["details"]["cleared"] and task_count(api) == tasks
+
+    # Harness permissions: when the bots' tools cannot be read, the denies finding found before is held too.
+    denies = {
+        "id": "harness_denies",
+        "label": "Harness permissions",
+        "status": "warn",
+        "summary": "scout may write.",
+        "fixes": [],
+    }
+    page["checks"] = [denies]
+    run(api)
+    run(api)
+    assert finding(api, "page:harness_denies")["present"] == 1
+    unread = dict(denies, id="harness_unread", status="unknown", summary="Could not read the tools of scout.")
+    page["checks"] = [unread]
+    result = run(api)
+    assert finding(api, "page:harness_denies")["present"] == 1
+    assert "page:harness_denies" not in result["details"]["cleared"]

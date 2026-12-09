@@ -89,6 +89,12 @@ def test_a_failed_backup_listing_cant_tell_naming_the_error_and_the_newest_copy(
     assert health._backups({"backup": older}, REMOTE)["status"] == "bad"
 
 
+def test_a_first_listing_that_failed_names_its_error_not_a_read_never_tried():
+    backup = _remote(listing_error="ConnectionError", listing_failed_at=H.now())
+    check = health._backups({"backup": backup}, REMOTE)
+    assert check["status"] == "unknown" and "(ConnectionError)" in check["summary"]
+
+
 def test_a_remote_backup_status_never_checked_cant_tell():
     check = health._backups({"backup": _remote()}, REMOTE)
     assert check["status"] == "unknown" and "not read" in check["summary"]
@@ -147,6 +153,13 @@ def test_an_okd_sends_read_error_other_than_a_missing_table_cant_tell(environmen
 
     def missing(c):
         raise sqlite3.OperationalError("no such table: support_reports")
+
+    def corrupt(c):
+        raise sqlite3.DatabaseError("file is not a database")
+
+    monkeypatch.setattr(support, "claimed", corrupt)
+    check = health_of(api)[1]["claimed_oks"]
+    assert check["status"] == "unknown" and check["summary"] == "Could not read OK'd sends (DatabaseError)."
 
     monkeypatch.setattr(support, "claimed", missing)
     check = health_of(api)[1]["claimed_oks"]
