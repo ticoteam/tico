@@ -372,7 +372,7 @@ function SubjectDrawer({
             <div className="perm-pills">
               <Pill>{data.subject.role}</Pill>
               {data.subject.group && <Pill>{data.subject.group}</Pill>}
-              {data.chain_browser_only && <Pill flag>Org chart (browser only)</Pill>}
+              {data.chain_browser_only && <Pill flag>Org chart (direct access)</Pill>}
             </div>
 
             <div className="perm-block">
@@ -412,7 +412,7 @@ function SubjectDrawer({
                   <div className="perm-pills">
                     <Pill flag={!explainData.allowed}>{explainData.allowed ? 'Allowed' : 'Denied'}</Pill>
                     <Pill flag={explainData.chain_browser_only}>
-                      {explainData.chain_browser_only ? 'Org chart (browser only)' : explainData.source}
+                      {explainData.chain_browser_only ? 'Org chart (direct access)' : explainData.source}
                     </Pill>
                   </div>
                   <p className="perm-note">{explainData.reason}</p>
@@ -476,7 +476,7 @@ function SubjectDrawer({
                     </button>
                     <span className="perm-pills">
                       <Pill>{levelsText(b)}</Pill>
-                      {b.chain_browser_only && <Pill flag>Org chart (browser only)</Pill>}
+                      {b.chain_browser_only && <Pill flag>Org chart (direct access)</Pill>}
                     </span>
                   </div>
                 ))
@@ -709,7 +709,7 @@ function ResourcesTab({
                     <span className="perm-pills">
                       <Pill>{levelsText(e)}</Pill>
                       <Pill flag={e.chain_browser_only}>
-                        {e.chain_browser_only ? 'Org chart (browser only)' : e.source}
+                        {e.chain_browser_only ? 'Org chart (direct access)' : e.source}
                       </Pill>
                     </span>
                   </div>

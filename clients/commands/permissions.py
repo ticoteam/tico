@@ -2,7 +2,7 @@
 
 Reads are offered to every caller; the server enforces S13 anti-leak scoping (self, org-chart subordinates,
 or Owner/Admin; 404 for unseen Private bots or out-of-scope actors and resources) and marks chain-only
-reads as `Org chart (browser only)`.
+reads as `Org chart (direct access)`.
 """
 
 from urllib.parse import quote
@@ -13,7 +13,7 @@ from clients.commands._schemas import _s
 
 RESOURCE_KINDS = ("bot", "task", "thread", "page", "credential", "repo", "tool", "group", "meeting")
 ACTIONS = ("see", "read", "write", "manage")
-CHAIN_LABEL = "Org chart (browser only)"
+CHAIN_LABEL = "Org chart (direct access)"
 
 ACTOR = _s("Actor id (`me`, `human:<id>`, `bot:<slug>`, or bare id)")
 KIND = _s("Resource kind", enum=list(RESOURCE_KINDS))
@@ -61,7 +61,7 @@ def permissions_resource(api, args):
 @tool(
     "tico_permissions_check",
     "Explain whether an actor can perform an action (`see`, `read`, `write`, `manage`) on a resource, naming the "
-    "source and whether access is `Org chart (browser only)`.",
+    "source and whether access is `Org chart (direct access)`.",
     {"actor": ACTOR, "kind": KIND, "id": RESOURCE_ID, "action": ACTION},
     required=("actor", "kind", "id"),
     pack='core',

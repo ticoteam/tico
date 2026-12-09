@@ -7,8 +7,8 @@ Done when: the command has run with the requester's rights, or it came back as `
 ## Who the rights belong to
 Every tool uses the requester's rights by default. A human request uses that human's full rights for as long as its task is
 open (up to 30 days after they last spoke on it; a task you reopen lends nothing). Their own comment on that task is them asking.
-A bot's message or task uses only that bot's rights. Work with no requester uses your own rights. Only your daily update and the
-owner's routines let you manage every bot but the built-in ones: Tools, repositories, contact and Instructions, never who a bot
+A bot's message or task uses only that bot's rights. Work with no requester uses your own rights. Your daily update, Health wakes and timed
+routines authored by Tico, the owner or an Admin let you manage every bot but the built-in ones: Tools, repositories, contact and Instructions, never who a bot
 reports to, its repository link or its status. Never cite another human's request to widen a bot's access.
 
 ## A bot hands you a person's request

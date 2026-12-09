@@ -1422,21 +1422,11 @@ def test_outcome_grants_require_owner_sign_in_and_delegation_does_not_lend_owner
     # Mint a real personal token, so authentication sets via_token rather than a test identity shortcut.
     personal = post(api, "me/tokens", {"label": "synthetic owner script"})["token"]
     assert api.get("/api/v2/me", headers=headers(personal)).json()["role"] == "owner"
-    assert (
-        api.put("/api/v2/outcome-stats/readers/ops", json={"read": True}, headers=headers(personal)).status_code == 403
-    )
-    assert api.get("/api/v2/outcome-stats/readers", headers=headers(personal)).status_code == 403
+    grant = "/api/v2/outcome-stats/readers/ops"
+    assert api.put(grant, json={"read": True}, headers=headers(personal)).json() == {"readers": ["ops"]}
+    assert api.get("/api/v2/outcome-stats/readers", headers=headers(personal)).json() == {"readers": ["ops"]}
+    assert api.put(grant, json={"read": False}, headers=headers(personal)).json() == {"readers": []}
     assert api.get("/api/v2/outcome-stats/readers", headers=headers()).json() == {"readers": []}
-    with api.app.state.store.transaction() as c:
-        assert not c.execute("SELECT 1 FROM registry_metadata WHERE key='outcome-stats-readers'").fetchone()
-        assert not c.execute("SELECT 1 FROM events WHERE action='outcome_stats.granted'").fetchone()
-    assert api.put("/api/v2/outcome-stats/readers/ops", json={"read": True}, headers=headers()).json() == {
-        "readers": ["ops"]
-    }
-    assert (
-        api.put("/api/v2/outcome-stats/readers/ops", json={"read": False}, headers=headers(personal)).status_code == 403
-    )
-    assert api.get("/api/v2/outcome-stats/readers", headers=headers()).json() == {"readers": ["ops"]}
     assert query(api, "SELECT count(*) FROM assistant_action_weekly")["rows"] == [[0]]
     _, attempt = assistant_turn(api, "ana-test", "Summarize proposal outcomes for me")
     delegated = attempt["token"]

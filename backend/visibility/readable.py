@@ -614,7 +614,7 @@ def task_chain_readable(c: Any, viewer_or_principal: Any, row: Mapping[str, Any]
     """Whether `viewer_or_principal` reads private task `row` via No-Privacy-Sanctuary chain/Owner/Admin authority.
 
     Enforces:
-    - Guard S4: requires `direct_human=True` live browser session.
+    - Guard S4: requires a direct human credential (`direct_human=True`).
     - Guard S2: Owner & Admins (`direct_human=True`) read untainted Tico-native private tasks (subject to meeting containment).
     - Guard S11 + Blocker 8: departed-owner (`hidden=1`) tasks are Owner/Admin-only — a former manager NEVER reads
       them via an active co-party/requester/assignee.

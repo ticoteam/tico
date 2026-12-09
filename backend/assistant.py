@@ -43,6 +43,7 @@ from .media import PERSON_ATTACHMENT_UPLOAD, upload_contract
 from . import rooms
 from .message_via import is_delegated
 from .store import H, Problem, digest
+from .auth import validate_identity
 from .api_contract import api_v2
 from .api_answers.tasks import TaskMakePage
 from .deps import Deps, Injected
@@ -3294,11 +3295,12 @@ def action_reconcile(request: Request, aid: str, deps: Injected, body: M.Assista
     when the owner explicitly acknowledges after verifying target state."""
     store, settings = deps.store, _settings(request)
     who = _own(request, settings)
-    if who.via_token:
-        raise Problem("forbidden", "Reconcile in " + settings.app_name + " itself, with your own click", 403)
+    if not who.is_person_self():
+        raise Problem("forbidden", "Only the person can reconcile their own proposal", 403)
     resolution = body.resolution if body else "check"
 
     with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+        validate_identity(c, who)
         who = deps.auth.fresh_identity(c, who)
         _expire(c)
         row = _load(c, who, aid)
@@ -3476,8 +3478,8 @@ def _lists_words(c, auth, who, row):
 async def action_confirm(request: Request, aid: str, deps: Injected, body: M.AssistantConfirm | None = None):
     store, auth, settings = deps.store, deps.auth, _settings(request)
     who = _own(request, settings)
-    if who.via_token:
-        raise Problem("forbidden", "Confirm in " + settings.app_name + " itself, with your own click", 403)
+    if not who.is_person_self():
+        raise Problem("forbidden", "Only the person can confirm their own proposal", 403)
     secret = secrets.token_urlsafe(24)
     confirm_hash = digest(secret)
     drop = sorted(set(body.drop)) if body else []
@@ -3485,6 +3487,7 @@ async def action_confirm(request: Request, aid: str, deps: Injected, body: M.Ass
 
     def claim():
         with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+            validate_identity(c, who)
             _expire(c)
             row = _load(c, who, aid)
             if row["status"] == "outcome_unknown":

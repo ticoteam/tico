@@ -519,7 +519,7 @@ def _person_only(request: Request, turn=False):
     citation): a key they gave in chat is saved, never shown back."""
     who = request.state.identity
     own_turn = turn and who.via == "assistant"
-    if who.role not in ("owner", "human") or ((who.via or who.via_token) and not own_turn):
+    if who.role not in ("owner", "human") or (not own_turn and not who.is_person_self()):
         raise Problem("forbidden", "Enter it in Tico yourself, signed in", 403)
     return who
 

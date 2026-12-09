@@ -118,7 +118,8 @@ def _task_event(
         old,
         new,
         note,
-        via=H.VIA.get() or None,
+        # Task wording is a source of instructions for Agent Ops. Stamp token edits as we do token comments.
+        via=H.VIA.get() or ("token" if H.BY_TOKEN.get() and field in ("title", "body") else None),
         data=data,
         event_id=event_id,
     )

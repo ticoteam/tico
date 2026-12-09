@@ -226,7 +226,7 @@ Settings > People links to Permissions > Rules & defaults. Changes are saved thr
 | --- | --- | --- |
 | **Assistant acts without asking** | the Assistant does what the human asks for in their Assistant chat, as them, with their rights as the ceiling; only what it may never do there (credentials, sign-in, owner transfer, support reports, deleting people, the server connection or storage) is a card ([Assistant](assistant.md)) | the Assistant writes only the human's own tasks and changes to tasks that are theirs alone; everything else, including what they asked for in chat, is a card |
 | **Agent Ops changes providers and limits without asking** (`agent_ops_direct`) | Agent Ops changes the AI providers and raises spending limits for the person who asked, with their rights | a provider change, or a limit raised or removed, is a Confirm card in that person's Agent Ops chat; lowering a limit stays direct |
-| **Agent Ops manages every bot** (`agent_ops_manages_bots`) | in its own runs (the daily update, or a routine the owner set for Agent Ops) Agent Ops manages every bot but the built-in ones: their Tools, repositories, contact and Instructions, with write access to each bot's repository in its GitHub token (below) | Agent Ops in its own runs changes only itself |
+| **Agent Ops manages every bot** (`agent_ops_manages_bots`) | in its own runs (daily updates, Health wakes, or routines maintained by Tico, the owner or an Admin) Agent Ops manages every bot but the built-in ones: their Tools, repositories, contact and Instructions, with write access to each bot's repository in its GitHub token (below) | Agent Ops in its own runs changes only itself |
 | **Managers change their direct reports** (`managers_manage_reports`) | a bot changes its direct reports' model, task model, name and description, as itself, unless that manager's own switch is off; Agent Ops creates, archives and restores a report for it, within `report_creates_per_week` and `report_archives_per_week` ([Managers and their reports](#managers-and-their-reports)) | no bot changes a report's model, task model, name or description, or creates, archives or restores it, whatever the bots' own switches say |
 | **Admins store credentials** | Admins are credential administrators | only the owner (and `TICO_CREDENTIAL_ADMINS`) stores credentials |
 | **Members store credentials for their bots** | anyone on the team stores a credential for a bot they own or manage, granted to that bot | only credential administrators store credentials |
@@ -657,14 +657,15 @@ sub-tasks, the file, the letter's recipient or the research by name are on the c
 file or letter only when they could read it as the card was made; a teammate who withdraws the card is answered without them). Each comment's card is its own: the same call
 from another comment, or another task's, gets another card in that thread.
 
-**Agent Ops' own runs manage every bot.** Only a run from Agent Ops' own schedule is its own: the daily update, and a timed routine
-of Agent Ops that the owner (or the product) set and only they changed. Its rights make it a manager of every bot that is not
+**Agent Ops' own runs manage every bot.** These runs come from its daily update, Health, and timed routines Agent Ops owns
+that Tico, the owner or an Admin authored. The owner and Admins can add context directly to those tasks without changing
+the run's rights. Its rights make it a manager of every bot that is not
 built in: it changes their Tools, repositories, contact (`bot_contact`) and Instructions, and its GitHub token writes every
 bot's repository. In a bot's definition it changes only `bot_contact`; who the bot reports to, its repository link, its status
 and its template stay with the people who manage it. It never changes people or owners, never sees a Credential value, never
 turns on sending to outsiders and never archives a bot with its own rights. Every other run Tico starts carries words
 someone else wrote and gets only Agent Ops' plain rights: a service key's or a watcher's task, a stopped job's request, a routine
-Agent Ops set itself, an event routine, a task someone else wrote or commented on. A run a person or a
+Agent Ops set itself, a routine triggered by an external event, or a task with input from an untrusted author. A run a person or a
 bot asked for keeps that requester's rights, so Agent Ops never lends this to another bot. The team rule **Agent Ops manages every
 bot** turns it off. In a run carrying a person's rights, the token writes the repositories of the bots that person manages
 (owner, admin, the bot's owners, above it on the chart); in a run a bot asked for, and for the computer's git helper with no Agent Ops
@@ -885,7 +886,10 @@ so a private bot can still be replied to. To stop unsolicited bot-to-bot contact
 manager and solicited replies through, turn on `replies_only` in Reach settings (`PUT /api/v2/reach/settings/{party}`).
 To let everyone send requests without reading the bot's work, set its access to **Requests only**.
 
-Personal API tokens, the MCP tools and the Assistant act as the human, with the human's access.
+A personal API token acts as the person who issued it, including access to untainted private work through the org chart.
+Agent credentials issued through MCP OAuth or setup handoff, delegated bot turns, scoped devices, app views,
+service keys and Support are excluded from that org-chart access. Self-service routes such as the Tico feed and
+Assistant settings accept a personal API token issued directly by the person.
 
 **Personal tokens** never leave a credential behind: a token is refused (`403`) on making or revoking tokens, creating or
 rotating a bot's agent credential, approving a pairing and making a SCIM token. A service key made with a token stops

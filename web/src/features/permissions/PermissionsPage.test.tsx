@@ -27,7 +27,7 @@ const SUBJECT_ME = {
   caller_direct_human: true,
   manages: [{ actor: 'human:cara', kind: 'person', id: 'cara', name: 'Cara', role: 'member', group: 'legal', reports_to: 'human:ana' }],
   groups: [{ id: 'legal', name: 'Legal', member: false, see: true, read: true, write: false, manage: true }],
-  bots: [{ bot: 'scout', name: 'Scout', mode: 'private', see: true, read: true, write: true, manage: true, source: 'Org chart (browser only)', chain_browser_only: true }],
+  bots: [{ bot: 'scout', name: 'Scout', mode: 'private', see: true, read: true, write: true, manage: true, source: 'Org chart (direct access)', chain_browser_only: true }],
   credentials: [{ id: 'cred-1', name: 'Stripe Key', kind: 'api_key', tool_id: 'stripe', level: 'read', source: 'Direct grant' }],
   tools: [{ id: 'stripe', name: 'Stripe', kind: 'api', level: 'read', source: 'Direct grant', can_manage: true }],
   repos: [{ full_name: 'acme/web', access: 'manage', source: 'Owner/Admin' }],
@@ -44,7 +44,7 @@ const RESOURCE_BOT = {
   audience_mode: 'private',
   deep_link: '/team/scout',
   entries: [
-    { actor: 'human:ana', kind: 'person', name: 'Ana', see: true, read: true, write: true, manage: true, source: 'Org chart (browser only)', chain_browser_only: true },
+    { actor: 'human:ana', kind: 'person', name: 'Ana', see: true, read: true, write: true, manage: true, source: 'Org chart (direct access)', chain_browser_only: true },
   ],
 };
 
@@ -135,8 +135,8 @@ function serve() {
                 id: 'scout',
                 action: 'read',
                 allowed: true,
-                reason: 'human:ana may read bot:scout via Org chart (browser only)',
-                source: 'Org chart (browser only)',
+                reason: 'human:ana may read bot:scout via Org chart (direct access)',
+                source: 'Org chart (direct access)',
                 chain_browser_only: true,
               }
             : path === '/permissions/rules'
@@ -210,13 +210,13 @@ describe('PermissionsPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'My access' }));
     expect(await screen.findByText('Stripe Key')).toBeTruthy();
     expect(await screen.findByText('Groups (1)')).toBeTruthy();
-    expect(await screen.findByText('Org chart (browser only)')).toBeTruthy();
+    expect(await screen.findByText('Org chart (direct access)')).toBeTruthy();
   });
 
   it('inspects a resource on Resources tab and hides stale data on 404/500 errors', async () => {
     show('/permissions?tab=resources&kind=bot&id=scout');
     expect(await screen.findByText('Agent (private)')).toBeTruthy();
-    expect(await screen.findByText('Org chart (browser only)')).toBeTruthy();
+    expect(await screen.findByText('Org chart (direct access)')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Open resource' }).getAttribute('href')).toBe('/team/scout');
 
     // Blocker 11 + Should-fix 9: 500 error renders alert and does not leave stale resource data visible

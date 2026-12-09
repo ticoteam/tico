@@ -145,11 +145,41 @@ class Identity:
     support: str = ""
     # A bot's read-only view of the app (backend/app_view.py): the view's id. `app_view.gate` lets it read only.
     view: str = ""
-    # Guard S4: True ONLY for live signed-in human browser sessions stamped in Auth.authenticate (cookies/proxy session).
-    # NEVER set on bots, personal API tokens (tico_pt_*), service keys, identity_for_actor, run_viewer, webhooks, or Support.
+    # Guard S4: org-chain visibility for interactive browser sessions and unscoped personal API tokens.
+    # Set only at authentication, never on a delegated identity or a reconstructed actor.
     direct_human: bool = False
     # A self-hosted owner bearer, distinct from both the loopback cookie and issued personal API tokens.
     local_bearer: bool = False
+    # An external agent's OAuth or setup handoff uses the same bearer format as a person's API token.
+    agent_token: bool = False
+
+    def is_person_self(self) -> bool:
+        """A person's own credential, with no scope or acting on their behalf."""
+        return (
+            self.role in ("owner", "human")
+            and self.actor.startswith("human:")
+            and not (
+                self.via
+                or self.support
+                or self.view
+                or self.scope
+                or self.task_actor
+                or self.agent
+                or self.agent_token
+                or self.attempt_id
+                or self.runner_id
+            )
+        )
+
+
+def is_agent_token(c: sqlite3.Connection, token_id: str) -> bool:
+    """Check how the credential was issued. An agent's bearer token can have any label."""
+    row = c.execute(
+        "SELECT EXISTS(SELECT 1 FROM oauth_grants WHERE token_id=?) "
+        "OR EXISTS(SELECT 1 FROM setup_handoffs WHERE human_token_id=?)",
+        (token_id, token_id),
+    ).fetchone()
+    return bool(row[0])
 
 
 # Active confirmed Confirm-card Identity for the current HTTP request (set/reset in backend/request_guard.py).
@@ -308,7 +338,7 @@ def validate_identity(c, who):
     ):
         # Again under a write's lock: a device revoked since the request began writes nothing.
         raise Problem("identity", "Invalid credential", 401)
-    if who.via_token and who.token_id and not who.via and who.scope != skill_devices.SCOPE:
+    if who.via_token and who.token_id and who.scope != skill_devices.SCOPE:
         # Again under a write's lock: a personal or OAuth token revoked or expired since the request began writes nothing.
         if not c.execute(
             "SELECT 1 FROM human_tokens WHERE id=? AND revoked_at IS NULL "
@@ -701,8 +731,8 @@ class Auth:
     def identity_from_personal_token(self, c, token):
         """The person behind a personal API token, or None when no live token has this hash.
 
-        A revoked or expired token is refused exactly like an unknown one. The lookup answers
-        with the same identity the browser sign-in builds for that person, marked `via_token`.
+        A revoked or expired token is refused exactly like an unknown one. Tokens issued to
+        external agents carry the person's identity for MCP, with separate provenance.
         """
         row = c.execute(
             "SELECT t.id,t.label,t.last_used_at,t.expires_at,t.revoked_at,h.id AS human,h.email "
@@ -718,11 +748,14 @@ class Auth:
             touch(c, "UPDATE human_tokens SET last_used_at=? WHERE id=?", (now, row["id"]))
         email = str(row["email"] or "").lower()
         role = "owner" if email and email == self.owner_email else "human"
+        agent_token = is_agent_token(c, row["id"])
         return Identity(
             "human:" + row["human"],
             role,
             email=email,
             via_token=True,
+            direct_human=not agent_token,
+            agent_token=agent_token,
             token_label=str(row["label"] or ""),
             token_id=row["id"],
         )
@@ -911,9 +944,8 @@ class Auth:
         if token.startswith("tico_st_") and getattr(self.proxy, "sessions", False):
             # Guard S4 session policy: `tico_st_` is an interactive OIDC browser session token backed by the
             # `oidc_sessions` cookie table (backend/oidc.py), used by the frontend SPA when cross-origin fetch
-            # cannot attach SameSite cookies. It is intentionally treated identically to a live browser session
-            # (`direct_human=True`), strictly distinct from personal CLI/API tokens (`tico_pt_*`, `direct_human=False`)
-            # and local owner bearer tokens (`direct_human=False`).
+            # cannot attach SameSite cookies. It retains interactive browser session rights, unlike personal API
+            # tokens (`via_token=True`) and local owner bearer tokens (`local_bearer=True`).
             headers = {"cookie": self.proxy.cookie + "=" + token[len("tico_st_") :]}
             token = ""
         with self.store.read() as c:
@@ -1023,10 +1055,8 @@ class Auth:
             if who.role == "guest" and path and not path.startswith(("/api/v2/live-meetings", "/api/v2/meetings")):
                 raise Problem("forbidden", "Guest access is scoped strictly to Meetings", 403)
             if action:
-                # The person's own click on something the Assistant proposed (backend/assistant.py
-                # confirm), and only that: never the Assistant's own identity or a token credential, and
-                # only with the secret made at confirm time, for the exact method and path stored (or a step of a bulk card), within
-                # two minutes of the click.
+                # The person's own confirmation requires its short-lived secret for the exact method and path
+                # stored on the card (or a step of a bulk card).
                 aid, _, secret = action.partition(".")
                 raw_step = headers.get("x-tico-assistant-step", "").strip()
                 step_idx: int | None = None
@@ -1043,9 +1073,7 @@ class Auth:
                 ).fetchone()
                 secret_hash = digest(secret) if secret else ""
                 if (
-                    who.role not in ("owner", "human")
-                    or who.via
-                    or who.via_token
+                    not who.is_person_self()
                     or not secret
                     or not row
                     or not row["confirm_hash"]

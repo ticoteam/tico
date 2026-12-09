@@ -482,7 +482,7 @@ def denial(c: Any, v: Any, row: Any):
             return None
         return None if visibility.thread_chain_readable(c, v.vis(c), root) else _MISSING
     # participants: Guard S4 — never admit bare `role == "owner"` without `direct_human=True`;
-    # untainted chain reads (including Owner/Admin browser sessions) go through `thread_chain_readable`.
+    # untainted chain reads (including direct Owner/Admin credentials) go through `thread_chain_readable`.
     if root.get("personal_tainted"):
         return None if _participates(v.actor, root) else _MISSING
     return None if _participates(v.actor, root) or visibility.thread_chain_readable(c, v.vis(c), root) else _MISSING

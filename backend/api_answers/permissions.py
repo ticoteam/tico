@@ -100,7 +100,7 @@ class PermissionGroupAccess(TypedDict):
 class PermissionsSubjectView(TypedDict):
     subject: PermissionActorSummary
     inspected_via: str
-    """How the caller is permitted to inspect this subject: `self`, `owner_or_admin`, or `Org chart (browser only)`."""
+    """How the caller is permitted to inspect this subject: `self`, `owner_or_admin`, or `Org chart (direct access)`."""
     chain_browser_only: bool
     caller_direct_human: bool
     manages: list[PermissionActorSummary]
