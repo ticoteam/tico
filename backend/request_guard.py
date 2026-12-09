@@ -755,6 +755,9 @@ class _Guard:
         elif who.via_token:
             # A personal token: what it writes in the person's name is not by their hand (H.delegated).
             held.token = H.BY_TOKEN.set(True)
+            if who.agent_token:
+                # An external agent's bearer token names a person without making the agent a direct human.
+                held.via = H.VIA.set("agent")
         if who.attempt_id and who.role != "runner" and not request.url.path.startswith(run_triggers.RUNNER_PATHS):
             # A run's own tool call: what it writes counts toward whether the run acted.
             held.run = H.RUN.set(who.attempt_id)

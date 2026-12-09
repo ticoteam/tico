@@ -1659,8 +1659,8 @@ def unmet(conn: "sqlite3.Connection", task: Row) -> list[Standing]:
     return [s for s in standings(conn, task) if not s.met]
 
 
-def can_push_past(requirement: Row) -> bool:
-    return bool(requirement.get("can_push_past")) and not never_pushed_past(requirement)
+def can_push_past(requirement: Row, *, owner_or_admin: bool = False) -> bool:
+    return owner_or_admin or (bool(requirement.get("can_push_past")) and not never_pushed_past(requirement))
 
 
 def people_only(requirement: Row) -> bool:

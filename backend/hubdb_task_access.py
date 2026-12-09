@@ -25,6 +25,8 @@ __all__ = [
     "general_manager_acts",
     "task_private",
     "task_private_readable",
+    "direct_task_human",
+    "company_task_collaborator",
     "assigned_tasks",
     "stage_read_held",
     "STAGE_READ_FILED",
@@ -100,6 +102,16 @@ def general_manager_acts(conn: Any, actor: Any, row: Any):
         else None
     )
     return (built or {}).get("template") == "general-manager" and H.task_private_readable(conn, actor, row)
+
+
+def direct_task_human(actor: Any) -> bool:
+    H = _H()
+    return bool(H.is_human(actor) and not H.VIA.get())
+
+
+def company_task_collaborator(actor: Any, row: Any) -> bool:
+    """A direct person may collaborate after the caller has checked roster membership and task access."""
+    return row.get("lane") == "company" and direct_task_human(actor)
 
 
 def task_private(conn: Any, row: Any):

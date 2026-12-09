@@ -126,7 +126,7 @@ def test_a_switch_that_is_off_and_a_people_only_ok_refuse_a_push_past(c, general
     row = E.move(c, row["id"], E.NEXT, ANA, "I signed it on paper")
     assert row["stage"]["name"] == "Ship"
     with _refused("task_no_push_past"):
-        E.move(c, row["id"], E.NEXT, ANA, "Ship it anyway")
+        E.move(c, row["id"], E.NEXT, "human:cara", "Ship it anyway")
     assert X.guard_closed(c)
 
 
@@ -767,3 +767,61 @@ def test_moves_record_automatic_met_push_past_and_requests_move_on_reasons(c, ge
         ).fetchone()[0]
     )
     assert all("Acme Payroll" not in reason for reason in bound_move.get("reasons", []))
+
+
+def test_a_delegated_teammate_and_an_unrelated_bot_cannot_edit_or_move_a_company_task(c, general):
+    row = H.task_create(c, ANA, "Book the offsite", "Pick a place.", "bot:builder", private=False, lint=False)
+    via = H.VIA.set("assistant")
+    try:
+        for actor in ("human:cara", "bot:reviewer"):
+            with _refused("identity"):
+                H.task_update(c, actor, row["id"], title="Book the spring offsite", seen_version=row["version"])
+            with _refused("identity"):
+                H.task_update(c, actor, row["id"], labels=["planning"], seen_version=row["version"])
+            with _refused("identity"):
+                H.task_move(c, actor, row["id"], E.NEXT, "The venue is booked.", row["version"])
+    finally:
+        H.VIA.reset(via)
+
+
+@pytest.mark.parametrize("by", [ANA, "human:ben"])
+def test_direct_owner_and_admin_can_push_past_a_fixed_gate_and_leave_an_audit_trace(c, general, by):
+    stages = (
+        {
+            "name": "Merge",
+            "owner": "bot:builder",
+            "requirements": [{"kind": "item", "source": "github", "condition": "pr_merged"}],
+        },
+    )
+    pipeline = X.pipeline(c, "ship", "Ship", stages, manager="bot:manager")
+    row = X.new_task(c, ANA, "Ship the importer", "ship")
+    task_id, version = row["id"], row["version"]
+    requirement_id = pipeline["requirements"]["Merge"][0]
+    assert R.never_pushed_past(R.get(c, requirement_id))
+
+    reason = "The change shipped in a different pull request."
+    for actor in ("bot:builder", "human:cara"):
+        with _refused("task_no_push_past"):
+            E.move(c, task_id, E.NEXT, actor, reason, version)
+    via = H.VIA.set("assistant")
+    try:
+        with _refused("task_no_push_past"):
+            E.move(c, task_id, E.NEXT, by, reason, version)
+    finally:
+        H.VIA.reset(via)
+    with _refused("task_not_met"):
+        E.move(c, task_id, E.NEXT, by, seen_version=version)
+    assert c.execute("SELECT COUNT(*) FROM answers WHERE visit_id=?", (row["visit"]["id"],)).fetchone()[0] == 0
+
+    assert E.move(c, task_id, E.NEXT, by, reason, version)["status"] == "done"
+    pushed = H._one(c, "SELECT * FROM answers WHERE visit_id=?", (row["visit"]["id"],))
+    assert (pushed["by_id"], pushed["requirement_id"], pushed["answer"], pushed["notes"]) == (
+        by,
+        requirement_id,
+        "pushed_past",
+        reason,
+    )
+    move = H.task_history(c, task_id, provenance=True)[-1]
+    assert move["field"] == "move"
+    assert move["actor"] == by and move["note"] == reason
+    assert json.loads(move["data"])["pushed_past"] == [{"id": requirement_id, "name": "PR merged"}]

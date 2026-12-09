@@ -166,7 +166,7 @@ def refusal_extra(conn: "sqlite3.Connection", viewer: str, again: Row) -> Row | 
         missing = R.unmet(conn, row)
         if target and target["pipeline_id"] == row["pipeline_id"]:
             missing += _skipped(conn, row, target)
-    if "push" in names and not _may_push(viewer, missing):
+    if "push" in names and not _may_push(conn, viewer, missing):
         names.remove("push")  # as `_may_push_past` offers it, from what is missing now
     if _runs_commands(viewer):
         out["next"] = _then(row, *names) if names else []
@@ -175,11 +175,21 @@ def refusal_extra(conn: "sqlite3.Connection", viewer: str, again: Row) -> Row | 
     return out
 
 
-def _may_push(by: str, missing: Sequence[R.Standing]) -> bool:
+def _push_restrictions(
+    conn: "sqlite3.Connection", by: str, missing: Sequence[R.Standing]
+) -> tuple[R.Standing | None, R.Standing | None]:
+    """The first fixed gate and the first people-only gate the caller cannot push past."""
+    H = _h()
+    direct = bool(H.direct_task_human(by))
+    owner_or_admin = direct and bool(H.can_move(conn, by))
+    fixed = next((s for s in missing if not R.can_push_past(s.requirement, owner_or_admin=owner_or_admin)), None)
+    person = next((s for s in missing if R.people_only(s.requirement)), None) if not is_human(by) else None
+    return fixed, person
+
+
+def _may_push(conn: "sqlite3.Connection", by: str, missing: Sequence[R.Standing]) -> bool:
     """Whether `by` may push a forward move past everything `missing`, with a reason (`_may_push_past`)."""
-    return bool(missing) and all(
-        R.can_push_past(s.requirement) and (is_human(by) or not R.people_only(s.requirement)) for s in missing
-    )
+    return bool(missing) and _push_restrictions(conn, by, missing) == (None, None)
 
 
 def _part(row: Row, key: str) -> Row:
@@ -1201,7 +1211,7 @@ def short_of_queue(work: Sequence[Row], stage: Row | None) -> Row | None:
     return main[at - 1] if at > 0 else stage
 
 
-def _target(conn: "sqlite3.Connection", by: str, row: Row, to: str) -> tuple[Row, str] | tuple[None, None]:
+def move_target(conn: "sqlite3.Connection", by: str, row: Row, to: str) -> tuple[Row, str] | tuple[None, None]:
     """The stage `to` names for this task, and the kind of move it is: forward, side, back, done, closed or reopen. None
     when the task is already there."""
     order = stages(conn, row["pipeline_id"])
@@ -1290,11 +1300,9 @@ def _lines(missing: Sequence[R.Standing], said: Sequence[str]) -> list[str]:
 def _may_push_past(
     conn: "sqlite3.Connection", by: str, row: Row, why: str | None, missing: list[R.Standing], to: str | None = None
 ) -> None:
-    """Hold a forward move to what is missing. With a reason, anyone pushes past, except a requirement whose switch is
-    off, or a people-only OK when anyone but a person tries. Refuses, or returns. Writes nothing. The words are said
-    to `by`, and kept on record naming no private sub-task. Without a reason, `push` is offered only when every
-    missing requirement may be pushed past by `by`: one whose switch is off anywhere in the list refuses as
-    `task_no_push_past`, so a "Move anyway" is never offered only to fail."""
+    """Hold a forward move to what is missing. A direct Owner or Admin can push past any gate with a reason.
+    The same restrictions decide which other callers are offered a push. Refusals name no private sub-task on record.
+    """
     from . import task_calls
 
     said = _said(conn, None if by == SYSTEM else by, row, missing)
@@ -1303,7 +1311,7 @@ def _may_push_past(
     version = row.get("version")
     if not missing:
         return
-    fixed = next((s for s in missing if not R.can_push_past(s.requirement)), None)
+    fixed, person = _push_restrictions(conn, by, missing)
     if fixed is not None:
         _refuse(
             conn,
@@ -1318,7 +1326,6 @@ def _may_push_past(
             kept=(f"{fixed.name} can't be pushed past. Move back or close.", kept_lines),
             to=to,
         )
-    person = next((s for s in missing if R.people_only(s.requirement)), None) if not is_human(by) else None
     if not (why or "").strip():
         first = missing[0]
         _refuse(
@@ -1526,7 +1533,7 @@ def move(
             task_id,
         )
     check_version(conn, by, row, seen_version, cascade)
-    target, kind = _target(conn, by, row, to)
+    target, kind = move_target(conn, by, row, to)
     if not target or kind is None:
         return row
     if kind == "done" and is_bot(by) and (reason_is_probe or is_probe_text(why)):

@@ -44,7 +44,9 @@ architecture) and C (the screens).
 
 ### Settled
 
-- Anyone, bots included, may push past unmet requirements with a reason.
+- Direct teammates can edit fields, change plain labels, and move readable company tasks between stages.
+- A push past needs a reason and is recorded with its actor and unmet requirements. A direct Owner or Admin can push
+  past any stage requirement.
 - Validate loops have no limit.
 - One feature owner takes a Product task from a chat to production, in one task and one session; there are no
   Builders (Nov 14). Engineering work no feature owns goes, through the Engineering Manager, to the owner of its area.
@@ -106,8 +108,8 @@ Close calls that change behavior, C1 to C31. They are part of sign-off A. Text i
   no end date shows as "Snoozed", the manager bot is told once, and it is listed on the manager's rail. A bot's snooze
   past its pipeline's limits is refused (Snooze). *Draft 4 refused a bot's snooze with no end date.*
 - **C2.** A snoozed task gives up its slot in a stage that has a limit, and so does one that waits only on a person's OK ("Limits").
-- **C3.** Push past is off by default for **PR merged** and **In a release** only. It is on for everything else, Checks
-  pass included. A task that can't be pushed past can still be moved back or closed.
+- **C3.** **PR merged** and **In a release** require a direct Owner or Admin to push past. The stage's push-past
+  setting controls whether other requirements can be pushed past by other task movers.
 - **C4.** What counts as progress, and resets the 3 tries: a move, a requirement changing state, a new commit, a new
   page version, an ask, a snooze, a sub-task filed. A comment alone does not count, so a bot can't loop on "working on
   it".
@@ -262,7 +264,7 @@ That gives three kinds of stage, and no others:
 
 Two switches sit on a requirement:
 
-- **Can be pushed past.** On, except for PR merged and In a release (C3).
+- **Can be pushed past.** On, except for PR merged and In a release (C3). A direct Owner or Admin can move past a requirement with this switch off.
 - **Who OKs**, on kinds 2 and 3: "People only" or "People, with exceptions". With exceptions is the default: a bot may
   push past with a reason, and the task shows it. People only: no bot OKs it or pushes past it, and only a person
   changes or removes it in the settings. A people-only page that names nobody waits on a person after Jev passes it.
@@ -986,8 +988,8 @@ Stages: On deck → Build → Review → Fixes → QA → Release → Done · Cl
 - **QA** (`engineering-qa`). Owner: Builder. To leave: Checks pass, and the QA report, which the decision model checks
   against the linked PRs' newest commits. No person signs it.
 - **Release** (`engineering-release`). Owner: Release Owner. On enter: queue the PRs. To leave: PR merged and In a
-  release; neither can be pushed past. Merge is folded in here: what the pair's Merge says of a PR GitHub takes out of
-  the queue holds here, sending the task back to QA. Expected time: 1 day.
+  release. Both require a direct Owner or Admin to push past. Merge is folded in here: what the pair's Merge says of
+  a PR GitHub takes out of the queue holds here, sending the task back to QA. Expected time: 1 day.
 
 With no Builder or Reviewer bots yet, Engineering's stages fall to its manager, then the General Manager, until the
 role's bot appears.
@@ -1102,8 +1104,8 @@ Preset stages: On deck → Build → Review → Fixes → QA → Merge → Relea
   its OK keeps the person's; its send back goes to the Builder, and the person is asked again once the next commits
   were read. Until Tico has read what the new commits change, the page waits on GitHub. A new version of the same page
   published at the commits the person OK'd keeps the OK: nobody is asked again (Nov 13); another page is asked again.
-- **Merge.** Owner: Release Owner. On enter: queue the PRs. To leave: PR merged. Can't be pushed past. Expected
-  time: 2 hours. If GitHub takes a PR out of the queue, the owner queues it again as it is, pushes its own fix to the
+- **Merge.** Owner: Release Owner. On enter: queue the PRs. To leave: PR merged (only a direct Owner or Admin can push
+  past). Expected time: 2 hours. If GitHub takes a PR out of the queue, the owner queues it again as it is, pushes its own fix to the
   PR's branch (a rebase, a conflict, a flaky or broken test, a small code fix) and queues it again, or sends it back
   when the fault needs the Builder. A bot queues a new commit only when it changes the same lines as the one the task
   came into Merge with; otherwise it sends the task back to QA, where the last reviewer reads it and the person's OK
@@ -1114,8 +1116,8 @@ Preset stages: On deck → Build → Review → Fixes → QA → Merge → Relea
   minutes past the merge it waited for.* A task that goes after another one ("after #40": `tico task after 42 40`,
   or `--after` when filing) is not queued while #40 is open and has not merged; see "GitHub", Merge. *Added Nov 12:
   in conflict-storm drill B the order "B6, then B7" lived on a side task, and B7 merged first.*
-- **Release.** Owner: Release Owner. To leave: In a release. Can't be pushed past. Expected time: 1 day. The Release
-  Owner cuts the release with `tico task release` (see "GitHub", Release).
+- **Release.** Owner: Release Owner. To leave: In a release (only a direct Owner or Admin can push past). Expected time: 1 day.
+  The Release Owner cuts the release with `tico task release` (see "GitHub", Release).
 
 A review finding on a task's own PR (a bug, a security flaw, a risky path) goes back through the review: blocking on the
 Review page, or a send back in QA, so the task goes to Fixes and the Builder fixes it. It never becomes a task for
@@ -1443,7 +1445,7 @@ def move(task, to, by, why=None, seen_version=None):
     else:
         for r in unmet(t):                           # the stage's, ones added to this task, any stage skipped
             if not why:              refuse("not met: " + r)
-            if not r.can_push_past:  refuse(r + " can't be pushed past. Move back or close.")
+            if not r.can_push_past and not by.direct_owner_or_admin:  refuse(r + " can't be pushed past. Move back or close.")
             if r.people_only and by.is_bot:  refuse(r + " needs a person")
             record_pushed_past(t, r, by, why)
         if to.kind == work and not has_room(to):  refuse("no room in " + to)
@@ -2405,7 +2407,7 @@ Numbered in order so they can be cited (scenario 1 to 49).
     marked with what changed.
 15. A bot pushes a task past Review with a reason: it moves, shows Pushed past, and the manager is told once.
 16. A bot tries to push past a people-only OK: refused.
-17. Anyone tries to push past PR merged: refused, offered Move back and Close.
+17. A direct Owner or Admin pushes past PR merged with a reason: the move records who did it and the requirement. Other callers are refused.
 18. A task is dragged two stages ahead: every skipped requirement is recorded as pushed past, with one reason.
 19. A new org gets the presets: every work stage has an owner and at least one requirement. On deck has none. Tasks leave
     Ideas by hand, except a person's request in Product.

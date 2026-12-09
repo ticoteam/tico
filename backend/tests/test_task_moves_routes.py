@@ -900,7 +900,7 @@ def test_a_move_offers_push_only_when_every_unmet_requirement_may_be_pushed_past
     row = X.new_task(c, ANA, "Sign the lease", "legal")
     (ok, owner_done) = R.unmet(c, row)
     assert R.can_push_past(ok.requirement) and not R.can_push_past(owner_done.requirement), "pushable comes first"
-    for by in (ANA, "bot:builder"):
+    for by in ("human:cara", "bot:builder"):
         with _refused("task_no_push_past") as refused:
             E.move(c, row["id"], E.NEXT, by, seen_version=row["version"])
         offered = " ".join(refused.value.extra.get("next") or ())
@@ -1159,3 +1159,50 @@ def test_a_database_from_before_pipelines_with_tasks_in_every_status_is_refused_
     assert [dict(row) for row in c.execute("SELECT * FROM tasks ORDER BY id")] == before
     assert c.execute("SELECT name, sql FROM sqlite_master ORDER BY name").fetchall() == schema
     c.close()
+
+
+def test_direct_teammate_edits_labels_and_moves_a_readable_company_task(api):
+    made = post(
+        api,
+        "tasks",
+        {"title": "Plan the team offsite", "body": "Pick a date and a place.", "owner": "ops", "private": False},
+    )
+    task_id = made["id"]
+    path = f"tasks/{task_id}"
+    with api.app.state.store.transaction() as c:
+        H.tag_create(c, X.ANA, "risk:schedule", owner=X.ANA, kind="risk")
+    protected = ["goal:on", "risk:schedule"]
+    post(api, path, {"labels": protected})
+    edited = post(
+        api, path, {"title": "Plan the spring offsite", "labels": [*protected, "planning"]}, token="cara-test"
+    )
+    assert edited["title"] == "Plan the spring offsite"
+    assert edited["labels"] == [*protected, "planning"]
+
+    for labels in (["goal:on", "planning"], ["risk:schedule", "planning"], [*protected, "risk:unregistered"]):
+        error = refused(api, path, {"labels": labels}, token="cara-test", status=403)
+        assert error["error"]["code"] == "label"
+    assert show(api, task_id)["labels"] == edited["labels"]
+
+    blocker = refused(api, path + "/move", {"to": "next"}, token="cara-test")
+    assert blocker["error"] == "task_not_met"
+    moved = post(api, path + "/move", {"to": "next", "why": "The venue is booked."}, token="cara-test")
+    assert moved["status"] == "done"
+
+    hidden = post(
+        api, "tasks", {"title": "Plan the surprise", "body": "Book the room.", "owner": "ops", "private": True}
+    )
+    refused(api, f"tasks/{hidden['id']}", {"labels": ["planning"]}, token="cara-test", status=404)
+
+
+def test_an_external_agent_token_does_not_get_direct_teammate_rights(api):
+    api.app.state.auth.settings.test_identities["cara-agent"] = Identity(
+        "human:cara", "human", email="cara@acme.example", via_token=True, agent_token=True
+    )
+    made = post(
+        api, "tasks", {"title": "Plan the team offsite", "body": "Pick a date.", "owner": "ops", "private": False}
+    )
+    path = f"tasks/{made['id']}"
+    for route, fields in ((path, {"labels": ["planning"]}), (path + "/move", {"to": "next", "why": "Booked."})):
+        error = refused(api, route, fields, token="cara-agent", status=403)
+        assert error["error"]["code"] == "identity"

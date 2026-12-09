@@ -2309,8 +2309,8 @@ def task_update(
     a task that ended reopens it, and `owner=` is `task_reassign`, each with `note` as its reason, after the field
     edits. Any other status is an error.
 
-    `lane` and `labels` are a mover's to change (`mover` says whether this actor is one; the engine itself always
-    is). `rank` is the position in the owner's queue. `goal_id` names the goal the task serves; "" takes it off.
+    `lane` is a mover's to change. Direct teammates may change plain labels on a company task they can read
+    (`_label_writer`). `rank` is the position in the owner's queue. `goal_id` names the goal the task serves; "" takes it off.
     `number` gives a task that has none its number; it never changes. `title` renames it, checked as a new task's
     title would be (`_retitle`). `roles` replaces the people in the roles it names ({role: [actors]}; task_roles).
     `human_role` is the person the old `human` field names for the `human` role (`human_roles`); "" takes it off. A
@@ -2437,7 +2437,9 @@ def task_update(
     if not mine and labels_only and H.is_bot(actor):
         changed = set(H._labels(labels)) ^ set(H.task_labels(row))
         mine = bool(changed) and changed <= H._granted_labels(conn, actor, row, changed)
-    if not mine and not mover and actor != H.TICO_ACTOR:
+    collaborator = H.company_task_collaborator(actor, row)
+    can_edit = collaborator and not roles and human_role is None
+    if not mine and not mover and not can_edit and actor != H.TICO_ACTOR:
         H.refuse(
             conn,
             actor,
@@ -2471,10 +2473,11 @@ def task_update(
     wanted = [k for k, v in (("lane", lane), ("number", number)) if v is not None]
     if (
         not H.is_bot(actor)
+        and not collaborator
         and labels is not None
         and not any(H.is_bot(row[k]) and H.task_represents(conn, actor, row[k]) for k in ("owner_id", "requester_id"))
     ):
-        wanted.insert(1, "labels")  # a person who is not a mover changes no label, as before
+        wanted.insert(1, "labels")
     if wanted and not mover:
         H.refuse(
             conn,

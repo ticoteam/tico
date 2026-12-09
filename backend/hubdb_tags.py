@@ -285,18 +285,17 @@ def _set_task_tags(conn: Any, actor: Any, task_id: Any, labels: Any, note: Any =
 
 
 def _label_writer(conn: Any, actor: Any, row: Any, labels: Any):
-    """A bot that is not a mover changing labels on `row` (task_update): it may change a classification label
-    on a task it manages, one it owns or asked for or whose pipeline it manages or owns, and nothing
-    else. A label Tico acts on (WORKFLOW_LABELS) stays a mover's. Refused as rule `label`, which counts once per task
-    an hour (_escalate)."""
+    """Decide which labels a non-mover may change. Direct company task collaborators can change plain labels.
+    Other task writers keep their existing participant, pipeline and per-tag grants."""
     H = _H()
     keys = H._labels(labels)
     changed = sorted(set(keys) ^ set(H.task_labels(row)))
+    collaborator = H.company_task_collaborator(actor, row)
     granted = H._granted_labels(conn, actor, row, changed)
     changed = [k for k in changed if k not in granted]
     if not changed:
         return
-    if not H.task_participant(conn, actor, row) and not H.task_pipeline_head(conn, actor, row):
+    if not collaborator and not H.task_participant(conn, actor, row) and not H.task_pipeline_head(conn, actor, row):
         H.refuse(
             conn,
             actor,
@@ -305,6 +304,10 @@ def _label_writer(conn: Any, actor: Any, row: Any, labels: Any):
             f"whose pipeline it manages or owns; labels on {row['id']} are changed by the Owner or an Admin",
             task=row["id"],
         )
+    if collaborator:
+        for key in changed:
+            if key.startswith("risk:") or (H.tag_by_key(conn, key) or {}).get("kind") == "risk":
+                H.refuse(conn, actor, "label", "Only the Owner or an Admin changes risk labels", task=row["id"])
     flow = [k for k in changed if k in H.WORKFLOW_LABELS]
     if flow:
         rest = [k for k in changed if k not in flow]
