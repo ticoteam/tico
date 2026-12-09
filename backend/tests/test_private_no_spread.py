@@ -261,8 +261,12 @@ def test_a_refusal_filing_a_task_private_by_its_default_keeps_none_of_its_words(
 
     assert _template(api, "general-counsel")
     as_bot(api, "ops", "ops-test")
-    # A person's task whose ask names a file path is refused while it is filed.
-    filed = {"owner": "ana", "title": "Read the ZEPHYRCO NDA", "body": "Sign /Users/ops/nda.pdf today?"}
+    # An internal storage link in the opening ask is refused while the task is filed.
+    filed = {
+        "owner": "ana",
+        "title": "Read the ZEPHYRCO NDA",
+        "body": "Sign the draft at s3://acme-bucket/nda.pdf today?",
+    }
     post(api, "tasks", filed, "ops-test", expected=422)
     with api.app.state.store.read() as c:
         kept = [str(x[0]) for x in c.execute("SELECT detail FROM refusals").fetchall()]

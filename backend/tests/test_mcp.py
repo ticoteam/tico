@@ -209,12 +209,10 @@ def test_tools_write_through_the_same_rules_as_http(api):
     err, out = call(api, "tico_message_send", {"to": "ops", "text": "Talking to myself"}, token=token)
     assert err and out["error"] == "self"
 
-    # A person's task opens with an ask a person can read: one with a file path in it is refused in plain code.
-    shorthand = "Approve the fix in reports/q3-close.md? If yes, I'll ship it."
-    err, out = call(api, "tico_task_create", {"owner": "ana", "title": "The thing", "message": shorthand}, token=token)
-    assert err and "file path" in json.dumps(out) and "reports/q3-close.md" in json.dumps(out)
-    # Its length or wording is never refused or warned about here: the org rule check judges that once.
-    wordy = "Approve the thing? If yes, I'll ship it.\n\n" + " ".join(["word"] * 150)
+    leak = "Approve the draft at s3://acme-bucket/draft?"
+    err, out = call(api, "tico_task_create", {"owner": "ana", "title": "The thing", "message": leak}, token=token)
+    assert err and "s3:// link" in json.dumps(out) and "acme-bucket" not in json.dumps(out)
+    wordy = "Approve the fix in reports/q3-close.md? If yes, I'll ship it.\n\n" + " ".join(["word"] * 150)
     err, out = call(
         api, "tico_task_create", {"owner": "ana", "title": "The thing", "message": wordy, "dry_run": True}, token=token
     )

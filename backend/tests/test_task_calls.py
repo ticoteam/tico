@@ -183,19 +183,15 @@ def test_a_bots_open_ask_counts_as_waiting_on_a_person_until_it_is_answered(c):
     assert H.status_counts(c, BUILDER) == before
 
 
-def test_a_bots_ask_to_a_person_is_plain_words(c):
+def test_a_bots_ask_allows_references_and_refuses_internal_storage_links(c):
     row = _new(c)
-    with _refused("lint"):
-        H.task_ask(
-            c,
-            BUILDER,
-            row["id"],
-            ANA,
-            "Waiting on the owner re db14c907 / reports/2026-10-14-trial.md",
-            seen_version=_version(c, row["id"]),
-        )
-    assert H.task_view(c, row["id"], ANA)["to_leave"][0]["kind"] == "owner_done"
-    assert len(H.task_view(c, row["id"], ANA)["to_leave"]) == 1
+    with _refused("lint") as refusal:
+        _ok(c, row["id"], line="Approve the draft at s3://acme-bucket/draft?")
+    assert "s3://" in str(refusal.value) and "acme-bucket" not in str(refusal.value)
+    assert [r["kind"] for r in H.task_view(c, row["id"], ANA)["to_leave"]] == ["owner_done"]
+
+    asked = _ok(c, row["id"], line="Approve reports/2026-10-14-trial.md at commit db14c907?")
+    assert H.task_view(c, row["id"], ANA)["turn"]["requirement_id"] == asked["requirement_id"]
 
 
 # ----------------------------------------------------------------------------- close and reopen
