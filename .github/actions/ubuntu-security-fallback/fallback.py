@@ -14,6 +14,9 @@ indexes through from security.ubuntu.com and answers 404 for every package.
 """
 
 import argparse
+import json
+import shutil
+import tempfile
 import re
 import subprocess
 import sys
@@ -29,6 +32,15 @@ FALLBACK = 'https://archive.ubuntu.com/ubuntu/'
 KEYRING = '/usr/share/keyrings/ubuntu-archive-keyring.gpg'
 SOURCE = 'tico-noble-security.sources'
 MIRRORS = 'tico-noble-security.mirrors'
+# Options that would loosen what APT checks, with the only value kept: a stanza that sets one otherwise is refused.
+WEAKENING = {
+    'trusted': 'no',
+    'allow-insecure': 'no',
+    'allow-weak': 'no',
+    'allow-downgrade-to-insecure': 'no',
+    'check-valid-until': 'yes',
+    'check-date': 'yes',
+}
 # Each attempt of each file; the step itself is bounded by the workflow's timeout-minutes.
 APT_OPTIONS = ['-o', 'Acquire::Retries=1', '-o', 'Acquire::http::Timeout=30', '-o', 'Acquire::https::Timeout=30']
 
@@ -76,13 +88,13 @@ def split(text):
         if SUITE not in suites or values.get('enabled', 'yes').lower() == 'no':
             kept.append(fields)
             continue
-        found.append(values)
+        found.append((fields, values))
         rest = [suite for suite in suites if suite != SUITE]
         if rest:
             kept.append([(field, ' '.join(rest) if field.lower() == 'suites' else value) for field, value in fields])
     if len(found) != 1:
         raise Unrecognized(f'{len(found)} enabled stanzas carry {SUITE}; expected one')
-    (values,) = found
+    ((fields, values),) = found
     if values.get('types', '').split() != ['deb']:
         raise Unrecognized(f"{SUITE}'s stanza has Types {values.get('types')!r}, not deb")
     uris = values.get('uris', '').split()
@@ -92,20 +104,29 @@ def split(text):
         raise Unrecognized(f"{SUITE}'s stanza is signed by {values.get('signed-by')!r}, not {KEYRING}")
     if not values.get('components', '').split():
         raise Unrecognized(f"{SUITE}'s stanza names no components")
-    return render(kept), values
+    weakened = sorted(
+        field for field in values if field in WEAKENING and values[field].strip().lower() != WEAKENING[field]
+    )
+    if weakened:
+        raise Unrecognized(f"{SUITE}'s stanza relaxes APT's checks ({', '.join(weakened)})")
+    return render(kept), fields
 
 
-def scoped(values, mirrors, architecture):
-    """The noble-security stanza on the mirror list: same suite, components and keyring, this architecture only."""
-    fields = [
-        ('Types', 'deb'),
-        ('URIs', f'mirror+file:{mirrors}'),
-        ('Suites', SUITE),
-        ('Components', ' '.join(values['components'].split())),
-        ('Architectures', architecture),
-        ('Signed-By', KEYRING),
-    ]
-    return render([fields])
+def values_of(fields):
+    return {field.lower(): value for field, value in fields}
+
+
+def scoped(fields, mirrors):
+    """The noble-security stanza on the mirror list: every field of the runner's own stanza, in its order (components,
+    architectures, keyring, expiry and any other policy), with only its URI and its suite list changed."""
+    out = []
+    for field, value in fields:
+        if field.lower() == 'uris':
+            value = f'mirror+file:{mirrors}'
+        elif field.lower() == 'suites':
+            value = SUITE
+        out.append((field, value))
+    return render([out])
 
 
 def mirror_list(primary):
@@ -113,7 +134,7 @@ def mirror_list(primary):
     return f'{primary}\tpriority:1\n{FALLBACK}\tpriority:2\n'
 
 
-def configure(etc, primary_override=None, architecture='amd64', refresh=True):
+def configure(etc, primary_override=None, refresh=True):
     """Rewrite etc/apt for the fallback and refresh noble-security strictly; returns the endpoints, primary first."""
     apt = Path(etc) / 'apt'
     legacy = apt / 'sources.list'
@@ -122,13 +143,13 @@ def configure(etc, primary_override=None, architecture='amd64', refresh=True):
     path = apt / 'sources.list.d' / 'ubuntu.sources'
     if not path.exists():
         raise Unrecognized(f'{path} is missing')
-    text, values = split(path.read_text())
-    primary = primary_override or values['uris'].split()[0]
+    text, fields = split(path.read_text())
+    primary = primary_override or values_of(fields)['uris'].split()[0]
     mirrors = apt / MIRRORS
     source = apt / 'sources.list.d' / SOURCE
     # Root-owned and readable by apt's sandbox user; written before ubuntu.sources loses the suite, so a failure
     # in between leaves the suite in both (apt warns of a duplicate) rather than in neither.
-    for target, content in ((mirrors, mirror_list(primary)), (source, scoped(values, mirrors, architecture))):
+    for target, content in ((mirrors, mirror_list(primary)), (source, scoped(fields, mirrors))):
         target.write_text(content)
         target.chmod(0o644)
     path.write_text(text)
@@ -160,6 +181,73 @@ def configure(etc, primary_override=None, architecture='amd64', refresh=True):
             )
             raise SystemExit(1)
     return endpoints
+
+
+def security_candidates(policy):
+    """(package, version) for each package in `apt-cache policy` output whose candidate comes from noble-security."""
+    found = []
+    for block in re.split(r'^(?=\S+:$)', policy, flags=re.M):
+        name = re.match(r'(\S+):$', block, re.M)
+        candidate = re.search(r'^  Candidate: (\S+)$', block, re.M)
+        if not name or not candidate or candidate[1] == '(none)':
+            continue
+        table = block.split('Version table:', 1)[-1]
+        # Each version line ("     V 500" or " *** V 500") is followed by the sources that carry it.
+        for version, sources in re.findall(r'^ (?:\*\*\*|   ) (\S+) -?\d+\n((?:        .*\n?)*)', table, re.M):
+            if version == candidate[1] and re.search(rf'\s{SUITE}/', sources):
+                found.append((name[1], version))
+    return found
+
+
+def prove_canary(manifest, source, primary_log, options=()):
+    """The canary's own proof, before the candidate's install: one browser package from noble-security answers 404 on
+    the injected primary and is downloaded, hash-checked, from archive.ubuntu.com in the same apt-get run."""
+    names = json.loads(Path(manifest).read_text())['packages']
+    if not names or not all(re.fullmatch(r'[a-z0-9][a-z0-9.+-]*', name) for name in names):
+        raise SystemExit(f'::error::Canary: {manifest} lists no usable package names')
+    scope = ['-o', f'Dir::Etc::sourcelist={source}', '-o', 'Dir::Etc::sourceparts=-']
+    policy = subprocess.run(
+        ['apt-cache', *options, *scope, 'policy', *names], capture_output=True, text=True, check=False
+    )
+    candidates = security_candidates(policy.stdout)
+    if not candidates:
+        raise SystemExit(f'::error::Canary: no package of {manifest} has its candidate in {SUITE}; nothing to prove')
+    package, version = candidates[0]
+    folder = tempfile.mkdtemp(prefix='tico-canary-')
+    try:
+        done = subprocess.run(
+            [
+                'apt-get',
+                *APT_OPTIONS,
+                '-o',
+                'APT::Sandbox::User=root',
+                *options,
+                *scope,
+                'download',
+                f'{package}={version}',
+            ],
+            cwd=folder,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        print(done.stdout + done.stderr)
+        lines = done.stdout.splitlines()
+        missed = [l for l in lines if l.startswith('Ign:') and '127.0.0.1' in l and f' {package} ' in l]
+        fetched = [l for l in lines if l.startswith('Get:') and FALLBACK.rstrip('/') in l and f' {package} ' in l]
+        debs = list(Path(folder).glob(f'{package}_*.deb'))
+        log = Path(primary_log).read_text() if Path(primary_log).exists() else ''
+        refused = [l for l in log.splitlines() if '/pool/' in l and f'/{package}_' in l and ' 404 ' in l]
+        if done.returncode or not (missed and fetched and debs and refused):
+            raise SystemExit(
+                f'::error::Canary: {package} {version} was not refused by the primary and then fetched from '
+                f'{FALLBACK} (apt-get exit {done.returncode}, primary 404 logged: {bool(refused)}, '
+                f'archive fetch: {bool(fetched)}, deb: {bool(debs)})'
+            )
+        print(f'::notice::Canary: {package} {version}: primary 404 ({refused[0].strip()}), then {fetched[0].strip()}')
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    return package, version
 
 
 class _Primary(BaseHTTPRequestHandler):
@@ -199,6 +287,8 @@ def main(argv=None):
     conf = sub.add_parser('configure')
     conf.add_argument('--etc', default='/etc')
     conf.add_argument('--primary', help='the canary: a loopback primary in place of security.ubuntu.com')
+    conf.add_argument('--manifest', help="the canary: the candidate's browser package manifest")
+    conf.add_argument('--primary-log', help="the canary: the injected primary's request log")
     fault = sub.add_parser('serve')
     fault.add_argument('--port', type=int, required=True)
     args = parser.parse_args(argv)
@@ -215,8 +305,12 @@ def main(argv=None):
         return 1 if args.primary else 0
     if args.primary and not re.fullmatch(r'http://127\.0\.0\.1:\d+/ubuntu/?', args.primary):
         parser.error('--primary is only the canary loopback')
+    if args.primary and not (args.manifest and args.primary_log):
+        parser.error('the canary needs --manifest and --primary-log for its proof')
     try:
-        configure(args.etc, args.primary, architecture)
+        configure(args.etc, args.primary)
+        if args.primary:
+            prove_canary(args.manifest, Path(args.etc) / 'apt' / 'sources.list.d' / SOURCE, args.primary_log)
     except Unrecognized as error:
         if args.primary:  # the canary must test the fallback, never pass without it
             print(f'::error::The canary could not set up the Ubuntu security fallback: {error}')

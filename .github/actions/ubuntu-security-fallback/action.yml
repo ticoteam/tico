@@ -19,12 +19,28 @@ runs:
       run: |
         primary=()
         if [ "$CANARY" = true ]; then
+          # Release publishing counts only a successful validation dispatched from main (release.yml), so a canary
+          # never runs there: it cannot become the release evidence for its candidate.
+          if [ "$GITHUB_REF" = refs/heads/main ] || [[ $GITHUB_REF == refs/tags/* ]]; then
+            echo "::error::canary-primary-404 is refused on $GITHUB_REF: dispatch the canary from a branch or a scratch repository"
+            exit 1
+          fi
           echo "::notice::Canary: every noble-security package answers 404 from the primary; archive.ubuntu.com must serve it"
           # A copy outside the workspace: the workflow's control checkout is removed after setup.
+          log="$RUNNER_TEMP/canary-primary.log"
           cp "$FALLBACK" "$RUNNER_TEMP/canary-primary.py"
-          nohup python3 "$RUNNER_TEMP/canary-primary.py" serve --port 18404 < /dev/null > "$RUNNER_TEMP/canary-primary.log" 2>&1 &
-          for _ in $(seq 50); do curl -fsS -o /dev/null http://127.0.0.1:18404/ubuntu/dists/noble-security/InRelease && break; sleep 0.2; done
-          primary=(--primary http://127.0.0.1:18404/ubuntu/)
+          nohup python3 "$RUNNER_TEMP/canary-primary.py" serve --port 18404 < /dev/null > "$log" 2>&1 &
+          ready=false
+          for _ in $(seq 50); do
+            if curl -fsS -o /dev/null http://127.0.0.1:18404/ubuntu/dists/noble-security/InRelease; then ready=true; break; fi
+            sleep 0.2
+          done
+          if [ "$ready" != true ]; then
+            cat "$log"
+            echo "::error::Canary: the injected primary did not start on 127.0.0.1:18404"
+            exit 1
+          fi
+          primary=(--primary http://127.0.0.1:18404/ubuntu/ --manifest "$GITHUB_WORKSPACE/scripts/playwright-system-packages.json" --primary-log "$log")
         elif [ "$CANARY" != false ]; then
           echo "::error::canary-primary-404 is true or false, not '$CANARY'"; exit 1
         fi
