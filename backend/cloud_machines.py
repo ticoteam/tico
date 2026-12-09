@@ -117,7 +117,7 @@ import httpx
 from clients import gateway as G
 from clients.gateway import user_agent
 
-from . import cloud_access, compute_pool, outbound_tls, releases, runner_online, start_places
+from . import cloud_access, compute_pool, go_live, outbound_tls, releases, runner_online, start_places
 from .compute_pool import burst_key
 from .computers import mark_revoked
 from .store import H, Problem, digest, encode
@@ -1769,7 +1769,20 @@ def bot_want(c, settings, bot, runner_id, at, always_on=False):
     from .execution import bot_claimable
 
     found = H.bot(c, bot)
-    if not (found and found["state"] == "active"):
+    if not found:
+        return False, None, None, 0
+    if found["state"] != "active":
+        # A planned bot waiting for its repository needs its cloud machine up so readiness can finish going live.
+        pending_row = c.execute("SELECT value FROM registry_metadata WHERE key=?", (go_live.PREFIX + bot,)).fetchone()
+        pending = H._json(pending_row["value"], {}) if pending_row else None
+        if (
+            isinstance(pending, dict)
+            and not pending.get("failed")
+            and not go_live.expired(pending, datetime.fromtimestamp(at, tz=timezone.utc))
+            and (not pending.get("runner_id") or not runner_id or pending.get("runner_id") == runner_id)
+        ):
+            requested = str(pending.get("requested_at") or "")
+            return True, f"go_live:{bot}:{requested}", (1, requested), epoch(requested) or 0
         return False, None, None, 0
     placed_on = c.execute("SELECT runner_id FROM assignments WHERE bot=?", (bot,)).fetchone()
     if placed_on and placed_on["runner_id"] != runner_id:

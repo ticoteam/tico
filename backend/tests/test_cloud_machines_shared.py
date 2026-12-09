@@ -98,6 +98,39 @@ def test_the_shared_machine_is_made_large_and_pauses_when_idle(cloud):
     assert cloud.hq.actions()[-1] == "stop" and cloud.row(CM.SHARED)["state"] == "stopped"
 
 
+def test_pending_go_live_wakes_paused_shared_base(cloud):
+    adopt(cloud, "ops", "shared")
+    adopt(cloud, "finance", "shared")
+    work(cloud, "ops")
+    assert cloud.tick() == ["create"]
+    _, _, _, code, _ = cloud.hq.calls[-1]
+    rid = post(cloud.api, "runners/enroll", {"code": code, "label": "boat-vm", "platform": "linux"})["runner_id"]
+    idle(cloud)
+    cloud.hq.calls.clear()
+    cloud.tick(400)
+    assert cloud.row(CM.SHARED)["state"] == "stopped"
+    # Planned bot with a pending go-live on this paused Base must wake Base so readiness can finish go-live.
+    with cloud.store.transaction() as c:
+        c.execute("UPDATE bots SET state='planned' WHERE id='finance'")
+        c.execute(
+            "INSERT INTO registry_metadata VALUES(?,?)",
+            (
+                "go-live-pending:finance",
+                CM.encode(
+                    {
+                        "bot": "finance",
+                        "runner_id": rid,
+                        "computer": "Shared cloud machine",
+                        "requested_at": CM.H.now(),
+                    }
+                ),
+            ),
+        )
+    cloud.hq.calls.clear()
+    assert cloud.tick(410) == ["start"]
+    assert cloud.row(CM.SHARED)["state"] == "starting"
+
+
 def test_one_shared_machine_wakes_for_any_member_and_hosts_them_all(cloud):
     adopt(cloud, "ops", "shared")
     adopt(cloud, "finance", "shared")
