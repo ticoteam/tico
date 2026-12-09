@@ -7,6 +7,7 @@ from backend import goal_asks as GA
 from backend import person_asks
 from backend.store import H
 from backend.tests.helpers.api import get, post  # noqa: F401
+from backend.tests.helpers.company import with_strategy_bot
 from backend.tests.helpers.goal_cards import filed_earlier
 from backend.tests.helpers.kpis import goal_with_kpi, log
 from backend.tests.helpers.goal_asks import MANAGER, asks, goal_manager, needs_tasks, sync
@@ -155,6 +156,41 @@ def test_a_task_marked_done_while_the_cause_stands_is_asked_again(api):
     assert again["id"] != task["id"] and again["status"] == "open"
     with api.app.state.store.read() as c:
         assert H.task(c, task["id"])["status"] == "done"  # a Done stands: nothing closes it after it
+
+
+@pytest.mark.parametrize(
+    ("kind", "payload"),
+    [
+        ("strategy_draft", {"summary": "Acme runs rentals for small landlords."}),
+        ("brand_draft", {"sections": {"voice": [{"trait": "plain"}]}}),
+    ],
+)
+def test_a_pending_draft_is_not_asked_again_after_the_strategy_owner_marks_its_task_done(api, kind, payload):
+    token = with_strategy_bot(api)
+    write(api, vision="Every small landlord runs on bots.")
+    proposal = post(api, "proposals", {"kind": kind, "payload": payload}, token=token)["proposal"]
+    [task] = proposal_asks(api)
+    task_id = task["id"]
+    assert (task["ref"], task["owner_id"], task["status"]) == (proposal["id"], MANAGER, "open")
+    with api.app.state.store.read() as c:
+        version = H.task(c, task_id)["version"]
+        [mention] = [m["id"] for m in H.task_comments(c, task_id) if GA._asks(m)]
+    post(api, f"tasks/{task_id}/done", {"version": version}, token=token)
+
+    for _ in range(3):
+        assert sync(api) == {"created": [], "closed": []}
+    [same] = proposal_asks(api)
+    assert (same["id"], same["status"]) == (task_id, "done")
+    with api.app.state.store.read() as c:
+        assert [m["id"] for m in H.task_comments(c, task_id) if GA._asks(m)] == [mention]
+    [item] = [i for i in get(api, "goals/needs-you")["items"] if i["kind"] == "proposal"]
+    assert (item["proposal"]["id"], item["task"]["id"]) == (proposal["id"], task_id)
+    assert task_id in needs_tasks(api, "ana-test")
+
+    post(api, f"proposals/{proposal['id']}/decide", {"decision": "reject"})
+    assert not [i for i in get(api, "goals/needs-you")["items"] if i["kind"] == "proposal"]
+    assert task_id not in needs_tasks(api, "ana-test")
+    assert proposal_asks(api) == []
 
 
 def test_a_bots_id_never_reaches_the_text_people_read(api):

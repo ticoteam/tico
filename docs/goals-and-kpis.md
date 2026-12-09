@@ -250,7 +250,8 @@ nearest person above the bot on the org chart. There is one task per proposal, k
 them up to date after every goals write and once an hour. When what it was about becomes someone else's, the
 first task closes and the new owner gets one. A task the person closes or declines while its cause stands is
 not asked again until the cause clears and comes back; one they mark done while it stands is accepted and asked
-again. A proposal still shows on the Goals page to everyone who may decide it; the task is only the asker's. Nothing is filed while the Strategy Owner is not set up;
+again. When the Strategy Owner marks a proposal task done, the proposal stays in **Needs you** without a new task
+or notification. A proposal still shows on the Goals page to everyone who may decide it; the task is only the asker's. Nothing is filed while the Strategy Owner is not set up;
 the Goals page still lists what waits.
 
 ## Automatic bot KPIs
