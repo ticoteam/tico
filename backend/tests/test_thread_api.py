@@ -291,7 +291,9 @@ def test_a_warn_delivers_a_persons_thread_post_with_the_warning_on_it(ruled):
     got = api.post(f"/api/v2/threads/{thread['id']}/messages", json={"text": GOLD}, headers=headers("cara-test"))
     assert got.status_code == 200 and "held" not in got.json()
     delivered = [m for m in message_in(api, thread["id"]) if "favorite color is gold" in str(m.get("body"))]
-    assert len(delivered) == 1 and delivered[0]["body"].startswith("Warning:")  # the warning heads the recipient's copy
+    assert len(delivered) == 1 and not delivered[0]["body"].startswith("Warning:")
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT COUNT(*) FROM events WHERE action='rules.warned'").fetchone()[0] == 1
 
 
 def test_a_group_dm_is_the_open_one_with_exactly_those_people_and_its_first_message_is_posted(api):

@@ -596,7 +596,7 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
   // a Warn rule's saved break asks its question in place of the warning line; a "Yes, block" folds the words away
   const ruled = useRuleBreaks(m.deleted ? undefined : m.rule_breaks);
   const body = m.body ?? '';
-  const text = m.deleted ? 'Deleted' : ruled.breaks.length ? unwarned(body) : body;
+  const text = m.deleted ? 'Deleted' : unwarned(body);
   const shown = m.deleted ? null : card?.(m);
   // What Copy takes: the words as written, not a card drawn in their place.
   // folded by a "Yes, block", nothing copies or reads the words until Show message

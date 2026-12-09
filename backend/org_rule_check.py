@@ -972,7 +972,6 @@ def _warn_structured(c, verdict, warned, tell, payload=None):
         "org_rule:" + strictest["id"],
         {"operation": operation, "rules": [r["id"] for r in warned], "cached": False},
     )
-    line = f"Warning: {_author_name(c, author)}'s message may break the rule '{strictest['text']}'."
     told = (
         f"Your {OPERATIONS.get(operation, operation)} was delivered with a warning: it may break the rule "
         f"'{strictest['text']}'."
@@ -981,7 +980,6 @@ def _warn_structured(c, verdict, warned, tell, payload=None):
     if tell and not saved:
         _tell_bot(c, author, told)
     return {
-        "warn": line,
         "warned": {"rules": [{"id": r["id"], "text": r["text"]} for r in warned], "text": told},
         **({"breaks": saved} if saved else {}),
     }
@@ -1620,7 +1618,6 @@ def apply(
             "warned": {"rules": [{"id": r["id"], "text": r["text"]} for r in broken], "text": told, "too_large": True},
         }
     if mode == "warn":
-        line = f"Warning: {_author_name(c, author)}'s message may break the rule '{strictest['text']}'."
         H.event(
             c,
             author,
@@ -1638,7 +1635,6 @@ def apply(
         if tell and not saved:
             _tell_bot(c, author, told)
         return {
-            "warn": line,
             "warned": {"rules": [{"id": r["id"], "text": r["text"]} for r in broken], "text": told},
             **({"breaks": saved} if saved else {}),
         }

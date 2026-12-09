@@ -347,7 +347,7 @@ def test_warn_delivers_with_a_line_and_a_named_reviewer_round_trips(ruled):
     got = say(api, "Our favorite color is gold")
     assert "held" not in got and got["rule_warning"]
     body = sql(api, "SELECT body FROM messages WHERE body LIKE '%favorite color is gold%'")[0]["body"]
-    assert body.startswith("Warning:")
+    assert not body.startswith("Warning:") and "favorite color is gold" in body
     assert len(events(api, "rules.warned")) == 1
 
 
@@ -1454,8 +1454,7 @@ def test_the_send_queue_checks_a_bots_own_email_against_the_rules(ruled, monkeyp
         return
     [row] = sql(api, "SELECT raw, content_sha256, classification FROM outbound_email WHERE id=?", (sent["id"],))
     text = base64.urlsafe_b64decode(row["raw"] + "=" * (-len(row["raw"]) % 4)).decode()
-    assert "Warning:" in text and "favorite color is gold" in text
-    assert json.loads(row["classification"])["source_sha256"] != row["content_sha256"]
+    assert "Warning:" not in text and "favorite color is gold" in text
     # A person's own email is not checked.
     post(api, "email/sends", {"mailbox": BOX, "raw": mime(body="Our favorite color is gold, says Ana.")})
     assert len(judge.calls) == 1

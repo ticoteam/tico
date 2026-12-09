@@ -213,7 +213,8 @@ def test_switched_off_no_break_is_saved(ruled, monkeypatch):
     asked = ask_on(api, task_for_ops(api))
     assert breaks(api) == []
     assert (
-        "may break the rule" in sql(api, "SELECT body FROM messages WHERE id=?", (asked["comment"]["id"],))[0]["body"]
+        "may break the rule"
+        not in sql(api, "SELECT body FROM messages WHERE id=?", (asked["comment"]["id"],))[0]["body"]
     )
 
 
