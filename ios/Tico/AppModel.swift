@@ -290,6 +290,7 @@ final class AppModel {
             let info = try BridgeArgs.selfInfo(args)
             store.reportSelf(me, info: info)
             signIn.reportSelf(companyId: me, signedOut: info.signedOut)
+            session.recheckKeyboardBar()
             pushCompanies()
         case "setBadge":
             // Counts on the icon wait for push notifications; the count is checked and dropped.

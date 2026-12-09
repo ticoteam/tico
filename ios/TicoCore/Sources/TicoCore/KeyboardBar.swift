@@ -1,13 +1,12 @@
 import Foundation
 
 // The grey bar iOS puts over the keyboard for a web page's field (previous, next and a Done tick). WebKit has no
-// setting for it: the field's first responder is WebKit's content view, so the app gives that view a subclass whose
-// `inputAccessoryView` is nil (CompanyWebView.swift), on a page that can close the keyboard itself. With Done gone, a drag down on the page closes the keyboard.
+// setting for it: the field's first responder is WebKit's content view, so the app swizzles `inputAccessoryView` once
+// on that class (CompanyWebView.swift) to return nil for a web view whose page can close the keyboard itself, while
+// calling the original implementation everywhere else. With Done gone, a drag down on the page closes the keyboard.
 // Pure: the web view applies these.
 
 public enum KeyboardBar {
-    /// The suffix of the subclass that has no bar.
-    public static let suffix = "_TicoNoBar"
     /// How far down (points) a drag goes before the keyboard closes.
     public static let closeDistance = 40.0
 
@@ -16,15 +15,21 @@ public enum KeyboardBar {
         className.hasPrefix("WKContent")
     }
 
-    /// True when the runtime isa class is a KVO dynamic subclass that must not be overwritten with `object_setClass`.
+    /// True when a runtime class is a KVO dynamic subclass that must never be swizzled directly.
     public static func isKVOSubclass(_ className: String) -> Bool {
         className.hasPrefix("NSKVONotifying_")
     }
 
-    /// The name of the barless subclass of `className`, or nil when the view already is one or is KVO-swizzled.
-    public static func barless(_ className: String) -> String? {
-        if className.hasSuffix(suffix) || isKVOSubclass(className) { return nil }
-        return className + suffix
+    /// True when `className` (from `type(of:)`, which hides KVO subclasses) is WebKit's real content-view class and
+    /// safe to swizzle once.
+    public static func canSwizzle(_ className: String) -> Bool {
+        isContentView(className) && !isKVOSubclass(className)
+    }
+
+    /// True when a page on our own origin has not yet confirmed `closeKeyboard` and should be re-probed (for example
+    /// once the web app mounts or before the keyboard opens).
+    public static func shouldRetryProbe(offApp: Bool, barHidden: Bool) -> Bool {
+        !offApp && !barHidden
     }
 
     /// A drag by (dx, dy) points closes the keyboard: far enough down, and more down than sideways. Upward drags
