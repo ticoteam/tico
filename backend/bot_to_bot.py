@@ -23,7 +23,19 @@ everything on token saving 2/9's always-wake list never reach this rule: only bo
 KINDS = ("say", "notice")
 # The references a plain message carries. Anything else marks a message that is more than words.
 PLAIN_REFS = frozenset(
-    {"task", "comment", "attachments", "files", "unsolicited", "turn_id", "by_run", "warnings", "via", "rule"}
+    {
+        "task",
+        "comment",
+        "attachments",
+        "files",
+        "unsolicited",
+        "turn_id",
+        "by_run",
+        "turn_post",
+        "warnings",
+        "via",
+        "rule",
+    }
 )
 WAKES = (
     "flagged needs-action",

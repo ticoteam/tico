@@ -1348,6 +1348,7 @@ def is_comment(msg: Any):
                 "held_by",
                 "no_mentions",  # an agent's done note (task_calls.done_note)
                 "by_run",  # a comment a run posted with a tool call (_write_message)
+                "turn_post",
             }
         )
     )

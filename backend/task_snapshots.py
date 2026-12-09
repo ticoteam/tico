@@ -376,7 +376,20 @@ REQUEST_SQL = (
 # The refs a plain message on a task's chat carries; any other (a meeting, a page, a carried message, files) needs a
 # reader's own check, so the message is left out.
 PLAIN_REFS = frozenset({"task", "comment", "quiet", "send_way", "send_defer_for", "public", "request"}) | frozenset(
-    {"via", "rule", "unsolicited", "depth", "wake", "reason", "origin", "caused_by", "mentions", "thread", "by_run"}
+    {
+        "via",
+        "rule",
+        "unsolicited",
+        "depth",
+        "wake",
+        "reason",
+        "origin",
+        "caused_by",
+        "mentions",
+        "thread",
+        "by_run",
+        "turn_post",
+    }
 )
 ANCESTRY_AT_MOST = 20  # replies followed up to their first message; a longer chain is left out
 

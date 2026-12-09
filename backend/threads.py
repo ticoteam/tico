@@ -83,6 +83,7 @@ SAFE_REF_KEYS = frozenset(
         "warnings",
         "thread",
         "by_run",  # the run that posted it (hubdb._write_message): an id that grants nothing
+        "turn_post",
     }
 )
 MODES = ("steer", "queue", "defer", "digest", "none")
