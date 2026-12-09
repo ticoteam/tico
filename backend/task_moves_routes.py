@@ -1148,8 +1148,8 @@ def _ask_said(body: Any) -> list[tuple[str, Any]]:
 
 
 def _ask_words_refused(m: _Moves, request: Request, tid: str, body: M.TaskAsk | M.TaskOkAsk) -> None:
-    """A bot's ask to a person whose line carries what only the bot can read (hubdb_text.plain_ask_refusal) is refused
-    before the rule check's call, and nothing is written but the refusal (rule `lint`: fixed by rewriting, never
+    """An empty or oversized ask from a bot to a person, or one containing a credential or internal storage link,
+    is refused before the rule check's call, and nothing is written but the refusal (rule `lint`: fixed by rewriting, never
     counted toward quarantine). Whether it is clear is the rule check's to judge; what an OK shows is the engine's
     (task_engine.shows_a_file)."""
     store = m.deps.store
@@ -1210,9 +1210,8 @@ _says("task_ask", M.TaskAsk, _ask_said, _ask_call, to=lambda body: body.to, ask=
 )
 def task_ask(request: Request, tid: str, body: M.TaskAsk, deps: Injected):
     """Ask a person on the task for an OK of what it shows, in one sentence (C19). A bot's ask a company rule covers
-    is refused with the rule's words (docs/dev/pipelines-v3.md, "How a rule stops the next one"). A bot's ask to a
-    person carries nothing only the bot can read (hubdb_text.plain_ask_refusal): refused before any check otherwise. A
-    question (`answer`, what an older client sends) is refused with how to ask it: a comment that @mentions them."""
+    is refused with the rule's words (docs/dev/pipelines-v3.md, "How a rule stops the next one"). The ask's line passes the size and
+    leak checks before the rule check. A question (`answer`, what an older client sends) is refused with how to ask it: a comment that @mentions them."""
     if body.kind == "answer":
         from .task_engine import QUESTION_INSTEAD
 

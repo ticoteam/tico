@@ -1855,8 +1855,7 @@ def task_create(
         H.refuse(conn, actor, "lint", "give it a title that says what you are asking for")
     asked = target if H.is_human(target) else asks if H.is_human(asks) else None
     if H.is_bot(actor) and asked and lint and general:
-        # A bot giving a person work opens the body with the ask, which their card leads with: nothing in it that only
-        # the bot can read (paths, ids, hashes). Whether it is clear is the org rule check's to judge.
+        # The card leads with the ask. Check its size and contents before the org rule judges readability.
         refused = H.plain_ask_refusal(H.person_ask_of_body(body, title))
         if refused:
             H.refuse(conn, actor, "lint", refused)

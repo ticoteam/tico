@@ -898,16 +898,14 @@ def test_a_finance_oks_line_says_what_it_does_and_its_tasks_chat_says_no_more_th
     assert said and not any("Acme" in (b or "") for b in said), said
 
 
-def test_a_finance_ok_shows_its_approver_the_exact_action_even_with_a_reference_the_ask_check_would_refuse(api):
-    """The plan's own words reach the approver whole, an invoice number included, where a bot's own ask with those
-    words is refused: the line is the server's, built from the plan. The task's chat keeps the generic opening, and the
-    OK stays bound to the content's hash, unused until it is given."""
+def test_a_finance_ok_shows_its_approver_the_invoice_reference_and_stays_bound(api):
+    """The plan's own words reach the approver whole, an invoice number included. The task's chat keeps its generic
+    opening, and the OK stays bound to the content's hash."""
     from backend.modules.finance.finance.store import tico
 
     as_bot(api)
     what = "Pay 540.00 USD to Acme for invoice INV-20261; New recipient"
     content = {"source": "finance", "action_id": "fa10", "kind": "payment_send", "what": what}
-    assert H.plain_ask_refusal(f"OK in Finance: {what}?"), "a bot writing these words would be refused"
     with api.app.state.store.transaction() as c:
         rid = tico.ok_ask(c, "bot:ops", "human:ana", what, "finance:fa10", content)
         line = c.execute("SELECT line FROM requirements WHERE id=?", (rid,)).fetchone()[0]

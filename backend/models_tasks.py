@@ -484,7 +484,7 @@ class TaskAskAnswer(Contract):
 class TaskPageAttach(Contract):
     """Attach a page to a page requirement of the task's stage (task_pages.attach). `requirement` is its id or name;
     `page` is page:<file id> (its newest version) or page:<file id>@<version>. `version` is the task's, as on every
-    task write. `note`, `changed` (up to 5 one-line bullets) and `answered` (up to 12 "<point>: done|not done, <why>")
+    task write. `note`, `changed` (up to 15 bullets of 500 characters each) and `answered` (up to 12 "<point>: done|not done, <why>")
     are what the bot says with this version (backend/page_rounds.py); all optional. On a document approval a different
     page replaces the pages submitted to it on this visit; `add` keeps them, judged together."""
 

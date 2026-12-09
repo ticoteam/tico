@@ -39,6 +39,18 @@ def test_ordinary_tools_sentences_give_no_certain_item_and_at_most_two_suspects(
     assert len([i for i in found if i['tier'] == 'suspect']) <= 2
 
 
+def test_config_assignments_and_file_citations_are_ordinary_in_tools_chat():
+    for text in (
+        "AWS_REGION=us-east-1",
+        "export AUTH_MODEL=gpt-5.2",
+        "KEYBOARD_LAYOUT=us-intl-2",
+        "RELEASE_TAG=release-2026-12-09",
+        "See backend/secret_drop.py:176-190 and task_text_keys.py:123456.",
+        "The checks pass cleanly.",
+    ):
+        assert secret_drop.scan(text) == [], text
+
+
 def _tools_dm(api):
     machine, _ = setup(api)
     put(api, 'page-owners/tools', {'bot': 'ops'})

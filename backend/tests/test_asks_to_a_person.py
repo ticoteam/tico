@@ -1,7 +1,6 @@
 """A bot's ask of a person: an OK is an ask on the task that shows what it approves, and a question is a comment that
-@mentions them (backend/person_asks.py), never an ask. Plain code refuses only what the person cannot read in either (hubdb_text.plain_ask_refusal: paths, ids,
-hashes); whether it is clear and short is the built-in rule "Asks to a person", added once and judged only for a bot's ask of a person, in the one call the check already
-makes (org_rules.ensure_builtin, AC-7 to AC-9)."""
+@mentions them (backend/person_asks.py), never an ask. The ask validator checks size and leaks, and the built-in "Asks to a person" rule
+guides readability (org_rules.ensure_builtin, AC-7 to AC-9)."""
 
 import pytest
 
@@ -92,14 +91,14 @@ def test_the_shape_is_a_bots_ask_of_a_person_only(ruled):
 # ---- what plain code refuses in every ask a bot puts to a person, and what it leaves to the rule check -------------
 
 
-def test_an_ok_a_person_cannot_read_is_refused_with_the_fix_before_any_call(ruled):
+def test_an_ok_with_an_internal_link_is_refused_before_any_rule_call(ruled):
     api, judge = ruled
     color_rule(api)  # a rule in force, so a call would be made if the ask got that far
     task = task_for_ops(api)
-    r = ask(api, task, {"line": "OK to send commit a7cf7af?", "kind": "ok"})
+    r = ask(api, task, {"line": "OK to send s3://acme-bucket/launch?", "kind": "ok"})
     assert 400 <= r.status_code < 500, r.text
     code, detail = refusal_of(r)
-    assert code == "lint" and '"a7cf7af"' in detail, r.text
+    assert code == "lint" and "s3:// link" in detail and "acme-bucket" not in detail, r.text
     assert judge.calls == [], "refused in plain code: no model call"
     assert version(api, task) == task["version"], "nothing written"
 
@@ -125,21 +124,23 @@ def test_an_older_clients_question_on_the_asks_route_is_refused_with_how_to_ask_
     assert judge.calls == [] and version(api, task) == task["version"], "nothing written"
 
 
-def test_every_path_that_asks_a_person_refuses_what_they_cannot_read_whatever_the_bot_was_told(ruled):
-    """H.task_ask is where every ask on a task is made (the asks routes, OKs, browser help, built-in bots), so a path
-    that skips the route's early check is refused there too."""
+def test_the_shared_ask_writer_refuses_internal_links(ruled):
+
     api, _ = ruled
     task = task_for_ops(api)
     with api.app.state.store.transaction() as c:
         shown = X.shown(c, bot="ops")
-        for line, why in (
-            ("Ship the fix in commit a7cf7af today?", None),
-            ("Which onboarding flow first?", "Background: knowledge/onboarding-in-flow.md"),
-        ):
-            words = " ".join(filter(None, (line, why)))
-            with pytest.raises(H.Refused) as refused:
-                H.task_ask(c, "bot:ops", task["id"], "human:ana", words, shows=shown, seen_version=task["version"])
-            assert refused.value.rule == "lint"
+        with pytest.raises(H.Refused) as refused:
+            H.task_ask(
+                c,
+                "bot:ops",
+                task["id"],
+                "human:ana",
+                "Read s3://acme-bucket/draft and approve it?",
+                shows=shown,
+                seen_version=task["version"],
+            )
+        assert refused.value.rule == "lint"
 
 
 # ---- the built-in rule (AC-7, AC-8, AC-9) ---------------------------------------------------------------------------
@@ -162,9 +163,16 @@ def test_asks_to_a_person_is_on_once_and_a_team_that_turns_it_off_keeps_it_off(a
 
 def test_the_rule_judges_a_bots_ok_and_a_style_rule_never_stops_it(ruled):
     api, judge = ruled
-    judge.needles = {OR.ASKS_TO_A_PERSON: "**"}  # it reads Markdown as breaking the rule
+    judge.needles = {OR.ASKS_TO_A_PERSON: "`"}  # it reads Markdown as breaking the rule
     task = task_for_ops(api)
-    r = ask(api, task, {**OK, "line": "OK the launch note? It goes out **Friday** under our name."})
+    r = ask(
+        api,
+        task,
+        {
+            **OK,
+            "line": "OK the launch note for Issue #123? It goes out Friday with the `sync_invoice` change in README.md.",
+        },
+    )
     # A style rule never stops an ask: it is asked, and the bot is told the rule it may break.
     assert r.status_code == 200 and "held" not in r.json(), r.text
     [call] = judge.calls  # AC-9: one ask is 1 rule-check call
@@ -213,7 +221,6 @@ def test_an_ask_holding_a_key_is_refused_without_repeating_it(ruled):
     text = f"Can you confirm the vendor key {SYNTHETIC_KEY} is the live one?"
     refused = H.plain_ask_refusal(text)
     assert refused == task_text_keys.REFUSED and SYNTHETIC_KEY not in refused
-    assert SYNTHETIC_KEY not in H.plain_ask_refusal(text, plan=True)
     api, _ = ruled
     task = task_for_ops(api)
     r = ask(api, task, {"line": text, "kind": "ok"})

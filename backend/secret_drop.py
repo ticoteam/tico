@@ -91,7 +91,7 @@ def _shapes(rule: dict[str, Any], name: str) -> str:
     but a reset or callback link sits under a password name (RESET_PASSWORD_URL). pass and pw are plain English
     too, so after a space they are not strong (spec Scope 4b: hex is negative only with no context word)."""
     word = _word(name) if name else None
-    if not word or not word["strong"] or (rule.get("spaced") and word.get("spaced") is False):
+    if not word or not word["strong"] or (rule.get("check") == "spaced" and word.get("spaced") is False):
         return "negative"
     return "negative_password" if word["type"] == "password" else "negative_keyed"
 
@@ -137,23 +137,27 @@ def _prefixed(service: str, base: str) -> str:
 
 
 def _spelled_like_english(word: str) -> bool:
-    """Most letter pairs of `word` are common English pairs (PAIRS), and there is at least one: `four`, `five` and
-    `reset` are; `qzxjk` is not. A short word has too few humps for wordlike to judge, so this is the test for it."""
+    """Most adjacent letter pairs are among the common English pairs in PAIRS."""
     low = word.lower()
     pairs = [low[i : i + 2] for i in range(len(low) - 1)]
     return bool(pairs) and 5 * sum(p in PAIRS for p in pairs) >= 4 * len(pairs)
 
 
-def _in_parentheses(text: str, m: "re.Match[str]", name: int, value: int) -> bool:
-    """`(pass four).`: `pass` or `pw` opens a parenthesis, one space follows it, and one English word that the
-    parenthesis closes comes next. Anything else after them (`my pass hunterrr.`, `db-pass hunterrr!`) is a password."""
-    start = m.start(name)
-    if m.group(name).lower() not in ("pass", "pw") or start < 1 or text[start - 1] != "(":
-        return False
-    if text[m.end(name) : m.start(value)] != " ":
-        return False
-    word = _re("([A-Za-z]+)\\)[.:?!)\\]\u201d\u2019]*").fullmatch(m.group(value))
-    return bool(word) and _spelled_like_english(word.group(1))
+SENTENCE_END = ".,:;!?)]}’”`"
+ENV_ASSIGNMENT = re.compile(r"^[ \t]*(?:export[ \t]+)?[A-Z][A-Z0-9_]*[ \t]*=", re.M)
+FILE_LINE = re.compile(r"[A-Za-z0-9_.-]+\.[A-Za-z][A-Za-z0-9]{0,11}:[0-9]+(?:-[0-9]+)?")
+
+
+def _spaced_secret(value: str, shapes: str) -> bool:
+    """Whitespace alone is weak context. Require enough random-looking characters to distinguish a key from prose."""
+    value = value.rstrip(SENTENCE_END)
+    return (
+        len(value) >= 16
+        and not _placeholder(value)
+        and not _negative_full(value, shapes)
+        and not (value.isalpha() and _spelled_like_english(value))
+        and _entropy(value) >= 3.5
+    )
 
 
 def _certain(text: str, rule: dict[str, Any]) -> list[Item]:
@@ -173,21 +177,20 @@ def _certain(text: str, rule: dict[str, Any]) -> list[Item]:
         shapes = _shapes(rule, m.group(int(rule["word_group"])) if rule.get("word_group") else named)
         if check == "not_placeholder" and _placeholder(value):
             continue
-        if check == "secretish" and not secretish(value, shapes):
+        if check == "spaced" and not _spaced_secret(value, shapes):
             continue
-        prose = rule.get("prose") and _re(str(rule["prose"])).fullmatch(value)
+        env_name = _re(str(rules()["env_name"]))
+        if check == "env" and not env_name.fullmatch(named):
+            continue
+        if rule["id"] == "key_value":
+            name_group = int(rule["name_group"])
+            start = m.start(name_group)
+            separator = text[m.end(name_group) : m.start(group)]
+            if named.isidentifier() and named.isupper() and "=" in separator and not env_name.fullmatch(named):
+                continue
+            if FILE_LINE.fullmatch(text[start : m.end(group)].rstrip(SENTENCE_END)):
+                continue
         named_word = _word(named) or {}
-        # A plain word and its punctuation after `key` (`key needed).`) is prose; after `password` a password. After `pass`
-        # or `pw` (English, `spaced` false, as in _shapes) only the parenthetical `(pass four).` is prose: anything else
-        # there is a password (`my pass hunterrr.`, `pass hunterrr!`, `db-pass hunterrr!`, `my pass IS hunterrr.`).
-        plain_pass = (
-            bool(rule.get("spaced"))
-            and named_word.get("spaced") is False
-            and bool(prose)
-            and _in_parentheses(text, m, int(rule["name_group"]), group)
-        )
-        if prose and (named_word.get("type") != "password" or plain_pass):
-            continue
         if check in ("env", "context"):
             word = named_word
             if shapes != "negative" and (_placeholder(value) or _negative_full(value, shapes)):
@@ -196,7 +199,7 @@ def _certain(text: str, rule: dict[str, Any]) -> list[Item]:
                 continue
             if word:
                 kind, kind_of, base = str(word["kind"]), word["type"], str(word["base"]) or base
-        elif check == "secretish" and named:
+        elif check == "spaced" and named:
             word = named_word
             if word:
                 kind, kind_of, base = str(word["kind"]), word["type"], str(word["base"]) or base
@@ -295,6 +298,8 @@ def _suspects(text: str, taken: list[Item]) -> list[Item]:
     for item in taken:
         masked[item["start"] : item["end"]] = " " * (item["end"] - item["start"])
     flat = "".join(masked)
+    # Inspect the value of an env assignment without counting the variable name and equals sign as entropy.
+    flat = ENV_ASSIGNMENT.sub(lambda m: " " * len(m[0]), flat)
     for pattern in cast("list[str]", rules()["negative"]):
         flat = _re(pattern).sub(lambda m: " " * len(m.group(0)), flat)
     found: list[Item] = []
