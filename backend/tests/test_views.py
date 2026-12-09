@@ -16,7 +16,9 @@ from backend.tests.helpers.api import (
 
 def test_revocation_invalidates_running_bot_credential(api):
     r, _, attempt = setup_attempt(api)
-    post(api, f"computers/{r['runner_id']}/revoke", {})
+    get(api, "me", r["token"])
+    get(api, "me", attempt["token"])
+    post(api, f"computers/{r['runner_id']}/revoke", {"confirm_assigned": True})
     get(api, "me", r["token"], expected=401)
     get(api, "me", attempt["token"], expected=401)
 
