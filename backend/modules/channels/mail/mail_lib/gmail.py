@@ -22,7 +22,7 @@ from backend.html_convert import to_text
 from . import DEFAULT_TZ, INTERNAL_DOMAIN, MAX_BODY, TRUNCATED, Failure, zone
 
 Json = dict[str, Any]
-BodyLoader = Callable[[str], Json]
+BodyLoader = Callable[[str], Json | None]
 
 MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 ATTACHMENT_REF_RE = re.compile(r"a[1-9][0-9]{0,5}\Z")
@@ -206,7 +206,7 @@ def attachment_bytes(encoded: Any, declared_size: Any = 0, limit: int = MAX_ATTA
 
 def bodies_and_attachments(
     payload: Json | None, load_body: BodyLoader | None = None
-) -> tuple[list[str], list[str], list[Json]]:
+) -> tuple[list[str | None], list[str | None], list[Json]]:
     """(plain text parts, html parts, attachments) from one payload tree."""
     plain: list[Json] = []
     rich: list[Json] = []
@@ -231,17 +231,18 @@ def bodies_and_attachments(
         elif mime == "text/calendar":
             atts.append({"name": "invite.ics", "type": "text/calendar", "size": int(body.get("size") or 0)})
     text = [_body_part(p, load_body) for p in plain]
-    html_loader = None if any(t.strip() for t in text) else load_body
+    html_loader = None if any(t and t.strip() for t in text) else load_body
     return text, [_body_part(p, html_loader) for p in rich], atts
 
 
-def _body_part(part: Json, load_body: BodyLoader | None) -> str:
+def _body_part(part: Json, load_body: BodyLoader | None) -> str | None:
     body: Json = part.get("body") or {}
     charset = charset_of(part)
     ref = body.get("attachmentId")
     if load_body is None or body.get("data") or not ref:
         return decode(body, charset)
-    return decode(load_body(str(ref)), charset)
+    fetched = load_body(str(ref))
+    return decode(fetched, charset) if fetched is not None else None
 
 
 def truncate(text: str) -> tuple[str, bool]:
@@ -295,11 +296,13 @@ def when_of(msg: Json, hdrs: dict[str, Any], tz: tzinfo) -> datetime | None:
         return None
 
 
-def _joined(plain: list[str], rich: list[str]) -> tuple[str, str]:
-    text = "\n\n".join(t for t in plain if t.strip()).strip()
-    html_text = "\n\n".join(t for t in rich if t.strip())
+def _joined(plain: list[str | None], rich: list[str | None]) -> tuple[str, str]:
+    text = "\n\n".join(t for t in plain if t and t.strip()).strip()
+    html_text = "\n\n".join(t for t in rich if t and t.strip())
     if not text and html_text:
         text = to_text(html_text, links=("https://", "http://", "mailto:"), cell_separator=" | ")[0]
+    if not text and (None in plain or None in rich):
+        text = "[Email body unavailable. Open the message in Gmail.]"
     return text, html_text
 
 
@@ -317,7 +320,7 @@ def normalize(
     load_body: BodyLoader | None = None,
 ) -> Json:
     """Raw Gmail message dict -> the shape every command prints and every rule reads. A live read can supply
-    `load_body` for text parts Gmail returns by reference."""
+    `load_body` for text parts Gmail returns by reference. It returns None when a part is permanently unavailable."""
     tz = zone(tz_name)
     payload: Json = msg.get("payload") or {}
     raw_headers: list[Json] = payload.get("headers") or []

@@ -1023,10 +1023,10 @@ def _body_attachment(c, mailbox, message_id, ref):
     try:
         return attachment(c, mailbox, message_id, ref)
     except Problem as exc:
-        if exc.status != 404:
+        if exc.code != "gmail_size" and exc.status not in (404, 422):
             raise
-        # A missing body part can still have an alternative. The watch must not treat the whole message as gone.
-        return {}
+        # The message may still have an alternative body. A permanently unreadable part cannot hold the mail cursor.
+        return None
 
 
 def _draft(found):

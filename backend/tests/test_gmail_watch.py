@@ -7,6 +7,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 
+import httpx
 import pytest
 import time_machine
 
@@ -84,9 +85,7 @@ def test_new_mail_is_heard_once_and_old_mail_before_the_watch_never(watched):
     assert box_row(api)["watching_since_at"] == first["watching_since_at"]  # the watch never moves
 
 
-@pytest.mark.parametrize("mime_type", ["text/html", "multipart/alternative", "multipart/mixed"])
-def test_html_receipt_reaches_the_task_body(watched, mime_type):
-    api, gmail, _ = watched
+def file_billing_tasks(api):
     post(
         api,
         "automations",
@@ -104,6 +103,12 @@ def test_html_receipt_reaches_the_task_body(watched, mime_type):
             ],
         },
     )
+
+
+@pytest.mark.parametrize("mime_type", ["text/html", "multipart/alternative", "multipart/mixed"])
+def test_html_receipt_reaches_the_task_body(watched, mime_type):
+    api, gmail, _ = watched
+    file_billing_tasks(api)
     receipt = (
         '<head><style>.secret { display: none; }</style><script>hiddenScript()</script></head>'
         '<p>Paid to Acme &amp; Co.</p>'
@@ -149,6 +154,44 @@ def test_html_receipt_reaches_the_task_body(watched, mime_type):
     assert "Plan | Total\nMonthly | $49.95" in words
     assert "Download receipt (https://billing.example/receipt?a=1&b=2)" in words
     assert all(value not in words for value in (".secret", "hiddenScript", "Separate HTML attachment"))
+
+
+def test_oversized_referenced_body_does_not_stop_later_mail(watched, monkeypatch):
+    api, gmail, aid = watched
+    file_billing_tasks(api)
+    assert check(api, T0) == 0
+    before = box_row(api)
+    raw = gmail.add(BOX, "large", subject="Large receipt", epoch=epoch(T0 + timedelta(seconds=1)), body="")
+    raw["payload"]["parts"].append({"mimeType": "text/html", "body": {"attachmentId": "html-body"}})
+    gmail.add(BOX, "next", subject="Next receipt", epoch=epoch(T0 + timedelta(seconds=2)), body="The next receipt")
+
+    def read(url, **kwargs):
+        if url.endswith("/messages/large/attachments/html-body"):
+            return gmail_live._ORIGINAL_GMAIL_CALL(url, max_bytes=32, **kwargs)
+        return gmail(url, **kwargs)
+
+    monkeypatch.setattr(gmail_live, "gmail_call", read)
+    response = gmail_live.outbound_http.Reply(503, httpx.Headers(), b"")
+    monkeypatch.setattr(gmail_live.outbound_http, "send", lambda *args, **kwargs: response)
+    assert check(api, T0 + timedelta(minutes=2)) == 0
+    assert box_row(api)["history_id"] == before["history_id"]
+    assert heard(api, aid) == []
+
+    response = gmail_live.outbound_http.Reply(200, httpx.Headers(), b"x" * 33)
+    assert check(api, T0 + timedelta(minutes=4)) == 2
+    assert heard(api, aid) == ["large", "next"]
+    assert box_row(api)["history_id"] == str(gmail.history_id(BOX))
+    store = api.app.state.store
+    store.automations.drain()
+    with store.read() as c:
+        bodies = {
+            title: H.task_words(c, task_id)
+            for task_id, title in c.execute(
+                "SELECT id, title FROM tasks WHERE title IN ('Large receipt', 'Next receipt')"
+            )
+        }
+    assert "Email body unavailable" in bodies["Large receipt"]
+    assert "The next receipt" in bodies["Next receipt"]
 
 
 def test_an_expired_history_id_lists_again_without_hearing_anything_twice(watched):

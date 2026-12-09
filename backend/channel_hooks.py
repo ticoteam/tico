@@ -243,7 +243,7 @@ class Mail(Protocol):
         """Whether `mailbox` ever wrote to `address` (Gmail's Sent)."""
         ...
 
-    def normalize(self, msg: Any, *, load_body: Callable[[str], dict[str, Any]] | None = None) -> dict[str, Any]:
+    def normalize(self, msg: Any, *, load_body: Callable[[str], dict[str, Any] | None] | None = None) -> dict[str, Any]:
         """A Gmail API message as Tico's message fields."""
         ...
 
