@@ -11,7 +11,7 @@
 // subject, a count's accessible name, an empty state. A role is fine; a name in it is fine when that name is what is
 // checked.
 /// <reference lib="dom" />
-import { type Locator, type Page } from '@playwright/test';
+import { type BrowserContext, type Locator, type Page } from '@playwright/test';
 import { clean, DESKTOP, expect, open, PHONE, test, type Seeded } from './hub/fixture.ts';
 
 const taskLink = (number: number) => `/task/${number}`;
@@ -903,4 +903,109 @@ test('startup: parked Tico defers chat reads, and the board answers 304 to its o
   await expect.poll(() => settingsReads.some((u) => u.pathname === '/api/v2/events')).toBe(true);
   expect(settingsReads.filter((u) => u.pathname === '/api/v2/needs-you' && u.searchParams.get('count') !== 'true').map(String)).toEqual([]);
   clean(page);
+});
+
+/* Long lists (task 3535): every task list runs on in its page's own scroll, with no "N more", and reads its next rows
+   by itself as its end nears. A board reads fifty tasks a stage, then a stage's next rows 500 at a time; a tag reads 500
+   at a time. Here those reads are asked for smaller pages, so a few hundred tasks make several pages. */
+/** A stage's next rows and a tag's tasks, `limit` at a time; `reads` keeps each such read's address. */
+const smallPages = (limit: number, reads: string[]) => async (context: BrowserContext) => {
+  await context.route(/\/api\/v2\/(tasks\?|tags\/[^/?]+($|\?))/, (route) => {
+    const url = new URL(route.request().url());
+    const tasks = url.pathname === '/api/v2/tasks';
+    if (tasks ? !url.searchParams.has('stage') || url.searchParams.get('limit') !== '500' : url.searchParams.has('limit')) return route.continue();
+    if (tasks || url.searchParams.has('offset')) reads.push(url.pathname + url.search);
+    url.searchParams.set('limit', String(limit));
+    return route.continue({ url: url.toString() });
+  });
+};
+/** Scrolls `scroller` down a screen at a time, gathering each of `rows` drawn on the way (by its `attr`: a long list
+    draws only those near the screen), until it holds `n`: each one was reached. */
+const reachEvery = async (scroller: Locator, rows: Locator, n: number, attr = 'title') => {
+  const seen = new Set<string>();
+  await expect
+    .poll(
+      async () => {
+        for (const t of await rows.evaluateAll((els, a) => els.map((e) => e.getAttribute(a) ?? ''), attr)) seen.add(t);
+        await scroller.evaluate((el) => el.scrollBy(0, el.clientHeight * 0.8));
+        return seen.size;
+      },
+      { timeout: 60_000, intervals: [150] },
+    )
+    .toBe(n);
+};
+/** Nothing in `root` scrolls up and down by itself: a list runs on in its page's scroller, never a box of its own. */
+const noInnerScroll = (root: Locator) =>
+  root.evaluate((top) =>
+    [...top.querySelectorAll('*')]
+      .filter((el) => /auto|scroll/.test(getComputedStyle(el).overflowY) && el.scrollHeight > el.clientHeight + 1)
+      .map((el) => el.className),
+  );
+const MORE = /^\d+\+? more$|^More tasks$|^Show more$/;
+/** How many open tasks a pipeline's stage holds, as the server counts them. */
+const stageTotal = async (hub: Seeded, pipeline: string, stage: string) =>
+  (await api<{ counts: { stage: Record<string, number> } }>(hub, `tasks?pipeline=${pipeline}&status=open&counts=stage&limit=1`)).counts.stage[stage] ?? 0;
+
+test('long lists run on: a stage of 300 in List view and on a phone board, a tag and the roadmap, each next page read by scrolling', async ({ browser, hub }) => {
+  await call(hub, `/_e2e/many?n=300&title=${encodeURIComponent('Long task')}&pipeline=launch`, 'POST');
+  const { tag } = await post<{ tag: { id: string } }>(hub, 'tags', { key: 'bulk', label: 'bulk' });
+  await call(hub, `/_e2e/many?n=30&title=${encodeURIComponent('Tagged task')}&label=bulk`, 'POST');
+  await post(hub, 'pipelines/product', { name: 'Product', prefix: 'PR', goal: 'Features ship.', stages: ['Spec', 'Build', 'QA'].map((name) => ({ name, owner: 'assignee' })) });
+  await call(hub, `/_e2e/many?n=130&title=${encodeURIComponent('Feature')}&pipeline=product`, 'POST');
+  // the board's own tasks in Plan, and the 300; fifty come with the first read, the rest 100 a stage read
+  const plan = await stageTotal(hub, 'launch', 'launch-plan');
+  expect(plan).toBeGreaterThanOrEqual(300);
+  const stageReads = Math.ceil((plan - 50) / 100);
+  const ofPlan = (reads: string[]) => reads.filter((r) => r.includes('stage=launch-plan')).length;
+
+  // A computer, List view: Plan runs on down the page in its body's scroll; its next rows come in as it nears the end.
+  let reads: string[] = [];
+  const list = await open(browser, hub, '/tasks/launch?view=list', { ...DESKTOP, prep: smallPages(100, reads) });
+  const body = list.locator('.pk-body');
+  await expect(list.locator('[title="Long task 1"]').first()).toBeVisible();
+  await expect(list.getByRole('button', { name: MORE })).toHaveCount(0);
+  await reachEvery(body, list.locator('a.row.task[title]'), plan);
+  expect(ofPlan(reads), "Plan's next rows, each read by scrolling").toBe(stageReads);
+  await expect(list.getByRole('button', { name: MORE })).toHaveCount(0);
+  expect(await noInnerScroll(body)).toEqual([]);
+  // Plan's count is the stage's whole count, not what was read first
+  await expect(list.getByRole('heading', { name: /Plan/ })).toContainText(String(plan));
+  clean(list);
+  await list.context().close();
+
+  // A phone, Board view: the long column fills the screen down to the bar, and scrolling the board shows card after card.
+  reads = [];
+  const phone = await open(browser, hub, '/tasks/launch?view=board', { ...PHONE, prep: smallPages(100, reads) });
+  const board = phone.locator('.board');
+  const col = phone.locator('.col[data-target="stage:launch-plan"]');
+  await expect(col.locator('.tk-item[data-task]').first()).toBeVisible();
+  const [b, c, bar] = await Promise.all([board.boundingBox(), col.boundingBox(), phone.locator('.tabbar').boundingBox()]);
+  expect(bar!.y - (b!.y + b!.height), 'the board reaches the bar').toBeLessThanOrEqual(1);
+  expect(c!.y + c!.height, 'the column runs past the bottom of the board, with no empty room under it').toBeGreaterThan(b!.y + b!.height);
+  await phone.screenshot({ path: test.info().outputPath('long-board-390.png') });
+  expect(await noInnerScroll(board)).toEqual([]);
+  await reachEvery(board, col.locator('.tk-item[data-task]'), plan, 'data-task');
+  expect(ofPlan(reads)).toBe(stageReads);
+  await expect(phone.getByRole('button', { name: MORE })).toHaveCount(0);
+  clean(phone);
+  await phone.context().close();
+
+  // A tag's 30 tasks, read 20 at a time: all 30, the last 10 read by scrolling.
+  reads = [];
+  const tagged = await open(browser, hub, `/tags/${tag.id}`, { ...DESKTOP, prep: smallPages(20, reads) });
+  await expect(tagged.locator('[title="Tagged task 1"]').first()).toBeVisible();
+  await expect(tagged.getByRole('button', { name: MORE })).toHaveCount(0);
+  await reachEvery(tagged.locator('.pk-body'), tagged.locator('a.row.task[title^="Tagged task "]'), 30);
+  expect(reads.filter((r) => r.startsWith(`/api/v2/tags/${tag.id}`))).toHaveLength(1);
+  clean(tagged);
+  await tagged.context().close();
+
+  // The roadmap's 130 features in one stage: fifty with the first read, the other 80 read 50 at a time by scrolling.
+  reads = [];
+  const roadmap = await open(browser, hub, '/roadmap', { ...DESKTOP, prep: smallPages(50, reads) });
+  await expect(roadmap.locator('[title="Feature 1"]').first()).toBeVisible();
+  await expect(roadmap.getByRole('button', { name: MORE })).toHaveCount(0);
+  await reachEvery(roadmap.locator('.pk-body'), roadmap.locator('a.row.task[title^="Feature "]'), 130);
+  expect(reads.filter((r) => r.includes('pipeline=product')).length).toBe(2);
+  clean(roadmap);
 });
