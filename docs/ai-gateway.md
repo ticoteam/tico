@@ -353,7 +353,7 @@ period ends.
 
 ## Data lookups
 
-`tico gateway seo keywords|serp|rankings|backlinks`, `tico gateway ads meta|advertisers|google`, `tico gateway reviews`,
+`tico gateway seo keywords|serp|ai-answer|rankings|backlinks`, `tico gateway ads meta|advertisers|google`, `tico gateway reviews`,
 `tico gateway places` and `tico gateway email-check` look up SEO data, competitors' ads, Google reviews, business
 listings and email deliverability. The MCP tools are `tico_gateway_seo`, `tico_gateway_ads`,
 `tico_gateway_reviews`, `tico_gateway_places` and `tico_gateway_email_check`. Calls go through
