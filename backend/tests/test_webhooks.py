@@ -443,10 +443,14 @@ def test_a_copy_for_rehearsal_sends_nothing_and_says_so(api, net):
     post(api, f"webhooks/{made['id']}/sends/{row['id']}/retry", {}, expected=409)
 
 
-def test_an_event_reaches_at_most_twenty_endpoints_and_health_says_how_many_were_skipped(api, net):
-    for n in range(22):
-        make(api, events=["custom.*"])
-    assert publish(api, "custom.big", "s1", {"n": 1}, "human:ana") == 20
+def test_an_event_reaches_100_endpoints_and_warns_when_more_are_eligible(api, net, caplog):
+    for token, count in (("ana-test", 50), ("ben-test", 50), ("priya-test", 2)):
+        for _ in range(count):
+            make(api, events=["custom.*"], token=token)
+    assert publish(api, "custom.big", "s1", {"n": 1}, "human:ana", revision=1) == 100
+    assert publish(api, "custom.big", "s1", {"n": 1}, "human:ana", revision=1) == 0
+    warning = "Webhook event custom.big:s1:1 (custom.big) skipped 2 endpoints after reaching its cap of 100"
+    assert caplog.messages.count(warning) == 1
     with api.app.state.store.read() as c:
         assert c.execute("SELECT skipped FROM webhook_events").fetchone()[0] == 2
     summary = [c for c in get(api, "health")["checks"] if c["id"] == "webhooks"]

@@ -8,9 +8,11 @@ import json
 import threading
 from urllib.parse import urlencode
 
+import httpx
 import pytest
 
 from backend import bot_settings as BS
+from backend import mcp
 from backend.mcp import ApiProblem, InProcessApi
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.api import (  # noqa: F401
@@ -591,6 +593,36 @@ def door(api):
     loop.call_soon_threadsafe(loop.stop)
     thread.join()
     loop.close()
+
+
+def test_the_mcp_door_uses_a_300_second_default_budget(api, door, monkeypatch):
+    budgets = []
+
+    def track_timeout(method, path, body, default, *, query):
+        budgets.append(default)
+        return default
+
+    monkeypatch.setattr(mcp, "inbound_wait_timeout", track_timeout)
+    assert door("ana-test").get("calendar/settings")
+    assert budgets == [300]
+
+
+def test_mcp_keeps_the_first_ten_mib_of_tool_content():
+    cap = 10 * 1024 * 1024
+    response = httpx.Response(200, text="x" * cap + "tail")
+    content = mcp.response_content(response)
+    assert content["bytes"] == len(content["text"]) == cap
+    assert content["truncated"]
+
+
+def test_a_bot_can_publish_an_empty_placeholder(api, door, monkeypatch, tmp_path):
+    _, _, attempt = setup_attempt(api)
+    monkeypatch.setattr(BF, "checkout_root", lambda cwd=None: tmp_path)
+    (tmp_path / "__init__.py").touch()
+    token = attempt["token"]
+    made = hubtools.files_publish_path(door(token), {"path": "__init__.py", "operation_id": "empty"})
+    downloaded = api.get("/api/v2/files/" + made["file"]["id"], headers=headers(token))
+    assert downloaded.status_code == 200 and downloaded.content == b""
 
 
 def test_a_bot_sends_raw_bodies_through_the_door_and_they_arrive_as_sent(api, door, monkeypatch, tmp_path):

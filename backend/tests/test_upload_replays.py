@@ -36,6 +36,18 @@ def test_upload_replays_and_conflicts_do_not_write_blobs(api, monkeypatch, kind)
     assert changed.status_code == 409 and changed.json()["error"]["code"] == "idempotency_conflict"
 
 
+def test_a_zero_byte_multipart_file_can_be_uploaded_and_downloaded(api):
+    tid = post(api, "tasks", {"title": "Review upload", "owner": "ops", "body": "Read the placeholder."})["id"]
+    uploaded = api.post(
+        f"/api/v2/tasks/{tid}/files",
+        files={"file": (".gitkeep", b"", "application/octet-stream")},
+        headers=headers(),
+    )
+    assert uploaded.status_code == 200, uploaded.text
+    downloaded = api.get("/api/v2/files/" + uploaded.json()["file_id"], headers=headers())
+    assert downloaded.status_code == 200 and downloaded.content == b""
+
+
 def test_task_file_raises_a_refusal_the_write_replays(api, monkeypatch):
     """A concurrent retry can store a refusal between the replay check and the write lock: the route raises it."""
     tid = post(api, "tasks", {"title": "Review upload", "owner": "ops", "body": "Read the report."})["id"]

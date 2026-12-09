@@ -11,8 +11,8 @@ One way in for every home. Reads merge, per calendar in `who`:
 - Derived (backend/modules/channels/calendar/calendar_derived.py): bot runs, planned automation runs, due dates. Runs show only for a bot in view: a
   person's calendar does not add the bots that report to them.
 
-Writes route by home (spec 8.2). People view; bots and the Assistant write (decision 13), except a person with no
-Google writing their own Tico calendar. A bot booking people passes `reach.may_book` for each person; a booking that
+Writes route by home (spec 8.2). People can write to their own Tico calendar or a Google calendar whose mailbox
+they may change. A bot booking people passes `reach.may_book` for each person; a booking that
 includes a connected person lands on Google (that person's calendar; with several, the bot's manager's when on it,
 else the first connected one), otherwise on Tico. A Google write happens outside the write lock, then its receipt,
 audit and live event are recorded with `mutate`; a Tico write is one `mutate`. Every Tico calendar change is a row on
@@ -89,7 +89,6 @@ ZONE_SECONDS = 3600
 WORK_STARTS, WORK_ENDS, WORK_DAYS = "08:00", "18:00", "mon,tue,wed,thu,fri"
 DAY_NAMES = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 NO_LINKS: Row = {"thread": None, "meeting": None, "task": None, "automation": None, "attempt": None}
-VIEW_ONLY = "People view the calendar; ask your Assistant or a bot to add or change an event, or open it in Google"
 COMPANY_OFF = "Changing calendars is off for this company (Tools > Google > What Tico may do)"
 _ZONES: dict[str, tuple[float, str | None]] = {}
 
@@ -541,10 +540,10 @@ def _write_refusal(c: Any, auth: Any, who: Any, caller: Row, cal: Row) -> Proble
     """Why the caller may not write this calendar, or None (spec 13). Booking a person is the bot's to ask of
     reach.may_book, checked by the write itself."""
     kind = caller["kind"]
-    if kind == "person":
-        if cal["type"] == "human" and cal["id"] == caller["id"] and cal["home"] == "tico":
+    if kind == "person" and cal["home"] == "tico":
+        if cal["type"] == "human" and cal["id"] == caller["id"]:
             return None
-        return Problem("view_only", VIEW_ONLY, 403)
+        return Problem("forbidden", "That Tico calendar is not yours to change", 403)
     if cal["type"] == "human":
         if cal["home"] == "google":
             if kind == "bot":
@@ -835,7 +834,9 @@ def _decorate(c: Any, auth: Any, who: Any, caller: Row, occurrences: list[Row]) 
                 occ["busy_only"] = False
             edit = False
         else:  # google
-            edit = bool(_map(occ.get("can")).get("edit")) and caller["kind"] != "person"
+            edit = bool(_map(occ.get("can")).get("edit"))
+            if edit and caller["kind"] == "person":
+                edit = writable(cal)
             edit = edit or (caller["kind"] == "bot" and occ.get("ical_uid") in bot_links)
         occ.setdefault("response", None)
         occ["can"] = {"join": bool(occ.get("meeting_url")) and not occ.get("busy_only"), "edit": bool(edit)}
@@ -1593,9 +1594,12 @@ def _tico_target(c: Any, auth: Any, who: Any, caller: Row, event_id: str) -> Row
 def _google_target(c: Any, who: Any, caller: Row, parsed: Row) -> Row:
     """A Google event to change: read as its own calendar's mailbox, writable by a bot that Tico wrote it for or by a
     caller holding Read and write on that mailbox, behind the company's Change calendar switch."""
-    if caller["kind"] == "person":
-        raise Problem("view_only", VIEW_ONLY, 403)
     address = parsed["calendar_id"]
+    if caller["kind"] == "person":
+        refused = _mailbox_write(c, who, address)
+        if refused is not None:
+            raise refused
+        return cast(Row, gcal.event(c, address, address, parsed["event_id"]))
     current = cast(Row, gcal.event(c, address, address, parsed["event_id"]))
     tagged = caller["kind"] == "bot" and bool(
         current.get("ical_uid")

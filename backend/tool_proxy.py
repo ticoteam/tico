@@ -509,6 +509,9 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
     loop = asyncio.get_running_loop
 
     def record(tool_id, credential_id, subject, level, method, path, status, result, detail, began, gate=None):
+        from . import api_tools
+
+        retest = False
         with cast('AbstractContextManager[sqlite3.Connection]', store.transaction()) as c:
             c.execute(
                 'INSERT INTO tool_calls(id,tool_id,credential_id,actor,bot,access_level,method,path,status_code,'
@@ -534,8 +537,12 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
                 from . import reconnect_tasks
 
                 record_use(c, subject, 'credential.proxied_call', credential_id, {'tool': tool_id}, windowed=True)
-                reconnect_tasks.called(c, tool_id, status)  # Key rejected opens its Reconnect task, Working ends it
+                if status == 401 and detail != api_tools.MISSING_SCOPE:
+                    retest = api_tools.should_retest(c, tool_id, credential_id)
+                if not retest:
+                    reconnect_tasks.called(c, tool_id, status)
             rule_links.record(c, gate)  # the write's rule check, in the same transaction as its row (in a savepoint)
+        return retest
 
     def gated(subject, tool_id, name, method, body, calls, key, unread, hinted, marked):
         """The write's rule check. A retry under an Idempotency-Key is checked again, never let through on its first
@@ -844,7 +851,10 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
     scoped = upstream.status_code == 401 and api_tools.said_missing_scope(
         upstream.headers.get('www-authenticate', ''), b''.join(ahead)
     )
-    await log(upstream.status_code, 'sent', api_tools.MISSING_SCOPE if scoped else '')
+    retest = await log(upstream.status_code, 'sent', api_tools.MISSING_SCOPE if scoped else '')
+    if retest and credential['kind'] != 'oauth':
+        check_auth = (auth['headers'], auth['query']) if auth else None
+        await loop().run_in_executor(None, api_tools.retest_key, store, tool, credential, key, check_auth)
     headers = [
         (name, scrub_text(value, secrets))
         for name, value in upstream.headers.multi_items()

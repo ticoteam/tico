@@ -24,11 +24,11 @@ tool_services.check_path_for) with each stored key: 2xx is Working, 403 Works (l
 path needs a scope it lacks), a 401 whose reply says the key lacks a permission for the path (`_missing_scope`) Works
 (limited) too, only any other 401 Key rejected, anything else (a timeout, a refused address, a 500) Check failed.
 An id stored as a key (`tool_settings.known_name`) is never sent as one, and a status never comes from a check that
-would not run today (`_checked_today`). A proxied tool's real calls (`call_health`, over CALLS_WINDOW) outrank its
-check: a 2xx makes it Working whatever the check said, and only REJECTED_AFTER 401s in a row, none 2xx since and none
-whose reply says a permission is missing (`said_missing_scope`, stored as `MISSING_SCOPE` on the call), make it
-Key rejected. The scheduler checks every API tool with a check path every CHECK_EVERY on a background thread, its keys
-on the proxy or on computers alike (the server holds every value); "Check now" runs one at once. A check sends
+would not run today (`_checked_today`). A proxied tool's real calls (`call_health`, over CALLS_WINDOW) can make it
+Working even when a check failed. REJECTED_AFTER consecutive plain 401s on a key trigger a live check. The streak counts
+as Key rejected only when a fresh check confirms it. The scheduler checks every API tool with a check path every
+CHECK_EVERY on a background thread, its keys on the proxy or on computers alike (the server holds every value);
+"Check now" runs one at once. A check sends
 the key only to the tool's own https address, pinned to the public IP it resolved to (backend/egress.py), and nothing
 about a key but its tool and id is logged or stored. A tool with an MCP address (`mcp_url`, backend/mcp_connect.py) is a
 remote MCP server: its check is MCP's initialize and tools/list instead, and it may sign in over OAuth rather than hold
@@ -112,7 +112,7 @@ RANK = {"read": 1, "read_write": 2}
 LEVEL_NAMES = {"read": "Read", "read_write": "Read and write"}
 DELIVERIES = ("proxy", "computer")
 CHECK_EVERY = timedelta(minutes=30)
-CHECK_TIMEOUT = 10.0  # seconds for one check, connect to last byte
+CHECK_TIMEOUT = 30.0  # seconds for one check, connect to last byte
 # Tests set this to an httpx transport: every check then goes through it, its address still checked and pinned.
 TRANSPORT = None
 CHECKS_SHOWN = 24  # the 24 squares on a tool's Check card
@@ -125,7 +125,7 @@ INDEX_BYTES_MAX = 192 * 1024
 ACTIVITY_MAX = 200
 RESULTS = ("sent", "refused", "failed", "use")
 CALLS_WINDOW = timedelta(hours=24)  # real calls this recent say whether a proxied tool works (`call_health`)
-REJECTED_AFTER = 3  # 401s in a row on real calls, none 2xx since, before a tool reads Key rejected
+REJECTED_AFTER = 3  # plain 401s in a row on a key before a live health re-test
 LIMITED = "Works (limited)"  # a check that got 403: the vendor knows the key, this path needs a scope it lacks
 SCOPE_READ = 2048  # bytes of a 401's reply read to tell a restricted key from a bad one (`said_missing_scope`)
 # What a 401's reply (lowercased) says when the key is known and lacks a permission for the path: ElevenLabs'
@@ -360,34 +360,66 @@ def _checked_today(tool, key):
     return bool(_field(tool, "mcp_url")) or bool(tool["base_url"] and check_path_of(tool))
 
 
-def call_health(c, tool_id, now=None):
-    """What the tool's real calls through the proxy say, over the last CALLS_WINDOW: `working` when one got a 2xx,
-    `rejected` when REJECTED_AFTER calls in a row got a 401 and none got a 2xx since; else None (nothing to say).
-    A 401 whose reply says a permission is missing is the vendor knowing the key, so it is no rejection, and it ends
-    the scan as a 2xx does: an older run of 401s from before the key was right says nothing about it now."""
-    since = H.shift(now or H.now(), seconds=-int(CALLS_WINDOW.total_seconds()))
-    calls = [
-        (r[0], r[1] == MISSING_SCOPE)
-        for r in c.execute(
-            "SELECT status_code, detail FROM tool_calls WHERE tool_id=? AND result='sent' AND status_code IS NOT NULL "
-            "AND created_at>=? ORDER BY created_at DESC, id DESC LIMIT 200",
-            (tool_id, since),
-        )
-    ]
-    run = 0
-    for code, scoped in calls:  # newest first, up to the newest 2xx or scoped 401
-        if 200 <= code < 300 or scoped:
-            break
-        run = run + 1 if code == 401 else 0
-        if run >= REJECTED_AFTER:
+def _plain_401(row):
+    return row["status_code"] == 401 and row["detail"] != MISSING_SCOPE
+
+
+def _calls_since(now=None):
+    return H.shift(now or H.now(), seconds=-int(CALLS_WINDOW.total_seconds()))
+
+
+def should_retest(c, tool_id, key_id):
+    """Only the call that reaches the threshold starts a check, even when more 401s are already on their way."""
+    recent = c.execute(
+        "SELECT status_code, detail FROM tool_calls WHERE tool_id=? AND credential_id=? AND result='sent' "
+        "AND status_code IS NOT NULL AND created_at>=? ORDER BY created_at DESC, id DESC LIMIT ?",
+        (tool_id, key_id, _calls_since(), REJECTED_AFTER + 1),
+    ).fetchall()
+    return (
+        len(recent) >= REJECTED_AFTER
+        and all(_plain_401(row) for row in recent[:REJECTED_AFTER])
+        and not any(_plain_401(row) for row in recent[REJECTED_AFTER:])
+    )
+
+
+def call_health(c, tool_id, now=None, *, checks=None):
+    """A recent 2xx makes the tool Working. A check confirming rejection after a 401 streak on that key overrides it."""
+    calls = c.execute(
+        "SELECT credential_id, status_code, detail, created_at FROM tool_calls "
+        "WHERE tool_id=? AND result='sent' AND status_code IS NOT NULL AND created_at>=? "
+        "ORDER BY created_at DESC, id DESC LIMIT 200",
+        (tool_id, _calls_since(now)),
+    ).fetchall()
+    streaks = {}
+    working = False
+    for call in reversed(calls):
+        key = call["credential_id"]
+        if _plain_401(call):
+            streaks.setdefault(key, []).append(call["created_at"])
+        else:
+            streaks.pop(key, None)
+        working |= 200 <= call["status_code"] < 300
+    for key, streak in streaks.items():
+        if len(streak) < REJECTED_AFTER:
+            continue
+        if checks is None:
+            checks = latest_checks(c, tool_id)
+        check = checks.get(key)
+        if check and check["checked_at"] >= streak[REJECTED_AFTER - 1] and check["detail"] == "Key rejected":
             return "rejected"
-    return "working" if any(200 <= code < 300 for code, _ in calls) else None
+    return "working" if working else None
 
 
 def state_of(c, tool, keys=None, now=None):
     """`status` for a tool row from the database: its keys, last checks and real calls."""
     keys = _keys(c, tool["id"]) if keys is None else keys
-    return status(tool, keys, latest_checks(c, tool["id"]), calls=call_health(c, tool["id"], now))
+    checks = latest_checks(c, tool["id"])
+    current = {
+        key["id"]: checks[key["id"]]
+        for key in keys
+        if key["ciphertext"] is not None and key["id"] in checks and _checked_today(tool, key)
+    }
+    return status(tool, keys, checks, calls=call_health(c, tool["id"], now, checks=current))
 
 
 def latest_checks(c, tool_id):
@@ -400,7 +432,7 @@ def latest_checks(c, tool_id):
 
 def status(tool, keys, checks, today=None, calls=None):
     """{tone, text, needs_you} for an API tool. Worst first: no stored key; real calls rejected (`calls`, from
-    `call_health`: REJECTED_AFTER 401s in a row); a refused sign-in; a failed check, unless a real call got a 2xx
+    `call_health`: a checked 401 streak); a refused sign-in; a failed check, unless a real call got a 2xx
     within CALLS_WINDOW (a check's path may need a scope the key's calls do not); an expired key; then a key expiring
     within EXPIRING_DAYS (Needs you, not broken); then Working once a real call worked or every stored key passed its
     last check (Works (limited) when a check got 403), else Not checked. Only the checks that would run today count
@@ -1188,6 +1220,25 @@ def _check_one(tool, key, secret, auth=None):
     return ok, code, text, ends
 
 
+def retest_key(store, tool, key, secret, auth=None):
+    """Check the same credentials the proxy just sent, outside its write transaction."""
+    if not _checked_today(tool, key):
+        return
+    try:
+        with store.read() as c:
+            if _revision(c, key["id"]) != key["revision"]:
+                return
+        if _field(tool, "mcp_url"):
+            (ok, code, detail), _ = mcp_connect.list_tools(tool, secret)
+            result = ok, code, detail, None
+        else:
+            result = _check_one(tool, key, secret, auth)
+        _record_checks(store, tool["id"], [(key, *result)])
+        reconnect_tasks.checked(store, tool["id"])
+    except Exception:  # noqa: BLE001 - a health check cannot fail the proxied call
+        log.warning("Could not record a health re-test for tool %s", tool["id"])
+
+
 def check_tool(store, vault, tool_id):
     """Check each stored key of the tool and record a tool_checks row for it; the rows written, worst first. A tool that
     reads Key rejected now gets its Reconnect task, and one that reads Working ends it (backend/reconnect_tasks.py)."""
@@ -1256,14 +1307,17 @@ def _record_checks(store, tool_id, results):
                 "detail": text,
                 "checked_at": H.now(),
             }
+            rows.append(row | {"ok": ok})
+            revision = key.get("revision") if isinstance(key, dict) else None
+            if revision is not None and _revision(c, key["id"]) != revision:
+                continue
             c.execute(
                 "INSERT INTO tool_checks(id,tool_id,credential_id,ok,status_code,detail,checked_at) "
                 "VALUES(:id,:tool_id,:credential_id,:ok,:status_code,:detail,:checked_at)",
                 row,
             )
-            rows.append(row | {"ok": ok})
             if ends is not None:
-                _keep_end_date(c, key["id"], ends, key.get("revision"))
+                _keep_end_date(c, key["id"], ends, revision)
     rows.sort(key=lambda r: r["ok"])
     return rows
 

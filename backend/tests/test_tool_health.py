@@ -86,7 +86,7 @@ def test_only_a_401_is_rejected_and_real_2xx_calls_outrank_the_check(api, monkey
     calls(api, tid, [401, 401], hours_ago=0)  # two 401s since: not yet
     assert shown(api, tid) == ("Working", "ok", False)
     calls(api, tid, [401], hours_ago=0)
-    assert shown(api, tid) == ("Key rejected", "fail", True)
+    assert shown(api, tid) == ("Working", "ok", False)  # the old check does not confirm the new burst
     with api.app.state.store.transaction() as c:  # a day later the old calls say nothing
         c.execute("DELETE FROM tool_calls WHERE status_code=401")
         c.execute("UPDATE tool_calls SET created_at=?", (H.shift(H.now(), hours=-25),))
@@ -330,5 +330,5 @@ def test_out_of_scope_401s_are_no_rejection_and_a_newer_one_ends_an_older_run(ap
     assert shown(api, tid) == ("Works (limited)", "ok", False)
     calls(api, tid, [401] * 3, hours_ago=2)  # older plain 401s, behind newer scoped ones: the key is known now
     assert shown(api, tid) == ("Works (limited)", "ok", False)
-    calls(api, tid, [401] * 3, hours_ago=0)  # three plain 401s since: rejected
-    assert shown(api, tid) == ("Key rejected", "fail", True)
+    calls(api, tid, [401] * 3, hours_ago=0)  # still waiting for a live check
+    assert shown(api, tid) == ("Works (limited)", "ok", False)

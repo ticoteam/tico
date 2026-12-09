@@ -24,7 +24,7 @@ the caller and not by prompt text.
   `access to credentials.id is prohibited`). `BLOB` values come back base64-encoded and the
   response says so in `note`.
 
-Limits: 500 rows and 5 seconds per query (the owner: 5,000 rows and 20 seconds). A query that
+Limits: 5,000 rows per query and 30 seconds for members and bots (20 seconds for the owner). A query that
 hits the row cap returns `truncated: true`; one that hits the clock fails with `timeout`. Every
 call is written to `events` as `sql.query` with the statement, the row count, the time and any
 error, so the log answers "who looked at what".

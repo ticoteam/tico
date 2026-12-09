@@ -219,14 +219,12 @@ def media_matches(name, head):
 
 
 def check_size(size, name="", *, max_bytes=None):
-    """Refuses an empty file, or one over the cap for its kind (video and audio have their own)."""
+    """Refuses a file over the cap for its kind (video and audio have their own)."""
     if max_bytes is None:
         cap = MEDIA_MAX_BYTES if is_media(name) else MAX_BYTES
         unit = MB
     else:
         cap, unit = max_bytes, 1_000_000
-    if size <= 0:
-        raise Refused("An empty file is not published")
     if size > cap:
         raise Refused(f"A file is at most {cap // unit} MB; this one is {size // unit} MB")
 

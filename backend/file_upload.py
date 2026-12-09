@@ -130,8 +130,6 @@ async def parse(request, limit, directory, allowed=("name", "note", "ask"), *, m
 
     def end():
         if "stream" in part:
-            if max_files is None and part["size"] == 0:
-                fail("A file must contain at least one byte")
             part["stream"].seek(0)
             part["digest"] = part["sha"].hexdigest()
             files[part["key"]] = {k: part[k] for k in ("stream", "filename", "mime", "size", "digest")}

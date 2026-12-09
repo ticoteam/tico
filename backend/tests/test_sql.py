@@ -15,7 +15,7 @@ import pytest
 
 from backend import sql as S
 from backend.store import H, Problem
-from backend.tests.helpers.api import as_member, headers, post, ready
+from backend.tests.helpers.api import as_member, headers, post, ready, setup_attempt
 from backend import bot_settings as BS
 from backend import docs
 from backend.tests.helpers.sql import column, query, world
@@ -1618,6 +1618,24 @@ def test_task_waits_reads_the_engines_waits_over_the_callers_own_tasks(api, worl
     assert ben == sorted(world[k]["id"] for k in ("coo_task", "finance_task"))
     # Built only for a statement that names it.
     assert query(api, "SELECT count(*) FROM tasks", "ben-test")["rows"] == [[2]]
+
+
+def test_member_and_bot_sql_use_5000_rows_and_a_30_second_budget(api, monkeypatch):
+    _, _, attempt = setup_attempt(api)
+    budgets = []
+    connect = S.connect
+
+    def track_budget(*args, **kwargs):
+        budgets.append(kwargs["seconds"])
+        return connect(*args, **kwargs)
+
+    monkeypatch.setattr(S, "connect", track_budget)
+    statement = "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<5001) SELECT x FROM n"
+    for token in ("ben-test", attempt["token"]):
+        result = query(api, statement, token)
+        assert result["row_count"] == 5000 and result["rows"][-1] == [5000]
+        assert result["truncated"]
+    assert budgets == [30.0, 30.0]
 
 
 SLOW_SQL = 'WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<50000000) SELECT sum(x) FROM n'
