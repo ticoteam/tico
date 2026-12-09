@@ -497,6 +497,8 @@ export interface Computer {
   platform?: string;
   /** Bot ids. */
   bots?: string[];
+  /** Whether this computer is an auto-managed overflow pool runner. */
+  overflow?: boolean;
   restarting?: unknown;
   screen_available?: boolean;
   /** Who may open its screen from the app: 'off', 'view' or 'control' (backend/screen.py listing). */
