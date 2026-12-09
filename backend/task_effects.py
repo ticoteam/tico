@@ -236,6 +236,9 @@ def plain_line(text: object, empty: str = "A task") -> str:
     return re.sub(r"^(\d+)([.)])", r"\1\\\2", re.sub(r"^([-+])", r"\\\1", flat))
 
 
+FOLLOW_UP_PROMPT = "\n\nSummarize this concisely for the person and propose one concrete next step if one is needed."
+
+
 def _write_report(conn: "sqlite3.Connection", after: Row, by: str, why: str | None, key: str) -> None:
     """The report itself. The person's read right is checked now (auth.actor_reads_task): a task they can no longer
     read is named by the title it was filed with, alone, since its current title, a link or a task reference would tell
@@ -265,12 +268,19 @@ def _write_report(conn: "sqlite3.Connection", after: Row, by: str, why: str | No
         or conn.execute("SELECT 1 FROM call_follow_ups WHERE task_id=?", (task_id,)).fetchone()
     ):
         return  # already reported, or a call's follow-up, which reports in its call (call_follow_ups._return)
-    from . import auth
+    from . import auth, holds, usage_limits
 
     reads: Any = auth
-    # A system line: names in it mention nobody and it starts no run.
-    refs: Row = {"assistant": True, "report_back": True, "quiet": True, "no_mentions": True}
-    if reads.actor_reads_task(conn, person, after):
+    slug = str(getattr(getattr(conn, "settings", None), "assistant_bot", "") or "assistant")
+    bot_actor = "bot:" + slug
+    assistant_ready = (
+        (H.bot(conn, slug) or {}).get("state") == "active"
+        and H.held_note(conn, bot_actor) is None
+        and usage_limits.warning(conn, bot_actor) is None
+        and holds.warning(conn, bot_actor) is None
+    )
+    can_read = reads.actor_reads_task(conn, person, after)
+    if can_read:
         title = plain_line(after.get("title"))
         note = (why or "").strip()
         if not note:
@@ -283,16 +293,70 @@ def _write_report(conn: "sqlite3.Connection", after: Row, by: str, why: str | No
             if note
             else f"{title} ended without a result\n\n{link}"
         )
-        body, refs = said, {**refs, "task": task_id}
+        if assistant_ready:
+            # Hidden Tico -> Assistant wake in the person's thread (no `task` key, so it runs in MAIN_LANE and is
+            # never canceled by stop_ended_work on a closed task; `delivery: queue` keeps it out of any running
+            # human-privileged turn). Assistant summarizes and proposes the next step.
+            refs: Row = {
+                "assistant": True,
+                "report_back": True,
+                "wake": "assistant_follow_up",
+                "delivery": "queue",
+                "about_task": task_id,
+                "caused_by": person,
+                "no_mentions": True,
+            }
+            body = f"{said}{FOLLOW_UP_PROMPT}"
+            assistant_line(conn, person, body, refs, key, thread=after.get("origin_thread_id"), wake=True)
+            return
+        refs = {"assistant": True, "report_back": True, "quiet": True, "no_mentions": True, "task": task_id}
+        body = said
     else:
+        refs = {"assistant": True, "report_back": True, "quiet": True, "no_mentions": True}
         body = f"{plain_line(filed.get('title'))} has ended"
     assistant_line(conn, person, body, refs, key, thread=after.get("origin_thread_id"))
 
 
+def fallback_follow_up(conn: "sqlite3.Connection", source: Row, conv: Row | None) -> None:
+    """When an `assistant_follow_up` wake run ends terminally without reaching the person (failed, canceled, or empty
+    reply), post the plain `Back on ...` quiet line so the task completion is never silently dropped."""
+    H = _h()
+    person = (conv or {}).get("owner_id")
+    if not person or not R.active_person(conn, person):
+        return
+    key = f"{source.get('wake_key') or source['id']}:fallback"
+    if conn.execute("SELECT 1 FROM messages WHERE wake_key=?", (key,)).fetchone():
+        return
+    src_refs = H._json(source.get("refs"), {})
+    src_refs = src_refs if isinstance(src_refs, dict) else {}
+    task_id = src_refs.get("about_task")
+    body = str(source.get("body") or "")
+    if body.endswith(FOLLOW_UP_PROMPT):
+        body = body[: -len(FOLLOW_UP_PROMPT)]
+    refs: Row = {"assistant": True, "report_back": True, "quiet": True, "no_mentions": True}
+    if task_id:
+        from . import auth
+
+        task = H.task(conn, task_id)
+        if not task or not cast(Any, auth).actor_reads_task(conn, person, task):
+            body = "A task has ended"
+        else:
+            refs["task"] = task_id
+    assistant_line(conn, person, body, refs, key, thread=(conv or {}).get("id"), wake=False)
+
+
 def assistant_line(
-    conn: "sqlite3.Connection", person: str, body: str, refs: Row, key: str, thread: str | None = None
+    conn: "sqlite3.Connection",
+    person: str,
+    body: str,
+    refs: Row,
+    key: str,
+    thread: str | None = None,
+    *,
+    wake: bool = False,
 ) -> None:
-    """One delivered message from the Assistant in the person's Assistant chat, with no run: a report back. It goes to
+    """One message in the person's Assistant chat: either a quiet fallback report line from the Assistant (`wake=False`)
+    or a hidden Tico -> Assistant follow-up wake (`wake=True`, which queues an Assistant run in that thread). It goes to
     `thread`, the Assistant thread the task was made from, while that is still the person's own, open and not archived;
     else to their Main thread (assistant.ensure_room). The room is opened if missing, a paused Assistant too, and a
     deleted one gives up its place first. `key` goes on the message as its wake key: the caller's dedupe record."""
@@ -318,7 +382,12 @@ def assistant_line(
         and not (room.get("closed_at") or room.get("archived_at") or room.get("deleted_at"))
     ):
         room = helper.ensure_room(conn, person, slug, allow_held=True)
-    message = H._write_message(conn, "bot:" + slug, person, body, room, "say", refs, None, None, delivered_at=H.now())
+    if wake:
+        message = H._write_message(conn, H.TICO_ACTOR, "bot:" + slug, body, room, "notice", refs, None, None)
+    else:
+        message = H._write_message(
+            conn, "bot:" + slug, person, body, room, "say", refs, None, None, delivered_at=H.now()
+        )
     conn.execute("UPDATE messages SET wake_key=? WHERE id=?", (key, message["id"]))
 
 

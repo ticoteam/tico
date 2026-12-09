@@ -410,6 +410,7 @@ def run(args, who=None):
                 "command": getattr(args, "command", False),
                 "steer": getattr(args, "steer", False),
                 "needs_action": getattr(args, "needs_action", False),
+                **({"wait_s": args.wait_s} if getattr(args, "wait_s", 0) else {}),
                 "operation_id": key,
                 **_delivery(args),
                 **({"visuals": attached} if (attached := message_files(args)) else {}),

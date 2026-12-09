@@ -352,8 +352,8 @@ def task_run(api, args):
         "needs_action": {
             "type": "boolean",
             "default": False,
-            "description": "To a bot: wake it now. Without this a bot's message to a bot waits for that "
-            "bot's next run, whatever starts it",
+            "description": "Wake the task's owner bot (or addressed bot) now to act on this comment. Without this a "
+            "plain comment wakes nobody and a bot's comment waits for the recipient's next run",
         },
         "delivery": {
             "type": "string",

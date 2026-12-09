@@ -27,7 +27,7 @@ from backend.api_contract import KEYLESS, api_v2, error
 from backend.auth import not_in_person
 from backend.deps import Injected
 from backend.models_base import Contract
-from backend.store import Problem
+from backend.store import H, Problem
 
 router = api_routing.router()
 gateway: Any = _gateway
@@ -76,6 +76,15 @@ def _admin(request: Request, deps: Injected) -> None:
     auth: Any = deps.auth
     if who.support or not_in_person(who) or not (who.role == "owner" or (who.role == "human" and auth.bot_admin(who))):
         raise Problem("forbidden", "Only an owner or admin can manage Social accounts, posts and schedules", 403)
+
+
+def _record_event(deps: Injected, request: Request, action: str, target: str, detail: dict[str, Any]) -> None:
+    who = getattr(request.state, "identity", None)
+    actor = str(getattr(who, "actor", "") or "")
+    if not actor:
+        return
+    with deps.store.transaction() as c:
+        cast(Any, H).event(c, actor, action, target, detail)
 
 
 def _redirect(public_url: str, redirect_url: str | None) -> str:
@@ -183,7 +192,7 @@ def accounts(request: Request, deps: Injected) -> dict[str, Any]:
 )
 def connect(request: Request, deps: Injected, body: Connect) -> dict[str, Any]:
     _admin(request, deps)
-    return _proxy(
+    out = _proxy(
         request,
         deps,
         "POST",
@@ -195,6 +204,8 @@ def connect(request: Request, deps: Injected, body: Connect) -> dict[str, Any]:
             "brand_name": "Tico",
         },
     )
+    _record_event(deps, request, "social.connect", body.platform, {"platform": body.platform})
+    return out
 
 
 @router.delete("/api/social/accounts/{account_id}")
@@ -211,7 +222,9 @@ def connect(request: Request, deps: Injected, body: Connect) -> dict[str, Any]:
 )
 def disconnect(request: Request, deps: Injected, account_id: ResourceId) -> dict[str, Any]:
     _admin(request, deps)
-    return _proxy(request, deps, "DELETE", f"accounts/{account_id}")
+    out = _proxy(request, deps, "DELETE", f"accounts/{account_id}")
+    _record_event(deps, request, "social.disconnect", account_id, {"account_id": account_id, "name": account_id})
+    return out
 
 
 @router.get("/api/social/posts")
@@ -415,4 +428,13 @@ def queue_slots(request: Request, deps: Injected) -> dict[str, Any]:
 )
 def set_queue_slots(request: Request, deps: Injected, body: QueueSlotsUpdate) -> dict[str, Any]:
     _admin(request, deps)
-    return _proxy(request, deps, "PUT", "queue/slots", body=body.model_dump(exclude_unset=True))
+    payload = body.model_dump(exclude_unset=True)
+    out = _proxy(request, deps, "PUT", "queue/slots", body=payload)
+    _record_event(
+        deps,
+        request,
+        "social.queue_slots",
+        body.name or "default",
+        {"name": body.name or "default", "active": body.active},
+    )
+    return out

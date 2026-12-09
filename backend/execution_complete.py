@@ -394,12 +394,21 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     # A turn on a check subtask ran on the check's model, not the bot's (backend/check_models.py).
     # Decided by what the claim handed out: a check handed to another bot mid-turn still ran on the check's model.
     check_task, check = E.check_models.handed_out(c, aid)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped check_models.handed_out
-    reply, held = None, False
+    reply, held, privacy_refused = None, False, False
     # Nothing is posted under a comment taken back mid-turn: the reply would stand where it was and could
     # restate it. The turn's own result is still recorded below.
     # A turn a carrier started answers the message it carries (reply_source): its sender, in its thread.
     source = E.reply_source(c, msg)  # pyright: ignore[reportUnknownMemberType] - untyped execution.reply_source
     carried = source is not None and source["id"] != msg["id"]
+    assistant_follow_up = (
+        source is not None
+        and source["deleted_at"] is None
+        and source["sender_id"] == E.H.TICO_ACTOR
+        and (conv or {}).get("scope") == "personal"
+        and (conv or {}).get("room_key") == "assistant"
+        and (E.H._json(source.get("refs"), {}) or {}).get("wake") == "assistant_follow_up"
+    )
+    follow_up_source = source if assistant_follow_up else None
     # A turn's reply goes past the request guard: a certain-tier key in it that no grant scrubbed (scrub_attempt
     # takes out only values granted in the attempt) is kept as a mark, in the post and on the run alike, with one
     # audit row; the rest of the reply stays as written (backend/task_text_keys.py).
@@ -446,7 +455,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         # A reply the turn already sent (a tool message) is not posted again; the rule check's verdict on the final
         # text still applies (held, the run keeps only the note), so `posting` decides only the post.
         posting = not already and not same
-        if source["kind"] in ("say", "ask", "steer") or task:
+        if source["kind"] in ("say", "ask", "steer") or task or assistant_follow_up:
             target = source["sender_id"]
             # A bot is answered only when it asked (a message flagged needs_action; an ask before step 6c), except
             # where the thread's wake rule chose to start this run for its message (a carrier): the loop guard,
@@ -511,6 +520,8 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                         aid,
                         {"bot": row["bot_id"], "task": task["id"], "to": target, "reason": "notice_only"},
                     )
+            elif assistant_follow_up:
+                target = (conv or {}).get("owner_id") or target
             elif (
                 replyable
                 and task
@@ -550,6 +561,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                     if refusal.code != "privacy":
                         raise
                     refused = True
+                    privacy_refused = True
                     # The run is done; only its reply may not go here. The result stays on the
                     # run, which only the private task's own parties can read, and the person
                     # who expected the reply is told, with nothing from the task named.
@@ -959,23 +971,42 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         requeue = False  # a yield or limit flag cannot turn unknown fallback effects into a safe retry
     if repeated_capacity:
         requeue = False
-    c.execute(
-        "UPDATE jobs SET state=? WHERE id=?",
-        (
-            "completed"
-            if body.outcome == "completed"
-            else "uncertain"
-            if held_back or recovery
-            else "queued"
-            if benched
-            else "canceled"
-            if stopped
-            else "queued"
-            if requeue
-            else "uncertain",
-            row["job_id"],
-        ),
+    job_state = (
+        "completed"
+        if body.outcome == "completed"
+        else "uncertain"
+        if held_back or recovery
+        else "queued"
+        if benched
+        else "canceled"
+        if stopped
+        else "queued"
+        if requeue
+        else "uncertain"
     )
+    c.execute("UPDATE jobs SET state=? WHERE id=?", (job_state, row["job_id"]))
+    if follow_up_source is not None and job_state != "queued" and not held and not privacy_refused and reply is None:
+        already_reached = c.execute(
+            "SELECT 1 FROM messages WHERE conversation_id=? AND sender_id=? AND deleted_at IS NULL "
+            "AND (in_reply_to IN (?,?) OR json_extract(refs,'$.turn_id')=? OR id IN ("
+            "SELECT coalesce(json_extract(response,'$.id'),json_extract(response,'$.message.id')) "
+            "FROM idempotency WHERE binding IS NULL AND actor=? AND operation IN (?,?,?))) LIMIT 1",
+            (
+                conv["id"],
+                actor,
+                msg["id"],
+                follow_up_source["id"],
+                aid,
+                actor + ":" + aid,
+                "/api/v2/messages",
+                "/api/v2/conversations/" + conv["id"] + "/messages",
+                "/api/v2/threads/" + conv["id"] + "/messages",
+            ),
+        ).fetchone()
+        if not already_reached:
+            from . import task_effects
+
+            task_effects.fallback_follow_up(c, follow_up_source, conv)
     acted = (
         c.execute(
             "SELECT 1 FROM attempts WHERE id=? AND (coalesce(writes,0)>0 OR EXISTS("

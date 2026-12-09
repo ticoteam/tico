@@ -252,6 +252,13 @@ def expire(
                                 in_reply_to=msg["id"],
                                 refs={"turn_id": row["id"]},
                             )
+                        elif (
+                            msg["sender_id"] == E.H.TICO_ACTOR
+                            and (E.H._json(msg.get("refs"), {}) or {}).get("wake") == "assistant_follow_up"
+                        ):
+                            from . import task_effects
+
+                            task_effects.fallback_follow_up(c, msg, E.H.conversation(c, msg["conversation_id"]))
             for job in jobs:
                 job_state = "canceled" if job["id"] in canceled else retry_state if state == "canceled" else state
                 c.execute("UPDATE jobs SET state=? WHERE id=?", (job_state, job["id"]))

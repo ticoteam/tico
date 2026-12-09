@@ -60,7 +60,6 @@ HAND_READ_PATHS = (
     "group list",
     "gtm show",
     "gtm summary",
-    "history",
     "integrations",
     "listening sources",
     "live stats",

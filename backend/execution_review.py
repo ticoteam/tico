@@ -485,12 +485,21 @@ def drop_unreadable(self: Any, c: Any, job_ids: Any = None):
     ).fetchall():
         with E.isolated(c, "drop_unreadable", row["id"]):
             # job_refusal's own check, with its arguments.
-            if E.job_message_readable(c, row["bot_id"], E.H.message(c, row["message_id"])):
+            msg = E.H.message(c, row["message_id"])
+            if E.job_message_readable(c, row["bot_id"], msg):
                 continue
             c.execute("UPDATE jobs SET state='canceled' WHERE id=? AND state='queued'", (row["id"],))
             from . import threads
 
-            cast(Any, threads).replace_note_wake(c, E.H.message(c, row["message_id"]), "bot:" + row["bot_id"])
+            cast(Any, threads).replace_note_wake(c, msg, "bot:" + row["bot_id"])
+            if (
+                msg
+                and msg.get("sender_id") == E.H.TICO_ACTOR
+                and (E.H._json(msg.get("refs"), {}) or {}).get("wake") == "assistant_follow_up"
+            ):
+                from . import task_effects
+
+                task_effects.fallback_follow_up(c, msg, E.H.conversation(c, msg["conversation_id"]))
             E.H.event(c, E.H.TICO_ACTOR, "job.suppress", row["id"], {"reason": "unreadable"})
             dropped.append(row["id"])
     return dropped

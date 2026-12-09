@@ -156,9 +156,25 @@ def _session_target(auth, c, who, row, body):
     return agent
 
 
+def _needs_action_owner(c, who, row, body, session, replied, conv):
+    """When `needs_action` is set without an explicit target (@mention, session, or reply), target the task's
+    owner bot if it is a readable bot other than the commenter."""
+    from . import threads
+
+    if not body.needs_action or session or replied:
+        return None
+    owner = row["owner_id"]
+    if not (H.is_bot(owner) and owner != who.actor and H.task_private_readable(c, owner, row)):
+        return None
+    if conv and body.text and threads.mentions(c, conv, body.text, author=who.actor):
+        return None
+    return owner
+
+
 def _recipients(c, who, row, body, session, replied):
     """Everyone a comment is written to, once its `to` (`session`) and Reply (`replied`) are checked: that agent, the
-    author it answers, and whom its text @mentions, agents and people. The org rule check's audience reads this one list (`comment_audience`) in the preflight, the
+    author it answers, whom its text @mentions, and (with needs_action and no other target) the task's owner bot.
+    The org rule check's audience reads this one list (`comment_audience`) in the preflight, the
     write and Send anyway's replay."""
     from . import threads
 
@@ -168,13 +184,15 @@ def _recipients(c, who, row, body, session, replied):
     conv = H.conversation(c, row["conversation_id"]) if row.get("conversation_id") else None
     if conv and body.text:
         out += [a for a, _ in threads.mentions(c, conv, body.text, author=who.actor)]
+    if owner := _needs_action_owner(c, who, row, body, session, replied, conv):
+        out.append(owner)
     return [a for a in dict.fromkeys(out) if a and a != who.actor]
 
 
 def _addressed_bot(c, who, row, text, replied):
     """The first bot a comment addresses (threads.plan): one it @mentions that reads the task, or the bot a
-    person's Reply answers. A plain comment addresses nobody. On a task with no thread of its own (filed into a
-    shared chat) every comment goes to its holder bot (hubdb.task_comment)."""
+    person's Reply answers. A plain comment addresses nobody. On a task with no thread of its own (filed into a shared
+    chat) every comment goes to its holder bot (hubdb.task_comment)."""
     from . import task_followers, threads
 
     conv = H.conversation(c, row["conversation_id"]) if row.get("conversation_id") else None
@@ -223,8 +241,11 @@ def _comment_write(app, auth, s, c, who, tid, body, rc=None, reader=None, prepar
     # the bot holding the task.
     if body.delivery == "goal":
         bot = s.comment_bot(c, row)
+        wake_owner = None
     else:
-        bot = session or _addressed_bot(c, who, row, body.text, replied and replied["id"])
+        conv_row = H.conversation(c, row["conversation_id"]) if row.get("conversation_id") else None
+        wake_owner = _needs_action_owner(c, who, row, body, session, replied, conv_row)
+        bot = session or _addressed_bot(c, who, row, body.text, replied and replied["id"]) or wake_owner
     directs = who.role == "bot" or may_direct(c, who, row)
     if body.delivery in ("steer", "queue") and bot and not directs:
         raise Problem("delivery", "Only someone on this task can wake its bots: send it with defer", 403)
@@ -283,6 +304,7 @@ def _comment_write(app, auth, s, c, who, tid, body, rc=None, reader=None, prepar
         people_notified=people,
         delegate=directs and way != "defer",
         reach=who if who.role == "bot" else None,
+        to=wake_owner if wake_owner and directs and way != "defer" else None,
         in_reply_to=replied and replied["id"],
         session=session,
     )

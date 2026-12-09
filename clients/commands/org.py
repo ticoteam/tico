@@ -769,6 +769,68 @@ def reach_set(api, args):
     return _person_api(api).call("PUT", f"reach/settings/{party}", body, _key(args))
 
 
+def _since_iso(value):
+    """Accept either an ISO-8601 timestamp or a short relative span like `24h` or `2d`."""
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    if raw[-1:].lower() in ("h", "d") and raw[:-1].isdigit():
+        from datetime import datetime, timedelta, timezone
+
+        n = int(raw[:-1])
+        try:
+            delta = timedelta(hours=n) if raw[-1:].lower() == "h" else timedelta(days=n)
+            return (datetime.now(timezone.utc) - delta).strftime("%Y-%m-%dT%H:%M:%SZ")
+        except OverflowError as exc:
+            raise ValueError(f"Relative time out of range: {raw}") from exc
+    return raw
+
+
+@tool(
+    "tico_history_list",
+    "Pull recent changes (kind='change': strategy, docs, pages, rules, automations, goals, tools, social) or activity from History.",
+    {
+        "kind": _s(
+            "Comma-separated kinds: change, task, run, decision, permission.changed, outbound.blocked, credential.revealed"
+        ),
+        "person": _s("Person id, or `me`"),
+        "bot": _s("Bot slug"),
+        "team": _s("Team id"),
+        "since": _s("Start time: ISO-8601 or `24h`, `2d`, `7d`"),
+        "until": _s("End time: ISO-8601"),
+        "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50},
+        "before": _s("Page cursor"),
+    },
+)
+def history_list(api, args):
+    params = {}
+    if args.get("kind"):
+        params["kind"] = args["kind"]
+    person = args.get("person")
+    if person:
+        if str(person).strip().lower() == "me":
+            actor = str((api.get("me") or {}).get("actor") or "")
+            if actor.startswith("human:"):
+                person = actor[len("human:") :]
+            else:
+                raise ValueError("person='me' requires a person actor; pass a person id or omit person")
+        if person:
+            params["person"] = str(person).removeprefix("human:")
+    if args.get("bot"):
+        params["bot"] = str(args["bot"]).removeprefix("bot:")
+    if args.get("team"):
+        params["team"] = args["team"]
+    if args.get("since"):
+        params["from"] = _since_iso(args["since"])
+    if args.get("until"):
+        params["to"] = _since_iso(args["until"])
+    if args.get("limit") is not None:
+        params["limit"] = int(args["limit"])
+    if args.get("before"):
+        params["before"] = args["before"]
+    return api.get("history", **params)
+
+
 # ----------------------------------------------------------------------------- the `tico` commands
 def _names(text):
     return [x.strip() for x in text.split(",") if x.strip()]
@@ -875,5 +937,18 @@ SPEND = (
             Arg("replies_only", action="store", type=str),
         ),  # a number/bool, or inherit
         example="tico reach set bot:builder --mode closed --tasks-per-day 20",
+    ),
+)
+
+HISTORY = (
+    Group("history", "recent company changes and activity log (Settings > History > Log)"),
+    Command(
+        "history list",
+        "pull recent changes (strategy, docs, pages, rules, automations, goals, tools, social) or activity",
+        args=(
+            Arg("since", "--from"),
+            Arg("until", "--to"),
+        ),
+        example="tico history list --kind change --person me --from 2d",
     ),
 )

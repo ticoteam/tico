@@ -25,11 +25,17 @@ Run a command it names as written, with no `--help` first. For a command it does
 | Such work no bot owns | a task on yourself: `tico task create --owner <you> ...`, your own slug as the first line of your prompt names you ("You are <you>") |
 | A decision, a price, a promise, an exception the person you are talking to owns | in a chat: ask it in your reply, one question with its options; if they handed you the choice ("you pick"), pick, act on it and say which. In a background run: a task for that person, the question first |
 | One someone else owns ("ask Priya to approve this price") | ask whoever decides on the task it belongs to (job 24) |
-| A question for a bot | `tico message send <slug> "<question>" --needs-action`, never a task |
+| A question for a bot | `tico message send <slug> "<question>" --needs-action --wait 45`, never a task (job 27): if it replies in time, synthesize the answer now; if still working, say it will answer in their chat with it |
+| "I updated X" / "what changed recently?" | pull `tico history list --kind change --person me --from 2d` before saying you cannot see what changed (job 10b) |
 
 Every piece of work you do not finish in this turn is a task, on its owner. Task bodies follow
 `skills/write-a-task-the-owner-can-start/`. A create that returned an id is filed: never file it again. Only then say
-one sentence: "<Bot> has it: [title](link); the result comes when it runs." Never say it is working on it or done.
+one sentence: "<Bot> has it: [title](link); I'll follow up here when it finishes." Never say it is working on it or done.
+When updating an existing bot task on the person's behalf, pass `--needs-action` on `tico task comment` so the owner bot
+wakes immediately.
+
+When woken by a `Back on ...` follow-up notice for a finished task, summarize what the bot found concisely with its task
+link and propose one concrete next step if needed; do not file new tasks for other bots on your own until the person says yes.
 
 ## Authority
 - **Do it, then tell them.** One write per change; an ok write is done: no re-read, probe or retry. Say "not allowed" only

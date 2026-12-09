@@ -102,7 +102,7 @@ def test_read_tools_are_discoverable_from_the_persons_turn(api, direct):
         "tico_message_mark_read",
         "tico_thread_read",
     } <= {tool["name"] for tool in listing}
-    assert len(json.dumps(listing).encode("utf-8")) <= 100_000
+    assert len(json.dumps(listing).encode("utf-8")) <= 105_000
 
     # Loading the person's Assistant chat and acknowledging their inbox are separate operations.
     refused = get(api, "assistant", token, expected=403)

@@ -54,17 +54,19 @@ def reports(api):
     return [{**dict(r), "refs": json.loads(r["refs"])} for r in rows]
 
 
-def test_each_end_reports_once_with_this_cycles_note_as_a_system_line(api):
+def test_each_end_wakes_active_assistant_once_and_falls_back_when_paused(api):
     [made], origin = handoff(api)
     end(api, made["id"], E.DONE, notes="Draft is in the doc. Thanks @ops")
     [first] = reports(api)
-    assert first["sender_id"] == "bot:assistant" and first["recipient_id"] == "human:ben"
+    assert first["sender_id"] == H.TICO_ACTOR and first["recipient_id"] == "bot:assistant"
     assert first["conversation_id"] == origin
     link = f"[Open task](#/task/{made['id']})"
-    assert first["body"] == f"Back on Draft the launch post:\n\n{link}\n\nDraft is in the doc. Thanks @ops"
-    assert first["refs"]["task"] == made["id"] and first["refs"]["no_mentions"] and first["refs"]["quiet"]
+    assert first["body"].startswith(f"Back on Draft the launch post:\n\n{link}\n\nDraft is in the doc. Thanks @ops")
+    assert first["refs"]["about_task"] == made["id"] and "task" not in first["refs"]
+    assert first["refs"]["wake"] == "assistant_follow_up" and first["refs"]["caused_by"] == "human:ben"
+    assert first["refs"]["no_mentions"] and not first["refs"].get("quiet")
     with api.app.state.store.read() as c:
-        assert c.execute("SELECT count(*) FROM jobs WHERE message_id=?", (first["id"],)).fetchone()[0] == 0
+        assert c.execute("SELECT count(*) FROM jobs WHERE message_id=?", (first["id"],)).fetchone()[0] == 1
         assert c.execute("SELECT count(*) FROM message_mentions WHERE message_id=?", (first["id"],)).fetchone()[0] == 0
     # The same terminal event again (a retried effect) writes nothing more: its key is already there.
     with api.app.state.store.transaction() as c:
@@ -75,15 +77,27 @@ def test_each_end_reports_once_with_this_cycles_note_as_a_system_line(api):
     # Reopened and done again with no words: the first cycle's note is not reused.
     end(api, made["id"], E.REOPEN, by="human:ana", why="One more pass")
     end(api, made["id"], E.DONE)
-    # Reopened and closed by someone else: the move's own note.
+    # Reopened and closed by someone else: the move's own note, and the wake is NOT canceled by stop_ended_work.
     end(api, made["id"], E.REOPEN, by="human:ana", why="Again")
     end(api, made["id"], E.CLOSED, by="human:ana", why="Not needed after all")
-    bodies = [r["body"] for r in reports(api)]
-    assert bodies[1:] == [
-        f"Draft the launch post ended without a result\n\n{link}",
-        f"Back on Draft the launch post:\n\n{link}\n\nNot needed after all",
-    ]
-    assert len({r["wake_key"] for r in reports(api)}) == 3
+    all_reports = reports(api)
+    assert all_reports[1]["body"].startswith(f"Draft the launch post ended without a result\n\n{link}")
+    assert all_reports[2]["body"].startswith(f"Back on Draft the launch post:\n\n{link}\n\nNot needed after all")
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT state FROM jobs WHERE message_id=?", (all_reports[2]["id"],)).fetchone()[0] == "queued"
+    assert len({r["wake_key"] for r in all_reports}) == 3
+
+    # Paused Assistant falls back to a quiet system line with zero jobs queued.
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bots SET state='paused' WHERE slug='assistant'")
+    end(api, made["id"], E.REOPEN, by="human:ana", why="Paused fallback check")
+    end(api, made["id"], E.DONE, notes="Finished while paused.")
+    paused_report = reports(api)[-1]
+    assert paused_report["sender_id"] == "bot:assistant" and paused_report["recipient_id"] == "human:ben"
+    assert paused_report["refs"]["quiet"] and paused_report["refs"]["task"] == made["id"]
+    assert paused_report["body"] == f"Back on Draft the launch post:\n\n{link}\n\nFinished while paused."
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT count(*) FROM jobs WHERE message_id=?", (paused_report["id"],)).fetchone()[0] == 0
 
 
 def test_no_report_when_the_person_closed_it_themselves(api):
@@ -184,7 +198,7 @@ def test_a_done_again_after_a_send_back_is_the_note(api):
         )
         A.answer(c, made["id"], ok, "human:cara", "ok")
     [report] = reports(api)
-    assert report["body"].endswith("\n\nNew headline.")
+    assert "\n\nNew headline." in report["body"]
 
 
 def built_into_review(api):
@@ -217,14 +231,14 @@ def test_a_done_note_into_review_is_quoted_when_the_review_ok_ends_it(api):
     with api.app.state.store.transaction() as c:
         assert A.answer(c, task["id"], ok, "human:cara", "ok")["status"] == "done"
     [report] = reports(api)
-    assert report["body"].endswith("\n\nBuilt it.")
+    assert "\n\nBuilt it." in report["body"]
 
 
 def test_a_close_with_no_reason_quotes_this_cycles_done_note(api):
     task, _ = built_into_review(api)
     end(api, task["id"], E.CLOSED, by="human:ana")
     [report] = reports(api)
-    assert report["body"].endswith("\n\nBuilt it.")
+    assert "\n\nBuilt it." in report["body"]
 
 
 def test_a_title_never_starts_a_list_or_a_heading():
@@ -254,7 +268,9 @@ def test_a_multiline_title_is_one_plain_line_before_the_link(api):
         c.execute("UPDATE tasks SET title=? WHERE id=?", ("Fix\n```the *fence*", made["id"]))
     end(api, made["id"], E.DONE, why="Fixed.")
     [report] = reports(api)
-    assert report["body"] == f"Back on Fix \\`\\`\\`the \\*fence\\*:\n\n[Open task](#/task/{made['id']})\n\nFixed."
+    assert report["body"].startswith(
+        f"Back on Fix \\`\\`\\`the \\*fence\\*:\n\n[Open task](#/task/{made['id']})\n\nFixed."
+    )
 
 
 def test_a_bad_create_audit_skips_the_report_and_the_move_still_commits(api):
@@ -271,7 +287,8 @@ def test_the_link_stays_outside_an_open_fence_and_a_long_note(api):
     [made], _ = handoff(api)
     end(api, made["id"], E.DONE, notes="```\n" + "x" * 5000)
     [report] = reports(api)
-    head, link, note = report["body"].split("\n\n", 2)
+    head, link, rest = report["body"].split("\n\n", 2)
+    note = rest.split("\n\nSummarize this", 1)[0]
     assert (head, link) == ("Back on Draft the launch post:", f"[Open task](#/task/{made['id']})")
     assert note.startswith("```") and len(note) == 4000
 

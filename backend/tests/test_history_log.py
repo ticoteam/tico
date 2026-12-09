@@ -33,6 +33,7 @@ def seed(api):
         H.event(c, "bot:inbox", "credential.revealed", "k1", {"attempt": None})
         H.event(c, "human:ana", "automation.send_off", "auto-1", {"run": "r1"})
         H.event(c, "human:ana", "bot.owners_changed", "ops", {"owners": ["ana"]})
+        H.event(c, "human:ana", "strategy.draft", "", {"fields": ["summary"]})
         H.event(c, "human:ana", "message.say", "m1", {})  # not a kind the Log shows
     # Each answers ops in their own chat with it, which is theirs alone: not even the owner reads Cara's.
     for who, words in (("ana", "Send it Monday"), ("cara", "Yes, ship it")):

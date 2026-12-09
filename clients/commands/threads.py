@@ -66,6 +66,14 @@ def whoami(api, args):
             "description": "To a bot: wake it now. Without this a bot's message to a bot waits for that "
             "bot's next run, whatever starts it",
         },
+        "wait_s": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 60,
+            "default": 0,
+            "description": "To a bot: seconds to wait for its reply in this call (0 returns at once; capped at 20 "
+            "over server MCP). Implies needs_action. Returns immediately if the bot is paused or held.",
+        },
         "delivery": DELIVERY,
         "defer_for": DEFER_FOR,
     },
@@ -109,6 +117,8 @@ def _message_send(api, args):
             )
         ),
     )
+    wait_s = max(0, min(int(args.get("wait_s") or 0), getattr(api, "docs_wait_max", 60)))
+    needs_action = bool(args.get("needs_action")) or wait_s > 0
     sent = api.post(
         "messages",
         {
@@ -121,12 +131,34 @@ def _message_send(api, args):
             **({"attachments": attachments} if attachments else {}),
             **({"command": True} if args.get("command") else {}),
             **_delivery(args),
-            **({"needs_action": True} if args.get("needs_action") else {}),
+            **({"needs_action": True} if needs_action else {}),
+            **({"wait_s": wait_s} if wait_s > 0 else {}),
         },
         key=_key(args),
     )
     if local and isinstance(sent, dict):
         sent = {**sent, "visuals_local": local}
+    if wait_s > 0 and isinstance(sent, dict):
+        if sent.get("warning") or sent.get("held") or (sent.get("sent_as") or {}).get("delivery") == "defer":
+            return {**sent, "wait_status": "unavailable"}
+        recipient = str(sent.get("recipient_id") or "")
+        if recipient.startswith("bot:"):
+            if sent.get("conversation_id") and sent.get("id"):
+                from clients import docs_ask
+
+                answer = docs_ask.wait_reply(
+                    api,
+                    sent["conversation_id"],
+                    sent["id"],
+                    sender=recipient,
+                    wait_s=wait_s,
+                    wait_max=60,
+                    key=_key(args),
+                    allow_after=True,
+                )
+                if answer:
+                    return {**sent, "wait_status": "replied", "reply": answer["body"], "reply_message_id": answer["id"]}
+                return {**sent, "wait_status": "waiting"}
     return sent
 
 

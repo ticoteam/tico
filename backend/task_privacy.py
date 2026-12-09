@@ -1554,14 +1554,22 @@ def require_destination(c, who, to, conversation_id, refs, reply=None):
         raise Problem("privacy", "Private meeting content stays with its current members", 403)
     target = (refs or {}).get("task") if isinstance(refs, dict) else None
     target = _task(c, target) if isinstance(target, str) else None
+    personal_assistant = (
+        (conv or {}).get("scope") == "personal"
+        and (conv or {}).get("room_key") == "assistant"
+        and bool(getattr(who, "attempt_id", ""))
+        and who.actor == H.assistant_actor(c)
+    )
+
+    def reads_task(actor_id, task_row):
+        if personal_assistant and actor_id == who.actor:
+            return H.task_private_readable(c, H.run_principal(actor_id, who.attempt_id), task_row)
+        return H.task_private_readable(c, actor_id, task_row)
+
     for row in private:
-        if all(H.task_private_readable(c, actor, row) for actor in audience):
+        if all(reads_task(actor, row) for actor in audience):
             continue
-        if not (
-            target
-            and H.subtask_flows_up(c, row, target)
-            and all(H.task_private_readable(c, actor, target) for actor in audience)
-        ):
+        if not (target and H.subtask_flows_up(c, row, target) and all(reads_task(actor, target) for actor in audience)):
             raise Problem("privacy", "Private task content stays with its requester and current owner", 403)
     if (conv or {}).get("scope") == "shared":
         raise Problem("privacy", "Discuss private tasks in their task conversation", 403)

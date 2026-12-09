@@ -239,6 +239,12 @@ def inputs(self: Any, c: Any, who: Any, aid: Any, *, if_idle: Any = False, voice
         return E.CH.calls().voice_inputs(c, attempt, ref["voice_call"], self.auth, phase=voice, if_idle=if_idle)
     if "make_page" in (origin.get("refs") or {}):
         return {"messages": cast("list[Any]", [])}
+    if (
+        origin
+        and origin["sender_id"] == E.H.TICO_ACTOR
+        and (origin.get("refs") or {}).get("wake") == "assistant_follow_up"
+    ):
+        return {"messages": cast("list[Any]", [])}
     if E.card_slot.of(c.execute("SELECT slot FROM jobs WHERE id=?", (attempt["job_id"],)).fetchone()):
         return {"messages": cast("list[Any]", [])}  # a card slot's run carries its own job alone (backend/card_slot.py)
     origin_task = E.work_task_id(origin, E.H.conversation(c, origin["conversation_id"]))

@@ -1053,7 +1053,7 @@ def message_task(conn: "sqlite3.Connection", message_id: str | None, carried: bo
     ).fetchone()
     if not found:
         return None
-    if found[0]:
+    if found[0] and not str(found[0]).startswith("report_back:"):
         return str(found[0]).split(":", 1)[0]
     refs: Row = H._json(found[1], {}) or {}
     named = H.message_task_id({"refs": refs})

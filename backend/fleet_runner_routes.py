@@ -1402,9 +1402,15 @@ def completion_rule_check(request, deps, aid, body):
         conv = H.conversation(c, msg["conversation_id"])
         tid = work_task_id(msg, conv)
         task = H.task(c, tid) if tid else None
-        if not (msg["kind"] in ("say", "ask", "steer") or task):
+        assistant_follow_up = (
+            msg["sender_id"] == H.TICO_ACTOR
+            and (conv or {}).get("scope") == "personal"
+            and (conv or {}).get("room_key") == "assistant"
+            and (H._json(msg.get("refs"), {}) or {}).get("wake") == "assistant_follow_up"
+        )
+        if not (msg["kind"] in ("say", "ask", "steer") or task or assistant_follow_up):
             return None
-        target = reply_target(msg, conv, task)
+        target = (conv or {}).get("owner_id") or H.TICO_ACTOR if assistant_follow_up else reply_target(msg, conv, task)
     bot = Identity("bot:" + row["bot_id"], "bot", attempt_id=aid)
     text, _ = split_runner_notices(body.text)
     return org_rule_check.preflight(
