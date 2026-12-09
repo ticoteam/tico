@@ -110,15 +110,15 @@ def test_total_items_across_senders_rooms_and_comments_rolls_back(queue, monkeyp
 def test_byte_boundary_uses_final_utf8_body_and_refs(queue, monkeypatch, setting, label):
     api, _, _ = queue
     hold(api)
-    body = '界🙂'
+    body = '界🙂a'
     first = send(queue, text=body, kind='notice')
     size = retained(pending(api))
     assert size > len(body) + len(first['refs'])
     monkeypatch.setattr(H, setting, size * 2)
-    send(queue, text='🙂界', kind='notice')  # same bytes; an identical repeat is a duplicate wake, not queued
+    send(queue, text='🙂界a', kind='notice')  # same bytes; an identical repeat is a duplicate wake, not queued
     assert retained(pending(api)) == size * 2
     before = domain(api)
-    result = send(queue, text='x', kind='notice', expected=422)
+    result = send(queue, text='Extra', kind='notice', expected=422)
     assert result['error']['code'] == 'queue_full' and label in result['error']['detail']
     assert domain(api) == before
     if setting == 'HELD_QUEUE_SENDER_BYTES':
@@ -297,20 +297,20 @@ def test_author_cannot_grow_a_pending_comment_past_byte_bound(queue, monkeypatch
 def test_total_bytes_combine_senders_task_rooms_comments_and_notices(queue, monkeypatch):
     api, tokens, tasks = queue
     hold(api)
-    send(queue, text='界🙂')
+    send(queue, text='界🙂a')
     first_size = retained(pending(api))
-    send(queue, 'cpo', text='界🙂', conversation_id=tasks[1]['conversation_id'])
+    send(queue, 'cpo', text='界🙂a', conversation_id=tasks[1]['conversation_id'])
     post(
         api,
         f"tasks/{tasks[0]['id']}/comments",
-        {'text': '界🙂', 'needs_action': True, 'to': 'bot:finance'},
+        {'text': '界🙂a', 'needs_action': True, 'to': 'bot:finance'},
         token=tokens['ops'],
     )
     monkeypatch.setattr(H, 'HELD_QUEUE_BYTES', retained(pending(api)) + first_size)
-    send(queue, 'doc-updater', text='界🙂', kind='notice')
+    send(queue, 'doc-updater', text='界🙂a', kind='notice')
     assert retained(pending(api)) == H.HELD_QUEUE_BYTES
     before = domain(api)
-    assert send(queue, 'cpo', text='x', expected=422)['error']['code'] == 'queue_full'
+    assert send(queue, 'cpo', text='Extra', expected=422)['error']['code'] == 'queue_full'
     assert domain(api) == before
 
 
