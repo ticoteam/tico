@@ -815,6 +815,17 @@ async fn restore_evicted(path: &Path, task: &str, env: &Env) -> Result<(), Fault
     if !stash.ok() {
         return Ok(());
     }
+    let status = g(
+        path,
+        env,
+        &["status", "--porcelain", "--untracked-files=all"],
+        60,
+    )
+    .await?;
+    if !status.ok() || !status.stdout.is_empty() {
+        // An interrupted apply or a later edit may already be here. Leave the backup available.
+        return Ok(());
+    }
     let sha = stash.stdout.trim();
     let applied = g(path, env, &["stash", "apply", "--index", sha], 300).await?;
     if applied.ok() {
@@ -908,6 +919,7 @@ pub async fn ensure(
                 return Ok((String::new(), format!("{} {why}", path.display())));
             }
             crate::isolation::adopt(&[path.to_path_buf()]);
+            restore_evicted(path, task, &env).await?;
             let tracked = upstream_or_none(path, &env).await?;
             return Ok((tracked, String::new()));
         }
