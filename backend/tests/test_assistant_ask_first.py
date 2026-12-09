@@ -232,6 +232,11 @@ def test_only_the_person_signed_in_themselves_can_read_or_change_ask_first(api):
         headers={**headers(ops_attempt["token"]), "X-Tico-On-Behalf-Of": "turn"},
     )
     assert ops_put.status_code == 403 and ops_put.json()["error"]["code"] == "person_only", ops_put.text
+    ops_feed = api.get(
+        "/api/v2/assistant/feed",
+        headers={**headers(ops_attempt["token"]), "X-Tico-On-Behalf-Of": "turn"},
+    )
+    assert ops_feed.status_code == 403 and ops_feed.json()["error"]["code"] == "forbidden", ops_feed.text
 
     # 3. An ordinary agent (bot) cannot read or change it.
     r = runner(api)

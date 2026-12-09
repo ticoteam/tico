@@ -151,7 +151,8 @@ def test_a_person_reads_their_own_feed_with_a_session_or_personal_api_token(api)
         token = personal_tokens.mint(c, "ana", "Laptop", 30, ANA)["token"]
     assert get(api, "assistant/feed", token) == get(api, "assistant/feed", "ana-test")
     service = post(api, "service-keys", {"label": "Billing job"})["key"]
-    assert get(api, "assistant/feed", service, expected=403)["error"]["code"] == "forbidden"
+    for path in ("assistant/feed", "me/assistant"):
+        assert get(api, path, service, expected=403)["error"]["code"] == "forbidden"
 
 
 @pytest.mark.usefixtures("inside_one_half_hour")

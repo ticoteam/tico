@@ -473,6 +473,7 @@ def own_click(who: object, conn: "sqlite3.Connection") -> bool:
     if not (getattr(who, "via_token", False) or getattr(who, "local_bearer", False)):
         return True
     from . import team_rules
+    from .auth import is_agent_token
 
     if not team_rules.load(conn)[team_rules.PERSONAL_TOKEN_APPROVALS]:
         return False
@@ -480,14 +481,7 @@ def own_click(who: object, conn: "sqlite3.Connection") -> bool:
     token_id = getattr(who, "token_id", "")
     if not token_id:
         return True
-    # Agent credentials use the same bearer format as personal tokens. The issuance record, not the label,
-    # identifies these credentials, including tokens issued before the approval rule was introduced.
-    delegated = conn.execute(
-        "SELECT EXISTS(SELECT 1 FROM oauth_grants WHERE token_id=?) "
-        "OR EXISTS(SELECT 1 FROM setup_handoffs WHERE human_token_id=?)",
-        (token_id, token_id),
-    ).fetchone()
-    return not delegated[0]
+    return not is_agent_token(conn, token_id)
 
 
 # ----------------------------------------------------------------------------- reads

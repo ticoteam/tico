@@ -825,8 +825,7 @@ def _close(c, task_id, note):
 
 
 def _comment(c, task_id, text, wake):
-    """A comment as Tico. True when written (and, for a wake, queued for Agent Ops); otherwise the caller keeps its
-    marker as it was and the next run tries again."""
+    """The ID of the comment written as Tico (and, for a wake, queued for Agent Ops), or None to retry next run."""
     try:
         c.execute("SAVEPOINT check_health_comment")
         # A problem Health found is a blocker the bot is there to clear: it wakes (rules.WAKE_EVENTS), never a note.
@@ -838,12 +837,12 @@ def _comment(c, task_id, text, wake):
             is not None
         )
         c.execute("RELEASE check_health_comment")
-        return queued
+        return message["id"] if queued else None
     except Exception:  # noqa: BLE001 - a comment that cannot be written waits for the next run
         c.execute("ROLLBACK TO check_health_comment")
         c.execute("RELEASE check_health_comment")
         log.warning("Check health: could not comment on task %s", task_id, exc_info=True)
-        return False
+        return None
 
 
 def _wake(c, wakes, details, notice="", overflowed=False, resting=frozenset()):
@@ -872,8 +871,8 @@ def _wake(c, wakes, details, notice="", overflowed=False, resting=frozenset()):
         return 0
     allowed = _wake_allowed(c, ids)
     held = [task_id for task_id in ids if task_id not in allowed] + rests
-    if allowed and _comment(c, allowed[0], _wake_text(c, allowed), wake=True):
-        maintenance_limits.record(c, AGENT_OPS, allowed)
+    if allowed and (message_id := _comment(c, allowed[0], _wake_text(c, allowed), wake=True)):
+        maintenance_limits.record(c, AGENT_OPS, allowed, message_id=message_id)
         if held:
             HM.set_wake_waiting(c, held)
             details["wake_waiting"] = held

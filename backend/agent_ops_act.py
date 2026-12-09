@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 from . import comment_cards, comment_lend, pipeline_rights, route_policy, task_calls, team_rules, usage_limits
 from .auth import Identity, delegated_unconfirmed
 from .onboarding import AGENT_OPS
-from . import rooms
+from . import maintenance_limits, rooms
 from .message_via import is_delegated
 from . import settings_catalog
 from clients import gateway as gateway_client
@@ -97,22 +97,42 @@ def own_run(c, auth, attempt_id):
     agent_ops = "bot:" + H.FLEET_MAINTAINER
     if not task or task["owner_id"] != agent_ops or task["requester_id"] not in (H.TICO_ACTOR, agent_ops):
         return False
+    if health_wake:
+        return _trusted_health_wake(c, auth, msg, task_id)
     if refs.get("automation"):
         trusted = _trusted_automation(c, auth, refs)
     else:
-        made = c.execute(
-            "SELECT actor,detail FROM events WHERE action='task.create' AND target=? ORDER BY created_at,id LIMIT 1",
-            (task_id,),
-        ).fetchone()
-        trusted = bool(
-            made
-            and made["actor"] == task["requester_id"] == H.TICO_ACTOR
-            and (
-                H._json(made["detail"], {}).get("source") == "check-health"
-                or _trusted_legacy_occurrence(c, auth, task_id)
-            )
-        )
+        source = _tico_task_source(c, task)
+        trusted = source is not None and (source == "check-health" or _trusted_legacy_occurrence(c, auth, task_id))
     return trusted and _trusted_task_words(c, auth, task_id)
+
+
+def _tico_task_source(c, task):
+    if not task or task["requester_id"] != H.TICO_ACTOR:
+        return None
+    made = c.execute(
+        "SELECT actor,detail FROM events WHERE action='task.create' AND target=? ORDER BY created_at,id LIMIT 1",
+        (task["id"],),
+    ).fetchone()
+    if made and made["actor"] == H.TICO_ACTOR:
+        return H._json(made["detail"], {}).get("source") or ""
+    return None
+
+
+def _trusted_health_wake(c, auth, msg, carrier):
+    # The wake text hides private tasks and truncates long lists. The ledger records every task in this exact wake.
+    task_ids = maintenance_limits.tasks_for_message(c, H.FLEET_MAINTAINER, msg)
+    if carrier not in task_ids:
+        return False
+    for task_id in task_ids:
+        task = H.task(c, task_id)
+        if (
+            _tico_task_source(c, task) != "check-health"
+            or task["owner_id"] != H.bot_actor(H.FLEET_MAINTAINER)
+            or not _trusted_task_words(c, auth, task_id)
+        ):
+            return False
+    return True
 
 
 def _trusted_legacy_occurrence(c, auth, task_id):

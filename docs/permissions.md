@@ -887,7 +887,9 @@ manager and solicited replies through, turn on `replies_only` in Reach settings 
 To let everyone send requests without reading the bot's work, set its access to **Requests only**.
 
 A personal API token acts as the person who issued it, including access to untainted private work through the org chart.
-Delegated bot turns, scoped devices, app views, service keys and Support do not gain that org-chart access.
+Agent credentials issued through MCP OAuth or setup handoff, delegated bot turns, scoped devices, app views,
+service keys and Support are excluded from that org-chart access. Self-service routes such as the Tico feed and
+Assistant settings accept a personal API token issued directly by the person.
 
 **Personal tokens** never leave a credential behind: a token is refused (`403`) on making or revoking tokens, creating or
 rotating a bot's agent credential, approving a pairing and making a SCIM token. A service key made with a token stops

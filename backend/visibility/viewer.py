@@ -41,7 +41,7 @@ def direct_human_principal(actor: str, *, role: str = "human", email: str = "") 
 def is_direct_human(who: Any) -> bool:
     """Guard S4: authenticated human sessions and unscoped personal API tokens have chain visibility.
 
-    Bots, service keys, delegated turns, scoped devices, app views, Support and reconstructed
+    Bots, service keys, delegated turns, agent tokens, scoped devices, app views, Support and reconstructed
     identities cannot use that authority.
     """
     if isinstance(who, DirectHumanPrincipal):
@@ -59,6 +59,7 @@ def is_direct_human(who: Any) -> bool:
         or getattr(who, "scope", "")
         or getattr(who, "task_actor", "")
         or getattr(who, "agent", False)
+        or getattr(who, "agent_token", False)
         or getattr(who, "attempt_id", "")
         or getattr(who, "runner_id", "")
     ):
