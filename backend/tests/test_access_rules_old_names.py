@@ -8,7 +8,7 @@ import pytest
 
 from backend import models as M
 from backend.store import H, digest, encode
-from backend.tests.helpers.api import headers, post
+from backend.tests.helpers.api import headers
 
 WAVE_3B = ("delegated_bots_direct", "members_add_bots_and_keys", "clear_retired")
 
@@ -83,20 +83,3 @@ def test_a_current_write_still_matches_its_own_receipt(api):
     assert again.status_code == 200 and again.json() == first.json(), again.text
     other = api.put("/api/v2/access/rules", json={"agent_ops_manages_bots": True}, headers=headers("ana-test", "now-1"))
     assert other.status_code == 409, other.text
-
-
-def test_owner_api_token_can_clear_retired_overrides(api):
-    with api.app.state.store.transaction() as c:
-        c.execute(
-            "INSERT OR REPLACE INTO registry_metadata(key,value) VALUES('rules',?)",
-            (encode({"admin_credentials": False, "admin_sql": False}),),
-        )
-    owner = post(api, "me/tokens", {"label": "Owner script"})["token"]
-    admin = post(api, "me/tokens", {"label": "Admin script"}, token="ben-test")["token"]
-    path = "/api/v2/access/rules/retired/admin_sql"
-    assert api.delete(path, headers=headers(admin)).status_code == 403
-    cleared = api.delete(path, headers=headers(owner))
-    assert cleared.status_code == 200, cleared.text
-    result = api.put("/api/v2/access/rules", json={"clear_retired": ["admin_credentials"]}, headers=headers(owner))
-    assert result.status_code == 200, result.text
-    assert result.json()["retired_overrides"] == []

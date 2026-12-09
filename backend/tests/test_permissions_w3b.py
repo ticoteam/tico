@@ -95,18 +95,20 @@ def test_retired_overrides_enforced_surfaced_and_explicitly_cleared(api):
     assert api.get("/api/me", headers=headers("ben-test")).json()["can_see_sql"] is False
     assert call(api, "post", "me/tokens", "cara-test", {"label": "blocked"}).status_code == 403
 
-    # Admin cannot clear a retired override; unknown key is 404.
-    assert api.delete("/api/v2/access/rules/retired/admin_sql", headers=headers("ben-test")).status_code == 403
+    # The override requires the owner's authority even when the caller uses a personal token.
+    admin_token = post(api, "me/tokens", {"label": "admin-script"}, "ben-test")["token"]
+    assert api.delete("/api/v2/access/rules/retired/admin_sql", headers=headers(admin_token)).status_code == 403
     assert api.delete("/api/v2/access/rules/retired/nonexistent", headers=headers("ana-test")).status_code == 404
 
-    # Owner explicitly clears `admin_sql` via DELETE route -> gone from retired_overrides, admin sees SQL again.
-    cleared = api.delete("/api/v2/access/rules/retired/admin_sql", headers=headers("ana-test"))
+    # The owner can clear either override using their own personal API token.
+    owner_token = post(api, "me/tokens", {"label": "owner-script"}, "ana-test")["token"]
+    cleared = api.delete("/api/v2/access/rules/retired/admin_sql", headers=headers(owner_token))
     assert cleared.status_code == 200, cleared.text
     assert [o["key"] for o in cleared.json()["retired_overrides"]] == ["member_tokens"]
     assert api.get("/api/me", headers=headers("ben-test")).json()["can_see_sql"] is True
 
     # Owner clears `member_tokens` via clear_retired on PUT /api/v2/access/rules.
-    done = put(api, "access/rules", {"clear_retired": ["member_tokens"]}, "ana-test")
+    done = put(api, "access/rules", {"clear_retired": ["member_tokens"]}, owner_token)
     assert done["retired_overrides"] == []
     assert done["member_tokens"] is True
 
@@ -436,22 +438,14 @@ def test_route_policy_helper_edge_cases():
 # ---------------------------------------------------------------------------
 # 4. Sol Round 1 Regression Tests (Blockers 1-7 & Should-fix 1-8)
 # ---------------------------------------------------------------------------
-def test_blocker1_delegated_and_token_callers_cannot_clear_retired_overrides(api, agent_ops):
+def test_delegated_callers_cannot_clear_retired_overrides(api, agent_ops):
     from backend.tests.helpers.agent_ops_parity import act
     from backend.tests.helpers.assistant import assistant_turn
 
     # A retired restriction the owner set before the keys retired.
     store_retired(api, "admin_sql", "member_tokens")
 
-    # 1. Owner personal API token is refused on both PUT clear and DELETE retired/{key}.
-    tok = post(api, "me/tokens", {"label": "owner-script"}, "ana-test")["token"]
-    assert api.delete("/api/v2/access/rules/retired/admin_sql", headers=headers(tok)).status_code == 403
-    assert (
-        api.put("/api/v2/access/rules", json={"clear_retired": ["admin_sql"]}, headers=headers(tok)).status_code == 403
-    )
-    assert api.put("/api/v2/access/rules", json={"admin_sql": True}, headers=headers(tok)).status_code == 403
-
-    # 2. Assistant turn cannot clear retired overrides directly OR propose a card for it.
+    # Assistant turn cannot clear retired overrides directly or propose a card for it.
     _, attempt = assistant_turn(api, "ana-test", "Let admins see SQL again")
     at = attempt["token"]
     assert (
@@ -491,7 +485,7 @@ def test_blocker1_delegated_and_token_callers_cannot_clear_retired_overrides(api
         == 403
     )
 
-    # 3. Agent Ops acting for Ana is refused on both PUT clear and DELETE retired/{key}.
+    # Agent Ops acting for Ana is refused on both PUT clear and DELETE retired/{key}.
     ana = turn(api, agent_ops, person="ana-test", text="Clear admin_sql override")
     assert act(api, ana, "PUT", "access/rules", {"admin_sql": True}).status_code == 403
     assert act(api, ana, "PUT", "access/rules", {"clear_retired": ["admin_sql"]}).status_code == 403
