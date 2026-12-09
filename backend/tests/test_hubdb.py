@@ -149,6 +149,18 @@ class Rule8Counting(HubCase):
             with self.assertRaises(H.Refused):
                 H.say(self.conn, actor, "outsider@example.com", "hello")
 
+    def test_benign_refusals_are_audited_and_leave_room_for_policy_enforcement(self):
+        benign = ("reach_closed", "reach_replies_only", "reach_line", "reach_cap", "label", "not-found", "not_found")
+        for rule in benign:
+            for _ in range(H.QUARANTINE_AT + 1):
+                self.refused(rule, H.refuse, self.conn, CMO, rule, "Try another target")
+        self.assertEqual(len(H.refusals_for(self.conn, CMO)), len(benign) * (H.QUARANTINE_AT + 1))
+        self.assertEqual(self.reviewed("cmo"), 0)
+        self.refuse_reach(1)
+        self.assertEqual(H.bot(self.conn, "cmo")["state"], "active")
+        self.refuse_reach(H.QUARANTINE_AT - 2)
+        self.assertEqual(H.bot(self.conn, "cmo")["state"], "quarantined")
+
     def test_ten_different_first_refusals_do_not_quarantine(self):
         for i in range(H.QUARANTINE_AT + 2):
             with self.assertRaises(H.Refused):

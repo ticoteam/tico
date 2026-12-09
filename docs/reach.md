@@ -13,13 +13,13 @@ Each party may set, each field optional (`null` = take it from above):
 
 | field | values | default |
 |---|---|---|
-| `mode` | `open` (can reach anyone), `nearby` (its part of the chart) or `closed` (only who's listed) | `nearby`; a person's own: `open` |
+| `mode` | `open` (can reach anyone), `nearby` (its part of the chart) or `closed` (only who's listed) | `open` between bots, `nearby` from bots to people; a person's own: `open` |
 | `chats_per_day` | 0–100000 | 999 |
 | `tasks_per_day` | 0–100000 | 999 |
 | `book` | `anyone`, `nearby` or `none`: who a bot may book on the calendar (below) | `anyone` |
 
 A person or bot takes each unset field from its team, then the teams above it (nearest first), then Everyone, then the
-default. A team takes it from the teams above it, then Everyone. Everyone, teams and bots default to `nearby`; a person
+default. A team takes it from the teams above it, then Everyone. Everyone, teams and bots default to `open` for reaching bots and `nearby` for reaching people; a person
 whose chain sets no mode shows `open`. Only bots are checked: a person's settings are stored and shown, and nothing a
 person does is refused. Owners and admins set Everyone, a team or a bot back to `open` on the panel.
 
@@ -34,6 +34,9 @@ A bot with no manager on the chart (none set, or one archived or gone) counts as
 reaches the owner, and the other bots with no manager, and the owner's own reports, are its peers. A bot that reaches no
 one would go silent. Otherwise the owner is reached like anyone else: only a bot that reports to them, or is near them,
 or has a line to them, reaches them.
+
+A bot set to replies-only can receive replies when it reached out first. Adding it as a task reader does not open
+contact. An explicit blocked line still applies.
 
 ## Who bots may book
 

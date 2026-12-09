@@ -356,28 +356,82 @@ def gated(service="", host=""):
     return GATED.get(gated_vendor(service, host), ("", ()))[0]
 
 
-def posthog_query(method, url):
-    """The hosted PostHog Query API. Keep other POSTs and other hosts under the usual write checks."""
-    from urllib.parse import urlsplit
+# Exact API hosts (or vendor-owned tenant hostnames) and whole paths for POST-only reads.
+POSTHOG_HOSTS = frozenset({"us.posthog.com", "eu.posthog.com", "app.posthog.com"})
+DATADOG_HOST = r"api\.(?:(?:us3|us5|ap1|ap2|uk1)\.)?datadoghq\.com|api\.datadoghq\.eu|api\.(?:us2\.)?ddog-gov\.com"
+DATADOG_READS = (
+    r"/api/v2/query/(?:timeseries|scalar)",
+    r"/api/v2/(?:(?:logs|rum|spans)/)?events/search",
+    r"/api/v2/(?:logs|rum|spans)/analytics/aggregate",
+    r"/api/v1/logs-queries/list",
+)
 
-    target = urlsplit(url)
-    return (
-        method == "POST"
-        and target.hostname in {"us.posthog.com", "eu.posthog.com", "app.posthog.com"}
-        and bool(re.fullmatch(r"/api/(?:projects|environments)/[0-9]+/query/?", target.path))
-    )
+
+def _unique_json(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate JSON key")
+    return result
 
 
-def vendor_read(service, method, path, host=""):
-    """A POST the vendor's API answers as a read (GATED), at exactly this URL path (the whole path) and only at the
-    vendor's own known API host: not a write. Anywhere else the same path is a write."""
-    from urllib.parse import urlsplit
+def _graphql_read(body: bytes) -> bool:
+    """Only explicit GraphQL queries and their fragments. Parse every operation regardless of operationName."""
+    import json
 
-    vendor = gated_vendor(service, host)
-    hostname = urlsplit(host if "//" in str(host) else "//" + str(host or "")).hostname if host else None
-    if not vendor or _gated_hosts().get(hostname) != vendor:
+    from graphql import GraphQLError, OperationType, parse
+    from graphql.language import FragmentDefinitionNode, OperationDefinitionNode
+
+    try:
+        decoded = json.loads(body.decode("utf-8"), object_pairs_hook=_unique_json)
+        requests = decoded if isinstance(decoded, list) else [decoded]
+        if not requests:
+            return False
+        for request in requests:
+            if not isinstance(request, dict) or set(request) - {"query", "operationName", "variables"}:
+                return False
+            query = request.get("query")
+            if not isinstance(query, str):
+                return False
+            operations = [
+                node
+                for node in parse(query, max_tokens=20_000).definitions
+                if not isinstance(node, FragmentDefinitionNode)
+            ]
+            if not operations or not all(
+                isinstance(node, OperationDefinitionNode) and node.operation is OperationType.QUERY
+                for node in operations
+            ):
+                return False
+    except (ValueError, GraphQLError, RecursionError):
         return False
-    return method == "POST" and any(re.fullmatch(pattern, path) for pattern in GATED[vendor][1])
+    return True
+
+
+def vendor_read(service, method, path, host="", *, graphql_body: bytes | None = None):
+    """Whether a POST is an API read. Host checks preserve the vendor-specific write gates."""
+    from urllib.parse import urlsplit
+
+    if method != "POST" or not host:
+        return False
+    target = urlsplit(host if "://" in str(host) else "//" + str(host))
+    hostname = target.hostname or ""
+    if path == "/graphql":
+        return graphql_body is not None and not target.query and _graphql_read(graphql_body)
+    if hostname in POSTHOG_HOSTS:
+        return bool(re.fullmatch(r"/api/(?:projects|environments)/[0-9]+/query/?", path))
+    if hostname == "api.notion.com":
+        return bool(re.fullmatch(r"/v1/(?:search|(?:databases|data_sources)/[0-9a-fA-F-]+/query)", path))
+    if hostname == "api.atlassian.com" or re.fullmatch(r"[a-z0-9-]+\.atlassian\.net", hostname):
+        prefix = r"/ex/jira/[^/]+" if hostname == "api.atlassian.com" else ""
+        return bool(re.fullmatch(prefix + r"/rest/api/[0-9]+/search/jql", path))
+    if re.fullmatch(DATADOG_HOST, hostname):
+        return any(re.fullmatch(pattern, path) for pattern in DATADOG_READS)
+    if canonical(service) == "elasticsearch" and re.fullmatch(r"/(?:[a-zA-Z0-9_*,.-]+/)?_search", path):
+        return True
+    vendor = gated_vendor(service, host)
+    return bool(vendor and _gated_hosts().get(hostname) == vendor) and any(
+        re.fullmatch(pattern, path) for pattern in GATED[vendor][1]
+    )
 
 
 # Vendors' own MCP servers (docs/connect-tools.md): Find or connect offers a sign-in with the vendor on these.

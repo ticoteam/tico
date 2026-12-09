@@ -532,11 +532,11 @@ ended.
 
 **Rate limits.** One limiter (`backend/limits.py`) counts automatic actions in sliding windows (a second up to 30 days) per task, bot,
 chat or rule, in the write that does them, by the action's own id so nothing is counted twice. By default (adjustable under **Limits → Pace** via `limit_overrides`), a bot starts at most 30 runs a minute,
-and a task's automatic runs (engine wakes, notices, and messages written in a person's name) at most 2 a minute, 8 an hour, 30 a day
-and 100 a week. A run over one is never canceled: its job waits behind a `limited` hold on the task (or the bot) that says until when,
+and a task's automatic runs (engine wakes, notices, and messages written in a person's name) at most 4 a minute, 20 an hour, 100 a day
+and 400 a week. A run over one is never canceled: its job waits behind a `limited` hold on the task (or the bot) that says until when,
 and goes back to the claim at that time; if the task ends, is snoozed or changes owner first, the hold ends as moot and the claim drops
 the run. Work that arrives after a task ended says so in the task's history, once a day. By default, two bots write at most 200 messages an hour
-to each other in one chat, and a task's PRs are queued again at most 3 times a day by a bot (a `limited` hold shows the wait). A
+to each other in one chat, and a task's PRs are queued again at most 10 times a day by a bot (a `limited` hold shows the wait). A
 person's own act always passes and still counts.
 For example, a failed fallback that did nothing can retry after the reset; a stopped payment run that used an approval needs review.
 

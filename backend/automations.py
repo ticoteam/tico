@@ -84,6 +84,8 @@ from .automation_access import (
     _may_end_intake_hold as _may_end_intake_hold,
     readable_intake_ids as readable_intake_ids,
     may_see as may_see,
+    may_see_run_details as may_see_run_details,
+    readable_owners as readable_owners,
     may_reference as may_reference,
     _seen_if_builtin as _seen_if_builtin,
     deletable as deletable,
@@ -2371,12 +2373,12 @@ def _summary(state):
 
 
 def run_view(run, detail=True):
-    state = json.loads(run["saved_state"]) if run["saved_state"] else None
+    state = json.loads(run["saved_state"]) if detail and run["saved_state"] else None
     out = {
         "id": run["id"],
         "automation_id": run["automation_id"],
         "version": run["version"],
-        "trigger_ref": run["trigger_ref"],
+        "trigger_ref": run["trigger_ref"] if detail else "",
         "started_at": run["started_at"],
         "finished_at": run["finished_at"],
         "status": run["status"],
@@ -2511,7 +2513,7 @@ def _owner_filter(c, owner: str) -> str:
 def automations_list(
     request: Request, deps: Injected, owner: str = "", trigger: str = "", limit: int = 50, cursor: int = 0
 ):
-    """The automations the caller may change (the same rule decides what they see), newest first; up to 500 a page,
+    """The automations the caller may see, newest first; up to 500 a page,
     and `next` is the `cursor` for the page after. `trigger` keeps one trigger type (`listening`: the Listening
     list)."""
     store, auth = deps.store, deps.auth
@@ -2540,8 +2542,11 @@ def automations_list(
         # Each row's flow decoded once, for the visibility rule; only the rows the page takes are built (`view`
         # reads each one's last run, hold and more), and one past them, which tells the pager there is more.
         flows = ((r, flow_of(r)) for r in rows)
+        readable = readable_owners(c, who, (r["owner_id"] for r in rows))
         visible = (
-            (r, flow) for r, flow in flows if AO.shown(flow, hidden) and may_see(c, who, flow, chart, aid=r["id"])
+            (r, flow)
+            for r, flow in flows
+            if AO.shown(flow, hidden) and may_see(c, who, flow, chart, aid=r["id"], readable=readable)
         )
         built = (
             {**view(c, dict(r), who, chart=chart, jobs=jobs, flow=flow), "pending": pending.get(r["id"], 0)}
@@ -2966,12 +2971,15 @@ def automations_runs(request: Request, deps: Injected, aid: str, limit: int = 25
     with store.read() as c:
         from . import automation_overview as AO
 
-        row = _found(auth, c, request.state.identity, aid, rule=may_see)
-        job = AO.system_key(flow_of(row))
+        who = request.state.identity
+        row = _found(auth, c, who, aid, rule=may_see)
+        flow = flow_of(row)
+        job = AO.system_key(flow)
         if job:
             rows, more = AO.system_runs_of(c, job, limit, before)
             runs = [AO.system_run_view(r, aid) for r in rows]
             return {"runs": runs, "next": runs[-1]["id"] if more and runs else None, "daily": []}
+        detail = may_see_run_details(c, who, flow, aid=aid)
         at = (
             c.execute(
                 "SELECT started_at, id FROM automation_runs WHERE id=? AND automation_id=?", (before, aid)
@@ -2994,7 +3002,7 @@ def automations_runs(request: Request, deps: Injected, aid: str, limit: int = 25
                 (aid,),
             )
         ]
-    runs, cut = page([run_view(r) for r in rows], limit, 0, RUN_BYTES)
+    runs, cut = page([run_view(r, detail=detail) for r in rows], limit, 0, RUN_BYTES)
     return {"runs": runs, "next": runs[-1]["id"] if cut is not None and runs else None, "daily": days}
 
 

@@ -49,6 +49,8 @@ dnspython==2.9.2
     #   pymongo
 fastapi==0.163.2
     # via -r requirements.in
+graphql-core==3.2.14
+    # via -r requirements.in
 h11==0.16.0
     # via
     #   httpcore

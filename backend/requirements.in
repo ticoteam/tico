@@ -29,3 +29,4 @@ mammoth>=1.9,<2             # Word (.docx) to HTML for document import (backend/
 python-multipart>=0.0.22,<1
 Pillow>=13.0,<14
 livekit>=1.1.21,<1.2     # real-time audio for call recording (backend/modules/channels/calls/call_media.py); imported lazily
+graphql-core>=3.2.6,<3.3    # parse read-only GraphQL requests in the tool proxy

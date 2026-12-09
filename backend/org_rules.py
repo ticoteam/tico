@@ -1093,7 +1093,7 @@ def _exact_fits(toward, check):
 
 def _task_for_person_fits(where, text, if_broken, exact_check, toward_scope=None):
     """Enforce the dedicated Task Creation Rule contract on add and edit: plain-English text <= 500 chars,
-    if_broken='block', no exact_check, no toward_scope, and kind:task_for_person alone."""
+    if_broken='warn' or 'block', no exact_check, no toward_scope, and kind:task_for_person alone."""
     if TASK_FOR_PERSON not in (where or ()):
         return
     from . import monitor_core
@@ -1106,8 +1106,8 @@ def _task_for_person_fits(where, text, if_broken, exact_check, toward_scope=None
             f"A task creation rule must be at most {monitor_core.ASK_CHARS} characters",
             422,
         )
-    if if_broken != "block":
-        raise Problem("validation", "A task creation rule uses if_broken=block", 422)
+    if if_broken not in ("warn", "block"):
+        raise Problem("validation", "A task creation rule uses if_broken=warn or block", 422)
     if exact_check:
         raise Problem("validation", "A task creation rule does not take an exact_check", 422)
     if toward_scope:
@@ -1645,14 +1645,11 @@ def ensure_task_creation_rule(c):
         "id": H.new_id(),
         "kind": "internal",
         "text": TASK_FOR_PERSON_TEXT,
-        "description": (
-            "Built in. Checked before a bot files a task for a person; refuses with 422 ask_refused instead of "
-            "creating a task or hold."
-        ),
+        "description": "Built in. Checks tasks a bot files for a person and records a warning when the rule is broken.",
         "who": _json({"everyone": False, "all_bots": True, "groups": [], "bots": [], "people": []}),
         "with_scope": _json({"groups": [], "bots": [], "people": []}),
         "where_terms": TASK_FOR_PERSON_ONLY,
-        "if_broken": "block",
+        "if_broken": "warn",
         "status": "active",
         "suggested_by": H.TICO_ACTOR,
         "decided_by": H.TICO_ACTOR,

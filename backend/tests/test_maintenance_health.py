@@ -38,11 +38,43 @@ from backend.modules.support import support
 from backend.enqueue import enqueue_stored
 from backend.maintenance_steps import check_health
 from backend.store import H, Problem
-from backend.tests.helpers.api import get  # noqa: F401  (fixture)
+from backend.tests.helpers.api import get, headers  # noqa: F401  (fixture)
 from backend.tests.helpers.goal_manager import BASE
 from backend.tests.helpers.onboarding import draft, environment, machine, signed_in  # noqa: F401
 from backend.tests.helpers.support import FakeHQ
 from backend.tests.helpers.maintenance_health import turn
+
+
+def test_team_health_is_readable_by_ops_bots_and_reports_by_admins(api, monkeypatch):
+    from backend.tests.helpers.automation_api import as_bot
+
+    monitor, botops, peer = (as_bot(api, slug) for slug in ("health-monitor", "botops", "ops"))
+    with api.app.state.store.transaction() as c:
+        c.execute("INSERT INTO service_health(service,last_error) VALUES('Acme service','Needs attention')")
+    for token in (monitor, botops, "ben-test"):
+        page = get(api, "health", token)
+        assert page["audience"] == "admin"
+        assert any(row["service"] == "Acme service" for row in page["services"])
+        assert any(row["service"] == "Acme service" for row in get(api, "health/issues", token)["services"])
+        assert "findings" in get(api, "health/findings", token)
+    assert get(api, "health", peer)["services"] == []
+    assert get(api, "health/issues", peer)["services"] == []
+    for token in (peer, "cara-test"):
+        get(api, "health/findings", token, expected=403)
+
+    # Exercise report authorization without sending a ticket to HQ.
+    class Support:
+        def require_on(self, settings):
+            pass
+
+    monkeypatch.setattr(api.app.state, "support", Support())
+    monkeypatch.setattr(MH, "report", lambda store, support, auth, settings, who, key: {"actor": who.actor})
+    path = "/api/v2/health/findings/acme/report"
+    for token, actor in ((monitor, "bot:health-monitor"), (botops, "bot:botops"), ("ben-test", "human:ben")):
+        response = api.post(path, headers=headers(token), json={})
+        assert response.status_code == 200 and response.json()["actor"] == actor
+    assert api.post(path, headers=headers(peer), json={}).status_code == 403
+
 
 HM_SLUG = "health-monitor"  # the retired Health Monitor's slug
 CANARY = "Acme Payroll Mac"  # a computer's label: local, never in a report
