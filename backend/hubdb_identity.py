@@ -74,20 +74,22 @@ def _actor_exists(conn: Any, actor: Any):
     return False
 
 
-def _writer(conn: Any, actor: Any, task_id: Any = None, attempt_id: Any = None):
-    """Rule 1: the actor must be someone hubdb knows, outside a bot quarantine or a held turn."""
+def writer_refusal(
+    conn: Any, actor: Any, task_id: Any = None, attempt_id: Any = None
+) -> tuple[str, str, str | None] | None:
+    """Check writer eligibility without recording a refusal or changing a hold."""
     H = _H()
     if not actor_kind(actor):
-        H.refuse(conn, str(actor), "identity", f"{actor!r} is not an actor")
+        return "identity", f"{actor!r} is not an actor", None
     if not H._actor_exists(conn, actor):
-        H.refuse(conn, actor, "identity", f"{actor} is not on the roster")
+        return "identity", f"{actor} is not on the roster", None
     if is_bot(actor) and cast("dict[str, Any]", H.bot(conn, actor_id(actor)) or {}).get("state") == "quarantined":
         timing = H.quarantine_resumes(conn, actor_id(actor))
         release = "a human clears it"
         if timing["auto"]:
             at = H.parse_ts(timing.get("resumes_at"))
             release = "it resumes " + (at.strftime("%Y-%m-%d %H:%M UTC") if at else "after its cooldown")
-        H.refuse(conn, actor, "quarantined", f"{H.actor_name(conn, actor)} is quarantined; {release}")
+        return "quarantined", f"{H.actor_name(conn, actor)} is quarantined; {release}", None
     if is_bot(actor):
         from . import task_quarantine
 
@@ -95,14 +97,20 @@ def _writer(conn: Any, actor: Any, task_id: Any = None, attempt_id: Any = None):
         hold = cast(Any, task_quarantine).for_attempt(conn, {"id": attempt_id}) if attempt_id else None
         hold = hold or cast(Any, task_quarantine).for_task(conn, actor_id(actor), task_id or H.REFUSAL_TASK.get())
         if hold:
-            H.refuse(
-                conn,
-                actor,
+            return (
                 "quarantined",
                 "This task or chat is held after repeated refusals; it resumes after "
                 "its cooldown or when a person clears quarantine. Other tasks can continue",
-                task=task_id,
+                task_id,
             )
+    return None
+
+
+def _writer(conn: Any, actor: Any, task_id: Any = None, attempt_id: Any = None):
+    """Rule 1: the actor must be someone hubdb knows, outside a bot quarantine or a held turn."""
+    if refusal := writer_refusal(conn, actor, task_id, attempt_id):
+        rule, detail, refused_task = refusal
+        _H().refuse(conn, actor if actor_kind(actor) else str(actor), rule, detail, task=refused_task)
     return actor
 
 

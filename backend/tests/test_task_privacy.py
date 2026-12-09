@@ -129,6 +129,8 @@ def test_private_defaults_reassignment_and_human_publication(api):
         {'version': assigned['version'], 'owner': 'cpo', 'why': 'Cpo reviews'},
     )
     assert changed['private']
+    assert get(api, 'tasks/' + assigned['id'], token=ops)['task']['readers'] == ['bot:ops', 'bot:cpo']
+    post(api, 'tasks/' + assigned['id'] + '/readers', {'remove': ['ops']})
     get(api, 'tasks/' + assigned['id'], token=ops, expected=404)
     assert get(api, 'tasks/' + assigned['id'], token=cpo)['task']['private']
     published = post(api, 'tasks/' + assigned['id'], {'version': changed['version'], 'private': False})

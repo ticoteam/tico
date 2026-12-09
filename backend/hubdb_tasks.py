@@ -2119,6 +2119,7 @@ def task_create(
         }
         # The request comes before anything the move into its first stage writes.
         H.first_message(conn, actor, row["id"], conv["id"], body, title)
+        filing_readers = H.task_readers(H.task(conn, row["id"])) if private else []
         # Into the first stage of its pipeline: the engine sets the stage and the owner, opens the visit and wakes a bot
         # that owns it, with `wake` on that wake.
         entered = task_engine.enter(
@@ -2138,7 +2139,7 @@ def task_create(
         # A private task's filer is told who else reads it as it moves (Product #449); never a refusal.
         from . import private_readers
 
-        told_readers = private_readers.told(conn, row["id"], actor)
+        told_readers = private_readers.told(conn, row["id"], actor, filing_readers)
         H.event(conn, actor, "task.create", row["id"], {"owner": target, "title": title})
         H._building(conn, None)
         if dedicated:

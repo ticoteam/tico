@@ -25,7 +25,7 @@ from . import approval_asks, hubdb_core, stage_effects, stage_pick, task_effects
 from . import task_requirements as R
 from . import task_depends, task_wakes
 from .hubdb_core import TICO_ACTOR as SYSTEM
-from .hubdb_task_access import may_add_assignment_reader
+from .hubdb_task_access import add_assignment_reader, may_add_assignment_reader
 from .models_base import is_probe_text
 
 # The only tasks a close may close with it, when the close says so (TaskMove.closes_too: what a Confirm card listed);
@@ -514,15 +514,6 @@ def _stage_assignment(target: Row, owner: str | None, fields: Row) -> bool:
     return is_bot(owner) and (target.get("owner") == "assignee" or fields.get("assignee_id") == owner)
 
 
-def _add_assignment_reader(
-    conn: "sqlite3.Connection", row: Row, by: str | None, bot: str | None, mover: bool | None = None
-) -> bool:
-    if may_add_assignment_reader(conn, by, row, bot, mover):
-        _h().set_task_readers(conn, by, row["id"], add=[bot], mover=mover)
-        return True
-    return False
-
-
 def shut_out(
     conn: "sqlite3.Connection",
     row: Row,
@@ -535,7 +526,7 @@ def shut_out(
     """Why private task `row` may not go into work stage `target`, or None when everyone there can read it.
     A bot the pipeline names for the stage reads while it holds it. An assignee bot can be added as a reader
     when the assigner can share the task. This check also runs in previews, so the move saves that reader
-    when it writes the new owner. Creating or restoring a task checks its readers as they are."""
+    when it writes the new owner. Restoring a task checks its readers as they are."""
     H = _h()
     if target["kind"] != "work":
         return None
@@ -1073,6 +1064,23 @@ def _picked(
     )
 
 
+def _pick_assigner(conn: "sqlite3.Connection", row: Row) -> str | None:
+    """A delayed pick uses the authority of the move that first tried to assign the task."""
+    entered = conn.execute(
+        "SELECT actor_id, via, old, json_extract(data, '$.was_owner') FROM history_events "
+        "WHERE subject_type='task' AND subject_id=? AND kind='move' AND new=? AND created_at>=? "
+        "ORDER BY rowid DESC LIMIT 1",
+        (row["id"], row["stage_id"], row["visit"]["entered_at"]),
+    ).fetchone()
+    if not entered:
+        return None
+    actor, via, from_stage, former_owner = entered
+    if actor == SYSTEM and from_stage:
+        actor = former_owner
+    # A delegated human's confirmation is scoped to the original request, which has ended.
+    return None if via and is_human(actor) else cast("str | None", actor)
+
+
 def pick_again(conn: "sqlite3.Connection", task_id: str) -> bool:
     """Pick again for a task that waits for one ("Waiting for a free Reviewer", or nobody could take it): the
     never-stuck pass calls it on every open task, oldest first, so the first bot with room gets the oldest. Returns
@@ -1099,6 +1107,8 @@ def pick_again(conn: "sqlite3.Connection", task_id: str) -> bool:
     fields: Row = {"owner_id": choice.bot, "version": int(row.get("version") or 0) + 1, "updated_at": ts}
     if pick.owns_task:
         fields["assignee_id"] = choice.bot
+        if _h().task_private(conn, row):
+            add_assignment_reader(conn, _pick_assigner(conn, row), row, choice.bot)
     _write(conn, task_id, **fields)
     _picked(conn, task_id, str(visit["id"]), row["stage"], choice)
     stage_read(conn, task_id, row["stage"])
@@ -1175,6 +1185,8 @@ def enter(
     held = shut_out(conn, row, first, owner, new=True)
     if held:
         _refuse(conn, by, "task_not_shared", f"{held['cause']}. {held['fix']} as you create it.", task_id, said=held)
+    if assignee:
+        add_assignment_reader(conn, by, row, assignee)
     ts = H.now()
     _write(
         conn,
@@ -1724,7 +1736,7 @@ def move(
         if picked[1].owns_task:
             extra["assignee_id"] = owner  # the pick becomes the task's owner, for life
     if not restored and _stage_assignment(target, owner, extra):
-        _add_assignment_reader(conn, row, _assigner(row, by), owner)
+        add_assignment_reader(conn, _assigner(row, by), row, owner)
     _write(
         conn,
         task_id,
@@ -1986,7 +1998,7 @@ def refile(
         # The label keeps the letters of the pipeline the task was made in ('' when that one had none).
         extra["prefix"] = _part(row, "pipeline").get("prefix") or ""
     if _stage_assignment(target, owner, extra):
-        _add_assignment_reader(conn, row, _assigner(row, by), owner)
+        add_assignment_reader(conn, _assigner(row, by), row, owner)
     _write(
         conn,
         task_id,
@@ -2041,8 +2053,8 @@ def refile(
 
 def _owned(conn: "sqlite3.Connection", before: Row, after: Row, by: str) -> None:
     """Who has the task now comes first, before anyone is woken or anything hears of the move: what follows a new
-    owner, its private default among it (task_effects.owner_moved). Nobody is made a reader: a move that would need
-    one is held first (`shut_out`). The caller reads the task again after."""
+    owner, its private default among it (task_effects.owner_moved). The move checks reader access before changing
+    owners. The caller reads the task again after."""
     task_effects.owner_moved(conn, before, after, by)
 
 
@@ -2490,8 +2502,8 @@ def reassign(
         fields["assignee_id"] = owner
     if owner and is_bot(owner) and H.task_private(conn, row):
         H.refuse_shared_assistant(conn, by, owner, task=task_id)
-        shared = _add_assignment_reader(conn, row, by, owner, mover)
-        if not shared and (held := not_shared(conn, row, owner)):
+        shared = add_assignment_reader(conn, by, row, owner, mover)
+        if not shared and not names(row["stage"], owner) and (held := not_shared(conn, row, owner)):
             _refuse(conn, by, "task_not_shared", told(conn, by, row, held), task_id)
     _write(conn, task_id, **fields)
     if pick:
@@ -2532,7 +2544,7 @@ def hand_assignee(conn: "sqlite3.Connection", task_id: str, was: str, to: str, b
     row = task(conn, task_id)
     if not row or row["status"] != "open" or row.get("assignee_id") != was:
         return None
-    _add_assignment_reader(conn, row, by, to)
+    add_assignment_reader(conn, by, row, to)
     _write(conn, task_id, assignee_id=to, version=int(row.get("version") or 0) + 1, updated_at=_h().now())
     _event(conn, task_id, by, "assignee_id", was, to, why)
     return _task(conn, task_id)

@@ -980,16 +980,15 @@ def test_a_private_rows_failure_keeps_its_id_and_words_out_of_service_health(c):
 
 def _private(c, title, owner, pipeline="general"):
     made = H.task_create(c, ANA, title, "Only us.", owner, pipeline=pipeline, private=True, lint=False)
-    assert H.task_private(c, H.task(c, made["id"])) and H.task_readers(H.task(c, made["id"])) == []
+    assert H.task_private(c, H.task(c, made["id"]))
     return made["id"]
 
 
 def test_a_private_task_never_gains_a_reader_and_goes_to_a_person_who_reads_it_not_a_manager_bot_who_cannot(
     c, general, later
 ):
-    """Private tasks: same engine, and who can see them does not change. The engine never adds a reader: a task the
-    manager bot cannot read is never its turn, and the Quiet floor asks a person who reads it. Health names no task's
-    title."""
+    """Escalation leaves the audience from filing intact. A task the manager bot cannot read is never its turn,
+    and the Quiet floor asks a person who reads it. Health names no task's title."""
     from backend import health
 
     stages = ({"name": "Draft", "owner": ANA, "requirements": [{"kind": "owner_done"}]},)
@@ -1007,7 +1006,7 @@ def test_a_private_task_never_gains_a_reader_and_goes_to_a_person_who_reads_it_n
     X.ran(c, built, BUILDER)
     assert later(days=3) == {"flagged": 1}  # its requester, never the manager bot who cannot read it
     assert _asked(c, built) == [(ANA, BUILDER)]
-    assert H.task_readers(H.task(c, built)) == [] and X.wakes(c, built, MANAGER) == []
+    assert H.task_readers(H.task(c, built)) == [BUILDER] and X.wakes(c, built, MANAGER) == []
     reading = repr(health.never_stuck_reading(c))
     assert not any(title in reading for title in ("invoices", "salary review"))
 
@@ -1101,12 +1100,12 @@ def test_a_private_task_no_person_can_read_goes_to_no_one_and_health_counts_it_w
     _company_where_only_a_group_reads(c)
     made = H.task_create(c, REVIEWER, "Draft the salary review", "Only us.", BUILDER, private=True, lint=False)
     task_id = made["id"]
-    assert H.task_readers(H.task(c, task_id)) == [] and not NS._reads(c, ANA, E.task(c, task_id))
+    assert H.task_readers(H.task(c, task_id)) == [BUILDER] and not NS._reads(c, ANA, E.task(c, task_id))
     X.ran(c, task_id, BUILDER)
     assert step(days=3) == {}  # quiet for three days, and nobody who reads it to ask
     held = c.execute("SELECT COUNT(*) FROM events WHERE action=? AND target=?", (NS.QUIET_UNREACHABLE, task_id))
     assert held.fetchone()[0] == 1
-    assert H.task_readers(H.task(c, task_id)) == [] and X.wakes(c, task_id, MANAGER) == []
+    assert H.task_readers(H.task(c, task_id)) == [BUILDER] and X.wakes(c, task_id, MANAGER) == []
     assert all(n.get("task_id") != task_id for n in W.needs(c, ANA))  # its title is in nobody's list
     assert _states(c, task_id)[0] == ("bot", BUILDER)  # it stays with its bot
     assert step(days=30) == {}  # recorded once

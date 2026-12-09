@@ -650,7 +650,8 @@ Turn on **Private** to limit reads to the requester, the owner, a person assigne
 bot on it (not of an agent assignee). The human requester can make it company-visible again. For a bot's request,
 a company Owner or Admin who can already read the task can do this directly. Tasks in private pipelines stay private.
 Reassigning a private task takes access from the old owner unless they still read it through another role or the reader
-list. An assigner who can manage readers adds the incoming bot to that list as part of the assignment.
+list. When the assigner can manage readers, the assigned bot goes on that list at creation or handoff. Bots that hold
+a stage temporarily, such as a reviewer, can read the task for the duration of that stage.
 
 ### Who can see a private task
 

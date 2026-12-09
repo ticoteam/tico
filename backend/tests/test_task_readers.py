@@ -90,7 +90,8 @@ def test_private_bot_task_reaches_one_named_person_and_nobody_else(api, requeste
     assert asked(api, child)
 
     # Ben, and only Ben, now reads the task and the subtask; its history says who it reached.
-    assert get(api, "tasks/" + row["id"], "ben-test")["task"]["readers"] == ["human:ben"]
+    assigned_readers = ["bot:ops"] if requester != "bot:ops" else []
+    assert get(api, "tasks/" + row["id"], "ben-test")["task"]["readers"] == [*assigned_readers, "human:ben"]
     assert readers(api, row["id"]) == {"ben"} and readers(api, child["id"]) == {"ben"}
     assert row["id"] in {t["id"] for t in get(api, "tasks", "ben-test")["tasks"]}
     assert row["id"] not in {t["id"] for t in get(api, "tasks", "cara-test")["tasks"]}
@@ -271,15 +272,15 @@ def test_who_can_see_add_remove_replace_and_history(api):
         "requester_id": "human:ana",
         "owner_id": "bot:ops",
         "assignee_id": None,  # an agent assignee reads nothing more
-        "readers": [],
-        "shared_with": [],
+        "readers": ["bot:ops"],
+        "shared_with": ["bot:ops"],
     }
     assert readers(api, row["id"]) == {"ana"}
     r = change(api, row["id"], {"add": ["ben"]})
-    assert r.status_code == 200 and r.json()["readers"] == ["human:ben"], r.text
+    assert r.status_code == 200 and r.json()["readers"] == ["bot:ops", "human:ben"], r.text
     assert readers(api, row["id"]) == {"ana", "ben"} and sql_sees(api, "ben-test", "Confidential: Payroll review.")
     r = change(api, row["id"], {"add": ["cara", "ana"], "remove": ["ben"]})
-    assert r.json()["readers"] == ["human:cara"], r.text  # the requester is not listed: she reads it already
+    assert r.json()["readers"] == ["bot:ops", "human:cara"], r.text  # the requester reads it already
     assert readers(api, row["id"]) == {"ana", "cara"} and not sql_sees(api, "ben-test", "Confidential: Payroll")
     r = change(api, row["id"], {"readers": ["ben", "cara"]}, method="put")
     assert r.json()["readers"] == ["human:ben", "human:cara"], r.text
@@ -287,16 +288,13 @@ def test_who_can_see_add_remove_replace_and_history(api):
     events = [
         (e["old"], e["new"], e["actor"]) for e in get(api, "tasks/" + row["id"])["events"] if e["field"] == "reader"
     ]
-    assert events == [
-        (None, "human:ben", "human:ana"),
-        (None, "human:cara", "human:ana"),
-        ("human:ben", None, "human:ana"),
-        (None, "human:ben", "human:ana"),
-    ] or sorted(events, key=str) == sorted(
+    assert sorted(events, key=str) == sorted(
         [
+            (None, "bot:ops", "human:ana"),
             (None, "human:ben", "human:ana"),
             ("human:ben", None, "human:ana"),
             (None, "human:cara", "human:ana"),
+            ("bot:ops", None, "human:ana"),
             (None, "human:ben", "human:ana"),
         ],
         key=str,
@@ -334,7 +332,7 @@ def test_a_company_task_is_public_and_has_no_reader_list(api):
 def test_a_group_reads_through_whoever_is_in_it_now(api):
     gid = post(api, "groups", {"name": "Payroll desk", "add": {"people": ["cara"]}})["id"]
     row = task(api, "human:ana", "bot:ops", "Payroll review")
-    assert change(api, row["id"], {"add": ["group:" + gid]}).json()["readers"] == ["group:" + gid]
+    assert change(api, row["id"], {"add": ["group:" + gid]}).json()["readers"] == ["bot:ops", "group:" + gid]
     assert readers(api, row["id"]) == {"ana", "cara"} and sql_sees(api, "cara-test", "Confidential: Payroll review.")
     r = api.patch(
         "/api/v2/groups/" + gid, json={"add": {"people": ["ben"]}, "remove": {"people": ["cara"]}}, headers=headers()
@@ -357,7 +355,7 @@ def test_create_a_private_task_with_readers(api):
             "readers": ["ben"],
         },
     )
-    assert made["private"] and made["readers"] == ["human:ben"]
+    assert made["private"] and made["readers"] == ["human:ben", "bot:ops"]
     assert readers(api, made["id"]) == {"ana", "ben"}
     assert any(e["field"] == "reader" and e["new"] == "human:ben" for e in get(api, "tasks/" + made["id"])["events"])
     company_body = {
@@ -379,15 +377,15 @@ def test_shared_with_is_the_reader_list_by_its_newer_name(api):
     naming both with different people is refused and changes nothing."""
     body = {"owner": "ops", "title": "Draft the offer letter", "body": "For the new hire.", "private": True}
     made = post(api, "tasks", {**body, "shared_with": ["ben"]})
-    assert made["readers"] == made["shared_with"] == ["human:ben"]
+    assert made["readers"] == made["shared_with"] == ["human:ben", "bot:ops"]
     assert readers(api, made["id"]) == {"ana", "ben"}
     shown = get(api, "tasks/" + made["id"])["task"]
-    assert shown["shared_with"] == shown["readers"] == ["human:ben"]
+    assert shown["shared_with"] == shown["readers"] == ["human:ben", "bot:ops"]
     # Both names, the same people in any order (spaces stripped), is one list, kept as `readers` sent it: a retry
     # under the same key naming it either way is the same request, never a 409.
     first = {**body, "title": "Draft the offer", "readers": [" ben ", "cara"]}
     both = post(api, "tasks", {**first, "shared_with": ["cara", "ben"]}, key="offer-both-names")
-    assert both["shared_with"] == ["human:ben", "human:cara"]
+    assert both["shared_with"] == ["human:ben", "human:cara", "bot:ops"]
     for retry in (first, {**body, "title": "Draft the offer", "shared_with": ["ben", "cara"]}):
         assert post(api, "tasks", retry, key="offer-both-names")["id"] == both["id"]
     # Different people, or a bad `readers` beside a good `shared_with`, is refused, never dropped.
@@ -436,7 +434,7 @@ def test_a_bot_adds_anyone_to_a_task_it_owns_others_within_its_reach_and_never_a
     # A person adds both; the bot may still take a reader off.
     assert change(api, row["id"], {"add": ["cara", "group:" + gid]}).status_code == 200
     r = change(api, row["id"], {"remove": ["cara"]}, token)
-    assert r.status_code == 200 and r.json()["readers"] == ["group:" + gid], r.text
+    assert r.status_code == 200 and r.json()["readers"] == ["bot:ops", "group:" + gid], r.text
 
 
 def test_a_private_run_adds_a_reader_to_its_task_and_nothing_else(api):
@@ -459,7 +457,7 @@ def test_a_task_made_public_then_private_again_has_no_readers(api):
     removed = {
         e["old"] for e in get(api, "tasks/" + row["id"])["events"] if e["field"] == "reader" and e["new"] is None
     }
-    assert removed == {"human:ben", "human:cara"}
+    assert removed == {"bot:ops", "human:ben", "human:cara"}
     current = get(api, "tasks/" + row["id"])["task"]
     post(api, "tasks/" + row["id"], {"version": current["version"], "private": True})
     assert who_sees(api, row["id"])["readers"] == [] and readers(api, row["id"]) == {"ana"}
@@ -473,7 +471,7 @@ def test_a_reader_who_becomes_owner_stays_listed(api):
     row = task(api, "human:ana", "bot:ops", "Payroll review")
     change(api, row["id"], {"add": ["ben"]})
     post(api, f"tasks/{row['id']}/owner", {"owner": "ben", "why": "Ben does the review"})
-    assert change(api, row["id"], {"add": ["cara"]}).json()["readers"] == ["human:ben", "human:cara"]
+    assert change(api, row["id"], {"add": ["cara"]}).json()["readers"] == ["bot:ops", "human:ben", "human:cara"]
     assert change(api, row["id"], {"readers": ["ben"]}, method="put").json()["readers"] == ["human:ben"]
     post(api, f"tasks/{row['id']}/owner", {"owner": "ops", "why": "Ops takes it back"})
     assert readers(api, row["id"]) == {"ana", "ben"}

@@ -2217,9 +2217,10 @@ How each one works on the engine.
 - **Moving a task to another pipeline.** The same task moves, keeping its number and label, into the stage picked (the
   first by default) ([The moves](#the-moves)).
 - **Goals.** Not tasks. A goal links to the tasks that serve it.
-- **Private tasks.** Entering a private pipeline adds its manager and the company's owner. A handoff to an assignee
-  bot adds it to Who can see when the assigner can manage readers. On automatic moves, Tico uses the current holder's
-  sharing rights when nobody initiated the handoff. The bot a pipeline names for a stage (its fixed owner bot, or a bot on its "One of
+- **Private tasks.** Entering a private pipeline adds its manager and the company's owner. An assignment to a bot,
+  at creation or on handoff, adds it to Who can see when the assigner can manage readers. On automatic moves, Tico
+  uses the current holder's sharing rights when nobody initiated the handoff. A delayed pick checks the authority
+  behind the move into its stage. The bot a pipeline names for a stage (its fixed owner bot, or a bot on its "One of
   several" list; never a person, a group, an "assignee" stage's assignee or the General Manager) reads a private task
   while it holds that stage, as its owner, and its managers with it. That read is not on Who can see, ends when the
   task moves on, and is a line on the task's history ("Reviewer 1 can read this while it holds Review"). A bot that
