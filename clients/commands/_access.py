@@ -68,6 +68,12 @@ AUDIENCE = {
     "tico_settings_burst_autoscale": ("owner", "admin"),
     "tico_social_connect": ("owner", "admin"),
     "tico_social_post": BOTS,
+    # The server also refuses a bot whose own Social posts need an OK.
+    **{
+        name: ("owner", "admin") + BOTS
+        for name in ("tico_social_post_update", "tico_social_post_delete", "tico_social_queue_set")
+    },
+    "tico_social_upload": PEOPLE + BOTS,
     "tico_social_reply_comment": BOTS,
     "tico_social_reply_dm": BOTS,
     "tico_social_reply_review": BOTS,

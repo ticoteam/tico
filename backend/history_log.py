@@ -70,6 +70,8 @@ CHANGES = {
     "settings.undo": ("Settings", "undone", "#/settings"),
     "social.connect": ("Social", "sign-in started", "#/settings/social"),
     "social.disconnect": ("Social", "disconnected", "#/settings/social"),
+    "social.post_update": ("Social post", "updated", "#/settings/social"),
+    "social.post_delete": ("Social post", "deleted", "#/settings/social"),
     "social.queue_slots": ("Social", "schedule updated", "#/settings/social"),
 }
 # What one of the engine's moves (history_events kind "move", data.move) did, in words.

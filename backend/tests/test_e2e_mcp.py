@@ -31,6 +31,10 @@ OVERRIDES = {
     "tico_settings_burst_autoscale": {"mode": "on"},
     "tico_gateway_job": {"id": "gd_" + "0" * 24},
     "tico_social_connect": {"platform": "twitter"},
+    "tico_social_post_delete": {"post_id": "post-1"},
+    "tico_social_post_get": {"post_id": "post-1"},
+    "tico_social_post_update": {"post_id": "post-1", "content": SMOKE},
+    "tico_social_queue_set": {"timezone": "Etc/UTC", "slots": [{"day_of_week": 1, "time": "09:30"}]},
     "tico_subscription_show": {"bot": "missing-provider-agent"},
     # A thread's audience defaults to its members, and every thread needs a title but a DM with one teammate (PR #2371).
     "tico_thread_create": {"title": SMOKE},

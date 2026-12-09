@@ -5,6 +5,8 @@ import json
 from email.message import Message
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
+from urllib.request import HTTPSHandler
+from urllib.response import addinfourl
 
 import pytest
 
@@ -13,7 +15,8 @@ from backend.store import H
 from backend.tests.helpers.company import bot
 from backend.tests.helpers.mcp import call as mcp_call
 from backend.tests.helpers.tasks_board import api, get, headers, post  # noqa: F401 - shared app fixture
-from clients import cli_spec, gateway, hubcli, hubtools
+from clients import bot_files, cli_spec, gateway, hubcli, hubtools
+from clients.tico import APIError
 
 BASE = "https://gateway.acme.example/v1/gateway"
 KEY = "gateway-synthetic"
@@ -221,6 +224,16 @@ def test_malformed_payloads_fail_before_queueing(api, bot_token):
         {"content": "x", "scheduled_for": "2027-01-01"},
         {"content": "x", "publish_now": True, "scheduled_for": "2027-01-01T09:00:00Z"},
         {"content": "x", "publish_now": False},
+        {"content": "x", "publish_now": False, "queued": False},
+        {"content": "x", "scheduled_at": "2027-01-01T09:00:00Z"},
+        {"content": "x", "schedule_for": "2027-01-01T09:00:00Z"},
+        {"content": "x", "queued": "yes"},
+        {"content": "x", "queued": True, "publish_now": True},
+        {"content": "x", "queued": True, "scheduled_for": "2027-01-01T09:00:00Z"},
+        {"content": "x", "queue_id": "queue-1"},
+        {"content": "x", "queue_id": "queue-1", "queued": False},
+        {"content": "x", "queue_id": "../queue-1", "queued": True},
+        {"content": "x", "queue_id": "", "queued": True},
         {"content": "x", "media_items": [{"type": "image"}]},
         {"content": "x", "media_items": ["https://media.acme.example/card.png"]},
         {"media_items": [{"type": "gif", "url": "https://media.acme.example/card.gif"}]},
@@ -239,6 +252,38 @@ def test_malformed_payloads_fail_before_queueing(api, bot_token):
         },
     ):
         assert queue(api, bot_token, payload=payload, expected=422)["error"]["code"] == "validation"
+
+
+def test_a_post_reaches_hq_with_the_one_publication_mode_it_asked_for(api, store, network, bot_token):
+    seen, answers, _ = network
+    policy(api, "on_their_own")
+    queued = {"queued": True, "queue_id": "queue-1"}
+    for index, (asked, sent) in enumerate(
+        (
+            ({}, {"publish_now": True}),
+            ({"queued": False}, {"publish_now": True}),
+            (queued, queued),
+            ({"queued": True, "publish_now": False}, {"queued": True, "publish_now": False}),
+            ({"scheduled_for": "2027-01-01T09:00:00Z", "queued": False}, {"scheduled_for": "2027-01-01T09:00:00Z"}),
+        )
+    ):
+        assert queue(api, bot_token, f"mode-{index}", payload={"content": "x", **asked})["action"]["state"] == "queued"
+        answers.append(PUBLISHED)
+        assert attempt(store) == "done"
+        assert json.loads(seen[-1].data) == {"content": "x", "platforms": PLATFORMS, **sent}
+
+
+def test_an_x_thread_can_go_out_beside_other_platforms(api, store, network, bot_token):
+    seen, answers, _ = network
+    policy(api, "on_their_own")
+    payload = {
+        "platforms": [*PLATFORMS, {"platform": "linkedin", "account_id": "acct-2"}],
+        "platform_specific_data": {"threadItems": [{"content": "One"}]},
+    }
+    queue(api, bot_token, payload=payload)
+    answers.append(PUBLISHED)
+    assert attempt(store) == "done"
+    assert json.loads(seen[0].data)["platforms"] == payload["platforms"]
 
 
 def test_media_only_posts_reach_hq(api, store, network, bot_token):
@@ -371,8 +416,16 @@ def test_unconnected_gateway_leaves_posts_queued_and_reports_disconnected(api, s
         "conversations",
         "mentions",
         "queue_slots",
+        "post_get",
+        "post_update",
+        "post_delete",
+        "queue_set",
     ):
         args = {"platform": "twitter"} if tool == "connect" else {}
+        if tool.startswith("post_"):
+            args = {"post_id": "post-1", **({"content": "x"} if tool == "post_update" else {})}
+        if tool == "queue_set":
+            args = {"timezone": "Etc/UTC", "slots": []}
         refused, result = mcp_call(api, "tico_social_" + tool, args)
         assert refused and result["error"] == "gateway_unconfigured"
     policy(api, "on_their_own")
@@ -544,6 +597,93 @@ def test_social_inbox_reads_proxy_the_hq_pages(api, network, bot_token):
     assert get(api, "social/conversations/conv-1/messages", bot_token, expected=422)["error"]["code"] == "validation"
     assert api.get("/api/v2/social/reviews?limit=51", headers=headers(bot_token)).status_code == 422
     assert len(seen) == len(paths) + 1
+    for path, query in (("reviews", {"has_reply": ["false"]}), ("conversations", {"status": ["archived"]})):
+        answers.append(page)
+        (name, (wanted,)), *_ = query.items()
+        assert get(api, f"social/{path}?{name}={wanted}", bot_token) == page
+        assert parse_qs(urlsplit(seen[-1].full_url).query) == {"limit": ["50"], **query}
+    assert get(api, "social/conversations?status=gone", bot_token, expected=422)["error"]["code"] == "validation"
+
+
+SLOTS = {"timezone": "Etc/UTC", "slots": [{"day_of_week": 1, "time": "09:30"}]}
+
+
+def manage(api, token):
+    """The status of each change to a post or the schedule, made as `token`."""
+    return (
+        api.put("/api/v2/social/posts/post-1", json={"content": "Edited"}, headers=headers(token)).status_code,
+        api.delete("/api/v2/social/posts/post-1", headers=headers(token)).status_code,
+        api.put("/api/v2/social/queue/slots", json=SLOTS, headers=headers(token)).status_code,
+    )
+
+
+def manage_answers():
+    return [PUBLISHED, {"deleted": True, "post_id": "post-1"}, {"profile_id": "profile-1", "next_slots": []}]
+
+
+def test_only_a_bot_that_posts_on_its_own_manages_posts_and_the_schedule(api, store, network, bot_token):
+    seen, answers, _ = network
+    for choice in ("ask_first", "never"):
+        policy(api, choice)
+        assert manage(api, bot_token) == (403, 403, 403)
+    policy(api, "on_their_own")
+    for token in ("priya-test", "ben-via-agent-ops"):
+        assert manage(api, token) == (403, 403, 403)
+    assert api.delete("/api/social/accounts/acct-1", headers=headers(bot_token)).status_code == 403
+    with store.transaction() as c:
+        c.execute("UPDATE bot_config SET onboarding_state='needs_setup' WHERE bot='ops'")
+    assert manage(api, bot_token) == (409, 409, 409)
+    with store.transaction() as c:
+        c.execute("UPDATE bot_config SET onboarding_state='onboarded' WHERE bot='ops'")
+    assert not seen
+    answers.extend(manage_answers())
+    assert manage(api, bot_token) == (200, 200, 200)
+    assert [request.get_method() for request in seen] == ["PUT", "DELETE", "PUT"]
+    with store.read() as c:
+        rows = c.execute("SELECT actor, action FROM events WHERE action LIKE 'social.%'").fetchall()
+    assert sorted(tuple(row) for row in rows) == [
+        ("bot:ops", "social.post_delete"),
+        ("bot:ops", "social.post_update"),
+        ("bot:ops", "social.queue_slots"),
+    ]
+
+
+def test_an_admin_can_take_back_but_not_edit_a_post_when_the_company_never_posts(api, network):
+    seen, answers, _ = network
+    policy(api, "never")
+    answers.extend(manage_answers()[1:])
+    assert manage(api, "ana-test") == (403, 200, 200)
+    assert [request.get_method() for request in seen] == ["DELETE", "PUT"]
+
+
+def test_a_post_edit_sends_only_the_fields_it_names(api, network):
+    seen, answers, _ = network
+    path = "/api/v2/social/posts/post-1"
+    for body in (
+        {},
+        {"title": None},
+        {"publish_now": True},
+        {"schedule_for": "2027-01-02T12:00:00Z"},
+        {"platforms": []},
+    ):
+        assert api.put(path, json=body, headers=headers()).status_code == 422, body
+    assert not seen
+    for body in (
+        {"content": "Edited"},
+        {"media_items": []},
+        {
+            "content": "Edited",
+            "scheduled_for": "2027-01-02T12:00:00Z",
+            "timezone": "Etc/UTC",
+            "media_items": [{"type": "image", "url": "https://media.acme.example/card.png"}],
+            "platform_specific_data": {"twitter": {"threadItems": [{"content": "One"}]}},
+            "platforms": PLATFORMS,
+            "title": "Launch",
+        },
+    ):
+        answers.append(PUBLISHED)
+        assert api.put(path, json=body, headers=headers()).json() == PUBLISHED
+        assert json.loads(seen[-1].data) == body
 
 
 def test_social_settings_writes_require_an_owner_or_admin_in_person(api, network, bot_token):
@@ -720,3 +860,127 @@ def test_cli_and_mcp_send_replies_with_a_stable_occurrence_key():
     assert hubtools.BY_NAME["tico_social_conversations"]["fn"](
         Recorder(), {"conversation_id": "thread:4", "account_id": "acct-1", "cursor": "next"}
     ) == ("social/conversations/thread%3A4/messages", {"account_id": "acct-1", "cursor": "next"})
+
+
+class Calls:
+    """The API a command is handed: it answers with the request it was asked to make."""
+
+    def get(self, path, **query):
+        return "GET", path, query
+
+    def call(self, method, path, body=None, key=None):
+        return method, path, body
+
+
+def test_cli_and_mcp_manage_posts_and_the_schedule():
+    def run(*words):
+        args = hubcli.parser().parse_args(["social", *words])
+        command = cli_spec.of(args)
+        assert command is not None
+        return command.call(Calls(), args)
+
+    assert run("post-get", "post-1") == ("GET", "social/posts/post-1", {})
+    assert run("post-delete", "post-1") == ("DELETE", "social/posts/post-1", None)
+    media = [{"type": "image", "url": "https://media.acme.example/card.png"}]
+    assert run("post-update", "post-1", "--content", "Edited", "--media-items", json.dumps(media)) == (
+        "PUT",
+        "social/posts/post-1",
+        {"content": "Edited", "media_items": media},
+    )
+    slots = ("queue-set", "--timezone", "Etc/UTC", "--slots", json.dumps(SLOTS["slots"]))
+    assert run(*slots) == ("PUT", "social/queue/slots", SLOTS)
+    assert run(*slots, "--paused") == ("PUT", "social/queue/slots", {**SLOTS, "active": False})
+    assert run("reviews", "--has-reply", "false") == ("GET", "social/reviews", {"has_reply": "false"})
+    managing = {"tico_social_post_update", "tico_social_post_delete", "tico_social_queue_set"}
+    for kind, offered in (("bot", True), ("admin", True), ("member", False)):
+        names = {tool["name"] for tool in hubtools.listing(kind=kind)}
+        assert "tico_social_post_get" in names and (managing <= names) is offered, kind
+    payload = hubtools.BY_NAME["tico_social_post"]["inputSchema"]["properties"]["payload"]
+    assert {"queued", "queue_id"} <= payload["properties"].keys() and payload["additionalProperties"] is False
+
+
+class Stored(addinfourl):
+    msg = ""
+
+
+UPLOAD_URL = "https://upload.acme.example/card?signature=secret"
+
+
+@pytest.fixture
+def storage(monkeypatch):
+    """Media storage behind the signed URL: each request as it leaves this computer, and the status it answers."""
+    seen, status = [], [200]
+
+    def https_open(self, request):
+        seen.append((request.get_method(), request.full_url, dict(request.header_items()), request.data.read()))
+        if isinstance(status[0], Exception):
+            raise status[0]
+        headers = Message()
+        headers["Location"] = "https://elsewhere.acme.example/"
+        return Stored(io.BytesIO(), headers, request.full_url, status[0])
+
+    monkeypatch.setattr(HTTPSHandler, "https_open", https_open)
+    return seen, status
+
+
+class Presigner:
+    """A signed-in client whose Gateway hands out `url`."""
+
+    def __init__(self, url=UPLOAD_URL):
+        self.url, self.asked = url, []
+
+    def post(self, path, body=None, key=None):
+        self.asked.append((path, body))
+        return {"upload_url": self.url, "public_url": "https://media.acme.example/card", "expires_in": 30}
+
+
+def upload(presigner, path):
+    return hubtools.BY_NAME["tico_social_upload"]["fn"](presigner, {"path": path})
+
+
+def test_upload_streams_the_file_to_the_signed_url_without_tico_credentials(tmp_path, monkeypatch, storage):
+    seen, _ = storage
+    monkeypatch.setattr(bot_files, "checkout_root", lambda cwd=None: tmp_path)
+    monkeypatch.setenv("TICO_TOKEN", "tico-secret")
+    (tmp_path / "card.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"pixels" * 9)
+    (tmp_path / "clip.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"frames" * 9)
+    for name, kind, content_type in (("card.png", "image", "image/png"), ("clip.mp4", "video", "video/mp4")):
+        data, presigner = (tmp_path / name).read_bytes(), Presigner()
+        described = {"filename": name, "content_type": content_type, "size": len(data)}
+        assert upload(presigner, name) == {"type": kind, "url": "https://media.acme.example/card", **described}
+        assert presigner.asked == [("social/media/presign", described)]
+        method, url, sent, body = seen.pop()
+        assert (method, url, body) == ("PUT", UPLOAD_URL, data)
+        assert sent.keys() == {"Content-type", "Content-length", "Host", "User-agent"}
+        assert (sent["Content-type"], sent["Content-length"]) == (content_type, str(len(data)))
+
+
+def test_upload_refuses_other_files_before_asking_for_a_url(tmp_path, monkeypatch, storage):
+    root = tmp_path / "checkout"
+    root.mkdir()
+    monkeypatch.setattr(bot_files, "checkout_root", lambda cwd=None: root)
+    (tmp_path / "outside.png").write_bytes(b"\x89PNG")
+    (root / "linked.png").symlink_to(tmp_path / "outside.png")
+    (root / "notes.md").write_text("Launch notes")
+    (root / "fake.mp4").write_bytes(b"not a video at all")
+    presigner = Presigner()
+    for name in ("missing.png", "../outside.png", "linked.png", "notes.md", "fake.mp4"):
+        with pytest.raises(APIError) as refused:
+            upload(presigner, name)
+        assert refused.value.code == "bad_file", name
+    assert not presigner.asked and not storage[0]
+
+
+def test_a_failed_upload_never_shows_the_signed_url_or_follows_a_redirect(tmp_path, monkeypatch, storage):
+    seen, status = storage
+    monkeypatch.setattr(bot_files, "checkout_root", lambda cwd=None: tmp_path)
+    (tmp_path / "card.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    for outcome in (403, 302, OSError("no route to " + UPLOAD_URL)):
+        status[0] = outcome
+        with pytest.raises(APIError) as failed:
+            upload(Presigner(), "card.png")
+        assert failed.value.code == "upload_failed" and "signature" not in str(failed.value)
+    assert {url for _, url, _, _ in seen} == {UPLOAD_URL} and len(seen) == 3
+    with pytest.raises(APIError) as failed:
+        upload(Presigner("http://upload.acme.example/card?signature=secret"), "card.png")
+    assert failed.value.code == "upload_failed" and len(seen) == 3

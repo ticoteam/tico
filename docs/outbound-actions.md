@@ -111,16 +111,18 @@ request hashes and send IDs for retries. The legacy `email_sends` table holds th
 ## Social
 
 Open **Settings → Social** or **Library → Tools → Social**. Owners and admins connect and disconnect accounts,
-set the posting policy, delete or reschedule posts, and edit weekly queue slots. Agents can publish or schedule
+set the posting policy, delete or reschedule posts, and edit weekly queue slots. Agents can publish, schedule or queue
 new posts with `tico_social_post`. Members can reply to comments, reviews and direct messages in Inbox & Reviews.
 Posts & Queue shows delivery and approval states, links to approval tasks, and lets the sender or an admin cancel
 an unsent action.
 Social uses the install's existing Tico Gateway connection.
 
 Owners and admins can also run `tico social connect twitter` and open the returned sign-in link. Members and bots
-can read `tico social status`, `accounts`, `posts`, `comments`, `reviews`, `conversations`, `mentions`,
+can read `tico social status`, `accounts`, `posts`, `post-get`, `comments`, `reviews`, `conversations`, `mentions`,
 `analytics` and `queue-slots`. To read a comment thread, pass `--post-id` and `--account-id` to `tico social comments`.
 To read direct messages, pass `--conversation-id` and `--account-id` to `tico social conversations`.
+`tico social reviews --has-reply false` lists the reviews still to answer, and `conversations --status` takes `active`
+or `archived`.
 
 ```sh
 tico social post --to twitter:acct-1 --key launch:announcement --payload '{"content":"We are live!"}'
@@ -128,18 +130,39 @@ tico social post --to twitter:acct-1 --key launch:announcement --payload '{"cont
 
 Replies from Settings and posts or replies from the CLI or MCP go through the `social:external` policy, which
 defaults to Ask first.
-Use `platforms` to target several accounts, `scheduled_for` to schedule publication, or
-`platform_specific_data` to supply X thread items for `twitter`. Media items contain an image or video `type` and an
-HTTPS `url`. They can accompany text or make up the entire post. `POST /api/v2/social/media/presign` gives members and
-active, onboarded bots a signed upload URL when company policy permits external Social posting.
+Use `platforms` to target several accounts, or `platform_specific_data` to supply X thread items when `twitter` is one
+of them. The payload says when the post goes out, in one of three ways:
+
+- At once: `publish_now: true`, or none of the three.
+- At a time: `scheduled_for`, an ISO timestamp such as `2027-01-02T09:00:00-08:00`, with an optional `timezone`.
+- In the next open weekly slot: `queued: true`, with an optional `queue_id` for a queue other than the default.
+
+Two of them together, or a field the post does not have, are refused, so a misspelled time never publishes at once.
+
+`tico social upload launch.png` (`tico_social_upload` on the local MCP server) uploads an image or video from the checkout
+and answers its `type` and `url`. Put those two in `media_items`; media can accompany text or make up the entire post.
+
+```sh
+tico social upload launch.png
+tico social post --to twitter:acct-1 --key launch:card \
+  --payload '{"content":"We are live!","queued":true,"media_items":[{"type":"image","url":"<url>"}]}'
+```
+
+Over the API, `POST /api/v2/social/media/presign` gives members and active, onboarded bots a signed upload URL when
+company policy permits external Social posting.
+
+Change a post before it goes out with `tico social post-update` (its text, time, accounts, media or title), take it back
+with `tico social post-delete`, and set the weekly slots with `tico social queue-set`. These act at once, with no
+approval, so they are for owners and admins in person and for bots whose company sets `social:external` to On their own.
+Under Ask first, a bot asks an owner or admin. Under Never, no one edits a post; owners and admins can still delete one.
 
 Use `tico social reply-comment`, `reply-review` or `reply-dm` with the account ID, the item ID, a message and a stable
 `--key`. The equivalent MCP tools are `tico_social_reply_comment`, `tico_social_reply_review` and
 `tico_social_reply_dm`. Each queues a reply through the outbound gate.
 
 `GET /api/v2/social/comments/{post_id}` and `GET /api/v2/social/conversations/{conversation_id}/messages` require
-`account_id`. Inbox reads accept a page size and cursor. `PUT /api/v2/social/posts/{post_id}` moves a scheduled post
-to a new time. `GET /api/v2/social/queue/slots` shows the recurring schedule, and `PUT` replaces its weekly slots.
+`account_id`. Inbox reads accept a page size and cursor. `PUT /api/v2/social/posts/{post_id}` changes the fields
+it is given. `GET /api/v2/social/queue/slots` shows the recurring schedule, and `PUT` replaces its weekly slots.
 
 The occurrence key identifies the action in Tico. The worker sends the action ID to the Gateway as the idempotency
 key for every attempt. Rate limits and Gateway 503 responses requeue the action. A failed post ends as `failed`.
