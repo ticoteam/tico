@@ -679,10 +679,10 @@ def test_a_morning_message_is_only_for_an_active_person(api):
     morning(api, coo, for_person="human:cara", expected=404)
 
 
-def test_a_morning_message_is_at_most_two_thousand_characters(api):
+def test_a_morning_message_is_at_most_eight_thousand_characters(api):
     coo = setup_attempt(api, "assistant")[2]["token"]
-    r = api.post("/api/v2/assistant/morning", json={"for": "human:ana", "body": "x" * 2001}, headers=headers(coo))
-    assert r.status_code == 422, r.text
+    morning(api, coo, body="x" * 8001, expected=422)
+    assert morning(api, coo, body="x" * 8000)["message_id"]
 
 
 def test_the_morning_tool_is_offered_to_the_assistant_and_its_bot_and_to_no_one_else():

@@ -110,7 +110,7 @@ On `/limits`, **Money** also surfaces company caps for **Decide**, **Routines** 
   At the cutoff Finance also sets the Gateway key's own spending cap, and clears it when the budget is raised. The cap
   follows the key in use: a new, rotated or environment key, or a new Gateway URL, is capped or cleared within a few
   minutes. A key that is no longer in use keeps the cap it had; if it comes back, Finance sets its cap again.
-- Separate from these cost limits, each bot has a run budget (runs per hour and per day, default 300 and 2500) that stops a runaway loop; see [Run budgets](how-it-works.md).
+- Separate from these cost limits, each bot has a run budget (runs per hour and per day, default 900 and 7500) that stops a runaway loop; see [Run budgets](how-it-works.md).
 - A message is sent once per bot or pool, period and limit, so raising a limit arms it again.
 
 `GET /api/v2/usage/limits`, `PUT /api/v2/usage/limits` (the default), `PUT /api/v2/usage/limits/{bot}` (a field set to null follows the default; one left out stays),

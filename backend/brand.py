@@ -216,7 +216,7 @@ def publish(c, actor, note=""):
     if not pending:
         raise Problem("no_draft", "There is no brand draft to publish", 409)
     n = (current or {}).get("n", 0) + 1
-    note = " ".join(str(note or "").split())[:500]
+    note = " ".join(str(note or "").split())
     c.execute(
         "INSERT INTO brand_versions (id, n, body, note, published_by, published_at) VALUES (?,?,?,?,?,?)",
         (H.new_id(), n, json.dumps(pending["body"], sort_keys=True), note, actor, H.now()),

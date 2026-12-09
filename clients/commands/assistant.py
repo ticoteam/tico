@@ -321,7 +321,7 @@ def assistant_propose(api, args):
     "run only (once a company day).",
     {
         "for_person": _s("The person (human:<id>) whose Assistant chat gets it"),
-        "body": _s("The message, in Markdown, at most 2000 characters"),
+        "body": _s("The message, in Markdown, at most 8000 characters"),
         "items": {
             "type": "array",
             "maxItems": 50,

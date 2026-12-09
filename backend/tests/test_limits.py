@@ -68,7 +68,16 @@ def test_a_take_is_all_or_nothing_and_the_latest_window_sets_readmit(c):
     # The minute opens at b + 60s, the hour at a + 3600s: the run waits for both.
     assert {(o.window, o.readmit_at) for o in held.over} == {("min", T0 + 180_000), ("hr", T0 + 3_600_000)}
     assert held.readmit_at == T0 + 3_600_000 and held.first.window == "hr"
+    assert limits.iso(T0 + 3_600_000) in held.words()
     assert _hits(c, "s:2", "test.other") == []  # the free pair was not charged either
+
+
+@pytest.mark.parametrize("readmit_at", [0, T0 // 1000], ids=["unset", "seconds"])
+def test_limit_words_omit_an_invalid_retry_time(readmit_at):
+    window = limits.Over("task:t1", "task.snooze", "day", 20, 20, readmit_at)
+    limited = limits.Limited("snooze:t1", readmit_at, (window,))
+    assert "task.snooze" in limited.words()
+    assert "room again at" not in limited.words()
 
 
 def test_the_same_action_id_is_never_charged_twice(c):

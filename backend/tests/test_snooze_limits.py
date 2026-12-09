@@ -53,14 +53,14 @@ def test_a_bots_snoozes_of_a_task_stop_at_its_limit_and_nothing_changes(c):
     assert _snooze(c, row["id"], by=ANA)["snooze"]  # a person is not held to it
 
 
-def test_a_bots_snooze_past_ninety_days_is_refused_never_shortened(c):
+def test_a_bots_snooze_past_thirty_days_is_refused_never_shortened(c):
     row = X.new_task(c, ANA, "Chase the vendor", assignee=BOT)
-    far = H.shift(H.now(), days=91)
+    far = H.shift(H.now(), days=31)
     with _refused_with_blocked() as refused:
         _snooze(c, row["id"], until=far)
-    assert "90 days at most" in str(refused.value)
+    assert "30 days at most" in str(refused.value)
     assert E.task(c, row["id"])["snooze"] is None
-    near = H.shift(H.now(), days=90)
+    near = H.shift(H.now(), days=30)
     assert _snooze(c, row["id"], until=near)["snooze"]["until_at"] == near
     E.unsnooze(c, row["id"], ANA)
     assert _snooze(c, row["id"], by=ANA, until=FAR)["snooze"]["until_at"] == FAR  # a person's is not capped
@@ -86,6 +86,7 @@ def test_the_snooze_route_refuses_a_bot_past_the_limit_with_what_to_do_next(api)
         expected=409,
     )
     assert "Blocked? tico task relate <id> depends_on #N" in str(refused)
+    assert "calendar" in refused["detail"]
     assert refused["next"][0] == f"tico task relate {task['id']} depends_on <task>"
     question = f'tico task comment {task["id"]} "@<person> <question>"'
     assert question in refused["next"]

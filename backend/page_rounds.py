@@ -25,7 +25,6 @@ CHANGED_MAX = 15
 CHANGED_CHARS = 500
 ANSWERED_MAX = 12
 ANSWERED_CHARS = 1000
-NOTE_CHARS = 2000
 # The first status marker in an entry picks its form. When it is ": done," or ": not done,", the entry is read exactly
 # as before: the point is everything before the last such marker; the why is what follows.
 _ANSWERED = re.compile(r"^(?P<point>.+):\s*(?P<state>not done|done)\s*,\s*(?P<why>\S.*)$", re.I)
@@ -55,10 +54,9 @@ def parse_answered(entry: str) -> Row | None:
 
 def said(note: str | None, changed: list[str] | None, answered: list[str] | None) -> tuple[Row, str | None]:
     """What a bot says with a new version, checked: ({note, changed, answered}, None), or ({}, the sentence it is
-    refused with). Each part is optional; an older client sends none."""
+    refused with). Each part is optional; an older client sends none. The note has no cap of its own
+    (backend/models_tasks.py TaskPageAttach); the request's size guard bounds it."""
     text = " ".join(str(note or "").split())
-    if len(text) > NOTE_CHARS:
-        return {}, f"A note on a page is at most {NOTE_CHARS} characters"
     lines = [" ".join(str(line).split()) for line in changed or []]
     lines = [line for line in lines if line]
     if len(lines) > CHANGED_MAX:

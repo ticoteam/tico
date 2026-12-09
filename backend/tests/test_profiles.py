@@ -394,6 +394,22 @@ def test_review_work_is_the_review_label_not_the_title(api):
             H.task_update(c, "bot:ops", plain["id"], owner="bot:checker", seen_version=plain["version"])
 
 
+@pytest.mark.parametrize("assigner", ["human:ana", "bot:ops"])
+def test_a_monitor_wakes_for_tasks_filed_or_reassigned_to_it(api, assigner):
+    with api.app.state.store.transaction() as c:
+        add_bot(c, "watch")
+        put(c, "watch", P.MONITOR)
+
+        made = H.task_create(c, assigner, "Investigate the warning", "Take a look.", "bot:watch")
+        assert made["owner_id"] == "bot:watch"
+        assert jobs(c, "watch") == 1
+
+        task = H.task_create(c, assigner, "Investigate the error", "Take a look.", "bot:cpo")
+        H.task_update(c, assigner, task["id"], owner="bot:watch", seen_version=task["version"])
+        assert H.task(c, task["id"])["owner_id"] == "bot:watch"
+        assert jobs(c, "watch") == 2
+
+
 def test_a_monitor_and_a_reviewer_still_run_their_automation_turns(api):
     """A routine moved to Automations runs on a task its automation files; a Monitor or Reviewer refusing it would stop
     the bot's own scheduled check (TIDY's hourly stuck-bot check failed this way on v0.5.0)."""
@@ -401,8 +417,6 @@ def test_a_monitor_and_a_reviewer_still_run_their_automation_turns(api):
         for slug, name in (("watch", P.MONITOR), ("checker", P.REVIEWER)):
             add_bot(c, slug)
             put(c, slug, name)
-        with pytest.raises(H.Refused):
-            H.task_create(c, "human:ana", "Fix the thing", "x", "bot:watch")
     for slug in ("watch", "checker"):
         aid = post(
             api,

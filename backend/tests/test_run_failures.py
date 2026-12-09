@@ -273,10 +273,8 @@ def test_releasing_a_held_bot_while_its_try_is_out_starts_the_count_over_and_a_s
 def test_a_bot_over_its_run_budget_is_held_but_a_persons_message_still_runs_until_it_is_released(api, monkeypatch):
     machine = setup(api, monkeypatch, tasks=12)
     budget = get(api, "bots/ops/budget")
-    assert (budget["turns_per_hour"], budget["turns_per_day"]) == (
-        turn_budgets.DEFAULTS["turns_per_hour"],
-        turn_budgets.DEFAULTS["turns_per_day"],
-    ) and budget["held"] is None
+    assert (budget["turns_per_hour"], budget["turns_per_day"]) == (900, 7500)
+    assert budget["held"] is None
     get(api, "bots/ops/budget", token="cara-test", expected=403)
     post(
         api,

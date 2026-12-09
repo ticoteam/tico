@@ -236,6 +236,39 @@ def test_a_manager_registers_a_tool_and_agent_ops_gets_the_exact_entry(api):
     assert next(t for t in tools_of(api)["tools"] if t["service"] == "posthog")["status"] == "ready"
 
 
+def test_a_tool_note_longer_than_500_characters_is_kept_whole_through_add_and_change(api):
+    """A tool's note has no cap of its own (backend/models.py ToolRegister, ToolUpdate): what is accepted is what
+    Agent Ops is handed and what the tool shows while pending. The runner still reports 500 characters of it
+    (runner-rs/src/declared_access.rs), and that report settles the request."""
+    import yaml
+
+    agent_ops(api)
+    note = " ".join(["Funnels and retention for the launch dashboards only."] * 17)
+    assert len(note) > 900
+    made = register(api, entry={**ENTRY, "note": note})
+    assert yaml.safe_load(made["yaml"])[0]["note"] == note
+    with api.app.state.store.read() as c:
+        assert json.loads(c.execute("SELECT entry FROM bot_tool_requests").fetchone()[0])["note"] == note
+        assert made["yaml"] in H.task_words(c, made["task_id"])  # what Agent Ops pastes into bot.yaml
+    assert next(t for t in tools_of(api)["tools"] if t["id"].startswith("pending-"))["note"] == note
+    machine = runner(api)
+    assign(api, machine, "ops")
+    listed = {**ENTRY, "service": "posthog", "credential": "present", "note": note[:500]}
+    assert report(api, machine, "ops", [listed]).status_code == 200
+    tool = next(t for t in tools_of(api)["tools"] if t["service"] == "posthog")
+    changed = " ".join(["Funnels, retention and the weekly revenue board."] * 18)
+    assert len(changed) > 800
+    update = post(api, f"bots/ops/tools/{tool['id']}/update", {"note": changed}, "ana-test")
+    with api.app.state.store.read() as c:
+        (entry,) = c.execute("SELECT entry FROM bot_tool_requests WHERE state='pending'").fetchone()
+        assert json.loads(entry)["note"] == changed
+        body = H.task_words(c, update["task_id"])
+    assert yaml.safe_load(body[body.index("- service: posthog") :].split("```")[0])[0]["note"] == changed
+    assert report(api, machine, "ops", [{**listed, "note": changed[:500]}]).status_code == 200
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT count(*) FROM bot_tool_requests WHERE state='pending'").fetchone()[0] == 0
+
+
 def test_a_slack_entry_with_no_can_takes_a_scope_change_and_the_task_keeps_it_without_can(api):
     agent_ops(api)
     machine = runner(api)
