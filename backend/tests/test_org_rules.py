@@ -736,3 +736,26 @@ def test_org_rules_bot_message_sentence_reflects_limit_overrides(api):
         RL.set_override(c, "company", "bot.message", "hr", 0, "human:ana")
     unlimited_body = get(api, "rules?mine=true&bot=ops", token="ops-test")
     assert not [s for s in unlimited_body["settings"] if "bot-to-bot messages an hour" in s["text"]]
+
+
+def test_block_without_where_requires_scope_on_create_change_or_activation(api):
+    org(api)
+    policy = {"kind": "internal", "text": "Hold when an approval is missing.", "who": {"all_bots": True}}
+    rule(api, {**policy, "if_broken": "block", "where": []}, expected=422)
+    rule(api, policy, expected=422)
+    warned = rule(api, {**policy, "if_broken": "warn"})
+    edit(api, warned["id"], {"version": warned["version"], "if_broken": "block"}, expected=422)
+
+    scoped = rule(api, {**policy, "if_broken": "block", "where": ["kind:ask"]})
+    assert scoped["id"] not in matched(api, "bot:ops")
+    edit(api, scoped["id"], {"version": scoped["version"], "where": []}, expected=422)
+    confirmed = edit(api, scoped["id"], {"version": scoped["version"], "where": ["anywhere"]})
+    assert confirmed["where"] == ["anywhere"]
+    assert confirmed["id"] in matched(api, "bot:ops")
+
+    # An unscoped block drafted before the guard must be scoped before activation too.
+    draft = rule(api, {**policy, "where": ["anywhere"]}, token="ops-test")
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE org_rules SET where_terms='[]' WHERE id=?", (draft["id"],))
+    r = api.post(f"/api/v2/rules/{draft['id']}/accept", json={"version": draft["version"]}, headers=headers("ana-test"))
+    assert r.status_code == 422, r.text

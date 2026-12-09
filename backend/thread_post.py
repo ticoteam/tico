@@ -283,8 +283,6 @@ def _post_making(
         if gate and gate.get("held"):
             T._emit_message_held(c, T.thread_row(c, thread_id) if thread_id else None, actor, gate)  # pyright: ignore[reportPrivateUsage]
             return {"held": T._held_answer(c, v, gate)}  # pyright: ignore[reportPrivateUsage]
-        if gate and gate.get("warn"):
-            text = cast(str, org_rule_check.warned_text(gate, text))  # pyright: ignore[reportUnknownMemberType]
     if plan is not None:
         thread_id = got(T._create_from(c, principal, plan))["id"]  # pyright: ignore[reportPrivateUsage]
     elif start is None:
@@ -507,7 +505,7 @@ def _post(
     gate: dict[str, Any] | None = None
     if checked is not None:
         # The org-rule verdict its preflight returned, applied inside the write: a hold writes nothing (no message, no
-        # delivery) and answers with the hold; a warning goes on the recipients' copy. The payload is the body the
+        # delivery) and answers with the hold. A warning is linked to the posted message. The payload is the body the
         # reviewer reads; `replay` is what Send anyway runs (org_rule_check's `threads` replayer: this post again as
         # the person it was held for, the check skipped). Callers preflight with operation `threads`.
         from . import org_rule_check
@@ -535,8 +533,6 @@ def _post(
         if gate and gate.get("held"):
             T._emit_message_held(c, thread, actor, gate)  # pyright: ignore[reportPrivateUsage]
             return T._held_answer(c, v, gate)  # pyright: ignore[reportPrivateUsage]
-        if gate and gate.get("warn"):
-            text = cast(str, org_rule_check.warned_text(gate, text))  # pyright: ignore[reportUnknownMemberType]
     assert thread is not None  # found above, or its sub-thread
     token = T.POSTING.set({"origin": origin or {}, "attachments": bool(attachments), "via": via})
     try:

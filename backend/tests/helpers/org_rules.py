@@ -45,6 +45,13 @@ def org(api):
 
 
 def rule(api, body, token="ana-test", expected=200):
+    if (
+        expected == 200
+        and body.get("if_broken", "block") == "block"
+        and "where" not in body
+        and not body.get("toward_scope")
+    ):
+        body = {**body, "where": ["anywhere"]}
     r = api.post("/api/v2/rules", json=body, headers=headers(token))
     assert r.status_code == expected, r.text
     return r.json()

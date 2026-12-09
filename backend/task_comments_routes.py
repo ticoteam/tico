@@ -231,7 +231,6 @@ def _comment_write(app, auth, s, c, who, tid, body, rc=None, reader=None, prepar
         raise Problem("moved", "Who this goes to changed while it was checked; send it again", 409, retryable=True)
     if rule and rule.get("held"):
         return org_rule_check.held_answer(c, who, rule, auth=auth)
-    text = org_rule_check.warned_text(rule, body.text)
     attached, report = visuals.attach(
         c, who, app.state.files, app.state.blobs, body.attachments, task_id=task_id, prepared=prepared
     )
@@ -294,7 +293,7 @@ def _comment_write(app, auth, s, c, who, tid, body, rc=None, reader=None, prepar
         c,
         who.actor,
         task_id,
-        text,
+        body.text,
         wake=way != "defer",
         public=body.public,
         approval_id=body.approval_id,

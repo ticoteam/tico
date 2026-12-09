@@ -2094,8 +2094,7 @@ def messages(
             )
         if rule and rule.get("held"):
             return org_rule_check.held_answer(c, who, rule, auth=auth)
-        sent = body.model_copy(update={"text": org_rule_check.warned_text(rule, body.text)}) if rule else body
-        message = send(c, who, sent, prepared=prepared)
+        message = send(c, who, body, prepared=prepared)
         rule_breaks.link(c, rule, message=str(message.get("id") or ""))
         return {**message, **org_rule_check.answer(rule)}
 
@@ -2242,7 +2241,7 @@ def messages(
     def checked_write(request, body, who, operation, output, audience, write, replay, obj="", context=None):
         """A bot's write through the org rule check (backend/org_rule_check.py), for routes with no checks of their
         own: the check outside the transaction, its verdict inside. `write(c, gate)` is the normal write (a warned
-        one puts `org_rule_check.warned_text(gate, text)` on the recipient's copy); held, nothing is written."""
+        one links the warning to the message); held, nothing is written."""
         rc = rule_check(who, operation, output, audience, obj, context)
 
         def work(c):

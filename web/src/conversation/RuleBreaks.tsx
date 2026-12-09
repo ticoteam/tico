@@ -6,12 +6,10 @@ import { fmtDate } from '@/lib/format';
 import { answerRuleBreak, undoRuleBreak } from './queries';
 import type { RuleBreak } from './types';
 
-/* A Warn rule's break on a bot's message (backend/rule_breaks.py; Spec "Rule warning asks Block or Don't block"): in
-   place of the warning line the server put before the words, the question "Your rule "<rule>" would block this" with
-   Yes, block and Don't block and an optional note, one per rule. Answered, one line says who answered and when, with
-   Undo for whoever answered (within 24 hours, `may_undo`). "Yes, block" folds the message behind its line, with Show
-   message. A reader who may not answer (`may_answer` false) reads the question without buttons. A message with no saved
-   break (one from before, a check that could not run, the switch off) keeps its warning line as it is. */
+/* A Warn rule's break shows a question beside the original message. Eligible readers can answer Yes, block or
+   Don't block with an optional note. A block folds the message until a reader chooses Show message. The person who
+   answered can undo it within 24 hours. Older messages may carry a warning prefix that the renderer strips when
+   displaying the saved break. */
 
 // A warning line as the server writes it (org_rule_check.WARN_LINE), alone in its paragraph at the head of the words.
 const WARN_LINE = /^Warning: [^\n]*'s message (?:may break|was too long to check against|could not be checked against) the rule '[^\n]*'\.$/;

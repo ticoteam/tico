@@ -224,6 +224,7 @@ export interface OrgRule {
   who?: Scope | null;
   /** Internal: where terms (e.g. `kind:ask`, `kind:dm`, `has_outside_members`). */
   where?: string[] | null;
+  has_toward_scope?: boolean;
   /** Internal: whom it is about (a rule the Who follows toward these teammates). */
   with?: Scope | null;
   description?: string | null;

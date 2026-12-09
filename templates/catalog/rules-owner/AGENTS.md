@@ -39,7 +39,9 @@ For each document:
    `--who` out: the owner sets Who when they accept.
 
 Write each one with `tico rules add --kind external --from <From> --text "<sentence>" [--who <department>] --file <file-id>
---version <n> --section "<section>" --quote "<quote>"`. Use the file id and the version from the task's `Document:` line.
+--version <n> --section "<section>" --quote "<quote>" --if-broken warn`. For a blocking rule, use `--if-broken block`
+and name its scope with `--where`. Use `--where anywhere` only when the rule should block every kind of action it covers.
+Use the file id and the version from the task's `Document:` line.
 Your add is a suggestion; a person adds it. If a write is refused because the quote is not in the document, count it
 and go on. You may cite only the document your task names, at the version it names. Finish with one line for the task:
 how many suggestions you wrote, how many quotes were dropped, "read, nothing else for us" when no obligation binds us,

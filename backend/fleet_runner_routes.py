@@ -349,6 +349,7 @@ def completion(
     @org_rule_check.replayer("reply")
     def rule_replay_reply(c, bot, hold, replay, ingest, gate=None):
         """A held turn reply, posted as the completion would have posted it."""
+        from . import rule_breaks
         from .execution import reply_target, split_runner_notices, work_task_id
 
         msg = H.message(c, replay["message"])
@@ -371,11 +372,13 @@ def completion(
                 c,
                 bot.actor,
                 target,
-                org_rule_check.warned_text(gate, text),
+                text,
                 conversation_id=conv["id"],
                 in_reply_to=msg["id"],
                 refs=refs,
             )
+        if sent:
+            rule_breaks.link(c, gate, message=sent["id"], task=tid or "")
         return {"message": sent}
 
     def reply_audience(c, bot, replay):

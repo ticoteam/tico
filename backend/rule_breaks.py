@@ -25,9 +25,9 @@ and the answer is saved on the rule. The stored setting stays `warn`; its label 
   the bot already had is not taken back.
 - The bot is told about a break once: the person's "Yes, block". org_rule_check sends no note of its own for a break
   saved here.
-- Off switch: SWITCH=off is today's warning for every break, old and new: no new break is saved, no question shows on
-  any message, and answers and undos are refused (409). Answers already given stay on the rule's list and tally, read
-  only, and a message a "Yes, block" folded stays folded. On again, the unanswered questions show again.
+- With SWITCH=off, no new break is saved, open questions are hidden, and answers and undos are refused (409).
+  Answers already given stay on the rule's list and tally. A message folded by "Yes, block" stays folded, and open
+  questions return when the switch is on again.
 """
 
 import json

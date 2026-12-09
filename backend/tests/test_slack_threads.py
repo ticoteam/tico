@@ -500,6 +500,7 @@ def rule_world(world, with_scope=None):
             OWNER,
             {
                 "kind": "internal",
+                "where": ["anywhere"],
                 "text": COLOR,
                 "who": {"everyone": True},
                 "with": with_scope or {},

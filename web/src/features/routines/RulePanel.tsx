@@ -408,17 +408,13 @@ const NEW_RULE_SCOPES = [
 ] as const;
 type NewRuleScope = (typeof NEW_RULE_SCOPES)[number]["value"];
 
-/** Real backend `where` terms accepted by backend/org_rules.py (`kind:ask`, `kind:dm`, `has_outside_members`). */
+/** Common scopes from the company rules API. */
 const INTERNAL_WHENS = [
-  { value: "", label: "Every message or action" },
+  { value: "anywhere", label: "Every message or action" },
   { value: "kind:ask", label: "Before asking a person" },
   { value: "kind:dm", label: "In direct chats" },
   { value: "has_outside_members", label: "With outside members" },
 ] as const;
-const KNOWN_INTERNAL_WHENS = new Set<string>(
-  INTERNAL_WHENS.map((w) => w.value),
-);
-
 /** Unified + Add rule panel supporting Internal, External, Pipeline/Stage, Agent, and System. */
 function NewRulePanel({
   initialScope,
@@ -634,11 +630,14 @@ function OrgEditor({
   const sources =
     useQuery({ ...ruleSourcesQuery, enabled: outside }).data ?? [];
   const existingWhere = rule?.where ?? [];
-  const initialWhere =
-    existingWhere.find((t) => KNOWN_INTERNAL_WHENS.has(t)) ?? "";
-  const extraWhere = existingWhere.filter((t) => !KNOWN_INTERNAL_WHENS.has(t));
+  const initialWhere = existingWhere.length ? existingWhere[0]! : null;
   const [text, setText] = useState(rule?.text ?? "");
-  const [whereTerm, setWhereTerm] = useState<string>(initialWhere);
+  const [whereTerm, setWhereTerm] = useState<string | null>(initialWhere);
+  const scopeOptions =
+    initialWhere && !INTERNAL_WHENS.some((option) => option.value === initialWhere)
+      ? [...INTERNAL_WHENS, { value: initialWhere, label: whereLabel(existingWhere) }]
+      : INTERNAL_WHENS;
+  const nextWhere = whereTerm === initialWhere ? existingWhere : whereTerm ? [whereTerm] : [];
   const [broken, setBroken] = useState<"block" | "escalate" | "warn">(
     rule?.if_broken ?? "block",
   );
@@ -671,12 +670,12 @@ function OrgEditor({
     });
   const fromReady =
     !outside || (from === NEW_FROM ? !!fromName.trim() : !!from);
-  const ready = !!text.trim() && who.length > 0 && fromReady;
+  const needsScope = broken === "block" && !nextWhere.length && !rule?.has_toward_scope;
+  const ready = !!text.trim() && who.length > 0 && fromReady && !needsScope;
 
   const save = async () => {
     if (!ready) return;
     const whereChanged = !rule || whereTerm !== initialWhere;
-    const nextWhere = [...(whereTerm ? [whereTerm] : []), ...extraWhere];
     const org = {
       text: text.trim(),
       ifBroken: broken,
@@ -691,9 +690,8 @@ function OrgEditor({
                 ? { source: from }
                 : {}),
           }
-        : whereChanged
-          ? { where: nextWhere }
-          : {}),
+        : {}),
+      ...(whereChanged ? { where: nextWhere } : {}),
     };
     setBusy(true);
     const ok = await press(
@@ -728,13 +726,17 @@ function OrgEditor({
     >
       <section className="rail-sec rr-form">
         {top}
-        {!outside && (
+        {!rule?.has_toward_scope && (
           <Select
             label="When"
-            options={INTERNAL_WHENS}
+            options={scopeOptions}
             value={whereTerm}
+            placeholder={needsScope ? "Choose where this rule blocks" : "Every message or action"}
             onValueChange={setWhereTerm}
           />
+        )}
+        {needsScope && (
+          <p>For task handoffs, add a requirement to the pipeline stage the task leaves.</p>
         )}
         <Field
           label="Only if"

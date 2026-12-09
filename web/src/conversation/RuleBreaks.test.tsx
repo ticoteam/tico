@@ -19,7 +19,8 @@ const T = 't1';
 const ME = 'human:me';
 const RULE = "A bot's ask or task for a person is in plain words, says in one line why it matters, and uses no Markdown or file paths.";
 const RULE2 = 'Never name a customer in a question';
-const WARNED = `Warning: Engineering Manager's message may break the rule '${RULE}'.\n\nShould QA retest the fix on staging before Friday?`;
+const BODY = 'Should QA retest the fix on staging before Friday?';
+const WARNED = `Warning: Engineering Manager's message may break the rule '${RULE}'.\n\n${BODY}`;
 const saved = Object.getOwnPropertyDescriptor(Element.prototype, 'clientHeight');
 const savedScroll = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTo');
 beforeAll(() => {
@@ -55,7 +56,7 @@ const brk = (over: Partial<RuleBreak> = {}): RuleBreak => ({
   may_undo: false,
   ...over,
 });
-const msg = (breaks: RuleBreak[], body = WARNED): ChatMessage => ({
+const msg = (breaks: RuleBreak[], body = BODY): ChatMessage => ({
   id: 'm1',
   seq: 1,
   thread_id: T,
@@ -103,7 +104,7 @@ beforeEach(() => {
 const question = () => screen.findByRole('group', { name: 'Rule check' });
 
 describe('A Warn rule asks Block or Don’t block on the message', () => {
-  it('shows "Your rule "<full rule>" would block this" with Yes, block and Don’t block, in place of the warning line (AC 1)', async () => {
+  it('shows "Your rule "<full rule>" would block this" with Yes, block and Don’t block beside the original body (AC 1)', async () => {
     serve();
     show([msg([brk()])]);
     const q = await question();
@@ -189,7 +190,7 @@ describe('A Warn rule asks Block or Don’t block on the message', () => {
 
   it('a message with no saved break keeps its warning line as today (AC 12, and messages from before)', async () => {
     serve();
-    show([msg([])]);
+    show([msg([], WARNED)]);
     expect(await screen.findByText(/may break the rule/)).toBeTruthy();
     expect(screen.queryByRole('group', { name: 'Rule check' })).toBeNull();
   });

@@ -613,9 +613,6 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                         body = body.model_copy(update={"text": note})
                         self.forget_held_reply(c, row, aid, conv["id"], note)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped attempt row and org_rule_check.held_note result
                         replyable = False
-                    elif rule_gate and rule_gate.get("warn"):  # pyright: ignore[reportUnknownMemberType] - untyped org_rule_check.apply result
-                        text = org_rule_check.warned_text(rule_gate, text)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType] - untyped org_rule_check.warned_text
-                        body = body.model_copy(update={"text": org_rule_check.warned_text(rule_gate, body.text)})  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped org_rule_check.warned_text
                 if replyable and not refused:
 
                     def post_reply():  # pyright: ignore[reportUnknownParameterType] - returns the untyped Execution._say_reply result

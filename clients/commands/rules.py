@@ -43,8 +43,9 @@ RULE_WHERE = {
     "maxItems": 20,
     "items": {"type": "string"},
     "description": "Where it applies, any of: "
-    "thread:<id> (a conversation), team:<group>, kind:dm (a direct chat), has_outside_members. Empty or left "
-    "out: everywhere",
+    "thread:<id> (a conversation), team:<group>, kind:dm, kind:ask, kind:task_for_person, "
+    "or has_outside_members. Block requires a scope; use anywhere explicitly to block in every context. "
+    "Use pipeline stage requirements for task handoffs.",
 }
 
 

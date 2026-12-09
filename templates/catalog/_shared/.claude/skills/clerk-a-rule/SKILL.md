@@ -22,7 +22,9 @@ Steps:
 5. Read the constitution with `tico doc read <its doc id>` (the task names it; with none named, say so in your last
    line) and check the draft against the constitution, article by article, and against its order of law.
 6. Suggest it once, in this run: `tico rules add --kind internal --text "<sentence>" --who <team, agent or person>
-   [--exact '<json>']`. Always name Who. A suggestion made in this run belongs to this task.
+   --if-broken warn [--exact '<json>']`. Always name Who. If the rule must block, use `--if-broken block --where <scope>`.
+   Use `--where anywhere` only when every kind of action is in scope. For a task handoff, use a stage requirement
+   on the stage the task leaves. A suggestion made in this run belongs to this task.
 7. Ask for one OK on this task, in this run: `tico rules ok <rule id> --task <this task>`. Tico asks the requester when
    they are the owner or an Admin, else the owner or an Admin who can read this task. Say in your last line what it
    repeats or contradicts, if anything. If the answer is that nobody who can read the task may add it, leave the task

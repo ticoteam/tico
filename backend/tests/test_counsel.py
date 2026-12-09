@@ -79,6 +79,7 @@ def test_a_bots_suggestion_lands_as_suggested_with_its_cite(api):
         headers=read_run(api),
         json={
             "kind": "external",
+            "where": ["anywhere"],
             "text": "Keep a consent record for five years.",
             "who": {"bots": ["ops"]},
             "source_id": source(api),
@@ -110,6 +111,7 @@ def test_a_quote_not_in_the_file_is_dropped_and_counted_not_stored(api):
     read_document(api, file_id)
     body = {
         "kind": "external",
+        "where": ["anywhere"],
         "text": "Pay within ten days.",
         "who": {"bots": ["ops"]},
         "source_id": source(api),
@@ -133,6 +135,7 @@ def test_accepting_a_suggestion_writes_an_audit_row(api):
         headers=read_run(api),
         json={
             "kind": "external",
+            "where": ["anywhere"],
             "text": "Delete raw logs after thirty days.",
             "who": {"bots": ["ops"]},
             "source_id": source(api),
@@ -192,6 +195,7 @@ def test_a_reader_without_the_file_sees_the_sentence_but_not_the_quote(api, monk
         headers=read_run(api),
         json={
             "kind": "external",
+            "where": ["anywhere"],
             "text": "Delete raw logs after 30 days.",
             "who": {"bots": ["ops"]},
             "source_id": source(api),
@@ -216,6 +220,7 @@ def test_a_can_i_question_gets_the_rules_that_apply_cited_and_a_task(api):
         headers=headers("ana-test"),
         json={
             "kind": "external",
+            "where": ["anywhere"],
             "text": "Keep a record of each consent for five years.",
             "who": {"bots": ["ops"]},
             "source_id": source(api),
@@ -426,6 +431,7 @@ def test_another_bot_cannot_cite_a_file_it_cannot_read(api):
         headers=headers("scout-test"),
         json={
             "kind": "external",
+            "where": ["anywhere"],
             "text": "Keep a consent record.",
             "who": {"bots": ["ops"]},
             "source_id": source(api),
@@ -465,7 +471,13 @@ def suggest(api, file_id, quote, version=None, token="counsel-test", who=None):
     cite = {"file_id": file_id, "quote": quote}
     if version is not None:
         cite["version"] = version
-    body = {"kind": "external", "text": "Keep a consent record for five years.", "source_id": source(api), "cite": cite}
+    body = {
+        "kind": "external",
+        "where": ["anywhere"],
+        "text": "Keep a consent record for five years.",
+        "source_id": source(api),
+        "cite": cite,
+    }
     if who is not None:
         body["who"] = who
     return api.post("/api/v2/rules", headers=headers(token), json=body)
@@ -706,6 +718,7 @@ def test_counsel_suggests_from_its_private_read_run_and_cites_only_what_it_read(
     }
     rule = {
         "kind": "external",
+        "where": ["anywhere"],
         "text": "Keep a consent record for five years.",
         "source_id": "Acme Vendor",
         "cite": cite,
@@ -782,6 +795,7 @@ def run_suggests(api, attempt, file_id, version, quote="Keep a record of each co
         headers=headers(attempt["token"]),
         json={
             "kind": "external",
+            "where": ["anywhere"],
             "text": text or "Keep a consent record for five years.",
             "source_id": "Acme Vendor",
             "cite": {"file_id": file_id, "version": version, "quote": quote},
@@ -856,7 +870,13 @@ def test_a_run_carrying_a_second_private_task_neither_cites_nor_finishes_the_rea
 
 def _suggest(api, run, text, who=None):
     cap = {"kind": "max_usd", "action": "refund", "field": "amount_usd", "max_usd": 100}
-    body = {"kind": "internal", "text": text, "who": who or {"bots": ["ops"]}, "exact_check": cap}
+    body = {
+        "kind": "internal",
+        "where": ["anywhere"],
+        "text": text,
+        "who": who or {"bots": ["ops"]},
+        "exact_check": cap,
+    }
     made = api.post("/api/v2/rules", headers=headers(run), json=body)
     assert made.status_code == 200, made.text
     return made.json()
@@ -914,7 +934,10 @@ def test_make_this_a_rule_is_one_clerk_task_whose_one_ok_adds_exactly_what_was_s
     first = _suggest(api, run, "Refunds over $50 go to Ben first.")
     # Ops cannot read Cara's private clerk task: refused on the task before anything about it is read.
     stray = post(
-        api, "rules", {"kind": "internal", "text": "Ops drafts too.", "who": {"bots": ["ops"]}}, token="ops-test"
+        api,
+        "rules",
+        {"kind": "internal", "where": ["anywhere"], "text": "Ops drafts too.", "who": {"bots": ["ops"]}},
+        token="ops-test",
     )
     hidden = _ask(api, "ops-test", stray["id"], made["task_id"])
     assert hidden.status_code == 404 and "drafted" not in hidden.text, hidden.text
@@ -996,7 +1019,7 @@ def test_a_clerk_run_binds_every_draft_keeps_its_task_open_and_sees_only_its_own
     unbound = api.post(
         "/api/v2/rules",
         headers=headers(run),
-        json={"kind": "internal", "text": "Refunds wait.", "who": {"bots": ["ops"]}},
+        json={"kind": "internal", "where": ["anywhere"], "text": "Refunds wait.", "who": {"bots": ["ops"]}},
     )
     assert unbound.status_code == 409, unbound.text
     monkeypatch.setattr(O, "_run_tasks", real_tasks)

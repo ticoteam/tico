@@ -1,7 +1,7 @@
 """A bot's ask of a person: an OK is an ask on the task that shows what it approves, and a question is a comment that
 @mentions them (backend/person_asks.py), never an ask. Plain code refuses only what the person cannot read in either (hubdb_text.plain_ask_refusal: paths, ids,
-hashes); whether it is clear and short is the built-in rule "Asks to a person", added once and judged only for a bot's ask of a person, in the one call the check already
-makes (org_rules.ensure_builtin, AC-7 to AC-9)."""
+hashes). The built-in rule "Asks to a person" warns on Markdown and paths using local checks, only for a bot's ask
+of a person (org_rules.ensure_builtin)."""
 
 import pytest
 
@@ -160,15 +160,13 @@ def test_asks_to_a_person_is_on_once_and_a_team_that_turns_it_off_keeps_it_off(a
     assert kept == {"status": "retired", "text": "Edited by the team"}
 
 
-def test_the_rule_judges_a_bots_ok_and_a_style_rule_never_stops_it(ruled):
+def test_the_rule_checks_a_bots_ok_for_markdown_without_a_model_or_a_hold(ruled):
     api, judge = ruled
-    judge.needles = {OR.ASKS_TO_A_PERSON: "**"}  # it reads Markdown as breaking the rule
     task = task_for_ops(api)
     r = ask(api, task, {**OK, "line": "OK the launch note? It goes out **Friday** under our name."})
     # A style rule never stops an ask: it is asked, and the bot is told the rule it may break.
     assert r.status_code == 200 and "held" not in r.json(), r.text
-    [call] = judge.calls  # AC-9: one ask is 1 rule-check call
-    assert [rule_row["text"] for rule_row in call["state"]["rules"]] == [OR.ASKS_TO_A_PERSON]
+    assert judge.calls == []
     assert r.json()["rule_warning"]["rules"][0]["text"] == OR.ASKS_TO_A_PERSON
     assert version(api, task) > task["version"], "asked"
     assert sql(api, "SELECT count(*) AS n FROM org_rule_holds")[0]["n"] == 0
@@ -191,13 +189,13 @@ def test_the_rule_is_not_read_for_any_other_write(ruled):
         assert not org_rule_check.watched(c, "bot:ops")
 
 
-def test_a_team_rule_and_the_built_in_one_are_judged_in_the_same_call(ruled):
+def test_only_the_team_rule_is_sent_to_the_model(ruled):
     api, judge = ruled
     color_rule(api)
     task = task_for_ops(api)
     assert ask(api, task, OK).status_code == 200
     [call] = judge.calls
-    assert sorted(r["text"] for r in call["state"]["rules"]) == sorted([COLOR, OR.ASKS_TO_A_PERSON])
+    assert [r["text"] for r in call["state"]["rules"]] == [COLOR]
 
 
 # A synthetic key: the OpenAI shape the key detector knows (backend/secret_rules.json), never a real one.

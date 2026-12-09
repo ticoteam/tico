@@ -1,8 +1,8 @@
 """Wording rules for text the hub shows people.
 
 The mechanical checks on what a bot puts in front of a person (no paths, ids, hashes or s3:// links), the shape of
-approvals and support text, and repairs to generated prose. Whether an ask is clear and short is the team's rule "Asks
-to a person" (org_rules.ASKS_TO_A_PERSON), judged once by the rule check, never here."""
+approvals and support text, and repairs to generated prose. The built-in ask rule's Markdown and path checks live
+in org_rule_format.py."""
 
 import hashlib
 import re

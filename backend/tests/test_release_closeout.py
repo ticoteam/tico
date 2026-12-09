@@ -315,7 +315,14 @@ def test_release_slack_rechecks_rules_changed_during_the_jira_read(company, rele
     auth = Auth(company)
     owner = Identity("human:ana", "owner", email="ana@acme.example")
     gateway._judge = Judge(company, {COLOR: "Released in v1.0.0"})
-    rule = {"kind": "internal", "text": COLOR, "who": {"everyone": True}, "with": {}, "if_broken": "block"}
+    rule = {
+        "kind": "internal",
+        "text": COLOR,
+        "who": {"everyone": True},
+        "with": {},
+        "if_broken": "block",
+        "where": ["anywhere"],
+    }
     if existing:
         with company.transaction() as c:
             saved = org_rules.add_rule(c, auth, owner, {**rule, "text": "Keep other details private."})
@@ -413,7 +420,14 @@ def test_send_anyway_resumes_the_held_release_reply_through_live_jira(company, r
             c,
             auth,
             owner,
-            {"kind": "internal", "text": COLOR, "who": {"everyone": True}, "with": {}, "if_broken": "block"},
+            {
+                "kind": "internal",
+                "text": COLOR,
+                "who": {"everyone": True},
+                "with": {},
+                "if_broken": "block",
+                "where": ["anywhere"],
+            },
         )
     gateway.deliver()
     with company.read() as c:

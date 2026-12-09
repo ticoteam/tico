@@ -17,7 +17,7 @@ write (`apply`). Nothing here calls an engine under `store.transaction()` or
   check, and a `rules.unchecked` event (reason `too_large`).
 - If broken, per rule, strictest wins: Block holds it (a 200 `held` answer, never a refusal, so no quarantine) and
   the bot is told the rule and whom to appeal to; Escalate also files one review task for the reviewer; Warn
-  delivers it with a warning line on the recipient's copy. A repeated block is recorded each time (`rules.blocked`),
+  delivers it with warning metadata for chat or a warning line on channels that need one. A repeated block is recorded each time (`rules.blocked`),
   which the refusal quarantine reads.
 - Holds: the payload lives only in `org_rule_holds`. Its author reads it (a person by any token; a bot by its own),
   and its reviewer does. For a person's hold, the editors of the rules it broke and the Admins read it too
@@ -82,7 +82,7 @@ from clients import judge as J
 from . import bot_settings as BS
 from . import judge as B
 from . import org_rules as R
-from . import rule_breaks
+from . import org_rule_format, rule_breaks
 from . import groups as G
 from . import team_rules
 from . import threads as T
@@ -717,7 +717,20 @@ def check_as(
             level = RULE_LEVEL
             qset = J.load_set(QUESTION_SET)
             ctx = _with_structured_facts(operation, where, context)
-            key = digest(operation, author, recipients, output, obj, rules, qset["label"], level, ctx)
+            broken, judged_rules = [], []
+            formats = {}
+            for rule in rules:
+                formats_for_rule = org_rule_format.checks(rule["text"])
+                if not formats_for_rule:
+                    judged_rules.append(rule)
+                    continue
+                if formats_for_rule not in formats:
+                    formats[formats_for_rule] = org_rule_format.broken(formats_for_rule, output)
+                if formats[formats_for_rule]:
+                    broken.append(rule["id"])
+            # Old model verdicts must never override a local check for the same text and rule version.
+            label = qset["label"] + "+format@1" if formats else qset["label"]
+            key = digest(operation, author, recipients, output, obj, rules, label, level, ctx)
             verdict = {
                 "author": author,
                 "sender": sender or author,
@@ -739,6 +752,22 @@ def check_as(
                 "context": ctx,
                 "obj": obj or "",
             }
+            if not judged_rules:
+                return {**verdict, "broken": broken, "outcome": "broken" if broken else "pass"}
+            judged_ids = [r["id"] for r in judged_rules]
+
+            def unchecked(error, ids, call=None):
+                if not formats and len(ids) == len(rules):
+                    return {**verdict, "outcome": "unchecked", "error": error, "call": call}
+                return {
+                    **verdict,
+                    "broken": broken,
+                    "outcome": "broken" if broken else "pass",
+                    "call": call,
+                    "error": error,
+                    "unchecked_rules": ids,
+                }
+
             hit = c.execute("SELECT broken, call_id FROM org_rule_verdicts WHERE digest=?", (key,)).fetchone()
             if hit:
                 broken, unchecked = _cached(hit[0])
@@ -750,11 +779,10 @@ def check_as(
                     "call": hit[1],
                     **({"unchecked_rules": unchecked} if unchecked else {}),
                 }
-            # Every matching rule is judged, all in one call: more only when the rules do not fit beside the output in
-            # one (`J.pack`), never silently the first ones only.
+            # Pack the remaining judgment rules together. Local checks neither spend model calls nor inherit outages.
             sender_name, recipient_names = _names(c, [author])[0], _names(c, recipients)
             batches = J.pack(
-                rules,
+                judged_rules,
                 lambda batch: (
                     _questions(qset, batch),
                     {
@@ -768,17 +796,19 @@ def check_as(
                 ),
             )
             if batches is None:
-                return {**verdict, "outcome": "too_large", "broken": [r["id"] for r in rules]}
+                if formats:
+                    return unchecked("too_large", judged_ids)
+                return {**verdict, "outcome": "too_large", "broken": judged_ids}
             if most_calls is not None and len(batches) > most_calls:
-                return {**verdict, "outcome": "unchecked", "error": "too_many_calls"}
-            gate = gates(rules, draft, is_person, advisory=advisory)
+                return unchecked("too_many_calls", judged_ids)
+            gate = gates(judged_rules, draft, is_person, advisory=advisory)
             engine = B.server_engine(store, c, primary, first_only=first_only, gate=gate)
             if engine is None:
                 capped = B.over_spend_cap(c, store.settings, gate=gate)
-                return {**verdict, "outcome": "unchecked", "error": "budget" if capped else "no_engine"}
+                return unchecked("budget" if capped else "no_engine", judged_ids)
         reserved = reserve_gate(store, author, len(batches)) if gate else reserve_rules(store, is_person, len(batches))
         if not isinstance(reserved, list):
-            return {**verdict, "outcome": "unchecked", "error": "day_cap"}
+            return unchecked("day_cap", judged_ids)
         pending = list(reserved)
 
         def spent(asked):
@@ -788,10 +818,10 @@ def check_as(
                 if not asked:
                     unasked.append(done)
 
-        broken, failed, errors, calls = [], [], [], []
+        failed, errors, calls = [], [], []
         # A write every rule only warns waits once for the whole check, however many calls its rules need: one
         # deadline for them all, and the batches it leaves are unchecked (`timeout`), asking nothing.
-        until = monotonic() + deadline(level) if all(r["if_broken"] == "warn" for r in rules) else None
+        until = monotonic() + deadline(level) if all(r["if_broken"] == "warn" for r in judged_rules) else None
         for batch, questions, state in batches:
             left = None if until is None else until - monotonic()
             if left is not None and left <= 0:
@@ -811,19 +841,9 @@ def check_as(
                 broken += found
         release_gate(store, unasked)
         call = calls[0] if calls else None
-        if failed and len(failed) == len(rules):
-            return {**verdict, "outcome": "unchecked", "error": errors[0], "call": call}
         if failed:
-            # Some calls answered and some did not (the judge out part-way): what was found holds or warns, and the
-            # rules not judged are recorded unchecked. Not cached: the next try asks again.
-            return {
-                **verdict,
-                "broken": broken,
-                "outcome": "broken" if broken else "pass",
-                "call": call,
-                "error": errors[0],
-                "unchecked_rules": failed,
-            }
+            # Partial results still apply. The next try checks again when any model rules were unchecked.
+            return unchecked(errors[0], failed, call)
         # A complete verdict is cached as a plain list of the rules it broke. The cache only saves a later call: a
         # failure to write it leaves the verdict the judge gave, so a refusal or a hold is never lost to it.
         try:
@@ -962,7 +982,7 @@ def _structured_hold_verdict(c, hold, people, place):
 
 
 def _warn_structured(c, verdict, warned, tell, payload=None):
-    """A structured Warn rule's line on the recipient's copy, written, saved and told as a judged warn is."""
+    """A structured Warn rule's line and saved break, like a warning from the model."""
     author, operation = verdict["author"], verdict["operation"]
     strictest = max(warned, key=lambda r: STRICT[r["if_broken"]])
     H.event(
