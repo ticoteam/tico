@@ -162,6 +162,28 @@ def test_the_canary_cannot_pass_without_the_fallback_and_its_primary_is_only_loo
         fallback.main(['configure', '--etc', str(etc), '--primary', 'https://evil.example/ubuntu/'])
 
 
+def test_the_web_journeys_set_it_up_from_the_reviewed_workflow_before_the_candidates_install():
+    ci = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())
+    canary = ci[True]['workflow_dispatch']['inputs']['canary_apt_primary_404']
+    assert canary['default'] is False and canary['type'] == 'boolean' and canary.get('required') is False
+    steps = ci['jobs']['web-journeys']['steps']
+    control = next(i for i, s in enumerate(steps) if s.get('with', {}).get('path') == 'validation-control')
+    assert steps[control]['with']['ref'] == '${{ github.workflow_sha }}'
+    assert '.github/actions/ubuntu-security-fallback' in steps[control]['with']['sparse-checkout'].split()
+    index = next(i for i, s in enumerate(steps) if s.get('uses', '').endswith('/ubuntu-security-fallback'))
+    step = steps[index]
+    assert step['uses'] == './validation-control/.github/actions/ubuntu-security-fallback'
+    assert step['with'] == {'canary-primary-404': '${{ inputs.canary_apt_primary_404 }}'}
+    # Bounded, never skipped, and its failure is the job's (the release verdict needs every shard).
+    assert step['timeout-minutes'] <= 3 and 'if' not in step and 'continue-on-error' not in step
+    install = next(i for i, s in enumerate(steps) if 'ci_install.sh browser' in s.get('run', ''))
+    cleanup = next(i for i, s in enumerate(steps) if s.get('run') == 'rm -rf validation-control')
+    assert control < index < cleanup < install
+    action = yaml.safe_load((ACTION / 'action.yml').read_text())
+    run = action['runs']['steps'][0]['run']
+    assert 'sudo python3 -I "$FALLBACK" configure' in run and '--primary http://127.0.0.1:18404/ubuntu/' in run
+
+
 # Real APT 2.8 against real Ubuntu-signed noble-security indexes, unprivileged (its own state, cache and sources).
 network = pytest.mark.skipif(
     os.environ.get('TICO_APT_NETWORK') != '1' or not shutil.which('apt-get'),

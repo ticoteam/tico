@@ -46,6 +46,11 @@ on:
         required: false
         default: ''
         type: string
+      canary_apt_primary_404:
+        description: Canary only; the web journeys' Ubuntu security primary answers 404 for every package, so archive.ubuntu.com must serve them
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -841,10 +846,20 @@ jobs:
           path: validation-control
           sparse-checkout: |
             .github/actions/sqlite
+            .github/actions/ubuntu-security-fallback
             docker/sqlite.sh
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: ./validation-control/.github/actions/sqlite
+      # A cold cache installs the browsers' system packages with apt (scripts/ci_install.sh). v0.6.487's shard 1 failed
+      # both setup attempts on a 404 for one noble-security deb that another runner fetched a minute later: this
+      # workflow's own action has apt fetch any such file from archive.ubuntu.com in the same run, signatures and
+      # hashes checked as before. The canary input injects the 404 to show it.
+      - name: Ubuntu security packages with an archive fallback
+        timeout-minutes: 3
+        uses: ./validation-control/.github/actions/ubuntu-security-fallback
+        with:
+          canary-primary-404: ${{ inputs.canary_apt_primary_404 }}
       - run: rm -rf validation-control
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
