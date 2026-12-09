@@ -8,7 +8,7 @@ import pytest
 from backend import org_rules as OR
 from backend.store import H
 from backend.tests.helpers import engine as X
-from backend.tests.helpers.api import headers, post
+from backend.tests.helpers.api import get, headers, post
 from backend.tests.helpers.counsel import store_file
 from backend.tests.helpers.org_rule_check import (  # noqa: F401 - fixtures
     COLOR,
@@ -149,6 +149,10 @@ def test_asks_to_a_person_is_on_once_and_a_team_that_turns_it_off_keeps_it_off(a
     [found] = builtin(api)
     assert found["status"] == "active" and found["kind"] == "internal" and found["if_broken"] == "warn"
     assert found["where_terms"] == OR.ASKS_ONLY
+    inventory = {rule["id"]: rule for rule in get(api, "monitors?scope=internal")["items"]}
+    assert inventory[found["id"]]["cost"] == "free"
+    [task_rule] = [rule for rule in inventory.values() if rule["only_if"] == OR.TASK_FOR_PERSON_TEXT]
+    assert task_rule["cost"] == "decision_model"
     with api.app.state.store.transaction() as c:
         assert OR.ensure_builtin(c) is None, "added once"
         c.execute("UPDATE org_rules SET status='retired', text='Edited by the team' WHERE id=?", (found["id"],))
