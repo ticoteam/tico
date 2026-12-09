@@ -125,7 +125,8 @@ def test_a_briefing_pointer_on_an_update_near_its_bound_still_posts_both(api):
     from backend import updates
 
     _librarian(api)
-    old = "- " + "Mapped the competitors in the north region " * 50
+    phrase = "Mapped the competitors in the north region "
+    old = "- " + phrase * (updates.MAX_CHARS // len(phrase) + 1)
     old = old[: updates.MAX_CHARS - 20].rstrip()
     with api.app.state.store.transaction() as c:
         updates.post(c, "librarian", old)
