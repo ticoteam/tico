@@ -846,7 +846,7 @@ def _page_of(conn: "sqlite3.Connection", visit_id: str, requirement: Row) -> Row
 def earlier_page(conn: "sqlite3.Connection", task_id: str, visit_id: str, requirement: Row) -> Row | None:
     """What a stage's OK that names nothing to show shows instead (#3784): the page that counted last on an earlier
     visit of its task (the QA page at OK release), {file_id, version, ref, stage_id, stage, source}, or None. Only for
-    a stage's own OK with no `shows` and nothing bound to it; a bot's ask says what it shows. `source` is the page:
+    a stage's own OK with no `shows` and nothing bound to it. `source` is the page:
     files.readable_page_refs takes this alone out of the entry for a reader who may not open it, never the ask."""
     from . import task_asks
     from . import task_engine as E

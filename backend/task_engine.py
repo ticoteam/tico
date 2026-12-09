@@ -3131,8 +3131,8 @@ def add_requirement(
     ends_with_task: bool = False,
 ) -> Row:
     """Add an OK from a named person to this task, for this visit (C30). A question is refused: it is a comment that
-    @mentions the person; a bot's OK not bound to an action shows what it approves (a page, a file or a web
-    address). `ends_with_task`: an OK a feature asks
+    @mentions the person. An OK may include a page, a file or a web address.
+    `ends_with_task`: an OK a feature asks
     about the task's own work (backend/person_asks.py), taken back once nothing else holds the task (`advance`), so it
     never holds it alone. The task does not leave the stage until it is answered, withdrawn or pushed past. A bot has
     one open per task: asking again replaces it (C15, `_replace_open`), except an OK bound to an action, which stands

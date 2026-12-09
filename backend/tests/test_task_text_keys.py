@@ -128,12 +128,14 @@ def test_a_person_s_comment_holding_a_key_is_refused_and_nothing_is_stored(api):
     assert KEY[4:] not in row["detail"] and KEY[-8:] not in row["detail"]
 
 
-def test_a_bot_is_refused_the_same_way_with_the_stable_code(api):
+def test_a_bots_comment_with_an_openrouter_key_is_refused(api):
     task = _task(api)
     token = bot_token(api, "ops")
-    _refused(api, f"tasks/{task['id']}/comments", {"text": "the token is " + KEY}, token=token)
+    sample = next(case for case in CASES["cases"] if case["id"] == "vendor_openrouter")
+    _refused(api, f"tasks/{task['id']}/comments", {"text": "".join(sample["text"])}, token=token)
     [row] = _rows(api, task["id"])
     assert row["actor"] == "bot:ops"
+    assert json.loads(row["detail"])["rules"] == ["openrouter"]
 
 
 def test_every_other_task_text_write_is_refused_and_the_task_stays_at_its_version(api):
