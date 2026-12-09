@@ -19,7 +19,7 @@ from backend.store import H, Problem
 from backend.tests.helpers.api import headers, post
 from backend.tests.helpers.files import publish, turn
 from backend.tests.helpers.org_rule_check import color_rule, ruled  # noqa: F401
-from backend.tests.helpers.visuals import PNG, bot_reply
+from backend.tests.helpers.visuals import PNG, bot_reply, media_settled
 
 DIRTY_SVG = (
     b'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">'
@@ -31,6 +31,9 @@ CLEAN_SVG = b'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><re
 
 def _instrument_storage(api, monkeypatch):
     """Assert every blob open_range/get/put during visual attachment runs with an empty WriterGate."""
+    # Upload metadata can read the same blobs independently of the attachment request.
+    api.app.state.file_metadata.wake.set()
+    media_settled(api)
     store = api.app.state.store
     blobs = api.app.state.blobs
     events: list[tuple[str, str]] = []
