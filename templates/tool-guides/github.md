@@ -21,3 +21,4 @@ may reach. Ask for a repository you lack with `tico access request <owner/name>`
 ## Good to know
 - `--json` with `--jq` gives exact fields; prefer it over reading the text output.
 - One watcher per pull request: polling many in parallel uses up the rate limit.
+- Offload full test suites and heavy builds to GitHub Actions (RunsOn / remote-run workflows or PR checks) rather than running them on a shared bot computer.
