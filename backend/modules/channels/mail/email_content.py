@@ -283,6 +283,7 @@ def snapshot(raw, mailbox):
         "body_sha256": digest(body),
         "body": body,
         "content_sha256": digest(json.dumps(proof, sort_keys=True, separators=(",", ":"))),
+        "reply_parts_sha256": digest(json.dumps(parts, sort_keys=True, separators=(",", ":"))),
         "in_reply_to": str(msg.get("in-reply-to", "")),
         "references": str(msg.get("references", "")),
         "visible_bodies": visible,

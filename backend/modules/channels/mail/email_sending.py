@@ -909,6 +909,44 @@ def reuses_send(row):
     return row["state"] in (*ACTIVE, "sent", "unknown")
 
 
+def reply_copy_exists(c, row, parts_hash, *, enqueue=False):
+    """Match MIME parts and recipients within a thread, independently of the frozen approval proof."""
+    if not row["thread_id"]:
+        return False
+    # At dispatch, a copy already in the queue when its twin went out cannot age into a fresh intent.
+    cutoff = H.shift(row["created_at"], minutes=-REPLY_DUPLICATE_MINUTES)
+    # Older rows lack the MIME parts hash. Their retained body hash and attachment list supply a fallback.
+    return bool(
+        c.execute(
+            "SELECT 1 FROM outbound_email "
+            "WHERE mailbox=? AND thread_id=? AND recipients=? AND id<>? "
+            "AND (json_extract(classification,'$.reply_parts_sha256')=? "
+            "OR ((? IS NULL OR json_extract(classification,'$.reply_parts_sha256') IS NULL) "
+            "AND body_sha256=? AND attachments=?)) "
+            "AND (queue_state='unknown' "
+            "OR (queue_state='done' AND coalesce(finished_at,provider_attempted_at,created_at)>?) "
+            "OR (queue_state='attempting' AND (? OR provider_attempted_at IS NOT NULL)) "
+            "OR (? AND queue_state IN ('queued','waiting_approval') "
+            "AND (?='' OR coalesce(draft_id,'')<>?))) LIMIT 1",
+            (
+                row["mailbox"],
+                row["thread_id"],
+                row["recipients"],
+                row["id"],
+                parts_hash,
+                parts_hash,
+                row["body_sha256"],
+                row["attachments"],
+                cutoff,
+                enqueue,
+                enqueue,
+                row["draft_id"] or "",
+                row["draft_id"] or "",
+            ),
+        ).fetchone()
+    )
+
+
 def duplicate(c, auth, actor, body, operation_key="", request=None, draft_verified=True, snap=None):
     """Read only, before the rule check: whether `enqueue` will queue nothing new for this email (`existing`: a send it
     has, by its receipt, its draft or its key, another sender's included, which it refuses), or refuse it outright (a
@@ -972,24 +1010,20 @@ def enqueue(
         if operation_key:
             remember(c, actor, operation_key, old["id"], asked)
         return public(old)
-    if (
-        reply_id
-        and c.execute(
-            "SELECT 1 FROM outbound_email WHERE mailbox=? AND thread_id=? AND recipients=? "
-            "AND (content_sha256=? OR json_extract(classification,'$.source_sha256')=?) "
-            "AND queue_state IN ('queued','waiting_approval','attempting','done','unknown') "
-            "AND coalesce(finished_at,provider_attempted_at,created_at)>? LIMIT 1",
-            (
-                mailbox,
-                thread_id,
-                dump(snap["recipients"]),
-                snap["content_sha256"],
-                snap["content_sha256"],
-                H.shift(H.now(), minutes=-REPLY_DUPLICATE_MINUTES),
-            ),
-        ).fetchone()
-    ):
-        # Drafts and cases have distinct keys. Refuse a recent copy without returning another context's send.
+    now, ident = H.now(), H.new_id()
+    reply = {
+        "id": ident,
+        "mailbox": mailbox,
+        "thread_id": thread_id,
+        "reply_to_id": reply_id,
+        "recipients": dump(snap["recipients"]),
+        "attachments": dump(snap["attachments"]),
+        "body_sha256": snap["body_sha256"],
+        "draft_id": draft_id,
+        "created_at": now,
+    }
+    parts_hash = snap["reply_parts_sha256"] if reply_id else None
+    if reply_copy_exists(c, reply, parts_hash, enqueue=True):
         raise Problem("duplicate", "An identical reply is already queued or was recently sent", 409)
     if old:
         OE.update(c, old["id"], idempotency_key="retired:" + old["id"])
@@ -1010,6 +1044,8 @@ def enqueue(
         raise Problem("queue_full", "The email queue content limit is reached", 429)
     groups = snap["recipient_headers"]
     checks = {**classification, "copied": sorted(set(groups["cc"]) | set(groups["bcc"]))}
+    if parts_hash:
+        checks["reply_parts_sha256"] = parts_hash
     if ok_again:
         # It replaces a version an OK was asked for: the new one needs its own, whatever the edit took out.
         checks["ok_again"] = True
@@ -1023,10 +1059,15 @@ def enqueue(
             raw = with_warning(raw, gate["warning_line"])
             checks["source_sha256"] = snap["content_sha256"]
             snap = snapshot(raw, mailbox)
-    now, ident = H.now(), H.new_id()
+            reply.update(
+                recipients=dump(snap["recipients"]),
+                attachments=dump(snap["attachments"]),
+                body_sha256=snap["body_sha256"],
+            )
+    now = H.now()
     row = {
-        "id": ident,
-        "mailbox": mailbox,
+        **reply,
+        "created_at": now,
         "actor": actor,
         "bot": bot,
         "via": "automation:" + body.automation_action_id
@@ -1039,15 +1080,8 @@ def enqueue(
         "content_sha256": snap["content_sha256"],
         "idempotency_key": key,
         "operation_key": operation_key,
-        "recipients": dump(snap["recipients"]),
-        "attachments": dump(snap["attachments"]),
         "subject": snap["subject"],
-        "body_sha256": snap["body_sha256"],
         "raw": raw,
-        # Stored only when Gmail read the draft or Tico named it: what a revision is found by (`revised`).
-        "draft_id": draft_id,
-        "thread_id": thread_id,
-        "reply_to_id": reply_id,
         # An OK is asked for this snapshot once it is written (`request_approval`): nothing named in the request is
         # one. `body.approval_id` is only ever a person's message the second reviewer reads (`review_context`).
         "approval_id": "",
@@ -1056,7 +1090,6 @@ def enqueue(
         "classification": dump(checks),
         "decision": "{}",
         "state": "pending",
-        "created_at": now,
         "send_after": H.shift(now, seconds=effective(c, mailbox, bot)["undo_seconds"]),
         "detail": "",
     }
@@ -1490,6 +1523,9 @@ def _lease(c, auth, mailbox, runner_id, *, permit=False, lease=True):
             continue
         OE.update(c, row["id"], checked_at=now)
         found = decision(c, auth, row)
+        parts_hash = json.loads(row["classification"]).get("reply_parts_sha256")
+        if reply_copy_exists(c, row, parts_hash):
+            found.update(outcome="blocked", reasons=["duplicate_reply", *found["reasons"]])
         rid = row["approval_id"]
         bound = task_asks.grant(c, rid) if rid else None
         bound = bound if bound and bound["subject"] == SUBJECT + row["id"] else None

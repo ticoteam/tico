@@ -731,7 +731,9 @@ mail cannot be recalled. Pending sends recover across server restarts. An uncert
 **Unknown**, counted against caps and never automatically retried. An expired claim with no permit returns
 to Pending with a new lease. Retrying the same `operation_id` or HTTP idempotency key returns the original
 operation. A new intent can repeat an identical delivered reply after ten minutes, and distinct follow-ups
-can go through on the same thread. MIME boundaries and Message-ID changes do not make a reply distinct.
+can go through on the same thread. The duplicate check compares MIME content and recipients within a thread.
+Changing reply headers leaves that match intact. Pending and uncertain replies still prevent copies, and the
+queue checks again before dispatch.
 Tico identifies replies from MIME headers and Gmail history. Replies to automated or bulk messages need
 approval. Replies to bounce senders are blocked, and delivery-status reports suppress previously attempted
 recipients. An inbox admin can inspect and remove a suppression through the API.

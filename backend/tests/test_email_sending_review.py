@@ -412,6 +412,61 @@ def test_same_thread_followups_and_ten_minute_reply_deduplication(inbox):
     assert queue(inbox, raw=mime(**headers), operation_id="first")["id"] == first["id"]
 
 
+def test_reply_dedup_ignores_reply_headers_but_distinguishes_attachments(inbox):
+    autonomous(inbox)
+    with inbox.app.state.store.transaction() as c:
+        incoming(c, mid="newer")
+    original = mime(In_Reply_To="<inbound@vendor.example>")
+    newer = mime(In_Reply_To="<newer@vendor.example>", References="<inbound@vendor.example>")
+    longer = mime(In_Reply_To="<inbound@vendor.example>", References="<earlier@vendor.example>")
+    assert S.snapshot(original, BOX)["content_sha256"] != S.snapshot(newer, BOX)["content_sha256"]
+    queue(inbox, raw=original, draft_id="first")
+    assert len(dispatch(inbox)) == 1
+    for copy in (newer, longer):
+        with pytest.raises(Problem, match="identical reply"):
+            queue(inbox, raw=copy, draft_id="copy")
+    assert queue(inbox, raw=mime(In_Reply_To="<newer@vendor.example>", files=True))["state"] == "pending"
+    assert len(dispatch(inbox)) == 1
+
+
+def test_an_old_reply_awaiting_approval_blocks_a_copy_in_another_draft(inbox):
+    policy(inbox, mode="ask_first")
+    raw = mime(In_Reply_To="<inbound@vendor.example>")
+    first = queue(inbox, raw=raw, draft_id="first")
+    assert first["state"] == "waiting_approval"
+    with inbox.app.state.store.transaction() as c:
+        c.execute(
+            "UPDATE outbound_actions SET created_at=? WHERE id=?",
+            (H.shift(H.now(), minutes=-20), first["id"]),
+        )
+    with pytest.raises(Problem, match="identical reply"):
+        queue(inbox, raw=raw, draft_id="another")
+
+
+def test_dispatch_blocks_a_legacy_copy_that_was_queued_before_delivery(inbox):
+    autonomous(inbox)
+    raw = mime(In_Reply_To="<inbound@vendor.example>")
+    first = queue(inbox, raw=raw, draft_id="first")
+    # Simulate the old queue accepting two drafts of the same reply.
+    with inbox.app.state.store.transaction() as c:
+        c.execute("UPDATE outbound_actions SET state='canceled' WHERE id=?", (first["id"],))
+    second = queue(inbox, raw=raw, draft_id="another")
+    old = H.shift(H.now(), minutes=-20)
+    delivered = H.shift(H.now(), minutes=-11)
+    with inbox.app.state.store.transaction() as c:
+        c.execute(
+            "UPDATE outbound_actions SET state='done',payload='',"
+            "metadata=json_set(json_remove(metadata,'$.classification.reply_parts_sha256'),'$.finished_at',?) "
+            "WHERE id=?",
+            (delivered, first["id"]),
+        )
+        c.execute("UPDATE outbound_actions SET created_at=? WHERE id=?", (old, second["id"]))
+    assert dispatch(inbox) == []
+    with inbox.app.state.store.read() as c:
+        stored = c.execute("SELECT state,decision FROM outbound_email WHERE id=?", (second["id"],)).fetchone()
+    assert stored["state"] == "blocked" and "duplicate_reply" in json.loads(stored["decision"])["reasons"]
+
+
 def test_an_older_computers_abandoned_lease_is_recovered_and_its_old_lease_fenced(inbox):
     """An unpermitted lease an older computer held is safe to send again (no permit, nothing reached Gmail); a permitted
     one that never reported is unknown, never sent again."""
