@@ -215,9 +215,9 @@ tico task unsnooze <id>
 ```
 
 A bare date is the start of that day, Pacific. A bot gives a reason and should give a date. A bot's snooze with no
-date defaults to 7 days. A bot's snoozes are bounded by the `task.snooze` rate limit (20 a day, 60 a week) and a 90-day
-maximum horizon: a bot's snooze past either is refused, never shortened, and says what to do instead
-(`tico task relate <id> depends_on #N`, or a question to a person in a comment). When a
+date defaults to 7 days. A bot's snoozes are bounded by the `task.snooze` rate limit (20 a day, 60 a week) and a 30-day
+maximum. For a reminder more than 30 days out, use the calendar. If another task must finish first, record the
+dependency with `tico task relate <id> depends_on #N`. If you need a person's input, ask them in a comment. When a
 snooze ends, the owner is woken once. Finishing or closing a task ends its snooze. `tico task list --snoozed only|all`
 lists snoozed tasks.
 

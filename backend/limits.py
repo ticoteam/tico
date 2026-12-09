@@ -153,9 +153,12 @@ class Limited:
 
     def words(self) -> str:
         o = self.first
-        return (
-            f"{o.count} {o.action} in the last {WORDS[o.window]} (the limit is {o.limit}); room again at {self.until}"
-        )
+        words = f"{o.count} {o.action} in the last {WORDS[o.window]} (the limit is {o.limit})"
+        until = self.until if self.readmit_at else ""
+        # A Unix timestamp in seconds rendered as milliseconds also lands near the epoch.
+        if until and not until.startswith("1970-"):
+            words += f"; room again at {until}"
+        return words
 
 
 def clock_ms() -> int:

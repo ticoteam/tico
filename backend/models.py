@@ -261,7 +261,7 @@ class ChatCreate(Contract):
 
 
 class ChangelogPost(Contract):
-    title: str = Field(min_length=1, max_length=90)
+    title: str = Field(min_length=1, max_length=500)
     bullets: list[str] = Field(min_length=1, max_length=12)
 
 
@@ -294,21 +294,21 @@ class CompanyUpdate(Contract):
 # What a person's chat bot learned (backend/learned.py): one short line, in their own layer or the company's.
 class LearnedAdd(Contract):
     layer: Literal["personal", "company"] = "personal"
-    text: str = Field(min_length=1, max_length=2000)
+    text: str = Field(min_length=1, max_length=8000)
 
 
 class LearnedEdit(Contract):
-    text: str = Field(min_length=1, max_length=2000)
+    text: str = Field(min_length=1, max_length=8000)
 
 
 class StatusUpdate(Contract):
     state: str | None = None
-    focus: str = Field(default="", max_length=2000)
+    focus: str = Field(default="", max_length=8000)
     task_id: ID | None = None
 
 
 class QuarantineClear(Contract):
-    note: str = Field(default="", max_length=2000)  # optional
+    note: str = ""  # optional
     # Agent Ops lifting it because a person asked in chat: checked as that person (backend/app.py).
     on_behalf_of: ID | None = None
 
@@ -535,7 +535,7 @@ class ToolRegister(Contract):
     # A remote MCP server: {url, transport: http|sse, headers: {Name: "Bearer ${ENV_NAME}"}} (clients/access_entry.py).
     mcp: dict[str, Any] | None = None
     env: str = Field(default="", max_length=100)
-    note: str = Field(default="", max_length=500)
+    note: str = ""
     title_prefix: str = Field(default="", max_length=100)
     dry_run: bool = False
 
@@ -546,7 +546,7 @@ class ToolUpdate(Contract):
 
     can: list[str] | None = Field(default=None, min_length=1, max_length=20)
     scope: dict[str, Any] | None = Field(default=None, max_length=20)
-    note: str | None = Field(default=None, max_length=500)
+    note: str | None = None
     mcp: dict[str, Any] | None = None  # url, transport, headers: what is sent replaces that key of the tool's `mcp:`
     title_prefix: str = Field(default="", max_length=100)
 
@@ -574,7 +574,7 @@ class ToolGuideWrite(Contract):
 class BotToolGuideNote(Contract):
     """An agent's own list of tools (backend/tool_guides.py): what it uses this one for."""
 
-    note: str = Field(default="", max_length=500)
+    note: str = ""
 
 
 class MailRequest(Contract):
@@ -1206,7 +1206,7 @@ class OnboardingAnswers(Contract):
     # The wizard no longer asks `pains`, `pains_text` or `tools`; they are still accepted, kept as sent
     # and never read.
     pains: list[Annotated[str, Field(min_length=1, max_length=160)]] = Field(default_factory=list, max_length=8)
-    pains_text: str = Field(default="", max_length=1000)
+    pains_text: str = ""
     tools: list[Literal["mail", "chat", "crm", "github", "meetings", "docs"]] = Field(
         default_factory=list, max_length=6
     )
@@ -1673,7 +1673,7 @@ class SettingsAsk(SettingsPlan):
     optional `note` from the asker shown on the request."""
 
     to: str | None = Field(default=None, max_length=200)
-    note: str | None = Field(default=None, max_length=1000)
+    note: str | None = None
 
 
 class LimitRetry(Contract):
@@ -1795,7 +1795,7 @@ class AssistantMorning(Contract):
     """The Assistant's one morning message to a person, in their own Assistant chat (backend/assistant.py morning)."""
 
     for_person: Annotated[str, Field(min_length=1, max_length=200)] = Field(alias="for")
-    body: Annotated[str, Field(min_length=1, max_length=2000)]
+    body: Annotated[str, Field(min_length=1, max_length=8000)]
     # The ids of the tasks, files and pages it names: the same set as the person's last morning is not sent again.
     items: list[Annotated[str, Field(min_length=1, max_length=200)]] | None = Field(default=None, max_length=50)
 
@@ -1958,7 +1958,7 @@ class LoginReport(Contract):
     url: str = Field(default="", max_length=2100)
     code: str = Field(default="", max_length=40)
     lines: list[str] = Field(default_factory=list, max_length=40)
-    message: str = Field(default="", max_length=500)
+    message: str = ""
     code_taken: bool = False
     trace: LoginTrace | None = None
 
@@ -1975,7 +1975,7 @@ class HarnessChoice(Contract):
 
 class HarnessActionReport(Contract):
     state: Literal["running", "done", "failed"]
-    message: str = Field(default="", max_length=500)
+    message: str = ""
 
 
 class UpdatePost(Contract):
@@ -2068,7 +2068,7 @@ class RuleCreate(Contract):
     params: dict | None = None
     on: bool | None = None
     position: int | None = Field(default=None, ge=0, le=100_000)
-    note: str | None = Field(default=None, max_length=500)
+    note: str | None = None
 
 
 class RuleUpdate(Contract):
@@ -2079,7 +2079,7 @@ class RuleUpdate(Contract):
     params: dict | None = None
     on: bool | None = None
     position: int | None = Field(default=None, ge=0, le=100_000)
-    note: str | None = Field(default=None, max_length=500)
+    note: str | None = None
 
 
 class RuleDelete(Contract):
@@ -2183,7 +2183,7 @@ class PageDraft(Contract):
 
 
 class PagePublish(Contract):
-    note: str = Field(default="", max_length=500)
+    note: str = ""
 
 
 class PageCheck(Contract):

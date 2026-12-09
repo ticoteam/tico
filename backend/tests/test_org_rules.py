@@ -596,8 +596,8 @@ def test_org_rules_settings_reflect_limit_overrides_runaway_and_task_blocked_pai
     assert "Up to 42 turns per hour" in by_text
     assert by_text["Up to 42 turns per hour"]["source"] == "turn_budgets"
     assert by_text["Up to 42 turns per hour"]["edit"]["href"] == "/limits?scope=bot:ops"
-    assert "Team default: 2500 turns per day" in by_text
-    assert by_text["Team default: 2500 turns per day"]["edit"]["href"] == "/limits"
+    assert "Team default: 7500 turns per day" in by_text
+    assert by_text["Team default: 7500 turns per day"]["edit"]["href"] == "/limits"
 
     blocked_sentences = [
         item
