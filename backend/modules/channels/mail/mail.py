@@ -1421,10 +1421,15 @@ def lint(request: Request, body: LintBody, deps: Injected):
     addr = body.mailbox.strip().lower()
     with store.read() as c:
         require_mailbox(c, who, addr)
+        thread = gmail_live.thread(c, addr, body.reply_to) if body.reply_to else []
+        original = mail_compose.answered_in(addr, thread)
         raw, _thread, _to, _subject, original = compose(
-            c, who, addr, body, mail_compose.message_id("lint", "check", addr)
+            c, who, addr, body, mail_compose.message_id("lint", "check", addr), original=original
         )
-        found = ES.lint_findings(c, who.actor, snapshot(raw, addr), original["id"] if original else "")
+        participants = {address for message in thread for address in [message["from"], *message["to"], *message["cc"]]}
+        found = ES.lint_findings(
+            c, who.actor, snapshot(raw, addr), original["id"] if original else "", thread_participants=participants
+        )
     return {"mailbox": addr, "ok": not found["errors"], "errors": found["errors"], "warnings": found["warnings"]}
 
 

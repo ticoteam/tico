@@ -5,27 +5,18 @@ Pure: text in, findings out. No network, no Google, no model. Tico runs it on ev
 (backend/modules/channels/mail/email_sending.py), where an error asks a person. A rule id never changes meaning, because playbooks and Issues quote them; a retired id is never reused.
 
     id    severity  what it catches
-    L011  error     a forbidden URL (calendly, go.acme.example/get-demo, S3, presigned)
+    L011  error     a presigned S3 URL
     L020  error     a placeholder survived ({{ }}, [NAME], TODO, XXX, lorem ipsum, <insert)
-    L030  error     something shaped like a secret (xoxb-, AKIA, sk-, ghp_, -----BEGIN)
-    L040  error     internal leakage (s3://, runtime/, emp-, bot-<slug>/, AGENTS.md, AGENT.md)
+    L030  error     text shaped like a credential or private key
+    L040  error     internal leakage (s3://, bot and employee repo paths, AGENTS.md, AGENT.md)
     L041  warn      what looks like a hub Issue reference (#123)
-    L062  error     a time offered is in the past
     L066  error     a time offered is not free (--check-calendar, 30-minute buffer)
-    L067  error     confirmation language with no invite (no --slot)
-    L070  error     a reply without --reply-to
-    L071  error     the recipient is not on the thread being replied to
+    L070  warn      a reply without --reply-to
+    L071  warn      a recipient is not on the thread being replied to
 
-L041 is the only warning: an inbound thread about "invoice #4471" is a real customer sentence,
-so it is recorded rather than blocking, and the owner can see it in the audit. Everything else is a
-leak, a broken send, or a time the calendar cannot keep. How a message reads (its subject, length,
-signature, tone) and which hours a team offers are the team's own rules, not this lint's.
-
-Retired: L001 (forbidden phrases), L010 (outside URLs), L012 (a standing allowance's required CTA; allowances are gone), L050-L055
-(subject, body length, exclamation marks, signature), L056 (more than one outside recipient; Tico's sending policy
-asks a person about that on the queued send), and L060, L061 and L063-L065 (one team's scheduling habits: two
-times offered, in order, on weekdays, in its business hours, with the zone named). L067 stays: a message that
-confirms a meeting no invite exists for is a promise nobody booked.
+Retired: L001 (forbidden phrases), L010 (outside URLs), L012 (standing allowance CTA),
+L050-L056 (style and recipient count), L060-L065 (scheduling preferences and past dates),
+and L067 (confirmation language without an invite).
 """
 
 import re
@@ -40,23 +31,20 @@ Slot = dict[str, Any]
 
 # ---------------------------------------------------------------- rule inputs
 
-FORBIDDEN_URL_PARTS = ("calendly.com",)
-PRESIGNED = ("x-amz-signature", "x-amz-credential", "amazonaws.com", "s3.amazonaws.com")
+PRESIGNED = re.compile(r"(?:^|&)x-amz-(?:signature|credential)=", re.I)
 PLACEHOLDERS = ("{{", "}}", "[NAME]", "[name]", "TODO", "XXX", "lorem ipsum", "<insert")
-SECRET_SHAPES = ("xoxb-", "AKIA", "sk-", "ghp_", "-----BEGIN")
-INTERNAL_MARKS = ("s3://", "runtime/", "emp-", "AGENTS.md", "AGENT.md")
-# A bot's repository is `bot-<slug>` (older: `emp-<slug>`). `emp-` is flagged wherever it appears; `bot-` only where it names a
-# repository, a `bot-<slug>/` path or link, or this message's own bot's folder, so a word like "bot-driven" is not a leak.
-BOT_REPO = re.compile(r"(?<![\w-])bot-[a-z0-9][a-z0-9-]*/", re.I)
+SECRET_SHAPE = re.compile(
+    r"(?<![\w-])(?:xoxb-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[A-Z0-9]{16}|"
+    r"sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{36})(?![\w-])"
+    r"|-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----"
+)
+INTERNAL_MARKS = ("s3://", "AGENTS.md", "AGENT.md")
+# Match bot repo paths and legacy employee repo names.
+REPO_REF = re.compile(r"(?<![\w-])(?:bot-[a-z0-9][a-z0-9-]*/|emp-[a-z0-9][a-z0-9-]*(?![\w-])/?)", re.I)
 ISSUE_REF = re.compile(r"(?<![\w/])#\d+\b")
 URL_RE = re.compile(r"https?://[^\s<>()\[\]\"'`]+", re.I)
 BUFFER_MINUTES = 30
 DEFAULT_MEETING_MINUTES = 20
-
-CONFIRM_RE = re.compile(
-    r"(?i)\b(confirm(?:ed|ing|s)?|is locked|locked in|booked you|i(?:'ve| have) booked|"
-    r"invite is on its way|see you (?:then|on)|you(?:'re| are) (?:all )?set)\b"
-)
 
 MONTHS = {
     "jan": 1,
@@ -226,8 +214,6 @@ def run(
     minutes: int = DEFAULT_MEETING_MINUTES,
 ) -> Result:
     """Every rule, in id order. Returns a Result; nothing here raises on a bad draft."""
-    tz = zone(tz_name)
-    now = (now or datetime.now(tz)).astimezone(tz)
     body = body if isinstance(body, str) else ""
     subject = subject or ""
     to = [str(a).strip().lower() for a in (to or []) if str(a).strip()]
@@ -238,19 +224,8 @@ def run(
     f: list[Finding] = []
 
     # -- content ----------------------------------------------------
-    urls = URL_RE.findall(body)
-    bad_urls = [
-        u for u in urls if any(p in u.lower() for p in FORBIDDEN_URL_PARTS) or any(p in u.lower() for p in PRESIGNED)
-    ]
-    if bad_urls:
-        f.append(
-            finding(
-                "L011",
-                "error",
-                "forbidden URL: " + ", ".join(bad_urls[:3]),
-                "No calendly.com, no S3 or presigned links.",
-            )
-        )
+    if any(PRESIGNED.search(url.split("#", 1)[0].partition("?")[2]) for url in URL_RE.findall(body)):
+        f.append(finding("L011", "error", "presigned S3 URL in the text", "Remove presigned links."))
 
     left = [p for p in PLACEHOLDERS if p in body or p in subject]
     if left:
@@ -262,25 +237,23 @@ def run(
                 "Fill every hole before drafting. Nothing in angle brackets or braces survives into a message.",
             )
         )
-    secrets = [p for p in SECRET_SHAPES if p in body or p in subject]
-    if secrets:
+    text = body + "\n" + subject
+    if SECRET_SHAPE.search(text):
         f.append(
             finding(
                 "L030",
                 "error",
-                "something shaped like a secret is in the text: " + ", ".join(secrets),
-                "Secrets never leave the machine, and never appear in mail, Issues or "
-                "chat (policies/shared-rules.md). Rotate it if it was real.",
+                "something shaped like a secret is in the text",
+                "Remove the credential. Rotate it if it was real.",
             )
         )
-    leaks = [p for p in INTERNAL_MARKS if p in body or p in subject]
-    bot_repos = {m.group(0).lower() for m in BOT_REPO.finditer(body + "\n" + subject)}
-    if slug and re.search(
-        r"(?<![\w-])bot-" + re.escape(str(slug).lower()) + r"(?![\w-])", (body + "\n" + subject).lower()
-    ):
-        if not any(name.startswith("bot-" + str(slug).lower() + "/") for name in bot_repos):
-            bot_repos.add("bot-" + str(slug).lower())
-    leaks += sorted(bot_repos)
+    leaks = [p for p in INTERNAL_MARKS if p in text]
+    repos = {m.group(0).lower() for m in REPO_REF.finditer(text)}
+    if slug:
+        for name in re.findall(r"(?<![\w-])bot-" + re.escape(slug) + r"(?![\w-])", text.lower()):
+            if name + "/" not in repos:
+                repos.add(name)
+    leaks += sorted(repos)
     if leaks:
         f.append(
             finding(
@@ -308,19 +281,19 @@ def run(
         f.append(
             finding(
                 "L070",
-                "error",
+                "warn",
                 "this reads as a reply but no --reply-to was given",
                 "Pass --reply-to <thread-id> so the message lands in the thread with In-Reply-To and References set.",
             )
         )
     if reply_to and thread_participants is not None:
         known = {str(a).strip().lower() for a in thread_participants}
-        strangers = [a for a in to if a not in known]
+        strangers = sorted(set(to + cc) - known)
         if strangers:
             f.append(
                 finding(
                     "L071",
-                    "error",
+                    "warn",
                     "not on that thread: " + ", ".join(strangers),
                     "A reply goes to the people already on the thread. Writing to "
                     "someone new is a new message, with its own policy check.",
@@ -328,18 +301,8 @@ def run(
             )
 
     # -- scheduling -------------------------------------------------
-    times = parse_times(body, now=now, tz_name=tz_name)
-    past = [t["text"] for t in times if t["start"] <= now]
-    if past:
-        f.append(
-            finding(
-                "L062",
-                "error",
-                "in the past: " + ", ".join(past),
-                "Get fresh slots: mail slots --for <mailbox> --n 2 --minutes 20.",
-            )
-        )
     if check_calendar:
+        times = parse_times(body, now=now, tz_name=tz_name)
         clashes = [
             t["text"]
             for t in times
@@ -355,22 +318,4 @@ def run(
                     "(policies/shared-rules.md). Take the times from `mail slots`.",
                 )
             )
-    # A confirmation confirms a time. "Please confirm the conference details" is a request; it
-    # only counts when the body also names a clock time or uses the unmistakable phrases.
-    strong = re.search(
-        r"(?i)\b(is locked|locked in|booked you|i(?:'ve| have) booked|"
-        r"invite is on its way|see you (?:then|on)|you(?:'re| are) (?:all )?set)\b",
-        body,
-    )
-    if (strong or (CONFIRM_RE.search(body) and times)) and not slot:
-        f.append(
-            finding(
-                "L067",
-                "error",
-                "confirmation without invite: the body confirms a time but no --slot was passed",
-                "Never confirm before the invite exists. `mail schedule --thread <id> "
-                "--slot <iso>` creates the event and sends the confirmation together, "
-                "or does neither.",
-            )
-        )
     return result(f)

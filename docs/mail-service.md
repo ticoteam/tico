@@ -121,23 +121,16 @@ sends the frozen version, so edits need a new OK. A numbered GitHub issue does n
 
 **Per-message OK.** The configured Who can OK rule is bot managers by default, or inbox admins or named people. The
 person sees the frozen preview and OKs it with their own click; nothing a bot passes releases a send. The server checks the OK and the current rule again at dispatch. An OK does not override Never, mailbox
-access, company caps, reply-loop prevention or bounce suppression. Only the one-use durable dispatch permit can call
+access, company caps or bounce protections. Replies to automated or bulk messages can go with an OK. Only the one-use durable dispatch permit can call
 the provider; uncertain delivery is recorded as Unknown and never automatically retried.
 
 **2. Lint (deterministic, each rule has an id; `tico email draft` and `tico email lint` run it, and Tico runs it again
 on every send).**
-- Forbidden phrases, for example "we guarantee" or other promises the team does not make.
-- URLs: external links are allowed. L011 still flags forbidden URLs such as calendly.com and presigned S3 links.
-- Placeholders and leaks: `{{`, `[NAME]`, `TODO`, `lorem`, key-shaped strings (`xoxb-`, `AKIA`,
-  `sk-`), S3 URIs, Tico task numbers, anything internal-only.
-- Structure: subject present and under 120 characters, body within bounds, reply keeps the
-  thread and its recipient, signature present, one language.
-- Scheduling: when times are offered there are at least two, in the future, chronological,
-  weekdays in business hours, time zone spelled out, and each one is actually free on every
-  calendar on ana@acme.example with a 30-minute buffer (checked live). `tico calendar schedule` creates the
-  event silently, then freezes its invitation with the confirmation in the shared queue. Neither notification leaves
-  before the OK, undo and dispatch
-checks.
+- Presigned S3 links, placeholders, credential-shaped strings and internal repository paths produce errors.
+- Missing reply context, new thread recipients and possible task references produce warnings.
+- With `--check-calendar`, overlapping busy times produce errors. `tico calendar schedule` creates the event
+  silently, then freezes its invitation with the confirmation in the shared queue. Both notifications wait
+  for the OK, undo and dispatch checks.
 
 **3. Reviewer (a second model, on the server).**
 Tico reviews a bot's own writing before it queues the send: the draft against the incoming thread and the team

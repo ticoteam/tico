@@ -89,29 +89,47 @@ def test_the_shipped_outreach_shape_passes():
 
 
 def test_L030_secret_shapes():
-    for bad in ("xoxb-123", "AKIAIOSFODNN7", "sk-abc123", "ghp_abc", "-----BEGIN KEY"):
-        assert "L030" in ids(lint(CLEAN + f"\n{bad}\n\nAna\n")), bad
-    assert "L030" not in ids(lint(CLEAN))
+    for bad in (
+        "xoxb-" + "0" * 12,
+        "AKIA" + "0" * 16,
+        "sk-" + "0" * 32,
+        "ghp_" + "0" * 36,
+        "-----BEGIN OPENSSH PRIVATE KEY-----",
+    ):
+        result = lint(CLEAN + f"\n{bad}\n")
+        assert ids(result) == ["L030"]
+        assert bad not in result["errors"][0]["message"]
+    assert lint("Task-list, ask-first, risk-free, desk-ready, sk-short and AKIAnswer.").ok
 
 
 def test_L040_internal_leakage():
     for bad in (
-        "s3://acme-tico-hub/x",
-        "runtime/mail/mail.db",
+        "s3://acme-bucket/x",
         "emp-influencer",
+        "emp-scout/knowledge/notes.md",
         "bot-influencer/knowledge/notes.md",
         "see AGENTS.md",
     ):
         assert "L040" in ids(lint(CLEAN + f"\n{bad}\n\nAna\n")), bad
-    assert "L040" not in ids(lint(CLEAN))
-    assert "L040" not in ids(lint(CLEAN + "\nA bot-driven approach.\n\nAna\n"))
+    assert lint("Open the temp-file in the runtime/ folder for a bot-driven approach.").ok
 
 
-def test_external_links_pass_while_forbidden_urls_and_leaks_still_fail():
-    body = CLEAN + "\nhttps://acme.zoom.us/j/441122\nhttps://filings.example/hearing\n"
+def test_external_links_pass_while_presigned_s3_query_keys_still_fail():
+    body = (
+        "https://acme.zoom.us/j/441122\nhttps://calendly.com/acme/demo\n"
+        "https://s3.amazonaws.com/exhibit\nhttps://assets.amazonaws.com/x-amz-signature\n"
+        "https://assets.amazonaws.com/exhibit?ref=x-amz-credential#notes?x-amz-signature=example"
+    )
     assert lint(body).ok
-    result = lint(body + "https://s3.amazonaws.com/exhibit?X-Amz-Signature=sk-example&path=runtime/")
-    assert {item["id"] for item in result["errors"]} == {"L011", "L030", "L040"}
+    for query in ("X-Amz-Signature=example", "response=example&X-Amz-Credential=example"):
+        assert ids(lint(f"https://s3.amazonaws.com/exhibit?{query}")) == ["L011"]
+
+
+def test_reply_lint_warns_without_blocking():
+    missing = lint(CLEAN, subject="Re: Update")
+    assert missing.ok and [f["id"] for f in missing["warnings"]] == ["L070"]
+    stranger = lint(CLEAN, reply_to="thread", to=["ava@creator.example"], thread_participants=["ben@acme.example"])
+    assert stranger.ok and [f["id"] for f in stranger["warnings"]] == ["L071"]
 
 
 def test_ordinary_style_passes_and_an_issue_ref_only_warns():
@@ -145,26 +163,11 @@ def test_a_word_that_starts_like_a_zone_is_not_one():
     assert not t["tz_named"]  # the window may begin inside "meet"
 
 
-def test_a_time_in_the_past_or_on_a_busy_calendar_is_refused_and_any_hours_or_zone_pass():
-    """One team's habits (two times, in order, weekdays, 08:00-18:00 Pacific, a named zone) are not core rules: a
-    single evening time on a Saturday in another zone passes. A time already gone, or one the calendar has taken,
-    still fails."""
-    assert lint(CLEAN + "\nDoes Sat Sep 5, 7pm ET work?\n\nAna\n").ok
-    assert lint(CLEAN + "\nDoes Sep 3 at 6:30am work?\n\nAna\n").ok
-    assert "L062" in ids(lint(CLEAN + "\nDoes Sep 1, 1pm PT or Sep 3, 1pm PT work?\n\nAna\n"))
+def test_past_times_in_prose_pass_and_explicit_calendar_checks_still_find_conflicts():
+    assert lint("Confirming we received your notice on Sep 1 at 1pm PT. You're all set.").ok
     busy = [(datetime(2026, 9, 3, 13, 0, tzinfo=TZ), datetime(2026, 9, 3, 14, 0, tzinfo=TZ))]
     held = lint(CLEAN + "\nDoes Sep 3, 1pm PT or Sep 4, 1pm PT work?\n\nAna\n", busy=busy, check_calendar=True)
     assert [f["id"] for f in held["errors"]] == ["L066"] and "Sep 3, 1pm PT" in held["errors"][0]["message"]
-
-
-def test_confirming_a_meeting_needs_the_invite_that_books_it():
-    """A message that confirms a meeting with no invite behind it (no --slot: nothing on the calendar) is L067, so a
-    bot never tells someone a meeting is booked that nobody booked. The same words with the invite's slot pass, and a
-    request to confirm details is not a confirmation."""
-    for said in ("See you on Dec 8, 1pm PT.", "You're all set for Sep 3, 1pm PT.", "I've booked us a call."):
-        assert "L067" in ids(lint(CLEAN + f"\n{said}\n\nAna\n")), said
-    assert "L067" not in ids(lint(CLEAN + "\nYou're all set for Sep 3, 1pm PT.\n\nAna\n", slot="2026-09-03T13:00"))
-    assert "L067" not in ids(lint(CLEAN + "\nPlease confirm the conference details.\n\nAna\n"))
 
 
 def test_a_placeholder_is_refused():

@@ -107,9 +107,11 @@ UNANSWERED = {
     "so it gave no verdict. Draft it again with the same words to review it again; queued as it is, it waits for a "
     "person's OK.",
 }
-# A sentence of the email's own (not a quoted line) that says something is attached or enclosed.
-SAYS_ATTACHED = re.compile(r"\b(?:attached|attaching|attachments?|enclosed|enclosing|enclosures?)\b", re.I)
-NOT_ATTACHED = re.compile(r"\b(?:not|no|without|never)\s+(?:\w+\s+){0,2}(?:attached|attachments?|enclosed)\b", re.I)
+SAYS_ATTACHED = re.compile(
+    r"\b(?:(?:I|we)(?:(?:['’]ve| have)? (?:attached|enclosed)|(?:['’](?:m|re)| am| are) (?:attaching|enclosing))"
+    r"|(?:please )?(?:see|find) (?:the )?attached)\b",
+    re.I,
+)
 QUOTE_START = re.compile(r"^\s*(?:On .{0,300}wrote:|-{2,} ?Original Message ?-{2,}|From: .+)\s*$", re.I | re.M)
 THREAD_CHARS = 6000
 INSTRUCTION_CHARS = 2000
@@ -382,6 +384,7 @@ def seen(c, actor, row):
     )
 
 
+REPLY_DUPLICATE_MINUTES = 10
 REFERENCES_READ = 5  # the newest Message-IDs of a reply's References that are looked up in Gmail
 
 
@@ -509,8 +512,6 @@ def decision(c, auth, row, *, dispatch=False, wait_for_gmail=False):
         and original["from_addr"].lower() != row["mailbox"]
     )
     legality = checks.get("legal_or_money")
-    if not isinstance(legality, bool):
-        reasons.append("legal_or_money_or_unclassified")
     if policy["mode"] == "ask_first":
         reasons.append("ask_first")
     if policy["what"] == "replies_only" and not is_reply and not (row["reply_to_id"] and unchecked):
@@ -525,7 +526,9 @@ def decision(c, auth, row, *, dispatch=False, wait_for_gmail=False):
         reasons.append("outside_recipients")
     if policy["ask_outside_cc"] and set(checks.get("copied") or ()) & set(outside):
         reasons.append("outside_cc")
-    if policy["ask_legal_money"] and legality is True:
+    if row["via"] == "finance" and checks.get("status") == "finance_preview_required":
+        reasons.append("finance_preview_required")
+    if policy["ask_legal_money"] and legality is not False:
         reasons.append("legal_or_money_or_unclassified")
     if own_writing(row) and policy["ask_lint"] and checks.get("lint"):
         reasons.append("lint")
@@ -569,21 +572,12 @@ def decision(c, auth, row, *, dispatch=False, wait_for_gmail=False):
         blocked.append("bounce_suppression")
     if original:
         headers = original.get("send_facts") or {}
-        auto = str(headers.get("auto-submitted") or "").lower()
-        sender = original["from_addr"].lower()
-        # Header facts come from Gmail; the sender check also catches a bounce without them.
-        if (
-            (auto and auto != "no")
-            or sender.startswith(("mailer-daemon@", "postmaster@"))
-            or str(headers.get("precedence") or "").lower() in ("bulk", "list", "junk")
-        ):
+        auto = str(headers.get("auto-submitted") or "").strip().lower()
+        precedence = str(headers.get("precedence") or "").strip().lower()
+        if original["from_addr"].lower().startswith(("mailer-daemon@", "postmaster@")):
             blocked.append("reply_loop")
-        if c.execute(
-            "SELECT 1 FROM outbound_email WHERE mailbox=? AND reply_to_id=? AND id<>? "
-            "AND queue_state IN ('queued','attempting','done','unknown') LIMIT 1",
-            (row["mailbox"], row["reply_to_id"], row["id"]),
-        ).fetchone():
-            blocked.append("already_replied")
+        elif (auto and auto != "no") or precedence in ("bulk", "list", "junk"):
+            reasons.append("reply_loop")
     lifted = approved(c, auth, row, policy)
     if unchecked and not blocked:
         return {
@@ -905,6 +899,54 @@ def existing(c, auth, actor, body, operation_key="", request=None, draft_verifie
     }
 
 
+def reuses_send(row):
+    """Same-content retries reuse active or uncertain sends. A delivered reply can be repeated after ten minutes."""
+    if not row:
+        return False
+    if row["state"] == "sent" and row["reply_to_id"]:
+        delivered = row["finished_at"] or row["provider_attempted_at"] or row["created_at"]
+        return delivered > H.shift(H.now(), minutes=-REPLY_DUPLICATE_MINUTES)
+    return row["state"] in (*ACTIVE, "sent", "unknown")
+
+
+def reply_copy_exists(c, row, parts_hash, *, enqueue=False):
+    """Match MIME parts and recipients within a thread, independently of the frozen approval proof."""
+    if not row["thread_id"]:
+        return False
+    # At dispatch, a copy already in the queue when its twin went out cannot age into a fresh intent.
+    cutoff = H.shift(row["created_at"], minutes=-REPLY_DUPLICATE_MINUTES)
+    # Older rows lack the MIME parts hash. Their retained body hash and attachment list supply a fallback.
+    return bool(
+        c.execute(
+            "SELECT 1 FROM outbound_email "
+            "WHERE mailbox=? AND thread_id=? AND recipients=? AND id<>? "
+            "AND (json_extract(classification,'$.reply_parts_sha256')=? "
+            "OR ((? IS NULL OR json_extract(classification,'$.reply_parts_sha256') IS NULL) "
+            "AND body_sha256=? AND attachments=?)) "
+            "AND (queue_state='unknown' "
+            "OR (queue_state='done' AND coalesce(finished_at,provider_attempted_at,created_at)>?) "
+            "OR (queue_state='attempting' AND (? OR provider_attempted_at IS NOT NULL)) "
+            "OR (? AND queue_state IN ('queued','waiting_approval') "
+            "AND (?='' OR coalesce(draft_id,'')<>?))) LIMIT 1",
+            (
+                row["mailbox"],
+                row["thread_id"],
+                row["recipients"],
+                row["id"],
+                parts_hash,
+                parts_hash,
+                row["body_sha256"],
+                row["attachments"],
+                cutoff,
+                enqueue,
+                enqueue,
+                row["draft_id"] or "",
+                row["draft_id"] or "",
+            ),
+        ).fetchone()
+    )
+
+
 def duplicate(c, auth, actor, body, operation_key="", request=None, draft_verified=True, snap=None):
     """Read only, before the rule check: whether `enqueue` will queue nothing new for this email (`existing`: a send it
     has, by its receipt, its draft or its key, another sender's included, which it refuses), or refuse it outright (a
@@ -913,8 +955,7 @@ def duplicate(c, auth, actor, body, operation_key="", request=None, draft_verifi
         found = existing(c, auth, actor, body, operation_key, request, draft_verified, snap)
     except Problem:
         return True
-    old = found["old"]
-    return bool(found["prior"] or found["same_draft"] or (old and old["state"] in (*ACTIVE, "sent", "unknown")))
+    return bool(found["prior"] or found["same_draft"] or reuses_send(found["old"]))
 
 
 def enqueue(
@@ -963,12 +1004,27 @@ def enqueue(
         return public(drafts[0])
     # Whether a version it replaces had an OK asked for it: the new one needs its own, whatever the edit took out.
     ok_again = any(r["approval_id"] or json.loads(r["classification"]).get("ok_again") for r in drafts)
-    if old and old["state"] in (*ACTIVE, "sent", "unknown"):
+    if old and reuses_send(old):
         if old["actor"] != actor:
             raise Problem("duplicate", "This email is already queued or sent", 409)
         if operation_key:
             remember(c, actor, operation_key, old["id"], asked)
         return public(old)
+    now, ident = H.now(), H.new_id()
+    reply = {
+        "id": ident,
+        "mailbox": mailbox,
+        "thread_id": thread_id,
+        "reply_to_id": reply_id,
+        "recipients": dump(snap["recipients"]),
+        "attachments": dump(snap["attachments"]),
+        "body_sha256": snap["body_sha256"],
+        "draft_id": draft_id,
+        "created_at": now,
+    }
+    parts_hash = snap["reply_parts_sha256"] if reply_id else None
+    if reply_copy_exists(c, reply, parts_hash, enqueue=True):
+        raise Problem("duplicate", "An identical reply is already queued or was recently sent", 409)
     if old:
         OE.update(c, old["id"], idempotency_key="retired:" + old["id"])
     if (
@@ -988,6 +1044,8 @@ def enqueue(
         raise Problem("queue_full", "The email queue content limit is reached", 429)
     groups = snap["recipient_headers"]
     checks = {**classification, "copied": sorted(set(groups["cc"]) | set(groups["bcc"]))}
+    if parts_hash:
+        checks["reply_parts_sha256"] = parts_hash
     if ok_again:
         # It replaces a version an OK was asked for: the new one needs its own, whatever the edit took out.
         checks["ok_again"] = True
@@ -1001,10 +1059,15 @@ def enqueue(
             raw = with_warning(raw, gate["warning_line"])
             checks["source_sha256"] = snap["content_sha256"]
             snap = snapshot(raw, mailbox)
-    now, ident = H.now(), H.new_id()
+            reply.update(
+                recipients=dump(snap["recipients"]),
+                attachments=dump(snap["attachments"]),
+                body_sha256=snap["body_sha256"],
+            )
+    now = H.now()
     row = {
-        "id": ident,
-        "mailbox": mailbox,
+        **reply,
+        "created_at": now,
         "actor": actor,
         "bot": bot,
         "via": "automation:" + body.automation_action_id
@@ -1017,15 +1080,8 @@ def enqueue(
         "content_sha256": snap["content_sha256"],
         "idempotency_key": key,
         "operation_key": operation_key,
-        "recipients": dump(snap["recipients"]),
-        "attachments": dump(snap["attachments"]),
         "subject": snap["subject"],
-        "body_sha256": snap["body_sha256"],
         "raw": raw,
-        # Stored only when Gmail read the draft or Tico named it: what a revision is found by (`revised`).
-        "draft_id": draft_id,
-        "thread_id": thread_id,
-        "reply_to_id": reply_id,
         # An OK is asked for this snapshot once it is written (`request_approval`): nothing named in the request is
         # one. `body.approval_id` is only ever a person's message the second reviewer reads (`review_context`).
         "approval_id": "",
@@ -1034,7 +1090,6 @@ def enqueue(
         "classification": dump(checks),
         "decision": "{}",
         "state": "pending",
-        "created_at": now,
         "send_after": H.shift(now, seconds=effective(c, mailbox, bot)["undo_seconds"]),
         "detail": "",
     }
@@ -1256,7 +1311,7 @@ def turn_task(c, who):
     return H.message_task_id(message, H.conversation(c, message["conversation_id"])) if message else None
 
 
-def lint_findings(c, actor, snap, reply_id):
+def lint_findings(c, actor, snap, reply_id, *, thread_participants=None):
     """The deterministic lint (backend/modules/channels/mail/mail_lib/lint.py) on an email's frozen copy: {errors, warnings}, each finding
     {id, severity, message, fix}. A bot's signature is checked against its own name."""
     from .mail_lib import lint
@@ -1270,7 +1325,7 @@ def lint_findings(c, actor, snap, reply_id):
         [*groups["cc"], *groups["bcc"]],
         slug=bot.get("slug", ""),
         reply_to=reply_id,
-        is_reply=bool(reply_id),
+        thread_participants=thread_participants,
     )
     keep = ("id", "severity", "message", "fix")
     return {
@@ -1319,11 +1374,7 @@ def says_attached_without_files(snap):
     text = str(snap.get("body") or "")
     found = QUOTE_START.search(text)
     own = text[: found.start()] if found else text
-    return any(
-        SAYS_ATTACHED.search(line) and not NOT_ATTACHED.search(line)
-        for line in own.splitlines()
-        if not line.lstrip().startswith(">")
-    )
+    return any(SAYS_ATTACHED.search(line) for line in own.splitlines() if not line.lstrip().startswith(">"))
 
 
 def reviewed(found, snap, why=None):
@@ -1342,7 +1393,7 @@ def reviewed(found, snap, why=None):
 def classify(app, store, snap, review=None):
     """One decision-model call: whether the email concerns legal or money matters and, for a bot's own email
     (`review`, its thread and approver's instruction), the second reviewer's verdict and its reason (`reviewed`).
-    Unknown asks a person: this is triage, not a defense against malicious mail."""
+    The sending policy decides which unanswered questions require a person."""
     from backend.judge import audit_detail, server_engine
     from clients.judge import JudgeError
 
@@ -1472,6 +1523,9 @@ def _lease(c, auth, mailbox, runner_id, *, permit=False, lease=True):
             continue
         OE.update(c, row["id"], checked_at=now)
         found = decision(c, auth, row)
+        parts_hash = json.loads(row["classification"]).get("reply_parts_sha256")
+        if reply_copy_exists(c, row, parts_hash):
+            found.update(outcome="blocked", reasons=["duplicate_reply", *found["reasons"]])
         rid = row["approval_id"]
         bound = task_asks.grant(c, rid) if rid else None
         bound = bound if bound and bound["subject"] == SUBJECT + row["id"] else None

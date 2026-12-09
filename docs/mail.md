@@ -323,11 +323,10 @@ and a fix, and the ids are stable enough to quote on a task:
                   "fix": "Fill every hole before drafting. ..." } ] }
 ```
 
-The rules, in short: links on the team's own domains only; no placeholders, key-shaped strings, `s3://`, `emp-`,
-`bot-<slug>/` or Tico task numbers; a reply names its thread and goes to the people on it; a time offered is in the
-future; and confirmation language before the invite exists is an error (L067) - **never confirm a time before the
-invite exists.** How the message reads and which hours to offer are the team's own rules, checked by the second reviewer, not
-by this lint.
+Presigned S3 links, placeholders, credential-shaped strings, and internal references such as `s3://` URIs
+and bot repository paths produce errors. A subject starting with `Re:` without a thread, a reply to a new
+address, and text that looks like a Tico task number produce warnings. With `--check-calendar`, a time
+that overlaps a busy interval produces an error.
 
 Tico runs the same lint, and a second reviewer, on every send of a bot's own writing; `lint` here is the quick
 check before you queue it.
@@ -717,8 +716,11 @@ policy: company admins, an inbox's person/admin, or a bot's manager for that bot
 change these settings for them.
 
 The default always-ask rules cover a new correspondent, attachments, more than ten recipients, and legal or money
-matters. Inline and unnamed non-body MIME parts count as files. Decide reads all plain-text and sanitized HTML body representations; unavailable, incomplete or over-limit classification also asks a person, even when the legal/money prompt is off. Named primary bodies and alternative representations are classified. Non-primary inline text files also stay hashed, downloadable attachments and trigger attachment review; their text is classified too. Unsupported body alternatives or primary bodies, including named text/enriched, always need review without a new parser, even when attachment prompts are off. CSS-dependent, conditional or unsupported HTML needs review; its full frozen source is shown as inert text. This is triage, not a
-security boundary. Read/write grants, Never, sender identity, content-bound OKs and caps remain deterministic.
+matters. Inline and unnamed non-body MIME parts count as files. The classifier reads plain text and
+extracts text and links from ordinary HTML, including styled signatures. Unsupported or rendering-dependent
+content is shown as inert source. Unavailable, incomplete or over-limit classification asks for approval
+when the legal and money check is enabled. The second reviewer follows its own setting and asks for
+approval if enabled and it cannot give a verdict.
 Who can OK is configurable: bot managers (the default), inbox admins, or named people. An OK is bound to the content,
 subject, recipients and files. The ask shows an authorized frozen body preview and links to the exact attachment bytes
 before the OK is enabled, and the OK must be the person's own click. Changing content requires another send and OK.
@@ -726,8 +728,15 @@ before the OK is enabled, and the OK must be the person's own click. Changing co
 Allowed emails wait in SQLite for the company's undo window (two minutes by default). The server rechecks access,
 policy, who can OK, aggregate daily caps and pacing before dispatch. Retained daily limits count the union of verified Sent history and queue attempts, de-duplicating their provider message ids. Cancel works until dispatch; delivered
 mail cannot be recalled. Pending sends recover across server restarts. An uncertain provider result is
-**Unknown**, counted against caps and never automatically retried. An expired claim with no issued permit returns to Pending with a new fenced lease. Active, Sent and Unknown content and recipients deduplicate, including across MIME boundary and Message-ID changes. Retrying the same `operation_id` or HTTP idempotency key returns the same operation; a new intent may resend after a definite cancellation, block, failure or decline. Reply identity comes from MIME headers matched to the mailbox's Gmail history, so omitting caller metadata cannot bypass automatic-reply, bounce or repeated-reply guards. Delivery-status reports suppress previously attempted recipients; an inbox admin can
-inspect and remove a suppression through the API.
+**Unknown**, counted against caps and never automatically retried. An expired claim with no permit returns
+to Pending with a new lease. Retrying the same `operation_id` or HTTP idempotency key returns the original
+operation. A new intent can repeat an identical delivered reply after ten minutes, and distinct follow-ups
+can go through on the same thread. The duplicate check compares MIME content and recipients within a thread.
+Changing reply headers leaves that match intact. Pending and uncertain replies still prevent copies, and the
+queue checks again before dispatch.
+Tico identifies replies from MIME headers and Gmail history. Replies to automated or bulk messages need
+approval. Replies to bounce senders are blocked, and delivery-status reports suppress previously attempted
+recipients. An inbox admin can inspect and remove a suppression through the API.
 
 ```bash
 tico email policy                                    # company policy

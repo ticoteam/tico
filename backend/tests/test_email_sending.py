@@ -431,11 +431,18 @@ def test_pacing_duplicate_hash_and_reply_loop_protection(inbox):
     assert len(dispatch(inbox)) == 1 and dispatch(inbox) == []  # paced: the second waits a minute
     with inbox.app.state.store.transaction() as c:
         incoming(c, facts={"auto-submitted": "auto-replied"}, mid="automatic")
-    blocked = queue(
+    held = queue(
         inbox,
         raw=mime(body="No loop", In_Reply_To="<automatic@vendor.example>"),
         reply_to_id="automatic",
         thread_id="thread",
+    )
+    assert held["state"] == "waiting_approval" and held["decision"]["reasons"] == ["reply_loop"]
+    with inbox.app.state.store.transaction() as c:
+        incoming(c, mid="bounce", sender="mailer-daemon@vendor.example")
+    blocked = queue(
+        inbox,
+        raw=mime(to=["mailer-daemon@vendor.example"], In_Reply_To="<bounce@vendor.example>"),
     )
     assert blocked["state"] == "blocked" and "reply_loop" in blocked["decision"]["reasons"]
 
