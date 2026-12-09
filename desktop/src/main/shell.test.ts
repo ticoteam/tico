@@ -67,6 +67,8 @@ const mocks = vi.hoisted(() => {
       if (clearStorageGate) await clearStorageGate();
       this.cleared.push(this.partition);
     });
+    clearCache = vi.fn(async () => undefined);
+    clearCodeCaches = vi.fn(async () => undefined);
   }
 
   class FakeWebContents extends EventEmitter {
@@ -238,6 +240,7 @@ vi.mock('electron', () => ({
     createFromBitmap: vi.fn(() => ({})),
   },
   nativeTheme: Object.assign(new mocks.EventEmitter(), { shouldUseDarkColors: false }),
+  net: { isOnline: () => true },
   powerMonitor: new mocks.EventEmitter(),
   screen: {
     getAllDisplays: () => [{ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }],
@@ -520,11 +523,13 @@ describe('Shell lifecycle: local pages, removal, quitting', () => {
     let file = C.emptyFile();
     for (let i = 1; i <= 7; i++) file = C.addCompany(file, `https://c${i}.example`, `c${i}`).file;
     const shell = started(makeShell(file)); // c7 active and six loaded
-    shell.switchTo('c6'); // the seventh: the one shown longest ago unloads
-    const unloaded = [1, 2, 3, 4, 5, 7].map((i) => wcOf(shell, `c${i}`)).find((wc) => wc.loadedUrls.at(-1) === 'about:blank');
-    expect(unloaded).toBeDefined();
+    const before = [1, 2, 3, 4, 5, 7].map((i) => ({ id: `c${i}`, wc: wcOf(shell, `c${i}`) }));
+    shell.switchTo('c6'); // the seventh: the one shown longest ago unloads and closes its renderer
+    const evicted = before.find((b) => b.wc.isDestroyed());
+    expect(evicted).toBeDefined();
+    expect(shell.contentsOf(evicted!.id)).toBeNull();
     const held = unloadEvent();
-    unloaded!.emit('will-prevent-unload', held);
+    evicted!.wc.emit('will-prevent-unload', held);
     expect(held.preventDefault).toHaveBeenCalled();
 
     const active = wcOf(shell, 'c6');
@@ -696,8 +701,10 @@ describe('Shell lifecycle: local pages, removal, quitting', () => {
     expect(shell.list(null).find((c) => c.id === 'c1')?.needs).toBe(5);
 
     changed.mockClear();
-    shell.switchTo('c6'); // loads 7th company, evicting c1
-    expect(wcOf(shell, 'c1').loadedUrls.at(-1)).toBe('about:blank');
+    const c1Wc = wcOf(shell, 'c1');
+    shell.switchTo('c6'); // loads 7th company, evicting and closing c1
+    expect(c1Wc.isDestroyed()).toBe(true);
+    expect(shell.contentsOf('c1')).toBeNull();
     expect(shell.list(null).find((c) => c.id === 'c1')?.needs).toBe(0);
     expect(changed).toHaveBeenCalled();
   });
@@ -772,7 +779,7 @@ describe('Shell start and memory: the company on screen first, at most MAX_LIVE 
     new Shell({ dataDir, version: '0.1.0', userAgent: 'TicoDesktop/3', file, portalSignIn: vi.fn(), changed });
   const wcOf = (shell: Shell, id: string) => shell.contentsOf(id) as unknown as FakeWc | null;
   const pages = () => mocks.views.filter((v) => v.webContents.session.partition !== 'tico-local');
-  const live = () => pages().filter((v) => v.webContents.loadedUrls.length && v.webContents.getURL() !== 'about:blank');
+  const live = () => pages().filter((v) => v.webContents.loadedUrls.length && !v.webContents.isDestroyed());
 
   it('loads the company on screen alone, then the others up to the cap, and makes no view for the rest', () => {
     const shell = makeShell(many(9, 'c5'));

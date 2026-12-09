@@ -7,7 +7,7 @@ import { keys } from '@/data/keys';
 import { invalidateOnScreen } from '@/data/onScreen';
 import { refetchQuiet } from '@/data/optimistic';
 import { queryClient } from '@/data/query-client';
-import { inIosApp } from '@/desktop';
+import { desktop, inIosApp } from '@/desktop';
 import { sawBuild } from '@/lib/build';
 import { tabId } from '@/lib/tab';
 import { dropFrame, push, setSink } from './frame';
@@ -406,7 +406,10 @@ function onVisibility(): void {
   }
   const away = hiddenAt ? Date.now() - hiddenAt : 0;
   hiddenAt = 0;
-  if (status !== 'live' || !es || !liveConfirmed || away > AWAY_MS || (away > 0 && inIosApp())) wakeIfStale();
+  // Electron keeps TCP sockets alive across hidden windows/tabs and explicitly sends `tico:wake-force` on OS sleep
+  // resume, so Desktop does not need to tear down a live confirmed stream after 30s hidden; iOS and browsers do.
+  const awayReconnect = inIosApp() ? away > 0 : !desktop() && away > AWAY_MS;
+  if (status !== 'live' || !es || !liveConfirmed || awayReconnect) wakeIfStale();
 }
 const onPageShow = (e: PageTransitionEvent) => {
   if (e.persisted) {
@@ -436,10 +439,10 @@ const onReachable = () => {
   wake();
 };
 
-/** Coalesce rapid non-forced wakes (e.g., iOS visibilitychange + tico:wake) while a fresh handshake is already in flight. */
+/** Coalesce rapid non-forced wakes (e.g., iOS visibilitychange + tico:wake) while a fresh stream is already open. */
 function wakeIfStale(): void {
-  if (es && !liveConfirmed && Date.now() - openedAt < WAKE_COALESCE_MS) {
-    if (document.visibilityState !== 'hidden' && connectTimer === undefined) {
+  if (es && Date.now() - openedAt < WAKE_COALESCE_MS) {
+    if (!liveConfirmed && document.visibilityState !== 'hidden' && connectTimer === undefined) {
       const source = es;
       clearTimeout(connectTimer);
       connectTimer = setTimeout(function onConnectTimeout() {

@@ -91,11 +91,24 @@ final class AppModel {
     func launch() {
         guard !launched else { return }
         launched = true
-        store.syncLaunchers()
-        calls.sweepOrphanActivities()
-        if let active = store.activeId { show(active, url: nil) }
+        // Create and start loading the active WKWebView first so cold launch reaches first paint without waiting
+        // on App Group/WidgetKit sync, Live Activity cleanup, or temp-download sweeps.
+        if let active = store.activeId { show(active, url: nil, syncLaunchersNow: false) }
         router.markReady()
         askServers(force: true)
+        Task { @MainActor in
+            await Task.yield()
+            store.syncLaunchers()
+            calls.sweepOrphanActivities()
+            CompanySession.sweepTemporaryDownloads()
+        }
+    }
+
+    /// Entering background: pause call-level timers and release inactive warm WebViews to stay well below Jetsam limits.
+    func background() {
+        guard launched else { return }
+        calls.appBackgrounded()
+        pool.memoryWarning()
     }
 
     /// Back in the foreground: ask each server again (at most once a minute); a page whose server now offers more (or
@@ -109,6 +122,7 @@ final class AppModel {
                 active.wake()
             }
         }
+        calls.appVisibilityChanged()
         askServers(force: false)
     }
 
@@ -158,16 +172,17 @@ final class AppModel {
 
     // MARK: Companies
 
-    func show(_ id: String, url: String?) {
+    func show(_ id: String, url: String?, syncLaunchersNow: Bool = true) {
         guard let company = store.company(id) else {
             sheet = .switcher
             return
         }
         let wasLoaded = pool.session(id)?.isLoaded == true
-        store.activate(id)
+        store.activate(id, syncLaunchersNow: syncLaunchersNow)
         pool.show(company, url: url, store: store.dataStore(for: company), capabilities: probe.caps(id), callCompany: calls.ownerCompanyId)
         if wasLoaded { pool.session(id)?.wake() }
         chromeColor = ThemeColors.color(for: id)
+        calls.appVisibilityChanged()
         pushCompanies()
         signIn.companyShown(id)
     }
@@ -214,6 +229,7 @@ final class AppModel {
         await calls.endIfOwned(by: id)
         pool.tearDown(id)
         probe.forget(id)
+        ThemeColors.forget(id)
         // Let SwiftUI drop the old view hierarchy reference before WebKit removes the website data store.
         await Task.yield()
         try? await Task.sleep(for: .milliseconds(50))
@@ -288,10 +304,10 @@ final class AppModel {
             requestRemove(try BridgeArgs.companyId(dict?["id"]))
         case "companies.reportSelf":
             let info = try BridgeArgs.selfInfo(args)
-            store.reportSelf(me, info: info)
+            let changed = store.reportSelf(me, info: info)
             signIn.reportSelf(companyId: me, signedOut: info.signedOut)
             session.recheckKeyboardBar()
-            pushCompanies()
+            if changed { pushCompanies() }
         case "setBadge":
             // Counts on the icon wait for push notifications; the count is checked and dropped.
             _ = try BridgeArgs.count(args)

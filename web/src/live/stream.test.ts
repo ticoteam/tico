@@ -676,5 +676,34 @@ describe('formal verification regressions', () => {
     FakeEventSource.last.feed(opening(910, 900));
     await vi.advanceTimersByTimeAsync(0);
     expect(liveStatus()).toBe('live');
+
+    // Even after liveConfirmed flips true quickly (< 1.5s on fast Wi-Fi), an immediate duplicate tico:wake still coalesces.
+    (window as { tico?: unknown }).tico = { platform: 'ios' };
+    try {
+      window.dispatchEvent(new Event('tico:wake'));
+      expect(FakeEventSource.all).toHaveLength(3);
+    } finally {
+      delete (window as { tico?: unknown }).tico;
+    }
+  });
+
+  it('in Desktop, keeps a healthy live stream open after being hidden >30s without redundant reconnects', () => {
+    (window as { tico?: unknown }).tico = { platform: 'mac' };
+    try {
+      const setHidden = (state: 'visible' | 'hidden') => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, value: state });
+        document.dispatchEvent(new Event('visibilitychange'));
+      };
+      startLive();
+      const first = FakeEventSource.last;
+      first.feed(opening(900));
+      setHidden('hidden');
+      vi.advanceTimersByTime(120_000);
+      setHidden('visible');
+      expect(FakeEventSource.all).toEqual([first]);
+      expect(first.readyState).not.toBe(2);
+    } finally {
+      delete (window as { tico?: unknown }).tico;
+    }
   });
 });

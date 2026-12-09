@@ -15,10 +15,12 @@ export function watchKeyboard(onChange: (keys: Keys) => void): () => void {
   const apply = () => {
     cancelAnimationFrame(raf);
     raf = requestAnimationFrame(() => {
-      const top = Math.max(0, Math.round(vv.offsetTop));
       // times scale so a pinch zoom does not read as a keyboard
       const kb = Math.max(0, Math.round(window.innerHeight - vv.height * vv.scale));
-      const keys = { kb, top, up: kb > UP };
+      const up = kb > UP;
+      // Ignore visualViewport pan jitter (rubber-band scroll) when the keyboard is down.
+      const top = up ? Math.max(0, Math.round(vv.offsetTop)) : 0;
+      const keys = { kb, top, up };
       const key = `${kb}:${top}`;
       if (key !== last) {
         last = key;

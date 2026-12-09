@@ -21,6 +21,7 @@ struct TicoApp: App {
         .onChange(of: phase) { _, now in
             if now == .background {
                 wasBackground = true
+                app.background()
             } else if now == .active {
                 if wasBackground {
                     wasBackground = false

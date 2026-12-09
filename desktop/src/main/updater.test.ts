@@ -109,7 +109,7 @@ function started(
   quitting = vi.fn(),
   deps: UpdaterDeps = { installedVersion: '0.1.0', companies: () => [], platform: 'linux' },
 ) {
-  const updater = new Updater(true, () => callLive, vi.fn(), quitting, { platform: 'linux', ...deps });
+  const updater = new Updater(true, () => callLive, vi.fn(), quitting, { platform: 'linux', initialDelayMs: 0, ...deps });
   updater.start(); // its first check is now in flight
   return updater;
 }
@@ -770,5 +770,25 @@ describe('the updater', () => {
     await flush();
     expect(updater.state).toEqual({ state: 'error' });
     expect(updater.lastError).toContain('read-only volume');
+  });
+
+  it('defers the initial startup check and cancels the timer on an early manual check', async () => {
+    vi.useFakeTimers();
+    try {
+      const updater = new Updater(true, () => false, vi.fn(), vi.fn(), {
+        installedVersion: '0.1.0',
+        companies: () => [],
+        platform: 'linux',
+      });
+      updater.start();
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(mocks.autoUpdater.checkForUpdates).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(mocks.autoUpdater.checkForUpdates).toHaveBeenCalledTimes(1);
+      mocks.finishCheck();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
