@@ -14,6 +14,7 @@ import { log } from './log';
 import { feedMissing, stateAfterError } from './updateErrors';
 
 const EVERY = 6 * 60 * 60 * 1000;
+const INITIAL_CHECK_DELAY_MS = 15_000;
 const PROBE_TIMEOUT_MS = 8000;
 
 export const GITHUB_RELEASES_ROOT = 'https://github.com/ticoteam/tico/releases';
@@ -39,6 +40,8 @@ export type UpdaterDeps = {
   fetchGithub?: GithubFetch;
   platform?: NodeJS.Platform;
   now?: () => number;
+  /** Delay before the startup update check so cold launch avoids initializing dormant company partitions. */
+  initialDelayMs?: number;
 };
 
 /** Parses strict canonical semver (`^\d+\.\d+\.\d+$`, optional leading `v`). Rejects prereleases and non-semver text. */
@@ -210,6 +213,7 @@ export class Updater {
   private readyVersion: string | null = null;
   /** macOS: zip downloaded by electron-updater, waiting for Squirrel.Mac's nativeUpdater to unzip & verify signature. */
   private awaitingSquirrelVersion: string | null = null;
+  private initialTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     readonly enabled: boolean,
@@ -305,7 +309,16 @@ export class Updater {
       if (next !== this.state) this.set(next);
       this.drainQueuedRecheck();
     });
-    void this.check();
+    const delay = this.deps.initialDelayMs ?? INITIAL_CHECK_DELAY_MS;
+    if (delay <= 0) {
+      void this.check();
+    } else {
+      this.initialTimer = setTimeout(() => {
+        this.initialTimer = null;
+        void this.check();
+      }, delay);
+      this.initialTimer.unref?.();
+    }
     setInterval(() => void this.check(), EVERY).unref();
   }
 
@@ -386,6 +399,10 @@ export class Updater {
   }
 
   async check(): Promise<void> {
+    if (this.initialTimer) {
+      clearTimeout(this.initialTimer);
+      this.initialTimer = null;
+    }
     if (!this.enabled || this.checking || this.state.state === 'downloading') return;
     this.checking = true;
     this.errorDetail = null;

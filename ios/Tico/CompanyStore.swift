@@ -14,7 +14,9 @@ final class CompanyStore {
 
     private(set) var model: CompanyStoreModel
     @ObservationIgnored private let fileURL: URL
+    @ObservationIgnored private let ioQueue = DispatchQueue(label: "team.tico.ios.store", qos: .utility)
     @ObservationIgnored private var lastSnapshot: [SnapshotEntry]?
+    @ObservationIgnored private var lastShortcutKey: [String]?
 
     init(directory: URL = URL.applicationSupportDirectory.appendingPathComponent("Tico", isDirectory: true)) {
         fileURL = directory.appendingPathComponent("companies.json")
@@ -41,13 +43,17 @@ final class CompanyStore {
         return result.company
     }
 
-    func activate(_ id: String) {
-        apply(model.activating(id).markingShown(id, at: Date().timeIntervalSince1970))
+    func activate(_ id: String, syncLaunchersNow: Bool = true) {
+        let next = model.activating(id).markingShown(id, at: Date().timeIntervalSince1970)
+        apply(next, syncLaunchersNow: syncLaunchersNow)
     }
 
-    func reportSelf(_ id: String, info: SelfInfo) {
+    @discardableResult
+    func reportSelf(_ id: String, info: SelfInfo) -> Bool {
         let next = model.reportingSelf(id, name: info.name, email: info.email, signedOut: info.signedOut)
-        if next != model { apply(next) }
+        guard next != model else { return false }
+        apply(next)
+        return true
     }
 
     func setSignedOut(_ id: String, _ signedOut: Bool) {
@@ -72,36 +78,55 @@ final class CompanyStore {
         try? await WKWebsiteDataStore.remove(forIdentifier: company.storeUUID)
     }
 
-    private func apply(_ next: CompanyStoreModel) {
+    private func apply(_ next: CompanyStoreModel, syncLaunchersNow: Bool = true) {
         model = next
         save()
-        syncLaunchers()
+        if syncLaunchersNow { syncLaunchers() }
     }
 
     private func save() {
-        try? model.encoded().write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        let data = model.encoded()
+        let url = fileURL
+        ioQueue.async {
+            try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
     }
 
     /// The widgets' snapshot (names only), their timelines, and the Quick Actions: three recent companies and Add.
     func syncLaunchers() {
-        // The widgets redraw only when what they show changed, not on every switch: WidgetKit budgets reloads.
+        // Compare against on-disk bytes off-main so cold launch never burns WidgetKit's daily reload budget or blocks
+        // the main thread when the company list is unchanged.
         let entries = AppGroupSnapshot.entries(from: model)
-        if entries != lastSnapshot, (try? AppGroupSnapshot.write(entries, to: SharedContainer.directory)) != nil {
+        if entries != lastSnapshot {
             lastSnapshot = entries
-            WidgetCenter.shared.reloadAllTimelines()
-            TicoShortcuts.updateAppShortcutParameters()
+            let encoded = AppGroupSnapshot.encode(entries)
+            let dir = SharedContainer.directory
+            ioQueue.async {
+                let target = dir.appendingPathComponent(AppGroupSnapshot.fileName)
+                if let existing = try? Data(contentsOf: target), existing == encoded { return }
+                guard (try? AppGroupSnapshot.write(entries, to: dir)) != nil else { return }
+                Task { @MainActor in
+                    WidgetCenter.shared.reloadAllTimelines()
+                    TicoShortcuts.updateAppShortcutParameters()
+                }
+            }
         }
-        var items = model.recent(limit: 3).map { company in
-            UIApplicationShortcutItem(
-                type: Self.quickActionOpen,
-                localizedTitle: Companies.displayName(company.name),
-                localizedSubtitle: company.signedOut ? "Sign in" : nil,
-                icon: UIApplicationShortcutIcon(systemImageName: "building.2"),
-                userInfo: ["company": company.id as NSString]
-            )
+        let recent = model.recent(limit: 3)
+        let shortcutKey = recent.map { "\($0.id)|\($0.name)|\($0.signedOut)" }
+        if shortcutKey != lastShortcutKey {
+            lastShortcutKey = shortcutKey
+            var items = recent.map { company in
+                UIApplicationShortcutItem(
+                    type: Self.quickActionOpen,
+                    localizedTitle: Companies.displayName(company.name),
+                    localizedSubtitle: company.signedOut ? "Sign in" : nil,
+                    icon: UIApplicationShortcutIcon(systemImageName: "building.2"),
+                    userInfo: ["company": company.id as NSString]
+                )
+            }
+            items.append(UIApplicationShortcutItem(type: Self.quickActionAdd, localizedTitle: "Add company", localizedSubtitle: nil,
+                                                   icon: UIApplicationShortcutIcon(type: .add), userInfo: nil))
+            UIApplication.shared.shortcutItems = items
         }
-        items.append(UIApplicationShortcutItem(type: Self.quickActionAdd, localizedTitle: "Add company", localizedSubtitle: nil,
-                                               icon: UIApplicationShortcutIcon(type: .add), userInfo: nil))
-        UIApplication.shared.shortcutItems = items
     }
 }

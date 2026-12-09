@@ -325,6 +325,7 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
     let raisedFor: Element | null = null;
     let blur = 0;
     let frame = 0;
+    let lastLayout = '';
     const update = () => {
       const active = document.activeElement;
       const focused = active instanceof HTMLElement && el.contains(active) && typedIn(active);
@@ -338,15 +339,20 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
       const inside = focused && !closed;
       const ly = inside ? active.closest<HTMLElement>('.ly[data-slot], .ph-dock') : null;
       const where = inside ? (ly?.dataset.slot ?? 'page') : null;
-      const lift = where && keys.up;
+      const lift = !!(where && keys.up);
+      const nextKb = lift ? keys.kb : 0;
+      const nextTop = lift ? keys.top : 0;
+      const layoutKey = `${where ?? ''}|${nextKb}|${nextTop}`;
+      if (layoutKey === lastLayout) return;
+      lastLayout = layoutKey;
       const holder = where === 'page' ? el.querySelector(':scope > .pg') : ly;
       const stuck = stuckToBottom(holder);
       if (where) el.dataset.typing = where;
       else delete el.dataset.typing;
-      el.style.setProperty('--kb', `${lift ? keys.kb : 0}px`);
-      el.style.setProperty('--vv-top', `${lift ? keys.top : 0}px`);
+      el.style.setProperty('--kb', `${nextKb}px`);
+      el.style.setProperty('--vv-top', `${nextTop}px`);
       cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => stuck.forEach((s) => (s.scrollTop = s.scrollHeight)));
+      if (stuck.length > 0) frame = requestAnimationFrame(() => stuck.forEach((s) => (s.scrollTop = s.scrollHeight)));
     };
     const stop = watchKeyboard((k) => {
       keys = k;

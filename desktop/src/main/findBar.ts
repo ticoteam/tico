@@ -14,6 +14,8 @@ export const FIND_BAR_HEIGHT = 44;
 export const FIND_BAR_TOP = 44;
 export const FIND_BAR_MARGIN_X = 16;
 export const FIND_BAR_MIN_X = 12;
+/** Dispose the hidden Find Bar renderer after this long closed so it does not hold ~30 MB RAM permanently. */
+const IDLE_DISPOSE_MS = 60_000;
 
 export type FindResult = {
   active: number;
@@ -40,6 +42,7 @@ export function findBarBounds(content: { width: number; height: number }): Recta
 
 export class FindBar {
   private view: WebContentsView | null = null;
+  private idleTimer: NodeJS.Timeout | null = null;
   private ready = false;
   private openState = false;
   private target: WebContents | null = null;
@@ -71,6 +74,7 @@ export class FindBar {
 
   /** Opens or focuses the Find Bar against the currently visible page in the main window. */
   open(): void {
+    this.clearIdleTimer();
     if (this.hooks.win.isDestroyed()) return;
     const target = this.hooks.targetContents();
     if (!target || target.isDestroyed()) return;
@@ -151,10 +155,31 @@ export class FindBar {
     this.detachTarget(stopAction);
     if (this.view && !this.view.webContents.isDestroyed()) {
       this.view.setVisible(false);
+      this.scheduleIdleDispose();
     }
     if (restoreFocus && target && !target.isDestroyed()) {
       target.focus();
     }
+  }
+
+  private clearIdleTimer(): void {
+    if (!this.idleTimer) return;
+    clearTimeout(this.idleTimer);
+    this.idleTimer = null;
+  }
+
+  private scheduleIdleDispose(): void {
+    this.clearIdleTimer();
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      if (this.openState || !this.view) return;
+      const view = this.view;
+      this.view = null;
+      this.ready = false;
+      if (!this.hooks.win.isDestroyed()) this.hooks.win.contentView.removeChildView(view);
+      if (!view.webContents.isDestroyed()) view.webContents.close();
+    }, IDLE_DISPOSE_MS);
+    this.idleTimer.unref?.();
   }
 
   /** Repositions the Find Bar when the main window resizes. */
@@ -277,6 +302,7 @@ export class FindBar {
   private readonly onFoundInPage = (_event: Event, result: Result): void => {
     if (!this.openState || this.activeRequestId === null) return;
     if (result.requestId !== this.activeRequestId) return;
+    if (!result.finalUpdate && result.matches === 0) return;
     this.sendResult({
       active: result.activeMatchOrdinal,
       total: result.matches,

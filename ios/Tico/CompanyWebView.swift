@@ -130,8 +130,23 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
         bridge = nil
         bridgeReady = false
         needsReloadOnForeground = false
+        if !downloads.isEmpty {
+            let folders = Array(downloads.values)
+            downloads.removeAll()
+            Task.detached(priority: .utility) {
+                for folder in folders { Self.remove(folder) }
+            }
+        }
         docGen += 1
         AppModel.shared.calls.pageDetached(companyId)
+    }
+
+    /// Removes orphaned temporary download folders left behind by an earlier crash or app termination.
+    static func sweepTemporaryDownloads() {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("downloads", isDirectory: true)
+        Task.detached(priority: .utility) {
+            try? FileManager.default.removeItem(at: root)
+        }
     }
 
     /// Stops the bridge now: the page's messages are refused (its handler is gone), no event reaches it, and a document
@@ -540,7 +555,15 @@ enum ThemeColors {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         guard color.getRed(&r, green: &g, blue: &b, alpha: &a) else { return }
         let value = (Int(r * 255) << 16) | (Int(g * 255) << 8) | Int(b * 255)
-        UserDefaults.standard.set(String(value, radix: 16), forKey: "tico.theme.\(companyId)")
+        let hex = String(value, radix: 16)
+        let key = "tico.theme.\(companyId)"
+        if UserDefaults.standard.string(forKey: key) != hex {
+            UserDefaults.standard.set(hex, forKey: key)
+        }
+    }
+
+    static func forget(_ companyId: String) {
+        UserDefaults.standard.removeObject(forKey: "tico.theme.\(companyId)")
     }
 }
 
@@ -592,6 +615,8 @@ final class KeyboardControls: NSObject, UIGestureRecognizerDelegate {
     private static var swizzledClasses: Set<ObjectIdentifier> = []
 
     private weak var webView: WKWebView?
+    private weak var cachedContentView: UIView?
+    private var trackingDrag = false
     private var closedThisDrag = false
     private var keyboardTopY: Double?
     private var offApp = false
@@ -687,17 +712,27 @@ final class KeyboardControls: NSObject, UIGestureRecognizerDelegate {
         switch drag.state {
         case .began:
             closedThisDrag = false
+            trackingDrag = contentView()?.isFirstResponder == true
         case .changed:
-            guard !closedThisDrag, let webView, Self.contentView(of: webView)?.isFirstResponder == true else { return }
+            guard trackingDrag, !closedThisDrag, let webView else { return }
             let moved = drag.translation(in: webView)
             let loc = drag.location(in: webView)
             guard KeyboardBar.closes(dx: Double(moved.x), dy: Double(moved.y)),
                   KeyboardBar.reachesKeyboard(locationY: Double(loc.y), keyboardTopY: keyboardTopY) else { return }
             closedThisDrag = true
+            trackingDrag = false
             webView.evaluateJavaScript(KeyboardBar.closeScript, completionHandler: nil)
         default:
-            break
+            trackingDrag = false
         }
+    }
+
+    private func contentView() -> UIView? {
+        if let cached = cachedContentView, cached.superview != nil { return cached }
+        guard let webView else { return nil }
+        let found = Self.contentView(of: webView)
+        cachedContentView = found
+        return found
     }
 
     /// The page keeps scrolling under the drag.
