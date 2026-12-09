@@ -88,6 +88,12 @@ this.
   and the new machine has no copy. If no cloud machine exists yet, the refusal comes before one is made, so nothing is billed.
   The message says what to do: create the bot's repository on GitHub, and the computer then publishes its history.
   The bot editor puts the machine back and shows the message in a toast.
+- Move active bots before removing their computer. For urgent revocation of a lost or compromised computer,
+  the revoke API accepts an explicit `confirm_assigned: true`. If a revoked computer's last report said the
+  bot's repository was unpublished, assigning the bot elsewhere verifies that GitHub has a non-empty copy
+  or uses a copy already on the destination. A task checkout on a still-registered computer is saved there
+  before the new computer restores it. If the save fails, correct the error in the task's worktree and the
+  old computer retries the handoff automatically.
 - A move waits, with no error, while a run is still going on the bot's old computer. The change is saved, and the bot moves
   once that run ends.
 - Bots on one machine share its disk and `sudo`: they are one trust group, like bots sharing a computer today. Put a

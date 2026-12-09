@@ -459,8 +459,13 @@ def report_harness_action(request: Request, deps: Injected, aid: str, body: M.Ha
     )
 
 
+class ComputerRevoke(M.Empty):
+    # A lost or compromised computer must still be removable immediately.
+    confirm_assigned: bool = False
+
+
 @router.post("/api/v2/computers/{rid}/revoke")
-def revoke(request: Request, deps: Injected, rid: str, body: M.Empty):
+def revoke(request: Request, deps: Injected, rid: str, body: ComputerRevoke):
     store = deps.store
     auth = deps.auth
     mutate = deps.mutate
@@ -479,6 +484,21 @@ def revoke(request: Request, deps: Injected, rid: str, body: M.Empty):
             auth.bot_admin(who) or who.role == "human" and who.actor == "human:" + runner["owner_id"]
         ):
             raise Problem("forbidden", "You cannot revoke this runner", 403)
+        if not runner["revoked_at"] and not body.confirm_assigned:
+            assigned = c.execute(
+                "SELECT b.slug FROM assignments a JOIN bots b ON b.id=a.bot "
+                "WHERE a.runner_id=? AND b.state='active' ORDER BY b.slug LIMIT 6",
+                (rid,),
+            ).fetchall()
+            if assigned:
+                names = ", ".join(row["slug"] for row in assigned[:5])
+                if len(assigned) > 5:
+                    names += ", and others"
+                raise Problem(
+                    "computer_has_active_bots",
+                    f"{runner['label']} still runs {names}. Move them to another computer before removing it.",
+                    409,
+                )
         return {"revoked": computers.revoke(c, who.actor, rid, execution=execution if runner["guests"] else None)}
 
     result = mutate(request, body, work)

@@ -25,7 +25,7 @@ use crate::util::{log, text_of, truthy};
 
 pub const BRANCH: &str = "tico-session/";
 pub const CLOSED: &[&str] = &["done", "closed", "declined"];
-pub const SESSION_SWEEP_S: u64 = 600;
+const SESSION_SWEEP_S: u64 = 60;
 const RULES_CAP: usize = 16 * 1024;
 const MEMORY_FOLDERS: &[&str] = &["memory", "knowledge"];
 /// Problems no wait clears: the bot has no checkout, or one Git confirms has no upstream for a worktree to share. A
@@ -1077,6 +1077,30 @@ pub async fn discard_pass(path: &Path, turn: &Env) -> Result<Vec<String>, String
     }
 }
 
+/// Git's ordinary remove accepts ignored files. Keep them unless they are known build outputs.
+async fn only_ignored_build_files(path: &Path, env: &Env) -> bool {
+    let ignored = g(
+        path,
+        env,
+        &[
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+            "-z",
+        ],
+        60,
+    )
+    .await;
+    ignored.is_ok_and(|o| {
+        o.ok()
+            && o.stdout
+                .split('\0')
+                .all(|n| n.is_empty() || crate::worktrees::build_file(n))
+    })
+}
+
 /// Take a closed task's worktree and branch away once nothing in it is unsaved. True when gone.
 pub async fn remove(main: &Path, path: &Path, task: &str, turn: &Env) -> bool {
     if crate::repo_safety::outside_installation(main).is_err()
@@ -1092,11 +1116,10 @@ pub async fn remove(main: &Path, path: &Path, task: &str, turn: &Env) -> bool {
         if creation(path, &env).await? != Creation::Done {
             return Ok(false);
         }
-        if !g(path, &env, &["status", "--porcelain"], 15)
-            .await?
-            .stdout
-            .trim()
-            .is_empty()
+        let status = g(path, &env, &["status", "--porcelain"], 15).await?;
+        if !status.ok()
+            || !status.stdout.trim().is_empty()
+            || !only_ignored_build_files(path, &env).await
         {
             return Ok(false);
         }
@@ -1122,13 +1145,29 @@ pub async fn remove(main: &Path, path: &Path, task: &str, turn: &Env) -> bool {
         {
             return Ok(false);
         }
-        g(
-            main,
-            &env,
-            &["branch", "-D", &format!("{BRANCH}{task}")],
-            15,
-        )
-        .await?;
+        // The branch can point elsewhere when the worktree is detached. Delete it only if its
+        // own tip is saved on a remote.
+        let branch = format!("refs/heads/{BRANCH}{task}");
+        let tip = g(main, &env, &["rev-parse", "--verify", &branch], 15).await?;
+        if tip.ok() {
+            let sha = tip.stdout.trim();
+            let ahead = g(
+                main,
+                &env,
+                &["rev-list", "--count", sha, "--not", "--remotes"],
+                15,
+            )
+            .await?;
+            if ahead.ok() && ahead.stdout.trim() == "0" {
+                g(
+                    main,
+                    &env,
+                    &["branch", "-D", &format!("{BRANCH}{task}")],
+                    15,
+                )
+                .await?;
+            }
+        }
         Ok(true)
     }
     .await;
@@ -1179,28 +1218,6 @@ pub async fn remove_idle(main: &Path, path: &Path, task: &str, turn: &Env) -> bo
         return false;
     }
     let env = crate::safegit::environment(turn);
-    let ignored = g(
-        path,
-        &env,
-        &[
-            "ls-files",
-            "--others",
-            "--ignored",
-            "--exclude-standard",
-            "--directory",
-            "-z",
-        ],
-        60,
-    )
-    .await;
-    if !ignored.is_ok_and(|o| {
-        o.ok()
-            && o.stdout
-                .split('\0')
-                .all(|n| n.is_empty() || crate::worktrees::build_file(n))
-    }) {
-        return false;
-    }
     // `remove` checks HEAD, then deletes the task's branch: a branch moved off HEAD (a detached worktree) may hold
     // commits no remote has, and those would lose their only name. A missing branch keeps the worktree too.
     let branch = format!("refs/heads/{BRANCH}{task}");
@@ -1655,7 +1672,6 @@ pub struct Lanes {
     vault: Mutex<HashMap<String, Vec<String>>>,
     pub repositories: Arc<Repositories>,
     push_warned: Mutex<HashMap<String, Instant>>,
-    swept_after: Mutex<Option<Instant>>,
     /// bot -> turns from a person waiting for its main checkout.
     person_waits: Arc<Mutex<HashMap<String, usize>>>,
 }
@@ -1684,7 +1700,6 @@ impl Lanes {
             vault: Mutex::new(HashMap::new()),
             repositories,
             push_warned: Mutex::new(HashMap::new()),
-            swept_after: Mutex::new(None),
             person_waits: Default::default(),
         }
     }
@@ -2692,11 +2707,18 @@ impl Runner {
             return (configs, vec![]);
         }
         let root = self.config.projects_dir().join("sessions");
+        if !root.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            return (configs, vec![]);
+        }
         let mut found: Vec<((String, String), PathBuf)> = vec![];
         let mut bots: Vec<&String> = configs.keys().collect();
         bots.sort();
         for bot in bots {
-            let mut entries: Vec<PathBuf> = std::fs::read_dir(root.join(format!("bot-{bot}")))
+            let folder = root.join(format!("bot-{bot}"));
+            if !folder.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+                continue;
+            }
+            let mut entries: Vec<PathBuf> = std::fs::read_dir(folder)
                 .into_iter()
                 .flatten()
                 .flatten()
@@ -2713,6 +2735,10 @@ impl Runner {
                     && !path
                         .symlink_metadata()
                         .is_ok_and(|m| m.file_type().is_symlink())
+                    && path
+                        .join(".git")
+                        .symlink_metadata()
+                        .is_ok_and(|m| m.is_file())
                     && task_of(&format!("task:{name}")) == name
                 {
                     found.push(((bot.clone(), name), path));
@@ -2788,81 +2814,71 @@ impl Runner {
         gone
     }
 
-    /// Take away the session checkouts of finished tasks that no turn's end will (service.py sweep_sessions).
-    pub async fn sweep_sessions(&self, assignments: &[Value]) {
-        {
-            let mut after = self.lanes.swept_after.lock().unwrap();
-            if after.is_some_and(|a| Instant::now() < a) {
-                return;
-            }
-            *after = Some(Instant::now() + Duration::from_secs(SESSION_SWEEP_S));
+    pub async fn session_sweep_loop(self: Arc<Self>) {
+        let interval = Duration::from_secs(SESSION_SWEEP_S);
+        let mut wait = interval;
+        while !self.stopping() {
+            tokio::time::sleep(wait).await;
+            wait = self.sweep_sessions(&self.assignments_seen()).await;
         }
+    }
+
+    /// Take away the session checkouts of finished tasks that no turn's end will. A backlog can be
+    /// much larger than one status request, so every batch gets a turn before the next sweep.
+    async fn sweep_sessions(&self, assignments: &[Value]) -> Duration {
+        let interval = Duration::from_secs(SESSION_SWEEP_S);
         let (configs, found) = self.session_folders(assignments);
-        if found.is_empty() {
-            return;
-        }
-        let sessions: Vec<Value> = found
-            .iter()
-            .take(500)
-            .map(|((b, t), _)| json!({"bot": b, "task": t}))
-            .collect();
-        let reply = match self
-            .client
-            .post(
-                "runners/me/session-tasks",
-                &json!({"sessions": sessions}),
-                None,
-            )
-            .await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                if e.status == 404 || e.status == 405 {
-                    *self.lanes.swept_after.lock().unwrap() =
-                        Some(Instant::now() + Duration::from_secs(6 * SESSION_SWEEP_S));
-                // a server without the read
-                } else {
-                    log(&format!("Tico runner: could not read which tasks' worktrees are finished ({}); will retry", crate::runner::describe(&e)));
-                }
-                return;
-            }
-        };
-        let running: HashSet<(String, String)> = self
-            .lanes
-            .attempts
-            .lock()
-            .unwrap()
-            .values()
-            .map(|t| (t.bot.clone(), t.lane.clone()))
-            .collect();
-        for row in reply["sessions"].as_array().into_iter().flatten() {
-            let (bot, task) = (text_of(&row["bot"]), text_of(&row["task"]));
-            let Some((_, path)) = found.iter().find(|((b, t), _)| *b == bot && *t == task) else {
-                continue;
-            };
-            let lane = lane_of_folder(&task);
-            if !CLOSED.contains(&text_of(&row["status"]).as_str())
-                || running.contains(&(bot.clone(), lane.clone()))
+        let env = crate::env::process_environment();
+        for body in session_queries(&found) {
+            let reply = match self
+                .client
+                .post("runners/me/session-tasks", &body, None)
+                .await
             {
-                continue;
-            }
-            let Ok(_lane) = self.lanes.lane(&bot, &lane).try_lock_owned() else {
-                continue;
-            }; // a turn is in it
-            if crate::files_publish::pending_under(&self.state, path) {
-                continue; // a file still waiting to upload is read from the worktree, so the worktree waits for it
-            }
-            let main = local_path(&self.config, &bot, &configs[&bot]);
-            if crate::repo_safety::outside_installation(&main).is_err() {
-                continue;
-            }
-            let _git = self.lanes.git_lock(&main).lock_owned().await;
-            if remove(&main, path, &task, &crate::env::process_environment()).await {
-                log(&format!(
-                    "Tico runner: {bot}: task {task} is finished; removed its worktree"
-                ));
+                Ok(reply) => reply,
+                Err(e) if e.status == 404 || e.status == 405 => return 6 * interval,
+                Err(e) => {
+                    log(&format!("Tico runner: could not read which tasks' worktrees are finished ({}); will retry", crate::runner::describe(&e)));
+                    return interval;
+                }
+            };
+            for row in reply["sessions"].as_array().into_iter().flatten() {
+                if self.stopping() {
+                    return interval;
+                }
+                if !CLOSED.contains(&text_of(&row["status"]).as_str()) {
+                    continue;
+                }
+                let key = (text_of(&row["bot"]), text_of(&row["task"]));
+                let Ok(index) = found.binary_search_by(|(candidate, _)| candidate.cmp(&key)) else {
+                    continue;
+                };
+                let (bot, task) = key;
+                let path = &found[index].1;
+                let Ok(_lane) = self
+                    .lanes
+                    .lane(&bot, &lane_of_folder(&task))
+                    .try_lock_owned()
+                else {
+                    continue;
+                };
+                let main = local_path(&self.config, &bot, &configs[&bot]);
+                let Ok(_git) = self.lanes.git_lock(&main).try_lock_owned() else {
+                    continue;
+                };
+                if session_in_use(&self.lanes, &bot, &task)
+                    || crate::files_publish::pending_under(&self.state, path)
+                {
+                    continue;
+                }
+                if remove(&main, path, &task, &env).await {
+                    log(&format!(
+                        "Tico runner: {bot}: task {task} is finished; removed its worktree"
+                    ));
+                }
             }
         }
+        interval
     }
 }
 

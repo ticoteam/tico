@@ -1089,7 +1089,7 @@ def _stuck(c: Any, rows: Any, online_ids: Any, who: Any, full: Any, auth: Any = 
         return cast("list[Any]", [])
     from .read_cache import one
 
-    def worktree_wait(group: Any):
+    def worktree_wait(group: Any, destination: Any):
         names: list[Any] = []
         for rid in sorted(group.get("worktree_homes", ()))[:3]:
             if home := cast(Any, one)(c, "SELECT label,owner_id FROM runners WHERE id=?", (rid,)):
@@ -1101,10 +1101,14 @@ def _stuck(c: Any, rows: Any, online_ids: Any, who: Any, full: Any, auth: Any = 
                 f"Task worktrees are split{where}. "
                 "Their owners can keep the required worktrees on one computer, or retire a computer that is gone."
             )
-        return (
-            f"Task worktree on {', '.join(names) or 'another computer'}. Its owner can bring it online, or retire it if it is gone. "
-            "A bot administrator can assign the bot there."
+        home = ", ".join(names) or "another computer"
+        target = destination or "the bot's assigned computer"
+        step = (
+            "Check the task's worktree for a save error if the move stalls."
+            if any(rid in online_ids for rid in group.get("worktree_homes", ()))
+            else "Start the previous computer so it can save the checkout."
         )
+        return f"Waiting for the task worktree to move from {home} to {target}. {step}"
 
     def saved_homes(row: Any, reason: Any) -> Any:
         """[(runner id, label)] of the computers that saved the bot's queued turns' sessions, for continuation_home:
@@ -1266,7 +1270,7 @@ def _stuck(c: Any, rows: Any, online_ids: Any, who: Any, full: Any, auth: Any = 
             fix = HE._fix(*HE.BOT_SETTINGS)
         elif reason in ("worktree_home", "worktree_conflict"):
             group = next((g for g in row.get("queue_reasons") or () if g["reason"] == reason), {"reason": reason})
-            text = worktree_wait(group)
+            text = worktree_wait(group, label)
             homes = list(group.get("worktree_homes") or ())
             found = cast(Any, one)(c, "SELECT label FROM runners WHERE id=?", (homes[0],)) if len(homes) == 1 else None
             fix = home_fix([(homes[0], found["label"])]) if found else HE._fix(*HE.COMPUTERS)
@@ -1293,7 +1297,7 @@ def _stuck(c: Any, rows: Any, online_ids: Any, who: Any, full: Any, auth: Any = 
                 HE._plural(item["queued"], "job")
                 + ": "
                 + str(
-                    worktree_wait(item)
+                    worktree_wait(item, label)
                     if item.get("worktree_homes")
                     else words.get(item["reason"])
                     or HE.wait_reasons.say(

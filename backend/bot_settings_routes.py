@@ -561,9 +561,17 @@ def begin_transition(request: Request, bot: str, body: M.BotTransitionCreate, de
     with store.read() as c:  # the report-manager check below runs before the write, on the id
         bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
 
+    from .execution import verified_revoked_repository
+
+    verified = (
+        verified_revoked_repository(store, request.app.state.github_app, deps.auth, who, bot)
+        if body.kind == "machine"
+        else None
+    )
+
     def work(c):
         acting = delegated_identity(c, who, body.on_behalf_of) if body.on_behalf_of else who
-        result = settings_admin.begin(c, acting, bot, body)
+        result = settings_admin.begin(c, acting, bot, body, verified_repository=verified)
         if acting is not who:
             H.event(
                 c,

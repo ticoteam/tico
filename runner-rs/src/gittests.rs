@@ -5111,6 +5111,14 @@ async fn a_whole_checkout_left_locked_initializing_is_unlocked_and_removed_when_
     let env = turn_env(&tmp.0, &[]);
     let session = sessions::path_for(&projects, "ops", "t1");
     sessions::ensure(&main, &session, "t1", &env).await.unwrap();
+    // Git worktree remove permits ignored files. A finished task's draft still needs to be kept.
+    let exclude = main.join(".git/info/exclude");
+    std::fs::write(&exclude, "draft.txt\n").unwrap();
+    let draft = session.join("draft.txt");
+    std::fs::write(&draft, "unsaved draft").unwrap();
+    assert!(!sessions::remove(&main, &session, "t1", &env).await);
+    assert_eq!(std::fs::read_to_string(&draft).unwrap(), "unsaved draft");
+    std::fs::remove_file(draft).unwrap();
     // Git wrote the whole checkout and was stopped before it dropped its lock.
     let admin = PathBuf::from(sh(&session, &["rev-parse", "--absolute-git-dir"]));
     std::fs::write(admin.join("locked"), "initializing").unwrap();

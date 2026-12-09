@@ -313,7 +313,9 @@ def test_guest_returns_when_its_turn_settles(api, fleet, outcome, monkeypatch):
             c.execute("UPDATE assignments SET generation=3 WHERE bot='ops'")
             if outcome == "no_base":
                 c.execute("UPDATE runners SET revoked_at=? WHERE id=?", (H.now(), base["runner_id"]))
-        assert post(api, f"computers/{burst['runner_id']}/revoke", {})["revoked"] == (outcome == "revoke")
+        assert post(api, f"computers/{burst['runner_id']}/revoke", {"confirm_assigned": True})["revoked"] == (
+            outcome == "revoke"
+        )
     else:
         path = f"attempts/{attempt['id']}/complete"
         body = {"outcome": "completed" if outcome in ("expired", "late") else outcome, "last_seq": 0}
