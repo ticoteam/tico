@@ -115,6 +115,23 @@ def test_a_slow_request_names_its_costliest_statements_and_keeps_no_values(store
     assert [r.get("client") for r in filed] == ["token:muse", None]
 
 
+def test_a_slow_samples_parts_reach_the_database_view_and_file_queue(store):
+    rec = store.recorder
+    rec.request(
+        "GET /api/v2/threads/catch-up", "human", 200, 1500, 10, "human:ben", [9.0, 0.0, 3, {}, {"walk": 1200.4}]
+    )
+    rec.request("GET /api/v2/tasks", "human", 200, 1600, 10, "human:ben", [9.0, 0.0, 3, {}])
+    taken = rec.take(MINUTE)
+    with flight.tables(store, write=True) as c:
+        flight.write(c, taken)
+        slow = flight.view(c, minutes=10, sections={"slow"}, now=int(time.time()) + 60)["slow"]
+
+    for rows in (slow, rec.pop_slow()):
+        by_route = {row["route"]: row for row in rows}
+        assert by_route["GET /api/v2/threads/catch-up"]["parts"] == {"walk": 1200.4}
+        assert "parts" not in by_route["GET /api/v2/tasks"]
+
+
 def test_a_slow_request_names_how_a_person_reached_the_server():
     """A person's personal API token by its label, the Assistant, or the browser; nothing for bots and runners."""
     from backend.auth import Identity

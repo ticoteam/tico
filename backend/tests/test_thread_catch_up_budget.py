@@ -563,28 +563,6 @@ def test_a_catch_up_read_names_where_its_time_went(recorded, path, route, names)
     assert names | {"auth"} <= set(parts), parts
 
 
-def test_a_slow_samples_parts_reach_the_database_the_view_and_the_file(recorded, monkeypatch):
-    api, _ = recorded
-    rec = api.app.state.flight
-    rec.request(
-        "GET /api/v2/threads/catch-up", "human", 200, 1500, 10, "human:ben", [9.0, 0.0, 3, {}, {"walk": 1200.4}]
-    )
-    rec.request("GET /api/v2/tasks", "human", 200, 1600, 10, "human:ben", [9.0, 0.0, 3, {}])  # no parts named
-    minute = int(time.time()) // 60 * 60
-    rec.drain(minute)
-    taken = rec.take(minute)
-    store = api.app.state.store
-    with flight.tables(store, write=True) as c:
-        flight.write(c, taken)
-    with store.read() as c:
-        slow = flight.view(c, minutes=10, sections={"slow"}, now=int(time.time()) + 60)["slow"]
-    named = [r for r in slow if r["route"] == "GET /api/v2/threads/catch-up"]
-    assert named and named[0]["parts"] == {"walk": 1200.4}
-    assert all("parts" not in r for r in slow if r["route"] == "GET /api/v2/tasks")
-    filed = [r for r in rec.pop_slow() if r["route"] == "GET /api/v2/threads/catch-up"]
-    assert filed and filed[0]["parts"] == {"walk": 1200.4}
-
-
 def test_catch_up_checks_each_flagged_message_once_and_keeps_each_answer(api, monkeypatch):
     """A mention is found by the open-attention read and again by the mentions past the reader's mark: its thread and
     per-message check run once for both, and each read keeps that answer. A mention Ben may read stays a mention item
