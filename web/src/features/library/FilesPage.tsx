@@ -495,7 +495,7 @@ function FilesList({ search }: { search: FilesSearch }) {
                             </span>
                           ))}
                       </span>
-                      <Face actor={f.bot} name={f.bot_name} />
+                      {f.bot || f.bot_name ? <Face actor={f.bot} name={f.bot_name} /> : <span aria-hidden="true" />}
                       {f.updated_at ? <Ago at={f.updated_at} className="row-age" /> : <span />}
                       <span />
                     </Row>
@@ -602,7 +602,7 @@ function FileLine({ f, href, starred, starKey }: { f: FileRow; href: string; sta
             </span>
           ))}
         </span>
-        <Face actor={f.bot} name={f.bot_name} />
+        {f.bot || f.bot_name ? <Face actor={f.bot} name={f.bot_name} /> : <span aria-hidden="true" />}
         <Ago at={f.last_activity_at} className="row-age" />
         <span />
       </Row>
@@ -630,7 +630,7 @@ function DocItemLine({ d, archived, canStar }: { d: DocRow; archived: boolean; c
           )}
           <span className="tag">Doc</span>
         </span>
-        <Face actor={d.updated_by_id || null} name={d.updated_by_name} />
+        {d.updated_by_id || d.updated_by_name ? <Face actor={d.updated_by_id || null} name={d.updated_by_name} /> : <span aria-hidden="true" />}
         <Ago at={d.updated_at} className="row-age" />
         {/* an archived row is no link, so its menu goes in the row */}
         {archived ? (
@@ -668,7 +668,7 @@ function SourceItemLine({ s, selected }: { s: DocSource; selected: boolean }) {
         <span />
       )}
       <span className="row-fig">{s.doc_count.toLocaleString('en-US')} docs</span>
-      <Face actor={s.added_by || null} />
+      {s.added_by ? <Face actor={s.added_by} /> : <span className="row-no-av" aria-hidden="true" />}
       {s.last_checked_at ? <Ago at={s.last_checked_at} className="row-age" /> : <span className="row-age" />}
     </Row>
   );

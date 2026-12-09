@@ -125,6 +125,16 @@ describe('shortcuts', () => {
     press(document.body, 'j', { metaKey: true });
     expect(fired.map((f) => f.id)).toEqual(['shell.fold', 'shell.fold']);
     toast.remove();
+
+    // An incoming call card (.ring[role="alertdialog"]) is not a modal blocker
+    fired.length = 0;
+    const ring = document.body.appendChild(document.createElement('aside'));
+    ring.className = 'ring';
+    ring.setAttribute('role', 'alertdialog');
+    press(document.body, '[');
+    press(document.body, 'j', { metaKey: true });
+    expect(fired.map((f) => f.id)).toEqual(['shell.fold', 'shell.fold']);
+    ring.remove();
   });
 });
 

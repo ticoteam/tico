@@ -61,6 +61,7 @@ export function useDrag(options: DragOptions) {
         el.classList.remove('is-drag');
         mark(null);
         zones();
+        zones = () => {};
         const zone = location.current.dropTargets[0]?.element;
         if (zone) latest.current.drop(zone, el);
       },
@@ -68,6 +69,8 @@ export function useDrag(options: DragOptions) {
     return () => {
       off();
       zones();
+      zones = () => {};
+      el.classList.remove('is-drag');
       mark(null);
       el.removeEventListener('pointerdown', down);
     };

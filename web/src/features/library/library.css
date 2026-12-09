@@ -37,6 +37,7 @@
 :where(html:not([data-layout="cards"])) .lib .lrow{--rule-from:32px}
 :where(html:not([data-layout="cards"])) .lib .frow{grid-template-columns:24px minmax(0,1fr) auto var(--av-sm) 52px}
 :where(html:not([data-layout="cards"])) .lib .frow.has-star{grid-template-columns:24px minmax(0,1fr) auto var(--av-sm) 52px 28px}
+:where(html:not([data-layout="cards"])) .lib .srow{grid-template-columns:24px minmax(0,1fr) auto 92px var(--av-sm) 52px}
 .lib .star-row{position:relative}
 .lib .star-row>.star-btn{position:absolute;right:10px;top:50%;transform:translateY(-50%)}
 .lib .frow .row-title{color:inherit}
@@ -45,9 +46,9 @@
 .lib .star-btn.is-on{color:var(--ink)}
 /* the lead is 24 so a title starts at 8 + 24, on the section name's edge (parts.css .stage-head, 32) */
 .lib .srow{grid-template-columns:32px minmax(0,1fr) auto 92px var(--av-sm) 52px}
-.lib .hrow{grid-template-columns:32px minmax(0,1fr) auto 52px}
-.lib .fact-more{display:flex;align-items:center;gap:var(--s-1)}
-.lib .fact-more>.fact,.lib .fact-more>form{flex:1;min-width:0}
+:is(.lib,.pnl) .hrow{grid-template-columns:32px minmax(0,1fr) auto 52px}
+:is(.lib,.pnl) .fact-more{display:flex;align-items:center;gap:var(--s-1)}
+:is(.lib,.pnl) .fact-more>.fact,:is(.lib,.pnl) .fact-more>form{flex:1;min-width:0}
 .lib .srow .row-fig{color:var(--muted);font-size:var(--t-sm);padding-right:var(--s-4)}
 
 /* a tag: a quiet pill on a row; greys only */
@@ -313,7 +314,7 @@ html:not([data-layout="cards"]) .modal.sk-edit{width:var(--measure)}
   .lib .doc-owner>span:last-child,.lib .skill-cols{display:none}
   .lib .read-by{height:auto;min-height:28px;flex-wrap:wrap}
   .lib .srow{grid-template-columns:30px minmax(0,1fr) auto 40px}
-  .lib .srow>.av{display:none}
+  .lib .srow>.av,.lib .srow>.row-no-av,.lib .srow>.row-fig{display:none}
   /* a skill is one line on a phone (name, who has it, last run); a waiting change says whose under its name */
   .lib .skillrow{grid-template-columns:26px minmax(0,1fr) auto 44px;grid-template-areas:"lead name avs age" "lead ctx avs age"}
   .lib .skillrow>.lead{grid-area:lead}

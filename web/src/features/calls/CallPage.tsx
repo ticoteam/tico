@@ -144,12 +144,12 @@ export function CallPage({ room }: CallPageProps) {
 
 /** The small window opens to move a call there: it joins at once, as the main window does when the call comes back. */
 function useJoinInSmallWindow(small: boolean, room: string, c: Call | undefined, phase: Phase) {
-  const tried = useRef(false);
+  const tried = useRef<string | null>(null);
   // only the desktop app moves a call into the small window; its address in a browser tab waits for Join
   const go = small && hasCallWindow() && phase === 'idle' && c?.state === 'live' && c.provider !== 'google_meet';
   useEffect(() => {
-    if (!go || tried.current) return;
-    tried.current = true;
+    if (!go || tried.current === room) return;
+    tried.current = room;
     void press('calls.join', { id: room });
   }, [go, room]);
 }

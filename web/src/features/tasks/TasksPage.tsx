@@ -610,8 +610,8 @@ function Card({ t, p, me, waits, picked, onPick }: { t: TaskItem; p: Pipeline; m
       onClick={onPick}
       // opened from its board, its list is the board's pipeline
       data-list={p.id}
-      // the card's wrapper drags it, not the link (while picking nothing drags)
-      draggable={picked === undefined ? false : undefined}
+      // the card's wrapper drags it, not the link
+      draggable={false}
     >
       {inner}
     </Link>
@@ -653,7 +653,11 @@ function Columns({ p, rows, me, needs, folds, fold, more, moreStage, stageAfter,
       const task = card.getAttribute('data-task') ?? '';
       const to = zone.getAttribute('data-target')?.slice('stage:'.length) ?? '';
       const name = p.stages.find((s) => s.id === to)?.name;
-      void move.run({ task, to }).then((r) => r.ok && announce(`${r.did} to ${name}`));
+      void move.run({ task, to }).then((r) => {
+        if (!r.ok) return;
+        const held = (r.out as { held?: string } | undefined)?.held;
+        announce(held ? `Held: ${held}` : `${r.did} to ${name}`);
+      });
     },
   });
   const groups = byStage(p.stages, rows);
@@ -721,7 +725,7 @@ function Columns({ p, rows, me, needs, folds, fold, more, moreStage, stageAfter,
                   <Movable
                     task={t}
                     stages={p.stages}
-                    wrap={picking ? undefined : { 'data-task': t.id, ref: drag }}
+                    wrap={picking || cards ? undefined : { 'data-task': t.id, ref: drag }}
                     after={!picking && !cards && !isPending(t) && <CardQuick t={t} />}
                   >
                     <Card t={t} p={p} me={me} waits={waitsOnMe(t, needs)} picked={picking?.has(t.id)} onPick={picker(toggle, t.id)} />
