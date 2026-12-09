@@ -20,7 +20,7 @@ from . import rooms
 from .store import encode
 from . import live_routes, updates_routes
 from .api_contract import ASK_REFUSED
-from .api_answers.conversations import ChatResult, Message
+from .api_answers.conversations import ChatResult, Message, ThreadMessagePreview
 import asyncio
 import json
 from collections.abc import Callable
@@ -46,7 +46,7 @@ from . import (
     threads,
 )
 from .store import H, Problem, reject_probe
-from .api_contract import api_v2, ref
+from .api_contract import api_v2, error, ref
 from . import api_routing
 from .deps import Injected, of as deps_of
 from .media import THREAD_MESSAGE_UPLOAD, upload_contract
@@ -1332,7 +1332,20 @@ def post_message(request: Request, deps: Injected, thread_id: str, body: ThreadP
     return sent
 
 
-@router.post("/api/v2/threads/{thread_id}/messages/dry-run", include_in_schema=False)
+@router.post(
+    "/api/v2/threads/{thread_id}/messages/dry-run",
+    **api_v2(
+        "Threads",
+        "previewThreadMessage",
+        "Check whether a thread message can be posted without sending it",
+        ThreadMessagePreview,
+        responses={
+            "409": error("A company rule would hold the post (rule_held), or the post conflicts with current state"),
+            "422": error("Invalid request or rule, including dry_run_attachments when attachments are supplied"),
+        },
+        idempotency="Not needed: the preview does not save a message or receipt.",
+    ),
+)
 def preview_thread_message(request: Request, deps: Injected, thread_id: str, body: ThreadPost):
     if body.attachments:
         raise Problem("dry_run_attachments", "Check the post without attachments in a dry run", 422)

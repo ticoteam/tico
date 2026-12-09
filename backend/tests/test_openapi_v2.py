@@ -812,6 +812,9 @@ def test_the_thread_answers_match_the_live_ones(api):
     call("getThreadTimeline", "get", f"/api/v2/threads/{thread_id}/timeline", who="ben-test")
     call("listThreadMembers", "get", f"/api/v2/threads/{thread_id}/members")
     call("searchThreads", "get", "/api/v2/threads/search", who="ben-test", params={"q": "budget"})
+    call(
+        "previewThreadMessage", "post", f"/api/v2/threads/{thread_id}/messages/dry-run", json={"text": "Draft attached"}
+    )
     message = call(
         "postThreadMessage", "post", f"/api/v2/threads/{thread_id}/messages", json={"text": "Draft attached"}
     )
@@ -837,6 +840,7 @@ THREAD_CONTRACT = {
     ("put", "/api/v2/threads/{thread_id}/follow"),
     ("delete", "/api/v2/threads/{thread_id}/follow"),
     ("post", "/api/v2/threads/{thread_id}/messages"),
+    ("post", "/api/v2/threads/{thread_id}/messages/dry-run"),
     ("patch", "/api/v2/messages/{message_id}"),
     ("delete", "/api/v2/messages/{message_id}"),
 }
