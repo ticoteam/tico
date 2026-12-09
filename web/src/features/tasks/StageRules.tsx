@@ -1,28 +1,21 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { refusal, useAction } from "@/actions";
-import { useIdentities } from "@/data/directory";
 import {
   stageParts,
   StageRuleEditor,
   useConfirmRemove,
-  type StageEvent,
   type StageRule,
   type StageRuleConfirm,
 } from "@/features/routines/exports";
 import {
-  leaveWords,
-  lockedReq,
   rulesOnStage,
   stageRuleGroup,
   stageRulesQuery,
 } from "@/features/routines/routing";
-import { IconButton } from "@/kit/IconButton";
 import { toast } from "@/kit/Toast";
-import { ReadFault, SidePanel } from "@/pagekinds";
-import { mayChangeLine } from "./many";
-import { BlockHead, StageLine } from "./MonitorList";
-import { pipelineSettingsQuery, type Pipeline } from "./queries";
+import { StageLine } from "./MonitorList";
+import type { Pipeline } from "./queries";
 
 /** How far a rule reaches beyond this stage, in words: '' when it is this stage's alone. */
 export function reachWords(
@@ -64,17 +57,6 @@ export function editWords(
       : "";
 }
 
-/** A requirement in words; a decision model check says what it checks. */
-function leaveLine(q: Record<string, unknown>): string {
-  const rubric =
-    q.kind === "check" && !q.line
-      ? String(
-          (q.settings as Record<string, unknown> | undefined)?.rubric ?? "",
-        ).trim()
-      : "";
-  return rubric ? `${leaveWords(q)}: ${rubric}` : leaveWords(q);
-}
-
 /** Whether Edit stage's own lists already carry a rule: its timers on this stage (When stuck, edited there) and its
     Skip this stage when. */
 const inStageEditor = (r: StageRule) =>
@@ -82,9 +64,8 @@ const inStageEditor = (r: StageRule) =>
   (r.stages.length > 0 && r.event.split(",").includes("timer"));
 
 /**
- * The rules of one group (On entering or While here) acting on a stage, one line each: drawn by the stage's Rules and
- * by Edit stage, so a rule shows in both or neither. `onEdit` and `onRemove` are given only for a rule the reader may
- * change; `only` keeps the rules a caller lists itself out.
+ * The rules of one group (On entering or While here) acting on a stage, one line each. `onEdit` and `onRemove` are
+ * given only for a rule the reader may change; `only` keeps the rules a caller lists itself out.
  */
 export function StageRuleLines({
   p,
@@ -123,17 +104,19 @@ export function StageRuleLines({
     });
 }
 
-/** Edit stage's part of a group: the stage's rules in it that Edit stage's own lists do not carry, opened in Rules. */
+/** Edit stage's part of a group: the stage's rules in it that Edit stage's own lists do not carry, edited inline. */
 export function MoreStageRules({
   p,
   stageId,
   group,
-  onOpenRules,
+  onEdit,
+  onRemove,
 }: {
   p: Pipeline;
   stageId: string;
   group: "entering" | "here";
-  onOpenRules?: () => void;
+  onEdit?: (r: StageRule) => void;
+  onRemove?: (r: StageRule) => void;
 }) {
   const all = useQuery(stageRulesQuery("active"));
   const rules = rulesOnStage(all.data?.items ?? [], p.id, stageId);
@@ -146,7 +129,8 @@ export function MoreStageRules({
         rules={rules}
         group={group}
         only={(r) => !inStageEditor(r)}
-        onEdit={onOpenRules && (() => onOpenRules())}
+        onEdit={onEdit}
+        onRemove={onRemove}
       />
     </div>
   );
@@ -174,77 +158,25 @@ function RuleWords({
   );
 }
 
-const GROUPS: { key: "entering" | "here"; title: string; event: StageEvent }[] =
-  [
-    { key: "entering", title: "On entering", event: "enters" },
-    { key: "here", title: "While here", event: "timer" },
-  ];
-
-/**
- * A stage's rules beside the board (the stage's ⋯ → Rules): every rule that acts on it, grouped by when it acts, and
- * what it takes to leave. Whoever may change the board adds, edits and removes them here; everyone else reads them.
- */
-export function StageRulesPanel({
+/** Inline edit and remove for stage rules shown inside Edit stage, reusing StageRuleEditor and useConfirmRemove. */
+export function useInlineStageRule({
   p,
   stageId,
-  onEditStage,
+  stageName,
   onClose,
 }: {
-  p: Pipeline;
+  p: Pipeline | undefined;
   stageId: string;
-  /** Opens the stage in Edit stage, for what is changed there (To leave, Skip this stage when). */
-  onEditStage?: () => void;
+  stageName: string;
   onClose: () => void;
 }) {
-  const stage = p.stages.find((s) => s.id === stageId);
-  const all = useQuery(stageRulesQuery("active"));
-  const rec = useQuery(pipelineSettingsQuery(p.id));
-  const actors = useIdentities()?.actors ?? [];
-  const manager = p.manager
-    ? (actors.find((a) => a.id === p.manager)?.name ?? p.manager)
-    : "";
+  const [editing, setEditing] = useState<StageRule | null>(null);
   const remove = useConfirmRemove();
   const removeRule = useAction("rules.remove");
   const qc = useQueryClient();
   // Edit stage reads its timers from the scoped monitors listing, which these writes do not refresh by themselves.
   const reread = () => void qc.invalidateQueries({ queryKey: ["monitors"] });
-  const [open, setOpen] = useState<
-    { edit: StageRule } | { add: StageEvent } | null
-  >(null);
-  const name = stage?.name ?? "";
-  const rules = rulesOnStage(all.data?.items ?? [], p.id, stageId);
-  const leave = (rec.data?.stages?.find((s) => s.id === stageId)
-    ?.requirements ?? []) as Record<string, unknown>[];
 
-  if (open) {
-    const rule = "edit" in open ? open.edit : undefined;
-    const wide = rule ? wideWords(rule, p) : "";
-    return (
-      <StageRuleEditor
-        rule={rule}
-        preset={
-          rule
-            ? undefined
-            : {
-                pipeline: p.id,
-                stage: stageId,
-                event: "add" in open ? open.add : "enters",
-              }
-        }
-        stay
-        confirm={rule ? editWords(rule, p, stageId, name) : undefined}
-        top={wide && <p className="sp-tnote">{wide}</p>}
-        onDone={() => {
-          reread();
-          setOpen(null);
-        }}
-        onClose={onClose}
-      />
-    );
-  }
-
-  const edit = (r: StageRule) =>
-    r.then === "skip" ? onEditStage?.() : setOpen({ edit: r });
   const drop = (r: StageRule) =>
     remove.confirm(r.name || "this rule", () => {
       void removeRule
@@ -255,77 +187,21 @@ export function StageRulesPanel({
         });
     });
 
-  return (
-    <SidePanel
-      className="sp-pnl"
-      title={`Rules · ${name}`}
-      target={`stage-rules:${stageId}`}
-      onClose={onClose}
-    >
-      {!p.mayChange && <p className="sp-tnote">{mayChangeLine(manager)}</p>}
-      {GROUPS.map((g) => {
-        const here = rules.filter((r) => stageRuleGroup(r) === g.key);
-        return (
-          <section key={g.key} className="sp-blk" aria-label={g.title}>
-            <BlockHead title={`${g.title} ${here.length}`}>
-              {p.mayChange && (
-                <IconButton
-                  icon="plus"
-                  label={`Add rule, ${g.title}`}
-                  size="sm"
-                  quiet
-                  className="sp-tb"
-                  onClick={() => setOpen({ add: g.event })}
-                />
-              )}
-            </BlockHead>
-            <div className="sp-box">
-              {here.length ? (
-                <StageRuleLines
-                  p={p}
-                  rules={here}
-                  group={g.key}
-                  onEdit={edit}
-                  onRemove={drop}
-                />
-              ) : all.isError ? (
-                <ReadFault what="Rules" reads={[all]} inline />
-              ) : (
-                <p className="sp-tnote">
-                  {all.isPending ? "Loading…" : "None yet"}
-                </p>
-              )}
-            </div>
-          </section>
-        );
-      })}
-      <section className="sp-blk" aria-label="To leave">
-        <BlockHead title={`To leave ${leave.length}`}>
-          {p.mayChange && onEditStage && (
-            <button type="button" className="sp-mini" onClick={onEditStage}>
-              Edit stage
-            </button>
-          )}
-        </BlockHead>
-        <div className="sp-box">
-          {leave.length ? (
-            leave.map((q, i) => (
-              <StageLine
-                key={typeof q.id === "string" ? q.id : i}
-                what={leaveWords(q)}
-                locked={lockedReq(q)}
-              >
-                {leaveLine(q)}
-              </StageLine>
-            ))
-          ) : rec.isError ? (
-            <ReadFault what="Stage" reads={[rec]} inline />
-          ) : (
-            <p className="sp-tnote">{rec.isPending ? "Loading…" : "Nothing"}</p>
-          )}
-        </div>
-      </section>
-      {remove.node}
-    </SidePanel>
-  );
+  const wide = editing && p ? wideWords(editing, p) : "";
+  const editor =
+    editing && p ? (
+      <StageRuleEditor
+        rule={editing}
+        stay
+        confirm={editWords(editing, p, stageId, stageName)}
+        top={wide && <p className="sp-tnote">{wide}</p>}
+        onDone={() => {
+          reread();
+          setEditing(null);
+        }}
+        onClose={onClose}
+      />
+    ) : null;
+
+  return { edit: setEditing, drop, editor, confirmNode: remove.node };
 }

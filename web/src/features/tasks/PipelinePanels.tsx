@@ -50,7 +50,7 @@ import {
 } from './queries';
 import { mayChangeLine } from './many';
 import { StagePreviewTray } from './StagePreviewTray';
-import { MoreStageRules, StageRulesPanel } from './StageRules';
+import { MoreStageRules, useInlineStageRule } from './StageRules';
 
 type Req = Record<string, unknown>;
 type StageRow = StageDraft & { k: string };
@@ -240,8 +240,6 @@ export interface TasksEditorPanelProps {
   fromPipeline: boolean;
   onOpenPipeline: () => void;
   onOpenStage: (stageId: string, pushed?: boolean) => void;
-  /** Opens a stage's Rules beside the board. */
-  onOpenRules?: (stageId: string) => void;
   onClose: () => void;
 }
 
@@ -255,7 +253,6 @@ export function TasksEditorPanel({
   fromPipeline,
   onOpenPipeline,
   onOpenStage,
-  onOpenRules,
   onClose,
 }: TasksEditorPanelProps) {
   if (panel === 'new-pipeline') {
@@ -282,18 +279,6 @@ export function TasksEditorPanel({
       />
     );
   }
-  if (panel.startsWith('rules:') && p) {
-    const stageId = panel.slice('rules:'.length);
-    return (
-      <StageRulesPanel
-        key={`rules:${pipeline}:${stageId}`}
-        p={p}
-        stageId={stageId}
-        onEditStage={p.mayChange ? () => onOpenStage(stageId) : undefined}
-        onClose={onClose}
-      />
-    );
-  }
   if (panel.startsWith('stage:')) {
     const stageId = panel.slice('stage:'.length);
     return (
@@ -305,7 +290,6 @@ export function TasksEditorPanel({
         pipes={pipes}
         onBack={fromPipeline ? onOpenPipeline : undefined}
         onOpenPipeline={onOpenPipeline}
-        onOpenRules={onOpenRules ? () => onOpenRules(stageId) : undefined}
         onClose={onClose}
       />
     );
@@ -860,7 +844,6 @@ function StageEditorPanel({
   pipes,
   onBack,
   onOpenPipeline,
-  onOpenRules,
   onClose,
 }: {
   pipeline: string;
@@ -869,7 +852,6 @@ function StageEditorPanel({
   pipes: readonly Pipeline[];
   onBack?: () => void;
   onOpenPipeline: () => void;
-  onOpenRules?: () => void;
   onClose: () => void;
 }) {
   const rec = useQuery({ ...pipelineSettingsQuery(pipeline), enabled: !!p });
@@ -881,6 +863,12 @@ function StageEditorPanel({
   const cards = useCards();
 
   const savedStage = rec.data?.stages?.find((s) => s.id === stageId);
+  const stageRules = useInlineStageRule({
+    p,
+    stageId,
+    stageName: savedStage?.name ?? '',
+    onClose,
+  });
   const allSkipRules = skipRulesQ.data?.items ?? [];
   const savedSkipRule = skipRuleOn(allSkipRules, pipeline, stageId);
 
@@ -1315,7 +1303,6 @@ function StageEditorPanel({
     .slice(0, MAX_PREVIEW_WATCH_RULES);
 
   const handleClose = () => guard(onBack ?? onClose);
-  const openRules = onOpenRules && (() => guard(onOpenRules));
 
   let body: ReactNode;
   if (!rec.data) {
@@ -1589,7 +1576,15 @@ function StageEditorPanel({
                   </StageLine>
                 ))}
             </div>
-            {p && <MoreStageRules p={p} stageId={stageId} group="entering" onOpenRules={openRules} />}
+            {p && (
+              <MoreStageRules
+                p={p}
+                stageId={stageId}
+                group="entering"
+                onEdit={!busy ? stageRules.edit : undefined}
+                onRemove={!busy ? stageRules.drop : undefined}
+              />
+            )}
             {skipKept && (
               <p className="sp-tnote" data-target={`skip:${stageId}:locked`}>
                 {blocked}
@@ -1598,7 +1593,17 @@ function StageEditorPanel({
           </section>
 
           <MonitorList
-            extra={p && <MoreStageRules p={p} stageId={stageId} group="here" onOpenRules={openRules} />}
+            extra={
+              p && (
+                <MoreStageRules
+                  p={p}
+                  stageId={stageId}
+                  group="here"
+                  onEdit={!busy ? stageRules.edit : undefined}
+                  onRemove={!busy ? stageRules.drop : undefined}
+                />
+              )
+            }
             saved={savedStageWatches}
             edits={watchEdits}
             loading={monitorsQ.isPending}
@@ -2084,6 +2089,8 @@ function StageEditorPanel({
     </div>
   );
 
+  if (stageRules.editor) return stageRules.editor;
+
   return (
     <Panel
       x={!cards}
@@ -2140,6 +2147,7 @@ function StageEditorPanel({
       }
     >
       {body}
+      {stageRules.confirmNode}
     </Panel>
   );
 }

@@ -166,10 +166,6 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
           setFromPipeline(!!pushed);
           setPanel(`stage:${sid}`, !pushed);
         }}
-        onOpenRules={(sid) => {
-          setFromPipeline(false);
-          setPanel(`rules:${sid}`);
-        }}
         onClose={() => {
           setFromPipeline(false);
           setPanel(undefined);
@@ -265,10 +261,6 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
           setFromPipeline(false);
           void edit.run({ pipeline, ...(stage ? { stage } : {}) });
         },
-        onRules: (stage) => {
-          setFromPipeline(false);
-          setPanel(`rules:${stage}`);
-        },
       }
     : null;
   // With nothing open, Done and Closed keep their place while they hold a task (or are open), as the Done pill did: what
@@ -277,7 +269,7 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
   const doneHeld = useQuery({ ...shelfCountQuery(pipeline, 'done', filters), enabled: none }).data;
   const closedHeld = useQuery({ ...shelfCountQuery(pipeline, 'closed', filters), enabled: none }).data;
   const ended = !!doneHeld || !!closedHeld || opens.includes('done') || opens.includes('closed');
-  const bare = body && none && !snoozed.size && !filtered && !ended && <Bare p={body.p} board={view === 'board'} onNew={onNew} onEdit={body.onEdit} onRules={body.onRules} />;
+  const bare = body && none && !snoozed.size && !filtered && !ended && <Bare p={body.p} board={view === 'board'} onNew={onNew} onEdit={body.onEdit} />;
 
   return (
     <>
@@ -519,8 +511,6 @@ interface BodyProps {
   toggleOpen: (id: string) => void;
   onNew: (stage: string) => void;
   onEdit: (stage?: string) => void;
-  /** Opens a stage's rules beside the board: for every teammate. */
-  onRules: (stage: string) => void;
 }
 
 function byStage(stages: readonly Stage[], rows: readonly TaskItem[]) {
@@ -640,7 +630,7 @@ const COLUMN = '.col[data-target^="stage:"]';
  * thin column too; a stage's snoozed tasks fold under its cards. On a phone the same columns stack as rows that open on
  * tap (tasks.css), and a linear pipeline's cards swipe on and back a stage (swipe.tsx).
  */
-function Columns({ p, rows, me, needs, folds, fold, more, moreStage, stageAfter, of, countOf, picking, toggle, onEdit, onRules, filters, snoozed, snoozedMore, opens, toggleOpen }: BodyProps) {
+function Columns({ p, rows, me, needs, folds, fold, more, moreStage, stageAfter, of, countOf, picking, toggle, onEdit, filters, snoozed, snoozedMore, opens, toggleOpen }: BodyProps) {
   const move = useAction('tasks.move');
   const cards = useCards();
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -695,14 +685,14 @@ function Columns({ p, rows, me, needs, folds, fold, more, moreStage, stageAfter,
             target={`stage:${s.id}`}
             editing={renaming === s.id ? <RenameBox p={p} stage={s} onDone={() => setRenaming(null)} /> : undefined}
             menu={
-              !picking && (
+              !picking &&
+              (p.mayChange || list.length > 0) && (
                 <StageMenu
                   p={p}
                   stage={s}
                   ids={list.filter((t) => !isPending(t)).map((t) => t.id)}
                   onEdit={p.mayChange ? () => onEdit(s.id) : undefined}
                   onRename={p.mayChange ? () => setRenaming(s.id) : undefined}
-                  onRules={() => onRules(s.id)}
                 />
               )
             }
@@ -746,7 +736,7 @@ function Columns({ p, rows, me, needs, folds, fold, more, moreStage, stageAfter,
   );
 }
 
-function Sections({ p, rows, needs, folds, fold, more, moreStage, stageAfter, of, countOf, picking, toggle, onNew, onEdit, onRules, edit, filters, snoozed, snoozedMore, opens, toggleOpen }: BodyProps & { edit?: boolean }) {
+function Sections({ p, rows, needs, folds, fold, more, moreStage, stageAfter, of, countOf, picking, toggle, onNew, onEdit, edit, filters, snoozed, snoozedMore, opens, toggleOpen }: BodyProps & { edit?: boolean }) {
   const cards = useCards();
   const [renaming, setRenaming] = useState<string | null>(null);
   const groups = byStage(p.stages, rows);
@@ -777,7 +767,6 @@ function Sections({ p, rows, needs, folds, fold, more, moreStage, stageAfter, of
                   ids={list.filter((t) => !isPending(t)).map((t) => t.id)}
                   onEdit={edit ? () => onEdit(s.id) : undefined}
                   onRename={edit ? () => setRenaming(s.id) : undefined}
-                  onRules={() => onRules(s.id)}
                 />
               </>
             }
@@ -801,7 +790,7 @@ function Sections({ p, rows, needs, folds, fold, more, moreStage, stageAfter, of
           </Section>
         );
       })}
-      <StageLine stages={none} countOf={countOf} p={p} onEdit={edit ? onEdit : undefined} onRules={onRules} />
+      <StageLine stages={none} countOf={countOf} p={p} onEdit={edit ? onEdit : undefined} />
       <ShelfSection p={p} shelf="done" filters={filters} open={opens.includes('done')} onToggle={() => toggleOpen('done')} />
       <ShelfSection p={p} shelf="closed" filters={filters} open={opens.includes('closed')} onToggle={() => toggleOpen('closed')} />
     </>
@@ -836,21 +825,9 @@ export function ListRow({ t, p, needs, picking, toggle }: { t: TaskItem } & Pick
   );
 }
 
-/** Stages with no loaded rows: their names folded on one line under the list. Each one has its menu, as a stage with
-    tasks has: Rules for everyone, and Rename and Edit stage for whoever may change the board (`onEdit`). */
-function StageLine({
-  p,
-  stages,
-  countOf,
-  onEdit,
-  onRules,
-}: {
-  p: Pipeline;
-  stages: readonly Stage[];
-  countOf?: BodyProps['countOf'];
-  onEdit?: (stage?: string) => void;
-  onRules: (stage: string) => void;
-}) {
+/** Stages with no loaded rows: their names folded on one line under the list. Whoever may change the board (`onEdit`)
+    gets each one's menu, Rename and Edit stage, as a stage with tasks has. */
+function StageLine({ p, stages, countOf, onEdit }: { p: Pipeline; stages: readonly Stage[]; countOf?: BodyProps['countOf']; onEdit?: (stage?: string) => void }) {
   const [renaming, setRenaming] = useState<string | null>(null);
   if (!stages.length) return null;
   return (
@@ -865,14 +842,7 @@ function StageLine({
               <span className="stage-n">{countOf ? countOf(s.id, 0) : 0}</span>
             </span>
           )}
-          <StageMenu
-            p={p}
-            stage={s}
-            ids={[]}
-            onEdit={onEdit ? () => onEdit(s.id) : undefined}
-            onRename={onEdit ? () => setRenaming(s.id) : undefined}
-            onRules={() => onRules(s.id)}
-          />
+          {onEdit && <StageMenu p={p} stage={s} ids={[]} onEdit={() => onEdit(s.id)} onRename={() => setRenaming(s.id)} />}
         </h2>
       ))}
     </div>
@@ -881,7 +851,7 @@ function StageLine({
 
 /** Nothing in the pipeline: its stages stay (the board's heads, the list's folded line), with one line and New task
     (list.js listBody, boardBody). */
-function Bare({ p, board, onNew, onEdit, onRules }: { p: Pipeline; board: boolean; onNew: () => void; onEdit: (stage?: string) => void; onRules: (stage: string) => void }) {
+function Bare({ p, board, onNew, onEdit }: { p: Pipeline; board: boolean; onNew: () => void; onEdit: (stage?: string) => void }) {
   const [renaming, setRenaming] = useState<string | null>(null);
   const empty = (
     <Empty title={`Nothing in ${p.name}`}>
@@ -894,7 +864,7 @@ function Bare({ p, board, onNew, onEdit, onRules }: { p: Pipeline; board: boolea
     return (
       <>
         {empty}
-        <StageLine p={p} stages={p.stages} onEdit={p.mayChange ? onEdit : undefined} onRules={onRules} />
+        <StageLine p={p} stages={p.stages} onEdit={p.mayChange ? onEdit : undefined} />
       </>
     );
   return (
@@ -906,16 +876,7 @@ function Bare({ p, board, onNew, onEdit, onRules }: { p: Pipeline; board: boolea
             name={s.name}
             target={`stage:${s.id}`}
             editing={renaming === s.id ? <RenameBox p={p} stage={s} onDone={() => setRenaming(null)} /> : undefined}
-            menu={
-              <StageMenu
-                p={p}
-                stage={s}
-                ids={[]}
-                onEdit={p.mayChange ? () => onEdit(s.id) : undefined}
-                onRename={p.mayChange ? () => setRenaming(s.id) : undefined}
-                onRules={() => onRules(s.id)}
-              />
-            }
+            menu={p.mayChange && <StageMenu p={p} stage={s} ids={[]} onEdit={() => onEdit(s.id)} onRename={() => setRenaming(s.id)} />}
           />
         ))}
       </div>
