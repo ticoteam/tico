@@ -71,6 +71,7 @@ tag, run `python3 scripts/build_api_docs.py`; `--check` verifies the guide match
 | Usage | Estimated model spend per bot ([guide](usage.md)): tokens counted by each run's computer, priced at list price. |
 | Limits | Live operational spend caps, rate limits, active blockers, and runaway guard controls filtered to the caller's view. |
 | Health | Whether the installation is working. |
+| Monitor | Read-only activity, people, and refusal debugging for owners and admins (backend/debug_monitor.py). |
 | Live events | One server-sent event stream for a person's pages (docs/custom-frontend.md, Live events): tasks, messages, runs, bots and Needs you as they change, resumable from a change number. |
 | Tags | Tags, metadata, markdown checklists and reusable templates. |
 | Events | The catalog of named events ([guide](routines.md)). |

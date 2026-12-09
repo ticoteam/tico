@@ -389,3 +389,33 @@ def test_company_floor_stays_under_its_budget_with_many_holders(api):
     assert len(stages) == 48 and all(s["count"] == 20 for s in stages)
     assert all(len(s["owners"]) == company_floor.OWNERS_MAX and s["more"] == {"owners": 8, "count": 8} for s in stages)
     assert len(opened.content) <= 48 * KB, len(opened.content)
+
+
+def test_monitor_activity_page_is_byte_capped_and_drops_tool_output(api):
+    """Settings › Monitor lists stay under LIST_BYTES and never carry raw tool stdout."""
+    from backend import debug_monitor
+
+    store = api.app.state.store
+    _, msg, attempt = setup_attempt(api)
+    with store.transaction() as c:
+        c.execute(
+            "INSERT OR REPLACE INTO attempt_diagnostics(attempt_id, failed_tools, failed_tools_at) VALUES(?,?,?)",
+            (
+                attempt["id"],
+                json.dumps(
+                    [{"item_id": "t1", "tool": "shell", "command": "run", "exit_code": 1, "output_tail": MARKER * 20}]
+                ),
+                H.now(),
+            ),
+        )
+        for i in range(60):
+            mid = H.new_id()
+            c.execute(
+                "INSERT INTO messages(id, conversation_id, sender_id, recipient_id, kind, body, created_at, channel) "
+                "VALUES(?,?,?,?,?,?,?,?)",
+                (mid, msg["conversation_id"], "human:ana", "bot:ops", "say", f"Query {i}: " + BODY, H.now(), "web"),
+            )
+    resp = api.get("/api/v2/debug/activity?range=24h&limit=100", headers=headers())
+    assert resp.status_code == 200
+    assert len(resp.content) <= debug_monitor.LIST_BYTES + 4 * KB, len(resp.content)
+    assert MARKER not in resp.text, "Monitor activity list must never expose raw tool stdout"

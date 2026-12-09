@@ -137,6 +137,8 @@ PAGES = {
     "settings-inboxes-letters-out": page("letters", "items"),
     # History reuses the runs, task changes and decisions the existing demo sections record.
     "settings-history": page("history", "items"),
+    # Monitor reads people's queries, refusals, and soft-refusal replies (demo_sections/monitor.py).
+    "settings-monitor": page("debug/activity", "items", range="7d"),
     "settings-email-sending": page("email/sends", "sends", mailbox="ana@acme.example", pending=True),
     "settings-alerts": page("alerts/me"),
     # Not a nav row: its seats show in the Team chart and open from there.

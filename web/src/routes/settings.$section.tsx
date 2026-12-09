@@ -7,11 +7,28 @@ import { pageSearch } from '@/lib';
 const SUBSCRIPTION_ID = /^(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i;
 
 /* `/settings/<section>`: one section of Settings. `?open=<id>` is the row opened in it (a person, a computer, a
-   subscription); `?who=people|agents` filters History. An unknown section goes to the list. */
+   subscription, or a monitor trace); `?who=people|agents` filters History; Monitor uses `tab/range/filter/person/bot/q`. */
+type SettingsSearch = {
+  open?: string;
+  who?: 'people' | 'agents';
+  tab?: 'activity' | 'people' | 'refusals';
+  range?: '24h' | '7d' | '30d';
+  filter?: 'all' | 'issues' | 'refusals';
+  person?: string;
+  bot?: string;
+  q?: string;
+};
+
 export const Route = createFileRoute('/settings/$section')({
-  validateSearch: (raw: Record<string, unknown>): { open?: string; who?: 'people' | 'agents' } => ({
+  validateSearch: (raw: Record<string, unknown>): SettingsSearch => ({
     ...(typeof raw.open === 'string' && raw.open ? { open: raw.open } : {}),
     ...(raw.who === 'people' || raw.who === 'agents' ? { who: raw.who } : {}),
+    ...(raw.tab === 'activity' || raw.tab === 'people' || raw.tab === 'refusals' ? { tab: raw.tab } : {}),
+    ...(raw.range === '24h' || raw.range === '7d' || raw.range === '30d' ? { range: raw.range } : {}),
+    ...(raw.filter === 'all' || raw.filter === 'issues' || raw.filter === 'refusals' ? { filter: raw.filter } : {}),
+    ...(typeof raw.person === 'string' && raw.person ? { person: raw.person } : {}),
+    ...(typeof raw.bot === 'string' && raw.bot ? { bot: raw.bot } : {}),
+    ...(typeof raw.q === 'string' && raw.q ? { q: raw.q } : {}),
   }),
   beforeLoad: async ({ params, search, context: { queryClient } }) => {
     const { open } = search;
@@ -35,6 +52,16 @@ export const Route = createFileRoute('/settings/$section')({
 
 function SettingsSectionRoute() {
   const { section } = Route.useParams();
-  const { open, who } = Route.useSearch({ select: (s) => pageSearch(s), structuralSharing: true });
-  return isSection(section) ? <SettingsPage section={section} open={open} who={who} /> : null;
+  const { open, who, tab, range, filter, person, bot, q } = Route.useSearch({
+    select: (s) => pageSearch(s),
+    structuralSharing: true,
+  });
+  return isSection(section) ? (
+    <SettingsPage
+      section={section}
+      open={open}
+      who={who}
+      monitor={{ tab, range, filter, person, bot, q, open }}
+    />
+  ) : null;
 }

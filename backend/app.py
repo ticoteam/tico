@@ -1901,6 +1901,9 @@ def _configure_features(
     from . import history_log
 
     api_routing.include(app, history_log.router)
+    from . import debug_monitor
+
+    api_routing.include(app, debug_monitor.router)
     from .usage import router as usage_router
 
     api_routing.include(app, usage_router)

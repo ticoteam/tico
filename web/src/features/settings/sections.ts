@@ -13,6 +13,7 @@ export const SECTION_IDS = [
   'security',
   'billing',
   'history',
+  'monitor',
   'health',
   'changelog',
 ] as const;
@@ -36,6 +37,7 @@ export const NAV: readonly (readonly [SectionId, string] | null)[] = [
   ['billing', 'Billing'],
   null,
   ['history', 'History'],
+  ['monitor', 'Monitor'],
   ['health', 'Health'],
   ['changelog', 'Changelog'],
 ];

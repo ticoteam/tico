@@ -15,16 +15,16 @@ import { History, type HistoryWho } from './HistoryViews';
 import { Account, General, People, Security } from './Basics';
 import { Contacts } from './Catalog';
 import { AddPersonButton } from './People';
-import { AddComputer, Agents, Computers, Providers, SocialSettings, mainQuery } from './main';
+import { AddComputer, Agents, Computers, Monitor, Providers, SocialSettings, mainQuery } from './main';
 import { NO_ACCESS, isForbidden } from './parts';
-import { accessQuery, settingsCatalogQuery, type SettingHit } from './queries';
+import { accessQuery, settingsCatalogQuery, type MonitorSearch, type SettingHit } from './queries';
 import { NAV, sectionName, type SectionId } from './sections';
 import './settings.css';
 
 /* Settings (kind: Settings). The section list on the left, the open section on the right; every control saves as it
    changes. The address holds the section, an opened row (?open=) and History's filter (?who=). */
 
-const BODY: Record<SectionId, (p: { open?: string; who?: HistoryWho }) => ReactNode> = {
+const BODY: Record<SectionId, (p: { open?: string; who?: HistoryWho; monitor?: MonitorSearch }) => ReactNode> = {
   general: () => <General />,
   people: ({ open }) => <People open={open} />,
   agents: ({ open }) => <Agents open={open} />,
@@ -38,6 +38,7 @@ const BODY: Record<SectionId, (p: { open?: string; who?: HistoryWho }) => ReactN
   security: () => <Security />,
   billing: () => <Billing />,
   history: ({ who }) => <History who={who} />,
+  monitor: ({ monitor }) => <Monitor search={monitor ?? {}} />,
   health: () => <Health />,
   changelog: () => <Changelog />,
 };
@@ -87,6 +88,7 @@ const TAB: Record<string, SectionId> = {
   security: 'security',
   billing: 'billing',
   history: 'history',
+  monitor: 'monitor',
   health: 'health',
 };
 
@@ -211,7 +213,19 @@ function useSettled(value: string, ms = 200): string {
 }
 
 /** `list`: the plain /settings address. A phone shows the section list there; a wide screen shows the first section. */
-export function SettingsPage({ section, open, who, list = false }: { section: SectionId; open?: string; who?: HistoryWho; list?: boolean }) {
+export function SettingsPage({
+  section,
+  open,
+  who,
+  monitor,
+  list = false,
+}: {
+  section: SectionId;
+  open?: string;
+  who?: HistoryWho;
+  monitor?: MonitorSearch;
+  list?: boolean;
+}) {
   // Settings keeps its header, search and section list mounted across switches: only the open section's body waits
   // on its main read (or shows its no-access / fault state) when not already cached.
   const main = useQuery(mainQuery(section) as UseQueryOptions<unknown, Error, unknown, readonly unknown[]>);
@@ -301,7 +315,7 @@ export function SettingsPage({ section, open, who, list = false }: { section: Se
               </StateBody>
             }
           >
-            <Body open={open} who={who} />
+            <Body open={open} who={who} monitor={monitor} />
           </Suspense>
         )
       }
