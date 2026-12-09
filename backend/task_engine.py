@@ -1143,6 +1143,7 @@ def enter(
     trigger: str | None = None,
     source: str | None = None,
     start: str | None = None,
+    apply_readers: Callable[[], None] | None = None,
 ) -> Row:
     """New. Put a task that is not on the engine yet into its pipeline's first stage, open its visit and wake the
     owner. `parent` links it to the task that filed it, on that task's open visit. `wake` (what the owner bot's run
@@ -1180,11 +1181,23 @@ def enter(
         owner = picked[0].bot
         if picked[1].owns_task:
             assignee = owner
-    # The rule a move into a stage keeps keeps a new task out of its first stage too: a private task never goes where
-    # its owner, or someone the stage asks, cannot read it, for nobody could take it on from there.
-    held = shut_out(conn, row, first, owner, new=True)
-    if held:
-        _refuse(conn, by, "task_not_shared", f"{held['cause']}. {held['fix']} as you create it.", task_id, said=held)
+
+    def require_stage_access() -> None:
+        held = shut_out(conn, row, first, owner, new=True)
+        if held:
+            _refuse(
+                conn, by, "task_not_shared", f"{held['cause']}. {held['fix']} as you create it.", task_id, said=held
+            )
+
+    # A new owner can make a company task private. Apply readers in that case before checking who can take the stage.
+    # The caller rolls back the entire filing if a reader or the stage is refused.
+    readers_on_entry = (
+        apply_readers
+        if apply_readers and owner != row.get("owner_id") and H.private_tasks_default(conn, owner)
+        else None
+    )
+    if not readers_on_entry:
+        require_stage_access()
     if assignee:
         add_assignment_reader(conn, by, row, assignee)
     ts = H.now()
@@ -1203,7 +1216,6 @@ def enter(
     entered_visit = _open_visit(conn, task_id, first["id"], "new", ts)
     if picked:
         _picked(conn, task_id, entered_visit, first, picked[0])
-    stage_read(conn, task_id, first)
     if above:
         conn.execute(
             "INSERT INTO links (id, from_task_id, to_task_id, visit_id, kind, created_at) VALUES (?,?,?,?,?,?)",
@@ -1228,6 +1240,13 @@ def enter(
     if above:
         _drop_stale(conn, str(parent))  # the parent waits on it now: its owner's queued wake for the parent goes
     _owned(conn, row, _task(conn, task_id), by)
+    if readers_on_entry:
+        with H.private_write(True):
+            readers_on_entry()
+            require_stage_access()
+            if assignee:
+                add_assignment_reader(conn, by, _task(conn, task_id), assignee)
+    stage_read(conn, task_id, first)
     entered = _task(conn, task_id)
     lead = stage_effects.enter(conn, entered, by)
     _wake_turn(conn, entered, lead, refs=wake, trigger=trigger, source=source)

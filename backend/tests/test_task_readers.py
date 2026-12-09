@@ -372,6 +372,50 @@ def test_create_a_private_task_with_readers(api):
     assert not created["task"]["private"] and not created["task"]["readers"]
 
 
+def test_create_with_readers_when_the_first_stage_makes_the_task_private(api):
+    from backend import bot_settings
+    from backend.tests.helpers import engine
+
+    with api.app.state.store.transaction() as c:
+        bot_settings.update(c, "ops", {"private_tasks_default": True})
+        engine.pipeline(
+            c,
+            "sensitive",
+            "Sensitive",
+            (
+                {
+                    "name": "First check",
+                    "owner": "bot:ops",
+                    "requirements": [{"kind": "ok", "person": "human:ben", "line": "OK it"}],
+                },
+            ),
+        )
+
+    body = {
+        "owner": "ana",
+        "title": "Check the payroll draft",
+        "body": "Confidential: confirm the figures.",
+        "pipeline": "sensitive",
+    }
+    bad = {**body, "readers": ["unknown-reader"]}
+    assert dry_run(api, bad, "ana-test")
+    response = api.post("/api/v2/tasks", json=bad, headers=headers())
+    assert response.status_code in (404, 422), response.text
+    with api.app.state.store.read() as c:
+        assert not c.execute("SELECT id FROM tasks WHERE title=?", (body["title"],)).fetchone()
+
+    with_reader = {**body, "readers": ["ben"]}
+    preview = post(api, "tasks/dry-run", with_reader)
+    assert preview["ok"] and preview["private_readers"]
+    created = post(api, "tasks", with_reader)
+    assert created["private_readers"] == preview["private_readers"]
+    made = created["task"]
+    assert made["private"] and made["owner_id"] == "bot:ops"
+    assert made["readers"] == ["human:ben"]
+    assert readers(api, made["id"]) == {"ana", "ben"}
+    assert sql_sees(api, "ben-test", body["body"]) and not sql_sees(api, "cara-test", body["body"])
+
+
 def test_shared_with_is_the_reader_list_by_its_newer_name(api):
     """`shared_with` sets and reads the same list as `readers` on create, the task read and the /readers routes;
     naming both with different people is refused and changes nothing."""
