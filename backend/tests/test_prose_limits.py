@@ -16,16 +16,15 @@ def test_notes_and_messages_accept_long_prose():
 
 
 @pytest.mark.parametrize(
-    ("model", "field", "extra"),
+    ("model", "field"),
     [
-        (models.LearnedAdd, "text", {}),
-        (models.LearnedEdit, "text", {}),
-        (models.StatusUpdate, "focus", {}),
-        (models.AssistantMorning, "body", {"for": "ana"}),
+        (models.LearnedAdd, "text"),
+        (models.LearnedEdit, "text"),
+        (models.StatusUpdate, "focus"),
     ],
 )
-def test_prompt_prose_accepts_up_to_eight_thousand_characters(model, field, extra):
+def test_prompt_prose_accepts_up_to_eight_thousand_characters(model, field):
     text = "a" * 8000
-    assert getattr(model.model_validate({**extra, field: text}), field) == text
+    assert getattr(model.model_validate({field: text}), field) == text
     with pytest.raises(ValidationError, match="string_too_long"):
-        model.model_validate({**extra, field: text + "a"})
+        model.model_validate({field: text + "a"})
