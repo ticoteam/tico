@@ -123,7 +123,7 @@ def line(c, bot, service, label, fix=None):
             where = f"Verify it at {link}" if link else "Open Antigravity signed in with that account to verify it"
             return (
                 f"The Google account for {label} needs verification. {where}, sign the subscription in again in "
-                "Settings > Providers, then reply here if the task is waiting. The task can retry on a spare plan."
+                "Settings > Providers, then reply here. The task can retry on an eligible spare before you reply."
             )
         where = f"Verify it at {link}" if link else "Open Antigravity on that computer to verify it"
         return (

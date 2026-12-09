@@ -1400,7 +1400,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             next_step = "Your message will be retried automatically when the connection works again."
             if plan_rejected:
                 next_step = "Your message is queued to retry when an eligible plan can run."
-                if link is not None and turn_task_id and source and E.H.is_human(source["sender_id"]):
+                if turn_task_id and source and E.H.is_human(source["sender_id"]):
                     from .shared_bots import follow
 
                     bot = row["bot_id"]  # pyright: ignore[reportUnknownVariableType] - untyped attempt row
@@ -1412,6 +1412,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                     )
                     payer = payment.subscription if payment else None
                     if E.reconnects.verify_waits(c, turn_task_id, runtime=retry_config["runtime"], payer=payer):
+                        notice_state = "auth_verify_wait"
                         next_step = "Your message will wait for verification unless another eligible plan can run it."
                     elif payer and retry_config["runtime"] == refused_by and payer["id"] != subscription["id"]:
                         notice_state = "auth_spare_queued"

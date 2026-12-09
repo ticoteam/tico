@@ -368,8 +368,8 @@ def test_status_reads_a_bot_ready_through_its_plan_sign_in_on_a_computer_that_ru
     assert not any("sign-in needed" in str(issue) for issue in reply.json()["health_issues"])
 
 
-@pytest.mark.parametrize("with_spare", [True, False])
-def test_account_verification_holds_the_same_task_only_without_a_spare(api, with_spare):
+@pytest.mark.parametrize("spare_outcome", ["absent", "works", "revoked", "verify"])
+def test_account_verification_holds_the_same_task_only_without_a_spare(api, spare_outcome):
     setup(api)
     company(api, enabled=("anthropic", "openai", "google"))
     m = computer(api, "Ana Mac", installed=True)
@@ -387,7 +387,7 @@ def test_account_verification_holds_the_same_task_only_without_a_spare(api, with
     save_plan(VALUE)
     [original] = get(api, "model-subscriptions")["subscriptions"]
     sid = original["id"]
-    if with_spare:
+    if spare_outcome != "absent":
         save_plan(VALUE.replace("synthetic-access-token", "synthetic-spare-token"))
         [spare] = [s["id"] for s in get(api, "model-subscriptions")["subscriptions"] if s["id"] != sid]
     pick(api, "ops", "antigravity", sid)
@@ -396,40 +396,65 @@ def test_account_verification_holds_the_same_task_only_without_a_spare(api, with
     turn = claim(api, m)
     assert turn["task"]["id"] == task["id"]
     assert turn["attempt_credential"]["id"] == sid
-    aid = turn["id"]
     verify_url = "https://accounts.google.com/signin/continue"
-    reason = "Authentication required: verify the Google account Antigravity signs in with (VALIDATION_REQUIRED)"
-    post(api, f"attempts/{aid}/started", {"thread_id": "verify"}, m["token"])
-    post(
-        api,
-        f"attempts/{aid}/events",
-        {"events": [{"seq": 1, "kind": "error", "payload": {"error": reason, "verify_url": verify_url}}]},
-        m["token"],
-    )
-    post(
-        api,
-        f"attempts/{aid}/complete",
-        {"outcome": "failed", "last_seq": 1, "auth_rejected": {"runtime": "antigravity", "reason": reason}},
-        m["token"],
-    )
-    assert {s["id"]: s["status"] for s in get(api, "model-subscriptions")["subscriptions"]}[sid] == "needs_reconnect"
-    with api.app.state.store.read() as c:
-        card = c.execute("SELECT * FROM task_reconnects WHERE task_id=?", (task["id"],)).fetchone()
-        assert (card["key"], card["person"], card["fixed_at"]) == (f"verify:subscription:{sid}", "human:ana", None)
-        assert json.loads(card["fix"])["url"] == verify_url
-        [state] = [
-            row[0]
-            for row in c.execute(
-                "SELECT json_extract(refs,'$.start_failure.state') FROM messages WHERE recipient_id='human:ana' "
-                "AND in_reply_to=? AND json_extract(refs,'$.start_failure') IS NOT NULL",
-                (sent["id"],),
+
+    def refuse(attempt, *, verify):
+        aid = attempt["id"]
+        reason = "OAuth token was revoked"
+        post(api, f"attempts/{aid}/started", {"thread_id": "verify"}, m["token"])
+        if verify:
+            reason = (
+                "Authentication required: verify the Google account Antigravity signs in with (VALIDATION_REQUIRED)"
             )
-        ]
-    assert state == ("auth_spare_queued" if with_spare else "auth_queued")
+            post(
+                api,
+                f"attempts/{aid}/events",
+                {"events": [{"seq": 1, "kind": "error", "payload": {"error": reason, "verify_url": verify_url}}]},
+                m["token"],
+            )
+        post(
+            api,
+            f"attempts/{aid}/complete",
+            {
+                "outcome": "failed",
+                "last_seq": int(verify),
+                "auth_rejected": {"runtime": "antigravity", "reason": reason},
+            },
+            m["token"],
+        )
+
+    def notice_states():
+        with api.app.state.store.read() as c:
+            return [
+                row[0]
+                for row in c.execute(
+                    "SELECT json_extract(refs,'$.start_failure.state') FROM messages WHERE recipient_id='human:ana' "
+                    "AND in_reply_to=? AND json_extract(refs,'$.start_failure') IS NOT NULL ORDER BY rowid",
+                    (sent["id"],),
+                )
+            ]
+
+    def assert_verification_card(plan):
+        with api.app.state.store.read() as c:
+            card = c.execute("SELECT * FROM task_reconnects WHERE task_id=?", (task["id"],)).fetchone()
+            assert (card["key"], card["person"], card["fixed_at"]) == (f"verify:subscription:{plan}", "human:ana", None)
+            assert json.loads(card["fix"])["url"] == verify_url
+
+    refuse(turn, verify=spare_outcome != "verify")
+    assert {s["id"]: s["status"] for s in get(api, "model-subscriptions")["subscriptions"]}[sid] == "needs_reconnect"
+    if spare_outcome != "verify":
+        assert_verification_card(sid)
+    assert notice_states() == ["auth_verify_wait" if spare_outcome == "absent" else "auth_spare_queued"]
     retry = claim(api, m)
-    if with_spare:
+    if spare_outcome != "absent":
         assert retry["job_id"] == turn["job_id"] and retry["task"]["id"] == task["id"]
         assert retry["attempt_credential"]["id"] == spare
+        if spare_outcome != "works":
+            refuse(retry, verify=spare_outcome == "verify")
+            assert_verification_card(spare if spare_outcome == "verify" else sid)
+            assert notice_states() == ["auth_spare_queued", "auth_verify_wait"]
+            assert claim(api, m) is None
+            return
         post(api, f"attempts/{retry['id']}/started", {"thread_id": "spare"}, m["token"])
         post(api, f"attempts/{retry['id']}/complete", {"outcome": "completed", "last_seq": 0}, m["token"])
         with api.app.state.store.read() as c:
