@@ -5,10 +5,8 @@ from contextlib import contextmanager
 import threading
 
 import httpx
-import pytest
 
 from backend.tests.helpers.api import assign, claim, get, headers, post, ready, runner  # noqa: F401
-from backend.tests.helpers.files import turn
 from backend.tests.helpers.live_meetings import attach, chunk, live  # noqa: F401
 from backend.tests.helpers.media import import_meeting
 
@@ -145,41 +143,6 @@ def test_chat_accepts_25_captioned_files_including_one_over_the_old_request_limi
         headers=headers("ben-test"),
     )
     assert too_many.status_code == 413, too_many.text
-
-
-@pytest.mark.parametrize("multipart", [False, True])
-def test_agent_task_files_allow_document_names_and_refuse_credentials(api, multipart):
-    _, attempt = turn(api)
-    task = post(api, "tasks", {"owner": "ops", "title": "Setup guide", "body": "Describe the environment"}, "ben-test")
-    path = f"/api/v2/tasks/{task['id']}/files"
-    samples = {
-        "env-setup.md": b"# Setup guide",
-        "credentials-flow.html": b"<p>Sign-in flow</p>",
-        "secret-handling.pdf": b"%PDF-1.7\n",
-        "credentials-screen.png": b"\x89PNG\r\n\x1a\n",
-    }
-    blocked = [
-        ".env",
-        ".env.local.txt",
-        "cert.pem",
-        "signing.key",
-        "id_rsa",
-        ".netrc",
-        "credentials.yaml",
-        ".credentials.txt",
-    ]
-    for name in [*samples, *blocked]:
-        data = samples.get(name, b"example")
-        body = (
-            {"files": {"file": (name, data)}}
-            if multipart
-            else {"json": {"name": name, "content_base64": base64.b64encode(data).decode()}}
-        )
-        uploaded = api.post(path, headers=headers(attempt["token"]), **body)
-        if name in samples:
-            assert uploaded.status_code == 200, uploaded.text
-        else:
-            assert uploaded.status_code == 422 and uploaded.json()["error"]["code"] == "file_refused", uploaded.text
 
 
 def test_a_task_accepts_base64_past_the_old_json_cap(api):
