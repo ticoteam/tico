@@ -139,10 +139,10 @@ def _token(c, mailbox, write=False):
     return google_tokens.token(c, mailbox, "gmail", write=write)
 
 
-def _message(raw):
+def _message(raw, *, load_body=None):
     if not isinstance(raw, dict) or not raw.get("id") or not raw.get("threadId"):
         raise Problem("gmail_unavailable", "Gmail returned an incomplete message; try again", 502, retryable=True)
-    return channel_hooks.mail().normalize(raw)
+    return channel_hooks.mail().normalize(raw, load_body=load_body)
 
 
 def _bounded(value, cap):
@@ -339,7 +339,7 @@ def message(c, mailbox, message_id, *, include_provider_time=False, require_orig
         except google_mcp.McpFallback:
             pass
     raw = _get(mailbox, "messages/" + urllib.parse.quote(message_id, safe=""), _token(c, mailbox), format="full")
-    found = _message(raw)
+    found = _message(raw, load_body=lambda ref: _body_attachment(c, mailbox, message_id, ref))
     if include_provider_time:
         found["provider_timestamp_ms"] = _internal_date_ms(raw)
     return _bounded(found, OPEN_MAX_BYTES)
@@ -1017,6 +1017,16 @@ def attachment(c, mailbox, message_id, attachment_id):
     if not isinstance(data, str):
         raise Problem("gmail_unavailable", "Gmail returned an attachment without data; try again", 502, retryable=True)
     return {"data": data, "size": size if isinstance(size, int) and size >= 0 else 0}
+
+
+def _body_attachment(c, mailbox, message_id, ref):
+    try:
+        return attachment(c, mailbox, message_id, ref)
+    except Problem as exc:
+        if exc.status != 404:
+            raise
+        # A missing body part can still have an alternative. The watch must not treat the whole message as gone.
+        return {}
 
 
 def _draft(found):

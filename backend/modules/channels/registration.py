@@ -242,8 +242,8 @@ class Mail:
     def sent_to(self, c: Any, mailbox: str, address: str) -> bool:
         return bool(_mail_facts.sent_to(c, mailbox, address))
 
-    def normalize(self, msg: Any) -> dict[str, Any]:
-        return _gmail.normalize(msg)
+    def normalize(self, msg: Any, *, load_body: _gmail.BodyLoader | None = None) -> dict[str, Any]:
+        return _gmail.normalize(msg, load_body=load_body)
 
     def dkim_tags(self, value: str) -> dict[str, str]:
         return _gmail.dkim_tags(value)
