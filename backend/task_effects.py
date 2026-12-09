@@ -236,7 +236,79 @@ def plain_line(text: object, empty: str = "A task") -> str:
     return re.sub(r"^(\d+)([.)])", r"\1\\\2", re.sub(r"^([-+])", r"\\\1", flat))
 
 
-FOLLOW_UP_PROMPT = "\n\nSummarize this concisely for the person and propose one concrete next step if one is needed."
+def _closing_comment(conn: "sqlite3.Connection", task: Row, person: str) -> str:
+    """Read only this cycle's comments and the finishing stage's bot replies, as the recipient."""
+    from . import threads
+
+    thread: Any = threads
+    H = _h()
+    viewer = thread.actor_viewer(conn, person)
+    if viewer is None or not thread.thread_readable(conn, viewer, task.get("conversation_id") or ""):
+        return ""
+    rows = conn.execute(
+        """SELECT m.id FROM messages m
+           WHERE m.conversation_id=:room AND m.kind='say'
+             AND (m.sender_id LIKE 'bot:%' OR m.sender_id LIKE 'human:%')
+             AND m.deleted_at IS NULL AND m.hidden_at IS NULL AND m.superseded_at IS NULL
+             AND json_extract(m.refs,'$.task')=:task
+             AND coalesce(json_extract(m.refs,'$.request'),0)=0
+             AND m.created_at>=coalesce((SELECT max(entered_at) FROM visits
+                                         WHERE task_id=:task AND entered_how='reopened'),'')
+             AND (json_extract(m.refs,'$.comment')=1
+                  OR (json_extract(m.refs,'$.run.run_id') IS NOT NULL
+                      AND m.created_at>=(SELECT max(entered_at) FROM visits
+                                         WHERE task_id=:task AND left_at=:done)))
+             AND trim(coalesce(m.body,''),char(9,10,13,32))<>''
+           ORDER BY m.created_at DESC, m.rowid DESC""",
+        {"room": task["conversation_id"], "task": task["id"], "done": task.get("done_at")},
+    )
+    for row in rows:
+        message = H.message(conn, row["id"])
+        if message and thread.message_readable(conn, viewer, message, thread_checked=True):
+            return str(message["body"]).strip()
+    return ""
+
+
+_REPORT_DETAIL = re.compile(
+    r"\b(?:CI(?:/CD)?|CodeRabbit|GitHub Actions|SHA(?:-?256)?|PR checks|merge queue|rebas(?:e|ed)|smoke tests?)\b", re.I
+)
+_REPORT_LINK = re.compile(r"!?\[[^\]\n]*\]\([^\n)]*\)|(?:https?://|/?#/task/)\S+")
+_REPORT_CHARS = 260
+
+
+def _report_summary(note: str) -> str:
+    """Keep up to three short outcome sentences and leave the technical details on the task."""
+    from . import hubdb_text
+
+    prose = re.sub(r"(?ms)^\s*(?:```|~~~).*?(?:^\s*(?:```|~~~)[^\S\n]*$|\Z)", "", note[:NOTE_CHARS])
+    lines = re.split(r"\n\s*\n|\n(?=\s*(?:[-*+] |\d+[.)] ))", prose)
+    summary: list[str] = []
+    remaining = _REPORT_CHARS
+    lint: Any = hubdb_text.lint_plain
+    for line in lines:
+        text = re.sub(r"^\s*(?:[-*+] |\d+[.)] )", "", line)
+        text = " ".join(_REPORT_LINK.sub("", text).split())
+        for part in re.split(r"(?<=[.!?])\s+", text):
+            sentence = part.strip().strip("*_` ")
+            if not any(char.isalnum() for char in sentence) or len(sentence) > remaining:
+                continue
+            if _REPORT_DETAIL.search(sentence) or lint(sentence):
+                continue
+            summary.append(plain_line(re.sub(r"[*_`]+", "", sentence), ""))
+            remaining -= len(sentence) + 1
+            if len(summary) == 3:
+                return " ".join(summary)
+    return " ".join(summary)
+
+
+_OLD_FOLLOW_UP_PROMPT = (
+    "\n\nSummarize this concisely for the person and propose one concrete next step if one is needed."
+)
+FOLLOW_UP_PROMPT = (
+    "\n\nGive the person the outcome in two or three plain sentences. A shorter result can stand on its own. "
+    "Leave out commit hashes and engineering jargon. Use only the Open task link above. "
+    "Propose one concrete next step if one is needed."
+)
 
 
 def _write_report(conn: "sqlite3.Connection", after: Row, by: str, why: str | None, key: str) -> None:
@@ -279,20 +351,25 @@ def _write_report(conn: "sqlite3.Connection", after: Row, by: str, why: str | No
         and usage_limits.warning(conn, bot_actor) is None
         and holds.warning(conn, bot_actor) is None
     )
-    can_read = reads.actor_reads_task(conn, person, after)
-    if can_read:
-        title = plain_line(after.get("title"))
+    task = H.task_untagged(conn, task_id)
+    if task and reads.actor_reads_task(conn, person, task):
+        title = plain_line(task.get("title"))
+        done = task["status"] == "done"
         note = (why or "").strip()
+        if not note and done:
+            note = str(task.get("note") or "").strip()
         if not note:
             found = conn.execute(_CYCLE_NOTE_SQL, (task_id,)).fetchone()
-            note = str(found[0]).strip() if found else ""
-        # The link is its own paragraph before the note, so nothing the note's Markdown leaves open can swallow it.
+            note = str(found[0] or "").strip() if found else ""
+        if not note and done:
+            note = _closing_comment(conn, task, person)
         link = f"[Open task](#/task/{task_id})"
-        said = (
-            f"Back on {title}:\n\n{link}\n\n{note[:NOTE_CHARS]}"
-            if note
-            else f"{title} ended without a result\n\n{link}"
-        )
+        if note or done:
+            # The final reply from a finishing run can arrive after this move commits.
+            summary = _report_summary(note) or ("The task is complete." if done else "The task was closed.")
+            said = f"Back on {title}:\n\n{link}\n\n{summary}"
+        else:
+            said = f"{title} ended without a result\n\n{link}"
         if assistant_ready:
             # Hidden Tico -> Assistant wake in the person's thread (no `task` key, so it runs in MAIN_LANE and is
             # never canceled by stop_ended_work on a closed task; `delivery: queue` keeps it out of any running
@@ -331,8 +408,7 @@ def fallback_follow_up(conn: "sqlite3.Connection", source: Row, conv: Row | None
     src_refs = src_refs if isinstance(src_refs, dict) else {}
     task_id = src_refs.get("about_task")
     body = str(source.get("body") or "")
-    if body.endswith(FOLLOW_UP_PROMPT):
-        body = body[: -len(FOLLOW_UP_PROMPT)]
+    body = body.removesuffix(FOLLOW_UP_PROMPT).removesuffix(_OLD_FOLLOW_UP_PROMPT)
     refs: Row = {"assistant": True, "report_back": True, "quiet": True, "no_mentions": True}
     if task_id:
         from . import auth

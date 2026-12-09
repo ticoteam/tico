@@ -81,7 +81,9 @@ def test_each_end_wakes_active_assistant_once_and_falls_back_when_paused(api):
     end(api, made["id"], E.REOPEN, by="human:ana", why="Again")
     end(api, made["id"], E.CLOSED, by="human:ana", why="Not needed after all")
     all_reports = reports(api)
-    assert all_reports[1]["body"].startswith(f"Draft the launch post ended without a result\n\n{link}")
+    assert all_reports[1]["body"].removesuffix(task_effects.FOLLOW_UP_PROMPT) == (
+        f"Back on Draft the launch post:\n\n{link}\n\nThe task is complete."
+    )
     assert all_reports[2]["body"].startswith(f"Back on Draft the launch post:\n\n{link}\n\nNot needed after all")
     with api.app.state.store.read() as c:
         assert c.execute("SELECT state FROM jobs WHERE message_id=?", (all_reports[2]["id"],)).fetchone()[0] == "queued"
@@ -283,14 +285,75 @@ def test_a_bad_create_audit_skips_the_report_and_the_move_still_commits(api):
     assert reports(api) == []
 
 
-def test_the_link_stays_outside_an_open_fence_and_a_long_note(api):
+def test_report_summarizes_long_notes_and_keeps_only_the_verified_task_link(api):
     [made], _ = handoff(api)
-    end(api, made["id"], E.DONE, notes="```\n" + "x" * 5000)
+    end(
+        api,
+        made["id"],
+        E.DONE,
+        notes=(
+            "The copy button is live. It works on phones. CI passed. CodeRabbit approved. "
+            "Merged abc1234. [Other task](#/task/missing). Readers can copy replies in one click. "
+            "There is nothing else to do.\n\n```\n" + "x" * 5000
+        ),
+    )
     [report] = reports(api)
-    head, link, rest = report["body"].split("\n\n", 2)
-    note = rest.split("\n\nSummarize this", 1)[0]
-    assert (head, link) == ("Back on Draft the launch post:", f"[Open task](#/task/{made['id']})")
-    assert note.startswith("```") and len(note) == 4000
+    _, link, summary = report["body"].removesuffix(task_effects.FOLLOW_UP_PROMPT).split("\n\n", 2)
+    assert link == f"[Open task](#/task/{made['id']})"
+    assert summary == "The copy button is live. It works on phones. Readers can copy replies in one click."
+
+
+def test_done_falls_back_to_the_latest_visible_comment_of_this_cycle(api):
+    [made], _ = handoff(api)
+    tid = made["id"]
+    with api.app.state.store.transaction() as c:
+        H.task_comment(c, "bot:ops", tid, "The old version shipped.", wake=False)
+    end(api, tid, E.DONE)
+    end(api, tid, E.REOPEN, by="human:ana", why="One more pass")
+    with api.app.state.store.transaction() as c:
+        H.task_comment(c, "bot:ops", tid, "The draft is ready.", wake=False)
+        H.task_comment(c, "bot:ops", tid, "The new version shipped. Readers can use it now.", wake=False)
+        H.task_comment(c, H.TICO_ACTOR, tid, "System notice.", wake=False)
+        hidden = H.task_comment(c, "bot:ops", tid, "Hidden comment.", wake=False)
+        c.execute("UPDATE messages SET hidden_at=? WHERE id=?", (H.now(), hidden["id"]))
+    end(api, tid, E.DONE)
+    assert (
+        reports(api)[-1]["body"]
+        .removesuffix(task_effects.FOLLOW_UP_PROMPT)
+        .endswith("\n\nThe new version shipped. Readers can use it now.")
+    )
+    end(api, tid, E.REOPEN, by="human:ana", why="Try again")
+    end(api, tid, E.DONE)
+    assert reports(api)[-1]["body"].removesuffix(task_effects.FOLLOW_UP_PROMPT).endswith("\n\nThe task is complete.")
+
+
+def test_done_uses_a_bot_turns_final_reply_from_the_finishing_stage(api):
+    [made], _ = handoff(api)
+    with api.app.state.store.transaction() as c:
+        H._write_message(
+            c,
+            "bot:ops",
+            "human:ben",
+            "The update is live.",
+            H.conversation(c, made["conversation_id"]),
+            "say",
+            {"task": made["id"], "run": {"run_id": "test-run"}},
+            None,
+            None,
+        )
+    end(api, made["id"], E.DONE)
+    assert reports(api)[-1]["body"].removesuffix(task_effects.FOLLOW_UP_PROMPT).endswith("\n\nThe update is live.")
+
+
+def test_a_missing_task_has_no_link_or_task_reference(api):
+    [made], _ = handoff(api)
+    with api.app.state.store.transaction() as c:
+        stale = E.task(c, made["id"])
+        c.execute("DELETE FROM tasks WHERE id=?", (made["id"],))
+        task_effects._report_back(c, stale, "bot:ops", "Shipped.", "terminal-event")
+    [report] = reports(api)
+    assert "#/task/" not in report["body"]
+    assert "task" not in report["refs"]
 
 
 def test_a_closed_or_deleted_assistant_room_gives_way_to_a_new_one(api):
