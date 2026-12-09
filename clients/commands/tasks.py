@@ -697,7 +697,7 @@ def task_ask(api, args):
         "requirement": _s("The OK's requirement id, as tico_task_ask returned it"),
         "subject": _s("The same subject the OK was asked for"),
         "content": {"description": "Exactly the content the OK was asked for"},
-        "note": _s("What was done, in a sentence", maxLength=300),
+        "note": _s("What was done, in a sentence"),
     },
     required=("requirement", "subject", "content"),
     writes=True,

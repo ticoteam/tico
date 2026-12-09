@@ -179,6 +179,7 @@ def secret_in(text):
 
 
 def one_line(value, limit):
+    """`value` on one line, cut to `limit` characters; None keeps all of it (a note: backend/models.py ToolRegister)."""
     return " ".join(str(value).split())[:limit]
 
 
@@ -360,7 +361,7 @@ def clean(entry):
             "POSTHOG_KEY (capitals, digits, underscores), never the credential itself",
             "secret" if len(env) > 30 or secret_in(env) else "entry",
         )
-    identity, note = one_line(entry.get("identity") or "", 300), one_line(entry.get("note") or "", 500)
+    identity, note = one_line(entry.get("identity") or "", 300), one_line(entry.get("note") or "", None)
     for field, text in (
         ("service", service),
         ("identity", identity),

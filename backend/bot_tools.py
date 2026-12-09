@@ -1055,12 +1055,19 @@ def _scope(entry):
     }
 
 
-def _changed(entry, reported):
-    """Whether a reported entry already says what `entry` (a change's new entry) says."""
+# A runner reports this much of a tool's note (runner-rs/src/declared_access.rs, M.ToolAccess) so that it stays
+# within what older servers take; the note itself has no cap and bot.yaml keeps all of it.
+REPORTED_NOTE_CHARS = 500
+
+
+def _changed(entry, reported, as_reported=False):
+    """Whether a reported entry already says what `entry` (a change's new entry) says. `as_reported`: the runner's
+    report, which carries the first REPORTED_NOTE_CHARS of the note."""
+    note = str(entry.get("note") or "")
     return (
         list(reported.get("can") or []) == list(entry.get("can") or [])
         and _scope(reported) == _scope(entry)
-        and str(reported.get("note") or "") == str(entry.get("note") or "")
+        and str(reported.get("note") or "") == (note[:REPORTED_NOTE_CHARS] if as_reported else note)
         and _entry_of(reported).get("mcp") == entry.get("mcp")
     )
 
@@ -1164,7 +1171,10 @@ def reconcile(c, reported, complete=False):
         for request in _requests(c, bot):
             listed = any(_same(entry, request["entry"]) for entry in raw)
             if request["kind"] == "update":
-                settled = any(_same(entry, request["entry"]) and _changed(request["entry"], entry) for entry in raw)
+                settled = any(
+                    _same(entry, request["entry"]) and _changed(request["entry"], entry, as_reported=True)
+                    for entry in raw
+                )
             else:
                 settled = (
                     listed

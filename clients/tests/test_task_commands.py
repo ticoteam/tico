@@ -772,3 +772,24 @@ def test_the_dry_run_allows_file_references_but_requires_a_title_and_rejects_sto
         "give it a title that says what you are asking for"
     ]
     assert hubcli.task_problems("bot:ops", "human:ana", "Sign it", leak, "sales")[1] == []
+
+
+def test_ok_use_over_mcp_sends_a_note_longer_than_the_old_300_character_cap():
+    """The API takes an OK-use note of any length (backend/models_tasks.py OkUse); the MCP schema no longer refuses
+    one over 300 characters before it gets there."""
+    api = Recorder()
+    note = " ".join(["Sent the signed order form to the vendor and filed the copy."] * 15)
+    assert len(note) > 900
+    reply = hubtools.Protocol(api, kind="bot").handle(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "tico_ok_use",
+                "arguments": {"requirement": "r1", "subject": "task:T1", "content": {"x": 1}, "note": note},
+            },
+        }
+    )
+    assert not reply["result"].get("isError"), reply["result"]
+    assert api.writes() == [("POST", "oks/r1/use", {"subject": "task:T1", "content": {"x": 1}, "note": note})]

@@ -58,6 +58,16 @@ def test_draft_merges_sections_publish_versions_and_stale_revision_is_409(api):
     post(api, "brand/publish", {"note": "Nothing"}, expected=409)
 
 
+def test_a_publish_note_longer_than_500_characters_is_kept_whole(api):
+    """A publish note has no cap of its own (backend/models.py PagePublish): the version keeps all of it."""
+    note = " ".join(["Plainer voice for the launch, fewer claims and the new product name."] * 14)
+    assert len(note) > 900
+    draft(api, sections={"positioning": BRAND["positioning"]})
+    published = post(api, "brand/publish", {"note": note})
+    assert published["versions"][0]["note"] == note
+    assert get(api, "brand")["versions"][0]["note"] == note
+
+
 def test_brand_name_differs_from_the_company_and_leads_the_summary(api):
     draft(api, sections={"name": "x" * 61}, expected=422)
     draft(api, sections={"name": "Acme Clean", "positioning": BRAND["positioning"]})

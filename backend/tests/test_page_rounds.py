@@ -23,6 +23,9 @@ NOTE = (
     "so cut it. Also the phone picture is cropped."
 )
 
+# Longer than the 2,000 characters a page note was once held to: a note has no cap of its own now.
+LONG = " ".join(["The importer reads each row, keeps its source and skips the duplicates."] * 40)
+
 
 @pytest.fixture
 def store(company):
@@ -215,13 +218,12 @@ def test_an_attach_accepts_quotes_and_longer_bullets_but_enforces_the_new_limits
         ({"changed": ["x" * 501]}, "at most 500 characters"),
         ({"answered": [f"Point {i}: done, ok" for i in range(13)]}, "at most 12 points"),
         ({"answered": ["Sources: done, " + "x" * 986]}, "at most 1000 characters"),
-        ({"note": "x" * 2001}, "at most 2000 characters"),
     ):
         with _refused(why):
             _attach(c, row, "page:" + fid, **said)
     assert [r["version"] for r in PR.rounds(c, row["id"], rid)] == [1]
 
-    note = quoted + " " + "x" * (1999 - len(quoted))
+    note = quoted + " " + "x" * (2499 - len(quoted))  # over the old 2,000-character cap
     changed = ["x" * 250 + "\n" + "y" * 249, *[f"Change {i}: {quoted}" for i in range(14)]]
     why = quoted + " " + "x" * (983 - len(quoted))
     assert (
@@ -236,7 +238,7 @@ def test_an_attach_accepts_quotes_and_longer_bullets_but_enforces_the_new_limits
         == 2
     )
     latest = PR.rounds(c, row["id"], rid)[-1]
-    assert latest["note"] == note and len(note) == 2000
+    assert latest["note"] == note and len(note) == 2500
     assert latest["changed"] == [changed[0].replace("\n", " "), *changed[1:]]
     assert latest["answered"] == [
         {"point": "Sources", "done": True, "why": why},
@@ -258,7 +260,7 @@ def test_the_rounds_route_reads_for_a_task_reader_and_the_attach_route_takes_the
         json={
             "requirement": "Spec page",
             "page": "page:" + fid,
-            "note": "First draft for the importer",
+            "note": "First draft for the importer. " + LONG,
             "changed": ["Wrote the importer spec"],
             "answered": [],
         },
@@ -271,7 +273,7 @@ def test_the_rounds_route_reads_for_a_task_reader_and_the_attach_route_takes_the
     (only,) = got.json()["rounds"]
     assert (only["version"], only["note"], only["changed"]) == (
         1,
-        "First draft for the importer",
+        "First draft for the importer. " + LONG,
         ["Wrote the importer spec"],
     )
     # The notices the standing keeps (new commits, a merge conflict) reach the decision view through this route.
