@@ -76,7 +76,9 @@ payroll run, a renewal or a board report gets its task in time:
 **Automations** opens on a list of every automation you may see, Tico's own jobs included (trigger **System job**).
 Filter by trigger, status, team and owner on the left; pick a range (5m, 1h, 24h, 7d) at the top for each row's runs,
 failures, cost and trend. The **Runs** tab shows every run in that range, newest first, with what started it and how it
-ended. A built-in automation can't be edited or deleted; only the top of the org can turn one off.
+ended. When teammate Read or company-wide operations access is your only grant, run history shows status, timing,
+and cost. Trigger content and step outputs require the automation’s existing run-detail access. Mail intake uses
+its inbox permissions. A built-in automation can't be edited or deleted; only the top of the org can turn one off.
 
 ```
 tico automation recent-runs [--range 1h] [--status failed] [--trigger system|listening] [--owner O]

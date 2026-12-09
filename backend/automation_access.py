@@ -18,6 +18,7 @@ __all__ = [
     "_may_end_intake_hold",
     "readable_intake_ids",
     "may_see",
+    "may_see_run_details",
     "readable_owners",
     "may_reference",
     "_seen_if_builtin",
@@ -217,6 +218,16 @@ def may_see(c: Any, who: Any, flow: Any, chart: Any = None, *, aid: Any = "", re
         owner = flow["owner"]
         if owner in (readable_owners(c, who, (owner,)) if readable is None else readable):
             return True
+    return AU.may_change(c, who, {**flow, "readonly": False}, chart)
+
+
+def may_see_run_details(c: Any, who: Any, flow: Any, *, aid: Any, chart: Any = None):
+    """Run inputs and outputs can carry private mail, messages and task data. Keep detailed history
+    under its original access rule, including the inbox grant for intake runs.
+    """
+    AU = _AU()
+    if aid.startswith(AU.INTAKE_AUTOMATION):
+        return AU._intake_inbox(c, who, aid) is not None
     return AU.may_change(c, who, {**flow, "readonly": False}, chart)
 
 

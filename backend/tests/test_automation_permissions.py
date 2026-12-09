@@ -102,6 +102,38 @@ def test_read_access_does_not_grant_automation_writes(api):
         assert api.delete(f"/api/v2/automations/{aid}", headers=headers(token)).status_code == 403
 
 
+def test_read_only_bots_see_run_status_without_private_mail_content(api):
+    aid = post(
+        api,
+        "automations",
+        {
+            "name": "Triage mail",
+            "owner": "person:ana",
+            "trigger": {"type": "message", "inbox": "ana@acme.example"},
+            "steps": [
+                {"id": "sort", "type": "filter", "rules": [{"when": [], "then": [{"do": "archive"}]}]},
+            ],
+        },
+    )["id"]
+    source = {"from": "sender@example.net", "subject": "Private invoice"}
+    run = post(api, f"automations/{aid}/run", {"input": {"message": source}})["run"]
+    assert get(api, f"automations/{aid}/runs")["runs"][0]["steps"]
+    overview = f"automations/runs?ids={aid}"
+    owner_row = get(api, overview)["runs"][0]
+    assert source["subject"] in owner_row["started_by"]
+    assert source["from"] in owner_row["started_by"]
+
+    for token in (as_bot(api, "finance"), as_bot(api, "botops"), as_bot(api, "health-monitor")):
+        assert get(api, f"automations/{aid}", token)["can_edit"] is False
+        detail = get(api, f"automations/{aid}/runs", token)["runs"][0]
+        summary = get(api, overview, token)["runs"][0]
+        assert detail["id"] == summary["id"] == run["id"]
+        assert detail["status"] == summary["status"] == run["status"]
+        assert {"steps", "error", "reason", "summary"}.isdisjoint(detail)
+        assert not detail["trigger_ref"] and not summary["trigger_ref"] and not summary["started_by"]
+        assert "reason" not in summary and summary["outcome"] == "Failed"
+
+
 def test_automations_follow_their_owner_into_a_new_group(api):
     """A bot moved to another group takes its automations with it, so the new group's lead may change them."""
     eng = post(api, "groups", {"name": "Engineering", "add": {"bots": ["ops"]}})["id"]

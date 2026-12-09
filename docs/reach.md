@@ -35,8 +35,8 @@ reaches the owner, and the other bots with no manager, and the owner's own repor
 one would go silent. Otherwise the owner is reached like anyone else: only a bot that reports to them, or is near them,
 or has a line to them, reaches them.
 
-A bot set to replies-only can receive replies from other bots on a task they already share. An explicit blocked line
-still applies.
+A bot set to replies-only can receive replies when it reached out first. Adding it as a task reader does not open
+contact. An explicit blocked line still applies.
 
 ## Who bots may book
 
