@@ -53,7 +53,6 @@ DETAIL_TEXT_CLIP = 8000
 ERROR_CLIP = 240
 RETRY_WINDOW_S = 120
 STUCK_WINDOW = timedelta(hours=1)
-AGENT_OPS_ACTOR = "bot:botops"
 
 FAILED_STATES = frozenset({"failed", "interrupted", "expired"})
 FAILED_EXITS = frozenset({"failed", "interrupted", "expired", "error"})
@@ -115,8 +114,7 @@ _MONITOR_TABLES = (
     "SELECT id FROM events WHERE 0; "
     "SELECT id FROM conversations WHERE 0; "
     "SELECT id FROM bots WHERE 0; "
-    "SELECT id FROM humans WHERE 0; "
-    "SELECT key FROM registry_metadata WHERE 0;"
+    "SELECT id FROM humans WHERE 0;"
 )
 
 router = api_routing.router()
@@ -363,40 +361,56 @@ def _load_snapshot(
 
         attempt_ids = list(attempts_by_id.keys())
 
-        # Replies posted by those authorized runs (messages_reply_run index) or direct in_reply_to.
-        replies_by_run: dict[str, dict[str, Any]] = {}
-        for row in _in_query(
-            conn,
-            "SELECT id, sender_id, body, created_at, in_reply_to, "
-            "COALESCE(json_extract(refs,'$.by_run'), json_extract(refs,'$.turn_id')) AS run_id "
-            "FROM messages WHERE COALESCE(json_extract(refs,'$.by_run'), json_extract(refs,'$.turn_id')) IN ({marks}) "
-            "AND sender_id LIKE 'bot:%' AND deleted_at IS NULL ORDER BY created_at DESC",
+        # Look up reply ids on the indexed base table for already-authorized attempt/message ids,
+        # then read those ids back through `conn` (`sql.connect`) so per-reader visibility and masking apply.
+        run_reply_hits = _in_query(
+            c,
+            "SELECT id, COALESCE(json_extract(refs,'$.by_run'), json_extract(refs,'$.turn_id')) AS run_id "
+            "FROM messages INDEXED BY messages_reply_run "
+            "WHERE COALESCE(json_extract(refs,'$.by_run'), json_extract(refs,'$.turn_id')) IN ({marks}) "
+            "AND sender_id LIKE 'bot:%' AND deleted_at IS NULL "
+            "AND COALESCE(json_extract(refs,'$.by_run'), json_extract(refs,'$.turn_id')) IS NOT NULL",
             attempt_ids,
-        ):
-            rid = str(row.get("run_id") or "")
+        )
+        parent_reply_hits = _in_query(
+            c,
+            "SELECT id, in_reply_to FROM messages "
+            "WHERE in_reply_to IN ({marks}) AND sender_id LIKE 'bot:%' AND deleted_at IS NULL",
+            msg_ids,
+        )
+        run_by_reply_id = {str(r["id"]): str(r["run_id"]) for r in run_reply_hits if r.get("run_id")}
+        candidate_reply_ids = list(
+            dict.fromkeys([str(r["id"]) for r in run_reply_hits] + [str(r["id"]) for r in parent_reply_hits])
+        )
+        visible_replies = _in_query(
+            conn,
+            "SELECT id, sender_id, body, created_at, in_reply_to FROM messages "
+            "WHERE id IN ({marks}) AND deleted_at IS NULL ORDER BY created_at DESC",
+            candidate_reply_ids,
+        )
+        replies_by_run: dict[str, dict[str, Any]] = {}
+        replies_by_parent: dict[tuple[str, str], dict[str, Any]] = {}
+        for row in visible_replies:
+            rid = run_by_reply_id.get(str(row["id"]), "")
             if rid and rid not in replies_by_run:
                 replies_by_run[rid] = row
-        replies_by_parent: dict[tuple[str, str], dict[str, Any]] = {}
-        for row in _in_query(
-            conn,
-            "SELECT id, sender_id, body, created_at, in_reply_to "
-            "FROM messages WHERE in_reply_to IN ({marks}) AND sender_id LIKE 'bot:%' AND deleted_at IS NULL "
-            "ORDER BY created_at DESC",
-            msg_ids,
-        ):
-            key = (str(row.get("in_reply_to") or ""), str(row.get("sender_id") or ""))
-            replies_by_parent.setdefault(key, row)
+            parent_id = str(row.get("in_reply_to") or "")
+            if parent_id:
+                replies_by_parent.setdefault((parent_id, str(row.get("sender_id") or "")), row)
 
         # Refusals and historical queue-refusal events read through sql.connect per-reader views.
         refusal_since = min((str(m["created_at"]) for m in messages), default=since) if message_id else since
-        refusals = [
+        refusals_rows = [
             dict(r)
             for r in conn.execute(
                 "SELECT id, created_at, actor, rule, detail, severity FROM refusals "
                 "WHERE created_at>=? ORDER BY created_at DESC LIMIT ?",
-                (refusal_since, SCAN_CAP),
+                (refusal_since, SCAN_CAP + 1),
             )
         ]
+        if len(refusals_rows) > SCAN_CAP:
+            capped = True
+        refusals = refusals_rows[:SCAN_CAP]
         queue_events = [
             dict(r)
             for r in conn.execute(
@@ -457,6 +471,7 @@ def _load_snapshot(
     return {
         "messages": messages,
         "capped": capped,
+        "refusals_partial": who.role != "owner",
         "humans": humans,
         "bots": bots,
         "bot_slugs": bot_slugs,
@@ -581,7 +596,7 @@ def _build_records(snap: dict[str, Any]) -> list[dict[str, Any]]:
                     is_retry_cue = True
                     break
 
-        for bid, delivery in target_bots.items():
+        for bid, delivery in sorted(target_bots.items(), key=lambda kv: kv[0], reverse=True):
             bot_actor = "bot:" + bid
             bot_name = bots.get(bid, bid)
             carrier_id = str(delivery["carrier_id"]) if delivery and delivery.get("carrier_id") else None
@@ -600,7 +615,7 @@ def _build_records(snap: dict[str, Any]) -> list[dict[str, Any]]:
                 reply_row = replies_by_parent.get((mid, bot_actor))
             reply_text = str(reply_row["body"]) if reply_row else str((attempt or {}).get("final_text") or "")
 
-            # Match refusals for this bot during the attempt window (or matching task_id / scope).
+            # Match refusals for this bot during the attempt window, skipping transient writing-lint retries when replied.
             matched_refusals: list[dict[str, Any]] = []
             if attempt:
                 a_start = str(attempt.get("started_at") or attempt.get("created_at") or "")
@@ -610,6 +625,10 @@ def _build_records(snap: dict[str, Any]) -> list[dict[str, Any]]:
                     r_at = str(r.get("created_at") or "")
                     if a_start <= r_at <= a_end:
                         rd = _json_obj(r.get("detail"))
+                        r_rule = str(r.get("rule") or "")
+                        r_detail = str(rd.get("detail") or "")
+                        if reply_text and H.writing_refusal(r_rule, r_detail):
+                            continue
                         r_task = str(rd.get("task") or "")
                         if not a_task or not r_task or r_task == a_task:
                             matched_refusals.append(r)
@@ -693,12 +712,12 @@ def _build_records(snap: dict[str, Any]) -> list[dict[str, Any]]:
             elif failed_tools:
                 status = "tool_error"
                 first_tool = failed_tools[0]
-                t_name = str(first_tool.get("name") or first_tool.get("tool") or "tool")
+                t_name = str(first_tool.get("tool") or first_tool.get("name") or "tool")
                 rule = f"tool:{t_name}"
                 issue_title = f"Tool error in {t_name}" + (
                     f" ({len(failed_tools)} failed)" if len(failed_tools) > 1 else ""
                 )
-                err_txt = run_diagnostics.scrub(str(first_tool.get("error") or first_tool.get("output") or ""))
+                err_txt = run_diagnostics.scrub(str(first_tool.get("output_tail") or first_tool.get("command") or ""))
                 issue_body = _clip(err_txt, ERROR_CLIP) or f"{bot_name} hit a failed tool call during this run."
             elif (
                 att_state in FAILED_STATES
@@ -753,7 +772,12 @@ def _build_records(snap: dict[str, Any]) -> list[dict[str, Any]]:
                     status = "queue_refused"
                     rule = f"queue:{delivery_state}"
                     issue_title = f"Delivery {delivery_state}"
-                    issue_body = str((delivery or {}).get("error") or f"Delivery to {bot_name} is {delivery_state}.")
+                    issue_body = _clip(
+                        run_diagnostics.scrub(
+                            str((delivery or {}).get("error") or f"Delivery to {bot_name} is {delivery_state}.")
+                        ),
+                        ERROR_CLIP,
+                    )
 
             latency_ms = _latency_ms(
                 str(
@@ -809,15 +833,18 @@ def _build_records(snap: dict[str, Any]) -> list[dict[str, Any]]:
                 )
 
             for ft in failed_tools[:5]:
-                t_name = str(ft.get("name") or ft.get("tool") or "tool")
-                err_s = _clip(run_diagnostics.scrub(str(ft.get("error") or ft.get("output") or "")), ERROR_CLIP)
+                t_name = str(ft.get("tool") or ft.get("name") or "tool")
+                t_cmd = _clip(run_diagnostics.scrub(str(ft.get("command") or "")), 100)
+                t_tail = _clip(run_diagnostics.scrub(str(ft.get("output_tail") or "")), ERROR_CLIP)
+                exit_code = ft.get("exit_code")
+                meta = f"exit {exit_code}" if exit_code is not None else "error"
                 step_t: MonitorTraceStep = {
                     "state": "bad",
-                    "text": f"Tool failed: {t_name}",
-                    "meta": str(ft.get("status") or "error"),
+                    "text": f"Tool failed: {t_name}" + (f" ({t_cmd})" if t_cmd else ""),
+                    "meta": meta,
                 }
-                if err_s:
-                    step_t["error"] = err_s
+                if t_tail:
+                    step_t["error"] = t_tail
                 steps.append(step_t)
 
             for r in matched_refusals[:5]:
@@ -892,7 +919,9 @@ def _build_records(snap: dict[str, Any]) -> list[dict[str, Any]]:
     return records
 
 
-def _counts(records: list[dict[str, Any]], refusals_raw: list[dict[str, Any]], capped: bool) -> MonitorCounts:
+def _counts(
+    records: list[dict[str, Any]], refusals_raw: list[dict[str, Any]], capped: bool, refusals_partial: bool
+) -> MonitorCounts:
     people = {r["person_id"] for r in records if r.get("person_id")}
     issues = sum(1 for r in records if r["is_issue"])
     soft_count = sum(1 for r in records if r["status"] == "soft_refusal")
@@ -903,6 +932,7 @@ def _counts(records: list[dict[str, Any]], refusals_raw: list[dict[str, Any]], c
         "refusals": len(refusals_raw) + soft_count + queue_count,
         "issues": issues,
         "capped": capped,
+        "refusals_partial": refusals_partial,
     }
 
 
@@ -959,7 +989,7 @@ def list_activity(
     with deps.store.read() as c:
         snap = _load_snapshot(request.app, deps.store, deps.auth, c, who, since)
     records = _build_records(snap)
-    counts = _counts(records, snap["refusals"], snap["capped"])
+    counts = _counts(records, snap["refusals"], snap["capped"], snap["refusals_partial"])
 
     bots_seen: dict[str, str] = {}
     for r in records:
@@ -1063,7 +1093,6 @@ def get_activity(request: Request, item_id: str, deps: Injected) -> MonitorActiv
         "issue_title": match["issue_title"],
         "issue_body": match["issue_body"],
         "thread_link": match["thread_link"],
-        "agent_ops_actor": AGENT_OPS_ACTOR,
         "steps": match["steps"],
         "attempt_id": match["attempt_id"],
         "task_id": match["task_id"],
@@ -1090,7 +1119,7 @@ def list_people(request: Request, deps: Injected, range: str = "24h") -> Monitor
     with deps.store.read() as c:
         snap = _load_snapshot(request.app, deps.store, deps.auth, c, who, since)
     records = _build_records(snap)
-    counts = _counts(records, snap["refusals"], snap["capped"])
+    counts = _counts(records, snap["refusals"], snap["capped"], snap["refusals_partial"])
 
     by_person: dict[str, dict[str, Any]] = {}
     for r in records:
@@ -1127,11 +1156,8 @@ def list_people(request: Request, deps: Injected, range: str = "24h") -> Monitor
             "issues": p["issues"],
             "refusals": p["refusals"],
         }
-        for p in sorted(
-            by_person.values(), key=lambda x: (-x["issues"], -x["refusals"], x["last_active"]), reverse=False
-        )
+        for p in by_person.values()
     ]
-    # Keep most recent first within equal issue/refusal counts.
     people.sort(key=lambda x: (x["issues"], x["refusals"], x["last_active"]), reverse=True)
     return {"range": window, "people": people, "counts": counts}
 
@@ -1155,7 +1181,7 @@ def list_refusals(request: Request, deps: Injected, range: str = "24h") -> Monit
     with deps.store.read() as c:
         snap = _load_snapshot(request.app, deps.store, deps.auth, c, who, since)
     records = _build_records(snap)
-    counts = _counts(records, snap["refusals"], snap["capped"])
+    counts = _counts(records, snap["refusals"], snap["capped"], snap["refusals_partial"])
     bots: dict[str, str] = snap["bots"]
 
     # Map successful bot completion timestamps so we can tell if a hard refusal left a bot stuck.

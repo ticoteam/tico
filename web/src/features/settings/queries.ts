@@ -471,11 +471,6 @@ export const monitorRefusalsQuery = (range: MonitorRange = '24h') =>
     queryFn: ({ signal }) => operation('GET /api/v2/debug/refusals', { query: { range } }, { signal }),
   });
 
-export async function createMonitorFixTask(input: { title: string; body: string; owner: string }) {
-  const r = await operation('POST /api/v2/tasks', { body: { title: input.title, message: input.body, owner: input.owner } });
-  return r.task;
-}
-
 /** A check, and what to do about it (`fixes`): the old app's address (`#/settings` + `tab`), an outside page, or only a
     label; an unused one is ''. */
 export type { HealthCheck, HealthFix };

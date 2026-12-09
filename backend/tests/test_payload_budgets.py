@@ -402,7 +402,9 @@ def test_monitor_activity_page_is_byte_capped_and_drops_tool_output(api):
             "INSERT OR REPLACE INTO attempt_diagnostics(attempt_id, failed_tools, failed_tools_at) VALUES(?,?,?)",
             (
                 attempt["id"],
-                json.dumps([{"item_id": "t1", "name": "shell", "status": "500", "output": MARKER * 20}]),
+                json.dumps(
+                    [{"item_id": "t1", "tool": "shell", "command": "run", "exit_code": 1, "output_tail": MARKER * 20}]
+                ),
                 H.now(),
             ),
         )

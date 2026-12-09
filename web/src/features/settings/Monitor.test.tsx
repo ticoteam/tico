@@ -1,6 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { meQuery, queryClient } from '@/data';
 import { SettingsPage } from './SettingsPage';
@@ -68,7 +68,7 @@ const ACTIVITY = {
     },
   ],
   next: null,
-  counts: { activity: 1, people: 1, refusals: 1, issues: 1, capped: false },
+  counts: { activity: 1, people: 1, refusals: 1, issues: 1, capped: false, refusals_partial: false },
   bots: [{ id: 'sales', name: 'Sales Bot' }],
 };
 
@@ -80,7 +80,6 @@ const DETAIL = {
   issue_title: 'Claimed no access to a tool or system',
   issue_body: 'Sales Bot replied with "don\'t have access to Close CRM".',
   thread_link: '/threads/t1',
-  agent_ops_actor: 'bot:botops',
   steps: [{ state: 'soft', text: 'Soft refusal pattern matched', meta: 'regex' }],
   attempt_id: 'a1',
   task_id: null,
@@ -120,14 +119,13 @@ afterEach(() => {
 });
 
 describe('Settings › Monitor', () => {
-  it('renders activity with highlighted soft refusal, switches tabs, and creates an Agent Ops fix task', async () => {
-    routeReply = (url, init) => {
+  it('renders activity with highlighted soft refusal and switches across People and Refusals tabs', async () => {
+    routeReply = (url) => {
       const decoded = decodeURIComponent(url);
       if (decoded.startsWith('/api/v2/debug/activity/m1:sales')) return ok(DETAIL);
       if (decoded.startsWith('/api/v2/debug/activity')) return ok(ACTIVITY);
       if (decoded.startsWith('/api/v2/debug/people')) return ok(PEOPLE);
       if (decoded.startsWith('/api/v2/debug/refusals')) return ok(REFUSALS);
-      if (decoded === '/api/v2/tasks' && init?.method === 'POST') return ok({ task: { id: 'T-99', title: 'Fix' } });
       return ok({});
     };
 
@@ -136,11 +134,7 @@ describe('Settings › Monitor', () => {
     expect(await screen.findByText('Pull stalled deals from Close CRM')).toBeTruthy();
     const trace = await screen.findByTestId('monitor-trace');
     expect(trace.querySelector('.mon-hl')?.textContent).toBe("don't have access to Close CRM");
-
-    fireEvent.click(screen.getByRole('button', { name: 'Fix task' }));
-    await waitFor(() =>
-      expect(calls.some((c) => c.url === '/api/v2/tasks' && c.method === 'POST' && (c.body as { owner?: string })?.owner === 'bot:botops')).toBe(true),
-    );
+    expect(screen.queryByRole('button', { name: 'Fix task' })).toBeNull();
 
     await act(async () => {
       fireEvent.click(screen.getByRole('tab', { name: /People/ }));

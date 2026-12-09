@@ -13,7 +13,6 @@ import { copyText } from '@/lib/clipboard';
 import { SkRows, StateBody } from '@/pagekinds';
 import { NO_ACCESS, useAdminAccess } from './parts';
 import {
-  createMonitorFixTask,
   monitorActivityQuery,
   monitorDetailQuery,
   monitorPeopleQuery,
@@ -61,7 +60,6 @@ function HighlightedReply({ text, phrase }: { text: string; phrase: string }) {
 
 function TracePanel({ itemId }: { itemId: string | undefined }) {
   const detailQ = useQuery({ ...monitorDetailQuery(itemId ?? ''), enabled: !!itemId });
-  const [creating, setCreating] = useState(false);
 
   if (!itemId) {
     return (
@@ -109,30 +107,6 @@ function TracePanel({ itemId }: { itemId: string | undefined }) {
     toast(copied ? { text: 'Copied trace', kind: 'done' } : { text: 'Clipboard unavailable', kind: 'failed' });
   };
 
-  const makeFix = async () => {
-    setCreating(true);
-    try {
-      const title = `Debug ${d.bot_name}: ${d.issue_title || d.status_label}`;
-      const body = [
-        `Reported from Settings › Monitor (${d.id})`,
-        `Person: ${d.person_name} (${d.channel})`,
-        `Bot: ${d.bot_name}${d.model ? ` · ${d.model}` : ''}`,
-        `Status: ${d.status_label}${d.rule ? ` (${d.rule})` : ''}`,
-        d.issue_body ? `\nIssue: ${d.issue_body}` : '',
-        `\nUser query:\n> ${d.query}`,
-        d.reply ? `\nBot reply:\n> ${d.reply}` : '',
-      ]
-        .filter(Boolean)
-        .join('\n');
-      const task = await createMonitorFixTask({ title, body, owner: d.agent_ops_actor });
-      toast({ text: `Created fix task for Agent Ops (${task.id})`, kind: 'done' });
-    } catch {
-      toast({ text: 'Could not create fix task', kind: 'failed' });
-    } finally {
-      setCreating(false);
-    }
-  };
-
   return (
     <div className="mon-card mon-detail" data-testid="monitor-trace">
       <div className="mon-detail-head">
@@ -159,11 +133,6 @@ function TracePanel({ itemId }: { itemId: string | undefined }) {
             <To href={d.thread_link} className="verb">
               Open thread
             </To>
-          ) : null}
-          {d.is_issue ? (
-            <Button busy={creating} onClick={() => void makeFix()}>
-              Fix task
-            </Button>
           ) : null}
         </div>
       </div>
@@ -269,7 +238,7 @@ export function Monitor({ search }: { search: MonitorSearch }) {
     return () => clearTimeout(t);
   }, [draftQ, qParam, setSearch]);
 
-  const allowed = import.meta.env.DEV || admin;
+  const allowed = admin === true;
 
   const activityPages = useQueries({
     queries: ['', ...cursors].map((before) => ({
@@ -510,6 +479,11 @@ export function Monitor({ search }: { search: MonitorSearch }) {
 
       {tab === 'refusals' ? (
         <div className="mon-card mon-table-wrap">
+          {counts?.refusals_partial ? (
+            <div className="mon-note">
+              Showing soft refusals and live queue holds only. Company-wide hard refusals are visible to the owner.
+            </div>
+          ) : null}
           {refusalsQ.isPending && !refusalsQ.data ? (
             <div className="mon-detail">
               <SkRows rows={5} />

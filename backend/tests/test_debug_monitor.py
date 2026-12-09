@@ -100,9 +100,10 @@ def test_monitor_joins_carrier_path_and_classifies_statuses(api):
                     [
                         {
                             "item_id": "tc1",
-                            "name": "quickbooks",
-                            "status": "401",
-                            "error": "Bearer sk-ant-secret12345678901234567890 failed",
+                            "tool": "quickbooks",
+                            "command": "GET /v3/query",
+                            "exit_code": 401,
+                            "output_tail": "Bearer sk-ant-secret12345678901234567890 failed",
                         }
                     ]
                 ),
@@ -181,15 +182,17 @@ def test_monitor_joins_carrier_path_and_classifies_statuses(api):
     assert by_msg[m_ok]["status"] == "ok" and by_msg[m_ok]["is_issue"] is False
     assert by_msg[m_q]["status"] == "queue_refused"
 
-    # Detail trace checks: soft refusal highlight, Agent Ops actor = bot:botops, secret scrubbed.
+    # Detail trace checks: soft refusal highlight, real FailedTool fields, secret scrubbed.
     soft_detail = get(api, f"debug/activity/{m_soft}:ops")
     assert "don't have access to Close CRM" in soft_detail["reply_highlight"]
-    assert soft_detail["agent_ops_actor"] == "bot:botops"
     assert any("thumbs down" in s["text"] for s in soft_detail["steps"])
 
     tool_detail = get(api, f"debug/activity/{m_tool}:ops")
     assert "sk-ant-secret12345678901234567890" not in json.dumps(tool_detail)
-    assert any("quickbooks" in s["text"] for s in tool_detail["steps"])
+    assert any(
+        "quickbooks" in s["text"] and s["meta"] == "exit 401" and "failed" in s.get("error", "")
+        for s in tool_detail["steps"]
+    )
 
     # Filters: issues & refusals.
     only_issues = get(api, "debug/activity?range=24h&filter=issues")
@@ -228,12 +231,14 @@ def test_monitor_enforces_per_reader_privacy_views(api):
     ana_refs = get(api, "debug/refusals?range=24h")["refusals"]
     assert any(r["rule"] == "owner_only_rule" for r in ana_refs)
 
-    # Non-owner Admin Ben must NOT see Ana's private DM or another actor's refusal, and detail returns 404.
+    # Non-owner Admin Ben must NOT see Ana's private DM or another actor's refusal, and sees refusals_partial=True.
     ben_act = api.get("/api/v2/debug/activity?range=24h", headers=headers("ben-test"))
     assert ben_act.status_code == 200
+    assert ben_act.json()["counts"]["refusals_partial"] is True
     assert secret_msg["id"] not in {it["message_id"] for it in ben_act.json()["items"]}
     assert api.get(f"/api/v2/debug/activity/{secret_msg['id']}:ops", headers=headers("ben-test")).status_code == 404
 
     ben_refs = api.get("/api/v2/debug/refusals?range=24h", headers=headers("ben-test"))
     assert ben_refs.status_code == 200
+    assert ben_refs.json()["counts"]["refusals_partial"] is True
     assert not any(r["rule"] == "owner_only_rule" for r in ben_refs.json()["refusals"])

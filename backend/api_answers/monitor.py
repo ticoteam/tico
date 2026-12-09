@@ -30,6 +30,7 @@ class MonitorCounts(TypedDict):
     refusals: int
     issues: int
     capped: bool
+    refusals_partial: bool
 
 
 @answer
@@ -98,7 +99,6 @@ class MonitorActivityDetail(TypedDict):
     issue_title: str
     issue_body: str
     thread_link: str
-    agent_ops_actor: str
     steps: list[MonitorTraceStep]
     attempt_id: str | None
     task_id: str | None
