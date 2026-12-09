@@ -294,6 +294,35 @@ def test_a_bots_ask_a_warn_rule_finds_broken_is_asked_with_the_warning(ruled):
     assert sql(api, "SELECT count(*) AS n FROM org_rule_holds")[0]["n"] == 0
 
 
+@pytest.mark.parametrize("cause", ["timeout", "busy"])
+def test_a_task_ask_warns_about_a_confirmed_break_and_an_unchecked_batch(ruled, monkeypatch, cause):
+    from backend import org_rule_check as K
+    from clients import judge as J
+
+    api, _ = ruled
+    color_rule(api, if_broken="warn")
+    other = "Never share the launch date."
+    rule(api, {"kind": "internal", "text": other, "who": {"bots": ["ops"]}, "if_broken": "block"})
+    task = task_for_ops(api)
+    judge_batch = K._ask
+
+    def fail_enforcing_batch(calls, engine, state, questions, label, level, seconds=None):
+        if any(r["text"] == other for r in state["rules"]):
+            return None, cause
+        return judge_batch(calls, engine, state, questions, label, level, seconds)
+
+    monkeypatch.setattr(J, "MAX_QUESTIONS", 1)
+    monkeypatch.setattr(K, "_ask", fail_enforcing_batch)
+    got = bots_ask(api, task)
+    assert got["requirement_id"]
+    warning = got["rule_warning"]
+    assert {COLOR, other} <= {r["text"] for r in warning["rules"]}
+    reason = "timed out" if cause == "timeout" else "was busy"
+    for text in (warning["text"], row(api, task["id"])["note"]):
+        assert COLOR in text and reason in text
+    assert reasons(api) == [cause]
+
+
 def test_a_bot_spending_the_days_calls_cannot_then_ask_unchecked(ruled, monkeypatch):
     api, judge = ruled
     color_rule(api)

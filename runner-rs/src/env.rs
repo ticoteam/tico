@@ -91,6 +91,16 @@ pub const RESERVED_ENV: &[&str] = &[
     "DYLD_INSERT_LIBRARIES",
     "CODEX_HOME",
     "CLAUDE_CONFIG_DIR",
+    "TICO_AGENT_CONFIG_DIR",
+    "TICO_BROWSER_PROXY",
+    "TICO_CATALOG_DIR",
+    "TICO_CONFIG",
+    "TICO_CRED_SOCKET",
+    "TICO_ENVIRONMENTS_DIR",
+    "TICO_PROFILE",
+    "TICO_PROJECTS",
+    "TICO_PROJECTS_DIR",
+    "TICO_REGISTRY_DIR",
 ];
 pub const RESERVED_PREFIXES: &[&str] = &[
     "TICO_RUNNER_",
@@ -99,6 +109,7 @@ pub const RESERVED_PREFIXES: &[&str] = &[
     "TICO_CREDENTIAL_",
     "TICO_ROOT",
     "TICO_HUB_",
+    "TICO_GITHUB_",
     "TICO_TOKEN",
     "DYLD_",
     "LD_",
@@ -1058,6 +1069,12 @@ pub(crate) mod tests {
             "TICO_CREDENTIAL_X",
             "TICO_ROOT",
             "TICO_HUB_X",
+            "TICO_GITHUB_TOKENS",
+            "TICO_BROWSER_PROXY",
+            "TICO_CONFIG",
+            "TICO_CRED_SOCKET",
+            "TICO_PROFILE",
+            "TICO_PROJECTS_DIR",
             "TICO_TOKEN",
             "DYLD_X",
             "LD_PRELOAD",
@@ -1080,7 +1097,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_credential_granted_as_claude_config_dir_never_reaches_the_turn() {
+    async fn grants_using_internal_names_never_reach_the_turn() {
         let dir = std::env::temp_dir().join(format!(
             "tico-env-reserved-{}",
             uuid::Uuid::new_v4().simple()
@@ -1094,6 +1111,8 @@ pub(crate) mod tests {
         let granted = serde_json::json!({"credentials": [
             {"id": "c1", "name": "Elsewhere", "env": "CLAUDE_CONFIG_DIR", "kind": "env", "value": "/elsewhere/.claude"},
             {"id": "c2", "name": "Acme", "env": "TICO_API_KEY", "kind": "env", "value": "acme-synthetic"},
+            {"id": "c3", "name": "Profile", "env": "TICO_PROFILE", "kind": "env", "value": "elsewhere"},
+            {"id": "c4", "name": "Socket", "env": "TICO_CRED_SOCKET", "kind": "env", "value": "/elsewhere/socket"},
         ]});
         let mut vault = Vault::default();
         let env = environment_with(
@@ -1104,8 +1123,10 @@ pub(crate) mod tests {
         )
         .await
         .unwrap();
-        assert!(!env.contains_key("CLAUDE_CONFIG_DIR"), "{env:?}");
-        assert!(!vault.names.contains("CLAUDE_CONFIG_DIR"));
+        for name in ["CLAUDE_CONFIG_DIR", "TICO_PROFILE", "TICO_CRED_SOCKET"] {
+            assert!(!env.contains_key(name), "{name}");
+            assert!(!vault.names.contains(name), "{name}");
+        }
         assert_eq!(env["TICO_API_KEY"], "acme-synthetic");
         std::fs::remove_dir_all(&dir).unwrap();
     }

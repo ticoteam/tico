@@ -70,7 +70,7 @@ quietRoot('meetings');
 
 /* ---------------------------------------------------------------- calendar */
 
-/** Everything in [from, to): meetings, due dates, routines' runs and time away. The server takes 62 days at most. */
+/** Everything in [from, to): meetings, due dates, routines' runs and time away. The server takes 365 days at most. */
 export const eventsQuery = (from: Date, to: Date) =>
   queryOptions({
     queryKey: calKeys.range(from.toISOString(), to.toISOString()),

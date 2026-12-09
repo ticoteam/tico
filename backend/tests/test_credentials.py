@@ -378,7 +378,16 @@ def test_a_reserved_variable_name_is_refused_and_an_old_one_is_named_in_health(a
     )
     assert refused['error']['code'] == 'env' and 'TICO_TOOL_UPDATE_KEY_ACME' in refused['error']['detail']
     # Claude Code reads CLAUDE_CONFIG_DIR ahead of HOME: a grant under it would move a bot's Claude login (runner-rs env.rs).
-    for env in ('CLAUDE_CONFIG_DIR', 'CODEX_HOME'):
+    for env in (
+        'CLAUDE_CONFIG_DIR',
+        'CODEX_HOME',
+        'TICO_PROFILE',
+        'TICO_CONFIG',
+        'TICO_CRED_SOCKET',
+        'TICO_GITHUB_HOST',
+        'TICO_PROJECTS_DIR',
+        'TICO_BROWSER_PROXY',
+    ):
         assert (
             post(
                 api,

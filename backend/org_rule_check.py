@@ -1286,6 +1286,31 @@ def _task_gate_warns(verdict):
     return verdict.get("task_gate") and verdict.get("error") in TASK_GATE_WARN
 
 
+def _with_task_gate_warning(c, verdict, gate=None, *, tell=False):
+    """Add the unchecked batch warning to a task write that will go through."""
+    if not _task_gate_warns(verdict):
+        return gate
+    reason = TASK_GATE_WARN[verdict["error"]]
+    line = f"Warning: {reason}, so some company rules could not be checked."
+    if tell:
+        _tell_bot(c, verdict["author"], line)
+    ids = set(verdict.get("unchecked_rules") or [r["id"] for r in verdict["rules"]])
+    warned_rules = [{"id": r["id"], "text": r["text"]} for r in verdict["rules"] if r["id"] in ids]
+    if gate is None:
+        return {"warn": line, "warned": {"rules": warned_rules, "text": line}}
+    warned = gate["warned"]
+    known = {r["id"] for r in warned["rules"]}
+    return {
+        **gate,
+        "warn": f"{gate['warn']}\n{line}",
+        "warned": {
+            **warned,
+            "rules": [*warned["rules"], *(r for r in warned_rules if r["id"] not in known)],
+            "text": f"{warned['text']}\n{line}",
+        },
+    }
+
+
 def fails_closed(verdict):
     """The Block or Escalate rules a bot's unchecked verdict left unchecked, which `_fail_closed` holds the write on
     (the day's calls spent, Decide out, a timeout); empty for a person's own write, a draft, Decide not configured or
@@ -1619,22 +1644,9 @@ def apply(
         )
     verdict = _fail_closed(c, verdict)
     if verdict["outcome"] not in ("broken", "too_large"):
-        if verdict.get("structured_warned"):
-            return _warn_structured(c, verdict, verdict["structured_warned"], tell, payload)
-        if _task_gate_warns(verdict):
-            reason = TASK_GATE_WARN[verdict["error"]]
-            line = f"Warning: {reason}, so some company rules could not be checked."
-            if tell:
-                _tell_bot(c, author, line)
-            ids = verdict.get("unchecked_rules") or [r["id"] for r in verdict["rules"]]
-            return {
-                "warn": line,
-                "warned": {
-                    "rules": [{"id": r["id"], "text": r["text"]} for r in rules if r["id"] in ids],
-                    "text": line,
-                },
-            }
-        return None
+        warned = verdict.get("structured_warned")
+        gate = _warn_structured(c, verdict, warned, tell, payload) if warned else None
+        return _with_task_gate_warning(c, verdict, gate, tell=tell)
     broken = [r for r in verdict["rules"] if r["id"] in verdict["broken"]]
     if not broken:
         return None
@@ -1683,11 +1695,12 @@ def apply(
         saved = rule_breaks.record(c, verdict, broken, payload)
         if tell and not saved:
             _tell_bot(c, author, told)
-        return {
+        gate = {
             "warn": line,
             "warned": {"rules": [{"id": r["id"], "text": r["text"]} for r in broken], "text": told},
             **({"breaks": saved} if saved else {}),
         }
+        return _with_task_gate_warning(c, verdict, gate, tell=tell)
     return _write_hold(
         c,
         verdict,
@@ -1973,6 +1986,11 @@ def warn_line(gate):
 
 
 # A warning line as apply writes it (`warn`), alone in its paragraph at the head of a text warned_note built.
+TASK_GATE_WARN_LINE = re.compile(
+    r"Warning: (?:"
+    + "|".join(re.escape(reason) for reason in TASK_GATE_WARN.values())
+    + r"), so some company rules could not be checked\."
+)
 WARN_LINE = re.compile(
     r"Warning: [^\n]*'s message (?:may break|was too long to check against|could not be checked against) "
     r"the rule '[^\n]*'\."
@@ -1985,7 +2003,7 @@ def unwarned(text):
     text = text or ""
     while True:
         head, sep, rest = text.partition("\n\n")
-        if not WARN_LINE.fullmatch(head):
+        if not all(WARN_LINE.fullmatch(line) or TASK_GATE_WARN_LINE.fullmatch(line) for line in head.split("\n")):
             return text
         text = rest if sep else ""
 
