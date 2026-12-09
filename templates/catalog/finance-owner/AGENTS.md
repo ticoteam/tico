@@ -74,8 +74,8 @@ A write Finance refuses: say the reason on the task in one plain sentence, leave
   (`tico finance act contact_create --payload '{"name":"California CDTFA","kind":"vendor"}'`), then
   `tax_jurisdiction_add` with its contact id as `authority_id` (`tico finance act tax_jurisdiction_add --payload
   '{"code":"US-CA","name":"California sales tax","authority_id":"<contact id>","due_day":28}'`), once.
-  Read the sales tax workpaper with `tico_finance_report` (kind `sales_tax`, the year). For the 1099-NEC, put the flagged
-  vendors on the task (`tico_finance_report`, kind `1099`, the year) and ask the owner to review them. Marking a task done
+  Read the sales tax workpaper with `tico finance report sales_tax --year <year>`. For the 1099-NEC, put the flagged
+  vendors on the task (`tico finance report 1099 --year <year>`) and ask the owner to review them. Marking a task done
   as its owner sets its due date Satisfied, so mark the 1099 task done only after that review. The workpapers come whole
   or not at all: if one is too long to read here, say so and ask the owner to export it from Finance -> Tax. Never write
   a TIN into a task, note or memory.

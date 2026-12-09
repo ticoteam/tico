@@ -126,15 +126,11 @@ def test_tico_call_rejects_bad_forms_and_recursion():
 
 
 def test_tico_call_runs_unlisted_tool_and_forwards_operation_id():
-    api = FakeApi(me={"kind": "bot", "tool_profile": "developer"})
-    protocol = hubtools.Protocol(api, api_error=APIError, local=True, kind="bot", profile="developer", off=frozenset())
+    api = FakeApi(me={"kind": "bot"})
+    protocol = hubtools.Protocol(api, api_error=APIError, local=True, kind="bot", off=frozenset(), packs=[])
 
-    listed = {
-        t["name"]
-        for t in protocol.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})["result"]["tools"]
-    }
-    assert {"tico_find", "tico_call"} <= listed
-    assert "tico_whoami" not in listed
+    listed = protocol.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})["result"]["tools"]
+    assert listed == []
 
     reply = _rpc_call(protocol, "tico_call", {"tool": "tico_whoami"})
     assert reply["result"]["isError"] is False
@@ -258,33 +254,6 @@ def test_unknown_kind_refuses_find_and_call_retryably_and_recovers_after_transie
     r_call = _rpc_call(protocol, "tico_call", {"tool": "tico_whoami"})
     assert r_call["result"]["isError"] is False
     assert r_call["result"]["structuredContent"]["kind"] == "bot"
-
-
-def test_profile_is_not_cached_while_me_is_failing():
-    """A transient /me 503 must not permanently cache an empty profile for a developer code agent."""
-
-    class FlakyDevApi(FakeApi):
-        def __init__(self):
-            super().__init__(me={"kind": "bot", "tool_profile": "developer"})
-            self.fail_me = True
-
-        def get(self, path, /, **query):
-            if path == "me" and self.fail_me:
-                raise APIError("unavailable", "Service Unavailable", status=503, retryable=True)
-            return super().get(path, **query)
-
-    api = FlakyDevApi()
-    protocol = hubtools.Protocol(api, api_error=APIError, local=True)
-    before = protocol.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})["result"]["tools"]
-    assert len(before) > len(hubtools.DEVELOPER_TOOLS)
-    assert protocol.profile() is None
-
-    api.fail_me = False
-    after = {
-        t["name"]
-        for t in protocol.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})["result"]["tools"]
-    }
-    assert after == hubtools.DEVELOPER_TOOLS - {"tico_bot_app_view"}
 
 
 def test_counsel_is_refused_both_tools():

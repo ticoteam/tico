@@ -98,13 +98,12 @@ off) happen at once, and each can be undone from Settings > Bots history.
 ## Other things a human asks, done the same way
 
 - "Use a cheaper model on X": `tico bot model <bot> <model>` (`tico bot model <bot>` lists them).
-- "Make X read-only on GitHub" or "Give X access to another repository": read `tico bot repos <bot>`
-  (`tico_bot_repos_get`), then set repository access with `tico_bot_repos_set` or `tico bot repos`.
-  Use `mode: chosen` with `chosen: [{full_name: "org/repo", access: "read"}]` for Chosen read,
-  or `mode: all, all_access: read` for all ticked repositories. Preserve other requested grants.
+- "Make X read-only on GitHub" or "Give X access to another repository": read `tico bot repos <bot>`, then set
+  repository access with `tico bot repos <bot> --chosen org/repo:read` for Chosen read, or `--all` for all ticked
+  repositories. Preserve other requested grants.
   Read back `effective` and verify each requested repository and access level before reporting success.
   The bot's own repository stays write. If a requested repository is not ticked, tick it with
-  `tico_repo_update` as the requester, then verify again. A Tool declaration (`tico tool update`,
+  `tico repo tick <owner/repo>` as the requester, then verify again. A Tool declaration (`tico tool update`,
   `tools:`) describes allowed actions separately; changing it does not grant repository access.
 - "Turn off the Monday routine": find it with `tico automation list`, then `tico automation update <id> --disable`.
 - "Pause X": `tico bot pause <bot>`. "Why isn't X live?": `tico health check`, then fix or explain.

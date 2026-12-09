@@ -400,112 +400,6 @@ ASSISTANT_TOOLS = frozenset(
 )
 
 
-# The developer tool list (backend/mcp.py tool_profile): what a code bot (both Reviewers, the QA, Release and Code
-# Hygiene Owners, and a Builder a company still has) is told to run in its template, playbooks and skills (templates/catalog/<template>), and in
-# the wake and stage text the server sends it. The full list is about 92k tokens of schemas, which a harness without
-# tool search carries on every call; this one is a tenth of that. Only the listing shrinks: a call to any other tool the
-# caller's kind allows still runs, and the `tico` CLI still reaches every route. backend/tests/test_developer_tools.py
-# checks that every tool those files name is here.
-DEVELOPER = "developer"
-DEVELOPER_TOOLS = frozenset(
-    {
-        # Tasks: read, work, ask, hand on.
-        "tico_task_show",
-        "tico_task_list",
-        "tico_task_comment",
-        "tico_task_update",
-        "tico_task_done",
-        "tico_task_move",
-        "tico_task_ask",
-        "tico_task_answer",
-        "tico_task_attach",
-        "tico_task_create",
-        # A sub-task for a teammate, from the task worked on (a QA's bug back to its Builder).
-        "tico_task_file",
-        # A Reviewer files its second review as a check-model sub-task.
-        "tico_task_child_create",
-        "tico_task_close",
-        "tico_task_link",
-        "tico_task_relate",
-        "tico_task_label",
-        "tico_task_snooze",
-        "tico_task_queue",
-        # A Reviewer's verdict on the PR, at the head it read (templates/catalog/_shared/.claude/skills/review-code).
-        "tico_repo_review",
-        # Access to a tool or a repository a code bot needs (backend/access_requests.py), never a task to a person.
-        "tico_access_request",
-        "tico_permissions_me",
-        "tico_permissions_show",
-        "tico_permissions_resource",
-        "tico_permissions_check",
-        "tico_task_release",
-        "tico_task_worktree_add",
-        "tico_task_worktree_attach",
-        "tico_conversation_show",
-        # Status and setup.
-        "tico_bot_status_set",
-        "tico_bot_setup_done",
-        "tico_team_show",
-        "tico_mention_search",
-        # The goals it serves, and a check-in on one: the check-in is what colours a goal.
-        "tico_goal_list",
-        "tico_goal_checkin",
-        # Pages, files and docs: specs, review and QA pages, and the screenshots on them.
-        "tico_page_publish",
-        "tico_file_publish",
-        "tico_file_read",
-        "tico_doc_read",
-        "tico_doc_search",
-        "tico_bot_app_view",
-        "tico_bot_app_shot",
-        # Agents make and read the automations they may change; the server checks the rights on every save.
-        "tico_automation_get",
-        "tico_automation_create",
-        # Onboarding switches its routines on; the Release Owner tags releases.
-        "tico_automation_list",
-        "tico_automation_update",
-        "tico_tag_create",
-        "tico_tag_show",
-        "tico_tag_update",
-        # Its own sidebar, when someone asks (templates/catalog/_base/.claude/skills/arrange-your-sidebar).
-        "tico_card_list",
-        "tico_card_add",
-        "tico_pin_add",
-        "tico_pin_update",
-        "tico_pin_remove",
-        # The Tools registry before work by hand (templates/catalog/_shared/.claude/skills/work-with-software).
-        "tico_tool_find",
-        "tico_tool_guide",
-        "tico_tool_guide_write",
-        "tico_tool_mine",
-        "tico_tool_mine_add",
-        "tico_tool_mine_remove",
-        # Discovery and bridge to unlisted tools.
-        "tico_find",
-        "tico_call",
-    }
-)
-
-# The feature tool list: a Feature Owner (templates/catalog/feature-owner) writes code, so it gets the developer list,
-# plus the product tools its template names for the weekly area review and the pitch: goals and KPIs, the market
-# segments and the strategy, calls and weekly updates. backend/tests/test_developer_tools.py checks it the same way.
-FEATURE = "feature"
-FEATURE_TOOLS = DEVELOPER_TOOLS | frozenset(
-    {
-        "tico_goal_list",
-        "tico_kpi_log",
-        "tico_kpi_show",
-        "tico_market_segment_tree",
-        "tico_strategy_show",
-        "tico_meeting_search",
-        "tico_meeting_read",
-        "tico_update_list",
-    }
-)
-# Each profile's list. A profile not here (none, or one a newer server names) gets the whole list.
-PROFILES = {DEVELOPER: DEVELOPER_TOOLS, FEATURE: FEATURE_TOOLS}
-
-
 def offered_to(tool_):
     """The kinds a tool is offered to. The Assistant is offered every tool any person kind is offered, plus any tool
     whose AUDIENCE names `assistant`; the server's gate and routes decide what it may do. It is listed only
@@ -533,10 +427,10 @@ def module_of(tool):
     return next((module for module, source in MODULE_TOOLS.items() if defined_in == source), None)
 
 
-def listing(local=False, kind=None, profile=None, off=frozenset(), packs=None):
+def listing(local=False, kind=None, off=frozenset(), packs=None):
     """`tools/list` payload: the public fields of every tool this server may offer this kind of caller (all of them
     when the kind is not known), never an UNLISTED one nor one of a module the company runs `off`, the Assistant only
-    ASSISTANT_TOOLS, and with `packs` only tools in those packs (else with a profile only its list, PROFILES). Sorted by name, so the order never depends on where a tool is defined (and `tico_<noun>_<verb>`
+    ASSISTANT_TOOLS, and with `packs` only tools in those packs. Sorted by name, so the order never depends on where a tool is defined (and `tico_<noun>_<verb>`
     names keep a noun's tools together). Only the Assistant's listing is compacted (_advertised): every other caller gets the full schema, which
     a caller checks (backend/tests/test_mcp.py)."""
     compact = kind == "assistant"
@@ -553,11 +447,7 @@ def listing(local=False, kind=None, profile=None, off=frozenset(), packs=None):
         and (local or not t.get("local"))
         and (kind is None or kind in offered_to(t))
         and (kind != "assistant" or t["name"] in ASSISTANT_TOOLS)
-        and (
-            t["pack"] in pack_set
-            if pack_set is not None
-            else (profile not in PROFILES or t["name"] in PROFILES[profile])
-        )
+        and (pack_set is None or t["pack"] in pack_set)
     ]
 
 

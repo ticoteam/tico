@@ -33,7 +33,7 @@ runs on its own, see [System routines](system-routines.md).
   that owner's automations, and a request from someone who may change them whose flow sets a task model or compaction they may not set
   (a person who may change it and may set that model approves it). Agent Ops saves what it makes off unless the request
   said to turn it on.
-  An agent's tool profile only decides which tools it is offered; the server checks rights on every save.
+  The server checks rights on every save.
 
 ## Before a due date
 

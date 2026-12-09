@@ -288,46 +288,6 @@ def caller_kind(auth, who):
     return None
 
 
-# The code bots, offered only the tools a code bot uses (clients/commands/_access.py DEVELOPER_TOOLS): both Reviewers, the
-# QA, Release and Code Hygiene Owners, and a Builder a company still has. A bot is one by its template, its slug (a slug is
-# its name), or the pipeline seat it fills (backend/pipeline_seats.py). A Feature Owner writes code too, and is offered
-# that list plus the product tools its template names (FEATURE_TOOLS), by its template or the Product Owner seat.
-# Everyone else is offered the whole list.
-DEVELOPER_TEMPLATES = frozenset(("builder", "reviewer", "qa-owner", "release-owner", "code-hygiene-owner"))
-DEVELOPER_SLUGS = DEVELOPER_TEMPLATES | {"reviewer-1", "reviewer-2"}
-FEATURE_TEMPLATES = frozenset(("feature-owner",))
-
-
-def tool_profile(c, auth, who):
-    """`developer` for a code bot's own turn (DEVELOPER_TEMPLATES), `feature` for a Feature Owner's (FEATURE_TEMPLATES),
-    else "": the tool list `tools/list` offers it
-    (hubtools.listing). Only the listing is smaller: every call the caller's kind allows still runs, and the `tico` CLI
-    still reaches every route."""
-    from . import hubdb as H
-    from . import pipeline_seats
-
-    if caller_kind(auth, who) != "bot":
-        return ""
-    bot = H.actor_id(who.actor)
-    row = c.execute(
-        "SELECT b.slug, s.template FROM bots b LEFT JOIN bot_settings s ON s.bot_id=b.id WHERE b.id=?", (bot,)
-    ).fetchone()
-    if row and row[1] in FEATURE_TEMPLATES:
-        return hubtools.FEATURE
-    if row and (row[1] in DEVELOPER_TEMPLATES or row[0] in DEVELOPER_SLUGS):
-        return hubtools.DEVELOPER
-    seats = pipeline_seats.resolve(c)
-    if who.actor == seats.get(pipeline_seats.PRODUCT_OWNER):
-        return hubtools.FEATURE
-    roles = (
-        pipeline_seats.BUILDER,
-        pipeline_seats.REVIEWER_1,
-        pipeline_seats.REVIEWER_2,
-        pipeline_seats.RELEASE_MANAGER,
-    )
-    return hubtools.DEVELOPER if who.actor in {seats.get(role) for role in roles} else ""
-
-
 TOOL_LISTING_KEY = "tool_listing"
 TOOL_LISTING_MODES = ("full", "short")
 
@@ -376,14 +336,17 @@ def packs_for_caller(kind):
 
 
 def tool_packs(c, auth, who):
-    """Tool packs for this caller when short listing applies, or None for the full listing."""
-    return packs_for_caller(caller_kind(auth, who)) if tool_listing_mode(c) == "short" else None
+    """Tool packs for this caller, or None for the full listing. An agent Tico runs is listed no tools in every
+    company; everyone else gets the short packs only where short listing is on."""
+    packs = packs_for_caller(caller_kind(auth, who))
+    if packs == []:  # an agent Tico runs: listed nothing in every company
+        return packs
+    return packs if tool_listing_mode(c) == "short" else None
 
 
-def _listing_scope(app, who, kind):
+def _listing_scope(app, who):
     with app.state.store.read() as c:
-        profile = tool_profile(c, app.state.auth, who) if kind == "bot" else ""
-        return profile, tool_packs(c, app.state.auth, who)
+        return tool_packs(c, app.state.auth, who)
 
 
 def _tool_listing_admin(auth, identity, what):
@@ -448,12 +411,11 @@ async def mcp(request: Request):
     api = InProcessApi(app, asyncio.get_running_loop(), request.headers.get("authorization", ""), base_url)
     who = getattr(request.state, "identity", None)
     kind = caller_kind(app.state.auth, who) if who else None
-    profile = None
     packs = None
     if who and kind not in (None, "assistant", "counsel") and message.get("method") == "tools/list":
-        profile, packs = await asyncio.to_thread(_listing_scope, app, who, kind)
+        packs = await asyncio.to_thread(_listing_scope, app, who)
     off = frozenset(m for m, mode in (getattr(app.state, "module_boot", None) or {}).items() if mode == "off")
-    protocol = hubtools.Protocol(api, api_error=ApiProblem, kind=kind, profile=profile, off=off, packs=packs)
+    protocol = hubtools.Protocol(api, api_error=ApiProblem, kind=kind, off=off, packs=packs)
     started = time.monotonic()
     reply = await asyncio.to_thread(protocol.handle, message)
     if reply is None:

@@ -97,7 +97,7 @@ hard-coded; delete our own machinery before adding more; when unsure, run the mo
 | 2 | **Read once per session:** standard files are read when a session starts or after a compaction. Decisions and patterns are written once per task when it leaves the bot's stage. "Read each before you act" was removed from wakes. | #3731 |
 | 3 | **Cache breakers:** one skills folder per bot and skill set; task-model fallback sessions are saved and resumed. On Claude Code 2.1.325 a resumed session reuses its first system prompt, so git status, date and added folders do not break the cache. | #3732 |
 | 4 | **Skip runs that need no model:** the 120 s re-wake is deleted (the first look comes after 15 min, and cut-off runs still retry after 2 min); a passed check the bot already saw on an unchanged PR head is a note, not a run. Failures, comments, people and stage moves always run. | #3736 |
-| 5 | **Developer tool list:** code bots see 35 Tico tools (about 11.6k tokens), not 456. Other tools still work if called. | #3730 |
+| 5 | **Developer tool list:** code bots saw 35 Tico tools (about 11.6k tokens), not 456. Replaced: agents Tico runs are now listed no tools and use the `tico` CLI. | #3730 |
 | 6 | **Haiku subagents line** in code bots' AGENTS.md: Haiku 5.5 extra-high for simple work, Opus for complex or UI work. | #3731 |
 | 7 | **Bot model and task model:** heavy roles run their own turns on Haiku 5.5 xhigh and their tasks on Opus 5.5 medium (with ChatGPT only: terra medium and sol high). The Assistant stays on Opus, because Haiku halves its eval score. Hand-set bots keep their settings. | #3730 |
 | 8 | **Reviews start from the diff**, the spec and failing checks. Both reviews still run at the same effort as before. | #3731 |

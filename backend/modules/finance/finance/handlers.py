@@ -1056,7 +1056,7 @@ def _tell_bot(ctx: Ctx, who: str, b: B.Budget, amount: int | None, effective: st
     tico.bot_note(
         ctx.c,
         bot,
-        f"You have a budget: {b.name} {figure}; read it with tico_finance_report kind=budget_vs_actual",
+        f"You have a budget: {b.name} {figure}; read it with `tico finance report budget_vs_actual`",
     )
 
 
