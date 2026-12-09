@@ -5,6 +5,7 @@ of a person (org_rules.ensure_builtin)."""
 
 import pytest
 
+from backend import org_rule_format as F
 from backend import org_rules as OR
 from backend.store import H
 from backend.tests.helpers import engine as X
@@ -172,7 +173,12 @@ def test_the_rule_checks_a_bots_ok_for_markdown_without_a_model_or_a_hold(ruled)
     assert r.status_code == 200 and "held" not in r.json(), r.text
     assert judge.calls == []
     assert r.json()["rule_warning"]["rules"][0]["text"] == OR.ASKS_TO_A_PERSON
-    assert version(api, task) > task["version"], "asked"
+    requirement = r.json()["requirement_id"]
+    assert sql(api, "SELECT id FROM requirements WHERE id=?", (requirement,))
+    detail = get(api, f"tasks/{task['id']}", token="ana-test")
+    [check] = detail["rule_breaks"]
+    assert check["rule_text"] == OR.ASKS_TO_A_PERSON and check["may_answer"]
+    assert "Warning:" not in detail["task"]["note"]
     assert sql(api, "SELECT count(*) AS n FROM org_rule_holds")[0]["n"] == 0
 
 
@@ -193,13 +199,13 @@ def test_the_rule_is_not_read_for_any_other_write(ruled):
         assert not org_rule_check.watched(c, "bot:ops")
 
 
-def test_only_the_team_rule_is_sent_to_the_model(ruled):
+def test_only_semantic_clauses_and_the_team_rule_are_sent_to_the_model(ruled):
     api, judge = ruled
     color_rule(api)
     task = task_for_ops(api)
     assert ask(api, task, OK).status_code == 200
     [call] = judge.calls
-    assert [r["text"] for r in call["state"]["rules"]] == [COLOR]
+    assert {r["text"] for r in call["state"]["rules"]} == {F.ASK_JUDGMENT, COLOR}
 
 
 # A synthetic key: the OpenAI shape the key detector knows (backend/secret_rules.json), never a real one.

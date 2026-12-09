@@ -1262,6 +1262,7 @@ def task(request: Request, tid: str, deps: Injected, view: Literal["detail"] | N
         # its timeline on this without reading the thread first.
         own_thread = bool(cid) and ((H.conversation(c, cid) or {}).get("task_id") == tid)
         slim = view == "detail"
+        checks = rule_breaks.for_task(c, auth, who, tid)
         return {
             "task": {
                 **s.task_view(row, c, visible_sql=related_sql, who=who),
@@ -1275,7 +1276,7 @@ def task(request: Request, tid: str, deps: Injected, view: Literal["detail"] | N
                 else None,
             },
             "events": history,
-            "rule_breaks": rule_breaks.for_task(c, auth, who, tid),
+            **({"rule_breaks": checks} if checks else {}),
             "can_comment": can_comment,
             # Whether this reader may message an agent's session on it (`to` on POST .../comments; may_direct).
             "can_direct": can_comment and (who.role == "bot" or may_direct(c, who, row)),

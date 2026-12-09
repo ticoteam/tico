@@ -580,10 +580,11 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                         )
                 # The org rule check's verdict (backend/org_rule_check.py), whether the reply is posted now or
                 # waits on the run until Done: held, the run keeps only the note, never the reply.
-                from . import org_rule_check
-
+                posted_text = text
                 rule_gate = None
                 if rule_check and not refused:
+                    from . import org_rule_check
+
                     checked = (
                         rule_check
                         if target in rule_check["recipients"]
@@ -592,6 +593,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                     rule_gate = org_rule_check.apply(  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped org_rule_check.apply
                         c, checked, text, {"attempt": aid, "message": msg["id"], "text": body.text}, tell=True
                     )
+                    posted_text = org_rule_check.chat_text(rule_gate, text)  # pyright: ignore[reportUnknownArgumentType] - untyped org_rule_check.apply result
                     if rule_gate and rule_gate.get("held"):  # pyright: ignore[reportUnknownMemberType] - untyped org_rule_check.apply result
                         held = True
                         note = org_rule_check.held_note(c, actor, rule_gate["rule"])  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped org_rule_check.held_note
@@ -622,7 +624,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                                 c,
                                 actor,  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
                                 target,
-                                org_rule_check.chat_text(rule_gate, text),  # pyright: ignore[reportUnknownArgumentType] - untyped org_rule_check.apply result
+                                posted_text,
                                 conv,
                                 source,
                                 refs,
