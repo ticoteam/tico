@@ -2636,7 +2636,7 @@ def _checks_one(conn: "sqlite3.Connection", task: Row, requirement: Row, link: R
     if state == "cancelled":
         return Standing(requirement, NOT_MET, task.get("owner_id"), f"Checks on {ref} {cancelled_line(metadata)}")
     if state == "skipped":
-        return Standing(requirement, NOT_MET, task.get("owner_id"), f"No checks ran on {ref}: every check was skipped")
+        return Standing(requirement, MET, line="All checks skipped")
     if state == "approval":
         return Standing(requirement, NOT_MET, task.get("owner_id"), approval_line(metadata, ref))
     checks, required = list(metadata.get("checks") or []), required_for(metadata)

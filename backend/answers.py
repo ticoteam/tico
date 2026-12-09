@@ -257,8 +257,7 @@ def _page_version(
     attached, or the one a person's OK brought back from Merge). A caller that names the page it was shown
     (`<file id>@<version>`) is refused when another is attached since (`task_changed`): another file at the same
     version number is another page. A document approval's OK carries its whole key, the visit and the version shown:
-    a person's from a client (`keyed`, the answer route) is refused without the version (a bot's OK there is a review
-    of new commits, never the approval), and a stale key is refused with the version submitted now
+    an omitted version uses the currently submitted page. A stale key is refused with the version submitted now
     (`extra.approval`), which the approver is shown instead."""
     if requirement["kind"] != "page":
         return None
@@ -286,12 +285,12 @@ def _page_version(
         if not readable and not _deciding_bot(conn, by, row, requirement):
             _refuse(conn, by, "task_requirement", "This approval is unavailable", row["id"])
     expected = P.version_key(pages)
-    # A page several people approve settles on the first answer, OK or send back, so each answer names the version it
-    # was given on: an answer to one version never settles the next one.
+    # A shared approval settles on the first answer. A send-back names its version; an unversioned OK uses the
+    # current submission. When a client pins a shared approval to a version, it names the visit too.
     shared = R.shared(requirement) and value in (OK, NO)
-    if keyed and is_human(by) and ((document and value == OK) or shared) and page_version in (None, ""):
+    if keyed and is_human(by) and shared and value == NO and page_version in (None, ""):
         _refuse(conn, by, "task_requirement", f"{APPROVE_SHOWN}: send its page_version", row["id"])
-    if keyed and is_human(by) and shared and not visit_id:
+    if keyed and is_human(by) and shared and (value == NO or page_version) and not visit_id:
         _refuse(conn, by, "task_requirement", f"{APPROVE_SHOWN}: send its visit_id", row["id"])
     stale_visit = bool(visit_id) and visit_id != _part(row, "visit").get("id")
     if stale_visit or (page_version not in (None, "") and (not page or str(page_version) != expected)):
@@ -480,7 +479,7 @@ def answer(
 ) -> Row:
     """Answer a requirement of the task's open visit: `done` (owner says done), `ok` or `no` with notes (an OK), or `ok`
     or `no` on a page (for the version attached now; `page_version`, when given, is the `<file id>@<version>` the
-    person was shown; on a document approval `visit_id` too, the approval's key, which `keyed` requires). If that was
+    person was shown; on a document approval `visit_id` too, the other part of the approval key). If that was
     the last thing missing, the task moves in the same step. The same answer given twice is one answer. `own_click`:
     the person's own click in their own session (_may_answer)."""
     row = _open_task(conn, task_id, by)

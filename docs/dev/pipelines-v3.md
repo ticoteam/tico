@@ -373,8 +373,8 @@ The life of a task, in a line: First stage → Stage → Last stage → Done.
   (`task_engine.refile`). A re-file, not a forward move: the old stage's requirements don't hold it, and entering the
   new stage is a normal entry (owner rule, stage rules, room, wake). The old visit ends `moved`, its asks withdrawn; a
   snooze ends; the old stage's on-enter action is undone as by Back, but sub-tasks stay open where they are. A Done or
-  Closed task lands in the new pipeline's Done or Closed. Anyone who reads the task; a bot with a reason, never past a
-  people-only OK. Refused while a bot's turn on the task runs (`task_turn_running`) and into a full stage.
+  Closed task reopens in the destination work stage. Anyone who reads the task may move it. A bot gives a reason,
+  respects people-only OKs, and waits while another bot's turn is running (`task_turn_running`).
 
 Every move records who, when and why, and raises the task's version. A move made against an old version is refused with
 "changed since you looked". A bot's command always carries the version from its wake.
@@ -1501,8 +1501,7 @@ late. Nothing depends on the exact 10 seconds.
 - **How checks are read.** Each check run and commit status at the PR's newest commit. A check run is its name inside
   its check suite: two workflows or two Apps that both name a run `checks` are two checks, and a red one fails the PR
   whichever GitHub lists first. A re-run stays in its suite, so only its newest run counts (a re-run that goes green
-  passes; one that goes red fails). A skipped or neutral run fails nothing, but it is not a pass: when every check was
-  skipped, Checks pass is not met, and it is the owner's turn ("No checks ran on ...: every check was skipped").
+  passes; one that goes red fails). When every check is skipped or neutral, the task's Checks pass requirement is met.
 - **A new commit during Review** puts the review back to Waiting on the reviewer. A commit that lands after the
   review page was attached wakes the reviewer at once, once per commit.
 - **A merge conflict before Merge** is the Builder's (the Build stage's owner bot), whoever holds the stage: "No merge

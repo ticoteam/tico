@@ -124,8 +124,8 @@ def move(conn, task_id, to, by, why=None, seen_version=None, *, cascade=False) -
     # `cascade` is the engine closing a task with the one that filed it.
 def refile(conn, task_id, to_pipeline, to, by, why=None, seen_version=None, *, batch=None, turn_check=True) -> dict
     # Move to another pipeline: the same task (number, label, history) into the work stage `to` names there (None: the
-    # first); a Done or Closed one into its Done or Closed. The old visit ends `moved`; a normal entry into the new one.
-    # Refused task_turn_running while another bot's turn on the task runs, task_stage_full into a full stage.
+    # first), reopening ended tasks there. The old visit ends `moved`; the new visit follows normal entry rules.
+    # A bot gets task_turn_running while another bot's turn on the task runs.
 def advance(conn, task_id) -> dict | None
     # Forward, by the engine: moves the task on if everything is met and there is room. None when it stays.
 def fill_open_slots(conn, stage_ids=None) -> list[str]
@@ -177,7 +177,7 @@ task_stage_full      no room in <stage>
 task_not_shared      <who> owns / is asked in <stage> and cannot read this private task (`cause`, `fix`)
 task_why             say why
 task_no_such_stage   no such stage in this pipeline
-task_ended           the task is Done / Closed. Reopen it first.
+task_ended           the action needs an active visit, such as answering an ask from that visit.
 task_too_deep        sub-tasks nest at most 5 deep
 task_requirement     a requirement that cannot be added or withdrawn as asked
 ```

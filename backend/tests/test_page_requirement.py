@@ -127,8 +127,10 @@ def test_attach_refuses_what_it_cannot_take(c, store):
         _attach(c, row, "page:" + fid, by=REVIEWER)
     assert _attach(c, row, "page:" + fid, by=BEN)["attached_by_id"] == BEN  # any person may
     E.move(c, row["id"], "product-closed", ANA, "Not now")
-    with _refused("task_ended"):
-        P.attach(c, row["id"], "Spec page", "page:" + fid, ANA)
+    made = P.attach(c, row["id"], "Spec page", "page:" + fid, ANA)
+    reopened = E.task(c, row["id"])
+    assert reopened["status"] == "open" and reopened["closed_at"] is None
+    assert made["visit_id"] == reopened["visit"]["id"] != row["visit"]["id"]
 
 
 # ----------------------------------------------------------------------------- Jev's verdict, then the person's OK

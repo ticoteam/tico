@@ -531,7 +531,7 @@ _says("task_move", M.TaskMove, lambda body: [("Why", body.why)], _move_call)
     **api_v2(
         "Tasks",
         "moveTask",
-        "Move a task: to is next (with a why, past what is not met), done, closed, reopen, or a stage's id or name. With to_pipeline (another pipeline's id or name) it moves there, to the stage to names (its first when left out), keeping its number, label and history; a Done or Closed task lands in that pipeline's Done or Closed. A move that changed the task answers moved true with its new version; a company rule's hold answers held and changes nothing. A refusal is 409 with error, detail, missing, next and version (task_turn_running while a bot's turn on it runs)",
+        "Move a task: to is next (with a why, past what is not met), done, closed, reopen, or a stage's id or name. With to_pipeline (another pipeline's id or name) it moves there, to the stage to names (its first when left out), keeping its number, label and history; a Done or Closed task reopens in the destination stage. A move that changed the task answers moved true with its new version; a company rule's hold answers held and changes nothing. A refusal is 409 with error, detail, missing, next and version (task_turn_running for a bot moving another bot's active task)",
         TaskMoved,
         description="Within a pipeline, moves between a side stage and another work stage or Done need no why and count no requirements as skipped. Next from a side stage goes to the next main stage, or to Done when there is none.",
     ),
@@ -755,14 +755,10 @@ def tasks_move(request: Request, body: M.TaskMoveMany, deps: Injected):
     return mutate(request, body, write)
 
 
-def _people_many(
+def _write_many(
     m: _Moves, request: Request, body: Any, operation: str, said: Any, new_owner: Any, one: Callable[..., bool]
 ):
-    """A write to many tasks that only a person makes, or a bot for a person (`on_behalf_of`): a bot acting alone
-    reassigns or snoozes one task at a time, through the checks that single write has. What it says (`said`) is
-    checked once against the company's rules for all the people it reaches (each task's owner and requester, and
-    `new_owner`), outside the write, as `POST /api/v2/task-bulk` checks it; held, nothing changes, and warned,
-    each task's why carries the line. `one(c, who, task_id, version, why)` is the single write."""
+    """Run the single write for each selected task. Check company rules once for everyone the batch reaches."""
     auth = m.deps.auth
     mutate = m.deps.mutate
     task_rules = m.services.task_rules
@@ -775,17 +771,17 @@ def _people_many(
         ids, _ = _many_ids(m, c, who, body)
         people = [task_rules.rule_target(c, caller, new_owner)] if new_owner else []
         for task_id in ids:
-            row: Any = H.task(c, task_id)
-            if row:
-                people += [row["owner_id"], row["requester_id"]]
+            try:
+                row = cast(Row, auth.task(c, who, task_id))  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
+            except Problem:
+                continue
+            people += [row["owner_id"], row["requester_id"]]
         return list(dict.fromkeys(a for a in people if a))
 
     verdict = task_rules.check_words(caller, operation, said, reach)
 
     def write(c: Any) -> dict[str, Any]:
         who = _acting(m, c, caller, body)
-        if not H.is_human(who.actor):
-            raise Problem("forbidden", "A bot changes these one task at a time; a person changes many at once", 403)
         gate = task_rules.apply_words(c, caller, verdict, said, reach)
         if task_rule_gate.held(gate):
             return org_rule_check.answer(gate)
@@ -803,20 +799,34 @@ def _people_many(
         "reassignTasks",
         "Give many tasks to one owner for their stage: ids, or from {pipeline, stage} for every open task there; "
         "owner and why. Each is given as one reassign is; one that can't be is skipped with its code and the rest "
-        "still change. A person's, or a bot's for a person (on_behalf_of). At most 500 tasks",
+        "still change. At most 500 tasks",
         TaskManyResult,
     ),
 )
 def tasks_owner(request: Request, body: M.TaskOwnerMany, deps: Injected):
     m = _moves(request, deps)
 
+    caller = request.state.identity
+    owner = M.TaskOwner(owner=body.owner, why=body.why)
+    verdicts: dict[str, Any] = {}
+    who = _acting_now(m, caller, body)
+    if person_asks.gated(who, str(m.deps.auth.settings.assistant_bot)):  # pyright: ignore[reportUnknownMemberType] - untyped Auth.settings
+        with cast("AbstractContextManager[sqlite3.Connection]", m.deps.store.read()) as c:
+            ids, _ = _many_ids(m, c, who, body)
+        verdicts = {tid: _owner_verdict(m, who, tid, owner) for tid in ids}
+
     def one(c: Any, who: Any, task_id: str, version: Any, why: Any) -> bool:
         before: Any = H.task(c, task_id)
-        _reassign(m, c, who, task_id, M.TaskOwner(owner=body.owner, why=why, version=version))
+        try:
+            _reassign(
+                m, c, who, task_id, M.TaskOwner(owner=body.owner, why=why, version=version), verdicts.get(task_id)
+            )
+        except task_creation_rule.StaleVerdict:
+            raise Problem("rule_changed", "Task creation rules changed while handing over; try again.", 409) from None
         after: Any = H.task(c, task_id)
-        return bool(after and before and after["owner_id"] != before["owner_id"])
+        return bool(after and before and after["version"] != before["version"])
 
-    return _people_many(m, request, body, "task_owner", [("Why", body.why)], body.owner, one)
+    return _write_many(m, request, body, "task_owner", [("Why", body.why)], body.owner, one)
 
 
 @many_router.post(
@@ -826,7 +836,7 @@ def tasks_owner(request: Request, body: M.TaskOwnerMany, deps: Injected):
         "snoozeTasks",
         "Snooze many tasks in their stages: ids, or from {pipeline, stage} for every open task there; until (a date "
         "to come; none is On ice) and why. Each is snoozed as one snooze is; one that can't be is skipped with its "
-        "code and the rest still change. A person's, or a bot's for a person (on_behalf_of). At most 500 tasks",
+        "code and the rest still change. At most 500 tasks",
         TaskManyResult,
     ),
 )
@@ -840,7 +850,7 @@ def tasks_snooze(request: Request, body: M.TaskSnoozeMany, deps: Injected):
         H.task_snooze(c, who.actor, task_id, why, until, version, mover=mover(c, who) or None)
         return True
 
-    return _people_many(m, request, body, "task_snooze", [("Why", body.why)], None, one)
+    return _write_many(m, request, body, "task_snooze", [("Why", body.why)], None, one)
 
 
 def place_many(app: FastAPI) -> None:
@@ -1135,9 +1145,6 @@ _says("task_try_again", M.TaskWhy, lambda body: [("Why", body.why)], _try_again_
 )
 def task_try_again(request: Request, tid: str, body: M.TaskWhy, deps: Injected):
     """A person hands a task that reached them back to its owner, with the count at zero."""
-    who = request.state.identity
-    if who.role == "bot" or who.task_actor:
-        raise Problem("forbidden", "A person hands a task back to its owner", 403)
     return _checked(_moves(request, deps), request, tid, body, "task_try_again")
 
 

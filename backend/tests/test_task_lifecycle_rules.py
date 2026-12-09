@@ -45,15 +45,13 @@ def test_reopening_a_closed_task_drops_its_close_time_and_done_after_keeps_when_
     assert row["done_at"] is not None
 
 
-def test_a_done_task_is_reopened_before_it_closes_and_keeps_when_it_was_done(c):
+def test_closing_a_done_task_reopens_it_as_part_of_the_move(c):
     t = _make(c, ANA, "Draft the hiring post", CMO)
     H.task_done(c, CMO, t["id"], "Drafted.", _version(c, t["id"]))
     done_at = H.task(c, t["id"])["done_at"]
     assert done_at is not None
-    with _refused("task_ended"):
-        H.task_close(c, ANA, t["id"], "Not running it.")
-    row = H.task(c, t["id"])
-    assert (row["status"], row["done_at"], row["closed_by_id"]) == ("done", done_at, None)
+    row = H.task_close(c, ANA, t["id"], "Not running it.")
+    assert (row["status"], row["done_at"], row["closed_by_id"]) == ("closed", None, ANA)
 
 
 # ----------------------------------------------------------------------------- who closes
@@ -144,17 +142,18 @@ def test_the_same_owner_in_another_form_is_no_reassignment(c):
     assert X.events(c, t["id"]).count("reassign") == 0
 
 
-def test_a_bot_cannot_hand_on_a_task_a_person_closed(c):
+def test_a_bot_reassignment_reopens_a_closed_task_after_checking_the_version(c):
     t = _make(c, CMO, "Draft the launch post", SEO)
-    H.task_close(c, ANA, t["id"], "Not needed")
-    with _refused("task_ended"):
-        H.task_reassign(c, CMO, t["id"], "legal", "Legal should take it.", _version(c, t["id"]))
-    with _refused("task_needs_person"):
-        H.task_move(c, CMO, t["id"], H.TASK_REOPEN, "Legal should take it.", _version(c, t["id"]))
-    assert H.task(c, t["id"])["owner_id"] == SEO
-    assert X.wakes(c, t["id"], LEGAL) == []
-    own = _make(c, CMO, "Draft the pricing post", SEO)
-    H.task_close(c, CMO, own["id"], "Not needed.", _version(c, own["id"]))
-    H.task_move(c, CMO, own["id"], H.TASK_REOPEN, "Needed after all.", _version(c, own["id"]))
-    out = H.task_reassign(c, CMO, own["id"], "legal", "Legal should take it.", _version(c, own["id"]))
-    assert out["owner_id"] == LEGAL
+    closed = H.task_close(c, ANA, t["id"], "Not needed")
+    with _refused("task_changed"):
+        H.task_reassign(c, CMO, t["id"], "legal", "Legal should take it.", t["version"])
+    assert H.task(c, t["id"])["status"] == "closed"
+    out = H.task_reassign(c, CMO, t["id"], "legal", "Legal should take it.", closed["version"])
+    assert (out["status"], out["owner_id"], out["closed_at"]) == ("open", LEGAL, None)
+
+
+def test_a_note_on_a_done_task_resumes_work(c):
+    t = _make(c, ANA, "Draft the launch post", CMO)
+    done = H.task_done(c, CMO, t["id"], "Drafted.", _version(c, t["id"]))
+    out = H.task_update(c, ANA, t["id"], note="The launch date changed.", seen_version=done["version"])
+    assert (out["status"], out["done_at"], out["note"]) == ("open", None, "The launch date changed.")

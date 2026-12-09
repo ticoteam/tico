@@ -145,7 +145,7 @@ def read(c, gh, number=1):
 
 FAILED = (R.NOT_MET, B, "Checks failed on acme/app#1: checks")
 PASSED = (R.MET, None, "Checks pass")
-SKIPPED = (R.NOT_MET, B, "No checks ran on acme/app#1: every check was skipped")
+SKIPPED = (R.MET, None, "All checks skipped")
 
 
 @pytest.mark.parametrize("first", ["success", "failure"])
@@ -190,8 +190,7 @@ def test_a_re_run_in_the_same_suite_is_the_same_check_and_its_newest_run_counts(
         (("skipped", "pending"), (R.WAITING, "github", "Checks running")),
     ],
 )
-def test_a_skipped_check_fails_nothing_but_alone_it_is_not_passing(c, states, want):
-    """ticoteam/pipeline-sandbox PR #11: GitHub counts a skipped check as passing; Tico wants one that ran and passed."""
+def test_skipped_checks_meet_the_task_gate_but_a_failed_check_still_blocks(c, states, want):
     engineering(c)
     task_id = new(c, 1)
     gh = FakeGitHub()

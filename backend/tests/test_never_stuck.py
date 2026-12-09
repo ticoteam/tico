@@ -269,21 +269,21 @@ def test_try_again_is_a_persons_and_a_bot_is_told_what_it_can_do(c, general, lat
 
 
 @pytest.mark.parametrize("via", ["assistant", "botops", "token"])
-def test_try_again_needs_a_persons_own_hand(c, general, later, via):
-    """The Assistant, Agent Ops and a personal token act in a person's name, but Try again is the person's own act in
-    Tico: it is refused with what to do."""
+def test_try_again_accepts_a_personal_token_or_agent_ops(c, general, later, via):
     task_id = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)["id"]
     _settled(c)
-    mark = H.BY_TOKEN.set(True) if via == "token" else H.VIA.set(via)
+    context = H.BY_TOKEN if via == "token" else H.VIA
+    mark = context.set(True if via == "token" else via)
     try:
-        with pytest.raises(H.Refused, match="task_needs_person") as refused:
+        if via == "assistant":
+            with pytest.raises(H.Refused, match="task_needs_person"):
+                E.try_again(c, task_id, ANA)
+            assert _queued(c, task_id) == []
+        else:
             E.try_again(c, task_id, ANA)
-        assert "Ask them to press it" in str(refused.value)
+            assert _queued(c, task_id) == [BUILDER]
     finally:
-        (H.BY_TOKEN if via == "token" else H.VIA).reset(mark)
-    assert _queued(c, task_id) == []
-    E.try_again(c, task_id, ANA)  # her own hand
-    assert _queued(c, task_id) == [BUILDER]
+        context.reset(mark)
 
 
 def test_a_new_version_alone_is_not_progress(c, general, later):

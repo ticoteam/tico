@@ -7,7 +7,7 @@ from pathlib import Path
 
 from backend import updates
 from backend.store import H
-from backend.tests.helpers.api import restrict
+from backend.tests.helpers.api import headers, restrict
 from backend.tests.helpers.bot_contact import bot
 
 DAY = "2026-09-29"  # a Tuesday
@@ -371,3 +371,15 @@ def test_a_requests_window_starts_at_the_latest_post_but_never_past_the_cadence(
         c.execute("UPDATE updates SET created_at=?, updated_at=? WHERE id='u-new'", (old_at, old_at))
         floor = updates.window(c, "ops", every_hours=24)
         assert old_at < floor <= H.now() and floor >= H.shift(H.now(), hours=-24, seconds=-5)
+
+
+def test_a_weekly_update_can_be_posted_without_slides(api):
+    from backend.tests.helpers.task_moves_routes import as_bot
+
+    r = api.post(
+        "/api/v2/updates",
+        json={"kind": "weekly", "body": "- Reviewed the launch wording."},
+        headers=headers(as_bot(api)),
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["update"]["body"] == "- Reviewed the launch wording."

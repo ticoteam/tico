@@ -121,8 +121,8 @@ caller's rights; a task that can't change stays, and the board says how many and
   oldest first, each with one history line ("Numbered when General got the prefix G"); a number never changes.
 - The old stage's open asks are withdrawn, a snooze ends, and what the old stage did on entering is undone as a back
   move undoes it. Sub-tasks stay in their own pipelines, linked as they were.
-- A Done or Closed task lands in the new pipeline's Done or Closed, never reopened.
-- Refused, and listed in a move of many: a task whose bot is mid-turn (`task_turn_running`), or one the mover can't read.
+- A Done or Closed task reopens in the destination work stage.
+- A bot's move of a task another bot is working returns `task_turn_running`. A person can move the task while the turn runs.
   There is no undo: move it back the same way.
 - Anyone who can read the task may move it, into any pipeline. A bot never lands a task past a person's OK, and only a
   person moves a task into a private pipeline (entering one makes it private and adds the pipeline's readers).
@@ -318,7 +318,8 @@ the decision model asks whether the task stalled, it wakes the owner and then th
 had on a whole pipeline or the company onto each stage that rule watched (a timer rule onto the stages its timer read),
 editable and removable there. A stage added later gets none of them.
 
-A person hands a task back to its owner with **Try again** (`POST /api/v2/tasks/{id}/try-again`).
+A person hands a task back to its owner with **Try again**. Personal API tokens and Agent Ops acting for a person can
+use `POST /api/v2/tasks/{id}/try-again`.
 
 ## Needs you
 

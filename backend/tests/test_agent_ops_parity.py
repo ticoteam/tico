@@ -75,6 +75,20 @@ def test_an_owner_requester_may_and_a_member_requester_may_not(api, agent_ops):
     )
 
 
+def test_agent_ops_can_try_again_for_a_person(api, agent_ops):
+    task = post(api, "tasks", {"owner": "ops", "title": "Check the importer", "body": "Review its output."})
+    attempt = turn(api, agent_ops, person="ana-test", text="Try the importer task again")
+    r = act(api, attempt, "POST", f"tasks/{task['id']}/try-again", {"why": "The input is ready."})
+    assert r.status_code == 200, r.text
+    with api.app.state.store.read() as c:
+        assert (
+            c.execute(
+                "SELECT actor_id FROM history_events WHERE subject_id=? AND kind='try_again'", (task["id"],)
+            ).fetchone()[0]
+            == "human:ana"
+        )
+
+
 def test_secrets_are_refused_and_other_routes_use_the_humans_permissions(api, agent_ops):
     attempt = turn(api, agent_ops, person="ana-test")
     revision = act(api, attempt, "GET", "bots/ops/access").json()["revision"]
