@@ -1258,7 +1258,6 @@ pub(super) const HUB_READ_PATHS: &[&str] = &[
     "health findings",
     "health metrics",
     "health ready",
-    "history",
     "history list",
     "human availability",
     "human leaving",

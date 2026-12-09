@@ -223,7 +223,7 @@ def connect(request: Request, deps: Injected, body: Connect) -> dict[str, Any]:
 def disconnect(request: Request, deps: Injected, account_id: ResourceId) -> dict[str, Any]:
     _admin(request, deps)
     out = _proxy(request, deps, "DELETE", f"accounts/{account_id}")
-    _record_event(deps, request, "social.disconnect", account_id, {"account_id": account_id})
+    _record_event(deps, request, "social.disconnect", account_id, {"account_id": account_id, "name": account_id})
     return out
 
 

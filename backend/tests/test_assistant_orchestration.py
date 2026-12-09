@@ -499,12 +499,27 @@ def test_history_list_kind_change_pulls_recent_changes_for_owner_and_bots(api):
     # Owner pulls GET /api/v2/history?kind=change&person=ana
     owner_changes = get(api, "history?kind=change&person=ana")
     subjects = [item["subject"] for item in owner_changes["items"]]
-    assert any("Social media approach" in s for s in subjects)
+    doc_item = next(item for item in owner_changes["items"] if "Social media approach" in item["subject"])
+    assert doc_item["link"] == "#/docs/doc-social"
     social_item = next(item for item in owner_changes["items"] if "Social: x" in item["subject"])
     assert social_item["result"] == "sign-in started"
     assert any("Strategy" in s for s in subjects)
     rule_item = next(item for item in owner_changes["items"] if "No external spend without approval" in item["subject"])
     assert rule_item["result"] == "added"
+
+    # Relative time overflow and bot `person="me"` raise ValueError rather than crashing or widening the query.
+    import pytest
+    from clients.commands import org as org_cmd
+
+    with pytest.raises(ValueError, match="out of range"):
+        org_cmd._since_iso("1000000000d")
+
+    class _BotApi:
+        def get(self, path, **params):
+            return {"actor": "bot:ops", "role": "bot"} if path == "me" else {}
+
+    with pytest.raises(ValueError, match="person='me'"):
+        org_cmd.history_list(_BotApi(), {"kind": "change", "person": "me"})
 
     # Non-owner human (Ben) pulling kind=change gets exactly 1 entry for his doc (no duplicate from events + doc_versions).
     ben_changes = get(api, "history?kind=change&person=ben", token="ben-test")

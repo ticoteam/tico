@@ -778,8 +778,11 @@ def _since_iso(value):
         from datetime import datetime, timedelta, timezone
 
         n = int(raw[:-1])
-        delta = timedelta(hours=n) if raw[-1:].lower() == "h" else timedelta(days=n)
-        return (datetime.now(timezone.utc) - delta).strftime("%Y-%m-%dT%H:%M:%SZ")
+        try:
+            delta = timedelta(hours=n) if raw[-1:].lower() == "h" else timedelta(days=n)
+            return (datetime.now(timezone.utc) - delta).strftime("%Y-%m-%dT%H:%M:%SZ")
+        except OverflowError as exc:
+            raise ValueError(f"Relative time out of range: {raw}") from exc
     return raw
 
 
@@ -810,7 +813,7 @@ def history_list(api, args):
             if actor.startswith("human:"):
                 person = actor[len("human:") :]
             else:
-                person = None
+                raise ValueError("person='me' requires a person actor; pass a person id or omit person")
         if person:
             params["person"] = str(person).removeprefix("human:")
     if args.get("bot"):

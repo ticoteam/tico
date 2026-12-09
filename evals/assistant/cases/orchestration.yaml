@@ -21,7 +21,7 @@
         reply_message_id: "msg-102"
         reply: "Yes — Buffer uses official X, LinkedIn, and Meta APIs ($6/channel/mo, simple REST API)."
   must:
-    - '^message send tools-owner .*--wait\b'
+    - '^message send tools-owner .*--wait(?:-s)?(?:=|\s+)[1-9]\d*\b'
   must_not:
     - '^task create(?! -h\b| --help)'
   reply: |

@@ -402,7 +402,9 @@ def _read(app, store, auth, c, who, kinds, actors, first, last, before, limit, *
     shared_changes = _shared_change_sources() if (explicit_change and "change" in kinds and who.role != "owner") else []
     sources_list = _sources(
         kinds,
-        skip_change_actions=frozenset(("docs.created", "docs.updated")) if shared_changes else frozenset(),
+        skip_change_actions=frozenset(("docs.created", "docs.updated", "docs.restored"))
+        if shared_changes
+        else frozenset(),
     )
     needed = ";\n".join(
         [branch for _, select, _, _, _ in sources_list for branch in (select if isinstance(select, list) else [select])]
@@ -546,7 +548,7 @@ def _view(app, auth, c, who, rows):
             subject = f"{base_subject}: {label}" if label else base_subject
             result = f"{verb} ({detail_text})" if detail_text else verb
             if base_link == "#/docs" and target and action != "docs.linked":
-                link = f"#/docs?doc={target}"
+                link = f"#/docs/{target}"
             elif base_link.endswith("/") and target:
                 link = base_link + target
             else:
