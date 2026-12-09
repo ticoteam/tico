@@ -41,20 +41,25 @@ def approved(api, queued, token="ana-test", expected=200):
     )
 
 
-def test_resolution_default_opt_in_and_unbreakable_restrictions(inbox):
+def test_policy_inheritance_uses_the_most_specific_setting_and_can_reset(inbox):
     with inbox.app.state.store.transaction() as c:
-        assert S.effective(c)["mode"] == "ask_first"
-        assert S.effective(c)["what"] == "replies_only"
+        assert S.effective(c)["max_outside_recipients"] == 10
         who = inbox.app.state.auth.identity_for_actor(c, "human:ana")
-        S.update_policy(c, who, "bot:ops", S.PolicyUpdate(mode="on_their_own", daily_cap=200, ask_new_address=False))
+        S.update_policy(
+            c, who, "company", S.PolicyUpdate(mode="never", daily_cap=2, blocked_recipients=["vendor.example"])
+        )
+        S.update_policy(c, who, "inbox:" + BOX, S.PolicyUpdate(mode="ask_first", daily_cap=8, blocked_recipients=[]))
+        S.update_policy(c, who, "bot:ops", S.PolicyUpdate(mode="on_their_own", daily_cap=20, ask_new_address=False))
         found = S.effective(c, BOX, "ops")
-        assert found["mode"] == "on_their_own" and found["sources"]["mode"] == "bot"
-        assert found["daily_cap"] == 50 and found["ask_new_address"] is True
-        S.update_policy(c, who, "inbox:" + BOX, S.PolicyUpdate(mode="never"))
-        assert S.effective(c, BOX, "ops")["mode"] == "never"
-        assert S.effective(c, BOX, "ops")["sources"]["mode"] == "inbox"
-        S.update_policy(c, who, "company", S.PolicyUpdate(mode="never"))
-        assert S.effective(c, BOX, "ops")["sources"]["mode"] == "company"
+        assert (found["mode"], found["daily_cap"], found["ask_new_address"]) == ("on_their_own", 20, False)
+        assert found["sources"]["daily_cap"] == "bot"
+        assert found["blocked_recipients"] == [] and found["sources"]["blocked_recipients"] == "inbox"
+        assert S.effective(c)["blocked_recipients"] == ["vendor.example"]
+        assert S.effective(c)["mode"] == "never"
+        S.update_policy(c, who, "bot:ops", S.PolicyUpdate(inherit=True))
+        found = S.effective(c, BOX, "ops")
+        assert (found["mode"], found["daily_cap"], found["ask_new_address"]) == ("ask_first", 8, True)
+        assert found["sources"]["mode"] == "inbox"
 
 
 @pytest.mark.parametrize(
@@ -1413,7 +1418,7 @@ def test_a_retired_registry_mail_policy_carries_its_safeguards_over_once(inbox):
         company, found = S.saved(c, "company"), S.effective(c, BOX, "ops")
     assert company["blocked_recipients"] == ["rival.example", "spam@vendor.example"]
     assert company["owner_handles"] == ["bank.example"] and company["daily_cap"] == 5
-    assert "max_outside_recipients" not in company  # 3 is looser than the default 1: not carried
+    assert company["max_outside_recipients"] == 3
     assert found["mode"] == "never" and found["sources"]["mode"] == "inbox"
     # Read once: a person's later change stands, and the file is not read again.
     with store.transaction() as c:

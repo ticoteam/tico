@@ -313,20 +313,8 @@ Forwards the message with its files (your text first, then the forwarded message
 tico email lint ana@acme.example --body-file out/ava.txt --subject "Ava, ..." [--to addr]
 ```
 
-`lint` exits 0 when clean and 2 when a rule blocks. Every finding has a stable id, a severity
-and a fix, and the ids are stable enough to quote on a task:
-
-```json
-{ "ok": false, "summary": "1 error(s), 0 warning(s)",
-  "findings": [ { "id": "L020", "severity": "error",
-                  "message": "placeholder left in: [NAME]",
-                  "fix": "Fill every hole before drafting. ..." } ] }
-```
-
-Presigned S3 links, placeholders, credential-shaped strings, and internal references such as `s3://` URIs
-and bot repository paths produce errors. A subject starting with `Re:` without a thread, a reply to a new
-address, and text that looks like a Tico task number produce warnings. With `--check-calendar`, a time
-that overlaps a busy interval produces an error.
+`lint` exits 0 when clean and 2 when it finds a presigned S3 link (L011) or text that
+matches a credential pattern (L030). Each finding includes its ID and how to fix it.
 
 Tico runs the same lint, and a second reviewer, on every send of a bot's own writing; `lint` here is the quick
 check before you queue it.
@@ -708,15 +696,13 @@ forwards, sends a person OK'd, calendar invitations, and the Assistant acting fo
 Inboxes > Settings > Email > Sending**. An inbox's own page shows its policy, bot overrides, **Waiting to send** with
 Cancel, and the send audit.
 
-New senders start at **Ask first**, **Replies only**. **On their own** is an explicit opt-in at company, inbox or bot
-level; the effective rule names the level that set it. Replies only keeps new messages behind a per-message OK.
-**Never** at company, inbox or bot level blocks every send, including sends already OK'd. A bot override cannot
-relax company recipient restrictions, message type, approver requirements, always-ask rules, caps, pacing or the undo window. Recipient and approver rules at different levels intersect; the explicit Ask first → On their own opt-in is the exception. Only a person acting as themselves changes sending
-policy: company admins, an inbox's person/admin, or a bot's manager for that bot. Agent Ops and the Assistant cannot
-change these settings for them.
+New senders start at **Ask first**, **Replies only**. For each setting, an explicit bot value overrides the inbox
+value, which overrides the company value. Clearing an override restores inheritance. The effective rule shows
+which level set each value. **Never** blocks sends, including ones already OK'd, wherever it is the effective mode.
+Only a person acting as themselves can change sending policy for a company, inbox or bot they manage.
 
-The default always-ask rules cover a new correspondent, attachments, more than ten recipients, and legal or money
-matters. Inline and unnamed non-body MIME parts count as files. The classifier reads plain text and
+The default always-ask rules cover a new correspondent, attachments, more than ten recipients, any outside Cc,
+and legal or money matters. Inline and unnamed non-body MIME parts count as files. The classifier reads plain text and
 extracts text and links from ordinary HTML, including styled signatures. Unsupported or rendering-dependent
 content is shown as inert source. Unavailable, incomplete or over-limit classification asks for approval
 when the legal and money check is enabled. The second reviewer follows its own setting and asks for
@@ -725,7 +711,7 @@ Who can OK is configurable: bot managers (the default), inbox admins, or named p
 subject, recipients and files. The ask shows an authorized frozen body preview and links to the exact attachment bytes
 before the OK is enabled, and the OK must be the person's own click. Changing content requires another send and OK.
 
-Allowed emails wait in SQLite for the company's undo window (two minutes by default). The server rechecks access,
+Allowed emails wait in SQLite for the effective undo window (two minutes by default). The server rechecks access,
 policy, who can OK, aggregate daily caps and pacing before dispatch. Retained daily limits count the union of verified Sent history and queue attempts, de-duplicating their provider message ids. Cancel works until dispatch; delivered
 mail cannot be recalled. Pending sends recover across server restarts. An uncertain provider result is
 **Unknown**, counted against caps and never automatically retried. An expired claim with no permit returns

@@ -830,7 +830,7 @@ def _bot_checks(auth, c, bot, addr, snap, thread, reply_id):
 
     if not bot:
         return None
-    errors = ES.lint_findings(c, bot, snap, reply_id)["errors"]
+    errors = ES.lint_findings(snap)["errors"]
     if errors:
         raise Problem(
             "lint",
@@ -1421,15 +1421,8 @@ def lint(request: Request, body: LintBody, deps: Injected):
     addr = body.mailbox.strip().lower()
     with store.read() as c:
         require_mailbox(c, who, addr)
-        thread = gmail_live.thread(c, addr, body.reply_to) if body.reply_to else []
-        original = mail_compose.answered_in(addr, thread)
-        raw, _thread, _to, _subject, original = compose(
-            c, who, addr, body, mail_compose.message_id("lint", "check", addr), original=original
-        )
-        participants = {address for message in thread for address in [message["from"], *message["to"], *message["cc"]]}
-        found = ES.lint_findings(
-            c, who.actor, snapshot(raw, addr), original["id"] if original else "", thread_participants=participants
-        )
+        raw, *_ = compose(c, who, addr, body, mail_compose.message_id("lint", "check", addr))
+        found = ES.lint_findings(snapshot(raw, addr))
     return {"mailbox": addr, "ok": not found["errors"], "errors": found["errors"], "warnings": found["warnings"]}
 
 

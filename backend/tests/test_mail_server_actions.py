@@ -300,13 +300,16 @@ def test_a_bot_s_run_on_a_private_task_drafts_mail_like_any_run(api, box):
 def test_a_bots_draft_meets_the_lint_first(api, box):
     token = as_bot(api, "ops")
     grant(api, "ops", "read_write")
+    body = {"mailbox": BOX, "to": [SENDER], "subject": "Re: Order #4471", "body": "Hello [NAME], TODO {{total}}."}
     refused = api.post(
         "/api/v2/mail/drafts",
-        json={"mailbox": BOX, "to": [SENDER], "subject": "Hi", "body": "Paid, [NAME]."},
+        json={**body, "body": "-----BEGIN PRIVATE KEY-----"},
         headers=headers(token),
     )
-    assert refused.status_code == 422 and "L020" in refused.json()["error"]["lint"]
+    assert refused.status_code == 422 and refused.json()["error"]["lint"] == ["L030"]
     assert box.drafts(BOX) == {}
+    assert post(api, "mail/lint", body, token)["ok"]
+    assert post(api, "mail/drafts", body, token)["created"]
 
 
 def test_external_links_pass_lint_and_queue_without_a_link_approval(api, box):
@@ -323,16 +326,6 @@ def test_external_links_pass_lint_and_queue_without_a_link_approval(api, box):
     assert queued["state"] == "pending" and queued["classification"]["lint"] == []
     assert all(link.encode() in box.drafts(BOX)[made["draft"]] for link in links)
     post(api, "mail/drafts", {**body, "body": links[1] + "?X-Amz-Signature=example"}, token, expected=422)
-
-
-def test_reply_lint_warns_without_refusing_drafts(api, box):
-    token = as_bot(api, "ops")
-    grant(api, "ops", "read_write")
-    body = {"mailbox": BOX, "to": ["new@vendor.example"], "subject": "Re: Update", "body": "Thanks."}
-    for reply, warning in [({}, "L070"), ({"reply_to": "t1"}, "L071")]:
-        result = post(api, "mail/lint", {**body, **reply}, token)
-        assert result["ok"] and [finding["id"] for finding in result["warnings"]] == [warning]
-        assert post(api, "mail/drafts", {**body, **reply}, token)["created"]
 
 
 def test_a_draft_is_sent_as_gmail_holds_it_when_queued(api, box):
@@ -636,7 +629,7 @@ def test_the_cli_attaches_a_path_and_a_file_id(api, box, monkeypatch, tmp_path, 
 
 def test_a_bots_stopped_draft_says_why_to_the_bot_and_keeps_it(api, box, monkeypatch, tmp_path, capsys):
     """The second reviewer's stop reaches the bot in words, over the route and the CLI, and the mail.draft event keeps
-    the verdict and the reason. An email that says files are attached and has none is stopped for exactly that."""
+    the verdict and the reason."""
     from backend.tests.helpers.automation_cli import Client
     from backend.tests.helpers.files import turn
     from backend.tests.helpers.judge import fake
@@ -661,14 +654,8 @@ def test_a_bots_stopped_draft_says_why_to_the_bot_and_keeps_it(api, box, monkeyp
     fake(api, legal_or_money="no", review="send", review_reason="none")
     claim = {**REPLY, "body": "I've attached the records you asked for.\n\nOps"}
     unfiled = post(api, "mail/drafts", claim, token)
-    assert (unfiled["review"], unfiled["review_reason"]) == ("stop", S.STOPPED["missing_file"])
-    filed = post(
-        api,
-        "mail/drafts",
-        {**claim, "attachments": [tico_file(api, as_bot(api, "ops"), "records.pdf", b"%PDF-1.4")]},
-        token,
-    )
-    assert (filed["review"], filed["review_reason"]) == ("send", "")
+    assert (unfiled["review"], unfiled["review_reason"]) == ("send", "")
+    fake(api, legal_or_money="no", review="stop", review_reason="missing_file")
     # `tico email draft` prints the route's answer: the reason is in what the bot reads.
     monkeypatch.setenv("HUB_API_URL", "https://tico.acme.example")
     monkeypatch.setenv("HUB_TOKEN", token)
@@ -758,7 +745,9 @@ def test_a_draft_is_changed_in_place_and_stays_a_reply_with_its_files(api, box):
     )
     before = box.drafts(BOX)[made["draft"]]
     refused = api.patch(
-        f"/api/v2/mail/drafts/{made['draft']}", json={"mailbox": BOX, "body": "Paid, [NAME]."}, headers=headers(token)
+        f"/api/v2/mail/drafts/{made['draft']}",
+        json={"mailbox": BOX, "body": "-----BEGIN PRIVATE KEY-----"},
+        headers=headers(token),
     )
     assert refused.status_code == 422 and refused.json()["error"]["code"] == "lint"
     assert box.drafts(BOX)[made["draft"]] == before and len(box.drafts(BOX)) == 1
@@ -775,7 +764,9 @@ def test_the_assistants_draft_change_meets_the_lint_and_the_reviewer_and_a_disca
     _, attempt = assistant_turn(api, "ana-test", "Tidy my reply to the invoice.")
     made = post(api, "mail/drafts", {"mailbox": BOX, "reply_to": "t1", "body": "Thanks, paid today."})
     path = f"/api/v2/mail/drafts/{made['draft']}"
-    refused = api.patch(path, json={"mailbox": BOX, "body": "Paid, [NAME]."}, headers=headers(attempt["token"]))
+    refused = api.patch(
+        path, json={"mailbox": BOX, "body": "-----BEGIN PRIVATE KEY-----"}, headers=headers(attempt["token"])
+    )
     assert refused.status_code == 422 and refused.json()["error"]["code"] == "lint"
     assert b"Thanks, paid today." in box.drafts(BOX)[made["draft"]]
     reviewed = []

@@ -197,19 +197,21 @@ def test_negative_chat_cannot_approve_a_different_large_send_through_the_api(inb
     assert result["approval_id"] != note["id"]
 
 
-def test_company_recipient_message_type_and_approver_cannot_be_loosened(inbox):
+def test_bot_overrides_company_recipient_message_type_and_approver(inbox):
     autonomous(inbox, to="internal", what="replies_only", who_can_ok="inbox_admins")
     with inbox.app.state.store.transaction() as c:
         who = inbox.app.state.auth.identity_for_actor(c, "human:ana")
-        for scope in ("inbox:" + BOX, "bot:ops"):
-            S.update_policy(
-                c, who, scope, S.PolicyUpdate(to="anyone", what="replies_and_new", who_can_ok="bot_managers")
-            )
+        S.update_policy(
+            c,
+            who,
+            "bot:ops",
+            S.PolicyUpdate(to="anyone", what="replies_and_new", who_can_ok="named_people", approvers=["cara"]),
+        )
         found = S.effective(c, BOX, "ops")
-        assert (found["to"], found["what"], found["who_can_ok"]) == ("internal", "replies_only", "inbox_admins")
-        assert not S.can_ok(c, inbox.app.state.auth, "human:cara", BOX, "ops", found)
-    queued = queue(inbox, actor="bot:ops")
-    assert queued["state"] == "blocked" and "internal_only" in queued["decision"]["reasons"]
+        assert S.can_ok(c, inbox.app.state.auth, "human:cara", BOX, "ops", found)
+    blocked = queue(inbox)
+    assert blocked["state"] == "blocked" and "internal_only" in blocked["decision"]["reasons"]
+    assert queue(inbox, actor="bot:ops")["state"] == "pending"
 
 
 def test_unnamed_inline_files_require_approval_and_bind_the_actual_bytes(inbox):
@@ -299,43 +301,6 @@ def test_a_stop_always_says_why_in_words(inbox):
     assert found["review"] is None and found["review_reason"] == S.UNANSWERED["incomplete_content"]
     # A person's own email has no second reviewer, so no reason either.
     assert "review_reason" not in S.classify(inbox.app, inbox.app.state.store, snap)
-
-
-def _an_email_that_says_files_are_attached_and_has_none_is_stopped_for_that(inbox, body, files, stopped):
-    fake(inbox, legal_or_money="no", review="send", review_reason="none")
-    snap = S.snapshot(mime(body=body, files=files), BOX)
-    assert S.says_attached_without_files(snap) is stopped
-    found = S.classify(inbox.app, inbox.app.state.store, snap, review={"thread": "", "approver_instruction": ""})
-    assert found["review"] is (not stopped)
-    assert found["review_reason"] == (S.STOPPED["missing_file"] if stopped else "")
-    if files:
-        assert inbox.app.state.judge.calls[-1]["state"]["attachments"] == ["proof.pdf"]
-    # With no decision model at all, the deterministic check still says it.
-    inbox.app.state.judge.fail = __import__("clients.judge", fromlist=["JudgeError"]).JudgeError("unavailable", "x")
-    found = S.classify(inbox.app, inbox.app.state.store, snap, review={"thread": "", "approver_instruction": ""})
-    assert found["review_reason"] == (S.STOPPED["missing_file"] if stopped else S.UNANSWERED["unavailable"])
-
-
-def test_an_email_that_says_files_are_attached_and_has_none_is_stopped_for_that(inbox, subtests):
-    """Whatever the model answers: a reviewed email whose own words say files are attached, with none attached, is
-    stopped with exactly that reason. Quoted lines and a negation are not a claim."""
-    for case in [
-        ("Please find attached the records you asked for.", False, True),
-        ("I've attached the signed declaration.", False, True),
-        ("See attached for the records.", False, True),
-        ("Could you resend the attachment?", False, False),
-        ("Attachments: records.zip", False, False),
-        ("Please find attached the records you asked for.", True, False),
-        ("The files are not attached yet; they follow tomorrow.", False, False),
-        ("Thanks, see you Monday.\n\n> Please send the attached form back.", False, False),
-        (
-            "Thanks, will do.\n\nOn Mon, 16 Nov 2026 at 09:00, Dana <dana@vendor.example> wrote:\nForm attached.",
-            False,
-            False,
-        ),
-    ]:
-        with subtests.test(case=repr(case)[:60]):
-            _an_email_that_says_files_are_attached_and_has_none_is_stopped_for_that(inbox, *case)
 
 
 def test_a_queued_send_keeps_the_reviewers_reason_for_the_person_it_asks(inbox):

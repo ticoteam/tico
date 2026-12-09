@@ -560,7 +560,7 @@ function SendingDialog({ was, onClose }: { was: SendPolicy; onClose: () => void 
   const [agent, setAgent] = useState(String(was.daily_cap ?? ''));
   const [box, setBox] = useState(String(was.mailbox_daily_cap ?? ''));
   const [all, setAll] = useState(String(was.company_daily_cap ?? ''));
-  const [outside, setOutside] = useState(String(was.max_outside_recipients ?? 1));
+  const [outside, setOutside] = useState(String(was.max_outside_recipients ?? 10));
   const [undo, setUndo] = useState(String(was.undo_seconds ?? 0));
   const [asks, setAsks] = useState<Record<Ask, boolean>>(Object.fromEntries(ASK.map(([k]) => [k, !!was[k]])) as Record<Ask, boolean>);
   const [blocked, setBlocked] = useState((was.blocked_recipients ?? []).join(', '));

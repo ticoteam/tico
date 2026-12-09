@@ -43,7 +43,7 @@ DEFAULTS = {
     "daily_cap": 50,
     "mailbox_daily_cap": 200,
     "company_daily_cap": 1000,
-    "max_outside_recipients": 1,
+    "max_outside_recipients": 10,
     "pacing_seconds": 10,
     "undo_seconds": 120,
     "ask_new_address": True,
@@ -58,18 +58,7 @@ DEFAULTS = {
     "who_can_ok": "bot_managers",
     "approvers": [],
 }
-MODES = {"on_their_own": 0, "ask_first": 1, "never": 2}
-# A child layer may turn an ask on, never off; lower a cap, never raise it; add to a list, never remove from it.
-ASKS = (
-    "ask_new_address",
-    "ask_attachments",
-    "ask_many_recipients",
-    "ask_outside_cc",
-    "ask_legal_money",
-    "ask_lint",
-    "second_review",
-)
-CAPS = ("daily_cap", "mailbox_daily_cap", "company_daily_cap", "max_outside_recipients")
+MODES = ("on_their_own", "ask_first", "never")
 LISTS = ("blocked_recipients", "owner_handles")
 ACTIVE = ("waiting_approval", "pending", "dispatching")
 LIST_BYTES = 128 * 1024
@@ -107,12 +96,6 @@ UNANSWERED = {
     "so it gave no verdict. Draft it again with the same words to review it again; queued as it is, it waits for a "
     "person's OK.",
 }
-SAYS_ATTACHED = re.compile(
-    r"\b(?:(?:I|we)(?:(?:['’]ve| have)? (?:attached|enclosed)|(?:['’](?:m|re)| am| are) (?:attaching|enclosing))"
-    r"|(?:please )?(?:see|find) (?:the )?attached)\b",
-    re.I,
-)
-QUOTE_START = re.compile(r"^\s*(?:On .{0,300}wrote:|-{2,} ?Original Message ?-{2,}|From: .+)\s*$", re.I | re.M)
 THREAD_CHARS = 6000
 INSTRUCTION_CHARS = 2000
 
@@ -184,58 +167,23 @@ def saved(c, scope):
 
 
 def effective(c, mailbox="", bot="", read=None):
-    """Company Ask first is a default. Never and company safeguards are ceilings on every override. `read`: how a
-    layer's saved settings are read (`saved`), memoized by a caller that resolves many."""
+    """Resolve each setting from the most specific layer that defines it."""
     read = read or (lambda scope: saved(c, scope))
     layers = [("company", read("company"))]
     if mailbox:
         layers.append(("inbox", read("inbox:" + mailbox)))
     if bot:
         layers.append(("bot", read("bot:" + bot)))
-    out, sources, never = dict(DEFAULTS), {key: "company" for key in DEFAULTS}, None
-    recipient_rules, approval_rules = [], []
+    out, sources = dict(DEFAULTS), dict.fromkeys(DEFAULTS, "company")
     for label, settings in layers:
-        if settings.get("mode") == "never":
-            never = never or label
-        for key in DEFAULTS:
-            if key not in settings:
-                continue
-            value, source = settings[key], label
-            if key in LISTS:
-                value = sorted(set(out[key]) | set(value)) if label != "company" else sorted(set(value))
-                source = label if set(value) - set(out[key]) or label == "company" else sources[key]
-            elif label != "company":
-                if key in ASKS and out[key]:
-                    value, source = True, sources[key]
-                elif key in CAPS and out[key] <= value:
-                    value, source = out[key], sources[key]
-                elif key in ("pacing_seconds", "undo_seconds") and out[key] >= value:
-                    value, source = out[key], sources[key]
-                elif key == "what" and out[key] == "replies_only":
-                    value, source = out[key], sources[key]
-                elif key in ("to", "who_can_ok", "approvers"):
-                    continue  # These permissions intersect below; a child never replaces its parent's restriction.
-            out[key], sources[key] = value, source
-        recipient = settings.get("to", DEFAULTS["to"] if label == "company" else "anyone")
-        if recipient != "anyone":
-            recipient_rules.append({"value": recipient, "source": label})
-        if "who_can_ok" in settings or label == "company":
-            approval_rules.append(
-                {
-                    "value": settings.get("who_can_ok", DEFAULTS["who_can_ok"]),
-                    "approvers": settings.get("approvers", []),
-                    "source": label,
-                }
-            )
-    if never:
-        out["mode"], sources["mode"] = "never", never
-    if recipient_rules:
-        out["to"], sources["to"] = recipient_rules[0]["value"], recipient_rules[0]["source"]
-    # The visible rule names the company's ceiling; all additional rules must also be satisfied.
-    out["who_can_ok"], out["approvers"] = approval_rules[0]["value"], approval_rules[0]["approvers"]
-    out["recipient_rules"], out["approval_rules"] = recipient_rules, approval_rules
+        for key in DEFAULTS.keys() & settings.keys():
+            out[key], sources[key] = settings[key], label
     out["sources"] = sources
     out["company_restrictions_set"] = bool(layers[0][1])
+    out["recipient_rules"] = [] if out["to"] == "anyone" else [{"value": out["to"], "source": sources["to"]}]
+    out["approval_rules"] = [
+        {"value": out["who_can_ok"], "approvers": out["approvers"], "source": sources["who_can_ok"]}
+    ]
     return out
 
 
@@ -316,21 +264,18 @@ def can_ok(c, auth, actor, mailbox, bot, policy):
     except Problem:
         return False
 
-    def permits(rule):
-        if rule["value"] == "named_people":
-            return H.actor_id(actor) in rule["approvers"]
-        if rule["value"] == "bot_managers" and bot:
-            return auth.bot_manager(c, who, bot)
-        try:
-            row = access._row(c, mailbox)
-            if row:
-                access._manager(c, who, row, "approve sends")
-                return True
-            return who.email.lower() == mailbox and access.may(c, who, mailbox)["send"]
-        except Problem:
-            return False
-
-    return all(permits(rule) for rule in policy["approval_rules"])
+    if policy["who_can_ok"] == "named_people":
+        return H.actor_id(actor) in policy["approvers"]
+    if policy["who_can_ok"] == "bot_managers" and bot:
+        return auth.bot_manager(c, who, bot)
+    try:
+        row = access._row(c, mailbox)
+        if row:
+            access._manager(c, who, row, "approve sends")
+            return True
+        return who.email.lower() == mailbox and access.may(c, who, mailbox)["send"]
+    except Problem:
+        return False
 
 
 def approver(c, auth, row, policy):
@@ -432,7 +377,7 @@ def warm(c, row):
     known), so the decision inside the write finds it cached and holds the write lock for no Gmail call."""
     _original(c, row)
     policy = effective(c, row["mailbox"], row["bot"])
-    if policy["ask_new_address"] or any(rule["value"] == "known_addresses" for rule in policy["recipient_rules"]):
+    if policy["ask_new_address"] or policy["to"] == "known_addresses":
         for address in json.loads(row["recipients"]):
             if not known(c, row["mailbox"], address):
                 break  # the decision stops at the first unknown address too
@@ -536,11 +481,9 @@ def decision(c, auth, row, *, dispatch=False, wait_for_gmail=False):
         reasons.append("second_review")
     if checks.get("ok_again"):
         reasons.append("revised_after_ok")
-    if any(rule["value"] == "known_addresses" for rule in policy["recipient_rules"]) and any(
-        not known_to(a) for a in recipients
-    ):
+    if policy["to"] == "known_addresses" and any(not known_to(a) for a in recipients):
         blocked.append("known_addresses_only")
-    if any(rule["value"] == "internal" for rule in policy["recipient_rules"]) and outside:
+    if policy["to"] == "internal" and outside:
         blocked.append("internal_only")
     if row["automation_action_id"]:
         found = c.execute(
@@ -1311,32 +1254,11 @@ def turn_task(c, who):
     return H.message_task_id(message, H.conversation(c, message["conversation_id"])) if message else None
 
 
-def lint_findings(c, actor, snap, reply_id, *, thread_participants=None):
-    """The deterministic lint (backend/modules/channels/mail/mail_lib/lint.py) on an email's frozen copy: {errors, warnings}, each finding
-    {id, severity, message, fix}. A bot's signature is checked against its own name."""
+def lint_findings(snap):
+    """The deterministic lint on an email's frozen copy."""
     from .mail_lib import lint
 
-    bot = (H.bot(c, H.actor_id(actor)) or {}) if str(actor).startswith("bot:") else {}
-    groups = snap["recipient_headers"]
-    found = lint.run(
-        snap["body"],
-        snap["subject"],
-        groups["to"],
-        [*groups["cc"], *groups["bcc"]],
-        slug=bot.get("slug", ""),
-        reply_to=reply_id,
-        thread_participants=thread_participants,
-    )
-    keep = ("id", "severity", "message", "fix")
-    return {
-        "errors": [{k: item.get(k, "") for k in keep} for item in found["errors"]],
-        "warnings": [{k: item.get(k, "") for k in keep} for item in found["warnings"]],
-    }
-
-
-def lint_errors(c, actor, snap, reply_id):
-    """The deterministic lint's error ids on a bot's own email, read on the frozen copy."""
-    return sorted({item["id"] for item in lint_findings(c, actor, snap, reply_id)["errors"]})
+    return lint.run(snap["body"], snap["subject"])
 
 
 def review_context(c, auth, actor, body, mailbox, snap):
@@ -1366,23 +1288,8 @@ def review_context(c, auth, actor, body, mailbox, snap):
     return {"thread": thread, "approver_instruction": instruction}
 
 
-def says_attached_without_files(snap):
-    """The email's own words say files are attached or enclosed, and it carries none. Quoted lines (`>`) and an earlier
-    message quoted below the reply are not its own words."""
-    if snap["attachments"]:
-        return False
-    text = str(snap.get("body") or "")
-    found = QUOTE_START.search(text)
-    own = text[: found.start()] if found else text
-    return any(SAYS_ATTACHED.search(line) for line in own.splitlines() if not line.lstrip().startswith(">"))
-
-
-def reviewed(found, snap, why=None):
-    """The second reviewer's verdict with the words that go with it: `review_reason` is empty on a send and a sentence
-    on anything else. An email that says files are attached and has none is stopped for exactly that, whatever the
-    model answered; a stop without one of `STOPPED` and a review that gave no verdict say so, and what to do."""
-    if says_attached_without_files(snap):
-        return {**found, "review": False, "review_reason": STOPPED["missing_file"]}
+def reviewed(found, why=None):
+    """Attach the reason for a stop or a review that gave no verdict."""
     if found["review"] is True:
         return {**found, "review_reason": ""}
     if found["review"] is False:
@@ -1398,7 +1305,7 @@ def classify(app, store, snap, review=None):
     from clients.judge import JudgeError
 
     def done(found, why=None):
-        return found if review is None else reviewed(found, snap, why)
+        return found if review is None else reviewed(found, why)
 
     with store.read() as c:
         engine = server_engine(store, c, app.state.judge)
@@ -2228,7 +2135,7 @@ def queue(request: Request, body: Enqueue, deps: Injected):
         # A bot's own email (not one Tico composed for an automation or the calendar) is linted and reviewed.
         writing = actor.startswith("bot:") and not body.automation_action_id and not body.calendar_action_id
         review = review_context(c, auth, actor, body, mailbox, snap) if writing else None
-        lint = lint_errors(c, actor, snap, reply_id) if writing else []
+        lint = [item["id"] for item in lint_findings(snap)["errors"]] if writing else []
     classification = {**classify(request.app, store, snap, review), "lint": lint}
     # Every bot's writing, the Assistant's for its person included, meets the org rules (`rule_gate` answers None
     # for a person's own mail); Tico's own automation and calendar email does not.
