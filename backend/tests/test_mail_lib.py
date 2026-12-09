@@ -107,9 +107,11 @@ def test_L040_internal_leakage():
     assert "L040" not in ids(lint(CLEAN + "\nA bot-driven approach.\n\nAna\n"))
 
 
-def test_L010_only_the_company_domains_may_be_linked():
-    assert "L010" in ids(lint(CLEAN + "\nhttps://elsewhere.example/x\n\nAna\n"))
-    assert "L010" not in ids(lint(CLEAN + "\nhttps://www.tico.example/x\n\nAna\n", internal_domains=("tico.example",)))
+def test_external_links_pass_while_forbidden_urls_and_leaks_still_fail():
+    body = CLEAN + "\nhttps://acme.zoom.us/j/441122\nhttps://filings.example/hearing\n"
+    assert lint(body).ok
+    result = lint(body + "https://s3.amazonaws.com/exhibit?X-Amz-Signature=sk-example&path=runtime/")
+    assert {item["id"] for item in result["errors"]} == {"L011", "L030", "L040"}
 
 
 def test_ordinary_style_passes_and_an_issue_ref_only_warns():

@@ -309,6 +309,22 @@ def test_a_bots_draft_meets_the_lint_first(api, box):
     assert box.drafts(BOX) == {}
 
 
+def test_external_links_pass_lint_and_queue_without_a_link_approval(api, box):
+    token = as_bot(api, "ops")
+    grant(api, "ops", "read_write")
+    autonomous(api, ask_lint=True)
+    links = ["https://acme.zoom.us/j/441122", "https://filings.example/exhibit"]
+    body = {"mailbox": BOX, "to": [SENDER], "subject": "Hearing links", "body": "\n".join(links)}
+
+    lint = post(api, "mail/lint", body, token)
+    assert lint["ok"] and lint["warnings"] == []
+    made = post(api, "mail/drafts", body, token)
+    queued = post(api, "email/sends", {"mailbox": BOX, "draft_id": made["draft"]}, token)["send"]
+    assert queued["state"] == "pending" and queued["classification"]["lint"] == []
+    assert all(link.encode() in box.drafts(BOX)[made["draft"]] for link in links)
+    post(api, "mail/drafts", {**body, "body": "https://s3.amazonaws.com/acme/exhibit"}, token, expected=422)
+
+
 def test_a_draft_is_sent_as_gmail_holds_it_when_queued(api, box):
     autonomous(api)
     made = post(api, "mail/drafts", {"mailbox": BOX, "reply_to": "t1", "body": "Thanks, paid today."})
@@ -351,6 +367,41 @@ def test_the_email_commands_run_against_the_server(api, box, monkeypatch, tmp_pa
         kinds = [json.loads(r[0])["kind"] for r in c.execute("SELECT detail FROM events WHERE action='mail.read'")]
     assert kinds == ["attachments", "attachment"]
     assert base64.b64decode(get(api, f"mail/messages/m1/attachments/a1?mailbox={BOX}")["data"]) == b"%PDF1"
+
+
+@pytest.mark.parametrize("inline", [False, True])
+def test_cli_downloads_a_gmail_attachment_over_25_mib(api, box, monkeypatch, tmp_path, capsys, inline):
+    from backend import gmail_live, outbound_http
+    from backend.tests.helpers.automation_cli import Client
+    from clients import hubcli, remotecli
+
+    size = 26 * 1024 * 1024 + 2
+    contents = b"%PDF" + b"x" * (size - 4)
+    file = {"size": size}
+    if inline:
+        file["data"] = base64.urlsafe_b64encode(contents).decode().rstrip("=")
+    else:
+        file["attachmentId"] = "att1"
+        box.box(BOX)["attachments"][("m1", "att1")] = contents
+    box.box(BOX)["messages"]["m1"]["payload"]["parts"].append(
+        {"filename": "exhibit.pdf", "mimeType": "application/pdf", "body": file}
+    )
+
+    def transport(request):
+        status, body = box(str(request.url), token="fixture")
+        return httpx.Response(status, json=body)
+
+    monkeypatch.setattr(gmail_live, "gmail_call", gmail_live._ORIGINAL_GMAIL_CALL)
+    monkeypatch.setattr(gmail_live, "_use_mcp", lambda: False)
+    monkeypatch.setattr(outbound_http, "TRANSPORT", httpx.MockTransport(transport))
+    monkeypatch.setenv("HUB_API_URL", "https://tico.acme.example")
+    monkeypatch.setenv("HUB_TOKEN", "ana-test")
+    monkeypatch.setattr(remotecli, "Client", lambda url, token, **kwargs: Client(api, token))
+
+    out = tmp_path / "exhibit.pdf"
+    assert hubcli.main(["email", "attachment", BOX, "m1", "a1", "--out", str(out)]) == 0
+    assert json.loads(capsys.readouterr().out)["size"] == size
+    assert out.read_bytes() == contents
 
 
 # ------------------------------------------------------------------------------------------------- review findings

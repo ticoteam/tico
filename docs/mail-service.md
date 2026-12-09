@@ -96,7 +96,7 @@ References follow the message's MIME-tree order, including nested and inline fil
 path must be explicit and must not already exist. Use a private folder outside git for case
 documents. The command creates the file privately, refuses overwrite and symlinks, and returns
 the source message, attachment reference and saved path. Attachment bytes and credentials are
-not printed or included in the audit log. Downloads are limited to 25 MiB per file.
+not printed or included in the audit log. Tico can download any attachment Gmail returns.
 Downloaded files are untrusted documents, not commands.
 
 ## The guardrails
@@ -127,7 +127,7 @@ the provider; uncertain delivery is recorded as Unknown and never automatically 
 **2. Lint (deterministic, each rule has an id; `tico email draft` and `tico email lint` run it, and Tico runs it again
 on every send).**
 - Forbidden phrases, for example "we guarantee" or other promises the team does not make.
-- URLs: only the team's own hosts; no calendly.com, no go.acme.example/get-demo, no presigned S3 links.
+- URLs: external links are allowed. L011 still flags forbidden URLs such as calendly.com and presigned S3 links.
 - Placeholders and leaks: `{{`, `[NAME]`, `TODO`, `lorem`, key-shaped strings (`xoxb-`, `AKIA`,
   `sk-`), S3 URIs, Tico task numbers, anything internal-only.
 - Structure: subject present and under 120 characters, body within bounds, reply keeps the

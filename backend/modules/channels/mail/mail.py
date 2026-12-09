@@ -19,6 +19,7 @@ import re
 from types import SimpleNamespace
 
 from fastapi import Request
+from fastapi.responses import StreamingResponse
 from pydantic import Field
 
 from backend import gmail_live, google_tokens, google_workspace, routines
@@ -628,22 +629,21 @@ def written(c, addr, body):
 def message_attachments(c, addr, mid):
     from .mail_lib import gmail as gm
 
-    return gm.attachment_refs((gmail_live.payload(c, addr, mid) or {}).get("payload") or {})
+    return gm.attachment_refs((gmail_live.payload(c, addr, mid, max_bytes=None) or {}).get("payload") or {})
 
 
 def attachment_bytes(c, addr, mid, ref, cap=None):
-    """One attachment of message `mid` by its ref (a1): (its listing, its bytes), at most `cap` bytes
-    (gmail_live.ATTACHMENT_MAX_BYTES). Not found, too large or unreadable is a Problem saying so."""
+    """One attachment of message `mid` by its ref (a1): (its listing, its bytes).
+    A cap is supplied by callers composing outbound email."""
     from .mail_lib import Failure
     from .mail_lib import gmail as gm
 
-    cap = cap or gmail_live.ATTACHMENT_MAX_BYTES
     if not gm.valid_attachment_ref(ref):
         raise Problem("ref", "An attachment reference looks like a1: list them with `tico email attachments`", 422)
     item = next((a for a in message_attachments(c, addr, mid) if a["ref"] == ref), None)
     if item is None:
         raise Problem("not_found", f"Message {mid} has no attachment {ref}", 404)
-    if item["size"] > cap:
+    if cap is not None and item["size"] > cap:
         raise Problem("too_large", f"The attachment is over {cap // (1024 * 1024)} MB; open it in Gmail", 413)
     if item["inline"]:
         encoded, size = item["_data"], item["size"]
@@ -683,7 +683,8 @@ def email_files(c, addr, refs, room):
         )
     found, files = [], []
     for mid, part in wanted:
-        item, data = attachment_bytes(c, addr, mid, part)
+        item, data = attachment_bytes(c, addr, mid, part, cap=room)
+        room -= len(data)
         kind = item["type"] or "application/octet-stream"
         found.append(
             {
@@ -713,15 +714,15 @@ def read_audit(c, who, addr, found, why):
 
 def forwarded(c, addr, mid):
     """The message being forwarded, whole: (its headers with its full text, never the read API's shortened one, and its
-    files as (name, type, bytes), in order, each at most gmail_live.ATTACHMENT_MAX_BYTES). A file Gmail cannot give
-    refuses the forward, never drops out of it; a text over the email's limit is refused when the email is built."""
+    files as (name, type, bytes), in order, within the outbound MIME budget. A file Gmail cannot give refuses the
+    forward, never drops out of it; a text over the email's limit is refused when the email is built."""
     from .mail_lib import Failure
     from .mail_lib import gmail as gm
 
     raw = gmail_live.payload(c, addr, mid)
     source = gm.normalize(raw)
     source["body"] = gm.body_text(raw.get("payload") or {})[0]
-    cap, files = gmail_live.ATTACHMENT_MAX_BYTES, []
+    cap, files = mail_compose.RAW_MAX * 3 // 4, []
     for item in gm.attachment_refs(raw.get("payload") or {}):
         if item["size"] > cap:
             raise Problem("too_large", f"{item['name']} is over {cap // (1024 * 1024)} MB; forward it from Gmail", 413)
@@ -733,7 +734,9 @@ def forwarded(c, addr, mid):
         else:
             raise Problem("attachment", f"Gmail gives no data for {item['name']}; forward this message from Gmail", 502)
         try:
-            files.append((item["name"], item["type"], gm.attachment_bytes(encoded, size, limit=cap)))
+            data = gm.attachment_bytes(encoded, size, limit=cap)
+            cap -= len(data)
+            files.append((item["name"], item["type"], data))
         except Failure as bad:
             raise Problem("attachment", bad.msg, 502) from bad
     return source, files
@@ -827,7 +830,7 @@ def _bot_checks(auth, c, bot, addr, snap, thread, reply_id):
 
     if not bot:
         return None
-    errors = ES.lint_findings(c, bot, addr, snap, reply_id)["errors"]
+    errors = ES.lint_findings(c, bot, snap, reply_id)["errors"]
     if errors:
         raise Problem(
             "lint",
@@ -1421,7 +1424,7 @@ def lint(request: Request, body: LintBody, deps: Injected):
         raw, _thread, _to, _subject, original = compose(
             c, who, addr, body, mail_compose.message_id("lint", "check", addr)
         )
-        found = ES.lint_findings(c, who.actor, addr, snapshot(raw, addr), original["id"] if original else "")
+        found = ES.lint_findings(c, who.actor, snapshot(raw, addr), original["id"] if original else "")
     return {"mailbox": addr, "ok": not found["errors"], "errors": found["errors"], "warnings": found["warnings"]}
 
 
@@ -1451,8 +1454,7 @@ def attachments(request: Request, msg_id: str, deps: Injected, mailbox: str = ""
 
 @router.get("/api/v2/mail/messages/{msg_id}/attachments/{ref}")
 def attachment(request: Request, msg_id: str, ref: str, deps: Injected, mailbox: str = ""):
-    """One attachment's bytes (base64), at most gmail_live.ATTACHMENT_MAX_BYTES; `tico email attachment` writes
-    them to a private file."""
+    """One attachment's bytes (base64); `tico email attachment` writes them to a private file."""
     store = deps.store
     who = request.state.identity
     reader(who)
@@ -1472,15 +1474,25 @@ def attachment(request: Request, msg_id: str, ref: str, deps: Injected, mailbox:
             from backend import visibility
 
             visibility.taint_assistant_turn(c, who, source="personal_mail")
-    return {
+    metadata = {
         "mailbox": addr,
         "message_id": mid,
         "ref": ref,
         "name": item["name"],
         "type": item["type"],
         "size": len(data),
-        "data": base64.b64encode(data).decode(),
     }
+
+    def chunks():
+        # Keep the existing JSON shape without materializing another full base64 copy on the server.
+        yield json.dumps(metadata).encode()[:-1] + b',"data":"'
+        chunk_bytes = 3 * 64 * 1024  # only the last chunk can need base64 padding
+        view = memoryview(data)
+        for offset in range(0, len(view), chunk_bytes):
+            yield base64.b64encode(view[offset : offset + chunk_bytes])
+        yield b'"}'
+
+    return StreamingResponse(chunks(), media_type="application/json")
 
 
 @router.post("/api/v2/mail/messages/{msg_id}/attachments/{ref}/file")
@@ -1529,7 +1541,7 @@ def unsubscribe(request: Request, msg_id: str, body: MailboxBody, deps: Injected
 @router.get("/api/v2/mail/messages/{msg_id}/original")
 def original(request: Request, msg_id: str, deps: Injected, mailbox: str = "", raw: bool = False):
     """The message as it was received: every header in order (Received, Authentication-Results, DKIM...) and its
-    size; with `raw`, its whole MIME (base64), at most gmail_live.ATTACHMENT_MAX_BYTES. Audited as a read."""
+    size; with `raw`, its whole MIME (base64), up to 6 MiB. Audited as a read."""
     store = deps.store
     from email.parser import BytesHeaderParser
 
@@ -1539,7 +1551,7 @@ def original(request: Request, msg_id: str, deps: Injected, mailbox: str = "", r
     with store.read() as c:
         addr, was_personal = require_mailbox_read(c, who, mailbox)
         data = gmail_live.raw_message(c, addr, mid)
-    if raw and len(data) > gmail_live.ATTACHMENT_MAX_BYTES:
+    if raw and len(data) > 6 * 1024 * 1024:
         raise Problem("too_large", "This message is over 6 MB; open its original in Gmail", 413)
     parsed = BytesHeaderParser().parsebytes(data)
     out = {
