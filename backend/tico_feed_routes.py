@@ -28,9 +28,7 @@ router = api_routing.router()
             "tz": "The caller's time zone, an IANA name (UTC by default): where each day starts",
         },
         responses={
-            "403": error(
-                "identity: not a person; forbidden: their Assistant or a personal API token, not the person's session"
-            ),
+            "403": error("identity: person required; forbidden: use your own session or personal API token"),
         },
     ),
 )

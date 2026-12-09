@@ -324,6 +324,8 @@ def test_full_access_is_the_owners_reach_but_not_the_session_or_tokens(environme
     assert api.put("/api/v2/access/rules", json={"topic_fresh": True}, headers=token).status_code == 200
     for method, path in (
         ("GET", "/api/v2/support/access"),
+        ("GET", "/api/v2/assistant/feed"),
+        ("GET", "/api/v2/outcome-stats/readers"),
         ("POST", "/api/v2/me/tokens"),
         ("POST", "/api/v2/service-keys"),
         ("POST", "/api/v2/access/owner"),

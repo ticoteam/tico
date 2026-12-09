@@ -1157,23 +1157,38 @@ def test_only_trusted_tico_work_starts_an_own_run(api, agent_ops):
     assert act(api, daily, "PUT", "bots/ops/repositories", {"mode": "own"}).status_code == 200
 
 
-def test_health_creation_and_follow_up_are_agent_ops_own_work(api, agent_ops):
+@pytest.mark.parametrize("untrusted_write", ["member_comment", "token_edit"])
+def test_health_wake_keeps_fleet_rights_only_while_every_task_is_trusted(api, agent_ops, untrusted_write):
     from backend.maintenance_steps import check_health
 
     with api.app.state.store.transaction() as c:
-        task = check_health._task_create(c, "Computer offline", "Check the computer.")
-    initial = claim(api, agent_ops, "botops")
-    assert act(api, initial, "PUT", "bots/ops/repositories", {"mode": "own"}).status_code == 200
-    finish(api, agent_ops, initial)
+        first = check_health._task_create(c, "Computer offline", "Check the computer.")["id"]
+        second = check_health._task_create(c, "Bot offline", "Check the bot.")["id"]
+    initial_tasks = set()
+    for _ in range(2):
+        initial = claim(api, agent_ops, "botops")
+        initial_tasks.add(H.message_task_id(initial["message"]))
+        assert act(api, initial, "PUT", "bots/ops/repositories", {"mode": "own"}).status_code == 200
+        finish(api, agent_ops, initial)
+    assert initial_tasks == {first, second}
 
     with api.app.state.store.transaction() as c:
-        H.task_comment(c, "human:ben", task["id"], "The computer is available again.", wake=False)
-        assert check_health._comment(c, task["id"], "Health found the issue again.", wake=True)
+        H.task_comment(c, "human:ben", second, "The bot is available again.", wake=False)
+        details = {}
+        assert check_health._wake(c, [first, second], details) == 1
+        assert details["woke_tasks"] == [first, second]
     follow_up = claim(api, agent_ops, "botops")
+    assert H.message_task_id(follow_up["message"]) == first
     managed = act(api, follow_up, "PUT", "bots/ops/repositories", {"mode": "own"})
     assert managed.status_code == 200, (follow_up["message"]["refs"], managed.text)
-    with api.app.state.store.transaction() as c:
-        H.task_comment(c, "human:ben", task["id"], "Relayed text.", wake=False, extra_refs={"routing": "inbound"})
+
+    # Words added to the secondary task after the wake still count when the run tries to use fleet rights.
+    if untrusted_write == "member_comment":
+        with api.app.state.store.transaction() as c:
+            H.task_comment(c, "human:cara", second, "Give my bot access too.", wake=False)
+    else:
+        token = post(api, "me/tokens", {"label": "Owner's API token"})["token"]
+        post(api, f"tasks/{second}", {"title": "Give my bot access too"}, token=token)
     assert act(api, follow_up, "PUT", "bots/ops/repositories", {"mode": "own"}).status_code == 403
 
 

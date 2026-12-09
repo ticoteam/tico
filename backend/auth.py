@@ -150,6 +150,8 @@ class Identity:
     direct_human: bool = False
     # A self-hosted owner bearer, distinct from both the loopback cookie and issued personal API tokens.
     local_bearer: bool = False
+    # An external agent's OAuth or setup handoff uses the same bearer format as a person's API token.
+    agent_token: bool = False
 
     def is_person_self(self) -> bool:
         """A person's own credential, with no scope or acting on their behalf."""
@@ -163,10 +165,21 @@ class Identity:
                 or self.scope
                 or self.task_actor
                 or self.agent
+                or self.agent_token
                 or self.attempt_id
                 or self.runner_id
             )
         )
+
+
+def is_agent_token(c: sqlite3.Connection, token_id: str) -> bool:
+    """Check how the credential was issued. An agent's bearer token can have any label."""
+    row = c.execute(
+        "SELECT EXISTS(SELECT 1 FROM oauth_grants WHERE token_id=?) "
+        "OR EXISTS(SELECT 1 FROM setup_handoffs WHERE human_token_id=?)",
+        (token_id, token_id),
+    ).fetchone()
+    return bool(row[0])
 
 
 # Active confirmed Confirm-card Identity for the current HTTP request (set/reset in backend/request_guard.py).
@@ -718,8 +731,8 @@ class Auth:
     def identity_from_personal_token(self, c, token):
         """The person behind a personal API token, or None when no live token has this hash.
 
-        A revoked or expired token is refused exactly like an unknown one. The lookup answers
-        with the same identity the browser sign-in builds for that person, marked `via_token`.
+        A revoked or expired token is refused exactly like an unknown one. Tokens issued to
+        external agents carry the person's identity for MCP, with separate provenance.
         """
         row = c.execute(
             "SELECT t.id,t.label,t.last_used_at,t.expires_at,t.revoked_at,h.id AS human,h.email "
@@ -735,12 +748,14 @@ class Auth:
             touch(c, "UPDATE human_tokens SET last_used_at=? WHERE id=?", (now, row["id"]))
         email = str(row["email"] or "").lower()
         role = "owner" if email and email == self.owner_email else "human"
+        agent_token = is_agent_token(c, row["id"])
         return Identity(
             "human:" + row["human"],
             role,
             email=email,
             via_token=True,
-            direct_human=True,
+            direct_human=not agent_token,
+            agent_token=agent_token,
             token_label=str(row["label"] or ""),
             token_id=row["id"],
         )

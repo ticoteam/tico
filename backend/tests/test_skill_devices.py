@@ -70,6 +70,8 @@ def test_the_token_reaches_only_its_routes_and_a_revoked_one_nothing(api):
     assert api.get("/api/v2/skills/marketplace.json", headers=device).status_code == 200
     for method, path in (
         ("GET", "/api/v2/tasks"),
+        ("GET", "/api/v2/assistant/feed"),
+        ("GET", "/api/v2/me/assistant"),
         ("POST", "/api/v2/sql"),
         ("GET", "/api/v2/skills/devices"),
         ("POST", "/api/v2/me/tokens"),

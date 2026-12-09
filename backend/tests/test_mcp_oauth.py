@@ -118,7 +118,7 @@ def test_an_agent_discovers_signs_in_and_works_as_the_person(api):
 
 
 @pytest.mark.parametrize("source", ["oauth", "setup_handoff"])
-def test_agent_credentials_cannot_record_a_preview_or_give_a_persons_ok(api, source):
+def test_agent_credentials_cannot_act_as_a_person_directly(api, source):
     store = api.app.state.store
     if source == "oauth":
         client_id = register(api)
@@ -139,8 +139,10 @@ def test_agent_credentials_cannot_record_a_preview_or_give_a_persons_ok(api, sou
         issued = api.post("/api/v2/setup/handoff", json={"secret": secret})
         credential = issued.json()["token"]
     assert issued.status_code == 200 and whoami(api, credential)[0] == 200
+    personal = post(api, "me/tokens", {"label": "Owner's API token"})["token"]
 
     with store.transaction() as c:
+        private = H.task_create(c, "human:cara", "Private report", "", "human:cara", private=True)
         asked = task_asks.ask_ok(
             c,
             H.TICO_ACTOR,
@@ -150,6 +152,12 @@ def test_agent_credentials_cannot_record_a_preview_or_give_a_persons_ok(api, sou
             subject="hq_reply:agent-approval",
             content={"text": "Thanks for the update."},
         )
+    for path in ("assistant/feed", "me/assistant", "outcome-stats/readers"):
+        get(api, path, token=credential, expected=403)
+        get(api, path, token=personal)
+    get(api, f"tasks/{private['id']}", token=credential, expected=404)
+    get(api, f"tasks/{private['id']}", token=personal)
+
     rid = asked["requirement_id"]
     path = f"tasks/{asked['task_id']}/asks/{rid}/ok"
     for enabled in (True, False):
