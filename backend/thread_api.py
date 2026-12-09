@@ -50,6 +50,7 @@ from .api_contract import api_v2, ref
 from . import api_routing
 from .deps import Injected, of as deps_of
 from .media import upload_contract
+from .models_base import is_probe_text
 
 
 def _timed_json(out):
@@ -1948,7 +1949,6 @@ def _destination_room(c, auth, who, body, named_destination):
 def say(request: Request, deps: Injected, body: M.MessageCreate):
     s = message_services(request)
     who = request.state.identity
-    reject_probe(who, body.text)
     request.state.write_preview = body.dry_run
     if body.dry_run and body.attachments:
         raise Problem("dry_run_attachments", "Check the message without attachments in a dry run", 422)
@@ -2122,6 +2122,10 @@ def messages(
             return None
         with store.read() as c:
             body = routed_message(c, who, body)
+            if operation == "message" and H.is_bot(who.actor) and is_probe_text(body.text):
+                # Preserve the hidden recipient or conversation's usual refusal before validating the text.
+                rule_message_audience(c, who, body)
+                reject_probe(who, body.text)
         if body.conversation_id:
             # A reply to a room that moved names its Home for every check below (backend/bot_home_merge.py); the sender's
             # attempt, a private run's, still decides what the Home allows. A room whose Home is archived gets the bot's

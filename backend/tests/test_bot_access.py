@@ -92,6 +92,8 @@ def test_visible_requests_only_lets_everyone_ask_and_only_readers_look(world):
             call(api, "post", "notes", tokens[who], {"to": "counsel", "text": f"A note from {who}"}).status_code == 200
         ), who
     assert call(api, "post", f"tasks/{task['id']}/comments", "ana-test", {"text": "Any news?"}).status_code == 200
+    probe = call(api, "post", "messages", tokens["analyst"], {"to": "counsel", "text": "x"})
+    assert probe.status_code == 422 and probe.json()["error"]["code"] == "probe_text"
 
 
 def test_an_update_takes_its_bots_gate_and_a_persons_old_update_is_no_ones(world):

@@ -167,7 +167,8 @@ def classify(c, aid, body, now=None):
 
 def memory_limit(c, aid, body):
     """Use the runner's cgroup evidence. A signal exit alone does not identify a memory kill."""
-    if body.failure and body.failure.kind == TURN_MEMORY_LIMIT:
+    failure = getattr(body, "failure", None)
+    if failure and failure.kind == TURN_MEMORY_LIMIT:
         return True
     return (
         c.execute(
