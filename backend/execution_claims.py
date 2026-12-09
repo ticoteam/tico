@@ -825,7 +825,7 @@ def job_refusal(
     # The bot's budget and back-off are the bot's own state: an error reading them is shared_check's, and the whole
     # bot is passed over. The checks below depend on this job, so an error in them holds this job alone.
     with E.shared_check():
-        if why := E.holds.why(c, job["bot_id"], kinds=E.holds.CLAIM_JOB, message=message, claim=True):
+        if why := E.holds.why(c, job["bot_id"], kinds=E.holds.CLAIM_JOB, message=message, job=job, claim=True):
             return why  # over its run budget or waiting out failed runs: except for a person's message
     conversation = E.H.conversation(c, message["conversation_id"])
     task_id = E.work_task_id(message, conversation)

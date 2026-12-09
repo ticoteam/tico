@@ -49,8 +49,47 @@ def scope(hold):
 
 
 def free_sql(task_sql):
-    """SQL over job j and message m: a scoped quarantine holds every wake, including a person's new message."""
-    return "NOT " + _held_sql("j.bot_id", task_sql, "m.conversation_id")
+    """SQL over job j and message m: a person's own message passes a scoped quarantine."""
+    return f"((j.attempt_id IS NULL AND {H.typed_by_person_sql()}) OR NOT {_held_sql('j.bot_id', task_sql, 'm.conversation_id')})"
+
+
+def human_turn(c, attempt_id, hold):
+    """A person's own message, claimed while this quarantine was already in force."""
+    if not hold or not attempt_id:
+        return False
+    from .execution import queued_task_sql
+
+    task_sql = f"coalesce(a.task_id,{queued_task_sql()})"
+    return (
+        c.execute(
+            "SELECT 1 FROM attempts a JOIN jobs j ON j.id=a.job_id JOIN messages m ON m.id=j.message_id "
+            "JOIN conversations cv ON cv.id=m.conversation_id WHERE a.id=? AND a.bot_id=? AND a.created_at>=? "
+            f"AND {H.typed_by_person_sql()} AND (?='bot' OR (?='task' AND ?={task_sql}))",
+            (
+                attempt_id,
+                hold["bot_id"],
+                hold["created_at"],
+                hold["holdable_type"],
+                hold["holdable_type"],
+                hold["holdable_id"],
+            ),
+        ).fetchone()
+        is not None
+    )
+
+
+def human_claim_sql(bot_sql, message="m", retry=None):
+    """Quarantine allows direct human turns unless the bot was also paused."""
+    direct = H.typed_by_person_sql(message)
+    if retry is not None:
+        direct = f"{retry} IS NULL AND {direct}"
+    return (
+        f"({direct} AND EXISTS(SELECT 1 FROM holds q "
+        f"WHERE q.kind='quarantine' AND q.holdable_type='bot' AND q.holdable_id={bot_sql} "
+        "AND q.released_at IS NULL) "
+        f"AND NOT EXISTS(SELECT 1 FROM holds p WHERE p.kind='paused' AND p.holdable_type='bot' AND p.holdable_id={bot_sql} "
+        "AND p.released_at IS NULL))"
+    )
 
 
 def for_task(c, bot, task_id):
@@ -72,7 +111,7 @@ def for_attempt(c, row):
         "JOIN holds qh ON qh.kind='quarantine' AND qh.bot_id=a.bot_id AND qh.released_at IS NULL "
         f"AND (qh.holdable_type='task' AND qh.holdable_id={task_sql} OR "
         f"qh.holdable_type='conversation' AND qh.holdable_id=m.conversation_id AND {task_sql} IS NULL) "
-        "WHERE a.id=?",
+        f"WHERE a.id=? AND (a.created_at<qh.created_at OR NOT {H.typed_by_person_sql()})",
         (row["id"],),
     ).fetchone()
 
@@ -144,10 +183,12 @@ def release(c, actor, bot=None, due=False):
     reset only their counts."""
     from . import holds
 
+    now = H.now()
     rows = c.execute(
         "SELECT * FROM holds WHERE kind='quarantine' AND holdable_type IN ('task','conversation') "
-        "AND released_at IS NULL AND (? IS NULL OR bot_id=?) AND (? = 0 OR until_at<=?)",
-        (bot, bot, int(due), H.now()),
+        "AND released_at IS NULL AND (? IS NULL OR bot_id=?) "
+        "AND (? = 0 OR until_at<=? OR (until_at IS NULL AND created_at<=?))",
+        (bot, bot, int(due), now, H.shift(now, seconds=-H.QUARANTINE_COOLDOWN_S)),
     ).fetchall()
     released = set()
     for row in rows:

@@ -72,8 +72,7 @@ def test_a_reset_in_words_is_honored_and_a_past_or_unreadable_one_falls_back_to_
 
 
 def test_thirteen_queued_jobs_after_a_limit_start_one_probe_at_the_reset_not_thirteen_turns(api, monkeypatch):
-    # The shape of Oct 19 02:25Z: a bot's queued tasks all waited on one spent login and all started together,
-    # 15 minutes before the reset the provider had named.
+    # Pending work across both bots waits for a single probe at the capped cooldown.
     at(monkeypatch, "2026-10-19T01:46:47.000000Z")
     machine = runner(api)
     assign(api, machine, "ops")
@@ -89,12 +88,12 @@ def test_thirteen_queued_jobs_after_a_limit_start_one_probe_at_the_reset_not_thi
     post(api, "tasks", {"owner": "finance", "title": "Close the month", "body": "Please do it."})
     with api.app.state.store.read() as c:
         hold = login_holds.get(c, machine["runner_id"], "", "fake")
-        assert hold["until"].startswith("2026-10-19T02:40:00") and hold["reset"]
-        assert "resumes at 02:40 UTC when it resets" in H.status(c, "ops")["focus"]
-    at(monkeypatch, "2026-10-19T02:25:15.000000Z", api)
+        assert hold["until"].startswith("2026-10-19T02:16:47") and hold["reset"]
+        assert "resumes at 02:16 UTC when it resets" in H.status(c, "ops")["focus"]
+    at(monkeypatch, "2026-10-19T02:10:15.000000Z", api)
     ready(api, machine, ["ops", "finance"])
-    assert claim(api, machine) is None  # Dev 198's half hour has passed; the login's reset has not
-    at(monkeypatch, "2026-10-19T02:40:01.000000Z", api)
+    assert claim(api, machine) is None
+    at(monkeypatch, "2026-10-19T02:16:48.000000Z", api)
     ready(api, machine, ["ops", "finance"])
     probe = claim(api, machine)
     assert probe and probe["bot"] in ("ops", "finance")  # both wait on the login; either may go first
@@ -142,16 +141,16 @@ def test_a_hold_survives_a_runner_restart_and_a_lost_probe_is_retried_as_the_sam
     again = claim(api, machine)
     assert again and again["job_id"] == probe["job_id"]
     assert claim(api, machine) is None
-    # It hits the limit again: the second in a row holds 50 minutes, inside the hour the bot's session stays cached.
+    # It hits the limit again: the next hold is also capped at 30 minutes.
     limit(api, machine, again, errors=("Quota exceeded. Check your plan and billing details.",))
     with api.app.state.store.read() as c:
         hold = login_holds.get(c, machine["runner_id"], "", "fake")
-        assert hold["streak"] == 2 and hold["until"].startswith("2026-10-19T03:07:16")
+        assert hold["streak"] == 2 and hold["until"].startswith("2026-10-19T02:47:16")
         assert "API quota or billing limit" in H.status(c, "ops")["focus"]
     # Health names the provider whose login is held, not just the bot's own.
     issue = next(i for i in api.get("/api/status", headers=headers()).json()["health_issues"] if i.get("bot") == "ops")
     assert issue["detail"].startswith(
-        "Primary fake API quota or billing limit; queued work waits until 2026-10-19 03:07 UTC"
+        "Primary fake API quota or billing limit; queued work waits until 2026-10-19 02:47 UTC"
     )
 
 
@@ -194,11 +193,11 @@ def test_try_now_on_a_shared_login_starts_one_probe_across_bots_and_a_second_lim
     probe = claim(api, machine)
     assert probe and claim(api, machine) is None
     post(api, "bots/finance/limit/retry", {}, expected=409)  # the probe is out: a second Try now adds no turn
-    # Still spent, and this notice names no reset: the 02:40 window comes back, not a fresh streak's hour.
+    # Still spent, and this notice names no reset: the original cooldown window comes back.
     limit(api, machine, probe, errors=("Quota exceeded. Check your plan and billing details.",))
     with api.app.state.store.read() as c:
         hold = login_holds.get(c, machine["runner_id"], "", "fake")
-    assert hold["until"].startswith("2026-10-19T02:40:00") and hold["streak"] == 1
+    assert hold["until"].startswith("2026-10-19T02:16:47") and hold["streak"] == 1
     ready(api, machine, ["ops", "finance"])
     assert claim(api, machine) is None
     # Renewed for real this time: the probe works and the whole fleet resumes.
@@ -254,7 +253,7 @@ def test_a_held_login_sends_the_turn_to_a_ready_fallback_and_waits_only_when_non
                     "seq": 1,
                     "kind": "diagnostic",
                     "payload": {
-                        "text": "fake login held (usage limit) until 02:40 UTC; running this turn on codex",
+                        "text": "fake login held (usage limit) until 02:16 UTC; running this turn on codex",
                         "fallback": "codex",
                     },
                 }
@@ -273,15 +272,22 @@ def test_a_held_login_sends_the_turn_to_a_ready_fallback_and_waits_only_when_non
     # Codex then meets its own limit on a later turn: both logins are held, so the work waits.
     moved = claim(api, machine)
     assert moved["config"]["primary_held"]
-    limit(api, machine, moved, errors=("Quota exceeded. Check your plan and billing details.",), fallback="codex")
+    limit(
+        api,
+        machine,
+        moved,
+        errors=("Quota exceeded. Check your plan and billing details.",),
+        fallback="codex",
+        limit_resets_at="2026-10-19T02:05:00Z",
+    )
     with api.app.state.store.read() as c:
-        assert login_holds.get(c, machine["runner_id"], "", "codex")["until"].startswith("2026-10-19T02:20:00")
+        assert login_holds.get(c, machine["runner_id"], "", "codex")["until"].startswith("2026-10-19T02:05:00")
         assert login_holds.get(c, machine["runner_id"], "", "fake")["streak"] == 1
     at(monkeypatch, "2026-10-19T01:51:00.000000Z", api)
     signed_in(api, machine, ["ops"], ["codex"])
     assert claim(api, machine) is None
     # Codex's hold ends first; the bot's own login is still held, so the turn goes to Codex again.
-    at(monkeypatch, "2026-10-19T02:21:00.000000Z", api)
+    at(monkeypatch, "2026-10-19T02:06:00.000000Z", api)
     signed_in(api, machine, ["ops"], ["codex"])
     assert claim(api, machine)["config"]["primary_held"] == hold["until"]
 
@@ -326,7 +332,7 @@ def test_a_same_login_named_fallback_uses_the_next_company_row_or_waits_without_
     else:
         assert next_turn is None
         with api.app.state.store.read() as c:
-            assert login_holds.get(c, machine["runner_id"], "", "codex")["until"].startswith("2026-10-19T02:40")
+            assert login_holds.get(c, machine["runner_id"], "", "codex")["until"].startswith("2026-10-19T02:16")
             assert H.status(c, "ops")["state"] == "limited"
 
 
@@ -421,7 +427,7 @@ def test_a_fallback_that_finishes_the_turn_keeps_the_spent_login_held_for_every_
     )
     with api.app.state.store.read() as c:
         hold = login_holds.get(c, machine["runner_id"], "", "fake")
-    assert hold["until"].startswith("2026-10-19T02:40:00")
+    assert hold["until"].startswith("2026-10-19T02:16:47")
     # Before the reset, the next job of each bot is sent straight to Codex: neither tries the spent login again.
     at(monkeypatch, "2026-10-19T01:50:00.000000Z", api)
     signed_in(api, machine, ["ops", "finance"], ["codex"])
@@ -434,13 +440,13 @@ def test_a_fallback_login_whose_hold_ends_gets_one_probe_not_every_waiting_job(a
     machine = two_bots(api, monkeypatch)
     for n, bot in enumerate(("ops", "ops", "ops", "finance", "finance")):
         post(api, "tasks", {"owner": bot, "title": f"Work {n}", "body": "Please do it."})
-    limit(api, machine, claim(api, machine))  # Claude (fake) held until 02:40
+    limit(api, machine, claim(api, machine))  # Claude (fake) held until 02:16:47
     with api.app.state.store.transaction() as c:
-        login_holds.record(c, machine["runner_id"], "", "codex", "2026-10-19T01:50:00.000000Z")  # Codex to 02:20
+        login_holds.record(c, machine["runner_id"], "", "codex", "2026-10-19T01:35:00.000000Z")  # Codex to 02:05
     at(monkeypatch, "2026-10-19T02:00:00.000000Z", api)
     signed_in(api, machine, ["ops", "finance"], ["codex"])
     assert claim(api, machine) is None  # both logins held: everyone waits
-    at(monkeypatch, "2026-10-19T02:21:00.000000Z", api)
+    at(monkeypatch, "2026-10-19T02:06:00.000000Z", api)
     signed_in(api, machine, ["ops", "finance"], ["codex"])
     probe = claim(api, machine)
     assert probe["config"]["primary_held"]
@@ -449,7 +455,7 @@ def test_a_fallback_login_whose_hold_ends_gets_one_probe_not_every_waiting_job(a
     signed_in(api, machine, ["ops", "finance"], ["codex"])
     # The lapsed probe waits before it goes out again (execution.wait_unstarted), and no other job takes its place.
     assert claim(api, machine) is None
-    at(monkeypatch, "2026-10-19T02:21:16.000000Z", api)
+    at(monkeypatch, "2026-10-19T02:06:16.000000Z", api)
     signed_in(api, machine, ["ops", "finance"], ["codex"])
     again = claim(api, machine)
     assert again and again["job_id"] == probe["job_id"]
@@ -459,7 +465,7 @@ def test_a_fallback_login_whose_hold_ends_gets_one_probe_not_every_waiting_job(a
         api,
         machine,
         again,
-        [("diagnostic", "fake login held (usage limit) until 02:40 UTC; running this turn on codex")],
+        [("diagnostic", "fake login held (usage limit) until 02:16 UTC; running this turn on codex")],
     )
     post(
         api,
@@ -469,7 +475,7 @@ def test_a_fallback_login_whose_hold_ends_gets_one_probe_not_every_waiting_job(a
     )
     with api.app.state.store.read() as c:  # Codex works: the others move
         assert not login_holds.get(c, machine["runner_id"], "", "codex")
-        assert login_holds.get(c, machine["runner_id"], "", "fake")["until"].startswith("2026-10-19T02:40")
+        assert login_holds.get(c, machine["runner_id"], "", "fake")["until"].startswith("2026-10-19T02:16")
     signed_in(api, machine, ["ops", "finance"], ["codex"])
     assert claim(api, machine)["config"]["primary_held"]
 
@@ -505,7 +511,7 @@ HIT = "2026-10-19T01:46:47.000000Z"
 
 
 def test_each_limit_is_held_on_the_login_it_came_from_however_the_turn_ends(api, monkeypatch):
-    monkeypatch.setattr(login_holds, "limit_texts", lambda c, aid: TURNS[aid])
+    monkeypatch.setattr(login_holds, "limit_texts", lambda c, aid, **kw: TURNS[aid])
     with api.app.state.store.transaction() as c:
         # Claude used tokens and then ran out; Codex refused before any token (so no usage segment names it).
         aid = attempt_with(
@@ -517,12 +523,17 @@ def test_each_limit_is_held_on_the_login_it_came_from_however_the_turn_ends(api,
             ],
         )
         login_holds.after_turn(c, "r1", "ops", "", "fake", Body(limited=True, fallback="codex"), aid, HIT)
-        assert login_holds.get(c, "r1", "", "fake")["until"].startswith("2026-10-19T02:40:00")
+        assert login_holds.get(c, "r1", "", "fake")["until"].startswith("2026-10-19T02:16:47")
         codex = login_holds.get(c, "r1", "", "codex")
         assert codex["until"].startswith("2026-10-19T02:16:47") and codex["error"].startswith("Quota exceeded")
         # On a named subscription, the fallback's hold is on the profile the runner says it used.
         aid = attempt_with(
-            c, [("diagnostic", "fake hit its usage limit; running this turn on codex"), ("error", "Quota exceeded.")]
+            c,
+            [
+                ("error", CLAUDE),
+                ("diagnostic", "fake hit its usage limit; running this turn on codex"),
+                ("error", "Quota exceeded."),
+            ],
         )
         login_holds.after_turn(
             c, "r2", "ops", "work", "fake", Body(limited=True, fallback="codex", profile_used="work"), aid, HIT
@@ -549,7 +560,7 @@ def test_each_limit_is_held_on_the_login_it_came_from_however_the_turn_ends(api,
         # A turn sent away from the held login does not count as a new limit on it.
         held = login_holds.get(c, "r3", "", "fake")
         aid = attempt_with(
-            c, [("diagnostic", "fake login held (usage limit) until 02:40 UTC; running this turn on gemini")]
+            c, [("diagnostic", "fake login held (usage limit) until 02:16 UTC; running this turn on gemini")]
         )
         login_holds.after_turn(
             c,
@@ -589,7 +600,7 @@ def test_a_lane_leased_before_the_limit_cannot_clear_the_login_hold(api, monkeyp
     limit(api, machine, spent)  # the other lane runs the login out
     done(api, machine, early)  # the lane leased before it ends well afterwards
     with api.app.state.store.read() as c:
-        assert login_holds.get(c, machine["runner_id"], "", "fake")["until"].startswith("2026-10-19T02:40:00")
+        assert login_holds.get(c, machine["runner_id"], "", "fake")["until"].startswith("2026-10-19T02:16:47")
     owner = early["bot"]
     post(api, "tasks", {"owner": owner, "title": "Next", "body": "Please do it."})
     ready(api, machine, ["ops", "finance"])
@@ -612,7 +623,7 @@ def test_a_turn_with_no_fallback_ready_after_all_settles_unstarted_and_the_bot_w
         api,
         machine,
         moved,
-        [("error", "fake login held (usage limit) until 02:40 UTC, and no fallback is ready on this computer")],
+        [("error", "fake login held (usage limit) until 02:16 UTC, and no fallback is ready on this computer")],
     )
     post(
         api,
@@ -717,10 +728,10 @@ def test_profiles_sharing_the_computers_own_login_share_its_hold_and_probe(api, 
             "solo",
         ]
         aid = H.new_id()
-        monkeypatch.setattr(login_holds, "limit_texts", lambda c, a: [("limit", CLAUDE)])
+        monkeypatch.setattr(login_holds, "limit_texts", lambda c, a, **kw: [("limit", CLAUDE)])
         login_holds.after_turn(c, rid, "ops", "team-a", "fake", Body(limited=True), aid, HIT)
         # One hold for the computer's own login, whichever alias met the limit, and the runner hears it under "".
-        assert login_holds.get(c, rid, "", "fake")["until"].startswith("2026-10-19T02:40") and not login_holds.get(
+        assert login_holds.get(c, rid, "", "fake")["until"].startswith("2026-10-19T02:16") and not login_holds.get(
             c, rid, "team-a", "fake"
         )
         # A bot runs on the computer's own login (#1259), so its turns wait on that hold.
@@ -811,7 +822,9 @@ def test_a_fallbacks_quota_names_the_fallback_and_never_holds_the_primary(api, m
 
 
 def test_an_older_runners_fallback_quota_with_no_hop_note_is_still_the_fallbacks(api, monkeypatch):
-    monkeypatch.setattr(login_holds, "limit_texts", lambda c, aid: TURNS[aid])
+    from backend.models import RunFailure
+
+    monkeypatch.setattr(login_holds, "limit_texts", lambda c, aid, **kw: TURNS[aid])
     with api.app.state.store.transaction() as c:
         aid = attempt_with(c, [("error", QUOTA)])
         login_holds.after_turn(c, "r1", "ops", "", "fake", Body(limited=True, fallback="codex"), aid, HIT)
@@ -820,7 +833,19 @@ def test_an_older_runners_fallback_quota_with_no_hop_note_is_still_the_fallbacks
         # Unless the runner says the primary was limited: then its notice is the primary's, as before.
         aid = attempt_with(c, [("error", CLAUDE)])
         login_holds.after_turn(
-            c, "r2", "ops", "", "fake", Body(limited=True, fallback="codex", primary_limited=True), aid, HIT
+            c,
+            "r2",
+            "ops",
+            "",
+            "fake",
+            Body(
+                limited=True,
+                fallback="codex",
+                primary_limited=True,
+                failure=RunFailure(kind="usage_limit", code="api_error_429"),
+            ),
+            aid,
+            HIT,
         )
         assert login_holds.get(c, "r2", "", "fake")["reset"] and login_holds.get(c, "r2", "", "codex")
 
@@ -831,18 +856,20 @@ PAUSED = (
 )
 
 
-def test_a_company_out_of_credit_holds_the_tico_login_a_minute_and_a_fallbacks_own_limit_as_before(api, monkeypatch):
-    """The Tico AI Gateway's out_of_credit is the company's wait, not a spent login: the Gateway's one login is held
-    for its minute, never the backoff, so the next turn tries Tico models again within about a minute. The computer's
-    own pi login (a pi bot on its own keys) is not held."""
-    monkeypatch.setattr(login_holds, "limit_texts", lambda c, aid: TURNS[aid])
+def test_a_credit_notice_does_not_hold_the_gateway_and_a_structured_fallback_limit_still_holds(api, monkeypatch):
+
+    monkeypatch.setattr(
+        login_holds,
+        "limit_texts",
+        lambda c, aid, structured=False: [r for r in TURNS[aid] if not structured or r[1] != PAUSED],
+    )
     hop = ("diagnostic", "pi hit its usage limit; running this turn on codex")
     with api.app.state.store.transaction() as c:
         aid = attempt_with(c, [("error", PAUSED), hop])
         kept = login_holds.after_turn(
             c, "r1", "ops", "", "pi", Body(outcome="completed", fallback="codex", primary_limited=True), aid, HIT
         )
-        assert kept == {} and login_holds.get(c, "r1", GATEWAY, "pi")["until"].startswith("2026-10-19T01:47:47")
+        assert kept == {} and not login_holds.get(c, "r1", GATEWAY, "pi")
         assert not login_holds.get(c, "r1", "", "pi")
         # Its fallback ran out too: that login is held as before, with its own wait.
         aid = attempt_with(c, [("error", PAUSED), hop, ("error", QUOTA)])
@@ -863,7 +890,7 @@ def test_a_tico_rate_limit_another_model_finished_holds_the_tico_login_a_minute_
     """The Tico AI Gateway's rate_limited is the key's minute window, not a spent login: when the bot's fallback
     finishes the turn, its Tico login is held for a minute (no Retry-After reaches the server then), never 30 minutes,
     and a second one in a row is a minute again, not an hour."""
-    monkeypatch.setattr(login_holds, "limit_texts", lambda c, aid: TURNS[aid])
+    monkeypatch.setattr(login_holds, "limit_texts", lambda c, aid, **kw: TURNS[aid])
     hop = ("diagnostic", "pi hit its usage limit; running this turn on codex")
     done = Body(outcome="completed", fallback="codex", primary_limited=True)
     with api.app.state.store.transaction() as c:
@@ -889,16 +916,16 @@ def test_a_tico_rate_limit_another_model_finished_holds_the_tico_login_a_minute_
 def test_a_gateway_reset_already_past_is_its_minute_not_the_backoff(api, monkeypatch):
     """A runner whose clock is behind reports the Gateway's Retry-After as a reset already past: the Tico login is
     held the Gateway's minute, not 30 minutes."""
-    monkeypatch.setattr(login_holds, "limit_texts", lambda c, aid: TURNS[aid])
+    monkeypatch.setattr(login_holds, "limit_texts", lambda c, aid, **kw: TURNS[aid])
     with api.app.state.store.transaction() as c:
-        aid = attempt_with(c, [("error", PAUSED)])
+        aid = attempt_with(c, [("error", RATED)])
         past = Body(limited=True, limit_resets_at="2026-10-19T01:46:00.000000Z")
         login_holds.after_turn(c, "r1", "ops", "", "pi", past, aid, HIT)
-        assert login_holds.get(c, "r1", GATEWAY, "pi")["until"].startswith("2026-10-19T01:47:47")
-        # A rate limit the turn ended on with no Retry-After keeps the safe hour: early tries can't reach the Gateway.
+        assert login_holds.get(c, "r1", GATEWAY, "pi")["until"].startswith("2026-10-19T02:16:47")
+        # With no usable Retry-After the cap also bounds the Gateway cooldown.
         aid = attempt_with(c, [("error", RATED)])
         login_holds.after_turn(c, "r2", "ops", "", "pi", Body(limited=True), aid, HIT)
-        assert login_holds.get(c, "r2", GATEWAY, "pi")["until"].startswith("2026-10-19T02:46:47")
+        assert login_holds.get(c, "r2", GATEWAY, "pi")["until"].startswith("2026-10-19T02:16:47")
 
 
 def test_a_primary_held_for_hours_with_its_tico_fallback_out_of_credit_waits_only_the_gateways_minute(api, monkeypatch):
@@ -931,7 +958,7 @@ def test_a_primary_held_for_hours_with_its_tico_fallback_out_of_credit_waits_onl
         machine["token"],
     )
     with api.app.state.store.read() as c:
-        assert login_holds.get(c, machine["runner_id"], "", "fake")["until"].startswith("2026-10-19T02:40:00")
+        assert login_holds.get(c, machine["runner_id"], "", "fake")["until"].startswith("2026-10-19T02:16:47")
         assert login_holds.get(c, machine["runner_id"], GATEWAY, "pi")["until"].startswith("2026-10-19T01:47:47")
         assert limit_cooldown(c, "ops") <= gateway.OUT_OF_CREDIT_WAIT + 1
         assert H.status(c, "ops")["focus"].startswith(gateway.PAUSED_MESSAGE + " at 01:46")
@@ -952,10 +979,10 @@ def test_a_primary_usage_limit_names_the_primary_and_its_window(api, monkeypatch
     limit(api, machine, claim(api, machine))
     with api.app.state.store.read() as c:
         assert H.status(c, "ops")["focus"] == (
-            "Primary fake plan usage limit (5-hour window) at 01:46; resumes at 02:40 UTC when it resets"
+            "Primary fake plan usage limit (5-hour window) at 01:46; resumes at 02:16 UTC when it resets"
         )
         assert not login_holds.get(c, machine["runner_id"], "", "codex")
-    assert health_detail(api, "ops").startswith("Primary fake plan usage limit (5-hour window); resumes at 02:40 UTC")
+    assert health_detail(api, "ops").startswith("Primary fake plan usage limit (5-hour window); resumes at 02:16 UTC")
 
 
 def test_a_refused_request_flagged_with_the_logins_limit_says_it_was_refused(api, monkeypatch):
@@ -1004,14 +1031,14 @@ def test_both_limits_in_one_window_keep_two_holds_each_with_its_own_retry(api, m
         [("error", CLAUDE), ("diagnostic", "fake hit its usage limit; running this turn on codex"), ("error", QUOTA)],
     )
     with api.app.state.store.read() as c:
-        assert login_holds.get(c, machine["runner_id"], "", "fake")["until"].startswith("2026-10-19T02:40:00")
+        assert login_holds.get(c, machine["runner_id"], "", "fake")["until"].startswith("2026-10-19T02:16:47")
         assert login_holds.get(c, machine["runner_id"], "", "codex")["until"].startswith("2026-10-19T02:16:47")
         # The bot waits on the login its turn ended on, whichever hold row is read first.
         assert login_holds.for_attempt(c, first["id"])["runtime"] == "codex"
         focus = H.status(c, "ops")["focus"]
     assert focus == (
         "Fallback codex API quota or billing limit at 01:46; primary fake also limited (plan usage limit "
-        "(5-hour window)) until 02:40 UTC; retrying after 2026-10-19 02:16 UTC"
+        "(5-hour window)) until 02:16 UTC; retrying after 2026-10-19 02:16 UTC"
     )
 
 
@@ -1118,6 +1145,7 @@ def test_a_model_at_capacity_holds_the_login_minutes_and_a_later_real_quota_is_s
         claim(api, machine),
         errors=("Selected model is at capacity. Please try a different model.",),
         limit_resets_at="2026-10-23T08:00:00Z",
+        failure={"kind": "usage_limit", "code": "api_error_429", "capacity": True},
     )
     with api.app.state.store.read() as c:
         hold = login_holds.get(c, machine["runner_id"], "", "fake")
@@ -1160,7 +1188,7 @@ def test_a_typed_failure_decides_quota_or_busy_model_and_keeps_the_runners_reset
     )
     with api.app.state.store.read() as c:
         hold = login_holds.get(c, machine["runner_id"], "", "fake")
-        assert hold["until"].startswith("2026-10-23T04:34:45") and not hold["capacity"]
+        assert hold["until"].startswith("2026-10-23T03:34:45") and not hold["capacity"]
     login_holds_clear(api, machine)
     at(monkeypatch, "2026-10-23T05:00:00.000000Z", api)
     ready(api, machine, ["ops"])
@@ -1173,7 +1201,7 @@ def test_a_typed_failure_decides_quota_or_busy_model_and_keeps_the_runners_reset
     )
     with api.app.state.store.read() as c:
         hold = login_holds.get(c, machine["runner_id"], "", "fake")
-        assert hold["until"].startswith("2026-10-23T05:02:00") and hold["capacity"]
+        assert not hold
 
 
 def login_holds_clear(api, machine):
@@ -1189,7 +1217,7 @@ def test_a_capacity_notice_during_a_quota_hold_leaves_the_providers_reset_where_
             "",
             "codex",
             "2026-10-23T04:30:00.000000Z",
-            reset="2026-10-23T05:00:30Z",
+            reset="2026-10-23T04:59:30Z",
             error="Quota exceeded. Check your plan and billing details.",
         )
         busy = login_holds.record(
@@ -1197,7 +1225,7 @@ def test_a_capacity_notice_during_a_quota_hold_leaves_the_providers_reset_where_
             "r1",
             "",
             "codex",
-            "2026-10-23T05:00:00.000000Z",
+            "2026-10-23T04:59:00.000000Z",
             error="Selected model is at capacity. Please try a different model.",
         )
     assert (busy["until"], busy["streak"], busy["reset"], busy["capacity"]) == (quota["until"], 1, True, False)

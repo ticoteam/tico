@@ -379,7 +379,7 @@ COUNT_QUARANTINE = re.compile(r"\d+ (?:refused writes|repeated refusals|refusals
 # the switch every reader checks, `quarantined` while a bot-wide hold is open (holds.put and holds.release set it).
 def quarantine_hold(conn: Any, slug: Any):
     """The bot's open bot-wide quarantine hold, or None. Its reason, its details' `review` and `refusal`, and its
-    until_at: a refusal count lifts itself then, and an escape has none."""
+    until_at: an automatic quarantine lifts itself then."""
     from . import holds
 
     return holds.get(conn, holds.QUARANTINE, "bot", actor_id(slug))
@@ -391,9 +391,10 @@ def quarantine_reason(conn: Any, slug: Any) -> Any:
 
 
 def quarantine_is_escape(conn: Any, slug: Any):
-    """Anything but a refusal-count quarantine is an escape: it has no cooldown, and a person clears it."""
+    """Escapes and manual stops may only be cleared early by a person."""
     H = _H()
-    return not cast("dict[str, Any]", H.quarantine_hold(conn, slug) or {}).get("until_at")
+    hold = cast("dict[str, Any]", H.quarantine_hold(conn, slug) or {})
+    return not H.COUNT_QUARANTINE.fullmatch(hold.get("reason") or "")
 
 
 def released_how(actor: Any):
@@ -439,8 +440,13 @@ def quarantine_words(conn: Any, slug: Any, manages: Any = False):
     reads what the safety check stopped, or the refused write."""
     H = _H()
     timing = H.quarantine_resumes(conn, slug)
-    if not timing["auto"]:
-        text = "Quarantined until a person clears it."
+    if H.quarantine_is_escape(conn, slug):
+        until = H.parse_ts(timing.get("resumes_at"))
+        text = (
+            f"Quarantined for review until {until.strftime('%Y-%m-%d %H:%M UTC')}."
+            if until
+            else "Quarantined until a person clears it."
+        )
         review = H.quarantine_review(conn, slug) if manages else None
         if review and review.get("found"):
             found = review["found"]
@@ -490,11 +496,21 @@ COOLED_BOTS_SQL = (
 def lift_cooled_quarantines(conn: Any) -> list[Any]:
     """Release every quarantine whose cooldown (its hold's until_at) is over and start its count over: a task's or
     chat's with a notice there, a bot's as the cooldown lifting it (status_set). Runs from the scheduler's tick.
-    Returns the bots whose work was let out; an escape has no cooldown and still needs a person."""
+    Returns the bots whose work was let out."""
     H = _H()
     from . import holds
     from . import task_quarantine
 
+    # Older automatic escape holds had no deadline. Manual holds keep their owner's decision.
+    for hold in conn.execute(
+        "SELECT id,created_at FROM holds INDEXED BY holds_open WHERE kind='quarantine' AND holdable_type='bot' "
+        "AND released_at IS NULL AND until_at IS NULL AND created_by_id=? AND reason LIKE 'escape:%'",
+        (TICO_ACTOR,),
+    ).fetchall():
+        conn.execute(
+            "UPDATE holds SET until_at=? WHERE id=?",
+            (H.shift(hold["created_at"], seconds=H.QUARANTINE_COOLDOWN_S), hold["id"]),
+        )
     lifted: list[Any] = cast(Any, task_quarantine).release(conn, TICO_ACTOR, due=True)
     for row in H._rows(conn.execute(H.COOLED_BOTS_SQL, (H.now(),))):
         slug = row["holdable_id"]
@@ -502,24 +518,20 @@ def lift_cooled_quarantines(conn: Any) -> list[Any]:
             if row["state"] != "quarantined":  # archived meanwhile: its hold ends, and it stays as it is
                 holds.release(conn, holds.QUARANTINE, "bot", slug, actor=TICO_ACTOR, how="expired")
                 continue
-            H.status_set(
-                conn, TICO_ACTOR, slug, state="active", reason="Cooldown over: the refusal count starts again."
-            )
+            H.status_set(conn, TICO_ACTOR, slug, state="active", reason="Quarantine cooldown finished.")
             if slug not in lifted:
                 lifted.append(slug)
     return lifted
 
 
 def quarantine(conn: Any, slug: Any, reason: Any, context: Any = None, refusal: Any = None):
-    """Rule 8's stop: the bot writes nothing more until its hold is released (the cooldown of a refusal count, else a
-    human). `context` is the refusal that stopped it, for the person who reviews it (`quarantine_review`); `refusal`
+    """Hold the bot's automatic work for an hour. `context` is the refusal that stopped it, for the person who reviews it (`quarantine_review`); `refusal`
     ({rule, detail}) is the last refused write of a refusal-count quarantine, for the bot when it is back."""
     H = _H()
     from . import holds
 
     details = {**({"review": context} if context else {}), **({"refusal": refusal} if refusal else {})}
-    cools = H.COUNT_QUARANTINE.fullmatch(reason)
-    until = H.shift(H.now(), seconds=H.QUARANTINE_COOLDOWN_S) if cools else None
+    until = H.shift(H.now(), seconds=H.QUARANTINE_COOLDOWN_S)
     holds.put(conn, holds.QUARANTINE, "bot", slug, actor=TICO_ACTOR, reason=reason, details=details, until_at=until)
     H.event(conn, TICO_ACTOR, "quarantine", bot_actor(slug), {"reason": reason, **details})
     # The status line people read says what the check matched, not the rule's own words.

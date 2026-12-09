@@ -744,14 +744,13 @@ impl Runner {
                         (limited, capacity, continues) = (false, false, true);
                         resets_at = None;
                     }
-                    // A sign-in the runtime could not renew refuses the turn before it starts, so the job can go
-                    // back in the queue; `acted` guards a token that died after the bot had done something.
-                    let rejected = truthy(event.get("auth_rejected"))
-                        || hosts::is_auth_rejected_on(d.runtime, &error);
-                    if rejected {
+                    // An explicit account-verification step still goes to sign-in repair. Error wording alone
+                    // cannot park a shared login. Structured HTTP failures travel in the failure record above.
+                    let verify = event["verify_url"].is_string();
+                    if verify {
                         *auth_rejected = Some((d.runtime.to_string(), scrub(&error)));
                     }
-                    retryable = truthy(event.get("auth_retry")) && !acted && !rejected;
+                    retryable = truthy(event.get("auth_retry")) && !acted && !verify;
                     complete = true;
                 }
             }
@@ -1532,7 +1531,7 @@ mod tests {
         tx.send(
             json!({"kind": "turn_failed", "thread_id": "th-a", "turn_id": "turn-1", "limit": false,
                        "auth_retry": false, "class": "permission_error", "auth_rejected": true,
-                       "error": "Your Claude session could not be verified."}),
+                       "code": "authentication_failed", "error": "Your Claude session could not be verified."}),
         )
         .unwrap();
         let (drove, _, _, rejected) = drive_rejected(
@@ -1550,13 +1549,8 @@ mod tests {
         .await;
         let drove = drove.unwrap_or_else(|e| panic!("refused: {}", e.text));
         assert_eq!((drove.outcome.as_str(), drove.retryable), ("failed", false));
-        assert_eq!(
-            rejected,
-            Some((
-                "claude".into(),
-                "Your Claude session could not be verified.".into()
-            ))
-        );
+        assert_eq!(rejected, None);
+        assert_eq!(drove.failure.unwrap()["code"], "authentication_failed");
         std::fs::remove_dir_all(dir).ok();
     }
 

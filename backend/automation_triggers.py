@@ -224,6 +224,8 @@ def _hold_told(c: Any, row: Any, rule: Any, counted: Any, held: Any):
         f"Automation {flow['name']} is on hold: {why}. That is most often a loop. {held} runs are waiting. "
         "Release them if this was real work, or drop them, after fixing what starts it."
     )
+    if rule == "sustained":
+        words += " Held runs resume automatically after one hour."
     refs = {"kind": "run_guard", "automation": row["id"]}
     AU.H.event(c, AU.H.TICO_ACTOR, "automation.run_guard", row["id"], {"rule": rule, **counted, "held": held})
     lead = AU.A.acts_as(c, {"flow": flow})
@@ -257,7 +259,7 @@ def _unhold(c: Any, aid: Any, actor: Any, how: Any, via: Any = None, moot: Any =
     hold = AU._hold_row(c, aid)
     if not hold:
         return None
-    ended = "moot" if moot else "botops" if str(actor).startswith("bot:") else "person"
+    ended = "moot" if moot else AU.H.released_how(actor)
     AU.holds.release(c, AU.holds.RUNAWAY, "automation", aid, actor=actor, how=ended)
     now = AU.H.now()
     if how == "release":

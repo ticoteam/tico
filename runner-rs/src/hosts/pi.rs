@@ -439,6 +439,20 @@ fn gateway_said(text: &str) -> Option<String> {
         .filter(|m: &String| !m.is_empty())
 }
 
+// Pi delivers a failed HTTP response as a status and JSON error object on the assistant message.
+fn gateway_failure_status(error: &str) -> Option<&'static str> {
+    let (status, body) = error.split_once(':')?;
+    let payload: Value = serde_json::from_str(body).ok()?;
+    let code = payload["error"]["code"]
+        .as_str()
+        .or(payload["code"].as_str())?;
+    match (status.trim(), code) {
+        ("429", "cap_reached" | "rate_limited" | "out_of_credit") => Some("api_error_429"),
+        ("401", "unknown_key" | "revoked_key") => Some("api_error_401"),
+        _ => None,
+    }
+}
+
 /// A model error of a turn on the Tico AI Gateway in words a person reads, ending with the Gateway's code; anything
 /// that isn't the Gateway's as it came. The cap still reads as a spend limit, `rate_limited` as a rate limit,
 /// `out_of_credit` by its code (a limit, so the turn goes to its fallback) and a refused key as an invalid API key, so
@@ -771,6 +785,9 @@ impl Pi {
                 if failed {
                     // A model call that failed (the Gateway's cap, a refused key): pi ends the message with its error.
                     let text = text_of(&done["errorMessage"]);
+                    if gateway {
+                        turn.extra["failure_code"] = json!(gateway_failure_status(&text));
+                    }
                     turn.error = if gateway { plain_error(&text) } else { text };
                     turn.extra["model_error"] = json!(true);
                 }
@@ -1857,12 +1874,16 @@ impl PiHost {
             } else {
                 state.error.clone()
             };
-            self.emit(event(
-                "turn_failed",
-                Some(tid),
-                Some(turn),
-                json!({"error": error, "limit": is_limit(&error)}),
-            ));
+            let mut fields = json!({"error": error, "limit": is_limit(&error)});
+            if let Some(code) = state.extra["failure_code"].as_str() {
+                fields["code"] = json!(code);
+                fields["class"] = json!(if code == "api_error_429" {
+                    super::failure::USAGE_LIMIT
+                } else {
+                    super::failure::PERMISSION_ERROR
+                });
+            }
+            self.emit(event("turn_failed", Some(tid), Some(turn), fields));
         }
         self.emit(event("status", Some(tid), None, json!({"state": "idle"})));
     }
@@ -2300,7 +2321,7 @@ mod tests {
             vec![
                 json!({"kind": "status", "state": "active"}),
                 json!({"kind": "thread_confirmed"}),
-                json!({"kind": "turn_failed", "error": "Gateway cap reached: this gateway key has used its monthly spend limit (cap_reached)", "limit": true}),
+                json!({"kind": "turn_failed", "error": "Gateway cap reached: this gateway key has used its monthly spend limit (cap_reached)", "limit": true, "code": "api_error_429", "class": "usage_limit"}),
                 json!({"kind": "status", "state": "idle"}),
             ]
         );
@@ -2349,7 +2370,7 @@ mod tests {
             vec![
                 json!({"kind": "status", "state": "active"}),
                 json!({"kind": "thread_confirmed"}),
-                json!({"kind": "turn_failed", "error": "Tico models are paused: this company is out of credit. Your bots use their other models until credit is added (out_of_credit)", "limit": true}),
+                json!({"kind": "turn_failed", "error": "Tico models are paused: this company is out of credit. Your bots use their other models until credit is added (out_of_credit)", "limit": true, "code": "api_error_429", "class": "usage_limit"}),
                 json!({"kind": "status", "state": "idle"}),
             ]
         );

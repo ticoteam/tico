@@ -791,6 +791,22 @@ def test_a_person_posting_still_lets_every_capped_wake_go(api, monkeypatch):
     assert {delivery(api, m["id"], "bot:ops")["state"] for m in posted} == {"pending"}
 
 
+def test_the_twentieth_bot_wake_passes_and_a_recent_human_post_opens_the_guard(api, monkeypatch):
+    assert threads.LOOP_GUARD_PER_HOUR == 20
+    thread, posted = capped_thread(api, monkeypatch, rounds=21, limit=20)
+    assert delivery(api, posted[19]["id"], "bot:ops")["state"] == "pending"
+    say(api, thread["id"], "Carry on")
+    fresh = bot_post(api, "bot:assistant", thread["id"], "@ops another step")
+    assert delivery(api, fresh["id"], "bot:ops")["state"] == "pending"
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "UPDATE messages SET created_at='2020-01-01T00:00:00Z' WHERE conversation_id=? AND sender_id='human:ana'",
+            (thread["id"],),
+        )
+    next_post = bot_post(api, "bot:assistant", thread["id"], "@ops next step")
+    assert delivery(api, next_post["id"], "bot:ops")["state"] == "capped"
+
+
 def test_the_schedulers_own_tick_lets_a_capped_wake_go(api, monkeypatch):
     from backend.scheduler import Scheduler
 

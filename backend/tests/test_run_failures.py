@@ -14,29 +14,25 @@ PROBE_FIRST, MAX_WAIT = FAILING.probe_first, FAILING.cap
 WRAPPED = "Prompt is too long · automatic compaction failed: You've hit your weekly limit · resets Oct 26, 8pm (UTC)"
 
 
-@pytest.mark.parametrize(
-    ("error", "failure"),
-    [
-        ("Payment Required", {"kind": "provider_error", "code": "api_error_402"}),
-        ("HTTP 402 Payment Required: Insufficient credits", None),
-        ("Credit balance is too low", None),
-    ],
-)
-def test_provider_credit_refusals_wait_on_the_login_and_keep_the_original_job(api, monkeypatch, error, failure):
-    machine = setup(api, monkeypatch, tasks=1)
-    original = claim(api, machine)
-    attempt = original
-    for _ in range(4):
-        fail(api, machine, attempt, error, failure=failure)
-        with api.app.state.store.read() as c:
-            hold = login_holds.get(c, machine["runner_id"], "", "fake")
-            assert hold and hold["error"] == ("api_error_402" if failure else error)
-            assert not run_failures.get(c, "ops")
-        assert claim(api, machine) is None
-        at(monkeypatch, api, H.shift(hold["until"], seconds=2))
-        ready(api, machine, ["ops"])
-        attempt = claim(api, machine)
-        assert attempt and attempt["job_id"] == original["job_id"]
+@pytest.mark.parametrize(("code", "kind"), [("api_error_429", "usage_limit"), ("api_error_401", "permission_error")])
+def test_structured_provider_failures_hold_the_login_for_at_most_half_an_hour(api, monkeypatch, code, kind):
+    machine = setup(api, monkeypatch, tasks=2)
+    attempt = claim(api, machine)
+    fail(
+        api,
+        machine,
+        attempt,
+        f"Provider failure {code}",
+        failure={"kind": kind, "code": code},
+        limit_resets_at="2026-10-26T20:00:00Z",
+    )
+    with api.app.state.store.read() as c:
+        hold = login_holds.get(c, machine["runner_id"], "", "fake")
+        assert hold["until"] == "2026-10-24T12:30:00.000000Z"
+    assert claim(api, machine) is None
+    at(monkeypatch, api, "2026-10-24T12:30:01.000000Z")
+    ready(api, machine, ["ops"])
+    assert claim(api, machine)
 
 
 def test_a_proven_turn_memory_kill_gets_its_own_diagnostic(api, monkeypatch):
@@ -48,20 +44,13 @@ def test_a_proven_turn_memory_kill_gets_its_own_diagnostic(api, monkeypatch):
         assert not login_holds.get(c, machine["runner_id"], "", "fake")
 
 
-def test_a_weekly_limit_wrapped_in_a_prompt_error_holds_until_its_reset_even_from_a_runner_that_did_not_flag_it(
-    api, monkeypatch
-):
+@pytest.mark.parametrize("old_runner_flag", [False, True])
+def test_stderr_cannot_hold_the_login_even_with_a_legacy_limit_guess(api, monkeypatch, old_runner_flag):
     machine = setup(api, monkeypatch, tasks=2)
     first = claim(api, machine)
-    fail(api, machine, first, WRAPPED, summary=WRAPPED)
+    fail(api, machine, first, WRAPPED, summary=WRAPPED, limited=old_runner_flag)
     with api.app.state.store.read() as c:
-        hold = login_holds.get(c, machine["runner_id"], "", "fake")
-        assert hold["until"].startswith("2026-10-26T20:00:00") and hold["reset"]
-        assert H.status(c, "ops")["state"] == "limited"
-        assert run_failures.get(c, "ops") == {}  # a limit is its own wait, never a failed run
-    at(monkeypatch, api, "2026-10-24T12:10:00.000000Z")
-    ready(api, machine, ["ops"])
-    assert claim(api, machine) is None  # not 10,000 runs an hour: none until Oct 26
+        assert not login_holds.get(c, machine["runner_id"], "", "fake")
 
 
 def test_a_prompt_too_large_to_send_compacts_first_then_starts_a_fresh_session_and_five_fast_failures_hold_the_bot(
@@ -103,24 +92,21 @@ def test_a_prompt_too_large_to_send_compacts_first_then_starts_a_fresh_session_a
             now = H.shift(now, seconds=wait + 1)
             at(monkeypatch, api, now)
             ready(api, machine, ["ops"])
-    # Held: nothing starts before the first try is due, a person's message included, and the sender is told why.
+    # Automatic work waits for a probe. A person's own message can run immediately.
     at(monkeypatch, api, H.shift(now, seconds=PROBE_FIRST - 1))
     ready(api, machine, ["ops"])
     assert claim(api, machine) is None
     said = post(api, "chat/ops", {"text": "Are you there?"})
-    assert "Tico stopped ops" in said["warning"] and "release" in said["warning"]
-    assert claim(api, machine) is None
+    assert said["id"]
     with api.app.state.store.read() as c:
         assert H.status(c, "ops") is not None
         task = c.execute("SELECT title,owner_id,status FROM tasks WHERE title LIKE '%failed runs in a row'").fetchone()
         assert task["owner_id"] == "human:ana" and task["status"] in H.ACTIVE_STATUSES
         found = [f for f in maintenance_health.findings(c, api.app.state.store.settings) if f["check_id"] == "run_hold"]
         assert len(found) == 1 and "ops" in found[0]["title"]
-    # Only someone who manages the bot releases it; one action clears the hold and its Needs-you item.
     post(api, "bots/ops/release", {}, token="cara-test", expected=403)
-    assert post(api, "bots/ops/release", {})["released"]["run_hold"] is True
     resumed = claim(api, machine)
-    assert resumed
+    assert resumed and "Are you there?" in resumed["message"]["body"]
     complete(api, machine, resumed)
     with api.app.state.store.read() as c:
         assert run_failures.get(c, "ops") == {}
@@ -423,13 +409,20 @@ def test_a_reset_hint_in_an_ordinary_error_holds_no_login_but_an_antigravity_quo
         "it resets at 2026-10-24T15:05:00Z"
     )
     ready(api, machine, ["ops"])
-    fail(api, machine, claim(api, machine), quota)
+    fail(api, machine, claim(api, machine), quota, failure={"kind": "usage_limit", "code": "api_error_429"})
     with api.app.state.store.transaction() as c:
-        assert login_holds.get(c, machine["runner_id"], "", "fake")["until"].startswith("2026-10-24T15:05:00")
+        assert login_holds.get(c, machine["runner_id"], "", "fake")["until"].startswith("2026-10-24T12:30:00")
         c.execute("DELETE FROM holds")
     rate = "Error 429, Message: Too many requests., Status: RESOURCE_EXHAUSTED, Details: [map[retryDelay:90s]]"
     ready(api, machine, ["ops"])
-    fail(api, machine, claim(api, machine), rate)
+    fail(
+        api,
+        machine,
+        claim(api, machine),
+        rate,
+        failure={"kind": "usage_limit", "code": "api_error_429"},
+        limit_resets_at="2026-10-24T12:01:30Z",
+    )
     with api.app.state.store.read() as c:
         hold = login_holds.get(c, machine["runner_id"], "", "fake")
         assert hold and hold["until"].startswith("2026-10-24T12:01:30"), hold
@@ -515,3 +508,31 @@ def test_store_seed_preserves_imported_turn_budgets_in_limit_overrides(tmp_path)
             assert turn_budgets.own_for_bot(c, "helper") == {"turns_per_hour": None, "turns_per_day": None}
     finally:
         store.close()
+
+
+def test_budget_auto_expires_only_when_both_windows_have_room(api, monkeypatch):
+    machine = setup(api, monkeypatch, tasks=5)
+    post(api, "settings/turn-budgets", {"turns_per_hour": 1, "turns_per_day": 2})
+    complete(api, machine, claim(api, machine))
+    assert claim(api, machine) is None
+    first = "2026-10-24T12:00:00.000000Z"
+    at(monkeypatch, api, H.shift(first, minutes=30))
+    post(api, "chat/ops", {"text": "Still there?"})
+    complete(api, machine, claim(api, machine))
+
+    at(monkeypatch, api, H.shift(first, hours=2))
+    with api.app.state.store.transaction() as c:
+        turn_budgets.release_due(c)
+        assert turn_budgets.get(c, "ops")
+
+    at(monkeypatch, api, H.shift(first, hours=24))
+    with api.app.state.store.transaction() as c:
+        turn_budgets.release_due(c)
+        assert not turn_budgets.get(c, "ops")
+        assert turn_budgets.counts(c, "ops")["day"] == 1
+        assert (
+            c.execute("SELECT released_how FROM holds WHERE kind='runaway' AND holdable_id='ops'").fetchone()[0]
+            == "expired"
+        )
+    ready(api, machine, ["ops"])
+    assert claim(api, machine)

@@ -279,7 +279,7 @@ def claim_holds(c):
 
 def cant_start(c, row, why, computer, lapses=0):
     """Give Agent Ops the bot's runs that cannot start: one open task per bot, a comment on it naming each further task,
-    and a `cant_start` hold on this run's task, kept until Agent Ops's task closes. Answers Agent Ops's task id, or None when
+    and a `cant_start` hold on this run's task, kept for up to 24 hours or until Agent Ops closes its task. Answers Agent Ops's task id, or None when
     there is no Agent Ops to give it to (the bot is Agent Ops, or the company has none): then the job still fails, and the
     task is not held. `lapses` is how many runs in a row its computer took and went silent on (execution.expire), when
     that, not run_diagnostics.SAME hand-backs, is why."""
@@ -323,10 +323,9 @@ def cant_start(c, row, why, computer, lapses=0):
                 c,
                 H.TICO_ACTOR,
                 title,
-                f"{said}.\n\nTico stopped retrying: a wait will not clear this. The task waits on {name}, paused, "
-                f"until you close this one. Fix the cause on {name}'s computer or in its repository (its Runs show "
-                f"each run's reason), then close this task: Tico wakes {name} on its work again, and files here again "
-                "if it still cannot start.\n\n" + H.BOT_REVIEW_ID.format(id=bot),
+                f"{said}.\n\nTico stopped retrying for up to 24 hours. Fix the cause on {name}'s computer or in its "
+                "repository. Its Runs show each run's reason. Closing this task lets automatic work resume sooner.\n\n"
+                + H.BOT_REVIEW_ID.format(id=bot),
                 owner,
                 lint=False,
                 deduplicate=False,
@@ -334,7 +333,7 @@ def cant_start(c, row, why, computer, lapses=0):
             review_id = made["id"]
     except H.Refused:
         return None
-    if task:
+    if task and not holds.get(c, holds.CANT_START, "task", task["id"], bot):
         holds.put(
             c,
             holds.CANT_START,
@@ -345,8 +344,22 @@ def cant_start(c, row, why, computer, lapses=0):
             reason=why,
             details={"job": row["job_id"], "computer": computer},
             upkeep_task_id=review_id,
+            until_at=H.shift(H.now(), hours=24),
         )
     return review_id
+
+
+def release_cant_start_due(c):
+    """End task holds after 24 hours, including holds created before they stored a deadline."""
+    now = H.now()
+    rows = c.execute(
+        "SELECT holdable_id,bot_id FROM holds INDEXED BY holds_open "
+        "WHERE kind='cant_start' AND holdable_type='task' AND released_at IS NULL "
+        "AND (until_at<=? OR (until_at IS NULL AND created_at<=?))",
+        (now, H.shift(now, hours=-24)),
+    ).fetchall()
+    for task, bot in rows:
+        holds.release(c, holds.CANT_START, "task", task, bot_id=bot, actor=H.TICO_ACTOR, how="expired")
 
 
 def _run_task(c, row):

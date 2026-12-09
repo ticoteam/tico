@@ -264,6 +264,8 @@ def step_run_housekeeping(ctx):
     for aid in expired:
         with locked("expire:" + aid) as c:
             execution.expire(c, attempt_ids=[aid])
+    from . import bot_stops, turn_budgets
+
     for step in (
         # Interrupted work that needs no eyes is settled here, so what a person is shown
         # is only the runs that used tools before they stopped.
@@ -277,6 +279,8 @@ def step_run_housekeeping(ctx):
         execution.hold_unrunnable,
         placement_sweep,  # an active bot with no computer gets one
         H.lift_cooled_quarantines,
+        turn_budgets.release_due,
+        bot_stops.release_cant_start_due,
         notes_catch_up,
     ):
         with locked(getattr(step, "__name__", "step")) as c:

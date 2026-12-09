@@ -26,7 +26,8 @@ The run guard stops spending, never work. An automation whose runs keep coming o
 RUN_GUARD_SPAN minutes spread over at least RUN_GUARD_SPREAD of those minutes) or flood in (RUN_GUARD_BURST runs in
 RUN_GUARD_MINUTES) is put on hold (a `runaway` hold on the automation, backend/holds.py): its queued runs and every new one are kept as `held`, which
 the drain never claims, up to RUN_GUARD_BURST of them (past that each is counted as dropped, on the hold too). No rate
-tells a slow catch-up from a loop, so a person decides: release the held runs to the queue, or drop them (skipped).
+tells a slow catch-up from a loop. A sustained hold releases to the queue after one hour. The owner can release
+or drop held runs sooner, and decides when a flood hold ends.
 Turning the automation off or deleting it skips them too. A burst of distinct events inside a minute or two is a
 backlog and simply queues.
 
@@ -1804,6 +1805,13 @@ def tick(store, at=None, drain=True):
     except Exception:  # the automations go on without it
         log.exception("listening pass failed")
     with store.transaction() as c:
+        # Legacy sustained holds started their hour at created_at.
+        for (aid,) in c.execute(
+            "SELECT holdable_id FROM holds INDEXED BY holds_open WHERE kind='runaway' AND holdable_type='automation' "
+            "AND reason='sustained' AND released_at IS NULL AND created_at<=?",
+            (H.shift(now, hours=-1),),
+        ).fetchall():
+            _unhold(c, aid, H.TICO_ACTOR, "release")
         ensure_builtins(c, settings=getattr(store, "settings", None))
         try:
             sync_system_mirrors(c)  # the system jobs' read-only mirrors, in step with JOBS
