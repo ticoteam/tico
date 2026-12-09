@@ -25,6 +25,16 @@ REPLY_PATHS = {
 }
 OPERATIONS = ("send", "post", *REPLY_PATHS)
 DEFAULTS = {"external": "ask_first", "internal": "ask_first"}
+POST_FIELDS: dict[str, type] = {
+    "publish_now": bool,
+    "queued": bool,
+    "queue_id": str,
+    "scheduled_for": str,
+    "timezone": str,
+    "media_items": list,
+    "platform_specific_data": dict,
+    "title": str,
+}
 ACCOUNT_ID = re.compile(r"[a-zA-Z0-9_.-]{1,200}")
 UNSAFE_ID = re.compile(r"[\\\x00-\x1f\x7f]")
 RETRY_S = 60.0
@@ -55,7 +65,7 @@ def _platforms(payload: dict[str, Any], destination: str) -> list[dict[str, str]
 
 
 def _thread(data: Any, platforms: list[dict[str, str]]) -> bool:
-    if not isinstance(data, dict) or any(item["platform"] != "twitter" for item in platforms):
+    if not isinstance(data, dict) or not any(item["platform"] == "twitter" for item in platforms):
         return False
     fields = cast("dict[str, Any]", data)
     specific = fields.get("twitter", fields)
@@ -93,20 +103,39 @@ def _check_media(items: list[Any]) -> None:
             raise Problem("validation", "Each social media item needs an image or video type and an HTTPS URL", 422)
 
 
+def _publication(body: dict[str, Any]) -> None:
+    """Hold the post to one way out: now (the default), at `scheduled_for`, or in the next queue slot."""
+    queued = body.get("queued", False)
+    if not queued:
+        body.pop("queued", None)
+    if "queue_id" in body and not (queued and ACCOUNT_ID.fullmatch(body["queue_id"])):
+        raise Problem("validation", "queue_id names a queue and needs queued: true", 422)
+    if [queued, "scheduled_for" in body, body.get("publish_now", False)].count(True) > 1:
+        raise Problem("validation", "Choose one of publish_now, scheduled_for and queued", 422)
+    if "scheduled_for" in body:
+        try:
+            scheduled: str = body["scheduled_for"]
+            if len(scheduled) <= 10:
+                raise ValueError
+            datetime.fromisoformat(scheduled)
+        except ValueError:
+            raise Problem("validation", "scheduled_for must be an ISO timestamp", 422) from None
+    elif not queued:
+        if body.get("publish_now") is False:
+            raise Problem("validation", "Scheduled publication needs scheduled_for or queued: true", 422)
+        body["publish_now"] = True
+
+
 def _payload(payload: dict[str, Any], destination: str) -> dict[str, Any]:
+    # A misspelled time field must not read as a post with no time, which goes out at once.
+    if unknown := sorted(payload.keys() - POST_FIELDS.keys() - {"content", "platforms"}):
+        raise Problem("validation", f"Unknown social post fields: {', '.join(unknown)[:200]}", 422)
     platforms = _platforms(payload, destination)
     content = payload.get("content", "")
     if not isinstance(content, str):
         raise Problem("validation", "Social post content must be text", 422)
     body: dict[str, Any] = {"content": content, "platforms": platforms}
-    for name, kind in (
-        ("publish_now", bool),
-        ("scheduled_for", str),
-        ("timezone", str),
-        ("media_items", list),
-        ("platform_specific_data", dict),
-        ("title", str),
-    ):
+    for name, kind in POST_FIELDS.items():
         if name in payload:
             value = payload[name]
             if not isinstance(value, kind):
@@ -116,20 +145,7 @@ def _payload(payload: dict[str, Any], destination: str) -> dict[str, Any]:
     _check_media(media)
     if not (content.strip() or media or _thread(body.get("platform_specific_data"), platforms)):
         raise Problem("validation", "A social post needs content, media or threadItems for X", 422)
-    if "scheduled_for" in body:
-        if body.get("publish_now"):
-            raise Problem("validation", "Choose immediate or scheduled publication", 422)
-        try:
-            scheduled: str = body["scheduled_for"]
-            if len(scheduled) <= 10:
-                raise ValueError
-            datetime.fromisoformat(scheduled)
-        except ValueError:
-            raise Problem("validation", "scheduled_for must be an ISO timestamp", 422) from None
-    else:
-        if body.get("publish_now") is False:
-            raise Problem("validation", "Scheduled publication needs scheduled_for", 422)
-        body.setdefault("publish_now", True)
+    _publication(body)
     return body
 
 

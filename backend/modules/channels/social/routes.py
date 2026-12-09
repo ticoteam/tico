@@ -2,7 +2,7 @@
 """Use the same install Gateway connection for every social account and post."""
 
 import json
-from typing import Annotated, Any, cast
+from typing import Annotated, Any, Literal, cast
 from urllib.parse import quote, unquote, urlencode, urlsplit
 
 from fastapi import Path, Query, Request
@@ -41,6 +41,10 @@ PlatformQuery = Annotated[str, Query(min_length=1, max_length=50)]
 CursorQuery = Annotated[str, Query(max_length=2048)]
 PageLimit = Annotated[int, Query(ge=1, le=LIMIT)]
 ADMIN_ERRORS = {"403": error("An owner or admin must make this request in person")}
+MANAGER_ERRORS = {
+    "403": error("An owner or admin in person, or a bot that may post on its own, must make this request"),
+    "409": error("The bot cannot send"),
+}
 
 
 class Connect(Contract):
@@ -54,9 +58,14 @@ class Presign(Contract):
     size: int | None = Field(default=None, ge=1)
 
 
-class Reschedule(Contract):
-    scheduled_for: str = Field(min_length=11, max_length=64)
+class SocialPostUpdate(Contract):
+    content: str | None = Field(default=None, max_length=200_000)
+    scheduled_for: str | None = Field(default=None, min_length=11, max_length=64)
     timezone: str | None = Field(default=None, min_length=1, max_length=80)
+    media_items: list[dict[str, Any]] | None = None
+    platform_specific_data: dict[str, Any] | None = None
+    platforms: list[dict[str, Any]] | None = Field(default=None, min_length=1, max_length=20)
+    title: str | None = Field(default=None, max_length=500)
 
 
 class WeeklySlot(Contract):
@@ -76,6 +85,27 @@ def _admin(request: Request, deps: Injected) -> None:
     auth: Any = deps.auth
     if who.support or not_in_person(who) or not (who.role == "owner" or (who.role == "human" and auth.bot_admin(who))):
         raise Problem("forbidden", "Only an owner or admin can manage Social accounts, posts and schedules", 403)
+
+
+def _check_sender(c: Any, who: Any) -> None:
+    if stopped := outbound_actions.bot_stopped(c, who.task_actor or who.actor):
+        raise Problem("onboarding" if "onboarding" in stopped else "bot_inactive", stopped, 409)
+    if outbound_actions.company_policy(c).get("social:external") == "never":
+        raise Problem("forbidden", "The company never sends Social posts to external audiences", 403)
+
+
+def _manager(request: Request, deps: Injected) -> None:
+    """An owner or admin in person, or a bot whose own Social posts need no OK: changing a post or the schedule skips
+    the outbound gate, so a bot that has to ask first (or may not send) is refused here."""
+    who = request.state.identity
+    if who.role != "bot" or not_in_person(who):
+        return _admin(request, deps)
+    store: Any = deps.store
+    with store.read() as c:
+        _check_sender(c, who)
+        policy = outbound_actions.decide(c, actor=who.actor, channel="social", audience="external", destination="")
+    if policy["choice"] != "on_their_own":
+        raise Problem("forbidden", "Ask an owner or admin: bots here post to Social only with an OK", 403)
 
 
 def _record_event(deps: Injected, request: Request, action: str, target: str, detail: dict[str, Any]) -> None:
@@ -132,12 +162,8 @@ def _proxy(
     base = ""
     if not (deps.settings.demo or deps.settings.rehearsal):
         with store.read() as c:
-            if path == "media/presign":
-                who = request.state.identity
-                if stopped := outbound_actions.bot_stopped(c, who.task_actor or who.actor):
-                    raise Problem("onboarding" if "onboarding" in stopped else "bot_inactive", stopped, 409)
-                if outbound_actions.company_policy(c).get("social:external") == "never":
-                    raise Problem("forbidden", "The company never sends Social posts to external audiences", 403)
+            if path == "media/presign" or (method == "PUT" and path.startswith("posts/")):
+                _check_sender(c, request.state.identity)
             key, base, _ = connection.target(c, request.app.state.vault, deps.settings)
     if not key:
         if path == "status":
@@ -251,23 +277,40 @@ def post(request: Request, deps: Injected, post_id: ResourceId) -> dict[str, Any
 @router.delete(
     "/api/v2/social/posts/{post_id}",
     **api_v2(
-        TAG, "deleteSocialPost", "Delete a social post", SocialPostDeletion, responses=ADMIN_ERRORS, idempotency=KEYLESS
+        TAG,
+        "deleteSocialPost",
+        "Delete a social post",
+        SocialPostDeletion,
+        responses=MANAGER_ERRORS,
+        idempotency=KEYLESS,
     ),
 )
 def delete_post(request: Request, deps: Injected, post_id: ResourceId) -> dict[str, Any]:
-    _admin(request, deps)
-    return _proxy(request, deps, "DELETE", f"posts/{post_id}")
+    _manager(request, deps)
+    out = _proxy(request, deps, "DELETE", f"posts/{post_id}")
+    _record_event(deps, request, "social.post_delete", post_id, {"name": post_id})
+    return out
 
 
 @router.put(
     "/api/v2/social/posts/{post_id}",
     **api_v2(
-        TAG, "rescheduleSocialPost", "Reschedule a social post", SocialPost, responses=ADMIN_ERRORS, idempotency=KEYLESS
+        TAG,
+        "updateSocialPost",
+        "Edit or reschedule a social post",
+        SocialPost,
+        responses=MANAGER_ERRORS,
+        idempotency=KEYLESS,
     ),
 )
-def reschedule(request: Request, deps: Injected, post_id: ResourceId, body: Reschedule) -> dict[str, Any]:
-    _admin(request, deps)
-    return _proxy(request, deps, "PUT", f"posts/{post_id}", body=body.model_dump(exclude_none=True))
+def update_post(request: Request, deps: Injected, post_id: ResourceId, body: SocialPostUpdate) -> dict[str, Any]:
+    _manager(request, deps)
+    fields = body.model_dump(exclude_none=True)
+    if not fields:
+        raise Problem("validation", "Name at least one field of the post to change", 422)
+    out = _proxy(request, deps, "PUT", f"posts/{post_id}", body=fields)
+    _record_event(deps, request, "social.post_update", post_id, {"name": post_id, "fields": sorted(fields)})
+    return out
 
 
 @router.post("/api/social/media/presign")
@@ -311,8 +354,9 @@ def _inbox(
     platform: str | None,
     cursor: str | None,
     limit: int,
+    **more: str | None,
 ) -> dict[str, Any]:
-    filters = {"account_id": account_id, "platform": platform, "cursor": cursor, "limit": limit}
+    filters = {"account_id": account_id, "platform": platform, "cursor": cursor, "limit": limit, **more}
     return _proxy(request, deps, "GET", path + "?" + urlencode({k: v for k, v in filters.items() if v is not None}))
 
 
@@ -359,8 +403,10 @@ def reviews(
     platform: PlatformQuery | None = None,
     cursor: CursorQuery | None = None,
     limit: PageLimit = LIMIT,
+    has_reply: bool | None = None,
 ) -> dict[str, Any]:
-    return _inbox(request, deps, "reviews", account_id, platform, cursor, limit)
+    answered = None if has_reply is None else str(has_reply).lower()
+    return _inbox(request, deps, "reviews", account_id, platform, cursor, limit, has_reply=answered)
 
 
 @router.get(
@@ -374,8 +420,9 @@ def conversations(
     platform: PlatformQuery | None = None,
     cursor: CursorQuery | None = None,
     limit: PageLimit = LIMIT,
+    status: Literal["active", "archived"] | None = None,
 ) -> dict[str, Any]:
-    return _inbox(request, deps, "conversations", account_id, platform, cursor, limit)
+    return _inbox(request, deps, "conversations", account_id, platform, cursor, limit, status=status)
 
 
 @router.get(
@@ -422,12 +469,12 @@ def queue_slots(request: Request, deps: Injected) -> dict[str, Any]:
         "setSocialQueueSlots",
         "Set recurring social publishing slots",
         SocialQueueSlots,
-        responses=ADMIN_ERRORS,
+        responses=MANAGER_ERRORS,
         idempotency=KEYLESS,
     ),
 )
 def set_queue_slots(request: Request, deps: Injected, body: QueueSlotsUpdate) -> dict[str, Any]:
-    _admin(request, deps)
+    _manager(request, deps)
     payload = body.model_dump(exclude_unset=True)
     out = _proxy(request, deps, "PUT", "queue/slots", body=payload)
     _record_event(
