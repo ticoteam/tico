@@ -212,18 +212,10 @@ def test_seo_auth_proxy_services_registered():
     assert bing["check_path"] == ""
     assert bing["auth_scheme"] == "query:apikey"
 
-    peec = TS.SERVICES["peec"]
-    assert peec["base_url"] == "https://api.peec.ai"
-    assert peec["check_path"] == ""
-    assert peec["auth_scheme"] == "bearer"
-
     assert TS.match(name="gsc") == "google-search-console"
     assert TS.match(env="BING_WEBMASTER_API_KEY") == "bing-webmaster"
-    assert TS.match(name="peec ai") == "peec"
     assert TS.service_for_host("searchconsole.googleapis.com") == "google"
     assert TS.service_for_host("generativelanguage.googleapis.com") == "gemini"
     assert TS.service_for_host("ssl.bing.com") == "bing-webmaster"
-    assert TS.service_for_host("api.peec.ai") == "peec"
     assert bot_tools.SERVICE_NAMES["google-search-console"] == "Google Search Console"
     assert bot_tools.SERVICE_NAMES["bing-webmaster"] == "Bing Webmaster Tools"
-    assert bot_tools.SERVICE_NAMES["peec"] == "Peec AI"

@@ -172,8 +172,6 @@ SERVICES = {
         "BING_WEBMASTER_API_KEY",
         aliases=("bing webmaster", "bing"),
     ),
-    # Peec's streamable HTTP MCP endpoint answers GET with 405, so no cheap GET check path.
-    "peec": _s("Peec AI", "https://api.peec.ai", "", env="PEEC_API_KEY", aliases=("peec ai",)),
 }
 
 

@@ -71,7 +71,6 @@ SERVICE_NAMES = {
     "google-ads": "Google Ads",
     "google-search-console": "Google Search Console",
     "bing-webmaster": "Bing Webmaster Tools",
-    "peec": "Peec AI",
     "meta-ads": "Meta Ads",
     "posthog": "PostHog",
     "mongodb": "MongoDB",
