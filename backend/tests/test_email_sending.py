@@ -46,7 +46,7 @@ def test_policy_inheritance_uses_the_most_specific_setting_and_can_reset(inbox):
         assert S.effective(c)["max_outside_recipients"] == 10
         who = inbox.app.state.auth.identity_for_actor(c, "human:ana")
         S.update_policy(
-            c, who, "company", S.PolicyUpdate(mode="never", daily_cap=2, blocked_recipients=["vendor.example"])
+            c, who, "company", S.PolicyUpdate(mode="ask_first", daily_cap=2, blocked_recipients=["vendor.example"])
         )
         S.update_policy(c, who, "inbox:" + BOX, S.PolicyUpdate(mode="ask_first", daily_cap=8, blocked_recipients=[]))
         S.update_policy(c, who, "bot:ops", S.PolicyUpdate(mode="on_their_own", daily_cap=20, ask_new_address=False))
@@ -55,11 +55,40 @@ def test_policy_inheritance_uses_the_most_specific_setting_and_can_reset(inbox):
         assert found["sources"]["daily_cap"] == "bot"
         assert found["blocked_recipients"] == [] and found["sources"]["blocked_recipients"] == "inbox"
         assert S.effective(c)["blocked_recipients"] == ["vendor.example"]
-        assert S.effective(c)["mode"] == "never"
+        assert S.effective(c)["mode"] == "ask_first"
         S.update_policy(c, who, "bot:ops", S.PolicyUpdate(inherit=True))
         found = S.effective(c, BOX, "ops")
         assert (found["mode"], found["daily_cap"], found["ask_new_address"]) == ("ask_first", 8, True)
         assert found["sources"]["mode"] == "inbox"
+
+
+def test_only_company_admins_manage_scoped_sending_policy(inbox):
+    box = "cara@acme.example"
+    with inbox.app.state.store.transaction() as c:
+        mailbox_access.ensure_mailbox(c, box, person_id="cara", created_by="human:cara")
+        c.execute("UPDATE bot_config SET bot_owners=? WHERE bot='ops'", (json.dumps(["cara"]),))
+    policy(inbox, blocked_recipients=["vendor.example"])
+    bot = "/api/v2/bots/ops/email-sending-policy"
+    mailbox = f"/api/v2/email/inboxes/{box}/sending-policy"
+    for path in (bot, mailbox):
+        assert inbox.put(path, json={"blocked_recipients": []}, headers=headers("cara-test")).status_code == 403
+    response = inbox.put(bot, json={"blocked_recipients": []}, headers=headers())
+    assert response.status_code == 200 and response.json()["effective"]["blocked_recipients"] == []
+
+
+def test_aggregate_caps_use_the_scope_they_count(inbox):
+    with inbox.app.state.store.transaction() as c:
+        who = inbox.app.state.auth.identity_for_actor(c, "human:ana")
+        S.update_policy(c, who, "company", S.PolicyUpdate(company_daily_cap=100, mailbox_daily_cap=20))
+        S.update_policy(c, who, "inbox:" + BOX, S.PolicyUpdate(mailbox_daily_cap=10))
+        c.execute(
+            "INSERT INTO email_sending_policies VALUES(?,?,?,?)",
+            ("bot:ops", S.dump({"company_daily_cap": 500, "mailbox_daily_cap": 200}), H.now(), who.actor),
+        )
+        found = S.effective(c, BOX, "ops")
+        assert (found["company_daily_cap"], found["mailbox_daily_cap"]) == (100, 10)
+    path = "/api/v2/bots/ops/email-sending-policy"
+    assert inbox.put(path, json={"company_daily_cap": 500}, headers=headers()).status_code == 422
 
 
 @pytest.mark.parametrize(

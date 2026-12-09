@@ -110,8 +110,8 @@ draft with the reason attached; it never silently drops the work.
 `backend/modules/channels/mail/email_sending.py` resolves company, inbox and bot sending policy for every email send path: **On their own**,
 **Ask first** or **Never**, set in Tico (Settings > Bots > <bot> > Email sending, or the company or inbox sending
 policy). Ask first and Replies only are the defaults. Each setting uses the most specific value saved for
-the bot, inbox or company, in that order. Never blocks all sends where it is the effective mode, including
-ones already OK'd. The queue rechecks access and policy immediately before dispatch.
+the bot, inbox or company, in that order. Never at any applicable level blocks sends, including ones already OK'd.
+Company and inbox daily caps apply to all sends in their respective scopes. The queue rechecks access and policy immediately before dispatch.
 See [Turning sending on](mail.md#turning-sending-on) for the controls and API. A send also needs Read and write on the mailbox.
 
 A held send is an OK on a task, "Send this email?", bound to the content, recipients and attachment hashes; the server

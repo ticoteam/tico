@@ -828,7 +828,7 @@ export const mail = defineAction({
   // Mail that leaves the company with no one's OK cannot be called back: Tico may only turn it off (asks first).
   can: (ctx, { on }) => !(on && ctx.via === 'tico'),
   run: (_ctx, { agent: bot, on }) => setBotMail(bot, on),
-  did: ({ on }) => (on ? 'Sends on its own' : 'Asks first'),
+  did: ({ on }) => (on ? 'Saved' : 'Sending without asking is off'),
   target: ({ agent: bot }) => agent(bot),
 });
 

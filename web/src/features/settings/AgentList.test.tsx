@@ -1283,6 +1283,14 @@ describe('Settings › Agents › an opened agent', () => {
     expect(sent.at(-1)).toMatchObject({ url: '/api/v2/bots/a1/mail-settings', body: { outbound_send: false } });
   });
 
+  it('mail: a non-admin manager cannot turn on sending without asking', async () => {
+    queryClient.setQueryData(['me'], { id: 'human:p1', role: 'human' });
+    open();
+    const toggle = await screen.findByRole('switch', { name: 'Send mail without asking' });
+    fireEvent.click(toggle);
+    expect(sent).toEqual([]);
+  });
+
   it('stopped runs: Review opens them, Try again reconciles with the note; Tico cannot @s1110', async () => {
     open({ stopped: [{ id: 'j1', run_id: 'r9', stopped: 'changed', reason: 'The computer restarted', task: { title: 'Send the weekly note' } }] });
     const line = (await screen.findByText('Stopped runs')).closest('.fact') as HTMLElement;

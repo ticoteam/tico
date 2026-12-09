@@ -386,6 +386,9 @@ function AgentOpen({ slug, name, listed }: { slug: string; name: string; listed?
   const people = usePeople();
   const [editing, setEditing] = useState<Editing>(null);
   const manage = row?.can_manage !== false;
+  const me = useQuery(meQuery);
+  const companyAccess = useQuery({ ...accessQuery, retry: false });
+  const admin = me.data?.role === 'owner' || companyAccess.data?.you === 'owner' || companyAccess.data?.you === 'admin';
   const owners = [
     ...new Set([listed?.owner_id, ...(listed?.bot_owners ?? []).map((o) => o.id)].filter((id): id is string => !!id).map(bare)),
   ];
@@ -414,7 +417,7 @@ function AgentOpen({ slug, name, listed }: { slug: string; name: string; listed?
           <SwitchLine
             label="Send mail without asking"
             checked={mail.data.outbound_send}
-            disabled={!manage || mail.data.company_send === false}
+            disabled={!manage || mail.data.company_send === false || (!mail.data.outbound_send && !admin)}
             onChange={(on) => void act('settings.agentMail', { agent: bot, on })}
           />
         )}

@@ -698,8 +698,10 @@ Cancel, and the send audit.
 
 New senders start at **Ask first**, **Replies only**. For each setting, an explicit bot value overrides the inbox
 value, which overrides the company value. Clearing an override restores inheritance. The effective rule shows
-which level set each value. **Never** blocks sends, including ones already OK'd, wherever it is the effective mode.
-Only a person acting as themselves can change sending policy for a company, inbox or bot they manage.
+which level set each value. **Never** blocks sends, including ones already OK'd, if any applicable level sets it.
+The company daily cap applies to all company sends. The inbox daily cap comes from the inbox or company, and
+applies to all sends from that inbox. Company admins acting as themselves can edit sending policy for scopes
+they manage. Bot managers can still turn off sending without approval.
 
 The default always-ask rules cover a new correspondent, attachments, more than ten recipients, any outside Cc,
 and legal or money matters. Inline and unnamed non-body MIME parts count as files. The classifier reads plain text and

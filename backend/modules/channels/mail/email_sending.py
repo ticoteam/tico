@@ -60,6 +60,7 @@ DEFAULTS = {
 }
 MODES = ("on_their_own", "ask_first", "never")
 LISTS = ("blocked_recipients", "owner_handles")
+CAP_SCOPES = {"company_daily_cap": ("company",), "mailbox_daily_cap": ("company", "inbox")}
 ACTIVE = ("waiting_approval", "pending", "dispatching")
 LIST_BYTES = 128 * 1024
 LOG = logging.getLogger("tico.email_sending")
@@ -167,7 +168,7 @@ def saved(c, scope):
 
 
 def effective(c, mailbox="", bot="", read=None):
-    """Resolve each setting from the most specific layer that defines it."""
+    """Resolve scoped overrides, keeping Never and the caps for shared send counts at their own scope."""
     read = read or (lambda scope: saved(c, scope))
     layers = [("company", read("company"))]
     if mailbox:
@@ -177,6 +178,10 @@ def effective(c, mailbox="", bot="", read=None):
     out, sources = dict(DEFAULTS), dict.fromkeys(DEFAULTS, "company")
     for label, settings in layers:
         for key in DEFAULTS.keys() & settings.keys():
+            if key == "mode" and out["mode"] == "never":
+                continue
+            if key in CAP_SCOPES and label not in CAP_SCOPES[key]:
+                continue
             out[key], sources[key] = settings[key], label
     out["sources"] = sources
     out["company_restrictions_set"] = bool(layers[0][1])
@@ -225,6 +230,9 @@ def listed(values, address):
 def update_policy(c, who, scope, body):
     values = body.model_dump(exclude_none=True)
     inherit = values.pop("inherit")
+    for key in values.keys() & CAP_SCOPES.keys():
+        if scope.partition(":")[0] not in CAP_SCOPES[key]:
+            raise Problem("policy", "Set " + key + " at its company or inbox scope", 422)
     for key, allowed in (
         ("mode", MODES),
         ("what", ("replies_only", "replies_and_new")),
@@ -1869,7 +1877,7 @@ def _company(auth, who, *, write=False):
 
         require_person(who)
     if not auth.bot_admin(who):
-        raise Problem("forbidden", "Only an admin manages company sending policy", 403)
+        raise Problem("forbidden", "Only a company admin manages email sending policy", 403)
 
 
 def _bot_ref(auth, c, who, bot, *, write=False):
@@ -1959,7 +1967,7 @@ def read_inbox(request: Request, mailbox: str, deps: Injected):
     **api_v2(
         "Email sending",
         "setInboxSendingPolicy",
-        "Set inbox policy (its person or a shared inbox admin)",
+        "Set inbox policy (a company admin who manages the inbox)",
         "EmailSendingPolicy",
     ),
 )
@@ -1967,6 +1975,7 @@ def write_inbox(request: Request, mailbox: str, body: PolicyUpdate, deps: Inject
     mutate = deps.mutate
 
     def work(c):
+        _company(deps.auth, request.state.identity, write=True)
         address = _inbox(c, mailbox, request.state.identity, manage=True)
         update_policy(c, request.state.identity, "inbox:" + address, body)
         return policy_view(c, address)
@@ -1998,7 +2007,7 @@ def read_bot(request: Request, bot: str, deps: Injected, mailbox: str = ""):
     **api_v2(
         "Email sending",
         "setBotEmailSendingPolicy",
-        "Set bot override (a person who manages it)",
+        "Set bot override (a company admin who manages the bot)",
         "EmailSendingPolicy",
     ),
 )
@@ -2007,6 +2016,7 @@ def write_bot(request: Request, bot: str, body: PolicyUpdate, deps: Injected):
     mutate = deps.mutate
 
     def work(c):
+        _company(auth, request.state.identity, write=True)
         ref = _bot_ref(auth, c, request.state.identity, bot, write=True)
         update_policy(c, request.state.identity, "bot:" + ref, body)
         return policy_view(c, bot=ref)
