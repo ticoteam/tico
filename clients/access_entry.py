@@ -101,7 +101,17 @@ RESERVED_ENV = {
     "CODEX_HOME",
     "CLAUDE_CONFIG_DIR",
 } | RUNNER_HUB_ENV
-RESERVED_PREFIXES = ("TICO_", "DYLD_", "LD_")
+RESERVED_PREFIXES = (
+    "TICO_RUNNER_",
+    "TICO_TOOL_",
+    "TICO_TURN_",
+    "TICO_CREDENTIAL_",
+    "TICO_ROOT",
+    "TICO_HUB_",
+    "TICO_TOKEN",
+    "DYLD_",
+    "LD_",
+)
 
 # Key shapes seen in the wild, and a URL with a password in it.
 SECRET_SHAPES = re.compile(

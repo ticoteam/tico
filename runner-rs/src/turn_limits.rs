@@ -4,7 +4,7 @@
 //! The runner is a systemd user service there (runner_support/systemd_units.py), and the user's manager has the
 //! memory and cpu controllers delegated (Ubuntu 24.04, systemd 255, cgroup v2). Each harness starts as
 //! `tico-runner --turn-scope ... -- <harness>`: that process asks the user's manager for a transient scope holding
-//! itself (`StartTransientUnit`, through busctl) with MemoryMax, MemorySwapMax=0 and CPUQuota, raises its own
+//! itself (`StartTransientUnit`, through busctl) with MemoryMax and CPUQuota, raises its own
 //! oom_score_adj so the kernel picks a turn before the runner, and then execs the harness, which keeps its pid, its
 //! process group and its pipes. The scope is bound to the runner's unit, so a runner restart still ends its turns, as
 //! it did while they shared its cgroup. No MemoryHigh: between High and Max the kernel throttles instead of killing,
@@ -140,7 +140,6 @@ fn start_args(
             "t".into(),
             limits.memory_max.to_string(),
         ],
-        vec!["MemorySwapMax".into(), "t".into(), "0".into()],
         vec!["OOMPolicy".into(), "s".into(), "stop".into()],
         vec![
             "BindsTo".into(),
@@ -643,12 +642,11 @@ mod tests {
         let line = args.join(" ");
         assert!(line.starts_with(
             "--address=unix:path=/run/user/1000/bus --timeout=5 call org.freedesktop.systemd1 /org/freedesktop/systemd1 \
-             org.freedesktop.systemd1.Manager StartTransientUnit ssa(sv)a(sa(sv)) tico-turn-a-9.scope fail 7 "
+             org.freedesktop.systemd1.Manager StartTransientUnit ssa(sv)a(sa(sv)) tico-turn-a-9.scope fail 6 "
         ), "{line}");
         for prop in [
             "PIDs au 1 9",
             "MemoryMax t 10737418240",
-            "MemorySwapMax t 0",
             "OOMPolicy s stop",
             "BindsTo as 1 tico-bot.service",
             "CPUQuotaPerSecUSec t 6000000",
@@ -656,6 +654,7 @@ mod tests {
             assert!(line.contains(prop), "{prop} in {line}");
         }
         assert!(line.ends_with(" 0"));
+        assert!(!args.iter().any(|arg| arg == "MemorySwapMax"));
         // No quota: one property fewer, and the count says so.
         let none = start_args(
             "a",
@@ -668,7 +667,7 @@ mod tests {
             "r.service",
         );
         assert!(
-            none.join(" ").contains("u.scope fail 6 PIDs")
+            none.join(" ").contains("u.scope fail 5 PIDs")
                 && !none.contains(&"CPUQuotaPerSecUSec".into())
         );
     }

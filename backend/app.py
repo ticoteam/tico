@@ -1232,7 +1232,9 @@ def _rule_checks(app, assistant_mod, auth, routed_message, settings, store):
 
         return place
 
-    def rule_check(who, operation, output, audience, obj="", context=None, place=None, *, track_route=False):
+    def rule_check(
+        who, operation, output, audience, obj="", context=None, place=None, *, track_route=False, task_gate=False
+    ):
         """The check for one write by a person or a bot, or None (nothing to judge). An audience the caller may not name
         is `org_rule_check.refused`: never unchecked, the write fails with that error (`apply`). `place`: the write's
         place, or a function of (c, author, recipients) that reads it. `track_route` keeps the audience even when
@@ -1253,7 +1255,16 @@ def _rule_checks(app, assistant_mod, auth, routed_message, settings, store):
             where = place(c, author or who.actor, recipients) if track_route and callable(place) else place
         verdict = (
             org_rule_check.preflight(
-                store, app.state.judge, who, operation, output, recipients, context, obj, place=place
+                store,
+                app.state.judge,
+                who,
+                operation,
+                output,
+                recipients,
+                context,
+                obj,
+                place=place,
+                task_gate=task_gate,
             )
             if in_force and output and author
             else None

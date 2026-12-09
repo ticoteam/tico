@@ -89,7 +89,7 @@ GATE_READ_ONLY = {}
 MAX_LISTING = 4 * 1024 * 1024
 MAX_NAMES = 5000
 TTL = 12 * 3600  # a watcher's or an agent's token; a run's lasts exactly as long as its attempt
-TIMEOUT = httpx.Timeout(120.0, connect=10.0, pool=10.0)
+TIMEOUT = httpx.Timeout(300.0, connect=10.0, pool=10.0)
 RESOLVE_BUDGET = 10.0
 # Never forwarded either way: hop-by-hop headers, the caller's own sign-in, and what a proxy in front of Tico added.
 HOP = frozenset(

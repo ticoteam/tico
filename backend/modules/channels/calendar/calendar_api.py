@@ -69,7 +69,7 @@ cal_store: Any = _store
 Row = dict[str, Any]
 log = logging.getLogger(__name__)
 
-WINDOW_MAX = timedelta(days=62)
+WINDOW_MAX = timedelta(days=365)
 DEFAULT_WINDOW = timedelta(days=7)
 RUN_DETAIL_MAX = timedelta(days=7)  # longer windows answer runs as counts per bot per day
 WHO_MAX = 20
@@ -2072,7 +2072,7 @@ router = api_routing.router()
     **api_v2(
         "Calendar",
         "listCalendarEvents",
-        "Occurrences on the calendars in `who` (default you) from `from` to `to`, at most 62 days; `kinds` narrows to event, run, due, away. Over 7 days runs come as `month_counts`. A calendar that could not be read is in `errors`, never shown as free",
+        "Occurrences on the calendars in `who` (default you) from `from` to `to`, at most 365 days; `kinds` narrows to event, run, due, away. Over 7 days runs come as `month_counts`. A calendar that could not be read is in `errors`, never shown as free",
         "CalendarEvents",
     ),
 )
@@ -2085,7 +2085,7 @@ def list_calendar_events(
     kinds: str | None = None,
     group: str | None = None,
 ) -> Row:
-    """Occurrences on the calendars in `who` (default the caller) in [from, to), at most 62 days. The query is
+    """Occurrences on the calendars in `who` (default the caller) in [from, to), at most 365 days. The query is
     declared so the contract names it; each part is still read as the text it is."""
     store: Any = deps.store
     auth: Any = deps.auth

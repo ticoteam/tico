@@ -42,7 +42,7 @@ MIN_LENGTH = timedelta(minutes=15)  # the shortest planned length of a scheduled
 MEDIAN_OF = 10  # the finished runs whose median sets a scheduled run's length
 HOURLY = timedelta(hours=1)
 GAP_LOOK = 100  # firings read ahead to tell whether a schedule fires more often than hourly
-FIRING_BUDGET = 40_000  # firings read per schedule per call: a cron firing every minute over 62 days is cut here
+FIRING_BUDGET = 40_000  # firings read per schedule per call: dense schedules can hit this before the end of the window
 SHORT_TITLE = 80
 # The attempts that have a run record.
 RUN_FILTER = "(a.job_id IS NULL OR a.trigger IS NOT NULL)"
