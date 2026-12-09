@@ -196,6 +196,7 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     # The person's own Inbox Rules: with "Assistant acts without asking" off, their Assistant puts a change on their
     # own Confirm card, which only their tap runs, as them (backend/inbox.py saves the caller's rules only).
     _p("PUT", r"inbox/rules", proposable=("assistant",)),
+    _p("PUT", r"inbox/sources", proposable=("assistant",)),
     _p("GET", r"credentials", tools_owner=True),
     _p("POST", r"credentials", stores_secret=True),
     _p(

@@ -227,11 +227,22 @@ class Mail:
     def mailbox_listing(self, c: Any, who: Any) -> dict[str, Any]:
         return _mailboxes.listing(c, who)
 
-    def inbox_mail(self, c: Any, who: Any, *, demo: bool = False, refresh: bool = False) -> dict[str, Any]:
-        return dict(_inbox_mail.lane(c, who, demo=demo, refresh=refresh))
+    def inbox_mail(
+        self,
+        c: Any,
+        who: Any,
+        *,
+        demo: bool = False,
+        refresh: bool = False,
+        modes: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        return dict(_inbox_mail.lane(c, who, demo=demo, refresh=refresh, modes=modes))
 
-    def inbox_mail_owns(self, c: Any, who: Any, mailbox_id: str) -> bool:
-        return bool(_inbox_mail.owns(c, who, mailbox_id))
+    def inbox_mail_owns(self, c: Any, who: Any, mailbox_id: str, modes: dict[str, str] | None = None) -> bool:
+        return bool(_inbox_mail.owns(c, who, mailbox_id, modes=modes))
+
+    def inbox_mail_allowed_ids(self, c: Any, who: Any, modes: dict[str, str] | None = None) -> set[str]:
+        return set(_inbox_mail.allowed_ids(c, who, modes=modes))
 
     def inbox_mail_heard(self, mailbox: str) -> None:
         _inbox_mail.invalidate(mailbox)
@@ -542,10 +553,40 @@ class Calls:
             _call_ring.HOOKS.append(hook)
 
 
+class _EmailInboxSource:
+    provider = "email"
+    label = "Email"
+    default_mode = "all"
+    modes = _inbox_mail.EMAIL_SOURCE_MODES
+    max_enabled: int | None = _inbox_mail.MAX_ENABLED_MAILBOXES
+
+    def list_sources(self, c: Any, auth: Any, who: Any, saved_modes: dict[str, str]) -> list[dict[str, Any]]:
+        return list(_inbox_mail.sources(c, who, saved_modes=saved_modes))
+
+    def thread_roots(self, c: Any, root_ids: list[str]) -> dict[str, str]:
+        return {}
+
+
+class _SlackInboxSource:
+    provider = "slack"
+    label = "Slack"
+    default_mode = _slack_channels.SLACK_DEFAULT_MODE
+    modes = _slack_channels.SLACK_SOURCE_MODES
+    max_enabled: int | None = None
+
+    def list_sources(self, c: Any, auth: Any, who: Any, saved_modes: dict[str, str]) -> list[dict[str, Any]]:
+        return list(_slack_channels.inbox_source_list(c, auth, who, saved_modes))
+
+    def thread_roots(self, c: Any, root_ids: list[str]) -> dict[str, str]:
+        return dict(_slack_channels.inbox_thread_roots(c, root_ids))
+
+
 SLACK = Slack()
 CALENDAR = Calendar()
 MAIL = Mail()
 CALLS = Calls()
+EMAIL_INBOX_SOURCE = _EmailInboxSource()
+SLACK_INBOX_SOURCE = _SlackInboxSource()
 
 
 def register() -> None:
@@ -553,3 +594,5 @@ def register() -> None:
     channel_hooks.register_calendar(CALENDAR)
     channel_hooks.register_mail(MAIL)
     channel_hooks.register_calls(CALLS)
+    channel_hooks.register_inbox_source(EMAIL_INBOX_SOURCE)
+    channel_hooks.register_inbox_source(SLACK_INBOX_SOURCE)

@@ -133,3 +133,28 @@ class InboxRules(TypedDict):
 
 class InboxRulesSaved(InboxRules):
     changed: bool  # false when the text was already saved: `previous_rules` is still the last real change's
+
+
+InboxSourceMode = Literal["all", "mentions", "off"]
+InboxSourceStatus = Literal["ok", "reconnect", "unwatched"]
+
+
+@answer
+class InboxSource(TypedDict):
+    id: str
+    """Stable source id (`<provider>:<native_id>`, e.g. `email:<mailbox_id>` or `slack:<thread_id>`)"""
+    provider: str
+    """Connector slug (`email`, `slack`, or any future channel provider)"""
+    provider_label: str
+    """Human-readable group heading for the UI"""
+    name: str
+    detail: str
+    mode: InboxSourceMode
+    modes: list[InboxSourceMode]
+    """Modes this source accepts (for example `["all", "off"]` or `["mentions", "all", "off"]`)"""
+    status: InboxSourceStatus
+
+
+@answer
+class InboxSources(TypedDict):
+    sources: list[InboxSource]

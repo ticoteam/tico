@@ -306,11 +306,9 @@ def test_a_mention_of_a_dotted_id_names_only_that_person_and_a_trailing_full_sto
         assert threads.names(c, "human:ana", "cc @ana.lee") is False
 
 
-def test_finished_dream_threads_without_open_mentions_are_left_out_of_inbox(api):
-    """Completed bot self-maintenance Dreams do not clutter Inbox Threads, while open Dreams or Dreams with an open
-    @mention still appear."""
-    from backend import dream
-
+def test_finished_task_threads_are_always_excluded_from_inbox(api):
+    """Completed, closed, or cancelled task threads never appear in Inbox (even with an open @mention), while open task
+    threads stay visible."""
     setup_attempt(api, "finance")
     now = H.now()
 
@@ -322,35 +320,128 @@ def test_finished_dream_threads_without_open_mentions_are_left_out_of_inbox(api)
         )
 
     with api.app.state.store.transaction() as c:
-        done_dream = H.task_create(
-            c, "human:ana", "Tidy Finance's instructions and memory", "Details.", "bot:finance", lint=False
-        )
-        H.event(c, "human:ana", dream.MARK, done_dream["id"], {})
-        done_root = done_dream["conversation_id"]
+        done_task = H.task_create(c, "human:ana", "Finished feature", "Details.", "bot:finance", lint=False)
+        done_root = done_task["conversation_id"]
         follow(c, done_root)
-        H.task_done(c, "bot:finance", done_dream["id"], "Tidied.", seen_version=done_dream["version"])
+        H.task_done(c, "bot:finance", done_task["id"], "Shipped.", seen_version=done_task["version"])
 
-        open_dream = H.task_create(
-            c, "human:ana", "Tidy Finance's instructions and memory", "Details.", "bot:finance", lint=False
-        )
-        H.event(c, "human:ana", dream.MARK, open_dream["id"], {})
-        open_root = open_dream["conversation_id"]
+        open_task = H.task_create(c, "human:ana", "Open feature", "Details.", "bot:finance", lint=False)
+        open_root = open_task["conversation_id"]
         follow(c, open_root)
 
-        mentioned_dream = H.task_create(c, "human:ana", "Dream", "Details.", "bot:finance", lint=False)
-        H.event(c, H.TICO_ACTOR, dream.AUTO_MARK, mentioned_dream["id"], {})
-        mention_root = mentioned_dream["conversation_id"]
+        mentioned_done = H.task_create(c, "human:ana", "Mentioned then done", "Details.", "bot:finance", lint=False)
+        mention_root = mentioned_done["conversation_id"]
         follow(c, mention_root)
-        H.task_done(c, "bot:finance", mentioned_dream["id"], "Tidied.", seen_version=mentioned_dream["version"])
+        H.task_done(c, "bot:finance", mentioned_done["id"], "Done.", seen_version=mentioned_done["version"])
 
-        threads.post(c, "human:ben", done_root, "Finished tidying memory.")
-        threads.post(c, "human:ben", open_root, "Checking memory.")
-        threads.post(c, "bot:finance", mention_root, "@ana quick question on memory.")
+        closed_task = H.task_create(c, "human:ana", "Closed feature", "Details.", "bot:finance", lint=False)
+        closed_root = closed_task["conversation_id"]
+        follow(c, closed_root)
+        H.task_close(c, "human:ana", closed_task["id"], "No longer needed.", seen_version=closed_task["version"])
+
+        threads.post(c, "human:ben", done_root, "Finished shipping.")
+        threads.post(c, "human:ben", open_root, "Still working on it.")
+        threads.post(c, "bot:finance", mention_root, "@ana quick question after done.")
+        threads.post(c, "bot:finance", closed_root, "@ana quick question after close.")
 
     listed, _ = lane(api)
-    assert done_root not in listed, "finished Dream without @mention is excluded"
-    assert open_root in listed, "open Dream stays visible"
-    assert mention_root in listed, "Dream with open @mention stays visible"
+    assert done_root not in listed, "done task thread is excluded"
+    assert mention_root not in listed, "done task thread with @mention is excluded"
+    assert closed_root not in listed, "closed task thread with @mention is excluded"
+    assert open_root in listed, "open task stays visible"
+
+
+def test_slack_channels_respect_mentions_all_and_off_while_native_threads_always_appear(api):
+    """Active linked Slack channels default to mentions-only, support all/off overrides, and never hide native Tico or
+    DM threads."""
+    now = H.now()
+    with api.app.state.store.transaction() as c:
+        ch_quiet = threads.create(c, "human:ana", audience="company", title="#general")["id"]
+        ch_mentioned = threads.create(c, "human:ana", audience="company", title="#alerts")["id"]
+        native_dm = threads.create(c, "human:ana", audience="members", members=["human:ana", "human:ben"], title="DM")[
+            "id"
+        ]
+        for idx, (tid, cid, name) in enumerate(
+            ((ch_quiet, "C000111111", "general"), (ch_mentioned, "C000222222", "alerts")), 1
+        ):
+            c.execute(
+                "INSERT INTO slack_thread_links(id,thread_id,channel_ref,channel_id,channel_name,state,linked_by,"
+                "created_at,updated_at) VALUES (?,?,?,?,?,'active','human:ana',?,?)",
+                (f"lnk-{idx}", tid, f"#{name}", cid, name, now, now),
+            )
+            c.execute(
+                "INSERT OR REPLACE INTO thread_followers(id,thread_id,actor,following,notify,reason,created_at,updated_at) "
+                "VALUES (?,?,?,1,'live','manual',?,?)",
+                (f"fl-{idx}", tid, "human:ana", now, now),
+            )
+        threads.post(c, "human:ben", ch_quiet, "See you guys tomorrow!")
+        threads.post(c, "human:ben", ch_mentioned, "@ana please check production alert")
+        threads.post(c, "human:ben", native_dm, "Quick DM question")
+
+    # Default (mentions): quiet channel hidden, mentioned channel + DM shown.
+    listed, _ = lane(api)
+    assert ch_quiet not in listed
+    assert ch_mentioned in listed
+    assert native_dm in listed
+
+    # Suspended link is still treated as Slack-backed (does not leak unfiltered).
+    with api.app.state.store.transaction() as c:
+        ch_susp = threads.create(c, "human:ana", audience="company", title="#paused")["id"]
+        c.execute(
+            "INSERT INTO slack_thread_links(id,thread_id,channel_ref,channel_id,channel_name,state,linked_by,"
+            "created_at,updated_at) VALUES ('lnk-susp',?,'#paused','C000333333','paused','suspended','human:ana',?,?)",
+            (ch_susp, now, now),
+        )
+        c.execute(
+            "INSERT OR REPLACE INTO thread_followers(id,thread_id,actor,following,notify,reason,created_at,updated_at) "
+            "VALUES ('fl-susp',?,?,1,'live','manual',?,?)",
+            (ch_susp, "human:ana", now, now),
+        )
+        threads.post(c, "human:ben", ch_susp, "Unmentioned chatter while suspended")
+    assert ch_susp not in lane(api)[0]
+
+    # Explicit 'all' includes quiet channel; explicit 'off' hides even mentioned channel; pinned & snoozed survive.
+    put(
+        api,
+        "inbox/sources",
+        {"modes": {f"slack:{ch_quiet}": "all", f"slack:{ch_mentioned}": "off"}},
+        token="ana-test",
+    )
+    by_id, _ = lane(api)
+    assert ch_quiet in by_id
+    assert ch_mentioned not in by_id
+    assert native_dm in by_id
+
+    # Pinning a root in an 'off' channel keeps it visible; snoozing a root keeps it reachable in Snoozed.
+    put(api, "inbox/marks", {"item_ref": f"thread:{ch_mentioned}", "pinned": True}, token="ana-test")
+    assert ch_mentioned in lane(api)[0]
+    put(api, "inbox/marks", {"item_ref": f"thread:{ch_mentioned}", "pinned": False}, token="ana-test")
+    until = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+    put(
+        api,
+        "inbox/marks",
+        {
+            "item_ref": f"thread:{ch_quiet}",
+            "state": "snoozed",
+            "until": until,
+            "expected_version": by_id[ch_quiet]["item_version"],
+        },
+        token="ana-test",
+    )
+    put(api, "inbox/sources", {"modes": {f"slack:{ch_quiet}": "off"}}, token="ana-test")
+    snoozed = get(api, "inbox?section=snoozed", token="ana-test")["items"]
+    assert f"thread:{ch_quiet}" in [i["item_ref"] for i in snoozed]
+
+
+def test_watcher_note_is_skipped_when_picking_preview_line(api):
+    """Automated 'Watcher note.' messages do not overwrite the real human/bot preview line."""
+    with api.app.state.store.transaction() as c:
+        tid = threads.create(c, "human:ana", audience="members", members=["human:ana", "human:ben"], title="QA")["id"]
+        threads.post(c, "human:ben", tid, "The QA fix is ready for your review.")
+        threads.post(c, "human:ben", tid, "Watcher note. Review Manager watcher detected state ready.")
+
+    listed, _ = lane(api)
+    assert listed[tid]["line"] == "The QA fix is ready for your review."
 
 
 def test_legacy_rule_warning_prefix_is_stripped_from_preview_and_stale_bot_chatter_drops_direct(api):

@@ -206,52 +206,195 @@ def _copy(thread):
     return dict(thread, msg_ids=list(thread["msg_ids"]), labels=list(thread.get("labels") or []))
 
 
-def lane(c, who, *, demo=False, refresh=False):
-    """{status, mailbox, threads}: the person's own mailbox's unread INBOX threads, from the kept read when it is under
-    TTL old. `refresh` reads Gmail again."""
-    if demo:
-        return _demo(c, who)
-    box = own_mailbox(c, who)
-    if box is None or not gmail_watch.watched(c, box["address"]):
-        return {"status": "unconfigured", "mailbox": None, "threads": []}
-    address = _key(box["address"])
+MAX_ENABLED_MAILBOXES = 5  # cap enabled email sources per person to bound Gmail reads
+EMAIL_SOURCE_MODES = ("all", "off")
+
+
+def source_id(mailbox_id):
+    return f"email:{mailbox_id}"
+
+
+def _readable_boxes(c, who):
+    """[(mid, addr, real_kind, is_own)] for active mailboxes `who` may read via `mailbox_access.mailboxes_for`
+    (preserving each mailbox's true `kind`, so delegated personal boxes stay `personal` for Guard S1 taint)."""
+    if who.role not in ("owner", "human"):
+        return []
+    from backend.modules.channels.mail import mailbox_access
+
+    me = H.actor_id(who.actor)
+    out = []
+    seen = set()
+    for box in mailbox_access.mailboxes_for(c, who, min_level="read"):
+        mid = str(box.get("id") or "")
+        addr = _key(box.get("address"))
+        if not mid or not addr or mid in seen:
+            continue
+        seen.add(mid)
+        real_kind = "shared" if box.get("kind") == "shared" else "personal"
+        is_own = real_kind == "personal" and str(box.get("person_id") or "") == me
+        out.append((mid, addr, real_kind, is_own))
+    return out
+
+
+def sources(c, who, saved_modes=None):
+    """Readable active mailboxes for `who` shaped as generic `InboxSource` rows (own personal 'all' by default; shared
+    and delegated mailboxes 'off' until opted in)."""
+    from backend.modules.channels.mail import mailboxes
+
+    boxes = _readable_boxes(c, who)
+    if not boxes:
+        return []
+    failing = mailboxes._failing(c)
+    modes = saved_modes or {}
+    out = []
+    for mid, addr, real_kind, is_own in boxes:
+        sid = source_id(mid)
+        default = "all" if is_own else "off"
+        mode = modes.get(sid, default)
+        if mode not in EMAIL_SOURCE_MODES:
+            mode = default
+        watched = bool(gmail_watch.watched(c, addr))
+        reason = (failing.get(addr) or {}).get("reason") or ""
+        status = "reconnect" if reason == "signin" else ("ok" if watched else "unwatched")
+        detail = "" if is_own else ("Shared inbox" if real_kind == "shared" else "Delegated inbox")
+        out.append(
+            {
+                "id": sid,
+                "provider": "email",
+                "provider_label": "Email",
+                "name": addr,
+                "detail": detail,
+                "mode": mode,
+                "modes": list(EMAIL_SOURCE_MODES),
+                "status": status,
+            }
+        )
+    return out
+
+
+def allowed_ids(c, who, modes=None):
+    """Set of mailbox ids `who` may read/mark in their Inbox now (own personal mailbox plus opted-in readable
+    mailboxes; demo mailbox in demo mode)."""
+    out = set()
+    if c.execute("SELECT 1 FROM preferences WHERE actor=? AND key=?", (who.actor, DEMO_PREF)).fetchone():
+        out.add(DEMO_MAILBOX)
+    own = own_mailbox(c, who)
+    own_id = str(own["id"]) if own is not None else ""
+    saved = modes or {}
+    if own_id and saved.get(source_id(own_id), "all") == "all":
+        out.add(own_id)
+    extra = {k[6:] for k, v in saved.items() if k.startswith("email:") and v == "all" and k[6:] != own_id}
+    if not extra:
+        return out
+    for mid, _addr, _real_kind, _is_own in _readable_boxes(c, who):
+        if mid in extra:
+            out.add(mid)
+    return out
+
+
+def _read_one(c, box_id, address, checked_at, real_kind, *, refresh=False):
+    """Read one watched mailbox's unread INBOX threads from cache or Gmail. Returns `(status, threads)`."""
     if refresh:
         invalidate(address)
     with _LOCK:
         kept = _CACHE.get(address)
         gen = _GEN.get(address, 0)
     if kept is not None and time.monotonic() - kept[0] < TTL:
-        return {
-            "status": "ok",
-            "mailbox": address,
-            "threads": _after_filters(c, address, box.get("checked_at"), [_copy(t) for t in kept[1]]),
-        }
+        threads = _after_filters(c, address, checked_at, [_copy(t) for t in kept[1]])
+        for t in threads:
+            t["_mailbox_kind"] = real_kind
+        return "ok", threads
     try:
         messages = gmail_live.inbox_unread(c, address, LIMIT)
     except Problem as failed:
         LOG.info("Inbox mail read failed for a mailbox: %s", failed.code)
         refused = failed.code in gmail_watch.REFUSED or failed.status in (401, 403)
-        return {"status": "refused" if refused else "unavailable", "mailbox": address, "threads": []}
+        return ("refused" if refused else "unavailable"), []
     except Exception as exc:  # noqa: BLE001 - Gmail or the network failed: the other lanes still show
         LOG.warning("Inbox mail read failed: %s", type(exc).__name__)
-        return {"status": "unavailable", "mailbox": address, "threads": []}
-    threads = group(box["id"], address, messages, _owner_label(c, address) if messages else "")
+        return "unavailable", []
+    threads = group(box_id, address, messages, _owner_label(c, address) if messages else "")
     with _LOCK:
         if _GEN.get(address, 0) == gen:
             _CACHE[address] = (time.monotonic(), threads)
-    return {
-        "status": "ok",
-        "mailbox": address,
-        "threads": _after_filters(c, address, box.get("checked_at"), [_copy(t) for t in threads]),
+    filtered = _after_filters(c, address, checked_at, [_copy(t) for t in threads])
+    for t in filtered:
+        t["_mailbox_kind"] = real_kind
+    return "ok", filtered
+
+
+def lane(c, who, *, demo=False, refresh=False, modes=None):
+    """{status, mailbox, threads}: unread INBOX threads from the person's enabled mailboxes (default: own personal on,
+    shared/delegated off), from the kept read when it is under TTL old. Fast-paths to one `own_mailbox` SELECT when no
+    extra mailbox is opted in. `refresh` reads Gmail again."""
+    if demo:
+        return _demo(c, who)
+    saved = modes or {}
+    own = own_mailbox(c, who)
+    own_id = str(own["id"]) if own is not None else ""
+    personal_addr = _key(own["address"]) if own is not None else None
+    extra_wanted = {k[6:] for k, v in saved.items() if k.startswith("email:") and v == "all" and k[6:] != own_id}
+
+    # Fast path (the common case on polled /inbox/count): no extra mailbox opted in, so read only own_mailbox.
+    if not extra_wanted:
+        if own is None or not gmail_watch.watched(c, own["address"]):
+            return {"status": "unconfigured", "mailbox": None, "threads": []}
+        if saved.get(source_id(own_id), "all") != "all":
+            return {"status": "ok", "mailbox": personal_addr, "threads": []}
+        status, threads = _read_one(c, own_id, personal_addr, own.get("checked_at"), "personal", refresh=refresh)
+        return {"status": status, "mailbox": personal_addr, "threads": threads}
+
+    enabled = []
+    for mid, addr, real_kind, is_own in _readable_boxes(c, who):
+        if not gmail_watch.watched(c, addr):
+            continue
+        default = "all" if is_own else "off"
+        if saved.get(source_id(mid), default) == "all":
+            enabled.append((mid, addr, real_kind, is_own))
+    enabled = enabled[:MAX_ENABLED_MAILBOXES]
+    if not enabled:
+        return {"status": "ok" if own is not None else "unconfigured", "mailbox": personal_addr, "threads": []}
+    checked = {
+        str(r["id"]): r["checked_at"]
+        for r in c.execute(
+            "SELECT id, checked_at FROM mailboxes WHERE id IN (SELECT value FROM json_each(?))",
+            (json.dumps([mid for mid, _, _, _ in enabled]),),
+        )
     }
+    merged = []
+    statuses = []
+    own_status = None
+    for mid, addr, real_kind, is_own in enabled:
+        st, threads = _read_one(c, mid, addr, checked.get(mid), real_kind, refresh=refresh)
+        statuses.append(st)
+        if is_own:
+            own_status = st
+        merged.extend(threads)
+    merged.sort(key=lambda t: (str(t.get("created_at") or ""), str(t.get("thread_id") or "")), reverse=True)
+    # Never mask a failing own personal mailbox behind a healthy shared mailbox.
+    if own_status in ("refused", "unavailable"):
+        status = own_status
+    elif "ok" in statuses:
+        status = "ok"
+    elif "refused" in statuses:
+        status = "refused"
+    else:
+        status = "unavailable"
+    return {"status": status, "mailbox": personal_addr, "threads": merged}
 
 
-def owns(c, who, mailbox_id):
-    """Whether `mailbox_id` is the person's own active personal mailbox (a demo's own mail counts in a demo)."""
+def owns(c, who, mailbox_id, modes=None):
+    """Whether `mailbox_id` is in `who`'s Inbox mail sources (own personal mailbox, or an opted-in readable mailbox;
+    a demo's own mail counts in a demo)."""
     if mailbox_id == DEMO_MAILBOX:
         return bool(c.execute("SELECT 1 FROM preferences WHERE actor=? AND key=?", (who.actor, DEMO_PREF)).fetchone())
+    saved = modes or {}
     box = own_mailbox(c, who)
-    return box is not None and box["id"] == mailbox_id
+    if box is not None and box["id"] == mailbox_id:
+        return saved.get(source_id(mailbox_id), "all") == "all"
+    if saved.get(source_id(mailbox_id)) != "all":
+        return False
+    return any(mid == mailbox_id for mid, _addr, _real_kind, _is_own in _readable_boxes(c, who))
 
 
 def archive_thread(c, who, mailbox_id, thread_id):

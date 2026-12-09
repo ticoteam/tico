@@ -368,3 +368,78 @@ def channel_remove(request: Request, body: ChannelRemove, deps: Injected):
     who = _person(request, deps.auth, manage=True)
     with store.transaction() as c:
         return remove(c, settings, who, body.channel, body.reader)
+
+
+# ----------------------------------------------------------------------------- InboxSourceProvider helpers
+SLACK_SOURCE_MODES = ("mentions", "all", "off")
+SLACK_DEFAULT_MODE = "mentions"
+
+
+def inbox_thread_roots(c, root_ids):
+    """{thread_id: 'slack:<thread_id>'} for linked Slack channels in `root_ids` (active and suspended, never DMs)."""
+    import json
+
+    ids = sorted({str(r) for r in root_ids if r})
+    if not ids:
+        return {}
+    out = {}
+    for part in H.chunks(ids):
+        for r in c.execute(
+            "SELECT thread_id FROM slack_thread_links WHERE state IN ('active','suspended') "
+            "AND thread_id IN (SELECT value FROM json_each(?))",
+            (json.dumps(part),),
+        ):
+            tid = str(r[0])
+            out[tid] = f"slack:{tid}"
+    return out
+
+
+def inbox_source_list(c, auth, who, saved_modes):
+    """Active linked Slack channels `who` may read, shaped as generic `InboxSource` rows."""
+    from backend import thread_rail as R
+    from backend import threads as T
+
+    v = R._viewer(T.viewer(auth, who))
+    rows = [
+        dict(r)
+        for r in c.execute(
+            "SELECT thread_id, channel_id, channel_name, channel_ref, read_only "
+            "FROM slack_thread_links WHERE state='active' "
+            "ORDER BY lower(coalesce(nullif(channel_name, ''), channel_ref)), thread_id"
+        )
+    ]
+    if not rows:
+        return []
+    convs = R._rows_by_id(c, sorted({str(r["thread_id"]) for r in rows if r.get("thread_id")}))
+    modes = saved_modes or {}
+    out = []
+    seen = set()
+    for r in rows:
+        tid = str(r.get("thread_id") or "")
+        if not tid or tid in seen:
+            continue
+        conv = convs.get(tid)
+        if not conv or conv.get("parent_id") is not None or conv.get("archived_at") or conv.get("closed_at"):
+            continue
+        if not T.readable(c, v, conv):
+            continue
+        seen.add(tid)
+        raw_name = str(r.get("channel_name") or r.get("channel_ref") or r.get("channel_id") or "").strip()
+        name = raw_name if raw_name.startswith("#") or not raw_name else f"#{raw_name}"
+        sid = f"slack:{tid}"
+        mode = modes.get(sid, SLACK_DEFAULT_MODE)
+        if mode not in SLACK_SOURCE_MODES:
+            mode = SLACK_DEFAULT_MODE
+        out.append(
+            {
+                "id": sid,
+                "provider": "slack",
+                "provider_label": "Slack",
+                "name": name or tid,
+                "detail": "Read-only" if r.get("read_only") else "",
+                "mode": mode,
+                "modes": list(SLACK_SOURCE_MODES),
+                "status": "ok",
+            }
+        )
+    return out

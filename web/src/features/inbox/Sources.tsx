@@ -1,44 +1,59 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { useMemo, useState } from 'react';
-import { mailboxesQuery } from '@/features/threads/routing';
+import { ApiError } from '@/api/client';
 import { Button } from '@/kit/Button';
-import { Icon, type IconName } from '@/kit/Icon';
-import { IconButton } from '@/kit/IconButton';
+import { Icon } from '@/kit/Icon';
 import { Popover } from '@/kit/Popover';
+import { Segmented, type SegmentedOption } from '@/kit/Segmented';
 import { Switch } from '@/kit/Switch';
-import { usePref } from '@/prefs';
-import type { Lane } from './queries';
+import { toast } from '@/kit/Toast';
+import { inboxSourcesQuery, saveInboxSources, type InboxSource, type InboxSourceMode } from './queries';
 
-export type Source = Exclude<Lane, 'all'>;
+const MODE_LABELS: Record<InboxSourceMode, string> = {
+  mentions: 'Mentions',
+  all: 'All',
+  off: 'Off',
+};
 
-/** `tico-next:inbox.sources.off.v1`: the sources turned off here, whose cards the feed leaves out (every one is on at
-    first). */
-const OFF_PREF = 'inbox.sources.off.v1';
+const isToggle = (modes: readonly InboxSourceMode[]) =>
+  modes.length === 2 && modes.includes('all') && modes.includes('off');
 
-/** The sources turned off, a way to turn one on or off, and a way to turn them all on. */
-export function useSourcesOff(): [ReadonlySet<Source>, (s: Source, on: boolean) => void, () => void] {
-  const [off, setOff] = usePref<Source[]>(OFF_PREF, []);
-  // read again on each draw, the same set while the same sources are off
-  const key = off.join(',');
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- the key says which sources; the array is new each draw
-  const set = useMemo(() => new Set(off), [key]);
-  return [set, (s, on) => setOff(on ? off.filter((x) => x !== s) : [...new Set([...off, s])]), () => setOff([])];
-}
-
-const ROWS: { id: Source; label: string; icon: IconName }[] = [
-  { id: 'tasks', label: 'Tasks & Approvals', icon: 'tasks' },
-  { id: 'threads', label: 'Team DMs & Threads', icon: 'threads' },
-  { id: 'mail', label: 'Email', icon: 'mail' },
-];
-
-/** What feeds the Inbox, each with how many of its cards wait and a switch that leaves its cards out of the feed here;
-    Email names the mailboxes connected. Add source opens the tools to connect one. */
-export function Sources({ counts, off, onChange }: { counts?: Partial<Record<Source, number>>; off: ReadonlySet<Source>; onChange: (s: Source, on: boolean) => void }) {
+/** Top-of-Inbox selector for what feeds the person's Inbox: Tico & direct messages always appear; every external
+    source registered on the server is grouped by provider and uses a Switch (all/off) or Segmented control
+    (mentions/all/off). */
+export function Sources({ onChanged }: { onChanged?: () => void }) {
   const navigate = useNavigate();
+  const client = useQueryClient();
   const [open, setOpen] = useState(false);
-  const boxes = useQuery({ ...mailboxesQuery, enabled: open }).data;
-  const mail = boxes === undefined ? '' : boxes.length ? boxes.map((b) => b.address).join(', ') : 'Not connected';
+  const [saving, setSaving] = useState<string | null>(null);
+  const { data, isLoading } = useQuery({ ...inboxSourcesQuery, enabled: open });
+
+  const groups = useMemo(() => {
+    const byProvider = new Map<string, { provider: string; label: string; items: InboxSource[] }>();
+    for (const src of data?.sources ?? []) {
+      let group = byProvider.get(src.provider);
+      if (!group) {
+        group = { provider: src.provider, label: src.provider_label, items: [] };
+        byProvider.set(src.provider, group);
+      }
+      group.items.push(src);
+    }
+    return [...byProvider.values()];
+  }, [data?.sources]);
+
+  const setMode = async (source: InboxSource, mode: InboxSourceMode) => {
+    setSaving(source.id);
+    try {
+      await saveInboxSources({ modes: { [source.id]: mode } }, client);
+      onChanged?.();
+    } catch (err) {
+      toast({ text: err instanceof ApiError ? err.message : `Couldn't update ${source.name}`, kind: 'failed' });
+    } finally {
+      setSaving(null);
+    }
+  };
+
   return (
     <Popover
       open={open}
@@ -48,33 +63,78 @@ export function Sources({ counts, off, onChange }: { counts?: Partial<Record<Sou
       className="ibx-sources"
       label="Inbox sources"
       trigger={
-        <IconButton icon="sliders" label={off.size ? `Sources, ${off.size} off` : 'Sources'} quiet className={off.size ? 'ibx-src-on' : undefined} />
+        <Button variant="quiet" icon="sliders" aria-label="Sources" className="ibx-src-btn">
+          Sources
+        </Button>
       }
     >
       <p className="ibx-sources-t">What feeds your Inbox</p>
-      <ul className="ibx-sources-l">
-        {ROWS.map((r) => {
-          const n = counts?.[r.id];
-          return (
-            <li key={r.id}>
-              <Switch
-                checked={!off.has(r.id)}
-                onCheckedChange={(on) => onChange(r.id, on)}
-                label={
-                  <span className="ibx-source-row">
-                    <Icon name={r.icon} />
-                    <span>
-                      <b>{r.label}</b>
-                      {r.id === 'mail' && mail && <small>{mail}</small>}
-                    </span>
-                    {n ? <span className="ibx-source-n">{n}</span> : null}
-                  </span>
+      <div className="ibx-src-always">
+        <Icon name="tasks" />
+        <span>
+          <b>Tico &amp; direct messages</b>
+          <small>Always included</small>
+        </span>
+      </div>
+
+      {isLoading ? (
+        <p className="ibx-src-empty">Loading…</p>
+      ) : groups.length === 0 ? (
+        <p className="ibx-src-empty">No external sources connected</p>
+      ) : (
+        groups.map((group) => (
+          <section key={group.provider} className="ibx-src-group" aria-label={group.label}>
+            <p className="ibx-src-sec">{group.label}</p>
+            <ul className={group.items.length > 5 ? 'ibx-sources-l ibx-src-scroll' : 'ibx-sources-l'}>
+              {group.items.map((src) => {
+                const sub = src.status === 'reconnect' ? 'Reconnect in Tools' : src.detail;
+                const busy = saving === src.id;
+                if (isToggle(src.modes)) {
+                  return (
+                    <li key={src.id}>
+                      <Switch
+                        checked={src.mode === 'all'}
+                        disabled={busy}
+                        onCheckedChange={(on) => void setMode(src, on ? 'all' : 'off')}
+                        label={
+                          <span className="ibx-source-row">
+                            <span className="ibx-src-text">
+                              <b>{src.name}</b>
+                              {sub ? <small className={src.status === 'reconnect' ? 'ibx-src-warn' : undefined}>{sub}</small> : null}
+                            </span>
+                          </span>
+                        }
+                      />
+                    </li>
+                  );
                 }
-              />
-            </li>
-          );
-        })}
-      </ul>
+                const options: SegmentedOption<InboxSourceMode>[] = src.modes.map((m) => ({
+                  value: m,
+                  label: MODE_LABELS[m],
+                }));
+                return (
+                  <li key={src.id} className="ibx-src-mode-row">
+                    <span className="ibx-src-text" title={src.name}>
+                      <span className="ibx-src-ch-name">{src.name}</span>
+                      {sub ? <small className={src.status === 'reconnect' ? 'ibx-src-warn' : undefined}>{sub}</small> : null}
+                    </span>
+                    <Segmented
+                      label={`${src.name} inbox feed`}
+                      options={options}
+                      value={src.mode}
+                      disabled={busy}
+                      onValueChange={(next) => {
+                        if (next !== src.mode) void setMode(src, next);
+                      }}
+                    />
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        ))
+      )}
+
       <Button
         variant="quiet"
         icon="plus"

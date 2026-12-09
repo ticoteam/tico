@@ -52,6 +52,8 @@ PAGE_BYTES = 64 * 1024
 COUNT_SHOWN = 99  # thread_rail.CATCH_UP_SHOWN: the badge says 99+ past it
 HOLDS_SHOWN = 500  # thread_rail.ATTENTION_SCAN: held writes read for one Inbox
 RULES_PREF = "inbox.rules"
+SOURCES_PREF = "inbox.sources"
+SOURCE_MODES = ("all", "mentions", "off")
 RULES_MAX = 4000
 LINE_MAX = 240
 SECTIONS = ("main", "hidden", "snoozed")
@@ -198,6 +200,7 @@ class Built:
         self.now = _now()
         self.mail_status = "unconfigured"
         self.mailbox: str | None = None
+        self.personal_mailboxes: set[str] = set()
         self.partial = False
         self.pins: dict[str, bool] = {}  # each item's pin, from the marks its section was found with
         self.ranked_by = "default"
@@ -238,19 +241,26 @@ def build(
         return found if found in ("done", "snoozed") else None
 
     cards: list[dict[str, Any]] = []
+    source_modes = sources_of(c, me)
     if lane in ("all", "tasks"):
         cards += tasks_lane(c, auth, who, count_only=count_only)
     if lane in ("all", "threads"):
         pins = {ref.partition(":")[2] for ref, row in held.items() if ref.startswith("thread:") and row.get("pinned")}
-        found, out.partial = inbox_threads.items(c, auth, who, marked, pins)
+        found, out.partial = inbox_threads.items(c, auth, who, marked, pins, source_modes=source_modes)
         cards += found
     if lane in ("all", "mail"):
-        mail = channel_hooks.mail().inbox_mail(c, who, demo=bool(store.settings.demo), refresh=refresh)
+        mail = channel_hooks.mail().inbox_mail(
+            c, who, demo=bool(store.settings.demo), refresh=refresh, modes=source_modes
+        )
         out.mail_status = str(mail.get("status") or "unavailable")
         out.mailbox = mail.get("mailbox")
         for t in mail.get("threads") or []:
             t = dict(t)
             labels = t.pop("labels", None) or []
+            mbox_kind = t.pop("_mailbox_kind", None)
+            addr = str(t.get("mailbox") or "").strip().lower()
+            if addr and mbox_kind != "shared":
+                out.personal_mailboxes.add(addr)
             cards.append(
                 {
                     **t,
@@ -323,9 +333,9 @@ def apply(built: Built, ranking: inbox_cache.Ranking) -> None:
     built.ranked_by, built.scoring = ranking.ranked_by, ranking.scoring
     if not ranking.verdicts:
         return
-    # Once rules scoring has settled, unscored tail items (past TOP or failed) sit below scored normal items
-    # instead of floating ahead of them at 0.50.
-    unscored_base = rank_.UNSCORED_SETTLED if ranking.ranked_by == "rules" and not ranking.scoring else rank_.UNSCORED
+    # With rules active, keep unscored items below scored normal items even while a new scoring pass is running,
+    # so fresh Slack/email chatter never jumps to #1 ahead of scored urgent items during `scoring=True`.
+    unscored_base = rank_.UNSCORED_SETTLED if ranking.ranked_by == "rules" else rank_.UNSCORED
     held = sorted((ref, v.priority, v.needs_me, v.hide) for ref, v in ranking.verdicts.items() if ref in built.by_ref)
     built.order = inbox_cache.digest((unscored_base, held))[:ORDER_CHARS]
     pairs = []
@@ -377,19 +387,23 @@ def score_input(cd: dict[str, Any], teammates: set[str]) -> dict[str, Any]:
 
 
 def readable(c: Any, auth: Any, who: Any, refs: set[str]) -> set[str]:
-    """Which of `refs` the person may still read now: a thread root they may read, their own mailbox's mail, a Tasks
-    item still in their Tasks lane."""
+    """Which of `refs` the person may still read now: a thread root they may read, mail from an enabled mailbox, a
+    Tasks item still in their Tasks lane."""
     from . import channel_hooks, inbox_threads
 
     out: set[str] = set()
     tasks = {ref for ref in refs if not ref.startswith(("thread:", "mail:"))}
     if tasks:
         out |= tasks & {it["item_ref"] for it in tasks_lane(c, auth, who, count_only=True)}
+    mail_refs = {ref for ref in refs if ref.startswith("mail:")}
+    allowed_mail = (
+        channel_hooks.mail().inbox_mail_allowed_ids(c, who, modes=sources_of(c, str(who.actor))) if mail_refs else set()
+    )
     for ref in refs - tasks:
         kind, _, rest = ref.partition(":")
         if kind == "thread" and inbox_threads.readable_version(c, auth, who, rest) is not None:
             out.add(ref)
-        elif kind == "mail" and channel_hooks.mail().inbox_mail_owns(c, who, rest.partition(":")[0]):
+        elif kind == "mail" and rest.partition(":")[0] in allowed_mail:
             out.add(ref)
     return out
 
@@ -458,31 +472,49 @@ def auto_clear(store: Any, auth: Any, who: Any, person: str, built: Built) -> in
     return clear
 
 
+def _visible(built: Built, lane: str = "all") -> list[tuple[dict[str, Any], rank_.Ranked]]:
+    """Items visible for `lane`: in the unified `all` feed, a task thread whose task already has an active Tasks card
+    in `main` is deduplicated out (keeping pinned threads and keeping `lane='threads'` unchanged)."""
+    if lane != "all":
+        return [(cd, r) for cd, r in built.ranked if cd["lane"] == lane]
+    task_in_main = {
+        str(cd["task_id"])
+        for cd, r in built.ranked
+        if r.section == "main" and cd["lane"] == "tasks" and cd.get("task_id")
+    }
+    if not task_in_main:
+        return built.ranked
+    return [
+        (cd, r)
+        for cd, r in built.ranked
+        if not (
+            r.section == "main"
+            and cd["lane"] == "threads"
+            and str(cd.get("task_id") or "") in task_in_main
+            and not built.pins.get(cd["item_ref"])
+        )
+    ]
+
+
 def wanted(c: Any, built: Built) -> list[inbox_cache.Wanted]:
-    """The main list's first inbox_cache.TOP items in Stage-3 order, each with what Decide reads of it."""
-    top = [cd for cd, r in built.ranked if r.section == "main"][: inbox_cache.TOP]
+    """The main list's first inbox_cache.TOP visible items in Stage-3 order, each with what Decide reads of it."""
+    top = [cd for cd, r in _visible(built, "all") if r.section == "main"][: inbox_cache.TOP]
     teammates = _teammates(c) if any(cd["lane"] == "mail" for cd in top) else set()
     return [inbox_cache.Wanted(cd["item_ref"], cd["lane"] == "mail", score_input(cd, teammates)) for cd in top]
 
 
-def _in(cd: dict[str, Any], lane: str) -> bool:
-    return lane == "all" or cd["lane"] == lane
-
-
 def counts(built: Built, lane: str = "all") -> dict[str, Any]:
     """Each section's count, of `lane` alone when one is asked for."""
+    rows = _visible(built, lane)
     found = {s: 0 for s in SECTIONS}
-    for cd, r in built.ranked:
-        if r.section in found and _in(cd, lane):
+    for _cd, r in rows:
+        if r.section in found:
             found[r.section] += 1
     return {
         **{s: min(n, COUNT_SHOWN) for s, n in found.items()},
         "capped": found["main"] > COUNT_SHOWN or built.partial,
         "lanes": {
-            one: min(
-                sum(1 for cd, r in built.ranked if r.section == "main" and cd["lane"] == one and _in(cd, lane)),
-                COUNT_SHOWN,
-            )
+            one: min(sum(1 for cd, r in rows if r.section == "main" and cd["lane"] == one), COUNT_SHOWN)
             for one in ("tasks", "threads", "mail")
         },
     }
@@ -551,9 +583,8 @@ def page(c: Any, built: Built, section: str, cursor: str | None, limit: int, lan
     after = None if found is None or reset else found[0]
     rows = [
         (cd, r)
-        for cd, r in built.ranked
+        for cd, r in _visible(built, lane)
         if r.section == section
-        and _in(cd, lane)
         and (after is None or rank_.order_key(r.score, r.item.created_at, r.item.item_ref) > after)
     ]
     shown = rows[:limit]
@@ -580,6 +611,32 @@ def rules_of(c: Any, actor: str) -> dict[str, Any]:
     found = found if isinstance(found, dict) else {}
     previous = found.get("previous")
     return {"rules": str(found.get("text") or ""), "previous_rules": previous if isinstance(previous, str) else None}
+
+
+def sources_of(c: Any, actor: str) -> dict[str, str]:
+    """{source_id: 'all'|'mentions'|'off'} saved for `actor` under `inbox.sources`."""
+    row = c.execute("SELECT value FROM preferences WHERE actor=? AND key=?", (actor, SOURCES_PREF)).fetchone()
+    try:
+        found = json.loads(row[0]) if row else {}
+    except ValueError:
+        found = {}
+    raw = found.get("modes") if isinstance(found, dict) else None
+    if not isinstance(raw, dict):
+        return {}
+    return {str(k).strip(): str(v) for k, v in raw.items() if str(k).strip() and str(v) in SOURCE_MODES}
+
+
+def _sources_list(c: Any, auth: Any, who: Any, saved: dict[str, str]) -> list[dict[str, Any]]:
+    from . import channel_hooks
+
+    out: list[dict[str, Any]] = []
+    for provider in channel_hooks.inbox_sources():
+        out.extend(provider.list_sources(c, auth, who, saved))
+    return out
+
+
+def _sources_view(c: Any, auth: Any, who: Any, actor: str) -> dict[str, Any]:
+    return {"sources": _sources_list(c, auth, who, sources_of(c, actor))}
 
 
 def _lane(value: str) -> str:
@@ -641,11 +698,13 @@ def get_inbox(
         apply(built, inbox_cache.rank(store, me, rules["rules"], asked, engine, check=check, on_verdict=clear))
         with store.read_transaction() as c:
             shown = page(c, built, section, cursor, size, lane)
-    # The Mail lane reads only the person's personal mailbox: any mail shown is personal mail, whatever the mailbox is
-    # by now.
-    mail_shown = [it for it in shown["items"] if it["lane"] == "mail"]
-    if mail_shown and built.mailbox and not store.settings.demo:
-        channel_hooks.mail().taint_personal_read(store, who, built.mailbox)
+    # Guard S1 (fail-closed): taint once per distinct shown non-shared mailbox (own personal OR delegated personal).
+    if not store.settings.demo:
+        tainted_addrs = {
+            str(it.get("mailbox") or "").strip().lower() for it in shown["items"] if it["lane"] == "mail"
+        } & built.personal_mailboxes
+        for addr in sorted(tainted_addrs):
+            channel_hooks.mail().taint_personal_read(store, who, addr)
     return {
         **shown,
         "section": section,
@@ -776,5 +835,89 @@ def put_inbox_rules(request: Request, body: InboxRulesBody, deps: Injected) -> d
         # changed, never what they say.
         H.event(c, inbox_marks.by_of(who), "inbox.rules", me, {"changed": True, "length": len(text)})
         return {"rules": text, "previous_rules": before, "can_revert": True, "changed": True, **hiding}
+
+    return deps.mutate(request, body, run)
+
+
+@router.get(
+    "/api/v2/inbox/sources",
+    **api_v2(
+        "Inbox",
+        "getInboxSources",
+        "External feeds and channels that can land in your Inbox, each with its provider, display name, allowed modes "
+        "and current mode (`all`, `mentions`, or `off`). Native Tico tasks, threads and direct messages always appear",
+        answers.InboxSources,
+    ),
+)
+def get_inbox_sources(request: Request, deps: Injected) -> dict[str, Any]:
+    store: Any = deps.store
+    auth: Any = deps.auth
+    who = request.state.identity
+    me = inbox_marks.person(who)
+    with store.read_transaction() as c:
+        return _sources_view(c, auth, who, me)
+
+
+class InboxSourcesBody(Contract):
+    modes: dict[str, answers.InboxSourceMode] = Field(default_factory=dict)
+
+
+@router.put(
+    "/api/v2/inbox/sources",
+    **api_v2(
+        "Inbox",
+        "setInboxSources",
+        "Update which external feeds and channels land in your Inbox: pass `modes` (`{source_id: 'all'|'mentions'|'off'}`) "
+        "to merge into your saved Inbox source settings. Unknown source ids or unsupported modes are refused (422)",
+        answers.InboxSources,
+    ),
+)
+def put_inbox_sources(request: Request, body: InboxSourcesBody, deps: Injected) -> dict[str, Any]:
+    auth: Any = deps.auth
+    who = request.state.identity
+    me = inbox_marks.person(who)
+
+    def run(c: Any) -> dict[str, Any]:
+        from . import channel_hooks
+
+        cur = sources_of(c, me)
+        providers = channel_hooks.inbox_sources()
+        live = _sources_list(c, auth, who, cur)
+        by_id = {s["id"]: s for s in live}
+        # Preserve saved modes for temporarily suspended thread-backed sources so an unrelated save doesn't wipe them.
+        keep_ids = set(by_id)
+        stale_candidates = [k for k in cur if k not in by_id and ":" in k]
+        if stale_candidates:
+            rids = [k.partition(":")[2] for k in stale_candidates]
+            for provider in providers:
+                keep_ids.update(provider.thread_roots(c, rids).values())
+        merged = {k: v for k, v in cur.items() if k in keep_ids}
+        for sid, mode in body.modes.items():
+            key = str(sid or "").strip()
+            src = by_id.get(key)
+            if src is None:
+                raise Problem("source", f"Unknown Inbox source: {key}", 422)
+            if mode not in src["modes"]:
+                raise Problem("mode", f"{src['name']} does not support mode '{mode}'", 422)
+            merged[key] = mode
+        for provider in providers:
+            if provider.max_enabled is not None:
+                enabled_count = sum(
+                    1 for s in live if s["provider"] == provider.provider and merged.get(s["id"], s["mode"]) != "off"
+                )
+                if enabled_count > provider.max_enabled:
+                    raise Problem(
+                        "limit",
+                        f"At most {provider.max_enabled} {provider.label.lower()} sources can feed your Inbox at once",
+                        422,
+                    )
+        value = json.dumps({"modes": merged})
+        c.execute(
+            "INSERT INTO preferences(actor,key,value,updated_at) VALUES(?,?,?,?) "
+            "ON CONFLICT(actor,key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            (me, SOURCES_PREF, value, H.now()),
+        )
+        H.event(c, inbox_marks.by_of(who), "inbox.sources", me, {"count": len(merged)})
+        return {"sources": _sources_list(c, auth, who, merged)}
 
     return deps.mutate(request, body, run)
