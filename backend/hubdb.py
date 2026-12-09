@@ -704,16 +704,16 @@ OWN_HAND_VIA = ("slack",)
 
 
 def delegated(refs) -> bool:
-    """Whether a message's refs say it was written in a person's name but not by their hand (refs.via). The same notion
-    as task_asks.refuses_ok_by for a request: the Assistant, Agent Ops, a token, anything acting for the person."""
+    """Whether a message's refs say it was written in a person's name but not by their hand (refs.via). This matters
+    when judging written replies: the Assistant, Agent Ops, a token, anything acting for the person."""
     via = str((_json(refs, {}) or {}).get("via") or "")
     return bool(via) and via not in OWN_HAND_VIA
 
 
 def by_own_hand(actor) -> bool:
     """Whether this request's act is a person's own, in their own session: not the Assistant, Agent Ops, an automation or
-    a personal token acting as them (VIA, BY_TOKEN, set by backend/app.py for the request). The engine's twin of
-    task_asks.refuses_ok_by, and the act's twin of typed_by_person: only this lifts a task Late brought to a person."""
+    a personal token acting as them (VIA, BY_TOKEN, set by backend/app.py for the request). Like typed_by_person,
+    this is used to lift a task Late brought to a person."""
     return is_human(actor) and not (VIA.get() or BY_TOKEN.get())
 
 

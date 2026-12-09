@@ -611,15 +611,16 @@ class KeyGrantGrant(Contract):
 
 
 class AccessRules(Contract):
-    """Company permission rules (5 toggles) plus relocated operational shims and legacy aliases (backend/team_rules.py);
+    """Company permission rules (6 toggles) plus relocated operational shims and legacy aliases (backend/team_rules.py);
     only what is sent changes."""
 
-    # The 5 canonical company permission toggles.
+    # The 6 canonical company permission toggles.
     delegated_bots_direct: bool | None = None
     agent_ops_manages_bots: bool | None = None
     managers_manage_reports: bool | None = None
     members_add_bots_and_keys: bool | None = None
     support_access: bool | None = None
+    personal_token_approvals: bool | None = None
 
     # Legacy aliases consolidated into `delegated_bots_direct` and `members_add_bots_and_keys`.
     assistant_direct: bool | None = None

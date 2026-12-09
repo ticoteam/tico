@@ -105,6 +105,12 @@ def _direct_human_owner_only(owner_only: Callable[..., Any], who: Any, what: str
         )
 
 
+def _approval_rules_owner_only(owner_only: Callable[..., Any], who: Any, what: str) -> None:
+    owner_only(who, what)
+    if who.via or who.via_token or who.local_bearer or who.support:
+        raise Problem("forbidden", "Change personal API approvals in Settings as the signed-in owner", 403)
+
+
 def _clears_retired(dumped: dict[str, Any]) -> bool:
     return bool(dumped.get("clear_retired")) or any(dumped.get(k) is True for k in team_rules.RETIRED_KEYS)
 
@@ -121,7 +127,10 @@ def access_rules(request: Request, body: M.AccessRules, deps: Injected):
     who = request.state.identity
     dumped = body.model_dump()
     sent = {name for name, value in dumped.items() if value is not None}
-    if _clears_retired(dumped):
+    if body.personal_token_approvals is not None:
+        gate = lambda w, what: _approval_rules_owner_only(owner_only, w, what)
+        what = "changes personal API approvals"
+    elif _clears_retired(dumped):
         gate = lambda w, what: _direct_human_owner_only(owner_only, w, what)
         what = "clears a retired rule override"
     elif sent and sent <= set(team_rules.ADMIN_RULES):
@@ -132,8 +141,10 @@ def access_rules(request: Request, body: M.AccessRules, deps: Injected):
     # A retry matches its receipt as the release that saved it hashed the body: the receipt leaves out the Wave 3b
     # fields when unset, as releases before Wave 3b hashed it (Should-fix 7); the Wave 3b release itself hashed every
     # field, those too, so a retry it saved matches that (`retry_body`).
-    new_fields = ("delegated_bots_direct", "members_add_bots_and_keys", "clear_retired")
-    fingerprint = {k: v for k, v in dumped.items() if k not in new_fields or v is not None}
+    if body.personal_token_approvals is None:
+        dumped.pop(team_rules.PERSONAL_TOKEN_APPROVALS)
+    wave_3b_fields = ("delegated_bots_direct", "members_add_bots_and_keys", "clear_retired")
+    fingerprint = {k: v for k, v in dumped.items() if k not in wave_3b_fields or v is not None}
 
     class _RulesReceipt:
         def model_dump(self):

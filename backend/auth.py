@@ -148,6 +148,8 @@ class Identity:
     # Guard S4: True ONLY for live signed-in human browser sessions stamped in Auth.authenticate (cookies/proxy session).
     # NEVER set on bots, personal API tokens (tico_pt_*), service keys, identity_for_actor, run_viewer, webhooks, or Support.
     direct_human: bool = False
+    # A self-hosted owner bearer, distinct from both the loopback cookie and issued personal API tokens.
+    local_bearer: bool = False
 
 
 # Active confirmed Confirm-card Identity for the current HTTP request (set/reset in backend/request_guard.py).
@@ -694,7 +696,7 @@ class Auth:
         if not row:
             raise Problem("identity", "This account is not on the " + self.settings.app_name + " roster", 403)
         role = "owner" if email and email == self.owner_email else "human"
-        return Identity("human:" + row["id"], role, email=email)
+        return Identity("human:" + row["id"], role, email=email, local_bearer=True)
 
     def identity_from_personal_token(self, c, token):
         """The person behind a personal API token, or None when no live token has this hash.
@@ -919,7 +921,7 @@ class Auth:
             if token in self.settings.test_identities:
                 who = self.settings.test_identities[token]
             elif token and self.local_owner(token):
-                who = self.owner_identity(c)
+                who = replace(self.owner_identity(c), local_bearer=True)
             elif token and (who := self.identity_from_local_owner_token(c, token)):
                 pass
             elif token.startswith(service_keys.PREFIX):

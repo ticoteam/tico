@@ -1224,7 +1224,7 @@ def _answer_first(
     if replaying and str(getattr(who, "actor", "")).startswith("human:"):
         # A person's decision is settled in its own write; an agent's read of new commits goes the rule path.
         raise Problem("task_requirement", task_asks.SHARED_NOT_HELD, 409)
-    return task_asks.own_click(who)
+    return task_asks.own_click(who, c)
 
 
 def _answer_call(m: _Moves, c: Any, who: Any, task_id: str, body: Any, gate: Any, params: Any, ingest: Any) -> Any:
@@ -1246,7 +1246,7 @@ def _answer_call(m: _Moves, c: Any, who: Any, task_id: str, body: Any, gate: Any
         body.value,
         note,
         body.version,
-        own_click=task_asks.own_click(who),
+        own_click=task_asks.own_click(who, c),
         page_version=body.page_version,
         visit_id=body.visit_id,
         keyed=True,
@@ -1266,10 +1266,8 @@ def _asker(c: Any, params: dict[str, Any]) -> list[str]:
 def _answer_unchecked(m: _Moves, who: Any, params: Any) -> bool:
     """A person's own click on a page several people approve: never gated (`answer_first`), so never checked."""
     store = m.deps.store
-    if not task_asks.own_click(who):
-        return False
     with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
-        return task_asks.shared_page(c, params["requirement_id"])
+        return task_asks.own_click(who, c) and task_asks.shared_page(c, params["requirement_id"])
 
 
 _says(
@@ -1431,7 +1429,7 @@ def ok_preview(request: Request, requirement_id: str, deps: Injected):
         if not task_asks.may_see(c, auth, who, requirement_id):
             # The subject's own reader check: reading the task an OK is on never widens who sees what it is for.
             raise Problem("not_found", "No such OK", 404)
-        shown = task_asks.preview(c, who.actor, requirement_id, own_click=task_asks.own_click(who))
+        shown = task_asks.preview(c, who.actor, requirement_id, own_click=task_asks.own_click(who, c))
         return {**shown, "task_id": task_id}
 
 
@@ -1440,13 +1438,12 @@ def ok_preview(request: Request, requirement_id: str, deps: Injected):
     **api_v2(
         "Tasks",
         "giveOk",
-        "OK exactly what you were shown, by your own click: only the person asked, never a bot or anyone acting for them",
+        "Give your own OK to exactly what you were shown, subject to the company approval rule",
         TaskResult,
     ),
 )
 def task_give_ok(request: Request, tid: str, requirement_id: str, body: M.TaskOkGive, deps: Injected):
-    """The person it is asked of OKs exactly what they were shown, by their own click. Never a bot, a token, the
-    Assistant or anyone acting for them; never content that changed since they opened it."""
+    """The person it is asked of OKs exactly what they were shown under the company's approval rule."""
     m = _moves(request, deps)
     auth = deps.auth
     mutate = deps.mutate
@@ -1460,7 +1457,7 @@ def task_give_ok(request: Request, tid: str, requirement_id: str, body: M.TaskOk
         if task_asks.task_of(c, requirement_id) != task_id or not task_asks.grant(c, requirement_id):
             raise Problem("not_found", "No such OK on this task", 404)
         answer_id = task_asks.give_ok(
-            c, who.actor, requirement_id, body.shown_hash, own_click=task_asks.own_click(who), ctx=ctx
+            c, who.actor, requirement_id, body.shown_hash, own_click=task_asks.own_click(who, c), ctx=ctx
         )
         return _answer(m, c, who, task_id, requirement_id=requirement_id, answer_id=answer_id)
 
@@ -1582,15 +1579,15 @@ def answer_undo(request: Request, answer_id: str, body: M.Empty, deps: Injected)
         if not found:
             raise Problem("not_found", "No such answer", 404)
         auth.task(c, who, found[0])  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
-        # An undo that touches a bound OK (the OK or its send back) is the person's own click: never the
-        # Assistant's, Agent Ops' or a token's.
+        # Undoing a bound or shared OK uses the same identity check as giving it.
+        own = task_asks.own_click(who, c)
         bound = c.execute(
             "SELECT 1 FROM answers a JOIN ok_grants g ON g.requirement_id=a.requirement_id WHERE a.id=?",
             (answer_id,),
         ).fetchone()
-        if bound and not task_asks.own_click(who):
+        if bound and not own:
             raise Problem("ok_not_yours", task_asks.NOT_YOURS, 403)
-        H.task_answer_undo(c, who.actor, answer_id, own_click=task_asks.own_click(who))
+        H.task_answer_undo(c, who.actor, answer_id, own_click=own)
         return _answer(m, c, who, found[0])
 
     return mutate(request, body, write)

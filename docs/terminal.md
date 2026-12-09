@@ -22,9 +22,9 @@ does, who may run it, and gives an example.
 **Output.** JSON on stdout. A refusal is `{"error", "detail", "retryable"}`: exit 1 when a retry may work (or the line
 was wrong), 2 when the server refused. Writes send an Idempotency-Key, so a retried write lands once.
 
-**What a token cannot do.** A personal token is you, except that it cannot give an OK on an *OK* requirement (one a
-stage keeps for a person's own word: "An OK is the person's own, in Tico"); give that one in Tico. It can approve or
-send back a page sign-off, answer a bot's question with a Reply to it, and send back an OK.
+**Approvals.** You can give your own OK with your personal API token. If the OK is tied to a preview, open the exact
+item first and include its `shown_hash` with the approval. The owner can turn off **Personal API approvals** under
+Permissions > Rules & defaults to require a browser session for personal approvals.
 
 ## Read the company
 

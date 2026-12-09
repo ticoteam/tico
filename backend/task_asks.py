@@ -462,15 +462,19 @@ def kind_of(subject: str) -> str:
     return str(subject or "").partition(":")[0]
 
 
-def own_click(who: object) -> bool:
-    """Whether a request is a person's own click in their own session: a signed-in person, with no personal token, no
-    Assistant or Agent Ops acting for them (confirmed or not), no bot run, external agent, service key, computer or Tico
-    support session."""
+def own_click(who: object, conn: "sqlite3.Connection") -> bool:
+    """Whether the person acts directly, from their session or an API credential the company allows for OKs."""
     role = getattr(who, "role", "")
     if role not in ("owner", "human") or not is_human(getattr(who, "actor", "")):
         return False
-    acting = ("via", "via_token", "support", "attempt_id", "agent", "task_actor", "scope", "runner_id")
-    return not any(getattr(who, name, None) for name in acting)
+    acting = ("via", "support", "attempt_id", "agent", "task_actor", "scope", "runner_id", "view", "confirmed")
+    if any(getattr(who, name, None) for name in acting):
+        return False
+    if not (getattr(who, "via_token", False) or getattr(who, "local_bearer", False)):
+        return True
+    from . import team_rules
+
+    return team_rules.load(conn)[team_rules.PERSONAL_TOKEN_APPROVALS]
 
 
 # ----------------------------------------------------------------------------- reads
@@ -650,11 +654,8 @@ SHARED_NOT_HELD = "A page several people approve takes its answer now, never sen
 
 
 def refuses_ok_by(conn: "sqlite3.Connection", who: object, requirement_id: str, value: object) -> str | None:
-    """For every answer path before the engine (the answer route, a batch decision): the refusal's words when `ok` to
-    an OK requirement, bound or plain, on anyone's ask, does not come from the person's own session: the Assistant or
-    Agent Ops (acting for a person, confirmed or not, or as itself), a personal token, or anything else acting for them.
-    Else None. A send back stays theirs to give, except on a page several people approve: its first answer, OK or send
-    back, settles it for all of them, so either is only an approver's own click."""
+    """Guard personal OKs before the answer engine. Either answer on a shared page needs the approver's own
+    authority, since the first answer settles it for everyone. A single approver's send back keeps its usual path."""
     said = str(value or "").strip().casefold()
     if said not in ("ok", "no"):
         return None
@@ -662,14 +663,17 @@ def refuses_ok_by(conn: "sqlite3.Connection", who: object, requirement_id: str, 
     actors = {str(getattr(who, name, "") or "") for name in ("actor", "task_actor")}
     if via in ("assistant", "botops") or actors & set(ACTS_FOR_PEOPLE):
         words = NOT_YOURS
-    elif via or getattr(who, "via_token", False):
-        words = OWN_IN_TICO
-    else:
+    elif own_click(who, conn):
         return None
+    elif not via and getattr(who, "role", "") == "bot" and hubdb_core.is_bot(getattr(who, "actor", "")):
+        # Pipeline checks can name a bot. The engine decides which checks that bot may answer.
+        return None
+    else:
+        words = OWN_IN_TICO
     if shared_page(conn, requirement_id):
         return SHARED_OWN
     found = conn.execute("SELECT kind FROM requirements WHERE id=?", (requirement_id,)).fetchone()
-    return words if found and found[0] == "ok" and said == "ok" else None
+    return words if found and found[0] in ("ok", "page") and said == "ok" else None
 
 
 def shared_page(conn: "sqlite3.Connection", requirement_id: str) -> bool:

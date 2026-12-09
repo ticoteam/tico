@@ -1483,7 +1483,7 @@ def detail(request: Request, oid: str, deps: Injected) -> Any:
         waiting = row["state"] == "waiting_approval" and row["approval_id"]
         if not waiting:
             return {"action": public(c, row, full=True), "shown_hash": None}
-        if not task_asks.own_click(who):  # nothing to record: the hash alone
+        if not task_asks.own_click(who, c):  # nothing to record: the hash alone
             shown = task_asks.show(c, who.actor, row["approval_id"], content(row), own_click=False)
             return {"action": public(c, row, full=True), "shown_hash": shown}
     with cast(
@@ -1492,7 +1492,9 @@ def detail(request: Request, oid: str, deps: Injected) -> Any:
         row = _one(auth, c, who, oid)
         shown = None
         if row["state"] == "waiting_approval" and row["approval_id"]:
-            shown = task_asks.show(c, who.actor, row["approval_id"], content(row), own_click=task_asks.own_click(who))
+            shown = task_asks.show(
+                c, who.actor, row["approval_id"], content(row), own_click=task_asks.own_click(who, c)
+            )
         return {"action": public(c, row, full=True), "shown_hash": shown}
 
 
@@ -1501,7 +1503,7 @@ def detail(request: Request, oid: str, deps: Injected) -> Any:
     **api_v2(
         "Outbound actions",
         "approveOutboundAction",
-        "OK exactly the action you were shown, by your own click (the person it is asked of)",
+        "Give your own OK to the exact action you were shown, subject to the company approval rule",
         OutboundActionResult,
     ),
 )
@@ -1518,7 +1520,7 @@ def approve(request: Request, oid: str, body: OutboundApprove, deps: Injected) -
         if not task_id:
             raise Problem("not_found", "No such outbound action waiting for an OK", 404)
         auth.task(c, who, task_id)  # pyright: ignore[reportUnknownMemberType]
-        task_asks.give_ok(c, who.actor, approval_id, body.shown_hash, own_click=task_asks.own_click(who), ctx=ctx)
+        task_asks.give_ok(c, who.actor, approval_id, body.shown_hash, own_click=task_asks.own_click(who, c), ctx=ctx)
         return {"action": public(c, get(c, oid)), "created": False}
 
     return mutate(request, body, work, durable=True)

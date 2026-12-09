@@ -19,15 +19,16 @@ from backend.tests.helpers.retired_rules import store_retired
 
 
 # ---------------------------------------------------------------------------
-# 1. Five real company rules + strictest AND migration + retired_overrides
+# 1. Company permission rules + strictest AND migration + retired_overrides
 # ---------------------------------------------------------------------------
-def test_five_company_rules_and_strictest_and_migration(api):
+def test_company_rules_and_strictest_and_migration(api):
     assert tuple(team_rules.PERMISSION_RULES) == (
         "delegated_bots_direct",
         "agent_ops_manages_bots",
         "managers_manage_reports",
         "members_add_bots_and_keys",
         "support_access",
+        "personal_token_approvals",
     )
     mig = importlib.import_module("backend.migrations.20261204235000_permissions_w3b_rules_and_delegation_origin")
 
@@ -513,6 +514,7 @@ def test_blocker2_legacy_and_own_power_rule_names_cannot_bypass_assistant_gate(a
         "agent_ops_manages_bots",
         "managers_manage_reports",
         "support_access",
+        "personal_token_approvals",
     ):
         assert assistant.allowed("PUT", "/api/v2/access/rules", {key: False}) == "person", key
 
@@ -525,6 +527,7 @@ def test_blocker2_legacy_and_own_power_rule_names_cannot_bypass_assistant_gate(a
         "managers_manage_reports",
         "delegated_bots_direct",
         "support_access",
+        "personal_token_approvals",
     ):
         resp = api.put(
             "/api/v2/access/rules",

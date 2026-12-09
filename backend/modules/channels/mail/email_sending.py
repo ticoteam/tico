@@ -828,7 +828,7 @@ def shown_to(c, who, row):
     """The whole frozen email was put in front of `who`. Only a person's own session counts as having seen it
     (task_asks.own_click): that showing is recorded, and the OK they give is bound to it. Returns the hash their OK
     sends back, or None when the send has no OK to give."""
-    own = task_asks.own_click(who)
+    own = task_asks.own_click(who, c)
     if own:
         c.execute(
             "INSERT INTO email_send_previews VALUES(?,?,?,?) ON CONFLICT(send_id,actor) DO UPDATE SET "
