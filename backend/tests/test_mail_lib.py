@@ -5,7 +5,7 @@ Pure: no network, no Gmail, no store.
 """
 
 import base64
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from email.message import EmailMessage
 
 import pytest
@@ -58,34 +58,9 @@ def message(
 
 # ---------------------------------------------------------------- lint
 
-NOW = datetime(2026, 9, 2, 10, 0, tzinfo=TZ)  # Wednesday 2026-09-02, 10:00 PT
-CTA = "https://acme.example/rentals?utm_source=influencer&utm_medium=email&utm_campaign=ava-reyes"
-CLEAN = """Hi Ava,
-
-I'm Ana, the founder of Acme. We're the AI property manager: pricing, guest messaging and
-turnovers for 3.9% instead of the 30% a manager charges.
-
-I'd like to work with you. What is your rate for posts/collaborations?
-
-Ana
-Founder, Acme
-"""
-
-
-def lint(body, **kw):
-    kw.setdefault("subject", "Ava, 6 months of Acme on us")
-    kw.setdefault("now", NOW)
-    return ln.run(body, **kw)
-
 
 def ids(res):
     return [x["id"] for x in res["findings"]]
-
-
-def test_the_shipped_outreach_shape_passes():
-    res = lint(CLEAN + f"\nHere's the product: {CTA}\n\nAna\n", to=["ava@creator.example"], slug="influencer")
-    assert res.ok, ids(res)
-    assert res["findings"] == [] and res["errors"] == [] and res["warnings"] == []
 
 
 def test_L030_secret_shapes():
@@ -96,22 +71,10 @@ def test_L030_secret_shapes():
         "ghp_" + "0" * 36,
         "-----BEGIN OPENSSH PRIVATE KEY-----",
     ):
-        result = lint(CLEAN + f"\n{bad}\n")
+        result = ln.run(f"Hello\n{bad}\n")
         assert ids(result) == ["L030"]
         assert bad not in result["errors"][0]["message"]
-    assert lint("Task-list, ask-first, risk-free, desk-ready, sk-short and AKIAnswer.").ok
-
-
-def test_L040_internal_leakage():
-    for bad in (
-        "s3://acme-bucket/x",
-        "emp-influencer",
-        "emp-scout/knowledge/notes.md",
-        "bot-influencer/knowledge/notes.md",
-        "see AGENTS.md",
-    ):
-        assert "L040" in ids(lint(CLEAN + f"\n{bad}\n\nAna\n")), bad
-    assert lint("Open the temp-file in the runtime/ folder for a bot-driven approach.").ok
+    assert ln.run("Task-list, ask-first, risk-free, desk-ready, sk-short and AKIAnswer.").ok
 
 
 def test_external_links_pass_while_presigned_s3_query_keys_still_fail():
@@ -120,58 +83,9 @@ def test_external_links_pass_while_presigned_s3_query_keys_still_fail():
         "https://s3.amazonaws.com/exhibit\nhttps://assets.amazonaws.com/x-amz-signature\n"
         "https://assets.amazonaws.com/exhibit?ref=x-amz-credential#notes?x-amz-signature=example"
     )
-    assert lint(body).ok
+    assert ln.run(body).ok
     for query in ("X-Amz-Signature=example", "response=example&X-Amz-Credential=example"):
-        assert ids(lint(f"https://s3.amazonaws.com/exhibit?{query}")) == ["L011"]
-
-
-def test_reply_lint_warns_without_blocking():
-    missing = lint(CLEAN, subject="Re: Update")
-    assert missing.ok and [f["id"] for f in missing["warnings"]] == ["L070"]
-    stranger = lint(CLEAN, reply_to="thread", to=["ava@creator.example"], thread_participants=["ben@acme.example"])
-    assert stranger.ok and [f["id"] for f in stranger["warnings"]] == ["L071"]
-
-
-def test_ordinary_style_passes_and_an_issue_ref_only_warns():
-    """Subject, length, exclamation marks, signature and wording are the team's own rules, never this lint's."""
-    unsigned = "Thanks!!!! The order ships Tuesday!!! Invoice #4471 is attached. We guarantee it."
-    res = lint(unsigned, subject="")
-    assert res.ok and [f["id"] for f in res["warnings"]] == ["L041"]
-    assert lint("Ok.", subject="x" * 200).ok
-
-
-def test_a_named_zone_sets_the_instant_and_meet_is_not_a_zone():
-    utc = zone("UTC")
-    (t,) = ln.parse_times("Can we do Sep 8, 1pm ET?", now=NOW)
-    assert t["start"].astimezone(utc) == datetime(2026, 9, 8, 17, 0, tzinfo=utc)
-    assert t["start"].hour == 10  # the same instant, read in the lint's own zone
-    (t,) = ln.parse_times("Happy to meet Sep 8, 1pm.", now=NOW)
-    assert not t["tz_named"]
-
-
-def test_an_impossible_end_minute_is_a_finding_not_a_crash():
-    assert lint(CLEAN + "\nSep 8, 1pm-2:99pm PT or Sep 9, 1pm PT.\n\nAna\n").ok
-    (t,) = ln.parse_times("Sep 8, 1pm-2:99pm PT", now=NOW)
-    assert t["end"] is None
-
-
-def test_a_word_that_starts_like_a_zone_is_not_one():
-    for text in ("Sep 8, 1pm mtg with Ava", "Sep 8 at 1pm etc", "Sep 8, 1pm CTO sync"):
-        (t,) = ln.parse_times(text, now=NOW)
-        assert (t["start"].hour, t["tz_named"]) == (13, False), text
-    (t,) = ln.parse_times("Can we meet" + " " * 38 + "Sep 8, 1pm?", now=NOW)
-    assert not t["tz_named"]  # the window may begin inside "meet"
-
-
-def test_past_times_in_prose_pass_and_explicit_calendar_checks_still_find_conflicts():
-    assert lint("Confirming we received your notice on Sep 1 at 1pm PT. You're all set.").ok
-    busy = [(datetime(2026, 9, 3, 13, 0, tzinfo=TZ), datetime(2026, 9, 3, 14, 0, tzinfo=TZ))]
-    held = lint(CLEAN + "\nDoes Sep 3, 1pm PT or Sep 4, 1pm PT work?\n\nAna\n", busy=busy, check_calendar=True)
-    assert [f["id"] for f in held["errors"]] == ["L066"] and "Sep 3, 1pm PT" in held["errors"][0]["message"]
-
-
-def test_a_placeholder_is_refused():
-    assert "L020" in ids(lint(CLEAN + "\nHi [NAME], see you soon.\n\nAna\n"))
+        assert ids(ln.run(f"https://s3.amazonaws.com/exhibit?{query}")) == ["L011"]
 
 
 # ---------------------------------------------------------------- compose

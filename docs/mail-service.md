@@ -109,12 +109,10 @@ draft with the reason attached; it never silently drops the work.
 
 `backend/modules/channels/mail/email_sending.py` resolves company, inbox and bot sending policy for every email send path: **On their own**,
 **Ask first** or **Never**, set in Tico (Settings > Bots > <bot> > Email sending, or the company or inbox sending
-policy). Ask first and Replies only are the defaults; On their own requires a person's opt-in. Never blocks all sends,
-including ones already OK'd. Company safeguards cannot be weakened by a bot override: always-ask rules (a new
-correspondent, attachments, outside Cc, many outside recipients, legal or money matters), blocked recipients, the
-people the owner handles personally, daily caps per bot/inbox/company, pacing and the undo window. The queue rechecks
-access and policy immediately before dispatch. See [Turning sending on](mail.md#turning-sending-on) for the controls
-and API. A send also needs Read and write on the mailbox.
+policy). Ask first and Replies only are the defaults. Each setting uses the most specific value saved for
+the bot, inbox or company, in that order. Never at any applicable level blocks sends, including ones already OK'd.
+Company and inbox daily caps apply to all sends in their respective scopes. The queue rechecks access and policy immediately before dispatch.
+See [Turning sending on](mail.md#turning-sending-on) for the controls and API. A send also needs Read and write on the mailbox.
 
 A held send is an OK on a task, "Send this email?", bound to the content, recipients and attachment hashes; the server
 sends the frozen version, so edits need a new OK. A numbered GitHub issue does not count: it does not identify a Tico person allowed to OK this send.
@@ -124,13 +122,9 @@ person sees the frozen preview and OKs it with their own click; nothing a bot pa
 access, company caps or bounce protections. Replies to automated or bulk messages can go with an OK. Only the one-use durable dispatch permit can call
 the provider; uncertain delivery is recorded as Unknown and never automatically retried.
 
-**2. Lint (deterministic, each rule has an id; `tico email draft` and `tico email lint` run it, and Tico runs it again
-on every send).**
-- Presigned S3 links, placeholders, credential-shaped strings and internal repository paths produce errors.
-- Missing reply context, new thread recipients and possible task references produce warnings.
-- With `--check-calendar`, overlapping busy times produce errors. `tico calendar schedule` creates the event
-  silently, then freezes its invitation with the confirmation in the shared queue. Both notifications wait
-  for the OK, undo and dispatch checks.
+**2. Lint.**
+`tico email lint` checks for presigned S3 links (L011) and credential patterns (L030).
+Tico runs the same checks when drafting or queuing a bot's writing.
 
 **3. Reviewer (a second model, on the server).**
 Tico reviews a bot's own writing before it queues the send: the draft against the incoming thread and the team
