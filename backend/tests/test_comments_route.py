@@ -55,6 +55,17 @@ def filed_by_a_bot(api, owner="human:ben"):
     return row
 
 
+def test_comment_preflight_does_not_post_or_wake_the_mentioned_bot(api):
+    row = filed_by_a_bot(api)
+    tid = row["id"]
+    assert comment(api, tid, "@cpo recheck the calendar", token="ben-test", dry_run=True) == {
+        "dry_run": True,
+        "allowed": True,
+    }
+    assert not bot_jobs(api, "cpo")
+    assert not rows(api, "SELECT 1 FROM messages WHERE body=?", "@cpo recheck the calendar")
+
+
 def test_a_comment_on_a_ticket_a_bot_filed_does_not_wake_the_filer(api):
     row = filed_by_a_bot(api)
     sent = comment(api, row["id"], "Looked into it: the second stay was cancelled.", token="ben-test")["comment"]

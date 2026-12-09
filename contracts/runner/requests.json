@@ -1540,7 +1540,8 @@
       "provider_error",
       "transport_error",
       "permission_error",
-      "validation_error"
+      "validation_error",
+      "turn_memory_limit"
      ],
      "title": "Kind",
      "type": "string"

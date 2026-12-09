@@ -409,6 +409,7 @@ def task_show_many(api, args):
     {
         "id": TASK_ID,
         "note": _s("What was done, in a few plain sentences"),
+        "dry_run": {"type": "boolean", "description": "Check the action without marking the task done"},
         "version": VERSION,
         "on_behalf_of": ASKED_ON_TASK,
     },
@@ -418,6 +419,8 @@ def task_show_many(api, args):
 )
 def task_done(api, args):
     body = {"version": _seen(args), **_why(args, "note")}
+    if args.get("dry_run"):
+        body["dry_run"] = True
     links = s3links.apply(api, body, ("note",))
     return s3links.annotate(_asked(api, args).post(f"tasks/{args['id']}/done", body, key=_key(args)), links)
 
@@ -452,6 +455,7 @@ FROM_STAGE = {"from_pipeline": _s("Its pipeline"), "from_stage": _s("A stage")}
         "to_pipeline": _s("Another pipeline's name or id"),
         **FROM_STAGE,
         "why": WHY,
+        "dry_run": {"type": "boolean", "description": "Check the action without changing the task"},
         "version": VERSION,
         "on_behalf_of": ASKED_ON_TASK,
     },
@@ -463,6 +467,8 @@ def task_move(api, args):
     if not args.get("to") and not args.get("to_pipeline"):
         raise ValueError("Say where it goes: to, or to_pipeline")
     if stage:
+        if args.get("dry_run"):
+            raise ValueError("Check one task at a time in a dry run")
         body = {
             **stage,
             **({"to_pipeline": args["to_pipeline"]} if args.get("to_pipeline") else {}),
@@ -476,6 +482,8 @@ def task_move(api, args):
         "version": _seen(args),
         **_why(args),
     }
+    if args.get("dry_run"):
+        body["dry_run"] = True
     links = s3links.apply(api, body, ("why",))
     return s3links.annotate(_asked(api, args).post(f"tasks/{args['id']}/move", body, key=_key(args)), links)
 
@@ -487,7 +495,7 @@ def task_move(api, args):
     "cannot close another's task a person asked for: it asks that person instead (tico_task_ask). Agent Ops "
     "closes with the rights of the person who asked it; when no one's request lends them, it still closes the "
     "task its run is on with its own.",
-    {"id": TASK_ID, "why": WHY, "version": VERSION, "on_behalf_of": ASKED_ON_TASK},
+    {"id": TASK_ID, "why": WHY, "dry_run": {"type": "boolean"}, "version": VERSION, "on_behalf_of": ASKED_ON_TASK},
     required=("id",),
     writes=True,
     pack='core',
@@ -495,6 +503,8 @@ def task_move(api, args):
 def task_close(api, args):
     body = {"to": "closed", "version": _seen(args), **_why(args)}
     path = f"tasks/{args['id']}/move"
+    if args.get("dry_run"):
+        body["dry_run"] = True
     links = s3links.apply(api, body, ("why",))
     if args.get("on_behalf_of"):
         return s3links.annotate(_asked(api, args).post(path, body, key=_key(args)), links)
@@ -554,6 +564,7 @@ def task_reassign(api, args):
         **FROM_STAGE,
         "until": _s("An ISO-8601 date (the start of that day, Pacific) or date-time with a zone"),
         "why": WHY,
+        "dry_run": {"type": "boolean", "description": "Check the action without changing the task"},
         "version": VERSION,
         "wait_thread_id": _s("The root outside thread ID. The reply must be on that same root thread."),
         "wait_sender": _s("The expected sender's participant ID"),
@@ -572,11 +583,15 @@ def task_snooze(api, args):
         if args.get(name) is not None
     }
     if stage:
+        if args.get("dry_run"):
+            raise ValueError("Check one task at a time in a dry run")
         if wait:
             raise ValueError("A customer wait is for one task")
         body = {**stage, **_why(args, "until"), **_why(args)}
         return api.post("tasks/snooze", body, key=_key(args))
     body = {"version": _seen(args), **_why(args, "until"), **_why(args), **wait}
+    if args.get("dry_run"):
+        body["dry_run"] = True
     return _asked(api, args).post(f"tasks/{args['id']}/snooze", body, key=_key(args))
 
 
@@ -1453,7 +1468,13 @@ TASK = (
     Command(
         "task snooze",
         "snooze a task until a time, with why; --from \"Pipeline/Stage\" snoozes every open task there",
-        args=(Arg("id", positional=True, nargs="?"), FROM_ARG, Arg("why", "-m"), Arg("why", "--why")),
+        args=(
+            Arg("id", positional=True, nargs="?"),
+            FROM_ARG,
+            Arg("why", "-m"),
+            Arg("why", "--why"),
+            Arg("dry_run", default=None),
+        ),
         omit=("from_pipeline", "from_stage"),
         example="tico task snooze T1 --until 2026-12-01 -m 'waiting on the vendor'",
         run=_from_stage_via("tico_task_snooze", None),
@@ -1486,7 +1507,7 @@ TASK = (
     Command(
         "task done",
         "the work of this stage is finished; never pushes past what is missing",
-        args=(Arg("note", "-m"), Arg("note", "--note")),
+        args=(Arg("note", "-m"), Arg("note", "--note"), Arg("dry_run", default=None)),
         example="tico task done T1 -m 'Shipped the fix'",
         run=_via("tico_task_done"),
     ),
@@ -1507,6 +1528,7 @@ TASK = (
             FROM_ARG,
             Arg("why", "-m"),
             Arg("why", "--why"),
+            Arg("dry_run", default=None),
         ),
         omit=("to_pipeline", "from_pipeline", "from_stage"),
         example="tico task move T1 review -m 'Ready for review'",
@@ -1515,7 +1537,7 @@ TASK = (
     Command(
         "task close",
         "close a task with why; its open sub-tasks close with it",
-        args=(Arg("why", "-m"), Arg("why", "--why")),
+        args=(Arg("why", "-m"), Arg("why", "--why"), Arg("dry_run", default=None)),
         example="tico task close T1 -m 'Duplicate of T2'",
         run=_via("tico_task_close"),
     ),

@@ -78,7 +78,7 @@ def chat_home_missing(c, person, bot_ref):
     )
 
 
-def named_home(store, conversation_id):
+def named_home(store, conversation_id, *, create=True):
     """The room a write that names `conversation_id` lands in, named before any check reads it: a moved room's Home,
     made first when the one it went into is archived, else the room itself. One read for a room that did not move."""
     if not conversation_id:
@@ -88,6 +88,10 @@ def named_home(store, conversation_id):
             return conversation_id
         home = home_for(c, conversation_id, create=False)
     if home is None:
+        if not create:
+            from .store import Problem
+
+            raise Problem("dry_run_destination", "This post would have to reopen the destination first", 409)
         with store.transaction() as c:
             home = home_for(c, conversation_id)
     return home or conversation_id

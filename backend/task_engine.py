@@ -2926,7 +2926,10 @@ def _snooze_limited(conn: "sqlite3.Connection", row: Row) -> str:
     from . import limits
 
     full = limits.over(conn, f"task:{row['id']}", SNOOZE_LIMIT, at=limits.clock_ms())
-    return f"This task was snoozed too often: {limits.Limited('', 0, tuple(full)).words()}. {BLOCKED}" if full else ""
+    if not full:
+        return ""
+    limited = limits.Limited("", max(o.readmit_at for o in full), tuple(full))
+    return f"This task was snoozed too often: {limited.words()}. {BLOCKED}"
 
 
 def _refuse_over(conn: "sqlite3.Connection", by: str, row: Row, over: str) -> None:

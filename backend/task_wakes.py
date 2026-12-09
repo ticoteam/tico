@@ -884,6 +884,23 @@ _LAST_RUN = (
 _LAST_ENDED = _LAST_RUN.replace("a.started_at IS NOT NULL", "a.started_at IS NOT NULL AND a.finished_at IS NOT NULL")
 
 
+def background_pending(conn: "sqlite3.Connection", task: Row, actor: str, at: str) -> bool:
+    """The bot's latest task turn left watched commands whose runner has yet to report completion."""
+    H = _h()
+    return (
+        _read(
+            conn,
+            "SELECT 1 FROM (SELECT id FROM attempts WHERE task_id=? AND bot_id=? AND started_at>=? "
+            "ORDER BY rowid DESC LIMIT 1) a JOIN attempt_events e ON e.attempt_id=a.id AND e.kind='diagnostic' "
+            "WHERE json_extract(e.payload,'$.background_wait.kept')>0 "
+            "AND json_extract(e.payload,'$.background_wait.until')>unixepoch(?) "
+            "AND NOT EXISTS (SELECT 1 FROM events WHERE action='attempt.background-done' AND target=a.id) LIMIT 1",
+            (task["id"], H.actor_id(actor), task["visit"]["entered_at"], at),
+        )
+        is not None
+    )
+
+
 def _since(task: Row) -> int:
     """Where the task's visit last changed, by order: the newest messages row there was then
     (`visits.last_change_message`, written by a trigger whenever `last_change_at` is). A wake with a larger rowid came

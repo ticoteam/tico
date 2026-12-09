@@ -930,6 +930,9 @@ def _mutation(auth, store):
                 org_rule_check.PATH.reset(path)
                 H.PRIVATE_WRITE.reset(token)
 
+        if getattr(request.state, "write_preview", False):
+            return store.preview(request.state.identity, current_access, protected_write)
+
         # Money writes and approval decisions pass `durable`; every other keyed write keeps the call it always made.
         money = {"durable": True} if durable else {}
         if retry_body:

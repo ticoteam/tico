@@ -1497,6 +1497,8 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
             )
             if not planned or not planned[1]:
                 return None
+            if getattr(request.state, "write_preview", False):
+                raise Problem("confirm_required", "This change would require a person's confirmation", 403)
             kind, to, below = planned
             if not path.rstrip("/").endswith("/unsnooze"):
                 # The route takes a call with no version as one on the task as it is now; so does the card made from it
@@ -1526,6 +1528,8 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
         delete = method == "DELETE" and assistant_valid(method, path, settings, AGENT_OPS)
         if secret_in_request(method, path, body) or not (own or bound or delete):
             return None
+        if getattr(request.state, "write_preview", False):
+            raise Problem("confirm_required", "This change would require a person's confirmation", 403)
         with store.transaction() as c:
             comment = comment_lend.started_by(c, who)
             task_id = H.message_task_id(comment) if comment else None
@@ -1792,6 +1796,8 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
             from . import automations
 
             automations.deletable(c, acting, aid)  # refused at once (404, 403, a built-in 409)
+        if getattr(request.state, "write_preview", False):
+            raise Problem("confirm_required", "This change would require a person's confirmation", 403)
         with store.transaction() as w:
             card = propose_card(
                 w,

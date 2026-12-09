@@ -25,6 +25,17 @@ from . import sources as SRC
 # A message to a bot queues its job in Python, in the writer's transaction: backend/enqueue.py.
 
 
+def reject_probe(who, text):
+    from .models_base import is_probe_text
+
+    if H.is_bot(who.actor) and is_probe_text(text):
+        raise Problem("probe_text", "Give the actual message or note. Use --dry-run to check a CLI write.", 422)
+
+
+class _PreviewRollback(Exception):
+    """Leave the transaction through its rollback path, including its after-commit hooks."""
+
+
 def refused(c, identity, exc, savepoint="domain_write"):
     """Undo a refused domain write, keep its audit (and rule 8's count), and say what answers it. `savepoint` is the
     write undone: the whole request's, or one task's of a bulk change (app.py task_bulk), which goes on to the next."""
@@ -1810,6 +1821,25 @@ class Store:
             refusal.extra["idempotency_refused"] = True
             raise refusal
         return result
+
+    def preview(self, identity, check, fn):
+        """Check a database-only write with the real actor and then discard its effects and receipts."""
+        from .auth import validate_identity
+
+        try:
+            with self.transaction() as c:
+                validate_identity(c, identity)
+                check(c)
+                result = fn(c)
+                held = result.get("held") if isinstance(result, dict) else None
+                if held:
+                    reason = held.get("reason") or held.get("text") if isinstance(held, dict) else ""
+                    raise Problem("rule_held", reason or "A rule would hold this write", 409)
+                raise _PreviewRollback
+        except H.Refused as exc:
+            raise refusal_problem(exc) from None
+        except _PreviewRollback:
+            return {"dry_run": True, "allowed": True}
 
     def write(self, identity, fn, *, validate=True):
         """`mutate` without an idempotency record, for a route whose request is its own: the same

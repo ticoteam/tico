@@ -477,6 +477,15 @@ impl Runner {
                         );
                         event["error"] = json!(text);
                         event["limit"] = json!(false);
+                        event["class"] = if crate::follow::feature("turn_memory_limit") {
+                            json!(crate::turn_limits::CATEGORY)
+                        } else {
+                            Value::Null
+                        };
+                        event["code"] = Value::Null;
+                        event["retryable"] = Value::Null;
+                        event["auth_rejected"] = Value::Null;
+                        event["auth_retry"] = Value::Null;
                     }
                 }
                 if !STREAMED.contains(&kind.as_str()) {
@@ -632,8 +641,10 @@ impl Runner {
                 }
                 if kind == "diagnostic" && event["background_wait"].is_object() {
                     // What ending the wait saved: the rest of the run's time, which the wait would have held.
-                    event["background_wait"]["minutes_saved"] =
-                        json!(d.limit.saturating_duration_since(Instant::now()).as_secs() / 60);
+                    let remaining = d.limit.saturating_duration_since(Instant::now());
+                    event["background_wait"]["minutes_saved"] = json!(remaining.as_secs() / 60);
+                    event["background_wait"]["until"] =
+                        json!(crate::util::epoch_s() + remaining.as_secs_f64());
                 }
                 if STREAMED.contains(&kind.as_str()) {
                     // The attempt's model requests, over every harness it ran (a fallback's add on).

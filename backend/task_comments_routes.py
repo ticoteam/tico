@@ -2,7 +2,7 @@
 
 from .store import H
 from . import models as M
-from .store import Problem
+from .store import Problem, reject_probe
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -433,6 +433,10 @@ def task_comment(request: Request, tid: str, body: M.TaskComment, deps: Injected
     mutate = deps.mutate
     s = _services(request)
     who = request.state.identity
+    reject_probe(who, body.text)
+    request.state.write_preview = body.dry_run
+    if body.dry_run and body.attachments:
+        raise Problem("dry_run_attachments", "Check the comment without attachments in a dry run", 422)
     if who.role == "bot" and who.attempt_id and not body.attachments:
         with store.read() as c:
             _own_turn(auth, c, who, tid)

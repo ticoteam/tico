@@ -2738,7 +2738,7 @@ class Execution:
                     raise
                 text = bare
             with H.session_of(bot, H.TICO_ACTOR):  # its session's run notice on a task's thread
-                H.say(
+                message = H.say(
                     c,
                     H.TICO_ACTOR,
                     bot,
@@ -2747,6 +2747,13 @@ class Execution:
                     conversation_id=conversation_id,
                     refs=run_triggers.stamp({**refs, "wake": wake}, trigger, aid),
                 )
+                if task and wake == "background-done" and message:
+                    # Count the completion notice as a queued task wake so Heartbeat will not issue a second wake
+                    # for the same in-flight change. Keep the completion's own trigger and delivery policy.
+                    c.execute(
+                        "UPDATE messages SET wake_key=? WHERE id=?",
+                        (f"{task['id']}:background-done:{aid}", message["id"]),
+                    )
         return {"woke": woke, "task": task["id"] if task else None}
 
     @staticmethod

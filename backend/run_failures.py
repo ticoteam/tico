@@ -51,7 +51,9 @@ TOO_LONG_RE = re.compile(r"too many total text bytes|prompt is too long", re.I)
 SIGN_IN_RE = re.compile(r"sign.?in|log.?in|unauthorized|authentication|invalid (?:x-)?api.?key|\b401\b", re.I)
 
 USAGE_LIMIT, PROMPT_TOO_LONG, SIGN_IN, GATEWAY, OTHER = "usage_limit", "prompt_too_long", "sign_in", "gateway", "other"
+TURN_MEMORY_LIMIT = "turn_memory_limit"
 CLASS_WORDS = {
+    TURN_MEMORY_LIMIT: "the turn exceeded its memory limit",
     USAGE_LIMIT: "a provider usage limit",
     PROMPT_TOO_LONG: "the session grew too large to send",
     SIGN_IN: "the AI sign-in was refused",
@@ -114,6 +116,9 @@ def classify(c, aid, body, now=None):
     it sets `body.limited` and, when the text names one, `limit_resets_at`, so the run takes the usage-limit hold
     (login_holds.after_turn) until that reset; the error events that show it are marked as limit notices, as a
     current runner marks them. Answers the kind of failure: USAGE_LIMIT, PROMPT_TOO_LONG or None."""
+    if memory_limit(c, aid, body):
+        body.limited = False
+        return TURN_MEMORY_LIMIT
     now = now or H.now()
     if body.limited:
         return USAGE_LIMIT if body.limited else None  # the runner already read its limits (and any fallback's) itself
@@ -158,6 +163,20 @@ def classify(c, aid, body, now=None):
     if any(TOO_LONG_RE.search(t) for t in texts(c, aid, body)):
         return PROMPT_TOO_LONG
     return None
+
+
+def memory_limit(c, aid, body):
+    """Use the runner's cgroup evidence. A signal exit alone does not identify a memory kill."""
+    if body.failure and body.failure.kind == TURN_MEMORY_LIMIT:
+        return True
+    return (
+        c.execute(
+            "SELECT 1 FROM attempt_events WHERE attempt_id=? AND kind='diagnostic' "
+            "AND json_extract(payload,'$.category')=? LIMIT 1",
+            (aid, TURN_MEMORY_LIMIT),
+        ).fetchone()
+        is not None
+    )
 
 
 def terminal(body):
@@ -338,7 +357,7 @@ def failed(c, settings, row, body, aid, now=None):
         return
     bot = row["bot_id"]
     text = (texts(c, aid, body) or [""])[0]
-    kind = error_class(text)
+    kind = TURN_MEMORY_LIMIT if memory_limit(c, aid, body) else error_class(text)
     error = " ".join(text.split())[:ERROR_CHARS]
     hold = get(c, bot)
     fails = int(hold.get("streak") or 0) + 1

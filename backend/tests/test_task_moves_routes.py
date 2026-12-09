@@ -75,6 +75,24 @@ def test_done_finishes_a_general_task_and_reopen_needs_a_why(api):
     assert back["status"] == "open"
 
 
+def test_done_preflight_checks_the_version_without_a_write_or_receipt(api):
+    bot = as_bot(api)
+    made = task(api, owner="ops")
+    path = f"tasks/{made['id']}/done"
+    version = made["version"]
+    for note in (" x ", "y", "probe:"):
+        assert (
+            refused(api, path, {"note": note, "version": version}, token=bot, status=422)["error"]["code"]
+            == "probe_text"
+        )
+    stale = refused(api, path, {"note": "The release is ready.", "version": version + 1, "dry_run": True}, token=bot)
+    assert stale["error"] == "task_changed" and stale["version"] == version
+    body = {"note": "The release is ready.", "version": version}
+    assert post(api, path, {**body, "dry_run": True}, token=bot, key="same-write") == {"dry_run": True, "allowed": True}
+    assert show(api, made["id"])["status"] == "open"
+    assert post(api, path, body, token=bot, key="same-write")["status"] == "done"
+
+
 def test_a_stale_version_is_refused_flat_with_the_version_now(api):
     made = task(api)
     version = show(api, made["id"])["version"]

@@ -45,7 +45,7 @@ from . import (
     thread_search,
     threads,
 )
-from .store import H, Problem
+from .store import H, Problem, reject_probe
 from .api_contract import api_v2, ref
 from . import api_routing
 from .deps import Injected, of as deps_of
@@ -1256,6 +1256,7 @@ def post_message(request: Request, deps: Injected, thread_id: str, body: ThreadP
     """A message in the thread (in its sub-thread with `parent_message_id`). A person's or a bot's message passes the
     org-rule check first, outside the write; a held one writes nothing but its hold."""
     who = request.state.identity
+    reject_probe(who, body.text)
     start = None
     # the DM a `/threads/dm/messages` post means is looked up read only, outside the write (`dm_target`)
     target: str | None = thread_id
@@ -1266,7 +1267,9 @@ def post_message(request: Request, deps: Injected, thread_id: str, body: ThreadP
             target = found = dm_target(c, deps.auth, who, body)
     # A room that moved is checked and written as its Home (bot_home_merge.named_home), named before the check.
     if target:
-        target = bot_home_merge.named_home(deps.store, target)
+        target = bot_home_merge.named_home(
+            deps.store, target, create=not getattr(request.state, "write_preview", False)
+        )
     _delivery_words(body)
     if target and body.to:
         with deps.store.read() as c:
@@ -1310,6 +1313,14 @@ def post_message(request: Request, deps: Injected, thread_id: str, body: ThreadP
     if body.attachments:
         request.app.state.file_metadata.wake.set()  # a shared picture, video or PDF is queued for its preview
     return sent
+
+
+@router.post("/api/v2/threads/{thread_id}/messages/dry-run", include_in_schema=False)
+def preview_thread_message(request: Request, deps: Injected, thread_id: str, body: ThreadPost):
+    if body.attachments:
+        raise Problem("dry_run_attachments", "Check the post without attachments in a dry run", 422)
+    request.state.write_preview = True
+    return post_message(request, deps, thread_id, body)
 
 
 @router.patch(
@@ -1937,7 +1948,11 @@ def _destination_room(c, auth, who, body, named_destination):
 def say(request: Request, deps: Injected, body: M.MessageCreate):
     s = message_services(request)
     who = request.state.identity
-    rc = s.message_checks(who, body, retry=s.saved_retry(request, who))
+    reject_probe(who, body.text)
+    request.state.write_preview = body.dry_run
+    if body.dry_run and body.attachments:
+        raise Problem("dry_run_attachments", "Check the message without attachments in a dry run", 422)
+    rc = s.message_checks(who, body, retry=None if body.dry_run else s.saved_retry(request, who))
 
     with visuals.preparing(
         deps.store,
@@ -2116,14 +2131,20 @@ def messages(
                 if not make:
                     body.conversation_id = named_destination(c, who, body, create=False)
             if make:
+                if body.dry_run:
+                    raise Problem("dry_run_destination", "This send would have to reopen the destination first", 409)
                 with store.transaction() as c:
                     body.conversation_id = named_destination(c, who, body)
         elif not H.is_human(who.actor):
             # A bot's message to a person that names no room goes to the person's chat Home (hubdb.chat_home). The checks
             # must see that Home: it is made here if the bot has none open (an archived one), so a private run's words
             # cannot reach a Home the checks never named.
-            with store.transaction() as c:
-                body.conversation_id = named_destination(c, who, body)
+            if body.dry_run:
+                with store.read() as c:
+                    body.conversation_id = named_destination(c, who, body, create=False)
+            else:
+                with store.transaction() as c:
+                    body.conversation_id = named_destination(c, who, body)
         elif str(body.to).lower() != "assistant":
             # A person's message to a bot that names no room is written to the bot's personal room (rooms.chat_room), which
             # is the chat's Home once the bot's chats have moved (rooms.personal_room). The recipient is resolved as the
@@ -2148,6 +2169,8 @@ def messages(
                     None if make or not personal else bot_home_merge.home_for_chat(c, who.actor, target, create=False)
                 )
             if make:
+                if body.dry_run:
+                    raise Problem("dry_run_destination", "This send would have to reopen the destination first", 409)
                 with store.transaction() as c:
                     home = bot_home_merge.home_for_chat(c, who.actor, target)
             if home and place is None:

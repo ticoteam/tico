@@ -39,6 +39,15 @@ def test_provider_credit_refusals_wait_on_the_login_and_keep_the_original_job(ap
         assert attempt and attempt["job_id"] == original["job_id"]
 
 
+def test_a_proven_turn_memory_kill_gets_its_own_diagnostic(api, monkeypatch):
+    machine = setup(api, monkeypatch, tasks=1)
+    attempt = claim(api, machine)
+    fail(api, machine, attempt, "process exited with code 143", failure={"kind": "turn_memory_limit"})
+    with api.app.state.store.read() as c:
+        assert run_failures.get(c, "ops")["details"]["error_class"] == "turn_memory_limit"
+        assert not login_holds.get(c, machine["runner_id"], "", "fake")
+
+
 def test_a_weekly_limit_wrapped_in_a_prompt_error_holds_until_its_reset_even_from_a_runner_that_did_not_flag_it(
     api, monkeypatch
 ):

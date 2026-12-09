@@ -404,6 +404,7 @@ def run(args, who=None):
                 "to": args.to,
                 "text": args.text,
                 "fyi": args.fyi,
+                "dry_run": args.dry_run,
                 "conversation_id": args.conversation,
                 "refs": args.ref or [],
                 **({"shows": args.show} if getattr(args, "show", None) else {}),
@@ -497,10 +498,12 @@ def run(args, who=None):
             from clients.task_review import attachment
 
             references = list(getattr(args, "file", None) or [])
+            if args.dry_run and (references or args.attach or args.visual):
+                raise ValueError("Check the comment without attachments in a dry run")
             for index, path in enumerate(getattr(args, "attach", None) or []):
                 made = post(f"tasks/{args.id}/files", attachment(path), suffix=f":attachment:{index}")
                 references.append(f"{made['file_id']}@{made['version']}")
-            fields = {"id": args.id, "text": args.text, **_delivery(args)}
+            fields = {"id": args.id, "text": args.text, "dry_run": args.dry_run, **_delivery(args)}
             if references:
                 fields["attachments"] = references
             if getattr(args, "visual", None):

@@ -643,7 +643,7 @@ impl Runner {
                         .map(|p| text_of(&p["bot"]))
                         .filter(|b| !b.is_empty());
                     log(&format!(
-                        "Tico runner: {}: recovered result for {} refused ({}); kept on this Mac only",
+                        "Tico runner: {}: recovered result for {} refused ({}); kept on this computer only",
                         bot.unwrap_or_else(|| "?".into()),
                         row.id,
                         describe(&e)

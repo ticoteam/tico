@@ -356,6 +356,18 @@ def gated(service="", host=""):
     return GATED.get(gated_vendor(service, host), ("", ()))[0]
 
 
+def posthog_query(method, url):
+    """The hosted PostHog Query API. Keep other POSTs and other hosts under the usual write checks."""
+    from urllib.parse import urlsplit
+
+    target = urlsplit(url)
+    return (
+        method == "POST"
+        and target.hostname in {"us.posthog.com", "eu.posthog.com", "app.posthog.com"}
+        and bool(re.fullmatch(r"/api/(?:projects|environments)/[0-9]+/query/?", target.path))
+    )
+
+
 def vendor_read(service, method, path, host=""):
     """A POST the vendor's API answers as a read (GATED), at exactly this URL path (the whole path) and only at the
     vendor's own known API host: not a write. Anywhere else the same path is a write."""
