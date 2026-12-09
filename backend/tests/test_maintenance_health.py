@@ -514,15 +514,18 @@ def _part_clears(api, runner, monkeypatch, hq=None, comments=None, clock=None):
 
 
 def _part_reopens(api, runner, monkeypatch, hq=None, comments=None, clock=None):
-    # A task Agent Ops finished while the problem still shows: a new one opens once the signature's day has passed.
+    # A completed task still covers the same persistent fingerprint. A new affected place can open another.
     code_findings = _code_findings(monkeypatch)
     code_findings[:] = [item("push_stuck", key="push_stuck:A", title="Pushes are stuck")]
     run(api)
     (first,) = agent_ops_tasks(api)
     with api.app.state.store.transaction() as c:
         TE.move(c, first["id"], TE.DONE, H.TICO_ACTOR, "fixed")
-    assert run(api)["details"]["deferred"] and len(agent_ops_tasks(api)) == 1
+    assert run(api)["woke"] == 0
     a_day_on(api)
+    assert run(api)["woke"] == 0
+    assert [t["id"] for t in agent_ops_tasks(api)] == [first["id"]]
+    code_findings.append(item("push_stuck", key="push_stuck:B", title="Another push is stuck"))
     run(api)
     tasks = agent_ops_tasks(api)
     assert len(tasks) == 2 and tasks[0]["id"] == first["id"]

@@ -33,6 +33,14 @@ def repo_reference(value: object) -> str:
 Repo = Annotated[str, Field(max_length=200), AfterValidator(repo_reference)]
 
 
+def is_probe_text(value: str | None) -> bool:
+    """A literal placeholder, as opposed to an omitted optional note."""
+    if value is None:
+        return False
+    text = value.strip()
+    return len(text) < 3 or text.casefold() == "probe:"
+
+
 class Contract(BaseModel):
     # defer_build: a model's validator is built when it is first used (a route's body, a model_validate), not when this
     # module is imported. The server imports about 300 of them on every start and many are only parts of others; the

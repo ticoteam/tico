@@ -362,6 +362,7 @@ def task_run(api, args):
             "applies.",
         },
         "defer_for": DEFER_FOR,
+        "dry_run": {"type": "boolean", "description": "Check the comment without posting it"},
         "reply_to": _s("Reply: the id of the comment on this task it answers; it reaches that comment's author"),
         "to": _s("An agent on the task: a message in that agent's session, which wakes it"),
     },
@@ -379,6 +380,10 @@ def task_comment(api, args):
     if args.get("ok"):
         body["approval_id"] = args["ok"]
     body.update({"delivery": "goal"} if args.get("delivery") == "goal" else _delivery(args))
+    if args.get("dry_run"):
+        if args.get("visuals") or args.get("attachments"):
+            raise ValueError("Check the comment without attachments in a dry run")
+        body["dry_run"] = True
     local = []
     if args.get("visuals"):
         added, local = _visuals(

@@ -135,6 +135,7 @@ def desired_runner_release(request: Request, deps: Injected, kind: str = ""):
             "screen_v1": True,
             "limit_resets_at": True,
             "run_failure": True,
+            "turn_memory_limit": True,
             "usage_requests": True,
             "usage_request_main": True,
             "usage_cache_writes": True,

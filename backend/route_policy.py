@@ -374,7 +374,7 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("PUT", r"cloud-machines/support", assistant="card", proposable=("botops",)),
     _p("POST", r"threads", agent_ops="threads"),
     _p("PATCH", rf"threads/{_S}", agent_ops="threads"),
-    _p("POST", rf"threads/{_S}/(?:messages|read|read-all|members)", agent_ops="threads"),
+    _p("POST", rf"threads/{_S}/(?:messages|messages/dry-run|read|read-all|members)", agent_ops="threads"),
     _p("DELETE", rf"threads/{_S}/members/{_S}", agent_ops="threads"),
     _p("PUT", rf"threads/{_S}/follow", agent_ops="threads"),
     _p("DELETE", rf"threads/{_S}/follow", agent_ops="threads"),

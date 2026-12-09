@@ -149,6 +149,7 @@ def test_a_model_must_be_a_supported_one_taking_the_effort_and_only_a_bots_task_
 
 def test_a_routine_step_stamps_its_model_on_the_task_its_run_opens(api):
     machine = ops_on_sonnet(api)
+    set_task_model(api, {"harness": "claude", "model": "claude-opus-5-5", "effort": "high"})
     trigger = {"type": "event", "name": "x.y"}
     step = {"id": "audit", "type": "bot_turn", "bot": "ops", "prompt": "Run the audit.", **HAIKU}
     post(
@@ -172,7 +173,23 @@ def test_a_routine_step_stamps_its_model_on_the_task_its_run_opens(api):
             (task_id,),
         ).fetchall()
     assert [n[0] for n in notes] == ["Set by routine step audit"]
-    assert get(api, "bots/ops")["task_model"] is None
+    assert get(api, "bots/ops")["task_model"]["model"] == "claude-opus-5-5"
+
+
+def test_a_routine_with_an_explicit_unavailable_model_skips_the_default_task_model(api, monkeypatch):
+    machine = ops_on_sonnet(api)
+    set_task_model(api, {"harness": "claude", "model": "claude-opus-5-5", "effort": "high"})
+    step = {"id": "audit", "type": "bot_turn", "bot": "ops", "prompt": "Run the audit.", **HAIKU}
+    aid = post(
+        api,
+        "automations",
+        {"name": "Haiku audit", "owner": "bot:ops", "trigger": {"type": "event", "name": "x.y"}, "steps": [step]},
+    )["id"]
+    post(api, f"automations/{aid}/run", {})
+    monkeypatch.setitem(providers.MODEL_BY_ID["claude-haiku-5-5"], "deprecated", True)
+    turn = claim(api, machine)
+    assert turn["config"]["model"] == "claude-sonnet-5-5"
+    assert get(api, "tasks/" + turn["task"]["id"])["run_model"]["model"] == "claude-haiku-5-5"
 
 
 def test_a_routine_step_model_from_someone_who_may_not_set_it_waits_for_a_person_who_may(api):

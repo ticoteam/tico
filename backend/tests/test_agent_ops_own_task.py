@@ -390,7 +390,7 @@ def test_a_body_or_header_citation_of_the_turn_ends_its_own_task_too(api, agent_
         )
     ):
         task, _, attempt = _asked_in_its_chat(api, agent_ops, title=f"cite {n}")
-        op, more = ("move", {"to": "closed", "why": "x"}) if n == 2 else ("done", {"note": "x"})
+        op, more = ("move", {"to": "closed", "why": "x"}) if n == 2 else ("done", {"note": "Finished the work."})
         ref = f"%23{task['number']}" if n == 3 else task["id"]  # `#<number>`, as auth.resolve_task reads it
         ended = api.post(
             f"/api/v2/tasks/{ref}/{op}",

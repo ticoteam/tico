@@ -268,6 +268,8 @@ class TaskUpdate(Contract):
 class TaskDone(Contract):
     """The work of this stage is finished (H.task_done). It never pushes past anything."""
 
+    dry_run: StrictBool = Field(default=False, exclude=True)
+
     note: str | None = Field(default=None, max_length=200_000)
     version: Version | None = None
     on_behalf_of: ID | None = None
@@ -277,6 +279,7 @@ class TaskMove(Contract):
     """`to` is next, done, closed, reopen, or a stage's id or name (H.task_move). With `to_pipeline` (another
     pipeline's id or name) it moves there (H.task_move_to): `to` names that pipeline's stage, its first when left out."""
 
+    dry_run: StrictBool = Field(default=False, exclude=True)
     to: Annotated[str, Field(min_length=1, max_length=200)] | None = None
     to_pipeline: Annotated[str, Field(min_length=1, max_length=200)] | None = None
     why: Why | None = None
@@ -384,6 +387,7 @@ class TaskOwner(Contract):
 
 
 class TaskSnooze(Contract):
+    dry_run: StrictBool = Field(default=False, exclude=True)
     # An ISO-8601 date (the start of that day in the team's zone) or a date-time; none is On ice.
     until: str | None = Field(default=None, min_length=10, max_length=40)
     why: Why | None = None
@@ -604,6 +608,7 @@ class FileVersionEdit(Contract):
 
 
 class TaskComment(Contract):
+    dry_run: StrictBool = Field(default=False, exclude=True)
     public: bool = False
     # As MessageCreate.needs_action: a bot's comment to a bot wakes it now only when this is set.
     needs_action: bool = False

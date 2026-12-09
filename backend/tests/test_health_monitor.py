@@ -326,20 +326,28 @@ def test_a_person_closing_a_health_task_acknowledges_it_until_it_changes_and_a_r
     assert not {"acked_at", "acked_fp", "acked_gen"} & set(reg(install, found[0]))
 
 
-@pytest.mark.parametrize("ending", ["bot_close", "done"])
-def test_a_bot_close_or_done_acknowledges_nothing(install, found, monkeypatch, ending):
+def test_a_bot_close_acknowledges_nothing(install, found, monkeypatch):
     found[:] = [item("runner_outdated", "A")]
     task = filed(install, monkeypatch)
     with install.app.state.store.transaction() as c:
-        if ending == "bot_close":
-            seen = c.execute("SELECT version FROM tasks WHERE id=?", (task["id"],)).fetchone()[0]
-            H.task_close(c, "bot:" + MH.AGENT_OPS, task["id"], "Looks fine.", seen)
-        else:
-            H.task_move(c, owner(install), task["id"], "done", "Fixed by hand.")
+        seen = c.execute("SELECT version FROM tasks WHERE id=?", (task["id"],)).fetchone()[0]
+        H.task_close(c, "bot:" + MH.AGENT_OPS, task["id"], "Looks fine.", seen)
     assert "acked_at" not in reg(install, found[0])
     a_day_on(install)
     step(install, monkeypatch)
     assert len(tasks(install)) == 2
+
+
+def test_a_completed_health_task_covers_the_same_finding_without_acknowledging_it(install, found, monkeypatch):
+    found[:] = [item("runner_outdated", "A")]
+    task = filed(install, monkeypatch)
+    with install.app.state.store.transaction() as c:
+        H.task_move(c, owner(install), task["id"], "done", "Fixed by hand.")
+    a_day_on(install)
+    result = step(install, monkeypatch)
+    assert "acked_at" not in reg(install, found[0])
+    assert result["woke"] == 0
+    assert [(t["id"], t["status"]) for t in tasks(install)] == [(task["id"], "done")]
 
 
 def test_a_clear_ends_the_acknowledgment_and_a_recurrence_files_again(install, found, monkeypatch):

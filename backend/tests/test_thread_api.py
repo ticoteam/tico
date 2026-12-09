@@ -27,6 +27,16 @@ def test_a_member_reads_a_members_thread_and_a_stranger_gets_404_and_no_listing(
     assert thread["id"] not in str([listed["threads"], listed["attention"], listed["dms"]])
 
 
+def test_preflight_leaves_the_thread_and_direct_message_unchanged(api):
+    thread = new_thread(api, body="Kickoff")
+    data = {"text": "The release is ready."}
+    result = {"dry_run": True, "allowed": True}
+    assert post(api, f"threads/{thread['id']}/messages/dry-run", data, token="ben-test") == result
+    assert post(api, "messages", {**data, "to": "human:ben", "dry_run": True}) == result
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT 1 FROM messages WHERE body=?", (data["text"],)).fetchone() is None
+
+
 def test_search_finds_what_the_viewer_may_read_and_a_hidden_thread_leaves_no_trace(api):
     open_thread = new_thread(api, title="Budget", body="Quarterly budget review moved to Friday")
     new_thread(api, title="Launch", members=(), body="Launch secret for the board")

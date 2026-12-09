@@ -36,7 +36,8 @@ from . import task_privacy as _task_privacy
 from . import task_text_keys as _task_text_keys
 from . import thread_api as _thread_api
 from .store import H as _H
-from .store import Problem
+from .store import Problem, reject_probe
+from .models_base import is_probe_text
 from . import store as _store_module
 from .api_contract import ASK_REFUSED, ASK_RULE_REFUSED, api_v2, error
 from .auth import delegated_unconfirmed
@@ -453,6 +454,8 @@ _says("task_done", M.TaskDone, lambda body: [("Done", body.note)], _done_call)
 def task_done(request: Request, tid: str, body: M.TaskDone, deps: Injected):
     """The work of this stage is finished. It never pushes past anything: while something else is missing it is
     refused with what is missing and the commands allowed next. In the last stage the task is Done."""
+    reject_probe(request.state.identity, body.note)
+    request.state.write_preview = body.dry_run
     return _checked(_moves(request, deps), request, tid, body, "task_done")
 
 
@@ -478,7 +481,17 @@ def _move(m: _Moves, c: Any, who: Any, task_id: str, body: Any, gate: Any) -> No
         if body.let_see:
             raise Problem("bad_request", "Letting someone see a task moves it to the next stage: no to_pipeline", 422)
         why, version = _carry(m, c, who, task_id, gate, body.why, body.version)
-        H.task_move_to(c, who.actor, task_id, body.to_pipeline, body.to, why, version, mover=mover(c, who) or None)
+        H.task_move_to(
+            c,
+            who.actor,
+            task_id,
+            body.to_pipeline,
+            body.to,
+            why,
+            version,
+            mover=mover(c, who) or None,
+            reason_is_probe=is_probe_text(body.why),
+        )
         return
     if not body.to:
         raise Problem("bad_request", "Say where it goes: to (a stage, next, done, closed or reopen)", 422)
@@ -497,7 +510,17 @@ def _move(m: _Moves, c: Any, who: Any, task_id: str, body: Any, gate: Any) -> No
 
         H.task_let_see(c, who.actor, task_id, body.let_see, version, mover=mover(c, who) or None, check=check)
         return
-    H.task_move(c, who.actor, task_id, body.to, why, version, mover=mover(c, who) or None, undo_close=bool(body.undo))
+    H.task_move(
+        c,
+        who.actor,
+        task_id,
+        body.to,
+        why,
+        version,
+        mover=mover(c, who) or None,
+        undo_close=bool(body.undo),
+        reason_is_probe=is_probe_text(body.why),
+    )
 
 
 _says("task_move", M.TaskMove, lambda body: [("Why", body.why)], _move_call)
@@ -516,6 +539,7 @@ _says("task_move", M.TaskMove, lambda body: [("Why", body.why)], _move_call)
 def task_move(request: Request, tid: str, body: M.TaskMove, deps: Injected):
     """Forward (`next`; with a why, past what is not met), back to an earlier stage, `done`, `closed` or `reopen`;
     with `to_pipeline`, to a stage of another pipeline (`to`, its first when left out)."""
+    request.state.write_preview = body.dry_run
     return _checked(_moves(request, deps), request, tid, body, "task_move")
 
 
@@ -694,14 +718,28 @@ def tasks_move(request: Request, body: M.TaskMoveMany, deps: Injected):
             return {"batch_id": batch, "moved": [], "moved_unseen": 0, "skipped": [], **org_rule_check.answer(gate)}
         why = task_rule_gate.warn_on(gate, body.why or "") if gate and gate.get("warn") else body.why
         moves = mover(c, who) or None
+        reason_is_probe = is_probe_text(body.why)
 
         def one(task_id: str, version: Any) -> bool:
             if body.to_pipeline:
-                H.task_move_to(c, who.actor, task_id, body.to_pipeline, body.to, why, version, mover=moves, batch=batch)
+                H.task_move_to(
+                    c,
+                    who.actor,
+                    task_id,
+                    body.to_pipeline,
+                    body.to,
+                    why,
+                    version,
+                    mover=moves,
+                    batch=batch,
+                    reason_is_probe=reason_is_probe,
+                )
                 return True
             if str(body.to).strip().lower() == "done":
                 _setup_finished(m, c, who, task_id)
-            after: Any = H.task_move(c, who.actor, task_id, body.to, why, version, mover=moves)
+            after: Any = H.task_move(
+                c, who.actor, task_id, body.to, why, version, mover=moves, reason_is_probe=reason_is_probe
+            )
             # A move to where the task already is changes nothing (the engine leaves it as it is).
             return not after or after.get("version") != version
 
@@ -1030,6 +1068,7 @@ _says("task_snooze", M.TaskSnooze, lambda body: [("Why", body.why)], _snooze_cal
 def task_snooze(request: Request, tid: str, body: M.TaskSnooze, deps: Injected):
     """Set a task aside in its stage until a date, or with none."""
     m = _moves(request, deps)
+    request.state.write_preview = body.dry_run
     parse_until(body.until)  # a bad date is refused before anything is checked
     _snooze_over_refused(m, request, tid, body)
     return _checked(m, request, tid, body, "task_snooze")

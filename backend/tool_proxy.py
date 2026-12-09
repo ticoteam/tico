@@ -686,8 +686,9 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
     mcp = rule_links.mcp_endpoint(tool, seen)
     # An administrator's Only reads marks count as reads only there, at Read and at the gate alike.
     marked = ready['marked'] if mcp else frozenset()
-    if ready['reads_only'] and method == 'POST':
-        # A POST passes at Read only as MCP calls that only read.
+    posthog_read = TS.posthog_query(method, seen)
+    if ready['reads_only'] and method == 'POST' and not posthog_read:
+        # Other POSTs pass at Read only as MCP calls that only read.
         write = mcp_write(tool_id, calls, marked=marked) if calls is not None else 'not MCP'
         if write:
             detail = read_only_detail(ready['who'], ready['name'], '' if calls is None else write)
@@ -717,6 +718,7 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
         return refused(403, 'tool_address', exc.reason)
     if (
         method not in SAFE
+        and not posthog_read
         and not TS.vendor_read(tool.get('service'), method, urlsplit(seen).path, seen)
         and not (mcp and gate_calls is not None and not mcp_write(hinted, gate_calls, GATE_READ_ONLY, marked))
     ):

@@ -285,6 +285,7 @@ def task_move(
     *,
     mover: bool | None = None,
     undo_close: bool = False,
+    reason_is_probe: bool = False,
 ) -> Row:
     """Move a task: forward, push past, back, done, close or reopen. `to` is a stage id or name, or NEXT, DONE, CLOSED
     or REOPEN. A bot does not reopen a task a person closed. `undo_close` on a reopen: the Undo of the caller's own
@@ -303,7 +304,9 @@ def task_move(
             task_id,
         )
     with task_effects.because(actor):
-        return E.move(conn, task_id, str(to), actor, why, seen_version, undo_close=undo_close)
+        return E.move(
+            conn, task_id, str(to), actor, why, seen_version, undo_close=undo_close, reason_is_probe=reason_is_probe
+        )
 
 
 @_task_write()
@@ -318,6 +321,7 @@ def task_move_to(
     *,
     mover: bool | None = None,
     batch: str | None = None,
+    reason_is_probe: bool = False,
 ) -> Row:
     """Move a task to a stage of another pipeline (`task_engine.refile`): `to` names the stage (none: the first), and a
     Done or Closed task lands in that pipeline's Done or Closed. Anyone who reads the task may (docs/pipelines-v3.md,
@@ -329,7 +333,16 @@ def task_move_to(
     pipe = E.pipeline_named(conn, actor, to_pipeline, task_id)
     if pipe["id"] == row.get("pipeline_id"):
         first = next((str(s["id"]) for s in E.stages(conn, str(pipe["id"])) if E.is_main_work(s)), "")
-        return task_move(conn, actor, task_id, str(to or "").strip() or first, why, seen_version, mover=mover)
+        return task_move(
+            conn,
+            actor,
+            task_id,
+            str(to or "").strip() or first,
+            why,
+            seen_version,
+            mover=mover,
+            reason_is_probe=reason_is_probe,
+        )
     with task_effects.because(actor):
         return E.refile(conn, task_id, str(pipe["id"]), to, actor, why, seen_version, batch=batch)
 

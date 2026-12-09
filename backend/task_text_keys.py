@@ -338,7 +338,9 @@ def audit(c: "sqlite3.Connection", author: str, task: str, rules: list[str], out
     H.event(c, author, ACTION, task, {"outcome": outcome, "rules": sorted(set(rules))})  # pyright: ignore[reportUnknownMemberType]
 
 
-def refusal(store: Any, author: str, method: str, path: str, raw: bytes, content_type: str = "") -> None:
+def refusal(
+    store: Any, author: str, method: str, path: str, raw: bytes, content_type: str = "", *, audit_refusal: bool = True
+) -> None:
     """The request guard's check: raises 422 `looks_like_key` (and writes its audit row, in its own transaction) when
     a task text write holds a certain-tier key. Nothing else is read or written; the body is never echoed."""
     from .store import Problem
@@ -350,7 +352,7 @@ def refusal(store: Any, author: str, method: str, path: str, raw: bytes, content
     hits = keys_in(raw, content_type, fields=fields)
     if not hits:
         return
-    with store.transaction() as c:
+    with store.transaction() if audit_refusal else store.read() as c:
         task = target(c, kind, path, _body(raw, content_type) if kind == "send" else None)
         if task is None:
             return  # a message outside a task's conversation: the Tools chat's own backstop covers its case
@@ -358,7 +360,8 @@ def refusal(store: Any, author: str, method: str, path: str, raw: bytes, content
         hits = keys_in(raw, content_type, lambda value: known_id(c, value), fields)
         if not hits:
             return
-        audit(c, author, task, [rule for _, rule in hits], "refused")
+        if audit_refusal:
+            audit(c, author, task, [rule for _, rule in hits], "refused")
     raise Problem(CODE, REFUSED, 422, extra={"fields": sorted({field for field, _ in hits if field})})
 
 

@@ -228,6 +228,7 @@ class ConversationCreate(Contract):
 
 
 class MessageCreate(Contract):
+    dry_run: StrictBool = Field(default=False, exclude=True)
     command: bool = False
     to: ID
     text: Text
@@ -1383,7 +1384,9 @@ class RunFailure(Contract):
     way again (an HTTP 413, an unsupported CLI version, a lost sign-in); `capacity` a busy model rather than the login's
     quota."""
 
-    kind: Literal["usage_limit", "provider_error", "transport_error", "permission_error", "validation_error"]
+    kind: Literal[
+        "usage_limit", "provider_error", "transport_error", "permission_error", "validation_error", "turn_memory_limit"
+    ]
     code: str | None = Field(default=None, max_length=80)
     retryable: bool | None = None
     capacity: bool = False

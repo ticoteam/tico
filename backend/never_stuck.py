@@ -916,7 +916,7 @@ def _settling(conn: "sqlite3.Connection", row: Row, waits: list[W.Wait], at: str
     target = W.turn(conn, row, waits)
     if not target:
         return False
-    if task_wakes.live_run(conn, row, target, at, live):
+    if task_wakes.live_run(conn, row, target, at, live) or task_wakes.background_pending(conn, row, target, at):
         return True
     stopped = str((task_wakes.last_run(conn, row, target) or {}).get("finished_at") or "")
     return bool(stopped) and at < str(_h().shift(stopped, seconds=E.FIRST_TRY_S))

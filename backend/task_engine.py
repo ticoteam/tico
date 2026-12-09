@@ -26,6 +26,7 @@ from . import approval_asks, hubdb_core, stage_effects, stage_pick, task_effects
 from . import task_requirements as R
 from . import task_depends, task_wakes
 from .hubdb_core import TICO_ACTOR as SYSTEM
+from .models_base import is_probe_text
 
 # The only tasks a close may close with it, when the close says so (TaskMove.closes_too: what a Confirm card listed);
 # None, any.
@@ -1479,6 +1480,7 @@ def move(
     undone: str | None = None,
     undo_close: bool = False,
     engine: bool = False,
+    reason_is_probe: bool = False,
 ) -> Row:
     """Move a task: forward, push past, back, done, close or reopen. `to` is a stage id or name, or NEXT, DONE, CLOSED
     or REOPEN. A forward move is held to what the stage needs and to room; with `why` it pushes past. Back, close and
@@ -1520,6 +1522,8 @@ def move(
     target, kind = _target(conn, by, row, to)
     if not target or kind is None:
         return row
+    if kind == "done" and is_bot(by) and (reason_is_probe or is_probe_text(why)):
+        _refuse(conn, by, "probe_text", "Give the actual completion note. Use --dry-run to check a CLI write.", task_id)
     side = kind == "side" or (kind == "done" and bool(row["stage"].get("side")))
     from . import stage_skips
     from .item_sources import github as GS
@@ -2926,7 +2930,10 @@ def _snooze_limited(conn: "sqlite3.Connection", row: Row) -> str:
     from . import limits
 
     full = limits.over(conn, f"task:{row['id']}", SNOOZE_LIMIT, at=limits.clock_ms())
-    return f"This task was snoozed too often: {limits.Limited('', 0, tuple(full)).words()}. {BLOCKED}" if full else ""
+    if not full:
+        return ""
+    limited = limits.Limited("", max(o.readmit_at for o in full), tuple(full))
+    return f"This task was snoozed too often: {limited.words()}. {BLOCKED}"
 
 
 def _refuse_over(conn: "sqlite3.Connection", by: str, row: Row, over: str) -> None:

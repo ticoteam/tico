@@ -45,11 +45,12 @@ from . import (
     thread_search,
     threads,
 )
-from .store import H, Problem
+from .store import H, Problem, reject_probe
 from .api_contract import api_v2, ref
 from . import api_routing
 from .deps import Injected, of as deps_of
 from .media import upload_contract
+from .models_base import is_probe_text
 
 
 def _timed_json(out):
@@ -680,12 +681,25 @@ def dm_start(store, rule_check, who, body):
     return start, rc
 
 
-def check(store, auth, rule_check, who, thread_id, body):
+def _snapshot_rule_route(c, who, audience, place, assistant_bot):
+    """Pass the judge the destination's facts after the rehearsal rolls back, outside the writer lock."""
+    people = audience(c)
+    author = org_rule_check.author_of(who, assistant_bot) or who.actor
+    where = place(c, author, people)
+    return lambda _c: people, where
+
+
+def check(store, auth, rule_check, who, thread_id, body, *, preview=False):
     """The org-rule check of one message, for a person or a bot alike (operation `threads`), outside the write. A
     bot's post to someone out of its reach is refused first (reach.check_thread), so it spends no judgment; so is a
     reply to a message the poster can't reply to. A key in a message to the Tools owner is refused before anything
     reads the text (backend/secret_drop.py)."""
-    with store.read() as c:
+    with store.rehearsal() if preview else store.read() as c:
+        if preview:
+            thread_id = bot_home_merge.home_for(c, thread_id) or thread_id
+            if body.to:
+                threads.require(c, threads.viewer(auth, who), thread_id, write=True)
+                _no_task_to(c, thread_id, body)
         secret_drop.refuse(
             c,
             threads.thread_row(c, thread_id),
@@ -695,25 +709,26 @@ def check(store, auth, rule_check, who, thread_id, body):
             _unmarked(who, body),
             audit=False,
         )
-    if getattr(body, "in_reply_to", None):
-        with store.read() as c:
+        if getattr(body, "in_reply_to", None):
             _reply_check(c, auth, who, thread_id, body)
-    reach.precheck(
-        store, who, lambda c: reach.check_thread(c, who, thread_id, body.text, body.to, body.parent_message_id)
-    )
-    return rule_check(
-        who,
-        "threads",
-        body.text,
-        lambda c: recipients(c, auth, who, thread_id, body.to),
-        "",
-        {"thread_id": thread_id},
-        place=org_rule_check.bot_asks(
+
+        def reached(c):
+            return reach.check_thread(c, who, thread_id, body.text, body.to, body.parent_message_id)
+
+        def audience(c):
+            return recipients(c, auth, who, thread_id, body.to)
+
+        place = org_rule_check.bot_asks(
             who,
             thread_place(auth, who, thread_id),
             lambda c: org_rule_check.addresses_person(c, who.actor, thread_id, body.text),
-        ),
-    )
+        )
+        if preview:
+            reach.precheck_in(c, who, reached)
+            audience, place = _snapshot_rule_route(c, who, audience, place, store.settings.assistant_bot)
+    if not preview:
+        reach.precheck(store, who, reached)
+    return rule_check(who, "threads", body.text, audience, "", {"thread_id": thread_id}, place=place)
 
 
 @dataclass(frozen=True)
@@ -1256,6 +1271,8 @@ def post_message(request: Request, deps: Injected, thread_id: str, body: ThreadP
     """A message in the thread (in its sub-thread with `parent_message_id`). A person's or a bot's message passes the
     org-rule check first, outside the write; a held one writes nothing but its hold."""
     who = request.state.identity
+    reject_probe(who, body.text)
+    preview = getattr(request.state, "write_preview", False)
     start = None
     # the DM a `/threads/dm/messages` post means is looked up read only, outside the write (`dm_target`)
     target: str | None = thread_id
@@ -1265,29 +1282,32 @@ def post_message(request: Request, deps: Injected, thread_id: str, body: ThreadP
         with deps.store.read() as c:
             target = found = dm_target(c, deps.auth, who, body)
     # A room that moved is checked and written as its Home (bot_home_merge.named_home), named before the check.
-    if target:
+    if target and not preview:
         target = bot_home_merge.named_home(deps.store, target)
     _delivery_words(body)
-    if target and body.to:
+    if target and body.to and not preview:
         with deps.store.read() as c:
             threads.require(c, threads.viewer(deps.auth, who), target, write=True)
             _no_task_to(c, target, body)
     if target:
-        rc = check(deps.store, deps.auth, services(request).rule_check, who, target, body)
+        rc = check(deps.store, deps.auth, services(request).rule_check, who, target, body, preview=preview)
     else:  # the poster's first message to that agent: the DM is made with it, only if it goes
         start, rc = dm_start(deps.store, services(request).rule_check, who, body)
 
     def work(c):
         v = threads.viewer(deps.auth, who)
+        destination = (bot_home_merge.home_for(c, target) or target) if preview and target else target
         if to_dm:
             dm_still(c, who, body, found)
-        replying = _reply_check(c, deps.auth, who, target, body) if target else None
-        way, marks = _delivery_refs(c, deps.auth, who, body, target) if body.delivery and target else (None, {})
+        replying = _reply_check(c, deps.auth, who, destination, body) if destination else None
+        way, marks = (
+            _delivery_refs(c, deps.auth, who, body, destination) if body.delivery and destination else (None, {})
+        )
         shared = shared_files(c, request.app.state.files, who, body.attachments)
         message = threads.post(
             c,
             v,
-            target,
+            destination,
             body.text,
             kind=body.kind,
             refs={**body.refs, **marks} if marks else body.refs,
@@ -1310,6 +1330,14 @@ def post_message(request: Request, deps: Injected, thread_id: str, body: ThreadP
     if body.attachments:
         request.app.state.file_metadata.wake.set()  # a shared picture, video or PDF is queued for its preview
     return sent
+
+
+@router.post("/api/v2/threads/{thread_id}/messages/dry-run", include_in_schema=False)
+def preview_thread_message(request: Request, deps: Injected, thread_id: str, body: ThreadPost):
+    if body.attachments:
+        raise Problem("dry_run_attachments", "Check the post without attachments in a dry run", 422)
+    request.state.write_preview = True
+    return post_message(request, deps, thread_id, body)
 
 
 @router.patch(
@@ -1938,7 +1966,10 @@ def _destination_room(c, auth, who, body, named_destination):
 def say(request: Request, deps: Injected, body: M.MessageCreate):
     s = message_services(request)
     who = request.state.identity
-    rc = s.message_checks(who, body, retry=s.saved_retry(request, who))
+    request.state.write_preview = body.dry_run
+    if body.dry_run and body.attachments:
+        raise Problem("dry_run_attachments", "Check the message without attachments in a dry run", 422)
+    rc = s.message_checks(who, body, retry=None if body.dry_run else s.saved_retry(request, who))
 
     with visuals.preparing(
         deps.store,
@@ -2100,6 +2131,55 @@ def messages(
         rule_breaks.link(c, rule, message=str(message.get("id") or ""))
         return {**message, **org_rule_check.answer(rule)}
 
+    def personal_chat_bot(c, who, to):
+        from .shared_bots import route as shared_route
+
+        actor = auth.target(c, who, to)
+        if not actor.startswith("bot:"):
+            return None
+        target = H.actor_id(shared_route(c, who.actor, actor))
+        if target == settings.assistant_bot or (
+            rooms.thread_mode(c, target) == rooms.SHARED and rooms.shared_member(c, auth, who.actor, target)
+        ):
+            return None
+        return target
+
+    def message_rule_place(who, body, place):
+        return org_rule_check.bot_asks(
+            who,
+            place or rule_message_place(who, body),
+            lambda c: org_rule_check.addresses_person(c, who.actor, body.conversation_id, body.text),
+        )
+
+    def message_reach(c, who, body):
+        return reach.check(
+            c,
+            who,
+            auth.target(c, who, body.to),
+            "chat",
+            conversation_id=body.conversation_id,
+            task_id=H.refs_task_id(body.refs),
+            in_reply_to=body.in_reply_to,
+        )
+
+    def preview_message_checks(who, body, place, operation):
+        with store.rehearsal() as c:
+            if body.conversation_id or not H.is_human(who.actor):
+                body.conversation_id = named_destination(c, who, body)
+            elif str(body.to).lower() != "assistant" and (target := personal_chat_bot(c, who, body.to)):
+                home = bot_home_merge.home_for_chat(c, who.actor, target)
+                if home and place is None:
+                    place = home_place(home)
+            reach.precheck_in(c, who, lambda c: message_reach(c, who, body))
+            audience, where = _snapshot_rule_route(
+                c,
+                who,
+                lambda c: rule_message_audience(c, who, body),
+                message_rule_place(who, body, place),
+                settings.assistant_bot,
+            )
+        return rule_check(who, operation, body.text, audience, place=where)
+
     def message_checks(who, body, retry=False, place=None, operation="message"):
         """The rule check of one message, outside the write (none for a saved retry, `retry`: `mutate` replays its
         answer without the write). `place`: the message's place when the route does not name a conversation
@@ -2108,6 +2188,12 @@ def messages(
             return None
         with store.read() as c:
             body = routed_message(c, who, body)
+            if operation == "message" and H.is_bot(who.actor) and is_probe_text(body.text):
+                # Preserve the hidden recipient or conversation's usual refusal before validating the text.
+                rule_message_audience(c, who, body)
+                reject_probe(who, body.text)
+        if body.dry_run:
+            return preview_message_checks(who, body, place, operation)
         if body.conversation_id:
             # A reply to a room that moved names its Home for every check below (backend/bot_home_merge.py); the sender's
             # attempt, a private run's, still decides what the Home allows. A room whose Home is archived gets the bot's
@@ -2132,50 +2218,22 @@ def messages(
             # Home. The checks name that Home too, so `where: thread:<home>` sees it, and it is made first when archived, as
             # the write would make it. A shared bot's shared room is not a Home: a member's message there is checked where it
             # is written. The Assistant's own room is not a Home either (send routes it apart).
-            from .shared_bots import route as shared_route
-
             with store.read() as c:
-                to = auth.target(c, who, body.to)
-                target = H.actor_id(shared_route(c, who.actor, to)) if to.startswith("bot:") else ""
-                personal = (
-                    bool(target)
-                    and target != settings.assistant_bot
-                    and not (
-                        rooms.thread_mode(c, target) == rooms.SHARED and rooms.shared_member(c, auth, who.actor, target)
-                    )
-                )
-                make = personal and bot_home_merge.chat_home_missing(c, who.actor, target)
-                home = (
-                    None if make or not personal else bot_home_merge.home_for_chat(c, who.actor, target, create=False)
-                )
+                target = personal_chat_bot(c, who, body.to)
+                make = target and bot_home_merge.chat_home_missing(c, who.actor, target)
+                home = None if make or not target else bot_home_merge.home_for_chat(c, who.actor, target, create=False)
             if make:
                 with store.transaction() as c:
                     home = bot_home_merge.home_for_chat(c, who.actor, target)
             if home and place is None:
                 place = home_place(home)
-        reach.precheck(
-            store,
-            who,
-            lambda c: reach.check(
-                c,
-                who,
-                auth.target(c, who, body.to),
-                "chat",
-                conversation_id=body.conversation_id,
-                task_id=H.refs_task_id(body.refs),
-                in_reply_to=body.in_reply_to,
-            ),
-        )
+        reach.precheck(store, who, lambda c: message_reach(c, who, body))
         return rule_check(
             who,
             operation,
             body.text,
             lambda c: rule_message_audience(c, who, body),
-            place=org_rule_check.bot_asks(
-                who,
-                place or rule_message_place(who, body),
-                lambda c: org_rule_check.addresses_person(c, who.actor, body.conversation_id, body.text),
-            ),
+            place=message_rule_place(who, body, place),
         )
 
     def rule_message_replay_prepare(store, bot, replay):

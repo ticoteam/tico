@@ -369,7 +369,12 @@ def install(
             telemetry.capture("request", exc, exc.status, route=error_route(request))
             request.state.telemetry_captured = True
         caller = getattr(request.state, "privacy_source", None)
-        if caller is not None and caller.actor == "bot:" + AGENT_OPS and exc.status == 403:
+        if (
+            caller is not None
+            and caller.actor == "bot:" + AGENT_OPS
+            and exc.status == 403
+            and not getattr(request.state, "write_preview", False)
+        ):
             # A bot handed Agent Ops a person's request that lends nothing: the person gets a Confirm card, not a refusal.
             card = await asyncio.get_running_loop().run_in_executor(None, confirm_for_carried, request, exc)
             if card:
@@ -793,16 +798,25 @@ class _Guard:
             request._receive = bounded_receive
         else:
             await _read_bounded(request, limit, too_large)
+            path = request.url.path
+            if request.method == "POST":
+                if re.fullmatch(r"/api/v2/threads/[^/]+/messages/dry-run", path):
+                    request.state.write_preview = True
+                elif re.fullmatch(r"/api/v2/(?:messages|tasks/[^/]+/(?:done|comments|move|snooze))", path):
+                    body = self.agent_ops.parse_body(request._body)
+                    request.state.write_preview = isinstance(body, dict) and body.get("dry_run") is True
             # A key in task text is refused before any route reads the body (backend/task_text_keys.py).
-            if task_text_keys.scope(request.method, request.url.path):
+            text_path = path.removesuffix("/dry-run") if getattr(request.state, "write_preview", False) else path
+            if task_text_keys.scope(request.method, text_path):
                 await asyncio.to_thread(
                     task_text_keys.refusal,
                     store,
                     str(getattr(getattr(request.state, "identity", None), "actor", "") or ""),
                     request.method,
-                    request.url.path,
+                    text_path,
                     request._body,
                     request.headers.get("content-type", ""),
+                    audit_refusal=not getattr(request.state, "write_preview", False),
                 )
             # Bind confirmed Confirm-card dispatches strictly to the normalized body & step index stored on the card.
             confirmed_who = getattr(request.state, "identity", None)

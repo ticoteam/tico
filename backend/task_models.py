@@ -382,7 +382,10 @@ def pick(
         mine = None
     if not (tasks or mine or own_window) or not task_keyed(followed, bot, task_id, session_task_id, conversation_id):
         return followed, None
-    choice = of(followed)
+    # An explicit routine step can fall back to the bot's own model when unavailable.
+    # The bot's default task model is for tasks without a routine's explicit model.
+    routine_model = mine and c.execute("SELECT routine FROM tasks WHERE id=?", (task_id,)).fetchone()
+    choice = None if routine_model and routine_model["routine"] else of(followed)
     compact_at = own_window or (tasks["compact_at"] if tasks else None)
     task_effort = tasks["reasoning_effort"] if tasks else ""
     if mine:

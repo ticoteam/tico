@@ -350,8 +350,8 @@ def add(
     if not quiet and H.is_bot(target):
         waiting = conn.execute(
             "SELECT j.id, m.body, m.refs, m.wake_key FROM messages m CROSS JOIN jobs j ON j.message_id = m.id "
-            f"WHERE {_KEY} AND j.bot_id=? AND j.state='queued' ORDER BY m.created_at, m.rowid",
-            (*_range(task["id"]), H.actor_id(target)),
+            f"WHERE {_KEY} AND NOT ({_KEY}) AND j.bot_id=? AND j.state='queued' ORDER BY m.created_at, m.rowid",
+            (*_range(task["id"]), *_range(f"{task['id']}:background-done"), H.actor_id(target)),
         ).fetchall()
         for found in waiting:
             # What the folded wake's caller attached (a new task's automation run, the work to reconcile with) rides
@@ -888,6 +888,23 @@ _LAST_RUN = (
 _LAST_ENDED = _LAST_RUN.replace("a.started_at IS NOT NULL", "a.started_at IS NOT NULL AND a.finished_at IS NOT NULL")
 
 
+def background_pending(conn: "sqlite3.Connection", task: Row, actor: str, at: str) -> bool:
+    """The bot's latest task turn left watched commands whose runner has yet to report completion."""
+    H = _h()
+    return (
+        _read(
+            conn,
+            "SELECT 1 FROM (SELECT id FROM attempts WHERE task_id=? AND bot_id=? AND started_at>=? "
+            "ORDER BY rowid DESC LIMIT 1) a JOIN attempt_events e ON e.attempt_id=a.id AND e.kind='diagnostic' "
+            "WHERE json_extract(e.payload,'$.background_wait.kept')>0 "
+            "AND json_extract(e.payload,'$.background_wait.until')>unixepoch(?) "
+            "AND NOT EXISTS (SELECT 1 FROM events WHERE action='attempt.background-done' AND target=a.id) LIMIT 1",
+            (task["id"], H.actor_id(actor), task["visit"]["entered_at"], at),
+        )
+        is not None
+    )
+
+
 def _since(task: Row) -> int:
     """Where the task's visit last changed, by order: the newest messages row there was then
     (`visits.last_change_message`, written by a trigger whenever `last_change_at` is). A wake with a larger rowid came
@@ -1221,15 +1238,15 @@ _QUEUED = (
 def drop(conn: "sqlite3.Connection", task_id: str, keep: str | Collection[str] | None = None) -> int:
     """Cancel every wake still queued for this task, whoever it is for: the turn they were about is over. With `keep`
     (a bot, or several), those bots' wakes stay queued. A run that already took its wake is left alone. Returns how
-    many."""
+    many. A watched command's results still go to the bot that started it, even after a task handoff."""
     H = _h()
     keeping = [keep] if isinstance(keep, str) else list(keep or ())
     kept = sorted({str(H.actor_id(bot)) for bot in keeping if H.is_bot(bot)})
     cursor = conn.execute(
         "UPDATE jobs SET state='canceled' WHERE state='queued' AND message_id IN "
-        f"(SELECT id FROM messages m WHERE {_KEY})"
+        f"(SELECT id FROM messages m WHERE {_KEY} AND NOT ({_KEY}))"
         + (f" AND bot_id NOT IN ({','.join('?' * len(kept))})" if kept else ""),
-        (*_range(task_id), *kept),
+        (*_range(task_id), *_range(f"{task_id}:background-done"), *kept),
     )
     return cursor.rowcount
 

@@ -230,6 +230,24 @@ def test_read_level_picks_the_read_key_and_with_only_a_full_key_refuses_writes(a
     assert vendor.seen[-1].headers["authorization"] == "Basic " + base64.b64encode(f"{FULL}:".encode()).decode()
 
 
+def test_posthog_query_passes_read_access_and_other_posts_do_not(api):
+    setup(api)
+    tool(api, tid="posthog", name="PostHog", scheme="bearer", base="https://eu.posthog.com", service="posthog")
+    give(api, key(api, "posthog", FULL, env="POSTHOG_API_KEY"), "bot:ops", "read")
+    vendor = Vendor()
+    api.app.state.tool_proxy_transport = httpx.MockTransport(vendor)
+    _, ops = run(api)
+    token = handed(api, ops, env="POSTHOG_API_KEY")["value"]
+    assert (
+        call(
+            api, "POST", "api/projects/42/query/", token, tid="posthog", json={"query": {"kind": "HogQLQuery"}}
+        ).status_code
+        == 200
+    )
+    assert call(api, "POST", "api/projects/42/insights/", token, tid="posthog", json={}).status_code == 403
+    assert [req.url.path for req in vendor.seen] == ["/api/projects/42/query/"]
+
+
 def test_read_on_a_computer_tool_goes_through_the_proxy_unless_a_read_key_or_no_address(api):
     """A computer tool's keys reach runs as they are, except to a bot held at Read: the read key when there is one,
     else a proxy token so only reads get through; with no API address nothing can hold it to reads, and Who can use

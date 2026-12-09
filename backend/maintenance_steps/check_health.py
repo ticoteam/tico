@@ -562,6 +562,16 @@ def _task_for(c, sig, rows, now, details, wakes, seen, gate):
         task = adopted
         reg = {"task": adopted["id"], "keys": places, "count": total, "cleared": False, "gen": gen, "fp": showing}
     if task is None:
+        previous = H.task(c, reg["task"]) if reg.get("task") else None
+        if (
+            previous
+            and previous["status"] == "done"
+            and not reg.get("cleared")
+            and reg.get("fp") == showing
+            and reg.get("action") == _action(seen, rows)
+        ):
+            details["tasks"][sig] = previous["id"]
+            return
         action_id = _may_open(c, sig, signal, now, details, gate)
         if action_id is False:
             return

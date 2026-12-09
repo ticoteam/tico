@@ -6,6 +6,7 @@ General pipeline whose stage expects a bot to take a day, and a clock the test m
 
 import contextlib
 from datetime import datetime, timedelta, timezone
+import json
 
 import pytest
 
@@ -182,6 +183,23 @@ def test_a_change_while_its_bot_is_still_running_waits_for_the_run(c, general, l
     before = E.task(c, task_id)["version"]
     assert later(minutes=1) == {}
     assert _visit(c, task_id)["progress_mark"] == "an-older-mark" and E.task(c, task_id)["version"] == before
+
+
+def test_progress_wake_waits_for_watched_background_work(c, general, later):
+    task_id = X.new_task(c, ANA, "Build the release", assignee=BUILDER)["id"]
+    _settled(c)
+    aid = c.execute("SELECT id FROM attempts WHERE task_id=?", (task_id,)).fetchone()[0]
+    later(minutes=1)
+    c.execute(
+        "INSERT INTO attempt_events(attempt_id,seq,kind,payload,created_at) VALUES (?,1,'diagnostic',?,?)",
+        (aid, json.dumps({"background_wait": {"kept": 1, "until": START.timestamp() + 300}}), H.now()),
+    )
+    visit = _visit(c, task_id)
+    c.execute("UPDATE visits SET progress_mark='an-older-mark' WHERE id=?", (visit["id"],))
+    assert later(minutes=1) == {}
+    assert _queued(c, task_id) == []
+    assert later(minutes=4) == {"woken": 1}
+    assert _queued(c, task_id) == [BUILDER]
 
 
 def test_a_monitors_action_in_the_last_three_days_keeps_the_quiet_floor_off(c, general, later):

@@ -2255,7 +2255,7 @@ impl Runner {
                 }
                 Err(e) if !e.retryable => {
                     // This computer holds the only copy of the result until the cloud takes it: say so out loud.
-                    log(&format!("Tico runner: {bot}: {} result for {aid} refused ({}); kept on this Mac only", drove.outcome, describe(&e)));
+                    log(&format!("Tico runner: {bot}: {} result for {aid} refused ({}); kept on this computer only", drove.outcome, describe(&e)));
                     let id = aid.clone();
                     self.state.off(move |s| s.phase(&id, "historical")).await?;
                     if drove.outcome == "completed" && (e.code == "escape" || e.code == "privacy") {

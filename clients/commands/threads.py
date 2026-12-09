@@ -60,6 +60,7 @@ def whoami(api, args):
             "drawn from their own Google state",
         },
         "visuals": VISUALS,
+        "dry_run": {"type": "boolean", "description": "Check the send without posting it"},
         "needs_action": {
             "type": "boolean",
             "default": False,
@@ -89,6 +90,10 @@ def message_send(api, args):
 
 
 def _message_send(api, args):
+    dry_run = bool(args.get("dry_run"))
+    if dry_run and (args.get("visuals") or str(args["to"]).lower() == "assistant"):
+        raise ValueError("Dry run needs a direct recipient and no attachments")
+    preview = {"dry_run": True} if dry_run else {}
     if str(args["to"]).lower() == "assistant":
         return assistant_send(api, args)
     if args.get("fyi"):
@@ -100,6 +105,7 @@ def _message_send(api, args):
                 "kind": "notice",
                 "conversation_id": None,
                 "refs": {},
+                **preview,
                 **_delivery(args),
                 **({"needs_action": True} if args.get("needs_action") else {}),
             },
@@ -131,6 +137,7 @@ def _message_send(api, args):
             **({"attachments": attachments} if attachments else {}),
             **({"command": True} if args.get("command") else {}),
             **_delivery(args),
+            **preview,
             **({"needs_action": True} if needs_action else {}),
             **({"wait_s": wait_s} if wait_s > 0 else {}),
         },
@@ -138,7 +145,7 @@ def _message_send(api, args):
     )
     if local and isinstance(sent, dict):
         sent = {**sent, "visuals_local": local}
-    if wait_s > 0 and isinstance(sent, dict):
+    if wait_s > 0 and not dry_run and isinstance(sent, dict):
         if sent.get("warning") or sent.get("held") or (sent.get("sent_as") or {}).get("delivery") == "defer":
             return {**sent, "wait_status": "unavailable"}
         recipient = str(sent.get("recipient_id") or "")
@@ -502,17 +509,22 @@ def thread_create(api, args):
         "refs": {"type": "array", "items": {"type": "string"}, "description": "References like task:<id>"},
         "attachments": SHARED_FILES,
         "paths": LOCAL_FILES,
+        "dry_run": {"type": "boolean", "description": "Check the post without sending it"},
     },
     required=("thread", "text"),
     writes=True,
     pack="people",
 )
 def thread_post(api, args):
+    dry_run = bool(args.get("dry_run"))
+    if dry_run and (args.get("paths") or args.get("attachments")):
+        raise ValueError("Check the post without attachments in a dry run")
+    path = _thread_path(args["thread"], "messages")
     more = {"attachments": args["attachments"]} if args.get("attachments") else {}
     if args.get("paths"):
         return _post_with_files(api, args, more)
     return api.post(
-        _thread_path(args["thread"], "messages"),
+        path + "/dry-run" if dry_run else path,
         _thread_message(args, in_reply_to=args.get("reply_to"), **more),
         key=_key(args),
     )
@@ -1002,6 +1014,7 @@ CLI = (
             _REFS,
             Arg("attachments", "--file", metavar="ID@VERSION"),
             Arg("paths", "--attach", metavar="PATH"),
+            Arg("dry_run", default=None),
         ),
         example="tico thread post th_1 'The weekly report' --attach reports/weekly.html",
     ),

@@ -932,7 +932,7 @@ def dispatch(c, at=None, build=True):
     # A day that ends with bots never free leaves their requests behind; they are missed (and queued again while due).
     for row in c.execute("SELECT * FROM update_queue WHERE state='queued' AND day<? AND redo=0", (day,)).fetchall():
         waited = (row["reason"] or "").startswith(WAIT_PREFIX)
-        _finish(c, row, "missed", row["reason"] if waited else "it was busy all day")
+        _finish(c, row, "missed", row["reason"] if waited else "its update was never started")
     return None
 
 
