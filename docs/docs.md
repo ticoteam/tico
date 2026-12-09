@@ -25,9 +25,9 @@ body. The page lists them grouped by folder.
   alone; **Set up with the Librarian…** in the `...` menu asks again ([librarian.md](librarian.md#first-run-setup)).
 - Choose **Import a file…** from the `...` menu. Accepted: `.md`, `.markdown`, `.txt`, `.html`, `.htm`, `.docx` or `.pdf`, up to
   20 MB. It becomes a Markdown doc (headings, lists, links, bold and italic, and tables are kept; a PDF gives its text, and
-  a scan with no text is refused). The title is the first `#` heading, else the file name. Conversion stops after 30
-  seconds or when it needs more than 1 GiB of memory. The file is refused, and nothing is saved. A server converts two
-  files at once. An import that starts while two are converting is refused at once: "Imports are busy right now. Try again
+  a scan with no text is refused). The title is the first `#` heading, else the file name. Conversion stops after 120
+  seconds or when it needs more than 1 GiB of memory. The file is refused, and nothing is saved. A server converts three
+  files at once. An import that starts while three are converting is refused at once: "Imports are busy right now. Try again
   in a minute." A file that converts to over 1,000,000 characters is refused. If you close the page while a file
   converts, the server tries to stop the conversion. A file that finishes converting before the server stops it is still saved.
 - **Every change is a version.** **History** lists them (who, when, the note; "by Ops" for a bot), shows any old
@@ -148,7 +148,7 @@ All of it is in the stable v2 contract ([v2 spec](api.md#the-contract), tag **Do
 | `GET /api/v2/docs/{id}/versions` | `{"versions": [{"version", "current", "title", "path", "actor", "actor_name", "created_at", "note", "size"}]}` |
 | `GET /api/v2/docs/{id}/versions/{n}` | `{"version": {..., "body"}}` |
 | `POST /api/v2/docs/{id}/restore` `{"version"}` | `{"doc"}`: the old version saved as a new one |
-| `POST /api/v2/docs/import` (multipart `file`, `title`?, `path`?) | `{"doc"}`; `503 imports_busy` (retryable) while two conversions run; `422 import_failed` when the file is refused, with the reason in `detail` |
+| `POST /api/v2/docs/import` (multipart `file`, `title`?, `path`?) | `{"doc"}`; `503 imports_busy` (retryable) while three conversions run; `422 import_failed` when the file is refused, with the reason in `detail` |
 | `GET /api/v2/docs/search?q=&limit=` | `{"results": [{"type": "internal", "id", "path", "title", "excerpt", "score"} \| {"type": "linked", "id", "title", "url", "kind", "description", "score"}]}` |
 | `GET /api/v2/linked-docs` | `{"linked": [{"id", "title", "url", "kind", "host", "description", "added_by", "added_by_name", "created_at", "updated_at"}]}` |
 | `POST /api/v2/linked-docs` `{"url", "title"?, "description"?}` | `{"linked"}`; `409 already_linked` |

@@ -436,7 +436,7 @@ def test_the_code_route_gives_a_person_who_uses_it_the_code_logs_it_without_the_
     with api.app.state.store.read() as c:
         logged = c.execute("SELECT method,path,detail,result FROM tool_calls WHERE tool_id=?", (tid,)).fetchall()
     assert [tuple(r) for r in logged] == [("code", SITE, "own", "use")]
-    # The 20 an hour count the reveal and the code alike.
+    # The hourly limit counts the reveal and the code alike.
     post(api, f"credentials/{aid}/reveal", {}, "cara-test")
     for _ in range(W.SECRET_RATE - 2):
         get(api, f"website-tools/{tid}/accounts/{aid}/code", "cara-test")

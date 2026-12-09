@@ -18,9 +18,9 @@ from pathlib import Path
 
 log = logging.getLogger("tico.docs_import")
 
-TIME_LIMIT = 30.0  # seconds from start to result, per import
+TIME_LIMIT = 120.0  # seconds from start to result, per import
 MEMORY_LIMIT = 1024**3  # bytes, the image decoder's limit
-MAX_CONCURRENT = 2  # conversions at once per server: the server runs one process, so this bounds it
+MAX_CONCURRENT = 3  # conversions at once per server: the server runs one process, so this bounds it
 WORKER = Path(__file__).with_name("docs_import_worker.py")
 
 TIME_MESSAGE = "That file took too long to convert. Split it into smaller files and try again."
@@ -34,7 +34,7 @@ CRASH_LINE_LIMIT = 300  # characters of a crashed worker's last stderr line that
 
 
 class Busy(Exception):
-    """Both conversion slots are in use. The import is refused at once and nothing starts."""
+    """All conversion slots are in use. The import is refused at once and nothing starts."""
 
 
 class Cancelled(Exception):

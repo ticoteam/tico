@@ -246,9 +246,13 @@ def test_classifier_sees_html_as_well_as_plain_text_and_never_truncates_to_a_no(
     msg.attach(inline)
     S.classify(inbox.app, inbox.app.state.store, S.snapshot(raw(msg), BOX))
     assert "$500000" in engine.calls[-1]["state"]["body"]
+    body = "a" * 16_001 + "Pay $100000"
+    result = S.classify(inbox.app, inbox.app.state.store, S.snapshot(mime(body=body), BOX))
+    assert result["status"] == "classified" and result["legal_or_money"] is True
+    assert body in engine.calls[-1]["state"]["body"]
     asked = len(engine.calls)
-    result = S.classify(inbox.app, inbox.app.state.store, S.snapshot(mime(body="a" * 16001 + "Pay $100000"), BOX))
-    assert result["legal_or_money"] is None and len(engine.calls) == asked
+    result = S.classify(inbox.app, inbox.app.state.store, S.snapshot(mime(body="a" * 64_001 + "Pay $100000"), BOX))
+    assert result["status"] == "incomplete_content" and result["legal_or_money"] is None and len(engine.calls) == asked
 
 
 def test_the_classifier_reads_the_choice_the_judge_answers(inbox):
@@ -296,7 +300,7 @@ def test_a_stop_always_says_why_in_words(inbox):
         None,
         S.UNANSWERED["unavailable"],
     )
-    whole = S.snapshot(mime(body="a" * 16001), BOX)
+    whole = S.snapshot(mime(body="a" * 64_001), BOX)
     found = S.classify(inbox.app, inbox.app.state.store, whole, review=second)
     assert found["review"] is None and found["review_reason"] == S.UNANSWERED["incomplete_content"]
     # A person's own email has no second reviewer, so no reason either.
@@ -669,6 +673,6 @@ def _unknown_classification_respects_the_legal_prompt_setting(inbox, body, statu
 
 def test_unknown_classification_respects_the_legal_prompt_setting(inbox, subtests):
     """An unavailable or incomplete classification holds a send when legal and money prompts are on."""
-    for case in [("Thanks.", "unavailable"), ("a" * 16001 + "Pay $100000", "incomplete_content")]:
+    for case in [("Thanks.", "unavailable"), ("a" * 64_001 + "Pay $100000", "incomplete_content")]:
         with subtests.test(case=repr(case)[:60]):
             _unknown_classification_respects_the_legal_prompt_setting(inbox, *case)

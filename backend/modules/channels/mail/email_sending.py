@@ -92,7 +92,7 @@ NO_REASON = (
 )
 UNANSWERED = {
     "incomplete_content": "The second reviewer could not read the whole email (a part that is not plain text or HTML, "
-    "or over 16,000 characters), so it gave no verdict. Queued as it is, it waits for a person's OK.",
+    "or over 64,000 characters), so it gave no verdict. Queued as it is, it waits for a person's OK.",
     "unavailable": "The second reviewer did not answer (the decision model is off, at its spend cap or did not reply), "
     "so it gave no verdict. Draft it again with the same words to review it again; queued as it is, it waits for a "
     "person's OK.",
@@ -1318,7 +1318,7 @@ def classify(app, store, snap, review=None):
     with store.read() as c:
         engine = server_engine(store, c, app.state.judge)
     visible = snap["visible_bodies"]
-    if not snap["classification_complete"] or not visible or sum(len(part["text"]) for part in visible) > 16000:
+    if not snap["classification_complete"] or not visible or sum(len(part["text"]) for part in visible) > 64_000:
         return done({"legal_or_money": None, "review": None, "status": "incomplete_content"})
     if engine is None:
         return done({"legal_or_money": None, "review": None, "status": "unavailable"})

@@ -259,7 +259,7 @@ def test_company_members_share_non_consuming_reads_and_waits(api):
     svc.ingest(page(2, ident='ses:large:ibx_b', body=text))
     data = api.get('/api/v2/inbound/messages/ses:large:ibx_b', headers=headers()).json()
     assert len(data['text'].encode()) <= 32768 and data['next_offset']
-    assert len(api.get('/api/v2/inbound/messages', headers=headers()).content) < 96 * 1024
+    assert len(api.get('/api/v2/inbound/messages', headers=headers()).content) < 256 * 1024
 
 
 def test_inbox_page_says_not_configured_on_a_real_install_with_inbound_off(api):

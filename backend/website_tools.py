@@ -72,7 +72,7 @@ ACTIVITY_MAX = 200
 SCAN_MAX = 2000  # Activity rows read for one page
 PAGE_MAX = 300
 # Secret reads per account (password and code, from fill, copy, code and a person's reveal): at most this many an hour.
-SECRET_RATE = 20
+SECRET_RATE = 100
 SECRET_WINDOW = 3600.0
 TONES = {"ok": "ok", "waiting": "wait", "fail": "fail", "neutral": "idle"}
 UNKNOWN_SESSION: dict[str, Any] = {"state": "unknown", "where": None, "computer": None, "by": None}

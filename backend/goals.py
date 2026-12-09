@@ -1265,7 +1265,7 @@ def decide(conn, actor, proposal_id, decision, note="", why=None, moves=None, ta
     return proposal(conn, proposal_id)
 
 
-REASON_MAX = 280  # one line: a tweet's length is room for "no billing yet, don't track revenue" and its why
+REASON_MAX = 1000  # one line
 
 
 def add_reason(conn, actor, proposal_id, note):

@@ -63,7 +63,7 @@ TOOLS_MANAGER = "tools-manager"  # the one bot a browser host also takes
 POLL_FRESH = 40.0  # the browser transport, rather than a task heartbeat, proves this computer is reachable
 HOLD_SECONDS = 120.0
 PERSON_IDLE = 300.0
-REPLY_WAIT = 30.0
+REPLY_WAIT = 120.0
 POLL_WAIT = 25.0
 FRAME_EVERY = 1.0
 FRAME_WAIT = 10.0
@@ -77,9 +77,9 @@ SENT_MIN = {"username": 4, "password": 4, "code": 4}  # shorter values are too c
 MASK = "•••"
 GONE_CHECK = 2.0  # how often a waiting command checks that its caller is still there
 QUEUE_MAX = 64
-MAX_FILE = 20_000_000
-MAX_UPLOAD = 10_000_000
-MAX_IMAGE_B64 = 1_400_000
+MAX_FILE = 50_000_000
+MAX_UPLOAD = 25_000_000
+MAX_IMAGE_B64 = 5_000_000
 HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 
 Verb = Literal[
@@ -1590,7 +1590,7 @@ async def runner_browser_file(request: Request, cid: str, deps: Injected, name: 
     async for chunk in request.stream():
         if len(data) + len(chunk) > MAX_FILE:
             raise Problem(
-                "too_large", "This download exceeds 20 MB; ask a person to get it directly from the website.", 413
+                "too_large", "This download exceeds 50 MB; ask a person to get it directly from the website.", 413
             )
         data.extend(chunk)
     clean = re.sub(r"[^\w .()-]+", "_", name).strip()[:200] or "download"
