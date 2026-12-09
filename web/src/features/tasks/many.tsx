@@ -1,8 +1,6 @@
-import { useQuery } from '@tanstack/react-query';
 import { useRef } from 'react';
 import { useAction } from '@/actions';
 import { useIdentities } from '@/data';
-import { rulesOnStage, stageRulesQuery } from '@/features/routines/routing';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
 import { IconButton } from '@/kit/IconButton';
@@ -77,29 +75,20 @@ export function mayChangeLine(manager: string): string {
   return manager ? `Only ${manager} (Manager) and Admins can change this board.` : 'Only Admins can change this board.';
 }
 
-/** Rules, with how many act on the stage: read when the menu opens, so the board loads no rules of its own. */
-function RulesItem({ p, stage, onSelect }: { p: Pipeline; stage: string; onSelect: () => void }) {
-  const rules = useQuery(stageRulesQuery('active')).data?.items;
-  return <MenuItem label="Rules" icon="rules" meta={rules ? String(rulesOnStage(rules, p.id, stage).length) : undefined} onSelect={onSelect} />;
-}
-
-/** A stage head's "⋯" (list.js `o.add`): Move all to ›, Close all, Assign all to ›, Snooze all ›, then Rules (for every
-    teammate: the stage's rules beside the board) and, for whoever may change the board, Rename (in the head) and Edit
-    stage. */
+/** A stage head's "⋯" (list.js `o.add`): Move all to ›, Close all, Assign all to ›, Snooze all ›, then, for whoever may
+    change the board, Rename (in the head) and Edit stage. */
 export function StageMenu({
   p,
   stage,
   ids,
   onEdit,
   onRename,
-  onRules,
 }: {
   p: Pipeline;
   stage: { id: string; name: string };
   ids: readonly string[];
   onEdit?: () => void;
   onRename?: () => void;
-  onRules?: () => void;
 }) {
   const many = useMany(ids);
   // Rename opens a box in the head once the menu has closed and let go of focus (while open it keeps focus in itself),
@@ -122,8 +111,7 @@ export function StageMenu({
           <MenuItem label="Close all" onSelect={() => many.move('closed')} />
         </>
       )}
-      {(onRules || onRename || onEdit) && ids.length > 0 && <MenuRule />}
-      {onRules && <RulesItem p={p} stage={stage.id} onSelect={onRules} />}
+      {(onRename || onEdit) && ids.length > 0 && <MenuRule />}
       {onRename && <MenuItem label="Rename" icon="edit" onSelect={rename} />}
       {onEdit && <MenuItem label="Edit stage" icon="gear" onSelect={onEdit} />}
     </Menu>
