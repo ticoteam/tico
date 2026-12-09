@@ -288,8 +288,175 @@
 .ibx-rules {
   display: flex;
   flex-direction: column;
+  gap: var(--s-3);
+}
+.ibx-reorg {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+  margin: 0 var(--s-3) 0 var(--page-x);
+  padding: var(--s-1h) var(--s-2) var(--s-1h) var(--s-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--well);
+  color: var(--ink-2);
+  font-size: var(--t-sm);
+}
+.ibx-reorg-acts {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--s-1);
+}
+
+/* card swipe stage + directional action reveal */
+.ibx-swipe {
+  position: relative;
+  touch-action: pan-y pinch-zoom;
+}
+.ibx-swipe.is-dragging {
+  overflow: hidden;
+}
+.ibx-swipe-card {
+  position: relative;
+  background: var(--surface);
+  transition: transform var(--dur-fast) var(--ease);
+}
+.ibx-swipe.is-dragging .ibx-swipe-card,
+[data-motion="off"] .ibx-swipe-card {
+  transition: none;
+}
+.ibx-swipe-reveal {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  padding: 0 var(--s-3);
+  border-radius: var(--r-card);
+  background: var(--well);
+  color: var(--muted);
+  font-size: var(--t-sm);
+  font-weight: var(--w-strong);
+  pointer-events: none;
+}
+.ibx-swipe-reveal.is-left {
+  justify-content: flex-end;
+}
+.ibx-swipe-reveal.is-right {
+  justify-content: flex-start;
+}
+.ibx-swipe-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1h);
+  padding: var(--s-1h) var(--s-2h);
+  border-radius: var(--r-ctl);
+  background: var(--raised);
+  color: var(--muted);
+}
+.ibx-swipe-pill .ico {
+  width: 15px;
+  height: 15px;
+}
+.ibx-swipe-reveal.tone-clear.is-armed .ibx-swipe-pill {
+  background: var(--fill);
+  color: var(--on-fill);
+}
+.ibx-swipe-reveal.tone-defer.is-armed .ibx-swipe-pill {
+  background: color-mix(in srgb, var(--st-ask) 22%, var(--raised));
+  color: var(--ink);
+}
+.ibx-swipe-reveal.tone-skip.is-armed .ibx-swipe-pill {
+  background: var(--raised-hover);
+  color: var(--ink);
+}
+.ibx-swipe-reveal.is-blocked .ibx-swipe-pill {
+  color: var(--muted);
+}
+
+/* compact icon buttons + single (i) guide popover */
+.ibx-bar .ibx-primary-icon {
+  background: var(--fill);
+  color: var(--on-fill);
+  box-shadow: var(--lift-ctl);
+}
+.ibx-bar .ibx-primary-icon:hover {
+  background: var(--fill-hover);
+  color: var(--on-fill);
+}
+.ibx-bar .ibx-guide-btn {
+  color: var(--faint);
+}
+.ibx-bar .ibx-guide-btn:hover {
+  color: var(--ink-2);
+}
+.ibx-guide-pop {
+  --surface: var(--raised);
+  width: 300px;
+  max-width: calc(100vw - var(--s-4));
+  padding: var(--s-3);
+  border-radius: var(--r-card);
+  background: var(--raised);
+  box-shadow: var(--lift-3);
+  color: var(--ink-2);
+  font-size: var(--t-sm);
+  line-height: var(--lh);
+}
+.ibx-info-title {
+  margin: 0 0 var(--s-2);
+  color: var(--ink);
+  font-weight: var(--w-strong);
+}
+.ibx-guide-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2h);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ibx-guide-row {
+  display: flex;
+  align-items: flex-start;
   gap: var(--s-2);
 }
+.ibx-guide-row > .ico {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin-top: var(--s-0);
+  color: var(--ink-2);
+}
+.ibx-guide-text {
+  min-width: 0;
+  flex: 1;
+}
+.ibx-guide-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-1h);
+  margin-bottom: var(--s-0);
+}
+.ibx-guide-head strong {
+  color: var(--ink);
+  font-weight: var(--w-strong);
+}
+.ibx-guide-gest {
+  padding: 0 var(--s-1h);
+  border-radius: var(--r-chip);
+  background: var(--well);
+  color: var(--muted);
+  font-size: var(--t-xs);
+}
+.ibx-guide-text p {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--t-xs);
+  line-height: var(--lh);
+}
+
 .ibx-bar {
   display: flex;
   flex-wrap: wrap;
@@ -390,6 +557,9 @@
   .ibx-view {
     padding-left: var(--s-4);
   }
+  .ibx-reorg {
+    margin: 0 var(--s-2) 0 var(--s-4);
+  }
   .ibx-pager {
     margin-left: var(--s-0);
     font-size: var(--t-xs);
@@ -399,7 +569,11 @@
    as icons, then Request changes and Approve). Only a task's row is held to one line: a thread's or a letter's wraps
    before it is cut, what ends it kept at the right */
 :where(html[data-layout="cards"]) {
-  .ibx-deck {
+  .ibx-deck,
+  .ibx-swipe,
+  .ibx-swipe-card {
+    display: flex;
+    flex-direction: column;
     flex: 1 0 auto;
   }
   .ibx-card {
@@ -424,7 +598,8 @@
     flex: 1 0 auto;
     max-width: 100%;
   }
-  .ibx-slot ~ .btn {
+  .ibx-slot ~ .btn,
+  .ibx-slot ~ .ib {
     margin-left: auto;
   }
   .an-row.is-slotted > .grow {
@@ -438,7 +613,7 @@
   .ibx-open {
     margin-top: calc(-1 * var(--s-2h));
   }
-  .ibx-bar .ib:not(.ib-quiet) {
+  .ibx-bar .ib:not(.ib-quiet, .ibx-primary-icon) {
     background: var(--raised);
     box-shadow: var(--lift-ctl);
     color: var(--ink-2);

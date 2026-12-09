@@ -90,6 +90,28 @@ describe('RulesSheet', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Revert rules' }));
     await waitFor(() => expect(saveRules).toHaveBeenCalledWith('Before.'));
   });
+
+  it('notifies onSaved without forcing an immediate inbox reread when onSaved is provided', async () => {
+    saveRules.mockImplementation(async (rules: string) => ({ rules, previous_rules: '', can_revert: true, after_read: 1 }));
+    const onOpenChange = vi.fn();
+    const onSaved = vi.fn();
+    render(
+      <RulesSheet
+        open
+        onOpenChange={onOpenChange}
+        rules={'Hide:\nNewsletters'}
+        previous={null}
+        canRevert={false}
+        readSeq={1}
+        onSaved={onSaved}
+      />,
+    );
+    fireEvent.change(box('Hide'), { target: { value: 'Newsletters\nCold sales' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(saveRules).toHaveBeenCalledWith('Hide:\nNewsletters\nCold sales', { reread: false }));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(onSaved).toHaveBeenCalledWith('saved');
+  });
 });
 
 /* Which word on the rules the sheet shows: the saved rules when it opens (the page opens it through `open` and its read

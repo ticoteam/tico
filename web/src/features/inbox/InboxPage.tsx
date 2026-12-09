@@ -8,6 +8,7 @@ import { IconButton } from '@/kit/IconButton';
 import { Menu as Drop, MenuItem } from '@/kit/Menu';
 import { useCards } from '@/kit/Popover';
 import { SkeletonRows } from '@/kit/Skeleton';
+import { toast } from '@/kit/Toast';
 import { hasOpenModal, OPEN_DIALOG_SELECTOR } from '@/lib/keyboard';
 import { motionLevel } from '@/motion';
 import { FrameButtons } from '@/pagekinds';
@@ -41,12 +42,13 @@ const typing = (e: KeyboardEvent) => {
 };
 
 /* The Inbox: one feed of what waits on the person, one card at a time on one flat sheet, each answered, replied to or
-   put aside in the sheet's one row of actions and the next one shown. The head holds where the person is ("‹ 1 of N ›"),
-   the Sources (what feeds it, each turned on or off here), the rules, Refresh and a ⋯ of Snoozed, Hidden and All
-   threads (every thread, newest first, where the old Threads list was); a narrowed or filtered view says so under the
-   head with the way back. The box under the row replies on any card ("Reply to <asker>", ReplyBar), on a phone in the
-   bar at the foot. The next page is read as the cards near the end. J and K flip the cards, 1 to 3 press a card's
-   answers, all with no motion; a card changed by a click fades in (160ms). */
+   put aside in the sheet's one row of actions (or by swiping on touch) and the next one shown. The head holds the
+   rules icon beside the title, where the person is ("‹ 1 of N ›"), the Sources (what feeds it, each turned on or off
+   here), and a ⋯ of Snoozed, Hidden and All threads (every thread, newest first, where the old Threads list was); a
+   narrowed or filtered view says so under the head with the way back. The box under the row replies on any card
+   ("Reply to <asker>", ReplyBar), on a phone in the bar at the foot. The next page is read as the cards near the end.
+   J and K flip the cards, 1 to 3 press a card's answers, all with no motion; a card changed by a click fades in
+   (160ms). */
 export interface InboxProps {
   /** the lane an address narrows it to (`?lane=`: an old Threads link opens All threads) */
   lane?: Lane;
@@ -70,7 +72,8 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   const [hiddenOpen, setHiddenOpen] = useState(false);
   // every thread's row carries its Dot when it asks the person, as the menu's did
   const { data: catchUp } = useQuery({ ...catchUpQuery, enabled: everyThread });
-  const [refreshing, setRefreshing] = useState(false);
+  const [reprioritizing, setReprioritizing] = useState(false);
+  const [reorgPrompt, setReorgPrompt] = useState<'saved' | 'reverted' | null>(null);
   const client = useQueryClient();
   const read = useInfiniteQuery({ ...inboxQuery(lane, section), enabled: !everyThread });
   const pages = read.data?.pages;
@@ -258,6 +261,29 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  const reorgSeq = useRef(0);
+  const reprioritize = () => {
+    const prev = reorgPrompt;
+    const seq = ++reorgSeq.current;
+    setReorgPrompt(null);
+    setReprioritizing(true);
+    void refreshInbox(lane, section, client)
+      .then(() => {
+        if (reorgSeq.current !== seq) return;
+        restart();
+      })
+      .catch(() => {
+        if (reorgSeq.current !== seq) return;
+        if (prev) setReorgPrompt(prev);
+        toast({ text: "Couldn't re-prioritize your Inbox", kind: 'failed' });
+      })
+      .finally(() => {
+        if (reorgSeq.current === seq) setReprioritizing(false);
+      });
+  };
+  const onRulesSaved = (kind: 'saved' | 'reverted') => {
+    setReorgPrompt(kind);
+  };
   const counts = first?.counts;
   const lanes = counts?.lanes;
   const offCount = filtered ? [...off].reduce((n, s) => n + (lanes?.[s] ?? 0), 0) : 0;
@@ -272,6 +298,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
     <main className="pane page ibx" aria-labelledby="ibx-h" onPointerDownCapture={() => (by.current = 'pointer')}>
       <header className="ibx-top">
         <h1 id="ibx-h">Inbox</h1>
+        <IconButton icon="rules" label="Inbox rules" quiet onClick={() => setRulesOpen(true)} />
         {current && !everyThread && (
           <span className="ibx-pager">
             <IconButton icon="chevron" label="Back" size="sm" quiet className="ibx-back" disabled={index <= 0} onClick={() => step(-1)} />
@@ -286,17 +313,6 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
               setSource(s, on);
               restart();
             }} />}
-        <IconButton icon="rules" label="Inbox rules" quiet onClick={() => setRulesOpen(true)} />
-        <IconButton
-          icon="refresh"
-          label="Refresh"
-          quiet
-          busy={refreshing}
-          onClick={() => {
-            setRefreshing(true);
-            void refreshInbox(lane, section).finally(() => setRefreshing(false));
-          }}
-        />
         <Drop trigger={<IconButton icon="more" label="More" quiet />} side="bottom" align="end">
           <MenuItem label="Snoozed" icon="clock" on={section === 'snoozed'} onSelect={() => showSnoozed(section !== 'snoozed')} />
           <MenuItem label="Hidden" icon="filter" meta={counts?.hidden ? countText(counts.hidden, !!counts.capped) : undefined} onSelect={() => setHiddenOpen(true)} />
@@ -328,7 +344,18 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
           </Button>
         </p>
       )}
-      {first?.scoring && (
+      {reorgPrompt && !everyThread && (
+        <div className="ibx-reorg" role="status">
+          <span>{reorgPrompt === 'reverted' ? 'Rules reverted.' : 'Rules saved.'} Re-prioritize?</span>
+          <span className="ibx-reorg-acts">
+            <Button busy={reprioritizing} onClick={reprioritize}>
+              Re-prioritize
+            </Button>
+            <IconButton icon="close" label="Not now" size="sm" quiet onClick={() => setReorgPrompt(null)} />
+          </span>
+        </div>
+      )}
+      {(first?.scoring || reprioritizing) && (
         <p className="ibx-status" role="status">
           Sorting by your rules
         </p>
@@ -371,7 +398,15 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
         )}
       </div>
       {cards && reply}
-      <RulesSheet open={rulesOpen} onOpenChange={setRulesOpen} rules={rulesRead?.rules ?? ''} previous={rulesRead?.previous_rules ?? null} canRevert={!!rulesRead?.can_revert} readSeq={rulesRead?.read_seq ?? 0} />
+      <RulesSheet
+        open={rulesOpen}
+        onOpenChange={setRulesOpen}
+        rules={rulesRead?.rules ?? ''}
+        previous={rulesRead?.previous_rules ?? null}
+        canRevert={!!rulesRead?.can_revert}
+        readSeq={rulesRead?.read_seq ?? 0}
+        onSaved={everyThread ? undefined : onRulesSaved}
+      />
       <HiddenDrawer open={hiddenOpen} onOpenChange={setHiddenOpen} />
     </main>
   );

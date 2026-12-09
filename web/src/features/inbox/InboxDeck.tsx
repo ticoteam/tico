@@ -1,12 +1,15 @@
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
-import { useState, type ReactNode, type Ref } from 'react';
+import { useEffect, useRef, useState, type MouseEvent, type PointerEvent, type ReactNode, type Ref } from 'react';
 import { answerAsk, askKey, holdQuery, taskDetailQuery } from '@/features/task/exports';
 import { Button } from '@/kit/Button';
 import { Empty } from '@/kit/Empty';
+import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { Menu as Drop, MenuItem } from '@/kit/Menu';
 import { useCards } from '@/kit/Popover';
+import { CardActionInfo } from './ActionInfo';
+import { cardActionGuide, swipeSpec, type CardSwipeSide } from './actions';
 import { InboxCard } from './InboxCard';
 import type { InboxItem } from './queries';
 import { answeredHere, answerLabel, inlineOf, markRead, nativeHref, snooze, snoozeTimes, unsnooze, type Triage } from './triage';
@@ -24,7 +27,7 @@ export interface DeckProps {
   reply?: ReactNode;
 }
 
-/** Snooze's choices; `icon`: on a phone, an icon in the row at the thumb. */
+/** Snooze's choices; rendered as a clean icon in the action bar. */
 function SnoozeButton({ t, item, icon = false }: { t: Triage; item: InboxItem; icon?: boolean }) {
   return (
     <Drop trigger={icon ? <IconButton icon="clock" label="Snooze" className="ibx-icon" /> : <Button icon="clock">Snooze</Button>} side="top" align="start">
@@ -38,12 +41,8 @@ function SnoozeButton({ t, item, icon = false }: { t: Triage; item: InboxItem; i
 /** Push back's words: the ask goes back to whoever asked, as changes asked. */
 export const PUSH_BACK = "I don't have enough context to act on this. Please clarify what you're asking and try again if you still need me.";
 
-/** The sheet's one row of actions, by lane: what puts the card aside at its start, the card's own answers (its AskCard's
-    buttons, AskSlot: Close, then Request changes and Approve, or Keep blocked and Send anyway) after them, ending the
-    row. Threads and Mail: Keep unread and Snooze, then Mark read (sent after the Undo window). Tasks: an ask Snooze and
-    Push back; a hold or a request Snooze; a hold whose review task is not there Review where it waits; anything else
-    Snooze, then Answer or Review where it waits (a task: Open task, its share is decided there). In the Snoozed view,
-    Unsnooze. On a phone Snooze and a task's Push back are icons, so the row fits one line at the thumb. */
+/** The sheet's single clean row of actions: compact icons for Keep unread, Snooze, and Archive/Mark read on Mail &
+    Threads, Snooze/Push back on Tasks, plus one single (i) indicator explaining every button and swipe on this card. */
 export function TriageBar({ item, triage, onStep, section, slot }: { item: InboxItem; triage: Triage; onStep: DeckProps['onStep']; section?: DeckProps['section']; slot?: Ref<HTMLDivElement> }) {
   const navigate = useNavigate();
   const phone = useCards();
@@ -55,6 +54,8 @@ export function TriageBar({ item, triage, onStep, section, slot }: { item: Inbox
   // a held write is reviewed on its card when its review task is there; else where it waits
   const hold = useQuery({ ...holdQuery(item.hold_id ?? ''), enabled: inline === 'hold' && !!item.hold_id });
   const holdAway = inline === 'hold' && (hold.isError || (!!hold.data && !hold.data.task_id));
+  const guide = cardActionGuide(item, section, { holdAway });
+
   const row = (start: ReactNode, end?: ReactNode) => (
     <div className="ibx-bar" role="toolbar" aria-label="Triage">
       {start}
@@ -64,7 +65,7 @@ export function TriageBar({ item, triage, onStep, section, slot }: { item: Inbox
   );
   if (section === 'snoozed')
     return row(
-      null,
+      <CardActionInfo guide={guide} />,
       <Button variant="primary" icon="clock" onClick={() => void unsnooze(triage, item)}>
         Unsnooze
       </Button>,
@@ -93,6 +94,7 @@ export function TriageBar({ item, triage, onStep, section, slot }: { item: Inbox
               Push back
             </Button>
           ))}
+        <CardActionInfo guide={guide} />
       </>,
       away ? (
         <Button variant="primary" disabled={!href} onClick={() => href && void navigate({ href })}>
@@ -101,25 +103,185 @@ export function TriageBar({ item, triage, onStep, section, slot }: { item: Inbox
       ) : null,
     );
   }
+  const mail = item.lane === 'mail';
   return row(
     <>
-      <Button onClick={() => onStep(1)}>Keep unread</Button>
-      <SnoozeButton t={triage} item={item} icon={phone} />
+      <IconButton icon="issue" label="Keep unread" className="ibx-icon" onClick={() => onStep(1)} />
+      <SnoozeButton t={triage} item={item} icon />
+      <CardActionInfo guide={guide} />
     </>,
-    <Button variant="primary" icon="check" onClick={() => markRead(triage, item, item.lane === 'mail')}>
-      {item.lane === 'mail' ? 'Mark read & archive' : 'Mark read'}
-    </Button>,
+    <IconButton
+      icon={mail ? 'archive' : 'check'}
+      label={mail ? 'Mark read & archive' : 'Mark read'}
+      className="ibx-primary-icon"
+      onClick={() => markRead(triage, item, mail)}
+    />,
   );
 }
 
-/** One card at a time, as one flat sheet: its top and what it is about, then one footer of the row of actions and, on a
-    computer, the box that replies. */
-export function InboxDeck({ current, triage, onStep, section, reply }: DeckProps) {
+/** How far a finger travels before the card follows it (a scroll or a tap moves less). */
+const SWIPE_SLOP = 10;
+/** How far a swipe must go to commit: this much, or a third of the card on a narrow phone. */
+const SWIPE_FAR = 96;
+/** Touches this close to the screen's left edge belong to iOS's Back swipe. */
+const SWIPE_EDGE = 20;
+/** A disabled swipe side still gives slightly, then springs back. */
+const SWIPE_RESIST = 0.2;
+const INTERACTIVE = 'button, a, input, textarea, select, [role="button"], [contenteditable="true"], pre';
+
+interface CardDrag {
+  pointer: number;
+  itemRef: string;
+  section: 'main' | 'snoozed';
+  x: number;
+  y: number;
+  width: number;
+  on: boolean;
+  left: CardSwipeSide | null;
+  right: CardSwipeSide | null;
+}
+
+/** One card at a time, as one flat sheet: swipe left/right on touch to triage (revealing the exact action before
+    release), with one clean row of actions and, on a computer, the reply box. */
+export function InboxDeck({ items, current, triage, onStep, section = 'main', reply }: DeckProps) {
   const [slot, setSlot] = useState<HTMLDivElement | null>(null);
+  const [dx, setDx] = useState(0);
+  const [cardWidth, setCardWidth] = useState(320);
+  const drag = useRef<CardDrag | null>(null);
+  const swiped = useRef(false);
+
+  const deckKey = `${section}:${current?.item_ref ?? ''}`;
+  const [prevKey, setPrevKey] = useState(deckKey);
+  if (prevKey !== deckKey) {
+    setPrevKey(deckKey);
+    if (dx !== 0) setDx(0);
+  }
+  useEffect(() => {
+    drag.current = null;
+    swiped.current = false;
+  }, [deckKey]);
+
   if (!current) return <Empty icon="inbox" title="Nothing waiting on you" />;
+
+  const idx = items.indexOf(current);
+  const hasNext = idx >= 0 && idx < items.length - 1;
+  const spec = swipeSpec(current, section, hasNext);
+  const runSwipe = (side: CardSwipeSide, item: InboxItem) => {
+    if (side.action === 'archive_mail') markRead(triage, item, true);
+    else if (side.action === 'mark_read') markRead(triage, item, false);
+    else if (side.action === 'skip') onStep(1);
+    else if (side.action === 'snooze') void snooze(triage, item, snoozeTimes()[1]!.until);
+    else if (side.action === 'unsnooze') void unsnooze(triage, item);
+  };
+
+  const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    if (drag.current) return;
+    swiped.current = false;
+    // Mouse keeps normal text selection inside emails/threads; touches near left edge stay iOS Back.
+    if (e.pointerType === 'mouse' || !e.isPrimary || e.clientX < SWIPE_EDGE) return;
+    const target = e.target as Element | null;
+    if (target?.closest(INTERACTIVE)) return;
+    const width = e.currentTarget.offsetWidth || 320;
+    drag.current = {
+      pointer: e.pointerId,
+      itemRef: current.item_ref,
+      section,
+      x: e.clientX,
+      y: e.clientY,
+      width,
+      on: false,
+      left: spec.left,
+      right: spec.right,
+    };
+  };
+
+  const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    const d = drag.current;
+    if (!d || d.pointer !== e.pointerId) return;
+    if (d.itemRef !== current.item_ref || d.section !== section) {
+      drag.current = null;
+      setDx(0);
+      return;
+    }
+    const mx = e.clientX - d.x;
+    if (!d.on) {
+      const my = e.clientY - d.y;
+      if (Math.abs(my) > SWIPE_SLOP && Math.abs(my) >= Math.abs(mx)) {
+        drag.current = null;
+        return;
+      }
+      if (Math.abs(mx) < SWIPE_SLOP) return;
+      d.on = true;
+      setCardWidth(d.width);
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    }
+    const side = mx > 0 ? d.right : d.left;
+    setDx(side ? mx : mx * SWIPE_RESIST);
+  };
+
+  const endDrag = (e: PointerEvent<HTMLDivElement>, commit: boolean) => {
+    const d = drag.current;
+    if (!d || d.pointer !== e.pointerId) return;
+    drag.current = null;
+    if (!d.on) return;
+    setDx(0);
+    if (!commit || d.itemRef !== current.item_ref || d.section !== section) return;
+    swiped.current = true;
+    const mx = e.clientX - d.x;
+    const side = mx > 0 ? d.right : d.left;
+    const threshold = Math.min(SWIPE_FAR, d.width / 3 || SWIPE_FAR);
+    if (side && Math.abs(mx) >= threshold) runSwipe(side, current);
+  };
+
+  const onLostCapture = (e: PointerEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget) return;
+    endDrag(e, false);
+  };
+
+  const onClickCapture = (e: MouseEvent) => {
+    if (!swiped.current || e.detail === 0) return;
+    swiped.current = false;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+
+  const activeSide = dx > 0 ? spec.right : dx < 0 ? spec.left : null;
+  const threshold = Math.min(SWIPE_FAR, cardWidth / 3 || SWIPE_FAR);
+  const armed = !!activeSide && Math.abs(dx) >= threshold;
+
   return (
     <div className="ibx-deck">
-      <InboxCard key={current.item_ref} item={current} triage={triage} slot={slot} />
+      <div
+        className={['ibx-swipe', dx !== 0 && 'is-dragging'].filter(Boolean).join(' ')}
+        data-testid="inbox-card-swipe"
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={(e) => endDrag(e, true)}
+        onPointerCancel={(e) => endDrag(e, false)}
+        onLostPointerCapture={onLostCapture}
+        onClickCapture={onClickCapture}
+      >
+        {dx !== 0 && (
+          <div
+            className={['ibx-swipe-reveal', dx > 0 ? 'is-right' : 'is-left', activeSide ? `tone-${activeSide.tone}` : 'is-blocked', armed && 'is-armed']
+              .filter(Boolean)
+              .join(' ')}
+            aria-hidden="true"
+          >
+            {activeSide ? (
+              <span className="ibx-swipe-pill">
+                <Icon name={activeSide.icon} />
+                <span>{activeSide.label}</span>
+              </span>
+            ) : (
+              <span className="ibx-swipe-pill">{dx > 0 ? "Can't snooze" : 'Last card'}</span>
+            )}
+          </div>
+        )}
+        <div className="ibx-swipe-card" style={dx !== 0 ? { transform: `translateX(${dx}px)` } : undefined}>
+          <InboxCard key={current.item_ref} item={current} triage={triage} slot={slot} />
+        </div>
+      </div>
       <footer className="ibx-act" data-testid={`inbox-acts:${current.item_ref}`}>
         <TriageBar item={current} triage={triage} onStep={onStep} section={section} slot={setSlot} />
         {reply}
