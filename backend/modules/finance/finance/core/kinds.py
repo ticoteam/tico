@@ -891,7 +891,7 @@ SHAPES: dict[str, tuple[Field, ...]] = {
     "estimate_convert": (("estimate_id", "str", "an accepted estimate becomes one invoice draft, once"),),
     "statement_post": (
         ("money_account_id", "str", ""),
-        ("file", "str", "the statement file, base64: CSV, OFX or QFX, 1 MB at most"),
+        ("file", "str", "the statement file, base64: CSV, OFX or QFX, 25 MB at most"),
         ("file_name?", "str", "what the file was called, for the record"),
         ("preview_token?", "str", "from the preview of this file: post only what it showed"),
         ("skip?", "list[str]", "row ids (the preview's row id) to leave out of the post"),

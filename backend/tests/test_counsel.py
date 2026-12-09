@@ -69,6 +69,29 @@ def read_run(api):
     return headers(counsel_run(api)[1]["token"])
 
 
+def test_counsel_reads_an_attached_pdf_past_the_old_limit(api, monkeypatch):
+    from clients import doc_fetch
+
+    pdf = b"%PDF-1.7\n" + b"x" * (6 * 1024 * 1024)
+    task = post(api, "tasks", {"owner": "ops", "title": "Review the contract", "body": "Read the attached file"})
+    uploaded = api.post(
+        f"/api/v2/tasks/{task['id']}/files",
+        files={"file": ("contract.pdf", pdf, "application/pdf")},
+        headers=headers(),
+    )
+    assert uploaded.status_code == 200, uploaded.text
+
+    def extract(data):
+        assert data == pdf
+        return "Terms"
+
+    monkeypatch.setattr(doc_fetch, "pdf_to_text", extract)
+    with api.app.state.store.read() as c:
+        version = c.execute("SELECT file_id, version FROM bot_file_versions WHERE name='contract.pdf'").fetchone()
+        text, _ = counsel.document(c, api.app.state.blobs, version["file_id"], version["version"])
+    assert text == "Terms"
+
+
 def test_a_bots_suggestion_lands_as_suggested_with_its_cite(api):
     org(api)
     counsel_on(api)

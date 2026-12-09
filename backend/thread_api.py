@@ -49,7 +49,7 @@ from .store import H, Problem, reject_probe
 from .api_contract import api_v2, ref
 from . import api_routing
 from .deps import Injected, of as deps_of
-from .media import upload_contract
+from .media import THREAD_MESSAGE_UPLOAD, upload_contract
 from .models_base import is_probe_text
 
 
@@ -206,7 +206,7 @@ class ThreadUpload(BaseModel):
     to: str | None = None
     parent_message_id: str | None = None
     in_reply_to: str | None = None
-    titles: list[str] = Field(default_factory=list, max_length=10)
+    titles: list[str] = Field(default_factory=list, max_length=M.UPLOAD_MAX_FILES)
     delivery: Way | None = None
     defer_for: str | None = None
     attachments: list[M.Attachment] = Field(default_factory=list, max_length=10)  # as ThreadPost's
@@ -1687,7 +1687,7 @@ def open_earlier(request: Request, deps: Injected, thread_id: str):
         openapi_extra=upload_contract(ThreadUpload),
     ),
 )
-@api_routing.guarded(body_limit=api_routing.PERSON_UPLOAD)
+@api_routing.guarded(body_limit=THREAD_MESSAGE_UPLOAD)
 async def thread_upload(request: Request, deps: Injected, thread_id: str):
     """A person's or a bot's message with files in a thread, stored as a chat's files are: each one linked to the
     message, under the same upload limit. Who may post is checked and the rule check runs before any byte is stored."""

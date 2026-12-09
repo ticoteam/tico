@@ -175,15 +175,16 @@ def test_multipart_range_cache_etag_limits_and_legacy(api):
     assert api.get(url + '/poster?v=1', headers=h).status_code == 404
     assert api.get(url).status_code == 401
     assert api.app.state.store.settings.upload_max_bytes == 2 * 1024**3
+    request_limit = 100_000_000
     too_large = api.post(
         f'/api/v2/tasks/{tid}/files',
         headers={
             **h,
             'Content-Type': 'multipart/form-data; boundary=x',
-            'Content-Length': str(2 * 1024**3 + 11_000_001),
+            'Content-Length': str(request_limit + 1),
         },
     )
-    assert too_large.status_code == 413 and '2147483648' in too_large.text
+    assert too_large.status_code == 413 and f'{request_limit} bytes' in too_large.text
     api.app.state.store.settings.upload_max_bytes = 4
     rejected = api.post(f'/api/v2/tasks/{tid}/files', files={'file': ('large.txt', b'12345')}, headers=h)
     assert rejected.status_code == 413 and '4 bytes' in rejected.text

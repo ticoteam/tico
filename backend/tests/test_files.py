@@ -413,7 +413,8 @@ def test_refusals_and_a_bot_writes_only_its_own_files(api):
 
 def test_an_agent_attaches_any_work_file_a_person_can_but_never_a_program(api):
     """An agent's task attachments take people's rule (clients/bot_files.py), as JSON and as a form: captions, hidden
-    and extensionless work files go; a program by its extension or first bytes, or a credential-like name, does not.
+    and extensionless work files go alongside common documents and images with credential-related names.
+    Recognized credential files and programs are refused.
     A person's upload is unchanged: no type check at all."""
     from backend.tests.helpers.cards import task
 
@@ -437,6 +438,10 @@ def test_an_agent_attaches_any_work_file_a_person_can_but_never_a_program(api):
             ("raw.bin", b"\x00\x01"),
             ("fit.py", b"#!/usr/bin/env python3\n"),
             ("cities.csv", b"MZ,Maputo\n"),
+            ("env-setup.md", b"# Setup guide"),
+            ("credentials-flow.html", b"<p>Sign-in flow</p>"),
+            ("credentials guide.pdf", b"%PDF-1.4"),
+            ("credentials-screen.png", b"\x89PNG\r\n\x1a\n"),
         ):
             made = attach(attempt["token"], name, data, form)
             assert made.status_code == 200, (form, name, made.text)
@@ -445,7 +450,19 @@ def test_an_agent_attaches_any_work_file_a_person_can_but_never_a_program(api):
             ("tool", elf),
             ("run", b"#!/bin/sh\n"),
             ("run.", b"#!/bin/sh\n"),
-            ("AWS credentials guide.pdf", b"%PDF-1.4"),
+            *(
+                (name, b"example")
+                for name in (
+                    ".env",
+                    ".env.local.txt",
+                    "cert.pem",
+                    "signing.key",
+                    "id_rsa",
+                    ".netrc",
+                    "credentials.yaml",
+                    ".credentials.txt",
+                )
+            ),
         ):
             refused = attach(attempt["token"], name, data, form)
             assert refused.status_code == 422 and "never published" in refused.text, (form, name, refused.text)
@@ -453,7 +470,7 @@ def test_an_agent_attaches_any_work_file_a_person_can_but_never_a_program(api):
         f for f in api.get(f"/api/v2/tasks/{tid}/files", headers=headers()).json()["files"] if f["name"] == "launch.srt"
     )
     assert api.get("/api/v2/files/" + srt["id"], headers=headers()).content == captions
-    for name, data in (("tool", elf), ("AWS credentials guide.pdf", b"%PDF-1.4")):
+    for name, data in (("tool", elf), ("credentials.yaml", b"%PDF-1.4")):
         assert attach("ana-test", name, data, form=True).status_code == 200, name
 
 

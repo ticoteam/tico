@@ -150,9 +150,10 @@ and `participants` and `context` as JSON-encoded text fields). Only a transcript
 | `send_to` | A bot's id or slug. Hands a live meeting to that bot as a task, exactly as **Send** does; a pending meeting waits until approval |
 | `owner_email` | Computers only: the roster human the meeting is filed for |
 
-A transcript is at most 1,000,000 characters and 10,000 segments. A file attached by multipart is at
-most 10 MB, ten to a request, and the request at most 20 MB. Unknown fields are refused, so a typo
-never silently changes what is stored.
+A transcript is at most 1,000,000 characters and 10,000 segments. The entire import request can use
+up to 20 MB for a person or 2 MB for a computer importer, including files and form overhead. A multipart
+request can include up to 25 files. Its other form fields share a 2 MB byte limit, so a transcript with
+multibyte characters can reach that limit before the character limit. Unknown fields are refused.
 
 The answer:
 

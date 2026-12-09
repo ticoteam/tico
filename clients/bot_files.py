@@ -18,6 +18,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 MB = 1024 * 1024
+ATTACHMENT_MAX_BYTES = 50_000_000
 MAX_BYTES = 25 * MB  # every kind but video and audio
 MEDIA_MAX_BYTES = 2048 * MB  # video and audio: the server's upload limit (TICO_UPLOAD_MAX_BYTES) by default
 MEDIA_KINDS = ("video", "audio")
@@ -130,12 +131,23 @@ KINDS = {
     ".m4v": "video",
     ".aac": "audio",
 }
-# A name that suggests a credential is never published, whatever its extension.
-CREDENTIAL_NAME = re.compile(
-    r"(^|[._\-\s])(env|credentials?|secrets?|passwords?|passwd|api[-_ ]?keys?|private[-_ ]?keys?|"
-    r"id_rsa|id_ed25519|netrc|npmrc|pypirc|kubeconfig)($|[._\-\s])|\.(pem|key|p12|pfx|keystore|jks)$",
+# Documents and media can describe credentials without being credential files.
+DOCUMENT_MEDIA_SUFFIXES = frozenset(".html .md .pdf .txt .png .jpg .jpeg .webp .svg .docx .pptx .mp4".split())
+CREDENTIAL_FILE = re.compile(
+    r"^\.env|^\.(credentials?|secrets?|passwords?|passwd|netrc|npmrc|pypirc)(\.|$)|^\.?(id_rsa|id_ed25519|kubeconfig)(\.|$)"
+    r"|\.(pem|key|p12|pfx|keystore|jks)$",
     re.I,
 )
+CREDENTIAL_NAME = re.compile(
+    r"(^|[._\-\s])(env|credentials?|secrets?|passwords?|passwd|api[-_ ]?keys?|private[-_ ]?keys?|"
+    r"id_rsa|id_ed25519|netrc|npmrc|pypirc|kubeconfig)($|[._\-\s])",
+    re.I,
+)
+
+
+def credential_file(name):
+    suffix = Path(name).suffix.lower()
+    return CREDENTIAL_FILE.search(name) or (suffix not in DOCUMENT_MEDIA_SUFFIXES and CREDENTIAL_NAME.search(name))
 
 
 class Refused(ValueError):
@@ -152,7 +164,7 @@ def check_name(name):
     base = re.sub(r"[\x00-\x1f\x7f]", "", base)[:200]
     if base in ("", ".", ".."):
         raise Refused(f"{base or 'that name'} is not a file name Tico publishes")
-    if CREDENTIAL_NAME.search(base) or base.lower().startswith(".env"):
+    if credential_file(base):
         raise Refused(f"{base} looks like a credential, so it is never published")
     check_program(base)
     return base, TYPES.get(Path(base).suffix.lower()) or mimetypes.guess_type(base)[0] or "application/octet-stream"
@@ -206,16 +218,20 @@ def media_matches(name, head):
     return len(head) >= 2 and head[0] == 0xFF and head[1] & 0xF6 == 0xF0  # ADTS (AAC)
 
 
-def check_size(size, name=""):
+def check_size(size, name="", *, max_bytes=None):
     """Refuses an empty file, or one over the cap for its kind (video and audio have their own)."""
-    cap = MEDIA_MAX_BYTES if is_media(name) else MAX_BYTES
+    if max_bytes is None:
+        cap = MEDIA_MAX_BYTES if is_media(name) else MAX_BYTES
+        unit = MB
+    else:
+        cap, unit = max_bytes, 1_000_000
     if size <= 0:
         raise Refused("An empty file is not published")
     if size > cap:
-        raise Refused(f"A file is at most {cap // MB} MB; this one is {size // MB} MB")
+        raise Refused(f"A file is at most {cap // unit} MB; this one is {size // unit} MB")
 
 
-def local_file(root, rel, extra_types=()):
+def local_file(root, rel, extra_types=(), *, max_bytes=None):
     """(real path, relative posix name) of a file inside `root` a bot may publish, or Refused.
 
     Refuses a path that leaves the root, any symlink on the way, anything that is not a regular
@@ -244,14 +260,14 @@ def local_file(root, rel, extra_types=()):
     if root not in walk.resolve().parents:
         raise Refused("That path is outside the bot's checkout")
     if Path(walk.name).suffix.lower() in extra_types:  # e.g. a font a visual page embeds (clients/visual_embed.py)
-        if CREDENTIAL_NAME.search(walk.name) or walk.name.lower().startswith(".env"):
+        if credential_file(walk.name):
             raise Refused(f"{walk.name} looks like a credential, which is never published")
     else:
         check_name(walk.name)
     info = walk.stat()
     if info.st_nlink > 1:
         raise Refused(f"{'/'.join(parts)} has more than one hard link, so it may be another file under a new name")
-    check_size(info.st_size, walk.name)
+    check_size(info.st_size, walk.name, max_bytes=max_bytes)
     return walk, "/".join(parts)
 
 

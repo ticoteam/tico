@@ -694,7 +694,7 @@ def task_attach(api, args):
             raise ValueError("Stream local files with tico task attach on your Computer")
         from clients import bot_files as BF
 
-        path, _ = BF.local_file(BF.checkout_root(), args["path"])
+        path, _ = BF.local_file(BF.checkout_root(), args["path"], max_bytes=BF.ATTACHMENT_MAX_BYTES)
         with path.open("rb") as source:
             BF.check_program(path.name, source.read(16))
         fields = {k: args[k] for k in ("name", "note", "replaces") if args.get(k) is not None}

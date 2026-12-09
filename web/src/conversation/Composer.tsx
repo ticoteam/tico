@@ -68,12 +68,12 @@ if (typeof window !== 'undefined') {
   });
 }
 
-/** The server's caps on a message's files (backend/media.py): ten, each at most 10 MB. */
-export const MAX_FILES = 10;
-export const MAX_FILE_BYTES = 10_000_000;
-/** All of a message's files: under the 20 MB a person's upload request may be (backend/app.py), less room for the form's
+/** The server's caps on a message's files (backend/media.py): 25, each at most 50 MB. */
+export const MAX_FILES = 25;
+export const MAX_FILE_BYTES = 50_000_000;
+/** All of a message's files: under the 100 MB a multipart upload request may be (backend/media.py), less room for the form's
     own bytes (its text, page and part headers). */
-export const MAX_SEND_BYTES = 19_000_000;
+export const MAX_SEND_BYTES = 99_000_000;
 
 /** `adding` after `current`, past the caps: what a cap leaves out is said once per cap, never dropped quietly. */
 export function withFiles(current: readonly File[], adding: readonly File[]): File[] {
@@ -81,9 +81,9 @@ export function withFiles(current: readonly File[], adding: readonly File[]): Fi
   let total = next.reduce((n, f) => n + f.size, 0);
   const over = new Set<string>();
   for (const f of adding) {
-    if (f.size > MAX_FILE_BYTES) over.add('Files up to 10 MB');
-    else if (next.length >= MAX_FILES) over.add('Up to 10 files');
-    else if (total + f.size > MAX_SEND_BYTES) over.add('Up to 19 MB a message');
+    if (f.size > MAX_FILE_BYTES) over.add('Files up to 50 MB');
+    else if (next.length >= MAX_FILES) over.add('Up to 25 files');
+    else if (total + f.size > MAX_SEND_BYTES) over.add('Up to 99 MB a message');
     else {
       next.push(f);
       total += f.size;

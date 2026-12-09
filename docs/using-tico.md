@@ -316,7 +316,7 @@ POST /api/v2/notes/<note-id>/cancel    {}
 
 **Where do files go?**
 Files you attach to a task or a message are stored privately by your team's Tico server and the bot downloads them
-for that thread (up to ten files of 10 MB). A file a bot produces for you is attached to the
+for that thread (up to 25 files, 50 MB each, with a 100 MB total upload limit). A file a bot produces for you is attached to the
 task the same way (`tico task attach`) and linked from its note; open it from the task or the link
 while signed in. Other files a bot publishes are listed on its page under Files ([Files](files.md)); a bot's own
 record stays in its repo's `reports/`. Meeting transcripts come from the tools that made them ([Meetings](meetings.md)).

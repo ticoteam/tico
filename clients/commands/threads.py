@@ -908,7 +908,7 @@ def thread_upload(api, args):
         raise ValueError("Stream local files with tico thread upload on your Computer")
     from clients import bot_files as BF
 
-    path, _ = BF.local_file(BF.checkout_root(), args["path"])
+    path, _ = BF.local_file(BF.checkout_root(), args["path"], max_bytes=BF.ATTACHMENT_MAX_BYTES)
     fields = {
         "text": args.get("text"),
         "to": args.get("to"),

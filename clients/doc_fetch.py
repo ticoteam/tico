@@ -11,7 +11,7 @@ What it enforces, on every hop of every request:
   them (an address that cannot be reached falls back to the next), so the name cannot be re-resolved to
   something else between the check and the connection (DNS rebinding);
 * at most 5 redirects, each one checked as if it were the first request;
-* 5 MB, 20 seconds for the whole fetch, and only text, markdown, HTML, JSON, XML (a sitemap) and PDF;
+* 50 MB for PDF, 5 MB for other types, 20 seconds for the whole fetch, and only text, markdown, HTML, JSON, XML (a sitemap) and PDF;
 * credentials only where they belong: the GitHub token goes to api.github.com and nowhere else, a Google
   token to googleapis.com and docs.google.com and nowhere else. Every hop builds its own headers from
   its own host, so a redirect can never carry one along.
@@ -37,6 +37,8 @@ from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
 
 MAX_REDIRECTS = 5
 MAX_BYTES = 5 * 1024 * 1024
+PDF_MAX_MB = 50
+PDF_MAX_BYTES = PDF_MAX_MB * 1024 * 1024
 TIMEOUT_S = 20
 DEFAULT_MAX_CHARS = 30_000
 MAX_LINKS = 200
@@ -256,24 +258,24 @@ class Fetcher:
                         "content_type",
                         f"{ctype or 'An unknown type'} is not fetched; only text, markdown, HTML, JSON, XML and PDF",
                     )
-                body, truncated = self.read(response)
+                body, truncated = self.read(response, PDF_MAX_BYTES if ctype == "application/pdf" else MAX_BYTES)
                 return url, ctype, body, truncated
             finally:
                 conn.close()
         raise FetchError("redirects", f"More than {MAX_REDIRECTS} redirects")
 
-    def read(self, response):
+    def read(self, response, limit):
         chunks, size = [], 0
-        while size <= MAX_BYTES:
+        while size <= limit:
             self.left()
-            chunk = response.read(min(65536, MAX_BYTES + 1 - size))
+            chunk = response.read(min(65536, limit + 1 - size))
             if not chunk:
                 break
             chunks.append(chunk)
             size += len(chunk)
         body = b"".join(chunks)
-        if len(body) > MAX_BYTES:
-            return body[:MAX_BYTES], True
+        if len(body) > limit:
+            return body[:limit], True
         return body, False
 
 
@@ -471,7 +473,7 @@ def _page(fetcher, url, accept="text/html,text/markdown,text/plain,application/j
 def _convert(final, ctype, body, truncated):
     if ctype == "application/pdf":
         if truncated:
-            raise FetchError("too_large", "That PDF is larger than 5 MB")
+            raise FetchError("too_large", f"That PDF is larger than {PDF_MAX_MB} MB")
         return {"final_url": final, "title": "", "text": pdf_to_text(body), "links": []}
     source = decode(body, ctype)
     path = urlsplit(final).path.lower()

@@ -53,6 +53,7 @@ CALENDAR_MCP = "https://calendarmcp.googleapis.com/mcp/v1"
 
 TIMEOUT = 30.0
 MAX_BYTES = 8 * 1024 * 1024
+GMAIL_OPEN_HTTP_MAX_BYTES = 20 * 1024 * 1024
 _FALLBACK_TTL = 600  # 10 minutes
 
 log = logging.getLogger("tico.google_mcp")
@@ -507,7 +508,12 @@ def _tool_call(
     started = time.monotonic()
     transport: Problem | None = None
     try:
-        response = mcp_call(endpoint, token=token, body=body, timeout=timeout)
+        extra = (
+            {"max_bytes": GMAIL_OPEN_HTTP_MAX_BYTES}
+            if service == "gmail" and tool in ("get_message", "get_thread")
+            else {}
+        )
+        response = mcp_call(endpoint, token=token, body=body, timeout=timeout, **extra)
     except _McpHttpError as http_err:
         failure = _http_failure(http_err)
     except Problem as problem:

@@ -1,6 +1,9 @@
 import asyncio
+import base64
+import json
 from contextlib import contextmanager
 import threading
+import tracemalloc
 
 import httpx
 
@@ -122,3 +125,95 @@ def test_sending_a_private_meeting_preserves_audience_and_refuses_bots_outside_i
     assert "Private board numbers for Q2." in task["request"]["text"]
     assert get(live, f"tasks/{tid}", "ben-test")["task"]["id"] == tid
     assert live.get(f"/api/v2/tasks/{tid}", headers=headers("cara-test")).status_code in (403, 404)
+
+
+def test_chat_accepts_25_captioned_files_including_one_over_the_old_request_limit(api):
+    files = [("files", ("big.pdf", b"%PDF-1.7\n" + b"x" * 21_000_000, "application/pdf"))]
+    files.extend(("files", (f"note-{i}.txt", str(i).encode(), "text/plain")) for i in range(24))
+    upload = api.post(
+        "/api/v2/uploads/chat/ops",
+        data={"text": "Review these files", "titles": json.dumps([f"File {i}" for i in range(25)])},
+        files=files,
+        headers=headers("ben-test"),
+    )
+    assert upload.status_code == 200, upload.text
+    too_many = api.post(
+        "/api/v2/uploads/chat/ops",
+        data={"text": "Review these files"},
+        files=files[1:] + [("files", ("extra.txt", b"extra", "text/plain"))] * 2,
+        headers=headers("ben-test"),
+    )
+    assert too_many.status_code == 413, too_many.text
+
+
+def test_a_task_accepts_base64_past_the_old_json_cap(api):
+    task = post(api, "tasks", {"owner": "ops", "title": "Review the contract", "body": "Read the attached file"})
+    data = b"%PDF-1.7\n" + b"x" * 12_000_000
+    uploaded = api.post(
+        f"/api/v2/tasks/{task['id']}/files",
+        json={"name": "contract.pdf", "content_base64": base64.b64encode(data).decode()},
+        headers=headers(),
+    )
+    assert uploaded.status_code == 200, uploaded.text
+
+
+def test_chat_uploads_near_the_request_limit_without_buffering(api):
+    async def content():
+        yield b'--upload\r\nContent-Disposition: form-data; name="text"\r\n\r\nReview both files\r\n'
+        block = bytes(range(256)) * 256
+        for name in ("left", "right"):
+            yield (
+                f'--upload\r\nContent-Disposition: form-data; name="files[]"; filename="{name}.bin"\r\n'
+                "Content-Type: application/octet-stream\r\n\r\n"
+            ).encode()
+            for _ in range(750):
+                yield block
+            yield b"\r\n"
+        yield b"--upload--\r\n"
+
+    async def run():
+        transport = httpx.ASGITransport(app=api.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            return await client.post(
+                "/api/v2/uploads/chat/ops",
+                content=content(),
+                headers={**headers("ben-test"), "Content-Type": "multipart/form-data; boundary=upload"},
+            )
+
+    tracemalloc.start()
+    try:
+        uploaded = asyncio.run(run())
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert uploaded.status_code == 200, uploaded.text
+    with api.app.state.store.read() as c:
+        sizes = c.execute("SELECT size FROM blobs WHERE name IN ('left.bin', 'right.bin')").fetchall()
+    assert [row["size"] for row in sizes] == [49_152_000, 49_152_000]
+    # The 98 MB payload must not be held in Python memory, even once.
+    assert peak < 40_000_000, f"Python allocation peak was {peak:,} bytes"
+
+
+def test_streamed_chat_enforces_per_file_and_total_limits(api, monkeypatch):
+    from backend import media
+
+    monkeypatch.setattr(media, "ATTACHMENT_MAX_BYTES", 10)
+    path = "/api/v2/uploads/chat/ops"
+    sent = {"data": {"text": "Review this file"}, "files": {"files": ("large.txt", b"0123456789!")}}
+    too_big = api.post(path, **sent, headers=headers("ben-test"))
+    assert too_big.status_code == 413 and "10 bytes" in too_big.json()["error"]["detail"]
+
+    monkeypatch.setattr(media, "MULTIPART_MAX_BYTES", 500)
+
+    def chunked():
+        yield b'--test\r\nContent-Disposition: form-data; name="text"\r\n\r\n'
+        yield b"x" * 500
+        yield b"\r\n--test--\r\n"
+
+    over = api.post(
+        path,
+        content=chunked(),
+        headers={**headers("ben-test"), "Content-Type": "multipart/form-data; boundary=test"},
+    )
+    assert over.status_code == 413 and "500 bytes" in over.json()["error"]["detail"]

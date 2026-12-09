@@ -246,6 +246,9 @@ class MessageCreate(Contract):
     defer_for: DeferFor | None = None
 
 
+UPLOAD_MAX_FILES = 25
+
+
 class ChatCreate(Contract):
     command: bool = False
     text: Text
@@ -254,7 +257,7 @@ class ChatCreate(Contract):
     refs: dict = Field(default_factory=dict)
     attachments: list[Attachment] = Field(default_factory=list, max_length=10)
     # With files uploaded alongside (POST /api/v2/uploads/chat/{bot}): each one's caption, in upload order.
-    titles: list[Annotated[StrictStr, Field(max_length=200)]] = Field(default_factory=list, max_length=10)
+    titles: list[Annotated[StrictStr, Field(max_length=200)]] = Field(default_factory=list, max_length=UPLOAD_MAX_FILES)
 
 
 class ChangelogPost(Contract):
@@ -1729,7 +1732,7 @@ class AssistantUpload(Contract):
 
     text: Annotated[str, Field(min_length=1, max_length=8000)]
     # Each file's caption, in upload order.
-    titles: list[Annotated[StrictStr, Field(max_length=200)]] = Field(default_factory=list, max_length=10)
+    titles: list[Annotated[StrictStr, Field(max_length=200)]] = Field(default_factory=list, max_length=UPLOAD_MAX_FILES)
     page: AssistantPage | None = None  # as AssistantMessage's, sent as JSON
     from_page: dict[str, Any] | None = None  # as AssistantMessage's, sent as JSON
     thread: ID | None = None  # as AssistantMessage's

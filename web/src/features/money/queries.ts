@@ -522,8 +522,8 @@ export async function setBillsAddress(address: string | null): Promise<FinanceBi
 
 export type StatementReview = FinanceStatementReview;
 export type Signs = 'auto' | 'as_shown' | 'flipped';
-/** A statement file as the server reads it: its bytes in base64 (it keeps none), at most 1 MB. */
-export const STATEMENT_MAX = 1_000_000;
+/** A statement file as the server reads it: its bytes in base64 (it keeps none), at most 25 MB. */
+export const STATEMENT_MAX = 25 * 1024 * 1024;
 
 /** What posting the file would add, the tie-out and a token that posts exactly this (statement_upload.py preview). */
 export const previewStatement = (money: string, file: string, name: string, signs: Signs) =>

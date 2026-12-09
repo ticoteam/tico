@@ -211,7 +211,25 @@ def test_a_page_over_five_megabytes_is_cut_and_says_so():
     net = Net({"docs.example.com": [PUBLIC]}, reply(ctype="text/plain", body=big))
     result = net.fetch("https://docs.example.com/big.txt", max_chars=1_000_000)
     assert result["truncated"] and len(result["text"]) <= F.MAX_BYTES
-    net = Net({"docs.example.com": [PUBLIC]}, reply(ctype="application/pdf", body=big))
+
+
+def test_pdfs_use_the_larger_limit(monkeypatch):
+    under_limit = b"%PDF-1.7" + b"x" * (6 * 1024 * 1024)
+    over_limit = b"%PDF-1.7" + b"x" * (50 * 1024 * 1024)
+
+    def extract(data):
+        assert data == under_limit
+        return "Contract text"
+
+    monkeypatch.setattr(F, "pdf_to_text", extract)
+    net = Net(
+        {"docs.example.com": [PUBLIC]},
+        reply(ctype="application/pdf", body=under_limit),
+        reply(ctype="application/pdf", body=over_limit),
+    )
+    fetched = net.fetch("https://docs.example.com/big.pdf")
+    assert fetched["text"] == "Contract text" and not fetched["truncated"]
+
     with pytest.raises(F.FetchError) as refused:
         net.fetch("https://docs.example.com/big.pdf")
     assert refused.value.code == "too_large"

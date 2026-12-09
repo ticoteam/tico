@@ -775,9 +775,7 @@ class _Guard:
             raise Problem("content_length", "Invalid Content-Length", 400)
         limit, streamed = body_limit(request, settings, route)
         too_large = (
-            f"Upload exceeds the file limit of {settings.upload_max_bytes} bytes"
-            if streamed
-            else "Request exceeds the upload limit"
+            f"Request exceeds the upload limit of {limit} bytes" if streamed else "Request exceeds the upload limit"
         )
         if int(size) > limit:
             raise Problem("too_large", too_large, 413)
