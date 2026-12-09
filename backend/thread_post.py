@@ -309,7 +309,6 @@ def post(
     start: Any = None,
     in_reply_to: Any = None,
     reach: Any = False,
-    unmarked: Any = None,
     turn_post: bool = False,
 ):
     """Write a message (contract §3.1). Inside the caller's write transaction; `checked` is the org-rule verdict its
@@ -320,10 +319,7 @@ def post(
     nothing, and its Send anyway replays this same post.
 
     `reach`: the post is a bot's own write through the API, so whoever it reaches must be in the bot's reach
-    (backend/reach.py check_post); a run's reply to what woke it, and a held post a person sends anyway, are not.
-
-    `unmarked`: digests of suspect keys the person un-marked in the Tools chat (backend/secret_drop.py), the only
-    suspects its backstop lets through, and only from the web."""
+    (backend/reach.py check_post); a run's reply to what woke it, and a held post a person sends anyway, are not."""
     T = _T()
     H.check_message_refs(refs)
     thread = T.thread_row(c, thread_id) if thread_id else start
@@ -348,7 +344,6 @@ def post(
                 start=start,
                 in_reply_to=in_reply_to,
                 reach=reach,
-                unmarked=unmarked,
                 turn_post=turn_post or bool(reach),
             ),
         )
@@ -388,7 +383,6 @@ def _post(
     start: Any,
     in_reply_to: Any,
     reach: Any,
-    unmarked: Any = None,
     turn_post: bool = False,
 ):
     T = _T()
@@ -460,7 +454,7 @@ def _post(
     if not text.strip() and not attachments:
         raise Problem("empty", "Write the message", 422)
     # A key in a person's message to the Tools owner is refused before it is stored, delivered or mirrored.
-    secret_drop.refuse(c, thread, actor, text, via, unmarked)
+    secret_drop.refuse(c, thread, actor, text, via)
     # A key in text from Slack or mail on a task is stored as a mark (backend/task_text_keys.py): typed in Tico, the
     # request guard refused it already.
     text = task_text_keys.mask_outside(c, thread, actor, text, via)

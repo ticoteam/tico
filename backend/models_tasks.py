@@ -422,7 +422,7 @@ class TaskWhy(Contract):
 
 
 class TaskAsk(Contract):
-    """Ask a person on the task for an OK of what it `show`s (H.task_ask). `answer`, a question, is what an older
+    """Ask a person on the task for an OK (H.task_ask). `show` supplies optional references. `answer`, a question, is what an older
     client sends: it is refused with how to ask one now, a comment that @mentions the person."""
 
     to: ID
@@ -484,7 +484,7 @@ class TaskAskAnswer(Contract):
 class TaskPageAttach(Contract):
     """Attach a page to a page requirement of the task's stage (task_pages.attach). `requirement` is its id or name;
     `page` is page:<file id> (its newest version) or page:<file id>@<version>. `version` is the task's, as on every
-    task write. `note`, `changed` (up to 15 bullets of 500 characters each) and `answered` (up to 12 "<point>: done|not done, <why>")
+    task write. `note`, `changed` (up to 15 bullets of 500 characters each) and `answered` (up to 12 bullets of 1000 characters each)
     are what the bot says with this version (backend/page_rounds.py); all optional. On a document approval a different
     page replaces the pages submitted to it on this visit; `add` keeps them, judged together."""
 

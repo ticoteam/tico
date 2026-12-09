@@ -1,5 +1,4 @@
-"""An unfinished task's title is taken whatever its case and spacing (hubdb.title_key): creating or renaming another
-task between the same requester and owner, under the same parent, to that title is refused. Synthetic fixtures."""
+"""Task creation allows repeated titles. Renaming retains the title comparison in hubdb.title_key."""
 
 import pytest
 
@@ -21,16 +20,12 @@ def conn(api):
 from backend.tests.helpers.tasks_board import api  # noqa: E402,F401
 
 
-def test_unfinished_titles_are_taken_whatever_their_case_and_spacing(conn):
-    # Create: every twin is refused, a different title is not.
-    first = H.task_create(conn, ANA, "Fix login", "x", OPS)
-    for title in twins("fix"):
-        with pytest.raises(H.Refused) as refused:
-            H.task_create(conn, ANA, title, "x", OPS)
-        assert refused.value.rule == "duplicate" and first["id"] in str(refused.value)
-    assert H.task(conn, H.task_create(conn, ANA, "Fix logins", "x", OPS)["id"])["title"] == "Fix logins"
+def test_tasks_between_the_same_requester_and_owner_can_share_a_title(conn):
+    tasks = [H.task_create(conn, ANA, title, "x", OPS) for title in twins("fix")]
+    assert len({task["id"] for task in tasks}) == len(tasks)
 
-    # Rename: every twin is refused; its own title in another case is a rename, kept as typed.
+
+def test_renaming_to_another_open_tasks_title_is_refused(conn):
     H.task_create(conn, ANA, "Mend login", "x", OPS)
     other = H.task_create(conn, ANA, "Mend signup", "x", OPS)
     for title in twins("mend"):
@@ -39,12 +34,3 @@ def test_unfinished_titles_are_taken_whatever_their_case_and_spacing(conn):
         assert refused.value.rule == "duplicate"
     H.task_update(conn, ANA, other["id"], title="mend  SIGNUP")
     assert H.task(conn, other["id"])["title"] == "mend  SIGNUP"
-
-    # A finished twin or one under another parent does not block.
-    done = H.task_create(conn, ANA, "Patch login", "x", OPS)
-    H.task_done(conn, OPS, done["id"], "Fixed.", H.task(conn, done["id"])["version"])
-    assert H.task(conn, done["id"])["status"] == "done"
-    again = H.task_create(conn, ANA, "patch login", "x", OPS)
-    parent = H.task_create(conn, ANA, "Plan the release", "x", OPS)
-    child = H.task_create(conn, ANA, "PATCH LOGIN", "x", OPS, parent_id=parent["id"])
-    assert again["id"] != child["id"]

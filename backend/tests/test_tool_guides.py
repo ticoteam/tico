@@ -77,10 +77,9 @@ def test_the_registry_is_the_shipped_guides_the_companys_and_every_vendor_in_too
     assert (cara["guidance"], cara["shipped"]) == ("", True)
     assert (rows(api, "cara-test")["stripe"]["connections"], rows(api, "cara-test")["stripe"]["used_by"]) == (0, 0)
     put(api, "tool-guides/stripe", {"guidance": "Mine now"}, "cara-test", expected=404)
-    put(api, "tool-guides/stripe", {"guidance": "STRIPE_API_KEY=" + SECRET}, expected=422)  # never a key
-    r = api.put(
-        "/api/v2/tool-guides/stripe", json={"commands": ["xK9mPq2vR7wL4nB8jT3yF6cH"]}, headers=headers("ana-test")
-    )
+    put(api, "tool-guides/stripe", {"guidance": "STRIPE_API_KEY=" + SECRET})
+    sample_key = "sk_" + "live_" + "0123456789abcdefghij"
+    r = api.put("/api/v2/tool-guides/stripe", json={"commands": [sample_key]}, headers=headers("ana-test"))
     assert (r.status_code, r.json()["error"]["code"]) == (422, "looks_like_key"), r.text  # in a list too
 
     # Archiving hides a guide, a shipped one too; a vendor in Tools stays, with no guide.

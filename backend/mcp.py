@@ -744,21 +744,6 @@ def task_dry_run(c, auth, who, body):
         elif H.is_bot(who.actor) and H.is_human(target) and general:
             # Check the size and contents of the ask that opens a person's task.
             problems += list(filter(None, [H.plain_ask_refusal(H.person_ask_of_body(text, title))]))
-        from . import task_privacy
-
-        dup = (
-            None
-            if unassigned or getattr(body, "primary_link", None)  # the item, not the title, makes it one task
-            else H._one(
-                c,
-                "SELECT id FROM tasks WHERE requester_id=? AND owner_id=? AND title=? AND status='open'",
-                (who.actor, target, title),
-            )
-        )
-        if dup and task_privacy.principals_read(
-            c, task_privacy.actor(who), H.task(c, dup["id"])
-        ):  # as the request reads
-            problems.append(f"{dup['id']} already asks {H.actor_name(c, target)} for this")
         try:
             # The create's own refusals of a parent it cannot read or a relation it cannot name.
             if named_parent:

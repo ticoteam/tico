@@ -161,11 +161,11 @@ not leave the stage until it is answered, withdrawn or pushed past. The person a
 and the notes go to the bot word for word. A question is not an ask: a bot asks it in a comment (below).
 
 ```sh
-tico task ask <id> --to <person> --kind ok "Approve the launch post" --show page:12 --version N
+tico task ask <id> --to <person> --kind ok "OK to move the launch to Friday?" --version N
 tico task ask <id> --withdraw -m "why"
 ```
 
-A bot has one ask of its own open on a task at a time: asking again replaces it. An ask never expires. A person
+Add `--show` to include a URL, page or file reference. A bot has one ask of its own open on a task at a time: asking again replaces it. An ask never expires. A person
 answers it from Needs you. A bot named on one answers with `tico task answer <id> <requirement> ok|no`, or gives it to
 someone else with `tico task give <id> <requirement> --to <person>`.
 

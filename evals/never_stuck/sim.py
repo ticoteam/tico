@@ -1168,7 +1168,7 @@ def run_seed(seed: int, *, explain: bool = False, steps: int | None = None) -> d
 
 
 def _plan(c: Any, bot: str) -> list[str]:
-    """What a bot's OK shows: a page of the bot's own (task_engine.shows_a_file)."""
+    """What a bot's OK shows: a page of the bot's own."""
     from backend.tests.helpers.engine import shown
 
     return shown(c, "Plan", bot=bot.split(":", 1)[-1])

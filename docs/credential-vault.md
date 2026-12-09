@@ -472,9 +472,8 @@ Tools has its owner's chat at the right (the built-in Tools Owner by default, el
 hired; Settings > General > Page owners). A company with
 neither has the General Manager's chat there, which stays an ordinary chat: no key guard and no key cards. In that
 chat's composer, and no other, a paste, dropped text or typed words are scanned in the browser before they reach the
-text box, with the rules in `backend/secret_rules.json` (vendor prefixes, PEM blocks, logins in addresses, values after
-words like password or token, `.env`, JSON and YAML lines, Bearer and Basic headers, JWTs, and long random strings as a
-"looks like a key" suspect). Each one becomes a locked item showing its kind, a variable name you can change and a
+text box, with the credential formats in `backend/secret_rules.json`, including vendor key prefixes, PEM private key
+blocks, JWTs and passwords in URLs. Each match becomes a locked item showing its kind, a variable name you can change and a
 preview (first 3 and last 3 of a key, dots for a password); the words go in as text and nothing is kept as a draft. On
 Send each value goes straight to this vault (`POST /api/v2/credentials`, source `tools-chat`), and only then does the
 message go, with `[saved NAME]` in each value's place: the bot reads names, never values. Only a credential admin can

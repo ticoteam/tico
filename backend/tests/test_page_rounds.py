@@ -211,7 +211,6 @@ def test_an_attach_accepts_quotes_and_longer_bullets_but_enforces_the_new_limits
     _page(c, store, "<p>v2</p>", fid=fid)
     quoted = "You wrote: the table of evidence is missing its sources, and the second section repeats the first one"
     for said, why in (
-        ({"answered": ["Sources were added"]}, '--answered takes "<point>: done|not done, <why>"'),
         ({"changed": [f"Change {i}" for i in range(16)]}, "at most 15 lines"),
         ({"changed": ["x" * 501]}, "at most 500 characters"),
         ({"answered": [f"Point {i}: done, ok" for i in range(13)]}, "at most 12 points"),
@@ -226,12 +225,23 @@ def test_an_attach_accepts_quotes_and_longer_bullets_but_enforces_the_new_limits
     changed = ["x" * 250 + "\n" + "y" * 249, *[f"Change {i}: {quoted}" for i in range(14)]]
     why = quoted + " " + "x" * (983 - len(quoted))
     assert (
-        _attach(c, row, "page:" + fid, note=note, changed=changed, answered=[f"Sources — done; {why}"])["version"] == 2
+        _attach(
+            c,
+            row,
+            "page:" + fid,
+            note=note,
+            changed=changed,
+            answered=[f"Sources — done; {why}", "Sources added, see the table", "   "],
+        )["version"]
+        == 2
     )
     latest = PR.rounds(c, row["id"], rid)[-1]
     assert latest["note"] == note and len(note) == 2000
     assert latest["changed"] == [changed[0].replace("\n", " "), *changed[1:]]
-    assert latest["answered"] == [{"point": "Sources", "done": True, "why": why}]
+    assert latest["answered"] == [
+        {"point": "Sources", "done": True, "why": why},
+        {"point": "Sources added, see the table", "done": None, "why": ""},
+    ]
 
 
 def test_the_rounds_route_reads_for_a_task_reader_and_the_attach_route_takes_the_new_fields(api, monkeypatch):
@@ -255,12 +265,6 @@ def test_the_rounds_route_reads_for_a_task_reader_and_the_attach_route_takes_the
         headers=headers("ana-test"),
     )
     assert r.status_code == 200, r.text
-    bad = api.post(
-        f"/api/v2/tasks/{row['id']}/pages",
-        json={"requirement": "Spec page", "page": "page:" + fid, "answered": ["Sources added"]},
-        headers=headers("ana-test"),
-    )
-    assert bad.status_code == 422 and bad.json()["error"]["code"] == "lint", bad.text
     got = api.get(f"/api/v2/tasks/{row['id']}/asks/{rid}/rounds", headers=headers("ana-test"))
     assert got.status_code == 200, got.text
     assert got.json()["notices"] == [], "nothing besides Jev while no commits or conflict came"

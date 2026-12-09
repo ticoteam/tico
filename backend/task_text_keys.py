@@ -1,13 +1,12 @@
 # pyright: strict
 """Keys kept out of task text (spec "Keep keys out of task comments and bot memory", task E-607).
 
-Every task text write runs the key detector's certain-tier rules (backend/secret_drop.py, backend/secret_rules.json)
+Every task text write runs the key detector's credential formats (backend/secret_drop.py, backend/secret_rules.json)
 before anything is stored, from any client, person or bot:
 
 - Typed in Tico (web, CLI, MCP, API): the request guard (backend/app.py) calls `refusal` on the buffered body of every
   task write route (`TASK_WRITES`) and of a message write into a task's conversation, with files (multipart: its text
-  fields) or without, before any route runs. A name in front of a value does not count when it reads as ordinary
-  (`ordinary`), so `max_tokens: 4096`, short commit hashes, and UUIDs are ordinary task text. A key
+  fields) or without, before any route runs. A key
   is refused with 422 `looks_like_key` and one line a bot can act on; the value is never repeated and the task is left
   unchanged at the same version, a hand-off (done with a note, an answer) included. The server keeps no request body
   in its logs (uvicorn's access log is off), and this runs before any route reads one.
@@ -22,7 +21,6 @@ before anything is stored, from any client, person or bot:
   the reply as written.
 
 Either leaves one audit row (`ACTION`): the task, the author and the rule, never a value, a hash or part of one.
-Suspect-tier matches are out (spec): they stay as typed.
 """
 
 import json
@@ -34,7 +32,6 @@ from email.parser import BytesParser
 from typing import TYPE_CHECKING, Any, cast
 
 from . import secret_drop
-from .secret_drop import PAIRS
 
 if TYPE_CHECKING:
     import sqlite3
@@ -67,108 +64,9 @@ MESSAGE_SENDS = re.compile(r"/api/v2/messages")
 TASK_ID = re.compile(r"/api/v2/tasks/([^/]+)")
 
 
-# Rules that infer the value from a surrounding word or assignment.
-NAMED = ("key_value", "context_space", "bearer", "env")
-PIECES = re.compile(r"[-_./:@+,]+")
-# A word, a number, a word with a short number (OAuth2, v2, build2026), or up to three characters.
-PLAIN = re.compile(r"[A-Za-z]+|[0-9]+|[A-Za-z]+[0-9]{1,4}|.{1,3}")
-HUMPS = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
-
-
-def wordlike(letters: str) -> bool:
-    """Whether a run of letters reads as words: each camelCase hump of 6+ letters, and the humps together, mostly use
-    common letter pairs. Short all-caps humps (XML, ID) are acronyms and left out of the pairs; changing case
-    (qZqZqZ, kQwerTyuIopz) does not make a key read as a word.
-
-    This is a likelihood, not a proof: no test of letters alone tells every random value from a word. The bar was
-    decided on the task at QA (2026-11-18): keep everyday notes, and refuse about 94% of random 12-letter mixed-case
-    values and over 99% at 16 letters; a value with a digit or symbol never reaches here. The test pins those rates."""
-    humps = HUMPS.findall(letters)
-    # Words in camelCase have long humps (GitHub, McDonald, XMLHttpRequest); random mixed case breaks into many tiny
-    # ones (q, Zq, kQ) and runs of capitals. Two tiny mixed humps, or a third run of capitals, is not a word: measured,
-    # about 94% of random 12-letter mixed-case values fail here or below, and no product name tried did.
-    tiny = sum(1 for h in humps if len(h) <= 2 and not h.isupper())
-    if tiny + max(0, sum(1 for h in humps if h.isupper()) - 2) >= 2:
-        return False
-    good = total = 0
-    for hump in humps:
-        low = hump.lower()
-        if hump.isupper() and len(hump) < 6:
-            continue
-        hits = sum(low[i : i + 2] in PAIRS for i in range(len(low) - 1))
-        if len(low) >= 6 and hits < 0.8 * (len(low) - 1):
-            return False
-        good += hits
-        total += len(low) - 1
-    return total < 5 or good >= 0.8 * total
-
-
-SHORT_HEX = re.compile(r"[0-9a-fA-F]{7,12}")
-HEX_PIECE = re.compile(r"[0-9a-fA-F]{1,12}")
-# More digits than a date, a version or a count holds (`max_tokens: 4096`, `key: 20261118`, `sha1-30c1714c9`): a long
-# number, or hex or digit groups, is generated (Review on c4b9a23).
-DIGITS_MAX = 8
-# A date or a time is ordinary however many digits it has (`token_expires_at: 2026-11-18T10:00:00Z`).
-DATE = re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?")
-FILE_ID = re.compile(r"file-[0-9a-f]{24}")
-UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
-
-
-def ordinary(value: str) -> bool:
-    """Whether a value found by the word in front of it reads as everyday text, not a key (see PLAIN)."""
-    if any(shape.fullmatch(value) for shape in (SHORT_HEX, UUID, FILE_ID, DATE)):
-        return True
-    pieces = [p for p in PIECES.split(value) if p]
-    if not pieces or not all(_plain(p, len(pieces) > 1) for p in pieces):
-        return False
-    if sum(ch.isdigit() for ch in value) > DIGITS_MAX:
-        return False
-    # Short pieces of letters and digits (`ab1_cd2_ef3`, `x7k-m2p-q9z`) and hex groups (`a1b2c3-d4e5f6`) are a
-    # generated value cut into groups; a name has one at most (`gpt-4o-mini`, `tasks:list:v2`, `sha1-30c1714c9`).
-    coded = [p for p in pieces if _coded(p)]
-    return len(coded) < 3 and sum(1 for p in coded if len(p) > 3) < 2
-
-
-def _coded(piece: str) -> bool:
-    """A piece with both letters and digits that is short (3 characters or fewer) or all hex."""
-    mixed = any(ch.isdigit() for ch in piece) and any(ch.isalpha() for ch in piece)
-    return mixed and (len(piece) <= 3 or bool(HEX_PIECE.fullmatch(piece)))
-
-
-def _plain(piece: str, in_name: bool) -> bool:
-    if in_name and HEX_PIECE.fullmatch(piece):
-        return True
-    if not PLAIN.fullmatch(piece):
-        return False
-    letters = piece.rstrip("0123456789")
-    return wordlike(letters) if letters.isalpha() else True
-
-
-def _kept(item: dict[str, Any]) -> bool:
-    if item["tier"] != "certain":
-        return False
-    if item["rule"] not in NAMED:
-        return True
-    value = str(item["value"]).rstrip(secret_drop.SENTENCE_END)
-    if SHORT_HEX.fullmatch(value) or UUID.fullmatch(value):
-        return False
-    # Explicit password assignments can hold ordinary words.
-    if item["rule"] in ("key_value", "env") and item["type"] == "password":
-        return True
-    return not ordinary(value)
-
-
 def found(text: str) -> list[dict[str, Any]]:
-    """The certain-tier keys in `text`: rule, start and end (offsets in the normalized text). Never the value."""
-    text = text or ""
-    # A mark Tico left already is not a key (`key removed]` reads as a named value): text masked once, by the Slack
-    # queue, is carried in and posted unchanged.
-    marks = [m.span() for m in re.finditer(re.escape(MARK), secret_drop.normalize(text))] if MARK in text else []
-    return [
-        {"rule": i["rule"], "start": i["start"], "end": i["end"]}
-        for i in secret_drop.scan(text)
-        if _kept(i) and not any(s < i["end"] and i["start"] < e for s, e in marks)
-    ]
+    """Credential rule and offsets in the normalized text for each match."""
+    return [{"rule": i["rule"], "start": i["start"], "end": i["end"]} for i in secret_drop.scan(text)]
 
 
 def _strings(value: Any, path: str = "") -> list[tuple[str, str]]:
