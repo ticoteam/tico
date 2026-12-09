@@ -82,6 +82,47 @@ def test_runner_notices_leave_the_reply_text(api):
     assert row["refs"]["warnings"] == ["not pushed: a commit made this turn contains a secret"]
 
 
+def test_server_card_written_as_the_bot_does_not_replace_its_reply(api):
+    machine, origin, attempt = setup_attempt(api)
+    start(api, machine, attempt)
+    with api.app.state.store.transaction() as c:
+        run = H.RUN.set(attempt["id"])
+        try:
+            card = H._write_message(
+                c,
+                "bot:ops",
+                "human:ana",
+                "Connect your account",
+                H.conversation(c, origin["conversation_id"]),
+                "say",
+                {"credential_request": "card", "turn_post": True},
+                None,
+                None,
+            )
+        finally:
+            H.RUN.reset(run)
+        assert card["refs"]["by_run"] == attempt["id"]
+        assert "turn_post" not in card["refs"]
+    assert finish(api, machine, attempt, "The report is ready.")["body"] == "The report is ready."
+
+
+@pytest.mark.parametrize("text", ["", "I pushed the update.\n\n"])
+def test_runner_warning_is_delivered_after_an_explicit_post(api, text):
+    machine, origin, attempt = setup_attempt(api)
+    start(api, machine, attempt)
+    post(
+        api,
+        f"conversations/{origin['conversation_id']}/messages",
+        {"text": "The update is ready."},
+        attempt["token"],
+    )
+    warning = "not pushed: a commit made this turn contains a secret"
+    assert finish(api, machine, attempt, text + warning) is None
+    rows = get(api, f"conversations/{origin['conversation_id']}/messages")
+    assert [row["body"] for row in rows if row["sender_id"] == "bot:ops"] == ["The update is ready."]
+    assert [row["kind"] for row in rows if row["body"] == warning] == ["notice"]
+
+
 @pytest.mark.parametrize("route", ["linked", "messages", "conversation"])
 def test_current_attempt_tool_reply_is_not_duplicated(api, route):
     runner, origin, attempt = setup_attempt(api)

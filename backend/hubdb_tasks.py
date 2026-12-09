@@ -942,6 +942,7 @@ def task_comment(
     checked: Any = True,
     in_reply_to: Any = None,
     session: Any = None,
+    turn_post: bool = False,
 ):
     """A comment on a task: one message in the task's thread, tagged with the task, from whoever wrote it. It goes as
     any post there does (threads.post): to whom it addresses (its @mentions, the author it replies to), each by its way
@@ -1008,7 +1009,14 @@ def task_comment(
         cast(Any, R).check_thread(conn, reach, conv["id"], text, to=to)
     with H.session_of(session, actor):
         msg: Any = cast(Any, threads).post(
-            conn, actor, conv["id"], text, refs=refs, to_actor=to, in_reply_to=in_reply_to
+            conn,
+            actor,
+            conv["id"],
+            text,
+            refs=refs,
+            to_actor=to,
+            in_reply_to=in_reply_to,
+            turn_post=turn_post or reach is not None,
         )
     from . import wake_rules
 

@@ -1676,9 +1676,11 @@ struct Stream {
     session: String,
     /// The prompt has gone: updates from here on are the turn's events.
     prompting: bool,
-    /// Live text keeps paragraph breaks across messages. The final reply starts after the last tool or message boundary.
+    /// Live text keeps paragraph breaks across messages.
     streamed: String,
-    reply_start: usize,
+    /// The latest assistant block, separate from runner-authored question notices.
+    reply: String,
+    questions: Vec<String>,
     new_message: bool,
     /// The `messageId` of the last text chunk.
     message: Option<String>,
@@ -2822,6 +2824,7 @@ impl AntigravityHost {
             // What agy said while kept after its wake went starts this turn's reply: the thread sees it too.
             let after = std::mem::take(&mut c.agent.waiting().after);
             if !after.trim().is_empty() {
+                super::add_piece(&mut c.stream.reply, false, after.trim());
                 let piece = super::add_piece(&mut c.stream.streamed, false, after.trim());
                 c.stream.new_message = true;
                 self.emit(acp::text_delta(Some(c.tid), Some(c.turn), &piece));
@@ -3091,7 +3094,9 @@ impl AntigravityHost {
         question: &str,
         scrub: &crate::redact::Redactor,
     ) {
-        let piece = super::add_piece(&mut stream.streamed, true, &question_note(question, scrub));
+        let note = question_note(question, scrub);
+        let piece = super::add_piece(&mut stream.streamed, true, &note);
+        stream.questions.push(note);
         stream.new_message = true;
         self.emit(acp::text_delta(Some(tid), Some(turn), &piece));
     }
@@ -3114,8 +3119,9 @@ impl AntigravityHost {
                     let moved = acp::new_message(&mut stream.message, u);
                     let new_message = std::mem::take(&mut stream.new_message) || moved;
                     if moved {
-                        stream.reply_start = stream.streamed.trim_end().len();
+                        stream.reply.clear();
                     }
+                    super::add_piece(&mut stream.reply, new_message, text);
                     let piece = super::add_piece(&mut stream.streamed, new_message, text);
                     let _ = inner.tx.send(acp::text_delta(tid, turn, &piece));
                 }
@@ -3151,7 +3157,7 @@ impl AntigravityHost {
                     _ => {}
                 }
                 if id.is_null() || !stream.tools.contains(&id) {
-                    stream.reply_start = stream.streamed.trim_end().len();
+                    stream.reply.clear();
                     stream.new_message = true;
                     if !id.is_null() {
                         stream.tools.push(id);
@@ -3197,11 +3203,16 @@ impl AntigravityHost {
         if let Some(failure) = failure {
             return self.fail(tid, turn, &failure.text, failure.verify.as_deref(), stderr);
         }
+        let reply = std::iter::once(stream.reply.trim())
+            .filter(|text| !text.is_empty())
+            .chain(stream.questions.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join("\n\n");
         self.emit(event(
             "message",
             Some(tid),
             Some(turn),
-            json!({"text": stream.streamed[stream.reply_start..].trim(), "final": true}),
+            json!({"text": reply, "final": true}),
         ));
         self.end(
             tid,

@@ -206,7 +206,9 @@ def done_note(conn: "sqlite3.Connection", actor: str, task_id: str, note: str | 
     if found:
         H.task_comment_edit(conn, actor, task_id, found[0], text)
         return
-    made = H.task_comment(conn, actor, task_id, text, wake=False, extra_refs={"no_mentions": True}, checked=False)
+    made = H.task_comment(
+        conn, actor, task_id, text, wake=False, extra_refs={"no_mentions": True}, checked=False, turn_post=True
+    )
     conn.execute("UPDATE messages SET wake_key=? WHERE id=?", (key, made["id"]))
 
 

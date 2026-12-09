@@ -422,19 +422,12 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     # Keep-warm turns are gone. One still out on a computer at the upgrade answers its hidden notice ("ok"): nothing
     # is posted for it, and its text stays on the run.
     kept_warm = row["purpose"] == "keep warm"  # pyright: ignore[reportUnknownVariableType] - untyped attempt row from Execution.attempt
-    posted = False
-    if assistant_follow_up or (body.text and body.outcome == "completed" and not kept_warm):
-        # Only the server's run stamp proves the tool post came from this attempt. A plain comment or
-        # done note counts even if it did not notify anyone. Keep the final text on the run, subject to its rule check.
-        posted = (
-            c.execute(
-                "SELECT 1 FROM messages WHERE conversation_id=? AND sender_id=? AND created_at>=? "
-                "AND kind IN ('say','steer','ask') AND deleted_at IS NULL AND hidden_at IS NULL "
-                "AND json_extract(refs,'$.by_run')=? LIMIT 1",
-                (conv["id"], actor, row["created_at"], aid),
-            ).fetchone()
-            is not None
-        )
+    # An explicit post by this attempt counts even when it did not notify anyone. The final text stays on the run.
+    posted = bool(
+        conv
+        and (assistant_follow_up or (body.text and body.outcome == "completed" and not kept_warm))
+        and E.turn_wrote(c, aid, conv["id"], actor)
+    )
     if (
         body.text
         and not kept_warm
@@ -511,6 +504,10 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             reaches = replyable  # pyright: ignore[reportUnknownVariableType] - replyable reads untyped task and attempt rows
             replyable = replyable and posting  # pyright: ignore[reportUnknownVariableType] - replyable reads untyped task and attempt rows
             if target not in (E.H.TICO_ACTOR, actor) or own_check:
+                warning_only = []
+                if reaches and posted:
+                    # If the runner returned only notices, the splitter leaves the first one in the reply.
+                    warning_only = ([text.strip()] if E.RUNNER_NOTICE.fullmatch(text.strip()) else []) + notices
                 refs = {
                     "turn_id": aid,
                     **({"task": task["id"]} if task else {}),
@@ -518,7 +515,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                 }
                 refused = False
                 try:
-                    if replyable and E.privacy.make_page_actor(c, actor, msg) != target:  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped task_privacy.make_page_actor
+                    if (replyable or warning_only) and E.privacy.make_page_actor(c, actor, msg) != target:  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped task_privacy.make_page_actor
                         E.privacy.require_destination(  # pyright: ignore[reportUnknownMemberType] - untyped task_privacy.require_destination
                             c,
                             E.Identity(actor, "bot", attempt_id=aid),  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
@@ -586,6 +583,18 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                     elif rule_gate and rule_gate.get("warn"):  # pyright: ignore[reportUnknownMemberType] - untyped org_rule_check.apply result
                         text = org_rule_check.warned_text(rule_gate, text)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType] - untyped org_rule_check.warned_text
                         body = body.model_copy(update={"text": org_rule_check.warned_text(rule_gate, body.text)})  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped org_rule_check.warned_text
+                if warning_only and not refused and not held:
+                    E.H._write_message(  # pyright: ignore[reportPrivateUsage] - same authorized destination as the reply
+                        c,
+                        E.H.TICO_ACTOR,
+                        None if own_check else target,
+                        "\n\n".join(warning_only),
+                        conv,
+                        "notice",
+                        {"quiet": True, "turn_id": aid, **({"task": task["id"]} if task else {})},
+                        source["id"],
+                        None,
+                    )
                 if replyable and not refused:
 
                     def post_reply():  # pyright: ignore[reportUnknownParameterType] - returns the untyped Execution._say_reply result
@@ -639,7 +648,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                     # A reply not posted (already sent, refused, a full queue) keeps no break: its first line
                     # would outlive the only message whose readers may read it.
                     rule_breaks.unposted(c, rule_gate)  # pyright: ignore[reportUnknownArgumentType] - untyped org_rule_check.apply result
-    if check and body.outcome == "completed" and not held and not kept_warm and not posted:
+    if check and body.outcome == "completed" and not held and not kept_warm:
         E.check_unanswered(c, aid, actor, check_task, check, body, reply)
     # Quota is a terminal provider pause even when it happens halfway through fallback work. Reuse the
     # restart safety judgement: local work may continue, while used OKs and outside actions stay held.

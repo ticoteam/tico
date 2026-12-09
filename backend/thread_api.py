@@ -1809,6 +1809,7 @@ def message_sender(app, auth, may_reference, routed_message, visual_view):
                 refs=refs,
                 in_reply_to=body.in_reply_to,
                 wait_s=body.wait_s,
+                turn_post=True,
             )
         recipient_gate.require_recipient(c, who, to, body=body, auth=auth, delivered=message)
         due = None

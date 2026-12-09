@@ -583,7 +583,7 @@ pub fn session_dir(bot: &str, settings: &Settings) -> PathBuf {
     path
 }
 
-/// An assistant message's text after its last tool call, or its whole text when it made no calls.
+/// The last text block in an assistant message after its last tool call.
 fn assistant_text(message: &Value) -> String {
     match message {
         Value::String(s) if !s.trim().is_empty() => s.clone(),
@@ -596,12 +596,11 @@ fn assistant_text(message: &Value) -> String {
             match m.get("content") {
                 Some(Value::String(s)) => s.clone(),
                 Some(Value::Array(blocks)) => blocks
-                    .rsplit(|b| b["type"] == "toolCall")
-                    .next()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|b| match b {
-                        Value::String(s) => Some(s.clone()),
+                    .iter()
+                    .rev()
+                    .take_while(|block| block["type"] != "toolCall")
+                    .find_map(|b| match b {
+                        Value::String(s) if !s.trim().is_empty() => Some(s.clone()),
                         Value::Object(b)
                             if b.get("type").is_none_or(|t| t.is_null() || t == "text")
                                 && truthy(b.get("text")) =>
@@ -610,7 +609,7 @@ fn assistant_text(message: &Value) -> String {
                         }
                         _ => None,
                     })
-                    .collect(),
+                    .unwrap_or_default(),
                 _ => String::new(),
             }
         }
@@ -2799,6 +2798,15 @@ mod tests {
             &mut turn,
         );
         assert!(turn.reply.is_empty());
+        Pi::on_event(
+            &json!({"type": "turn_end", "message": {"role": "assistant", "content": [
+                {"type": "text", "text": "Still waiting."},
+                {"type": "thinking", "thinking": "The check has settled."},
+                {"type": "text", "text": "Checks passed."}
+            ]}}),
+            &mut turn,
+        );
+        assert_eq!(turn.reply, "Checks passed.");
     }
 
     #[test]

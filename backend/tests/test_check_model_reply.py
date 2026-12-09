@@ -95,6 +95,17 @@ def test_a_check_with_findings_in_its_done_note_posts_no_second_reply(api):
     assert not any("check_unanswered" in (m["refs"] or "") for m in room(api, sub))
 
 
+def test_a_check_that_points_to_a_suppressed_reply_keeps_the_fallback(api):
+    machine, sub, check = filed_check(api)
+    findings = "Clarify the last sentence."
+    start_and_complete(api, machine, check, findings, during=finish_check(api, check, sub))
+    rows = room(api, sub)
+    notes = [m for m in rows if m["kind"] == "notice" and "check_unanswered" in (m["refs"] or "")]
+    assert len(notes) == 1
+    assert "It is kept on run " + check["id"][:8] in notes[0]["body"]
+    assert not any(m["body"] == findings for m in rows)
+
+
 def test_a_check_that_ends_with_no_reply_says_why_in_its_room(api):
     machine, sub, check = filed_check(api)
     start_and_complete(api, machine, check, "", during=finish_check(api, check, sub))
