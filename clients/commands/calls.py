@@ -149,7 +149,6 @@ def meetings_search(api, args):
         "notes": {"type": "boolean", "description": "Notes only"},
     },
     required=("id",),
-    pack='feature',
 )
 def meetings_transcript(api, args):
     return api.get("meetings/transcript", **args)

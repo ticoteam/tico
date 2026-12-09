@@ -776,6 +776,8 @@ the calling credential so clients can discover which tools are offered; it does 
 A code bot (the Builder, both Reviewers, and the QA, Release and Code Hygiene Owners) gets `tool_profile: developer`
 there, and its MCP server lists only the tools a code bot uses (`hubtools.DEVELOPER_TOOLS`, about 35). Only the list is
 shorter: a call to any other tool its kind allows still runs, and the `tico` CLI still reaches every route.
+Where a company sets `PUT /api/v2/settings/tool-listing` to `short`, every agent Tico runs but the Assistant and the Rules
+Owner is listed no MCP tools and works through the `tico` CLI.
 The route's normal permission checks apply, just as when the requester uses it directly. No per-tool opt-in is needed.
 A Credential never travels in a `tico api` body (a key named `secret`, `password`, `token`, `api_key` and the like is refused).
 

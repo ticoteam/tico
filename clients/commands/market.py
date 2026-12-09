@@ -495,7 +495,6 @@ def market_spend(api, args):
     "tico_market_segment_tree",
     "The market's segments as an indented tree with each one's size, range and how sure.",
     {},
-    pack='feature',
 )
 def market_segment_tree(api, args):
     return {"tree": spend_lines(api.get("market/spend"))}

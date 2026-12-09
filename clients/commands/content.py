@@ -241,7 +241,6 @@ def _card_settings(args):
         },
         "cursor": _s("Without a place: the page after this one, a page's `next`"),
     },
-    pack='code',
 )
 def card_list(api, args):
     person = _as_person(api)
@@ -264,7 +263,6 @@ def card_list(api, args):
     },
     required=("template",),
     writes=True,
-    pack='code',
 )
 def card_add(api, args):
     body = {
@@ -312,7 +310,6 @@ def card_remove(api, args):
     },
     required=("place", "item"),
     writes=True,
-    pack='code',
 )
 def pin_add(api, args):
     body = {"place": args["place"], "item": args["item"], "size": args.get("size") or "medium"}
@@ -368,7 +365,6 @@ def _sidebar_builtin(api, args):
     {"pin": _s("Pin id")},
     required=("pin",),
     writes=True,
-    pack='code',
 )
 def pin_remove(api, args):
     return _as_person(api).call("DELETE", "pins/" + args["pin"], {}, _key(args))

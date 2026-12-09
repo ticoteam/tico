@@ -246,7 +246,6 @@ def seat_close(api, args):
     },
     required=("email",),
     writes=True,
-    pack='ops',
 )
 def people_add(api, args):
     body = {
