@@ -1472,12 +1472,19 @@ def precheck(store, who, fn):
     if not _sender(who):
         return
     with store.read() as c:
-        try:
-            fn(c)
-        except Refused:
-            raise
-        except Problem:
-            return
+        precheck_in(c, who, fn)
+
+
+def precheck_in(c, who, fn):
+    """Run the reach precheck in a caller's snapshot, including a destination being rehearsed."""
+    if not _sender(who):
+        return
+    try:
+        fn(c)
+    except Refused:
+        raise
+    except Problem:
+        return
 
 
 def check_post(c, who, thread, mentioned, target, in_reply_to=None, ctx=None):

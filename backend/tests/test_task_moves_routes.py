@@ -93,6 +93,28 @@ def test_done_preflight_checks_the_version_without_a_write_or_receipt(api):
     assert post(api, path, body, token=bot, key="same-write")["status"] == "done"
 
 
+def test_bot_cannot_complete_a_task_with_a_probe_through_move(api):
+    bot = as_bot(api)
+    made = task(api, owner="ops")
+    task_id = made["id"]
+    path = f"tasks/{task_id}/move"
+    for destination in ("done", "Done", "general-done", "next"):
+        error = refused(api, path, {"to": destination, "why": "x", "version": made["version"]}, token=bot, status=422)[
+            "error"
+        ]
+        assert error["code"] == "probe_text"
+    bulk = post(api, "tasks/move", {"ids": [task_id], "to": "Done", "why": "probe:"}, token=bot)
+    assert bulk["moved"] == [] and [row["code"] for row in bulk["skipped"]] == ["probe_text"]
+    refused(
+        api,
+        "task-bulk",
+        {"action": "move", "to": "done", "why": "x", "filter": {"ids": [task_id]}},
+        token=bot,
+        status=403,
+    )
+    assert show(api, task_id)["status"] == "open"
+
+
 def test_a_stale_version_is_refused_flat_with_the_version_now(api):
     made = task(api)
     version = show(api, made["id"])["version"]

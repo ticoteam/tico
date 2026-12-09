@@ -47,6 +47,25 @@ def _refs(c, message_id):
     return H._json(c.execute("SELECT refs FROM messages WHERE id=?", (message_id,)).fetchone()[0], {})
 
 
+def test_dropping_stale_task_wakes_preserves_background_results(c, general):
+    task = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)
+    with H.session_of(BUILDER, H.TICO_ACTOR):
+        notice = H.say(
+            c,
+            H.TICO_ACTOR,
+            BUILDER,
+            "The background build finished.",
+            kind="notice",
+            conversation_id=task["conversation_id"],
+            refs={"wake": "background-done"},
+        )
+    c.execute("UPDATE messages SET wake_key=? WHERE id=?", (f"{task['id']}:background-done:run", notice["id"]))
+    task_wakes.add(c, task, BUILDER, task["visit"], "A task update.", wake_key=f"{task['id']}:update")
+    assert task_wakes.drop(c, task["id"]) == 1
+    assert task_wakes.queued(c, task["id"], BUILDER)
+    assert c.execute("SELECT state FROM jobs WHERE message_id=?", (notice["id"],)).fetchone()[0] == "queued"
+
+
 def test_a_callers_refs_never_set_what_is_the_engines(c, general):
     row = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)
     assert _queued(c, row["id"]) == [BUILDER]  # its start

@@ -257,7 +257,8 @@ Tico.
 `tico task done <id> -m "what was done"` says the work of this stage is finished. In General that makes the task Done.
 Done never pushes past anything: if something is still missing, it is refused with what is missing and what you can do
 next. Add `--dry-run` to check `task done`, `task move`, `task close`, `task snooze`, `task comment`, `thread post`,
-or `message send`. It checks one text-only request with the words you plan to send, leaving the task and conversation as they were.
+or `message send`. It checks one text-only request with the words you plan to send. It leaves tasks and conversations as
+they were, even when sending would open a new chat. Company rules can still run their usual metered checks.
 
 Close takes a task out of the pipeline from any stage, with a reason from a bot. "Declined" is Closed with a reason.
 Closing stops work still running on the task and closes its open sub-tasks. Done does not finish sub-tasks.

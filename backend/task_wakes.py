@@ -349,8 +349,8 @@ def add(
     if not quiet and H.is_bot(target):
         waiting = conn.execute(
             "SELECT j.id, m.body, m.refs, m.wake_key FROM messages m CROSS JOIN jobs j ON j.message_id = m.id "
-            f"WHERE {_KEY} AND j.bot_id=? AND j.state='queued' ORDER BY m.created_at, m.rowid",
-            (*_range(task["id"]), H.actor_id(target)),
+            f"WHERE {_KEY} AND NOT ({_KEY}) AND j.bot_id=? AND j.state='queued' ORDER BY m.created_at, m.rowid",
+            (*_range(task["id"]), *_range(f"{task['id']}:background-done"), H.actor_id(target)),
         ).fetchall()
         for found in waiting:
             # What the folded wake's caller attached (a new task's automation run, the work to reconcile with) rides
@@ -1234,15 +1234,15 @@ _QUEUED = (
 def drop(conn: "sqlite3.Connection", task_id: str, keep: str | Collection[str] | None = None) -> int:
     """Cancel every wake still queued for this task, whoever it is for: the turn they were about is over. With `keep`
     (a bot, or several), those bots' wakes stay queued. A run that already took its wake is left alone. Returns how
-    many."""
+    many. A watched command's results still go to the bot that started it, even after a task handoff."""
     H = _h()
     keeping = [keep] if isinstance(keep, str) else list(keep or ())
     kept = sorted({str(H.actor_id(bot)) for bot in keeping if H.is_bot(bot)})
     cursor = conn.execute(
         "UPDATE jobs SET state='canceled' WHERE state='queued' AND message_id IN "
-        f"(SELECT id FROM messages m WHERE {_KEY})"
+        f"(SELECT id FROM messages m WHERE {_KEY} AND NOT ({_KEY}))"
         + (f" AND bot_id NOT IN ({','.join('?' * len(kept))})" if kept else ""),
-        (*_range(task_id), *kept),
+        (*_range(task_id), *_range(f"{task_id}:background-done"), *kept),
     )
     return cursor.rowcount
 

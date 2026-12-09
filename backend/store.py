@@ -1822,12 +1822,22 @@ class Store:
             raise refusal
         return result
 
+    @contextmanager
+    def rehearsal(self):
+        """Read prospective state on the writer connection and discard its rows and commit hooks on exit."""
+        try:
+            with self.transaction() as c:
+                yield c
+                raise _PreviewRollback
+        except _PreviewRollback:
+            pass
+
     def preview(self, identity, check, fn):
         """Check a database-only write with the real actor and then discard its effects and receipts."""
         from .auth import validate_identity
 
         try:
-            with self.transaction() as c:
+            with self.rehearsal() as c:
                 validate_identity(c, identity)
                 check(c)
                 result = fn(c)
@@ -1835,11 +1845,9 @@ class Store:
                 if held:
                     reason = held.get("reason") or held.get("text") if isinstance(held, dict) else ""
                     raise Problem("rule_held", reason or "A rule would hold this write", 409)
-                raise _PreviewRollback
         except H.Refused as exc:
             raise refusal_problem(exc) from None
-        except _PreviewRollback:
-            return {"dry_run": True, "allowed": True}
+        return {"dry_run": True, "allowed": True}
 
     def write(self, identity, fn, *, validate=True):
         """`mutate` without an idempotency record, for a route whose request is its own: the same
