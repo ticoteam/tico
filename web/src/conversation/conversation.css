@@ -297,6 +297,8 @@ button.head-name:focus-visible{outline:var(--focus-ring);outline-offset:var(--fo
 .stream-ev-text a{color:inherit;text-decoration:underline;text-underline-offset:2px}
 button.stream-ev:hover .stream-ev-text{color:var(--ink)}
 /* a bundle's rows on a rule of their own under its text, as a feed's rows (feedLines.css .feed-rows) */
+/* why the line above happened, under its words: never cut mid-word sideways, two lines at most (the whole on hover) */
+.stream-ev-detail{margin:var(--s-1) 0 0 calc(22px + var(--s-2h));color:var(--faint);font-size:var(--t-sm);line-height:1.4;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .stream-ev-items{display:grid;gap:var(--s-1);margin:var(--s-1) 0 0 calc(22px + var(--s-2h));padding-left:var(--s-2h);border-left:2px solid var(--line);color:var(--muted);font-size:var(--t-sm);list-style:none}
 .stream-ev-items li{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .stream-ev-items a{color:inherit;text-decoration:underline;text-underline-offset:2px}

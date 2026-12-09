@@ -530,9 +530,12 @@ have not posted since ("↩ QA: Which DSN should…", sent as a Reply to it), el
 never you, else nothing. ↩ on a message aims the box there, and Request changes on an approval opens a box of its own
 for the note (the comment's words and files wait under it). With the chip removed the comment is plain. Where the box
 was aimed is kept with its draft. The
-task's history shows as quiet lines among the messages (done, closed, reopened, a handoff, an approval given) and an
-agent's files, links and sub-tasks between two messages as one bundle that opens in place, only for the time the loaded
-messages cover. Stage moves, snoozes and edits stay silent. A link with `?ask=<id>` lands on that ask while it waits,
+task's history shows as quiet lines among the messages (a stage move from where to where and by whom, "by Tico" when it
+moved on by itself; done, closed, reopened, a handoff, an approval given) and an agent's files, links and sub-tasks
+between two messages as one bundle that opens in place, only for the time the loaded messages cover. Under a move, why:
+its note, the stages it skipped and the rule that let it, and what the stage asked that was met. Snoozes and edits stay
+silent. The head shows who is on the task as small faces (requester, owner, assignee, whom it waits on), each once, its
+roles on hover. A link with `?ask=<id>` lands on that ask while it waits,
 and `#msg-<id>` on that message.
 
 How a comment reaches the agents it addresses says how it arrives

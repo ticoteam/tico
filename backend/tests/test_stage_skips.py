@@ -4,6 +4,8 @@ question holds, checked in code first, never written as a visit, taken away by a
 Synthetic rows only (backend/tests/helpers/engine.py). The decision model is a fake engine (pipeline_judges.ENGINE).
 """
 
+import json
+
 import pytest
 
 from backend import pipeline_judges as PJ
@@ -79,6 +81,16 @@ def test_a_ready_task_waits_for_the_verdict_then_skips_the_stage_with_no_visit(s
         (skip,) = c.execute("SELECT stage_id, kind, rule_id FROM stage_skips WHERE task_id=?", (row["id"],)).fetchall()
         assert tuple(skip) == (REVIEW, "skipped", rule["id"])
         assert "stage_skipped" in X.events(c, row["id"])
+        move_row = c.execute(
+            "SELECT data FROM history_events WHERE subject_type='task' AND subject_id=? AND kind='move' "
+            "ORDER BY rowid DESC LIMIT 1",
+            (row["id"],),
+        ).fetchone()
+        (skip_reason,) = c.execute("SELECT reason FROM stage_skips WHERE task_id=?", (row["id"],)).fetchone()
+        reasons = json.loads(move_row[0])["reasons"]
+        assert reasons[0] == skip_reason[:200]
+        assert reasons[0].startswith("Skipped Review: Copy fixes")
+        assert "Owner says done" in reasons
 
 
 def test_a_no_or_an_unsure_enters_the_stage_as_usual(store, monkeypatch):

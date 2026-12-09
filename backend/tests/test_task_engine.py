@@ -683,3 +683,60 @@ def test_a_reassign_names_only_someone_who_can_act(c, general):
     assert E.task(c, row["id"])["owner_id"] == "bot:builder"
     assert E.reassign(c, row["id"], "bot:reviewer", ANA)["owner_id"] == "bot:reviewer"
     assert E.reassign(c, row["id"], ANA, ANA)["owner_id"] == ANA
+
+
+def test_moves_record_automatic_met_push_past_and_requests_move_on_reasons(c, general):
+    """Forward moves record why they moved: met requirements (without redundant Name: Name), pushed-past names,
+    and by-hand requests_move_on."""
+    X.pipeline(
+        c,
+        "reasons",
+        "Reasons",
+        (
+            {"name": "Ideas", "by_hand": True, "requests_move_on": True},
+            {"name": "Build", "owner": "bot:builder", "requirements": [{"kind": "owner_done"}]},
+            {
+                "name": "Review",
+                "owner": "bot:reviewer",
+                "requirements": [{"kind": "ok", "person": ANA, "line": "OK the build"}],
+            },
+        ),
+        manager="bot:manager",
+    )
+    row = X.new_task(c, ANA, "Ship search", "reasons")
+    E.move(c, row["id"], E.NEXT, E.SYSTEM, engine=True)
+    moves = [
+        json.loads(r[0] or "{}")
+        for r in c.execute(
+            "SELECT data FROM history_events WHERE subject_type='task' AND subject_id=? AND kind='move' ORDER BY rowid",
+            (row["id"],),
+        ).fetchall()
+    ]
+    assert moves[-1]["reasons"] == ["Ideas moves a person's request on"]
+
+    # Met requirement on automatic advance
+    row = E.task(c, row["id"])
+    X.say_done(c, row)
+    E.advance(c, row["id"])
+    last = json.loads(
+        c.execute(
+            "SELECT data FROM history_events WHERE subject_type='task' AND subject_id=? AND kind='move' "
+            "ORDER BY rowid DESC LIMIT 1",
+            (row["id"],),
+        ).fetchone()[0]
+    )
+    assert last["reasons"] == ["Owner says done"]
+
+    # Push-past records the requirement name alongside the manual note
+    E.move(c, row["id"], E.DONE, ANA, "Hotfix approved out of band")
+    last_row = c.execute(
+        "SELECT note, data FROM history_events WHERE subject_type='task' AND subject_id=? AND kind='move' "
+        "ORDER BY rowid DESC LIMIT 1",
+        (row["id"],),
+    ).fetchone()
+    assert last_row[0] == "Hotfix approved out of band"
+    assert "Pushed past OK the build" in json.loads(last_row[1])["reasons"]
+
+    # _met_reason avoids redundant Name: Name (e.g. GitHub "Checks pass: Checks pass")
+    req = {"id": "r1", "kind": "item", "line": "Checks pass"}
+    assert E._met_reason(R.Standing(req, R.MET, line="Checks pass")) == "Checks pass"

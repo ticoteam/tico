@@ -535,16 +535,18 @@ def test_comments_read_every_session_and_each_message_still_passes_its_own_check
 
 
 def test_a_tasks_moves_say_their_kind_owners_and_stage_kinds(api):
-    """The task read's move rows say what Comments draws of them (R3): how it moved, the owner before and after, and
-    the kind of the stage left and entered, so Done, Closed, Reopened and a handoff are told from a plain stage move."""
+    """The task read's move rows say what Comments draws of them (R3): how it moved, the owner before and after, the
+    stage names and kinds left and entered, and the reasons it moved."""
     row = ticket(api)
     post(api, f"tasks/{row['id']}/move", {"to": "done", "why": "Shipped."})
     post(api, f"tasks/{row['id']}/move", {"to": "reopen", "why": "One more check."})
     moves = [e for e in get(api, "tasks/" + row["id"])["events"] if e["field"] == "move"]
     done = next(e for e in moves if e.get("to_kind") == "done")
     assert done["from_kind"] == "work" and done.get("move")
+    assert done["from_stage"] and done["to_stage"]
     again = moves[-1]
     assert (again["from_kind"], again["to_kind"]) == ("done", "work")
+    assert again["from_stage"] and again["to_stage"]
     assert "data" not in again
     # every row carries the fields the contract types (TaskDetailEvent), null where the history has none
     events = get(api, "tasks/" + row["id"])["events"]

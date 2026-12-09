@@ -80,6 +80,7 @@
         "created_at": "<time>",
         "field": "move",
         "from_kind": null,
+        "from_stage": null,
         "id": "<id3>",
         "move": "new",
         "new": "general-todo",
@@ -94,6 +95,7 @@
         },
         "task_id": "<task>",
         "to_kind": "work",
+        "to_stage": "To do",
         "via": null
       },
       {
@@ -173,6 +175,7 @@
         "created_at": "<time>",
         "field": "move",
         "from_kind": "work",
+        "from_stage": "To do",
         "id": "<id8>",
         "move": "done",
         "new": "general-done",
@@ -180,6 +183,9 @@
         "old": "general-todo",
         "owner": "bot:ops",
         "owner_name": "ops",
+        "reasons": [
+          "Owner says done"
+        ],
         "source": {
           "kind": "system",
           "link": null,
@@ -187,6 +193,7 @@
         },
         "task_id": "<task>",
         "to_kind": "done",
+        "to_stage": "Done",
         "via": null,
         "was_owner": "bot:ops"
       }
