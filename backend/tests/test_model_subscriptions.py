@@ -225,7 +225,7 @@ def test_a_subscription_turn_that_only_reports_a_busy_model_is_retried_not_held(
             "events": [
                 {"seq": 1, "kind": "status", "payload": {"state": "active", "tool_events": True}},
                 {"seq": 2, "kind": "message", "payload": {"text": notice, "final": False}},
-                {"seq": 3, "kind": "error", "payload": {"error": notice, "limit": True}},
+                {"seq": 3, "kind": "error", "payload": {"error": notice, "limit": True, "code": "api_error_429"}},
             ]
         },
         m["token"],
@@ -251,7 +251,15 @@ def test_a_limit_holds_every_agent_selecting_the_plan_without_holding_the_local_
     post(
         api,
         f"attempts/{turn['id']}/events",
-        {"events": [{"seq": 1, "kind": "error", "payload": {"error": "You've hit your usage limit.", "limit": True}}]},
+        {
+            "events": [
+                {
+                    "seq": 1,
+                    "kind": "error",
+                    "payload": {"error": "You've hit your usage limit.", "limit": True, "code": "api_error_429"},
+                }
+            ]
+        },
         m["token"],
     )
     post(
@@ -511,7 +519,15 @@ def limited_on(api, m, sid, bot="ops"):
     post(
         api,
         f"attempts/{turn['id']}/events",
-        {"events": [{"seq": 1, "kind": "error", "payload": {"error": limit_notice_soon(), "limit": True}}]},
+        {
+            "events": [
+                {
+                    "seq": 1,
+                    "kind": "error",
+                    "payload": {"error": limit_notice_soon(), "limit": True, "code": "api_error_429"},
+                }
+            ]
+        },
         m["token"],
     )
     post(

@@ -525,8 +525,8 @@ def lift_cooled_quarantines(conn: Any) -> list[Any]:
 
 
 def quarantine(conn: Any, slug: Any, reason: Any, context: Any = None, refusal: Any = None):
-    """Hold the bot's automatic work for an hour. `context` is the refusal that stopped it, for the person who reviews it (`quarantine_review`); `refusal`
-    ({rule, detail}) is the last refused write of a refusal-count quarantine, for the bot when it is back."""
+    """Hold the bot's automatic work for an hour. `context` is the refusal for the person reviewing it
+    (`quarantine_review`), and `refusal` ({rule, detail}) is the last refused write to show the bot when it is back."""
     H = _H()
     from . import holds
 

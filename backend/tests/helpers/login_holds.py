@@ -86,7 +86,7 @@ def two_bots(api, monkeypatch, runtimes=("codex",)):
     return machine
 
 
-def events(api, machine, attempt, rows):
+def events(api, machine, attempt, rows, *, error_code=RATE_LIMIT["code"]):
     post(
         api,
         f"attempts/{attempt['id']}/events",
@@ -95,7 +95,7 @@ def events(api, machine, attempt, rows):
                 {
                     "seq": n,
                     "kind": kind,
-                    "payload": {"error": text, "limit": True, "code": RATE_LIMIT["code"]}
+                    "payload": {"error": text, "limit": True, "code": error_code}
                     if kind == "error"
                     else {"text": text},
                 }

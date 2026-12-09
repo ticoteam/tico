@@ -279,8 +279,9 @@ def claim_holds(c):
 
 def cant_start(c, row, why, computer, lapses=0):
     """Give Agent Ops the bot's runs that cannot start: one open task per bot, a comment on it naming each further task,
-    and a `cant_start` hold on this run's task, kept for up to 24 hours or until Agent Ops closes its task. Answers Agent Ops's task id, or None when
-    there is no Agent Ops to give it to (the bot is Agent Ops, or the company has none): then the job still fails, and the
+    and a `cant_start` hold on this run's task for up to 24 hours or until Agent Ops closes its task. Answers Agent
+    Ops's task id, or None when there is no Agent Ops to give it to (the bot is Agent Ops, or the company has none):
+    then the job still fails, and the
     task is not held. `lapses` is how many runs in a row its computer took and went silent on (execution.expire), when
     that, not run_diagnostics.SAME hand-backs, is why."""
     maintainer = H.FLEET_MAINTAINER

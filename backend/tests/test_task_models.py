@@ -476,7 +476,7 @@ def test_a_limit_on_the_task_model_holds_the_task_models_login_not_the_bots(api)
     post(
         api,
         f"attempts/{turn['id']}/complete",
-        {"outcome": "failed", "last_seq": 0, "limited": True, "text": ""},
+        {"outcome": "failed", "last_seq": 0, "failure": {"kind": "usage_limit", "code": "api_error_429"}},
         machine["token"],
     )
     rid = machine["runner_id"]

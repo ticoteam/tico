@@ -788,8 +788,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     stopped = bool(row["stop_requested_at"]) and body.outcome != "completed" or skipped  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
     # A quarantine's Stop is no choice to drop the work: what it held back waits for review, not canceled.
     held_back = bool(benched) and not E.quarantine_stops.requeues(c, row)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped quarantine_stops.requeues
-    # A provider limit inside any error is the usage limit's, whatever the runner flagged; a prompt too large to
-    # send starts the next run in a fresh session (backend/run_failures.py).
+    # Report the run's failure class. A prompt too large to send can start the next run in a fresh session.
     if body.outcome == "failed" and not stopped:
         E.H.hook(
             c,

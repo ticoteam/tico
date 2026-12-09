@@ -1,4 +1,4 @@
-"""Failed runs wait, then stop; a run that starts too many runs is held; a provider limit in any error is the limit's."""
+"""Run failure holds, turn budgets and structured provider limits."""
 
 from datetime import datetime, timezone
 
@@ -44,11 +44,14 @@ def test_a_proven_turn_memory_kill_gets_its_own_diagnostic(api, monkeypatch):
         assert not login_holds.get(c, machine["runner_id"], "", "fake")
 
 
-@pytest.mark.parametrize("old_runner_flag", [False, True])
-def test_stderr_cannot_hold_the_login_even_with_a_legacy_limit_guess(api, monkeypatch, old_runner_flag):
+@pytest.mark.parametrize(
+    ("text", "old_runner_flag"),
+    [(WRAPPED, False), (WRAPPED, True), ("401 Unauthorized: please sign in again", False)],
+)
+def test_stderr_cannot_hold_the_login_even_with_a_legacy_limit_guess(api, monkeypatch, text, old_runner_flag):
     machine = setup(api, monkeypatch, tasks=2)
     first = claim(api, machine)
-    fail(api, machine, first, WRAPPED, summary=WRAPPED, limited=old_runner_flag)
+    fail(api, machine, first, text, summary=text, limited=old_runner_flag)
     with api.app.state.store.read() as c:
         assert not login_holds.get(c, machine["runner_id"], "", "fake")
 

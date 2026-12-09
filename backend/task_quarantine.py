@@ -64,7 +64,7 @@ def human_turn(c, attempt_id, hold):
         c.execute(
             "SELECT 1 FROM attempts a JOIN jobs j ON j.id=a.job_id JOIN messages m ON m.id=j.message_id "
             "JOIN conversations cv ON cv.id=m.conversation_id WHERE a.id=? AND a.bot_id=? AND a.created_at>=? "
-            f"AND {H.typed_by_person_sql()} AND (?='bot' OR (?='task' AND ?={task_sql}))",
+            f"AND a.stop_requested_at IS NULL AND {H.typed_by_person_sql()} AND (?='bot' OR (?='task' AND ?={task_sql}))",
             (
                 attempt_id,
                 hold["bot_id"],
@@ -111,7 +111,8 @@ def for_attempt(c, row):
         "JOIN holds qh ON qh.kind='quarantine' AND qh.bot_id=a.bot_id AND qh.released_at IS NULL "
         f"AND (qh.holdable_type='task' AND qh.holdable_id={task_sql} OR "
         f"qh.holdable_type='conversation' AND qh.holdable_id=m.conversation_id AND {task_sql} IS NULL) "
-        f"WHERE a.id=? AND (a.created_at<qh.created_at OR NOT {H.typed_by_person_sql()})",
+        f"WHERE a.id=? AND (a.created_at<qh.created_at OR a.stop_requested_at IS NOT NULL "
+        f"OR NOT {H.typed_by_person_sql()})",
         (row["id"],),
     ).fetchone()
 

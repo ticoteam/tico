@@ -24,7 +24,7 @@ def hop_fails(api, machine, attempt):
     post(api, f"attempts/{attempt['id']}/started", {"thread_id": "t-" + attempt["id"]}, machine["token"])
     rows = [
         ("message", {"text": WEEKLY}),
-        ("error", {"error": WEEKLY, "kind": "turn_failed", "limit": True}),
+        ("error", {"error": WEEKLY, "kind": "turn_failed", "limit": True, "code": "api_error_429"}),
         ("status", {"state": "idle"}),
         (
             "diagnostic",
@@ -71,7 +71,7 @@ def test_a_limit_whose_fallback_fails_at_start_waits_for_the_reset_not_for_a_per
     with api.app.state.store.read() as c:
         assert H.status(c, "ops")["state"] == "limited"
         hold = login_holds.get(c, machine["runner_id"], "", "fake")
-        assert hold["until"].startswith("2026-10-26T20:00") and "ops" in hold["failed_fallback"]
+        assert hold["until"].startswith("2026-10-21T20:24:13") and "ops" in hold["failed_fallback"]
         assert (
             c.execute(
                 "SELECT count(*) FROM events WHERE action='attempt.limited' AND target=?", (first["id"],)
@@ -79,7 +79,7 @@ def test_a_limit_whose_fallback_fails_at_start_waits_for_the_reset_not_for_a_per
             == 1
         )
     # The same fallback is not tried again in this hold, though Codex still says it is signed in.
-    at(monkeypatch, "2026-10-21T21:00:00.000000Z", api)
+    at(monkeypatch, "2026-10-21T20:15:00.000000Z", api)
     signed_in(api, machine, ["ops", "finance"], ["codex"])
     assert claim(api, machine, bot="ops") is None
     # A fallback the bot names now is another one: the next turn goes there.
@@ -95,7 +95,7 @@ def test_without_another_fallback_the_job_runs_again_after_the_reset(api, monkey
     post(api, "tasks", {"owner": "ops", "title": "Review PR 1", "body": "Please review it."})
     first = claim(api, machine)
     hop_fails(api, machine, first)
-    at(monkeypatch, "2026-10-26T20:01:00.000000Z", api)
+    at(monkeypatch, "2026-10-21T20:25:00.000000Z", api)
     signed_in(api, machine, ["ops", "finance"], ["codex"])
     again = claim(api, machine, bot="ops")
     assert again["job_id"] == first["job_id"] and not again["config"].get("primary_held")

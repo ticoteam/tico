@@ -54,7 +54,7 @@ def test_a_limited_bot_with_a_turn_running_can_be_moved_to_another_model(api, mo
 
     # The turn that was already running hits the old model's limit: that is not the new model's.
     at(monkeypatch, "2026-10-21T23:25:40.000000Z", api)
-    events = [{"seq": 1, "kind": "error", "payload": {"error": CLAUDE, "limit": True}}]
+    events = [{"seq": 1, "kind": "error", "payload": {"error": CLAUDE, "limit": True, "code": "api_error_429"}}]
     post(api, f"attempts/{retry['id']}/events", {"events": events}, machine["token"])
     post(
         api,
@@ -134,7 +134,7 @@ def limited_with_a_retry_running(api, monkeypatch, machine, model="gpt-6-luna"):
 
 
 def finish_limited(api, machine, turn):
-    events = [{"seq": 1, "kind": "error", "payload": {"error": CLAUDE, "limit": True}}]
+    events = [{"seq": 1, "kind": "error", "payload": {"error": CLAUDE, "limit": True, "code": "api_error_429"}}]
     post(api, f"attempts/{turn['id']}/events", {"events": events}, machine["token"])
     post(
         api,

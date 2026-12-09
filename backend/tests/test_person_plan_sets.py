@@ -161,7 +161,7 @@ def limit_met(api, m, found):
     post(
         api,
         f"attempts/{found['id']}/events",
-        {"events": [{"seq": 1, "kind": "error", "payload": {"error": notice, "limit": True}}]},
+        {"events": [{"seq": 1, "kind": "error", "payload": {"error": notice, "limit": True, "code": "api_error_429"}}]},
         m["token"],
     )
     post(

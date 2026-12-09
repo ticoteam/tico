@@ -27,7 +27,7 @@ back-off for each job (CLAIM_JOB); a status row, a task card and a sender's warn
 task card adds what holds the bot on that task (ON_TASK); a run's "Saved - waiting" label adds what holds that run.
 
 A person's own message passes automatic budget and failed-run holds. It also passes a scoped or bot-wide
-refusal-count quarantine. A queue-wide failed-run check lets the picker look for those messages; the per-job
+quarantine. A queue-wide failed-run check lets the picker look for those messages; the per-job
 check still holds automatic work. `human` speaks for new work sent now. `words` is the sentence for a kind.
 """
 
@@ -515,6 +515,13 @@ class _Ask:
             self.message = H.message(self.c, mid) if mid else None
         return self.message
 
+    def direct(self) -> bool:
+        """A person's own message or fresh job, before any automatic replay."""
+        if self.job is not None and _col(self.job, "attempt_id"):
+            return False
+        message = self.work()
+        return bool(H.typed_by_person(message)) if message is not None else self.human
+
     def on_task(self, kind: str) -> bool:
         if not self.task_id:
             return False
@@ -666,29 +673,19 @@ def _failed_run_hold(a: _Ask, kind: str) -> bool:
     RF: Any = run_failures
     if a.claim and a.message is None and a.job is None:
         return not RF.person_waiting(a.c, a.bot)  # the whole queue: a person's message waiting goes with the next try
-    message = a.work()
-    if message is not None:
-        return not (H.typed_by_person(message) and (a.job is None or not _col(a.job, "attempt_id")))
-    return not a.human
+    return not a.direct()
 
 
 CHECKS: dict[str, Callable[[_Ask], bool]] = {
     PAUSED: lambda a: a.state() == "paused",
-    QUARANTINED: lambda a: (
-        a.state() == "quarantined"
-        and not (
-            (a.human or H.typed_by_person(a.work()))
-            and H.quarantine_resumes(a.c, a.bot)["auto"]
-            and not get(a.c, PAUSED, "bot", a.bot)
-        )
-    ),
+    QUARANTINED: lambda a: a.state() == "quarantined" and not (a.direct() and not get(a.c, PAUSED, "bot", a.bot)),
     COMPANY_PAUSED: _company_paused,
     CLOUD_LOCKED: _cloud_locked,
     RUN_HOLD: lambda a: _failed_run_hold(a, RUN_HOLD),
     BUDGET: _budget,
     USAGE_LIMIT: _usage_limit,
-    CANT_START: lambda a: not (a.human or H.typed_by_person(a.work())) and a.on_task(CANT_START),
-    TASK_QUARANTINE: lambda a: not (a.human or H.typed_by_person(a.work())) and a.on_task(TASK_QUARANTINE),
+    CANT_START: lambda a: a.on_task(CANT_START) and not a.direct(),
+    TASK_QUARANTINE: lambda a: a.on_task(TASK_QUARANTINE) and not a.direct(),
     CLAIM_HELD: _claim_held,
     HANDED_BACK: _handed_back,
     RATE_LIMITED: _rate_limited,

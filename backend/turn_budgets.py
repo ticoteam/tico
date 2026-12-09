@@ -238,8 +238,7 @@ def _hold(c, settings, bot, window, runs, budget, now):
         bot,
         f"{name} stopped: {runs} runs in the last {window}",
         f"{_sentence(name, runs, window)}\n\nIts runaway guard is {budget} runs per {window}. If those runs were needed, "
-        f"press Release here, or raise its limit in Limits. Everything queued for it is kept and starts after "
-        f"the rolling budget has room again.",
+        "press Release here, or raise its limit in Limits. Queued work resumes when the rolling budget has room.",
     )
     holds.put(
         c,

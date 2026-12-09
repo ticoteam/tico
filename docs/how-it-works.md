@@ -338,7 +338,8 @@ cannot mask the thread's own hold. Asks and OKs check their task. Thread metadat
 note cancellation, page changes, file reviews, task pins, and moves that keep the held task follow the same fence.
 Two or more distinct tasks/chats in the remaining count, or any refusal with no attributable task/chat, still
 quarantine the whole bot. A run's source takes precedence over the task its refused write names. Escape quarantines
-always stop the whole bot and require a person to clear them. The cooldown resets only the held source's count;
+hold the whole bot's automatic work for one hour. A person's direct message or task reply can run during a scoped
+or bot-wide quarantine. The cooldown resets only the held source's count;
 `tico api POST /api/v2/bots/<bot>/quarantine/clear` also clears its task/chat holds, with the same management permission.
 The hold leaves the task's status, snooze and dependencies intact, and Agent Ops still receives the refused-write review.
 
@@ -390,32 +391,25 @@ and shows the explanation above. A manual safety pause also shows the refused te
 and its task; one click releases that pause and the checks stay on.
 
 **A subscription usage limit.** A safe run that hits one is saved as retryable and interrupted with `limited` set, preserving its checkpoint and provider session, so
-the job stays queued however often this happens (it is never *Interrupted*) and the bot shows
-*limited*. The limit holds the provider login, not just the bot: that runtime's sign-in on that computer, saved on the server so it outlasts a restart of the runner or the server. It holds
-until the reset the provider names (Claude's "resets 2:40am (UTC)" included, even days away), or when none is named
-or the named time has passed, 30 minutes, then 60, then two hours for each limit in a row on that login. A provider
-that says its model is at capacity or overloaded for now ("Selected model is at capacity", HTTP 503, "try again in
-20s", `overloaded_error`) has not spent the login's quota: that login is held two minutes, the streak does not grow,
-a fallback can still take the run, and the bot's line and Health say *temporary model capacity*, a check or task
-model's turn included; a quota hold already in force keeps its own end. A Codex turn that ends this way without
-retrying it itself first goes on in its own thread with no new input, after 2, 4, 8, 16 and 30 seconds, so the prompt
-is never sent twice; a Stop, a lost lease or the run's time limit ends the wait, and the hold comes only after the
-fifth. Only a refusal before the bot sent a message
-or used a tool is a run that did nothing. After the run acted, a runner that kept its thread queues one continuation
-on that same thread after the two-minute hold, with a note to carry on without repeating completed work. It never
-hands that continuation to a fallback or a fresh thread. If the thread cannot resume, or the continuation hits
-capacity again, the run waits for review as *uncertain*. A missing CLI session is never rebuilt for a continuation, and a cleared session stays cleared. Older runners that cannot keep the thread hold it for
-review immediately, and are never handed a continuation: it waits in the queue for a runner that can continue it. A quota or billing refusal ("Quota exceeded. Check your plan and
-billing details.") stays a usage limit as above. While it
-holds, no bot starts a run on that login: a bot whose fallback (its own, or the company's default) is signed in on
-that computer and not held itself runs there at once, and the runner never tries the held login (the run's note says
-*claude login held (usage limit) until 02:40 UTC; running this turn on codex*); only a bot with no such fallback
+the job stays queued and the bot shows *limited* while it waits on the login. A structured 429 rate limit or 401
+authentication failure can hold the provider login, shared by every bot using it. Tico saves the hold on the server
+and ends it at the provider's reset or after 30 minutes, whichever comes first.
+
+A temporary capacity error can still take a runtime's own retry path. A Codex turn that ends this way without
+retrying it itself first goes on in its own thread with no new input, after 2, 4, 8, 16 and 30 seconds. A Stop, a lost
+lease or the run's time limit ends the wait. After a turn sends a message or uses a tool, a runner that kept its
+thread can queue one continuation on that same thread without repeating completed work. If the thread cannot resume
+or the continuation hits capacity again, the run waits for review as *uncertain*. Older runners that cannot keep
+the thread send it to review.
+
+While a login is held, a bot with a ready fallback runs there at once, and the runner skips the held login. Only a
+bot with no such fallback
 waits. **Unreleased:** if the primary hits its limit and the fallback fails before doing anything, Tico queues the run again.
 It does not hold that safe run for review.
 The bot waits for the reset rather than retrying that failed fallback; a different configured fallback can take over when ready.
 The fallback's failed start does not hold its login, since it never ran.
-Every login a turn ran out on is held, an intermediate fallback's too, even when a later one finished the
-turn; a subscription profile that shares the computer's own sign-in counts as that one login; and only a run claimed
+A structured 429 or 401 holds the login that returned it, including an intermediate fallback's login when
+a later one finishes the turn; a subscription profile that shares the computer's own sign-in counts as that one login; and only a run claimed
 after a hold began can end it by working, so a run that started earlier and finishes later does not. When it ends, one queued run goes first; the others on the login wait for
 its result, so a login sees one try per window however many runs wait. **Settings → General → Health → Details** says whose login it is
 and when it resumes. When the provider gave no known reset time, a person's message written after the limit

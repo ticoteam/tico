@@ -744,7 +744,19 @@ def finish(api, machine, attempt, error, **result):
     post(
         api,
         f"attempts/{attempt['id']}/events",
-        {"events": [{"seq": 1, "kind": "error", "payload": {"error": error, "limit": bool(result.get("limited"))}}]},
+        {
+            "events": [
+                {
+                    "seq": 1,
+                    "kind": "error",
+                    "payload": {
+                        "error": error,
+                        "limit": bool(result.get("limited")),
+                        "code": (result.get("failure") or {}).get("code"),
+                    },
+                }
+            ],
+        },
         machine["token"],
     )
     post(
@@ -834,7 +846,11 @@ def test_gateway_credit_refusal_after_an_outside_action_waits_for_review(api, mo
         {
             "events": [
                 {"seq": 1, "kind": "tool", "payload": {"tool": "send_email", "status": "completed"}},
-                {"seq": 2, "kind": "error", "payload": {"error": OUT_OF_CREDIT[0], "limit": True}},
+                {
+                    "seq": 2,
+                    "kind": "error",
+                    "payload": {"error": OUT_OF_CREDIT[0], "limit": True, "code": "api_error_429"},
+                },
             ]
         },
         machine["token"],
