@@ -151,7 +151,8 @@ and `participants` and `context` as JSON-encoded text fields). Only a transcript
 | `owner_email` | Computers only: the roster human the meeting is filed for |
 
 A transcript is at most 1,000,000 characters and 10,000 segments. A file attached by multipart is at
-most 50 MB, 25 to a request, and the request at most 100 MB. Unknown fields are refused, so a typo
+most 50 MB, 25 to a request, and the request at most 100 MB. Multipart files spool to temporary storage.
+Form fields other than files can use up to 2 MB total. Unknown fields are refused, so a typo
 never silently changes what is stored.
 
 The answer:

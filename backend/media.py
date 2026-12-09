@@ -4,14 +4,12 @@ import asyncio
 import base64
 import binascii
 import json
-import hashlib
 import mimetypes
 import secrets
 import re
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass
-from email.parser import BytesParser
-from email.policy import HTTP
 from functools import partial
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Literal
@@ -71,19 +69,28 @@ def _multipart(request):
     return request.headers.get("content-type", "").lower().startswith("multipart/form-data")
 
 
+def _stream_attachment(request):
+    # Confirm-card dispatches use the guard's exact JSON body check.
+    who = request.state.identity
+    return _multipart(request) and not (who.confirmed and who.action_id)
+
+
 PERSON_ATTACHMENT_UPLOAD = api_routing.BodyLimit(
-    lambda request, settings: MULTIPART_MAX_BYTES if _multipart(request) else 20_000_000,
+    lambda request, settings: MULTIPART_MAX_BYTES if _stream_attachment(request) else 20_000_000,
+    streamed=_stream_attachment,
     roles=("human", "owner"),
 )
 
 
 def _thread_upload_bytes(request, settings):
-    if _multipart(request):
+    if _stream_attachment(request):
         return MULTIPART_MAX_BYTES
     return 2_000_000 if request.state.identity.role == "bot" else 20_000_000
 
 
-THREAD_MESSAGE_UPLOAD = api_routing.BodyLimit(_thread_upload_bytes, roles=("human", "owner", "bot"))
+THREAD_MESSAGE_UPLOAD = api_routing.BodyLimit(
+    _thread_upload_bytes, roles=("human", "owner", "bot"), streamed=_stream_attachment
+)
 
 
 class TaskFile(M.Contract):
@@ -251,88 +258,89 @@ def guessed_type(name):
     return visuals.stored_type(mimetypes.guess_type(name)[0])
 
 
+def _upload_fields(model, fields, multipart=False):
+    try:
+        if multipart:
+            for field in (
+                "attachments",
+                "calendar",
+                "refs",
+                "acceptance_criteria",
+                "participants",
+                "context",
+                "titles",
+                "labels",
+                "links",
+                "page",
+                "from_page",
+            ):
+                if field in fields:
+                    fields[field] = json.loads(fields[field])
+        else:
+            fields = json.loads(fields or b"{}")
+        return model.model_validate(fields)
+    except ValidationError as exc:
+        first = exc.errors()[0]
+        where = ".".join(str(part) for part in first["loc"])
+        raise Problem("validation", f"Invalid request fields or attachments ({where}: {first['msg']})", 422) from exc
+    except (ValueError, UnicodeError) as exc:
+        raise Problem("validation", "Invalid request fields or attachments", 422) from exc
+
+
 async def form(request, model, blobs, store, admit=None):
-    """The request's fields and its files, the bytes stored unless this key's receipt replays. `admit(body)`, when
-    given, runs before any byte is stored: a request it refuses keeps nothing, in the database or in storage."""
+    """Check fields and rights before making the spooled files durable. Receipts hash the same metadata on retries."""
+    from .file_upload import parse, parser_work
+
     upload_key(request)
-    raw = await request.body()
-    content_type = request.headers.get("content-type", "application/json")
-
-    def decode():
-        uploads = []
-        try:
-            if _multipart(request):
-                message = BytesParser(policy=HTTP).parsebytes(
-                    b"Content-Type: " + content_type.encode() + b"\r\n\r\n" + raw
+    multipart = _multipart(request)
+    who = request.state.identity
+    with ExitStack() as cleanup:
+        files = {}
+        if multipart:
+            fields, files, spools = await parse(
+                request, ATTACHMENT_MAX_BYTES, blobs.directory, max_files=M.UPLOAD_MAX_FILES
+            )
+            cleanup.enter_context(spools)
+            # The request guard cannot inspect a streamed body. Check only the form's text fields.
+            if task_text_keys.scope(request.method, request.url.path):
+                await asyncio.to_thread(
+                    task_text_keys.refusal,
+                    store,
+                    str(who.actor),
+                    request.method,
+                    request.url.path,
+                    json.dumps(fields).encode(),
                 )
-                if not message.is_multipart() or message.defects:
-                    raise ValueError("Malformed multipart body")
-                fields = {}
-                for index, part in enumerate(message.iter_parts()):
-                    if index >= 30 + M.UPLOAD_MAX_FILES or part.is_multipart() or part.defects:
-                        raise ValueError("Too many fields or malformed multipart data")
-                    name = part.get_param("name", header="content-disposition")
-                    data = part.get_payload(decode=True) or b""
-                    if not isinstance(data, bytes):
-                        raise ValueError("Malformed multipart data")
-                    filename = part.get_filename()
-                    if filename is not None:
-                        if name not in ("files", "files[]"):
-                            raise ValueError("Use the files field for attachments")
-                        if len(data) > ATTACHMENT_MAX_BYTES or len(uploads) >= M.UPLOAD_MAX_FILES:
-                            raise Problem("too_large", "Use at most 25 files, each at most 50 MB", 413)
-                        if request.state.identity.role == "bot":
-                            refuse_agent_file(filename, data[:16])
-                        uploads.append({"name": filename, "data": data, "content_type": part.get_content_type()})
-                    elif not name or name in fields:
-                        raise ValueError("Duplicate or unnamed form field")
-                    else:
-                        fields[name] = data.decode("utf-8")
-                for field in (
-                    "attachments",
-                    "calendar",
-                    "refs",
-                    "acceptance_criteria",
-                    "participants",
-                    "context",
-                    "titles",
-                    "labels",
-                    "links",
-                    "page",
-                    "from_page",
-                ):
-                    if field in fields:
-                        fields[field] = json.loads(fields[field])
-            else:
-                fields = json.loads(raw or b"{}")
-            body = model.model_validate(fields)
-        except ValidationError as exc:
-            first = exc.errors()[0]
-            where = ".".join(str(part) for part in first["loc"])
-            raise Problem(
-                "validation", f"Invalid request fields or attachments ({where}: {first['msg']})", 422
-            ) from exc
-        except (ValueError, UnicodeError) as exc:
-            raise Problem("validation", "Invalid request fields or attachments", 422) from exc
-        prepared = [
-            {
-                "name": upload["name"],
-                "size": len(upload["data"]),
-                "content_type": upload["content_type"],
-                "digest": hashlib.sha256(upload["data"]).hexdigest(),
-            }
-            for upload in uploads
-        ]
-        return body, uploads, prepared
+        else:
+            fields = await request.body()
 
-    body, uploads, prepared = await asyncio.to_thread(decode)
-    if await asyncio.to_thread(replay_upload, store, request, {**body.model_dump(), "uploads": prepared}) is None:
-        if admit is not None:
-            await asyncio.to_thread(admit, body)
-        # Binary bytes become durable before the transaction publishes references to them.
-        for upload in uploads:
-            await asyncio.to_thread(blobs.put, upload["data"], upload["content_type"])
-    return body, prepared
+        def prepare():
+            body = _upload_fields(model, fields, multipart)
+            prepared = []
+            for part in files.values():
+                name = part["filename"]
+                if who.role == "bot":
+                    refuse_agent_file(name, part["stream"].read(16))
+                    part["stream"].seek(0)
+                prepared.append(
+                    {
+                        "name": name,
+                        "size": part["size"],
+                        "digest": part["digest"],
+                        "content_type": part["mime"].split(";", 1)[0].strip().lower(),
+                    }
+                )
+            return body, prepared
+
+        body, prepared = await parser_work(prepare)
+        if await asyncio.to_thread(replay_upload, store, request, {**body.model_dump(), "uploads": prepared}) is None:
+            if admit is not None:
+                await asyncio.to_thread(admit, body)
+            for part, upload in zip(files.values(), prepared, strict=True):
+                await parser_work(
+                    blobs.put_staged, part["stream"], upload["digest"], upload["size"], upload["content_type"]
+                )
+        return body, prepared
 
 
 def control(c, rid):
