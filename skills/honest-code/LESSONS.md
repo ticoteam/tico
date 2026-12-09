@@ -121,6 +121,8 @@ Seeded 2026-11-18 from merged pull requests and commits on `origin/main` at `7e7
 | L57 | Wait for a detached fake service to signal its listeners are bound before its first client connects. | 2026-12-06 1ad761c594 (release validation 47691334280 cloned before the fake Git server listened) | judgment | 1 | open | `runner_support/tests/test_isolation_docker.py` |
 | L58 | Drive the backstop clock while the stream is stopped, then open a fresh source before feeding its ready frame. | 2026-12-07 #6230, 901aeb40d6 (connection timeout and randomized backoff could leave only a closed source at the tick) | judgment | 1 | open | `web/src/live/fault.test.tsx` |
 
+| L59 | Wait for upload metadata to settle before recording attachment storage calls. | 2026-12-09 4bf8e6b70d (validation 48234346729: the media worker read the uploaded PNG while the test measured comment replay) | judgment | 1 | open | `backend/tests/test_visuals_write_lock.py` |
+
 ## Ids not used
 
 These ids came from the research notes and were not kept. The numbers stay unused.
