@@ -565,26 +565,24 @@ fn free_bytes(_: &Path) -> u64 {
     FREE_BYTES.with(|v| v.get()).unwrap_or(u64::MAX)
 }
 
-/// Why no new session worktree may be made at `path` now, or "": the bot's folder already holds SESSION_CAP worktrees on
-/// this computer, or its volume has under SESSION_FLOOR free. Nothing is removed to make room.
-fn room_for(path: &Path) -> String {
-    let held = path
-        .parent()
+/// Sibling checkouts that count toward the cap. Empty folders left by a stopped add take no place.
+fn sibling_sessions(path: &Path) -> Vec<PathBuf> {
+    path.parent()
         .and_then(|folder| std::fs::read_dir(folder).ok())
-        .map(|entries| {
-            entries
-                .flatten()
-                .filter(|e| e.path() != path && e.file_type().is_ok_and(|t| t.is_dir()))
-                // A worktree has its .git file from the start of `git worktree add`; an empty folder a stopped runner
-                // left before git ran (checkout_groups::prepare) holds no checkout and takes no place.
-                .filter(|e| e.path().join(".git").symlink_metadata().is_ok())
-                .count()
-        })
-        .unwrap_or(0);
-    if held >= SESSION_CAP {
-        return format!(
-            "this bot already holds {held} session worktrees on this computer, and the limit is {SESSION_CAP}; one frees when its task is finished"
-        );
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .filter(|p| p != path && p.join(".git").symlink_metadata().is_ok())
+        .collect()
+}
+
+const CAP_BLOCKED: &str = "no idle session worktree can be safely freed";
+
+fn room_for(path: &Path) -> String {
+    if sibling_sessions(path).len() >= SESSION_CAP {
+        return format!("this bot already holds {SESSION_CAP} session worktrees: {CAP_BLOCKED}");
     }
     let free = free_bytes(path);
     if free < SESSION_FLOOR {
@@ -687,6 +685,146 @@ async fn drop_failed_add(
     } else {
         format!("{p} could not be cleared after its checkout failed")
     }
+}
+
+fn eviction_ref(task: &str) -> String {
+    format!("refs/tico/session-wip/{task}")
+}
+
+/// Save changes locally before freeing the checkout. The task branch stays, pinning unpushed commits and
+/// giving the next checkout the same starting point. Use a unique stash message because refs/stash is shared.
+async fn remove_at_cap(main: &Path, path: &Path, task: &str, env: &Env) -> Result<bool, Fault> {
+    if !path
+        .join(".git")
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file())
+        || crate::repo_safety::outside_installation(path).is_err()
+        || creation(path, env).await? != Creation::Done
+    {
+        return Ok(false);
+    }
+    let admin = g(path, env, &["rev-parse", "--absolute-git-dir"], 15).await?;
+    if !admin.ok()
+        || [
+            "locked",
+            "MERGE_HEAD",
+            "CHERRY_PICK_HEAD",
+            "REVERT_HEAD",
+            "rebase-merge",
+            "rebase-apply",
+            "sequencer",
+            "BISECT_START",
+            "index.lock",
+        ]
+        .iter()
+        .any(|name| Path::new(admin.stdout.trim()).join(name).exists())
+    {
+        return Ok(false);
+    }
+    let common = g(
+        path,
+        env,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        15,
+    )
+    .await?;
+    let branch = g(path, env, &["symbolic-ref", "-q", "HEAD"], 15).await?;
+    if !common.ok()
+        || !std::fs::canonicalize(common.stdout.trim())
+            .is_ok_and(|dir| main.join(".git").canonicalize().is_ok_and(|git| git == dir))
+        || !branch.ok()
+        || branch.stdout.trim() != format!("refs/heads/{BRANCH}{task}")
+    {
+        return Ok(false);
+    }
+    let saved = eviction_ref(task);
+    if g(main, env, &["show-ref", "--verify", "--quiet", &saved], 15)
+        .await?
+        .ok()
+    {
+        // A previous restore needs attention. Keep both versions.
+        return Ok(false);
+    }
+    let status = g(
+        path,
+        env,
+        &["status", "--porcelain", "--untracked-files=all"],
+        60,
+    )
+    .await?;
+    if !status.ok() {
+        return Ok(false);
+    }
+    let only_build = only_ignored_build_files(path, env).await;
+    if !status.stdout.is_empty() || !only_build {
+        let marker = format!(
+            "tico session {task} eviction {}",
+            uuid::Uuid::new_v4().simple()
+        );
+        let scope = if only_build {
+            "--include-untracked"
+        } else {
+            "--all"
+        };
+        let committing = crate::safegit::committing_environment(env);
+        if !g(
+            path,
+            &committing,
+            &["stash", "push", scope, "-m", &marker],
+            300,
+        )
+        .await?
+        .ok()
+        {
+            return Ok(false);
+        }
+        let stashes = g(main, env, &["stash", "list", "--format=%H%x00%gs"], 15).await?;
+        let Some(sha) = stashes
+            .stdout
+            .lines()
+            .filter_map(|line| line.split_once('\0'))
+            .find_map(|(sha, message)| message.ends_with(&marker).then_some(sha))
+        else {
+            return Ok(false);
+        };
+        if !g(main, env, &["update-ref", &saved, sha], 15).await?.ok() {
+            return Ok(false);
+        }
+    }
+    if (only_build || only_ignored_build_files(path, env).await)
+        && g(
+            main,
+            env,
+            &["worktree", "remove", &path.display().to_string()],
+            60,
+        )
+        .await
+        .is_ok_and(|out| out.ok())
+    {
+        return Ok(true);
+    }
+    if path.join(".git").is_file() {
+        restore_evicted(path, task, env).await?;
+    }
+    Ok(false)
+}
+
+async fn restore_evicted(path: &Path, task: &str, env: &Env) -> Result<(), Fault> {
+    let saved = eviction_ref(task);
+    let stash = g(path, env, &["rev-parse", "--verify", "--quiet", &saved], 15).await?;
+    if !stash.ok() {
+        return Ok(());
+    }
+    let sha = stash.stdout.trim();
+    let applied = g(path, env, &["stash", "apply", "--index", sha], 300).await?;
+    if applied.ok() {
+        g(path, env, &["update-ref", "-d", &saved, sha], 15).await?;
+    } else {
+        log(&format!(
+            "Tico runner: task {task}: could not restore evicted changes; backup kept in {saved}"
+        ));
+    }
+    Ok(())
 }
 
 /// Make or reuse the task's worktree: (upstream ref, problem). A path refusal stops the turn; other problems
@@ -888,6 +1026,7 @@ pub async fn ensure(
         // (.git/worktrees/<task>) and its new branch ref read-only to the bot user, whose commits and fetches then
         // fail on index.lock and FETCH_HEAD. Hand the checkout's git folder to the bot, as worktrees.rs does.
         crate::isolation::adopt(&[path.to_path_buf(), PathBuf::from(&common)]);
+        restore_evicted(path, task, &env).await?;
         Ok((tracked, String::new()))
     }
     .await;
@@ -1246,6 +1385,35 @@ fn session_queries(found: &[((String, String), PathBuf)]) -> Vec<Value> {
                 .collect();
             json!({"sessions": sessions})
         })
+        .collect()
+}
+
+/// Oldest finished turn first. If the server has no history for a folder, use its modification time.
+fn cap_order(
+    found: Vec<((String, String), PathBuf)>,
+    last_turn: &HashMap<String, f64>,
+) -> Vec<(String, PathBuf)> {
+    let mut ranked: Vec<_> = found
+        .into_iter()
+        .map(|((_, task), path)| {
+            let last = last_turn
+                .get(&task)
+                .copied()
+                .filter(|n| *n > 0.0)
+                .unwrap_or_else(|| {
+                    path.metadata()
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map_or(0.0, |d| d.as_secs_f64())
+                });
+            (last, task, path)
+        })
+        .collect();
+    ranked.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    ranked
+        .into_iter()
+        .map(|(_, task, path)| (task, path))
         .collect()
 }
 
@@ -2516,9 +2684,62 @@ impl Runner {
         Ok(suffix)
     }
 
+    /// The caller holds the main checkout's Git lock. Take each candidate's lane without waiting:
+    /// a turn can hold that lane while waiting for this same Git lock.
+    async fn evict_at_cap(&self, place: &Place, session: &Path, turn: &Env) -> bool {
+        let found: Vec<_> = sibling_sessions(session)
+            .into_iter()
+            .filter_map(|path| {
+                let task = task_of(&lane_of_folder(path.file_name()?.to_str()?));
+                (!task.is_empty()).then(|| ((place.bot.clone(), task), path))
+            })
+            .collect();
+        let mut last_turn = HashMap::new();
+        for body in session_queries(&found) {
+            if let Ok(reply) = self
+                .client
+                .post("runners/me/session-tasks", &body, None)
+                .await
+            {
+                for row in reply["sessions"].as_array().into_iter().flatten() {
+                    last_turn.insert(
+                        text_of(&row["task"]),
+                        crate::util::parse_iso(&text_of(&row["last_turn_at"])),
+                    );
+                }
+            }
+        }
+        let env = crate::safegit::environment(turn);
+        for (task, path) in cap_order(found, &last_turn) {
+            let Ok(_lane) = self
+                .lanes
+                .lane(&place.bot, &lane_of_folder(&task))
+                .try_lock_owned()
+            else {
+                continue;
+            };
+            if session_in_use(&self.lanes, &place.bot, &task)
+                || crate::files_publish::pending_under(&self.state, &path)
+            {
+                continue;
+            }
+            if remove_at_cap(&place.main_path, &path, &task, &env)
+                .await
+                .unwrap_or(false)
+            {
+                log(&format!(
+                    "Tico runner: {}: session worktree cap reached; evicted idle task {task}",
+                    place.bot
+                ));
+                return true;
+            }
+        }
+        false
+    }
+
     /// Add or reuse the task's worktree under the checkout's git lock and rebase it onto its upstream. Err only when
     /// a path is unsafe or a drain hands the claim back while it waits for the lock; neither can be waited out.
-    async fn task_worktree(
+    pub(crate) async fn task_worktree(
         &self,
         place: &Place,
         session: &Path,
@@ -2539,11 +2760,14 @@ impl Runner {
             })
             .await
             .map_err(|e| e.text)?;
-        let (tracked, problem) = ensure(&place.main_path, session, &place.task, env).await?;
-        if problem.is_empty() {
+        let mut result = ensure(&place.main_path, session, &place.task, env).await?;
+        while result.1.ends_with(CAP_BLOCKED) && self.evict_at_cap(place, session, env).await {
+            result = ensure(&place.main_path, session, &place.task, env).await?;
+        }
+        if result.1.is_empty() {
             attempt["branch_sync_problem"] = json!(sync_shared(session, env).await);
         }
-        Ok((tracked, problem))
+        Ok(result)
     }
 
     /// Whether the task a turn's session is keyed on is finished, read with the turn's own token.

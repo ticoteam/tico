@@ -919,13 +919,14 @@ fn bot_checkout(tmp: &Path) -> (PathBuf, PathBuf) {
 }
 
 #[tokio::test]
-async fn a_bot_at_its_session_worktree_cap_gets_no_new_one_and_keeps_using_its_own() {
+async fn the_session_worktree_cap_evicts_the_oldest_idle_checkout_and_restores_its_work() {
     let tmp = Tmp::new();
     let (projects, main) = bot_checkout(&tmp.0);
     let env = turn_env(&tmp.0, &[]);
+    let path = |task: &str| sessions::path_for(&projects, "ops", task);
     for n in 0..sessions::SESSION_CAP {
-        let task = format!("t{n}");
-        let session = sessions::path_for(&projects, "ops", &task);
+        let task = format!("t{n:02}");
+        let session = path(&task);
         assert_eq!(
             sessions::ensure(&main, &session, &task, &env)
                 .await
@@ -933,36 +934,89 @@ async fn a_bot_at_its_session_worktree_cap_gets_no_new_one_and_keeps_using_its_o
                 .1,
             ""
         );
+        let modified = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1000 + n as u64);
+        std::fs::File::open(&session)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
     }
+    let dirty = path("t01");
+    std::fs::write(dirty.join("draft.md"), "staged content").unwrap();
+    sh(&dirty, &["add", "draft.md"]);
+    std::fs::write(dirty.join("draft.md"), "unstaged content").unwrap();
+    std::fs::write(dirty.join("untracked.md"), "untracked content").unwrap();
+    std::fs::File::open(&dirty)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1001))
+        .unwrap();
 
-    // One more task: no folder, no branch, and the reason names the cap.
-    let extra = sessions::path_for(&projects, "ops", "extra");
-    let (tracked, problem) = sessions::ensure(&main, &extra, "extra", &env)
+    let config_file = tmp.0.join("runner.json");
+    std::fs::write(
+        &config_file,
+        json!({"projects_dir": projects, "repos": {"ops": main}}).to_string(),
+    )
+    .unwrap();
+    let runner = crate::runner::Runner::new(
+        crate::config::Config::load(&config_file).unwrap(),
+        crate::client::Client::new("http://127.0.0.1:9", "t", 1, 0).unwrap(),
+        crate::state::State::open(&tmp.0.join("state")).unwrap(),
+    );
+    for n in 0..sessions::SESSION_CAP {
+        let task = format!("t{n:02}");
+        let turn = json!({"bot": "ops", "lane": format!("task:{task}"), "task": {"id": task}});
+        runner
+            .lanes
+            .attempts
+            .lock()
+            .unwrap()
+            .insert(task, sessions::LiveTurn::of(&turn));
+    }
+    let lost = std::sync::atomic::AtomicBool::new(false);
+    let mut attempt = json!({"id": "cap-test", "bot": "ops", "lane": "task:extra", "config": {}});
+    let mut place = runner.enter_lanes(&attempt, &lost).await.unwrap();
+    let extra = path("extra");
+    let (_, problem) = runner
+        .task_worktree(&place, &extra, &mut attempt, &env)
         .await
         .unwrap();
-    assert_eq!(tracked, "");
-    assert!(
-        problem.contains(&format!("{} session worktrees", sessions::SESSION_CAP)),
-        "{problem}"
-    );
+    assert!(problem.contains("no idle session worktree"), "{problem}");
     assert!(!extra.exists());
-    assert_eq!(sh(&main, &["branch", "--list", "tico-session/extra"]), "");
 
-    // A task that has one keeps it at the cap.
-    let first = sessions::path_for(&projects, "ops", "t0");
+    // t00 remains active; t01 is the oldest idle checkout.
+    runner
+        .lanes
+        .attempts
+        .lock()
+        .unwrap()
+        .retain(|task, _| task == "t00");
     assert_eq!(
-        sessions::ensure(&main, &first, "t0", &env).await.unwrap(),
-        ("origin/main".into(), "".into())
-    );
-
-    // Once one goes, the next task gets its own.
-    let last = sessions::path_for(&projects, "ops", "t1");
-    sh(&main, &["worktree", "remove", last.to_str().unwrap()]);
-    assert_eq!(
-        sessions::ensure(&main, &extra, "extra", &env)
+        runner
+            .place_turn(&mut place, &mut attempt, &env, &lost)
             .await
             .unwrap(),
-        ("origin/main".into(), "".into())
+        ":worktree"
+    );
+    assert_eq!(place.session_path.as_ref(), Some(&extra));
+    assert!(path("t00").exists() && path("t02").exists());
+    assert!(!dirty.exists());
+
+    // Make room, then reopen. The stash restores both sides of the index and untracked files.
+    sh(&main, &["worktree", "remove", extra.to_str().unwrap()]);
+    assert_eq!(
+        sessions::ensure(&main, &dirty, "t01", &env)
+            .await
+            .unwrap()
+            .1,
+        ""
+    );
+    assert_eq!(sh(&dirty, &["show", ":draft.md"]), "staged content");
+    assert_eq!(
+        std::fs::read_to_string(dirty.join("draft.md")).unwrap(),
+        "unstaged content"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dirty.join("untracked.md")).unwrap(),
+        "untracked content"
     );
 }
 

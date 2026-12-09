@@ -178,7 +178,15 @@ pub fn disk_floor(workspace: &Path) -> R<()> {
     Ok(())
 }
 
-/// Runner git in a worktree or base clone (worktrees.git): the restricted environment, at most 120 s.
+const GIT_TIMEOUT: u64 = 300;
+
+#[test]
+fn worktree_git_and_clone_allow_large_repositories_time_to_finish() {
+    assert_eq!(GIT_TIMEOUT, 300);
+    assert_eq!(crate::repositories::CLONE_TIMEOUT, 600);
+}
+
+/// Runner git in a worktree or base clone (worktrees.git): the restricted environment, at most five minutes.
 pub async fn git(path: &Path, env: &Env, args: &[&str], check: bool) -> R<Out> {
     crate::repo_safety::outside_installation(path)?;
     if args.len() >= 2
@@ -190,17 +198,18 @@ pub async fn git(path: &Path, env: &Env, args: &[&str], check: bool) -> R<Out> {
             "Worktree registrations point outside the base clone; left as they are",
         ));
     }
-    let done = gitrun::git_as_bot(path, &crate::safegit::environment(env), args, 120).await;
+    let done = gitrun::git_as_bot(path, &crate::safegit::environment(env), args, GIT_TIMEOUT).await;
     finished(args, check, done)
 }
 
 /// Runner git that only talks to origin (`ls-remote`, `push`), outside the repository's command gate
-/// (`gitrun::remote_ungated_as_bot`): a remote that stalls for its two minutes holds up no other Git work on the
+/// (`gitrun::remote_ungated_as_bot`): a remote that stalls for its five minutes holds up no other Git work on the
 /// repository.
 async fn git_remote(path: &Path, env: &Env, args: &[&str], check: bool) -> R<Out> {
     crate::repo_safety::outside_installation(path)?;
     let done =
-        gitrun::remote_ungated_as_bot(path, &crate::safegit::environment(env), args, 120).await;
+        gitrun::remote_ungated_as_bot(path, &crate::safegit::environment(env), args, GIT_TIMEOUT)
+            .await;
     finished(args, check, done)
 }
 
@@ -4025,7 +4034,7 @@ impl Worktrees {
 
     /// Copy each inspected checkout's unpushed head to its wip/ branch in the background, each on its own and at
     /// most BACKUP_AT_ONCE at a time, unless that checkout's last copy is still running. The pass goes on without
-    /// waiting: a push may take its full two minutes, and a restore, a ready report or another checkout's copy
+    /// waiting: a push may take its full five minutes, and a restore, a ready report or another checkout's copy
     /// queued behind it would wait far longer (task #3448's review).
     fn start_backups(self: &Arc<Self>, rows: &[Value], reports: &[Value]) {
         let mut running = self.backing_up.lock().unwrap();

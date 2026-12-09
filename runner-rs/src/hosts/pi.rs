@@ -68,7 +68,7 @@ pub const GATEWAY_URL_ENV: &str = "TICOAI_GATEWAY_URL";
 /// The turn's own directory for pi's Gateway configuration, set with the relay (gateway_relay.rs `turn_dir`).
 pub const GATEWAY_DIR_ENV: &str = "TICOAI_GATEWAY_DIR";
 const GATEWAY_DEFAULT_URL: &str = "https://updates.tico.team/v1/gateway";
-/// The context window every Gateway model is told (`gateway_models_json_for`).
+/// The fallback context window when the Gateway catalog omits it (`gateway_models_json_for`).
 const GATEWAY_CONTEXT_WINDOW: i64 = 200_000;
 /// pi's own `compaction.reserveTokens`, the least room it keeps, and the least a compaction point is given: the least
 /// Compact at Tico offers (backend/providers.py COMPACT_SIZES), which is also Claude Code's own floor.
@@ -118,7 +118,7 @@ pub fn is_gateway(model: Option<&str>) -> bool {
 /// takes none, minimal, low, medium, high and xhigh, so pi's `max` (`effort_for`) goes as `xhigh`.
 #[cfg(test)]
 pub fn gateway_models_json(url: &str) -> Value {
-    gateway_models_json_for(url, None, &Value::Null)
+    gateway_models_json_for(url, None, &Value::Null, &Value::Null)
 }
 
 /// What pi is told a Gateway model reads: text, and images when the server's `gateway_inputs` (the catalog's `inputs`
@@ -139,7 +139,12 @@ fn gateway_input_for(inputs: &Value, id: &str) -> Vec<&'static str> {
 /// Gateway's tiers and versions are not a list the runner is built with (backend/gateway_tiers.py), and pi runs only
 /// a model its `models.json` names. `inputs` is the turn's `gateway_inputs` ({model id: what it reads}), Null when the
 /// server sent none.
-pub fn gateway_models_json_for(url: &str, model: Option<&str>, inputs: &Value) -> Value {
+pub fn gateway_models_json_for(
+    url: &str,
+    model: Option<&str>,
+    inputs: &Value,
+    limits: &Value,
+) -> Value {
     let url = url.trim().trim_end_matches('/');
     let asked = model
         .map(str::trim)
@@ -149,7 +154,8 @@ pub fn gateway_models_json_for(url: &str, model: Option<&str>, inputs: &Value) -
         .map(|(id, name)| (*id, *name))
         .chain(asked.map(|m| (m, m)))
         .map(|(id, name)| json!({"id": id, "name": name, "input": gateway_input_for(inputs, id), "reasoning": true,
-                                 "thinkingLevelMap": {"max": "xhigh"}, "contextWindow": GATEWAY_CONTEXT_WINDOW, "maxTokens": 32000}))
+                                 "thinkingLevelMap": {"max": "xhigh"}, "contextWindow": gateway_limit(&limits[id], "contextWindow", GATEWAY_CONTEXT_WINDOW),
+                                 "maxTokens": gateway_limit(&limits[id], "maxTokens", 32_000)}))
         .collect();
     json!({"providers": {GATEWAY_PROVIDER: {
         "baseUrl": if url.is_empty() { GATEWAY_DEFAULT_URL } else { url },
@@ -157,6 +163,10 @@ pub fn gateway_models_json_for(url: &str, model: Option<&str>, inputs: &Value) -
         "apiKey": format!("${GATEWAY_KEY_ENV}"),
         "models": models,
     }}})
+}
+
+fn gateway_limit(limits: &Value, key: &str, fallback: i64) -> i64 {
+    limits[key].as_i64().filter(|n| *n > 0).unwrap_or(fallback)
 }
 
 /// The agent directory a pi turn reads its configuration from: the turn's own (GATEWAY_DIR_ENV, removed with its relay),
@@ -169,11 +179,16 @@ pub(crate) fn gateway_agent_dir(settings: &Settings, env: &Env) -> Option<PathBu
             .unwrap_or_default(),
         settings.model.as_deref(),
         &settings.gateway_inputs,
+        &settings.gateway_limits,
     );
     let settings_json = json!({"retry": {"enabled": false}, "shellCommandPrefix": format!("unset {GATEWAY_KEY_ENV}")});
     let settings_json = with_compaction(
         settings_json,
-        Some(GATEWAY_CONTEXT_WINDOW),
+        Some(gateway_limit(
+            &settings.gateway_limits[settings.model.as_deref().unwrap_or_default().trim()],
+            "contextWindow",
+            GATEWAY_CONTEXT_WINDOW,
+        )),
         &settings.compact_at,
     );
     write_agent_dir(
@@ -827,7 +842,7 @@ const STOP_GRACE: Duration = Duration::from_secs(5);
 /// can see the fallback stop a turn).
 const ABORT_GRACE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 /// How long a command's own reply (`steer`) is waited for.
-const ASK_TIMEOUT: Duration = Duration::from_secs(30);
+const ASK_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long a Stop waits for pi to hand back its queue before it aborts anyway (T3 Code waits 2 seconds).
 const CLEAR_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -1334,7 +1349,8 @@ fn fingerprint(argv: &[String], env: &Env, s: &Settings) -> String {
         groups,
         mcp_json(s, env),
         s.compact_at,
-        s.gateway_inputs
+        s.gateway_inputs,
+        s.gateway_limits
     ])
     .to_string();
     ring::digest::digest(&ring::digest::SHA256, text.as_bytes())
@@ -2633,7 +2649,8 @@ mod tests {
         }
         // A tier or version the runner was not built with is named for the turn that asks for it, once.
         let ids = |m: Option<&str>| -> Vec<String> {
-            gateway_models_json_for("", m, &Value::Null)["providers"]["tico"]["models"]
+            gateway_models_json_for("", m, &Value::Null, &Value::Null)["providers"]["tico"]
+                ["models"]
                 .as_array()
                 .unwrap()
                 .iter()
@@ -2665,7 +2682,7 @@ mod tests {
         let sent = json!({"tico-medium-1.1": ["text", "image", "pdf"],
                           "tico-low-fast-1.1": ["text"], "tico-high-1.0": ["text", "image", "pdf"]});
         let both = ["tico-medium-1.1", "tico-low-fast-1.1"];
-        let models = |ask: &str| gateway_models_json_for("", Some(ask), &sent);
+        let models = |ask: &str| gateway_models_json_for("", Some(ask), &sent, &Value::Null);
         // A Claude-backed tier: text and image (a PDF is not a pi input).
         assert_eq!(
             inputs_of(&models(both[0]), both[0]),
@@ -2689,7 +2706,7 @@ mod tests {
             json!({"tico-medium-1.1": []}),
             json!({"tico-medium-1.1": "image"}),
         ] {
-            let models = gateway_models_json_for("", Some(both[0]), &none);
+            let models = gateway_models_json_for("", Some(both[0]), &none, &Value::Null);
             for model in models["providers"]["tico"]["models"].as_array().unwrap() {
                 assert_eq!(model["input"], json!(["text"]), "{model}");
             }
@@ -2718,7 +2735,9 @@ mod tests {
             cwd: ws.clone(),
             model: Some("tico-medium-1.0".into()),
             slug: "acme".into(),
-            compact_at: json!(150_000),
+            compact_at: json!(750_000),
+            gateway_limits: json!({"tico-medium-1.0": {"contextWindow": 1_000_000, "maxTokens": 128_000},
+                                   "tico-low-1.0": {"maxTokens": 64_000}}),
             ..Default::default()
         };
         for (k, v) in [
@@ -2734,8 +2753,20 @@ mod tests {
         let settings: Value =
             serde_json::from_str(&std::fs::read_to_string(agent.join("settings.json")).unwrap())
                 .unwrap();
-        // The Gateway's window (200,000) less Compact at; the retry and the key-hiding shell prefix are still there.
-        assert_eq!(settings["compaction"]["reserveTokens"], 50_000);
+        let models: Value =
+            serde_json::from_slice(&std::fs::read(agent.join("models.json")).unwrap()).unwrap();
+        let configured = models["providers"]["tico"]["models"].as_array().unwrap();
+        for (id, context, output) in [
+            ("tico-medium-1.0", 1_000_000, 128_000),
+            ("tico-low-1.0", 200_000, 64_000),
+            ("tico-high-1.0", 200_000, 32_000),
+        ] {
+            let model = configured.iter().find(|m| m["id"] == id).unwrap();
+            assert_eq!(model["contextWindow"], context);
+            assert_eq!(model["maxTokens"], output);
+        }
+        assert_eq!(ASK_TIMEOUT, Duration::from_secs(120));
+        assert_eq!(settings["compaction"]["reserveTokens"], 250_000);
         assert_eq!(settings["retry"]["enabled"], false);
         assert_eq!(settings["shellCommandPrefix"], "unset TICOAI_GATEWAY_KEY");
         std::fs::remove_dir_all(dir).unwrap();

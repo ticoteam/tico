@@ -491,6 +491,7 @@ def resolve(model, cat=None):
         "fast": bool(tier.get("fast")),
         "current": tier["current"],
         "context": version.get("context"),
+        "max_output": version.get("max_output"),
     }
 
 

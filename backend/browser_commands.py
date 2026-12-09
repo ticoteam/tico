@@ -80,6 +80,7 @@ QUEUE_MAX = 64
 MAX_FILE = 50_000_000
 MAX_UPLOAD = 25_000_000
 MAX_IMAGE_B64 = 5_000_000
+MAX_TEXT = 50_000
 HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 
 Verb = Literal[
@@ -130,7 +131,7 @@ class BrowserInput(Contract):
     kind: Literal["click", "type", "key", "scroll"]
     x: float | None = Field(default=None, ge=0, le=100_000)
     y: float | None = Field(default=None, ge=0, le=100_000)
-    text: str | None = Field(default=None, max_length=10_000)
+    text: str | None = Field(default=None, max_length=MAX_TEXT)
     key: str | None = Field(default=None, max_length=40)
     dy: int | None = Field(default=None, ge=-100_000, le=100_000)
 
@@ -1044,7 +1045,7 @@ def clean_args(verb: str, args: dict[str, Any], sites: list[str], site_matches: 
     if verb == "click":
         return {"ref": _ref(args)}
     if verb == "type":
-        out: dict[str, Any] = {"ref": _ref(args), "text": _text(args, "text", 10_000)}
+        out: dict[str, Any] = {"ref": _ref(args), "text": _text(args, "text", MAX_TEXT)}
         if args.get("submit"):
             out["submit"] = True
         return out

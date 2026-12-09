@@ -6,6 +6,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::process::Command;
@@ -40,7 +41,8 @@ const COMMON: &[&str] = &[
     "true",
     "false",
 ];
-const TEXT_LIMIT: u64 = 2_000_000;
+const TEXT_LIMIT: u64 = 50_000_000;
+const SCAN_CHUNK: usize = 64 * 1024;
 
 /// `urllib.parse.quote(value, safe="")`.
 pub fn quote(value: &str) -> String {
@@ -294,6 +296,127 @@ fn mask_codes(data: &[u8], codes: &[String]) -> Option<Vec<u8>> {
     hit.then_some(out)
 }
 
+/// Keep enough lookahead to see a full match at the boundary. The visitor can consume
+/// past the nominal split when a replacement spans it.
+fn scan_windows(
+    mut input: impl Read,
+    overlap: usize,
+    mut visit: impl FnMut(&[u8], usize) -> io::Result<usize>,
+) -> io::Result<()> {
+    let mut buf = vec![0; SCAN_CHUNK + overlap];
+    let mut filled = 0;
+    loop {
+        let n = input.read(&mut buf[filled..])?;
+        filled += n;
+        if n == 0 {
+            visit(&buf[..filled], filled)?;
+            return Ok(());
+        }
+        if filled == buf.len() {
+            let consumed = visit(&buf, SCAN_CHUNK)?;
+            buf.copy_within(consumed..filled, 0);
+            filled -= consumed;
+        }
+    }
+}
+
+fn holds_match(m: &AhoCorasick, data: &[u8]) -> bool {
+    m.is_match(String::from_utf8_lossy(data).as_ref())
+        || (!data.is_ascii() && m.is_match(&data.iter().map(|&b| b as char).collect::<String>()))
+}
+
+/// What a file holds, including the Git binary heuristic and UTF-16 forms at any offset.
+fn inspect_file(
+    input: impl Read,
+    m: &AhoCorasick,
+    wide: Option<&AhoCorasick>,
+) -> io::Result<(bool, bool)> {
+    let mut holds = false;
+    let mut binary = false;
+    let mut first = true;
+    let overlap = m
+        .max_pattern_len()
+        .max(wide.map_or(0, AhoCorasick::max_pattern_len))
+        + 3;
+    scan_windows(input, overlap, |bytes, split| {
+        if first {
+            binary = bytes.iter().take(8000).any(|&b| b == 0)
+                || bytes.starts_with(&[0xff, 0xfe])
+                || bytes.starts_with(&[0xfe, 0xff]);
+            first = false;
+        }
+        if wide.is_some_and(|w| w.is_match(bytes)) {
+            binary = true;
+            holds = true;
+        }
+        holds = holds || holds_match(m, bytes);
+        Ok(split)
+    })?;
+    Ok((holds, binary))
+}
+
+/// Replace secrets, then mask whole digit runs. Keep at most one possible code between writes.
+fn rewrite_file(
+    input: impl Read,
+    mut out: impl Write,
+    m: &AhoCorasick,
+    codes: &[String],
+) -> io::Result<()> {
+    let max_code = codes.iter().map(String::len).max().unwrap_or(0);
+    let mut digits = Vec::new();
+    let mut long_run = false;
+    let mut write = |mut bytes: &[u8]| -> io::Result<()> {
+        if max_code == 0 {
+            return out.write_all(bytes);
+        }
+        while let Some(&first) = bytes.first() {
+            let numeric = first.is_ascii_digit();
+            let end = bytes
+                .iter()
+                .position(|b| b.is_ascii_digit() != numeric)
+                .unwrap_or(bytes.len());
+            let (span, rest) = bytes.split_at(end);
+            bytes = rest;
+            if numeric {
+                if !long_run && digits.len() + span.len() <= max_code {
+                    digits.extend_from_slice(span);
+                } else {
+                    out.write_all(&digits)?;
+                    digits.clear();
+                    long_run = true;
+                    out.write_all(span)?;
+                }
+            } else {
+                if codes.iter().any(|c| c.as_bytes() == digits) {
+                    out.write_all(MASK.as_bytes())?;
+                } else {
+                    out.write_all(&digits)?;
+                }
+                digits.clear();
+                long_run = false;
+                out.write_all(span)?;
+            }
+        }
+        Ok(())
+    };
+    scan_windows(input, m.max_pattern_len(), |bytes, split| {
+        let mut start = 0;
+        for hit in m.find_iter(bytes).take_while(|hit| hit.start() < split) {
+            write(&bytes[start..hit.start()])?;
+            write(MASK.as_bytes())?;
+            start = hit.end();
+        }
+        let consumed = split.max(start);
+        write(&bytes[start..consumed])?;
+        Ok(consumed)
+    })?;
+    if codes.iter().any(|c| c.as_bytes() == digits) {
+        out.write_all(MASK.as_bytes())
+    } else {
+        out.write_all(&digits)
+    }
+}
+
 /// What one scrub masks: the secrets' matcher and the codes, each optional.
 struct Masks<'a> {
     matcher: Option<&'a AhoCorasick>,
@@ -471,14 +594,12 @@ impl Redactor {
     /// Whether these bytes carry a secret in any of its forms (read as latin-1, like the Python check). Codes are
     /// left out: they expire in seconds, and a number in a checkout matching one is far likelier chance.
     pub fn holds(&self, data: &[u8]) -> bool {
-        match &self.inner.read().unwrap().matcher {
-            Some(m) => {
-                let text: String = data.iter().map(|&b| b as char).collect();
-                // Latin-1 widening keeps ASCII as is; the forms are UTF-8 strings, so search both.
-                m.is_match(&text) || m.is_match(String::from_utf8_lossy(data).as_ref())
-            }
-            None => false,
-        }
+        self.inner
+            .read()
+            .unwrap()
+            .matcher
+            .as_ref()
+            .is_some_and(|m| holds_match(m, data))
     }
 
     /// What one changed file's bytes become (redact.py file_outcome): Clean when no form of a secret is in them;
@@ -486,27 +607,25 @@ impl Redactor {
     /// bytes is not rewritten, criterion 9), git would treat them as binary (a NUL in the first 8000 bytes, which every
     /// UTF-16 text with ASCII in it has), they start with a UTF-16 byte order mark, are past TEXT_LIMIT, or still hold
     /// a form once masked; else the masked bytes. A file left out is not committed and is named in the reply.
+    #[cfg(test)]
     pub fn file_outcome(&self, data: &[u8]) -> FileScrub {
-        if !self.holds(data) {
+        let inner = self.inner.read().unwrap();
+        let Some(matcher) = inner.matcher.as_ref() else {
+            return FileScrub::Clean;
+        };
+        let (holds, binary) = inspect_file(data, matcher, inner.wide.as_ref()).unwrap();
+        if !holds {
             return FileScrub::Clean;
         }
-        let wide = self
-            .inner
-            .read()
-            .unwrap()
-            .wide
-            .as_ref()
-            .is_some_and(|w| w.is_match(data));
-        if wide
-            || data.iter().take(8000).any(|&b| b == 0)
-            || data.starts_with(&[0xff, 0xfe])
-            || data.starts_with(&[0xfe, 0xff])
-            || data.len() as u64 > TEXT_LIMIT
-        {
+        if binary || data.len() as u64 > TEXT_LIMIT {
             return FileScrub::LeftOut;
         }
-        let masked = self.scrub_bytes(data);
-        if self.holds(&masked) {
+        let mut masked = Vec::new();
+        rewrite_file(data, &mut masked, matcher, &self.codes.read().unwrap()).unwrap();
+        if inspect_file(masked.as_slice(), matcher, inner.wide.as_ref())
+            .unwrap()
+            .0
+        {
             return FileScrub::LeftOut;
         }
         FileScrub::Masked(masked)
@@ -657,7 +776,6 @@ impl Redactor {
     }
 
     fn scrub_anchored(&self, root: &Path, name: &Path) -> std::io::Result<Scrubbed> {
-        use std::io::{Read, Write};
         use std::os::fd::FromRawFd;
         use std::os::unix::ffi::OsStrExt;
         let anchored = root.canonicalize()?.join(name);
@@ -705,16 +823,25 @@ impl Redactor {
         if info.len() > TEXT_LIMIT {
             return Ok(Scrubbed::LeftOut);
         }
-        let mut data = vec![];
-        Read::by_ref(&mut stream)
-            .take(TEXT_LIMIT + 1)
-            .read_to_end(&mut data)?;
-        drop(stream);
-        let masked = match self.file_outcome(&data) {
-            FileScrub::Clean => return Ok(Scrubbed::Clean),
-            FileScrub::LeftOut => return Ok(Scrubbed::LeftOut),
-            FileScrub::Masked(masked) => masked,
+        let inner = self.inner.read().unwrap();
+        let Some(matcher) = inner.matcher.as_ref() else {
+            return Ok(Scrubbed::Clean);
         };
+        let (holds, binary) = inspect_file(
+            (&mut stream).take(TEXT_LIMIT + 1),
+            matcher,
+            inner.wide.as_ref(),
+        )?;
+        if stream.stream_position()? > TEXT_LIMIT {
+            return Ok(Scrubbed::LeftOut);
+        }
+        if !holds {
+            return Ok(Scrubbed::Clean);
+        }
+        if binary {
+            return Ok(Scrubbed::LeftOut);
+        }
+        stream.rewind()?;
         use std::os::unix::fs::MetadataExt;
         let mode = (info.mode() & 0o7777) as libc::mode_t;
         let temporary = cstr(format!(".tico-scrub-{}", uuid::Uuid::new_v4().simple()).as_bytes())?;
@@ -722,7 +849,7 @@ impl Redactor {
             libc::openat(
                 dir.raw(),
                 temporary.as_ptr(),
-                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
                 mode as libc::c_uint,
             )
         };
@@ -734,10 +861,38 @@ impl Redactor {
             if unsafe { libc::fchmod(fd, mode) } != 0 {
                 return Err(std::io::Error::last_os_error());
             }
-            out.write_all(&masked)?;
+            let codes = self.codes.read().unwrap();
+            let mut writer = io::BufWriter::new(&mut out);
+            rewrite_file(
+                (&mut stream).take(TEXT_LIMIT + 1),
+                &mut writer,
+                matcher,
+                &codes,
+            )?;
+            writer.flush()?;
+            drop(writer);
+            out.rewind()?;
+            if stream.stream_position()? > TEXT_LIMIT
+                || inspect_file(&mut out, matcher, inner.wide.as_ref())?.0
+            {
+                return Ok(Scrubbed::LeftOut);
+            }
             out.sync_all()?;
             let current = stat_at(&dir, &leaf)?;
-            if (current.st_dev as u64, current.st_ino as u64) != (info.dev(), info.ino()) {
+            let after = stream.metadata()?;
+            if (current.st_dev as u64, current.st_ino as u64) != (info.dev(), info.ino())
+                || (
+                    after.len(),
+                    after.modified()?,
+                    after.ctime(),
+                    after.ctime_nsec(),
+                ) != (
+                    info.len(),
+                    info.modified()?,
+                    info.ctime(),
+                    info.ctime_nsec(),
+                )
+            {
                 return Ok(Scrubbed::LeftOut); // replaced since it was read
             }
             if unsafe { libc::renameat(dir.raw(), temporary.as_ptr(), dir.raw(), leaf.as_ptr()) }
@@ -754,6 +909,7 @@ impl Redactor {
     }
 }
 
+#[cfg(test)]
 #[derive(Debug, PartialEq)]
 pub enum FileScrub {
     Clean,
@@ -1242,6 +1398,42 @@ mod tests {
             Redactor::new(&["aaaaaaaaaaaa".into()]).is_empty(),
             "fewer than three distinct characters"
         );
+    }
+
+    #[test]
+    fn a_50_mb_file_is_scanned_and_rewritten_across_chunk_boundaries() {
+        let root = std::env::temp_dir().join(format!("tico-large-scrub-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let name = Path::new("large.txt");
+        let mut file = std::fs::File::create(root.join(name)).unwrap();
+        let secret = "fake-testing-secret-value";
+        let offset = (SCAN_CHUNK * 762 - 5) as u64;
+        file.set_len(TEXT_LIMIT).unwrap();
+        file.write_all(&[b'x'; 8000]).unwrap(); // Git reads this as text.
+        file.seek(io::SeekFrom::Start(offset)).unwrap();
+        file.write_all(secret.as_bytes()).unwrap();
+        drop(file);
+        let redactor = Redactor::new(&[secret.into()]);
+        assert!(matches!(
+            redactor.scrub_file(&root, name),
+            Scrubbed::Rewritten
+        ));
+        let mut file = std::fs::File::open(root.join(name)).unwrap();
+        file.seek(io::SeekFrom::Start(offset)).unwrap();
+        let mut mark = [0; MASK.len()];
+        file.read_exact(&mut mark).unwrap();
+        assert_eq!(&mark, MASK.as_bytes());
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(root.join(name))
+            .unwrap()
+            .set_len(TEXT_LIMIT + 1)
+            .unwrap();
+        assert!(matches!(
+            redactor.scrub_file(&root, name),
+            Scrubbed::LeftOut
+        ));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

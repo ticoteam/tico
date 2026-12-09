@@ -232,6 +232,10 @@ def test_the_turn_carries_what_each_gateway_model_reads():
         "tico-low-fast-1.0": ["text"],
         "tico-high": full,
     }
+    limits = models_preset.with_gateway_inputs(config)["gateway_limits"]
+    for model in ("tico-medium-1.0", "tico-low-fast-1.0", "tico-high"):
+        found = gateway_tiers.resolve(model)
+        assert limits[model] == {"contextWindow": found["context"], "maxTokens": found["max_output"]}
     for plain in (
         {"model": "claude-opus-5-5"},
         {"model": "tico-nowhere-low-1.0"},
