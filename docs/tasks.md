@@ -543,8 +543,10 @@ tico task comment <id> "For later." --to build --defer 4h
 
 [Reach someone](connect-an-agent.md#reach-someone-mentions-replies-and-sessions) shows each way in the API, MCP and CLI.
 
-When an agent finishes its stage, its done note is one comment on the task. When the task is done or closed, each
-person who asked for it and can still read it gets one line saying so, once per completion.
+When an agent finishes its stage, its done note is one comment on the task. If the run already posted in the
+conversation that started it, Tico keeps the final text on the run and skips the automatic reply in that conversation.
+When the task is done or closed, each person who asked for it and can still read it gets one line saying so, once per
+completion.
 
 A comment is talk. It is not progress: a bot that only comments has still stopped early.
 

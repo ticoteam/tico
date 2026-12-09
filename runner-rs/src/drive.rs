@@ -511,6 +511,7 @@ impl Runner {
                             .to_string();
                         self.write_rows(d, &mut rows).await?;
                         stuck!(scrub(&last), goals::MAX_CODEX_GOAL_TRIES);
+                        reply.clear();
                     }
                 }
                 if !event_turn.is_empty() && event_turn != turn && !goal_running {
@@ -609,6 +610,18 @@ impl Runner {
                     acted = true;
                 }
                 if kind == "tool" {
+                    // A top-level tool call makes the preceding assistant text progress. A tool finishing
+                    // in the background (or a subagent's own call) cannot invalidate the bot's reply.
+                    if !truthy(event.get("parent_id"))
+                        && match event["phase"].as_str() {
+                            Some(phase) => phase == "tool_execution_start",
+                            None => event["status"]
+                                .as_str()
+                                .is_none_or(|status| status == "started"),
+                        }
+                    {
+                        reply.clear();
+                    }
                     tool_ran = true;
                     // Kept on the turn's flags too, so a drive that fails after this still says a tool ran.
                     d.flags.tool_ran.store(true, Ordering::SeqCst);
@@ -652,10 +665,7 @@ impl Runner {
                         mark("first_text", aid);
                     }
                     // A progress line (Claude 5.1+'s narration before a tool call) is shown, never taken as the reply.
-                    if kind == "message"
-                        && !truthy(event.get("progress"))
-                        && (truthy(event.get("final")) || reply.is_empty())
-                    {
+                    if kind == "message" && !truthy(event.get("progress")) {
                         reply = text_of(&clean["text"]);
                     }
                     let saved = if kind == "turn_failed" {
@@ -855,7 +865,10 @@ impl Runner {
                 let (_, failed) = retry.take().unwrap();
                 // Empty input: the prompt is already in the thread, and is never sent twice.
                 match host.start_turn(thread, "", d.effort).await {
-                    Ok(t) => turn = t,
+                    Ok(t) => {
+                        turn = t;
+                        reply.clear();
+                    }
                     Err(_) => {
                         // A start Codex may have read may have begun a turn there: no fallback may take it again.
                         if matches!(host, Host::Codex(c) if c.turn_sent()) {
@@ -1426,6 +1439,45 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(drove.reply, "Sent the Acme invoice.");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_tool_call_discards_the_candidate_and_only_the_latest_text_can_be_the_reply() {
+        let (url, _) = lapsed_hub().await;
+        let (runner, dir) = runner_at(&url);
+        for finish_text in [false, true] {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let host = Host::Claude(ClaudeHost::new("acme", vec![], tx.clone()));
+            let mut events = vec![
+                json!({"kind": "message", "text": "Still waiting for the checks."}),
+                json!({"kind": "tool", "status": "started"}),
+            ];
+            if finish_text {
+                events.extend([
+                    json!({"kind": "message", "text": "Reading the results."}),
+                    json!({"kind": "message", "text": "All checks passed."}),
+                    json!({"kind": "tool", "status": "completed"}),
+                ]);
+            }
+            events.push(json!({"kind": "turn_completed", "status": "completed"}));
+            for mut event in events {
+                event["thread_id"] = json!("th-1");
+                event["turn_id"] = json!("turn-1");
+                tx.send(event).unwrap();
+            }
+            let drove = drive_turn(&runner, &host, &mut rx, &flags(true), "th-1")
+                .await
+                .unwrap();
+            assert_eq!(
+                drove.reply,
+                if finish_text {
+                    "All checks passed."
+                } else {
+                    ""
+                }
+            );
+        }
         std::fs::remove_dir_all(dir).ok();
     }
 

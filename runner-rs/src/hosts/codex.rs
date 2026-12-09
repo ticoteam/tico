@@ -1495,7 +1495,7 @@ impl CodexHost {
                         t,
                         u,
                         json!({"text": item["text"].as_str().unwrap_or_default(), "final": item["phase"] == "final_answer",
-                               "item_id": item.get("id").cloned().unwrap_or(Value::Null)}),
+                               "progress": item["phase"] == "commentary", "item_id": item.get("id").cloned().unwrap_or(Value::Null)}),
                     ));
                 }
             }

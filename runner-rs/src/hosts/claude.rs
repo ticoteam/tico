@@ -978,7 +978,6 @@ struct Usage {
     /// A result wrote to the cache without saying for how long: the turn's split is unknown and is not reported.
     cache_write_unsplit: bool,
     cost: Option<f64>,
-    texts: Vec<String>,
     /// Each model request this turn, the bot's and its subagents', in the order Claude made them ([`request_usage`]);
     /// true for the bot's own.
     requests: Vec<(String, [i64; 4], bool)>,
@@ -3009,7 +3008,6 @@ impl ClaudeHost {
     fn settle(&self, turn: &str, result: &Value) {
         let (inp, out) = usage_tokens(&result["usage"]);
         let mut inner = self.inner();
-        let text = result["result"].as_str().unwrap_or_default().to_string();
         // `total_cost_usd` and `modelUsage` are the session's whole spend, a resumed one's from before this process
         // too: the turn is charged what they grew by since the process's last known count.
         let before = inner.pipe.as_ref().and_then(|p| p.cost.clone());
@@ -3044,9 +3042,6 @@ impl ClaudeHost {
             (_, Some((cost, _))) => u.cost = Some(u.cost.unwrap_or(0.0) + cost),
             (Some(n), None) if n.cost > 0.0 => u.cost_unknown = true,
             _ => {}
-        }
-        if !text.is_empty() && u.texts.last() != Some(&text) {
-            u.texts.push(text);
         }
         if let Some(p) = inner.pipe.as_mut() {
             // This process's own count from here on, whatever it started from; none, and the next is unknown.
@@ -3115,16 +3110,21 @@ impl ClaudeHost {
                     self.inner().auth_failed.insert(turn.into());
                 }
                 let m = &msg["message"];
-                let text: String = m["content"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
+                let blocks = m["content"].as_array().map_or(&[][..], Vec::as_slice);
+                let last_tool = blocks.iter().rposition(|b| b["type"] == "tool_use");
+                let trailing = &blocks[last_tool.map_or(0, |last| last + 1)..];
+                let progress = last_tool.is_some() && !trailing.iter().any(|b| b["type"] == "text");
+                let text: String = if progress { blocks } else { trailing }
+                    .iter()
                     .filter(|c| c["type"] == "text")
                     .map(|c| c["text"].as_str().unwrap_or_default())
                     .collect();
                 let id = m.get("id").cloned().unwrap_or(Value::Null);
                 let limit = limit_notice(msg, &text);
                 let mut inner = self.inner();
+                if last_tool.is_some() {
+                    inner.reply.remove(turn);
+                }
                 if limit {
                     inner.limited.insert(turn.into());
                 }
@@ -3144,13 +3144,15 @@ impl ClaudeHost {
                     inner
                         .last_message
                         .insert(turn.into(), (id.clone(), text.clone()));
-                    inner.reply.insert(turn.into(), text.clone());
+                    if !progress {
+                        inner.reply.insert(turn.into(), text.clone());
+                    }
                     drop(inner);
                     self.emit(event(
                         "message",
                         Some(tid),
                         Some(turn),
-                        json!({"text": text, "final": false, "item_id": id}),
+                        json!({"text": text, "final": false, "progress": progress, "item_id": id}),
                     ));
                 }
             }
@@ -3581,10 +3583,11 @@ impl ClaudeHost {
                 json!({"status": "interrupted"}),
             ));
         } else if ok {
-            let text = match usage.as_ref().filter(|u| !u.texts.is_empty()) {
-                Some(u) => u.texts.join("\n\n"),
-                None => reply,
-            };
+            let text = result
+                .as_ref()
+                .and_then(|r| r["result"].as_str())
+                .filter(|text| !text.trim().is_empty())
+                .map_or(reply, str::to_owned);
             if !text.is_empty() {
                 self.emit(event(
                     "message",
@@ -5862,10 +5865,7 @@ case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; 
             .rev()
             .find(|e| e["kind"] == "message" && e["final"] == true)
             .unwrap();
-        assert_eq!(
-            last["text"],
-            "Three builders are working.\n\nNo, I am building them myself."
-        );
+        assert_eq!(last["text"], "No, I am building them myself.");
         assert!(got.iter().any(|e| e["kind"] == "turn_completed"), "{got:?}");
     }
 

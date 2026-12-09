@@ -1110,25 +1110,18 @@ def quiet_recheck(c: Any, aid: Any, body: Any, task: Any, msg: Any):
     )
 
 
-def turn_wrote(c: Any, aid: Any, conversation_id: Any, actor: Any, reached: Any = False, done_note: Any = True):
-    """Whether the bot wrote in this room during the turn (a comment): its end-of-turn text is not posted too.
-    `reached`: only a post that reached someone counts (it was delivered: written `to` an agent, a Reply, a mention); a
-    plain comment on a task reaches nobody, so it answers nobody either. `done_note=False`: the bot's done
-    note (task_calls.done_note, keyed `<task>:<visit>:done:<bot>`) does not count."""
+def turn_wrote(c: Any, aid: Any, conversation_id: Any, actor: Any, done_note: Any = True):
+    """Whether the bot left a message in the check's room during the turn. With `done_note=False`, exclude
+    the done note (task_calls.done_note, keyed `<task>:<visit>:done:<bot>`)."""
     started = c.execute("SELECT coalesce(started_at, created_at) FROM attempts WHERE id=?", (aid,)).fetchone()
     if not started or not started[0]:
         return False
-    delivered = (
-        " AND EXISTS (SELECT 1 FROM message_deliveries d WHERE d.message_id=m.id AND d.recipient<>m.sender_id)"
-        if reached
-        else ""
-    )
     note = "" if done_note else " AND substr(coalesce(m.wake_key,''), -length(?)) IS NOT ?"
     note_key = () if done_note else (":done:" + actor,) * 2
     return (
         c.execute(
             "SELECT 1 FROM messages m WHERE m.conversation_id=? AND m.sender_id=? AND m.created_at>=? "
-            "AND m.deleted_at IS NULL" + delivered + note + " LIMIT 1",
+            "AND m.deleted_at IS NULL" + note + " LIMIT 1",
             (conversation_id, actor, started[0], *note_key),
         ).fetchone()
         is not None

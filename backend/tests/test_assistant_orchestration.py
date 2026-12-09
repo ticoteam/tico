@@ -403,6 +403,27 @@ def test_wake_back_never_folds_with_human_turn_in_either_direction(api):
         assert next_principal is not None and next_principal.actor == "human:ben"
 
 
+def test_wake_back_tool_post_suppresses_the_empty_reply_fallback(api):
+    machine, made, origin = _handoff_private_task(api, title="Check account settings")
+    with api.app.state.store.transaction() as c:
+        row = E.task(c, made["id"])
+        H.task_done(c, "bot:ops", made["id"], "Settings verified.", row["version"])
+    wake = claim(api, machine, "assistant")
+    post(api, f"attempts/{wake['id']}/started", {"thread_id": f"main-{wake['id']}"}, token=machine["token"])
+    sent = post(
+        api,
+        "messages",
+        {"to": "human:ben", "conversation_id": origin, "text": "The account settings look good."},
+        token=wake["token"],
+    )
+    post(api, f"attempts/{wake['id']}/complete", {"outcome": "completed", "last_seq": 0}, token=machine["token"])
+    chat = get(api, "assistant", token="ben-test")
+    assert any(m["id"] == sent["id"] for m in chat["messages"])
+    assert not any(
+        m["sender_id"] == "bot:assistant" and "Back on Check account settings:" in m["body"] for m in chat["messages"]
+    )
+
+
 def test_wake_back_fallback_when_failed_empty_or_assistant_held(api):
     # Case 1: Wake-back completes with empty text -> falls back to plain quiet `Back on ...` line.
     machine, made1, _ = _handoff_private_task(api, title="Audit DNS records")
