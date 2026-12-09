@@ -659,7 +659,7 @@ def test_a_bots_stopped_draft_says_why_to_the_bot_and_keeps_it(api, box, monkeyp
         ]
     assert (kept["review"], kept["review_reason"]) == ("stop", S.STOPPED["commitment"])
     fake(api, legal_or_money="no", review="send", review_reason="none")
-    claim = {**REPLY, "body": "The records you asked for are attached.\n\nOps"}
+    claim = {**REPLY, "body": "I've attached the records you asked for.\n\nOps"}
     unfiled = post(api, "mail/drafts", claim, token)
     assert (unfiled["review"], unfiled["review_reason"]) == ("stop", S.STOPPED["missing_file"])
     filed = post(

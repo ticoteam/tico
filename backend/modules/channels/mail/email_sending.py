@@ -526,6 +526,8 @@ def decision(c, auth, row, *, dispatch=False, wait_for_gmail=False):
         reasons.append("outside_recipients")
     if policy["ask_outside_cc"] and set(checks.get("copied") or ()) & set(outside):
         reasons.append("outside_cc")
+    if row["via"] == "finance" and checks.get("status") == "finance_preview_required":
+        reasons.append("finance_preview_required")
     if policy["ask_legal_money"] and legality is not False:
         reasons.append("legal_or_money_or_unclassified")
     if own_writing(row) and policy["ask_lint"] and checks.get("lint"):
