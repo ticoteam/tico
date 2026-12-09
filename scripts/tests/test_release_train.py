@@ -521,7 +521,7 @@ def test_a_finished_red_candidate_of_the_next_release_is_reported():
     assert plan(FakeGitHub(), finished=dict(finished, conclusion="success"))["red"] is None
 
 
-CEILING_HOLD = "Full runs: ceiling reached (12/day) · next after 00:00 UTC"
+CEILING_HOLD = "Full runs: ceiling reached (20/day) · next after 00:00 UTC"
 
 
 def test_a_run_the_ceiling_stopped_holds_the_train_and_is_never_a_failure():

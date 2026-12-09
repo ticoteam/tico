@@ -460,14 +460,14 @@ def test_a_failed_poll_of_this_runs_jobs_is_one_more_poll_not_a_failed_validatio
 
 
 def test_the_full_validation_ceiling_is_hosted_and_every_runson_job_waits_for_it():
-    """A ceiling of 12 full validations a UTC day, manual dispatches included: a hosted job counts today's full runs
+    """A ceiling of 20 full validations a UTC day, manual dispatches included: a hosted job counts today's full runs
     before any RunsOn VM starts, and every job that would start a VM waits for it."""
     ci, on = _workflow("ci.yml")
     jobs = ci["jobs"]
     assert jobs["ceiling"]["runs-on"] == "ubuntu-24.04"
     assert jobs["ceiling"]["permissions"] == {"actions": "read"}
     step = next(step for step in jobs["ceiling"]["steps"] if "ceiling reached" in step.get("run", ""))
-    assert step["if"] == "inputs.anchor == ''" and step["env"]["CAP"] == "12"
+    assert step["if"] == "inputs.anchor == ''" and step["env"]["CAP"] == "20"
     assert "$CAP full runs today; ceiling reached" in step["run"] and "created=$today" in step["run"]
 
     def waits_for_ceiling(name):

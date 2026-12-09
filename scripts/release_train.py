@@ -92,8 +92,8 @@ UNFINISHED = {"queued", "pending", "waiting", "requested", "in_progress"}
 FAILED = {"failure", "cancelled", "timed_out", "startup_failure", "action_required"}
 ISSUE_LABEL = "release-train"
 BLOCKER_LABEL = "release-blocker"
-# ci.yml's ceiling: 12 full validations a UTC day, manual ones included. A run it stops is a hold, not a failure.
-CEILING_HOLD = "Full runs: ceiling reached (12/day) · next after 00:00 UTC"
+# ci.yml's ceiling: 20 full validations a UTC day, manual ones included. A run it stops is a hold, not a failure.
+CEILING_HOLD = "Full runs: ceiling reached (20/day) · next after 00:00 UTC"
 CEILING_ERROR = re.compile(r"^(?:\S+ )?##\[error\]\d+ full runs today; ceiling reached$", re.MULTILINE)
 APPROVAL_LABEL = "release-approval"
 APPROVED = "approved"
