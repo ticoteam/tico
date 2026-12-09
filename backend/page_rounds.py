@@ -28,11 +28,12 @@ ANSWERED_MAX = 12
 ANSWERED_CHARS = 1000
 NOTE_CHARS = 2000
 ANSWERED_FORM = '--answered takes "<point>: done|not done, <why>" (separators may also be -, —, or ;)'
-# The existing form, read first and exactly as before: the point is everything before the last ": done," or
-# ": not done,"; the why is what follows. An answer written this way keeps its point, status and why.
+# The first status marker in an entry picks its form. When it is ": done," or ": not done,", the entry is read exactly
+# as before: the point is everything before the last such marker; the why is what follows.
 _ANSWERED = re.compile(r"^(?P<point>.+):\s*(?P<state>not done|done)\s*,\s*(?P<why>\S.*)$", re.I)
-# Any other separator: the first status wins, so a "done" inside the why never flips it.
+# Any other separator: the first status wins, so a "done" (or ": done,") inside the why never flips it.
 _ANSWERED_FLEXIBLE = re.compile(r"^(?P<point>.+?)\s*[:,;—-]\s*(?P<state>not done|done)\s*[,;—-]\s*(?P<why>\S.*)$", re.I)
+_MARKER = re.compile(r"(?P<before>[:,;—-])\s*(?:not done|done)\s*(?P<after>[,;—-])", re.I)
 # Jev's stored reason (pipeline_judges.reason_for) carries its probability: "(p 0.81)" or "(p 0.73, between 0.2 and
 # 0.75)". The chip shows the reason without it.
 _P_VALUE = re.compile(r"\s*\(p [0-9.]+(?:, between [0-9.]+ and [0-9.]+)?\)")
@@ -41,7 +42,10 @@ _P_VALUE = re.compile(r"\s*\(p [0-9.]+(?:, between [0-9.]+ and [0-9.]+)?\)")
 def parse_answered(entry: str) -> Row | None:
     """One `--answered` entry as {point, done, why}, or None when it is not "<point>: done|not done, <why>"."""
     text = " ".join(str(entry or "").split())
-    found = _ANSWERED.match(text) or _ANSWERED_FLEXIBLE.match(text)
+    first = _MARKER.search(text, 1)
+    colon_form = first is None or (first.group("before"), first.group("after")) == (":", ",")
+    forms = (_ANSWERED, _ANSWERED_FLEXIBLE) if colon_form else (_ANSWERED_FLEXIBLE, _ANSWERED)
+    found = forms[0].match(text) or forms[1].match(text)
     if not found or not found.group("point").strip():
         return None
     return {

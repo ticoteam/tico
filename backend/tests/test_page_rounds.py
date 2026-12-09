@@ -83,6 +83,40 @@ def test_a_flexible_answer_takes_the_first_status_so_its_why_cannot_flip_it():
     }
 
 
+@pytest.mark.parametrize(
+    ("entry", "point", "done", "why"),
+    [
+        (
+            "Docs — not done — earlier answer was: done, but reverted",
+            "Docs",
+            False,
+            "earlier answer was: done, but reverted",
+        ),
+        (
+            "Docs - done - the old check said: not done, and is now fixed",
+            "Docs",
+            True,
+            "the old check said: not done, and is now fixed",
+        ),
+        ("Docs; done; reviewer wrote: not done, so rechecked", "Docs", True, "reviewer wrote: not done, so rechecked"),
+        ("Docs; not done; fix: done, later", "Docs", False, "fix: done, later"),
+    ],
+)
+def test_a_flexible_answer_whose_why_has_a_colon_status_keeps_its_own_point_status_and_why(entry, point, done, why):
+    assert PR.parse_answered(entry) == {"point": point, "done": done, "why": why}
+    saying, refused = PR.said(None, None, [entry])
+    assert refused is None
+    assert saying["answered"] == [{"point": point, "done": done, "why": why}]
+
+
+def test_an_answer_whose_first_status_is_in_the_colon_form_still_reads_to_the_last_colon_status():
+    assert PR.parse_answered("Docs: done, then Phone: not done, needs a phone") == {
+        "point": "Docs: done, then Phone",
+        "done": False,
+        "why": "needs a phone",
+    }
+
+
 @pytest.mark.parametrize("separator", ["-", "—", ";", ","])
 def test_parse_answered_accepts_flexible_separators(separator):
     assert PR.parse_answered(f"Sources {separator} done {separator} links added") == {
