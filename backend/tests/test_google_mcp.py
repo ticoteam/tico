@@ -2382,3 +2382,27 @@ class TestToolErrorCallFallback:
         _answer(monkeypatch, _tool_error(SECRET_TEXT))
         assert G.message(None, BOX, "m1")["id"] == "m1"
         assert gmail_http["calls"]
+
+    def test_gmail_live_organize_falls_back_to_rest_on_rpc_error_in_auto_mode(self, monkeypatch, minted, gmail_http):
+        """Archiving via update_message_labels (removing INBOX) can return a JSON-RPC error on Gmail MCP; in auto mode
+        organize falls back to REST messages/batchModify for the remaining messages, while policy errors still raise."""
+        monkeypatch.setattr(google_mcp, "use_mcp", lambda *a: True)
+        _answer(monkeypatch, {"jsonrpc": "2.0", "id": "1", "error": {"code": -32000, "message": "cannot remove INBOX"}})
+        G.organize(None, BOX, ["m1", "m2"], remove=("INBOX",))
+        batch = [(path, body) for path, body, _tok in gmail_http["writes"] if path.endswith("/messages/batchModify")]
+        assert len(batch) == 1 and batch[0][1]["ids"] == ["m1", "m2"] and batch[0][1]["removeLabelIds"] == ["INBOX"]
+
+        # Policy errors never fall back to REST.
+        gmail_http["writes"].clear()
+        data = {"google.com/error": {"code": 7, "details": [_error_info("AdminPolicyBlock")]}}
+        _answer(monkeypatch, {"error": {"code": -32000, "message": SECRET_TEXT, "data": data}})
+        with pytest.raises(Problem) as exc:
+            G.organize(None, BOX, ["m1"], remove=("INBOX",))
+        assert exc.value.code == "google_mcp_policy_blocked" and gmail_http["writes"] == []
+
+        # Strict MCP=on keeps google_mcp_error without falling back to REST.
+        monkeypatch.setenv("TICO_GOOGLE_MCP", "on")
+        _answer(monkeypatch, {"jsonrpc": "2.0", "id": "1", "error": {"code": -32000, "message": "cannot remove INBOX"}})
+        with pytest.raises(Problem) as exc:
+            G.organize(None, BOX, ["m1"], remove=("INBOX",))
+        assert exc.value.code == "google_mcp_error" and gmail_http["writes"] == []

@@ -233,6 +233,24 @@ def left_out(cards):
     return out
 
 
+def _finished_dream_tasks(c, task_ids):
+    """Task ids in `task_ids` that are finished bot self-maintenance Dreams (done/closed and dream.MARKED)."""
+    ids = sorted({str(t) for t in task_ids if t})
+    if not ids:
+        return set()
+    from . import dream
+
+    out = set()
+    for part in H.chunks(ids):
+        for r in c.execute(
+            f"SELECT tasks.id FROM tasks WHERE tasks.id IN (SELECT value FROM json_each(?)) "
+            f"AND tasks.status IN {dream.ENDED} AND {dream.MARKED}",
+            (json.dumps(part),),
+        ):
+            out.add(str(r[0]))
+    return out
+
+
 def items(c, auth, who, marked=None, pinned=frozenset()):
     """(the lane's items, newest activity first as the walk orders them; whether it is partial). `marked(root,
     version, mention)` names the section a mark puts a root in ("done", "snoozed" or None): a Done root is left out, a
@@ -250,11 +268,14 @@ def items(c, auth, who, marked=None, pinned=frozenset()):
         batch = list(itertools.islice(walk, R.CATCH_UP_BATCH))
         if not batch:
             break
+        finished_dreams = _finished_dream_tasks(c, [it["row"].get("task_id") for it in batch])
         listed = []
         for it in batch:
             scanned = int(it["scanned"])
             rid = it["row"]["id"]
             it["mention"] = bool(it["mention"]) or rid in on_tasks
+            if not it["mention"] and rid not in pinned and it["row"].get("task_id") in finished_dreams:
+                continue
             section = marked(rid, str(int(it["activity"] or 0)), it["mention"]) if marked else None
             if section == "snoozed" and len(snoozed) < R.CATCH_UP_SHOWN:
                 snoozed.append(it)

@@ -57,6 +57,9 @@ LINE_MAX = 240
 SECTIONS = ("main", "hidden", "snoozed")
 LANE_FILTERS = ("all", "tasks", "threads", "mail")
 MAIL_STATUSES = ("ok", "unconfigured", "refused", "unavailable")
+# High-confidence Hide auto-clear threshold (stricter than rank_.HIDE_AT = 0.70): reversibly archives Mail in Gmail
+# and marks non-mention Threads Done; never auto-closes Tasks or pinned/snoozed items.
+AUTO_CLEAR_AT = 0.85
 
 
 def _clip(text: object, n: int = LINE_MAX) -> str:
@@ -407,6 +410,54 @@ def still_asked(store: Any, auth: Any, who: Any, person: str) -> inbox_cache.Che
     return check
 
 
+def auto_clear(store: Any, auth: Any, who: Any, person: str, built: Built) -> inbox_cache.OnVerdict:
+    """Reversibly clear high-confidence Hide items (`p_hide >= AUTO_CLEAR_AT`) when their verdict lands:
+    - Mail (non-`needs_owner`, unpinned, organize enabled): archive in Gmail (remove INBOX) + audit with undo ids.
+    - Threads (no open @mention, unpinned, unsnoozed): mark Done at current version (reappears on any new reply).
+    - Tasks: never auto-closed (stay safely in Hidden)."""
+    from . import channel_hooks, inbox_threads
+
+    mentioned = {cd["item_ref"] for cd, _ in built.ranked if cd["lane"] == "threads" and cd.get("mention")}
+
+    def clear(item_ref: str, verdict: inbox_cache.Verdict) -> None:
+        if verdict.hide < AUTO_CLEAR_AT or store.settings.demo or store.settings.rehearsal:
+            return
+        if item_ref.startswith("thread:"):
+            if item_ref in mentioned:
+                return
+            root = item_ref.partition(":")[2]
+            with store.transaction() as c:
+                mark = inbox_marks.marks(c, person).get(item_ref)
+                if mark and (mark.get("pinned") or mark.get("state") in ("snoozed", "done")):
+                    return
+                version = inbox_threads.readable_version(c, auth, who, root)
+                if version is None:
+                    return
+                inbox_marks._write(c, person, item_ref, person, state="done", version=version)
+                H.event(c, person, "inbox.auto_cleared", item_ref, {"lane": "threads", "version": version})
+            return
+        if item_ref.startswith("mail:"):
+            mailbox_id, _, thread_id = item_ref[5:].partition(":")
+            if not mailbox_id or not thread_id:
+                return
+            with store.read() as c:
+                mark = inbox_marks.marks(c, person).get(item_ref)
+                if mark and (mark.get("pinned") or mark.get("state") == "snoozed"):
+                    return
+                archived = channel_hooks.mail().inbox_mail_archive(c, who, mailbox_id, thread_id)
+            if archived:
+                with store.transaction() as c:
+                    H.event(
+                        c,
+                        person,
+                        "inbox.auto_cleared",
+                        item_ref,
+                        {"lane": "mail", "count": len(archived), "undo": {"action": "unarchive", "ids": archived}},
+                    )
+
+    return clear
+
+
 def wanted(c: Any, built: Built) -> list[inbox_cache.Wanted]:
     """The main list's first inbox_cache.TOP items in Stage-3 order, each with what Decide reads of it."""
     top = [cd for cd, r in built.ranked if r.section == "main"][: inbox_cache.TOP]
@@ -586,7 +637,8 @@ def get_inbox(
     if asked:
         # Outside the read: the wait for Decide's answers holds no connection.
         check = still_asked(store, auth, who, me)
-        apply(built, inbox_cache.rank(store, me, rules["rules"], asked, engine, check=check))
+        clear = auto_clear(store, auth, who, me, built)
+        apply(built, inbox_cache.rank(store, me, rules["rules"], asked, engine, check=check, on_verdict=clear))
         with store.read_transaction() as c:
             shown = page(c, built, section, cursor, size, lane)
     # The Mail lane reads only the person's personal mailbox: any mail shown is personal mail, whatever the mailbox is
