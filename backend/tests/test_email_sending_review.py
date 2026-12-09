@@ -300,9 +300,15 @@ def test_a_stop_always_says_why_in_words(inbox):
         None,
         S.UNANSWERED["unavailable"],
     )
-    whole = S.snapshot(mime(body="a" * 64_001), BOX)
-    found = S.classify(inbox.app, inbox.app.state.store, whole, review=second)
-    assert found["review"] is None and found["review_reason"] == S.UNANSWERED["incomplete_content"]
+    # The Cyrillic body fits the visible-character cap but exceeds the judge's JSON state limit.
+    for body in ("a" * 64_001, "я" * 20_001):
+        whole = S.snapshot(mime(body=body), BOX)
+        found = S.classify(inbox.app, inbox.app.state.store, whole, review=second)
+        assert (found["status"], found["review"], found["review_reason"]) == (
+            "incomplete_content",
+            None,
+            S.UNANSWERED["incomplete_content"],
+        )
     # A person's own email has no second reviewer, so no reason either.
     assert "review_reason" not in S.classify(inbox.app, inbox.app.state.store, snap)
 
