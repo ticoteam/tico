@@ -645,7 +645,7 @@ def test_wave2_pace_overrides_turn_budgets_storage_and_hold_id_binding(api):
     auto_row = next(r for r in cat["pace"]["rows"] if r["id"] == "task.auto_run")
     assert auto_row["can_edit"] is True and auto_row["target"] == "pace_override"
     min_w = next(w for w in auto_row["windows"] if w["window"] == "min")
-    assert min_w["ceiling"] == 2 and min_w["revision"] == 0
+    assert min_w["ceiling"] == 4 and min_w["revision"] == 0
 
     # Non-admin rejected; missing expected_revision -> 409; 0 without no_limit / contradictory count+use_default -> 422.
     _patch(
@@ -758,7 +758,7 @@ def test_wave2_pace_overrides_turn_budgets_storage_and_hold_id_binding(api):
         if w["window"] == "min"
     )
     # Revision stays monotonic after clear (3), preventing ABA clear-and-recreate overwrites by a stale rev=1 editor!
-    assert min_def["ceiling"] == 2 and min_def["origin"] == "default" and min_def["revision"] == 3
+    assert min_def["ceiling"] == 4 and min_def["origin"] == "default" and min_def["revision"] == 3
     _patch(
         api,
         "limits",

@@ -87,6 +87,10 @@ fastapi==0.163.2
     # via
     #   -c requirements.txt
     #   -r requirements.in
+graphql-core==3.2.14
+    # via
+    #   -c requirements.txt
+    #   -r requirements.in
 greenlet==3.5.5
     # via playwright
 h11==0.16.0

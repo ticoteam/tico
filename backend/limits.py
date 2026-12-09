@@ -32,10 +32,10 @@ KEEP_DAYS = 31  # longer than the longest window
 
 # High-volume actions leave out the week and month: a check reads at most a day of their hits.
 CEILINGS: dict[str, dict[str, int]] = {
-    "task.auto_run": {"min": 2, "hr": 8, "day": 30, "wk": 100},
+    "task.auto_run": {"min": 4, "hr": 20, "day": 100, "wk": 400},
     "bot.run": {"min": 30},
     "bot.message": {"hr": 200},
-    "task.snooze": {"day": 6, "wk": 15},
+    "task.snooze": {"day": 20, "wk": 60},
     "monitor.call": {"min": 10, "hr": 120, "day": 1500},
     "monitor.action": {"min": 5, "hr": 30, "day": 200},
     "monitor.preview": {"hr": 10, "day": 40},
@@ -60,11 +60,11 @@ CEILINGS: dict[str, dict[str, int]] = {
     # it, and one flooding bot never spends every other's.
     "decide.gate": {"day": 25_000},
     "decide.gate_author": {"hr": 1_500, "day": 10_000},
-    "pr.requeue": {"day": 3},
+    "pr.requeue": {"day": 10},
     # One "Arrived after this task ended" line in a task's history a day (task_wakes.may_start_decision).
     "task.ended_note": {"day": 1},
     # Bot-authored tasks filed for a person (backend/task_creation_rule.py), per recipient person.
-    "task.for_person": {"hr": 3, "day": 10},
+    "task.for_person": {"hr": 15, "day": 50},
     # Daily/hourly Decide call cap for Task Creation Rule checks so they never starve company Block gates.
     "decide.task_create": {"hr": 200, "day": 1_000},
 }

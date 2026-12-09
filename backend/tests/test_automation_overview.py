@@ -4,7 +4,7 @@ Seeing a run follows seeing its automation, so these are a privacy boundary."""
 import json
 
 from backend.store import H
-from backend.tests.helpers.api import get  # noqa: F401
+from backend.tests.helpers.api import get, restrict  # noqa: F401
 from backend.tests.helpers.automation_api import as_bot
 
 
@@ -49,8 +49,11 @@ def test_runs_show_only_what_the_caller_may_see(api):
     ben = get(api, "automations/runs?range=1h", "ben-test")["runs"]
     assert [r["automation_id"] for r in ben] == [ops] and "Private" not in json.dumps(ben)
     assert [r["automation_id"] for r in get(api, "automations/runs?range=1h", "cara-test")["runs"]] == [cara]
-    # A peer bot sees nothing, and asking for a hidden automation by id or owner does not reveal it.
-    assert get(api, "automations/runs?range=1h", as_bot(api, "finance"))["runs"] == []
+    peer = as_bot(api, "finance")
+    with api.app.state.store.transaction() as c:
+        restrict(c, "ops", see={"everyone": True}, read={}, write={})
+    assert [r["automation_id"] for r in get(api, "automations/runs?range=1h", peer)["runs"]] == [cara]
+    assert get(api, f"automations/runs?range=1h&ids={ops}", peer)["runs"] == []
     assert get(api, f"automations/runs?range=1h&ids={cara}", "ben-test")["runs"] == []
     assert get(api, "automations/runs?range=1h&owner=person:cara", "ben-test")["runs"] == []
     stats = get(api, "automations/stats?range=1h", "ben-test")

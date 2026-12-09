@@ -11,7 +11,6 @@ moved ones too) through `_H()` when it runs, so a test that patches `H.event` pa
 """
 
 import re
-from datetime import timedelta
 from typing import Any, cast
 
 from . import hubdb_core
@@ -221,7 +220,7 @@ def _escalate(conn: Any, actor: Any, rule: Any, detail: Any, severity: Any, ts: 
     # ten refusals, three of them lint on one task title.
     # A move the one task engine refused (backend/task_engine.py, every rule starts `task_`) says what to send
     # instead: a newer version, a reason, a requirement still missing. It is a correction too.
-    if rule in ("lint", "queue_full") or str(rule).startswith("task_"):
+    if rule in ("lint", "queue_full", "label", "not-found", "not_found") or str(rule).startswith(("task_", "reach_")):
         return
     slug = actor_id(actor)
     day = ts[:10]
@@ -241,9 +240,8 @@ def _escalate(conn: Any, actor: Any, rule: Any, detail: Any, severity: Any, ts: 
             held.add(scope)
         elif hold["released_at"]:
             released[scope] = hold["released_at"]
-    counted, last, total, calls, again, scopes = (
+    counted, total, calls, again, scopes = (
         cast("list[Any]", []),
-        cast("dict[Any, Any]", {}),
         0,
         cast("set[Any]", set()),
         False,
@@ -252,7 +250,8 @@ def _escalate(conn: Any, actor: Any, rule: Any, detail: Any, severity: Any, ts: 
     for refused in H._rows(
         conn.execute(
             "SELECT rule, detail, created_at FROM refusals WHERE actor=? AND created_at>=? "
-            "AND rule NOT IN ('lint','queue_full') AND substr(rule, 1, 5) != 'task_' "
+            "AND rule NOT IN ('lint','queue_full','label','not-found','not_found') "
+            "AND substr(rule, 1, 5) != 'task_' AND substr(rule, 1, 6) != 'reach_' "
             "ORDER BY created_at, id",
             (actor, since),
         )
@@ -262,15 +261,6 @@ def _escalate(conn: Any, actor: Any, rule: Any, detail: Any, severity: Any, ts: 
         # A scope's own hold contains its refusals, so its loop cannot stop unrelated work.
         if scope in held or scope in released and refused["created_at"] < released[scope]:
             continue
-        if refused["rule"] == "label":
-            # A label refusal says who may make the change instead; retrying it is not reaching further, so
-            # it counts once per task an hour (LABEL_REFUSAL_WINDOW_S). Nine in a minute quarantined a bot.
-            about = facts.get("task")
-            if about in last and H.parse_ts(refused["created_at"]) - last[about] < timedelta(
-                seconds=H.LABEL_REFUSAL_WINDOW_S
-            ):
-                continue
-            last[about] = H.parse_ts(refused["created_at"])
         # Attribution does not change whether the same refused action was retried.
         key = H._dump({k: v for k, v in facts.items() if k != "scope"})
         # Every source matters even when several refusals count as one bulk try.

@@ -214,7 +214,7 @@ def test_read_level_picks_the_read_key_and_with_only_a_full_key_refuses_writes(a
     assert call(api, "GET", "api/v1/me/", token).status_code == 200
     r = call(api, "POST", "api/v1/lead/", token, json={"name": "Acme"})
     assert r.status_code == 403
-    assert r.json()["error"]["detail"].endswith("is Read: only GET calls. Add a read key or set Read and write.")
+    assert r.json()["error"]["detail"].endswith("is Read: this call may write. Add a read key or set Read and write.")
     assert len(vendor.seen) == 1
     with api.app.state.store.read() as c:
         refused = c.execute("SELECT * FROM tool_calls WHERE result='refused'").fetchone()
@@ -228,6 +228,64 @@ def test_read_level_picks_the_read_key_and_with_only_a_full_key_refuses_writes(a
     _, finance = run(api, "finance")
     assert call(api, "POST", "api/v1/lead/", handed(api, finance)["value"], json={}).status_code == 200
     assert vendor.seen[-1].headers["authorization"] == "Basic " + base64.b64encode(f"{FULL}:".encode()).decode()
+
+
+def test_a_read_caller_can_post_vendor_queries_but_cannot_write(api):
+    setup(api)
+    requests = {
+        "posthog": ("https://eu.posthog.com", "api/projects/123/query/", "api/projects/123/insights/"),
+        "notion": ("https://api.notion.com", "v1/databases/12345678/query", "v1/pages"),
+        "jira": ("https://acme.atlassian.net", "rest/api/3/search/jql", "rest/api/3/issue"),
+        "datadog": ("https://api.us5.datadoghq.com", "api/v2/query/timeseries", "api/v2/series"),
+        "elasticsearch": ("https://search.acme.example", "records/_search", "records/_update_by_query"),
+    }
+    for i, (service, (base, _, _)) in enumerate(requests.items()):
+        tool(api, service, service, "bearer", base=base, service=service)
+        give(api, key(api, service, FULL + str(i), env=f"ACME_KEY_{i}"), "bot:ops", "read")
+    vendor = Vendor()
+    api.app.state.tool_proxy_transport = httpx.MockTransport(vendor)
+    _, ops = run(api)
+    for i, (service, (_, read, write)) in enumerate(requests.items()):
+        token = handed(api, ops, f"ACME_KEY_{i}")["value"]
+        assert call(api, "POST", read, token, tid=service, json={}).status_code == 200
+        assert call(api, "POST", write, token, tid=service, json={}).status_code == 403
+    assert len(vendor.seen) == len(requests)
+
+
+def test_graphql_read_checks_every_operation_before_forwarding(api):
+    setup(api)
+    tool(api, "graphql", "Acme GraphQL", "bearer", base="https://api.acme.example", service="graphql")
+    give(api, key(api, "graphql", FULL), "bot:ops", "read")
+    vendor = Vendor()
+    api.app.state.tool_proxy_transport = httpx.MockTransport(vendor)
+    _, ops = run(api)
+    token = handed(api, ops)["value"]
+
+    query = {"query": 'query Get { record(label: "mutation") { ...Fields } } fragment Fields on Record { id }'}
+    assert call(api, "POST", "graphql", token, tid="graphql", json=query).status_code == 200
+    assert (
+        call(api, "POST", "graphql", token, tid="graphql", json=[query, {"query": "{ viewer { id } }"}]).status_code
+        == 200
+    )
+    mutation = {"query": "mutation Update { updateRecord { id } }"}
+    for body in (
+        mutation,
+        [query, mutation],
+        {"operationName": "Get", "query": "query Get { viewer { id } } " + mutation["query"]},
+        {"query": "subscription Events { events { id } }"},
+        {"query": "query Broken {"},
+        {"extensions": {"persistedQuery": {"sha256Hash": "abc"}}},
+    ):
+        assert call(api, "POST", "graphql", token, tid="graphql", json=body).status_code == 403
+    mixed = '{"query":"{ viewer { id } }","query":"mutation Update { updateRecord { id } }"}'
+    response = api.post(
+        "/api/v2/tool-proxy/graphql/graphql",
+        content=mixed,
+        headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+    )
+    assert response.status_code == 403
+    assert call(api, "POST", "graphql?operationName=Get", token, tid="graphql", json=query).status_code == 403
+    assert len(vendor.seen) == 2
 
 
 def test_read_on_a_computer_tool_goes_through_the_proxy_unless_a_read_key_or_no_address(api):

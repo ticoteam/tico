@@ -1,7 +1,7 @@
 """The Automations overview (CONTRACT §2): every run across the automations a caller may see, and their counts over a
 time range, for the page's list, its Runs tab and Agent Ops.
 
-Seeing a run follows seeing its automation (`automations.may_see`), so a peer's mail subject never reaches a run row.
+Seeing a run follows seeing its automation (`automations.may_see`), and mail intake keeps its own inbox gate.
 Run rows are kept 30 days (`automations.prune` drops only their step detail), so the 7-day range reads
 `automation_runs` directly. The system jobs Tico runs on its own timers record their runs in `system_runs`
 (backend/system_routines.py), not here; their read-only built-in automations (`tico.builtin.job.<key>`, the
@@ -184,9 +184,11 @@ def visible(c, who, settings=None):
     chart = AU.Chart(c) if who.role in ("human", "bot") else None
     hidden = hidden_jobs(c, settings)
     out = []
-    for r in c.execute("SELECT * FROM automations WHERE deleted_at IS NULL ORDER BY created_at DESC").fetchall():
+    rows = c.execute("SELECT * FROM automations WHERE deleted_at IS NULL ORDER BY created_at DESC").fetchall()
+    readable = AU.readable_owners(c, who, (r["owner_id"] for r in rows))
+    for r in rows:
         flow = AU.flow_of(r)
-        if shown(flow, hidden) and AU.may_see(c, who, flow, chart, aid=r["id"]):
+        if shown(flow, hidden) and AU.may_see(c, who, flow, chart, aid=r["id"], readable=readable):
             out.append((dict(r), flow))
     return out
 

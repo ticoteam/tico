@@ -53,14 +53,14 @@ def test_a_bots_snoozes_of_a_task_stop_at_its_limit_and_nothing_changes(c):
     assert _snooze(c, row["id"], by=ANA)["snooze"]  # a person is not held to it
 
 
-def test_a_bots_snooze_past_thirty_days_is_refused_never_shortened(c):
+def test_a_bots_snooze_past_ninety_days_is_refused_never_shortened(c):
     row = X.new_task(c, ANA, "Chase the vendor", assignee=BOT)
-    far = H.shift(H.now(), days=E.BOT_SNOOZE_DAYS + 1)
+    far = H.shift(H.now(), days=91)
     with _refused_with_blocked() as refused:
         _snooze(c, row["id"], until=far)
-    assert f"{E.BOT_SNOOZE_DAYS} days at most" in str(refused.value)
-    assert E.task(c, row["id"])["snooze"] is None  # not set to 30 days instead
-    near = H.shift(H.now(), days=E.BOT_SNOOZE_DAYS - 1)
+    assert "90 days at most" in str(refused.value)
+    assert E.task(c, row["id"])["snooze"] is None
+    near = H.shift(H.now(), days=90)
     assert _snooze(c, row["id"], until=near)["snooze"]["until_at"] == near
     E.unsnooze(c, row["id"], ANA)
     assert _snooze(c, row["id"], by=ANA, until=FAR)["snooze"]["until_at"] == FAR  # a person's is not capped

@@ -248,9 +248,9 @@ def test_a_bot_message_over_the_hour_is_refused_and_the_refused_one_is_not_count
     assert sorted(r[0] for r in found) == sorted(sent)  # one hit per message written, by its id
 
 
-def test_queue_again_is_paused_by_a_visible_limit_after_three_a_day_and_a_person_still_passes(c, general):
+def test_queue_again_is_paused_by_a_visible_limit_after_ten_a_day_and_a_person_still_passes(c, general):
     row = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)
-    for _ in range(3):
+    for _ in range(10):
         assert not github.paused_by_limit(c, row, BUILDER)
     assert github.paused_by_limit(c, row, BUILDER)
     hold = holds.get(c, holds.LIMITED, "task", row["id"], action="pr.requeue")
@@ -385,7 +385,7 @@ def test_a_hold_with_jobs_past_one_ticks_share_stays_until_they_all_go_back(c, g
 
 def test_a_requeue_paused_by_its_limit_says_until_when_once(c, general):
     row = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)
-    for _ in range(3):
+    for _ in range(10):
         github.paused_by_limit(c, row, BUILDER)
     assert github.paused_by_limit(c, row, BUILDER) and github.paused_by_limit(c, row, BUILDER)
     limited = github.requeue_limit(c, row["id"])

@@ -54,7 +54,7 @@ def _harness_name(runtime):
 
 
 from .store import H, Problem
-from .views import roster
+from .views import ops_health_reader, roster, team_services
 from . import bot_settings as BS
 from .api_contract import api_v2, error as answer_error
 from .deps import Injected
@@ -1211,7 +1211,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
     # others (a full disk, say) still see them.
     if who.role != "bot":
         _person(who)
-    kind = "owner" if who.role == "owner" else "admin" if auth.bot_admin(who) or agent_ops(who) else who.role
+    kind = "owner" if who.role == "owner" else "admin" if auth.bot_admin(who) or ops_health_reader(who) else who.role
     full = kind in ("owner", "admin")
     online = runner_online.online_rows(c)
     online_ids = {r["id"] for r in online}
@@ -2554,7 +2554,7 @@ def dismiss_bot_access(request: Request, body: M.Empty, deps: Injected):
     **api_v2(
         "Health",
         "getHealth",
-        "Checks, computers and failures (Agent Ops sees all of it; other bots see counts, computers and failed runs)",
+        "Checks, computers, services and failures (Agent Ops and Health Monitor see team diagnostics)",
         "Health",
         parameters={
             "since": "An ISO time (2026-11-17T00:00:00Z; no zone means UTC): update.history keeps only the "
@@ -2575,7 +2575,7 @@ def read(request: Request, deps: Injected, since: str | None = None):
         # The release history is checked first, so a malformed `since` costs no health read.
         ran = release_history(c, since)
         # Health reads only these two parts of the config; building all of it cost a changelog parse per poll.
-        return view(
+        response = view(
             c,
             who,
             settings,
@@ -2583,3 +2583,4 @@ def read(request: Request, deps: Injected, since: str | None = None):
             github,
             {"update": {**hosted_updates.notice(c, settings), "history": ran}, "backup": replication.status()},
         )
+        return {**response, "services": team_services(c, who, auth)}

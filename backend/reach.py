@@ -40,17 +40,14 @@ from .store import Problem
 
 MAX = 100_000
 FIELDS = ("mode", "chats_per_day", "tasks_per_day", "book", "replies_only")
-# With no mode set anywhere in its chain a bot (and so a team and Everyone, which bots inherit from) reaches only its
-# org-chart neighbors. A person reads open: nothing a person does is limited. `book` is who a bot may book on the
-# calendar (may_book), and anyone until a company narrows it. `replies_only` stops unsolicited bot contact to the party.
-DEFAULTS = {"mode": "nearby", "chats_per_day": 999, "tasks_per_day": 999, "book": "anyone", "replies_only": False}
+# The default opens internal bot contact. Unset modes still use nearby for bot-to-person writes.
+DEFAULTS = {"mode": "open", "chats_per_day": 999, "tasks_per_day": 999, "book": "anyone", "replies_only": False}
 
 
-def bot_mode():
-    """A bot's default mode: `nearby`, unless TICO_REACH_DEFAULT names another mode (conftest.py starts tests about
-    something else `open`, since most test companies put their bots on no chart)."""
+def bot_mode(default=DEFAULTS["mode"]):
+    """The shipped mode for this audience, unless TICO_REACH_DEFAULT names another mode."""
     mode = os.environ.get("TICO_REACH_DEFAULT", "")
-    return mode if mode in ("open", "nearby", "closed") else DEFAULTS["mode"]
+    return mode if mode in ("open", "nearby", "closed") else default
 
 
 PERSON_MODE = "open"
@@ -819,6 +816,8 @@ def decide(
     if str(receiver).startswith("human:") and own:
         return Decision(True, "solicited")
     eff = effective(ctx, sender)
+    if str(receiver).startswith("human:") and eff["from"]["mode"] is None:
+        eff["mode"] = bot_mode("nearby")
     line = line_for(ctx, sender, receiver, exclude_task_only=True)
     if line is not None and (line.get("blocked") or line["per_day"] == 0):
         return _refused(ctx, "reach_line", sender, receiver, eff["mode"], line, unseen=unseen)
@@ -831,7 +830,7 @@ def decide(
     if not str(receiver).startswith("human:") and solicited:
         return Decision(True, "solicited")
     if H.is_bot(receiver) and not _is_manager_of(ctx, sender, receiver):
-        if effective(ctx, receiver).get("replies_only"):
+        if effective(ctx, receiver).get("replies_only") and not (kind == "chat" and on_task):
             return _refused(ctx, "reach_replies_only", sender, receiver, eff["mode"], unseen=unseen)
         orig = _shared_origin(ctx, receiver)
         tasks_only = bool((ctx["settings"].get(receiver) or {}).get("tasks_only")) or (
@@ -1443,7 +1442,10 @@ def check(
             return
     elif not hard_blocked:
         if found.why == "reach_replies_only":
-            # Replies-only / migrated tasks-only accepts only contact the receiver itself initiated (never arbitrary third-party shared tasks).
+            # For a chat on shared work, only replies-only is relaxed. Migrated tasks-only still applies.
+            if kind == "chat" and task_id and on_task(c, task_id, sender, receiver):
+                if decide(ctx, sender, receiver, kind, on_task=True, count=count).allowed:
+                    return
             if solicited(c, sender, receiver, conversation_id, in_reply_to):
                 return
             if task_id:

@@ -84,6 +84,7 @@ from .automation_access import (
     _may_end_intake_hold as _may_end_intake_hold,
     readable_intake_ids as readable_intake_ids,
     may_see as may_see,
+    readable_owners as readable_owners,
     may_reference as may_reference,
     _seen_if_builtin as _seen_if_builtin,
     deletable as deletable,
@@ -2511,7 +2512,7 @@ def _owner_filter(c, owner: str) -> str:
 def automations_list(
     request: Request, deps: Injected, owner: str = "", trigger: str = "", limit: int = 50, cursor: int = 0
 ):
-    """The automations the caller may change (the same rule decides what they see), newest first; up to 500 a page,
+    """The automations the caller may see, newest first; up to 500 a page,
     and `next` is the `cursor` for the page after. `trigger` keeps one trigger type (`listening`: the Listening
     list)."""
     store, auth = deps.store, deps.auth
@@ -2540,8 +2541,11 @@ def automations_list(
         # Each row's flow decoded once, for the visibility rule; only the rows the page takes are built (`view`
         # reads each one's last run, hold and more), and one past them, which tells the pager there is more.
         flows = ((r, flow_of(r)) for r in rows)
+        readable = readable_owners(c, who, (r["owner_id"] for r in rows))
         visible = (
-            (r, flow) for r, flow in flows if AO.shown(flow, hidden) and may_see(c, who, flow, chart, aid=r["id"])
+            (r, flow)
+            for r, flow in flows
+            if AO.shown(flow, hidden) and may_see(c, who, flow, chart, aid=r["id"], readable=readable)
         )
         built = (
             {**view(c, dict(r), who, chart=chart, jobs=jobs, flow=flow), "pending": pending.get(r["id"], 0)}

@@ -273,8 +273,12 @@ def assignments_by_runner(c):
     return ordered, active
 
 
+def ops_health_reader(who):
+    return who.role == "bot" and who.actor in (H.bot_actor(H.FLEET_MAINTAINER), H.bot_actor(H.HEALTH_MONITOR))
+
+
 def team_services(c, who, auth):
-    if who.role != "owner" and not auth.bot_admin(who):
+    if not (auth.bot_admin(who) or ops_health_reader(who)):
         return []
     return [
         {
