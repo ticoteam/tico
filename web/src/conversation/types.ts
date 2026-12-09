@@ -75,6 +75,8 @@ export interface ChatMessage {
   reply_to?: ReplyQuote | null;
   /** Local only: a send that has not been answered, or that failed. */
   pending?: 'sending' | 'failed' | 'held';
+  /** Local only: the server's validation error for a failed send. */
+  sendError?: string;
   /** Local only: the files a pending send carries, kept for Retry. */
   files?: File[];
   /** Local only: the request a pending send was sent as, and its Idempotency-Key: Retry sends exactly that again. Gone

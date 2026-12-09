@@ -66,7 +66,7 @@ export const replyAction = defineAction({
   input: z.strictObject({
     chat,
     message: z.string().check(z.minLength(1), z.maxLength(200), z.describe('a message id')),
-    text: z.string().check(z.minLength(1), z.maxLength(20000)),
+    text: z.string().check(z.minLength(1)),
   }),
   run: async (ctx, { chat, message, text }) => {
     // the page it was written on, as every message says it (the send boundary keeps what is open there for Tico)

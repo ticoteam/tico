@@ -588,7 +588,7 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
 /* What a reply to a Human approval counted as, muted under it: "Counted as approval · Undo". */
 .msg-approval{margin-top:var(--s-1);font-size:var(--t-xs);color:var(--muted)}
 .is-mine .msg-approval{text-align:right}
-.msg-fail{display:flex;align-items:center;justify-content:flex-end;margin-top:var(--s-1);font-size:var(--t-xs);color:var(--muted);white-space:pre}
+.msg-fail{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;margin-top:var(--s-1);font-size:var(--t-xs);color:var(--muted);white-space:pre-wrap;overflow-wrap:anywhere}
 /* A line's one action in its words ("Not sent · Retry", "Stopped before replying · Retry", "Held · why · Withdraw"):
    ink, a step bolder, with a finger-sized hit area. */
 .line-act{display:inline;height:auto;padding:0;border:0;background:none;color:var(--ink);font:inherit;font-weight:var(--w-strong);position:relative;cursor:pointer}

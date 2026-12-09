@@ -82,6 +82,32 @@ def test_only_the_owner_of_an_assistant_room_reads_or_posts_in_it(api):
     assert ok["refs"]["assistant"] is True
 
 
+def test_assistant_accepts_a_long_inline_message(api):
+    text = "Meeting transcript\n" + "x" * 50_000
+    assert say(api, text)["message"]["body"] == text
+
+
+def test_assistant_upload_accepts_a_transcript_without_text_but_rejects_an_empty_message(api):
+    path = "/api/v2/uploads/assistant/messages"
+    empty = api.post(path, files={"text": (None, "")}, headers=headers("ana-test"))
+    assert empty.status_code == 422, empty.text
+    assert empty.json()["error"]["code"] == "empty"
+
+    transcript = b"Meeting transcript\n" * 2048
+    sent = api.post(
+        path,
+        data={"text": ""},
+        files={"files": ("pasted-text.txt", transcript, "text/plain")},
+        headers=headers("ana-test"),
+    )
+    assert sent.status_code == 200, sent.text
+    message = sent.json()["message"]
+    assert message["body"] == ""
+    [attachment] = message["refs"]["attachments"]
+    assert attachment["name"] == "pasted-text.txt"
+    assert api.get(attachment["url"], headers=headers("ana-test")).content == transcript
+
+
 def test_the_assistant_acts_as_the_person_and_never_more(api):
     as_member(api, "ben@acme.example")
     with api.app.state.store.transaction() as c:  # the private inbox bot's work: ana's, not ben's

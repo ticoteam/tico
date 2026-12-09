@@ -2644,6 +2644,8 @@ async def assistant_upload(request: Request, deps: Injected):
             _destination(c, settings, who, body.thread)  # a thread not theirs keeps no byte; the write checks again
 
     body, uploads = await _uploads(request.app).form(request, M.AssistantUpload, admit)
+    if not body.text.strip() and not uploads:
+        raise Problem("empty", "A message needs text or a file", 422)
 
     def bot_of():
         with store.read() as c:

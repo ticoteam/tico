@@ -417,8 +417,13 @@ const withRows = (d: Timeline | undefined, fn: (rows: ChatMessage[]) => ChatMess
   return messages === first.messages ? d : { ...d, pages: d.pages.with(0, { ...first, messages }) };
 };
 
-const markRow = (tmp: string, pending: ChatMessage['pending']) => (rows: ChatMessage[]) =>
-  rows.some((m) => m.id === tmp) ? rows.map((m) => (m.id === tmp ? { ...m, pending } : m)) : rows;
+const markRow = (tmp: string, state: Pick<ChatMessage, 'pending' | 'sendError'>) => (rows: ChatMessage[]) =>
+  rows.some((m) => m.id === tmp) ? rows.map((m) => (m.id === tmp ? { ...m, ...state } : m)) : rows;
+
+const failedSend = (error: unknown) => ({
+  pending: 'failed' as const,
+  ...(error instanceof ApiError && error.status === 422 && { sendError: error.message }),
+});
 
 /**
  * Show the message at once, send it, and swap in the server's row. The stream's echo may land first: the pending row
@@ -554,7 +559,7 @@ export async function sendMessage(given: Send): Promise<ChatMessage | null> {
       send: (key) => post(s, key),
       settle: (d: Timeline | undefined, answer: Sent) => {
         const real = answerOf(answer);
-        if (!real) return withRows(d, markRow(tmp, 'held'));
+        if (!real) return withRows(d, markRow(tmp, { pending: 'held' }));
         // written elsewhere (`toDm`): this timeline keeps nothing of it; the chat switches to that thread (below)
         if (movedTo(s, real)) return withRows(d, (rows) => rows.filter((m) => m.id !== tmp && m.id !== real.id));
         if (!d) return d;
@@ -564,7 +569,7 @@ export async function sendMessage(given: Send): Promise<ChatMessage | null> {
       },
       // A failed send is not taken back: it stays, marked, so the words are not lost. The Agent bar's goes, its words
       // back in its box (`onFailed`).
-      revert: (d: Timeline | undefined) => withRows(d, s.toDm ? (rows) => rows.filter((m) => m.id !== tmp) : markRow(tmp, 'failed')),
+      revert: (d: Timeline | undefined, error) => withRows(d, s.toDm ? (rows) => rows.filter((m) => m.id !== tmp) : markRow(tmp, failedSend(error))),
       offline: 'hold',
       idempotencyKey,
     });
@@ -591,7 +596,7 @@ export async function sendMessage(given: Send): Promise<ChatMessage | null> {
     if (sessionEpoch() !== epoch) return null;
     if (!refused) ambiguous.add(tmp);
     else if (!ambiguous.has(tmp)) sendKeys.delete(tmp);
-    keepUnsent(timeline, tmp, { ...(unsent.get(timeline)?.get(tmp) ?? row), pending: 'failed' });
+    keepUnsent(timeline, tmp, { ...(unsent.get(timeline)?.get(tmp) ?? row), ...failedSend(e) });
     return null;
   }
 }
