@@ -626,12 +626,11 @@ tico task attach <id> page:<file id>[@<version>] --req "Spec page" --version N \
   --answered "Phone picture: not done, it needs a person's phone"
 ```
 
-`POST /api/v2/tasks/{id}/pages` takes `requirement`, `page`, `version`, and, all optional, `note` (500 characters),
-`changed` (up to 5 one-line bullets of 120 characters: what changed in this version) and `answered` (up to 12 entries
-`"<point>: done|not done, <why>"`, one per point of the person's last send back; the bot splits their note into points).
-An entry not in that form is refused with the form. A note or line that repeats 12 or more words in a row from the
-person's last send back is refused: "Don't quote their note back; say what you did with each point (--answered)". The
-MCP tool `tico_task_attach` takes the same fields. The decision view shows them on the next OK of the page.
+`POST /api/v2/tasks/{id}/pages` takes `requirement`, `page`, `version`, and three optional fields:
+`note` (up to 2,000 characters), `changed` (up to 15 bullets of 500 characters each, with newlines converted to
+spaces), and `answered` (up to 12 entries of 1,000 characters each). Use `"<point>: done|not done, <why>"` for each
+review point. Separators may also be a hyphen, em dash, or semicolon, and a comma can follow the point. The MCP tool
+`tico_task_attach` takes the same fields. The decision view shows them on the next OK of the page.
 
 `GET /api/v2/tasks/{id}/asks/{requirement id}/rounds` lists every version attached to that page requirement, oldest
 first: when and by whom, the note, `changed` and `answered` given with it, Jev's verdict and reason (no p-value), and

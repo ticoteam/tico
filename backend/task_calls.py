@@ -494,13 +494,10 @@ def task_ask(
     seen_version: int | str | None = None,
     mover: bool | None = None,
     for_action: bool = False,
-    from_plan: bool = False,
 ) -> Row:
     """Ask someone on the task for an OK of what it shows (a question is a comment that @mentions them, and
     task_engine.add_requirement refuses any other kind). The task stays in its stage until they answer, the ask is
-    withdrawn, or someone pushes past it. `from_plan`: the line is the server's, projected from an action plan's own
-    fields (an amount, a payee, an account; finance.store.tico.ok_line), not a bot's words: it keeps the shared checks
-    (a bound, no key) but not the bot-words one. The result carries `requirement_id`."""
+    withdrawn, or someone pushes past it. The result carries `requirement_id`."""
     from . import task_engine as E
 
     H = _h()
@@ -522,9 +519,8 @@ def task_ask(
         reach.check(conn, who, target, "task", task_id=task_id, ask=not for_action)
     bring_in(conn, actor, row, target)
     if is_bot(actor) and is_human(target):
-        # What a bot puts in front of a person carries nothing only the bot can read (paths, ids, hashes) and no key.
-        # Every path that asks a person comes through here; whether it is clear is the org rule check's to judge.
-        plain = H.plain_ask_refusal(line, plan=from_plan)
+        # Whether the ask is clear is the org rule check's to judge.
+        plain = H.plain_ask_refusal(line)
         if plain:
             H.refuse(conn, actor, "lint", plain)
     return E.add_requirement(

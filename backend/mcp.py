@@ -742,7 +742,7 @@ def task_dry_run(c, auth, who, body):
         if not title:
             problems.append("give it a title that says what you are asking for")
         elif H.is_bot(who.actor) and H.is_human(target) and general:
-            # the ask that opens a person's task carries nothing only the bot can read (paths, ids, hashes)
+            # Check the size and contents of the ask that opens a person's task.
             problems += list(filter(None, [H.plain_ask_refusal(H.person_ask_of_body(text, title))]))
         from . import task_privacy
 

@@ -140,8 +140,8 @@ def test_a_bot_that_cannot_run_has_agent_ops_ask_for_it_and_with_no_bot_nobody_a
     )
 
 
-def test_a_question_that_would_fail_the_ask_checks_is_asked_in_plain_words(c):
-    made = PA.ask(c, H.TICO_ACTOR, ANA, "Fix the webhook", "x", "Can you fix backend/hooks/orders.py?", "It failed.")
+def test_a_question_with_an_internal_storage_link_is_rewritten(c):
+    made = PA.ask(c, H.TICO_ACTOR, ANA, "Fix the webhook", "x", "Can you review s3://acme-bucket/orders?", "It failed.")
     [item] = asked(c, ANA, made["id"])
     assert item["line"] == PA.PLAIN_ASK
 

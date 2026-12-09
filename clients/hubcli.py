@@ -125,7 +125,7 @@ def task_problems(actor, owner, title, body, pipeline=None):
     if not title:
         problems.append("give it a title that says what you are asking for")
     elif H.is_bot(actor) and H.is_human(target) and general:
-        # the ask that opens a person's task carries nothing only the bot can read (paths, ids, hashes)
+        # Check the size and contents of the ask that opens a person's task.
         problems += list(filter(None, [H.plain_ask_refusal(H.person_ask_of_body(body, title))]))
     return target, problems
 
@@ -913,19 +913,19 @@ def _parser(off):
         help="a file on this task this is the next version of, whatever its name (the same name already is)",
     )
     s.add_argument("--poster", help="a PNG or JPEG preview")
-    s.add_argument("--note", help="short note on this version (at most 500 characters); not with --doc")
+    s.add_argument("--note", help="note on this version (at most 2000 characters); not with --doc")
     s.add_argument(
         "--changed",
         action="append",
         metavar="LINE",
-        help="with --req: one line on what changed in this version (up to 5, 120 characters each)",
+        help="with --req: one line on what changed in this version (up to 15, 500 characters each)",
     )
     s.add_argument(
         "--answered",
         action="append",
         metavar="ENTRY",
-        help='with --req: "<point>: done|not done, <why>" for each point of the last send back (up to 12). '
-        "Never quote their note back to them",
+        help='with --req: "<point>: done|not done, <why>" for each point of the last send back '
+        "(up to 12, 1000 characters each). Separators may also be -, —, or ;",
     )
     s.add_argument(
         "--add",

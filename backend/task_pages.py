@@ -372,8 +372,6 @@ def attach(
     saying, wrong = R.said(note, changed, answered)
     if wrong:
         _refuse(conn, by, "lint", wrong, task_id)
-    if R.quoted_back(R.last_sent_back(conn, task_id, found["id"]), R.parts_of(saying)):
-        _refuse(conn, by, "lint", R.QUOTED, task_id)
     document = TR.document_of(found)
     if document:
         replaced = [] if add else _replace_submitted(conn, row, found, document, file_id, by)

@@ -629,8 +629,8 @@ REPLACES_ALONE = "replaces is for a file: a document or a page requirement conti
     "names OKs that version. Attaching again replaces it; on a document approval (QA report, Spec) a different page "
     "also replaces the pages attached to it in this stage, unless add is true (then every page is judged together). "
     "With a new version after a send back, say what changed "
-    "(changed: up to 5 one-line bullets) and what you did with each of their points (answered: "
-    "\"<point>: done|not done, <why>\"); never quote their note back to them. "
+    "(changed: up to 15 bullets of 500 characters each) and what you did with each of their points (answered: "
+    "\"<point>: done|not done, <why>\"); up to 12 entries of 1000 characters each. "
     "With document instead, the HTML in text or the .html file at path is that document: a page linked to the task "
     "with that name as its role, the same as tico page publish --task --as. Say what changed in a comment; a document "
     "takes no note. Spec, QA report (the proof), Release report, Invoice, Proposal, Results and Checked in production "
@@ -651,16 +651,16 @@ REPLACES_ALONE = "replaces is for a file: a document or a page requirement conti
         "poster": _s("Optional local PNG or JPEG poster with path"),
         "text": _s("The file's text, for a text or Markdown file"),
         "content_base64": _s("The file's bytes, base64-encoded, for anything that is not text"),
-        "note": {"type": "string", "maxLength": 500},
+        "note": {"type": "string", "maxLength": 2000},
         "changed": {
             "type": "array",
-            "items": {"type": "string", "maxLength": 120},
-            "maxItems": 5,
-            "description": "With a page: what changed in this version, up to 5 one-line bullets",
+            "items": {"type": "string", "maxLength": 500},
+            "maxItems": 15,
+            "description": "With a page: what changed in this version, up to 15 bullets",
         },
         "answered": {
             "type": "array",
-            "items": {"type": "string", "maxLength": 300},
+            "items": {"type": "string", "maxLength": 1000},
             "maxItems": 12,
             "description": 'With a page: each point of the last send back, as "<point>: done|not done, <why>"',
         },

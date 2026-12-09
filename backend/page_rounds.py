@@ -6,8 +6,6 @@ comes back", #263).
   what it did with each point of the person's last send back (`answered`, up to ANSWERED_MAX entries, each
   "<point>: done|not done, <why>"), beside its short `note`. They are kept on the `page_attached` event's data. Tico
   never splits a person's note into points: the bot does.
-- A note or line that repeats QUOTE_WORDS or more words in a row from the person's last send back is refused
-  (`quoted_back`): say what was done with each point instead. No model call.
 - `rounds` is the page's history on one task and requirement, oldest first: each version attached, when and by whom,
   what the bot said with it, Jev's verdict on it, and each person's answer to it (OK'd or sent back, with the note).
   The decision view draws its right side and its review history from it.
@@ -24,17 +22,17 @@ if TYPE_CHECKING:
 
 Row = dict[str, Any]
 
-CHANGED_MAX = 5
-CHANGED_CHARS = 120
+CHANGED_MAX = 15
+CHANGED_CHARS = 500
 ANSWERED_MAX = 12
-ANSWERED_CHARS = 300
-NOTE_CHARS = 500
-QUOTE_WORDS = 12
-ANSWERED_FORM = '--answered takes "<point>: done|not done, <why>"'
-QUOTED = "Don't quote their note back; say what you did with each point (--answered)"
-# The point is everything before the last ": done," or ": not done,"; the why is what follows.
-_ANSWERED = re.compile(r"^(?P<point>.+):\s*(?P<state>not done|done)\s*,\s*(?P<why>\S.*)$", re.IGNORECASE | re.DOTALL)
-_WORD = re.compile(r"[\w']+")
+ANSWERED_CHARS = 1000
+NOTE_CHARS = 2000
+ANSWERED_FORM = '--answered takes "<point>: done|not done, <why>" (separators may also be -, —, or ;)'
+# The existing form, read first and exactly as before: the point is everything before the last ": done," or
+# ": not done,"; the why is what follows. An answer written this way keeps its point, status and why.
+_ANSWERED = re.compile(r"^(?P<point>.+):\s*(?P<state>not done|done)\s*,\s*(?P<why>\S.*)$", re.I)
+# Any other separator: the first status wins, so a "done" inside the why never flips it.
+_ANSWERED_FLEXIBLE = re.compile(r"^(?P<point>.+?)\s*[:,;—-]\s*(?P<state>not done|done)\s*[,;—-]\s*(?P<why>\S.*)$", re.I)
 # Jev's stored reason (pipeline_judges.reason_for) carries its probability: "(p 0.81)" or "(p 0.73, between 0.2 and
 # 0.75)". The chip shows the reason without it.
 _P_VALUE = re.compile(r"\s*\(p [0-9.]+(?:, between [0-9.]+ and [0-9.]+)?\)")
@@ -42,7 +40,8 @@ _P_VALUE = re.compile(r"\s*\(p [0-9.]+(?:, between [0-9.]+ and [0-9.]+)?\)")
 
 def parse_answered(entry: str) -> Row | None:
     """One `--answered` entry as {point, done, why}, or None when it is not "<point>: done|not done, <why>"."""
-    found = _ANSWERED.match(" ".join(str(entry or "").split()))
+    text = " ".join(str(entry or "").split())
+    found = _ANSWERED.match(text) or _ANSWERED_FLEXIBLE.match(text)
     if not found or not found.group("point").strip():
         return None
     return {
@@ -62,7 +61,7 @@ def said(note: str | None, changed: list[str] | None, answered: list[str] | None
     lines = [line for line in lines if line]
     if len(lines) > CHANGED_MAX:
         return {}, f"--changed takes at most {CHANGED_MAX} lines; keep the {CHANGED_MAX} that matter most"
-    if any("\n" in str(line) for line in changed or []) or any(len(line) > CHANGED_CHARS for line in lines):
+    if any(len(line) > CHANGED_CHARS for line in lines):
         return {}, f"Each --changed line is one line of at most {CHANGED_CHARS} characters"
     entries = [str(entry) for entry in answered or [] if str(entry).strip()]
     if len(entries) > ANSWERED_MAX:
@@ -74,40 +73,6 @@ def said(note: str | None, changed: list[str] | None, answered: list[str] | None
             return {}, f"{ANSWERED_FORM}, at most {ANSWERED_CHARS} characters each. Not: {entry[:80]}"
         points.append(point)
     return {"note": text, "changed": lines, "answered": points}, None
-
-
-def _words(text: str) -> list[str]:
-    return [w.casefold() for w in _WORD.findall(text or "")]
-
-
-def _shingles(words: list[str]) -> set[tuple[str, ...]]:
-    return {tuple(words[i : i + QUOTE_WORDS]) for i in range(len(words) - QUOTE_WORDS + 1)}
-
-
-def quoted_back(sent_back: str | None, parts: list[str]) -> bool:
-    """Whether any part (a note, a changed line, an answered entry) repeats QUOTE_WORDS or more words in a row from
-    the person's send-back note. Case and punctuation are ignored."""
-    theirs = _shingles(_words(sent_back or ""))
-    return bool(theirs) and any(_shingles(_words(part)) & theirs for part in parts)
-
-
-def parts_of(saying: Row) -> list[str]:
-    """Each piece of text a bot says with a version, for `quoted_back`."""
-    answered: list[Row] = saying.get("answered") or []
-    changed: list[str] = saying.get("changed") or []
-    return [
-        str(saying.get("note") or ""),
-        *changed,
-        *[f"{p['point']}: {p['why']}" for p in answered],
-    ]
-
-
-def last_sent_back(conn: "sqlite3.Connection", task_id: str, requirement_id: str) -> str | None:
-    """The newest send-back note on this page requirement of the task, any visit, not undone."""
-    from . import task_requirements
-
-    found = task_requirements.last_sent_back(conn, requirement_id, task_id=task_id)
-    return str(found["notes"]) if found and found["notes"] else None
 
 
 def _rows(conn: "sqlite3.Connection", sql: str, args: tuple[Any, ...]) -> list[Row]:

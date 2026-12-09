@@ -322,7 +322,6 @@ def _report_summary(note: str) -> str:
     lines = re.split(r"\n\s*\n|\n(?=\s*(?:[-*+] |\d+[.)] ))", prose)
     summary: list[str] = []
     remaining = _REPORT_CHARS
-    lint: Any = hubdb_text.lint_plain
     hash_pattern: Any = hubdb_text.LINT_HEX_ID
     terms = {term.lower(): plain for term, plain in _REPORT_TERMS.items()}
     for line in lines:
@@ -336,7 +335,7 @@ def _report_summary(note: str) -> str:
             sentence = _REPORT_TERM.sub(lambda m: terms[m[0].lower()], sentence)
             sentence = hash_pattern.sub("", _REPORT_COMMIT.sub("", sentence))
             sentence = re.sub(r"\s+([.,!?])", r"\1", sentence).strip()
-            if not any(char.isalnum() for char in sentence) or lint(sentence):
+            if not any(char.isalnum() for char in sentence) or hubdb_text.has_report_detail(sentence):
                 continue
             sentence = shorten(plain_line(sentence), width=remaining, placeholder="…")
             if sentence == "…":

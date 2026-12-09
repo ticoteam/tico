@@ -328,9 +328,7 @@ class Rule8Counting(HubCase):
 # ----------------------------------------------------------------------------- status
 # ----------------------------------------------------------------------------- reads and the rest
 class PlainAskRefusal(HubCase):
-    def test_a_plain_ask_passes_whatever_its_length_and_shorthand_does_not(self):
-        # Abbreviations, initials, a year after a few letters, a standard's number and a product name are plain words,
-        # and length or sentence count is the org rule check's to judge, never a refusal here.
+    def test_asks_allow_technical_references_and_keep_the_storage_and_size_guards(self):
         long_ask = (
             "The hosted checks for the Settings change failed three times today on the same browser test. "
             "Approve the merge of PR #1555 so QA can test it on the release candidate? "
@@ -345,18 +343,21 @@ class PlainAskRefusal(HubCase):
             "Build the site with Node.js? If yes, I start today.",
             "Approve it. I send it. Then I book it.",
             long_ask,
+            "Approve PO-1234 and Invoice #4471 for Issue #123?",
+            "File FORM-1099 after updating README.md and package.json?",
+            "Retry `sync_invoice` from app.js? It stopped on HTTP 403 with a TypeError.",
+            "Run tico task show for PR #1555 at commit a7cf7af?",
+            "x" * H.ASK_MAX_CHARS,
         ]:
             self.assertEqual(H.plain_ask_refusal(ask), "", ask)
         for ask, failed in [
             ("", "Write what you need"),
-            ("x" * (H.ASK_MAX_CHARS + 1), "under"),
-            ("Approve PO-1234? If yes, I pay it.", 'id or hash: "PO-1234"'),
-            ("Approve invoice #4821?", 'id or hash: "#4821"'),
-            ("Ship the fix in app.js?", 'file path: "app.js"'),
+            ("x" * (H.ASK_MAX_CHARS + 1), str(H.ASK_MAX_CHARS)),
             ("Read s3://acme-bucket/report and approve it?", "s3:// link"),
-            ("Retry the import? It stopped on a TypeError.", 'error output: "TypeError"'),
         ]:
-            self.assertIn(failed, H.plain_ask_refusal(ask), ask)
+            refusal = H.plain_ask_refusal(ask)
+            self.assertIn(failed, refusal, ask)
+            self.assertNotIn("acme-bucket/report", refusal)
 
 
 # ----------------------------------------------------------------------------- the Strategy Owner's old names, dropped

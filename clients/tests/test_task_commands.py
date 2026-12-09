@@ -762,14 +762,13 @@ def test_approve_sends_a_document_approvals_whole_key_and_its_visit():
     assert api.writes()[0][2] == {"value": "ok", "version": 3, "page_version": "f1@2", "visit_id": "v1"}
 
 
-def test_the_dry_run_refuses_only_an_ask_a_person_cannot_read_and_a_missing_title():
-    """`tico task create --dry-run` runs the server's own ask check: a path in a person's ask is refused, a long or
-    oddly worded one is not (the org rule check judges that), and a task needs a title."""
-    long_ask = "Approve the launch plan? " + " ".join(["word"] * 150)
+def test_the_dry_run_allows_file_references_but_requires_a_title_and_rejects_storage_links():
+    long_ask = "Approve reports/launch.md? " + " ".join(["word"] * 150)
     assert hubcli.task_problems("bot:ops", "human:ana", "launch plan", long_ask) == ("human:ana", [])
-    _, problems = hubcli.task_problems("bot:ops", "human:ana", "Sign it", "Sign /Users/ops/nda.pdf today?")
-    assert len(problems) == 1 and "file path" in problems[0]
+    leak = "Sign the draft at s3://acme-bucket/nda.pdf today?"
+    _, problems = hubcli.task_problems("bot:ops", "human:ana", "Sign it", leak)
+    assert len(problems) == 1 and "s3:// link" in problems[0] and "acme-bucket" not in problems[0]
     assert hubcli.task_problems("bot:ops", "human:ana", "", "x")[1] == [
         "give it a title that says what you are asking for"
     ]
-    assert hubcli.task_problems("bot:ops", "human:ana", "Sign it", "Sign /Users/ops/nda.pdf?", "sales")[1] == []
+    assert hubcli.task_problems("bot:ops", "human:ana", "Sign it", leak, "sales")[1] == []

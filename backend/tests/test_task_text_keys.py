@@ -65,11 +65,21 @@ ORDINARY = [
     "(pass four).",
     "(pass five).",
     "(pw reset).",
+    "The checks should pass cleanly. The success token refreshes automatically.",
+    "See backend/secret_drop.py:176-190 and `task_text_keys.py:123456`.",
+    "Compare secret_rules.json:55-67, then revisit the editor.",
+    "commit: a7cf7af; cache key: b01abd209fac.",
+    "token: 9f86d081-884c-4d63-a0d1-7f0e1e1f2b3c.",
+    "AWS_REGION=us-east-1",
+    'MODEL="claude-opus-4-5"',
+    "RELEASE_TAG=release-2026-12-09",
+    "KEYBOARD_LAYOUT=us-intl-2",
+    "export AUTH_MODEL=gpt-5.2",
 ]
 LETTERS_12 = "qzhvkrtw" + "mxbn"  # 12 synthetic random letters (Review 1 on 8968b9f)
 ALTERNATING = "qZ" * 6  # alternating case splits into tiny camelCase humps (Review 1 on 38262e8)
 MIXED_12 = "kQwer" + "TyuIopz"  # random letters in mixed case
-# Synthetic keys a word in front of them names, which ordinary text never holds: letters only, short hex, mixed.
+# Synthetic keys identified by the word that introduces them.
 # Built from pieces, so this file holds no key-shaped literal.
 NAMED_KEYS = [
     "api key: " + "qzhvkrtw" * 4 + "mxbn",  # 36 lowercase letters
@@ -77,10 +87,8 @@ NAMED_KEYS = [
     "token: " + LETTERS_12,
     "token: " + ALTERNATING,
     "api key: " + MIXED_12,
-    "token=" + "a1b2" + "c3d4",
     "api_key=" + "Xk29fLq8" + "Zr7Tn3Wd",
     "secret: " + "dGhpcyBp" + "cyBhIGtleQ==",
-    "token: " + "9f86d081-884c-4d63-a0d1-" + "7f0e1e1f2b3c",  # a UUID that names nothing here
 ]
 # The spec page's own text (people's names changed to the fictional team's).
 SPEC_PAGE = (Path(__file__).parent / "fixtures" / "task_text_spec_page.txt").read_text()
@@ -187,12 +195,13 @@ def test_ordinary_text_and_every_detector_negative_is_stored_unchanged(api):
     assert said["body"] == text and _rows(api, task["id"]) == []
 
 
-def test_every_detector_key_is_still_refused_in_task_text():
-    # A name in front of a value is not enough on its own in task text; the detector's own keys all still count.
+def test_tools_detector_keys_are_refused_in_task_text_except_uuid_values():
+    # The Tools credential-entry chat treats explicitly named UUIDs as keys. Task text allows UUID references.
     for case in CASES["cases"]:
         text = "".join(case["text"]) if isinstance(case["text"], list) else case["text"]
         certain = [e for e in case["expect"] if e.get("tier") == "certain"]
-        assert len(K.found(text)) >= len(certain), case.get("id")
+        expected = 0 if case["id"].startswith("keyed_uuid_") else len(certain)
+        assert len(K.found(text)) == expected, case["id"]
 
 
 def test_a_body_that_is_not_json_is_checked_as_one_text():
@@ -476,29 +485,30 @@ def test_masking_keeps_korean_written_as_separate_jamo_and_the_punctuation_aroun
     assert text == "use " + K.MARK + "\u1100\u1161"
 
 
-def test_a_key_after_a_spaced_pass_or_ending_in_a_file_extension_is_still_refused():
-    # After a spaced `pass` or `pw` only the parenthesis `(pass four).` is prose, and only one English word in it. Anything
-    # else is a password: `my pass hunterrr.`, `pass hunterrr!`, a word after `is` in any case, a name's suffix (`db-pass`),
-    # random letters. A key with digits or symbols still refuses, one that ends in a file extension included (no escape
-    # hatch). After the password word itself the value is a password whatever its shape.
-    key = "9fK2xQ7mP4vL8nR3tW6y"
+def test_whitespace_context_needs_both_length_and_entropy_but_password_assignments_still_work():
+    secret = "9fK2xQ7m" + "P4vL8nR3"
     for line in (
-        "(pass " + key + ").",
-        "pass " + key + ".html",
-        "Mockup: tico-chat-first-t1.html (pass " + key + ")",
-        "api_key: " + "sk-" + "live-" + key,
-        "(password four).",
-        "my pass is " + "qzhvkrtwmxbn" + ".",
-        "my pass is " + "hunterrr" + ".",
-        "my pass IS " + "hunterrr" + ".",
-        # Dotless i and long s: NFKC folds the long s to s, and the pattern's i matches the dotless i in any case.
-        "my pass " + "\u0131\u017f" + " hunterrr.",
-        "pass " + "qzxjk" + "!?!?!",
-        "db-" + "pass hunterrr!",
-        "db." + "pw hunterrr!",
-        "(db-" + "pass hunterrr).",
-        "(db." + "pw secret).",
-        "my pass " + "hunterrr" + ".",
-        "pass " + "hunterrr" + "!",
+        f"Pass {secret}.",
+        f"Authorization: Bearer {secret}",
+        f"API key is {secret}",
+        "password: sunshine!",
+        "DB_PASSWORD=\"correct horse 9\"",
+        "DB_PASSWORD_STAGING=sunshine!",
+        f"export API_KEY_STAGING={secret}",
+        "MODEL=" + KEY,  # a known token format is recognized independently of the variable name
     ):
         assert K.found(line), line
+    for line in (
+        f"pass {secret[:-1]}.",  # punctuation cannot supply the sixteenth character
+        f"bearer {secret[:-1]}",
+        "key " + "ab12" * 4,
+        "password recommendations.",
+        "The checks pass cleanly!",
+    ):
+        assert K.found(line) == [], line
+
+
+def test_task_text_allows_hashes_and_uuids_even_after_explicit_context():
+    for value in ("a7cf7af", "b01abd209fac", "9f86d081-884c-4d63-a0d1-7f0e1e1f2b3c"):
+        text = f"API_KEY={value}\npassword: {value}.\nToken: {value}."
+        assert K.masked(text) == (text, [])

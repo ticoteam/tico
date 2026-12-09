@@ -1,8 +1,8 @@
 """Wording rules for text the hub shows people.
 
-The mechanical checks on what a bot puts in front of a person (no paths, ids, hashes or s3:// links), the shape of
-approvals and support text, and repairs to generated prose. Whether an ask is clear and short is the team's rule "Asks
-to a person" (org_rules.ASKS_TO_A_PERSON), judged once by the rule check, never here."""
+Ask size and leak checks, the shape of approvals and support text, and repairs to generated prose. The team's
+"Asks to a person" rule (org_rules.ASKS_TO_A_PERSON) guides ask readability.
+"""
 
 import hashlib
 import re
@@ -100,41 +100,23 @@ LINT_ERROR = re.compile(
 )
 
 
-def lint_plain(text):
-    """What in `text` belongs under Details, not in front of a person, empty when nothing does: an s3:// link, an id
-    or hash (a pull request named "PR #1555" is neither), a file path, a tool or field name, or error output. It holds
-    for every line a card shows above Details (plain_ask_refusal)."""
-    text = str(text or "").strip()
-    problems = []
-    m = LINT_S3.search(text)
-    if m:
-        problems.append(f'has an s3:// link: "{m.group(0)}"')
-    plain = LINT_PR_REF.sub("PR", LINT_S3.sub(" ", re.sub(r"https?://\S+", " ", text)))
-    m = (
+def has_report_detail(text: str) -> bool:
+    """Whether an automatically generated outcome summary should omit this sentence."""
+    if LINT_S3.search(text):
+        return True
+    plain = LINT_PR_REF.sub("PR", re.sub(r"https?://\S+", " ", text))
+    return bool(
         LINT_HEX_ID.search(plain)
-        or next(
-            (
-                i
-                for i in LINT_IDENT.finditer(plain)
-                if not (i.start() and plain[i.start() - 1] in LINT_CURRENCY)
-                and not LINT_NAMED_NUMBER.fullmatch(i.group(0))
-            ),
-            None,
+        or any(
+            not (m.start() and plain[m.start() - 1] in LINT_CURRENCY) and not LINT_NAMED_NUMBER.fullmatch(m.group(0))
+            for m in LINT_IDENT.finditer(plain)
         )
         or LINT_BARE_REF.search(plain)
+        or LINT_PATH.search(plain)
+        or LINT_TOOL.search(plain)
+        or LINT_CODES.search(plain)
+        or LINT_ERROR.search(plain)
     )
-    if m:
-        problems.append(f'has an id or hash: "{m.group(0)}"')
-    m = LINT_PATH.search(plain)
-    if m:
-        problems.append(f'has a file path: "{m.group(0)}"')
-    m = LINT_TOOL.search(plain) or LINT_CODES.search(plain)
-    if m:
-        problems.append(f'has a tool or field name: "{m.group(0)}"')
-    m = LINT_ERROR.search(plain)
-    if m:
-        problems.append(f'has error output: "{m.group(0)}"')
-    return problems
 
 
 def person_ask_of_body(body, title=""):
@@ -150,25 +132,20 @@ def person_ask_of_body(body, title=""):
 ASK_MAX_CHARS = 4000
 
 
-def plain_ask_refusal(text: object, *, plan: bool = False) -> str:
-    """What must change before a bot's ask goes in front of a person, "" when nothing must: it says something, fits
-    ASK_MAX_CHARS, holds no key (task_text_keys.found: the refusal never repeats it), and carries nothing lint_plain
-    finds. One sentence the bot can act on in one rewrite. `plan`: the line is the server's, projected from an action
-    plan's own fields (finance.store.tico.ok_line), whose amounts, accounts and dates are not a bot's ids: it keeps
-    every check but lint_plain."""
+def plain_ask_refusal(text: object) -> str:
+    """Validate an ask's presence and size and refuse internal storage links and credentials."""
     from . import task_text_keys
 
     text = str(text or "").strip()
     if not text:
         return "Write what you need from them."
     if len(text) > ASK_MAX_CHARS:
-        return f"Keep the ask under {ASK_MAX_CHARS} characters, with detail in a page you show."
+        return f"Keep the ask to {ASK_MAX_CHARS} characters or fewer, with detail in a page you show."
+    if LINT_S3.search(text):
+        return "Remove the internal s3:// link and show the file or page instead."
     if task_text_keys.found(text):
         return task_text_keys.REFUSED
-    if plan:
-        return ""
-    problems = [f"the ask {p}" for p in lint_plain(text)]
-    return f"Say it in plain words, with detail in a page you show: {'; '.join(problems)}." if problems else ""
+    return ""
 
 
 def lint_approval(kind, payload):

@@ -218,7 +218,6 @@ def ok_ask(c: sqlite3.Connection, requester: str, person: str, title: str, subje
         content=content,
         title=title[:200],
         opening=OK_LINE,  # the task's chat reaches more than the OK's parties: what it does is the ask's line alone
-        from_plan=True,  # the line is projected from the plan's own fields (ok_line), never a bot's words
     )
     return str(asked["requirement_id"])
 

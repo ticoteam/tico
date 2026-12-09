@@ -6,9 +6,8 @@ before anything is stored, from any client, person or bot:
 
 - Typed in Tico (web, CLI, MCP, API): the request guard (backend/app.py) calls `refusal` on the buffered body of every
   task write route (`TASK_WRITES`) and of a message write into a task's conversation, with files (multipart: its text
-  fields) or without, before any route runs. A name in front of a value does not count when every piece
-  of the value reads as ordinary (`ordinary`) or it is an id of this team's (`known_id`), so `max_tokens: 4096` and
-  `token: <a task's id>` are ordinary text. A key
+  fields) or without, before any route runs. A name in front of a value does not count when it reads as ordinary
+  (`ordinary`), so `max_tokens: 4096`, short commit hashes, and UUIDs are ordinary task text. A key
   is refused with 422 `looks_like_key` and one line a bot can act on; the value is never repeated and the task is left
   unchanged at the same version, a hand-off (done with a note, an answer) included. The server keeps no request body
   in its logs (uvicorn's access log is off), and this runs before any route reads one.
@@ -39,7 +38,6 @@ from .secret_drop import PAIRS
 
 if TYPE_CHECKING:
     import sqlite3
-    from collections.abc import Callable
 
 ACTION = "secret_drop.task_text"
 CODE = "looks_like_key"
@@ -69,14 +67,10 @@ MESSAGE_SENDS = re.compile(r"/api/v2/messages")
 TASK_ID = re.compile(r"/api/v2/tasks/([^/]+)")
 
 
-# Rules that find a value by the word in front of it (`max_tokens: 4096`, `auth: OAuth2`, `hotkey: Ctrl-K`), not by its
-# own shape. Task text is full of such pairs, so there a value whose every piece reads as ordinary (a word, a number,
-# a name with a version, short hex) is not a key. A password word, and `env` (an UPPER_CASE= line), keep the detector's
-# own test: a password can be any string.
-NAMED = ("key_value", "context_space", "bearer")
+# Rules that infer the value from a surrounding word or assignment.
+NAMED = ("key_value", "context_space", "bearer", "env")
 PIECES = re.compile(r"[-_./:@+,]+")
-# A word (letters, see `wordlike`), a number, a word with a short number (OAuth2, v2, build2026), or 3 characters.
-# Short hex is a piece of a name (sha1-30c1714c9), never the whole value: `token=a1b2c3d4` is a key.
+# A word, a number, a word with a short number (OAuth2, v2, build2026), or up to three characters.
 PLAIN = re.compile(r"[A-Za-z]+|[0-9]+|[A-Za-z]+[0-9]{1,4}|.{1,3}")
 HUMPS = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
 
@@ -109,25 +103,20 @@ def wordlike(letters: str) -> bool:
     return total < 5 or good >= 0.8 * total
 
 
-SHORT_HEX = re.compile(r"[0-9a-fA-F]{1,12}")
+SHORT_HEX = re.compile(r"[0-9a-fA-F]{7,12}")
+HEX_PIECE = re.compile(r"[0-9a-fA-F]{1,12}")
 # More digits than a date, a version or a count holds (`max_tokens: 4096`, `key: 20261118`, `sha1-30c1714c9`): a long
 # number, or hex or digit groups, is generated (Review on c4b9a23).
 DIGITS_MAX = 8
 # A date or a time is ordinary however many digits it has (`token_expires_at: 2026-11-18T10:00:00Z`).
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?")
-# Tico's own ids, which notes name all the time. A file id has its own shape; a UUID can be a key too (a Heroku key
-# is one), so it is ordinary only when it names a task, a chat, a message, a bot, a person or a run here (`known`).
 FILE_ID = re.compile(r"file-[0-9a-f]{24}")
 UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
 
 def ordinary(value: str) -> bool:
     """Whether a value found by the word in front of it reads as everyday text, not a key (see PLAIN)."""
-    if FILE_ID.fullmatch(value):
-        return True
-    if UUID.fullmatch(value):
-        return False
-    if DATE.fullmatch(value):
+    if any(shape.fullmatch(value) for shape in (SHORT_HEX, UUID, FILE_ID, DATE)):
         return True
     pieces = [p for p in PIECES.split(value) if p]
     if not pieces or not all(_plain(p, len(pieces) > 1) for p in pieces):
@@ -143,11 +132,11 @@ def ordinary(value: str) -> bool:
 def _coded(piece: str) -> bool:
     """A piece with both letters and digits that is short (3 characters or fewer) or all hex."""
     mixed = any(ch.isdigit() for ch in piece) and any(ch.isalpha() for ch in piece)
-    return mixed and (len(piece) <= 3 or bool(SHORT_HEX.fullmatch(piece)))
+    return mixed and (len(piece) <= 3 or bool(HEX_PIECE.fullmatch(piece)))
 
 
 def _plain(piece: str, in_name: bool) -> bool:
-    if in_name and SHORT_HEX.fullmatch(piece):
+    if in_name and HEX_PIECE.fullmatch(piece):
         return True
     if not PLAIN.fullmatch(piece):
         return False
@@ -155,31 +144,22 @@ def _plain(piece: str, in_name: bool) -> bool:
     return wordlike(letters) if letters.isalpha() else True
 
 
-def known_id(c: "sqlite3.Connection", value: str) -> bool:
-    """Whether a UUID is the id of something in this team, so a note naming it is not handing out a key."""
-    row = c.execute(
-        "SELECT 1 FROM tasks WHERE id=? OR conversation_id=? UNION ALL SELECT 1 FROM conversations WHERE id=? "
-        "UNION ALL SELECT 1 FROM messages WHERE id=? UNION ALL SELECT 1 FROM bots WHERE id=? "
-        "UNION ALL SELECT 1 FROM humans WHERE id=? UNION ALL SELECT 1 FROM attempts WHERE id=? LIMIT 1",
-        (value,) * 7,
-    ).fetchone()
-    return row is not None
-
-
-def _kept(item: dict[str, Any], known: "Callable[[str], bool] | None") -> bool:
+def _kept(item: dict[str, Any]) -> bool:
     if item["tier"] != "certain":
         return False
-    if item["rule"] not in NAMED or item.get("type") == "password":
+    if item["rule"] not in NAMED:
         return True
-    value = str(item.get("value") or "")
-    if known and UUID.fullmatch(value) and known(value):
+    value = str(item["value"]).rstrip(secret_drop.SENTENCE_END)
+    if SHORT_HEX.fullmatch(value) or UUID.fullmatch(value):
         return False
+    # Explicit password assignments can hold ordinary words.
+    if item["rule"] in ("key_value", "env") and item["type"] == "password":
+        return True
     return not ordinary(value)
 
 
-def found(text: str, known: "Callable[[str], bool] | None" = None) -> list[dict[str, Any]]:
-    """The certain-tier keys in `text`: rule, start and end (offsets in the normalized text). Never the value.
-    `known` says whether a UUID names something here (`known_id`)."""
+def found(text: str) -> list[dict[str, Any]]:
+    """The certain-tier keys in `text`: rule, start and end (offsets in the normalized text). Never the value."""
     text = text or ""
     # A mark Tico left already is not a key (`key removed]` reads as a named value): text masked once, by the Slack
     # queue, is carried in and posted unchanged.
@@ -187,7 +167,7 @@ def found(text: str, known: "Callable[[str], bool] | None" = None) -> list[dict[
     return [
         {"rule": i["rule"], "start": i["start"], "end": i["end"]}
         for i in secret_drop.scan(text)
-        if _kept(i, known) and not any(s < i["end"] and i["start"] < e for s, e in marks)
+        if _kept(i) and not any(s < i["end"] and i["start"] < e for s, e in marks)
     ]
 
 
@@ -255,7 +235,6 @@ def _body(raw: bytes, content_type: str) -> Any:
 def keys_in(
     raw: bytes,
     content_type: str = "",
-    known: "Callable[[str], bool] | None" = None,
     fields: "tuple[str, ...] | None" = None,
 ) -> list[tuple[str, str]]:
     """(field, rule) for each certain-tier key in a JSON body or a multipart form's text fields. A body that is
@@ -267,7 +246,7 @@ def keys_in(
         )
     hits: list[tuple[str, str]] = []
     for field, text in _strings(body):
-        hits.extend((field, f["rule"]) for f in found(text, known))
+        hits.extend((field, f["rule"]) for f in found(text))
     return hits
 
 
@@ -356,10 +335,6 @@ def refusal(
         task = target(c, kind, path, _body(raw, content_type) if kind == "send" else None)
         if task is None:
             return  # a message outside a task's conversation: the Tools chat's own backstop covers its case
-        # A task's own id after `token:` is ordinary.
-        hits = keys_in(raw, content_type, lambda value: known_id(c, value), fields)
-        if not hits:
-            return
         if audit_refusal:
             audit(c, author, task, [rule for _, rule in hits], "refused")
     raise Problem(CODE, REFUSED, 422, extra={"fields": sorted({field for field, _ in hits if field})})
@@ -372,12 +347,10 @@ def refuse_text(store: Any, author: str, task: "str | list[str]", texts: dict[st
     change selected), before anything is stored."""
     from .store import Problem
 
-    if not any(found(t) for t in texts.values()):
+    hits = [(field, hit["rule"]) for field, text in texts.items() for hit in found(text)]
+    if not hits:
         return
     with store.transaction() as c:
-        hits = [(f, h["rule"]) for f, t in texts.items() for h in found(t, lambda value: known_id(c, value))]
-        if not hits:
-            return
         for each in ([task] if isinstance(task, str) else task) or [""]:
             audit(c, author, each, [rule for _, rule in hits], "refused")
     raise Problem(CODE, REFUSED, 422, extra={"fields": sorted({field for field, _ in hits})})
@@ -407,12 +380,12 @@ def _spans(text: str) -> tuple[str, list[tuple[int, int]]] | None:
     return (joined, origin) if joined == secret_drop.normalize(text) else None
 
 
-def masked(text: str, known: "Callable[[str], bool] | None" = None) -> tuple[str, list[str]]:
+def masked(text: str) -> tuple[str, list[str]]:
     """`text` with each certain-tier key replaced by MARK, and the rules that matched. Only the key's own characters
     change: the detector's offsets are in the normalized text, so each is mapped back to the characters it came from
     (`_spans`) and the rest stays as written (an ellipsis, a superscript, a zero-width joiner). Text whose
     normalization cannot be mapped back is kept normalized, as before."""
-    hits = found(text, known)
+    hits = found(text)
     if not hits:
         return text, []
     mapped = _spans(text)
@@ -440,7 +413,7 @@ def mask_on_task(c: "sqlite3.Connection", task: str | None, author: str, text: s
     text no one types into Tico's request guard: a bot's turn reply (execution.complete), Slack's queue and edits."""
     if not task or not text:
         return text
-    out, rules = masked(text, lambda value: known_id(c, value))
+    out, rules = masked(text)
     if rules:
         audit(c, author, task, rules, "masked")
     return out
