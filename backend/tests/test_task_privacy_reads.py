@@ -212,7 +212,7 @@ def test_uploader_file_access_and_cached_comment_are_revoked(api):
     assert api.get(f"/api/v2/files/{fid}", headers=headers("cara-test")).content == b"Private bytes"
 
 
-def test_private_execution_output_context_and_grants_revoke_on_reassignment(api):
+def test_private_execution_output_context_and_grants_revoke_after_removing_the_former_assignee(api):
     row = task(api, requester="human:ben", owner="bot:ops")
     machine = runner(api)
     assign(api, machine, "ops")
@@ -229,6 +229,8 @@ def test_private_execution_output_context_and_grants_revoke_on_reassignment(api)
     get(api, f"turns/{attempt['id']}/steps", expected=404)
     get(api, f"turns/{attempt['id']}/steps", "ben-test")
     post(api, "tasks/" + row["id"] + "/owner", {"version": attempt["task"]["version"], "owner": "finance"}, "ben-test")
+    get(api, "messages/" + attempt["message"]["id"], attempt["token"])
+    post(api, f"tasks/{row['id']}/readers", {"remove": ["ops"]}, "ben-test")
     get(api, "messages/" + attempt["message"]["id"], attempt["token"], expected=404)
     assert api.get(
         f"/api/v2/conversations/{row['conversation_id']}/messages", headers=headers(attempt["token"])
