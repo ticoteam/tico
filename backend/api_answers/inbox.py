@@ -135,30 +135,26 @@ class InboxRulesSaved(InboxRules):
     changed: bool  # false when the text was already saved: `previous_rules` is still the last real change's
 
 
-SlackChannelMode = Literal["mentions", "all", "off"]
+InboxSourceMode = Literal["all", "mentions", "off"]
+InboxSourceStatus = Literal["ok", "reconnect", "unwatched"]
 
 
 @answer
-class InboxSourceMailbox(TypedDict):
+class InboxSource(TypedDict):
     id: str
-    address: str
-    kind: Literal["personal", "shared"]
-    enabled: bool
-    watched: bool
-    sync: str
-    sync_error: str
-
-
-@answer
-class InboxSourceSlackChannel(TypedDict):
-    thread_id: str
-    channel_id: str
+    """Stable source id (`<provider>:<native_id>`, e.g. `email:<mailbox_id>` or `slack:<thread_id>`)"""
+    provider: str
+    """Connector slug (`email`, `slack`, or any future channel provider)"""
+    provider_label: str
+    """Human-readable group heading for the UI"""
     name: str
-    mode: SlackChannelMode
-    read_only: bool
+    detail: str
+    mode: InboxSourceMode
+    modes: list[InboxSourceMode]
+    """Modes this source accepts (for example `["all", "off"]` or `["mentions", "all", "off"]`)"""
+    status: InboxSourceStatus
 
 
 @answer
 class InboxSources(TypedDict):
-    mailboxes: list[InboxSourceMailbox]
-    slack_channels: list[InboxSourceSlackChannel]
+    sources: list[InboxSource]

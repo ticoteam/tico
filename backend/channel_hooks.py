@@ -224,18 +224,18 @@ class Mail(Protocol):
         *,
         demo: bool = False,
         refresh: bool = False,
-        selected: dict[str, bool] | None = None,
+        modes: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """The Inbox's Mail lane: {status, mailbox, threads}, unread INBOX threads from the person's enabled mailboxes
         as metadata alone, kept in memory for half an hour (inbox_mail.lane)."""
         ...
 
-    def inbox_mail_sources(self, c: Any, who: Any, selected: dict[str, bool] | None = None) -> list[dict[str, Any]]:
-        """The mailboxes `who` may include in their Inbox, with whether each is enabled now (inbox_mail.sources)."""
+    def inbox_mail_owns(self, c: Any, who: Any, mailbox_id: str, modes: dict[str, str] | None = None) -> bool:
+        """Whether a Mail lane item's mailbox is enabled in `who`'s Inbox (inbox_mail.owns)."""
         ...
 
-    def inbox_mail_owns(self, c: Any, who: Any, mailbox_id: str) -> bool:
-        """Whether a Mail lane item's mailbox is the person's own (inbox_mail.owns)."""
+    def inbox_mail_allowed_ids(self, c: Any, who: Any, modes: dict[str, str] | None = None) -> set[str]:
+        """Set of mailbox ids `who` may read in their Inbox now (inbox_mail.allowed_ids)."""
         ...
 
     def inbox_mail_heard(self, mailbox: str) -> None:
@@ -604,10 +604,43 @@ class Calls(Protocol):
         ...
 
 
+class InboxSourceProvider(Protocol):
+    """One pluggable Inbox source provider (Email, Slack, or any future channel/feed). Core queries the registered
+    providers generically without knowing any connector's schema or tables."""
+
+    @property
+    def provider(self) -> str: ...
+    @property
+    def label(self) -> str: ...
+    @property
+    def default_mode(self) -> str: ...
+    @property
+    def modes(self) -> tuple[str, ...]: ...
+    @property
+    def max_enabled(self) -> int | None: ...
+
+    def list_sources(self, c: Any, auth: Any, who: Any, saved_modes: dict[str, str]) -> list[dict[str, Any]]:
+        """Readable sources for `who` under this provider, each shaped as `answers.InboxSource`."""
+        ...
+
+    def thread_roots(self, c: Any, root_ids: list[str]) -> dict[str, str]:
+        """For thread-backed providers: `{root_id: source_id}` for every root in `root_ids` owned by this provider."""
+        ...
+
+
 _slack: Slack | None = None
 _calendar: Calendar | None = None
 _mail: Mail | None = None
 _calls: Calls | None = None
+_inbox_sources: dict[str, InboxSourceProvider] = {}
+
+
+def register_inbox_source(source: InboxSourceProvider) -> None:
+    _inbox_sources[source.provider] = source
+
+
+def inbox_sources() -> list[InboxSourceProvider]:
+    return list(_inbox_sources.values())
 
 
 def register_slack(channel: Slack) -> None:

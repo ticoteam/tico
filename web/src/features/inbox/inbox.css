@@ -261,9 +261,6 @@
 .ibx-chat > .chat-body > :first-child {
   margin-top: 0;
 }
-.ibx-src-on {
-  color: var(--st-ask);
-}
 .ibx-letter {
   display: flex;
   flex-direction: column;
@@ -474,7 +471,7 @@
   min-width: var(--s-2);
 }
 
-/* the Sources: what feeds the Inbox (email inboxes and linked Slack channels; Tico & Slack DMs always appear) */
+/* the Sources: what feeds the Inbox (generic provider groups; Tico & direct messages always appear) */
 .ibx-sources {
   --surface: var(--raised);
   display: flex;
@@ -494,13 +491,17 @@
   font-size: var(--t-sm);
   font-weight: var(--w-strong);
 }
+.ibx-src-group {
+  display: flex;
+  flex-direction: column;
+  align-self: stretch;
+  gap: var(--s-1);
+}
 .ibx-src-sec {
   margin: var(--s-1) 0 0;
   color: var(--muted);
   font-size: var(--t-xs);
   font-weight: var(--w-strong);
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
 }
 .ibx-src-always {
   display: flex;
@@ -556,7 +557,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.ibx-source-row small {
+.ibx-source-row small,
+.ibx-src-mode-row small {
   display: block;
   overflow: hidden;
   color: var(--muted);
@@ -564,54 +566,23 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.ibx-source-row small.ibx-src-warn {
+.ibx-source-row small.ibx-src-warn,
+.ibx-src-mode-row small.ibx-src-warn {
   color: var(--st-ask);
 }
-.ibx-src-slack-row {
+.ibx-src-mode-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--s-2);
-  padding: 2px 0;
+  padding: var(--s-0) 0;
 }
 .ibx-src-ch-name {
-  flex: 1;
-  min-width: 0;
+  display: block;
   overflow: hidden;
   font-size: var(--t-sm);
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.ibx-seg {
-  display: inline-flex;
-  flex: none;
-  gap: 2px;
-  padding: 2px;
-  border-radius: var(--r-ctl);
-  background: var(--well);
-}
-.ibx-seg-b {
-  padding: 3px 8px;
-  border: 0;
-  border-radius: calc(var(--r-ctl) - 2px);
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  font-size: var(--t-xs);
-  cursor: pointer;
-}
-.ibx-seg-b:hover:not(:disabled) {
-  color: var(--ink);
-}
-.ibx-seg-b.is-on {
-  background: var(--raised);
-  color: var(--ink);
-  font-weight: var(--w-strong);
-  box-shadow: var(--lift-1);
-}
-.ibx-seg-b:disabled {
-  opacity: 0.6;
-  cursor: default;
 }
 .ibx-note {
   color: var(--muted);

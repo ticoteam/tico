@@ -251,7 +251,9 @@ def lane_of(c, auth, who, item_ref):
         return "threads", version
     if kind == "mail":
         mailbox_id, _, thread_id = rest.partition(":")
-        if not thread_id or not channel_hooks.mail().inbox_mail_owns(c, who, mailbox_id):
+        if not thread_id or not channel_hooks.mail().inbox_mail_owns(
+            c, who, mailbox_id, modes=inbox.sources_of(c, str(who.actor))
+        ):
             raise Problem("not_found", "No such mail in your Inbox", 404)
         return "mail", None  # its version is Gmail's, read before the write (`put`)
     if item_ref.startswith(ASK_REF):
@@ -447,17 +449,18 @@ def _live_mail_version(store, who, ref, *, fresh):
     the person's inbox. Gmail is read before the write, never inside it: from the kept read when the thread is in it and
     `fresh` is not asked (a snooze, whose version check catches a change), else live (a pin or a clear holds no version,
     so only a live read proves the thread is still there)."""
-    from . import channel_hooks
+    from . import channel_hooks, inbox
 
     demo = bool(store.settings.demo)
     for refresh in (True,) if fresh else (False, True):
         with store.read() as c:
-            found = channel_hooks.mail().inbox_mail(c, who, demo=demo, refresh=refresh)
-        if found.get("status") not in ("ok", "unconfigured"):
-            raise Problem("mail_unavailable", "Gmail did not answer: try again", 503, retryable=True)
+            modes = inbox.sources_of(c, str(who.actor))
+            found = channel_hooks.mail().inbox_mail(c, who, demo=demo, refresh=refresh, modes=modes)
         version = next((t["item_version"] for t in found.get("threads", []) if t["item_ref"] == ref), None)
         if version is not None:
             return version
+        if found.get("status") not in ("ok", "unconfigured"):
+            raise Problem("mail_unavailable", "Gmail did not answer: try again", 503, retryable=True)
     return None
 
 

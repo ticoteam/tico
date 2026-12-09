@@ -190,9 +190,9 @@ def _taint_if_personal(store, who, addr, *, personal=None):
 
 
 def taint_personal(store, who, addr):
-    """Guard S1 for a read outside these routes (the Inbox's Mail lane, which reads only a personal mailbox): taints an
-    Assistant turn that read its words. The mailbox was personal when it was read, so its kind is not read again: a
-    switch to shared since then must not skip the taint."""
+    """Guard S1 for a read outside these routes (the Inbox's Mail lane, for any personal mailbox — own or delegated):
+    taints an Assistant turn that read its words. The mailbox was personal when it was read, so its kind is not read
+    again: a switch to shared since then must not skip the taint."""
     _taint_if_personal(store, who, addr, personal=True)
 
 

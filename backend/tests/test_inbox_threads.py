@@ -384,12 +384,53 @@ def test_slack_channels_respect_mentions_all_and_off_while_native_threads_always
     assert ch_mentioned in listed
     assert native_dm in listed
 
-    # Explicit 'all' includes quiet channel; explicit 'off' hides even mentioned channel.
-    put(api, "inbox/sources", {"slack_channels": {ch_quiet: "all", ch_mentioned: "off"}}, token="ana-test")
+    # Suspended link is still treated as Slack-backed (does not leak unfiltered).
+    with api.app.state.store.transaction() as c:
+        ch_susp = threads.create(c, "human:ana", audience="company", title="#paused")["id"]
+        c.execute(
+            "INSERT INTO slack_thread_links(id,thread_id,channel_ref,channel_id,channel_name,state,linked_by,"
+            "created_at,updated_at) VALUES ('lnk-susp',?,'#paused','C000333333','paused','suspended','human:ana',?,?)",
+            (ch_susp, now, now),
+        )
+        c.execute(
+            "INSERT OR REPLACE INTO thread_followers(id,thread_id,actor,following,notify,reason,created_at,updated_at) "
+            "VALUES ('fl-susp',?,?,1,'live','manual',?,?)",
+            (ch_susp, "human:ana", now, now),
+        )
+        threads.post(c, "human:ben", ch_susp, "Unmentioned chatter while suspended")
+    assert ch_susp not in lane(api)[0]
+
+    # Explicit 'all' includes quiet channel; explicit 'off' hides even mentioned channel; pinned & snoozed survive.
+    put(
+        api,
+        "inbox/sources",
+        {"modes": {f"slack:{ch_quiet}": "all", f"slack:{ch_mentioned}": "off"}},
+        token="ana-test",
+    )
     by_id, _ = lane(api)
     assert ch_quiet in by_id
     assert ch_mentioned not in by_id
     assert native_dm in by_id
+
+    # Pinning a root in an 'off' channel keeps it visible; snoozing a root keeps it reachable in Snoozed.
+    put(api, "inbox/marks", {"item_ref": f"thread:{ch_mentioned}", "pinned": True}, token="ana-test")
+    assert ch_mentioned in lane(api)[0]
+    put(api, "inbox/marks", {"item_ref": f"thread:{ch_mentioned}", "pinned": False}, token="ana-test")
+    until = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+    put(
+        api,
+        "inbox/marks",
+        {
+            "item_ref": f"thread:{ch_quiet}",
+            "state": "snoozed",
+            "until": until,
+            "expected_version": by_id[ch_quiet]["item_version"],
+        },
+        token="ana-test",
+    )
+    put(api, "inbox/sources", {"modes": {f"slack:{ch_quiet}": "off"}}, token="ana-test")
+    snoozed = get(api, "inbox?section=snoozed", token="ana-test")["items"]
+    assert f"thread:{ch_quiet}" in [i["item_ref"] for i in snoozed]
 
 
 def test_watcher_note_is_skipped_when_picking_preview_line(api):

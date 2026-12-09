@@ -279,16 +279,39 @@ describe('the Inbox page', () => {
     expect(urls().some((u) => !u.includes('lane='))).toBe(true);
   });
 
-  it('Sources lets the person toggle email inboxes and pick Mentions/All/Off per Slack channel while Tico stays on', async () => {
-    let sources = {
-      mailboxes: [
-        { id: 'b1', address: 'ana@acme.example', kind: 'personal' as const, enabled: true, watched: true, sync: '', sync_error: '' },
-        { id: 'b2', address: 'legal@acme.example', kind: 'shared' as const, enabled: false, watched: true, sync: '', sync_error: '' },
-      ],
-      slack_channels: [
-        { thread_id: 'th-1', channel_id: 'C1', name: '#concierge-main', mode: 'mentions' as 'mentions' | 'all' | 'off', read_only: false },
-      ],
-    };
+  it('Sources renders generic provider groups with Switch and Segmented controls while Tico & direct messages stay on', async () => {
+    let sources = [
+      {
+        id: 'email:b1',
+        provider: 'email',
+        provider_label: 'Email',
+        name: 'ana@acme.example',
+        detail: '',
+        mode: 'all' as 'all' | 'mentions' | 'off',
+        modes: ['all', 'off'] as ('all' | 'mentions' | 'off')[],
+        status: 'ok' as const,
+      },
+      {
+        id: 'email:b2',
+        provider: 'email',
+        provider_label: 'Email',
+        name: 'legal@acme.example',
+        detail: 'Shared inbox',
+        mode: 'off' as 'all' | 'mentions' | 'off',
+        modes: ['all', 'off'] as ('all' | 'mentions' | 'off')[],
+        status: 'ok' as const,
+      },
+      {
+        id: 'slack:th-1',
+        provider: 'slack',
+        provider_label: 'Slack',
+        name: '#concierge-main',
+        detail: '',
+        mode: 'mentions' as 'all' | 'mentions' | 'off',
+        modes: ['mentions', 'all', 'off'] as ('all' | 'mentions' | 'off')[],
+        status: 'ok' as const,
+      },
+    ];
     const puts: unknown[] = [];
     answer = page([item(1, 0.5)]);
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -296,14 +319,11 @@ describe('the Inbox page', () => {
       const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
       if (url.includes('/api/v2/inbox/sources')) {
         if (method === 'PUT') {
-          const body = JSON.parse(String(init?.body ?? '{}')) as { mailboxes?: Record<string, boolean>; slack_channels?: Record<string, 'mentions' | 'all' | 'off'> };
+          const body = JSON.parse(String(init?.body ?? '{}')) as { modes?: Record<string, 'mentions' | 'all' | 'off'> };
           puts.push(body);
-          sources = {
-            mailboxes: sources.mailboxes.map((b) => (body.mailboxes && b.address in body.mailboxes ? { ...b, enabled: !!body.mailboxes[b.address] } : b)),
-            slack_channels: sources.slack_channels.map((c) => (body.slack_channels && c.thread_id in body.slack_channels ? { ...c, mode: body.slack_channels[c.thread_id]! } : c)),
-          };
+          sources = sources.map((s) => (body.modes && s.id in body.modes ? { ...s, mode: body.modes[s.id]! } : s));
         }
-        return new Response(JSON.stringify(sources), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        return new Response(JSON.stringify({ sources }), { status: 200, headers: { 'Content-Type': 'application/json' } });
       }
       return new Response(JSON.stringify(answer), { status: 200, headers: { 'Content-Type': 'application/json' } });
     });
@@ -311,12 +331,12 @@ describe('the Inbox page', () => {
     draw();
     await screen.findByTestId('card');
     fireEvent.click(screen.getByRole('button', { name: 'Sources' }));
-    expect(await screen.findByText(/Tico & Slack DMs/)).toBeTruthy();
+    expect(await screen.findByText(/Tico & direct messages/)).toBeTruthy();
     expect(screen.getByText('Always included')).toBeTruthy();
     fireEvent.click(await screen.findByRole('switch', { name: /legal@acme\.example/ }));
-    await waitFor(() => expect(puts).toContainEqual({ mailboxes: { 'legal@acme.example': true } }));
+    await waitFor(() => expect(puts).toContainEqual({ modes: { 'email:b2': 'all' } }));
     fireEvent.click(screen.getByRole('button', { name: 'Off' }));
-    await waitFor(() => expect(puts).toContainEqual({ slack_channels: { 'th-1': 'off' } }));
+    await waitFor(() => expect(puts).toContainEqual({ modes: { 'slack:th-1': 'off' } }));
   });
 
   it('the keys do nothing to a card out of reach (the page inert under a phone’s card or sheet), and a held key answers once', async () => {

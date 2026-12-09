@@ -44,9 +44,7 @@ LINE_TRIES = 5  # newest messages of a root read for its line: first non-watcher
 BOT_ROOTS_EACH = 5  # roots one bot alone raised that one Inbox lists
 BOT_ROOTS = 20  # roots bots alone raised that one Inbox lists, all bots together
 RAISER_TRIES = 20  # a root's newest new messages read for who raised it: this many of a person's, this many of others'
-FINISHED_TASK_STATUSES = ("done", "closed", "cancelled")
-SLACK_MODES = ("mentions", "all", "off")
-DEFAULT_SLACK_MODE = "mentions"
+FINISHED_TASK_STATUSES = ("done", "closed")
 
 # The delivery reasons that need the person: an @ of them (threads' delivery trigger), and a reply to a message of theirs
 # (threads' reply trigger). Every other reason only marks the thread unread.
@@ -128,27 +126,33 @@ def _lines(c, v, roots):
             )
         ]
     out = {}
-    fallback = {}
+    newest = {}
     for m in R._readable_rows(c, v, rows, {}):
         cid = m["conversation_id"]
-        if cid in out:
-            continue
         clean = org_rule_check.unwarned(str(m["body"] or ""))
         first = next((part.strip() for part in clean.splitlines() if part.strip()), "")
         line = first if len(first) <= LINE_MAX else first[: LINE_MAX - 1].rstrip() + "…"
-        entry = (
-            line,
-            str(m.get("sender_id") or ""),
-            str(m.get("id") or ""),
+        wrote = str(m.get("sender_id") or "")
+        msg_id = str(m.get("id") or "")
+        if cid not in newest:
+            newest[cid] = (line, wrote, msg_id, clean)
+        if cid in out:
+            continue
+        # Skip automated "Watcher note." messages when picking the preview line, while keeping the true newest
+        # message in `newest` for the stale-`direct` check.
+        if clean.lstrip().startswith("Watcher note."):
+            continue
+        out[cid] = (line, wrote)
+    return {
+        cid: (
+            out[cid][0] if cid in out else line,
+            out[cid][1] if cid in out else wrote,
+            wrote,
+            msg_id,
             clean,
         )
-        if clean.lstrip().lower().startswith("watcher note."):
-            fallback.setdefault(cid, entry)
-            continue
-        out[cid] = entry
-    for cid, entry in fallback.items():
-        out.setdefault(cid, entry)
-    return out
+        for cid, (line, wrote, msg_id, clean) in newest.items()
+    }
 
 
 def _from(c, known, root, wrote):
@@ -254,7 +258,7 @@ def left_out(cards):
 
 
 def _finished_tasks(c, task_ids):
-    """Task ids in `task_ids` that are finished (done, closed or cancelled): their task threads never appear in Inbox."""
+    """Task ids in `task_ids` that are finished (done or closed): their task threads never appear in Inbox."""
     ids = sorted({str(t) for t in task_ids if t})
     if not ids:
         return set()
@@ -269,87 +273,42 @@ def _finished_tasks(c, task_ids):
     return out
 
 
-def _active_slack_links(c, root_ids):
-    """Set of thread root ids in `root_ids` that are active linked Slack channels (never Slack DMs)."""
+def _source_roots(c, root_ids):
+    """{root_id: (source_id, default_mode)} for roots owned by any registered thread-backed InboxSourceProvider."""
+    from . import channel_hooks
+
     ids = sorted({str(r) for r in root_ids if r})
     if not ids:
-        return set()
-    out = set()
-    for part in H.chunks(ids):
-        for r in c.execute(
-            "SELECT thread_id FROM slack_thread_links WHERE state='active' "
-            "AND thread_id IN (SELECT value FROM json_each(?))",
-            (json.dumps(part),),
-        ):
-            out.add(str(r[0]))
+        return {}
+    out = {}
+    for provider in channel_hooks.inbox_sources():
+        for rid, sid in provider.thread_roots(c, ids).items():
+            out.setdefault(str(rid), (str(sid), str(provider.default_mode)))
     return out
 
 
-def slack_channels(c, auth, who, saved_modes=None):
-    """Active linked Slack channels `who` may read, with their per-user Inbox mode (`mentions`, `all` or `off`)."""
-    v = R._viewer(viewer(auth, who))
-    rows = [
-        dict(r)
-        for r in c.execute(
-            "SELECT thread_id, channel_id, channel_name, channel_ref, read_only "
-            "FROM slack_thread_links WHERE state='active' "
-            "ORDER BY lower(coalesce(nullif(channel_name, ''), channel_ref)), thread_id"
-        )
-    ]
-    if not rows:
-        return []
-    convs = R._rows_by_id(c, sorted({str(r["thread_id"]) for r in rows if r.get("thread_id")}))
-    modes = saved_modes or {}
-    out = []
-    seen = set()
-    for r in rows:
-        tid = str(r.get("thread_id") or "")
-        if not tid or tid in seen:
-            continue
-        conv = convs.get(tid)
-        if not conv or conv.get("parent_id") is not None or conv.get("archived_at") or conv.get("closed_at"):
-            continue
-        if not T.readable(c, v, conv):
-            continue
-        seen.add(tid)
-        raw_name = str(r.get("channel_name") or r.get("channel_ref") or r.get("channel_id") or "").strip()
-        name = raw_name if raw_name.startswith("#") or not raw_name else f"#{raw_name}"
-        mode = modes.get(tid, DEFAULT_SLACK_MODE)
-        if mode not in SLACK_MODES:
-            mode = DEFAULT_SLACK_MODE
-        out.append(
-            {
-                "thread_id": tid,
-                "channel_id": str(r.get("channel_id") or ""),
-                "name": name or tid,
-                "mode": mode,
-                "read_only": bool(r.get("read_only")),
-            }
-        )
-    return out
-
-
-def items(c, auth, who, marked=None, pinned=frozenset(), slack_modes=None):
+def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None):
     """(the lane's items, newest activity first as the walk orders them; whether it is partial). `marked(root,
     version, mention)` names the section a mark puts a root in ("done", "snoozed" or None): a Done root is left out, a
     snoozed one listed for the Snoozed section. A root bots alone raised carries its bot (`_raisers`), for the cap the
     Inbox applies once it has each item's section (`left_out`). The walk stops once CATCH_UP_SHOWN roots in neither
     section that a person raised or the person pinned are found: roots bots alone raised never stop it, so however many
-    bots write, an older root of a person's is still read. `pinned`: the root ids the person pinned. `slack_modes`:
-    {thread_id: 'mentions'|'all'|'off'} for active linked Slack channels (default 'mentions'; Slack DMs always appear)."""
+    bots write, an older root of a person's is still read. `pinned`: the root ids the person pinned. `source_modes`:
+    {source_id: 'mentions'|'all'|'off'} saved for thread-backed InboxSourceProviders (pinned and snoozed roots always
+    remain reachable)."""
     v = R._viewer(viewer(auth, who))
     stats, seen = {}, {}
     flags = R._flags(c, v, include_held=False, stats=stats, open_only=True)
     on_tasks, capped = _task_mentions(c, v, str(who.actor))
     walk = R._walk(c, v, flags, include_held=False)
     found, snoozed, scanned, people, full = [], [], 0, 0, False
-    modes = slack_modes or {}
+    modes = source_modes or {}
     while not full:
         batch = list(itertools.islice(walk, R.CATCH_UP_BATCH))
         if not batch:
             break
         finished = _finished_tasks(c, [it["row"].get("task_id") for it in batch])
-        slack_linked = _active_slack_links(c, [it["row"]["id"] for it in batch])
+        sourced = _source_roots(c, [it["row"]["id"] for it in batch])
         listed = []
         for it in batch:
             scanned = int(it["scanned"])
@@ -357,17 +316,20 @@ def items(c, auth, who, marked=None, pinned=frozenset(), slack_modes=None):
             if it["row"].get("task_id") in finished:
                 continue
             it["mention"] = bool(it["mention"]) or rid in on_tasks
-            if rid in slack_linked:
-                mode = modes.get(rid, DEFAULT_SLACK_MODE)
-                if mode == "off":
-                    continue
-                if mode == "mentions" and not it["mention"] and rid not in pinned:
-                    continue
             section = marked(rid, str(int(it["activity"] or 0)), it["mention"]) if marked else None
             if section == "snoozed" and len(snoozed) < R.CATCH_UP_SHOWN:
                 snoozed.append(it)
-            if not section:
-                listed.append(it)
+                continue
+            if section:
+                continue
+            if rid in sourced and rid not in pinned:
+                sid, default_mode = sourced[rid]
+                mode = modes.get(sid, default_mode)
+                if mode == "off":
+                    continue
+                if mode == "mentions" and not it["mention"]:
+                    continue
+            listed.append(it)
         opened = _opened(c, {m for it in listed for m in it.get("attention") or ()})
         bots = _raisers(
             c,
@@ -417,13 +379,13 @@ def items(c, auth, who, marked=None, pinned=frozenset(), slack_modes=None):
     me = str(who.actor)
 
     def card(row, activity_, mention, new_count, bot):
-        line, wrote, msg_id, clean = lines.get(row["id"], ("", "", "", ""))
-        sender = _from(c, known, row["id"], wrote)
+        line, preview_wrote, newest_wrote, msg_id, clean = lines.get(row["id"], ("", "", "", "", ""))
+        sender = _from(c, known, row["id"], preview_wrote)
         audience = T.audience_of(row)
         direct = bool(mention) or audience == "personal"
         # On a task thread whose newest message is a bot status update that no longer addresses the reader,
         # drop the stale `direct` (+0.10) boost so bot-to-bot chatter doesn't stay pinned at the top of Inbox.
-        if direct and audience == "task" and wrote.startswith("bot:"):
+        if direct and audience == "task" and newest_wrote.startswith("bot:"):
             newest_hits = msg_id in attention_ids.get(row["id"], ()) or T.names(c, me, clean)
             if not newest_hits:
                 direct = False

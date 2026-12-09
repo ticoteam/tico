@@ -1,21 +1,27 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
+import { ApiError } from '@/api/client';
 import { Button } from '@/kit/Button';
 import { Icon } from '@/kit/Icon';
 import { Popover } from '@/kit/Popover';
+import { Segmented, type SegmentedOption } from '@/kit/Segmented';
 import { Switch } from '@/kit/Switch';
 import { toast } from '@/kit/Toast';
-import { inboxSourcesQuery, saveInboxSources, type SlackChannelMode } from './queries';
+import { inboxSourcesQuery, saveInboxSources, type InboxSource, type InboxSourceMode } from './queries';
 
-const MODES: { value: SlackChannelMode; label: string }[] = [
-  { value: 'mentions', label: 'Mentions' },
-  { value: 'all', label: 'All' },
-  { value: 'off', label: 'Off' },
-];
+const MODE_LABELS: Record<InboxSourceMode, string> = {
+  mentions: 'Mentions',
+  all: 'All',
+  off: 'Off',
+};
 
-/** Top-of-Inbox selector for what feeds the person's Inbox: Tico tasks, threads and Slack DMs always appear;
-    readable email inboxes toggle on/off; each linked Slack channel chooses Mentions, All or Off. */
+const isToggle = (modes: readonly InboxSourceMode[]) =>
+  modes.length === 2 && modes.includes('all') && modes.includes('off');
+
+/** Top-of-Inbox selector for what feeds the person's Inbox: Tico & direct messages always appear; every external
+    source registered on the server is grouped by provider and uses a Switch (all/off) or Segmented control
+    (mentions/all/off). */
 export function Sources({ onChanged }: { onChanged?: () => void }) {
   const navigate = useNavigate();
   const client = useQueryClient();
@@ -23,28 +29,26 @@ export function Sources({ onChanged }: { onChanged?: () => void }) {
   const [saving, setSaving] = useState<string | null>(null);
   const { data, isLoading } = useQuery({ ...inboxSourcesQuery, enabled: open });
 
-  const mailboxes = data?.mailboxes ?? [];
-  const slackChannels = data?.slack_channels ?? [];
-
-  const toggleMailbox = async (address: string, enabled: boolean) => {
-    setSaving(`mail:${address}`);
-    try {
-      await saveInboxSources({ mailboxes: { [address]: enabled } }, client);
-      onChanged?.();
-    } catch {
-      toast({ text: "Couldn't update email source", kind: 'failed' });
-    } finally {
-      setSaving(null);
+  const groups = useMemo(() => {
+    const byProvider = new Map<string, { provider: string; label: string; items: InboxSource[] }>();
+    for (const src of data?.sources ?? []) {
+      let group = byProvider.get(src.provider);
+      if (!group) {
+        group = { provider: src.provider, label: src.provider_label, items: [] };
+        byProvider.set(src.provider, group);
+      }
+      group.items.push(src);
     }
-  };
+    return [...byProvider.values()];
+  }, [data?.sources]);
 
-  const setChannelMode = async (threadId: string, mode: SlackChannelMode) => {
-    setSaving(`slack:${threadId}`);
+  const setMode = async (source: InboxSource, mode: InboxSourceMode) => {
+    setSaving(source.id);
     try {
-      await saveInboxSources({ slack_channels: { [threadId]: mode } }, client);
+      await saveInboxSources({ modes: { [source.id]: mode } }, client);
       onChanged?.();
-    } catch {
-      toast({ text: "Couldn't update Slack channel source", kind: 'failed' });
+    } catch (err) {
+      toast({ text: err instanceof ApiError ? err.message : `Couldn't update ${source.name}`, kind: 'failed' });
     } finally {
       setSaving(null);
     }
@@ -68,74 +72,67 @@ export function Sources({ onChanged }: { onChanged?: () => void }) {
       <div className="ibx-src-always">
         <Icon name="tasks" />
         <span>
-          <b>Tico &amp; Slack DMs</b>
+          <b>Tico &amp; direct messages</b>
           <small>Always included</small>
         </span>
       </div>
 
-      <p className="ibx-src-sec">Email</p>
       {isLoading ? (
         <p className="ibx-src-empty">Loading…</p>
-      ) : mailboxes.length === 0 ? (
-        <p className="ibx-src-empty">No email inboxes connected</p>
+      ) : groups.length === 0 ? (
+        <p className="ibx-src-empty">No external sources connected</p>
       ) : (
-        <ul className="ibx-sources-l">
-          {mailboxes.map((box) => (
-            <li key={box.id}>
-              <Switch
-                checked={box.enabled}
-                disabled={saving === `mail:${box.address}`}
-                onCheckedChange={(on) => void toggleMailbox(box.address, on)}
-                label={
-                  <span className="ibx-source-row">
-                    <Icon name="mail" />
-                    <span className="ibx-src-text">
-                      <b>{box.address}</b>
-                      {box.sync === 'signin' ? (
-                        <small className="ibx-src-warn">Reconnect Google in Tools</small>
-                      ) : box.kind === 'shared' ? (
-                        <small>Shared inbox</small>
-                      ) : null}
-                    </span>
-                  </span>
+        groups.map((group) => (
+          <section key={group.provider} className="ibx-src-group" aria-label={group.label}>
+            <p className="ibx-src-sec">{group.label}</p>
+            <ul className={group.items.length > 5 ? 'ibx-sources-l ibx-src-scroll' : 'ibx-sources-l'}>
+              {group.items.map((src) => {
+                const sub = src.status === 'reconnect' ? 'Reconnect in Tools' : src.detail;
+                const busy = saving === src.id;
+                if (isToggle(src.modes)) {
+                  return (
+                    <li key={src.id}>
+                      <Switch
+                        checked={src.mode === 'all'}
+                        disabled={busy}
+                        onCheckedChange={(on) => void setMode(src, on ? 'all' : 'off')}
+                        label={
+                          <span className="ibx-source-row">
+                            <span className="ibx-src-text">
+                              <b>{src.name}</b>
+                              {sub ? <small className={src.status === 'reconnect' ? 'ibx-src-warn' : undefined}>{sub}</small> : null}
+                            </span>
+                          </span>
+                        }
+                      />
+                    </li>
+                  );
                 }
-              />
-            </li>
-          ))}
-        </ul>
-      )}
-
-      <p className="ibx-src-sec">Slack channels</p>
-      {isLoading ? (
-        <p className="ibx-src-empty">Loading…</p>
-      ) : slackChannels.length === 0 ? (
-        <p className="ibx-src-empty">No linked Slack channels</p>
-      ) : (
-        <ul className="ibx-sources-l ibx-src-scroll">
-          {slackChannels.map((ch) => (
-            <li key={ch.thread_id} className="ibx-src-slack-row">
-              <span className="ibx-src-ch-name" title={ch.name}>
-                {ch.name}
-              </span>
-              <span className="ibx-seg" role="group" aria-label={`${ch.name} inbox feed`}>
-                {MODES.map((m) => (
-                  <button
-                    key={m.value}
-                    type="button"
-                    className={ch.mode === m.value ? 'ibx-seg-b is-on' : 'ibx-seg-b'}
-                    aria-pressed={ch.mode === m.value}
-                    disabled={saving === `slack:${ch.thread_id}`}
-                    onClick={() => {
-                      if (ch.mode !== m.value) void setChannelMode(ch.thread_id, m.value);
-                    }}
-                  >
-                    {m.label}
-                  </button>
-                ))}
-              </span>
-            </li>
-          ))}
-        </ul>
+                const options: SegmentedOption<InboxSourceMode>[] = src.modes.map((m) => ({
+                  value: m,
+                  label: MODE_LABELS[m],
+                }));
+                return (
+                  <li key={src.id} className="ibx-src-mode-row">
+                    <span className="ibx-src-text" title={src.name}>
+                      <span className="ibx-src-ch-name">{src.name}</span>
+                      {sub ? <small className={src.status === 'reconnect' ? 'ibx-src-warn' : undefined}>{sub}</small> : null}
+                    </span>
+                    <Segmented
+                      label={`${src.name} inbox feed`}
+                      options={options}
+                      value={src.mode}
+                      disabled={busy}
+                      onValueChange={(next) => {
+                        if (next !== src.mode) void setMode(src, next);
+                      }}
+                    />
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        ))
       )}
 
       <Button
