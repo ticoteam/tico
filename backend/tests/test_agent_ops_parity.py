@@ -339,7 +339,8 @@ def test_a_credential_card_stores_and_grants_without_the_value_touching_anything
     wrong = post(api, f"credential-requests/{card['id']}/save", {"value": "no-colon-here-12345"}, expected=422)
     assert wrong["error"]["code"] == "format" and "no-colon-here" not in json.dumps(wrong)
     post(api, f"credential-requests/{card['id']}/save", {"value": KEY}, "cara-test", expected=404)
-    saved = post(api, f"credential-requests/{card['id']}/save", {"value": KEY})
+    token = post(api, "me/tokens", {"label": "Credential entry"})["token"]
+    saved = post(api, f"credential-requests/{card['id']}/save", {"value": KEY}, token)
     assert saved["status"] == "saved"
     with api.app.state.store.read() as c:
         cred = c.execute("SELECT id,name,env,kind FROM credentials WHERE env='JIRA_BASIC_AUTH'").fetchone()
@@ -1092,7 +1093,7 @@ def _fire(api, aid):
         wake_presets.tick(c, H.shift(H.now(), seconds=wake_presets.REPEAT_SECONDS + 1))
 
 
-def test_only_the_daily_update_and_the_owners_automations_start_an_own_run(api, agent_ops):
+def test_only_trusted_tico_work_starts_an_own_run(api, agent_ops):
     # An automation Agent Ops made itself in a run a bot asked for: when it fires, the run keeps no one's rights.
     with api.app.state.store.transaction() as c:
         H.task_create(c, "bot:finance", "Open up ops", "Give every bot ops' repository.", "bot:botops", lint=False)
@@ -1115,15 +1116,28 @@ def test_only_the_daily_update_and_the_owners_automations_start_an_own_run(api, 
     assert act(api, relayed, "PUT", "bots/ops/repositories", {"mode": "own"}).status_code == 403
     finish(api, agent_ops, relayed)
 
-    # The owner's timed automation and the daily update are Agent Ops' own schedule.
-    owners = post(api, "automations", TIDY, "ana-test")["id"]
+    # An admin's routine and later edits remain Agent Ops' own work.
+    from backend import automations, routines
+
+    with api.app.state.store.transaction() as c:
+        routine = routines.create(c, "human:ben", "botops", {"title": "Tidy", "cron": "0 6 * * *"})
+    owners = routine["automation"]
+    with api.app.state.store.transaction() as c:
+        row = c.execute("SELECT * FROM automations WHERE id=?", (owners,)).fetchone()
+        before = automations.flow_of(row)
+        automations._save(c, "human:ben", owners, {**before, "steps": TIDY["steps"]}, before)
     _fire(api, owners)
     scheduled = claim(api, agent_ops, "botops")
+    task_id = H.message_task_id(scheduled["message"])
+    with api.app.state.store.transaction() as c:
+        H.task_comment(c, "human:ana", task_id, "The fleet is ready.", wake=False)
+        H.task_comment(c, "human:ben", task_id, "Repo access can be checked now.", wake=False)
     assert act(api, scheduled, "PUT", "bots/ops/repositories", {"mode": "own"}).status_code == 200
+    with api.app.state.store.transaction() as c:
+        H.task_comment(c, "human:cara", task_id, "Check my repository too.", wake=False)
+    assert act(api, scheduled, "PUT", "bots/ops/repositories", {"mode": "own"}).status_code == 403
     finish(api, agent_ops, scheduled)
-    # Someone else rewriting it makes it theirs. Its last task is done first: an occurrence while it is open is absorbed.
-    from backend import automations
-
+    # An untrusted edit removes fleet rights. A new occurrence requires closing the last task.
     with api.app.state.store.transaction() as c:
         from backend import task_engine
 
@@ -1141,6 +1155,23 @@ def test_only_the_daily_update_and_the_owners_automations_start_an_own_run(api, 
     finish(api, agent_ops, rewritten)
     daily = _wake(api, agent_ops)
     assert act(api, daily, "PUT", "bots/ops/repositories", {"mode": "own"}).status_code == 200
+
+
+def test_health_creation_and_follow_up_are_agent_ops_own_work(api, agent_ops):
+    from backend.maintenance_steps import check_health
+
+    with api.app.state.store.transaction() as c:
+        task = check_health._task_create(c, "Computer offline", "Check the computer.")
+    initial = claim(api, agent_ops, "botops")
+    assert act(api, initial, "PUT", "bots/ops/repositories", {"mode": "own"}).status_code == 200
+    finish(api, agent_ops, initial)
+
+    with api.app.state.store.transaction() as c:
+        H.task_comment(c, "human:ben", task["id"], "The computer is available again.", wake=False)
+        assert check_health._comment(c, task["id"], "Health found the issue again.", wake=True)
+    follow_up = claim(api, agent_ops, "botops")
+    managed = act(api, follow_up, "PUT", "bots/ops/repositories", {"mode": "own"})
+    assert managed.status_code == 200, (follow_up["message"]["refs"], managed.text)
 
 
 def test_an_own_run_never_changes_people_repository_or_status(api, agent_ops):

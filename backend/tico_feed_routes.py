@@ -41,11 +41,9 @@ def assistant_feed(
     tz: str | None = None,
 ) -> dict[str, Any]:
     who: Any = request.state.identity
-    # The person's own chat, in their own session: not an agent's, not read for them by their Assistant, and not by a
-    # personal API token, which is that person on every other route but never their private chat.
     if who.role not in ("owner", "human"):
         raise Problem("identity", "Tico's chat is for people", 403)
-    if who.via or who.via_token:
+    if not who.is_person_self():
         raise Problem("forbidden", "Only the person, signed in, reads their own Tico chat", 403)
     auth: Any = deps.auth
     store: Any = deps.store

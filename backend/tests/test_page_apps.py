@@ -349,7 +349,8 @@ def test_an_act_writes_nothing_until_the_viewer_taps_then_once_as_the_viewer(api
     _, made, tid = writing_app(api)
     fid, v = made["file_id"], made["version"]
     act = {"actions": [{"kind": "comment", "payload": {"task": tid, "text": "Angle B is tired"}}]}
-    held = write_call(api, fid, v, "act", act)["result"]
+    token = post(api, "me/tokens", {"label": "Page viewer"}, token="ben-test")["token"]
+    held = write_call(api, fid, v, "act", act, token=token)["result"]
     # The sheet's line is Tico's own name for the task, with exactly the text that will be posted.
     (line,) = held["lines"]
     assert line["kind"] == "comment" and line["detail"] == "Angle B is tired"
@@ -358,9 +359,7 @@ def test_an_act_writes_nothing_until_the_viewer_taps_then_once_as_the_viewer(api
     # Someone else's tap, and a cancel, run nothing; the cancelled key is spent.
     other = api.post(f"/api/v2/pages/{fid}/app/act", json={"key": held["key"], "confirm": True}, headers=headers())
     assert other.status_code == 409
-    done = api.post(
-        f"/api/v2/pages/{fid}/app/act", json={"key": held["key"], "confirm": True}, headers=headers("ben-test")
-    )
+    done = api.post(f"/api/v2/pages/{fid}/app/act", json={"key": held["key"], "confirm": True}, headers=headers(token))
     assert done.json() == {"status": "done", "items": [{"ok": True, "error": None}]}, done.text
     assert ("human:ben", "Angle B is tired") in comments(api, tid)
     again = api.post(

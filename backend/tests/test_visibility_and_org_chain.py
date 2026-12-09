@@ -83,16 +83,16 @@ def _setup_org(api):
         )
         c.execute("UPDATE humans SET teams=? WHERE id IN ('mgr','cara')", (json.dumps(["eng"]),))
 
-    # Register live browser sessions (direct_human=True) AND non-browser identities (direct_human=False)
+    # Register direct browser and API credentials alongside delegated and Support identities.
     ids = store.settings.test_identities
     ids["ana-browser"] = Identity("human:ana", "owner", "ana@acme.example", via_proxy=True, direct_human=True)
     ids["ben-browser"] = Identity("human:ben", "human", "ben@acme.example", via_proxy=True, direct_human=True)
     ids["mgr-browser"] = Identity("human:mgr", "human", "mgr@acme.example", via_proxy=True, direct_human=True)
     ids["cara-browser"] = Identity("human:cara", "human", "cara@acme.example", via_proxy=True, direct_human=True)
     ids["eve-browser"] = Identity("human:eve", "human", "eve@acme.example", via_proxy=True, direct_human=True)
-    ids["ana-token"] = Identity("human:ana", "owner", "ana@acme.example", via_token=True, direct_human=False)
-    ids["mgr-token"] = Identity("human:mgr", "human", "mgr@acme.example", via_token=True, direct_human=False)
-    ids["ben-token"] = Identity("human:ben", "human", "ben@acme.example", via_token=True, direct_human=False)
+    ids["ana-token"] = Identity("human:ana", "owner", "ana@acme.example", via_token=True, direct_human=True)
+    ids["mgr-token"] = Identity("human:mgr", "human", "mgr@acme.example", via_token=True, direct_human=True)
+    ids["ben-token"] = Identity("human:ben", "human", "ben@acme.example", via_token=True, direct_human=True)
     ids["mgr-assistant"] = Identity("human:mgr", "human", "mgr@acme.example", via="assistant", via_token=True)
     ids["support-app"] = Identity("human:tico-support", "human", "", support="app", direct_human=False)
     ids["support-full"] = Identity("human:tico-support", "owner", "", support="full", direct_human=False)
@@ -181,8 +181,8 @@ def test_acl_epoch_triggers_and_cache_invalidation(api):
     assert built is not None and built.acl_epoch == e3
 
 
-# ----------------------------------------------------------------------------- 2. Guard S4: direct_human=True browser-only
-def test_guard_s4_direct_human_stamped_only_for_live_browser_sessions(api, tmp_path):
+# ----------------------------------------------------------------------------- 2. Guard S4: direct human credentials
+def test_guard_s4_direct_human_stamped_for_browser_sessions_and_personal_tokens(api, tmp_path):
     _setup_org(api)
     auth = api.app.state.auth
     store = api.app.state.store
@@ -217,7 +217,7 @@ def test_guard_s4_direct_human_stamped_only_for_live_browser_sessions(api, tmp_p
     bearer_who = auth.authenticate({"authorization": f"Bearer {secret}"}, "/api/v2/tasks", "GET")
     assert bearer_who.direct_human is False and not visibility.is_direct_human(bearer_who)
 
-    # 3. Personal API token (tico_pt_*) -> direct_human=False
+    # 3. Personal API token (tico_pt_*) -> direct_human=True
     pt_raw = "tico_pt_" + "a" * 40
     with store.transaction() as c:
         c.execute(
@@ -225,7 +225,7 @@ def test_guard_s4_direct_human_stamped_only_for_live_browser_sessions(api, tmp_p
             (H.new_id(), "mgr", "cli", AuthMod.digest(pt_raw), "human:mgr", H.now()),
         )
     pt_who = auth.authenticate({"authorization": f"Bearer {pt_raw}"}, "/api/v2/tasks", "GET")
-    assert pt_who.via_token is True and pt_who.direct_human is False and not visibility.is_direct_human(pt_who)
+    assert pt_who.via_token is True and pt_who.direct_human is True and visibility.is_direct_human(pt_who)
 
     # 4. Proxy browser session -> direct_human=True
     orig_proxy = auth.proxy
@@ -248,14 +248,16 @@ def test_guard_s4_direct_human_stamped_only_for_live_browser_sessions(api, tmp_p
     bot_tok = post(api, "bots/s4-bot/agent-credential", {}, token="ana-browser")["token"]
     bot_who = auth.authenticate({"authorization": f"Bearer {bot_tok}"}, "/api/v2/tasks", "GET")
     assert bot_who.role == "bot" and bot_who.direct_human is False and not visibility.is_direct_human(bot_who)
-    for key in ("support-app", "support-full", "mgr-assistant", "mgr-token", "ana-token"):
+    for key in ("support-app", "support-full", "mgr-assistant"):
         assert not visibility.is_direct_human(store.settings.test_identities[key]), key
 
-    # Even if someone manually sets direct_human=True alongside via/via_token/support, is_direct_human rejects it.
-    spoofed_token = Identity("human:ana", "owner", "ana@acme.example", via_token=True, direct_human=True)
+    # Even if someone manually sets direct_human=True alongside scope/via/support, is_direct_human rejects it.
+    scoped_token = Identity(
+        "human:ana", "owner", "ana@acme.example", via_token=True, direct_human=True, scope="skills-device"
+    )
     spoofed_support = Identity("human:ana", "owner", "ana@acme.example", support="full", direct_human=True)
     spoofed_via = Identity("human:ana", "owner", "ana@acme.example", via="assistant", direct_human=True)
-    assert not visibility.is_direct_human(spoofed_token)
+    assert not visibility.is_direct_human(scoped_token)
     assert not visibility.is_direct_human(spoofed_support)
     assert not visibility.is_direct_human(spoofed_via)
 
@@ -374,10 +376,10 @@ def test_guard_s1_sticky_taint_on_personal_mail_calendar_granola_not_shared_mail
     view_before = get(api, f"threads/{rid}", "cara-browser")
     assert view_before["personal_tainted"] is False
     assert view_before["visibility_label"] == visibility.CHAIN_READ_VISIBLE_LABEL
-    for tok in ("mgr-browser", "ben-browser", "ana-browser"):
+    for tok in ("mgr-browser", "ben-browser", "ana-browser", "mgr-token", "ana-token"):
         assert api.get(f"/api/v2/threads/{rid}", headers=headers(tok)).status_code == 200, tok
-    # Non-browser tokens, support, and peers cannot read it!
-    for tok in ("mgr-token", "ana-token", "eve-browser", "mgr-assistant"):
+    # Peers and delegated turns cannot read it.
+    for tok in ("eve-browser", "mgr-assistant"):
         assert api.get(f"/api/v2/threads/{rid}", headers=headers(tok)).status_code == 404, tok
     # Support sessions cannot chain-read untainted Assistant chats (401/403/404 depending on live session gate).
     for tok in ("support-app", "support-full"):
@@ -572,9 +574,9 @@ def test_cross_surface_parity_and_guards_s3_s11(api):
         ),  # Manager + direct_human -> reads active report Cara, NOT departed (S11)!
         "cara-browser": (True, True, False, False),  # Direct owner of her own items only
         "eve-browser": (False, False, False, False),  # Peer -> denied everything private
-        "ana-token": (False, False, False, False),  # Guard S4: API token denied chain-only reads!
-        "ben-token": (False, False, False, False),  # Guard S4: API token denied chain-only reads!
-        "mgr-token": (False, False, False, False),  # Guard S4: API token denied chain-only reads!
+        "ana-token": (True, True, True, True),
+        "ben-token": (True, True, True, True),
+        "mgr-token": (True, True, False, False),
         "mgr-assistant": (False, False, False, False),  # Guard S4: Assistant turn denied chain-only reads!
         ops_tok: (False, False, False, False),  # Guard S4: Real bot agent credential denied chain-only reads!
     }
@@ -762,11 +764,8 @@ def test_meetings_visibility_company_vs_private_and_guest_scoped_to_meetings_onl
 
 
 # ----------------------------------------------------------------------------- 8. Round 1 Review Regressions (Blockers 1-11 & Should-fix 1-7)
-def test_blocker1_and_sf1_owner_token_support_participants_bot_chain_and_oidc_st(api, tmp_path):
-    """Blocker 1 + Should-fix 1:
-    - Owner API token & Full Support NEVER bypass `direct_human` on `participants` threads or bot-chain private tasks.
-    - OIDC `tico_st_` interactive browser session token sets `direct_human=True` (distinct from `tico_pt_*` and local bearer).
-    """
+def test_direct_credentials_and_support_on_participant_threads_and_private_tasks(api, tmp_path):
+    """Chain reads distinguish a person's direct API or OIDC credential from Support and local bearer credentials."""
     _setup_org(api)
     store = api.app.state.store
     auth = api.app.state.auth
@@ -782,17 +781,11 @@ def test_blocker1_and_sf1_owner_token_support_participants_bot_chain_and_oidc_st
     prid = part_room["id"]
     btid = bot_task["id"]
 
-    # Browser owner/manager reads both; API tokens & Support are denied across REST, SQL, and SSE!
-    assert api.get(f"/api/v2/threads/{prid}", headers=headers("ana-browser")).status_code == 200
-    assert prid in _sql_ids(api, "conversations", "ana-browser")
-    assert api.get(f"/api/v2/tasks/{btid}", headers=headers("mgr-browser")).status_code == 200
-    assert btid in _sql_ids(api, "tasks", "mgr-browser")
-
-    for tok in ("ana-token", "mgr-token"):
-        assert api.get(f"/api/v2/threads/{prid}", headers=headers(tok)).status_code == 404, tok
-        assert prid not in _sql_ids(api, "conversations", tok), tok
-        assert api.get(f"/api/v2/tasks/{btid}", headers=headers(tok)).status_code == 404, tok
-        assert btid not in _sql_ids(api, "tasks", tok), tok
+    for tok in ("ana-browser", "mgr-browser", "ana-token", "mgr-token"):
+        assert api.get(f"/api/v2/threads/{prid}", headers=headers(tok)).status_code == 200, tok
+        assert prid in _sql_ids(api, "conversations", tok), tok
+        assert api.get(f"/api/v2/tasks/{btid}", headers=headers(tok)).status_code == 200, tok
+        assert btid in _sql_ids(api, "tasks", tok), tok
     for tok in ("support-app", "support-full"):
         who = store.settings.test_identities[tok]
         with store.read() as c:
@@ -1564,9 +1557,9 @@ def test_round2_sf2_descendant_taint_and_scoped_sse_eviction(api):
         # Unrelated peer (`eve-browser`) never had access -> receives NOTHING (zero existence leak)!
         eve_out = E._threads(E._Viewer(c, auth, store.settings.test_identities["eve-browser"]), rows)
         assert eve_out == []
-        # Non-browser manager (`mgr-token`) never had chain access -> receives NOTHING!
+        # A manager using a personal API token also loses chain access at taint time.
         tok_out = E._threads(E._Viewer(c, auth, store.settings.test_identities["mgr-token"]), rows)
-        assert tok_out == []
+        assert tok_out == mgr_out
 
 
 def test_round2_b3_and_b4_all_five_taint_paths_and_fail_closed_mail(api, monkeypatch):

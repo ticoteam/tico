@@ -14,6 +14,7 @@ from clients import hubtools
 
 from . import api_routing
 from . import models as M
+from .auth import validate_identity
 from .deps import Injected
 from .repositories import metadata, save_metadata
 from .store import H, Problem
@@ -37,7 +38,7 @@ def may_read(c, who):
 
 def require_owner(who):
     """The owner, as themselves: never a bot, Agent Ops or the Assistant acting for them."""
-    if who.role != "owner" or who.via_token or who.via or who.task_actor:
+    if who.role != "owner" or not who.is_person_self():
         raise Problem("forbidden", "Only the owner chooses which bots read outcome stats, signed in to Tico", 403)
 
 
@@ -65,6 +66,8 @@ def outcome_reader_set(request: Request, slug: str, body: ReaderSet, deps: Injec
     deps.auth.domain(who)
     require_owner(who)
     with deps.store.transaction() as c:
+        validate_identity(c, who)
+        require_owner(deps.auth.fresh_identity(c, who))
         slug = (H.resolve_bot(c, slug) or {}).get("id", slug)
         if not H.bot(c, slug):
             raise Problem("not_found", "No bot " + slug, 404)

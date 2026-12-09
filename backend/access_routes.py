@@ -95,12 +95,12 @@ def access_limits(request: Request, body: M.AccessLimits, deps: Injected):
 
 
 def _direct_human_owner_only(owner_only: Callable[..., Any], who: Any, what: str) -> None:
-    """Direct signed-in human owner only: never a personal token, delegated bot, Confirm card, or Tico Support."""
+    """The owner acting with their own credential."""
     owner_only(who, what)
-    if who.via or who.via_token or who.support:
+    if not who.is_person_self():
         raise Problem(
             "forbidden",
-            "Clearing a retired rule override requires the owner signed in directly in a browser",
+            "Only the owner acting as themselves can clear a retired rule override",
             403,
         )
 
@@ -173,7 +173,7 @@ def access_rules(request: Request, body: M.AccessRules, deps: Injected):
 @router.delete("/api/v2/access/rules/retired/{key}")
 def access_rules_clear_retired(request: Request, key: str, deps: Injected):
     """Explicitly clear one retired restrictive rule override (`admin_credentials`, `admin_sql`, `member_tokens`).
-    Direct signed-in owner only (never delegated bots, Confirm cards, personal tokens, or Tico Support)."""
+    Requires the owner's own credential."""
     store = deps.store
     auth = deps.auth
     mutate = deps.mutate

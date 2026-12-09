@@ -15,7 +15,7 @@ GUEST_PREFIX = "guest:"
 
 
 class DirectHumanPrincipal(str):
-    """A live browser-session human principal carried through `task_privacy.actor(who)`.
+    """A direct human principal carried through `task_privacy.actor(who)`.
 
     Inherits from `str` so every plain-actor comparison keeps working, while preserving the
     Guard S4 provenance flag (`direct_human=True`) so low-level task/message checks know when
@@ -39,11 +39,10 @@ def direct_human_principal(actor: str, *, role: str = "human", email: str = "") 
 
 
 def is_direct_human(who: Any) -> bool:
-    """Guard S4: True ONLY for live signed-in human browser sessions.
+    """Guard S4: authenticated human sessions and unscoped personal API tokens have chain visibility.
 
-    Never true for bots, CLI/API personal tokens (`via_token`), service keys, delegated
-    turns (`via`), app views (`view`), Tico Support (`support`), `identity_for_actor`,
-    `run_viewer`, webhooks, or plain actor strings.
+    Bots, service keys, delegated turns, scoped devices, app views, Support and reconstructed
+    identities cannot use that authority.
     """
     if isinstance(who, DirectHumanPrincipal):
         return bool(who.direct_human) and str(who).startswith("human:")
@@ -55,13 +54,13 @@ def is_direct_human(who: Any) -> bool:
         return False
     if (
         getattr(who, "via", "")
-        or getattr(who, "via_token", False)
         or getattr(who, "support", "")
         or getattr(who, "view", "")
         or getattr(who, "scope", "")
         or getattr(who, "task_actor", "")
         or getattr(who, "agent", False)
         or getattr(who, "attempt_id", "")
+        or getattr(who, "runner_id", "")
     ):
         return False
     return True
@@ -222,7 +221,7 @@ class Viewer:
 
     @property
     def chain_all(self) -> bool:
-        """Guard S2 + S4 + S11: Owner or Admin with live browser session (`direct_human=True`)."""
+        """Guard S2 + S4 + S11: Owner or Admin acting directly (`direct_human=True`)."""
         return self.direct_human and self.in_good_standing() and (self.is_owner or self.is_admin)
 
     def chain(self, c: Any) -> list[str]:

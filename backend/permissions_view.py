@@ -5,13 +5,13 @@ visibility helpers and canonical org-chart chain (`backend/org_chain.py`) under 
 anti-leak scoping:
 
 - Callers may inspect themselves (`me`), anyone strictly below them on the org chart when
-  acting directly in a browser session (`is_direct_human` + `org_chain.is_above`), or anyone
+  acting with their own credential (`is_direct_human` + `org_chain.is_above`), or anyone
   when acting as an undelegeted non-Support Owner/Admin.
 - Missing, unseen, and out-of-scope actors or resources return identical 404 responses
   (`code="not_found"`, `detail="Not found"`), never 403 and never revealing existence.
 - Resource inspection enforces caller-side visibility and grant-list rules first, redacts
   unseen people/bots/groups, and caps large actor matrices.
-- Reads that succeed only through org-chart hierarchy are marked `"Org chart (browser only)"`
+- Reads that succeed only through org-chart hierarchy are marked `"Org chart (direct access)"`
   (`chain_browser_only=True`).
 """
 
@@ -62,7 +62,7 @@ from .deps import Injected
 from .store import H, Problem
 from .visibility.viewer import is_direct_human
 
-CHAIN_BROWSER_ONLY = "Org chart (browser only)"
+CHAIN_BROWSER_ONLY = "Org chart (direct access)"
 RESOURCE_KINDS = ("bot", "task", "thread", "page", "credential", "repo", "tool", "group", "meeting")
 ACTIONS = ("see", "read", "write", "manage")
 RESOURCE_ENTRY_CAP = 200
@@ -117,11 +117,11 @@ def _is_owner_or_admin(auth: Auth, who: Identity) -> bool:
 def _can_list_resource_roster(auth: Auth, who: Identity) -> bool:
     """Whether `who` may view other actors' entries on `/api/v2/permissions/resource`.
 
-    Live browser humans (`is_direct_human`) always qualify; supported local loopback owner sessions
+    Interactive human sessions qualify; supported local loopback owner sessions
     (`auth.py` `local_session` / `owner_identity`, which deliberately keep `direct_human=False` under
     Guard S4/B1) also qualify as undelegated, non-token owners so the Permissions UI keeps working locally.
     """
-    if is_direct_human(who):
+    if is_direct_human(who) and not who.via_token:
         return True
     return (
         who.role == "owner"
@@ -1707,7 +1707,7 @@ def permissions_me(request: Request, deps: Injected):
     **api_v2(
         "Permissions",
         "getSubjectPermissions",
-        "Inspect what an actor can see, access, and manage (self, org-chart subordinates for direct human browser sessions, or Owner/Admin; 404 for unseen or out-of-scope actors).",
+        "Inspect what an actor can see, access, and manage (self, org-chart subordinates for direct human credentials, or Owner/Admin; 404 for unseen or out-of-scope actors).",
         PermissionsSubjectView,
         responses={"404": error("Actor not found or outside the caller's inspection scope")},
     ),
@@ -1739,7 +1739,7 @@ def permissions_resource(request: Request, kind: str, resource_id: str, deps: In
     **api_v2(
         "Permissions",
         "explainPermission",
-        "Explain whether an actor may perform an action (`see`, `read`, `write`, `manage`) on a resource, naming the source and whether it is browser-only org-chart oversight.",
+        "Explain whether an actor may perform an action (`see`, `read`, `write`, `manage`) on a resource, naming the source and whether it comes from direct org-chart oversight.",
         PermissionsExplainView,
         parameters={
             "actor": "Actor id (`me`, `human:<id>`, `bot:<slug>`)",

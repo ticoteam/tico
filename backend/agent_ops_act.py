@@ -71,13 +71,7 @@ LEND_MAX_DAYS = 30
 
 
 def own_run(c, auth, attempt_id):
-    """Whether this Agent Ops run is its own work, with its own wider rights (`Auth.agent_ops_manages`): only a Tico wake
-    from Agent Ops' own schedule, the daily update or a timed automation only the owner (or the product) wrote (a converted
-    routine too, when the routine was theirs). Everything else Tico wakes it with carries words someone else wrote: a service key's or
-    a watcher's task, a stopped job's request, a routine Agent Ops set itself while it worked for someone, a task someone
-    commented on."""
-    from .store import H
-
+    """Whether this run is trusted fleet upkeep: Agent Ops' daily update, Health, or its own routine."""
     turn = (
         c.execute(
             "SELECT j.message_id FROM attempts a JOIN jobs j ON j.id=a.job_id WHERE a.id=? AND a.bot_id=?",
@@ -93,51 +87,48 @@ def own_run(c, auth, attempt_id):
         return False
     if msg["sender_id"] != H.TICO_ACTOR and not refs.get("automation"):
         return False
-    if any(refs.get(key) for key in OTHERS_WORDS):
+    health_wake = msg["sender_id"] == H.TICO_ACTOR and refs.get("trigger_source") == "check_health"
+    if any(refs.get(key) for key in OTHERS_WORDS if not (key == "comment" and health_wake)):
         return False
     task_id = H.message_task_id(msg)
     if not task_id:
         return msg["sender_id"] == H.TICO_ACTOR and msg["kind"] == "notice" and refs.get("wake") == "update"
     task = H.task(c, task_id)
+    agent_ops = "bot:" + H.FLEET_MAINTAINER
+    if not task or task["owner_id"] != agent_ops or task["requester_id"] not in (H.TICO_ACTOR, agent_ops):
+        return False
     if refs.get("automation"):
-        return _owners_automation_task(c, auth, task, refs)
-    return _owners_routine_task(c, auth, task)
+        trusted = _trusted_automation(c, auth, refs)
+    else:
+        made = c.execute(
+            "SELECT actor,detail FROM events WHERE action='task.create' AND target=? ORDER BY created_at,id LIMIT 1",
+            (task_id,),
+        ).fetchone()
+        trusted = bool(
+            made
+            and made["actor"] == task["requester_id"] == H.TICO_ACTOR
+            and (
+                H._json(made["detail"], {}).get("source") == "check-health"
+                or _trusted_legacy_occurrence(c, auth, task_id)
+            )
+        )
+    return trusted and _trusted_task_words(c, auth, task_id)
 
 
-def _owners_routine_task(c, auth, task):
-    """A task Tico opened for one of Agent Ops' timed routines, whose every word the owner or the product wrote:
-    the routine (created and since changed only by them), the task itself, and anything said on it."""
-    from .store import H
-
-    tico, agent_ops = H.TICO_ACTOR, "bot:" + H.FLEET_MAINTAINER
-    if not task or task["requester_id"] != tico or task["owner_id"] != agent_ops:
-        return False
-    made = c.execute(
-        "SELECT actor FROM events WHERE action='task.create' AND target=? ORDER BY created_at,id LIMIT 1", (task["id"],)
-    ).fetchone()
-    if not made or made["actor"] != tico:
-        return False
-    # An event routine's task carries the event's content (a meeting's notes, say), so only timed and manual runs.
+def _trusted_legacy_occurrence(c, auth, task_id):
+    """An occurrence from before routines ran as automations, with a timed or manual trigger."""
     schedule = c.execute(
         "SELECT o.schedule_id FROM schedule_occurrences o JOIN schedules s ON s.id=o.schedule_id "
         "WHERE o.task_id=? AND o.outcome<>'event' AND s.bot=? LIMIT 1",
-        (task["id"], H.FLEET_MAINTAINER),
+        (task_id, H.FLEET_MAINTAINER),
     ).fetchone()
-    if not schedule or not _owners_routine(c, auth, schedule["schedule_id"]):
-        return False
-    return _untouched(c, task, tico)
+    return bool(schedule and _trusted_legacy_routine(c, auth, schedule["schedule_id"]))
 
 
-def _owners_automation_task(c, auth, task, refs):
-    """A task one of Agent Ops' timed automations opened, whose every version and change only the owner (or the product)
-    wrote, not through the Assistant or a token. A converted routine counts only when the routine itself was the
-    owner's (`_owners_routine`): one from a bot.yaml, or one Agent Ops set while it worked for someone, never does."""
-    from .store import H
-
+def _trusted_automation(c, auth, refs):
+    """An Agent Ops schedule with trusted authors and its own run, including a manual Run now."""
     agent_ops = "bot:" + H.FLEET_MAINTAINER
     automation_id = str(refs.get("automation") or "")
-    if not task or task["owner_id"] != agent_ops or task["requester_id"] not in (H.TICO_ACTOR, agent_ops):
-        return False
     row = c.execute(
         "SELECT owner_id, flow, trigger_type FROM automations WHERE id=? AND deleted_at IS NULL", (automation_id,)
     ).fetchone()
@@ -159,61 +150,47 @@ def _owners_automation_task(c, auth, task, refs):
     if isinstance(source, dict) and source.get("kind") == "routine":
         # A routine the cutover moved keeps its old row and its bot; one made as an automation is Agent Ops' (above).
         found = c.execute("SELECT bot FROM schedules WHERE id=?", (source.get("id"),)).fetchone()
-        if (found and found["bot"] != H.FLEET_MAINTAINER) or not _owners_routine(c, auth, source.get("id")):
+        if found and (found["bot"] != H.FLEET_MAINTAINER or not _trusted_legacy_routine(c, auth, source.get("id"))):
             return False
     actors = {r[0] for r in c.execute("SELECT actor FROM automation_versions WHERE automation_id=?", (automation_id,))}
     for r in c.execute("SELECT actor, via FROM audit_log WHERE object=?", ("automation:" + automation_id,)):
-        if r["via"] == "assistant" or str(r["via"] or "").startswith("token:"):
+        if r["via"] not in (None, "", "routine"):
             return False
         actors.add(r["actor"])
-    if not actors or any(a != H.TICO_ACTOR and not _is_owner(c, auth, a) for a in actors):
-        return False
-    return _untouched(c, task, task["requester_id"])
+    return bool(actors) and all(_trusted_writer(c, auth, actor) for actor in actors)
 
 
-def _owners_routine(c, auth, schedule_id):
-    """A routine created through the API and since changed only by the owner (or the product)."""
-    from .store import H
-
+def _trusted_legacy_routine(c, auth, schedule_id):
+    """Check original authorship for pre-cutover schedules. Their history predates automation versions."""
     writers = c.execute(
         "SELECT action,actor,detail FROM events WHERE target=? AND action IN ('routine.created','routine.updated')",
         (schedule_id,),
     ).fetchall()
     if not any(w["action"] == "routine.created" for w in writers):
         return False  # a routine from a bot.yaml: whoever pushed that file wrote it
-    for w in writers:
-        if w["actor"] == H.TICO_ACTOR:
-            continue
-        if H._json(w["detail"], {}).get("via") == "assistant" or not _is_owner(c, auth, w["actor"]):
-            return False
-    return True
+    return all(_trusted_writer(c, auth, w["actor"], H._json(w["detail"], {}).get("via")) for w in writers)
 
 
-def _untouched(c, task, writer):
-    """Nobody but `writer` (who opened it) and Agent Ops changed the task's words or said anything on it."""
-    from .store import H
+def _trusted_task_words(c, auth, task_id):
+    """A trusted wake can retain fleet rights after a direct Owner or Admin adds context."""
+    writers = c.execute(
+        "SELECT actor_id,via FROM history_events WHERE subject_type='task' AND subject_id=? AND kind IN ('title','body') "
+        "UNION SELECT sender_id,json_extract(refs,'$.via') FROM message_refs "
+        "WHERE ref_task_id=? AND sender_id NOT IN (?,?)",
+        (task_id, task_id, H.TICO_ACTOR, "bot:" + H.FLEET_MAINTAINER),
+    )
+    return all(_trusted_writer(c, auth, actor, via) for actor, via in writers)
 
-    agent_ops = "bot:" + H.FLEET_MAINTAINER
-    if c.execute(
-        "SELECT 1 FROM history_events WHERE subject_type='task' AND subject_id=? AND kind IN ('title','body') "
-        "AND actor_id NOT IN (?,?) LIMIT 1",
-        (task["id"], writer, H.TICO_ACTOR),
-    ).fetchone():
+
+def _trusted_writer(c, auth, actor, via=None):
+    if via:
         return False
-    said = c.execute(
-        "SELECT 1 FROM message_refs m WHERE m.ref_task_id=? AND m.sender_id NOT IN (?,?,?) LIMIT 1",
-        (task["id"], H.TICO_ACTOR, agent_ops, writer),
-    ).fetchone()
-    return not said
-
-
-def _is_owner(c, auth, actor):
-    from .store import H, Problem
-
+    if actor == H.TICO_ACTOR:
+        return True
     if not H.is_human(actor):
         return False
     try:
-        return auth.identity_for_actor(c, actor).role == "owner"
+        return auth.bot_admin(auth.identity_for_actor(c, actor))
     except Problem:
         return False
 
@@ -858,6 +835,8 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
                 if refs.get("comment") and initial.get("edited_at"):
                     # The same rule as a comment's lend (comment_lend.why_not): changed words ask for nothing.
                     raise Problem("on_behalf_of", "That comment was edited after it asked; ask the person again", 403)
+                if refs.get("comment") and own_run(c, auth, who.attempt_id):
+                    return who  # Health's follow-up is its own wake and lends nobody's identity.
                 relayed = is_delegated(refs) or any(refs.get(key) for key in ("assistant", "slack", "routing"))
                 if (
                     refs.get("comment")

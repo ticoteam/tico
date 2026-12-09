@@ -97,7 +97,16 @@ def test_default_off_lets_assistant_act_and_on_requires_confirm_card_for_that_pe
         },
         token=ben_attempt_2["token"],
     )["action"]
-    confirmed = post(api, f"assistant/actions/{card['id']}/confirm", {}, token="ben-test")["action"]
+    personal = post(api, "me/tokens", {"label": "Confirm proposals"}, token="ben-test")
+    token = personal["token"]
+    confirm_path = f"assistant/actions/{card['id']}/confirm"
+    post(api, confirm_path, {}, token=ben_attempt_2["token"], expected=403)
+    post(api, confirm_path, {}, token="ana-test", expected=404)
+    confirmed = post(api, confirm_path, {}, token=token)["action"]
+    reconciled = post(api, f"assistant/actions/{card['id']}/reconcile", {}, token=token)
+    assert reconciled["outcome"] == "done"
+    post(api, f"me/tokens/{personal['id']}/revoke", {}, token="ben-test")
+    post(api, f"assistant/actions/{card['id']}/reconcile", {}, token=token, expected=401)
     assert confirmed["status"] == "done", confirmed
     with api.app.state.store.read() as c:
         assert H.task(c, ben_task_2)["status"] == "done"
@@ -250,12 +259,10 @@ def test_only_the_person_signed_in_themselves_can_read_or_change_ask_first(api):
     put(api, "me/assistant", {"ask_first": False}, token="ana-test")
     assert get(api, "me/assistant", token="ben-test") == {"ask_first": True}
 
-    # 6. Nor can a personal API token, which a script or an agent may hold.
+    # 6. A personal API token reads and changes only its own person's setting.
     token = post(api, "me/tokens", {"label": "script"}, token="ana-test")["token"]
-    put(api, "me/assistant", {"ask_first": True}, token="ana-test")
-    for call in (
-        api.get("/api/v2/me/assistant", headers=headers(token)),
-        api.put("/api/v2/me/assistant", json={"ask_first": False}, headers=headers(token)),
-    ):
-        assert call.status_code == 403 and call.json()["error"]["code"] == "person_only", call.text
+    assert get(api, "me/assistant", token=token) == {"ask_first": False}
+    put(api, "me/assistant", {"ask_first": True}, token=token)
     assert get(api, "me/assistant", token="ana-test") == {"ask_first": True}
+    put(api, "me/assistant", {"ask_first": False}, token=token)
+    assert get(api, "me/assistant", token="ben-test") == {"ask_first": True}

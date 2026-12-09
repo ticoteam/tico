@@ -250,9 +250,8 @@ def me(request: Request, deps: Injected):
 
 
 def _own_person_session(who):
-    """Only the person, signed in themselves: never an API token, their Assistant, an agent, Agent Ops, Tico support or a
-    bot view."""
-    if who.role not in ("owner", "human") or who.via or who.via_token or who.task_actor or who.support or who.view:
+    """Only the person acting with their own credential."""
+    if not who.is_person_self():
         raise Problem("person_only", "Only the person, signed in themselves, can change this setting", 403)
 
 

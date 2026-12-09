@@ -144,13 +144,14 @@ def test_the_whole_window_is_read_in_the_same_few_statements_however_many_days_h
     assert many <= few, f"{few} statements for two days, {many} for twelve"
 
 
-def test_only_the_person_signed_in_reads_the_feed_never_their_assistant_or_a_personal_token(api):
+def test_a_person_reads_their_own_feed_with_a_session_or_personal_api_token(api):
     api.app.state.store.settings.test_identities["ana-via-test"] = Identity(ANA, "owner", via="assistant")
     assert get(api, "assistant/feed", "ana-via-test", expected=403)["error"]["code"] == "forbidden"
     with api.app.state.store.transaction() as c:
         token = personal_tokens.mint(c, "ana", "Laptop", 30, ANA)["token"]
-    assert get(api, "needs-you", token)["items"] is not None, "the token is Ana on another route"
-    assert get(api, "assistant/feed", token, expected=403)["error"]["code"] == "forbidden"
+    assert get(api, "assistant/feed", token) == get(api, "assistant/feed", "ana-test")
+    service = post(api, "service-keys", {"label": "Billing job"})["key"]
+    assert get(api, "assistant/feed", service, expected=403)["error"]["code"] == "forbidden"
 
 
 @pytest.mark.usefixtures("inside_one_half_hour")
