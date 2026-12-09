@@ -979,14 +979,15 @@ test('long lists run on: a stage of 300 in List view and on a phone board, a tag
   reads = [];
   const phone = await open(browser, hub, '/tasks/launch?view=board', { ...PHONE, prep: smallPages(stagePageSize, reads) });
   const board = phone.locator('.board');
-  const col = phone.locator('.col[data-target="stage:launch-plan"]');
-  await expect(col.locator('.tk-item[data-task]').first()).toBeVisible();
+  const col = target(phone, 'stage:launch-plan');
+  const cards = kind(col, 'task').and(col.getByRole('link'));
+  await expect(cards.first()).toBeVisible();
   const [b, c, bar] = await Promise.all([board.boundingBox(), col.boundingBox(), phone.locator('.tabbar').boundingBox()]);
   expect(bar!.y - (b!.y + b!.height), 'the board reaches the bar').toBeLessThanOrEqual(1);
   expect(c!.y + c!.height, 'the column runs past the bottom of the board, with no empty room under it').toBeGreaterThan(b!.y + b!.height);
   await phone.screenshot({ path: test.info().outputPath('long-board-390.png') });
   expect(await noInnerScroll(board)).toEqual([]);
-  await reachEvery(board, col.locator('.tk-item[data-task]'), plan, 'data-task');
+  await reachEvery(board, cards, plan, 'href');
   expect(ofPlan(reads)).toBe(stageReads);
   await expect(phone.getByRole('button', { name: MORE })).toHaveCount(0);
   clean(phone);
