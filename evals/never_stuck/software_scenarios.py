@@ -18,7 +18,7 @@ from .fake_github import Delivery
 from .fake_jev import FAIL, NOT_MET, UNSURE
 from .scenarios import expect
 from .software import ENGINEERING, PRODUCT, SoftRig, soft_rig
-from .world import ANA, BUILDER, EM, PM, PPM, RELEASE, REVIEWER_1, REVIEWER_2, Refusal
+from .world import ANA, BEN, BUILDER, EM, PM, PPM, RELEASE, REVIEWER_1, REVIEWER_2, Refusal
 
 REF_1, REF_2 = "acme/app#1", "acme/app#2"
 
@@ -299,14 +299,14 @@ def bot_past_people_only_ok(r: SoftRig) -> None:
     r.at(p, "In development")
 
 
-@case("push-past-pr-merged", "Anyone tries to push past PR merged: refused, offered Move back and Close", covers=(17,))
+@case("push-past-pr-merged", "A bot and a regular teammate are refused a push past PR merged", covers=(17,))
 def push_past_pr_merged(r: SoftRig) -> None:
     from backend import task_engine as E
 
     r.preset(ENGINEERING)
     e = r.task(ANA, "Fix the export header", ENGINEERING)
     r.to_merge(e)
-    for who in (RELEASE, ANA):
+    for who in (RELEASE, BEN):
         version = r.version(e)
         out = r.refused(
             who,

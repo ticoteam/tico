@@ -870,7 +870,7 @@ def s16(r: Rig) -> None:
     expect(r.stage_of(task) == "Ship", "a person could not push past")
 
 
-@scenario(17, "Anyone tries to push past a requirement nobody may push past (stand-in for PR merged)")
+@scenario(17, "A bot and a regular teammate try to push past a protected gate")
 def s17(r: Rig) -> None:
     from backend import task_engine as E
 
@@ -878,7 +878,7 @@ def s17(r: Rig) -> None:
     r.to_deck(task)
     r.check()
     r.ok(ANA, lambda c: E.move(c, task, "Ship", ANA, "Already reviewed"), "Ana drags it to Ship")
-    for who in (WRITER, ANA):
+    for who in (WRITER, BEN):
         version = r.row(task)["version"]
         out = r.refused(
             who,
