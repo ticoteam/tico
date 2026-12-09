@@ -6,13 +6,15 @@ bot, and the person who could fix it got a standalone hold item that never named
 
 import json
 
+import pytest
+
 from backend import hubdb as H
 from backend import reconnects as R
 from backend.tests.helpers.api import assign, claim, get, headers, post, runner  # noqa: F401
 from backend import bot_settings as BS
 
 
-def heartbeat(api, machine, signed_in):
+def heartbeat(api, machine, signed_in, runtime="codex"):
     post(
         api,
         "runners/heartbeat",
@@ -21,8 +23,8 @@ def heartbeat(api, machine, signed_in):
             "platform": "test",
             "readiness": {
                 "schema_version": 1,
-                "runtimes": {"codex": {"installed": True, "authenticated": "ready" if signed_in else "missing"}},
-                "bots": {"ops": {"runtime": "codex", "ready": True}},
+                "runtimes": {runtime: {"installed": True, "authenticated": "ready" if signed_in else "missing"}},
+                "bots": {"ops": {"runtime": runtime, "ready": True}},
             },
         },
         machine["token"],
@@ -166,6 +168,57 @@ def test_chat_sign_in_failure_is_shown_once_and_the_original_job_retries(api):
         machine["token"],
     )
     assert done["message"]["in_reply_to"] == sent["id"]
+
+
+@pytest.mark.parametrize("acted", [False, True])
+def test_claude_sign_in_notice_is_not_work_but_a_tool_call_is(api, acted):
+    from backend.tests.helpers.execution_review import job_state
+    from backend.tests.helpers.subscriptions import set_runtime
+
+    machine = runner(api)
+    assign(api, machine, "ops")
+    set_runtime(api, "claude")
+    heartbeat(api, machine, True, runtime="claude")
+    sent = post(api, "chat/ops", {"text": "Summarize Acme."})
+    turn = next_turn(api, machine)
+    aid = turn["id"]
+    post(api, f"attempts/{aid}/started", {"thread_id": "claude"}, machine["token"])
+    refusal = "Your Claude session could not be verified."
+    events = [
+        {"kind": "status", "payload": {"tool_events": True}},
+        *([{"kind": "tool", "payload": {"name": "Bash"}}] if acted else []),
+        {"kind": "message", "payload": {"text": refusal, "final": False}},
+        {"kind": "error", "payload": {"error": refusal}},
+    ]
+    post(
+        api,
+        f"attempts/{aid}/events",
+        {"events": [{"seq": seq, **event} for seq, event in enumerate(events, 1)]},
+        machine["token"],
+    )
+    post(
+        api,
+        f"attempts/{aid}/complete",
+        {
+            "outcome": "failed",
+            "last_seq": len(events),
+            "text": refusal,
+            "auth_rejected": {"runtime": "claude", "reason": refusal},
+        },
+        machine["token"],
+    )
+    assert job_state(api, turn["job_id"]) == ("uncertain" if acted else "queued")
+    messages = get(api, f"threads/{sent['conversation_id']}/timeline")["messages"]
+    [notice] = [message for message in messages if message["kind"] == "notice"]
+    assert notice["in_reply_to"] == sent["id"]
+    assert refusal not in notice["body"]
+    assert next_turn(api, machine) is None
+    heartbeat(api, machine, True, runtime="claude")
+    resumed = next_turn(api, machine)
+    if acted:
+        assert resumed is None
+    else:
+        assert resumed["job_id"] == turn["job_id"]
 
 
 def report(api, machine, codex):

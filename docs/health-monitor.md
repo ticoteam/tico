@@ -29,10 +29,10 @@ start, and a fix or a command to inspect its runs. Work held on purpose never ma
 and the silent-computer line split the queue the same way. Settings > General > Health > Details
 shows the same summaries.
 
-**Tasks** shows the never-stuck check's hourly reading: whether every rule that holds at all times holds (each open task
-waits on something; each bot's turn has a run, a wake or a next try), and how many tasks are on a retry, with a
-manager, at the ladder's end or unable to run. It is bad when a rule is broken. See
-[Rules that hold at all times](dev/pipelines-v3.md#rules-that-hold-at-all-times).
+**Tasks** shows the hourly never-stuck reading. It counts broken rules and tasks on a retry, with a manager, at the
+ladder's end, unable to run, or waiting on an idle bot with no queued work. It also counts private tasks with no reader
+who can move them. Health names affected tasks and rules for readers with task access. Company admins keep the
+company-wide counts. See [Rules that hold at all times](dev/pipelines-v3.md#rules-that-hold-at-all-times).
 
 A cloud machine asleep while all its jobs wait on purpose shows those waits as queue information. If any job needs
 a fix, such as signing in its check model, Health marks the bot stuck even when an older task waits on purpose.

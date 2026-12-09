@@ -293,6 +293,14 @@ def test_health_names_only_tasks_the_viewer_can_read(api):
     member = _never_stuck(api, "cara-test")
     assert member["counts"]["person"] == 1 and member["counts"]["broken"] == 0
     assert hidden["id"] not in json.dumps(member) and broke["id"] not in json.dumps(member)
+    # The issue list must keep an aggregate warning alongside named findings without exposing private task details.
+    public = post(api, "tasks", {"title": "Public check", "body": "x", "owner": "ops"})
+    _wake_left_queued(api, public["id"])
+    health.record_never_stuck(api.app.state.store)
+    issues = get(api, "health/issues", token="ben-test")["issues"]
+    assert any(issue["kind"] == "rule_break" and public["id"] in issue["tasks"] for issue in issues)
+    assert any(issue["kind"] == "never_stuck" and "2 rule breaks" in issue["text"] for issue in issues)
+    assert broke["id"] not in json.dumps(issues)
 
 
 def test_health_finds_idle_bot_work_after_the_stage_wake_already_ran(api):
@@ -310,6 +318,13 @@ def test_health_finds_idle_bot_work_after_the_stage_wake_already_ran(api):
 
     with store.transaction() as c:
         assert ran(c, task["id"], "bot:ops", runner=machine["runner_id"])
+    post(api, "chat/ops", {"text": "Another request"})
+    stale = claim(api, machine)
+    assert stale is not None
+    health.record_never_stuck(store)
+    assert _never_stuck(api, "ana-test")["counts"]["idle_bot"] == 0
+    with store.transaction() as c:
+        c.execute("UPDATE jobs SET state='canceled' WHERE id=?", (stale["job_id"],))
     health.record_never_stuck(store)
     check = _never_stuck(api, "ana-test")
     assert check["status"] == "warn" and check["counts"]["idle_bot"] == 1

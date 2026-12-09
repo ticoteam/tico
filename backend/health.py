@@ -977,6 +977,8 @@ def _never_stuck_check(c, task_sql, *, full, filing):
                     items.append(
                         {
                             "kind": "rule_break",
+                            "name": f"Rule {rule}",
+                            "bot": "",
                             "rule": int(rule),
                             "tasks": found,
                             "text": f"Rule {rule}: {words}",
@@ -993,6 +995,8 @@ def _never_stuck_check(c, task_sql, *, full, filing):
                         items.append(
                             {
                                 "kind": key,
+                                "name": f"Task {label}",
+                                "bot": "",
                                 "task": tid,
                                 "text": f"Task {label} {reason}.",
                                 "fixes": [_fix("Open task", "#/tasks/" + tid)],

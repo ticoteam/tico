@@ -69,6 +69,27 @@ def test_a_mention_in_a_sub_thread_is_answered_in_that_sub_thread_to_the_asker(a
     assert reply["recipient_id"] == "human:ana" and reply["in_reply_to"] == asked["id"]
 
 
+def test_exhausted_start_retries_reply_to_the_person_whose_message_was_carried(api, monkeypatch):
+    monkeypatch.setattr(execution, "PRE_START_TRIES", 1)
+    machine = bot_runner(api)
+    tid = make_thread(api, title="Launch", members=["bot:cpo"])
+    parent = say(api, tid, "Kickoff notes")
+    asked = say(api, tid, "@cpo list the risks", parent=parent["id"])
+    attempt = claim(api, machine, "cpo")
+    assert attempt["message"]["refs"]["carries"] == asked["id"]
+    result = post(
+        api,
+        f"attempts/{attempt['id']}/complete",
+        {"outcome": "interrupted", "last_seq": 0},
+        machine["token"],
+    )
+    assert result["job_state"] == "failed"
+    [notice] = replies(api)
+    assert notice["conversation_id"] == asked["conversation_id"]
+    assert notice["recipient_id"] == "human:ana"
+    assert notice["in_reply_to"] == asked["id"]
+
+
 def test_a_carrier_turns_reply_is_withheld_when_the_bot_can_no_longer_post_there(api):
     r = bot_runner(api)
     tid = make_thread(api, title="Board prep", members=["bot:cpo"])

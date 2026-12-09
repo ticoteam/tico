@@ -222,7 +222,13 @@ def tell_start_failure(c: Any, source: Any, conv: Any, actor: str, reason: str, 
     """Tell the person who sent the message. A queued retry can fail again without adding another notice."""
     from . import execution as E
 
-    if not conv or not source or source["deleted_at"] or not E.H.is_human(source["sender_id"]):
+    if (
+        not conv
+        or conv.get("archived_at")
+        or not source
+        or source["deleted_at"]
+        or not E.H.is_human(source["sender_id"])
+    ):
         return
     if c.execute(
         "SELECT 1 FROM messages WHERE in_reply_to=? AND kind='notice' AND sender_id=? "
@@ -234,7 +240,7 @@ def tell_start_failure(c: Any, source: Any, conv: Any, actor: str, reason: str, 
         c,
         E.H.TICO_ACTOR,
         source["sender_id"],
-        f"{E.H.actor_name(c, actor)} couldn't start on your message. {reason} {next_step}",
+        f"{E.H.actor_name(c, actor)} couldn't answer your message. {reason} {next_step}",
         conv,
         "notice",
         {"start_failure": {"bot": actor, "state": state}},
@@ -913,17 +919,17 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     started_gateway = E.gateway_connection.is_tico(gateway_handed.get("model"))  # pyright: ignore[reportUnknownMemberType] - untyped gateway_connection.is_tico and gateway_connection.handed result
     ran_gateway = E.gateway_connection.ran_tico(gateway_handed, body)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped gateway_connection.ran_tico and gateway_connection.handed result
     E.gateway_connection.forget(c, aid)  # pyright: ignore[reportUnknownMemberType] - untyped gateway_connection.forget
-    silent = no_effect = False
-    # A continuation already acted in its earlier turn: a quiet missing-session failure is held, never retried.
-    if body.outcome == "failed" and not limited and not retryable and not stopped and not continuing:
+    no_work = False
+    if body.outcome in ("failed", "interrupted") and not limited and not stopped and not continuing:
         kinds = {r[0] for r in c.execute("SELECT DISTINCT kind FROM attempt_events WHERE attempt_id=?", (aid,))}
+        no_work = notice_only or (kinds <= E.SILENT_KINDS and not E.positive_effect(c, aid, body))
+    silent = False
+    # Notify even after the time for a safe retry has passed. A continuation already acted in its earlier turn.
+    if body.outcome == "failed" and no_work and not retryable:
         tries = E.retry_attempts(c, row["job_id"])
-        quick = (row["started_at"] or row["created_at"]) >= E.H.shift(E.H.now(), seconds=-E.NO_EFFECT_WITHIN)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped hubdb.shift
-        no_effect = (kinds <= E.SILENT_KINDS or notice_only) and (quick or tico_code == E.gateway.UNAVAILABLE)
-        if no_effect and not notice_only and E.positive_effect(c, aid, body):
-            no_effect = False
+        quick = (row["started_at"] or row["created_at"]) >= E.H.shift(E.H.now(), seconds=-E.NO_EFFECT_WITHIN)  # pyright: ignore[reportUnknownMemberType] - untyped hubdb.shift
         silent = (  # pyright: ignore[reportUnknownVariableType] - untyped attempt row and clients.gateway.run_code
-            no_effect
+            (quick or tico_code == E.gateway.UNAVAILABLE)
             and tries < E.NO_EFFECT_TRIES
             and tico_code not in E.gateway.FINAL
             # A request the harness said fails the same way again (an HTTP 413) is not retried for its silence.
@@ -953,12 +959,17 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     # mean the run may have acted; signing in cannot make replay safe.
     rejected_acted = rejected and (
         bool(continuing)
-        or E.positive_effect(c, aid, body)
-        or c.execute(
-            "SELECT 1 FROM attempt_events WHERE attempt_id=? AND kind IN ('delta','message','tool','tokens') LIMIT 1",
-            (aid,),
-        ).fetchone()
-        is not None
+        or (
+            not notice_only
+            and (
+                E.positive_effect(c, aid, body)
+                or c.execute(
+                    "SELECT 1 FROM attempt_events WHERE attempt_id=? AND kind IN ('delta','message','tool','tokens') LIMIT 1",
+                    (aid,),
+                ).fetchone()
+                is not None
+            )
+        )
     )
     if rejected:
         silent = False
@@ -1378,22 +1389,29 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                 turn_task_id,
                 body.profile_used or "",
             )
-        if not rejected_acted:
-            from .bot_tools import HARNESS_NAMES
+        from .bot_tools import HARNESS_NAMES
 
-            provider = HARNESS_NAMES.get(rejection.runtime, "The AI provider")
-            tell_start_failure(
-                c,
-                source,
-                conv,
-                actor,
-                f"{provider} rejected its sign-in.",
-                "Your message will be retried automatically when the connection works again."
-                if job_state == "queued"
-                else "The run is saved for review.",
-                "auth_queued" if job_state == "queued" else "held",
-            )
-    elif body.outcome == "failed" and not stopped and (no_effect or retryable or unstarted) and not limited:
+        provider = HARNESS_NAMES.get(rejection.runtime, "The AI provider")
+        tell_start_failure(
+            c,
+            source,
+            conv,
+            actor,
+            f"{provider} rejected its sign-in.",
+            "Your message will be retried automatically when the connection works again."
+            if job_state == "queued"
+            else "The run is saved for review.",
+            "auth_queued" if job_state == "queued" else "held",
+        )
+    elif (
+        not stopped
+        and not limited
+        and not token_gap
+        and not yielded
+        and not reset_wait
+        and not voice_restart
+        and (no_work or body.outcome == "failed" and (retryable or unstarted))
+    ):
         tell_start_failure(
             c,
             source,
