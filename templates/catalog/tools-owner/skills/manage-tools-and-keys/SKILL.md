@@ -23,7 +23,7 @@ you will do instead.
 | Connect a person's Google mail and calendar | the person, on the card in their chat | `tico message send <their id> "<line>" --show connect:google`; you hear "Connected Google for ..." when they finish, then check with live reads |
 | Get a key typed in for a bot | the person, on your card | `tico credential request <VAR> --for-bot <bot> ...` |
 | A bot needs a level on a tool or repository that exists | Tico, or a person on its card | `tico access request <tool or owner/repo> --level read --for <bot> --why "..."` |
-| Grant keys a person dropped in your chat, by tool, level and bots | the person, on your card | MCP `tico_tools_propose_grant` |
+| Grant keys a person dropped in your chat, by tool, level and bots | the person, on your card | `tico tool propose-grant` |
 | Give a bot a key, set its level, take it back | you, as the person who asked | `tico tool level <tool> <bot> <read, read_write or none>`; `tico credential grant <key> --to <bot>` and `tico credential revoke <key> --from <bot>` for a key on no tool |
 | Add or change an API tool, its settings, an MCP server (sign-in), share a website account with a bot | you, as the person who asked | the commands below; the person's own rights decide |
 | Notes on a bot's tool (a `bot.yaml` `tools:` entry: identity, scope, note), never needed for access | you (any bot), or the bot itself | `tico tool add <bot> ...` / `tico tool update`; Agent Ops commits it |
@@ -147,9 +147,9 @@ a website sign-in, not an API key. You get one task per pair ("Make <PREFIX> a w
   credential admin, or a person who manages that bot, can save it. Say in one line that a field is open; never ask for
   the value in words.
 - **The Tools chat's key drop**: a credential admin pastes keys into your chat on the Tools page. The page saves each
-  value to the vault first and you get `[saved NAME]` in its place. Propose where each goes:
-
-      tico_tools_propose_grant {thread_id, rows: [{key: "NAME", tool: "<tool id or name>", level: "read", bots: ["<slug>"]}], note}
+  value to the vault first and you get `[saved NAME]` in its place. Propose where each goes with
+  `tico tool propose-grant <thread_id> --rows` (and an optional `--note`), the rows as JSON:
+  `[{"key": "NAME", "tool": "<tool id or name>", "level": "read", "bots": ["<slug>"]}]`.
 
   1 to 20 rows, 1 to 10 named bots each; never yourself, every bot or every computer. The server builds the card; only
   the person's Grant attaches each key to its tool at that level, grants the bots, then runs the tool's check and writes

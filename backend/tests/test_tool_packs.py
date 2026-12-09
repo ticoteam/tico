@@ -431,7 +431,7 @@ def test_local_protocol_reads_packs_once_per_session_and_recovers_from_me_failur
 
 
 def test_every_tool_an_agent_may_use_has_a_command():
-    """Agents Tico runs are listed no MCP tools in short mode, so the `tico` command line must reach every tool."""
+    """Agents Tico runs are listed no MCP tools, so the `tico` command line must reach every tool."""
     reached = set()
 
     def walk(parser, name):

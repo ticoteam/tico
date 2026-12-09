@@ -338,10 +338,10 @@ def packs_for_caller(kind):
 def tool_packs(c, auth, who):
     """Tool packs for this caller, or None for the full listing. An agent Tico runs is listed no tools in every
     company; everyone else gets the short packs only where short listing is on."""
-    kind = caller_kind(auth, who)
-    if kind in ("bot", "botops"):
-        return []
-    return packs_for_caller(kind) if tool_listing_mode(c) == "short" else None
+    packs = packs_for_caller(caller_kind(auth, who))
+    if packs == []:  # an agent Tico runs: listed nothing in every company
+        return packs
+    return packs if tool_listing_mode(c) == "short" else None
 
 
 def _listing_scope(app, who):
