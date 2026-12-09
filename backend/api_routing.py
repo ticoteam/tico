@@ -76,7 +76,8 @@ class BodyLimit:
 
 # A person's upload from the web app (a message's or a task's files and pictures, a meeting or customers' import), sent
 # as base64 in JSON. Anyone else (a bot, a runner) keeps 2 MB.
-PERSON_UPLOAD = BodyLimit(20_000_000, roles=("human", "owner"))
+PERSON_UPLOAD_MAX_BYTES = 20_000_000
+PERSON_UPLOAD = BodyLimit(PERSON_UPLOAD_MAX_BYTES, roles=("human", "owner"))
 # A document or Market import, which a bot may send for a person too.
 IMPORT = BodyLimit(20_000_000, roles=("human", "owner", "bot"))
 

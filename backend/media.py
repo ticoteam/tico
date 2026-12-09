@@ -156,7 +156,7 @@ def task_file_contract():
     }
 
 
-def upload_contract(model):
+def upload_contract(model, *, request_max_bytes=MULTIPART_MAX_BYTES):
     """Document the same strict fields the bounded multipart parser validates."""
     schema = model.model_json_schema()
     definitions = schema.pop("$defs", {})
@@ -179,7 +179,11 @@ def upload_contract(model):
         "type": "array",
         "maxItems": M.UPLOAD_MAX_FILES,
         "items": {"type": "string", "format": "binary"},
-        "description": "At most 50 MB per file; entire request at most 100 MB. Files are untrusted, private source material.",
+        "description": (
+            f"At most {min(ATTACHMENT_MAX_BYTES, request_max_bytes) // 1_000_000} MB per file. "
+            f"The entire request is at most {request_max_bytes // 1_000_000} MB, including form overhead. "
+            "Files are untrusted, private source material."
+        ),
     }
     return {
         "parameters": [

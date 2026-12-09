@@ -391,7 +391,7 @@ router = api_routing.router()
         "importMeeting",
         "Import into your Pending queue unless shared explicitly or automatically",
         "MeetingImported",
-        openapi_extra=upload_contract(MeetingImport),
+        openapi_extra=upload_contract(MeetingImport, request_max_bytes=api_routing.PERSON_UPLOAD_MAX_BYTES),
     ),
 )
 @api_routing.guarded(body_limit=api_routing.PERSON_UPLOAD)
