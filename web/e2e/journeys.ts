@@ -952,15 +952,17 @@ test('long lists run on: a stage of 300 in List view and on a phone board, a tag
   await call(hub, `/_e2e/many?n=30&title=${encodeURIComponent('Tagged task')}&label=bulk`, 'POST');
   await post(hub, 'pipelines/product', { name: 'Product', prefix: 'PR', goal: 'Features ship.', stages: ['Spec', 'Build', 'QA'].map((name) => ({ name, owner: 'assignee' })) });
   await call(hub, `/_e2e/many?n=130&title=${encodeURIComponent('Feature')}&pipeline=product`, 'POST');
-  // the board's own tasks in Plan, and the 300; fifty come with the first read, the rest 100 a stage read
   const plan = await stageTotal(hub, 'launch', 'launch-plan');
   expect(plan).toBeGreaterThanOrEqual(300);
-  const stageReads = Math.ceil((plan - 50) / 100);
+  const stagePageSize = 100;
+  // The board response has no stage cursor. The first scroll read starts at the top of Plan and merges
+  // with the initial board rows, so the stage requests page through the full count.
+  const stageReads = Math.ceil(plan / stagePageSize);
   const ofPlan = (reads: string[]) => reads.filter((r) => r.includes('stage=launch-plan')).length;
 
   // A computer, List view: Plan runs on down the page in its body's scroll; its next rows come in as it nears the end.
   let reads: string[] = [];
-  const list = await open(browser, hub, '/tasks/launch?view=list', { ...DESKTOP, prep: smallPages(100, reads) });
+  const list = await open(browser, hub, '/tasks/launch?view=list', { ...DESKTOP, prep: smallPages(stagePageSize, reads) });
   const body = list.locator('.pk-body');
   await expect(list.locator('[title="Long task 1"]').first()).toBeVisible();
   await expect(list.getByRole('button', { name: MORE })).toHaveCount(0);
@@ -975,7 +977,7 @@ test('long lists run on: a stage of 300 in List view and on a phone board, a tag
 
   // A phone, Board view: the long column fills the screen down to the bar, and scrolling the board shows card after card.
   reads = [];
-  const phone = await open(browser, hub, '/tasks/launch?view=board', { ...PHONE, prep: smallPages(100, reads) });
+  const phone = await open(browser, hub, '/tasks/launch?view=board', { ...PHONE, prep: smallPages(stagePageSize, reads) });
   const board = phone.locator('.board');
   const col = phone.locator('.col[data-target="stage:launch-plan"]');
   await expect(col.locator('.tk-item[data-task]').first()).toBeVisible();
@@ -1000,12 +1002,12 @@ test('long lists run on: a stage of 300 in List view and on a phone board, a tag
   clean(tagged);
   await tagged.context().close();
 
-  // The roadmap's 130 features in one stage: fifty with the first read, the other 80 read 50 at a time by scrolling.
+  // Roadmap also starts its scroll reads at the top of the stage: 130 features, 50 per stage request.
   reads = [];
   const roadmap = await open(browser, hub, '/roadmap', { ...DESKTOP, prep: smallPages(50, reads) });
   await expect(roadmap.locator('[title="Feature 1"]').first()).toBeVisible();
   await expect(roadmap.getByRole('button', { name: MORE })).toHaveCount(0);
   await reachEvery(roadmap.locator('.pk-body'), roadmap.locator('a.row.task[title^="Feature "]'), 130);
-  expect(reads.filter((r) => r.includes('pipeline=product')).length).toBe(2);
+  expect(reads.filter((r) => r.includes('pipeline=product'))).toHaveLength(3);
   clean(roadmap);
 });
