@@ -56,7 +56,7 @@ export function NewThread({ from }: Pick<ConversationProps, 'from'>) {
     <>
       <div className="chat-body" />
       <footer className="chat-foot" data-dock>
-        {me && <Composer id={DRAFT} me={me} to="Tico" needsText mentions={false} canSend={!starting} onSend={send} />}
+        {me && <Composer id={DRAFT} me={me} to="Tico" mentions={false} canSend={!starting} onSend={send} />}
       </footer>
     </>
   );

@@ -1703,7 +1703,7 @@ def _without_thread(data):
 
 
 class AssistantMessage(Contract):
-    text: Annotated[str, Field(min_length=1, max_length=8000)]
+    text: Text
     # place "updates" hands the turn the updates the person may read (backend/updates_chat.py).
     place: Literal["updates"] | None = None
     # The old app's Ask panel (ui/app/ask-panel.ts): the page the person is looking at, read only without from_page.
@@ -1724,13 +1724,13 @@ class AssistantThreadNew(Contract):
 
 
 class MakePage(Contract):
-    text: Annotated[str, Field(min_length=1, max_length=8000)]
+    text: Text
 
 
 class AssistantUpload(Contract):
     """A message with files in a person's Assistant chat (POST /api/v2/uploads/assistant/messages)."""
 
-    text: Annotated[str, Field(min_length=1, max_length=8000)]
+    text: str = ""
     # Each file's caption, in upload order.
     titles: list[Annotated[StrictStr, Field(max_length=200)]] = Field(default_factory=list, max_length=UPLOAD_MAX_FILES)
     page: AssistantPage | None = None  # as AssistantMessage's, sent as JSON
@@ -1747,11 +1747,11 @@ class LibrarianResearch(Contract):
 
     target: Annotated[str, Field(min_length=1, max_length=300)]  # a doc id, market/<page> or a market entity id
     section: Annotated[str, Field(max_length=300)] = ""  # a heading on it; empty is the whole page
-    instructions: Annotated[str, Field(min_length=1, max_length=4000)]
+    instructions: Text
 
 
 class DocsAsk(Contract):
-    question: Annotated[str, Field(min_length=1, max_length=4000)]
+    question: Text
     conversation_id: Annotated[str | None, Field(max_length=100)] = None
     new_conversation: bool = False  # close the docs conversation and start a fresh one (no context)
 

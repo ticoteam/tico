@@ -149,6 +149,28 @@ afterEach(() => {
 });
 
 describe('Conversation', () => {
+  it.each([422, 413])('sends a pasted transcript in Message Tico with no accompanying text and shows a %s refusal', async (status) => {
+    const detail = 'This attachment could not be accepted';
+    serve(() => ({ status, body: { error: { code: status === 422 ? 'validation' : 'too_large', detail } } }));
+    render(<Conversation id={T} variant="tico" />, {
+      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+    });
+    const box = screen.getByRole('textbox', { name: 'Message Tico' });
+    fireEvent.paste(box, {
+      clipboardData: { files: [], getData: () => 'x'.repeat(32 * 1024) },
+    });
+    expect(screen.getByRole('button', { name: 'Remove pasted-text.txt' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+
+    expect(await screen.findByText(`Not sent (${detail}) ·`)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+    expect(sends()).toHaveLength(1);
+    expect(sends()[0]?.url).toBe('/api/v2/uploads/assistant/messages');
+    const form = sends()[0]?.body as FormData;
+    expect(form.get('text')).toBe('');
+    expect(form.get('files')).toMatchObject({ name: 'pasted-text.txt', type: 'text/plain', size: 32 * 1024 });
+  });
+
   it('shows a sent message at once, with the page it came from, and never twice when the stream echoes it', async () => {
     let answer!: (r: { status: number; body: unknown }) => void;
     serve(() => new Promise((res) => (answer = res)));

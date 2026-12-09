@@ -39,7 +39,7 @@ from . import route_policy
 from . import strategy_bot
 from . import models as M
 from . import visuals
-from .media import PERSON_ATTACHMENT_UPLOAD, upload_contract
+from .media import PERSON_ATTACHMENT_UPLOAD, message_rule_text, upload_contract
 from . import rooms
 from .message_via import is_delegated
 from .store import H, Problem, digest
@@ -2450,7 +2450,9 @@ def _assistant_checks(app: "FastAPI", store: "Store", who, bot, text, room_id=No
     )
 
 
-def _assistant_say(app: "FastAPI", auth: "Auth", c, who, bot, room, text, refs, rc, uploads=None, titles=()):
+def _assistant_say(
+    app: "FastAPI", auth: "Auth", c, who, bot, room, text, refs, rc, uploads=None, titles=(), *, judged=None
+):
     """One person's message to their Assistant, as the route and Send anyway write it: the org rule check's verdict
     first (held: nothing is written and the hold is the answer), then the message with its files. `uploads` are the
     files' digests, sizes and names, kept already; a replay carries them, so Send anyway attaches the same files.
@@ -2463,7 +2465,10 @@ def _assistant_say(app: "FastAPI", auth: "Auth", c, who, bot, room, text, refs, 
         rc,
         text,
         {"text": text, "to": "bot:" + bot, "refs": refs, "uploads": uploads, "titles": titles, "thread": room["id"]},
+        judged=judged,
     )
+    if gate and gate.get("moved"):
+        raise Problem("moved", "Company message rules changed while the message was checked; send it again", 409)
     if gate and gate.get("held"):
         return org_rule_check.held_answer(c, who, gate, auth=auth)
     message = H.say(
@@ -2493,7 +2498,7 @@ def _destination(c, settings, who, thread):
     return (thread_room(c, settings, who, thread, create=False) or {}).get("id")
 
 
-def _post_message_sync(request: Request, deps: Deps, body, who, uploads=None, rc=None, thread=None):
+def _post_message_sync(request: Request, deps: Deps, body, who, uploads=None, rc=None, thread=None, judged=None):
     """The write of a person's message to their Assistant, in `thread` (`_destination`, the place its rule check read)."""
     settings = _settings(request)
     page_owners.check_from({"from_page": body.from_page})  # a 422 before anything is written
@@ -2509,7 +2514,18 @@ def _post_message_sync(request: Request, deps: Deps, body, who, uploads=None, rc
         elif (page := body.page) and page.path.startswith("#/"):
             refs["page"] = {"path": page.path, "title": page.title}  # the old app's, read without from_page
         return _assistant_say(
-            request.app, deps.auth, c, who, bot, room, body.text, refs, rc, uploads, getattr(body, "titles", None) or []
+            request.app,
+            deps.auth,
+            c,
+            who,
+            bot,
+            room,
+            body.text,
+            refs,
+            rc,
+            uploads,
+            getattr(body, "titles", None) or [],
+            judged=judged,
         )
 
     if uploads is not None:
@@ -2635,23 +2651,30 @@ def make_page_status(request: Request, tid: str, deps: Injected):
 async def assistant_upload(request: Request, deps: Injected):
     store, auth, settings = deps.store, deps.auth, _settings(request)
     who = _own(request, settings)
+    checked = None
 
-    def admit(body):
-        # Before any byte is stored, so a refused send keeps nothing; the write checks again in its transaction.
-        page_owners.check_from({"from_page": body.from_page})
-        with store.read() as c:
-            _chat_bot_for(auth, settings, c, who)
-            _destination(c, settings, who, body.thread)  # a thread not theirs keeps no byte; the write checks again
-
-    body, uploads = await _uploads(request.app).form(request, M.AssistantUpload, admit)
-
-    def bot_of():
+    def destination(body):
         with store.read() as c:
             return _chat_bot_for(auth, settings, c, who), _destination(c, settings, who, body.thread)
 
-    bot, thread = await asyncio.to_thread(bot_of)
-    rc = await asyncio.to_thread(_assistant_checks, request.app, store, who, bot, body.text, thread)
-    return await asyncio.to_thread(_post_message_sync, request, deps, body, who, uploads, rc, thread)
+    def admit(body, files):
+        nonlocal checked
+        # Before any byte is stored, so a refused send keeps nothing; the write checks again in its transaction.
+        page_owners.check_from({"from_page": body.from_page})
+        bot, thread = destination(body)
+        if not body.text.strip() and not files:
+            raise Problem("empty", "A message needs text or a file", 422)
+        judged = message_rule_text(body.text, files)
+        rc = _assistant_checks(request.app, store, who, bot, judged or body.text, thread)
+        checked = rc, thread, judged
+
+    body, uploads = await _uploads(request.app).form(request, M.AssistantUpload, admit)
+    if checked is None:
+        # A receipt skips admission, but the caller must still have access to the Assistant and thread.
+        _, thread = await asyncio.to_thread(destination, body)
+        checked = None, thread, None
+    rc, thread, judged = checked
+    return await asyncio.to_thread(_post_message_sync, request, deps, body, who, uploads, rc, thread, judged)
 
 
 @router.post(

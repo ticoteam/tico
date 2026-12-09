@@ -255,6 +255,10 @@ describe('files', () => {
     return f;
   };
   const paste = (files: File[]) => fireEvent.paste(box(), { clipboardData: { files, types: ['Files'] } });
+  const pasteText = (text: string) => fireEvent.paste(box(), {
+    clipboardData: { files: [], types: ['text/plain'], getData: (type: string) => type === 'text/plain' ? text : '' },
+  });
+  const largePaste = 'é'.repeat(16 * 1024);
   const drop = (files: File[]) => fireEvent.drop(box(), { dataTransfer: { files, types: ['Files'] } });
   const tray = () => screen.queryAllByRole('button', { name: /^Remove / }).map((b) => b.getAttribute('aria-label'));
 
@@ -323,13 +327,44 @@ describe('files', () => {
     expect(tray()).toEqual(['Remove a.bin']);
   });
 
-  it('sends files only with words where the box needs them (the Assistant)', () => {
+  it('sends files only with words where the box needs them', () => {
     mount({ needsText: true });
     paste([file('image.png', 'image/png')]);
     const send = screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement;
     expect(send.disabled).toBe(true);
     type('What is this?');
     expect(send.disabled).toBe(false);
+  });
+
+  it('attaches text at 32 KiB of UTF-8, gives repeated pastes distinct names, and sends the files alone', async () => {
+    const onSend = mount();
+    expect(pasteText(largePaste)).toBe(false);
+    expect(pasteText(largePaste)).toBe(false);
+    expect(box().value).toBe('');
+    expect(tray()).toEqual(['Remove pasted-text.txt', 'Remove pasted-text-2.txt']);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    const [[text, files]] = onSend.mock.calls as [[string, File[]]];
+    expect(text).toBe('');
+    expect(files).toHaveLength(2);
+    expect(files[0]).toBeInstanceOf(File);
+    expect(files[0]).toMatchObject({ name: 'pasted-text.txt', type: 'text/plain', size: 32 * 1024 });
+    expect(await files[0]!.text()).toBe(largePaste);
+  });
+
+  it('leaves a paste one byte below the threshold to the browser', () => {
+    mount();
+    expect(pasteText(largePaste.slice(1) + 'x')).toBe(true);
+    expect(tray()).toEqual([]);
+  });
+
+  it.each([{ ctrlKey: true }, { metaKey: true }, { ctrlKey: true, key: 'М', code: 'KeyV' }])('keeps Shift-paste inline and attaches the next ordinary paste (%o)', (modifier) => {
+    mount();
+    fireEvent.keyDown(box(), { key: 'V', shiftKey: true, ...modifier });
+    expect(pasteText(largePaste)).toBe(true);
+    expect(tray()).toEqual([]);
+    expect(pasteText(largePaste)).toBe(false);
+    expect(tray()).toEqual(['Remove pasted-text.txt']);
   });
 
   it('frees the pictures when the box goes', () => {
@@ -343,6 +378,7 @@ describe('files', () => {
     mount({ attach: false });
     const pasted = paste([file('image.png', 'image/png')]);
     drop([file('brief.pdf', 'application/pdf')]);
+    expect(pasteText(largePaste)).toBe(true);
     expect(tray()).toEqual([]);
     // not prevented: the browser pastes what it can as words
     expect(pasted).toBe(true);

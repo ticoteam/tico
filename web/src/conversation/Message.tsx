@@ -656,7 +656,7 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
                   "Held for a check" for a send a company rule holds */}
               {failed && (
                 <div className="msg-fail" role="status">
-                  <span>{m.pending === 'held' ? 'Held for a check' : onRetry ? 'Not sent · ' : 'Not sent'}</span>
+                  <span>{m.pending === 'held' ? 'Held for a check' : `Not sent${m.sendError ? ` (${m.sendError})` : ''}${onRetry ? ' · ' : ''}`}</span>
                   {m.pending === 'failed' && onRetry && (
                     <button type="button" className="line-act" onClick={() => onRetry(m)}>
                       Retry

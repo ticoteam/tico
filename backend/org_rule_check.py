@@ -94,7 +94,7 @@ from .entities import rules as DR
 from .api_contract import api_v2
 from . import api_routing
 from .deps import Injected
-from .models import Contract
+from .models import Contract, Text
 
 LOG = logging.getLogger("tico.org_rule_check")
 QUESTION_SET = "rule-check"
@@ -3342,7 +3342,7 @@ class HoldAppeal(Contract):
 
 
 class DraftCheck(Contract):
-    text: str = Field(min_length=1, max_length=200_000)
+    text: Text
     to: str = Field(min_length=1, max_length=200)
     as_: Literal["message", "comment", "task", "assign"] = Field(default="message", alias="as")
 

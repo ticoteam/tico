@@ -13,6 +13,7 @@ import { readPref, writePref } from '@/prefs';
 import { mentionAt, mentionMatches, mentionText } from './mentions';
 
 const DRAFT_KEEP_MS = 30 * 86_400_000;
+const PASTE_ATTACH_BYTES = 32 * 1024;
 
 interface Draft {
   text: string;
@@ -132,7 +133,7 @@ export interface ComposerProps {
   label?: string;
   /** false: no files (a mail reply attaches none). */
   attach?: boolean;
-  /** Files alone do not send: the box needs words too (the Assistant's upload takes no message without text). */
+  /** Files alone do not send: the box needs words too. */
   needsText?: boolean;
   /** false: the chat has not loaded enough to keep a pending message. */
   canSend?: boolean;
@@ -162,6 +163,7 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
   const [files, setFiles] = useState<File[]>([]);
   const [sending, setSending] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
+  const inlinePaste = useRef(false);
   // The app's one offline bar stands right above the box while it is typed in (kit/OfflineBar): this box names its slot
   // when it takes the focus and clears it when it loses it, or goes.
   const offSlot = useRef<HTMLDivElement>(null);
@@ -221,7 +223,11 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
   };
   const add = (adding: readonly File[]) => {
     // nothing joins a send already on its way: it would be cleared when that send lands
-    if (attach && !sending && adding.length) setFiles(withFiles(files, adding));
+    if (!attach || sending || !adding.length) return false;
+    const next = withFiles(files, adding);
+    if (next.length === files.length) return false;
+    setFiles(next);
+    return true;
   };
   // Another conversation in the same box: its own draft.
   if (shownFor !== `${me}:${id}`) {
@@ -300,6 +306,8 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
   };
 
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    // ClipboardEvent has no modifier keys. The shortcut's keydown comes before paste.
+    inlinePaste.current = e.shiftKey && (e.metaKey || e.ctrlKey) && (e.code === 'KeyV' || e.key.toLowerCase() === 'v');
     if (open && !isComposing(e)) {
       const step = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
       if (step) {
@@ -386,22 +394,39 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
           onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
           onFocus={() => setOfflineSlot('typing', offSlot.current)}
           onBlur={() => {
+            inlinePaste.current = false;
             setCaret(null);
             setEntered(false);
             setOfflineSlot('typing', null, offSlot.current);
           }}
           onPointerDown={() => setEntered(true)}
           // Tab's key comes up in the box it moved to; Cmd+J's and the Tico button's focus brings no Tab
-          onKeyUp={(e) => e.key === 'Tab' && setEntered(true)}
+          onKeyUp={(e) => {
+            if (e.key === 'Tab') setEntered(true);
+            if (e.key === 'Shift' || e.code === 'KeyV' || e.key.toLowerCase() === 'v') inlinePaste.current = false;
+          }}
           onKeyDown={onKey}
-          // a pasted picture or file goes in the tray, unless clipboard also carries text/plain (spreadsheet cells)
           onPaste={
             attach
               ? (e) => {
-                  const pasted = [...e.clipboardData.files];
-                  if (!pasted.length || e.clipboardData.getData?.('text/plain')) return;
-                  e.preventDefault();
-                  add(pasted);
+                  const inline = inlinePaste.current;
+                  inlinePaste.current = false;
+                  const plain = e.clipboardData.getData?.('text/plain');
+                  // Some sources, such as spreadsheets, carry a picture of the same text.
+                  if (plain) {
+                    if (inline || sending) return;
+                    const content = new Blob([plain]);
+                    if (content.size < PASTE_ATTACH_BYTES) return;
+                    const names = new Set(files.map((file) => file.name));
+                    let name = 'pasted-text.txt';
+                    for (let n = 2; names.has(name); n++) name = `pasted-text-${n}.txt`;
+                    if (add([new File([content], name, { type: 'text/plain' })])) e.preventDefault();
+                  } else {
+                    const pasted = [...e.clipboardData.files];
+                    if (!pasted.length) return;
+                    e.preventDefault();
+                    add(pasted);
+                  }
                 }
               : undefined
           }
