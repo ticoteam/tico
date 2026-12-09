@@ -156,12 +156,10 @@ def test_only_this_runs_task_post_in_the_trigger_conversation_suppresses_the_rep
     assert attempt["task"]["id"] == task["id"]
     start(api, machine, attempt)
     if write != "other-task":
-        post(
-            api,
-            f"tasks/{task['id']}/done",
-            {"version": attempt["task"]["version"], "note": "The packet is complete." if write == "done" else ""},
-            attempt["token"],
-        )
+        done_body = {"version": attempt["task"]["version"]}
+        if write == "done":
+            done_body["note"] = "The packet is complete."
+        post(api, f"tasks/{task['id']}/done", done_body, attempt["token"])
     if write != "done":
         destination = other if write == "other-task" else task
         post(
