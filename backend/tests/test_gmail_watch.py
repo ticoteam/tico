@@ -5,7 +5,9 @@ import json
 import threading
 import time
 from datetime import datetime, timedelta, timezone
+from email.message import EmailMessage
 
+import httpx
 import pytest
 import time_machine
 
@@ -15,7 +17,7 @@ from backend.entities import store as ES
 from backend.store import H
 from backend.tests.helpers.api import get, headers, post, setup_attempt  # noqa: F401
 from backend.tests.helpers.execution_review import interrupted
-from backend.tests.helpers.fake_gmail import fake_gmail  # noqa: F401
+from backend.tests.helpers.fake_gmail import _gmail_message, fake_gmail  # noqa: F401
 
 BOX = "ana@acme.example"
 T0 = datetime(2026, 11, 16, 12, 0, tzinfo=timezone.utc)
@@ -81,6 +83,115 @@ def test_new_mail_is_heard_once_and_old_mail_before_the_watch_never(watched):
     assert check(api, T0 + timedelta(minutes=4)) == 1
     assert heard(api, aid) == ["new", "recent"]
     assert box_row(api)["watching_since_at"] == first["watching_since_at"]  # the watch never moves
+
+
+def file_billing_tasks(api):
+    post(
+        api,
+        "automations",
+        {
+            "name": "File billing mail",
+            "owner": "person:ana",
+            "trigger": {"type": "message", "inbox": BOX},
+            "steps": [
+                {
+                    "id": "file",
+                    "type": "action",
+                    "do": "create_task",
+                    "args": {"title": "{{message.subject}}", "owner": "ops", "body": "Its body:\n{{message.body}}"},
+                }
+            ],
+        },
+    )
+
+
+@pytest.mark.parametrize("mime_type", ["text/html", "multipart/alternative", "multipart/mixed"])
+def test_html_receipt_reaches_the_task_body(watched, mime_type):
+    api, gmail, _ = watched
+    file_billing_tasks(api)
+    receipt = (
+        '<head><style>.secret { display: none; }</style><script>hiddenScript()</script></head>'
+        '<p>Paid to Acme &amp; Co.</p>'
+        '<table role="presentation"><tr><td><table>'
+        '<tr><th>Plan</th><th>Total</th></tr><tr><td>Monthly</td><td>$49.95</td></tr>'
+        '</table></td></tr></table>'
+        '<p><a href="https://billing.example/receipt?a=1&amp;b=2">Download receipt</a></p>'
+    )
+    mail = EmailMessage()
+    mail["Subject"] = "Forwarded billing receipt"
+    mail["From"] = "person@customer.example"
+    mail["To"] = BOX
+    if mime_type == "multipart/alternative":
+        mail.set_content(" \t")
+        mail.add_alternative(receipt, subtype="html")
+    elif mime_type == "multipart/mixed":
+        mail.set_content("")
+        html = EmailMessage()
+        html.set_content(receipt, subtype="html")
+        mail.make_mixed()
+        mail.attach(html)
+        mail.add_attachment("<p>Separate HTML attachment</p>", subtype="html", filename="export.html")
+    else:
+        mail.set_content(receipt, subtype="html")
+
+    raw = gmail.add(BOX, "receipt", epoch=epoch(T0), body="")
+    raw["payload"] = _gmail_message("receipt", raw["threadId"], mail.as_bytes())["payload"]
+    assert raw["payload"]["mimeType"] == mime_type
+    if mime_type == "multipart/mixed":
+        # Gmail can return a body part by attachment reference, even though it has no filename.
+        contents = raw["payload"]["parts"][1]["body"]
+        gmail.box(BOX)["attachments"][("receipt", "html-body")] = receipt.encode()
+        del contents["data"]
+        contents["attachmentId"] = "html-body"
+
+    assert check(api, T0) == 1
+    store = api.app.state.store
+    store.automations.drain()
+    with store.read() as c:
+        (task_id,) = c.execute("SELECT id FROM tasks WHERE title=?", (mail["Subject"],)).fetchone()
+        words = H.task_words(c, task_id)
+    assert "Paid to Acme & Co." in words
+    assert "Plan | Total\nMonthly | $49.95" in words
+    assert "Download receipt (https://billing.example/receipt?a=1&b=2)" in words
+    assert all(value not in words for value in (".secret", "hiddenScript", "Separate HTML attachment"))
+
+
+def test_oversized_referenced_body_does_not_stop_later_mail(watched, monkeypatch):
+    api, gmail, aid = watched
+    file_billing_tasks(api)
+    assert check(api, T0) == 0
+    before = box_row(api)
+    raw = gmail.add(BOX, "large", subject="Large receipt", epoch=epoch(T0 + timedelta(seconds=1)), body="")
+    raw["payload"]["parts"].append({"mimeType": "text/html", "body": {"attachmentId": "html-body"}})
+    gmail.add(BOX, "next", subject="Next receipt", epoch=epoch(T0 + timedelta(seconds=2)), body="The next receipt")
+
+    def read(url, **kwargs):
+        if url.endswith("/messages/large/attachments/html-body"):
+            return gmail_live._ORIGINAL_GMAIL_CALL(url, max_bytes=32, **kwargs)
+        return gmail(url, **kwargs)
+
+    monkeypatch.setattr(gmail_live, "gmail_call", read)
+    response = gmail_live.outbound_http.Reply(503, httpx.Headers(), b"")
+    monkeypatch.setattr(gmail_live.outbound_http, "send", lambda *args, **kwargs: response)
+    assert check(api, T0 + timedelta(minutes=2)) == 0
+    assert box_row(api)["history_id"] == before["history_id"]
+    assert heard(api, aid) == []
+
+    response = gmail_live.outbound_http.Reply(200, httpx.Headers(), b"x" * 33)
+    assert check(api, T0 + timedelta(minutes=4)) == 2
+    assert heard(api, aid) == ["large", "next"]
+    assert box_row(api)["history_id"] == str(gmail.history_id(BOX))
+    store = api.app.state.store
+    store.automations.drain()
+    with store.read() as c:
+        bodies = {
+            title: H.task_words(c, task_id)
+            for task_id, title in c.execute(
+                "SELECT id, title FROM tasks WHERE title IN ('Large receipt', 'Next receipt')"
+            )
+        }
+    assert "Email body unavailable" in bodies["Large receipt"]
+    assert "The next receipt" in bodies["Next receipt"]
 
 
 def test_an_expired_history_id_lists_again_without_hearing_anything_twice(watched):

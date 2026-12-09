@@ -33,7 +33,7 @@ def _soup(source: str) -> tuple[BeautifulSoup, str]:
     return soup, " ".join(soup.title.get_text().split()) if soup.title else ""
 
 
-def _words(root: PageElement) -> str:
+def _words(root: PageElement, *, links: tuple[str, ...] = (), cell_separator: str = "") -> str:
     """The text under `root`: a line per block and per line break in the source, and a space at every other tag's
     edges, as the search index and the mail reader have always split words. Read without recursion, so a deeply
     nested page reads like any other."""
@@ -54,7 +54,13 @@ def _words(root: PageElement) -> str:
             else:
                 edge = BREAK if node.name in BLOCKS else " "
                 out.append(edge)
+                if cell_separator and node.name in ("td", "th") and node.find_next_sibling(("td", "th")):
+                    stack.append(cell_separator)
                 stack.append(edge)
+                if links and node.name == "a":
+                    href = str(node.get("href") or "").strip()
+                    if href.lower().startswith(links) and not any(char.isspace() for char in href):
+                        stack.append(f" ({href})")
                 stack.extend(reversed(node.contents))
     text = re.sub(r"[^\S\n]+", " ", "".join(out).replace("\r", ""))
     text = re.sub(r"[ \x00]*\x00[ \x00]*", "\n", text).replace(LINE, "\n")
@@ -62,10 +68,11 @@ def _words(root: PageElement) -> str:
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
-def to_text(source: str) -> tuple[str, str]:
-    """(readable plain text, title) of an HTML page: a line per paragraph, heading, list item or table row."""
+def to_text(source: str, *, links: tuple[str, ...] = (), cell_separator: str = "") -> tuple[str, str]:
+    """(Readable plain text, title), with a line per block or table row. If requested, include matching link
+    destinations and a separator between table cells."""
     soup, title = _soup(source)
-    return _words(soup), title
+    return _words(soup, links=links, cell_separator=cell_separator), title
 
 
 class _Markdown(MarkdownConverter):
