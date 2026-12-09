@@ -129,6 +129,7 @@ TAGS: dict[str, str] = {
     "refused_again": "noisy",
     "webhook_stuck": "noisy",
     "automation_overdue": "noisy",
+    "automation_failing": "noisy",
     "relay_silent": "noisy",
     "recorder_drops": "noisy",
     "queue": "noisy",
@@ -171,6 +172,7 @@ PAUSE_SENSITIVE = frozenset(
         "queue_idle",
         "queue_refused",
         "check_limited",
+        "automation_failing",
         "page:turns",
         "page:queue",
         "page:waiting",
@@ -280,16 +282,29 @@ def resting(conn: Any, item: Mapping[str, Any], now: str) -> bool:
             return True
         return _waits(conn, "task", task_id, now)
     if check in BOT_KEYED and (bot := _part(key, 1)):
-        row = conn.execute("SELECT state FROM bots WHERE id=? OR slug=?", (bot, bot)).fetchone()
-        if row and row[0] == "paused":
+        return _bot_resting(conn, bot, now, logins=check in LOGIN_KEYED)
+    if check == "automation_failing" and (aid := _part(key, 1)):
+        from . import cloud_access
+
+        if cloud_access.routines_paused(conn):
             return True
-        if conn.execute(
-            "SELECT 1 FROM holds WHERE kind='paused' AND holdable_type='bot' AND holdable_id=? AND released_at IS NULL",
-            (bot,),
-        ).fetchone():
-            return True
-        return _waits(conn, "bot", bot, now, logins=check in LOGIN_KEYED)
+        auto = conn.execute("SELECT owner_id FROM automations WHERE id=?", (aid,)).fetchone()
+        owner = str(auto[0]) if auto else ""
+        if owner.startswith("bot:"):
+            return _bot_resting(conn, owner[4:], now, logins=True)
     return False
+
+
+def _bot_resting(conn: Any, bot: str, now: str, *, logins: bool) -> bool:
+    row = conn.execute("SELECT state FROM bots WHERE id=? OR slug=?", (bot, bot)).fetchone()
+    if row and row[0] == "paused":
+        return True
+    if conn.execute(
+        "SELECT 1 FROM holds WHERE kind='paused' AND holdable_type='bot' AND holdable_id=? AND released_at IS NULL",
+        (bot,),
+    ).fetchone():
+        return True
+    return _waits(conn, "bot", bot, now, logins=logins)
 
 
 def _company_paused(conn: Any) -> bool:

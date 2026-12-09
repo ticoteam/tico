@@ -155,6 +155,25 @@ SERVICES = {
     # there is no proxy address or check. Bots use it from their computers; Finance's ad spend import
     # (backend/modules/finance/finance/ad_import.py) exchanges the refresh token itself.
     "google-ads": _s("Google Ads", "", env="GOOGLE_ADS_DEVELOPER_TOKEN", aliases=("adwords",)),
+    # Search Console answers a bad bearer token on /webmasters/v3/sites with 401.
+    "google-search-console": _s(
+        "Google Search Console",
+        "https://searchconsole.googleapis.com",
+        "/webmasters/v3/sites",
+        env="GSC_ACCESS_TOKEN",
+        aliases=("search console", "gsc", "search-console"),
+    ),
+    # Bing Webmaster answers a bad apikey query param with 400 (ErrorCode 3), so no check path.
+    "bing-webmaster": _s(
+        "Bing Webmaster Tools",
+        "https://ssl.bing.com/webmaster/api.svc/json",
+        "",
+        "query:apikey",
+        "BING_WEBMASTER_API_KEY",
+        aliases=("bing webmaster", "bing"),
+    ),
+    # Peec's streamable HTTP MCP endpoint answers GET with 405, so no cheap GET check path.
+    "peec": _s("Peec AI", "https://api.peec.ai", "", env="PEEC_API_KEY", aliases=("peec ai",)),
 }
 
 
@@ -509,6 +528,7 @@ VENDOR_ALIASES = {
     "gcp": "google",
     "gmail": "google",
     "google-ads": "google",
+    "google-search-console": "google",
     "google-calendar": "google",
     "google-drive": "google",
     "google-workspace": "google",
@@ -553,11 +573,16 @@ def _domain(host):
 
 
 def service_for_host(host):
-    """The vendor a site or an API address belongs to: the known service whose address shares its domain
-    (app.close.com -> close-crm), else the domain's own name (app.raygun.com -> raygun). "" for an IP or a bare host."""
-    domain = _domain(host)
+    """The vendor a site or an API address belongs to: the known service whose address matches its host or shares its
+    domain (app.close.com -> close-crm), else the domain's own name (app.raygun.com -> raygun). "" for an IP or a bare host."""
+    clean = str(host or "").strip().lower().split("//")[-1].split("/")[0].split(":")[0].strip(".")
+    domain = _domain(clean)
     if "." not in domain or domain.replace(".", "").isdigit():
         return ""
+    for key, row in SERVICES.items():
+        base = str(row["base_url"] or "").strip().lower().split("//")[-1].split("/")[0].split(":")[0].strip(".")
+        if base and base == clean:
+            return VENDOR_ALIASES.get(key, key)
     for key, row in SERVICES.items():
         if row["base_url"] and _domain(row["base_url"]) == domain:
             return VENDOR_ALIASES.get(key, key)
