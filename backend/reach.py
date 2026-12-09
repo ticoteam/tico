@@ -830,7 +830,7 @@ def decide(
     if not str(receiver).startswith("human:") and solicited:
         return Decision(True, "solicited")
     if H.is_bot(receiver) and not _is_manager_of(ctx, sender, receiver):
-        if effective(ctx, receiver).get("replies_only") and not (kind == "chat" and on_task):
+        if effective(ctx, receiver).get("replies_only"):
             return _refused(ctx, "reach_replies_only", sender, receiver, eff["mode"], unseen=unseen)
         orig = _shared_origin(ctx, receiver)
         tasks_only = bool((ctx["settings"].get(receiver) or {}).get("tasks_only")) or (
@@ -1442,10 +1442,7 @@ def check(
             return
     elif not hard_blocked:
         if found.why == "reach_replies_only":
-            # For a chat on shared work, only replies-only is relaxed. Migrated tasks-only still applies.
-            if kind == "chat" and task_id and on_task(c, task_id, sender, receiver):
-                if decide(ctx, sender, receiver, kind, on_task=True, count=count).allowed:
-                    return
+            # Sharing a task does not solicit contact. The receiver must have reached out first.
             if solicited(c, sender, receiver, conversation_id, in_reply_to):
                 return
             if task_id:

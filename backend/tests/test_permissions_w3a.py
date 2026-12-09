@@ -836,9 +836,28 @@ def test_sol_r1_private_bot_lifecycle_closed_seats_ordering_and_cycles(api):
     assert dict(c.execute("SELECT bot, revision FROM bot_config").fetchall()) == revs_before
 
 
+def test_replies_only_refuses_unsolicited_contact_after_a_bot_shares_its_task(api):
+    from backend.tests.helpers.bot_contact import bot as make_bot, token as bot_token
+
+    make_bot(api, "quiet2", "Quiet2")
+    make_bot(api, "peer2", "Peer2")
+    peer = bot_token(api, "peer2")
+    put(api, "reach/settings/bot:quiet2", {"replies_only": True})
+    task = post(
+        api,
+        "tasks",
+        {"owner": "peer2", "title": "Review the build", "private": True, "readers": ["bot:quiet2"]},
+        token=peer,
+    )
+    refused = post(
+        api, f"tasks/{task['id']}/comments", {"text": "@quiet2 review this please"}, token=peer, expected=409
+    )
+    assert refused["error"]["code"] == "reach_replies_only"
+
+
 def test_sol_r1_replies_only_third_party_task_and_task_caps_sync_and_legacy_api(api):
     """Blockers 9, 10 & Should-fix 1:
-    - replies_only allows peer chat about shared work while keeping other contact restricted.
+    - replies_only allows solicited peer chat about shared work and refuses unsolicited contact.
     - task_caps per_day=0 preserves existing positive reach_lines.per_day, synchronously blocks human senders,
       helper bots, and may_book (including helpers), and is fully manageable via GET/PUT/DELETE /api/v2/task-caps.
     """
@@ -856,7 +875,8 @@ def test_sol_r1_replies_only_third_party_task_and_task_caps_sync_and_legacy_api(
         peer_id = H.resolve_bot(c, "peer2")["id"]
         c.execute("UPDATE tasks SET readers=? WHERE id=?", (encode(["bot:" + peer_id]), shared["id"]))
         assert reach.on_task(c, shared["id"], "bot:" + peer_id, "bot:" + H.resolve_bot(c, "quiet2")["id"]) is True
-    post(api, f"tasks/{shared['id']}/comments", {"text": "Hey quiet2"}, token=peer_tok)
+    post(api, f"tasks/{shared['id']}/comments", {"text": "@peer2 can you check this?"}, token=bot_token(api, "quiet2"))
+    post(api, f"tasks/{shared['id']}/comments", {"text": "I checked it."}, token=peer_tok)
     refused = post(api, "chat/quiet2", {"text": "Unrelated note"}, token=peer_tok, expected=409)
     assert refused["error"]["code"] == "reach_replies_only"
     post(api, "reach/lines", {"sender": "bot:peer2", "receiver": "bot:quiet2", "blocked": True})

@@ -1,7 +1,7 @@
 """The Automations overview (CONTRACT §2): every run across the automations a caller may see, and their counts over a
 time range, for the page's list, its Runs tab and Agent Ops.
 
-Seeing a run follows seeing its automation (`automations.may_see`), and mail intake keeps its own inbox gate.
+Run metadata follows automation visibility. Run content follows the original access rules.
 Run rows are kept 30 days (`automations.prune` drops only their step detail), so the 7-day range reads
 `automation_runs` directly. The system jobs Tico runs on its own timers record their runs in `system_runs`
 (backend/system_routines.py), not here; their read-only built-in automations (`tico.builtin.job.<key>`, the
@@ -176,12 +176,13 @@ def _system_last(row):
     }
 
 
-def visible(c, who, settings=None):
+def visible(c, who, settings=None, *, chart=None):
     """(row, flow) of every automation `who` may see, newest first; one org chart for the lot. With `settings`, the
     mirror of a system job that cannot run here is left out (`hidden_jobs`)."""
     from . import automations as AU
 
-    chart = AU.Chart(c) if who.role in ("human", "bot") else None
+    if chart is None and who.role in ("human", "bot"):
+        chart = AU.Chart(c)
     hidden = hidden_jobs(c, settings)
     out = []
     rows = c.execute("SELECT * FROM automations WHERE deleted_at IS NULL ORDER BY created_at DESC").fetchall()
@@ -298,10 +299,10 @@ def outcome(status, state, flow):
     return "Spend cap" if capped else E.items_words(together) if together else "Done"
 
 
-def run_row(run, row, flow):
+def run_row(run, row, flow, *, detail=True):
     """An automation run for the overview: no step detail, but what started it, how it ended and its step count."""
     try:
-        state = json.loads(run["saved_state"]) if run["saved_state"] else None
+        state = json.loads(run["saved_state"]) if detail and run["saved_state"] else None
     except (TypeError, ValueError):
         state = None
     kind = kind_of(flow)
@@ -314,12 +315,12 @@ def run_row(run, row, flow):
         "trigger": kind,
         "owner_id": row["owner_id"],
         "version": run["version"],
-        "trigger_ref": run["trigger_ref"],
+        "trigger_ref": run["trigger_ref"] if detail else "",
         "started_at": run["started_at"],
         "finished_at": run["finished_at"],
         "status": run["status"],
         "cost": run["cost"],
-        "started_by": started_by((state or {}).get("payload"), run["trigger_ref"], kind),
+        "started_by": started_by((state or {}).get("payload"), run["trigger_ref"], kind) if detail else "",
         "outcome": outcome(run["status"], state, flow),
         "step_count": len((state or {}).get("steps") or []) if state else None,
         "count": 1,
@@ -493,7 +494,8 @@ def runs(c, who, rng="1h", status="", trigger="", owner="", ids="", limit=50, be
     if status and status not in STATUSES:
         raise Problem("invalid", "status is one of " + ", ".join(STATUSES), 422)
     limit, at = max(1, min(int(limit), 100)), _cursor(before)
-    picked = _pick(visible(c, who, settings), trigger, owner, ids)
+    chart = AU.Chart(c) if who.role in ("human", "bot") else None
+    picked = _pick(visible(c, who, settings, chart=chart), trigger, owner, ids)
     by_id = {r["id"]: (r, f) for r, f in picked}
     jobs = {key: (r, f) for r, f in picked if (key := system_key(f))}
     page_at = " AND (started_at<? OR (started_at=? AND id<?))" if at else ""
@@ -565,8 +567,12 @@ def runs(c, who, rng="1h", status="", trigger="", owner="", ids="", limit=50, be
     found.sort(key=lambda x: (x[1]["started_at"], x[1]["id"]), reverse=True)
     more = len(found) > limit
     found = found[:limit]
+    details = {
+        aid: AU.may_see_run_details(c, who, by_id[aid][1], aid=aid, chart=chart)
+        for aid in {r["automation_id"] for src, r in found if src == "a"}
+    }
     out = [
-        run_row(r, *by_id[r["automation_id"]])
+        run_row(r, *by_id[r["automation_id"]], detail=details[r["automation_id"]])
         if src == "a"
         else system_row(r, jobs[r["job"]][0])
         if src == "s"
