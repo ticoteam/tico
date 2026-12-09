@@ -58,7 +58,6 @@ if TYPE_CHECKING:
 
 RUNNING_TTL_S = 120  # a confirm that has not settled in two minutes failed
 CONFIRM_TTL_H = 24  # a proposal nobody confirmed for a day is not run
-MAX_PENDING = 20
 # A module's check of a card's body, by the route it would call, fn(body), run before the card is made: Support's
 # message must be one its ticket takes (backend/modules/support/registration.py). A Problem refuses the card.
 CARD_CHECKS = {}
@@ -1695,13 +1694,6 @@ def create_proposal(
         # The person approves the exact text, so it must be one the route will take: no card for a support message
         # that would fail (too long, control characters) only after the click.
         check(body or {})
-    if (
-        c.execute("SELECT count(*) FROM assistant_actions WHERE owner=? AND status='pending'", (who.actor,)).fetchone()[
-            0
-        ]
-        >= MAX_PENDING
-    ):
-        raise Problem("too_many", "Too many proposals are waiting; confirm or cancel some first", 409)
     body = {k: v for k, v in (body or {}).items() if k != "on_behalf_of"}
     summary = own_words_summary(method, path, body) or summary
     if path == BATCH_PATH:
