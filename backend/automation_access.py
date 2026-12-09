@@ -193,7 +193,11 @@ def readable_owners(c: Any, who: Any, owners: Any) -> frozenset[str]:
     """Resolve the teammate Read grants for an automation list in one pass."""
     if who.role != "bot" or _ops_reader(who):
         return frozenset()
-    from . import teammate_access
+    from . import rooms, teammate_access
+
+    # A private routine turn can read its originating automation through the bound person in auth.
+    if who.attempt_id and who.actor == _AU().H.assistant_actor(c) and rooms.run_scope(c, who.attempt_id)[0] == "task":
+        return frozenset()
 
     targets = {owner for owner in owners if _key(owner).startswith(("p:", "b:", "g:"))}
     if not targets:

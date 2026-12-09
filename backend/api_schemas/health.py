@@ -109,9 +109,15 @@ SCHEMAS.update(
             computers=items(ref("HealthComputer")),
             services=items(
                 obj(
-                    {"service": "s", "scope": "s", "name": "s", "text": "s", "fix": "s"},
-                    last_succeeded_at="n",
-                    last_error="n",
+                    {
+                        "service": "s",
+                        "scope": "s",
+                        "name": "s",
+                        "text": "s",
+                        "fix": "s",
+                        "last_succeeded_at": "n",
+                        "last_error": "n",
+                    }
                 )
             ),
             stalled_runs=items(
