@@ -632,7 +632,7 @@ QUESTION_INSTEAD = (
 
 @tool(
     "tico_task_ask",
-    "Ask a person on this task for an OK: `kind` ok with `show`, what they approve or send back, or bound to what you "
+    "Ask a person on this task for an OK: `kind` ok with an optional `show` reference, or bound to what you "
     "will do with `subject` and `content`. A question is not an ask: comment on the task and @mention them "
     "(tico_task_comment). `withdraw` takes an OK back.",
     {
@@ -642,13 +642,13 @@ QUESTION_INSTEAD = (
         "kind": {
             "type": "string",
             "enum": ["ok"],
-            "description": "ok: approve or send back what `show` names",
+            "description": "ok: approve or send back the ask",
         },
         "show": {
             "type": "array",
             "items": _s("page:<id>, file:<id>@<version> or a link"),
             "maxItems": 10,
-            "description": "What an OK approves, shown with it",
+            "description": "Optional references shown with the OK",
         },
         "subject": _s(
             "An OK bound to what you will do, <kind>:<id>, covering exactly `content`; "

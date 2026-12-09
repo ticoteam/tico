@@ -71,12 +71,12 @@ def test_a_warned_done_note_and_snooze_why_carry_the_line_and_go_through(ruled):
     # Under rules that only warn, a done note is checked before it is saved, inline: the line is on the saved note.
     assert got["rule_warning"] and row(api, task["id"])["status"] == "done"
     said = json.dumps(sql(api, "SELECT notes FROM answers ORDER BY rowid DESC LIMIT 1"))
-    assert "Warning:" in said and "favorite color is red" in said
+    assert "Warning:" not in said and "favorite color is red" in said
     task = task_for_ops(api, "Write the second note")
     got = ops(api, f"tasks/{task['id']}/snooze", {"version": task["version"], "why": "Our favorite color is red."})
     assert got["rule_warning"] and got["task"]["snooze"]
     [snooze] = sql(api, "SELECT why FROM snoozes WHERE task_id=?", (task["id"],))
-    assert snooze["why"].startswith("Warning:") and snooze["why"].endswith("Our favorite color is red.")
+    assert snooze["why"] == "Our favorite color is red."
 
 
 def test_send_anyway_of_a_held_done_note_finishes_the_task_for_the_reviewer_only(ruled):
@@ -290,7 +290,7 @@ def test_a_bots_ask_a_warn_rule_finds_broken_is_asked_with_the_warning(ruled):
     got = bots_ask(api, task)
     assert got["requirement_id"] and got["rule_warning"]["rules"][0]["text"] == COLOR
     assert "delivered with a warning" in got["rule_warning"]["text"]
-    assert row(api, task["id"])["note"].startswith("Warning: ")
+    assert not (row(api, task["id"])["note"] or "").startswith("Warning: ")
     assert sql(api, "SELECT count(*) AS n FROM org_rule_holds")[0]["n"] == 0
 
 
@@ -318,8 +318,8 @@ def test_a_task_ask_warns_about_a_confirmed_break_and_an_unchecked_batch(ruled, 
     warning = got["rule_warning"]
     assert {COLOR, other} <= {r["text"] for r in warning["rules"]}
     reason = "timed out" if cause == "timeout" else "was busy"
-    for text in (warning["text"], row(api, task["id"])["note"]):
-        assert COLOR in text and reason in text
+    assert COLOR in warning["text"] and reason in warning["text"]
+    assert reason in row(api, task["id"])["note"]
     assert reasons(api) == [cause]
 
 
@@ -586,7 +586,7 @@ def test_a_warned_send_back_carries_the_line_on_its_note_without_editing_the_tas
     )
     assert r.status_code == 200 and r.json()["rule_warning"], r.text
     [answer] = sql(api, "SELECT notes FROM answers WHERE requirement_id=?", (asked["requirement_id"],))
-    assert answer["notes"].startswith("Warning:")
+    assert answer["notes"] == "Our favorite color is red."
     assert row(api, task["id"])["note"] == before["note"]
 
 
@@ -637,7 +637,7 @@ def test_a_warned_bulk_why_carries_the_line_on_each_task(ruled):
     got = post(api, "task-bulk", bulk)
     assert got["changed"] == 2 and got["rule_warning"], got
     for t in tasks:
-        assert str(get(api, f"tasks/{t['id']}")).count("Warning:") >= 1, t["id"]
+        assert str(get(api, f"tasks/{t['id']}")).count("Warning:") == 0, t["id"]
 
 
 def test_a_shared_page_answer_by_an_approvers_own_click_is_never_held_and_a_held_one_is_never_replayed(ruled):

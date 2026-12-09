@@ -161,11 +161,11 @@ not leave the stage until it is answered, withdrawn or pushed past. The person a
 and the notes go to the bot word for word. A question is not an ask: a bot asks it in a comment (below).
 
 ```sh
-tico task ask <id> --to <person> --kind ok "Approve the launch post" --show page:12 --version N
+tico task ask <id> --to <person> --kind ok "OK to move the launch to Friday?" --version N
 tico task ask <id> --withdraw -m "why"
 ```
 
-A bot has one ask of its own open on a task at a time: asking again replaces it. An ask never expires. A person
+Add `--show` to include a URL, page or file reference. A bot has one ask of its own open on a task at a time: asking again replaces it. An ask never expires. A person
 answers it from Needs you. A bot named on one answers with `tico task answer <id> <requirement> ok|no`, or gives it to
 someone else with `tico task give <id> <requirement> --to <person>`.
 
@@ -628,8 +628,8 @@ tico task attach <id> page:<file id>[@<version>] --req "Spec page" --version N \
 
 `POST /api/v2/tasks/{id}/pages` takes `requirement`, `page`, `version`, and three optional fields:
 `note` (up to 2,000 characters), `changed` (up to 15 bullets of 500 characters each, with newlines converted to
-spaces), and `answered` (up to 12 entries of 1,000 characters each). Use `"<point>: done|not done, <why>"` for each
-review point. Separators may also be a hyphen, em dash, or semicolon, and a comma can follow the point. The MCP tool
+spaces), and `answered` (up to 12 entries of 1,000 characters each). Describe what you did about each review point. The optional
+`"<point>: done|not done, <why>"` format records a status for that point. The MCP tool
 `tico_task_attach` takes the same fields. The decision view shows them on the next OK of the page.
 
 `GET /api/v2/tasks/{id}/asks/{requirement id}/rounds` lists every version attached to that page requirement, oldest

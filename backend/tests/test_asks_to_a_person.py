@@ -8,7 +8,6 @@ from backend import org_rules as OR
 from backend.store import H
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.api import headers, post
-from backend.tests.helpers.counsel import store_file
 from backend.tests.helpers.org_rule_check import (  # noqa: F401 - fixtures
     COLOR,
     color_rule,
@@ -23,11 +22,6 @@ OK = {"line": "OK the launch note?", "kind": "ok"}
 
 
 def ask(api, task, body, to="ana", token="ops-test"):
-    """An ask on the task (POST /asks): an OK. One that names nothing shows a page of ops' (a bot's OK approves what
-    it shows)."""
-    if body.get("kind") == "ok" and "show" not in body:
-        file_id, _ = store_file(api, "The launch note, both tones.", title="Launch note")
-        body = {**body, "show": [f"page:{file_id}"]}
     return api.post(
         f"/api/v2/tasks/{task['id']}/asks",
         json={"to": to, "version": task["version"], **body},
@@ -59,24 +53,12 @@ def refusal_of(r):
 # ---- what an OK shows ---------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("ref", "ok"),
-    [
-        ("page:{file}", True),
-        ("page:{file}@1", True),
-        ("file:{file}@1", True),
-        ("task:{task}", False),
-        ("https://example.com/a", False),
-        ("page:{file}@9", False),
-    ],
-)
-def test_a_bots_ok_shows_a_page_or_a_file_version_not_a_task_or_a_web_address(ruled, ref, ok):
+@pytest.mark.parametrize("show", [None, ["https://example.com/launch-note"]])
+def test_a_bot_can_ask_for_an_ok_without_a_page_or_file(ruled, show):
     api, _ = ruled
     task = task_for_ops(api)
-    file_id, _ = store_file(api, "The launch note, both tones.", title="Launch note drafts")
-    r = ask(api, task, {**OK, "show": [ref.format(file=file_id, task=task["id"])]})
-    assert r.status_code == (200 if ok else 409), r.text
-    assert ok or r.json()["error"] == "task_requirement"
+    r = ask(api, task, {**OK, **({"show": show} if show else {})})
+    assert r.status_code == 200, r.text
 
 
 def test_the_shape_is_a_bots_ask_of_a_person_only(ruled):
@@ -178,7 +160,8 @@ def test_the_rule_judges_a_bots_ok_and_a_style_rule_never_stops_it(ruled):
     [call] = judge.calls  # AC-9: one ask is 1 rule-check call
     assert [rule_row["text"] for rule_row in call["state"]["rules"]] == [OR.ASKS_TO_A_PERSON]
     assert r.json()["rule_warning"]["rules"][0]["text"] == OR.ASKS_TO_A_PERSON
-    assert version(api, task) > task["version"], "asked"
+    req_id = r.json().get("requirement_id")
+    assert req_id and sql(api, "SELECT id FROM requirements WHERE id=?", (req_id,)), "asked"
     assert sql(api, "SELECT count(*) AS n FROM org_rule_holds")[0]["n"] == 0
 
 
@@ -209,7 +192,7 @@ def test_a_team_rule_and_the_built_in_one_are_judged_in_the_same_call(ruled):
 
 
 # A synthetic key: the OpenAI shape the key detector knows (backend/secret_rules.json), never a real one.
-SYNTHETIC_KEY = "sk-" + "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5bC7dE9fG1hJ"
+SYNTHETIC_KEY = "sk-" + "proj-" + "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5bC7dE9fG1hJ"
 
 
 def test_an_ask_holding_a_key_is_refused_without_repeating_it(ruled):

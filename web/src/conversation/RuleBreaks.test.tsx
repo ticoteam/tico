@@ -187,10 +187,11 @@ describe('A Warn rule asks Block or Don’t block on the message', () => {
     expect(screen.getByText('Should QA retest the fix on staging before Friday?')).toBeTruthy();
   });
 
-  it('a message with no saved break keeps its warning line as today (AC 12, and messages from before)', async () => {
+  it('a message with no saved break strips legacy "may break the rule" warning lines', async () => {
     serve();
     show([msg([])]);
-    expect(await screen.findByText(/may break the rule/)).toBeTruthy();
+    expect(await screen.findByText('Should QA retest the fix on staging before Friday?')).toBeTruthy();
+    expect(screen.queryByText(/may break the rule/)).toBeNull();
     expect(screen.queryByRole('group', { name: 'Rule check' })).toBeNull();
   });
 });

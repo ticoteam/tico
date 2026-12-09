@@ -156,7 +156,7 @@ class ThreadPost(BaseModel):
     in_reply_to: str | None = None  # the message this one replies to, in the same root (flat replies)
     delivery: Way | None = None  # only in a bot's Home or a DM with one bot
     defer_for: str | None = None  # with delivery defer: <n>m, <n>h, <n>d or never (the default)
-    # Digests of suspect keys the person un-marked in the Tools chat (backend/secret_drop.py); never stored.
+    # Accepted from older Tools chat clients.
     unmarked: list[str] = Field(default_factory=list, max_length=50)
     # Files already in Tico shared with the message, as `<file id>@<version>` or {ref, title} (shared_files).
     attachments: list[M.Attachment] = Field(default_factory=list, max_length=10)
@@ -252,12 +252,6 @@ def shared_files(c, files, who, attachments):
         item["title"] = title
         items.append(item)
     return items
-
-
-def _unmarked(who, body):
-    """The suspects a person un-marked in the Tools chat (backend/secret_drop.py), which the backstop lets through only
-    from the web chat: a post made with a personal access token is an API client, whose suspects are refused (AC-15)."""
-    return [] if getattr(who, "via_token", False) else list(getattr(body, "unmarked", None) or [])
 
 
 # `/threads/dm/messages` (and its upload): the poster's DM with `to_dm`, the open one with exactly those two (every kind
@@ -700,15 +694,7 @@ def check(store, auth, rule_check, who, thread_id, body, *, preview=False):
             if body.to:
                 threads.require(c, threads.viewer(auth, who), thread_id, write=True)
                 _no_task_to(c, thread_id, body)
-        secret_drop.refuse(
-            c,
-            threads.thread_row(c, thread_id),
-            who.actor,
-            body.text,
-            None,
-            _unmarked(who, body),
-            audit=False,
-        )
+        secret_drop.refuse(c, threads.thread_row(c, thread_id), who.actor, body.text)
         if getattr(body, "in_reply_to", None):
             _reply_check(c, auth, who, thread_id, body)
 
@@ -1316,7 +1302,6 @@ def post_message(request: Request, deps: Injected, thread_id: str, body: ThreadP
             checked=rc,
             reach=True,
             in_reply_to=replying,
-            unmarked=_unmarked(who, body),
             attachments=shared or None,
             **({"start": start} if start else {}),
         )
@@ -1376,7 +1361,7 @@ def edit_message(request: Request, deps: Injected, message_id: str, body: Messag
         )
     if thread_id:  # a key in an edit to the Tools owner is refused before the rule check reads it
         with deps.store.read() as c:
-            secret_drop.refuse(c, threads.thread_row(c, thread_id), who.actor, body.text, audit=False)
+            secret_drop.refuse(c, threads.thread_row(c, thread_id), who.actor, body.text)
     # A bot's edit that @mentions someone new out of its reach is refused before the rule check spends judgment.
     reach.precheck(deps.store, who, lambda c: reach.check_edit(c, who, message_id, body.text, viewer))
     rc = (

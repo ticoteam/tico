@@ -326,7 +326,7 @@ def attach(
     `ref` a `parse_ref` page. Who may: the task's owner, whoever holds it now, or any person. Refuses
     `task_requirement` (no such page requirement on this visit, not a page, no such version, a PR not read yet),
     `task_changed` (a bot's stale or missing `seen_version`), `task_ended`, and `lint` (a version that is not HTML,
-    `NOT_HTML`: a page for an OK is drawn as HTML; `changed` or `answered` not in their form, or a note or line that
+    `NOT_HTML`: a page for an OK is drawn as HTML; `changed` or `answered` over their limits, or a note or line that
     quotes the person's last send back to them: page_rounds). `note`, `changed` and `answered` are what the bot says
     with this version (page_rounds.said), kept on the `page_attached` event. The route checks the caller may open the
     file. Returns the `requirement_pages` row, with `said` when the new version keeps a person's OK (`ok_kept`): what the

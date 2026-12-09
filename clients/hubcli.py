@@ -799,14 +799,16 @@ def _parser(off):
     version_help = "the version you were last shown: tico task show, a list row and every wake print it"
     s = task.add_parser(
         "ask",
-        help="ask a person on this task for an OK: with --kind ok and --show, an OK of what it shows; a question is a "
+        help="ask a person on this task for an OK; a question is a "
         'comment that @mentions them: tico task comment <id> "@<person> <question>"',
     )
     s.add_argument("id")
     s.add_argument("line", nargs="?", help="what they OK: one line that stands on its own")
     s.add_argument("--to", help="the person you ask: their id")
-    s.add_argument("--kind", choices=["ok"], help="ok: approve or send back what --show names")
-    s.add_argument("--show", action="append", metavar="REF", help="what they look at: page:12, file:ID@N; repeat")
+    s.add_argument("--kind", choices=["ok"], help="ok: approve or send back the ask")
+    s.add_argument(
+        "--show", action="append", metavar="REF", help="optional reference: a link, page:12 or file:ID@N; repeat"
+    )
     s.add_argument("--for", dest="subject", metavar="KIND:ID", help="an OK bound to what you will do, with --content")
     s.add_argument("--content", type=json_value, help="with --for: exactly what the OK covers, as JSON")
     s.add_argument("--withdraw", action="store_true", default=None, help="take back your open ask instead")
@@ -924,8 +926,7 @@ def _parser(off):
         "--answered",
         action="append",
         metavar="ENTRY",
-        help='with --req: "<point>: done|not done, <why>" for each point of the last send back '
-        "(up to 12, 1000 characters each). Separators may also be -, —, or ;",
+        help="with --req: what you did about a point from the last send back (repeat for each point)",
     )
     s.add_argument(
         "--add",
@@ -1533,7 +1534,7 @@ RENAMED.sort(key=lambda rule: -len(rule[0]))
 # and exits 1, so a bot told an old command does not loop on it. The longest old spelling that matches wins.
 ASK_INSTEAD = (
     'ask a person by name in your task\'s chat: tico task comment <id> "@<person> <question>"; '
-    'ask a person for an OK of what you show: tico task ask <id> --to <person> --kind ok --show <ref> "<line>"; '
+    'ask a person for an OK: tico task ask <id> --to <person> --kind ok "<line>"; '
     "file a sub-task for work that blocks you: tico task file --parent <id> \"<title>\"; "
     'ask a bot with: tico message send <bot> "<question>" --needs-action'
 )

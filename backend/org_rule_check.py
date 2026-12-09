@@ -1001,7 +1001,6 @@ def _warn_structured(c, verdict, warned, tell, payload=None):
         "org_rule:" + strictest["id"],
         {"operation": operation, "rules": [r["id"] for r in warned], "cached": False},
     )
-    line = f"Warning: {_author_name(c, author)}'s message may break the rule '{strictest['text']}'."
     told = (
         f"Your {OPERATIONS.get(operation, operation)} was delivered with a warning: it may break the rule "
         f"'{strictest['text']}'."
@@ -1010,7 +1009,6 @@ def _warn_structured(c, verdict, warned, tell, payload=None):
     if tell and not saved:
         _tell_bot(c, author, told)
     return {
-        "warn": line,
         "warned": {"rules": [{"id": r["id"], "text": r["text"]} for r in warned], "text": told},
         **({"breaks": saved} if saved else {}),
     }
@@ -1302,7 +1300,7 @@ def _with_task_gate_warning(c, verdict, gate=None, *, tell=False):
     known = {r["id"] for r in warned["rules"]}
     return {
         **gate,
-        "warn": f"{gate['warn']}\n{line}",
+        "warn": line,
         "warned": {
             **warned,
             "rules": [*warned["rules"], *(r for r in warned_rules if r["id"] not in known)],
@@ -1678,7 +1676,6 @@ def apply(
             "warned": {"rules": [{"id": r["id"], "text": r["text"]} for r in broken], "text": told, "too_large": True},
         }
     if mode == "warn":
-        line = f"Warning: {_author_name(c, author)}'s message may break the rule '{strictest['text']}'."
         H.event(
             c,
             author,
@@ -1696,7 +1693,6 @@ def apply(
         if tell and not saved:
             _tell_bot(c, author, told)
         gate = {
-            "warn": line,
             "warned": {"rules": [{"id": r["id"], "text": r["text"]} for r in broken], "text": told},
             **({"breaks": saved} if saved else {}),
         }
@@ -2003,7 +1999,7 @@ def unwarned(text):
     text = text or ""
     while True:
         head, sep, rest = text.partition("\n\n")
-        if not all(WARN_LINE.fullmatch(line) or TASK_GATE_WARN_LINE.fullmatch(line) for line in head.split("\n")):
+        if not (WARN_LINE.fullmatch(head) or TASK_GATE_WARN_LINE.fullmatch(head)):
             return text
         text = rest if sep else ""
 

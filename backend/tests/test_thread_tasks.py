@@ -26,7 +26,7 @@ def test_a_task_from_a_members_thread_message_is_private_with_a_link_back_and_a_
     post(api, "threads/messages/nope/task", {"title": "Missing", "owner": "ops"}, token="ben-test", expected=404)
 
 
-def test_a_repeated_task_is_refused_with_the_task_it_repeats(api):
+def test_tasks_from_a_message_can_share_a_title(api):
     thread = new_thread(api, title="Pricing", members=("human:ben",), body="Ship the pricing page Friday")
     message_id = thread["message"]["id"]
     first = post(
@@ -34,13 +34,10 @@ def test_a_repeated_task_is_refused_with_the_task_it_repeats(api):
     )
     # Filed as POST /api/v2/tasks files any task (a TaskFile), naming no outside item.
     assert first["title"] == "Ship pricing"
-    again = api.post(
-        f"/api/v2/threads/messages/{message_id}/task",
-        json={"title": "Ship pricing", "owner": "ops"},
-        headers=headers("ben-test"),
+    again = post(
+        api, f"threads/messages/{message_id}/task", {"title": "Ship pricing", "owner": "ops"}, token="ben-test"
     )
-    assert again.status_code == 422, again.text
-    assert again.json()["error"]["code"] == "duplicate" and again.json()["error"]["task_id"] == first["id"]
+    assert again["id"] != first["id"]
 
 
 # ----------------------------------------------------------------------------- A task's own thread: unread for its maker

@@ -351,3 +351,25 @@ def test_finished_dream_threads_without_open_mentions_are_left_out_of_inbox(api)
     assert done_root not in listed, "finished Dream without @mention is excluded"
     assert open_root in listed, "open Dream stays visible"
     assert mention_root in listed, "Dream with open @mention stays visible"
+
+
+def test_legacy_rule_warning_prefix_is_stripped_from_preview_and_stale_bot_chatter_drops_direct(api):
+    """A historical 'Warning: ... may break the rule' prefix is stripped from the Inbox line, and a task thread whose
+    newest bot message moved on to bot-to-bot status chatter loses the stale `direct` boost."""
+    setup_attempt(api, "finance")
+    warn = "Warning: Finance's message may break the rule 'Use plain words.'."
+    with api.app.state.store.transaction() as c:
+        active = H.task_create(
+            c, "human:ben", "Payout release", "Details.", "human:ben", requester_actor="human:ana", lint=False
+        )["conversation_id"]
+        moved_on = H.task_create(
+            c, "human:ben", "Staging build", "Details.", "human:ben", requester_actor="human:ana", lint=False
+        )["conversation_id"]
+        threads.post(c, "bot:finance", active, f"{warn}\n\n@ana should we release the payout?")
+        threads.post(c, "bot:finance", moved_on, "@ana initial question two days ago")
+        threads.post(c, "bot:finance", moved_on, "Release Owner: staging build passed, waiting on QA.")
+
+    listed, _ = lane(api)
+    assert listed[active]["line"] == "@ana should we release the payout?"
+    assert listed[active]["direct"] is True and listed[active]["mention"] is True
+    assert listed[moved_on]["mention"] is True and listed[moved_on]["direct"] is False

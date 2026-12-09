@@ -93,7 +93,6 @@ __all__ = [
     "human_roles",
     "task_create",
     "title_key",
-    "find_similar",
     "_same_title",
     "AUTOMATION_TURN",
     "_reuse_occurrence",
@@ -1883,9 +1882,7 @@ def task_create(
             )
         )
         dup = twins[0] if twins else None
-    elif occurrence or (not deduplicate and actor == H.TICO_ACTOR):
-        dup = None  # an occurrence is its own key, and Tico filing without dedupe never refuses a twin: no title scan
-    else:
+    elif not occurrence and (deduplicate if actor == H.TICO_ACTOR else same is not None):
         dup = H._same_title(
             conn,
             scope + " ORDER BY created_at,id",
@@ -1893,14 +1890,9 @@ def task_create(
             title,
             keep=same,
         )
-        if dup is None and same is None and H.is_human(target) and H.is_bot(actor) and actor != H.TICO_ACTOR:
-            # A bot acting as itself does not file a person the same thing twice, whoever asked for the first one.
-            dup = None if H.VIA.get() else H.find_similar(conn, target, title, actor)
-    if (
-        dup
-        and H.task_private_readable(conn, H.running_as(conn, actor), H.task(conn, dup["id"]))
-        and (turn or deduplicate or actor != H.TICO_ACTOR)
-    ):
+    else:
+        dup = None
+    if dup and H.task_private_readable(conn, H.running_as(conn, actor), H.task(conn, dup["id"])):
         detail = (
             "An existing task already asks for this work"
             if H.VIA.get() and H.task_private(conn, H.task(conn, dup["id"]))
@@ -2197,22 +2189,6 @@ def title_key(title: Any):
     create and rename refusals, the General Manager's duplicates and the stale review's twin all use it; the stored
     title stays as typed. In Python, since SQLite's lower() folds ASCII only."""
     return " ".join(_PUNCTUATION.sub(" ", str(title or "")).split()).casefold()
-
-
-def find_similar(conn: Any, owner: Any, title: Any, reader: Any):
-    """An open task `owner` already has under `title` (by title_key), from any requester and under any parent, that
-    `reader` may read; None when there is none. A bot filing work for a person meets it before a second copy lands in
-    that person's Tasks: whoever asked first, it is one thing for them to do."""
-    H = _H()
-    sql = f"SELECT id,title FROM tasks WHERE owner_id=? AND status IN ({','.join('?' * len(H.ACTIVE_STATUSES))})"
-    who = H.running_as(conn, reader)
-    return H._same_title(
-        conn,
-        sql + " ORDER BY created_at,id",
-        (owner, *H.ACTIVE_STATUSES),
-        title,
-        keep=lambda c, task_id: H.task_private_readable(c, who, H.task(c, task_id)),
-    )
 
 
 def _same_title(conn: Any, sql: Any, args: Any, title: Any, keep: Any = None):

@@ -16,7 +16,6 @@ Names and signatures are in docs/dev/pipelines-v3-build.md.
 import hashlib
 import json
 import logging
-import re
 from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -3132,8 +3131,8 @@ def add_requirement(
     ends_with_task: bool = False,
 ) -> Row:
     """Add an OK from a named person to this task, for this visit (C30). A question is refused: it is a comment that
-    @mentions the person; a bot's OK not bound to an action shows what it approves (a page, a file or a web
-    address). `ends_with_task`: an OK a feature asks
+    @mentions the person. An OK may include a page, a file or a web address.
+    `ends_with_task`: an OK a feature asks
     about the task's own work (backend/person_asks.py), taken back once nothing else holds the task (`advance`), so it
     never holds it alone. The task does not leave the stage until it is answered, withdrawn or pushed past. A bot has
     one open per task: asking again replaces it (C15, `_replace_open`), except an OK bound to an action, which stands
@@ -3172,11 +3171,6 @@ def add_requirement(
                     task_id,
                 )
             _refuse(conn, by, "task_requirement", f"{page_name} is a person's OK already. {R.PAGE_OK_HINT}", task_id)
-    if not for_action:
-        if is_bot(by) and not shows_a_file(conn, by, shows):
-            # A bot's OK that is not bound to an action approves something it shows: a page or a file it may read. A
-            # bare "OK?", or one that shows only a link, is a question.
-            _refuse(conn, by, "task_requirement", OK_SHOWS, task_id)
     _may_name(conn, by, person, task_id)
     unshared = not_shared(conn, row, str(person))
     if unshared:
@@ -3262,44 +3256,10 @@ def people_page(conn: "sqlite3.Connection", row: Row, shows: object) -> tuple[st
     return None
 
 
-# What a question is now, and what a bot's unbound OK needs (`add_requirement`).
 QUESTION_INSTEAD = (
     'A question is a comment: tico task comment <id> "@<person> <question>" reaches them in their Inbox, and their '
     "reply reaches you. File a sub-task for work that blocks you: tico task file --parent <id> \"<title>\"."
 )
-OK_SHOWS = (
-    "An OK approves what it shows: add --show page:<id> or file:<id>@<version>. "
-    'For anything else, ask in a comment: tico task comment <id> "@<person> <question>".'
-)
-
-
-# What a bot's OK may approve (`shows_a_file`): a page, at a version or its current one, or a file at a version.
-SHOWN = re.compile(r"page:(?P<page>[^@\s]+)(?:@(?P<at>[0-9]+))?|file:(?P<file>[^@\s]+)@(?P<version>[0-9]+)")
-
-
-def shows_a_file(conn: "sqlite3.Connection", by: str, shows: object) -> bool:
-    """Whether what an OK shows names at least one page (`page:<id>`, `page:<id>@<version>`) or file version
-    (`file:<id>@<version>`) that is there and that `by` may read: its page audience, and the task it lives on. A link or
-    any other text approves nothing Tico holds."""
-    from . import task_privacy as _privacy
-
-    H, privacy = _h(), cast(Any, _privacy)
-    for ref in cast("list[object]", shows) if isinstance(shows, list) else [shows] if shows else []:
-        found = SHOWN.fullmatch(str(ref).strip())
-        if not found:
-            continue
-        fid = found["page"] or found["file"]
-        row = conn.execute("SELECT task_id, current_version, archived FROM bot_files WHERE id=?", (fid,)).fetchone()
-        if not row or row["archived"]:
-            continue
-        number = int(found["at"] or found["version"] or row["current_version"] or 0)
-        if not conn.execute("SELECT 1 FROM bot_file_versions WHERE file_id=? AND version=?", (fid, number)).fetchone():
-            continue
-        if row["task_id"] and not H.task_private_readable(conn, by, H.task(conn, row["task_id"])):
-            continue
-        if privacy.page_content_readable(conn, by, [f"page:{fid}"]):
-            return True
-    return False
 
 
 def _replace_open(conn: "sqlite3.Connection", task_id: str, visit_id: str, by: str, ts: str) -> None:

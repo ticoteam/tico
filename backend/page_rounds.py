@@ -3,9 +3,8 @@
 comes back", #263).
 
 - At attach (backend/task_pages.py), a bot may say what it changed (`changed`, up to CHANGED_MAX one-line bullets) and
-  what it did with each point of the person's last send back (`answered`, up to ANSWERED_MAX entries, each
-  "<point>: done|not done, <why>"), beside its short `note`. They are kept on the `page_attached` event's data. Tico
-  never splits a person's note into points: the bot does.
+  what it did with each point of the person's last send back (`answered`, up to ANSWERED_MAX entries), beside
+  its short `note`. They are kept on the `page_attached` event's data. The bot splits the person's note into points.
 - `rounds` is the page's history on one task and requirement, oldest first: each version attached, when and by whom,
   what the bot said with it, Jev's verdict on it, and each person's answer to it (OK'd or sent back, with the note).
   The decision view draws its right side and its review history from it.
@@ -27,7 +26,6 @@ CHANGED_CHARS = 500
 ANSWERED_MAX = 12
 ANSWERED_CHARS = 1000
 NOTE_CHARS = 2000
-ANSWERED_FORM = '--answered takes "<point>: done|not done, <why>" (separators may also be -, —, or ;)'
 # The first status marker in an entry picks its form. When it is ": done," or ": not done,", the entry is read exactly
 # as before: the point is everything before the last such marker; the why is what follows.
 _ANSWERED = re.compile(r"^(?P<point>.+):\s*(?P<state>not done|done)\s*,\s*(?P<why>\S.*)$", re.I)
@@ -67,15 +65,13 @@ def said(note: str | None, changed: list[str] | None, answered: list[str] | None
         return {}, f"--changed takes at most {CHANGED_MAX} lines; keep the {CHANGED_MAX} that matter most"
     if any(len(line) > CHANGED_CHARS for line in lines):
         return {}, f"Each --changed line is one line of at most {CHANGED_CHARS} characters"
-    entries = [str(entry) for entry in answered or [] if str(entry).strip()]
+    entries = [" ".join(str(entry).split()) for entry in answered or []]
+    entries = [entry for entry in entries if entry]
     if len(entries) > ANSWERED_MAX:
         return {}, f"--answered takes at most {ANSWERED_MAX} points"
-    points: list[Row] = []
-    for entry in entries:
-        point = parse_answered(entry)
-        if point is None or len(entry) > ANSWERED_CHARS:
-            return {}, f"{ANSWERED_FORM}, at most {ANSWERED_CHARS} characters each. Not: {entry[:80]}"
-        points.append(point)
+    if any(len(entry) > ANSWERED_CHARS for entry in entries):
+        return {}, f"Each --answered entry is at most {ANSWERED_CHARS} characters"
+    points = [parse_answered(entry) or {"point": entry, "done": None, "why": ""} for entry in entries]
     return {"note": text, "changed": lines, "answered": points}, None
 
 

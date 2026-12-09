@@ -108,16 +108,18 @@ def versions(c, roots):
 
 
 def _lines(c, v, roots):
-    """{root id: (the first line of its newest message the reader may read, clipped; who wrote it)}, of each root's
-    newest LINE_TRIES messages."""
+    """{root id: (the first line of its newest message the reader may read, clipped and stripped of any legacy
+    org-rule warning line; who wrote it; message id; unwarned body)}, of each root's newest LINE_TRIES messages."""
+    from . import org_rule_check
+
     rows = []
     for part in H.chunks(sorted(roots)):
         rows += [
             dict(r)
             for r in c.execute(
-                "SELECT id, conversation_id, sender_id, body, plain FROM (SELECT m.id, m.conversation_id, m.sender_id, "
-                f"m.body, {R.PLAIN} AS plain, ROW_NUMBER() OVER (PARTITION BY m.conversation_id ORDER BY m.seq DESC) "
-                "AS k FROM messages m WHERE m.conversation_id IN (SELECT value FROM json_each(?)) "
+                "SELECT id, conversation_id, sender_id, body, plain FROM (SELECT m.id, m.conversation_id, "
+                f"m.sender_id, m.body, {R.PLAIN} AS plain, ROW_NUMBER() OVER (PARTITION BY m.conversation_id "
+                "ORDER BY m.seq DESC) AS k FROM messages m WHERE m.conversation_id IN (SELECT value FROM json_each(?)) "
                 "AND m.deleted_at IS NULL AND m.superseded_at IS NULL) WHERE k<=? ORDER BY conversation_id, k",
                 (json.dumps(part), LINE_TRIES),
             )
@@ -126,9 +128,15 @@ def _lines(c, v, roots):
     for m in R._readable_rows(c, v, rows, {}):
         if m["conversation_id"] in out:
             continue
-        first = next((part.strip() for part in str(m["body"] or "").splitlines() if part.strip()), "")
+        clean = org_rule_check.unwarned(str(m["body"] or ""))
+        first = next((part.strip() for part in clean.splitlines() if part.strip()), "")
         line = first if len(first) <= LINE_MAX else first[: LINE_MAX - 1].rstrip() + "…"
-        out[m["conversation_id"]] = (line, str(m.get("sender_id") or ""))
+        out[m["conversation_id"]] = (
+            line,
+            str(m.get("sender_id") or ""),
+            str(m.get("id") or ""),
+            clean,
+        )
     return out
 
 
@@ -139,9 +147,10 @@ def _from(c, known, root, wrote):
     return {"sender": actor, "_from": str(H.actor_name(c, actor))} if actor else {}
 
 
-def _card(c, v, row, activity, mention, new_count, line="", sender=None, name=None, bot=None):
+def _card(c, v, row, activity, mention, new_count, line="", sender=None, name=None, bot=None, direct=None):
     """One root's item. `bot` (the bot that alone raised it, and when: `_raisers`) is private (`_bot`, `_bot_at`), for
     the cap on such roots (`left_out`)."""
+    audience = T.audience_of(row)
     return {
         **(sender or {}),
         **({"_bot": bot[0], "_bot_at": bot[1]} if bot else {}),
@@ -151,13 +160,13 @@ def _card(c, v, row, activity, mention, new_count, line="", sender=None, name=No
         "thread_id": row["id"],
         "title": str((T.shown_name(c, v, row) if name is None else name) or "")[:200],
         "line": line,
-        "audience": T.audience_of(row),
+        "audience": audience,
         "task_id": row.get("task_id"),
         "created_at": row.get("last_message_at") or row.get("updated_at") or row.get("created_at") or "",
         "item_version": str(int(activity or 0)),
         "mention": bool(mention),
         "new_count": int(new_count or 0),
-        "direct": bool(mention) or T.audience_of(row) == "personal",
+        "direct": (bool(mention) or audience == "personal") if direct is None else bool(direct),
     }
 
 
@@ -320,10 +329,25 @@ def items(c, auth, who, marked=None, pinned=frozenset()):
     names = T.shown_names(c, v, [it["row"] for it in walked] + list(extra.values()))
     known = teammate_access.Known(c, who, auth)
 
+    attention_ids = {it["row"]["id"]: set(it.get("attention") or ()) for it in walked}
+    for rid, msgs in on_tasks.items():
+        attention_ids.setdefault(rid, set()).update(mid for mid, _, _ in msgs)
+    me = str(who.actor)
+
     def card(row, activity_, mention, new_count, bot):
-        line, wrote = lines.get(row["id"], ("", ""))
+        line, wrote, msg_id, clean = lines.get(row["id"], ("", "", "", ""))
         sender = _from(c, known, row["id"], wrote)
-        return _card(c, v, row, activity_, mention, new_count, line, sender, names.get(row["id"], ""), bot)
+        audience = T.audience_of(row)
+        direct = bool(mention) or audience == "personal"
+        # On a task thread whose newest message is a bot status update that no longer addresses the reader,
+        # drop the stale `direct` (+0.10) boost so bot-to-bot chatter doesn't stay pinned at the top of Inbox.
+        if direct and audience == "task" and wrote.startswith("bot:"):
+            newest_hits = msg_id in attention_ids.get(row["id"], ()) or T.names(c, me, clean)
+            if not newest_hits:
+                direct = False
+        return _card(
+            c, v, row, activity_, mention, new_count, line, sender, names.get(row["id"], ""), bot, direct=direct
+        )
 
     out = [card(it["row"], it["activity"], it["mention"], it["new_count"], it.get("bot")) for it in walked]
     out += [card(row, activity.get(rid, "0"), True, 1, bots.get(rid)) for rid, row in extra.items()]
