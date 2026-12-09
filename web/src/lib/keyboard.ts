@@ -78,8 +78,8 @@ export function closeKeyboard(): void {
   }
 }
 
-/** An open modal dialog (excluding phone/sheet `.ly` layers and non-modal `.kit-toast` notifications). */
-export const OPEN_DIALOG_SELECTOR = '[role="dialog"]:not(.ly):not(.kit-toast), [role="alertdialog"]:not(.kit-toast)';
+/** An open modal dialog (excluding phone/sheet `.ly` layers, non-modal `.kit-toast` notifications, and `.ring` call cards). */
+export const OPEN_DIALOG_SELECTOR = '[role="dialog"]:not(.ly):not(.kit-toast), [role="alertdialog"]:not(.kit-toast):not(.ring)';
 /** An open modal overlay: a full-screen `<Viewer>` or any open modal dialog. */
 export const OPEN_MODAL_SELECTOR = `.vw, ${OPEN_DIALOG_SELECTOR}`;
 

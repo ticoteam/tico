@@ -326,7 +326,8 @@ html[data-layout="cards"] .tv .pk-head .ib{margin-top:calc((var(--t-fig) * var(-
   .ap-doc .lib.fv-embed .fv-frame{border-radius:0;box-shadow:none}
   .tv-waits{padding:var(--s-2) var(--s-3)}
   .tv-lead,.ap-scroll>.tv-brief,.ap-scroll>.tv-dates{padding:var(--s-3h) var(--s-4) 0}
-  .fv-bar small{display:none}
+  .fv-bar{padding-left:var(--s-2)}
+  .fv-bar small,.fv-bar .av,.fv-bar time{display:none}
   .fv-bar>b{min-width:0;flex:1}
   .fv-bar>.grow{display:none}
 }

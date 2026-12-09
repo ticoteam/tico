@@ -345,6 +345,7 @@ button.act-text{padding:0;border:0;background:none;color:inherit;font-family:inh
   .tc-orb.is-big{width:200px;height:200px}
   .say,.is-full .say{padding:var(--s-1h) var(--s-4) var(--s-3)}
   .cw .cc{width:48px;height:48px;display:grid;padding:0}
+  .cw .cc.is-talk{width:auto;display:inline-flex;padding:0 var(--s-3)}
   .cw .cc .ico{width:20px;height:20px}
   .cw .cc-l{display:none}
   .cw .cc-leave{height:48px;padding:0 calc(var(--s-6) + var(--s-0))}
@@ -352,6 +353,7 @@ button.act-text{padding:0;border:0;background:none;color:inherit;font-family:inh
   .cw>.win-side{flex:1;min-height:min(240px,30dvh)} /* gives way on a short screen, under the trail, so Join and Leave stay */
   .pc{--surface:var(--sheet);background:var(--sheet)}
   .pc .cw-faces{padding:var(--s-2h) var(--s-2) var(--s-0);overflow-x:auto;scrollbar-width:none}
+  .ring{top:calc(env(safe-area-inset-top,0px) + var(--s-3));left:var(--s-3);right:var(--s-3);width:auto}
   .cb{grid-template-columns:minmax(0,1fr) auto auto;column-gap:var(--s-1);height:52px;padding:0 var(--s-2) 0 var(--s-2h)}
   .cb-t{display:grid;min-width:0}
   .cb-t b{font-weight:var(--w-strong);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}

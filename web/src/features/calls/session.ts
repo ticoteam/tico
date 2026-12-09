@@ -96,6 +96,8 @@ let mic: Promise<MediaStream> | null = null;
 let stream: MediaStream | null = null;
 let microphoneReady = false;
 let muteRequest = 0;
+let mutePending = 0;
+let muteChain: Promise<void> = Promise.resolve();
 /** Call id the server has already marked us joined to (even before LiveKit connects), so leave() tells the server. */
 let joinedOnServer: string | null = null;
 /** Bumped by every prime and leave, so a join that was overtaken stops at its next step. */
@@ -273,7 +275,7 @@ export async function join(callId: string, g: number): Promise<void> {
     if (g !== gen) return;
     serverId ??= joinedOnServer;
     joinedOnServer = null;
-    set({ phase: 'lost' });
+    set({ phase: 'lost', speaking: [], caption: null, sharing: false, screen: null, chat: null });
     teardown();
     if (serverId) void tellLeft(serverId);
   }
@@ -336,10 +338,22 @@ export async function setMuted(on: boolean): Promise<void> {
     if (on && track) track.enabled = false;
     return;
   }
+  const wait = mutePending > 0 ? muteChain : null;
+  mutePending += 1;
+  const run = (async () => {
+    if (wait) await wait;
+    if (g !== gen || room !== r || request !== muteRequest) return;
+    try {
+      await r?.localParticipant.setMicrophoneEnabled(!on);
+    } catch {
+      if (g === gen && room === r && request === muteRequest) set({ muted: !on });
+    }
+  })();
+  muteChain = run;
   try {
-    await r?.localParticipant.setMicrophoneEnabled(!on);
-  } catch {
-    if (g === gen && room === r && request === muteRequest) set({ muted: !on });
+    await run;
+  } finally {
+    if (g === gen && room === r) mutePending = Math.max(0, mutePending - 1);
   }
 }
 
@@ -441,17 +455,24 @@ function people(r: Room): void {
 
 function wire(r: Room, { DisconnectReason: Why, RoomEvent, Track }: LiveKit): void {
   const mine = () => room === r;
-  const onPeople = () => mine() && people(r);
   // Someone came or went: the call's own view (who is in it, its agents) is read again; the room says so first.
   const onCome = () => {
     if (!mine()) return;
     people(r);
     if (state.callId) freshCall(state.callId);
   };
+  const onTrackMute = (muted: boolean) => (pub?: { source?: unknown }, p?: Participant) => {
+    if (!mine()) return;
+    if (p === r.localParticipant && pub?.source === Track.Source.Microphone) {
+      if (microphoneReady && mutePending === 0 && state.muted !== muted) set({ muted });
+      return;
+    }
+    people(r);
+  };
   r.on(RoomEvent.ParticipantConnected, onCome)
     .on(RoomEvent.ParticipantDisconnected, onCome)
-    .on(RoomEvent.TrackMuted, onPeople)
-    .on(RoomEvent.TrackUnmuted, onPeople)
+    .on(RoomEvent.TrackMuted, onTrackMute(true))
+    .on(RoomEvent.TrackUnmuted, onTrackMute(false))
     .on(RoomEvent.ActiveSpeakersChanged, (ps: Participant[]) => mine() && set({ speaking: ps.map((p) => p.identity) }))
     .on(RoomEvent.Reconnecting, () => mine() && set({ phase: 'reconnecting' }))
     .on(RoomEvent.Reconnected, () => mine() && set({ phase: 'live' }))
@@ -464,7 +485,7 @@ function wire(r: Room, { DisconnectReason: Why, RoomEvent, Track }: LiveKit): vo
       // is its own: a leave from here would drop that other window.
       const dropped = why === undefined || [Why.UNKNOWN_REASON, Why.SIGNAL_CLOSE, Why.CONNECTION_TIMEOUT, Why.MEDIA_FAILURE, Why.STATE_MISMATCH].includes(why);
       if (!dropped) joinedOnServer = null;
-      set({ phase: over ? 'ended' : 'lost', speaking: [], caption: null });
+      set({ phase: over ? 'ended' : 'lost', speaking: [], caption: null, sharing: false, screen: null, chat: null });
       teardown();
       if (over && state.callId) freshCall(state.callId);
     })
@@ -567,7 +588,7 @@ function onNative(patch: NativeCallPatch): void {
     active = null;
     nativeLevels.clear();
     const endedCleanly = patch.ended.byServer || cleanLocalEnd;
-    set({ phase: endedCleanly ? 'ended' : 'lost', speaking: [], caption: null, screen: null });
+    set({ phase: endedCleanly ? 'ended' : 'lost', speaking: [], caption: null, sharing: false, screen: null, chat: null });
     if (serverId) void tellLeft(serverId).finally(() => freshCall(serverId));
     else if (patch.ended.byServer && state.callId) freshCall(state.callId);
     return;
@@ -684,6 +705,8 @@ function teardown(): void {
   ready = null;
   mic = null;
   microphoneReady = false;
+  mutePending = 0;
+  muteChain = Promise.resolve();
   stream?.getTracks().forEach((t) => t.stop());
   stream = null;
   screenTrack = null;

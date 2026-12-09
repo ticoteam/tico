@@ -11,6 +11,7 @@ import type {
   TaskRequesterList,
   Task,
   TaskList,
+  TaskMoved,
   Tag,
   TagDetail,
 } from '@/api/schema';
@@ -480,25 +481,28 @@ function stageIn(pipelineId: string | null, to: string): Stage | null {
 
 /**
  * Move a task to a stage: it shows there at once and is taken back if the server refuses (a requirement not met, a
- * newer version). The refusal's words are the error's message.
+ * newer version) or holds it by a company rule (`held`). The refusal's words are the error's message.
  */
-export async function moveTask(id: string, to: string): Promise<TaskItem> {
+export async function moveTask(id: string, to: string): Promise<TaskItem & { held?: string }> {
   const before = findTask(id);
   const stage = before ? stageIn(before.pipeline_id, to) : null;
   const shown = listsHolding(id);
   const now = new Date().toISOString();
-  const { task } = await write<{ task: TaskItem }>({
+  const answer = await write<TaskMoved>({
     key: shown.length ? shown : keys.tasks.detail(id),
     optimistic: (cur: TaskPage | undefined) =>
       stage && cur?.tasks ? patchRow(cur, id, (t) => ({ ...t, stage_id: stage.id, stage_since: now })) : cur,
     send: (idempotencyKey) =>
       operation('POST /api/v2/tasks/{tid}/move', { path: { tid: id }, body: { to: stage?.id ?? to, version: before?.version } }, { idempotencyKey }),
-    settle: (cur: TaskPage | undefined, answer) =>
-      cur?.tasks ? patchRow(cur, id, (t) => (answer.task.status === t.status ? { ...t, ...answer.task } : null)) : cur,
+    settle: (cur: TaskPage | undefined, a) => {
+      if (!cur?.tasks) return cur;
+      if ('held' in a) return patchRow(cur, id, (t) => ({ ...t, ...a.task }));
+      return patchRow(cur, id, (t) => (a.task.status === t.status ? { ...t, ...a.task } : null));
+    },
     revert: (cur: TaskPage | undefined) =>
       before && cur?.tasks ? patchRow(cur, id, (t) => ({ ...t, stage_id: before.stage_id, stage_since: before.stage_since })) : cur,
   });
-  return task;
+  return 'held' in answer ? { ...answer.task, held: answer.held.text } : answer.task;
 }
 
 /* ---------------------------------------------------------------- a swipe: one stage on or back, and its Undo */

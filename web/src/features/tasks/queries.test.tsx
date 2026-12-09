@@ -11,7 +11,7 @@ import { FakeEventSource, opening, task, taskFrame } from '@/live/fake-stream';
 // eslint-disable-next-line no-restricted-imports -- the test plays the server's stream, as the shell's startLive opens it
 import { flushFrame } from '@/live/frame';
 import { resetFollows } from '@/live/follow';
-import { createTask, flowCountQuery, listParams, movesThread, pipelineTasksQuery, shelfParams, shelfQuery, useContactNames, useFlowCountRefresh, useThreadTasks, type TaskItem, type TaskPage } from './queries';
+import { createTask, flowCountQuery, listParams, moveTask, movesThread, pipelinesQuery, pipelineTasksQuery, shelfParams, shelfQuery, useContactNames, useFlowCountRefresh, useThreadTasks, type TaskItem, type TaskPage } from './queries';
 
 beforeAll(() => {
   queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
@@ -178,5 +178,24 @@ describe('a thread’s tasks (This thread, the Team column’s lights)', () => {
       await vi.advanceTimersByTimeAsync(1000);
     });
     await vi.waitFor(() => expect(reads).toBe(3));
+  });
+});
+
+describe('moveTask', () => {
+  it('reverts optimistic stage and returns held reason when a company rule holds the move', async () => {
+    const key = keys.tasks.list(listParams('eng', {}));
+    const original = { ...row('t1'), pipeline_id: 'eng', stage_id: 'todo', version: 3 };
+    queryClient.setQueryData<TaskPage>(key, { tasks: [original], cursor: '1' });
+    queryClient.setQueryData(pipelinesQuery.queryKey, [
+      { id: 'eng', name: 'Eng', owner: null, done: null, closed: null, mayChange: true, stages: [{ id: 'todo', name: 'Todo' }, { id: 'done', name: 'Done' }] },
+    ]);
+    vi.stubGlobal('fetch', async () =>
+      json({ held: { id: 'h1', text: 'Needs review first.' }, task: original }),
+    );
+
+    const out = await moveTask('t1', 'done');
+    expect(out.held).toBe('Needs review first.');
+    expect(out.stage_id).toBe('todo');
+    expect(queryClient.getQueryData<TaskPage>(key)?.tasks[0]?.stage_id).toBe('todo');
   });
 });

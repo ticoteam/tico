@@ -17,6 +17,18 @@
 .co-fig:hover{color:var(--ink)}
 .co-fig:hover .co-fig-v{text-decoration:underline;text-decoration-thickness:1.5px;text-underline-offset:4px}
 .co-fig:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
+@container page (max-width:900px){
+  .co-fig{padding:0 var(--s-4)}
+  .co-fig:first-child{padding-left:0}
+  .co-fig:last-child{padding-right:0}
+}
+@container page (max-width:760px){
+  .co-figs{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:var(--s-3)}
+  .co-fig{padding:0 var(--s-3)}
+  .co-fig:nth-child(odd){padding-left:0;border-left:0}
+  .co-fig:nth-child(even){padding-right:0}
+  .co-fig-v{font-size:var(--t-fig)}
+}
 
 /* ---------- the Floor: the pipelines with work, two to a row, then the ones with nothing open, drawn short ---------- */
 .co .floor{padding:0 0 var(--s-1)}
@@ -303,7 +315,9 @@
   /* the figures in a 2x2 ruled strip on a phone */
   .co.co-floor>.pk-head{padding:var(--s-3) var(--page-x)}
   .co-figs{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:var(--s-3)}
+  .co-fig{padding:0 var(--s-3)}
   .co-fig:nth-child(odd){padding-left:0;border-left:0}
+  .co-fig:nth-child(even){padding-right:0}
   .co-fig-v{font-size:var(--t-fig)}
   .co .rk-r,.co .rk-r.is-live{grid-template-columns:12px minmax(0,1fr) auto}
   .co .rk-what,.co .rk-fig,.co .rk-rules,.co .rk-stage,.co .rk-forum,.co .rk-basis,.co .rk-amt,.co .rk-proof{display:none}
