@@ -521,7 +521,7 @@ def test_a_finished_red_candidate_of_the_next_release_is_reported():
     assert plan(FakeGitHub(), finished=dict(finished, conclusion="success"))["red"] is None
 
 
-CEILING_HOLD = "Full runs: ceiling reached (12/day) · next after 00:00 UTC"
+CEILING_HOLD = "Full runs: ceiling reached (20/day) · next after 00:00 UTC"
 
 
 def test_a_run_the_ceiling_stopped_holds_the_train_and_is_never_a_failure():
@@ -715,7 +715,7 @@ def test_plan_step_early_return_order_and_ceiling_precheck_and_full_dispatch():
     assert checked == [10], "ceiling_stopped must only be called on the single head_failed run"
     assert (picked["action"], picked["mode"], picked["anchor"], picked["carried"]) == ("dispatch", "full", None, None)
 
-    # 4. ceiling pre-check: >= 11 non-incremental runs today UTC holds automatic cuts; 10 allows; manual still dispatches.
+    # 4. ceiling pre-check: >= 19 non-incremental runs today UTC holds automatic cuts; 18 allows; manual still dispatches.
     prior_today = NOW.replace(hour=1, minute=0)  # same UTC day, before 07:00 PT (15:00 UTC)
     under_runs = [out(B, id=i, at=prior_today + timedelta(minutes=i)) for i in range(1, rt.DAILY_FULL_PRECHECK)]
     # An incremental run today does not count toward the full-run pre-check.
@@ -2150,9 +2150,9 @@ def test_hotfix_needs_a_real_reason_and_a_commit_on_main(installs):
 
 def test_hotfix_with_a_spent_full_validation_budget_stops_before_dispatch(installs):
     gh = hotfix_github()
-    gh.others["ci.yml"] = [run(B, id=i, at=NOW) for i in range(10, 22)]
+    gh.others["ci.yml"] = [run(B, id=i, at=NOW) for i in range(10, 10 + rt.DAILY_FULL_CAP)]
 
-    with time_machine.travel(NOW, tick=False), pytest.raises(rt.Fail, match="12/day.*00:00 UTC"):
+    with time_machine.travel(NOW, tick=False), pytest.raises(rt.Fail, match="20/day.*00:00 UTC"):
         rt.hotfix(gh, ENV, "", "Tasks vanish from the board after an update", True)
 
     assert gh.dispatched == []
@@ -2162,10 +2162,10 @@ def test_hotfix_with_a_spent_full_validation_budget_stops_before_dispatch(instal
 
 def test_hotfix_can_use_the_last_slot_ignoring_incremental_runs_and_yesterday(installs):
     gh = hotfix_github()
-    gh.runs = [run(B, id=i, at=NOW) for i in range(10, 21)]
-    malformed = run(B, id=23, at=NOW)
+    gh.runs = [run(B, id=i, at=NOW) for i in range(10, 10 + rt.DAILY_FULL_CAP - 1)]
+    malformed = run(B, id=52, at=NOW)
     malformed["display_title"] += " (incremental on invalid-anchor)"
-    gh.runs.extend([run(B, id=21, at=NOW, anchor=A), run(B, id=22, at=NOW - timedelta(days=1)), malformed])
+    gh.runs.extend([run(B, id=50, at=NOW, anchor=A), run(B, id=51, at=NOW - timedelta(days=1)), malformed])
 
     with time_machine.travel(NOW, tick=False):
         assert rt.hotfix(gh, ENV, "", "Tasks vanish from the board after an update", True) == "v0.6.501"
@@ -2176,7 +2176,7 @@ def test_hotfix_can_use_the_last_slot_ignoring_incremental_runs_and_yesterday(in
 def test_hotfix_uses_the_new_budget_if_reuse_lookup_crosses_utc_midnight(installs):
     gh = hotfix_github()
     midnight = NOW.replace(hour=0, minute=0) + timedelta(days=1)
-    gh.runs = [run(B, id=i, at=NOW) for i in range(10, 22)]
+    gh.runs = [run(B, id=i, at=NOW) for i in range(10, 10 + rt.DAILY_FULL_CAP)]
     validation_runs = gh.validation_runs
 
     with time_machine.travel(midnight - timedelta(seconds=1), tick=False) as clock:
@@ -2193,7 +2193,7 @@ def test_hotfix_uses_the_new_budget_if_reuse_lookup_crosses_utc_midnight(install
 
 def test_hotfix_can_reuse_green_validation_with_a_spent_budget(installs):
     gh = hotfix_github()
-    gh.runs = [run(C, at=NOW), *(run(B, id=i, at=NOW) for i in range(10, 21))]
+    gh.runs = [run(C, at=NOW), *(run(B, id=i, at=NOW) for i in range(10, 10 + rt.DAILY_FULL_CAP - 1))]
 
     with time_machine.travel(NOW, tick=False):
         assert rt.hotfix(gh, ENV, "", "Tasks vanish from the board after an update", True) == "v0.6.501"

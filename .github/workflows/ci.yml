@@ -55,7 +55,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # The ceiling on full validations: at most 12 a UTC day, manual dispatches included, counted from GitHub before any
+  # The ceiling on full validations: at most 20 a UTC day, manual dispatches included, counted from GitHub before any
   # RunsOn VM starts. A hard backstop: the automatic train cuts at 4 PT windows a day (07:00, 11:00, 15:00, 21:00 PT)
   # and pre-checks < 11 full runs/day UTC. Incremental runs are not counted; every job that starts a VM waits here.
   ceiling:
@@ -68,7 +68,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          CAP: '12'
+          CAP: '20'
         run: |
           today=$(date -u +%Y-%m-%d)
           count=$(gh api --paginate "repos/$REPO/actions/workflows/ci.yml/runs?event=workflow_dispatch&created=$today&per_page=100" \
