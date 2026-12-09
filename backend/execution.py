@@ -626,7 +626,31 @@ def _reported(c, runner_id, bot):
     return (row["label"] if row else "a computer"), report if isinstance(report, dict) else {}
 
 
-def stranded(c, settings, bot, source_id, target_id):
+def revoked_repository(c, settings, bot):
+    """The source and cloneable repository to verify before moving a bot off a revoked computer."""
+    source = c.execute(
+        "SELECT a.runner_id FROM assignments a JOIN runners r ON r.id=a.runner_id "
+        "WHERE a.bot=? AND r.revoked_at IS NOT NULL",
+        (bot,),
+    ).fetchone()
+    if source and _reported(c, source[0], bot)[1].get("published") is False:
+        if repository := runner_repository(c, settings, bot):
+            return source[0], repository
+    return None
+
+
+def verified_revoked_repository(store, github, auth, who, bot):
+    """Check outside the assignment transaction. The write rechecks both the source and repository."""
+    with store.read() as c:
+        candidate = revoked_repository(c, store.settings, bot)
+        if candidate and not (auth.operator(c, who, bot) or auth.bot_manager(c, who, bot)):
+            return None
+    if candidate and github.repository_history(candidate[1]) is True:
+        return candidate
+    return None
+
+
+def stranded(c, settings, bot, source_id, target_id, verified_repository=None):
     """Why moving `bot` from one computer to another would leave it without its repository, or "".
 
     The destination gets it by cloning from GitHub. That fails when the destination holds no copy and the
@@ -637,8 +661,15 @@ def stranded(c, settings, bot, source_id, target_id):
     if there.get("repository_present") is True:
         return ""
     source, here = _reported(c, source_id, bot)
-    if here.get("published") is not False:
+    if here.get("published") is not False or (
+        verified_repository and verified_repository == revoked_repository(c, settings, bot)
+    ):
         return ""
+    if c.execute("SELECT 1 FROM runners WHERE id=? AND revoked_at IS NOT NULL", (source_id,)).fetchone():
+        return (
+            f"Tico could not verify a published copy of this bot's repository on GitHub. {source} has been removed. "
+            "Publish or restore the bot's repository on GitHub, or choose a computer that already has it."
+        )
     target = "a new cloud machine" if target_id is None else _reported(c, target_id, bot)[0]
     repository = bot_repository(c, settings, bot) or "its repository"
     label = (H.bot(c, bot) or {}).get("slug", bot)

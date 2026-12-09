@@ -442,7 +442,7 @@ def assigned(self: Any, c: Any, who: Any):
     return result
 
 
-def assign(self: Any, c: Any, who: Any, bot: Any, body: Any):
+def assign(self: Any, c: Any, who: Any, bot: Any, body: Any, *, verified_repository: Any = None):
     E = _E()
     bot = (E.H.resolve_bot(c, bot) or cast("dict[Any, Any]", {})).get("id", bot)
     from .shared_bots import check_runner  # pyright: ignore[reportUnknownVariableType] - untyped module
@@ -514,7 +514,9 @@ def assign(self: Any, c: Any, who: Any, bot: Any, body: Any):
                 f"{clash} already works in this bot's folder on that computer; place it on another computer",
                 409,
             )
-        if old and (blocked := E.stranded(c, self.store.settings, bot, old["runner_id"], body.runner_id)):
+        if old and (
+            blocked := E.stranded(c, self.store.settings, bot, old["runner_id"], body.runner_id, verified_repository)
+        ):
             raise E.Problem("repository_unpublished", blocked, 409)
     self.expire(c)
     assigned = c.execute(

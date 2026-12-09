@@ -2,6 +2,9 @@
 would strand the only copy, forgets the old computer's report, and Health and `tico health check` say why a
 bot has no repository on its computer."""
 
+import pytest
+
+from backend import execution
 from backend.tests.helpers.api import assign, get, post, runner
 from backend.tests.helpers.settings_transitions import _company_default
 
@@ -155,3 +158,55 @@ def test_a_bot_moves_to_a_computer_that_can_run_it_but_not_to_one_signed_out(api
     )
     with api.app.state.store.read() as c:
         assert c.execute("SELECT runner_id FROM assignments WHERE bot='ops'").fetchone()[0] == new["runner_id"]
+
+
+@pytest.mark.parametrize("route", ["assignment", "place", "transitions"])
+def test_a_revoked_runner_cannot_strand_a_bot_with_verified_github_history(api, monkeypatch, route):
+    old, new = two_computers(api)
+    report(api, old, present=True, published=False)
+    report(api, new, present=False, problems=[GENERIC])
+    remove = f"computers/{old['runner_id']}/revoke"
+    denied = post(api, remove, {}, expected=409)
+    assert denied["error"]["code"] == "computer_has_active_bots"
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT revoked_at FROM runners WHERE id=?", (old["runner_id"],)).fetchone()[0] is None
+    post(api, remove, {"confirm_assigned": True})
+
+    bodies = {
+        "assignment": {"runner_id": new["runner_id"], "expected_generation": 1},
+        "place": {"computer": "Mail box"},
+        "transitions": {
+            "kind": "machine",
+            "runner_id": new["runner_id"],
+            "expected_generation": 1,
+            "expected_revision": 1,
+        },
+    }
+    path, body = f"bots/ops/{route}", bodies[route]
+    history = False
+
+    def repository_history(repo):
+        assert repo == REPO
+        return history
+
+    monkeypatch.setattr(api.app.state.github_app, "repository_history", repository_history)
+    blocked = post(api, path, body, expected=409)
+    assert blocked["error"]["code"] == "repository_unpublished"
+    assert "Mail box" not in blocked["error"]["detail"]
+
+    history = True
+    post(api, path, body)
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT runner_id FROM assignments WHERE bot='ops'").fetchone()[0] == new["runner_id"]
+
+
+def test_a_revoked_move_receipt_cannot_be_used_after_the_repository_changes(api):
+    old, new = two_computers(api)
+    report(api, old, present=True, published=False)
+    post(api, f"computers/{old['runner_id']}/revoke", {"confirm_assigned": True})
+    store = api.app.state.store
+    with store.transaction() as c:
+        receipt = execution.revoked_repository(c, store.settings, "ops")
+        assert receipt == (old["runner_id"], REPO)
+        c.execute("UPDATE bot_config SET repo='Acme/other' WHERE bot='ops'")
+        assert execution.stranded(c, store.settings, "ops", old["runner_id"], new["runner_id"], receipt)

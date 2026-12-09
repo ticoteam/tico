@@ -72,7 +72,7 @@ def test_live_contact_overrides_stale_cloud_state_in_ui_payloads(cloud, shared):
     ready(cloud.api, computer, ["ops"])
     assert cloud.row(key)["state"] == "stopping", "a late heartbeat cannot cancel the scheduler's stop fence"
     assert employee(cloud.api)["cloud_machine"]["state"] == "stopping", "live contact cannot cancel a stop on screen"
-    post(cloud.api, f"computers/{rid}/revoke", {})
+    post(cloud.api, f"computers/{rid}/revoke", {"confirm_assigned": True})
     assert employee(cloud.api)["cloud_machine"]["state"] == "stopping", (
         "revoked contact cannot prove the machine is live"
     )

@@ -200,7 +200,7 @@ export function ComputerPanel({ id, onClose }: { id: string; onClose: () => void
         onOpenChange={(o) => !o && setAsking(null)}
         alert
         title={`Remove ${label}?`}
-        description="It stops taking work at once. Its agents wait until they have another computer."
+        description="Move any active agents to another computer first. This computer stops taking work as soon as it is removed."
         actions={
           <>
             {cancel}

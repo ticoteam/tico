@@ -1381,7 +1381,7 @@ class SettingsAdmin:
         row = c.execute("SELECT runner_id FROM assignments WHERE bot=?", (bot,)).fetchone()
         return row["runner_id"] if row else ""
 
-    def _target(self, c, who, bot, body):
+    def _target(self, c, who, bot, body, verified_repository=None):
         if body.kind == "model":
             choice = self.models.get(body.model)
             if not choice:
@@ -1435,7 +1435,9 @@ class SettingsAdmin:
                         "runner_not_ready", can["problem"], 409, extra={"fix": can["fix"], "link": can["link"]}
                     )
                 source = self.execution_assignment(c, bot)
-                blocked = stranded(c, self.store.settings, bot, source, runner["id"]) if source else ""
+                blocked = (
+                    stranded(c, self.store.settings, bot, source, runner["id"], verified_repository) if source else ""
+                )
                 if blocked:
                     raise Problem("repository_unpublished", blocked, 409)
                 return {"runner_id": runner["id"], "label": runner["label"], "owner_id": runner["owner_id"]}
@@ -1454,10 +1456,14 @@ class SettingsAdmin:
                 source = self.execution_assignment(c, bot)
                 other = [p for p in detail.get("problems") or [] if p not in MISSING_REPOSITORY]
                 if source and detail.get("repository_present") is False and not other:
-                    blocked = stranded(c, self.store.settings, bot, source, runner["id"])
+                    blocked = stranded(c, self.store.settings, bot, source, runner["id"], verified_repository)
                     if blocked:
                         raise Problem("repository_unpublished", blocked, 409)
-                    if (_reported(c, source, bot)[1]).get("published") is True:
+                    from .execution import revoked_repository
+
+                    if _reported(c, source, bot)[1].get("published") is True or (
+                        verified_repository and verified_repository == revoked_repository(c, self.store.settings, bot)
+                    ):
                         return {"runner_id": runner["id"], "label": runner["label"], "owner_id": runner["owner_id"]}
                 raise Problem(
                     "runner_not_ready",
@@ -1466,7 +1472,7 @@ class SettingsAdmin:
                 )
         return {"runner_id": runner["id"], "label": runner["label"], "owner_id": runner["owner_id"]}
 
-    def begin(self, c, who, bot, body, undo_change_id=None):
+    def begin(self, c, who, bot, body, undo_change_id=None, *, verified_repository=None):
         CA.gate(c, who.actor, "cost", f"change {(H.bot(c, bot) or {}).get('slug', bot)}'s model or harness")
         self._manager(c, who, bot, report="model" if body.kind == "model" else None)
         if body.kind == "model":
@@ -1474,7 +1480,7 @@ class SettingsAdmin:
         config = self._config(c, bot)
         if config["revision"] != body.expected_revision:
             raise Problem("version_conflict", "Bot configuration changed; refresh before preparing the change", 409)
-        target = self._target(c, who, bot, body)
+        target = self._target(c, who, bot, body, verified_repository)
         field = "model" if body.kind == "model" else "placement"
         current = self.snapshot(c, bot, field)
         unchanged = (field == "model" and current == target) or (
@@ -1508,10 +1514,15 @@ class SettingsAdmin:
         # hub asks for no checkpoint turn and rebuilds nothing; a bot that wants what was said
         # before reads it with `tico conversation show`.
         c.execute("UPDATE bot_transitions SET state='prepared',updated_at=? WHERE id=?", (H.now(), transition_id))
-        self._apply(c, who, c.execute("SELECT * FROM bot_transitions WHERE id=?", (transition_id,)).fetchone())
+        self._apply(
+            c,
+            who,
+            c.execute("SELECT * FROM bot_transitions WHERE id=?", (transition_id,)).fetchone(),
+            verified_repository=verified_repository,
+        )
         return self.get(c, who, transition_id)
 
-    def _apply(self, c, who, transition):
+    def _apply(self, c, who, transition, *, verified_repository=None):
         self._manager(c, who, transition["bot"], report=self._transition_scope(transition))
         # begin checked the revision in this same write, just before it made the transition.
         config = self._config(c, transition["bot"])
@@ -1569,7 +1580,11 @@ class SettingsAdmin:
                     )
                 c.execute("UPDATE bot_config SET owner_id=? WHERE bot=?", (runner["owner_id"], bot))
                 self.execution.assign(
-                    c, who, bot, SimpleNamespace(runner_id=runner["id"], expected_generation=generation)
+                    c,
+                    who,
+                    bot,
+                    SimpleNamespace(runner_id=runner["id"], expected_generation=generation),
+                    verified_repository=verified_repository,
                 )
                 c.execute("UPDATE bot_config SET revision=revision+1 WHERE bot=?", (bot,))
             reset = self.reset_sessions(c, bot)

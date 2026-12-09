@@ -174,7 +174,7 @@ REASONS: dict[str, Reason] = {
         "Its saved session is on {home}: this turn can only continue there", COMPUTERS, "session saved on {home}"
     ),
     "worktree_home": _r(
-        "Its checkout is on {home}: it starts there, not on {computer}", COMPUTERS, "checkout is on {home}"
+        "Waiting for its checkout to move from {home} to {computer}", COMPUTERS, "checkout is on {home}"
     ),
     "worktree_conflict": _r(
         "Its checkouts are split across {home}: keep them on one computer", COMPUTERS, "checkouts split across {home}"

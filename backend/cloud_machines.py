@@ -1765,6 +1765,7 @@ def bot_want(c, settings, bot, runner_id, at, always_on=False):
     `since` is when the want arose (the job's queueing, the watcher's due time; 0 for a move or none), epoch seconds.
     `always_on`: the machine is Always on, which a drained bot (not a paused one) keeps it."""
     from .execution import bot_claimable
+    from .lifecycle import claim_message_sql, is_onboarding
 
     found = H.bot(c, bot)
     if not (found and found["state"] == "active"):
@@ -1774,8 +1775,9 @@ def bot_want(c, settings, bot, runner_id, at, always_on=False):
         return True, "move:" + bot, (1, ""), 0  # chosen while on another computer: its machine is made now
     # Keyed by the newest queued job, so new work wakes a machine the guard holds for older work.
     newest = c.execute(
-        "SELECT id,created_at FROM jobs WHERE bot_id=? AND state='queued' AND held=0 "
-        "ORDER BY created_at DESC,id DESC LIMIT 1",
+        "SELECT j.id,j.created_at FROM jobs j JOIN messages m ON m.id=j.message_id "
+        "WHERE j.bot_id=? AND j.state='queued' AND j.held=0 "
+        f"AND {claim_message_sql()} ORDER BY j.created_at DESC,j.id DESC LIMIT 1",
         (bot,),
     ).fetchone()
     if c.execute("SELECT 1 FROM bot_control WHERE bot=? AND draining=1", (bot,)).fetchone():
@@ -1795,7 +1797,7 @@ def bot_want(c, settings, bot, runner_id, at, always_on=False):
             return True, "job:" + newest["id"], (2, newest["created_at"]), epoch(since) or 0
     elif newest:
         return True, "job:" + newest["id"], (2, newest["created_at"]), epoch(newest["created_at"]) or 0
-    if runner_id:
+    if runner_id and not is_onboarding(c, bot):
         for watcher in c.execute(
             "SELECT name,finished_at,every FROM watcher_runs WHERE bot=? ORDER BY finished_at", (bot,)
         ):

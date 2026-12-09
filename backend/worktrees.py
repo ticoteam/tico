@@ -860,7 +860,7 @@ def heartbeat(c, who, reports, capable, default_org="", live_tasks=None):
         if report.state == 'removed' and not stale and detail.get('cleanup_requested'):
             if row['state'] != 'removed':
                 released_event(c, row, detail)
-                if detail.get('left_behind'):
+                if left_behind(c, row, who.runner_id):
                     saved.append(row['id'])
             detail['removed_by'] = 'cleanup'
         reported = report.model_dump(
@@ -1113,8 +1113,13 @@ def heartbeat(c, who, reports, capable, default_org="", live_tasks=None):
                 if detail.get('cleanup_retry_at') and now < detail['cleanup_retry_at']:
                     action = None
                 elif detail.get('cleanup_attempts', 0) >= CLEANUP_TRIES:
-                    action = None
-                    detail['cleanup_gave_up'] = True
+                    if away:
+                        # Keep trying a blocked handoff after the fast retries, for example after access is restored.
+                        detail.pop('cleanup_gave_up', None)
+                        detail['cleanup_retry_at'] = H.shift(now, hours=1)
+                    else:
+                        action = None
+                        detail['cleanup_gave_up'] = True
                 else:
                     detail['cleanup_attempts'] = detail.get('cleanup_attempts', 0) + 1
                     detail['cleanup_retry_at'] = H.shift(now, minutes=2 ** detail['cleanup_attempts'])

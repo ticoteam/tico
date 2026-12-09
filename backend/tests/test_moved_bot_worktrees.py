@@ -221,9 +221,10 @@ def test_a_left_behind_checkout_given_up_on_an_older_runner_gets_fresh_tries_onc
             cleanup_retry_at='2026-12-08T22:00:00Z',
         )
         c.execute('UPDATE task_links SET detail=? WHERE id=?', (json.dumps(detail), link['link_id']))
-        assert not [a for a in beat(c) if a['link_id'] == link['link_id']]
+        assert [a['action'] for a in beat(c) if a['link_id'] == link['link_id']] == ['remove']
         _, detail = link_row(c, link['link_id'])
-        assert detail['cleanup_gave_up']  # spent on the older runner
+        assert detail['cleanup_attempts'] == W.CLEANUP_TRIES and detail['cleanup_retry_at'] > H.now()
+        assert not [a for a in beat(c) if a['link_id'] == link['link_id']]
         c.execute("UPDATE runner_states SET version='2' WHERE runner_id='r1'")
         actions = beat(c)
         _, detail = link_row(c, link['link_id'])
@@ -247,3 +248,18 @@ def test_health_names_the_task_whose_left_behind_checkout_cannot_be_saved(prepar
         ]
     assert f'task #{number}: {failed}' in finding['detail']
     assert f'could not save task #{number} to GitHub' in finding['fix']
+
+
+def test_a_removal_already_in_flight_when_the_bot_moves_still_hands_off_the_checkout(prepared):
+    api, tid, _ = prepared
+    link = checkout_on_r1(api, tid)
+    with api.app_state.store.transaction() as c:
+        _, detail = link_row(c, link['link_id'])
+        detail.update(cleanup_requested=True, release_requested=True)
+        c.execute('UPDATE task_links SET detail=? WHERE id=?', (json.dumps(detail), link['link_id']))
+    move_bot_to_r2(api)
+    with api.app_state.store.transaction() as c:
+        beat(c, [{'link_id': link['link_id'], 'state': 'removed'}])
+        row, detail = link_row(c, link['link_id'])
+        assert row['state'] == 'pending' and row['computer_id'] == 'r2'
+        assert detail['recovery']['branch'] == link['branch']

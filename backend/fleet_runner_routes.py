@@ -10,7 +10,7 @@ from . import run_header
 from . import org_rule_check
 from . import placement as placing
 from .auth import Identity
-from .execution import runner_repository, reset_bot_sessions
+from .execution import runner_repository, reset_bot_sessions, verified_revoked_repository
 from . import fleet_check as fleet_check_module
 from .screen import listing as screen_listing
 from .performance import listing as performance_listing
@@ -142,7 +142,7 @@ def placement(
         service = getattr(app.state, "github_app", None)
         return service.repository_history(repository) if service and repository else None
 
-    def place_now(c, who, bot, computer="", history=None):
+    def place_now(c, who, bot, computer="", history=None, verified_repository=None):
         """`tico bot place`: on the computer named, or the one the company's own rule picks (backend/placement.py).
         A new bot whose history is only on the computer that built it goes there first (`history` is not True): that
         computer publishes it to GitHub, and from then on it can move like any other."""
@@ -151,10 +151,11 @@ def placement(
         if not row:
             raise Problem("not_found", "Bot not found", 404)
         current = c.execute(
-            "SELECT a.*,r.label FROM assignments a JOIN runners r ON r.id=a.runner_id WHERE a.bot=?", (bot,)
+            "SELECT a.*,r.label,r.revoked_at FROM assignments a JOIN runners r ON r.id=a.runner_id WHERE a.bot=?",
+            (bot,),
         ).fetchone()
         wanted = find_computer(c, computer) if computer else None
-        if current and (not wanted or wanted["id"] == current["runner_id"]):
+        if current and not current["revoked_at"] and (not wanted or wanted["id"] == current["runner_id"]):
             return {"bot": bot, "computer": current["label"], "placed": False, "already": True}
         from .agents import external_harness
 
@@ -209,7 +210,13 @@ def placement(
                 )
             c.execute("SAVEPOINT place_now")
             try:
-                execution.assign(c, who, bot, M.Assignment(runner_id=runner["id"], expected_generation=generation))
+                execution.assign(
+                    c,
+                    who,
+                    bot,
+                    M.Assignment(runner_id=runner["id"], expected_generation=generation),
+                    verified_repository=verified_repository,
+                )
             except Problem as exc:
                 c.execute("ROLLBACK TO place_now")
                 c.execute("RELEASE place_now")
@@ -433,10 +440,11 @@ router = api_routing.router()
 @router.post("/api/v2/bots/{bot}/assignment")
 def assign(request: Request, bot: str, body: M.Assignment, deps: Injected):
     caller = request.state.identity
+    with deps.store.read() as c:
+        bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
+    verified = verified_revoked_repository(deps.store, request.app.state.github_app, deps.auth, caller, bot)
 
     def work(c):
-        nonlocal bot
-        bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
         who = services(request).delegated_identity(c, caller, body.on_behalf_of) if body.on_behalf_of else caller
         if services(request).risky(who) and services(request).closed_computer(c, who, bot, body.runner_id):
             return services(request).propose_card(
@@ -447,7 +455,7 @@ def assign(request: Request, bot: str, body: M.Assignment, deps: Injected):
                 body.model_dump(exclude={"on_behalf_of"}),
                 services(request).placement_summary(c, bot, body.runner_id),
             )
-        return request.app.state.execution.assign(c, who, bot, body)
+        return request.app.state.execution.assign(c, who, bot, body, verified_repository=verified)
 
     return deps.mutate(request, body, work)
 
@@ -536,7 +544,10 @@ def place_bot(request: Request, bot: str, body: M.BotPlace, deps: Injected):
     with deps.store.read() as c:
         bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
     history = services(request).history_on_github(bot)
-    return deps.mutate(request, body, lambda c: services(request).place_now(c, who, bot, body.computer, history))
+    verified = verified_revoked_repository(deps.store, request.app.state.github_app, deps.auth, who, bot)
+    return deps.mutate(
+        request, body, lambda c: services(request).place_now(c, who, bot, body.computer, history, verified)
+    )
 
 
 # The routes go_live_routes adds come here (placement).

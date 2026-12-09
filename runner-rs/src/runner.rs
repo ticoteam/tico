@@ -1082,7 +1082,6 @@ impl Runner {
             Value::Object(runtimes).to_string(),
         );
         self.recover_output().await;
-        self.sweep_sessions(&assignments).await;
         for bot in self.perbot.memory_due(&self.config, &assignments) {
             let config = assignments
                 .iter()
@@ -1531,6 +1530,7 @@ impl Runner {
         tokio::spawn(crate::afterwatch::run_loop(self.clone()));
         tokio::spawn(crate::fetch_fresh::run_loop(self.clone()));
         let keeper_task = tokio::spawn(self.clone().keeper_loop());
+        let session_sweep = tokio::spawn(self.clone().session_sweep_loop());
         let mut clock = Clock {
             polled: [None; crate::events::CHANNELS.len()],
             next_claim: None,
@@ -1605,6 +1605,8 @@ impl Runner {
         }
         // No periodic prune sets off a stop after the last one is joined.
         keeper_task.abort();
+        session_sweep.abort();
+        let _ = session_sweep.await;
         let _ = keeper_task.await;
         self.pi.prune(true).await;
         self.keeper.prune(true).await;

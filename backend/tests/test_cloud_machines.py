@@ -822,6 +822,27 @@ def test_a_resume_right_after_a_stop_retries_soon_without_counting_a_failure(clo
     assert cloud.tick(5) == ["start", "start"] and cloud.row()["state"] == "starting"
 
 
+@pytest.mark.parametrize("enroll", [False, True])
+def test_setup_held_work_does_not_wake_a_dedicated_machine(cloud, enroll):
+    if enroll:
+        enrolled(cloud)
+        stopped_when_idle(cloud)
+    else:
+        adopt(cloud)
+    work(cloud)
+    with cloud.store.transaction() as c:
+        # Simulate work queued before the bot was moved back to onboarding.
+        c.execute("UPDATE bot_config SET onboarding_state='needs_setup' WHERE bot='ops'")
+        c.execute(
+            "UPDATE messages SET sender_id='keeper' WHERE id IN (SELECT message_id FROM jobs WHERE state='queued')"
+        )
+    for _ in range(3):
+        assert not cloud.tick(600)
+    # A person's chat is allowed during onboarding and can still start the machine.
+    work(cloud, text="Can you tell me what setup you need?")
+    assert cloud.tick()[-1] == ("start" if enroll else "create")
+
+
 def silent_with_waiting_work(cloud):
     """An enrolled own machine still running at HQ, silent for 30 minutes, with a fresh runnable job.
 
