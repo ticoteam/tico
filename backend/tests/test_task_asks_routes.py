@@ -188,9 +188,9 @@ def test_a_plain_ok_answer_never_gives_a_bound_ok_whoever_sends_it(api):
     rid = ask(api, bot, tid)
     status, _, detail, _ = call(api, "POST", f"tasks/{tid}/asks/{rid}/answer", "ben-test", {"value": "ok"})
     assert status == 409 and K.FROM_PREVIEW in detail
-    # A token never gives an OK at all, so it is refused before the preview is even asked for.
+    # A personal credential also needs the bound preview.
     status, _, detail, _ = call(api, "POST", f"tasks/{tid}/asks/{rid}/answer", "ben-token", {"value": "ok"})
-    assert status == 403 and K.OWN_IN_TICO in detail
+    assert status == 409 and K.FROM_PREVIEW in detail
     with api.app.state.store.transaction() as c:
         try:
             H.task_answer(c, "human:ben", tid, rid, "ok")
@@ -275,11 +275,12 @@ def test_the_assistant_and_agent_ops_never_answer_ok_to_an_ok_even_a_plain_one(a
     assert status == 200
 
 
-def test_a_personal_token_never_gives_an_ok_on_anyones_ask_but_sends_back_and_her_own_click_oks(api):
-    """A plain OK asked of Ana, by a bot and by Ben. Her personal token is refused `ok` at the answer route; its send back goes through; her own signed-in click OKs."""
+def test_disabling_token_approvals_preserves_send_back_and_browser_ok(api):
     as_bot(api)
     ids = api.app.state.auth.settings.test_identities
     ids["ana-token"] = Identity("human:ana", "owner", "ana@acme.example", via_token=True)
+    updated = api.put("/api/v2/access/rules", json={"personal_token_approvals": False}, headers=headers("ana-test"))
+    assert updated.status_code == 200, updated.text
     tid = bots_task(api, "ops-bot-test")
     asks = []
     with api.app.state.store.transaction() as c:
@@ -338,10 +339,9 @@ def test_the_assistant_and_agent_ops_never_give_a_bound_ok_from_its_preview(api)
     ids = api.app.state.auth.settings.test_identities
     ids["ben-assistant"] = Identity("human:ben", "human", "ben@acme.example", via="assistant", confirmed=True)
     ids["ben-agent-ops"] = Identity("human:ben", "human", "ben@acme.example", via="botops", confirmed=True)
-    ids["ben-token"] = Identity("human:ben", "human", "ben@acme.example", via_token=True)
     tid = bots_task(api, bot)
     rid = ask(api, bot, tid)
-    for token in ("ben-assistant", "ben-agent-ops", "ben-token"):
+    for token in ("ben-assistant", "ben-agent-ops"):
         shown = api.get(f"/api/v2/oks/{rid}", headers=headers("ben-test")).json()["shown_hash"]
         status, _, _, _ = call(api, "POST", f"tasks/{tid}/asks/{rid}/ok", token, {"shown_hash": shown})
         assert status in (403, 409), token

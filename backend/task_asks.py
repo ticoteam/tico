@@ -467,7 +467,7 @@ def own_click(who: object, conn: "sqlite3.Connection") -> bool:
     role = getattr(who, "role", "")
     if role not in ("owner", "human") or not is_human(getattr(who, "actor", "")):
         return False
-    acting = ("via", "support", "attempt_id", "agent", "task_actor", "scope", "runner_id", "view", "confirmed")
+    acting = ("via", "support", "attempt_id", "agent", "task_actor", "scope", "runner_id", "view")
     if any(getattr(who, name, None) for name in acting):
         return False
     if not (getattr(who, "via_token", False) or getattr(who, "local_bearer", False)):

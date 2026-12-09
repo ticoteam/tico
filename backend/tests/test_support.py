@@ -539,22 +539,21 @@ def test_a_persons_own_draft_is_theirs_to_approve_and_is_filed_as_them(environme
     assert draft(api, signed_in("riley-assistant")).json()["error"]["code"] == "confirm_required"
     from backend import task_asks
 
-    for token, message in (("riley-token", REPORT), ("riley-token", "A second report from Riley's token")):
-        approval = draft(api, signed_in(token), message=message).json()
+    for approver, message in (("riley-token", REPORT), ("riley", "A second report from Riley's token")):
+        approval = draft(api, signed_in("riley-token"), message=message).json()
         with api.app.state.store.read() as c:
             to = task_asks.grant(c, approval["id"])["asked_of_id"]
         assert to == "human:riley"  # not the default person
-        # Neither their token nor the Assistant says yes for them, nor the owner (it isn't theirs): only Riley at
-        # their browser.
-        for proxy in (token, "riley-assistant", TOKEN):
+        # Riley is the approver whether they sign in or use a personal token.
+        for proxy in ("riley-assistant", TOKEN):
             _, refused = decide(api, approval["id"], token=proxy)
             assert refused.status_code in (403, 404), (proxy, refused.text)
             assert consumed(api, approval["id"]) is None
         with api.app.state.store.read() as c:
             assert task_asks.standing(c, approval["id"]) == task_asks.WAITING
-        _, given = decide(api, approval["id"], token="riley")
+        _, given = decide(api, approval["id"], token=approver)
         assert given.status_code == 200, given.text
-        sent = send(api, signed_in(token), approval["id"])
+        sent = send(api, signed_in("riley-token"), approval["id"])
         assert sent.status_code == 200, sent.text
         assert sent.json()["filed_as"] == "human:riley"
     riley = api.get("/api/v2/support/tickets", headers=signed_in("riley")).json()["tickets"]
@@ -628,14 +627,15 @@ def test_with_the_team_rule_off_a_bots_report_waits_for_a_yes_and_only_the_owner
 
 
 def test_a_persons_token_may_decline_a_report_and_nothing_is_sent(environment, hq):  # noqa: F811
-    from backend import task_asks
+    from backend import task_asks, team_rules
 
     api = environment()
     bot = as_bot(api)
     drafts_only(api)
     declined, waiting = draft(api, bot, message="Declined through a token").json(), draft(api, bot).json()
-    with api.app.state.store.read() as c:
+    with api.app.state.store.transaction() as c:
         approver = task_asks.grant(c, declined["id"])["asked_of_id"]
+        team_rules.save(c, approver, {team_rules.PERSONAL_TOKEN_APPROVALS: False})
     me = api.get("/api/me", headers=signed_in()).json()
     api.app.state.store.settings.test_identities["approver-token"] = Identity(
         approver, me.get("role") or "owner", email=me.get("email") or "", via_token=True
