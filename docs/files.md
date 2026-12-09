@@ -141,13 +141,13 @@ the server's upload limit (`TICO_UPLOAD_MAX_BYTES`, 2 GiB by default). They stre
 Content-Length, never as base64, and the server hashes the bytes as they arrive. A video or audio file must start with
 the container its extension names, or it is refused. Older servers do not advertise `features.file_media_stream`: they
 take video and audio only up to 25 MB, and the client refuses a larger one before it reads it.
-Automatic file publishing (the runner's) keeps its 25 MiB cap. Task attachments use the server upload limit
-(2 GiB by default; 10 MB on older servers).
+Automatic file publishing (the runner's) keeps its 25 MiB cap. Task attachments accept up to 50 MB per file
+(10 MB on older servers).
 Agents attach and publish any work file, as people do (captions, code, archives, hidden files like `.gitignore`),
 except a program, known by its extension (`.exe`, `.sh`, `.dmg` and the like) or its first bytes (ELF, Mach-O, or
-`#!` on a file with no extension; `clients/bot_files.py` check_program). A `.env`, anything with a credential-like
-name, a symbolic link, a file with more than one hard link, and any path that resolves outside
-the checkout is refused. Uploads go through a durable outbox in the runner's own state with an
+`#!` on a file with no extension; `clients/bot_files.py` check_program). Credential files such as `.env` and `.pem` are refused. Common document and media extensions can
+use words such as “credentials” in their names. Symbolic links, files with more than one hard link,
+and paths outside the checkout are refused. Uploads go through a durable outbox in the runner's own state with an
 idempotency key per file and content, so a restart or a lost reply retries safely and lands once. A
 file that could not be uploaded is not linked and never opens nothing.
 
@@ -598,10 +598,10 @@ copy. Failed copies retry on the next server start. `/healthz` returns only coun
 
 `POST /api/v2/tasks/{id}/files` accepts multipart fields `file`, optional `name`, `note`, `ask`
 (a JSON string), and `poster` (PNG or JPEG). Uploads spool to private temporary files and are
-hashed in chunks. `TICO_UPLOAD_MAX_BYTES` defaults to 2 GiB; larger files get a 413 with the limit.
+hashed in chunks. The file limit is 50 MB or `TICO_UPLOAD_MAX_BYTES` if lower. The request limit is 100 MB.
 Staging needs enough free disk space for the upload and media processing. Temporary files are
 removed after processing; abandoned media staging directories expire after a day.
-The JSON `text`/`content_base64` route still accepts files up to 10 MB for older clients.
+The JSON `text`/`content_base64` route accepts up to 50 MB of file data.
 
 `tico task attach <id> cut.mp4 --poster poster.jpg --note "Rough cut"` streams from disk when
 `/api/v2/config` advertises `features.task_files_multipart`. An older server receives the existing

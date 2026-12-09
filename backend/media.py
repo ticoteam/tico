@@ -62,14 +62,38 @@ class Send(M.Contract):
     instructions: str = Field(default="", max_length=200_000)
 
 
+ATTACHMENT_MAX_BYTES = BF.ATTACHMENT_MAX_BYTES
+MULTIPART_MAX_BYTES = 100_000_000
+TASK_FILE_BASE64_MAX = (ATTACHMENT_MAX_BYTES + 2) // 3 * 4
+
+
+def _multipart(request):
+    return request.headers.get("content-type", "").lower().startswith("multipart/form-data")
+
+
+PERSON_ATTACHMENT_UPLOAD = api_routing.BodyLimit(
+    lambda request, settings: MULTIPART_MAX_BYTES if _multipart(request) else 20_000_000,
+    roles=("human", "owner"),
+)
+
+
+def _thread_upload_bytes(request, settings):
+    if _multipart(request):
+        return MULTIPART_MAX_BYTES
+    return 2_000_000 if request.state.identity.role == "bot" else 20_000_000
+
+
+THREAD_MESSAGE_UPLOAD = api_routing.BodyLimit(_thread_upload_bytes, roles=("human", "owner", "bot"))
+
+
 class TaskFile(M.Contract):
     """A deliverable a bot (or person) attaches to a task: text as-is, or bytes base64-encoded. With `document`, it is a
     new version of one of the task's documents (backend/task_documents.py): HTML text, its file named for it."""
 
     model_config = {**M.Contract.model_config, "str_strip_whitespace": False}
     name: str | None = Field(default=None, min_length=1, max_length=200)
-    text: str | None = Field(default=None, min_length=1, max_length=2_000_000)
-    content_base64: str | None = Field(default=None, min_length=1, max_length=14_000_000)
+    text: str | None = Field(default=None, min_length=1, max_length=ATTACHMENT_MAX_BYTES)
+    content_base64: str | None = Field(default=None, min_length=1, max_length=TASK_FILE_BASE64_MAX)
     note: str | None = Field(default=None, max_length=500)
     document: str | None = Field(
         default=None,
@@ -112,7 +136,7 @@ def task_file_contract():
             "file": {
                 "type": "string",
                 "format": "binary",
-                "description": "At most TICO_UPLOAD_MAX_BYTES (2 GiB by default).",
+                "description": "At most 50 MB, or TICO_UPLOAD_MAX_BYTES if lower.",
             },
             "poster": {"type": "string", "format": "binary", "description": "Optional PNG or JPEG poster."},
         }
@@ -146,9 +170,9 @@ def upload_contract(model):
             schema["properties"][name] = {"type": "string", "description": "JSON-encoded " + name}
     schema["properties"]["files"] = {
         "type": "array",
-        "maxItems": 10,
+        "maxItems": M.UPLOAD_MAX_FILES,
         "items": {"type": "string", "format": "binary"},
-        "description": "At most 10 MB per file; entire request at most 20 MB. Files are untrusted, private source material.",
+        "description": "At most 50 MB per file; entire request at most 100 MB. Files are untrusted, private source material.",
     }
     return {
         "parameters": [
@@ -237,7 +261,7 @@ async def form(request, model, blobs, store, admit=None):
     def decode():
         uploads = []
         try:
-            if content_type.startswith("multipart/form-data"):
+            if _multipart(request):
                 message = BytesParser(policy=HTTP).parsebytes(
                     b"Content-Type: " + content_type.encode() + b"\r\n\r\n" + raw
                 )
@@ -245,14 +269,20 @@ async def form(request, model, blobs, store, admit=None):
                     raise ValueError("Malformed multipart body")
                 fields = {}
                 for index, part in enumerate(message.iter_parts()):
-                    if index >= 30 or part.is_multipart() or part.defects:
+                    if index >= 30 + M.UPLOAD_MAX_FILES or part.is_multipart() or part.defects:
                         raise ValueError("Too many fields or malformed multipart data")
                     name = part.get_param("name", header="content-disposition")
                     data = part.get_payload(decode=True) or b""
+                    if not isinstance(data, bytes):
+                        raise ValueError("Malformed multipart data")
                     filename = part.get_filename()
                     if filename is not None:
-                        if name not in ("files", "files[]") or len(data) > 10_000_000 or len(uploads) >= 10:
-                            raise ValueError("Use at most ten files, each at most 10 MB")
+                        if name not in ("files", "files[]"):
+                            raise ValueError("Use the files field for attachments")
+                        if len(data) > ATTACHMENT_MAX_BYTES or len(uploads) >= M.UPLOAD_MAX_FILES:
+                            raise Problem("too_large", "Use at most 25 files, each at most 50 MB", 413)
+                        if request.state.identity.role == "bot":
+                            refuse_agent_file(filename, data[:16])
                         uploads.append({"name": filename, "data": data, "content_type": part.get_content_type()})
                     elif not name or name in fields:
                         raise ValueError("Duplicate or unnamed form field")
@@ -818,7 +848,7 @@ router = api_routing.router()
 
 
 @router.post("/api/v2/uploads/chat/{bot}", openapi_extra=upload_contract(M.ChatCreate))
-@api_routing.guarded(body_limit=api_routing.PERSON_UPLOAD)
+@api_routing.guarded(body_limit=PERSON_ATTACHMENT_UPLOAD)
 async def chat_upload(request: Request, bot: str, deps: Injected):
     store = deps.store
     services = _services(request)
@@ -845,7 +875,7 @@ async def chat_upload(request: Request, bot: str, deps: Injected):
 
 
 @router.post("/api/v2/uploads/tasks", openapi_extra=upload_contract(M.TaskCreate))
-@api_routing.guarded(body_limit=api_routing.PERSON_UPLOAD)
+@api_routing.guarded(body_limit=PERSON_ATTACHMENT_UPLOAD)
 async def task_upload(request: Request, deps: Injected):
     store = deps.store
     services = _services(request)
@@ -891,16 +921,8 @@ def task_files(
         )
 
 
-def _multipart(request):
-    return request.headers.get("content-type", "").lower().startswith("multipart/form-data")
-
-
-# A file attached as a form streams to disk up to the server's upload limit (backend/request_guard.py), its parts'
-# framing besides; one sent as base64 JSON is read whole, up to 14.5 MB.
-TASK_FILES = api_routing.BodyLimit(
-    lambda request, settings: settings.upload_max_bytes + 11_000_000 if _multipart(request) else 14_500_000,
-    streamed=_multipart,
-)
+# Multipart parts spool to disk. The JSON path must fit both base64 and the request envelope.
+TASK_FILES = api_routing.BodyLimit(MULTIPART_MAX_BYTES, streamed=_multipart)
 
 
 @router.post(
@@ -943,7 +965,10 @@ async def task_attach(request: Request, tid: str, deps: Injected):
         from .file_upload import parse
 
         fields, uploads, stack = await parse(
-            request, store.settings.upload_max_bytes, blobs.directory, ("name", "note", "ask", "replaces")
+            request,
+            min(store.settings.upload_max_bytes, ATTACHMENT_MAX_BYTES),
+            blobs.directory,
+            ("name", "note", "ask", "replaces"),
         )
         try:
             if fields.get("document"):
@@ -1024,8 +1049,8 @@ async def task_attach(request: Request, tid: str, deps: Injected):
             raise Problem("validation", "Say the file's name", 422)
         name = body.name
         size = len(data)
-        if not data or size > 10_000_000:
-            raise Problem("validation", "A file is at least one byte and at most 10 MB", 422)
+        if not data or size > ATTACHMENT_MAX_BYTES:
+            raise Problem("validation", "A file is at least one byte and at most 50 MB", 422)
         content_type = guessed_type(name) or ("text/plain" if body.text is not None else "application/octet-stream")
         if who.role == "bot":
             refuse_agent_file(name, data[:16])
@@ -1217,7 +1242,7 @@ def versions(request: Request, rid: str, deps: Injected):
 
 @router.post("/api/notes")
 @router.post("/api/send")
-@api_routing.guarded(body_limit=api_routing.PERSON_UPLOAD)
+@api_routing.guarded(body_limit=PERSON_ATTACHMENT_UPLOAD)
 async def note(request: Request, deps: Injected):
     store, auth, blobs = deps.store, deps.auth, _services(request).blobs
     human_only(request.state.identity)
@@ -1286,7 +1311,7 @@ def edit(request: Request, rid: str, body: Edit, deps: Injected):
 
 
 @router.post("/api/meetings/{rid}/send")
-@api_routing.guarded(body_limit=api_routing.PERSON_UPLOAD)
+@api_routing.guarded(body_limit=PERSON_ATTACHMENT_UPLOAD)
 async def send(request: Request, rid: str, deps: Injected):
     store, auth, blobs = deps.store, deps.auth, _services(request).blobs
     human_only(request.state.identity)

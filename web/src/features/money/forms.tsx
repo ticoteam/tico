@@ -131,7 +131,7 @@ export function StatementDialog({ account, onOpenChange }: { account: SourceRow;
   };
   const press = () => {
     if (!file) return ask.setError('Pick a CSV, OFX or QFX file');
-    if (file.size > STATEMENT_MAX) return ask.setError('A statement file is 1 MB at most');
+    if (file.size > STATEMENT_MAX) return ask.setError('A statement file is 25 MB at most');
     if (!shown || shown.file !== file) return void review(file, 'auto');
     if (!shown.review.new) return ask.setError('No new rows to post');
     void ask.go('finance.postStatement', {

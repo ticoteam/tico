@@ -1,5 +1,6 @@
 """Live Gmail reads use read-only tokens, bounded pages and the connector's normalizer."""
 
+import base64
 import json
 
 import httpx
@@ -9,7 +10,7 @@ from backend import gmail_live as G
 from backend import google_tokens, outbound_http
 from backend.modules.channels.mail.mail import gmail_query
 from backend.store import Problem
-from backend.tests.helpers.gmail_live import BOX, NEXT, gmail_http
+from backend.tests.helpers.gmail_live import BOX, NEXT, gmail_http, raw_message
 
 
 @pytest.fixture
@@ -92,6 +93,62 @@ def test_oversized_pages_refuse_without_skipping_results(gmail_http, minted, mon
     monkeypatch.setattr(G, "PAGE_MAX_BYTES", 10)
     with pytest.raises(Problem, match="too large"):
         G.list(None, BOX)
+
+
+def test_a_large_list_resumes_inside_the_provider_page(gmail_http, minted):
+    gmail_http["messages"]["m3"] = raw_message("m3")
+    for mid in ("m2", "m1"):
+        gmail_http["messages"][mid]["snippet"] = "x" * 550_000
+    gmail_http["pages"] = {
+        "": {"messages": [{"id": "m2"}, {"id": "m1"}], "nextPageToken": NEXT},
+        NEXT: {"messages": [{"id": "m3"}]},
+    }
+
+    first = G.list(None, BOX, limit=2)
+    second = G.list(None, BOX, limit=1, page_token=first["next_cursor"])
+    third = G.list(None, BOX, limit=1, page_token=second["next_cursor"])
+    assert [page["messages"][0]["id"] for page in (first, second, third)] == ["m2", "m1", "m3"]
+    assert second["next_cursor"] == NEXT and third["next_cursor"] is None
+    assert all(len(json.dumps(page).encode()) <= 1024 * 1024 for page in (first, second, third))
+
+
+def test_a_malformed_partial_page_cursor_is_refused(minted):
+    with pytest.raises(Problem, match="Invalid Gmail page cursor") as refused:
+        G.list(None, BOX, page_token="tico-page:2:2:")
+    assert refused.value.status == 422
+
+
+@pytest.mark.parametrize("thread", ["", "t1"])
+def test_a_large_drafts_page_resumes_at_the_first_omitted_draft(monkeypatch, minted, thread):
+    drafts = [{"id": d, "message": d, "thread": "t1"} for d in ("d1", "d2")]
+    monkeypatch.setattr(G, "_draft_page", lambda *args: (drafts, None))
+
+    def get(mailbox, path, token, **query):
+        raw = raw_message(path.split("/")[-1])
+        raw["snippet"] = "x" * 550_000
+        return {"message": raw}
+
+    monkeypatch.setattr(G, "_get", get)
+    first = G.drafts(None, BOX, thread=thread)
+    second = G.drafts(None, BOX, thread=thread, page_token=first["next_cursor"])
+    assert [first["drafts"][0]["draft"], second["drafts"][0]["draft"]] == ["d1", "d2"]
+    assert second["next_cursor"] is None
+
+
+def test_a_large_thread_fits_through_the_provider_and_open_limits(monkeypatch, minted):
+    monkeypatch.setenv("TICO_GOOGLE_MCP", "off")
+    data = base64.urlsafe_b64encode(b"a" * 30_000).decode()
+    messages = [raw_message(str(i), i) for i in range(220)]
+    for raw in messages:
+        raw["payload"]["parts"][0]["body"]["data"] = data
+    wire = json.dumps({"messages": messages}).encode()
+    assert len(wire) > 8 * 1024 * 1024
+    monkeypatch.setattr(
+        outbound_http, "TRANSPORT", httpx.MockTransport(lambda request: httpx.Response(200, content=wire))
+    )
+    opened = G.thread(None, BOX, "t1")
+    assert len(opened) == 220
+    assert opened[-1]["body"] == "a" * 30_000
 
 
 def test_malformed_success_does_not_turn_into_an_empty_inbox(monkeypatch, minted):

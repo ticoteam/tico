@@ -215,7 +215,6 @@ def test_each_route_keeps_its_exact_body_limit(api):
     owner, person = headers(), headers("ben-test")
     bot = as_bot(api, "ops")
     machine = {"Authorization": "Bearer " + runner(api)["token"]}
-    upload_max = api.app.state.auth.settings.upload_max_bytes
     for path, auth, limit in (
         ("/api/v2/tasks", owner, 2_000_000),
         ("/api/v2/team/icon", owner, 1024 * 1024),
@@ -231,7 +230,7 @@ def test_each_route_keeps_its_exact_body_limit(api):
         ("/api/v2/attempts/a1/capture", machine, 12_000_000),
         ("/api/v2/attempts/a1/capture", bot, 2_000_000),
         ("/api/v2/bots/ops/memory/report", machine, 64_000_000),
-        ("/api/v2/tasks/t1/files", owner, 14_500_000),
+        ("/api/v2/tasks/t1/files", owner, 100_000_000),
         ("/api/v2/browser/commands", bot, 14_200_000),
         ("/api/v2/runner-browser-commands/c1/file", machine, 20_100_000),
     ):
@@ -239,10 +238,17 @@ def test_each_route_keeps_its_exact_body_limit(api):
         assert over.status_code == 413, (path, limit, over.text)
         assert over.json()["error"]["detail"] == "Request exceeds the upload limit", path
         assert _claim(api, path, limit, auth).status_code != 413, (path, limit)
-    streamed = upload_max + 11_000_000
+    for path in ("/api/v2/uploads/chat/ops", "/api/v2/uploads/tasks", "/api/v2/uploads/threads/t1/messages"):
+        multipart = "multipart/form-data; boundary=x"
+        assert _claim(api, path, 100_000_001, person, multipart).status_code == 413
+        assert _claim(api, path, 100_000_000, person, multipart).status_code != 413
+    for path in ("/api/v2/finance/statements/preview", "/api/v2/finance/actions"):
+        assert _claim(api, path, 35_000_000, owner).status_code != 413
+        assert _claim(api, path, 36_000_000, owner).status_code == 413
+    streamed = 100_000_000
     over = _claim(api, "/api/v2/tasks/t1/files", streamed + 1, owner, "multipart/form-data; boundary=x")
     assert over.status_code == 413
-    assert over.json()["error"]["detail"] == f"Upload exceeds the file limit of {upload_max} bytes"
+    assert over.json()["error"]["detail"] == f"Request exceeds the upload limit of {streamed} bytes"
     assert _claim(api, "/api/v2/tasks/t1/files", streamed, owner, "multipart/form-data; boundary=x").status_code != 413
 
 

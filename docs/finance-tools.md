@@ -101,7 +101,7 @@ tico finance action fa_123
 ## Statement uploads
 
 For a bank or card Tico cannot connect, `statement_post` takes a statement file: CSV, OFX or QFX (OFX 1.x and 2.x),
-base64 in `file`, 1 MB at most. It needs finance.book and acts like `reconcile`: the owner's commits, and a gate rule can
+base64 in `file`, 25 MB at most. It needs finance.book and acts like `reconcile`: the owner's commits, and a gate rule can
 ask for approval. A mirrored book (QuickBooks, Xero) refuses it, since its rows come from the provider; Tico never writes
 an upload to the provider.
 

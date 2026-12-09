@@ -123,8 +123,12 @@ fn suffix(name: &str) -> String {
 /// The display name of an allowed file, or why not (bot_files.check_name).
 pub fn check_name(name: &str) -> Result<String, String> {
     static CREDENTIAL_NAME: OnceLock<Regex> = OnceLock::new();
+    static CREDENTIAL_FILE: OnceLock<Regex> = OnceLock::new();
     let credential = CREDENTIAL_NAME.get_or_init(|| {
-        Regex::new(r"(?i)(^|[._\-\s])(env|credentials?|secrets?|passwords?|passwd|api[-_ ]?keys?|private[-_ ]?keys?|id_rsa|id_ed25519|netrc|npmrc|pypirc|kubeconfig)($|[._\-\s])|\.(pem|key|p12|pfx|keystore|jks)$").unwrap()
+        Regex::new(r"(?i)(^|[._\-\s])(env|credentials?|secrets?|passwords?|passwd|api[-_ ]?keys?|private[-_ ]?keys?|id_rsa|id_ed25519|netrc|npmrc|pypirc|kubeconfig)($|[._\-\s])").unwrap()
+    });
+    let credential_file = CREDENTIAL_FILE.get_or_init(|| {
+        Regex::new(r"(?i)^\.env|^\.(credentials?|secrets?|passwords?|passwd|netrc|npmrc|pypirc)(\.|$)|^\.?(id_rsa|id_ed25519|kubeconfig)(\.|$)|\.(pem|key|p12|pfx|keystore|jks)$").unwrap()
     });
     let replaced = name.replace('\\', "/");
     let base: String = replaced
@@ -142,7 +146,22 @@ pub fn check_name(name: &str) -> Result<String, String> {
             if base.is_empty() { "that name" } else { &base }
         ));
     }
-    if credential.is_match(&base) || base.to_lowercase().starts_with(".env") {
+    let document_or_media = matches!(
+        suffix(&base).as_str(),
+        ".html"
+            | ".md"
+            | ".pdf"
+            | ".txt"
+            | ".png"
+            | ".jpg"
+            | ".jpeg"
+            | ".webp"
+            | ".svg"
+            | ".docx"
+            | ".pptx"
+            | ".mp4"
+    );
+    if credential_file.is_match(&base) || (!document_or_media && credential.is_match(&base)) {
         return Err(format!(
             "{base} looks like a credential, so it is never published"
         ));
@@ -890,10 +909,17 @@ mod tests {
         for hidden in [".gitignore", ".editorconfig", ".launch.srt", "raw.bin"] {
             assert_eq!(check_name(hidden).unwrap(), hidden);
         }
-        assert_eq!(
-            check_name("prod.env.md").unwrap_err(),
-            "prod.env.md looks like a credential, so it is never published"
-        );
+        assert_eq!(check_name("prod.env.md").unwrap(), "prod.env.md");
+        for name in [
+            ".env.md",
+            "id_ed25519.txt",
+            "certificate.pem",
+            "private.key",
+        ] {
+            assert!(check_name(name)
+                .unwrap_err()
+                .contains("looks like a credential"));
+        }
         assert!(check_name("api_keys.csv")
             .unwrap_err()
             .contains("looks like a credential"));

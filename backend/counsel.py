@@ -130,9 +130,11 @@ def document(c, blobs, file_id, number):
         return None, False
     data = blobs.get(row["digest"])
     if row["mime"] == "application/pdf":
-        if len(data) > doc_fetch.MAX_BYTES:
+        if len(data) > doc_fetch.PDF_MAX_BYTES:
             raise Problem(
-                "unreadable", "That PDF is larger than 5 MB; the Rules Owner reads a PDF up to that size", 422
+                "unreadable",
+                f"That PDF is larger than {doc_fetch.PDF_MAX_MB} MB; the Rules Owner reads a PDF up to that size",
+                422,
             )
         try:
             text = doc_fetch.pdf_to_text(data)

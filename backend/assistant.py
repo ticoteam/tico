@@ -39,7 +39,7 @@ from . import route_policy
 from . import strategy_bot
 from . import models as M
 from . import visuals
-from .media import upload_contract
+from .media import PERSON_ATTACHMENT_UPLOAD, upload_contract
 from . import rooms
 from .message_via import is_delegated
 from .store import H, Problem, digest
@@ -2630,7 +2630,7 @@ def make_page_status(request: Request, tid: str, deps: Injected):
 # Files and pictures in a person's own Assistant chat (the Ask panel, the Assistant page), stored on the message like
 # any bot chat's, in their room's conversation.
 @router.post("/api/v2/uploads/assistant/messages", openapi_extra=upload_contract(M.AssistantUpload))
-@api_routing.guarded(body_limit=api_routing.PERSON_UPLOAD)
+@api_routing.guarded(body_limit=PERSON_ATTACHMENT_UPLOAD)
 async def assistant_upload(request: Request, deps: Injected):
     store, auth, settings = deps.store, deps.auth, _settings(request)
     who = _own(request, settings)

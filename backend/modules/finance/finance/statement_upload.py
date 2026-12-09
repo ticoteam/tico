@@ -8,7 +8,7 @@ put in, while nothing it added is reconciled.
 Storage: a preview stores only a token row (fin_statement_previews: the token's hash, the file's hash, the digest of
 the New rows' ids, 30 minutes to live); the file itself is not kept. A post keeps the file (base64) in its action's
 payload, as raw totals keep their sheet, so the action is its own record of what posted; the file is capped at
-SF.MAX_BYTES (1 MB, ~1.4 MB of base64) for that reason and for the request size limit. Tico never writes an upload's
+SF.MAX_BYTES (25 MB before base64 encoding) for that reason and for the request size limit. Tico never writes an upload's
 rows to QuickBooks or Xero: a mirrored book refuses both kinds (no fin_outbox row is ever made here).
 
 Signs: `signs` ("auto" | "as_shown" | "flipped", default auto) says how the file's amounts read; statement_files says how

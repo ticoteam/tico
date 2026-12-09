@@ -119,8 +119,12 @@ class FinanceActionRequest(Contract):
     dry_run: bool = False
 
 
+# Base64 and the small JSON envelope fit on both the preview and the action that posts it.
+STATEMENT_REQUEST = api_routing.BodyLimit(statement_upload.B64_MAX + 64_000)
+
+
 class FinanceStatementPreviewRequest(Contract):
-    """A bank or card statement file to review before it posts: CSV, OFX or QFX, base64 encoded (1 MB at most), for a
+    """A bank or card statement file to review before it posts: CSV, OFX or QFX, base64 encoded (25 MB at most), for a
     money account Tico cannot connect. `signs` says how its amounts read (auto, as_shown or flipped; a post passes the
     same). Nothing is written but a short-lived preview token."""
 
@@ -581,6 +585,7 @@ def finance_mercury_users(request: Request, deps: Injected):
         "FinanceStatementReview",
     ),
 )
+@api_routing.guarded(body_limit=STATEMENT_REQUEST)
 def finance_statement_preview(request: Request, body: FinanceStatementPreviewRequest, deps: Injected):
     """Review a bank or card statement file before it posts: each row New or Already in Tico, its vendor and the rule
     that would attribute it, and the tie-out against the statement's balances. Writes nothing but a short-lived token
@@ -1604,6 +1609,7 @@ def readable_files(request, who, body):
         "FinanceAction",
     ),
 )
+@api_routing.guarded(body_limit=STATEMENT_REQUEST)
 def finance_act(request: Request, body: FinanceActionRequest, deps: Injected):
     """Request a Finance action: committed, sent to one person for approval, denied or failed. The Idempotency-Key
     is the action's key, so a retry never acts twice. `dry_run` writes nothing and says what would happen. Files it

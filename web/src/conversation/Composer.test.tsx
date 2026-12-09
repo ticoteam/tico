@@ -308,18 +308,18 @@ describe('files', () => {
   it('keeps to the server caps and says which one left a file out', async () => {
     mount();
     render(<Toasts />);
-    drop([file('huge.mov', 'video/quicktime', 10_000_001)]);
-    expect(await screen.findByText('Files up to 10 MB')).toBeTruthy();
+    drop([file('huge.mov', 'video/quicktime', 50_000_001)]);
+    expect(await screen.findByText('Files up to 50 MB')).toBeTruthy();
     expect(tray()).toEqual([]);
-    paste(Array.from({ length: 12 }, (_, i) => file(`${i}.txt`, 'text/plain')));
-    expect(await screen.findByText('Up to 10 files')).toBeTruthy();
-    expect(tray()).toHaveLength(10);
+    paste(Array.from({ length: 26 }, (_, i) => file(`${i}.txt`, 'text/plain')));
+    expect(await screen.findByText('Up to 25 files')).toBeTruthy();
+    expect(tray()).toHaveLength(25);
     cleanup();
     mount();
     render(<Toasts />);
-    // two files of 9.9 MB pass the per-file cap but not the request's
-    drop([file('a.bin', '', 9_900_000), file('b.bin', '', 9_900_000)]);
-    expect(await screen.findByText('Up to 19 MB a message')).toBeTruthy();
+    // two files of 49.9 MB pass the per-file cap but not the request's
+    drop([file('a.bin', '', 49_900_000), file('b.bin', '', 49_900_000)]);
+    expect(await screen.findByText('Up to 99 MB a message')).toBeTruthy();
     expect(tray()).toEqual(['Remove a.bin']);
   });
 
