@@ -1,0 +1,31 @@
+# Ubuntu's noble-security packages for a browser VM's cold setup from security.ubuntu.com first and archive.ubuntu.com
+# for any file it does not serve, in the same apt-get run (fallback.py). Run as root from the reviewed workflow's
+# checkout, before the candidate's scripts/ci_install.sh: that script's apt-get update and install then use it as is.
+# canary-primary-404 puts a loopback primary in front that passes the signed indexes through and answers 404 for every
+# package, so a canary shows the recovery on a real runner. It stays on for the rest of the job.
+name: Ubuntu security fallback
+description: noble-security from security.ubuntu.com, falling back to archive.ubuntu.com per file
+inputs:
+  canary-primary-404:
+    description: The canary's injected fault (true or false)
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        FALLBACK: ${{ github.action_path }}/fallback.py
+        CANARY: ${{ inputs.canary-primary-404 }}
+      run: |
+        primary=()
+        if [ "$CANARY" = true ]; then
+          echo "::notice::Canary: every noble-security package answers 404 from the primary; archive.ubuntu.com must serve it"
+          # A copy outside the workspace: the workflow's control checkout is removed after setup.
+          cp "$FALLBACK" "$RUNNER_TEMP/canary-primary.py"
+          nohup python3 "$RUNNER_TEMP/canary-primary.py" serve --port 18404 < /dev/null > "$RUNNER_TEMP/canary-primary.log" 2>&1 &
+          for _ in $(seq 50); do curl -fsS -o /dev/null http://127.0.0.1:18404/ubuntu/dists/noble-security/InRelease && break; sleep 0.2; done
+          primary=(--primary http://127.0.0.1:18404/ubuntu/)
+        elif [ "$CANARY" != false ]; then
+          echo "::error::canary-primary-404 is true or false, not '$CANARY'"; exit 1
+        fi
+        sudo python3 -I "$FALLBACK" configure "${primary[@]}"
