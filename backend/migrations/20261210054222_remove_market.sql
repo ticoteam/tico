@@ -25,16 +25,6 @@ DROP TRIGGER IF EXISTS changes_setup_market_docs_archive;
 -- market_docs names each doc, so they go once it has been dropped.
 CREATE TEMP TABLE market_docs_gone AS SELECT doc_id FROM market_docs;
 
--- History of Market's subjects: the append-only guard let only an erased entity's or link's rows go, so it is put back
--- without the Market exceptions once those rows are gone.
-DROP TRIGGER IF EXISTS history_events_no_delete;
-DELETE FROM history_events
-WHERE subject_type IN ('market_entity', 'market_edge', 'market_evidence', 'market_document');
-CREATE TRIGGER history_events_no_delete BEFORE DELETE ON history_events
-WHEN OLD.subject_type <> 'task' BEGIN
-  SELECT RAISE(ABORT, 'history_events is append-only');
-END;
-
 DROP INDEX IF EXISTS market_citations_evidence;
 DROP INDEX IF EXISTS market_insights_status;
 DROP INDEX IF EXISTS market_insights_source_ref;
