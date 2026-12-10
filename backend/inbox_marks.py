@@ -412,7 +412,7 @@ def _read_to(c, auth, who, lane, ref, read_marks):
 def collect(c, person=None):
     """Remove the unpinned rows that hold nothing now (see the module's docstring), the person's or everyone's. How
     many went."""
-    from . import inbox_threads
+    from . import inbox, inbox_threads
 
     now = H.now()
     who = "AND person_id=?" if person else ""
@@ -427,12 +427,24 @@ def collect(c, person=None):
     ).fetchall()
     if not rows:
         return gone
-    current = inbox_threads.versions(c, {str(r["item_ref"]).partition(":")[2] for r in rows})
+    root_ids = {str(r["item_ref"]).partition(":")[2] for r in rows}
+    current = inbox_threads.versions(c, root_ids)
+    sourced = inbox_threads._source_roots(c, root_ids)
+    modes_by_person: dict[str, dict[str, str]] = {}
     old = H.shift(now, days=-GONE_DAYS)
     for r in rows:
         root = str(r["item_ref"]).partition(":")[2]
         closed = inbox_threads.gone_since(c, r["item_ref"])
         moved = current.get(root) is not None and current[root] != r["at_version"]
+        # Keep Done marks on mentions-mode external sources (e.g. mirrored Slack channels) even when unrelated messages
+        # advance channel activity; inbox_threads uses at_version as the handled-mentions watermark.
+        if moved and r["state"] == "done" and root in sourced:
+            pid = str(r["person_id"])
+            if pid not in modes_by_person:
+                modes_by_person[pid] = inbox.sources_of(c, pid)
+            sid, default_mode = sourced[root]
+            if modes_by_person[pid].get(sid, default_mode) == "mentions":
+                moved = False
         if moved or (closed and closed <= old):
             gone += c.execute(
                 "DELETE FROM inbox_marks WHERE person_id=? AND item_ref=? AND pinned=0", (r["person_id"], r["item_ref"])

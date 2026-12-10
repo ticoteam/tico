@@ -16,8 +16,9 @@ are on it:
   again once per change (`_recover`), and a run that was cut off (a crash, a limit) starts again once, 2 minutes after
   it stopped (`_cut_off`). Nothing more: whether a stalled task needs its owner woken, its manager told or a person
   asked is its Monitors' to judge (its stage's When stuck rules, backend/stage_rule_timers.py). Under every Monitor is
-  the Quiet floor (`quiet_floor`): a bot's task with no activity and no Monitor action for 72 hours is put to a person who
-  reads it, once a week at most; with nobody who reads it, it is held for Health.
+  the Quiet floor (`quiet_floor`): a bot's task with no activity and no Monitor action for 72 hours escalates once a
+  week at most — to a usable manager bot first, and to a person who reads it if no manager bot can take it or the
+  manager bot did not move it by the next week; with nobody who reads it, it is held for Health.
 - Paused, a person's turn, other tasks, room, by-hand stages and snoozed tasks: nothing. `waiting_on` shows them. A
   person's request is not held in a by-hand stage: it moves on when the next stage has room (`_requests`). Nobody
   is told that a stage has room.
@@ -767,7 +768,8 @@ def _keep(
 ) -> None:
     """What the pass does for an open task that did not move: a change nothing announced is noted (`E.changed`), every
     bot with a turn gets back a wake it lost (`_recover`), a run that was cut off starts again once (`_cut_off`), and
-    a bot's task quiet for QUIET_FLOOR_S is put to a person once (`quiet_floor`). Whether a stalled task needs more is
+    a bot's task quiet for QUIET_FLOOR_S escalates once a week (`quiet_floor`: manager bot first, then a person if
+    still quiet next week). Whether a stalled task needs more is
     its Monitors' to judge (the Stuck check, backend/stage_rule_timers.py), never a count of tries here."""
     visit = row["visit"]
     kept = visit.get("progress_mark")
@@ -928,12 +930,16 @@ def _slug(actor: str) -> str:
 
 
 # ----------------------------------------------------------------------------- the Quiet floor
-# A bot's open task with no activity and no Monitor action for this long is put to a person once (`quiet_floor`).
+# A bot's open task with no activity and no Monitor action for this long escalates (`quiet_floor`: manager bot first).
 QUIET_FLOOR_S = 72 * 3600
-QUIET_FLAG = "quiet.flag"  # the limited action: one Needs-you line a task a week (backend/limits.py)
+QUIET_FLAG = "quiet.flag"  # the limited action: one quiet-floor escalation a task a week (backend/limits.py)
 QUIET_UNREACHABLE = "quiet.unreachable"  # the event: no person who reads the task can be asked (rules_hold rule 3)
 MONITOR_UNREACHABLE = "monitor.unreachable"  # the same, found by a Monitor's ask (monitor_actions.UNREACHABLE)
 QUIET_ASK = "Quiet for {days} days on {stage}: {what}. Can you look at it or tell me what to do?"
+QUIET_MANAGER_ASK = (
+    "Quiet for {days} days on {stage}: {name} stopped without finishing it. "
+    "Can you look at it, nudge the owner, or reassign it?"
+)
 QUIET_WHY = "Nothing has happened on this task for three days and no Monitor acted on it."
 # A task's last activity besides its visit's own marks: someone other than Tico wrote in its room (not a Monitor's own
 # note: `refs.monitor`), or a snooze of this visit ended.
@@ -947,14 +953,37 @@ _LAST_ACTIVE = (
 _MONITOR_ACTED = "SELECT 1 FROM monitor_checks WHERE target_id=? AND last_acted_at > ? LIMIT 1"
 
 
+def _quiet_manager_bot(conn: "sqlite3.Connection", row: Row, bot: str | None) -> str | None:
+    """First usable manager bot (distinct from `bot`) that can read `row` and handle a stalled task before escalating
+    to a person: the bot's own org-chart manager, else the pipeline's manager bot, else General Manager."""
+    if not bot or not is_bot(bot):
+        return None
+    from . import general_manager
+
+    direct, _ = person_asks.manager_of(conn, bot)
+    pipe_mgr = (row.get("pipeline") or {}).get("manager_id")
+    seen: set[str] = {bot}
+    for cand in (direct, pipe_mgr, f"bot:{general_manager.SLUG}"):
+        if not cand or not is_bot(cand):
+            continue
+        actor = str(cand)
+        if actor in seen:
+            continue
+        seen.add(actor)
+        if _usable(conn, actor, {}) and _reads(conn, actor, row):
+            return actor
+    return None
+
+
 def quiet_floor(conn: "sqlite3.Connection", row: Row, waits: list[W.Wait], at: str, done: dict[str, int]) -> bool:
     """The floor under every Monitor: a task whose turn is a bot's (its first wait is BOT or PAUSED; never a snoozed
     or blocked one, which the pass does not read), with no activity for QUIET_FLOOR_S and no Monitor action other than
-    leaving it alone in that time, is put to a person who reads it (`waiting_on.person_for`) with one @mention of them
-    on its chat (person_asks.mention), at most once a week a task (limits `quiet.flag`). A Monitor's repeated "leave it
-    alone" never hides a task for ever. With nobody who reads it, it is held for Health (`QUIET_UNREACHABLE`, rules_hold
-    rule 3). A task already asking a person (person_asks.open_on_task) is not asked again, nor is one held on a cause a person fixes first (`Wait.fix`,
-    Connect GitHub): that person has its row in Needs you already. Returns whether it asked."""
+    leaving it alone in that time, is escalated once a week (limits `quiet.flag`) — first to a usable manager bot
+    (`_quiet_manager_bot`), and to a person (`waiting_on.person_for`, via `person_asks.mention`) when no usable
+    manager bot can read the task or the manager bot left it quiet into the next week. A Monitor's repeated "leave it alone" never hides a task for ever. With nobody who
+    reads it, it is held for Health (`QUIET_UNREACHABLE`, rules_hold rule 3). A task already asking a person
+    (person_asks.open_on_task) is not asked again, nor is one held on a cause a person fixes first (`Wait.fix`, Connect
+    GitHub): that person has its row in Needs you already. Returns whether it flagged."""
     H = _h()
     if not waits or waits[0].state not in (W.BOT, W.PAUSED) or waits[0].fix:
         return False
@@ -969,6 +998,40 @@ def quiet_floor(conn: "sqlite3.Connection", row: Row, waits: list[W.Wait], at: s
         return False
     if person_asks.open_on_task(conn, str(row["id"])):
         return False
+    owner = row.get("owner_id")
+    bot = waits[0].who if is_bot(waits[0].who) else owner if is_bot(owner) else None
+    already_told_bot = bool(
+        conn.execute(
+            "SELECT 1 FROM history_events WHERE subject_type='task' AND subject_id=? "
+            "AND kind='quiet_floor' AND new LIKE 'bot:%' AND json_extract(data, '$.visit')=? LIMIT 1",
+            (row["id"], visit["id"]),
+        ).fetchone()
+    )
+    manager_bot = None if already_told_bot else _quiet_manager_bot(conn, row, bot)
+    from . import limits
+
+    stamp = limits.ms(at)
+    week = stamp // (limits.WINDOWS["wk"] * 1000)
+    key = f"quiet:{row['id']}:{visit['id']}:{week}"
+    days = QUIET_FLOOR_S // 86_400
+
+    if manager_bot:
+        if task_wakes.queued(conn, row["id"], manager_bot):
+            return False
+        taken = limits.take(conn, key, {f"task:{row['id']}": QUIET_FLAG}, now_ms=stamp)
+        if not isinstance(taken, limits.Admit) or taken.already:
+            return False
+        line = QUIET_MANAGER_ASK.format(days=days, stage=row["stage"]["name"], name=_name(conn, bot))
+        body = task_wakes.body(conn, row, f"{line}\n\n{QUIET_WHY}", to=manager_bot)
+        wake_key = f"{row['id']}:{visit['id']}:quiet:{week}:{_slug(manager_bot)}"
+        added = task_wakes.add(conn, row, manager_bot, visit, body, wake_key=wake_key, refs={"monitor": "quiet"})
+        if not added:
+            limits.release_action(conn, key)
+            return False
+        _event(conn, row["id"], "quiet_floor", None, manager_bot, {"days": days, "visit": visit["id"]})
+        done["flagged"] += 1
+        return True
+
     person = W.person_for(conn, row)
     if not person:
         if not conn.execute(
@@ -977,20 +1040,12 @@ def quiet_floor(conn: "sqlite3.Connection", row: Row, waits: list[W.Wait], at: s
         ).fetchone():
             H.event(conn, H.TICO_ACTOR, QUIET_UNREACHABLE, row["id"], {"visit": visit["id"]})
         return False
-    owner = row.get("owner_id")
-    bot = waits[0].who if is_bot(waits[0].who) else owner if is_bot(owner) else None
     author = bot if bot and _usable(conn, bot, {}) else _agent_ops(conn) or bot
     if not author:
         return False  # nobody to ask for it: the week's flag is not used up
-    from . import limits
-
-    stamp = limits.ms(at)
-    week = stamp // (limits.WINDOWS["wk"] * 1000)
-    key = f"quiet:{row['id']}:{visit['id']}:{week}"
     taken = limits.take(conn, key, {f"task:{row['id']}": QUIET_FLAG}, now_ms=stamp)
     if not isinstance(taken, limits.Admit) or taken.already:
         return False
-    days = QUIET_FLOOR_S // 86_400
     what = "I stopped without finishing it" if author == bot else f"{_name(conn, bot)} stopped without finishing it"
     line = QUIET_ASK.format(days=days, stage=row["stage"]["name"], what=what)
     try:
