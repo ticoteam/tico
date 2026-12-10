@@ -353,6 +353,8 @@ def relate(conn, actor, task_id, other_id, kind="related", remove=False, mover=N
     if kind == "after" and not remove and not _exists(conn, from_id, to_id, kind):
         from . import merge_order
 
+        if merge_order.already_met(rows[0], rows[1]):
+            return False
         merge_order.check(conn, actor, rows[0], rows[1])
     if (
         kind == "depends_on"
@@ -422,8 +424,12 @@ def readback(conn, task_id, other_id, kind="related", remove=False, changed=True
     from_id, to_id, kind = normalize(str(task_id or "").strip(), str(other_id or "").strip(), kind)
     if kind not in SAYS:
         return []
-    if kind == "depends_on" and not remove and not changed and not _exists(conn, from_id, to_id, kind):
-        state = "already in production" if str(until or "").strip().lower() == "released" else "already done"
+    if kind in ("depends_on", "after") and not remove and not changed and not _exists(conn, from_id, to_id, kind):
+        state = (
+            "already in production"
+            if kind == "depends_on" and str(until or "").strip().lower() == "released"
+            else "already done"
+        )
         row = _H().task(conn, to_id)
         label = "That task" if row and _H().task_private(conn, row) else _name(conn, to_id)
         return [f"{label} is {state} (no wait needed)"]

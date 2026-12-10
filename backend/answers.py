@@ -15,6 +15,7 @@ Giving the owner's own "done" to someone else is a reassign, which does.
 Names and signatures are in docs/dev/pipelines-v3-build.md.
 """
 
+import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, NoReturn, cast
 
@@ -40,6 +41,31 @@ DONE, OK, NO, GIVE, PUSHED_PAST = "done", "ok", "no", "give", "pushed_past"
 AGAIN = "again"
 # The kinds a person (or a named bot) answers by hand. A page is answered once Jev has looked (task_requirements._page).
 BY_HAND = ("owner_done", "ok", "page")
+
+# Unambiguous case-insensitive synonyms accepted when answering a requirement by hand. All authority, approval-pinning,
+# and notes checks still run on the normalized canonical value (`done`, `ok`, `no`).
+_DONE_SYNONYMS = frozenset({"done", "ok", "yes", "complete", "completed", "finished"})
+_OK_SYNONYMS = frozenset({"ok", "yes", "approve", "approved", "lgtm", "go"})
+_NO_SYNONYMS = frozenset({"no", "reject", "rejected", "deny", "denied", "send back", "changes"})
+
+
+def normalize_value(kind: str, raw: object) -> str:
+    cleaned = str(raw or "").strip()
+    key = re.sub(r"[\s_-]+", " ", cleaned.lower()).strip()
+    if kind == "owner_done" and key in _DONE_SYNONYMS:
+        return DONE
+    if kind in ("ok", "page"):
+        if key in _OK_SYNONYMS:
+            return OK
+        if key in _NO_SYNONYMS:
+            return NO
+    return cleaned
+
+
+def normalize_for_requirement(conn: "sqlite3.Connection", requirement_id: str, raw: object) -> str:
+    found = conn.execute("SELECT kind FROM requirements WHERE id=?", (requirement_id,)).fetchone()
+    kind = str(found[0] or "") if found else ""
+    return normalize_value(kind, raw) if kind else str(raw or "").strip()
 
 
 def _h() -> Any:
@@ -324,6 +350,8 @@ def _write(
     value: str,
     notes: str | None,
     page_version: int | None = None,
+    *,
+    at: str | None = None,
 ) -> str:
     """Write one answers row. An answer on a page keeps the commits it was given at (`_heads`)."""
     H = _h()
@@ -332,7 +360,7 @@ def _write(
     conn.execute(
         "INSERT INTO answers (id, visit_id, requirement_id, by_id, answer, notes, page_version, heads, created_at) "
         "VALUES (?,?,?,?,?,?,?,?,?)",
-        (answer_id, row["visit"]["id"], requirement_id, str(by), value, notes, page_version, heads, H.now()),
+        (answer_id, row["visit"]["id"], requirement_id, str(by), value, notes, page_version, heads, at or H.now()),
     )
     data: Row = {"requirement": requirement_id, "answer_id": answer_id}
     if page_version is not None:
@@ -480,7 +508,7 @@ def answer(
     row = _open_task(conn, task_id, by)
     E.check_version(conn, by, row, seen_version)
     requirement = _asked(conn, row, requirement_id, by)
-    value = str(value or "").strip()
+    value = normalize_value(str(requirement.get("kind") or ""), value)
     pinned = _page_version(conn, by, row, requirement, page_version, value, visit_id, keyed, page_reader, notes)
     _may_answer(conn, by, row, requirement, value, notes, own_click=own_click)
     newest = R.newest_answers(conn, row["visit"]["id"]).get(requirement_id)

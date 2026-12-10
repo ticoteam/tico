@@ -553,14 +553,11 @@ def _many_ids(m: _Moves, c: Any, who: Any, body: Any) -> tuple[list[str], list[d
     if body.from_ is not None:
         place = body.from_
         pipe = task_engine.pipeline_named(c, who.actor, place.pipeline)
+        pipe_stages = task_engine.stages(c, pipe["id"])
         stage = next(
-            (
-                s
-                for s in task_engine.stages(c, pipe["id"])
-                if s["id"] == place.stage or str(s["name"]).lower() == place.stage.lower()
-            ),
+            (s for s in pipe_stages if s["id"] == place.stage or str(s["name"]).lower() == place.stage.lower()),
             None,
-        )
+        ) or task_engine.unique_stage_by_key(pipe_stages, place.stage)
         if not stage:
             raise Problem("task_no_such_stage", f"No stage {place.stage} in {pipe['name']}", 409)
         ids = [
@@ -1263,7 +1260,10 @@ def _answer_first(
     refused = task_asks.refuses_ok_by(c, who, asked, body.value)
     if refused:
         raise Problem("ok_not_yours", refused, 403)
-    if replaying and body.value == "ok" and task_asks.bound(c, asked):
+    from . import answers
+
+    value = answers.normalize_for_requirement(c, asked, body.value)
+    if replaying and value == "ok" and task_asks.bound(c, asked):
         raise Problem("ok_not_yours", "A bound OK needs your direct answer", 403)
     if not task_asks.shared_page(c, asked):
         return False
@@ -1284,8 +1284,11 @@ def _answer_call(m: _Moves, c: Any, who: Any, task_id: str, body: Any, gate: Any
     # A warned answer carries the line in its own notes, with or without a note of its own: answering never needs
     # the right to edit the task.
     note = task_rule_gate.warn_on(gate, body.note) if body.note else org_rule_check.warn_line(gate) or body.note
+    from . import answers
+
+    value = answers.normalize_for_requirement(c, asked, body.value)
     own_click = task_asks.own_click(who, c)
-    if body.value == "ok" and own_click and task_asks.bound(c, asked):
+    if value == "ok" and own_click and task_asks.bound(c, asked):
         ctx = task_asks.Context(auth, auth.settings, who, m.app)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.settings
         answer_id = task_asks.give_ok(
             c, who.actor, asked, body.shown_hash, own_click=own_click, ctx=ctx, note=note, seen_version=body.version

@@ -406,3 +406,33 @@ def test_tico_task_cap_set_from_the_cli_sets_a_cap_and_without_per_day_removes_i
     assert sent[-1] == ("PUT", "task-caps", {"sender": "bot:writer", "receiver": "bot:manager", "per_day": 3})
     cli("task", "cap", "set", "bot:writer", "bot:manager")
     assert sent[-1] == ("PUT", "task-caps", {"sender": "bot:writer", "receiver": "bot:manager", "per_day": None})
+
+
+def test_after_an_already_done_task_is_a_harmless_noop(c):
+    X.bot(c, "builder")
+    X.bot(c, "manager")
+    X.pipeline(c, manager="bot:manager")
+    earlier = X.new_task(c, X.ANA, "Earlier PR", assignee="bot:builder")
+    later_task = X.new_task(c, X.ANA, "Later PR", assignee="bot:builder")
+    E.move(c, earlier["id"], E.DONE, "bot:builder", seen_version=earlier["version"])
+
+    assert MO.already_met(E.task(c, later_task["id"]), E.task(c, earlier["id"])) is True
+    assert TR.relate(c, X.ANA, later_task["id"], earlier["id"], "after") is False
+    assert MO.earlier_ids(c, later_task["id"]) == []
+    public_rb = TR.readback(c, later_task["id"], earlier["id"], "after", changed=False)
+    assert public_rb == [f'{TR._name(c, earlier["id"])} is already done (no wait needed)']
+
+    # Private already-done target never leaks its title in readback
+    secret = X.new_task(c, X.ANA, "Top Secret Payroll Fix", assignee="bot:builder")
+    c.execute("UPDATE tasks SET private=1 WHERE id=?", (secret["id"],))
+    E.move(c, secret["id"], E.DONE, "bot:builder", seen_version=secret["version"])
+    assert TR.relate(c, X.ANA, later_task["id"], secret["id"], "after") is False
+    private_rb = TR.readback(c, later_task["id"], secret["id"], "after", changed=False)
+    assert private_rb == ["That task is already done (no wait needed)"]
+    assert "Payroll" not in " ".join(private_rb)
+
+    # Closed earlier task or ended later task still refuses task_ended
+    cancelled = X.new_task(c, X.ANA, "Cancelled PR", assignee="bot:builder")
+    E.move(c, cancelled["id"], E.CLOSED, X.ANA, "Not needed")
+    refused(lambda: TR.relate(c, X.ANA, later_task["id"], cancelled["id"], "after"), "task_ended")
+    refused(lambda: TR.relate(c, X.ANA, earlier["id"], later_task["id"], "after"), "task_ended")

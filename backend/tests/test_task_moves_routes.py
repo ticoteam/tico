@@ -1355,3 +1355,36 @@ def test_an_external_agent_token_does_not_get_direct_teammate_rights(api):
     for route, fields in ((path, {"labels": ["planning"]}), (path + "/move", {"to": "next", "why": "Booked."})):
         error = refused(api, route, fields, token="cara-agent", status=403)
         assert error["error"]["code"] == "identity"
+
+
+def test_ok_synonyms_cannot_bypass_token_authz_and_work_on_bound_ok_own_click(api):
+    from backend import task_asks as K
+    from backend import team_rules
+
+    api.app.state.auth.settings.test_identities["ana-pat"] = Identity(
+        "human:ana", "human", email="ana@acme.example", via_token=True, agent_token=False
+    )
+    made = post(api, "tasks", {"title": "Check OK route authz", "body": "Verify.", "owner": "ops", "private": False})
+    with api.app.state.store.transaction() as c:
+        team_rules.save(c, X.ANA, {team_rules.PERSONAL_TOKEN_APPROVALS: False})
+        plain = E.add_requirement(c, made["id"], "bot:ops", "ok", X.ANA, "OK the copy", seen_version=made["version"])
+        email = {"to": ["pat@example.com"], "subject": "Receipt", "body_sha256": "c" * 64}
+        bound = K.ask_ok(
+            c, "bot:ops", X.ANA, "Send receipt?", shows=["email:e3"], subject="hq_reply:TK-3", content=email
+        )
+        shown_hash = K.content_hash(email)
+
+    # Non-own_click token cannot bypass OWN_IN_TICO with an approval synonym
+    err = refused(
+        api, f"tasks/{made['id']}/asks/{plain['requirement_id']}/answer", {"value": "yes"}, token="ana-pat", status=403
+    )
+    assert err["error"]["code"] == "ok_not_yours"
+
+    # Direct own_click answering a bound OK with a normalized synonym ("OK" / "yes") routes cleanly to give_ok
+    ok_res = post(
+        api,
+        f"tasks/{bound['task_id']}/asks/{bound['requirement_id']}/answer",
+        {"value": "OK", "shown_hash": shown_hash},
+        token="ana-test",
+    )
+    assert ok_res.get("answer_id")

@@ -94,7 +94,7 @@ def test_the_owner_the_manager_or_any_person_says_done_and_nobody_else(c, genera
     with _refused("task_requirement"):
         A.answer(c, row["id"], rid, "bot:reviewer", "done", seen_version=row["version"])
     with _refused("task_requirement"):
-        A.answer(c, row["id"], rid, "bot:builder", "ok", seen_version=row["version"])
+        A.answer(c, row["id"], rid, "bot:builder", "no", seen_version=row["version"])  # "no" never satisfies owner_done
     with _refused("task_requirement"):
         A.answer(c, row["id"], rid, ANA, "pushed_past", "It went out")  # push past is a move
     assert H._one(c, "SELECT COUNT(*) AS n FROM answers")["n"] == 0
@@ -526,3 +526,79 @@ def test_an_ok_bound_to_nothing_is_a_plain_answer(c, general):
     plain = E.add_requirement(c, row["id"], BEN, "ok", ANA, "OK the wording")
     out = H.task_answer(c, ANA, row["id"], plain["requirement_id"], "ok")
     assert R.newest_answers(c, out["visit"]["id"])[plain["requirement_id"]]["answer"] == "ok"
+
+
+def test_answer_normalizes_case_and_unambiguous_synonyms_without_bypassing_guards(c, general):
+    # owner_done accepts case variants and unambiguous completion synonyms, still refuses "no" / garbage / pushed_past
+    t1 = X.new_task(c, ANA, "Ship release note", assignee="bot:builder")
+    rid1 = _owner_done(c, t1)
+    with _refused("task_requirement"):
+        A.answer(c, t1["id"], rid1, "bot:builder", "maybe", seen_version=t1["version"])
+    done = A.answer(c, t1["id"], rid1, "bot:builder", "OK", seen_version=t1["version"])
+    assert done["status"] == "done"
+    assert H._one(c, "SELECT answer FROM answers WHERE id=?", (done["answer_id"],))["answer"] == "done"
+
+    # ok accepts case variants and approval/rejection synonyms; "no" synonyms still require notes
+    t2 = X.new_task(c, ANA, "Approve copy", assignee="bot:builder")
+    ask = E.add_requirement(c, t2["id"], BEN, "ok", ANA, "OK the copy")
+    with _refused("task_why"):
+        A.answer(c, t2["id"], ask["requirement_id"], ANA, "Send-Back")
+    sent_back = A.answer(c, t2["id"], ask["requirement_id"], ANA, "REJECT", "Tighten the intro")
+    assert H._one(c, "SELECT answer FROM answers WHERE id=?", (sent_back["answer_id"],))["answer"] == "no"
+    approved = A.answer(c, t2["id"], ask["requirement_id"], ANA, "Approved")
+    assert H._one(c, "SELECT answer FROM answers WHERE id=?", (approved["answer_id"],))["answer"] == "ok"
+
+    # Bound OK still refuses plain approval synonyms (must go through give_ok / own_click)
+    from backend import task_asks as K
+
+    email = {"to": ["pat@example.com"], "subject": "Invoice", "body_sha256": "b" * 64}
+    bound = K.ask_ok(c, "bot:builder", ANA, "Send invoice?", shows=["email:e2"], subject="hq_reply:TK-2", content=email)
+    with _refused("task_requirement"):
+        H.task_answer(c, ANA, bound["task_id"], bound["requirement_id"], "yes")
+
+    # refuses_ok_by enforces OWN_IN_TICO / NOT_YOURS / SHARED_OWN on synonyms too
+    from types import SimpleNamespace
+    from backend import team_rules
+
+    comment_who = SimpleNamespace(actor=ANA, role="human", via="comment", via_token=False)
+    asst_who = SimpleNamespace(actor=ANA, role="human", via="assistant", via_token=False)
+    mcp_who = SimpleNamespace(actor=ANA, role="human", via="", via_token=True, scope="mcp")
+    token_who = SimpleNamespace(actor=ANA, role="human", via="", via_token=True)
+    team_rules.save(c, ANA, {team_rules.PERSONAL_TOKEN_APPROVALS: False})
+    for syn in ("yes", "approve", "Approved", "LGTM", "go"):
+        assert K.refuses_ok_by(c, comment_who, ask["requirement_id"], syn) == K.OWN_IN_TICO
+        assert K.refuses_ok_by(c, asst_who, ask["requirement_id"], syn) == K.NOT_YOURS
+        assert K.refuses_ok_by(c, mcp_who, ask["requirement_id"], syn) == K.OWN_IN_TICO
+        assert K.refuses_ok_by(c, token_who, ask["requirement_id"], syn) == K.OWN_IN_TICO
+
+    # Shared page refuses send-back synonyms too when not own_click
+    import json
+
+    X.pipeline(
+        c,
+        "shared",
+        "Shared",
+        ({"name": "Sign", "owner": "bot:builder", "requirements": [{"kind": "page"}]},),
+        manager="bot:manager",
+    )
+    shared_task = X.new_task(c, ANA, "Review shared doc", "shared")
+    shared_rid = R.on_stage(c, shared_task["stage_id"])[0]["id"]
+    c.execute(
+        "UPDATE requirements SET person_id=?, person_ids=? WHERE id=?",
+        (ANA, json.dumps([ANA, BEN]), shared_rid),
+    )
+    for syn in ("reject", "Send-Back", "deny"):
+        assert K.refuses_ok_by(c, comment_who, shared_rid, syn) == K.SHARED_OWN
+
+    # Bot answering owner_done with a completion synonym + note keeps its completion note in the task chat
+    from backend import task_followers
+
+    t3 = H.task_create(c, ANA, "Log release notes", "Body", "bot:builder", lint=False)
+    t3_full = E.task(c, t3["id"])
+    rid3 = _owner_done(c, t3_full)
+    H.task_answer(
+        c, "bot:builder", t3["id"], rid3, "OK", "Published all release notes.", seen_version=t3_full["version"]
+    )
+    tid3 = task_followers.thread_id(c, H.task(c, t3["id"]))
+    bodies = [r[0] for r in c.execute("SELECT body FROM messages WHERE conversation_id=?", (tid3,)).fetchall()]
+    assert any("Published all release notes." in str(b) for b in bodies)

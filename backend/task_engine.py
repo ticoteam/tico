@@ -16,6 +16,7 @@ Names and signatures are in docs/dev/pipelines-v3-build.md.
 import hashlib
 import json
 import logging
+import re
 from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -750,8 +751,8 @@ def _undoes_done(
     ):
         no("Its Done already reached past this task. Reopen it with a reason.")
     decided = conn.execute(
-        "SELECT 1 FROM answers WHERE visit_id=? AND by_id=? AND answer<>'pushed_past' AND created_at>=? "
-        "AND undone_at IS NULL",
+        "SELECT 1 FROM answers WHERE visit_id=? AND by_id=? AND answer NOT IN ('pushed_past','done') "
+        "AND created_at>=? AND undone_at IS NULL",
         (left["id"], str(by), left["left_at"]),
     ).fetchone()
     if decided:
@@ -1293,6 +1294,23 @@ def short_of_queue(work: Sequence[Row], stage: Row | None) -> Row | None:
     return main[at - 1] if at > 0 else stage
 
 
+def _name_key(text: str) -> str:
+    """Case- and separator-insensitive key so `development-review` or `in_progress` matches `Development Review`."""
+    return re.sub(r"[\s_-]+", " ", str(text or "").lower()).strip()
+
+
+def _unique_by_key(items: Sequence[Row], key: str, fields: tuple[str, ...] = ("id", "name")) -> Row | None:
+    if not key:
+        return None
+    matches = [item for item in items if any(_name_key(str(item.get(f) or "")) == key for f in fields)]
+    return matches[0] if len(matches) == 1 else None
+
+
+def unique_stage_by_key(items: Sequence[Row], name: str) -> Row | None:
+    """Unique case/separator-insensitive stage lookup for callers outside `task_engine` (e.g. bulk moves)."""
+    return _unique_by_key(items, _name_key(name))
+
+
 def move_target(conn: "sqlite3.Connection", by: str, row: Row, to: str) -> tuple[Row, str] | tuple[None, None]:
     """The stage `to` names for this task, and the kind of move it is: forward, side, back, done, closed or reopen. None
     when the task is already there."""
@@ -1325,6 +1343,7 @@ def move_target(conn: "sqlite3.Connection", by: str, row: Row, to: str) -> tuple
     else:
         target = next((s for s in order if s["id"] == to), None)
         target = target or next((s for s in order if s["name"].lower() == str(to).strip().lower()), None)
+        target = target or _unique_by_key(order, _name_key(to))
     if not target:
         _refuse(conn, by, "task_no_such_stage", "No such stage in this pipeline", row["id"])
     if target["id"] == here["id"]:
@@ -1496,6 +1515,18 @@ def _decide(conn: "sqlite3.Connection", by: str, row: Row, why: str | None, deci
         page = P.current(conn, row["visit"]["id"], standing.requirement["id"])
         version = int(page["version"]) if page else None
         answers._write(conn, row, standing.requirement["id"], by, "ok", why, version)  # pyright: ignore[reportPrivateUsage]
+
+
+def _owner_done_by_move(
+    conn: "sqlite3.Connection", by: str, row: Row, why: str | None, done: list[R.Standing], ts: str
+) -> None:
+    """Record a forward move by the task's own owner as answering the current stage's `owner_done` requirement."""
+    if not done:
+        return
+    from . import answers
+
+    for standing in done:
+        answers._write(conn, row, standing.requirement["id"], by, answers.DONE, why or None, None, at=ts)  # pyright: ignore[reportPrivateUsage]
 
 
 def _may_go_back_to(conn: "sqlite3.Connection", by: str, row: Row, target: Row) -> None:
@@ -1710,6 +1741,7 @@ def move(
 
     pushed: list[Row] = []
     decided: list[R.Standing] = []
+    owner_done: list[R.Standing] = []
     missing: list[R.Standing] = []
     met_reasons: list[str] = []
     forward = kind in ("forward", "done") and not side
@@ -1723,6 +1755,21 @@ def move(
             and s.line != "Pushed past"
             and not task_asks.bound(conn, str(s.requirement.get("id") or ""))
         ]
+        if (
+            not (why or "").strip()
+            and row.get("owner_id")
+            and by == row.get("owner_id")
+            and missing
+            and all(
+                s.requirement.get("kind") == "owner_done" and s.requirement.get("stage_id") == row["stage_id"]
+                for s in missing
+            )
+        ):
+            # When the current stage's `owner_done` is the only unmet requirement and the owner moves their own task
+            # forward without a push-past reason, count the move as saying this stage's work is done.
+            owner_done = list(missing)
+            missing = []
+            met_reasons.extend(_met_reason(R.Standing(s.requirement, R.MET, line="Done")) for s in owner_done)
         if is_bot(by) and (why or "").strip():
             # The bot asked to decide a page Jev was unsure of moved it on with a reason: that is its decision, an OK
             # with its why on the requirement, not a check skipped.
@@ -1750,6 +1797,7 @@ def move(
                 )
     if forward:
         _decide(conn, by, row, why, decided)
+        _owner_done_by_move(conn, by, row, why, owner_done, ts)
     if forward or leaves_detour:
         pushed = _push_past(conn, by, row, why, missing, ts)
     elif kind == "reopen" and not restored:
@@ -1849,9 +1897,9 @@ def move(
     if restored:
         stage_skips.unclear(conn, task_id, str(restored["left_at"]))  # the same visit, the same cycle
     if restored and undoes_done:
-        # What the Done pushed past is asked again: the push was that move, and the Undo takes it back.
+        # What the Done pushed past (or auto-answered as owner_done on that move) is asked again on Undo.
         conn.execute(
-            "UPDATE answers SET undone_at=? WHERE visit_id=? AND answer='pushed_past' AND created_at=? "
+            "UPDATE answers SET undone_at=? WHERE visit_id=? AND answer IN ('pushed_past','done') AND created_at=? "
             "AND undone_at IS NULL",
             (ts, restored["id"], restored["left_at"]),
         )
@@ -1951,11 +1999,15 @@ MOVED = "moved"
 
 
 def pipeline_named(conn: "sqlite3.Connection", by: str, name: str, task_id: str | None = None) -> Row:
-    """The pipeline in use that `name` names: its id, or its name in any case. Refuses `task_no_such_stage` otherwise."""
+    """The pipeline in use that `name` names: its id, its name in any case, or a unique slug/separator match
+    (e.g. `development-review` for `Development Review`). Refuses `task_no_such_stage` otherwise."""
     wanted = str(name or "").strip()
     found = pipeline(conn, wanted) if wanted else None
     if not found and wanted:
         found = _h()._one(conn, "SELECT * FROM pipelines WHERE name=? COLLATE NOCASE AND retired_at IS NULL", (wanted,))
+    if not found and wanted:
+        active = [dict(r) for r in conn.execute("SELECT * FROM pipelines WHERE retired_at IS NULL").fetchall()]
+        found = _unique_by_key(active, _name_key(wanted))
     if not found or found.get("retired_at"):
         _refuse(conn, by, "task_no_such_stage", f"No pipeline called {wanted or 'that'}", task_id)
     return found
@@ -1977,6 +2029,7 @@ def _refile_target(conn: "sqlite3.Connection", by: str, row: Row, pipe: Row, to:
         candidates = [s for s in order if s["kind"] in ("work", here)]
         found = next((s for s in candidates if s["id"].lower() == wanted), None)
         found = found or next((s for s in candidates if s["name"].lower() == wanted), None)
+        found = found or _unique_by_key(candidates, _name_key(wanted))
     elif here != "work":
         found = next((s for s in order if s["kind"] == here), None)
     else:
