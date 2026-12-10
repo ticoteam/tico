@@ -584,21 +584,59 @@ struct CompanyWebContainer: UIViewRepresentable {
     }
 
     final class HostView: UIView {
+        private static let switchFadeDuration: TimeInterval = 0.10
+
         private weak var current: WKWebView?
+        private var transitionOverlay: UIView?
+        private var transitionToken = 0
 
         func show(_ webView: WKWebView?) {
             guard current !== webView else { return }
-            current?.removeFromSuperview()
+            let previous = current
+            let shouldFade = previous != nil && webView != nil && !UIAccessibility.isReduceMotionEnabled && bounds.width > 0 && bounds.height > 0
+            // Snapshot what is currently visible before swapping so rapid switches never pop or flash.
+            let snapshot = shouldFade ? snapshotView(afterScreenUpdates: false) : nil
+
+            transitionToken &+= 1
+            let token = transitionToken
+            transitionOverlay?.removeFromSuperview()
+            transitionOverlay = nil
+
+            previous?.removeFromSuperview()
             current = webView
-            guard let webView else { return }
-            webView.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(webView)
-            NSLayoutConstraint.activate([
-                webView.leadingAnchor.constraint(equalTo: leadingAnchor),
-                webView.trailingAnchor.constraint(equalTo: trailingAnchor),
-                webView.topAnchor.constraint(equalTo: topAnchor),
-                webView.bottomAnchor.constraint(equalTo: bottomAnchor),
-            ])
+
+            if let webView {
+                webView.translatesAutoresizingMaskIntoConstraints = false
+                // Pre-size to host bounds before attaching so WebKit avoids a 1-frame zero-rect reflow flash.
+                if bounds.width > 0 && bounds.height > 0 { webView.frame = bounds }
+                addSubview(webView)
+                NSLayoutConstraint.activate([
+                    webView.leadingAnchor.constraint(equalTo: leadingAnchor),
+                    webView.trailingAnchor.constraint(equalTo: trailingAnchor),
+                    webView.topAnchor.constraint(equalTo: topAnchor),
+                    webView.bottomAnchor.constraint(equalTo: bottomAnchor),
+                ])
+                layoutIfNeeded()
+            }
+
+            guard let snapshot else { return }
+            snapshot.frame = bounds
+            snapshot.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            snapshot.isUserInteractionEnabled = false
+            addSubview(snapshot)
+            transitionOverlay = snapshot
+            UIView.animate(
+                withDuration: Self.switchFadeDuration,
+                delay: 0,
+                options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]
+            ) {
+                snapshot.alpha = 0
+            } completion: { [weak self, weak snapshot] _ in
+                snapshot?.removeFromSuperview()
+                if let self, self.transitionToken == token, self.transitionOverlay === snapshot {
+                    self.transitionOverlay = nil
+                }
+            }
         }
     }
 }

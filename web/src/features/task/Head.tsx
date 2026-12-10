@@ -29,6 +29,27 @@ import { TaskRulesPanel } from "./TaskRulesPanel";
 /* The head's controls: moves between stages (the stage sheet's, StageSheet.tsx) with their "Move anyway" and
    "Reopen it?", the owner menu, and "⋯" with the rest. */
 
+/** Whether this open task finishes quietly by default, so "Notify me when done" changes what reaches Inbox. */
+export const supportsNotifyDone = (t: Pick<TaskData, "status" | "pipeline_id" | "routine">): boolean =>
+  t.status === "open" && ((!!t.pipeline_id && t.pipeline_id !== "general") || !!t.routine);
+
+/** Toggle "Notify me when done" with a confirmation toast and Undo. */
+export async function toggleNotifyDone(t: Pick<TaskData, "id" | "notify_done">) {
+  const next = !t.notify_done;
+  const r = await run("task.notifyDone", { task: t.id, on: next }, { via: "click" });
+  if (!r.ok) return failed(r);
+  toast({
+    text: next ? "You'll hear when this is done" : "Done notifications off",
+    action: {
+      label: "Undo",
+      run: () =>
+        void run("task.notifyDone", { task: t.id, on: !next }, { via: "click" }).then((u) =>
+          u.ok ? undefined : failed(u),
+        ),
+    },
+  });
+}
+
 const failed = (r: Result, action?: { label: string; run: () => void }) =>
   toast({ ...failedToast(r), ...(action && { action }) });
 
@@ -422,6 +443,14 @@ export function MoreMenu({
                   />
                 ))}
               </MenuSub>
+            )}
+            {supportsNotifyDone(t) && (
+              <MenuItem
+                label="Notify me when done"
+                icon={t.notify_done ? "bellon" : "bell"}
+                on={!!t.notify_done}
+                onSelect={() => void toggleNotifyDone(t)}
+              />
             )}
             <MenuRule />
             <MenuItem

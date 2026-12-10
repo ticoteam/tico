@@ -1276,8 +1276,10 @@ def task(request: Request, tid: str, deps: Injected, view: Literal["detail"] | N
         return {
             "task": {
                 **s.task_view(row, c, visible_sql=related_sql, who=who),
-                # Nobody follows a task (backend/task_followers.py): kept empty for older clients.
+                # Task comments have no followers; kept empty for older clients. `notify_done` holds the caller's opt-in.
                 "followers": [],
+                "notify_done": H.task_private_readable(c, who.actor, row)
+                and task_followers.is_notify_done(c, tid, who.actor),
                 # Its documents, newest change first, with approval marks from this snapshot.
                 "documents": task_documents.listing(c, request.app.state.files, who, tid),
                 # Its label, as hubdb.ticket_refs says it ("O561"), from the row already read.

@@ -157,11 +157,14 @@ def _tell_requester(conn: "sqlite3.Connection", after: Row, actor: str, why: str
 
 
 def _tell_people(conn: "sqlite3.Connection", after: Row, actor: str, why: str | None) -> None:
-    """The people who asked for a task hear once how it ended: one unstamped Tico line in its own thread, delivered to
-    each human requester (`requester_id` and task_requesters) who still reads it, never the one who ended it nor the
-    holder unless they asked for it too. It says the done note of this cycle (or the close's why), else just Done or Closed. Keyed on the visit the
-    end opened (`<task>:<visit>:told`), so a retry tells nobody again and a reopen starts a new completion. It widens
-    nothing: who may not read the task is left out."""
+    """Write one Tico completion line ("Done:" or "Closed:") in the task's own thread and deliver it only to the people
+    who should hear it in Inbox:
+    - anyone who turned on "Notify me when done" (`task_notify_done`) and still reads the task (even if not a requester),
+    - human requesters (`requester_id` and `task_requesters`) when the task ended Closed (without a result) or is a
+      plain (non-pipeline, non-routine) task.
+    Routine or pipeline tasks ending Done with nobody opted in still write the "Done:" line in the thread as quiet task
+    news (`refs.task`), so the record is unchanged without creating an unread Inbox item or delivery. Never delivers to
+    the actor who ended the task, and never widens private-task visibility."""
     H = _h()
     visit: Row = after.get("visit") or {}
     room = H.conversation(conn, after.get("conversation_id")) if after.get("conversation_id") else None
@@ -170,32 +173,48 @@ def _tell_people(conn: "sqlite3.Connection", after: Row, actor: str, why: str | 
     key = f"{after['id']}:{visit['id']}:told"
     if conn.execute("SELECT 1 FROM messages WHERE wake_key=?", (key,)).fetchone():
         return
+    from . import task_followers, threads
+
     asked = [after.get("requester_id")] + [
         r[0]
         for r in conn.execute("SELECT actor FROM task_requesters WHERE task_id=? ORDER BY created_at", (after["id"],))
     ]
-    people = [
+    human_requesters = [
         p for p in dict.fromkeys(asked) if H.is_human(p) and p != actor and H.task_private_readable(conn, p, after)
     ]
-    if not people:
-        return
+    opted_in = [
+        p
+        for p in task_followers.notify_done_actors(conn, after["id"])
+        if H.is_human(p) and p != actor and H.task_private_readable(conn, p, after)
+    ]
     done = after["status"] == "done"
+    is_pipeline = bool(after.get("pipeline_id")) and after.get("pipeline_id") != H.GENERAL_PIPELINE
+    is_routine = bool(after.get("routine"))
+    if not done or (not is_pipeline and not is_routine):
+        notify_people = list(dict.fromkeys([*human_requesters, *opted_in]))
+    else:
+        notify_people = list(dict.fromkeys(opted_in))
+
+    record_for = notify_people or human_requesters
+    if not record_for:
+        return
     note = (why or "").strip()
     if done and not note:
         found = conn.execute(_CYCLE_NOTE_SQL, (after["id"],)).fetchone()
         note = str(found[0] or "").strip() if found else ""
     label = "Done" if done else "Closed"
     text = f"{label}: {note[:NOTE_CHARS]}" if note else f"{label}."
-    # Not task news (refs.task), which reaches no person: this line is for the people it names, and only them. The
-    # done note it quotes may @mention someone; that makes no mention here (no_mentions).
-    message = H._write_message(
-        conn, H.TICO_ACTOR, people[0], text, room, "notice", {"told": label.lower(), "no_mentions": True}, None, None
-    )
+    # Delivered lines carry no refs.task so they reach the named people; quiet pipeline/routine Done lines carry
+    # refs.task (H.task_news) and skip deliver_to_people so they stay in the thread with zero unread or Inbox noise.
+    # Either way, no_mentions keeps any @mention inside the quoted done note from pinging anyone.
+    refs: dict[str, Any] = {"told": label.lower(), "no_mentions": True}
+    if not notify_people:
+        refs["task"] = after["id"]
+    message = H._write_message(conn, H.TICO_ACTOR, record_for[0], text, room, "notice", refs, None, None)
     conn.execute("UPDATE messages SET wake_key=? WHERE id=?", (key, message["id"]))
-    from . import threads
-
-    threads_: Any = threads
-    threads_.deliver_to_people(conn, room["id"], message, people)  # one message, delivered to each
+    if notify_people:
+        threads_: Any = threads
+        threads_.deliver_to_people(conn, room["id"], message, notify_people)  # one message, delivered to each
 
 
 # The latest completion note of this cycle (since the last reopen): the owner's done, a done again after a send back

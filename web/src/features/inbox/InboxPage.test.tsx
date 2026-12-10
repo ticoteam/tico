@@ -333,8 +333,15 @@ describe('the Inbox page', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Sources' }));
     expect(await screen.findByText(/Tico & direct messages/)).toBeTruthy();
     expect(screen.getByText('Always included')).toBeTruthy();
-    fireEvent.click(await screen.findByRole('switch', { name: /legal@acme\.example/ }));
+    // Active sources show immediately; off sources live under inline Add source.
+    expect(await screen.findByRole('switch', { name: /ana@acme\.example/ })).toBeTruthy();
+    expect(screen.queryByText('legal@acme.example')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Add source' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Add legal@acme.example' }));
     await waitFor(() => expect(puts).toContainEqual({ modes: { 'email:b2': 'all' } }));
+    expect(await screen.findByText(/Everything connected is already in your Inbox/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Back to sources' }));
+    expect(await screen.findByRole('switch', { name: /legal@acme\.example/ })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Off' }));
     await waitFor(() => expect(puts).toContainEqual({ modes: { 'slack:th-1': 'off' } }));
   });

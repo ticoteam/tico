@@ -58,6 +58,7 @@ QUIET_REQUESTS = 600  # requests in that hour below which the server counts as i
 REPEATED = 3  # a runner error line seen this often in its last 50 is a pattern, not a blip
 CHECK_HELD_HOURS = 12  # a check subtask whose every turn this long stopped on its model's usage limit
 LOGIN_LIMITS = 2  # turns in a row on a computer's default login that stopped on a usage limit: out of quota
+AUTOMATION_FAILS = 2  # terminal runs in a row that failed on an enabled automation's current version
 # A server start (a deploy, an update, a restart) ends every runner's event stream: a drop from this long before a start
 # to this long after it is the restart, not the stream. The span allows for the old server stopping first and for clocks.
 RESTART_BEFORE, RESTART_AFTER = 300, 120
@@ -137,6 +138,7 @@ MEANING = {
     "responder_has_tasks": "A bot with the Responder profile, which takes no tasks, has open tasks.",
     "doer_idle": "A Doer's runs for a week all did nothing: its profile may not fit what it is asked to do.",
     "org_rules_unchecked": "A fifth or more of today's bot outputs that rules apply to went out without a rule check.",
+    "automation_failing": "An enabled automation has failed on its last two runs without a successful run or edit since.",
     "check_limited": "A check subtask's turns have stopped on its model's usage limit on every try for hours.",
     "queue_refused": "A bot's oldest queued job has been refused by its execution gate for over 12 hours.",
     "claim_failed": "Tico could not start a bot's queued runs: an error happened while it prepared each one.",
@@ -1049,6 +1051,63 @@ def _org_rule_checks(c, settings):
     ]
 
 
+def _failed_step_id(saved_state):
+    """Allowlisted step id from the newest failed run's saved state, never error text or payloads."""
+    try:
+        steps = (json.loads(saved_state or "{}") or {}).get("steps") or []
+    except (TypeError, ValueError):
+        return ""
+    for step in reversed(steps):
+        if isinstance(step, dict) and step.get("status") == "failed":
+            sid = str(step.get("id") or "")
+            if re.fullmatch(r"[A-Za-z0-9_.-]{1,40}", sid):
+                return sid
+    return ""
+
+
+def _automation_checks(c):
+    """Enabled automations whose last AUTOMATION_FAILS terminal runs on the current version all failed."""
+    from . import cloud_access
+
+    if cloud_access.routines_paused(c):
+        return []
+    rows = c.execute(
+        "SELECT id, name, owner_id, version, updated_at FROM automations "
+        "WHERE deleted_at IS NULL AND enabled=1 ORDER BY id"
+    ).fetchall()
+    out = []
+    for row in rows:
+        aid = row["id"]
+        if c.execute(
+            "SELECT 1 FROM holds WHERE kind='runaway' AND holdable_type='automation' "
+            "AND holdable_id=? AND coalesce(bot_id,'')='' AND released_at IS NULL LIMIT 1",
+            (aid,),
+        ).fetchone():
+            continue
+        runs = c.execute(
+            "SELECT status, saved_state FROM automation_runs "
+            "WHERE automation_id=? AND version=? AND started_at>=? AND status IN ('ok', 'failed') "
+            "ORDER BY started_at DESC, rowid DESC LIMIT ?",
+            (aid, row["version"], row["updated_at"], AUTOMATION_FAILS),
+        ).fetchall()
+        if len(runs) < AUTOMATION_FAILS or any(r["status"] != "failed" for r in runs):
+            continue
+        step = _failed_step_id(runs[0]["saved_state"])
+        at_step = f" at step {step}" if step else ""
+        out.append(
+            _finding(
+                f"automation_failing:{aid}",
+                "automation_failing",
+                SETUP,
+                f"Automation {row['name']} keeps failing",
+                f"Automation {aid} ({row['name']}, owner {row['owner_id']}, v{row['version']}) "
+                f"failed on its last {AUTOMATION_FAILS} runs{at_step}.",
+                "Open Automations, inspect the failed runs, and fix or disable the automation.",
+            )
+        )
+    return out
+
+
 def findings(c, settings, stuck=None):
     """Everything wrong right now, each once by key. `stuck`: the Health pass's runner_versions.stuck, else read here."""
     out = {}
@@ -1059,6 +1118,7 @@ def findings(c, settings, stuck=None):
         _bot_checks(c, settings),
         _server_checks(c),
         _org_rule_checks(c, settings),
+        _automation_checks(c),
     ):
         for item in part:
             out.setdefault(item["key"], item)

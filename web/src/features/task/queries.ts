@@ -1,6 +1,6 @@
 import { keepPreviousData, queryOptions, type QueryKey } from '@tanstack/react-query';
 import { answered, ApiError, api, operation, toError, type OperationInput } from '@/api/client';
-import type { PagePublished, PageShown, TaskDetail, TaskDetailChild, TaskDetailEvent, TaskLinkView, TaskRequirement, TaskResult } from '@/api/schema';
+import type { PagePublished, PageShown, TaskDetail, TaskDetailChild, TaskDetailEvent, TaskFollowers, TaskLinkView, TaskRequirement, TaskResult } from '@/api/schema';
 import { keys, meQuery, queryClient, quietRoot, readLanded, readStarts, write } from '@/data';
 import { newId } from '@/lib/ids';
 import { flowQuery, leaveNeedsYou, pipelinesQuery, settleNeedsYou, snoozeForYou } from '@/features/tasks/routing';
@@ -279,6 +279,15 @@ export const snoozeTask = (id: string, until: string | null) =>
   until
     ? change(id, { snoozed: true }, (idem) => operation('POST /api/v2/tasks/{tid}/snooze', { path: { tid: id }, body: { until } }, { idempotencyKey: idem }))
     : change(id, { snoozed: false, snooze: null }, (idem) => operation('POST /api/v2/tasks/{tid}/unsnooze', { path: { tid: id }, body: {} }, { idempotencyKey: idem }));
+
+/** Opt in or out of receiving this task's closing Done line in Inbox (PUT /api/v2/tasks/{tid}/followers). */
+export const setTaskNotifyDone = (id: string, on: boolean): Promise<TaskFollowers> =>
+  write<TaskFollowers>({
+    key: shownIn(id),
+    optimistic: patch(id, { notify_done: on }),
+    send: (idem) => operation('PUT /api/v2/tasks/{tid}/followers', { path: { tid: id }, body: { following: on } }, { idempotencyKey: idem }),
+    settle: (cur, answer) => patch(id, { notify_done: answer.following })(cur),
+  });
 
 /** Approve or ask changes on one requirement. The row leaves Needs you at once and comes back if the server refuses.
     `shown` is the hash of what the person was shown (decisionShownQuery): an OK bound to it is given with it; null

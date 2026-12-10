@@ -601,7 +601,9 @@ FOLLOW_LEVEL = {"type": "string", "enum": ["live", "mentions", "digest", "muted"
 
 @tool(
     "tico_task_follow",
-    "Follow a task, set your level, or unfollow. `who`: someone else, if you may change the task.",
+    "Turn 'Notify me when done' on or off for a task so its closing Done line reaches Inbox. "
+    "`unfollow`: true turns it off. `who`: another human, when you may work the task. "
+    "`level` is accepted for older callers and ignored.",
     {"id": TASK_ID, "level": FOLLOW_LEVEL, "who": _s("human:<id> or bot:<slug>"), "unfollow": {"type": "boolean"}},
     required=("id",),
     writes=True,

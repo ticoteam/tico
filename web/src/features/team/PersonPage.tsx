@@ -2,6 +2,7 @@ import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { useAction } from '@/actions';
 import { configQuery, meQuery, useActorIdentity, useActors, type Actor } from '@/data';
+import { nodePlanQuery, PlanChip } from '@/features/alignment/exports';
 import { goalLink, goalsTreeQuery } from '@/features/company/exports';
 import { useFollow } from '@/live/follow';
 import { Avatar } from '@/kit/Avatar';
@@ -43,6 +44,7 @@ export function PersonPage({ actor, settings, slack }: PersonPageProps) {
   const open = useAction('team.open');
   const rename = useAction('people.rename');
   const { data: access } = useQuery(accessQuery);
+  const { data: plan } = useQuery(nodePlanQuery(actor.id));
   const admin = access?.you === 'owner' || access?.you === 'admin';
   const head: Head = {
     title: actor.name,
@@ -51,7 +53,13 @@ export function PersonPage({ actor, settings, slack }: PersonPageProps) {
     size: 'large',
     onRename: admin ? (name) => void rename.run({ person: id, name }) : undefined,
     lead: <Avatar kind="person" name={actor.name} hue={actor.hue} size={36} />,
-    after: actor.title ? <p className="col-sub">{actor.title}</p> : undefined,
+    after:
+      actor.title || plan ? (
+        <>
+          {actor.title && <p className="col-sub">{actor.title}</p>}
+          <PlanChip target={actor.id} plan={plan} />
+        </>
+      ) : undefined,
     actions: (
       <IconButton
         icon="gear"

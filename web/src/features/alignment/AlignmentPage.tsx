@@ -14,6 +14,7 @@ import { latestUpdatesQuery, updateHistoryQuery, updateTitle, type Cadence, type
 import { GoalList } from './Goals';
 import { bareId, CADENCES, cadenceLabel, cadenceWords, COMPANY, companyGoals, goalsByOwner, latestByAuthor, moveTargets, myTeam, orgRows, placeGoal, shownRows, type MoveTarget, type OrgRow, type Shown } from './model';
 import { takesGoal, usePress } from './parts';
+import { allPlansQuery, COMPANY_PLAN_TARGET, PlanChip, type PlanRef } from './plans';
 import { Proposals } from './Proposals';
 import type { AlignmentSearch } from './routing';
 import { UpdateDrawer } from './UpdateDrawer';
@@ -32,6 +33,7 @@ export function AlignmentPage({ search }: { search: AlignmentSearch }) {
   const press = usePress();
   const tree = useSuspenseQuery(goalsTreeQuery).data;
   const feed = useQuery(latestUpdatesQuery).data;
+  const plans = useQuery(allPlansQuery).data;
   const dir = useQuery(directoryQuery).data;
   const signedIn = useQuery(meQuery).data;
   const me = signedIn?.id;
@@ -80,6 +82,9 @@ export function AlignmentPage({ search }: { search: AlignmentSearch }) {
   const filter = (input: { scope?: 'team' | 'all'; risk?: boolean; q?: string }) => void press('alignment.filter', input);
   const fold = (id: string) => setFolded((f) => (f.has(id) ? new Set([...f].filter((x) => x !== id)) : new Set([...f, id])));
   const filtering = search.status === 'at_risk' || !!search.q;
+  const planFor = (actor: Actor): PlanRef | undefined =>
+    plans?.get(actor.id) ?? (actor.slug ? plans?.get(`bot:${actor.slug}`) : undefined);
+  const companyPlan = plans?.get(COMPANY_PLAN_TARGET);
 
   return (
     <List
@@ -105,7 +110,12 @@ export function AlignmentPage({ search }: { search: AlignmentSearch }) {
             </button>
           </div>
           <section className="al-co" aria-label="Company goals">
-            <GoalList owner={COMPANY} goals={top} drag={drag} mayAdd={mayArrange(null)} selected={search.goal} addLabel="Add company goal" targets={targets} />
+            <div className="al-co-top">
+              <GoalList owner={COMPANY} goals={top} drag={drag} mayAdd={mayArrange(null)} selected={search.goal} addLabel="Add company goal" targets={targets} />
+              <div className="al-co-plan">
+                <PlanChip target={COMPANY_PLAN_TARGET} plan={companyPlan} maySet={owner || top.some((g) => g.may_edit)} label="Company plan" />
+              </div>
+            </div>
           </section>
           <section className="al-org" aria-label="Teammates">
             {shown.map((s) => (
@@ -113,6 +123,7 @@ export function AlignmentPage({ search }: { search: AlignmentSearch }) {
                 key={s.row.actor.id}
                 s={s}
                 goals={goals.get(s.row.actor.id) ?? []}
+                plan={planFor(s.row.actor)}
                 update={latest.get(s.row.actor.id)}
                 cadence={cadenceOf(feed?.cadence, s.row.actor)}
                 folded={!filtering && folded.has(s.row.actor.id)}
@@ -153,6 +164,7 @@ function cadenceOf(all: Record<string, Cadence> | undefined, a: Actor | undefine
 interface TeammateProps {
   s: Shown;
   goals: readonly TreeGoal[];
+  plan: PlanRef | undefined;
   update: Update | undefined;
   cadence: Cadence | undefined;
   folded: boolean;
@@ -166,7 +178,7 @@ interface TeammateProps {
   open?: string;
 }
 
-function Teammate({ s, goals, update, cadence, folded, onFold, drag, mayAdd, targets, selected, open }: TeammateProps) {
+function Teammate({ s, goals, plan, update, cadence, folded, onFold, drag, mayAdd, targets, selected, open }: TeammateProps) {
   const press = usePress();
   const { actor, depth, reports }: OrgRow = s.row;
   return (
@@ -181,6 +193,11 @@ function Teammate({ s, goals, update, cadence, folded, onFold, drag, mayAdd, tar
         <span className="al-name">{actor.name}</span>
       </div>
       {!s.context && <GoalList owner={actor.id} goals={goals} drag={drag} mayAdd={mayAdd} selected={selected} targets={targets} />}
+      {!s.context && (
+        <div className="al-plan-col">
+          <PlanChip target={actor.id} plan={plan} maySet={mayAdd} />
+        </div>
+      )}
       {!s.context && actor.kind !== 'agent' && <div className="al-up" />}
       {!s.context && actor.kind === 'agent' && (
         <div className="al-up">

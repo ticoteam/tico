@@ -69,6 +69,8 @@ SERVICE_NAMES = {
     "google-workspace": "Google Workspace",
     "google-workspace-admin": "Google Workspace admin",
     "google-ads": "Google Ads",
+    "google-search-console": "Google Search Console",
+    "bing-webmaster": "Bing Webmaster Tools",
     "meta-ads": "Meta Ads",
     "posthog": "PostHog",
     "mongodb": "MongoDB",

@@ -54,6 +54,8 @@ const TREE = {
 const U1 = { id: 'u1', bot: 'ops', kind: 'daily', created_at: '2026-12-02T09:00:00Z', headline: 'Invoices sent', body: 'Invoices sent\n\nAll twelve went out.', archived: false, slides: { done: 'Twelve invoices', focus: 'Reminders', blockers: '' } };
 const U0 = { id: 'u0', bot: 'ops', kind: 'daily', created_at: '2026-12-01T09:00:00Z', headline: 'Ledger checked', body: 'Ledger checked', archived: true };
 let needs: unknown[] = [];
+let planPages: unknown[] = [];
+let libraryPages: unknown[] = [];
 /** What the server holds now: a colour or cadence sent is what the next read gives back. */
 let tree = structuredClone(TREE);
 let every = 168;
@@ -80,7 +82,9 @@ function serve() {
         ? ok(tree)
         : path === '/goals/needs-you'
           ? ok({ items: needs })
-          : path === '/updates' && u.searchParams.get('bot')
+          : path === '/pages'
+            ? ok({ pages: u.searchParams.get('role') === 'plan' ? planPages : libraryPages })
+            : path === '/updates' && u.searchParams.get('bot')
             ? ok({ updates: [held.u1, U0] })
             : path === '/updates'
               ? ok({ updates: [held.u1].filter((x) => !x!.archived), next_before: null, cadence: { ops: { every_hours: every, may_edit: true } } })
@@ -119,6 +123,8 @@ beforeEach(() => {
   queryClient.clear();
   posts.length = 0;
   needs = [];
+  planPages = [];
+  libraryPages = [];
   tree = structuredClone(TREE);
   every = 168;
   held = { u1: { ...U1 } };
@@ -337,6 +343,29 @@ describe('Alignment', () => {
     await show();
     await screen.findByText('Bo', { selector: '.al-name' });
     expect(screen.queryByRole('button', { name: /Proposals/ })).toBeNull();
+  });
+
+  it('shows linked Plan chips pointing straight to Library Pages and + Plan for linking', async () => {
+    planPages = [
+      { file_id: 'f-co', title: 'Q4 Company Plan', links: [{ target: 'company:company', role: 'plan' }] },
+      { file_id: 'f-ops', title: 'Ops Delivery Plan', links: [{ target: 'bot:ops', role: 'plan' }] },
+    ];
+    libraryPages = [
+      { file_id: 'f-bo', title: 'Bo Q4 Plan', links: [] },
+    ];
+    await show();
+    await screen.findByText('Bo', { selector: '.al-name' });
+    const companyChip = await within(strip()).findByRole('link', { name: 'Q4 Company Plan' });
+    expect(companyChip.getAttribute('href')).toBe('/library/pages?file=f-co');
+    const opsChip = await within(row('Ops')).findByRole('link', { name: 'Ops Delivery Plan' });
+    expect(opsChip.getAttribute('href')).toBe('/library/pages?file=f-ops');
+    // Bo has no plan yet -> clicking + Plan lists available pages and links the chosen one
+    const addBtn = within(row('Bo')).getByRole('button', { name: /\+ Plan|Link plan/ });
+    fireEvent.click(addBtn);
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Bo Q4 Plan' }));
+    await waitFor(() =>
+      expect(posts).toContainEqual({ path: '/pages/f-bo/links', body: { target: 'human:bo', role: 'plan' } }),
+    );
   });
 });
 

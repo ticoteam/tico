@@ -38,6 +38,7 @@ TASK_ROWS = (
     "task_links",
     "task_tags",
     "task_delegations",
+    "task_notify_done",
     "task_reminders",
     "service_key_tasks",
     "automation_task_keys",  # a restored task keeps its reuse keys and the events it already took

@@ -37,13 +37,24 @@
 .al .al-add-btn:hover{color:var(--ink)}
 .al .al-add-btn:focus-visible{outline:var(--focus-ring);border-radius:var(--r-chip)}
 
-/* the company's goals: the strip over the chart */
+/* the company's goals and plan: the strip over the chart */
 .al .al-co{padding:var(--s-2) var(--s-3);margin-bottom:var(--s-4);border-radius:var(--r-card);background:var(--surface-card);box-shadow:inset 0 0 0 1px var(--line)}
+.al .al-co-top{display:flex;align-items:flex-start;justify-content:space-between;gap:var(--s-3);flex-wrap:wrap}
+.al .al-co-top .al-goals{flex:1;min-width:200px}
+.al .al-co-plan{display:flex;align-items:center;min-height:28px}
 .al .al-co .al-title{font-weight:var(--w-strong)}
+
+/* plan chip: links directly to the Library Page view */
+.al-plan{display:inline-flex;align-items:center;gap:var(--s-2);max-width:100%;height:26px;padding:0 var(--s-2);border-radius:var(--r-chip);background:var(--well);box-shadow:inset 0 0 0 1px var(--line);color:var(--ink);font-size:var(--t-sm);text-decoration:none}
+.al-plan:hover{background:var(--hover)}
+.al-plan:focus-visible{outline:var(--focus-ring)}
+.al-plan-t{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.al-plan-col{display:flex;align-items:center;min-width:0;min-height:28px}
+.al-plan-add{height:26px;padding:0 var(--s-1)}
 
 /* the chart: one row per teammate */
 .al .al-org{display:flex;flex-direction:column;container-type:inline-size}
-.al .al-row{display:grid;grid-template-columns:minmax(120px,180px) minmax(0,3fr) minmax(0,2fr);align-items:start;gap:var(--s-3);padding:var(--s-1) 0;border-top:1px solid var(--line)}
+.al .al-row{display:grid;grid-template-columns:minmax(120px,180px) minmax(0,3fr) minmax(0,1.4fr) minmax(0,2fr);align-items:start;gap:var(--s-3);padding:var(--s-1) 0;border-top:1px solid var(--line)}
 .al .al-row.is-context{opacity:.6}
 .al .al-who{display:flex;align-items:center;gap:var(--s-2);min-width:0;min-height:28px;padding-left:calc(var(--d, 0) * var(--s-4))}
 .al .al-fold{flex:none;width:20px}
@@ -64,10 +75,10 @@
 .al .al-hist:hover{background:var(--hover)}
 .al .al-hist:focus-visible{outline:var(--focus-ring)}
 
-/* a narrow page (an update open beside it): who on top, then goals, then the update, as on a phone */
+/* a narrow page (an update open beside it): who on top, then goals, then plan, then the update, as on a phone */
 @container (max-width: 640px){
   .al .al-row{grid-template-columns:minmax(0,1fr);gap:var(--s-1);padding:var(--s-2) 0}
-  .al .al-row .al-goals,.al .al-row .al-up{padding-left:calc(var(--d, 0) * var(--s-3) + var(--s-6))}
+  .al .al-row .al-goals,.al .al-row .al-plan-col,.al .al-row .al-up{padding-left:calc(var(--d, 0) * var(--s-3) + var(--s-6))}
   .al .al-row .al-who{padding-left:calc(var(--d, 0) * var(--s-3))}
 }
 
@@ -89,9 +100,9 @@
 .al-drawer .al-past-title{flex:1;min-width:0;font-size:var(--t-sm);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .al-drawer .al-none{font-size:var(--t-sm);color:var(--muted)}
 
-/* a phone: who on top, then goals, then the update, each full width */
+/* a phone: who on top, then goals, then plan, then the update, each full width */
 :root[data-layout="cards"] .al .al-row{grid-template-columns:minmax(0,1fr);gap:var(--s-1);padding:var(--s-2) 0}
-:root[data-layout="cards"] .al .al-row .al-goals,:root[data-layout="cards"] .al .al-row .al-up{padding-left:calc(var(--d, 0) * var(--s-3) + var(--s-6))}
+:root[data-layout="cards"] .al .al-row .al-goals,:root[data-layout="cards"] .al .al-row .al-plan-col,:root[data-layout="cards"] .al .al-row .al-up{padding-left:calc(var(--d, 0) * var(--s-3) + var(--s-6))}
 :root[data-layout="cards"] .al .al-who{padding-left:calc(var(--d, 0) * var(--s-3))}
 :root[data-layout="cards"] .al .al-fold{width:32px;height:32px}
 :root[data-layout="cards"] .al .al-more{opacity:1}

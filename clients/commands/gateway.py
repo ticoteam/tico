@@ -602,13 +602,14 @@ def data_lookup(api, service, args, fixed=None):
 @tool(
     "tico_gateway_seo",
     "SEO data through the Tico AI Gateway, up to 100 rows a call. `op`: keywords (search volume, CPC and difficulty "
-    "for up to 100 keywords), serp (Google's organic results for one keyword), rankings (the keywords a domain ranks "
-    "for), backlinks (one backlink per referring domain). " + DATA_ANSWER,
+    "for up to 100 keywords), serp (Google's organic results and AI Overview for one keyword), ai_answer (an AI search "
+    "answer and cited sources from google_ai_mode, chatgpt or gemini), rankings (the keywords a domain ranks for), "
+    "backlinks (one backlink per referring domain). " + DATA_ANSWER,
     {
         "operation_id": DATA_OPERATION,
         "op": {
             "type": "string",
-            "enum": ["keywords", "serp", "rankings", "backlinks"],
+            "enum": ["keywords", "serp", "ai_answer", "rankings", "backlinks"],
             "description": "What to look up",
         },
         "keywords": {
@@ -618,7 +619,12 @@ def data_lookup(api, service, args, fixed=None):
             "items": _s("A keyword, up to 80 characters"),
             "description": "For keywords: the keywords to measure",
         },
-        "keyword": _s("For serp: the search, up to 200 characters"),
+        "keyword": _s("For serp (up to 200 characters) and ai_answer (up to 500 characters): the search or question"),
+        "engine": {
+            "type": "string",
+            "enum": ["google_ai_mode", "chatgpt", "gemini"],
+            "description": "For ai_answer: which AI search engine to query",
+        },
         "domain": _s("For rankings and backlinks: a bare host, e.g. acme.example"),
         "country": COUNTRY,
         "language": LANGUAGE,
@@ -802,31 +808,43 @@ GATEWAY = (
         args=(Arg("shots", "--shot", metavar="KEY", required=True),),
         example="tico gateway reconcile 1a2b3c4d --shot shot_0123456789abcdef0123456789abcdef",
     ),
-    Group("gateway seo", "SEO data: keyword volumes, search results, rankings and backlinks"),
+    Group("gateway seo", "SEO data: keyword volumes, search results, AI answers, rankings and backlinks"),
     Command(
         "gateway seo keywords",
         "search volume, CPC and difficulty for up to 100 keywords",
         tool="tico_gateway_seo",
         fixed=(("op", "keywords"),),
-        omit=("keyword", "domain", "depth", "limit"),
+        omit=("keyword", "engine", "domain", "depth", "limit"),
         args=(Arg("keywords", positional=True, nargs="+", action="store"),),
         example="tico gateway seo keywords 'crm for plumbers' 'plumbing software' --country US",
     ),
     Command(
         "gateway seo serp",
-        "Google's organic results for one search",
+        "Google's organic results and AI Overview for one search",
         tool="tico_gateway_seo",
         fixed=(("op", "serp"),),
-        omit=("keywords", "domain", "limit"),
+        omit=("keywords", "engine", "domain", "limit"),
         args=(Arg("keyword", positional=True, required=True),),
         example="tico gateway seo serp 'crm for plumbers' --depth 20",
+    ),
+    Command(
+        "gateway seo ai-answer",
+        "an AI search answer and cited sources from Google AI Mode, ChatGPT or Gemini",
+        tool="tico_gateway_seo",
+        fixed=(("op", "ai_answer"),),
+        omit=("keywords", "domain", "depth", "limit"),
+        args=(
+            Arg("keyword", positional=True, required=True),
+            Arg("engine", "--engine", required=True),
+        ),
+        example="tico gateway seo ai-answer 'best crm for plumbers' --engine chatgpt --country US",
     ),
     Command(
         "gateway seo rankings",
         "the keywords a domain ranks for",
         tool="tico_gateway_seo",
         fixed=(("op", "rankings"),),
-        omit=("keywords", "keyword", "depth"),
+        omit=("keywords", "keyword", "engine", "depth"),
         args=(Arg("domain", positional=True, required=True),),
         example="tico gateway seo rankings acme.example --limit 20",
     ),
@@ -835,7 +853,7 @@ GATEWAY = (
         "backlinks to a domain, one per referring domain",
         tool="tico_gateway_seo",
         fixed=(("op", "backlinks"),),
-        omit=("keywords", "keyword", "depth", "country", "language"),
+        omit=("keywords", "keyword", "engine", "depth", "country", "language"),
         args=(Arg("domain", positional=True, required=True),),
         example="tico gateway seo backlinks acme.example",
     ),
