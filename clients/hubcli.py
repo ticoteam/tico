@@ -675,7 +675,6 @@ def _parser(off):
 
     cli_spec.add(sub, content_commands.FILE)  # tico file: clients/commands/content.py
     cli_spec.add(sub, content_commands.PAGE)  # tico page: clients/commands/content.py
-    cli_spec.add(sub, content_commands.CARD)  # tico card
     cli_spec.add(sub, content_commands.PIN)  # tico pin
     cli_spec.add(sub, content_commands.DOC)  # tico doc: clients/commands/content.py (all but `fetch`, below)
     s = _group_subparsers(sub, "doc").add_parser(

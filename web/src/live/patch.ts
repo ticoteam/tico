@@ -627,16 +627,6 @@ interface BotEvent {
   sidebar?: string;
 }
 
-/** A held sidebar with a card that counts tasks (backend/cards.py `tasks_by_stage`). */
-const countsTasks = (place: unknown) =>
-  !!(place as { pins?: { card?: { template?: string } | null }[] } | undefined)?.pins?.some((p) => p.card?.template === 'tasks_by_stage');
-
-/** A task sent again only for its run or what it waits on (backend task_reads `run_moved`, `status_moved`): it moves no
-    tasks-by-stage count. Any other change may (a move, a snooze, a relation, access gained or lost...): a sidebar
-    holding one reads again, at most once a second (`refetchSoon`). */
-const RUN_KINDS = new Set(['run', 'status', 'shots']);
-const runOnly = (e: TaskEvent) => !e.gone && !e.bulk && (e.kinds?.length ? e.kinds : [e.kind ?? '']).every((k) => RUN_KINDS.has(k));
-
 function patchDirectory(batch: BotEvent[]): void {
   const held = queryClient.getQueryData<Directory>(keys.directory());
   if (!held) return;
@@ -732,10 +722,9 @@ export function installPatchers(): void {
   onRefetch<{ version?: string | null }>('needs', (e) => [...(heldNeedsVersion(e.version) ? [['flow', 'count'], ['flow', 'origin']] : [['flow']]), ['needs'], ['rules', 'holds']], true);
   onTopic<BotEvent>('bots', patchDirectory);
   // A task left the reader (who may read it changed, or it went): a page pinned to an agent's sidebar may have gone
-  // with it, so the sidebars and their pins read again (backend/bot_task_tabs.py, cards.py place_view). A task's file
-  // or page changed (a new version, a pin on it): a pinned one shows its new version. Any other change but a run's
-  // (`runOnly`): the sidebars holding a tasks-by-stage card read again. A read already in flight answered from before
-  // the change: another follows it.
+  // with it, so the sidebars and their pins read again (backend/bot_task_tabs.py, pins.py place_view). A task's file
+  // or page changed (a new version, a pin on it): a pinned one shows its new version. A read already in flight answered
+  // from before the change: another follows it.
   // An agent page's Made recently reads again with them, all of it: its pictures and videos (team/queries
   // agentMediaQuery, ['team', 'files', slug, { media: true }]) and its files under them (agentFilesQuery, the same
   // prefix), so its first picture shows the section and a removed one's row goes with it. The event does not say whose
@@ -753,10 +742,7 @@ export function installPatchers(): void {
     (e) => {
       if (e.gone) return [['team', 'tabs'], ['team', 'pins'], ...madeRecently(), ['pages']];
       if (e.kinds?.includes('files')) return [['team', 'pins'], ...madeRecently(), ['pages'], ['files', 'versions']];
-      if (runOnly(e)) return [];
-      // a sidebar on its first read may hold one too: it reads again after that read
-      const pins = queryClient.getQueryCache().findAll({ queryKey: ['team', 'pins'] });
-      return pins.filter((q) => countsTasks(q.state.data) || (q.state.data === undefined && q.state.fetchStatus !== 'idle')).map((q) => q.queryKey);
+      return [];
     },
     true,
   );

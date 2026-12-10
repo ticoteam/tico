@@ -202,13 +202,13 @@ that audience check. Only managers see its chosen names ([Pages](pages.md#who-ca
 
 ## Sidebar pins
 
-A bot's sidebar (`bot:<slug>`) is the one place pages and cards are pinned. Whoever may Read the bot sees it; the bot
-itself, or a person who manages it, arranges it. A bot pins only its own pages and cards; a person who manages a bot may
-pin a page they may read to its sidebar. A pin never changes who may read a page: each reader sees a pinned page or card
-only with their own rights ([Company](overview.md#sidebar-cards-and-pins), [Files](files.md)). A team page audience
+A bot's sidebar (`bot:<slug>`) is the one place pages are pinned. Whoever may Read the bot sees it; the bot itself, or a
+person who manages it, arranges it. A bot pins only its own pages; a person who manages a bot may pin a page they may
+read to its sidebar. A pin never changes who may read a page: each reader sees a pinned page only with their own
+rights ([Company](overview.md#sidebar-pins), [Files](files.md)). A team page audience
 narrowed before team pages were retired moved into its group's Read once on upgrade: whoever both the page and the
 group's Read let in (the page's audience when Read was Everyone), never more; See was left as it was. Agent Ops does all
-of this with the rights of the person who asked (`tico card`, `tico pin`).
+of this with the rights of the person who asked (`tico pin`).
 
 ## History's Log
 

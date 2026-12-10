@@ -386,7 +386,7 @@ def test_external_requester_add_and_message_backed_note_cancel_respect_the_task_
 
 def test_external_page_pins_check_the_files_task_even_at_an_unheld_place(api, external_work):
     """Pinning a held task's page to the bot's own sidebar is a write on that task's file: refused, nothing written."""
-    from backend.tests.helpers.cards import page
+    from backend.tests.helpers.pins import page
 
     token, task, other = external_work
     fid = page(api, H.actor_id(task["owner_id"]), task=task["id"])

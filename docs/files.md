@@ -181,7 +181,7 @@ A file inherits the visibility of where it came from:
   activity entry from it, on the bot's page or anywhere else;
 - **bot-wide**: anyone with **Read** permission on the bot ([See, Read and Write](permissions.md)). **See** alone lets them reach the bot's page, not read its files;
 - a pin widens nothing: a page pinned to a bot's sidebar is read with each reader's own rights
-  ([Company](overview.md#sidebar-cards-and-pins)). Each pin and unpin is in the file's activity (`pinned`, `unpinned`,
+  ([Company](overview.md#sidebar-pins)). Each pin and unpin is in the file's activity (`pinned`, `unpinned`,
   with the place).
 
 The check applies to every list row, the total, metadata, activity, versions and every download.

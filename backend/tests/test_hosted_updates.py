@@ -212,7 +212,7 @@ def test_a_pre_update_copy_does_not_use_up_the_settle_window(api, hosted, monkey
 
 
 def _one_task(api):
-    from backend.tests.helpers.cards import task
+    from backend.tests.helpers.pins import task
 
     return task(api, "assistant", "Ship the spring catalog")
 

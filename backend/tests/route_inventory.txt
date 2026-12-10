@@ -12,7 +12,6 @@ DELETE /api/v2/bots/{bot}/tools/{tool_id}
 DELETE /api/v2/calendar/events/{occurrence_id:path}
 DELETE /api/v2/calls/{call_id}/bots/{bot}
 DELETE /api/v2/calls/{call_id}/stage
-DELETE /api/v2/cards/{cid}
 DELETE /api/v2/cloud-machines/shared
 DELETE /api/v2/company/server-connection
 DELETE /api/v2/computers/{rid}/performance
@@ -74,7 +73,6 @@ PATCH /api/v2/automations/{aid}
 PATCH /api/v2/bots/{bot}/task-tabs/widgets/{widget}
 PATCH /api/v2/calendar/events/{occurrence_id:path}
 PATCH /api/v2/calls/{call_id}
-PATCH /api/v2/cards/{cid}
 PATCH /api/v2/doc-sources/{source_id}
 PATCH /api/v2/docs/{doc_id}
 PATCH /api/v2/files/{fid}
@@ -225,7 +223,6 @@ POST /api/v2/calls/{call_id}/join
 POST /api/v2/calls/{call_id}/leave
 POST /api/v2/calls/{call_id}/ring
 POST /api/v2/calls/{call_id}/token
-POST /api/v2/cards
 POST /api/v2/changelog/read
 POST /api/v2/chat/{bot}
 POST /api/v2/chat/{bot}/new

@@ -381,7 +381,7 @@ MOVED += (
     "bot_status_routes",
     "bot_task_tabs",
     "bot_tools",
-    "cards",
+    "pins",
     "chat_goals",
     "ci_runs",
     "cloud_agents",

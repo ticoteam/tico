@@ -5,7 +5,7 @@ and the task window then shows no tabs at all."""
 import pytest
 
 from backend.tests.helpers.api import get, headers, post
-from backend.tests.helpers.cards import task
+from backend.tests.helpers.pins import task
 from backend.tests.helpers.files import turn
 from backend.tests.helpers.threads_private_execution import private_tasks_have_an_unrelated_manager  # noqa: F401
 

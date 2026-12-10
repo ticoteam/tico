@@ -117,7 +117,7 @@ ROOT = Path(__file__).resolve().parents[2]
         ("core-imports-app", CORE, "from .finance import actions as FA\n", "from . import area_hooks\n"),
         ("core-imports-app", CORE, "from .finance.actions import run_hold\n", "from .area_hooks import finance_of\n"),
         ("core-imports-app", CORE, "from .mail_lib.parse import parts\n", "from .tasks_lib import parts\n"),
-        ("core-imports-app", CORE, "from backend import calls\n", "from backend import cards\n"),
+        ("core-imports-app", CORE, "from backend import calls\n", "from backend import pins\n"),
         ("core-imports-app", CORE, "import backend.slack_app\n", "import backend.slack\n"),
         ("core-imports-app", "backend/app.py", "from . import live_meetings\n", "from . import routing\n"),
         ("core-imports-app", "backend/entities/person.py", "from .. import bookkeeper\n", "from . import bookkeeper\n"),
@@ -642,7 +642,7 @@ def test_no_module_but_finance_imports_finance_eagerly_or_inside_a_function():
     assert hits("backend/modules/demo/demo_sections/finance.py", calls) == {}
 
 
-@pytest.mark.parametrize("path", ["backend/scheduler.py", "backend/cards.py", "backend/task_asks.py"])
+@pytest.mark.parametrize("path", ["backend/scheduler.py", "backend/pins.py", "backend/task_asks.py"])
 def test_a_new_module_import_in_a_core_file_that_is_not_a_registrar_fails_the_check(path):
     """Against the baselines in this tree, one more Core import of a package under backend/modules/ in a Core file is a
     problem, the scheduler included (task 4702)."""

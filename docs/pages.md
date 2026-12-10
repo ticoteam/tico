@@ -206,7 +206,7 @@ live blocks' job.
   The request shows progress or **Not made · Open chat**. An older runner leaves it queued with
   **Update this computer to make pages · Retry** until updated. Publishing unchanged HTML adds no version.
 - **Library › Files** shows page links and writers. Filter by **Kind**, **Linked to** or **Written by**.
-- **Pinned** to a bot's sidebar ([Company](overview.md#sidebar-cards-and-pins)), a page shows as a card there. Pinning
+- **Pinned** to a bot's sidebar ([Company](overview.md#sidebar-pins)), a page shows as a card there. Pinning
   never changes who may read it. The full view lists the sidebars it is pinned to that the reader may open.
 
 Pages show inline when the install has a visual address (`TICO_VISUAL_ORIGIN`) or Tico file hosting

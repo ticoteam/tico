@@ -286,7 +286,7 @@ function Widgets({ slug, actor, head }: { slug: string; actor: Actor; head: Head
   const fileN = (files.data?.pages[0]?.files?.length ?? 0) + (made.data?.files?.length ?? 0);
   const toolN = toolRows(readable(useInfiniteQuery(agentToolsQuery(slug)))).length;
   const manage = useQuery(agentsQuery).data?.find((r) => r.slug === slug)?.can_manage !== false;
-  // Its sidebar in the order it keeps (the loader reads it with its tasks); its pages and cards only when it has some.
+  // Its sidebar in the order it keeps (the loader reads it with its tasks); its pages only when it has some.
   const layout = useQuery(taskTabsQuery(slug)); // the loader starts it, never waits for it
   const widgets = sidebarOf(readable(layout)?.widgets); // refused: the defaults
   const pinned = showsPins(widgets);

@@ -489,7 +489,6 @@ def test_the_declared_answers_match_the_live_ones(api):
     call("doneTask", "post", "/api/v2/tasks/%s/done" % task["id"], json={"note": "Drafted."})
     call("getPlace", "get", "/api/v2/places/bot:ops")
     call("getBotSidebar", "get", "/api/v2/bots/ops/task-tabs")
-    call("listCards", "get", "/api/v2/cards")
     call("searchMeetings", "get", "/api/v2/meetings/search")
     call("listMeetings", "get", "/api/v2/meetings", params={"review": "shared"})
     call("listMeetingSources", "get", "/api/v2/meetings/sources")

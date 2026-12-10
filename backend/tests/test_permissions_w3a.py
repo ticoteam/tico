@@ -23,7 +23,7 @@ from backend import repositories as R
 from backend.store import H, encode
 from backend.tests.helpers.api import get, headers, post, put
 from backend.tests.helpers.bot_access import EVERYONE
-from backend.tests.helpers.cards import task as make_task
+from backend.tests.helpers.pins import task as make_task
 from backend.tests.helpers.credentials import create as create_cred, setup as setup_vault
 
 MIGRATION = importlib.import_module("backend.migrations.20261204233500_permissions_w3a_vault_reach_requests")

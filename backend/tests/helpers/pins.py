@@ -1,4 +1,4 @@
-"""Helpers that other tests share, moved out of test_cards.py so they import no test file."""
+"""Helpers that other tests share, moved out of test_pins.py so they import no test file."""
 
 import uuid
 from backend.store import H
@@ -44,7 +44,7 @@ def patch(api, path, body, token="ana-test", expected=200):
 
 def legacy_pin(api, place, item):
     """A pin at a place retired since (the Dashboard, a team, task, Growth or Company page), as an old database holds
-    it: no route makes one any more (backend/cards.py)."""
+    it: no route makes one any more (backend/pins.py)."""
     pid = H.new_id()
     with api.app.state.store.transaction() as c:
         c.execute(

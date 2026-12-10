@@ -1235,7 +1235,7 @@ def test_legacy_exact_title_labels_are_task_local_and_survive_title_purge(api, p
     tid, _, fid = public_page(api)
     if pinned:
         tid = post(api, "tasks", {"owner": "ops", "title": "Pinned draft", "body": "Review", "private": False})["id"]
-        with api.app.state.store.transaction() as c:  # a pin from before a task was no place (backend/cards.py)
+        with api.app.state.store.transaction() as c:  # a pin from before a task was no place (backend/pins.py)
             c.execute(
                 "INSERT INTO pins(id,place,item,position,size,made_by,created_at) "
                 "VALUES('old-pin',?,?,0,'medium','human:ana','2026-01-01')",
@@ -1276,7 +1276,7 @@ def test_unlinking_a_legacy_task_pin_keeps_its_old_labels_hidden_and_takes_the_p
     labels on the task found the page, so they stay hidden from a reader who may not read it; the page leaves the task's
     files whether its writer unlinks it or someone who writes the task's pages but cannot read the page does."""
     from backend import page_links
-    from backend.tests.helpers.cards import legacy_pin
+    from backend.tests.helpers.pins import legacy_pin
 
     _, _, fid = public_page(api)
     tid = post(api, "tasks", {"owner": "ops", "title": "Pinned draft", "body": "Review", "private": False})["id"]

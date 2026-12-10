@@ -21,7 +21,6 @@ import type {
   SeatAgent,
   SeatCanceled,
   SetBotSubscriptionsBody,
-  Place,
   Task,
   TeammateAccessView,
   ToolGuideRow,
@@ -665,7 +664,7 @@ export const othersQuery = (slug: string) =>
 
 /* ---------------------------------------------------------------- its sidebar */
 
-/** One thing on its sidebar, in its order: a built-in (`updates`, `tasks`, `files`), `page:<file id>` or `card:<id>`. */
+/** One thing on its sidebar, in its order: a built-in (`updates`, `tasks`, `files`, `tools`) or `page:<file id>`. */
 export type SidebarWidget = BotSidebar['widgets'][number];
 
 /** Its sidebar: its widgets in order and its fixed task tabs (GET /api/v2/bots/{bot}/task-tabs). */
@@ -675,22 +674,11 @@ export const taskTabsQuery = (slug: string) =>
     queryFn: ({ signal }) => operation('GET /api/v2/bots/{bot}/task-tabs', { path: { bot: slug } }, { signal }),
   });
 
-/** Every 5 minutes while the page is in sight, and on coming back to it: a sidebar counting tasks reads again. */
-export const TASK_COUNTS_EVERY = 5 * 60_000;
-
-/** Whether its sidebar holds a card that counts a pipeline's tasks (backend/cards.py `tasks_by_stage`). Its page hears
-    only the tasks of this agent and the viewer (live/follow.ts `party`), not another agent's move in that pipeline, so
-    it reads again now and then too. */
-export const countsTasks = (place: Place | undefined) => !!place?.pins?.some((p) => p.card?.template === 'tasks_by_stage');
-
-/** What its pinned pages and cards show the viewer (GET /api/v2/places/bot:<slug>): each pin by its `item`, a card
-    with what it shows this reader. */
+/** The pages pinned to its sidebar that the viewer may read (GET /api/v2/places/bot:<slug>), each pin by its `item`. */
 export const sidebarPinsQuery = (slug: string) =>
   queryOptions({
     queryKey: ['team', 'pins', slug] as const,
     queryFn: ({ signal }) => operation('GET /api/v2/places/{place}', { path: { place: `bot:${slug}` } }, { signal }),
-    refetchInterval: (q) => (countsTasks(q.state.data) ? TASK_COUNTS_EVERY : false),
-    refetchOnWindowFocus: (q) => (countsTasks(q.state.data) ? 'always' : false),
   });
 
 /** A read refused (signed out, no Read, gone): what it showed before is shown no more. */
@@ -703,10 +691,10 @@ export const readable = <T>(read: { data?: T; error: unknown }): T | undefined =
 /** Whether a read failed because the reader may not have it (not because it could not be made). */
 export const refused = (error: unknown) => error instanceof ApiError && REFUSED.has(error.status);
 
-/** A pinned page or card, not a built-in. */
-export const isPinned = (id: string) => id.startsWith('page:') || id.startsWith('card:');
+/** A pinned page, not a built-in. */
+export const isPinned = (id: string) => id.startsWith('page:');
 
-/** Whether its sidebar shows any pinned page or card (its pins are read only then). */
+/** Whether its sidebar shows any pinned page (its pins are read only then). */
 export const showsPins = (widgets: SidebarWidget[] | undefined) => !!widgets?.some((w) => !w.hidden && isPinned(w.id));
 
 /* ---------------------------------------------------------------- its files */

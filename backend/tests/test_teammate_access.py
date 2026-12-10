@@ -376,8 +376,6 @@ def test_group_catalogues_leave_out_groups_the_reader_may_not_see(acme):
         token = tokens[name]
         mine = get(api, f"humans/{name}/access", token)["teams"]
         assert any(g["id"] == "legal" for g in mine), name
-        picker = get(api, "cards/choices", token)["teams"]
-        assert any(g["id"] == "legal" for g in picker), name
     bot = get(api, "bots/analyst/access", "eve-test")["teams"]
     assert any(g["id"] == "legal" for g in bot) and any(g["id"] == "sales" for g in bot)
 

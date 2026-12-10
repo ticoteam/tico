@@ -1,5 +1,5 @@
-"""GET /api/v2/places/{place} reads each pin, its card or page and what a card shows in batches, so the statements
-it takes do not grow with how many pins a place has (or how many cards of the same kind it shows)."""
+"""GET /api/v2/places/{place} reads its pinned pages in batches, so the statements it takes do not grow with how many
+pins a place has."""
 
 import contextlib
 
@@ -7,22 +7,7 @@ from backend.tests.helpers import api as T
 from backend.tests.helpers.api_app import api_client
 from backend.tests.slug_ids import bot_ids_are_their_slugs  # noqa: F401  (each bot's id is its slug)
 from backend.tests.helpers.api import post
-from backend.tests.helpers.cards import page, patch, task
-
-# Card kinds an agent's sidebar can take, each read per card.
-KINDS = [
-    ("tasks_by_status", {}),
-    ("done_per_week", {"weeks": 4}),
-    ("needs_you", {}),
-    ("my_tasks", {"count": 3}),
-    ("updates", {"count": 3}),
-    ("unread_threads", {"count": 3}),
-    ("latest_pages", {"count": 3}),
-    ("needs_attention", {}),
-    ("automation_runs", {}),
-    ("spend", {}),
-    ("tasks_by_stage", {"pipeline": "general"}),
-]
+from backend.tests.helpers.pins import page, task
 
 
 def place_statements(api, monkeypatch, path, token="ana-test"):
@@ -56,14 +41,11 @@ def place_statements(api, monkeypatch, path, token="ana-test"):
 
 
 def fill(api, count):
-    """`count` more pins of each kind on the ops bot's sidebar: a page and a card of every kind, read by the owner. A
-    place holds 60 pins (PLACE_MAX)."""
+    """`count` more pages pinned to the ops bot's sidebar, read by the owner. A place holds 60 pins (PLACE_MAX)."""
     for k in range(count):
         task(api, "bot:ops", f"Ops work {k}")
         fid = page(api, "ops", f"Weekly numbers {k}")
         post(api, "pins", {"place": "bot:ops", "item": "page:" + fid})
-        for template, settings in KINDS:
-            post(api, "cards", {"template": template, "settings": settings, "place": "bot:ops"})
 
 
 def test_a_sidebar_takes_the_same_statements_however_many_pins_it_shows(tmp_path, monkeypatch):
@@ -75,39 +57,12 @@ def test_a_sidebar_takes_the_same_statements_however_many_pins_it_shows(tmp_path
         try:
             fill(api, count)
             body, counted[name] = place_statements(api, monkeypatch, "bot:ops")
-            assert len(body["pins"]) == count * (1 + len(KINDS)), len(body["pins"])
+            assert len(body["pins"]) == count, len(body["pins"])
         finally:
             install.close()
     few, many = counted["small"], counted["big"]
     assert few > 0 and many > 0, (few, many)
     assert many - few <= 4, (
-        f"GET /api/v2/places/bot:ops takes {many} statements with 4 pins a kind against {few} with 1: a read "
-        "runs once per pin again instead of once for the whole place. Batch it (see cards.prime_pins)."
+        f"GET /api/v2/places/bot:ops takes {many} statements with 4 pins against {few} with 1: a read "
+        "runs once per pin again instead of once for the whole place. Batch it (see pins.prime_pins)."
     )
-
-
-def test_tasks_by_stage_takes_the_same_statements_however_many_stages_have_tasks(api, monkeypatch):
-    """One read for the counts and the first titles of every stage, not one per stage: a pipeline with a task in each
-    of 12 stages takes what one with 2 does."""
-    from backend import task_engine as E
-    from backend.store import H
-    from backend.tests.helpers.engine import pipeline
-
-    with api.app.state.store.transaction() as c:
-        for pid, n in (("few", 2), ("many", 12)):
-            names = [f"Stage {k}" for k in range(n)]
-            pipeline(c, pid, pid.title(), stages=[{"name": name, "owner": "assignee"} for name in names])
-            for name in names:
-                tid = H.task_create(c, "human:ana", f"{pid} {name}", "Details.", "bot:ops", pipeline=pid, lint=False)[
-                    "id"
-                ]
-                if name != names[0]:
-                    E.move(c, tid, name, "human:ana", "for the test")
-    card = post(api, "cards", {"template": "tasks_by_stage", "settings": {"pipeline": "few"}, "place": "bot:ops"})
-    counted = {}
-    for pid, n in (("few", 2), ("many", 12)):
-        patch(api, "cards/" + card["card"]["id"], {"settings": {"pipeline": pid}})
-        body, counted[pid] = place_statements(api, monkeypatch, "bot:ops")
-        shown = next(p["card"] for p in body["pins"] if "card" in p)
-        assert len(shown["data"]["stages"]) == n, shown
-    assert counted["many"] == counted["few"], counted
