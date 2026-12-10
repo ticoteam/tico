@@ -1,6 +1,7 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from '@tanstack/react-router';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type * as Actions from '@/actions';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient, type Actor } from '@/data';
 import { goalsTreeQuery } from '@/features/company/exports';
@@ -9,6 +10,19 @@ import { AlignmentPage } from './AlignmentPage';
 import { takesGoal } from './parts';
 import { alignmentSearch } from './routing';
 
+const asked = vi.hoisted(() => [] as unknown[]);
+// Tico's own sheet is not on this page: New plan's ask is caught here, every other action runs as it would.
+vi.mock('@/actions', async (importOriginal) => {
+  const real = await importOriginal<typeof Actions>();
+  return {
+    ...real,
+    run: (id: string, input: unknown, opts: { via: 'click' }) => {
+      if (id !== 'tico.ask') return real.run(id, input, opts);
+      asked.push(input);
+      return Promise.resolve({ ok: true });
+    },
+  };
+});
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 
 /* Alignment on its reads: the company's goals over the chart, My team by default, each goal's dot and title changed in
@@ -121,6 +135,7 @@ beforeAll(() => {
 beforeEach(() => {
   queryClient.clear();
   posts.length = 0;
+  asked.length = 0;
   needs = [];
   planPages = [];
   libraryPages = [];
@@ -331,7 +346,7 @@ describe('Alignment', () => {
     const panel = await screen.findByRole('complementary', { name: 'Invoices sent' });
     expect(within(panel).getByText('All twelve went out.')).toBeTruthy();
     expect(within(panel).getByText('Twelve invoices')).toBeTruthy();
-    expect(within(panel).getByText('7-day')).toBeTruthy();
+    expect(within(panel).getByText('Every 7 days')).toBeTruthy();
     expect(await within(panel).findByText('Ledger checked')).toBeTruthy();
     expect(posts.some((p) => p.path === '/updates/read')).toBe(false);
     act(() => void fireEvent.keyDown(panel, { key: 'Escape' }));
@@ -344,13 +359,15 @@ describe('Alignment', () => {
     expect(screen.queryByRole('button', { name: /Proposals/ })).toBeNull();
   });
 
-  it('shows linked Plan chips pointing straight to Library Pages and + Plan for linking', async () => {
+  it('shows linked Plan chips pointing straight to Library Pages, and + Plan searches pages and links the chosen one', async () => {
     planPages = [
       { file_id: 'f-co', title: 'Q4 Company Plan', links: [{ target: 'company:company', role: 'plan' }] },
       { file_id: 'f-ops', title: 'Ops Delivery Plan', links: [{ target: 'bot:ops', role: 'plan' }] },
     ];
     libraryPages = [
       { file_id: 'f-bo', title: 'Bo Q4 Plan', links: [] },
+      { file_id: 'f-menu', title: 'Winter menu', links: [] },
+      { file_id: 'f-ro', title: 'Read-only notes', links: [], may_write: false },
     ];
     await show();
     await screen.findByText('Bo', { selector: '.al-name' });
@@ -358,12 +375,32 @@ describe('Alignment', () => {
     expect(companyChip.getAttribute('href')).toBe('/library/pages?file=f-co');
     const opsChip = await within(row('Ops')).findByRole('link', { name: 'Ops Delivery Plan' });
     expect(opsChip.getAttribute('href')).toBe('/library/pages?file=f-ops');
-    // Bo has no plan yet -> clicking + Plan lists available pages and links the chosen one
-    const addBtn = within(row('Bo')).getByRole('button', { name: /\+ Plan|Link plan/ });
-    fireEvent.click(addBtn);
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Bo Q4 Plan' }));
-    await waitFor(() =>
-      expect(posts).toContainEqual({ path: '/pages/f-bo/links', body: { target: 'human:bo', role: 'plan' } }),
-    );
+    // Bo has no plan yet: + Plan lists the pages the viewer may write, and the search keeps the ones whose title matches
+    fireEvent.click(within(row('Bo')).getByRole('button', { name: '+ Plan' }));
+    const pop = await screen.findByRole('dialog', { name: 'Add a plan' });
+    await within(pop).findByRole('button', { name: /Winter menu/ });
+    expect(within(pop).queryByRole('button', { name: /Read-only notes/ })).toBeNull();
+    fireEvent.change(within(pop).getByRole('searchbox', { name: 'Search pages' }), { target: { value: 'q4' } });
+    expect(within(pop).queryByRole('button', { name: /Winter menu/ })).toBeNull();
+    fireEvent.click(within(pop).getByRole('button', { name: /Bo Q4 Plan/ }));
+    await waitFor(() => expect(posts).toContainEqual({ path: '/pages/f-bo/links', body: { target: 'human:bo', role: 'plan' } }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add a plan' })).toBeNull());
+  });
+
+  it('+ Plan’s New plan asks Tico to draft and link a plan for that teammate', async () => {
+    await show();
+    fireEvent.click(await within(await waitFor(() => row('Dev'))).findByRole('button', { name: '+ Plan' }));
+    const pop = await screen.findByRole('dialog', { name: 'Add a plan' });
+    fireEvent.click(within(pop).getByRole('button', { name: 'New plan' }));
+    await waitFor(() => expect(asked).toEqual([{ text: expect.stringMatching(/Dev's goals.*human:dev/) }]));
+    expect(posts).toEqual([]);
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add a plan' })).toBeNull());
+  });
+
+  it('names the chart’s columns over the teammates', async () => {
+    await show();
+    await screen.findByText('Bo', { selector: '.al-name' });
+    const head = screen.getByRole('region', { name: 'Teammates' }).querySelector('.al-head')!;
+    expect([...head.children].map((c) => c.textContent)).toEqual(['Teammate', 'Goals', 'Plan', 'Update cycle & latest']);
   });
 });
