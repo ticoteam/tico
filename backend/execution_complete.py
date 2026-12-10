@@ -10,6 +10,7 @@ imports execution at load.
 """
 
 import json
+from contextlib import nullcontext
 from typing import Any, TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -356,6 +357,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         and body.outcome == "failed"
         and (
             body.auth_rejected is not None
+            or E.login_holds.shared_failure(body.failure)
             or any(E.gateway.run_code(error) == E.gateway.NOT_ISOLATED for error in E.limit_errors(c, aid))  # pyright: ignore[reportUnknownMemberType] - untyped clients.gateway.run_code
             or body.primary_held
             and body.limited
@@ -630,8 +632,12 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                 if replyable and not refused:
 
                     def post_reply():  # pyright: ignore[reportUnknownParameterType] - returns the untyped Execution._say_reply result
-                        # On a task's own thread the reply is the agent's session message (hubdb.session_stamp).
-                        with E.H.session_of(actor, actor):
+                        # A reply during quarantine needs the same attempt identity as its tool calls.
+                        hold = E.H.typed_by_person(msg) and (
+                            E.H.quarantine_hold(c, row["bot_id"])
+                            or E.task_quarantine.for_task(c, row["bot_id"], task["id"] if task else conv.get("task_id"))
+                        )
+                        with E.H.RUN.set(aid) if hold else nullcontext(), E.H.session_of(actor, actor):
                             sent = self._say_reply(  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType, reportUnknownVariableType] - private, untyped Execution._say_reply, called as before the move
                                 c,
                                 actor,  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
@@ -782,8 +788,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     stopped = bool(row["stop_requested_at"]) and body.outcome != "completed" or skipped  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
     # A quarantine's Stop is no choice to drop the work: what it held back waits for review, not canceled.
     held_back = bool(benched) and not E.quarantine_stops.requeues(c, row)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped quarantine_stops.requeues
-    # A provider limit inside any error is the usage limit's, whatever the runner flagged; a prompt too large to
-    # send starts the next run in a fresh session (backend/run_failures.py).
+    # Report the run's failure class. A prompt too large to send can start the next run in a fresh session.
     if body.outcome == "failed" and not stopped:
         E.H.hook(
             c,
@@ -914,9 +919,15 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             # A request the harness said fails the same way again (an HTTP 413) is not retried for its silence.
             and not E.run_failures.terminal(body)  # pyright: ignore[reportUnknownMemberType] - untyped run_failures.terminal
         )
-    # A refused key or sign-in blocks this profile until its credential changes.
-    # Only runs with no evidence of actions may wait queued rather than held for review.
-    rejection = body.auth_rejected if body.outcome == "failed" and not stopped else None
+    # New structured 401s take a timed login hold. An explicit account-verification step and legacy
+    # credential-repair reports still go through sign-in repair.
+    rejection = (
+        body.auth_rejected
+        if body.outcome == "failed"
+        and not stopped
+        and (not E.login_holds.shared_failure(body.failure) or E.verify_link(c, aid) is not None)
+        else None
+    )
     rejected = rejection is not None
     if retryable and body.subscription_unavailable:
         from .repositories import save_metadata  # pyright: ignore[reportUnknownVariableType] - untyped repositories.save_metadata
@@ -1702,25 +1713,11 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     elif silent and tico_code == E.gateway.UNAVAILABLE:
         hit = E.H.now()
         tries = E.retry_attempts(c, row["job_id"])
-        retry = E.H.shift(hit, seconds=E.GATEWAY_BACKOFF * 2 ** max(tries - 1, 0))  # pyright: ignore[reportUnknownMemberType] - untyped hubdb.shift
-        # The Gateway is down for every Tico turn, not this bot's alone: its one login waits, then one probe.
-        E.login_holds.record(  # pyright: ignore[reportUnknownMemberType] - untyped login_holds.record
-            c,
-            row["runner_id"],  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
-            E.login_holds.GATEWAY,
-            E.login_holds.GATEWAY_RUNTIME,
-            hit,
-            attempt_id=aid,
-            bot=row["bot_id"],  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
-            error=tico_error,
-            until=retry,
-        )
         E.settle_status(
             c,
             row["bot_id"],
             "idle",
-            f"{refused} ({hit[11:16]} UTC); the run is back in the queue and "
-            f"retries after {retry[11:16]} UTC (try {tries} of {E.NO_EFFECT_TRIES})",
+            f"{refused} ({hit[11:16]} UTC); the run is back in the queue (try {tries} of {E.NO_EFFECT_TRIES})",
             claimed=row["created_at"],
         )
         E.H.event(
@@ -1728,7 +1725,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             E.H.TICO_ACTOR,
             "attempt.no_effect_retry",
             aid,
-            {"bot": row["bot_id"], "job_id": row["job_id"], "runtime": runtime, "retry_after": retry},
+            {"bot": row["bot_id"], "job_id": row["job_id"], "runtime": runtime},
         )
     elif silent:
         E.settle_status(
@@ -1803,7 +1800,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             claimed=row["created_at"],
             stop=aid if not healthy else None,
         )
-    # A Gateway outage holds the Gateway's login for its doubling wait and is Tico's, not the bot's: no run backoff.
+    # A Gateway outage is Tico's, not the bot's, so it does not count towards a bot's failed-run hold.
     outage = silent and tico_code == E.gateway.UNAVAILABLE  # pyright: ignore[reportUnknownVariableType] - silent reads the untyped attempt row
     self.account_failure(
         c,

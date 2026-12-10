@@ -44,7 +44,7 @@ def test_health_counts_bots_on_fallback_and_limited_ones_for_who_may_read_them(a
     post(
         api,
         f"attempts/{attempt['id']}/complete",
-        {"outcome": "failed", "last_seq": 0, "limited": True, "text": "monthly spend limit"},
+        {"outcome": "failed", "last_seq": 0, "failure": {"kind": "usage_limit", "code": "api_error_429"}},
         machine["token"],
     )
     health = get(api, "health")

@@ -65,9 +65,22 @@ def _guard_used(c: Any, root_id: Any):
     ).fetchone()[0]
 
 
+def _human_active(c: Any, root_id: Any) -> bool:
+    """A recent human post anywhere in the root keeps its collaboration moving."""
+    return (
+        c.execute(
+            "SELECT 1 FROM conversations cv JOIN messages m ON m.conversation_id=cv.id "
+            "WHERE (cv.id=? OR cv.root_id=?) AND m.created_at>=? AND m.deleted_at IS NULL "
+            f"AND m.sender_id LIKE 'human:%' AND {H.typed_by_person_sql()} LIMIT 1",
+            (root_id, root_id, _guard_window()),
+        ).fetchone()
+        is not None
+    )
+
+
 def _over_guard(c: Any, root_id: Any):
     T = _T()
-    return T._guard_used(c, root_id) >= T.LOOP_GUARD_PER_HOUR  # pyright: ignore[reportPrivateUsage]
+    return T._guard_used(c, root_id) >= T.LOOP_GUARD_PER_HOUR and not _human_active(c, root_id)  # pyright: ignore[reportPrivateUsage]
 
 
 def _guard_primary(c: Any, root: Any, message: Any, bot: Any):
@@ -80,7 +93,7 @@ def _guard_primary(c: Any, root: Any, message: Any, bot: Any):
         "AND recipient LIKE 'bot:%' AND mode IN ('steer','queue') AND state<>'capped' AND message_id<>?",
         (root["id"], T._guard_window(), message["id"]),  # pyright: ignore[reportPrivateUsage]
     ).fetchone()[0]
-    if n < T.LOOP_GUARD_PER_HOUR:
+    if n < T.LOOP_GUARD_PER_HOUR or _human_active(c, root["id"]):
         return
     c.execute(
         "UPDATE message_deliveries SET state='capped', updated_at=? WHERE message_id=? AND recipient=?",
@@ -170,14 +183,16 @@ def _reopened(c: Any):
     """[(root_id, room)]: the roots with capped wakes whose rolling hour has room, those waiting longest first, at most
     REOPEN_ROOTS. A root with no room has had a full hour's wakes, so it soon gives way to the older ones."""
     T = _T()
-    out: list[tuple[str, int]] = []
+    out: list[tuple[str, int | None]] = []
     for r in c.execute(
         "SELECT root_id FROM message_deliveries WHERE state='capped' AND root_id IS NOT NULL "
         "GROUP BY root_id ORDER BY MIN(created_at) LIMIT ?",
         (T.REOPEN_ROOTS,),
     ).fetchall():
         room = T.LOOP_GUARD_PER_HOUR - T._guard_used(c, r[0])  # pyright: ignore[reportPrivateUsage]
-        if room > 0:
+        if _human_active(c, r[0]):
+            out.append((r[0], None))
+        elif room > 0:
             out.append((r[0], room))
     return out
 

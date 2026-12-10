@@ -85,7 +85,10 @@ def test_the_loop_guard_stops_bots_pinging_each_other_and_a_person_resumes_them(
     monkeypatch.setattr(rules, "judge", lambda *a, **k: None)
     r = bot_runner(api, "cpo", "product-design")
     t = create_thread(api, title="Ping pong", members=["bot:cpo", "bot:product-design"])
-    say(api, "ana-test", t["id"], "@cpo start the loop")
+    initial = say(api, "ana-test", t["id"], "@cpo start the loop")
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE messages SET created_at='2020-01-01T00:00:00Z' WHERE id=?", (initial["id"],))
+    monkeypatch.setattr("backend.threads.LOOP_GUARD_PER_HOUR", 6)
     other = {"cpo": "product-design", "product-design": "cpo"}
     runs = 0
     for _ in range(20):
@@ -94,8 +97,7 @@ def test_the_loop_guard_stops_bots_pinging_each_other_and_a_person_resumes_them(
             break
         runs += 1
         finish(api, r, attempt, f"@{other[attempt['bot']]} keep going {runs}")
-    # One person's message starts the run, then the bots' own wakes are capped at six an hour per thread (the default
-    # TICO_THREAD_LOOP_GUARD): the first run plus six bot-caused runs, and then the guard holds the rest.
+    # The first run plus up to six bot-caused runs pass the configured cap.
     assert 1 <= runs <= 7, f"the loop ran {runs} times"
     assert claim(api, r, "cpo") is None and claim(api, r, "product-design") is None
     # The sidebar's `attention` holds each root with capped wakes (contract 4.5, 10), held here by hand: a bot's post that

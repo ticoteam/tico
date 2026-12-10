@@ -57,7 +57,7 @@ def test_source_start_and_end_are_once_across_repeated_observations_and_restarts
         assert len(notices(c)) == 3
 
 
-def test_a_six_hour_hold_does_not_lease_again_or_hold_another_subscription(api, monkeypatch):
+def test_a_distant_reset_holds_for_thirty_minutes_without_holding_another_subscription(api, monkeypatch):
     at(monkeypatch, '2026-10-27T01:00:00.000000Z')
     from backend.tests.helpers.login_holds import providers_on
 
@@ -76,10 +76,10 @@ def test_a_six_hour_hold_does_not_lease_again_or_hold_another_subscription(api, 
     post(api, 'tasks', {'owner': 'finance', 'title': 'Review the invoice', 'body': 'Read it.'})
     with api.app.state.store.transaction() as c:
         managers(c)
-    for hour in range(2, 7):
-        at(monkeypatch, f'2026-10-27T{hour:02}:00:00.000000Z', api)
+    for minute in (5, 15, 25):
+        at(monkeypatch, f'2026-10-27T01:{minute:02}:00.000000Z', api)
         ready(api, machine, ['ops', 'finance'])
-        if hour == 2:
+        if minute == 5:
             work = claim(api, machine)
             assert work and work['bot'] == 'finance'
             done(api, machine, work)
@@ -89,7 +89,7 @@ def test_a_six_hour_hold_does_not_lease_again_or_hold_another_subscription(api, 
             assert c.execute('SELECT count(*) FROM attempts WHERE job_id=?', (first['job_id'],)).fetchone()[0] == 1
             assert not c.execute("SELECT 1 FROM jobs WHERE state='uncertain'").fetchone()
             assert not c.execute("SELECT 1 FROM bots WHERE state='quarantined'").fetchone()
-    at(monkeypatch, '2026-10-27T07:01:00.000000Z', api)
+    at(monkeypatch, '2026-10-27T01:31:00.000000Z', api)
     ready(api, machine, ['ops', 'finance'])
     resumed = claim(api, machine)
     assert resumed and resumed['job_id'] == first['job_id'] and resumed['task']['id'] == task['id']
@@ -137,7 +137,7 @@ def test_mid_turn_fallback_quota_is_saved_and_resumes_at_its_own_reset(api, monk
         assert saved['retryable'] and saved['source_pause'] == 'quota'
         assert c.execute('SELECT state FROM jobs WHERE id=?', (first['job_id'],)).fetchone()[0] == 'queued'
         hold = login_holds.get(c, machine['runner_id'], '', 'codex')
-        assert hold['until'].startswith('2026-10-19T07:00:00')
+        assert hold['until'].startswith('2026-10-19T02:16:47')
         assert not login_holds.get(c, machine['runner_id'], '', 'fake')
     at(monkeypatch, '2026-10-19T07:01:00.000000Z', api)
     ready(api, machine, ['ops', 'finance'])
@@ -156,8 +156,8 @@ def test_an_absolute_reset_is_not_extended_by_a_later_status_refresh(api, monkey
     first = claim(api, machine)
     limit(api, machine, first, errors=('Usage limit; usage window resets at 2026-10-27T07:00:00Z',))
     with api.app.state.store.transaction() as c:
-        c.execute("UPDATE bot_status SET changed_at='2026-10-27T06:59:00.000000Z' WHERE bot='ops'")
-    at(monkeypatch, '2026-10-27T07:01:00.000000Z', api)
+        c.execute("UPDATE bot_status SET changed_at='2026-10-27T01:29:00.000000Z' WHERE bot='ops'")
+    at(monkeypatch, '2026-10-27T01:31:00.000000Z', api)
     with api.app.state.store.transaction() as c:
         assert not cooling_off(c, api.app.state.store.settings, 'ops')
         release_limits(c, api.app.state.store.settings)
@@ -323,7 +323,11 @@ def test_quota_after_a_named_external_action_stays_held(api, monkeypatch):
                 {
                     'seq': 2,
                     'kind': 'error',
-                    'payload': {'error': 'Usage limit; resets at 2026-10-27T07:00:00Z', 'limit': True},
+                    'payload': {
+                        'error': 'Usage limit; resets at 2026-10-27T07:00:00Z',
+                        'limit': True,
+                        'code': 'api_error_429',
+                    },
                 },
             ]
         },
@@ -497,7 +501,10 @@ def test_a_turn_that_only_reported_its_limit_runs_fresh_after_the_reset(api, mon
     post(api, f"attempts/{first['id']}/started", {'thread_id': 'limit-session'}, machine['token'])
     rows = [('status', {'state': 'active', 'tool_events': evidence != 'no promise'})]
     rows += [(kind, {'text': text}) for kind, text in (evidence if isinstance(evidence, list) else [])]
-    rows += [('message', {'text': notice, 'final': False}), ('error', {'error': notice, 'limit': True})]
+    rows += [
+        ('message', {'text': notice, 'final': False}),
+        ('error', {'error': notice, 'limit': True, 'code': 'api_error_429'}),
+    ]
     post(
         api,
         f"attempts/{first['id']}/events",
@@ -636,7 +643,7 @@ def test_a_continuation_saved_on_mercury_3_resumes_its_thread_on_minimax(api, mo
     assert again['source_continuation'] == {**saved, 'model': 'minimax-m3.1-flash'}
 
 
-def test_saved_fallback_capacity_uses_its_own_thread_after_the_short_hold(api, monkeypatch):
+def test_saved_fallback_capacity_resumes_its_own_thread_without_a_login_hold(api, monkeypatch):
     from backend.tests.helpers.login_holds import two_bots
 
     machine = two_bots(api, monkeypatch)
@@ -655,6 +662,7 @@ def test_saved_fallback_capacity_uses_its_own_thread_after_the_short_hold(api, m
         machine,
         first,
         [('tool', 'Read'), ('error', 'Selected model is at capacity. Please try a different model.')],
+        error_code='api_error_529',
     )
     saved = {
         'thread_id': 'capacity-fallback',
@@ -671,7 +679,8 @@ def test_saved_fallback_capacity_uses_its_own_thread_after_the_short_hold(api, m
         {'outcome': 'failed', 'continues': True, 'fallback': 'codex', 'source_continuation': saved, 'last_seq': seq},
         machine['token'],
     )
-    assert claim(api, machine) is None
+    with api.app.state.store.read() as c:
+        assert not login_holds.get(c, machine['runner_id'], '', 'codex')
     at(monkeypatch, '2026-10-19T01:50:00.000000Z', api)
     post(
         api,

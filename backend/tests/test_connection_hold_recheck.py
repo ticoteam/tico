@@ -52,7 +52,7 @@ def test_moving_a_limited_bot_to_a_computer_re_checks_the_hold_there(api, monkey
         )
     at(monkeypatch, "2026-10-19T17:05:00.000000Z", api)
     move(api, held, 1)
-    assert status(api)["state"] == "limited" and "19:30" in status(api)["focus"]
+    assert status(api)["state"] == "limited" and "17:30" in status(api)["focus"]
 
     # The computer with no hold frees the bot, and its queued work starts before the old hold would have ended.
     at(monkeypatch, "2026-10-19T17:10:00.000000Z", api)

@@ -1582,7 +1582,7 @@ impl CodexHost {
                             "turn_failed",
                             t,
                             finished.as_deref(),
-                            json!({"limit": is_limit(&msg), "error": msg}),
+                            terminal_failure(&done["error"], &msg),
                         ),
                     );
                 } else {
@@ -1632,12 +1632,7 @@ impl CodexHost {
                     self.end_turn(
                         t,
                         u,
-                        event(
-                            "turn_failed",
-                            t,
-                            u,
-                            json!({"error": msg, "limit": is_limit(&msg)}),
-                        ),
+                        event("turn_failed", t, u, terminal_failure(err, &msg)),
                     );
                 } else {
                     self.emit(event(
@@ -3099,6 +3094,35 @@ fn error_text(err: &Value) -> Option<String> {
         .map(String::from)
 }
 
+fn codex_http_status(err: &Value) -> Option<u64> {
+    let info = &err["codexErrorInfo"];
+    match info.as_str() {
+        Some("unauthorized") => return Some(401),
+        Some("usageLimitExceeded" | "rateLimitExceeded") => return Some(429),
+        _ => {}
+    }
+    info.as_object()
+        .and_then(|o| o.values().next())
+        .and_then(|v| v["httpStatusCode"].as_u64())
+}
+
+fn terminal_failure(err: &Value, message: &str) -> Value {
+    let mut fields = json!({"error": message, "limit": is_limit(message)});
+    match codex_http_status(err) {
+        Some(429) => {
+            fields["code"] = json!("api_error_429");
+            fields["class"] = json!(super::failure::USAGE_LIMIT);
+            fields["limit"] = json!(true);
+        }
+        Some(401) if !super::is_login_changed(message) => {
+            fields["code"] = json!("api_error_401");
+            fields["class"] = json!(super::failure::PERMISSION_ERROR);
+        }
+        _ => {}
+    }
+    fields
+}
+
 // Codex names an overload or quota refusal in the error's structure (`codexErrorInfo`, or the API's `type`), and its
 // message may say neither ("Server busy"). Name the kind in the text the limit rules read; a message that already
 // reads as a limit is kept as it is, so a genuine quota is never relabelled as capacity. A 401 that ends a turn is
@@ -3115,10 +3139,7 @@ fn with_kind(err: &Value, msg: String, ends: bool) -> String {
         .or_else(|| err["error"]["type"].as_str().map(String::from))
         .unwrap_or_default()
         .to_lowercase();
-    let status = info
-        .as_object()
-        .and_then(|o| o.values().next())
-        .and_then(|v| v["httpStatusCode"].as_u64());
+    let status = codex_http_status(err);
     let tag = if ends
         && (status == Some(401)
             || kind == "unauthorized"
@@ -3270,7 +3291,7 @@ pub(crate) mod tests {
     }
 
     /// A 401 that ends a turn on the computer's or a profile's own ChatGPT login (no plan exit) is that login refused:
-    /// Codex has already tried its own refresh, so the turn pauses for Reconnect instead of failing and retrying.
+    /// Codex has already tried its own refresh. Only the structured refusal becomes a shared cooldown.
     #[tokio::test]
     async fn a_401_on_a_codex_login_of_its_own_is_a_rejected_sign_in() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -3301,11 +3322,15 @@ pub(crate) mod tests {
                 assert_eq!(ev["error"], "Reconnecting... 2/5");
             }
             if ev["kind"] == "turn_failed" {
-                errors.push(text_of(&ev["error"]));
+                errors.push(ev);
             }
         }
         assert_eq!(errors.len(), 3);
-        for error in errors {
+        assert_eq!(errors[0]["code"], "api_error_401");
+        assert!(errors[1]["code"].is_null());
+        assert_eq!(errors[2]["code"], "api_error_401");
+        for event in errors {
+            let error = text_of(&event["error"]);
             assert!(
                 crate::hosts::is_auth_rejected_on("codex", &error),
                 "{error}"
@@ -4546,6 +4571,7 @@ for line in sys.stdin:
                    "error": {"message": text, "codexErrorInfo": "rateLimitExceeded"}}})).await;
             let failed = sent(&mut rx, "turn_failed");
             assert_eq!(failed.len(), 1, "{failed:?}");
+            assert_eq!(failed[0]["code"], "api_error_429");
             let error = failed[0]["error"].as_str().unwrap();
             assert!(
                 failed[0]["limit"] == true && !crate::hosts::is_capacity(error),

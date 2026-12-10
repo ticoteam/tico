@@ -121,8 +121,8 @@ def test_a_bots_at_mention_of_a_bot_wakes_it_and_its_plain_comment_reaches_nobod
 
 def test_the_loop_guard_caps_bots_at_mentioning_each_other(api, monkeypatch):
     monkeypatch.setattr(threads, "LOOP_GUARD_PER_HOUR", 2)
-    row = post(api, "tasks", {"owner": "ops", "title": "Close the month", "body": "Reconcile and close May."})
     with api.app.state.store.transaction() as c:
+        row = H.task_create(c, H.TICO_ACTOR, "Close the month", "Reconcile and close May.", "bot:ops", lint=False)
         c.execute("UPDATE jobs SET state='completed' WHERE state='queued'")
         for n in range(4):
             H.task_comment(c, "bot:ops", row["id"], f"@assistant round {n}, over to you.")

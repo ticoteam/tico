@@ -83,26 +83,31 @@ def writer_refusal(
         return "identity", f"{actor!r} is not an actor", None
     if not H._actor_exists(conn, actor):
         return "identity", f"{actor} is not on the roster", None
-    if is_bot(actor) and cast("dict[str, Any]", H.bot(conn, actor_id(actor)) or {}).get("state") == "quarantined":
-        timing = H.quarantine_resumes(conn, actor_id(actor))
+    if not is_bot(actor):
+        return None
+    from . import task_quarantine
+
+    Q: Any = task_quarantine
+    attempt_id = H.RUN.get() or attempt_id
+    slug = actor_id(actor)
+    if cast("dict[str, Any]", H.bot(conn, slug) or {}).get("state") == "quarantined" and not Q.human_turn(
+        conn, attempt_id, H.quarantine_hold(conn, slug)
+    ):
+        timing = H.quarantine_resumes(conn, slug)
         release = "a human clears it"
         if timing["auto"]:
             at = H.parse_ts(timing.get("resumes_at"))
             release = "it resumes " + (at.strftime("%Y-%m-%d %H:%M UTC") if at else "after its cooldown")
         return "quarantined", f"{H.actor_name(conn, actor)} is quarantined; {release}", None
-    if is_bot(actor):
-        from . import task_quarantine
-
-        attempt_id = H.RUN.get() or attempt_id
-        hold = cast(Any, task_quarantine).for_attempt(conn, {"id": attempt_id}) if attempt_id else None
-        hold = hold or cast(Any, task_quarantine).for_task(conn, actor_id(actor), task_id or H.REFUSAL_TASK.get())
-        if hold:
-            return (
-                "quarantined",
-                "This task or chat is held after repeated refusals; it resumes after "
-                "its cooldown or when a person clears quarantine. Other tasks can continue",
-                task_id,
-            )
+    hold = Q.for_attempt(conn, {"id": attempt_id}) if attempt_id else None
+    target_hold = None if hold else Q.for_task(conn, slug, task_id or H.REFUSAL_TASK.get())
+    if hold or (target_hold and not Q.human_turn(conn, attempt_id, target_hold)):
+        return (
+            "quarantined",
+            "This task or chat is held after repeated refusals; it resumes after "
+            "its cooldown or when a person clears quarantine. Other tasks can continue",
+            task_id,
+        )
     return None
 
 
@@ -203,7 +208,7 @@ def target_inactive(conn: Any, slug: Any, state: Any, sender: Any = None):
     )
 
 
-def held_note(conn: Any, target: Any):
+def held_note(conn: Any, target: Any, message: Any = None):
     """What the sender of a kept message reads when its bot is paused or quarantined; else None."""
     H = _H()
     if not is_bot(target):
@@ -212,6 +217,11 @@ def held_note(conn: Any, target: Any):
     state = cast("dict[str, Any]", H.bot(conn, slug) or {}).get("state")
     if state not in H.HELD_STATES:
         return None
+    if state == "quarantined" and H.typed_by_person(message):
+        from . import holds
+
+        if H.quarantine_hold(conn, slug) and not holds.get(conn, holds.PAUSED, "bot", slug):
+            return None
     return f"{H.actor_name(conn, target)} {H.back_when(conn, slug, state)}. Your message is kept for when it is back; no need to resend it."
 
 

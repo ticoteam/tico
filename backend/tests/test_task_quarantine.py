@@ -44,7 +44,7 @@ def test_a_builder_badge_shows_the_shared_timing_and_never_the_refused_private_w
             H.status_set(c, "human:ana", "ops", state="active", reason="Checked")
         assert "quarantine" not in bot_status(api)
         assert "quarantine" not in bot_status(api, "cara-test")
-    # An escape promises no lift and discloses none of its private context.
+    # An automatic escape hold has a deadline and keeps its private context out of the badge.
     with api.app.state.store.transaction() as c:
         H.quarantine(
             c,
@@ -54,8 +54,8 @@ def test_a_builder_badge_shows_the_shared_timing_and_never_the_refused_private_w
         )
     for token in ("ana-test", "cara-test"):
         q = bot_status(api, token)["quarantine"]
-        assert not q["auto"] and q["resumes_at"] is None
-        assert q["builder_notice"] == "Builder quarantined: until a person clears it"
+        assert q["auto"] and q["resumes_at"]
+        assert q["builder_notice"].startswith("Builder quarantined: resumes")
         assert "Private task words" not in q["builder_notice"]
     # An unreadable start with a known deadline still reads.
     with pytest.MonkeyPatch.context() as monkeypatch:
@@ -482,7 +482,6 @@ def test_one_tasks_refusals_stop_only_its_turn_and_other_work_claims_and_runs(ap
     stopped = post(api, f"attempts/{bad['id']}/renew", {}, machine["token"])
     assert stopped["stop"] and stopped["stop_reason"].startswith("Quarantined: 10 repeated refusals today")
     assert not post(api, f"attempts/{good['id']}/renew", {}, machine["token"]).get("stop")
-    post(api, f"tasks/{task['id']}/comments", {"text": "Please check it again.", "to": "bot:ops"})
     assert post(api, f"attempts/{bad['id']}/inputs", {}, machine["token"])["messages"] == []
     refused = post(api, "messages", {"to": "finance", "text": "Keep trying."}, bad["token"], expected=403)
     assert refused["error"]["code"] == "quarantined"
@@ -781,7 +780,7 @@ def test_the_running_task_is_held_instead_of_the_target_of_its_refused_write(api
     assert started(api, machine)["task"]["id"] == target["id"]
 
 
-def test_an_escape_over_a_task_hold_stays_bot_wide_and_needs_a_person(api, time_machine):
+def test_an_automatic_escape_hold_stays_bot_wide_and_expires(api, time_machine):
     time_machine.move_to("2026-11-04T12:00:00Z", tick=False)
     machine = task_bot(api, lanes=True)
     task = new_task(api, "Check the export")
@@ -798,13 +797,11 @@ def test_an_escape_over_a_task_hold_stays_bot_wide_and_needs_a_person(api, time_
         )
     for attempt in (one, two):
         stop = post(api, f"attempts/{attempt['id']}/renew", {}, machine["token"])
-        assert stop["stop"] and "until a person clears it" in stop["stop_reason"]
-    time_machine.shift(H.QUARANTINE_COOLDOWN_S + 1)
+        assert stop["stop"] and "resumes about 13:00 UTC" in stop["stop_reason"]
+        assert "secrets/mail.env" not in stop["stop_reason"]
+    time_machine.shift(H.QUARANTINE_COOLDOWN_S)
     with api.app.state.store.transaction() as c:
-        H.lift_cooled_quarantines(c)
-        assert H.bot(c, "ops")["state"] == "quarantined" and H.quarantine_is_escape(c, "ops")
-    post(api, "bots/ops/quarantine/clear", {})
-    with api.app.state.store.read() as c:
+        assert H.lift_cooled_quarantines(c) == ["ops"]
         assert H.bot(c, "ops")["state"] == "active"
 
 
@@ -830,8 +827,16 @@ def test_a_chat_loop_holds_its_chat_while_tasks_still_run(api, task_ref):
     assert refused["error"]["code"] == "quarantined"
     post(api, f"attempts/{chat['id']}/complete", {"outcome": "interrupted", "last_seq": 0}, machine["token"])
     assert job_state(api, chat["job_id"]) == "queued"
-    post(api, "chat/ops", {"text": "Try again."})
+    reply = post(api, "chat/ops", {"text": "Try again."})
+    direct = started(api, machine)
+    assert direct["job_id"] == reply["id"]
     assert started(api, machine)["task"]["id"] == target["id"]
+    post(
+        api,
+        f"attempts/{direct['id']}/complete",
+        {"outcome": "completed", "last_seq": 0, "text": "Checked."},
+        machine["token"],
+    )
     assert claim(api, machine) is None
     post(api, "bots/ops/quarantine/clear", {})
     assert claim(api, machine)["job_id"] == chat["job_id"]
@@ -1127,3 +1132,34 @@ def test_notes_from_held_sources_stay_pending_and_unread_until_release(api, monk
     machine = task_bot(api, lanes=True)
     for n, source in enumerate(["task", "task_padded", "task_id", "task_room", "chat", "chat_blank_task"]):
         _named(source, _held_notes, api, machine, source, n)
+
+
+@pytest.mark.parametrize("scope", ["task", "bot", "manual"])
+def test_human_task_reply_runs_during_a_quarantine_and_auto_work_waits(api, time_machine, scope):
+    from backend import task_quarantine
+
+    time_machine.move_to("2026-11-04T12:00:00Z", tick=False)
+    machine = task_bot(api, lanes=True)
+    task = new_task(api, "Check the export")
+    with api.app.state.store.transaction() as c:
+        if scope == "task":
+            task_quarantine.hold(c, "ops", "task:" + task["id"], "10 repeated refusals today", {"rule": "test"})
+        elif scope == "bot":
+            H.quarantine(c, "ops", "10 repeated refusals today")
+        else:
+            H.status_set(c, "human:ana", "ops", "quarantined")
+    assert claim(api, machine) is None
+    time_machine.shift(1)
+    post(api, f"tasks/{task['id']}/comments", {"text": "Please check it again.", "to": "bot:ops"})
+    attempt = started(api, machine)
+    assert attempt["task"]["id"] == task["id"]
+    renewed = post(api, f"attempts/{attempt['id']}/renew", {}, machine["token"])
+    assert not renewed.get("stop")
+    post(
+        api,
+        f"attempts/{attempt['id']}/complete",
+        {"outcome": "completed", "last_seq": 0, "text": "Checked again."},
+        machine["token"],
+    )
+    assert any(m["body"] == "Checked again." for m in get(api, f"conversations/{task['conversation_id']}/messages"))
+    assert claim(api, machine) is None

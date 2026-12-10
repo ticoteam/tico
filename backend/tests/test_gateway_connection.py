@@ -738,11 +738,25 @@ def test_a_tico_bot_is_ready_with_the_connection_not_an_openrouter_grant(api, mo
 
 
 def finish(api, machine, attempt, error, **result):
+    if result.get("limited") and login_holds.gateway_notice(error) and G.run_code(error) != G.UNAVAILABLE:
+        result.setdefault("failure", {"kind": "usage_limit", "code": "api_error_429"})
     post(api, f"attempts/{attempt['id']}/started", {"thread_id": "gateway"}, machine["token"])
     post(
         api,
         f"attempts/{attempt['id']}/events",
-        {"events": [{"seq": 1, "kind": "error", "payload": {"error": error, "limit": bool(result.get("limited"))}}]},
+        {
+            "events": [
+                {
+                    "seq": 1,
+                    "kind": "error",
+                    "payload": {
+                        "error": error,
+                        "limit": bool(result.get("limited")),
+                        "code": (result.get("failure") or {}).get("code"),
+                    },
+                }
+            ],
+        },
         machine["token"],
     )
     post(
@@ -756,8 +770,8 @@ def finish(api, machine, attempt, error, **result):
 @pytest.mark.parametrize(
     "at, retry_after",
     [
-        # Mid-month: the cap lifts at the next month's start, far beyond the 30-minute minimum wait.
-        ("2026-10-15T12:00:00.000000Z", "2026-11-01 00:00 UTC"),
+        # A monthly cap can report a far-away reset. The shared hold still ends after 30 minutes.
+        ("2026-10-15T12:00:00.000000Z", "2026-10-15 12:30 UTC"),
         # Last minutes of the month: the next month's start is 10 minutes off, so the minimum wait (LIMIT_COOLDOWN,
         # 30 minutes, execution.reset_cooldown) is what holds the bot, and the retry lands at 00:20.
         ("2026-10-31T23:50:00.000000Z", "2026-11-01 00:20 UTC"),
@@ -787,7 +801,7 @@ def test_at_the_cap_the_bot_says_gateway_cap_reached(api, monkeypatch, at, retry
         status = H.status(c, "ops")
     assert status["state"] == "limited" and status["focus"].startswith("Gateway cap reached at ")
     assert "usage limit" not in status["focus"]
-    # No retry this UTC month: the bot waits for the next one, or the minimum wait if that is sooner.
+    # The next attempt waits no more than 30 minutes.
     assert status["focus"].endswith(f"retrying after {retry_after}"), status["focus"]
     assert claim(api, machine, "ops") is None
 
@@ -832,7 +846,11 @@ def test_gateway_credit_refusal_after_an_outside_action_waits_for_review(api, mo
         {
             "events": [
                 {"seq": 1, "kind": "tool", "payload": {"tool": "send_email", "status": "completed"}},
-                {"seq": 2, "kind": "error", "payload": {"error": OUT_OF_CREDIT[0], "limit": True}},
+                {
+                    "seq": 2,
+                    "kind": "error",
+                    "payload": {"error": OUT_OF_CREDIT[0], "limit": True, "code": "api_error_429"},
+                },
             ]
         },
         machine["token"],
@@ -956,7 +974,7 @@ def test_a_rate_limited_gateway_waits_its_retry_after_and_is_not_called_a_cap(ap
     with api.app.state.store.read() as c:
         from backend.execution import limit_cooldown
 
-        assert limit_cooldown(c, "ops") >= G.RETRY_AFTER
+        assert limit_cooldown(c, "ops") == login_holds.MAX_HOLD_SECONDS
     assert claim(api, machine, "ops") is None
 
 
@@ -1058,6 +1076,7 @@ def test_a_rate_limited_bot_its_fallback_finished_for_is_back_on_tico_models_aft
                         "error": "Tico AI Gateway: rate limited; retrying after the Gateway's "
                         "requested wait (rate_limited)",
                         "limit": True,
+                        "code": "api_error_429",
                     },
                 },
                 {
@@ -1324,7 +1343,7 @@ def test_a_cloudflare_502_is_the_gateway_unavailable_not_a_usage_limit(api, monk
     finish(api, machine, attempt, CLOUDFLARE_502, limited=True)
     status, job = ended(api, attempt)
     assert job == "queued" and status["focus"].startswith("Tico AI Gateway is unavailable, try again"), status
-    assert "retries after" in status["focus"] and "try 1 of 3" in status["focus"]
+    assert "try 1 of 3" in status["focus"]
     with api.app.state.store.read() as c:
         row = c.execute("SELECT usage_reason FROM attempts WHERE id=?", (attempt["id"],)).fetchone()
         assert row["usage_reason"] != "usage_limited"
@@ -1334,9 +1353,8 @@ def test_a_cloudflare_502_is_the_gateway_unavailable_not_a_usage_limit(api, monk
     assert reason == "Model error: 502 Bad gateway from updates.tico.team (Cloudflare ray a5c90c403eed9ea1)"
 
 
-def test_a_gateway_outage_retries_a_run_a_few_times_each_later_then_ends_it(api, monkeypatch):
-    """An outage can't loop a run forever: each retry waits longer (and the bot's other work waits with it), and the
-    last try ends the run with the Gateway's plain words."""
+def test_a_gateway_outage_retries_a_run_a_few_times_without_holding_the_login(api, monkeypatch):
+    """An outage leaves the shared login free and bounds retries of the failed run."""
     from backend import execution, login_holds
 
     machine, attempt = tico_run(api, monkeypatch)
@@ -1357,23 +1375,16 @@ def test_a_gateway_outage_retries_a_run_a_few_times_each_later_then_ends_it(api,
         )
         attempt = claim(api, machine, "ops")
         assert attempt["job_id"] == job_id and attempt["id"] != aid
-    waits = []
     for n in range(1, execution.NO_EFFECT_TRIES + 1):
         finish(api, machine, attempt, "Tico AI Gateway is unavailable, try again (upstream_unavailable)")
         status, job = ended(api, attempt)
         if n == execution.NO_EFFECT_TRIES:
             break
-        assert job == "queued" and "retries after" in status["focus"] and f"try {n} of 3" in status["focus"]
-        assert claim(api, machine, "ops") is None, "the bot waits before it asks the Gateway again"
-        with api.app.state.store.transaction() as c:
-            # The Gateway's one login waits (login_holds.GATEWAY), not the bot alone.
-            wait = login_holds.get(c, "", login_holds.GATEWAY, login_holds.GATEWAY_RUNTIME)
-            waits.append((H.parse_ts(wait["until"]) - H.parse_ts(wait["since"])).total_seconds())
-            # The wait has passed.
-            login_holds._save(c, {**wait, "until": H.shift(H.now(), seconds=-1)})
+        assert job == "queued" and f"try {n} of 3" in status["focus"]
+        with api.app.state.store.read() as c:
+            assert not login_holds.get(c, "", login_holds.GATEWAY, login_holds.GATEWAY_RUNTIME)
         attempt = claim(api, machine, "ops")
-        assert attempt, "after the wait the run is tried again"
-    assert waits == [execution.GATEWAY_BACKOFF, 2 * execution.GATEWAY_BACKOFF]
+        assert attempt and attempt["job_id"] == job_id
     assert job == "uncertain" and status["state"] == "crashed"
     assert status["focus"] == "Tico AI Gateway is unavailable, try again. This run is saved for later"
 
@@ -1395,7 +1406,13 @@ def test_a_gateway_outage_retries_a_run_a_few_times_each_later_then_ends_it(api,
             "uncertain",
             "The Tico AI Gateway doesn't serve Tico models at its URL",
         ),
-        ("Tico AI Gateway is unavailable, try again (upstream_unavailable)", False, True, "queued", "retries after"),
+        (
+            "Tico AI Gateway is unavailable, try again (upstream_unavailable)",
+            False,
+            True,
+            "queued",
+            "back in the queue",
+        ),
         (
             "Tico AI Gateway is unavailable, try again (upstream_unavailable)",
             True,

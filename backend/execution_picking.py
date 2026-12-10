@@ -124,7 +124,7 @@ def _candidate(
     assigned = c.execute(
         f"SELECT a.bot,{E.BS.CONFIG} AS config,{E.DRAINING_SQL} draining FROM assignments a "
         f"JOIN bots b ON b.id=a.bot JOIN bot_config bc ON bc.bot=a.bot {E.BS.JOIN} "
-        "WHERE a.runner_id=? AND b.state='active' AND (? IS NULL OR a.bot=?) "
+        "WHERE a.runner_id=? AND b.state IN ('active','quarantined') AND (? IS NULL OR a.bot=?) "
         # A guest on a pool computer takes turns there only once it lives there (sticky): not while its borrowed turn
         # is out, nor once it is going home. Every picker reads this, the company's oldest waiter too.
         "AND NOT EXISTS (SELECT 1 FROM burst_guests g WHERE g.bot=a.bot AND g.runner_id=a.runner_id "
@@ -205,7 +205,8 @@ def _candidate(
         f"LEFT JOIN tasks qt ON qt.id={E.H.MESSAGE_TASK_SQL} "
         # A job its wake preset holds waits for its release (backend/wake_presets.py tick).
         f"WHERE j.state='queued' AND j.held=0 AND j.bot_id IN ({marks}) AND a.runner_id=? "
-        f"AND {E.lifecycle.claim_message_sql()} "
+        # Replaying a stopped turn is an automatic wake, even if a person wrote its original message.
+        f"AND {E.lifecycle.claim_message_sql(retry='j.attempt_id')} "
         f"AND {E.unfenced_sql()} AND {E.scoped_sql()} AND {E.relationship_queue_head_sql()} "
         # A turn refused while its full Claude login was being refreshed waits for the new token (claude_login.gap).
         f"AND NOT {E.claude_login.PARKED_SQL} "

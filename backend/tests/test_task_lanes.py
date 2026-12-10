@@ -94,7 +94,7 @@ def test_a_quota_reset_in_one_lane_holds_when_a_pre_limit_lane_finishes(api, mon
     for attempt in (one, two):
         post(api, f"attempts/{attempt['id']}/started", {"thread_id": attempt["lane"]}, machine["token"])
     now = H.now()
-    reset = H.shift(now, days=4)[:19] + "Z"
+    reset = H.shift(now, seconds=1200)[:19] + "Z"
 
     def finish_other():
         post(
@@ -117,6 +117,7 @@ def test_a_quota_reset_in_one_lane_holds_when_a_pre_limit_lane_finishes(api, mon
                     "payload": {
                         "error": f"Subscription quota exhausted. Your usage window resets at {reset}.",
                         "limit": True,
+                        "code": "api_error_429",
                     },
                 }
             ]
@@ -126,7 +127,7 @@ def test_a_quota_reset_in_one_lane_holds_when_a_pre_limit_lane_finishes(api, mon
     post(api, f"attempts/{one['id']}/complete", {"outcome": "failed", "last_seq": 1, "limited": True}, machine["token"])
     if not success_first:
         finish_other()
-    monkeypatch.setattr(H, "now", lambda: H.shift(now, hours=3))
+    monkeypatch.setattr(H, "now", lambda: H.shift(now, seconds=600))
     with api.app.state.store.read() as c:
         assert H.status(c, "ops")["state"] == "limited"
         assert cooling_off(c, api.app.state.store.settings, "ops"), (
@@ -155,7 +156,7 @@ def test_a_pre_limit_lane_start_or_restore_cannot_release_the_cooldown(api, monk
     post(
         api,
         f"attempts/{one['id']}/complete",
-        {"outcome": "failed", "last_seq": 0, "limited": True},
+        {"outcome": "failed", "last_seq": 0, "failure": {"kind": "usage_limit", "code": "api_error_429"}},
         machine["token"],
     )
     monkeypatch.setattr(H, "now", lambda: H.shift(before, seconds=2))

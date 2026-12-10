@@ -113,7 +113,7 @@ def test_subscription_quota_holds_until_the_provider_reset_and_try_now_can_lift_
 
     machine, message, attempt = setup_attempt(api)
     now = H.now()
-    reset = H.shift(now, days=4)[:19] + "Z"
+    reset = H.shift(now, seconds=1200)[:19] + "Z"
     post(api, f"attempts/{attempt['id']}/started", {"thread_id": "quota"}, machine["token"])
     post(
         api,
@@ -126,6 +126,7 @@ def test_subscription_quota_holds_until_the_provider_reset_and_try_now_can_lift_
                     "payload": {
                         "error": f"Subscription quota exhausted. Your usage window resets at {reset}. (rate_limit_error)",
                         "limit": True,
+                        "code": "api_error_429",
                     },
                 }
             ]
@@ -138,16 +139,16 @@ def test_subscription_quota_holds_until_the_provider_reset_and_try_now_can_lift_
         {"outcome": "failed", "last_seq": 1, "limited": True, "text": ""},
         machine["token"],
     )
-    monkeypatch.setattr(H, "now", lambda: H.shift(now, hours=3))
+    monkeypatch.setattr(H, "now", lambda: H.shift(now, seconds=600))
     ready(api, machine, ["ops"])
     assert claim(api, machine) is None
     with api.app.state.store.read() as c:
         assert cooling_off(c, api.app.state.store.settings, "ops")
-        assert reset[:10] in H.status(c, "ops")["focus"]
+        assert reset[11:16] in H.status(c, "ops")["focus"]
     monkeypatch.setattr(H, "now", lambda: H.shift(reset, seconds=2))
     with api.app.state.store.read() as c:
         assert not cooling_off(c, api.app.state.store.settings, "ops")
-    monkeypatch.setattr(H, "now", lambda: H.shift(now, hours=3))
+    monkeypatch.setattr(H, "now", lambda: H.shift(now, seconds=600))
     ready(api, machine, ["ops"])
     post(api, "bots/ops/limit/retry", {})
     with api.app.state.store.read() as c:
@@ -866,7 +867,7 @@ def claim_at(api, monkeypatch, machine, at, continues=True, release=None):
 
 @pytest.mark.parametrize('continuation_acted', [False, True])
 def test_a_model_at_capacity_after_the_bot_acted_continues_its_thread_once(api, monkeypatch, continuation_acted):
-    from backend import execution
+    from backend import execution, login_holds
 
     machine, message, attempt = setup_attempt(api)
     at = later()
@@ -874,12 +875,13 @@ def test_a_model_at_capacity_after_the_bot_acted_continues_its_thread_once(api, 
     with api.app.state.store.read() as c:
         assert c.execute('SELECT state FROM jobs WHERE id=?', (attempt['job_id'],)).fetchone()[0] == 'queued'
     assert get(api, 'bots/ops/execution-review')['jobs'] == []  # not held for a person
-    assert claim_at(api, monkeypatch, machine, at(60)) is None  # the capacity hold
-    following = claim_at(api, monkeypatch, machine, at(121))
+    with api.app.state.store.read() as c:
+        assert not login_holds.every(c)
+    following = claim_at(api, monkeypatch, machine, at(60))
     assert following['job_id'] == attempt['job_id'] and following['continue_thread'] == 'capacity-thread'
     assert following['message']['body'].endswith(execution.CONTINUE_NOTE)
     # A second capacity refusal exhausts the one continuation, whether or not it ran another tool.
-    capacity_turn(api, monkeypatch, machine, following, at(180), acted=continuation_acted, continues=continuation_acted)
+    capacity_turn(api, monkeypatch, machine, following, at(90), acted=continuation_acted, continues=continuation_acted)
     with api.app.state.store.read() as c:
         assert c.execute('SELECT state FROM jobs WHERE id=?', (attempt['job_id'],)).fetchone()[0] == 'uncertain'
         assert execution.H.status(c, 'ops')['state'] == 'crashed'

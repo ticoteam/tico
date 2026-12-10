@@ -861,12 +861,12 @@ def status_line(c, who, slug, default=None, inputs=None, auth=None):
 
     row["last_stop"] = last_stop(c, row["bot"], row)
     if row["bot_state"] == "quarantined":
-        # A refusal-count quarantine lifts itself after the cooldown; any other needs a person.
+        # Report cooldown timing and limit access to the underlying safety review.
         row["quarantine"] = H.quarantine_resumes(c, row["bot"])
         manages = auth is not None and (auth.operator(c, who, row["bot"]) or auth.bot_manager(c, who, row["bot"]))
         row["quarantine"]["why"] = H.quarantine_words(c, row["bot"], manages)
         row["quarantine"]["builder_notice"] = H.builder_notice(row["quarantine"])
-        if not row["quarantine"]["auto"] and manages:
+        if manages and H.quarantine_is_escape(c, row["bot"]):
             review = dict(H.quarantine_review(c, row["bot"]) or {})
             task = H.task(c, review["task"]) if review.get("task") else None
             # The task is named only to someone who may read it; the refused words are theirs to review.

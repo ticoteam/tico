@@ -63,7 +63,7 @@ def told(api, conversation_id):
 
 def lift(api):
     with api.app.state.store.transaction() as c:
-        H.status_set(c, H.TICO_ACTOR, 'ops', state='active', reason='Cooldown over: the refusal count starts again.')
+        H.status_set(c, 'human:ana', 'ops', state='active', reason='Resume after reviewing the stop.')
 
 
 def quarantine(api, reason="10 refusals today", context=None):
@@ -237,7 +237,8 @@ def test_a_quarantine_stopped_turn_that_used_up_an_approval_is_held(api):
     assert job_state(api, attempt['job_id']) == 'uncertain'
 
 
-def test_a_quarantine_only_a_person_lifts_says_so_and_names_no_refused_words(api):
+def test_an_automatic_safety_quarantine_names_its_expiry_without_refused_words(api, time_machine):
+    time_machine.move_to("2026-10-26T12:00:00Z", tick=False)
     machine, message, attempt = working(api, safe=True)
     quarantine(
         api,
@@ -245,7 +246,7 @@ def test_a_quarantine_only_a_person_lifts_says_so_and_names_no_refused_words(api
         context={"what": "task note", "found": "a GitHub token", "preview": "ghp_[masked]", "task": None},
     )
     renewed = post(api, f"attempts/{attempt['id']}/renew", {}, machine['token'])
-    assert renewed['stop_reason'] == "Quarantined: the safety check stopped a task note, until a person clears it"
+    assert renewed['stop_reason'] == "Quarantined: the safety check stopped a task note, resumes about 13:00 UTC"
     post(api, f"attempts/{attempt['id']}/complete", {'outcome': 'interrupted', 'last_seq': 3}, machine['token'])
     assert end_reason(api, attempt) == renewed['stop_reason'] and 'ghp_' not in end_reason(api, attempt)
     assert job_state(api, attempt['job_id']) == 'queued'

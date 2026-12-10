@@ -11,9 +11,9 @@ kind at a time, written by `put` and ended by `release`:
 | `company_paused`  | company | `holds`, kind `paused` on the company (company_pause)  | the owner or an admin resumes      |
 | `cloud_locked`    | company | Tico Cloud access (cloud_access)                       | Tico HQ unlocks the company        |
 | `run_hold`        | bot     | `holds`, kind `failing`, held: no until_at             | a try completes, or a release      |
-| `budget`          | bot     | `holds`, kind `runaway` (runaway runs)                 | a release, or a raised budget      |
+| `budget`          | bot     | `holds`, kind `runaway` (runaway runs)                 | the rolling windows have room     |
 | `cooling_off`     | login   | `holds`, kind `usage_limit` (login_holds)              | the reset, then one probe; Try now |
-| `cant_start`      | task    | `holds`, kind `cant_start` on the task, Agent Ops's task  | Agent Ops closes its task             |
+| `cant_start`      | task    | `holds`, kind `cant_start` on the task, Agent Ops's task  | 24 hours, or Agent Ops closes it  |
 | `task_quarantine` | task    | `holds`, kind `quarantine`, on the task                | the cooldown, or a person          |
 | `claim_held`      | job     | `holds`, kind `claim_error` on the job, while it waits | its wait, a start, or a release    |
 | `handed_back`     | job     | `holds`, kind `cant_start` on the job, while it waits  | its wait                           |
@@ -26,10 +26,9 @@ it shows (`kinds`): the claim reads the company and the bot's failed runs before
 back-off for each job (CLAIM_JOB); a status row, a task card and a sender's warning show what stops the bot (STOPS); a
 task card adds what holds the bot on that task (ON_TASK); a run's "Saved - waiting" label adds what holds that run.
 
-A person's message passes a budget hold (it only stops work nobody asked for), and one a person typed since the last
-failure passes a back-off wait (it goes with the next try), as before: a queued run's own message is judged by the
-claim's rules (turn_budgets.refusal, run_failures.typed_since); `human` speaks only for new work, sent now. No other hold
-lets it through. `words` is the sentence the pages show for a kind.
+A person's own message passes automatic budget and failed-run holds. It also passes a scoped or bot-wide
+quarantine. A queue-wide failed-run check lets the picker look for those messages; the per-job
+check still holds automatic work. `human` speaks for new work sent now. `words` is the sentence for a kind.
 """
 
 import json
@@ -76,11 +75,10 @@ ORDER = (
 STOPS = (PAUSED, QUARANTINED, COMPANY_PAUSED, CLOUD_LOCKED, RUN_HOLD, BUDGET, USAGE_LIMIT)
 # What holds the bot on one task while it can run elsewhere: that task's card.
 ON_TASK = (CANT_START, TASK_QUARANTINE, CLAIM_HELD, RATE_LIMITED)
-# The claim, before it looks at a bot's jobs. Its query takes only active bots, and the login hold is judged with the
-# computer it would run on (execution.login_refusal), so neither is read here.
+# The claim checks these before it looks at a bot's jobs. The picker judges quarantine and login holds separately.
 CLAIM_BOT = (COMPANY_PAUSED, CLOUD_LOCKED, RUN_HOLD, BACKOFF)
 # The claim, for each job of a bot it looks at.
-CLAIM_JOB = (BUDGET, BACKOFF)
+CLAIM_JOB = (RUN_HOLD, BUDGET, BACKOFF)
 # What Tico stopped the bot for, as its status row shows it in place of its state, and the sender's warning names.
 STOPPED = (RUN_HOLD, BUDGET)
 # A run's "Saved - waiting" label: what Tico stopped the bot for, what holds this run, and a back-off wait.
@@ -517,6 +515,13 @@ class _Ask:
             self.message = H.message(self.c, mid) if mid else None
         return self.message
 
+    def direct(self) -> bool:
+        """A person's own message or fresh job, before any automatic replay."""
+        if self.job is not None and _col(self.job, "attempt_id"):
+            return False
+        message = self.work()
+        return bool(H.typed_by_person(message)) if message is not None else self.human
+
     def on_task(self, kind: str) -> bool:
         if not self.task_id:
             return False
@@ -660,36 +665,31 @@ def _rate_limited(a: _Ask) -> bool:
     return a.on_task(RATE_LIMITED)
 
 
-def _backoff(a: _Ask) -> bool:
-    if a.backoff() != BACKOFF:
+def _failed_run_hold(a: _Ask, kind: str) -> bool:
+    if a.backoff() != kind:
         return False
     from . import run_failures
 
     RF: Any = run_failures
     if a.claim and a.message is None and a.job is None:
         return not RF.person_waiting(a.c, a.bot)  # the whole queue: a person's message waiting goes with the next try
-    message = a.work()
-    if message is not None:
-        # The claim's own rule for one job: only a message a person typed since the failure goes with the next try.
-        return not RF.typed_since(a.c, a.bot, message)
-    # New work, sent now: after any failure, so a person's own message goes with the next try.
-    return not a.human
+    return not a.direct()
 
 
 CHECKS: dict[str, Callable[[_Ask], bool]] = {
     PAUSED: lambda a: a.state() == "paused",
-    QUARANTINED: lambda a: a.state() == "quarantined",
+    QUARANTINED: lambda a: a.state() == "quarantined" and not (a.direct() and not get(a.c, PAUSED, "bot", a.bot)),
     COMPANY_PAUSED: _company_paused,
     CLOUD_LOCKED: _cloud_locked,
-    RUN_HOLD: lambda a: a.backoff() == RUN_HOLD,
+    RUN_HOLD: lambda a: _failed_run_hold(a, RUN_HOLD),
     BUDGET: _budget,
     USAGE_LIMIT: _usage_limit,
-    CANT_START: lambda a: a.on_task(CANT_START),
-    TASK_QUARANTINE: lambda a: a.on_task(TASK_QUARANTINE),
+    CANT_START: lambda a: a.on_task(CANT_START) and not a.direct(),
+    TASK_QUARANTINE: lambda a: a.on_task(TASK_QUARANTINE) and not a.direct(),
     CLAIM_HELD: _claim_held,
     HANDED_BACK: _handed_back,
     RATE_LIMITED: _rate_limited,
-    BACKOFF: _backoff,
+    BACKOFF: lambda a: _failed_run_hold(a, BACKOFF),
 }
 
 

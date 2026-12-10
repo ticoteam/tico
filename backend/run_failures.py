@@ -111,55 +111,18 @@ def texts(c, aid, body):
     return [t for t in (*limit_errors(c, aid), summary) if t]
 
 
-def classify(c, aid, body, now=None):
-    """Read a failed or interrupted run's text and fix what an older runner did not say. A provider limit anywhere in
-    it sets `body.limited` and, when the text names one, `limit_resets_at`, so the run takes the usage-limit hold
-    (login_holds.after_turn) until that reset; the error events that show it are marked as limit notices, as a
-    current runner marks them. Answers the kind of failure: USAGE_LIMIT, PROMPT_TOO_LONG or None."""
+def classify(c, aid, body):
+    """Classify a stopped turn from the runner's failure fields, or detect a too-large session."""
     if memory_limit(c, aid, body):
         body.limited = False
         return TURN_MEMORY_LIMIT
-    now = now or H.now()
-    if body.limited:
-        return USAGE_LIMIT if body.limited else None  # the runner already read its limits (and any fallback's) itself
-    if terminal(body):
-        return None  # the harness's own fields said this request fails the same way again: no words make it a limit
-    candidates = texts(c, aid, body)
-    if body.fallback:
-        rows = []
-        for event in c.execute("SELECT kind,payload FROM attempt_events WHERE attempt_id=? ORDER BY seq", (aid,)):
-            payload = json.loads(event['payload'])
-            text = payload.get('error') or payload.get('text') or ''
-            if event['kind'] == 'diagnostic' and login_holds.HOP_RE.search(text):
-                rows = []
-            elif event['kind'] == 'error':
-                rows.append(text)
-        candidates = [*rows, body.text if len(body.text or '') <= SUMMARY_CHARS else '']
-    elif body.primary_limited:
-        return None
-    found = [t for t in candidates if is_limit(t, now)]
-    typed = getattr(body, 'failure', None)
-    if found or (typed and typed.code == 'api_error_402'):
+    failure = getattr(body, "failure", None)
+    if login_holds.shared_failure(failure) or (failure and failure.code == "api_error_402"):
         body.limited = True
-        if not body.limit_resets_at:
-            for text in found:
-                reset = login_holds.believable(login_holds.reset_from_text(text, now), now)
-                if reset:
-                    body.limit_resets_at = login_holds._iso(reset)
-                    break
-        for event in c.execute(
-            "SELECT id,payload FROM attempt_events WHERE attempt_id=? AND kind='error'", (aid,)
-        ).fetchall():
-            try:
-                payload = json.loads(event["payload"])
-            except ValueError:
-                continue
-            if isinstance(payload, dict) and not payload.get("limit") and is_limit(payload.get("error"), now):
-                c.execute(
-                    "UPDATE attempt_events SET payload=? WHERE id=?",
-                    (json.dumps({**payload, "limit": True}), event["id"]),
-                )
+    if body.limited:
         return USAGE_LIMIT
+    if terminal(body):
+        return None
     if any(TOO_LONG_RE.search(t) for t in texts(c, aid, body)):
         return PROMPT_TOO_LONG
     return None
@@ -295,24 +258,29 @@ def take_probe(c, bot, job_id):
         holds.mark_probe(c, hold, job_id)
 
 
-def _since_failure(c, bot):
-    return get(c, bot).get("details", {}).get("last_failed_at") or ""
+_PERSON_WAITING_FROM = (
+    "FROM jobs j JOIN messages m ON m.id=j.message_id WHERE j.state='queued' "
+    f"AND j.held=0 AND j.attempt_id IS NULL AND {H.typed_by_person_sql()}"
+)
+_PERSON_WAITING_SQL = f"SELECT 1 {_PERSON_WAITING_FROM} AND j.bot_id=? LIMIT 1"
 
 
 def person_waiting(c, bot):
-    """Whether a person wrote to the bot since its last failed run: the job a back-off wait lets through."""
-    return bool(
-        c.execute(
-            "SELECT 1 FROM jobs j JOIN messages m ON m.id=j.message_id WHERE j.bot_id=? AND j.state='queued' "
-            f"AND {H.typed_by_person_sql()} AND m.created_at>? LIMIT 1",
-            (bot, _since_failure(c, bot)),
-        ).fetchone()
-    )
+    """Whether a person's own queued message can go past the bot's failed-run hold."""
+    from .read_cache import one
+
+    return one(c, _PERSON_WAITING_SQL, (bot,)) is not None
 
 
-def typed_since(c, bot, message):
-    """Whether a person typed this message after the bot's last failed run: the one job a back-off wait lets through."""
-    return H.typed_by_person(message) and str(message.get("created_at") or "") > _since_failure(c, bot)
+def prime_person_waiting(c, bots):
+    """Read the claim's human-message bypass for a batch of bots in the current snapshot."""
+    from .read_cache import prime
+
+    marks = ",".join("?" * len(bots))
+    waiting = {
+        row[0] for row in c.execute(f"SELECT DISTINCT j.bot_id {_PERSON_WAITING_FROM} AND j.bot_id IN ({marks})", bots)
+    }
+    prime(c, _PERSON_WAITING_SQL, {(bot,): (1,) if bot in waiting else None for bot in bots})
 
 
 def _put(c, bot, hold, **change):

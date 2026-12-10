@@ -338,7 +338,7 @@ def _comment_write(app, auth, s, c, who, tid, body, rc=None, reader=None, prepar
     comments = s.visual_view(c, who, H.task_comments(c, task_id, actor=privacy.actor(reader)))
     # A comment that names an unreadable page may be replaced by a placeholder with no id.
     msg = next(m for m in comments if m.get("id") == msg["id"])
-    held = H.held_note(c, msg.get("recipient_id"))
+    held = H.held_note(c, msg.get("recipient_id"), msg)
     waits = bot_to_bot.held_reason(msg)
     if bot_to_bot.held_reason(msg):
         way, due = "defer", None  # a bot's plain comment to a bot waits for its next run

@@ -475,8 +475,9 @@ routes, `hubdb.task_comment`): §4.1's addressed and followers and outside desti
 notice or Tico's own write wakes no further bot.
 
 ### 4.5 Loop guard
-`threads.LOOP_GUARD_PER_HOUR` (default 6, `TICO_THREAD_LOOP_GUARD`): bot-caused wakes (`cause='bot'`, bot
-recipient, `steer|queue`) per `root_id` per rolling hour. Past it a wake is written `state='capped'` (never
+`threads.LOOP_GUARD_PER_HOUR` (default 20, `TICO_THREAD_LOOP_GUARD`) limits bot-caused wakes (`cause='bot'`, bot
+recipient, `steer|queue`) per `root_id` per rolling hour. A person's own post exempts its root for one hour.
+Past the cap a wake is written `state='capped'` (never
 dropped) and the root gets one Needs-you item (`threads.capped(c, viewer)`, deduplicated per root). Capped
 deliveries resume in order (`threads.resume_capped(c, root_id)`) when a human posts in the root or the window
 reopens (the scheduler's tick calls `threads.reopen_due(store)`, plain SQL with no model). Each wake the window lets go

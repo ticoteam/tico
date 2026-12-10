@@ -27,7 +27,7 @@ def line(c, bot, at=None, hold=None):
         resumes = {"auto": True, "resumes_at": hold["until_at"]}
     else:
         resumes = H.quarantine_resumes(c, bot)
-    if resumes["auto"]:
+    if hold is not None or not H.quarantine_is_escape(c, bot):
         why = hold["reason"] if hold is not None else H.quarantine_reason(c, bot)
     else:
         review = H.quarantine_review(c, bot) or {}

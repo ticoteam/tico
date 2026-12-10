@@ -825,7 +825,7 @@ def job_refusal(
     # The bot's budget and back-off are the bot's own state: an error reading them is shared_check's, and the whole
     # bot is passed over. The checks below depend on this job, so an error in them holds this job alone.
     with E.shared_check():
-        if why := E.holds.why(c, job["bot_id"], kinds=E.holds.CLAIM_JOB, message=message, claim=True):
+        if why := E.holds.why(c, job["bot_id"], kinds=E.holds.CLAIM_JOB, message=message, job=job, claim=True):
             return why  # over its run budget or waiting out failed runs: except for a person's message
     conversation = E.H.conversation(c, message["conversation_id"])
     task_id = E.work_task_id(message, conversation)
@@ -1081,7 +1081,7 @@ def prime_claimables(c: Any, bots: Any, first: int | None = 3, *, loads: Any = N
     None reads every queued job's message: Health walks the whole queue (`queued_reasons`), and the first few are
     only enough for the claim's next job. Outside a snapshot nothing is kept."""
     E = _E()
-    from . import readiness
+    from . import readiness, run_failures
     from .read_cache import cache, prime, prime_rows
 
     if cast(Any, cache)(c) is None:
@@ -1089,6 +1089,7 @@ def prime_claimables(c: Any, bots: Any, first: int | None = 3, *, loads: Any = N
     bots = set(bots)
     all_jobs: list[Any] = []
     for part in E.H.chunks(sorted(bots)):
+        cast(Any, run_failures).prime_person_waiting(c, part)
         marks = ",".join("?" * len(part))
         found = {
             r["bot"]: r

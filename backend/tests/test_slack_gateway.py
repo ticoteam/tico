@@ -266,9 +266,8 @@ def test_a_direct_message_the_org_rules_hold_reaches_no_bot_until_the_hold_is_se
 
 
 @pytest.mark.parametrize("held", ["paused", "quarantined"])
-def test_a_persons_new_thread_to_a_bot_held_since_the_roster_was_read_is_kept_and_said_so(gateway, hub, held):
-    """Legal is paused or quarantined while the decision model reads the roster: the new thread's message is kept for
-    Legal, the person is told in Slack that it waits, and it is one queued job that runs when Legal is back."""
+def test_a_persons_new_thread_is_delivered_if_the_bot_is_held_after_the_roster_read(gateway, hub, held):
+    """Keep the routed message exactly once when the bot state changes during routing."""
 
     def hold(state):
         with hub.transaction() as c:
@@ -282,9 +281,11 @@ def test_a_persons_new_thread_to_a_bot_held_since_the_roster_was_read_is_kept_an
     assert result["state"] == "routed", result
     (kept,) = result["decision"]["delivered"]
     assert kept["bot"] == "legal" and kept["opened"] and result["decision"]["dropped"] == []
-    assert "Your message is kept for when it is back" in kept["held"]
-    assert ("until about" if held == "quarantined" else "until a person resumes it") in kept["held"]
-    assert [p["text"] for p in gateway.slack.posts] == [kept["held"]] and gateway.slack.posts[0]["channel"] == DM
+    if held == "paused":
+        assert "until a person resumes it" in kept["held"]
+        assert [p["text"] for p in gateway.slack.posts] == [kept["held"]] and gateway.slack.posts[0]["channel"] == DM
+    else:
+        assert "held" not in kept and not gateway.slack.posts
     message = rows(hub, "SELECT * FROM messages WHERE id=?", kept["message_id"])[0]
     assert (message["sender_id"], message["recipient_id"], message["body"]) == (
         "human:ana",
@@ -294,7 +295,7 @@ def test_a_persons_new_thread_to_a_bot_held_since_the_roster_was_read_is_kept_an
     assert rows(hub, "SELECT bot_id,state FROM jobs WHERE message_id=?", kept["message_id"]) == [
         {"bot_id": "legal", "state": "queued"}
     ]
-    # Nothing else woke up for it, and it is not sent again: the assistant got nothing, one job waits for Legal.
+    # Only Legal gets a job, and reactivating the bot does not enqueue it again.
     assert jobs(hub) == [{"bot_id": "legal", "state": "queued"}]
     with hub.transaction() as c:
         c.execute("UPDATE bots SET state='active' WHERE slug='legal'")

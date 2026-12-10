@@ -288,7 +288,10 @@ def main():
                             "turn": {
                                 "id": turn,
                                 "status": "failed",
-                                "error": {"message": "You've hit your usage limit. Try again later."},
+                                "error": {
+                                    "message": "You've hit your usage limit. Try again later.",
+                                    "codexErrorInfo": "usageLimitExceeded",
+                                },
                             },
                         },
                     }

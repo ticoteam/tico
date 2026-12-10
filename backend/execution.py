@@ -315,9 +315,6 @@ REFUSED_RUN = "Stopped: this job's task doesn't exist or this bot can't read it.
 PRE_START_TRIES = 10  # lapsed leases before start: a broken computer must not retry forever
 # Count missed starts across hub restarts without making old computer trouble exhaust today's retries.
 PRE_START_WINDOW_HOURS = 24
-# A run that found the Tico AI Gateway unavailable goes back in the queue (at most NO_EFFECT_TRIES - 1 times), and the
-# bot first waits this long, doubled for each try: an outage is not asked again every few seconds.
-GATEWAY_BACKOFF = 60
 NO_EFFECT_WITHIN = 120  # seconds from start; a longer silent run may have used unreported tools
 CHECKPOINT_CHARS = 1500  # a task's checkpoint: the last turn's reply, enough to pick the work back up
 # A deploy drains every bot while it waits for runs to finish (at most 30 minutes) and then
@@ -1412,7 +1409,7 @@ class Execution:
         with shared_check():
             if turn_budgets.enforce(c, self.store.settings, row, msg):
                 return {"attempt": None}  # the bot is over its run budget: held now, its queue kept
-            if run_failures.refuses(c, row["bot_id"]):
+            if not (H.typed_by_person(msg) and not row["attempt_id"]) and run_failures.refuses(c, row["bot_id"]):
                 return {"attempt": None}  # held for failed runs and its next try is not due, or another took it
         burst = row.get("burst") if isinstance(row, dict) else None
         live_ref = turn_meeting(msg, row["bot_id"])
@@ -2288,7 +2285,11 @@ class Execution:
             and row["lease_until"] > H.now()
             and row["assigned_runner"] == who.runner_id
             and row["assigned_generation"] == row["generation"]
-            and (H.bot(c, row["bot_id"])["state"] == "quarantined" or task_quarantine.for_attempt(c, row))
+            and (
+                H.bot(c, row["bot_id"])["state"] == "quarantined"
+                and not task_quarantine.human_turn(c, row["id"], H.quarantine_hold(c, row["bot_id"]))
+                or task_quarantine.for_attempt(c, row)
+            )
         ):
             # A quarantine stops this turn the way a person's Stop does, rather than refusing its runner as if the
             # computer were lost (Dev 573): the renewal answers stop, and the turn ends with the quarantine's reason.
@@ -2317,7 +2318,14 @@ class Execution:
         return bool(
             row["assigned_runner"] == who.runner_id
             and row["assigned_generation"] == row["generation"]
-            and (state == "active" or state == "quarantined" and row["stop_requested_at"])
+            and (
+                state == "active"
+                or state == "quarantined"
+                and (
+                    row["stop_requested_at"]
+                    or task_quarantine.human_turn(c, row["id"], H.quarantine_hold(c, row["bot_id"]))
+                )
+            )
         )
 
     def settleable(self, c, who, row):
