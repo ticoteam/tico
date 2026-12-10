@@ -322,6 +322,143 @@ describe('answered on the card', () => {
     expect(review.getAttribute('href')).toMatch(/^\/tasks\/eng\/7\/[\w-]+\?ask=r2$/);
     expect(screen.queryByLabelText('decision r2')).toBeNull();
   });
+
+  it('a plain ok ask with a shows reference page stays decidable in place with a quiet View document link', async () => {
+    const ask = {
+      requirement_id: 'r2',
+      kind: 'ok',
+      line: 'Fix the failed Google Workspace payment before Jan 4? Yes means you pay it in Google Admin billing.',
+      met: false,
+      may: ['ok', 'no'],
+      shows: ['page:f1'],
+    };
+    draw(<InboxDeck items={[APPROVAL]} current={APPROVAL} triage={triage()} onStep={() => undefined} />, {
+      id: 'k1',
+      number: 7,
+      status: 'open',
+      can_close: true,
+      pipeline_id: 'general',
+      version: 3,
+      to_leave: [ask],
+      documents: [{ file_id: 'f1', name: 'Billing notice', version: 1 }],
+    });
+    expect(await screen.findByLabelText('decision r2')).toBeTruthy();
+    const refLink = screen.getByRole('link', { name: 'View document ↗' });
+    expect(refLink.getAttribute('href')).toMatch(/^\/tasks\/general\/7\/[\w-]+\?ask=r2$/);
+    expect(screen.queryByRole('link', { name: 'Review the document ↗' })).toBeNull();
+  });
+
+  it('a bound version-pinned file review stays behind Review the document and never approves blind', async () => {
+    const ask = {
+      requirement_id: 'r2',
+      kind: 'ok',
+      line: 'Approve the uploaded contract file?',
+      met: false,
+      may: ['ok', 'no'],
+      shows: ['file:f1@1'],
+    };
+    draw(<InboxDeck items={[APPROVAL]} current={APPROVAL} triage={triage()} onStep={() => undefined} />, {
+      id: 'k1',
+      number: 7,
+      status: 'open',
+      pipeline_id: 'general',
+      version: 3,
+      to_leave: [ask],
+      documents: [{ file_id: 'f1', name: 'Contract', version: 1 }],
+    });
+    expect(await screen.findByRole('link', { name: 'Review the document ↗' })).toBeTruthy();
+    expect(screen.queryByLabelText('decision r2')).toBeNull();
+  });
+
+  it('a document approval on a movable task offers Move forward (when next work stage exists) or Mark done with versioned Undo, and respects rule holds and unrelated gates', async () => {
+    const ask = {
+      requirement_id: 'r2',
+      line: 'Full untruncated ask text for the launch note.',
+      met: false,
+      may: ['ok', 'no'],
+      approval: { file_id: 'f1', version: 2 },
+    };
+    answer = () =>
+      new Response(JSON.stringify({ task: { id: 'k1', version: 4 }, moved: true, version: 4 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    const t = triage();
+    const { unmount } = draw(
+      <InboxDeck items={[{ ...APPROVAL, line: 'Short...' }]} current={{ ...APPROVAL, line: 'Short...' }} triage={t} onStep={() => undefined} />,
+      {
+        id: 'k1',
+        number: 7,
+        status: 'open',
+        can_close: true,
+        pipeline_id: 'eng',
+        stage_id: 'spec',
+        next: { id: 'qa', name: 'QA' },
+        version: 3,
+        to_leave: [ask],
+        documents: [{ file_id: 'f1', name: 'Launch note', version: 2 }],
+      },
+    );
+    expect(await screen.findByText('Full untruncated ask text for the launch note.')).toBeTruthy();
+    const bar = within(screen.getByRole('toolbar', { name: 'Triage' }));
+    fireEvent.click(bar.getByRole('button', { name: 'Move forward' }));
+    await waitFor(() => expect(sent.some((x) => x.url.endsWith('/api/v2/tasks/k1/move'))).toBe(true));
+    expect(sent.find((x) => x.url.endsWith('/api/v2/tasks/k1/move'))?.body).toEqual({ to: 'next', why: 'Moved forward from Inbox' });
+    await waitFor(() => expect(t.held).toEqual(['ask:v1:r2']));
+    unmount();
+
+    // On a general task whose `next` is the Done stage, the primary button is Mark done (not Move forward), and Undo sends the new version.
+    sent.length = 0;
+    const t2 = triage();
+    const { unmount: unmount2 } = draw(<InboxDeck items={[APPROVAL]} current={APPROVAL} triage={t2} onStep={() => undefined} />, {
+      id: 'k1',
+      number: 7,
+      status: 'open',
+      can_close: true,
+      pipeline_id: 'general',
+      stage_id: 'todo',
+      next: { id: 'general-done', name: 'Done' },
+      version: 3,
+      to_leave: [ask],
+      documents: [{ file_id: 'f1', name: 'Launch note', version: 2 }],
+    });
+    const bar2 = within(await screen.findByRole('toolbar', { name: 'Triage' }));
+    fireEvent.click(bar2.getByRole('button', { name: 'Mark done' }));
+    await waitFor(() => expect(sent.some((x) => x.url.endsWith('/api/v2/tasks/k1/move'))).toBe(true));
+    expect(sent.find((x) => x.url.endsWith('/api/v2/tasks/k1/move'))?.body).toEqual({ to: 'done', why: 'Marked done from Inbox' });
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+    await waitFor(() =>
+      expect(sent.at(-1)?.body).toEqual({ to: 'reopen', why: 'Undid mark done', undo: true, version: 4 }),
+    );
+    unmount2();
+
+    // Unrelated unmet gate (e.g. pr_merged) omits `why` so fixed gates aren't silently bypassed, and a rule `held` answer keeps the card.
+    sent.length = 0;
+    answer = () =>
+      new Response(JSON.stringify({ task: { id: 'k1', version: 3 }, held: { id: 'h1', text: 'Held by rule' } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    const t3 = triage();
+    draw(<InboxDeck items={[APPROVAL]} current={APPROVAL} triage={t3} onStep={() => undefined} />, {
+      id: 'k1',
+      number: 7,
+      status: 'open',
+      can_close: true,
+      pipeline_id: 'eng',
+      stage_id: 'spec',
+      next: { id: 'qa', name: 'QA' },
+      version: 3,
+      to_leave: [ask, { requirement_id: 'pr1', kind: 'pr_merged', met: false }],
+      documents: [{ file_id: 'f1', name: 'Launch note', version: 2 }],
+    });
+    const bar3 = within(await screen.findByRole('toolbar', { name: 'Triage' }));
+    fireEvent.click(bar3.getByRole('button', { name: 'Move forward' }));
+    await waitFor(() => expect(sent.some((x) => x.url.endsWith('/api/v2/tasks/k1/move'))).toBe(true));
+    expect(sent.find((x) => x.url.endsWith('/api/v2/tasks/k1/move'))?.body).toEqual({ to: 'next' });
+    expect(await screen.findByText('Held by rule')).toBeTruthy();
+    expect(t3.held).toEqual([]);
+  });
 });
 
 describe('Mark read', () => {
