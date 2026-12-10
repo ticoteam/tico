@@ -2,9 +2,11 @@
 bot names in its messages resolve to links (docs/files.md)."""
 
 import base64
+import threading
 
 from backend import file_library
-from backend.tests.helpers.api import headers
+from backend.tests.helpers.api import headers, post
+from backend.tests.helpers.automation_api import as_bot
 from backend.tests.helpers.files import publish, turn
 from backend.tests.helpers.office_files import PKG, R, W, bomb, docx, locked_pdf, pack, text_pdf
 
@@ -259,3 +261,53 @@ def test_pdf_and_word_files_indexed_before_the_release_are_read_once(api):
         file_library.index(c, old[0], 1, "contract-0.pdf", "")
     background(api)
     assert set(found(api, "harbour")) == set(old[1:])
+
+
+def test_a_task_attachment_is_found_by_name_at_once_and_a_replacement_drops_the_old_words(api):
+    """Review: attaching a file to a task skipped the title row, and replacing it kept the old words searchable."""
+    tid = post(api, "tasks", {"title": "Renew the cover", "owner": "ops", "body": "Insurance."})["id"]
+    token = as_bot(api, "ops")
+
+    def attach(data, **fields):
+        body = {"name": "certificate.pdf", "content_base64": base64.b64encode(data).decode(), **fields}
+        return post(api, f"tasks/{tid}/files", body, token)["file_id"]
+
+    cert = attach(text_pdf("Harbour Logistics 2026"))
+    assert set(found(api, "certificate")) == {cert}, "found by its name before any pass"
+    background(api)
+    assert set(found(api, "harbour")) == {cert}
+    assert attach(text_pdf("Seaway Freight 2027"), replaces=cert) == cert
+    assert found(api, "harbour") == {}, "the old version's words leave with it"
+    background(api)
+    assert set(found(api, "seaway")) == {cert}
+
+
+def test_slow_documents_do_not_hold_a_newer_upload_past_five_minutes(api, monkeypatch):
+    """Review: up to five reads of up to 120 s each ran before any was saved, so a small PDF behind three slow uploads
+    stayed unfound past five minutes. Each read is now saved at once, gets READ_SECONDS, and a pass starts none after
+    PASS_SECONDS. Virtual time: a slow file takes the whole READ_SECONDS, the small one a second."""
+    from backend import docs_import_run
+
+    now = [0.0]
+    real = docs_import_run.to_text
+
+    def timed(name, data, **kw):
+        text = real(name, data, **kw)
+        now[0] += kw.get("time_limit", docs_import_run.TIME_LIMIT) if "Slow" in text else 1
+        return text
+
+    monkeypatch.setattr(file_library, "clock", lambda: now[0], raising=False)
+    monkeypatch.setattr(docs_import_run, "to_text", timed)
+    _, attempt = turn(api)
+    small = office(api, attempt, "certificate.pdf", text_pdf("Harbour Logistics"))
+    slow = [office(api, attempt, f"scan-{n}.pdf", text_pdf(f"Slow{n} survey")) for n in range(3)]  # newer: first
+    passes = file_library.Passes(api.app.state.store, api.app.state.blobs, threading.Event())
+    passes.one_pass()
+    assert now[0] <= 45 + 30, "no read starts past the pass's 45 seconds; each gets 30"
+    done = {fid for n, fid in enumerate(slow) if found(api, f"slow{n}")}
+    assert done and found(api, "harbour") == {}, "each slow file read in the pass is searchable already"
+    while not found(api, "harbour"):
+        now[0] += 60  # the server rests a minute between passes
+        passes.one_pass()
+        assert now[0] <= 300, "found within five minutes of the upload"
+    assert set(found(api, "harbour")) == {small}

@@ -22,6 +22,8 @@ export interface SearchHit {
   number?: number;
   /** Where it lives (a task's pipeline): shown after the title only when another row has the same title. */
   aside?: string;
+  /** The words it was found by (a file's text around the word searched), shown muted after the title. */
+  excerpt?: string;
   lead?: Lead;
   /** The action choosing it runs. */
   run: { id: string; input: unknown };

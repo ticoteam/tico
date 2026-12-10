@@ -309,6 +309,13 @@ describe('Files', () => {
     expect(await screen.findByRole('dialog', { name: 'Add a.txt' })).toBeTruthy();
   });
 
+  it('shows the words a file was found by, under its name', async () => {
+    serve(() => ({ results: [{ id: 'f1', title: 'agreement.docx', excerpt: 'Signed with Harbour Logistics.' }] }));
+    at('/library/files?q=harbour', <FilesPage search={{ q: 'harbour' }} />);
+    const row = await screen.findByRole('link', { name: /agreement\.docx/ });
+    expect(within(row).getByText('Signed with Harbour Logistics.')).toBeTruthy();
+  });
+
   it('searches within the selected file kind', async () => {
     const sent = serve(() => ({ results: [{ id: 'f1', title: 'Seed photo' }] }));
     queryClient.setQueryData(filesQuery('image').queryKey, {

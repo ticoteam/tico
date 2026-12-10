@@ -41,6 +41,7 @@
 .lib .star-row{position:relative}
 .lib .star-row>.star-btn{position:absolute;right:10px;top:50%;transform:translateY(-50%)}
 .lib .frow .row-title{color:inherit}
+.lib .frow .row-excerpt{margin-left:var(--s-2);color:var(--muted)}
 .lib .star-btn{width:24px;height:24px;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:var(--r-row);background:none;color:var(--muted);font-size:var(--t-base);line-height:1;cursor:pointer;transition:color var(--dur-fast) var(--ease),background var(--dur-fast) var(--ease)}
 .lib .star-btn:hover{background:var(--hover);color:var(--ink)}
 .lib .star-btn.is-on{color:var(--ink)}

@@ -774,7 +774,7 @@ def test_library_files_pass_after_five_seconds_then_every_minute_carrying_the_li
         calls.append(("live", after))
         return next(cursors)
 
-    monkeypatch.setattr(file_library, "backfill", lambda store, blobs: calls.append(("index",)) and False)
+    monkeypatch.setattr(file_library, "backfill", lambda store, blobs, **_: calls.append(("index",)) and False)
     monkeypatch.setattr(file_library, "backfill_live", backfill_live)
     monkeypatch.setattr(file_library, "drain", lambda store, blobs: calls.append(("purge",)))
     periodic = file_library.periodic(app.state.store, app.state.blobs, stop)
@@ -789,7 +789,7 @@ def test_library_files_pass_after_five_seconds_then_every_minute_carrying_the_li
 def test_a_library_files_pass_stops_indexing_part_way_at_the_way_out(app, monkeypatch):
     stop, calls = threading.Event(), []
 
-    def backfill(store, blobs):
+    def backfill(store, blobs, **_):
         calls.append(("index",))
         stop.set()  # the way out, while the pass indexes
         return True

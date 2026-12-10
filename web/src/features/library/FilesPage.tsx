@@ -485,7 +485,10 @@ function FilesList({ search }: { search: FilesSearch }) {
                       <span className="lead" title={f.library_kind}>
                         <KindGlyph kind={f.library_kind} />
                       </span>
-                      <span className="row-title">{f.title}</span>
+                      <span className="row-title">
+                        {f.title}
+                        {f.excerpt && <span className="row-excerpt">{f.excerpt}</span>}
+                      </span>
                       <span className="row-tags">
                         {f.tags
                           ?.filter((t) => t.key !== starKey)

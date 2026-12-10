@@ -26,6 +26,7 @@ import json
 import logging
 import secrets
 import sqlite3
+import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -78,6 +79,8 @@ OFFICE_TYPES = {
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "file.docx",
 }
 OFFICE_BATCH = 5  # PDF and Word files one backfill call reads (a worker process each)
+READ_SECONDS = 30  # the worker's time for one PDF or Word file read for search; past it, the file is found by name
+PASS_SECONDS = 45  # no PDF or Word read starts this long after a pass began: newer uploads wait one pass at most
 LATER = 0  # the version file_text_state holds while a file's title is indexed and its words wait for the pass
 SWEEP_KEY = "file_library.office_sweep"  # registry_metadata: how far the pass over older PDF and Word files has come
 SWEEP_BATCH = 1000  # index rows that pass looks at per call
@@ -344,22 +347,41 @@ def sweep_office(c, limit=SWEEP_BATCH):
     return len(queued)
 
 
+def clock():
+    """Seconds on a monotonic clock (tests set it)."""
+    return time.monotonic()
+
+
 def office_text(mime, data):
     """A PDF or Word file's words, read in the document import's worker; "" when it has none to give (a scan, a
     password, a broken or unsafe file). docs_import_run.Busy when a person's imports hold every worker."""
     from . import docs_import_run
 
     try:
-        return docs_import_run.to_text(OFFICE_TYPES[mime], data, max_chars=TEXT_MAX)
+        return docs_import_run.to_text(OFFICE_TYPES[mime], data, max_chars=TEXT_MAX, time_limit=READ_SECONDS)
     except ValueError as exc:
         LOG.info("a %s is found by its name only: %s", OFFICE_TYPES[mime].rsplit(".", 1)[1].upper(), exc)
         return ""
 
 
-def backfill(store, blobs, limit=BACKFILL_BATCH):
-    """One bounded pass: adopt task attachments, then index files whose current version the index does not hold yet
-    (at most OFFICE_BATCH of them PDF or Word). Bytes are read with no transaction open. How many files it indexed."""
+def _write(store, found):
+    with store.transaction() as c:
+        for fid, version, text in found:
+            # The title as it is now: a rename while the bytes were read had no index row to retitle yet.
+            now = c.execute("SELECT current_version,state,title FROM bot_files WHERE id=?", (fid,)).fetchone()
+            if now and now["current_version"] == version and now["state"] != "deleted":
+                index(c, fid, version, now["title"], text)
+
+
+def backfill(store, blobs, limit=BACKFILL_BATCH, deadline=None):
+    """One bounded pass: adopt task attachments, then index files whose current version the index does not hold yet,
+    newest first. At most OFFICE_BATCH of them PDF or Word, none started after `deadline` (clock(); PASS_SECONDS from
+    now when not given), each saved as soon as it is read. Bytes are read with no transaction open. How many files it
+    indexed."""
     from . import docs_import_run
+
+    if deadline is None:
+        deadline = clock() + PASS_SECONDS
 
     with store.transaction() as c:
         adopt_attachments(c, store.settings, limit)
@@ -373,7 +395,7 @@ def backfill(store, blobs, limit=BACKFILL_BATCH):
             "ORDER BY f.last_activity_at DESC LIMIT ?",
             (limit,),
         ).fetchall()
-    found, office = [], 0
+    found, office, read = [], 0, 0
     for r in todo:
         text = ""
         if r["locator"] == "remote_link":
@@ -381,7 +403,7 @@ def backfill(store, blobs, limit=BACKFILL_BATCH):
         elif r["digest"] and (r["size"] or 0) <= READ_MAX:
             mime = (r["mime"] or "").split(";", 1)[0].strip().lower()
             if mime in OFFICE_TYPES:
-                if office >= OFFICE_BATCH:
+                if office >= OFFICE_BATCH or clock() >= deadline:
                     continue  # the next call reads it
                 office += 1
                 try:
@@ -391,6 +413,9 @@ def backfill(store, blobs, limit=BACKFILL_BATCH):
                     continue
                 except (OSError, Problem):  # its bytes are not where they should be: found by its name
                     LOG.warning("file %s: its text could not be read for search", r["id"], exc_info=True)
+                _write(store, [(r["id"], r["current_version"], text)])  # searchable now, not after the batch
+                read += 1
+                continue
             elif mime in TEXT_TYPES or mime in TABLE_TYPES or mime == "text/html":
                 try:
                     text = extract(mime, blobs.get(r["digest"]))
@@ -398,13 +423,8 @@ def backfill(store, blobs, limit=BACKFILL_BATCH):
                     LOG.warning("file %s: its text could not be read for search", r["id"], exc_info=True)
         found.append((r["id"], r["current_version"], text))
     if found:
-        with store.transaction() as c:
-            for fid, version, text in found:
-                # The title as it is now: a rename while the bytes were read had no index row to retitle yet.
-                now = c.execute("SELECT current_version,state,title FROM bot_files WHERE id=?", (fid,)).fetchone()
-                if now and now["current_version"] == version and now["state"] != "deleted":
-                    index(c, fid, version, now["title"], text)
-    return len(found)
+        _write(store, found)
+    return len(found) + read
 
 
 # ---------------------------------------------------------------------------------------------- the library
@@ -1070,8 +1090,9 @@ class Passes:
 
     def one_pass(self):
         store, blobs, stop = self.store, self.blobs, self.stop
+        deadline = clock() + PASS_SECONDS  # slow PDF and Word reads leave the live marks and purges their turn
         for _ in range(20):  # at most 2,000 files a minute
-            if stop.is_set() or not backfill(store, blobs):
+            if stop.is_set() or not backfill(store, blobs, deadline=deadline):
                 break
         for _ in range(5):
             if stop.is_set():

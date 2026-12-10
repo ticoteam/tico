@@ -58,7 +58,12 @@ describe('library search', () => {
       asked.push(new URL(url, 'http://x').pathname);
       // a copy of the same file on another task reads the same: one row
       if (url.startsWith('/api/v2/files/search'))
-        return json({ results: [{ id: 'f1', title: 'frost-dates.csv', updated_at: '2026-01-02T10:00:00Z' }, { id: 'f9', title: 'frost-dates.csv' }] });
+        return json({
+          results: [
+            { id: 'f1', title: 'frost-dates.csv', updated_at: '2026-01-02T10:00:00Z', excerpt: 'Last frost 12 April' },
+            { id: 'f9', title: 'frost-dates.csv' },
+          ],
+        });
       if (url.startsWith('/api/v2/entities/find/person')) return json({ rows: [{ id: 'c1', name: 'Robin Frost', type: 'person' }] });
       if (url.startsWith('/api/v2/entities/find/organization')) return json({ rows: [{ id: 'c2', name: 'Frost Farms', type: 'organization' }] });
       return json({});
@@ -67,6 +72,7 @@ describe('library search', () => {
     const contacts = await contactsFind.find('frost', sig());
     expect(runs(files)).toEqual([['frost-dates.csv', { id: 'files.open', input: { file: 'f1' } }]]);
     expect(files[0]!.meta).toBeTruthy(); // when it changed, as Docs show
+    expect(files[0]!.excerpt).toBe('Last frost 12 April'); // the words it was found by
     expect(contacts.map((h) => [h.title, h.meta, h.run])).toEqual([
       ['Robin Frost', 'Person', { id: 'contacts.open', input: { contact: 'c1', type: 'person' } }],
       ['Frost Farms', 'Organization', { id: 'contacts.open', input: { contact: 'c2', type: 'organization' } }],
