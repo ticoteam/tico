@@ -491,6 +491,15 @@
   font-size: var(--t-sm);
   font-weight: var(--w-strong);
 }
+.ibx-src-head {
+  display: flex;
+  align-self: stretch;
+  align-items: center;
+  gap: var(--s-1);
+}
+.ibx-src-filter {
+  align-self: stretch;
+}
 .ibx-src-group {
   display: flex;
   flex-direction: column;
