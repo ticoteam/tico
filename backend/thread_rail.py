@@ -64,12 +64,13 @@ def _group_dm():
 
 def _in(names_sql):
     """The reader is in root `r`: its starter, a member (or in a member group), following it or any thread under it,
-    or one of its participants. `:me` is the reader."""
+    or one of its participants (never on a task's own thread, whose legacy `participants` list carries whoever a bot
+    once addressed rather than people following the task). `:me` is the reader."""
     return (
         f"(r.owner_id=:me OR EXISTS (SELECT 1 FROM thread_members im WHERE im.thread_id=r.id AND im.actor IN "
         f"({names_sql})) OR r.id IN (SELECT COALESCE(s.root_id,s.id) FROM thread_followers f JOIN conversations s ON "
-        f"s.id=f.thread_id WHERE f.actor=:me AND f.following=1 AND {T._SUBTREE_OPEN}) OR EXISTS (SELECT 1 FROM "
-        f"{T._PARTICIPANTS.format(r='r')} WHERE value=:me))"
+        f"s.id=f.thread_id WHERE f.actor=:me AND f.following=1 AND {T._SUBTREE_OPEN}) OR "
+        f"({_audience()}<>'task' AND EXISTS (SELECT 1 FROM {T._PARTICIPANTS.format(r='r')} WHERE value=:me)))"
     )
 
 

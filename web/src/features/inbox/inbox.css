@@ -199,6 +199,9 @@
 .ibx-askb > * {
   align-self: stretch;
 }
+.ibx-askb > .ibx-review-ref {
+  align-self: flex-start;
+}
 .ibx-askb > .ibx-from {
   align-self: flex-start;
   margin-left: calc(-1 * var(--s-1));

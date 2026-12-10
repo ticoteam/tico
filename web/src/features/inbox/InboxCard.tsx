@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { ApiError } from '@/api/client';
+import type { TaskRequirement } from '@/api/schema';
 import { Conversation, MessageBones } from '@/conversation';
 import { useActorIdentity } from '@/data/directory';
 import { AnswerDone, askOf, AskSlot, Decision, HeldBox, holdQuery, RequestCard, reviewHref, targetOf, taskDetailQuery } from '@/features/task/exports';
@@ -86,24 +87,47 @@ export function CardHead({ item, from = true }: { item: InboxItem; from?: boolea
 
 const Loading = () => <MessageBones label="Loading what it asks" className="ibx-bones" />;
 
+/** Whether an ask requires signing off on a versioned document/page or bound file review (where approval binds to
+    `page_version` or a version-pinned `file:`/`page:` ref), rather than a plain OK ask that merely attaches an
+    unversioned reference page in `shows`. */
+export const isDocumentApproval = (r: TaskRequirement | null | undefined): boolean =>
+  !!(
+    r?.approval?.file_id ||
+    r?.page?.file_id ||
+    r?.earlier?.file_id ||
+    (r?.shows ?? []).some((s) => /^(?:file|page):[^@]+@v?\d+$/.test(s))
+  );
+
 /** An ask on a task, an approval among them: the task's own decision, its preview, Approve and Request changes. A
-    document's approval is given where the document is read, the version approved being the one shown: its tab with
-    the ask open. */
+    versioned document's approval is given where the document is read, the version approved being the one shown: its
+    tab with the ask open. Plain asks that attach a reference page still decide in place with a link to view it. */
 function AskHere({ task, requirement, line }: { task: string; requirement: string; line?: string }) {
   const t = useQuery(taskDetailQuery(task));
   if (t.isError) return line ? <p className="ibx-ask">{line}</p> : null;
   if (!t.data) return <Loading />;
   const r = askOf(t.data, requirement);
-  if (r && targetOf(r))
+  const fullLine = (r?.line || line || '').trim() || undefined;
+  if (r && isDocumentApproval(r)) {
+    const canMove = t.data.status === 'open' && !!(t.data.can_close || t.data.mover);
     return (
       <>
-        {line && <p className="ibx-ask">{line}</p>}
-        <Link className="btn btn-fill ibx-review" href={reviewHref(t.data, r)}>
+        {fullLine && <p className="ibx-ask">{fullLine}</p>}
+        <Link className={canMove ? 'btn ibx-review' : 'btn btn-fill ibx-review'} href={reviewHref(t.data, r)}>
           Review the document ↗
         </Link>
       </>
     );
-  return <Decision t={t.data} requirement={requirement} preview />;
+  }
+  return (
+    <>
+      <Decision t={t.data} requirement={requirement} preview />
+      {r && targetOf(r) && (
+        <Link className="btn btn-quiet ibx-review-ref" href={reviewHref(t.data, r)}>
+          View document ↗
+        </Link>
+      )}
+    </>
+  );
 }
 
 /** A held write: what was held, the rule it broke, Keep blocked or Send anyway, decided on its review task. */

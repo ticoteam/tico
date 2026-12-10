@@ -6,6 +6,7 @@ rule. Fictional people only: ana (the person read), ben (owner of the task), car
 (bots)."""
 
 from datetime import datetime, timedelta, timezone
+import json
 
 from backend import hubdb as H
 from backend import inbox_cache
@@ -558,3 +559,31 @@ def test_legacy_rule_warning_prefix_is_stripped_from_preview_and_stale_bot_chatt
     assert listed[active]["line"] == "@ana should we release the payout?"
     assert listed[active]["direct"] is True and listed[active]["mention"] is True
     assert listed[moved_on]["mention"] is True and listed[moved_on]["direct"] is False
+
+
+def test_legacy_participants_on_open_task_thread_do_not_pull_unmentioned_person_into_inbox(api):
+    """An open task thread whose legacy `conversations.participants` column includes a person (e.g. from an earlier
+    bot reply addressed to them) does not appear in their Inbox when they are not following it, not its owner/member,
+    not pinned, and not @mentioned — while an explicit @mention or follow still surfaces it."""
+    setup_attempt(api, "finance")
+    with api.app.state.store.transaction() as c:
+        task = H.task_create(c, "bot:finance", "Hotfix release", "Details.", "bot:finance", lint=False)
+        root = task["conversation_id"]
+        # Simulate legacy participants list carrying human:ana alongside bot:finance, with no follow or membership.
+        c.execute(
+            "UPDATE conversations SET owner_id=NULL, participants=? WHERE id=?",
+            (json.dumps(["bot:finance", "human:ana"]), root),
+        )
+        c.execute("DELETE FROM thread_followers WHERE thread_id=? AND actor='human:ana'", (root,))
+        c.execute("DELETE FROM thread_members WHERE thread_id=? AND actor='human:ana'", (root,))
+        threads.post(c, "bot:finance", root, "Waiting for a Go from a person.", to_actor="human:ana")
+        threads.post(c, "human:ben", root, "I gave the Go.")
+        threads.post(c, "bot:finance", root, "@ben Can you merge master into develop?")
+
+    assert root not in lane(api, "ana-test")[0]
+
+    # An explicit @mention of Ana on that same task thread still surfaces it in her Inbox.
+    with api.app.state.store.transaction() as c:
+        threads.post(c, "bot:finance", root, "@ana Can you check this hotfix?")
+    listed, _ = lane(api, "ana-test")
+    assert root in listed and listed[root]["mention"] is True

@@ -205,8 +205,8 @@ const patch =
 /** The server's answer in place of what was shown: the task as it is now. */
 const settled = (id: string) => (cur: unknown, answer: TaskResult) => patch(id, answer.task as Fields)(cur);
 
-function change(id: string, fields: Fields | ((t: TaskData) => Fields), send: (idem: string) => Promise<TaskResult>): Promise<TaskResult> {
-  return write<TaskResult>({ key: shownIn(id), optimistic: patch(id, fields), send, settle: settled(id) });
+function change<R extends TaskResult = TaskResult>(id: string, fields: Fields | ((t: TaskData) => Fields), send: (idem: string) => Promise<R>): Promise<R> {
+  return write<R>({ key: shownIn(id), optimistic: patch(id, fields), send, settle: settled(id) });
 }
 
 /** A field edit (POST /api/v2/tasks/{tid}) under the write's key. */
@@ -224,8 +224,8 @@ export function setTaskDue(id: string, due: string | null) {
 export const tagTask = (id: string, labels: string[]) => change(id, { labels }, (idem) => update(id, { labels }, idem));
 
 /** `to`: a stage's id, or next, done, closed or reopen. `why` moves it past what is missing. `undo` with reopen: a
- *  Close's own Undo, which gets the closed visit back (backend task_engine.move). */
-export function moveTask(id: string, to: string, why?: string, undo?: boolean) {
+ *  Close's or Done's own Undo, which gets the ended visit back (`version`: the done receipt's version, backend task_engine.move). */
+export function moveTask(id: string, to: string, why?: string, undo?: boolean, version?: number) {
   const pipelines = queryClient.getQueryData(pipelinesQuery.queryKey);
   const shown = (t: TaskData): Fields => {
     const stages = pipelines?.find((p) => p.id === t.pipeline_id)?.stages ?? queryClient.getQueryData(retiredStagesQuery(t.pipeline_id ?? '').queryKey);
@@ -237,7 +237,11 @@ export function moveTask(id: string, to: string, why?: string, undo?: boolean) {
     return {};
   };
   return change(id, shown, (idem) =>
-    operation('POST /api/v2/tasks/{tid}/move', { path: { tid: id }, body: { to, ...(why && { why }), ...(undo && { undo }) } }, { idempotencyKey: idem }),
+    operation(
+      'POST /api/v2/tasks/{tid}/move',
+      { path: { tid: id }, body: { to, ...(why && { why }), ...(undo && { undo }), ...(version !== undefined && { version }) } },
+      { idempotencyKey: idem },
+    ),
   );
 }
 

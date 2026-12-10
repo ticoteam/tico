@@ -19,7 +19,7 @@ export interface CardActionGuide {
 export function cardActionGuide(
   item: InboxItem,
   section: 'main' | 'snoozed' = 'main',
-  opts: { holdAway?: boolean } = {},
+  opts: { holdAway?: boolean; canMove?: boolean; hasNext?: boolean; docReview?: boolean } = {},
 ): CardActionGuide {
   if (section === 'snoozed') {
     return {
@@ -111,6 +111,15 @@ export function cardActionGuide(
       label: 'Push back',
       body: 'Sends "I don\'t have enough context to act on this. Please clarify…" as Request changes and hands the ask back to whoever asked.',
     });
+    if (opts.canMove) {
+      rows.push({
+        icon: 'more',
+        label: 'More task actions',
+        body: opts.hasNext
+          ? 'Move the task forward to its next stage, or mark it done / close it right from Inbox (with Undo).'
+          : 'Mark this task done or close it right from Inbox (with Undo).',
+      });
+    }
   }
 
   rows.push({
@@ -128,9 +137,15 @@ export function cardActionGuide(
     });
   } else if (inline === 'ask') {
     rows.push({
-      icon: 'tasks',
-      label: 'Answer buttons',
-      body: 'Approving or requesting changes answers the ask right here and clears this card from your Inbox.',
+      icon: opts.docReview ? (opts.canMove ? (opts.hasNext ? 'arrow' : 'check') : 'arrow') : 'tasks',
+      label: opts.docReview ? (opts.canMove ? (opts.hasNext ? 'Move forward' : 'Mark done') : 'Review the document') : 'Answer buttons',
+      body: opts.docReview
+        ? opts.canMove
+          ? opts.hasNext
+            ? 'Moves this task forward to its next stage and clears it from your Inbox. Use Review the document to sign off on the page itself.'
+            : 'Marks this task done (with Undo) and clears it from your Inbox. Use Review the document to sign off on the page itself.'
+          : 'Opens this document on the task so you can review and sign off on the exact version shown.'
+        : 'Approving or requesting changes answers the ask right here and clears this card from your Inbox.',
     });
   } else if (inline === 'request') {
     rows.push({
