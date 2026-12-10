@@ -2,19 +2,19 @@ import { useQuery } from '@tanstack/react-query';
 import { useActorIdentity } from '@/data/directory';
 import { Ago } from '@/kit/Ago';
 import { Avatar } from '@/kit/Avatar';
-import { IconButton } from '@/kit/IconButton';
+import { Button } from '@/kit/Button';
+import { Dialog } from '@/kit/Dialog';
 import { Markdown } from '@/kit/Markdown';
 import { Pill } from '@/kit/Pill';
 import { fmtDate } from '@/lib';
-import { SidePanel } from '@/pagekinds';
 import type { TreeGoal } from '@/features/company/exports';
 import { updateHistoryQuery, updateQuery, updateRest, updateTitle, type Update } from '@/features/threads/exports';
 import { authorOf, cadenceWords, COLOUR_NAME, isColour } from './model';
 import { usePress } from './parts';
 
-/* One update beside the chart (`?open=`): its author, date and cadence; archive; the whole update, the goal check-ins
-   under its author's goals, and the author's past updates. An update is a static snapshot: it takes no replies. A side
-   panel on a wide screen, a sheet on a phone; × or Escape closes it. */
+/* One update over the chart (`?open=`), in a pop-up so the chart never moves under it: its whole headline, its author,
+   date and cadence; the whole update, the goal check-ins under its author's goals, and the author's past updates. An
+   update is a static snapshot: it takes no replies. Archive or Done at its foot; Escape closes it. A sheet on a phone. */
 
 const SLIDES = [
   ['done', 'Done'],
@@ -35,9 +35,19 @@ export function UpdateDrawer({ id, goals, cadence }: { id: string; goals: (autho
   const u = q.data;
   if (!u)
     return (
-      <SidePanel title={q.isError ? "Couldn't load this update" : 'Update'} target={`update:${id}`} onClose={close} className="al-drawer">
-        {q.isError && <p className="al-none">It may have been removed</p>}
-      </SidePanel>
+      <Dialog
+        open
+        onOpenChange={(o) => !o && close()}
+        className="al-drawer"
+        title={q.isError ? "Couldn't load this update" : 'Update'}
+        actions={
+          <Button variant="primary" onClick={close}>
+            Done
+          </Button>
+        }
+      >
+        <div data-target={`update:${id}`}>{q.isError ? <p className="al-none">It may have been removed</p> : <p className="al-none">Loading</p>}</div>
+      </Dialog>
     );
   return <Opened u={u} goals={goals(authorOf(u))} every={cadence(authorOf(u))} onClose={close} />;
 }
@@ -49,21 +59,23 @@ function Opened({ u, goals, every, onClose }: { u: Update; goals: readonly TreeG
   const rest = updateRest(u);
   const checkins = goals.filter((g) => g.checkin);
   return (
-    <SidePanel
-      title={updateTitle(u)}
-      target={`update:${u.id}`}
-      onClose={onClose}
+    <Dialog
+      open
+      onOpenChange={(o) => !o && onClose()}
       className="al-drawer"
+      title={updateTitle(u)}
       actions={
-        <IconButton
-          icon="archive"
-          label={u.archived ? 'Move back' : 'Archive'}
-          on={!!u.archived}
-          onClick={() => void press('updates.archive', { ids: [u.id], archived: !u.archived })}
-        />
+        <>
+          <Button variant="quiet" onClick={() => void press('updates.archive', { ids: [u.id], archived: !u.archived })}>
+            {u.archived ? 'Move back' : 'Archive'}
+          </Button>
+          <Button variant="primary" onClick={onClose}>
+            Done
+          </Button>
+        </>
       }
     >
-      <div className="al-by">
+      <div className="al-by" data-target={`update:${u.id}`}>
         <Avatar kind={who?.kind ?? (author.startsWith('bot:') ? 'agent' : 'person')} name={who?.name ?? ''} hue={who?.hue} size={28} />
         <span className="al-by-who">
           <b>{who?.name ?? ''}</b>
@@ -104,11 +116,11 @@ function Opened({ u, goals, every, onClose }: { u: Update; goals: readonly TreeG
         </section>
       )}
       <Past author={u.bot} open={u.id} />
-    </SidePanel>
+    </Dialog>
   );
 }
 
-/** The author's other updates, newest first, archived ones too: each opens in this panel. */
+/** The author's other updates, newest first, archived ones too: each opens in this pop-up. */
 function Past({ author, open }: { author: string; open: string }) {
   const press = usePress();
   const rows = (useQuery(updateHistoryQuery(author)).data ?? []).filter((u) => u.id !== open);

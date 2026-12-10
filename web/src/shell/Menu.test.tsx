@@ -132,7 +132,7 @@ describe('Menu', () => {
     expect(within(nav).getByRole('button', { name: /^Alignment/, expanded: true }).querySelector('.nav-pill')?.textContent).toBe('3');
     expect(within(nav).getByRole('link', { name: 'Goals & Plans' }).getAttribute('href')).toBe('/alignment');
     expect(within(nav).getByRole('link', { name: 'Rules' }).getAttribute('href')).toBe('/rules');
-    expect(within(nav).getByRole('link', { name: 'Access & Limits' }).getAttribute('href')).toBe('/permissions');
+    expect(within(nav).getByRole('link', { name: 'Access & Budgets' }).getAttribute('href')).toBe('/permissions');
     expect(within(nav).queryByRole('link', { name: 'Limits' })).toBeNull();
     const improve = within(nav).getByRole('link', { name: /^Suggestions/ });
     expect(improve.getAttribute('aria-current')).toBe('page');

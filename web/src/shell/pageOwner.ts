@@ -87,11 +87,11 @@ function mapped(path: string): PageAt {
     case 'updates':
       return page('goals', 'Alignment');
     case 'limits':
-      return page('limits', 'Access & Limits');
+      return page('limits', 'Access & Budgets');
     case 'rules':
       return page('rules', 'Rules');
     case 'permissions':
-      return page('settings', 'Access & Limits');
+      return page('settings', 'Access & Budgets');
     case 'company': {
       // Strategy's old addresses pass on to Alignment
       if (a === 'strategy' || a === 'growth') return page('goals', 'Alignment');

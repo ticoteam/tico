@@ -20,7 +20,8 @@ import { UpdateDrawer } from './UpdateDrawer';
 import './alignment.css';
 
 /* Alignment: the company's goals over the org chart, every teammate with their own goals on the left and their newest
-   update on the right. Filters: My team or All, Yellow & red, Search. An update opens beside the chart (`?open=`). */
+   update on the right. Filters: My team or All, Yellow & red, Search. An update opens in a pop-up over the chart
+   (`?open=`), so the chart never moves under it. */
 
 const SCOPES = [
   { value: 'team', label: 'My team' },
@@ -113,7 +114,7 @@ export function AlignmentPage({ search }: { search: AlignmentSearch }) {
                 <span>Teammate</span>
                 <span>Goals</span>
                 <span>Plan</span>
-                <span>Update cycle &amp; latest</span>
+                <span>Latest update</span>
               </div>
             )}
             {shown.map((s) => (
@@ -135,17 +136,15 @@ export function AlignmentPage({ search }: { search: AlignmentSearch }) {
             ))}
             {!shown.length && <p className="al-none">{filtering ? 'No one matches' : 'No teammates yet'}</p>}
           </section>
+          {search.open && (
+            <UpdateDrawer
+              key={search.open}
+              id={search.open}
+              goals={(author) => goals.get(dir?.byId[author]?.id ?? author) ?? []}
+              cadence={(author) => cadenceOf(feed?.cadence, dir?.byId[author])?.every_hours}
+            />
+          )}
         </>
-      }
-      panel={
-        search.open ? (
-          <UpdateDrawer
-            key={search.open}
-            id={search.open}
-            goals={(author) => goals.get(dir?.byId[author]?.id ?? author) ?? []}
-            cadence={(author) => cadenceOf(feed?.cadence, dir?.byId[author])?.every_hours}
-          />
-        ) : null
       }
     />
   );
@@ -194,7 +193,13 @@ function Teammate({ s, goals, plan, update, cadence, folded, onFold, drag, mayAd
           <PlanChip target={actor.id} plan={plan} maySet={mayAdd} ownerName={actor.name} />
         </div>
       )}
-      {!s.context && actor.kind !== 'agent' && <div className="al-up" />}
+      {!s.context && actor.kind !== 'agent' && (
+        <div className="al-up is-empty">
+          <span className="al-none" title="People write no update cycle">
+            —
+          </span>
+        </div>
+      )}
       {!s.context && actor.kind === 'agent' && (
         <div className="al-up">
           {cadence && <CadenceTag bot={actor.slug ?? bareId(actor.id)} c={cadence} />}
@@ -203,6 +208,7 @@ function Teammate({ s, goals, plan, update, cadence, folded, onFold, drag, mayAd
               type="button"
               className={update.id === open ? 'al-latest is-selected' : 'al-latest'}
               data-target={`update:${update.id}`}
+              title={updateTitle(update)}
               onClick={() => void press('updates.open', { update: update.id })}
             >
               <span className="al-headline">{updateTitle(update)}</span>

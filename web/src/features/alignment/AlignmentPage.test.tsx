@@ -152,7 +152,12 @@ beforeEach(() => {
   queryClient.setQueryData(['directory'], { actors: ACTORS, byId });
   serve();
 });
-afterEach(() => vi.unstubAllGlobals());
+// Unmount before the fake server goes: a draft saved as its page closes must reach it, not the real fetch, whose
+// network failure the client retries into a later test.
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 describe('Alignment', () => {
   it('shows the company’s goals over My team: each teammate’s goals, cadence and newest update, with no tabs or scorecard', async () => {
@@ -323,10 +328,13 @@ describe('Alignment', () => {
 
   it('archiving the open update says so at once; an author with no update out of the archive keeps a way to theirs', async () => {
     const router = await show('/alignment?open=u1');
-    const panel = await screen.findByRole('complementary', { name: 'Invoices sent' });
+    const panel = await screen.findByRole('dialog', { name: 'Invoices sent' });
+    expect(within(panel).getByRole('button', { name: 'Done' })).toBeTruthy();
     fireEvent.click(within(panel).getByRole('button', { name: 'Archive' }));
     expect(await within(panel).findByRole('button', { name: 'Move back' })).toBeTruthy();
     await waitFor(() => expect(posts).toContainEqual({ path: '/updates/archive', body: { ids: ['u1'], archived: true } }));
+    fireEvent.click(within(panel).getByRole('button', { name: 'Done' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     // Ops's newest is archived now: its "No update yet" opens its past updates, the archived ones too
     fireEvent.click(await within(row('Ops')).findByRole('button', { name: 'Past updates from Ops' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Ledger checked' }));
@@ -342,12 +350,14 @@ describe('Alignment', () => {
     expect(await within(row('Ops')).findByRole('button', { name: /Writes every 4 hours/ })).toBeTruthy();
   });
 
-  it('opens an update beside its author: the whole update, check-ins, past updates; Escape closes', async () => {
+  it('opens an update in a pop-up over the chart: the whole update, check-ins, past updates; Escape closes', async () => {
     const router = await show('/alignment?scope=all');
     const ops = await waitFor(() => row('Ops'));
-    fireEvent.click(await within(ops).findByRole('button', { name: /Invoices sent/ }));
+    const latest = await within(ops).findByRole('button', { name: /Invoices sent/ });
+    expect(latest.getAttribute('title')).toBe('Invoices sent');
+    fireEvent.click(latest);
     await waitFor(() => expect(router.state.location.search).toEqual({ scope: 'all', open: 'u1' }));
-    const panel = await screen.findByRole('complementary', { name: 'Invoices sent' });
+    const panel = await screen.findByRole('dialog', { name: 'Invoices sent' });
     expect(within(panel).getByText('All twelve went out.')).toBeTruthy();
     expect(within(panel).getByText('Twelve invoices')).toBeTruthy();
     expect(within(panel).getByText('Every 7 days')).toBeTruthy();
@@ -408,6 +418,8 @@ describe('Alignment', () => {
     await show();
     await screen.findByText('Bo', { selector: '.al-name' });
     const head = screen.getByRole('region', { name: 'Teammates' }).querySelector('.al-head')!;
-    expect([...head.children].map((c) => c.textContent)).toEqual(['Teammate', 'Goals', 'Plan', 'Update cycle & latest']);
+    expect([...head.children].map((c) => c.textContent)).toEqual(['Teammate', 'Goals', 'Plan', 'Latest update']);
+    // a person writes no update: a quiet dash, not an empty cell
+    expect(within(row('Bo')).getByText('—')).toBeTruthy();
   });
 });

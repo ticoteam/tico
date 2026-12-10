@@ -96,7 +96,7 @@ export function trailOf(path: string, n: TrailNames): TrailPart[] {
       add('Suggestions', '/improve');
       break;
     case 'permissions':
-      add('Access & Limits', '/permissions');
+      add('Access & Budgets', '/permissions');
       break;
     case 'rules':
       add('Rules', '/rules');

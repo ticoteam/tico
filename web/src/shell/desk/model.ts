@@ -24,7 +24,7 @@ export interface SectionPage {
   label: string;
   to: string;
   count?: 'improve';
-  /** Other addresses this tab stands for: an old page that now lives inside it (/limits is Access & Limits). */
+  /** Other addresses this tab stands for: an old page that now lives inside it (/limits is Access & Budgets). */
   also?: readonly string[];
 }
 /** A section of the rail (and a phone's ≡): its row opens `to`, and its strip of pages heads each of them. A section
@@ -48,7 +48,7 @@ export const SECTIONS: readonly Section[] = [
     pages: [
       { id: 'alignment', label: 'Goals & Plans', to: '/alignment' },
       { id: 'rules', label: 'Rules', to: '/rules' },
-      { id: 'permissions', label: 'Access & Limits', to: '/permissions', also: ['/limits'] },
+      { id: 'permissions', label: 'Access & Budgets', to: '/permissions', also: ['/limits'] },
       { id: 'improve', label: 'Suggestions', to: '/improve', count: 'improve' },
     ],
   },

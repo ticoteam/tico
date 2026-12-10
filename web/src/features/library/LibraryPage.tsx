@@ -233,7 +233,7 @@ function PageMenu({
       {onCloseChanges && <MenuItem label="Close changes" onSelect={onCloseChanges} />}
       {(onLatest || onCloseChanges) && <MenuRule />}
       {data.can_manage && <MenuItem label="Who can see it" onSelect={() => onOpen('access')} />}
-      <MenuItem label="Manage in Access & Limits" icon="lock" onSelect={() => void navigate({ to: '/permissions', search: { tab: 'access', kind: 'page', id } })} />
+      <MenuItem label="Manage in Access & Budgets" icon="lock" onSelect={() => void navigate({ to: '/permissions', search: { tab: 'access', kind: 'page', id } })} />
       {retryHistory && <MenuItem label="Reload version history" icon="refresh" onSelect={retryHistory} />}
       {compare.length === 1 && <MenuItem label="What’s changed" icon="refresh" onSelect={() => onCompare(compare[0]!)} />}
       {compare.length > 1 && (

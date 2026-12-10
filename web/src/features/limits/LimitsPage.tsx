@@ -32,8 +32,8 @@ function originTag(origin: LimitOrigin, show: boolean) {
   return <span className="lim-origin">{label}</span>;
 }
 
-/** Caps & Budgets: spend caps, pace limits, the runaway guard and the holds on now, for the company, a team or an
-    agent. Drawn inside Access & Limits (`/permissions?tab=caps`); `onSearch` moves its scope and deep links in the
+/** Budgets: spend caps, pace limits, the runaway guard and the holds on now, for the company, a team or an
+    agent. Drawn inside Access & Budgets (`/permissions?tab=caps`); `onSearch` moves its scope and deep links in the
     address that hosts it. */
 export function LimitsBody({ search, onSearch }: { search: LimitsSearch; onSearch: (next: LimitsSearch) => void }) {
   const scope = search.scope;
@@ -148,12 +148,12 @@ export function LimitsBody({ search, onSearch }: { search: LimitsSearch; onSearc
         <span>Showing</span>
         <Select label="Showing" labelHidden look="quiet" value={scope ?? 'company'} options={scopeOptions} onValueChange={onScopeChange} />
       </div>
-      {q.isPending && <p className="lim-sub" role="status">Loading caps and budgets</p>}
-      {q.isError && !data && <ReadFault what="Caps and budgets" reads={[q]} inline />}
+      {q.isPending && <p className="lim-sub" role="status">Loading budgets</p>}
+      {q.isError && !data && <ReadFault what="Budgets" reads={[q]} inline />}
       {data && (
         <>
             {data.active.length > 0 && (
-              <Section name="Right now" count={data.active.length}>
+              <Section name="Stopped right now" count={data.active.length}>
                 <div className="lim-card">
                   {data.active.map((item) => (
                     <div key={item.id} className="lim-active-row">
@@ -186,7 +186,7 @@ export function LimitsBody({ search, onSearch }: { search: LimitsSearch; onSearc
               </Section>
             )}
 
-            <Section name="Money">
+            <Section name="Spending">
               <div className="lim-card">
                 {data.money.rows.map((row) => (
                   <div key={row.id} className="lim-row">

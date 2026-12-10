@@ -31,7 +31,7 @@ describe('the trail over every page', () => {
     ['/company/listening', 'Mentions of us', ['TIDY → /', 'Company → /company', 'Listening → /company/listening', 'Mentions of us']],
     ['/company/risk/disputes', 'Disputes', ['TIDY → /', 'Company → /company', 'Risk → /company/risk', 'Disputes']],
     ['/alignment', 'Alignment', ['TIDY → /', 'Alignment']],
-    ['/permissions', 'Access & Limits', ['TIDY → /', 'Access & Limits']],
+    ['/permissions', 'Access & Budgets', ['TIDY → /', 'Access & Budgets']],
     ['/improve', 'Suggestions', ['TIDY → /', 'Suggestions']],
     ['/rules', 'Rules', ['TIDY → /', 'Rules']],
     ['/rules/links', 'Links', ['TIDY → /', 'Rules → /rules', 'Links']],

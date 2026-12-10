@@ -2,7 +2,7 @@ import { createFileRoute, redirect } from '@tanstack/react-router';
 import type { LimitsSearch } from '@/features/limits/routing';
 import { capsSearch } from '@/features/permissions/routing';
 
-/** Limits lives in Access & Limits › Caps & Budgets: an old `/limits` link lands there with its scope, period and
+/** Limits lives in Access & Budgets › Budgets: an old `/limits` link lands there with its scope, period and
     editor kept. */
 export const Route = createFileRoute('/limits')({
   validateSearch: (raw: Record<string, unknown>): LimitsSearch => ({
