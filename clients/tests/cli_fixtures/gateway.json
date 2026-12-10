@@ -306,6 +306,45 @@
   "argv": [
    "gateway",
    "seo",
+   "ai-answer",
+   "best crm for plumbers",
+   "--engine",
+   "chatgpt",
+   "--country",
+   "US"
+  ],
+  "tools": [
+   [
+    "tico_gateway_seo",
+    {
+     "country": "US",
+     "engine": "chatgpt",
+     "keyword": "best crm for plumbers",
+     "op": "ai_answer",
+     "operation_id": null
+    }
+   ]
+  ],
+  "http": [
+   [
+    "POST",
+    "gateway/data/seo",
+    {
+     "keyword": "best crm for plumbers",
+     "engine": "chatgpt",
+     "country": "US",
+     "op": "ai_answer"
+    }
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "gateway",
+   "seo",
    "rankings",
    "acme.example",
    "--limit",
