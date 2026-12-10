@@ -622,8 +622,9 @@ def _parser(off):
         type=int,
         default=0,
         metavar="SECONDS",
-        help="to a bot: wait up to N seconds (at most 60) for its reply in this call; implies --needs-action",
+        help="to a bot: wait up to N seconds (at most 180) for its reply in this call; implies --needs-action",
     )
+    s.add_argument("--watch", action="store_true", help="bring the next reply back to this Assistant thread")
     s.add_argument("--dry-run", action="store_true", help="check the send without posting it")
     s.set_defaults(fn="message send")
     message.add_parser("list", help="the messages and fyis waiting for you").set_defaults(fn="message list")
@@ -869,6 +870,7 @@ def _parser(off):
         action="store_true",
         help="a bot's message to a bot waits for that bot's next run; this wakes it now",
     )
+    s.add_argument("--watch", action="store_true", help="bring the next reply back to this Assistant thread")
     s.add_argument("--dry-run", action="store_true", help="check the comment without posting it")
     s.set_defaults(fn="task comment")
     for change, words in (

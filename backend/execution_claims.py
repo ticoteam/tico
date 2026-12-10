@@ -681,6 +681,11 @@ def job_message_readable(c: Any, bot: Any, message: Any):
 
         room = rooms.assistant_root(c, (message or {}).get("conversation_id"))
         owner = str((room or {}).get("owner_id") or "")
+        if owner and (reply_id := refs.get("assistant_reply")):
+            from . import task_effects
+
+            if not task_effects.assistant_reply_readable(c, owner, E.H.message(c, reply_id)):
+                return False
         return bool(owner and rooms.signs_in(c, owner)) and E.privacy.message_readable(c, owner, message)
     return E.privacy.message_readable(c, E.privacy.make_page_actor(c, actor, message), message)
 

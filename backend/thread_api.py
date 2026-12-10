@@ -1840,6 +1840,9 @@ def message_sender(app, auth, may_reference, routed_message, visual_view):
                 turn_post=True,
             )
         recipient_gate.require_recipient(c, who, to, body=body, auth=auth, delivered=message)
+        from . import task_effects
+
+        message = task_effects.remember_assistant_reply(c, who, message, watch=body.watch, delegate=True)
         due = None
         if to.startswith("bot:") and way == "defer":
             if who.role == "bot":
@@ -2011,6 +2014,7 @@ def chat(request: Request, deps: Injected, bot: str, body: M.ChatCreate):
     topic = topic_check(request, deps, who, bot, body)
     sent = M.MessageCreate(
         to="bot:" + bot,
+        watch=body.watch,
         text=body.text,
         refs=body.refs,
         command=body.command,

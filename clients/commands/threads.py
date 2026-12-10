@@ -67,10 +67,11 @@ def whoami(api, args):
             "description": "To a bot: wake it now. Without this a bot's message to a bot waits for that "
             "bot's next run, whatever starts it",
         },
+        "watch": {"type": "boolean", "description": "In an Assistant turn, bring the next reply back here"},
         "wait_s": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 60,
+            "maximum": 180,
             "default": 0,
             "description": "To a bot: seconds to wait for its reply in this call (0 returns at once; capped at 20 "
             "over server MCP). Implies needs_action. Returns immediately if the bot is paused or held.",
@@ -94,6 +95,8 @@ def _message_send(api, args):
     if dry_run and (args.get("visuals") or str(args["to"]).lower() == "assistant"):
         raise ValueError("Dry run needs a direct recipient and no attachments")
     preview = {"dry_run": True} if dry_run else {}
+    if args.get("watch") and (args.get("fyi") or str(args["to"]).lower() == "assistant"):
+        raise ValueError("A watch needs a message to another teammate")
     if str(args["to"]).lower() == "assistant":
         return assistant_send(api, args)
     if args.get("fyi"):
@@ -123,7 +126,7 @@ def _message_send(api, args):
             )
         ),
     )
-    wait_s = max(0, min(int(args.get("wait_s") or 0), getattr(api, "docs_wait_max", 60)))
+    wait_s = max(0, min(int(args.get("wait_s") or 0), getattr(api, "docs_wait_max", 180)))
     needs_action = bool(args.get("needs_action")) or wait_s > 0
     sent = api.post(
         "messages",
@@ -138,6 +141,7 @@ def _message_send(api, args):
             **({"command": True} if args.get("command") else {}),
             **_delivery(args),
             **preview,
+            **({"watch": True} if args.get("watch") else {}),
             **({"needs_action": True} if needs_action else {}),
             **({"wait_s": wait_s} if wait_s > 0 else {}),
         },
@@ -159,7 +163,7 @@ def _message_send(api, args):
                     sent["id"],
                     sender=recipient,
                     wait_s=wait_s,
-                    wait_max=60,
+                    wait_max=180,
                     key=_key(args),
                     allow_after=True,
                 )

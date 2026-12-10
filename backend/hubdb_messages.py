@@ -54,6 +54,10 @@ NOTICE_DAYS = 14  # how long a notice stays in the inbox
 
 def check_message_refs(refs: Any, *, make_page: Any = False):
     """Only the task Make page route mints the initiating marker."""
+    if refs and ("assistant_thread" in refs or "watch_answered" in refs or "assistant_reply" in refs):
+        from .store import Problem
+
+        raise Problem("reference", "Assistant callback references are set by the server", 422)
     if refs and "make_page" in refs and not make_page:
         from .store import Problem
 
@@ -570,6 +574,10 @@ def _write_message(
     if held:
         cast(Any, wake_rules).hold(conn, H.message(conn, row["id"]), held, rule_id=cast(Any, decision).rule)
     written = H.message(conn, row["id"])
+    if kind in ("say", "steer") and (H.is_human(actor) or H.is_bot(actor)) and row["body"].strip():
+        from . import task_effects
+
+        task_effects.relay_assistant_reply(conn, written, conv)
     return {**written, "warnings": mention_warnings} if mention_warnings else written
 
 

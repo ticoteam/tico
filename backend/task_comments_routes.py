@@ -332,6 +332,10 @@ def _comment_write(app, auth, s, c, who, tid, body, rc=None, reader=None, prepar
         session=session,
         attachments=uploads,
     )
+    if body.watch:
+        from . import task_effects
+
+        task_effects.remember_assistant_reply(c, who, msg, watch=True)
     rule_breaks.link(c, rule, message=msg["id"], task=task_id)
     due = None
     # The bot the comment went to first: the follower it was for, or the bot its @mention reached.

@@ -234,8 +234,15 @@ def test_message_send_wait_replied_unavailable_and_timeout(monkeypatch):
     assert docs_ask.final_reply(stale_snapshot, "m1", sender="bot:ops", allow_after=True) is None
 
     # 5. CLI parser accepts --wait and forwards wait_s.
-    parsed = hubcli.parser().parse_args(["message", "send", "ops", "Ping", "--wait", "45"])
-    assert parsed.wait_s == 45
+    parsed = hubcli.parser().parse_args(["message", "send", "ops", "Ping", "--wait", "180", "--watch"])
+    assert parsed.wait_s == 180 and parsed.watch
+    assert hubcli.parser().parse_args(["task", "comment", "t1", "Ping", "--watch"]).watch
+    t[0] = 0.0
+    timed = hubtools.BY_NAME["tico_message_send"]["fn"](
+        api_slow, {"to": "ops", "text": "Deep research", "wait_s": 180, "watch": True}
+    )
+    assert timed["wait_status"] == "waiting" and t[0] == 180
+    assert [call[2] for call in api_slow.calls if call[0] == "POST"][-1]["watch"] is True
 
 
 def test_wake_back_synthesizes_private_task_and_enforces_no_human_delegation(api, monkeypatch):
@@ -562,3 +569,90 @@ def test_history_list_kind_change_pulls_recent_changes_for_owner_and_bots(api):
 
     argv_old, notice_old = hubcli.rename_argv(["history", "conv-123"])
     assert argv_old[:2] == ["conversation", "show"] and notice_old is not None
+
+
+def _side_turn(api, text):
+    side = post(api, "assistant/threads", {}, token="ben-test")["id"]
+    machine = runner(api)
+    for bot in ("assistant", "ops"):
+        assign(api, machine, bot)
+    ready(api, machine, ["assistant", "ops"])
+    post(api, "assistant/messages", {"text": text, "thread": side}, token="ben-test")
+    return side, machine, claim(api, machine, "assistant")
+
+
+def _finish_reply(api, machine, attempt, text):
+    post(api, f"attempts/{attempt['id']}/started", {"thread_id": attempt["id"]}, token=machine["token"])
+    post(
+        api,
+        f"attempts/{attempt['id']}/complete",
+        {"outcome": "completed", "text": text, "last_seq": 0},
+        token=machine["token"],
+    )
+
+
+def test_late_specialist_reply_returns_once_to_the_exact_assistant_thread(api):
+    from backend import task_effects
+
+    side, machine, assistant = _side_turn(api, "Ask Ops when the release starts")
+    sent = post(
+        api, "messages", {"to": "ops", "text": "When does the release start?", "wait_s": 1}, token=assistant["token"]
+    )
+    assert sent["refs"]["via"] == "assistant"
+    assert sent["refs"]["assistant_thread"] == side
+    _finish_reply(api, machine, assistant, "I'll bring the answer back here.")
+    answer = "The release starts on Monday."
+    _finish_reply(api, machine, claim(api, machine, "ops"), answer)
+
+    with api.app.state.store.transaction() as c:
+        reply_id = c.execute(
+            "SELECT id FROM messages WHERE in_reply_to=? AND sender_id='bot:ops'", (sent["id"],)
+        ).fetchone()[0]
+        task_effects.relay_assistant_reply(c, H.message(c, reply_id), H.conversation(c, sent["conversation_id"]))
+    assert all(answer not in m["body"] for m in get(api, "assistant", "ben-test")["messages"])
+    callbacks = [m for m in get(api, f"assistant?thread={side}", "ben-test")["messages"] if answer in m["body"]]
+    assert [m["refs"]["assistant_reply"] for m in callbacks] == [reply_id]
+
+
+def test_watched_task_comment_wakes_the_origin_once_and_falls_back_if_the_run_is_empty(api):
+    from backend import task_effects
+
+    made = post(api, "tasks", {"owner": "ben", "title": "Decide a launch date"}, token="ben-test")
+    side, machine, assistant = _side_turn(api, "Ask for an update and tell me when someone replies")
+    path = f"tasks/{made['id']}/comments"
+    sent = post(api, path, {"text": "Any update on the launch date?", "watch": True}, token=assistant["token"])
+    assert sent["comment"]["refs"]["assistant_thread"] == side
+    _finish_reply(api, machine, assistant, "I'll let you know when there's a reply.")
+    answer = "We can start on Tuesday."
+    with api.app.state.store.transaction() as c:
+        reply = H.task_comment(c, "human:ana", made["id"], answer)
+        task_effects.relay_assistant_reply(c, reply, H.conversation(c, reply["conversation_id"]))
+        H.task_comment(c, "human:ana", made["id"], "The week after also works.")
+        wakes = c.execute("SELECT conversation_id FROM messages WHERE wake_key LIKE 'report_back:reply:%'").fetchall()
+        assert [row[0] for row in wakes] == [side]
+    wake = claim(api, machine, "assistant")
+    assert wake and wake["lane"] == "main" and not wake.get("task_id")
+    with api.app.state.store.read() as c:
+        attempt = dict(c.execute("SELECT * FROM attempts WHERE id=?", (wake["id"],)).fetchone())
+        assert api.app.state.auth.assistant_principal(c, attempt) is None
+    _finish_reply(api, machine, wake, "")
+    assert any(answer in m["body"] for m in get(api, f"assistant?thread={side}", "ben-test")["messages"])
+
+
+def test_chat_watch_routes_only_the_reply_to_the_watched_send(api):
+    side, machine, assistant = _side_turn(api, "Ask Ops for the release date and let me know when they reply")
+    text = "Can you find the release date?"
+    post(api, "messages", {"to": "ops", "text": text, "watch": True}, token="ben-test", expected=422)
+    earlier = post(api, "messages", {"to": "ops", "text": "Unrelated question"}, token="ben-test")
+    sent = post(api, "chat/ops", {"text": text, "watch": True}, token=assistant["token"])
+    assert sent["refs"]["assistant_thread"] == side
+    _finish_reply(api, machine, assistant, "I'll let you know when Ops answers.")
+    _finish_reply(api, machine, claim(api, machine, "ops"), "Answer to the unrelated question.")
+    with api.app.state.store.read() as c:
+        assert H.message(c, earlier["id"])
+        assert not c.execute("SELECT 1 FROM messages WHERE wake_key LIKE 'report_back:reply:%'").fetchone()
+    _finish_reply(api, machine, claim(api, machine, "ops"), "We have a date now.")
+    _finish_reply(api, machine, claim(api, machine, "assistant"), "Ops found the release date.")
+    assert any(
+        m["body"] == "Ops found the release date." for m in get(api, f"assistant?thread={side}", "ben-test")["messages"]
+    )

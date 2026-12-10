@@ -383,6 +383,15 @@ Use `tico_assistant_read` and `tico_assistant_send` (CLI: `tico assistant read|s
 `tico_message_send` also accepts `assistant`; it uses your own DM. Other humans' DMs remain private,
 and Confirm and Cancel still require your own click in Tico.
 
+## Replies to delegated questions
+
+When the Assistant asks a specialist bot a question, its answer comes back to the Assistant thread where you asked,
+even after the Assistant stops waiting. The CLI can wait inline for up to 180 seconds.
+
+When you ask to hear the next reply, the Assistant can add `--watch` to `tico message send` or `tico task comment`
+(`watch: true` in the matching tools and API bodies). The first reply you can read wakes the Assistant in the same
+thread. A watch follows a particular task or conversation and fires once.
+
 ## What it has learned
 
 Tell it how you like things ranked and summarised ("launches matter more than hiring news", "numbers first") and it

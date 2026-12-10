@@ -362,6 +362,7 @@ def task_run(api, args):
             "applies.",
         },
         "defer_for": DEFER_FOR,
+        "watch": {"type": "boolean", "description": "In an Assistant turn, bring the next reply back here"},
         "dry_run": {"type": "boolean", "description": "Check the comment without posting it"},
         "reply_to": _s("Reply: the id of the comment on this task it answers; it reaches that comment's author"),
         "to": _s("An agent on the task: a message in that agent's session, which wakes it"),
@@ -375,6 +376,8 @@ def task_comment(api, args):
     if blank:  # an empty one would post a plain comment that reaches nobody
         raise ValueError(f"{' and '.join(blank)} needs a value, or leave it out for a plain comment")
     body = {k: args[k] for k in ("text", "attachments", "public", "needs_action", "to") if k in args}
+    if args.get("watch"):
+        body["watch"] = True
     if args.get("reply_to"):
         body["in_reply_to"] = args["reply_to"]
     if args.get("ok"):
