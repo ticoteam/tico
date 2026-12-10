@@ -6,7 +6,7 @@ gave the assistant); its header has the dot, the name and the page it sees. The 
 page of its own (`#/assistant`): the assistant's name, then the same thread and composer as a bot's Home, with a
 few things to ask while it is empty. The **Assistant** tab, first on your own page (`#/person/<you>`), opens the same
 page. Attach files or
-pictures there, or in the Ask panel, with the clip, a drop or a paste, like any bot chat. There is no Agent Ops, Strategy Owner, Librarian or Assistant row in
+pictures there, or in the Ask panel, with the clip, a drop or a paste, like any bot chat. There is no Agent Ops, General Manager, Librarian or Assistant row in
 the rail: you ask the Assistant, and it hands its helpers what needs them (below). Agent Ops' own Home is still at
 `#/bot/botops`. These built-ins stay out of the team chart and Goals tree; Settings > Bots still manages all four.
 It works on a phone too.
@@ -62,33 +62,25 @@ which one you meant. A Confirm card needs your own tap. A goal suggestion can al
 
 ## Helpers through the Assistant
 
-Everyone, the owner included, has one DM: their Assistant. Three built-in helpers work behind it, and nobody messages
+Everyone, the owner included, has one DM: their Assistant. Built-in helpers work behind it, and nobody messages
 them directly:
 
 - **Agent Ops** creates, changes, debugs, tests, deploys and maintains bots.
-- **The [Strategy Owner](strategy-bot.md)** gives strategy advice and proposes goal changes (goal colours and reasons, the
-  vision).
+- **The [General Manager](general-manager.md)** keeps goals and work moving.
 - **The [Librarian](librarian.md)** does research and sets up Docs and the library.
 
 The Assistant files a helper a task with `--request-id turn`. The same citation check holds for each: a message you
 wrote in your own Assistant DM, and the owner's rule "Assistant acts without asking" on.
 The task opens with your words quoted.
-For the Strategy Owner and the Librarian the event `assistant.asked_helper` records it (with `helper`, `for` and
-`cited`). Each helper runs its own turn with its own rights, and only Agent Ops borrows yours (below). So a strategy change
-stays the owner's: the Strategy Owner proposes it on a Confirm card, and only the owner can confirm. The Strategy Owner's goal
-suggestions are confirmed the way your own goal changes are: from a read-back and its Confirm card ([below](#goals-read-back)).
+For the other helpers the event `assistant.asked_helper` records it (with `helper`, `for` and
+`cited`). Each helper runs its own turn with its own rights, and only Agent Ops borrows yours (below).
 A task for any other bot is filed as you, with your words in its body; a citation on it lends nothing and is dropped.
-A person's post to the Strategy Owner's DM (`POST /api/v2/chat/strategy-owner`) lands in their
-Assistant DM instead.
 
-The owner used to message the Strategy Owner itself (`room_key: ceo`). That DM stays the owner's as read-only history:
-`GET /api/v2/assistant` lists it under `"earlier": {"room_id", "bot", "name"}`, and new messages go to the Assistant.
-On the first start after the update, Confirm cards still waiting there move to the owner's Assistant DM, once
-(event `assistant.strategy_cards_moved`). A card runs only on its owner's own tap, so moving it is safe.
+The owner's old chat with the retired Strategy Owner (`room_key: ceo`) stays the owner's as read-only history.
 
 ### Goals, read back
 
-For your own goals, measures and targets, and for the Strategy Owner's goal suggestions, the Assistant saves nothing on
+For your own goals, measures and targets, the Assistant saves nothing on
 the first ask. It writes the change back to you in your chat as one numbered read-back of the whole plan, however many
 changes it has, with the exact steps, and a **Confirm** card under it. Your tap on **Confirm** saves every change in it,
 exactly as read back, once; nothing your Assistant writes in chat saves a goal change. Only that card's tap saves it:
@@ -101,11 +93,11 @@ a day expires; ask again for a new read-back.
 
 Colour, done or dropped and archive are not read back. They stay your click on the Goals page. If a read-back would
 include one, Tico refuses the whole read-back and saves nothing, and the Assistant says why in one sentence and leaves
-that change for your click. The company Vision, and strategy drafts and bets stay clicks too, and are
+that change for your click. The company Vision stays a click too, and is
 refused the same way.
 
-A suggestion the Strategy Owner made that you confirm from a read-back leaves **Needs you**, as it does when you confirm
-its card. When you tell your Assistant no to a waiting Strategy Owner suggestion, it turns that suggestion down at once,
+A goal suggestion a bot made that you confirm from a read-back leaves **Needs you**, as it does when you confirm
+its card. When you tell your Assistant no to a waiting goal suggestion, it turns that suggestion down at once,
 with your words as the reason: only a card of the same kind, on the same goal. It needs no
 read-back. If two waiting cards of the same kind are on the same goal, nothing is turned down,
 and the Assistant asks which one you mean. With no waiting card, the no is still stored as a turned-down suggestion. A
@@ -140,7 +132,7 @@ filed on a task you hold. In your own chat it reads what you read, by your own r
 of your inbox's message routine, is the one private task it holds: it is yours (you are its requester), that turn's run reads it and no other
 private task, and no run for someone else, nor its manager, reads it.
 
-Every new team gets the assistant, Agent Ops, the [Librarian](librarian.md) and the [Strategy Owner](goals-and-kpis.md#the-strategy-bot) built in (all required in setup, active once a computer is enrolled),
+Every new team gets the assistant, Agent Ops, the [Librarian](librarian.md) and the [General Manager](general-manager.md) built in (all required in setup, active once a computer is enrolled),
 and none can be archived or deleted by anyone: the owner included, through Settings, the API, `tico` or Agent Ops
 (`409 system_bot`); pausing and renaming stay allowed, and Settings > Bots shows them as **Built-in**. A team
 that set the assistant aside before it was built in keeps it archived on update, and the Assistant page says the Assistant is off
@@ -249,7 +241,7 @@ one nor put it on a Confirm card, and it never turns on sending. Say "undo" and 
 ## Where you stand, and the morning message
 
 The Assistant's goal number one is to help you use Tico to achieve your business goals. Its skill **where we stand**
-(`skills/where-we-stand/`) reads your strategy, your goals and their colours, the bots working on them, and the Marketing
+(`skills/where-we-stand/`) reads your goals and their colours, the bots working on them, and the Marketing
 tasks, and names up to three things only you can do today, each with the goal it moves and one link to act. Ask "where
 do we
 stand?" or "what should I do next?" any time, or it runs for you as the morning message.
@@ -402,8 +394,8 @@ entry by id, never by its words. It goes with you: it stays yours if you become 
 
 Each turn in your DM is handed the layer as it is when the turn starts, so a line you delete is not used from the
 next reply on. It holds up to 100 lines of up to 280 characters; saving the same line twice keeps one. The Assistant
-only adds: editing and deleting are your own clicks. Nothing about the company is in it: the owner's Assistant also has the company layer, once the
-Strategy Owner is on ([Strategy Owner](strategy-bot.md#what-it-has-learned)).
+only adds: editing and deleting are your own clicks. Nothing about the company is in it: the owner's Assistant also has the company layer (the vision,
+the company's live goals and what the owner taught it about the company).
 
 ## On the Updates page
 
@@ -433,7 +425,7 @@ own session, not a personal token.
 | `POST /api/v2/assistant/actions/{id}/cancel` | Drops it. |
 | `GET /api/v2/needs-you/summary?limit=` | `{"actor", "total", "this_week", "by_kind", "by_bot": [{"bot", "count", ...}], "bots_left"}`: the Needs you list's own count, split. |
 | `GET /api/v2/origins/{ref}` | `{"ref", "kind", "id", "title", "created_at", "made_by", "task", "cause", "siblings", "stop": [{"how", "command", "note"}]}`: why an item is on your list. |
-| `GET /api/v2/assistant/learned` | `{"personal": [entry], "company": null}`; for the owner, once the Strategy Owner is on, `"company": {"vision", "description", "priorities": [{"id", "title", "status"}], "entries": [entry]}`. An entry is `{"id", "layer", "text", "created", "updated", "taught_in_chat"}`. Not yet in the stable contract. |
+| `GET /api/v2/assistant/learned` | `{"personal": [entry], "company": null}`; for the owner, `"company": {"vision", "description", "priorities": [{"id", "title", "status"}], "entries": [entry]}`. An entry is `{"id", "layer", "text", "created", "updated", "taught_in_chat"}`. Not yet in the stable contract. |
 | `POST /api/v2/assistant/learned` `{"text", "layer"}` | Saves one line (`layer` is `personal`, the default, or `company`: the owner only, on their own or in their own Assistant DM; `403` for anyone else and any other Assistant). `{"entry"}`; the same line again returns the one already there; `409 too_many` past 100. What the bot's `tico assistant learn` calls. |
 | `PATCH /api/v2/assistant/learned/{id}` `{"text"}`, `DELETE /api/v2/assistant/learned/{id}` | Your own click only (`403` for a bot's turn); someone else's entry is `404`. |
 

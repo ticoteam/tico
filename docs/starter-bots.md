@@ -1,7 +1,7 @@
 # Bot templates
 
 A template is the repository a bot starts from, with a card that describes it. `templates/catalog/` ships the
-built-in bots' templates (the Assistant, Agent Ops, the Librarian, the Strategy Owner and the helpers) and two retired
+built-in bots' templates (the Assistant, Agent Ops, the Librarian, the General Manager and the helpers) and two retired
 ones Tico's own support and release train still run ([Adding a template](onboarding.md#adding-a-template)). Every other
 teammate is a person, or a bot made from scratch with its name, role, instructions and manager
 ([Adding a bot later](onboarding.md#adding-a-bot-later)). The role templates earlier releases shipped (over a hundred, by

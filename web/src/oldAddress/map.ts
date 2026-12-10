@@ -110,12 +110,13 @@ const SETTINGS_CARD_SECTION: Record<string, string> = {
   'settings-tokens': 'account',
 };
 /** System's cards that are a built-in agent's settings now (ui/app/pages-shell.ts SETTINGS_SYSTEM_BOTS). */
-const SYSTEM_AGENTS: Record<string, string> = { 'set-general-manager-card': 'general-manager', 'set-strategy-bot-card': 'strategy-owner' };
+const SYSTEM_AGENTS: Record<string, string> = { 'set-general-manager-card': 'general-manager' };
 const SYSTEM_JOBS = '/company/routines?panel=builtin:system';
 
 function settingsAddress(tab: string, card: string, q: URLSearchParams): string {
-  if (tab === 'strategy-bot') card = 'set-strategy-bot-card';
-  if (['system', 'rules', 'routines', 'recurring'].includes(tab) || tab === 'strategy-bot') {
+  // The Strategy Owner is gone: its settings were the vision and goals, on Alignment now.
+  if (tab === 'strategy-bot' || card === 'set-strategy-bot-card') return '/alignment';
+  if (['system', 'rules', 'routines', 'recurring'].includes(tab)) {
     if (card === 'set-screening-card') return '/settings/security';
     const agent = SYSTEM_AGENTS[card];
     return agent ? at(`/team/${agent}`, { tab: 'settings' }) : SYSTEM_JOBS;
@@ -203,9 +204,9 @@ export const ROWS: readonly Row[] = [
   { page: 'Goals (old address)', path: /^#\/goals(?:\/([^/]+))?$/, to: ([id]) => at('/alignment', { goal: id ? dec(id) : null }) },
   { page: 'Listening (old Settings tab and Market view)', path: /^#\/(?:settings\/listening|strategy\/market\/listening)$/, to: () => '/company/listening' },
   { page: 'Library', path: /^#\/library$/, to: () => '/library/docs' },
-  { page: 'Growth (old Strategy tab)', path: new RegExp(`^#/strategy/growth${tail}$`), to: () => '/company/strategy' },
-  { page: 'Go-to-market sources', path: new RegExp(`^#/strategy/gtm/sources${tail}$`), to: () => '/company/strategy' },
-  { page: 'Go-to-market', path: new RegExp(`^#/strategy/gtm${tail}$`), to: () => '/company/strategy' },
+  { page: 'Growth (old Strategy tab)', path: new RegExp(`^#/strategy/growth${tail}$`), to: () => '/alignment' },
+  { page: 'Go-to-market sources', path: new RegExp(`^#/strategy/gtm/sources${tail}$`), to: () => '/alignment' },
+  { page: 'Go-to-market', path: new RegExp(`^#/strategy/gtm${tail}$`), to: () => '/alignment' },
   { page: 'Routines (old Tasks view)', path: /^#\/(?:recurring|tasks\/routines)$/, to: () => '/company/routines' },
   // Automations is Routines. One automation opens in its panel; Webhooks is a tab; the built-in jobs are panels.
   {
@@ -236,9 +237,9 @@ export const ROWS: readonly Row[] = [
   },
   { page: 'Tools', path: new RegExp(`^#/tools${tail}$`), to: ([rest], q) => toolsAddress(rest ?? '', q) },
 
-  { page: 'Strategy › Brand', path: new RegExp(`^#/strategy/brand${tail}$`), to: () => '/company/strategy/brand' },
-  // Growth is gone: its old address opens Strategy.
-  { page: 'Growth', path: new RegExp(`^#/growth${tail}$`), to: () => '/company/strategy' },
+  // Strategy, Brand and Growth are gone: their old addresses open Alignment, where the vision and goals are.
+  { page: 'Strategy › Brand', path: new RegExp(`^#/strategy/brand${tail}$`), to: () => '/alignment' },
+  { page: 'Growth', path: new RegExp(`^#/growth${tail}$`), to: () => '/alignment' },
   { page: 'Risk › Disputes', path: /^#\/risk\/disputes\/?$/, to: () => '/company/risk/disputes' },
   { page: 'Risk, one risk', path: /^#\/risk\/r\/([^/]+)$/, to: ([slug]) => at('/company/risk', { risk: dec(slug) }) },
   // Obligations was a tab; the new design shows them as each matter's dates on Risk.
@@ -368,7 +369,7 @@ export const ROWS: readonly Row[] = [
   { page: 'Settings › People', path: /^#\/settings\/people$/, to: () => '/settings/people' },
   { page: 'Settings › Computers', path: /^#\/settings\/computers$/, to: () => '/settings/computers' },
   { page: 'Subscriptions', path: /^#\/(?:settings\/)?subscriptions$/, to: (_, q) => at('/settings/providers', { open: q.get('open') }) },
-  { page: "Strategy Owner's settings", path: /^#\/settings\/ceo$/, to: () => at('/team/strategy-owner', { tab: 'settings' }) },
+  { page: "Strategy Owner's settings", path: /^#\/settings\/ceo$/, to: () => '/alignment' },
   // Every other Settings tab, and a card in it (backend/settings_entries.py writes these).
   {
     page: 'Settings tab or card',
@@ -388,7 +389,7 @@ export const ROWS: readonly Row[] = [
   { page: 'Strategy › Market', path: new RegExp(`^#/strategy/market${tail}$`), to: () => '/company/listening' },
   // Lenses and Market are gone: Listening holds what they heard.
   { page: 'Strategy › Lenses', path: new RegExp(`^#/strategy/lenses${tail}$`), to: () => '/company/listening' },
-  { page: 'Strategy', path: /^#\/strategy$/, to: () => '/company/strategy' },
+  { page: 'Strategy', path: /^#\/strategy$/, to: () => '/alignment' },
   { page: 'Docs', path: /^#\/docs(?:\/([^/]+))?$/, to: ([id], q) => (id ? `/library/${seg(id)}` : at('/library/docs', { q: q.get('q') })) },
   { page: 'Runs', path: /^#\/runs$/, to: () => '/settings/history' },
   // The nightly learning runs: what Tico learned is the nearest page.

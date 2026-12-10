@@ -136,8 +136,7 @@
      "title": "Launch",
      "parent_id": null,
      "body": "",
-     "top": false,
-     "bet_id": null
+     "top": false
     }
    ]
   ],
@@ -235,7 +234,6 @@
      "body": null,
      "parent_id": null,
      "rank": null,
-     "bet_id": null,
      "owner": null,
      "top": false
     }
@@ -457,24 +455,11 @@
    "goal",
    "strategy-bot"
   ],
-  "tools": [
-   [
-    "tico_goal_strategy_bot",
-    {
-     "operation_id": null
-    }
-   ]
-  ],
-  "http": [
-   [
-    "GET",
-    "strategy-bot",
-    null
-   ]
-  ],
-  "stdout": "{\n  \"ok\": true\n}\n",
-  "stderr": "",
-  "exit": 0
+  "tools": [],
+  "http": [],
+  "stdout": "",
+  "stderr": "tico goal: error: argument sub: invalid choice: 'strategy-bot' (choose from read-back, save, list, show, create, status, update, refresh, checkin, checkin-list, needs-you, company) Did you mean: tico goal status, tico goal create?",
+  "exit": 64
  },
  {
   "argv": [

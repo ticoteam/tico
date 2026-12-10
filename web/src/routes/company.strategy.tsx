@@ -1,19 +1,11 @@
-import { createFileRoute } from '@tanstack/react-router';
-import { StrategyPage } from '@/features/company/exports';
-import { loadStrategy, strategySearch } from '@/features/company/routing';
+import { createFileRoute, redirect } from '@tanstack/react-router';
 
-/* Strategy: the strategy as written, `?v=` a past version. Brand is the other tab, /company/strategy/brand. */
+/** Strategy's old address: Strategy is gone, and the vision and goals live on Alignment (Goals & Plans). Its own
+    words (panel, version) stay behind; the shell's come along (a thread's chat beside it, `via=thread`, an open task). */
 export const Route = createFileRoute('/company/strategy')({
-  // The router lays what this returns over the address's own values, so a `?v=true` the address parsed as JSON is
-  // cleared by name and never reaches the page.
-  validateSearch: (s: Record<string, unknown>): { v?: number } => ({ v: strategySearch(s).v }),
-  // Not awaited: the page draws its own loading and failure.
-  loader: ({ context: { queryClient } }) => {
-    void loadStrategy(queryClient, 'strategy').catch(() => undefined);
+  beforeLoad: ({ search }) => {
+    const { panel: _p, v: _v, edit: _e, ...shell } = search as Record<string, unknown>;
+    throw redirect({ to: '/alignment', search: shell as never, replace: true });
   },
-  component: Strategy,
+  component: () => null,
 });
-
-function Strategy() {
-  return <StrategyPage v={Route.useSearch({ select: (s) => s.v })} />;
-}

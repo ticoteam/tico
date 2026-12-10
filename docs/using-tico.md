@@ -16,9 +16,8 @@ it through Tico's MCP. Each task shows who added it: you, another human, or a bo
 
 **Where are the built-in bots?**
 **Assistant** and **Agent Ops** have no rail entry. **Tico Assistant**, at the bottom of the sidebar (⌘J), opens your private
-Assistant DM from any page except the Assistant page and setup, even while the signed-out banner shows, and the Assistant hands Agent Ops what needs Agent Ops. At the top of that chat, **Tracking** counts the open tasks you asked for that someone else holds; open it for Needs you, Open and Back (what finished since you last opened it, up to 7 days). The Strategy Owner proposes **Strategy** and is at the top of **Goals**: its routines, its last
-run and a box to ask it to change a goal. **Docs** has **Ask the Librarian** on the right (a button on a
-phone). All four are managed in **Settings > Bots**; they stay out of the team chart and the goal owner list.
+Assistant DM from any page except the Assistant page and setup, even while the signed-out banner shows, and the Assistant hands Agent Ops what needs Agent Ops. At the top of that chat, **Tracking** counts the open tasks you asked for that someone else holds; open it for Needs you, Open and Back (what finished since you last opened it, up to 7 days). **Docs** has **Ask the Librarian** on the right (a button on a
+phone). The built-ins are managed in **Settings > Bots**; they stay out of the team chart and the goal owner list.
 
 **What is on a bot's page?**
 Its name, the mark for the harness it runs on, up to three tool icons and its goal across the top, the Home below,

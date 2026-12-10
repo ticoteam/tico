@@ -495,7 +495,7 @@ def _parser(off):
     )
     p.add_argument("--version", action=_Version, help="print the Tico version")
     sub = p.add_subparsers(dest="cmd")
-    from clients.commands import mail as mail_commands, rules as rule_commands, strategy as strategy_commands
+    from clients.commands import mail as mail_commands, rules as rule_commands
     from clients.commands import risk as risk_commands
     from clients.commands import finance, listening as listening_commands, threads as thread_commands
     from clients.commands import calls, outbound, social, webhooks
@@ -940,8 +940,6 @@ def _parser(off):
 
     cli_spec.add(sub, rule_commands.CLI)  # tico rules: clients/commands/rules.py
     cli_spec.add(sub, risk_commands.CLI)  # tico risk: clients/commands/risk.py
-    cli_spec.add(sub, strategy_commands.STRATEGY)  # tico strategy and tico brand: clients/commands/strategy.py
-    cli_spec.add(sub, strategy_commands.BRAND)
     cli_spec.add(sub, browser_commands.CLI)  # tico browser: clients/commands/browser.py
     cli_spec.add(sub, logins.CLI)  # tico login: clients/commands/logins.py
     cli_spec.add(sub, tools_commands.ACCESS)  # tico access: clients/commands/tools.py
@@ -1452,11 +1450,6 @@ def _context_search(rest):  # --source all|docs  ->  dropped (docs are always se
     return out
 
 
-def _gtm_how(rest):
-    """`tico gtm show|summary` is the How we sell section now: the old page's flags are gone, `--json` stays."""
-    return [a for a in rest if a == "--json"]
-
-
 # (old words, new words, words added at the end, rewrite of what follows). The old spellings are not in the parser, so
 # they are not in `tico --help`; `rename_argv` maps a command line onto the new one and says so on stderr. They are removed
 # one release after the rename. The longest old spelling that matches wins.
@@ -1508,8 +1501,6 @@ RENAMED = [
     (("calendar", "upcoming"), ("calendar", "list"), (), None),
     (("decisions",), ("decision", "ask"), (), None),
     (("judge",), ("decision", "ask"), (), None),
-    (("gtm", "show"), ("strategy", "show", "--section", "how"), (), _gtm_how),
-    (("gtm", "summary"), ("strategy", "show", "--section", "how"), (), _gtm_how),
 ]
 RENAMED.sort(key=lambda rule: -len(rule[0]))
 

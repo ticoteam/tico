@@ -333,8 +333,7 @@ take no further. An @ is not on Needs you, a bot's question included: it is in t
 So whatever needs a person to act asks them, and only bots write questions, never Tico. A bot that files a task for a
 person (`tico task create --owner <person>`) files its own task, with the title as its question to them; Tico's own
 notices to a person (an automation on hold, legal mail, a held webhook, a rule that asks for a person, a stopped bot)
-are the person's task with Agent Ops' question on it; the Strategy Owner's asks are its own tasks with its question, which
-Agent Ops asks for it while it cannot run. The question goes when the task moves on.
+are the person's task with Agent Ops' question on it. The question goes when the task moves on.
 
 `GET /api/v2/needs-you` returns the list, one row per task: a task with more than one wait on the person (two OKs,
 say) is one row with each wait in `children`, each keeping its own id. With `?count=true`, `count` is the number of
@@ -411,8 +410,7 @@ that @mentions you, so they arrive in your Inbox as they are filed. Asking nothi
 asks its owner this way ([Onboarding](onboarding.md)), and for a day it may ask the person it was set up for even when
 they are not its manager ([Reach](reach.md)); a bot that uses the skill unprompted asks its own supervisor. A
 supervisor bot answers only from a recorded rule or decision, citing it, and otherwise passes the question up as asked.
-When the answer comes, the bot updates what it owns first, in the section the answer belongs to (the Strategy Owner,
-the strategy's sections), then remembers it (`memory/decisions.md` or its learnings), and closes the question's task.
+When the answer comes, the bot updates what it owns first, then remembers it (`memory/decisions.md` or its learnings), and closes the question's task.
 
 ## Sub-tasks
 

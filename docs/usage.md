@@ -125,7 +125,7 @@ carrying their messages or reporting their own acts. A run that has already star
 
 ### Strategy > Budget
 
-Strategy > **Budget** (`#/strategy/budget`) shows the same limits as one tree: the company on top, then the groups, people and bots
+Finance > **Budgets** (`/company/finance?tab=budgets`; `#/strategy/budget` opens it) shows the same limits as one tree: the company on top, then the groups, people and bots
 as on Org, with the helpers in their own branch. Each row shows what it spent over the period picked above the list (**7 days**,
 **30 days** or **This month**; a group or person adds up everyone under it), and its limit that binds when one is set, with a thin
 bar. **Near limit** keeps the rows that are near or over a limit, or paused, or that have used up the day's count of a task cap they send. Tapping a row opens a panel (a sheet on a phone) with

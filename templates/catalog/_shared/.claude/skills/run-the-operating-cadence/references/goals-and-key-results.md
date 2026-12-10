@@ -5,7 +5,7 @@ owner; a key result is a number the goal names, with a target.
 
 ## The shape
 
-- **Strategy** names three to five bets (`tico strategy show`). Each bet says what it rules out and what would prove it
+- **The plans** above the goals (`tico goal list`) name three to five bets. Each says what it rules out and what would prove it
   wrong.
 - **A goal** is what the team will achieve this quarter toward one bet. Words, no number: "New customers reach value
   in their first week."
@@ -42,7 +42,7 @@ and a maximum). Use maintenance for guardrails.
 
 ## Commands
 
-- `tico strategy show`: the bets.
+- `tico goal list`: the plans and goals.
 - `tico goal list --all`: current goals.
 - `tico goal create ... --bet <id>`: a goal you own, tied to a bet.
 - `tico goal checkin <id> "<words>"`: the weekly check-in.

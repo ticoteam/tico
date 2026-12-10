@@ -1,31 +1,33 @@
 """First run: the catalog people pick bots from, and the record of what they chose.
 
-A company starts with four built-in bots: the assistant, which is each person's private Assistant
+A company starts with its required built-in bots: the assistant, which is each person's private Assistant
 chat (backend/assistant.py) and works in the background (Slack routing, meetings' Auto delivery),
 Agent Ops, which builds every other bot, the Librarian, which answers questions from the company's
-docs (backend/librarian.py), and the Strategy Owner, which keeps the goals (docs/goals-and-kpis.md). Onboarding
+docs (backend/librarian.py), and the General Manager, Rules Owner, Tools Owner and Loop Agent. Onboarding
 names the company, asks the first-run questions, and on completion defines the built-in bots. Every other teammate
 is added later from scratch on the org chart. A starter is created at once, `needs_setup`, and its repository is
 materialized by the computer; every other template is still a task for Agent Ops. Nothing here reaches a machine: it
 writes definitions and tasks.
 """
 
+import ipaddress
 import json
 import os
 import re
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 import yaml
 
+from clients import doc_fetch as F
 from clients.manifest import manifest_path, routines_of
 from . import area_hooks
-from . import goals as G
 from . import models as M
 from . import providers, runner_online, setup_tools
 from . import beta, census, changelog, hosted_updates, releases, replication, runner_versions
 from .config import ASSISTANT_NAME
-from . import strategy_bot, lifecycle, rooms, routines, statuses
+from . import lifecycle, rooms, routines, statuses
 from . import access as Access
 from . import groups as Groups
 from .store import H, Problem, encode, readiness_document
@@ -42,9 +44,57 @@ def register_page_fields(fields):
         PAGE_FIELDS.append(fields)
 
 
+def normalize_url(value):
+    """A website as typed ("acme.example", "https://acme.example/") as an http(s) address, "" for none. Raises
+    ValueError for anything that is not one."""
+    text = "".join(str(value or "").split())
+    if not text:
+        return ""
+    if "://" not in text:
+        text = "https://" + text
+    try:
+        parts = urlsplit(text)
+        host = parts.hostname or ""
+        _ = parts.port  # "acme.example:abc" raises here
+    except ValueError:
+        parts, host = None, ""
+    if (
+        not parts
+        or parts.scheme.lower() not in ("http", "https")
+        or "@" in parts.netloc
+        or ("." not in host and not _literal(host))
+    ):
+        raise ValueError("a website is an http or https address, like https://acme.example")
+    return text
+
+
+def _literal(host):
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+        return True
+    except ValueError:
+        return False
+
+
+def refuse_unsafe(url):
+    """The refusals that need no DNS, answered at once: a scheme, port or user name doc_fetch never fetches, and a
+    host that is this computer or an internal address."""
+    try:
+        _, host, _ = F.Fetcher(env={}).check_url(url)
+    except F.FetchError as exc:
+        raise Problem("validation", exc.message, 422, extra={"reason": exc.code}) from None
+    internal = host == "localhost" or host.endswith((".localhost", ".local", ".internal", ".lan", ".home.arpa"))
+    if internal or (_literal(host) and not F.public_address(host.strip("[]"))):
+        raise Problem(
+            "validation",
+            "That address is this computer or an internal one; give the team's public website",
+            422,
+            extra={"reason": "private_address"},
+        )
+
+
 AGENT_OPS = "botops"
 LIBRARIAN = "librarian"
-STRATEGY_OWNER = G.STRATEGY_OWNER  # keeps the goals and sets their automatic colours (docs/goals-and-kpis.md)
 ASSISTANT_TEMPLATE_SLUG = "assistant"
 CARD_FILE = "card.yaml"
 INSTRUCTIONS_FILE = "AGENTS.md"
@@ -715,8 +765,6 @@ class Onboarding:
         else:
             names["team_domain"] = record["names"].get("team_domain") or ""  # a client that never asks keeps it
         if "website" in body.names.model_fields_set:
-            from .strategy_setup import normalize_url, refuse_unsafe
-
             try:
                 names["website"] = normalize_url(names["website"])
             except ValueError as exc:
@@ -733,14 +781,6 @@ class Onboarding:
         )
         if "regions" not in body.answers.model_fields_set:  # a client that never asks keeps where the company serves
             answers["regions"] = record["answers"].get("regions") or []
-        if (
-            not names["website"]
-            and not answers["building"]
-            and (record["names"].get("website") or record["answers"].get("building"))
-        ):
-            from .strategy_setup import stop_running
-
-            stop_running(c, {"code": "cleared", "message": "The website and the line were cleared"})
         record.update(names=names, answers=answers, selected=selected)
         # The owner's name goes on their roster entry (first run only knew their email).
         owner = self.auth.owner_id(c)
@@ -771,7 +811,7 @@ class Onboarding:
             raise Problem("hierarchy", "A bot cannot report to itself", 422)
 
     def complete(self, c, who, hand_off=False):
-        """Deploy what setup picked (docs/onboarding.md): the built-ins (Agent Ops, the Librarian, the Strategy Owner,
+        """Deploy what setup picked (docs/onboarding.md): the built-ins (Agent Ops, the Librarian,
         the Assistant and the helpers) are created as bots, Active from day one. Every other teammate is added later, on
         the org chart, from scratch. A pick whose template the catalog no longer has (a retired role) makes no bot.
         Every completion ends with what a start does to complete a company (complete_company), so nothing waits for a
@@ -1082,7 +1122,7 @@ class Onboarding:
 
     def complete_company(self, c, failed=None):
         """What makes a set-up company whole once its bots can run: the built-ins it is missing (`_ensure_builtin`: the
-        Librarian, the Strategy Owner, the General Manager, the Rules Owner, the Design Owner, the Tools Owner, the Loop Agent, and the Finance Owner
+        Librarian, the General Manager, the Rules Owner, the Tools Owner, the Loop Agent, and the Finance Owner
         once Finance is set up), the constitution at the root of Rules (org_rules.ensure_constitution), the Assistant's
         routines it never had, General's manager once the General Manager exists
         (pipeline_settings.ensure_presets), the models of the bots that follow the company's plans (plan_models.follow),
@@ -1098,11 +1138,9 @@ class Onboarding:
         # In order: a later step reads a bot an earlier one makes (General's manager is the General Manager).
         steps = (
             ("librarian", self.ensure_librarian),
-            ("goal_manager", self.ensure_goal_manager),
             ("general_manager", self.ensure_general_manager),
             ("counsel", self.ensure_counsel),
             ("constitution", lambda c: org_rules.ensure_constitution(c) if load(c)["completed"] else None),
-            ("brand_owner", self.ensure_brand_owner),
             ("tools_owner", self.ensure_tools_owner),
             ("loop_agent", self.ensure_loop_agent),
             ("bookkeeper", lambda c: area_hooks.finance().ensure_owner(c, self, self.auth)),
@@ -1135,10 +1173,6 @@ class Onboarding:
         keeps it paused: only a missing or unplaced one is touched."""
         return self._ensure_builtin(c, LIBRARIAN, "Librarian", "librarian.turned_on")
 
-    def ensure_goal_manager(self, c):
-        """The same for the Strategy Owner: a company from before it was built in gets it once it can run it."""
-        return self._ensure_builtin(c, STRATEGY_OWNER, strategy_bot.name(c), "goal_manager.turned_on")
-
     def ensure_general_manager(self, c):
         """The same for the General Manager (docs/general-manager.md): a company from before it was built in gets it once it can
         run it. Its team and lines are `ensure_general_team`'s."""
@@ -1153,13 +1187,6 @@ class Onboarding:
         """The same for the Rules Owner (docs/dev/rules-plan.md §5): the helper that reads documents for Rules. A company from before it
         was built in gets it once it can run it, and it is outside the org chart."""
         return self._ensure_builtin(c, H.RULES_OWNER, "Rules Owner", "counsel.turned_on")
-
-    def ensure_brand_owner(self, c):
-        """The same for the Design Owner: a company from before it was built in gets it once it can run it. It sits outside
-        the org chart like the other built-ins. A company that already hired a bot
-        under its slug (a Brand Manager) keeps that bot as it is and gets no second one (`_ensure_builtin`). Its monthly
-        audit starts off and goes on when its setup is done (`onboarded`)."""
-        return self._ensure_builtin(c, H.DESIGN_OWNER, "Design Owner", "brand_owner.turned_on")
 
     def ensure_tools_owner(self, c):
         """The same for the Tools Owner: a company from before it was built in gets it once it can run it, and
@@ -1674,9 +1701,6 @@ class Onboarding:
         """Create the bot, or bring an existing definition up to the chosen name. A bot that
         is already running is never demoted back to planned."""
         summary = str(card.get("summary") or "")
-        if slug == STRATEGY_OWNER:
-            # "Strategy Owner", or the owner's name for it: never back
-            choice = {**choice, "display_name": strategy_bot.name(c)}
         found = H.resolve_bot(c, slug)
         bot_id = (found or {}).get("id", slug)
         existing = c.execute("SELECT revision FROM bot_config WHERE bot=?", (bot_id,)).fetchone()

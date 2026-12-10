@@ -1593,77 +1593,10 @@ def test_file_approved_by_path_asks_with_the_path_and_digest_as_query_fields(tmp
     }
 
 
-def test_brand_draft_flags_become_the_api_body_the_playbooks_rely_on(monkeypatch):
-    """The playbooks call these exact flags; each must land in the API field it names."""
-    from clients import remotecli
-
-    sent = []
-
-    class Client:
-        def __init__(self, *args, **kwargs):
-            self.__dict__["_tico_is_agent_ops"] = False
-
-        def get(self, path, **query):
-            return {"actor": "bot:brand-lead", "kind": "bot"}
-
-        def call(self, method, path, body=None, key=None, query=None, delegate=False):
-            sent.append((method, path, body))
-            return {}
-
-        def post(self, path, body=None, key=None):
-            return self.call("POST", path, body)
-
-    monkeypatch.setattr(remotecli, "Client", Client)
-    monkeypatch.setenv("HUB_API_URL", "https://hub.example.test")
-    remotecli.run(
-        hubcli.parser().parse_args(["brand", "draft", "--section", "positioning", "--body", '"Acme cleans homes"'])
-    )
-    assert sent[-1][1:] == ("brand/draft", {"sections": {"positioning": "Acme cleans homes"}})
-
-
 def test_finance_has_no_card_fill_command():
     """Card fill is not offered to bots (hubtools.UNLISTED), so the CLI has no command for it either."""
     with pytest.raises(SystemExit):
         hubcli.parse(hubcli.parser(), ["finance", "card-fill"])
-
-
-def test_the_retired_gtm_lines_run_their_new_commands_with_a_notice(monkeypatch, capsys):
-    ran = []
-    monkeypatch.setattr(hubcli, "run", lambda argv, who: ran.append(argv) or 0)
-    for old, new in (
-        (["gtm", "show", "--json"], ["strategy", "show", "--section", "how", "--json"]),
-        (["gtm", "summary"], ["strategy", "show", "--section", "how"]),
-    ):
-        assert hubcli.main(old) == 0
-        assert ran[-1] == new
-    assert '"tico gtm show" is now "tico strategy show --section how"' in capsys.readouterr().err
-
-
-def test_strategy_show_section_how_prints_the_section_or_says_there_is_no_strategy(monkeypatch, capsys):
-    from clients import remotecli
-
-    published = {"current": {"sections": {"how": "- Motion: self serve", "serve": "SMBs"}}}
-
-    class Client:
-        def __init__(self, *args, **kwargs):
-            self.__dict__["_tico_is_agent_ops"] = False
-
-        def get(self, path, **query):
-            return {"actor": "bot:brand-lead", "kind": "bot"} if path == "me" else published
-
-    monkeypatch.setattr(remotecli, "Client", Client)
-    monkeypatch.setenv("HUB_API_URL", "https://hub.example.test")
-
-    remotecli.main(hubcli.parser().parse_args(["strategy", "show", "--section", "how"]))
-    assert capsys.readouterr().out == "- Motion: self serve\n"
-    remotecli.main(hubcli.parser().parse_args(["strategy", "show", "--section", "how", "--json"]))
-    assert json.loads(capsys.readouterr().out) == {
-        "section": "how",
-        "text": "- Motion: self serve",
-    }  # the tool's answer
-    published["current"] = None
-    remotecli.main(hubcli.parser().parse_args(["strategy", "show", "--section", "how"]))
-    assert capsys.readouterr().out == "No strategy yet.\n"
 
 
 def test_a_json_flag_no_command_takes_is_ignored(monkeypatch, capsys):

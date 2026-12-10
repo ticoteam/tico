@@ -16,14 +16,12 @@ export interface AlignmentSearch {
   q?: string;
   /** A goal to show: its row comes into view, marked. */
   goal?: string;
-  /** The proposals that wait on the reader, beside the chart. */
-  panel?: 'proposals';
 }
 
 const text = (v: unknown, max = 200) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined);
 
-/** `?open=` (or an old link's `?update=`), `?scope=all`, `?status=at_risk`, `?q=`, `?goal=`, `?panel=proposals`; `?day=`
-    and anything else is dropped. */
+/** `?open=` (or an old link's `?update=`), `?scope=all`, `?status=at_risk`, `?q=`, `?goal=`; `?day=` and anything else
+    is dropped. */
 export function alignmentSearch(s: Record<string, unknown>): AlignmentSearch {
   const out: AlignmentSearch = {};
   const open = text(s.open) ?? text(s.update);
@@ -34,7 +32,6 @@ export function alignmentSearch(s: Record<string, unknown>): AlignmentSearch {
   if (q) out.q = q;
   const goal = text(s.goal);
   if (goal) out.goal = goal;
-  if (s.panel === 'proposals') out.panel = 'proposals';
   return out;
 }
 

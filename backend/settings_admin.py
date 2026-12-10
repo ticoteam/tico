@@ -8,8 +8,6 @@ from types import SimpleNamespace
 from clients.catalog import free_slug, slug_from_name
 
 from . import access as Access
-from . import person_only as CA
-from . import strategy_bot
 from . import bot_access as BA
 from . import models as M
 from . import runner_online
@@ -539,7 +537,6 @@ class SettingsAdmin:
         c.execute("RELEASE private_pipelines")
 
     def create_bot(self, c, who, body):
-        CA.gate(c, who.actor, "bots", "add a bot")
         self.validate_template(body.template)
         if body.template == H.AGENT_OPS_SLUG:  # one Agent Ops: never a second under -2
             body = body.model_copy(update={"slug": H.agent_ops_slug(c)})
@@ -796,7 +793,6 @@ class SettingsAdmin:
         """Register a bot with the server, planned, as `who`: the record Agent Ops then builds the repository for.
         Idempotent for the bot's own owners; a slug someone else holds is a 409. The model is the company's
         default until the bot's owner picks one."""
-        CA.gate(c, who.actor, "bots", "add a bot")
         self.validate_template(body.template)
         if body.template == H.AGENT_OPS_SLUG:  # one Agent Ops, under its slug: never a second under -2
             if H.bot(c, H.FLEET_MAINTAINER):
@@ -962,19 +958,13 @@ class SettingsAdmin:
         return {**self.definition(c, bot), "owners": self._people(c, body.owners)[0], "assignment": None}
 
     def archive(self, c, who, bot, body):
-        CA.gate(c, who.actor, "bots", f"remove {(H.bot(c, bot) or {}).get('slug', bot)}")
-        # The assistant, Agent Ops, the Librarian, the Strategy Owner, the General Manager, the Finance Owner, the Design Owner, the Updates
-        # Owner, the Automations Owner, the Tools Owner and the Loop Agent are built in: nobody archives them, the owner included.
+        # The assistant, Agent Ops, the Librarian, the General Manager, the Tools Owner and the Loop Agent are built in:
+        # nobody archives them, the owner included.
         if bot in (
             self.settings.assistant_bot,
             "botops",
             "librarian",
-            "strategy-owner",
             "general-manager",
-            "finance-owner",
-            H.DESIGN_OWNER,
-            "updates-owner",
-            "automations-owner",
             H.TOOLS_OWNER,
             H.LOOP_AGENT,
         ):
@@ -989,19 +979,9 @@ class SettingsAdmin:
                     if bot == "librarian"
                     else "The General Manager"
                     if bot == "general-manager"
-                    else "The Finance Owner"
-                    if bot == "finance-owner"
-                    else "The Design Owner"
-                    if bot == H.DESIGN_OWNER
-                    else "The Updates Owner"
-                    if bot == "updates-owner"
-                    else "The Automations Owner"
-                    if bot == "automations-owner"
                     else "The Tools Owner"
                     if bot == H.TOOLS_OWNER
                     else "The Loop Agent"
-                    if bot == H.LOOP_AGENT
-                    else "The " + strategy_bot.name(c)
                 )
                 + " is built in to every team and cannot be archived or deleted; you can pause or rename it",
                 409,
@@ -1027,8 +1007,6 @@ class SettingsAdmin:
         """Bring an archived bot back: to the status it had when it was archived (active, paused or planned),
         else planned. Its routines and computer are not restored; an active bot is placed the way any is."""
         lifecycle = self.auth.report_lifecycle(c, who, bot, "restore")
-        if not lifecycle:
-            CA.gate(c, who.actor, "bots", f"bring back {(H.bot(c, bot) or {}).get('slug', bot)}")
         row = H.bot(c, bot)
         if not row:
             raise Problem("not_found", "Bot not found", 404)
@@ -1105,14 +1083,6 @@ class SettingsAdmin:
     AGENT_OPS_OWN_DEFINITION: frozenset[str] = frozenset()
 
     def update_bot(self, c, who, bot, body):
-        asked = body.model_dump(exclude_unset=True, exclude={"expected_revision", "on_behalf_of"})
-        CA.gate(
-            c,
-            who.actor,
-            "instructions",
-            f"change {(H.bot(c, bot) or {}).get('slug', bot)}'s instructions or settings: "
-            + "; ".join(f"{k} to \"{v}\"" for k, v in asked.items()),
-        )
         changed = body.model_fields_set - {"expected_revision", "on_behalf_of"}
         report = self.report_change(c, who, bot, changed)
         own_run = not (who.role == "owner" or self.auth.bot_manager(c, who, bot)) and not report
@@ -1473,7 +1443,6 @@ class SettingsAdmin:
         return {"runner_id": runner["id"], "label": runner["label"], "owner_id": runner["owner_id"]}
 
     def begin(self, c, who, bot, body, undo_change_id=None, *, verified_repository=None):
-        CA.gate(c, who.actor, "cost", f"change {(H.bot(c, bot) or {}).get('slug', bot)}'s model or harness")
         self._manager(c, who, bot, report="model" if body.kind == "model" else None)
         if body.kind == "model":
             shared_bots.refuse_copy(c, bot)
@@ -2039,7 +2008,6 @@ class SettingsAdmin:
         return "model" if transition["kind"] == "model" else None
 
     def set_fallback(self, c, who, bot, body, undo_change_id=None):
-        CA.gate(c, who.actor, "cost", f"change {(H.bot(c, bot) or {}).get('slug', bot)}'s fallback model")
         self._manager(c, who, bot)
         shared_bots.refuse_copy(c, bot)
         config = self._config(c, bot)
@@ -2107,7 +2075,6 @@ class SettingsAdmin:
         length sent as null clears it, a null effort keeps the held model's effort, and a harness with no model is
         refused. Sending `task_model` as null clears the whole setting, held or not; leaving it out names no model, so on
         the held model it keeps it."""
-        CA.gate(c, who.actor, "cost", f"change the model {(H.bot(c, bot) or {}).get('slug', bot)}'s tasks run on")
         self._manager(c, who, bot, report="task_model")
         shared_bots.refuse_copy(c, bot)
         config = self._config(c, bot)
@@ -2255,7 +2222,6 @@ class SettingsAdmin:
         """Who may set the model a task of `bot`'s runs on: whoever may change the bot's model (the same gate and check
         as set_task_model). A bot never does, not even on its own task. A branch's model is its original's, so its
         tasks answer to the original's managers; the task's choice does not change the branch's definition."""
-        CA.gate(c, who.actor, "cost", what)
         if who.role == "bot":
             raise Problem("forbidden", "A bot does not choose the model its tasks run on", 403)
         self._manager(c, who, shared_bots.model_bot(c, bot))
@@ -2269,7 +2235,6 @@ class SettingsAdmin:
     def set_compact_at(self, c, who, bot, body):
         """Where the bot's conversation compacts. The runner passes it every turn, so unlike a model change the
         session is kept: the next turn simply compacts at the new size."""
-        CA.gate(c, who.actor, "cost", f"change where {(H.bot(c, bot) or {}).get('slug', bot)}'s conversation compacts")
         self._manager(c, who, bot)
         shared_bots.refuse_copy(c, bot)
         config = self._config(c, bot)

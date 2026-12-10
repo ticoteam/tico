@@ -550,7 +550,7 @@ overwritten. A new template file is added. A file the template dropped is remove
 seat bot's `AGENTS.md` keeps its `## Job description`. The repository's `.tico-template.json` records what the bot was
 given; a bot made before that record counts its first commit ("Set up ... from the ... template") as what it was given.
 
-The Assistant, Agent Ops, the Librarian and the Strategy Owner are the exception for `AGENTS.md`, `playbooks/` and
+The Assistant, Agent Ops and the Librarian are the exception for `AGENTS.md`, `playbooks/` and
 skills: the release's text wins over their edits, which stay in the repository's history.
 
 Each refresh is a `bot.template_refreshed` event naming the bot, the release its files came from and the one they come

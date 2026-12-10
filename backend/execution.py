@@ -2116,7 +2116,7 @@ class Execution:
                     "principal": principal,
                     # What the person's chat bot has learned, read now: a deleted entry is gone from this turn
                     # (backend/learned.py; rendered by runner-rs/src/prompt.rs). Outside their own chat only
-                    # `strategy`, the team's live strategy, which every turn carries (backend/strategy.py).
+                    # `strategy`, the plans, goals and rules every turn carries (backend/learned.py ambient).
                     "learned": {}
                     if relationship
                     else learned.for_turn(
@@ -2133,7 +2133,6 @@ class Execution:
                     # place "updates": the recent updates that person may read and open, read now as them
                     # (backend/updates_chat.py). None for every other turn.
                     "updates": updates_chat.for_turn(c, self.auth, self.store.settings, conv, row["bot_id"], msg, aid),
-                    # The owner's earlier Strategy Owner chat is a session of its own (backend/rooms.py).
                     # A bot with no limit of its own gets the default spelled out, so a runner from before the default
                     # changed (it fell back to 60 minutes) runs a day too.
                     "config": {

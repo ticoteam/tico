@@ -8,7 +8,6 @@ from backend import goals as G
 from backend import hubdb as H
 from backend import learned as L
 from backend import run_header
-from backend import strategy as S
 from backend.auth import Identity
 from backend.tests.helpers.api import assign, get, post, ready, runner
 from backend.tests.helpers.engine import new_task
@@ -28,7 +27,7 @@ def test_every_run_carries_its_own_its_managers_and_the_company_goals_without_co
         # The inbox bot is Ana's alone: ops may not Read it, so its goals stay out, ids and all.
         c.execute("UPDATE bot_config SET reports_to='inbox' WHERE bot='ops'")
     text = ambient(api)
-    assert text.startswith(L.NO_STRATEGY + "\n\nYour goals:\n")
+    assert text.startswith("Your goals:\n")
     assert text.index(f"- Company: Grow revenue 30% (id {company['id']})") < text.index(
         f"- Yours: Answer every lead in a day (id {mine['id']})"
     )
@@ -57,7 +56,7 @@ def test_an_org_chart_that_does_not_parse_leaves_out_only_the_managers_goals(api
     assert f"- Yours: Answer every lead in a day (id {mine['id']})" in ambient(api)
 
 
-def test_rules_are_cut_before_the_goals_or_the_strategy_and_the_whole_stays_under_the_cap(api, monkeypatch):
+def test_rules_are_cut_before_the_goals_and_the_whole_stays_under_the_cap(api, monkeypatch):
     with api.app.state.store.transaction() as c:
         for n in range(7):
             G.create(c, "human:ana", f"Goal {n} for the launch", "bot:ops")
@@ -71,21 +70,10 @@ def test_rules_are_cut_before_the_goals_or_the_strategy_and_the_whole_stays_unde
     assert len(goals_in(text)) == L.AMBIENT_GOALS
     assert "Rules you always follow:\n- Rule 0: " in text
     assert text.count("\n- Rule ") == L.AMBIENT_RULES and text.endswith("(+4 more; tico rules list --mine)")
-    # A long strategy squeezes the rules, never the goals or the strategy.
-    monkeypatch.setattr(S, "summary_text", lambda c: "S" * 3000)
-    text = ambient(api)
-    assert len(text) <= L.AMBIENT_MAX and text.startswith("S" * 3000 + "\n\nYour goals:")
-    assert len(goals_in(text)) == L.AMBIENT_GOALS
-    shown = text.count("\n- Rule ")
-    assert 0 < shown < L.AMBIENT_RULES and text.endswith(f"(+{len(rules) - shown} more; tico rules list --mine)")
-    # One too long for anything else is cut to what the goals leave, never the goals.
-    monkeypatch.setattr(S, "summary_text", lambda c: "S" * 5000)
-    text = ambient(api)
-    assert len(text) <= L.AMBIENT_MAX and text.startswith("S" * 3000) and "…\n\nYour goals:" in text
-    assert len(goals_in(text)) == L.AMBIENT_GOALS and "Rules you always follow" not in text
+    assert len(text) <= L.AMBIENT_MAX
 
 
-def test_a_bot_with_no_strategy_goals_or_rules_is_handed_nothing(api, monkeypatch):
+def test_a_bot_with_no_goals_plans_or_rules_is_handed_nothing(api, monkeypatch):
     monkeypatch.setattr(run_header, "org_rules_ranked", lambda c, slug: [])
     assert ambient(api) == ""
 
@@ -169,24 +157,6 @@ def test_upkeep_an_automation_files_is_a_routine_run(api):
     attempt = post(api, "jobs/claim", {}, token=r["token"])["attempt"]
     assert attempt["task"]["id"] == made["id"]
     assert attempt["routine"] == {"id": made["id"], "title": "Tidy the shared inbox"}
-
-
-def test_design_brand_and_support_bots_face_customers(company):
-    with company.read() as c:
-        assert [L.growth_facing(c, slug) for slug in ("design-owner", "brand-lead", "support-desk", "ops")] == [
-            True,
-            True,
-            True,
-            False,
-        ]
-
-
-def test_the_wont_line_every_run_carries_keeps_600_characters(company):
-    words = " ".join(["Never sell to enterprises"] * 40)
-    published = {"summary": "", "bets": [], "sections": {"not": words}, "n": 3, "guide": S.DEFAULT_GUIDE}
-    with company.read() as c:
-        line = next(x for x in S.summary_text(c, published).split("\n\n") if x.startswith("We won't: "))
-    assert 300 < len(line) - len("We won't: ") <= S.NOT_SHOWN
 
 
 def test_a_newer_check_in_recolours_a_goal_a_person_coloured(company):
@@ -320,14 +290,8 @@ def test_a_member_chatting_with_the_assistant_never_reads_a_restricted_managers_
         )
 
 
-def test_standing_context_keeps_the_wont_line_a_goal_from_every_level_and_only_whole_rules(api, monkeypatch):
-    wont = "We won't: " + "w" * 590
-    strategy = "\n\n".join(
-        ["Summary " + "s" * 3100, "Bets:\n" + "\n".join(f"{i}. bet " + "b" * 200 for i in range(5)), wont, "version 7"]
-    )
-    assert len(strategy) > 4700
-    monkeypatch.setattr(S, "summary_text", lambda c: strategy)
-    rules = [f"Rule {n}: " + "r" * 150 for n in range(10)]
+def test_standing_context_keeps_a_goal_from_every_level_and_only_whole_rules(api, monkeypatch):
+    rules = [f"Rule {n}: " + "r" * 400 for n in range(10)]
     monkeypatch.setattr(run_header, "org_rules_ranked", lambda c, slug: rules)
     with api.app.state.store.transaction() as c:
         for n in range(5):
@@ -337,7 +301,6 @@ def test_standing_context_keeps_the_wont_line_a_goal_from_every_level_and_only_w
         c.execute("UPDATE bot_config SET reports_to='human:ben' WHERE bot='ops'")
     text = ambient(api)
     assert len(text) <= L.AMBIENT_MAX
-    assert (wont + "\n\nversion 7\n\nYour goals:\n") in text  # the won't-do line whole, the version after it
     lines = text.splitlines()
     for level in ("- Company: Grow revenue 30%", "- Ben's (your manager): Hire two engineers", "- Yours: Own goal 0"):
         assert any(line.startswith(level) for line in lines), level

@@ -7,10 +7,9 @@ template holds is in [Bot templates](starter-bots.md). Agent Ops and the Librari
 
 Start from what your team does, not from what a bot could do.
 
-1. **Say what you are building.** The website and one line. Setup drafts your [strategy](strategy.md) from them in the
-   background; confirm it on the Strategy page when you are ready.
-2. **Start with the built-ins.** Setup makes the Assistant, Agent Ops, the Librarian and the Strategy Owner, and Tico
-   carries on in its chat: what winning looks like, the strategy and the chart.
+1. **Say what you are building.** The website and one line.
+2. **Start with the built-ins.** Setup makes the Assistant, Agent Ops, the Librarian and the General Manager, and Tico
+   carries on in its chat: what winning looks like, the goals and the chart.
 3. **Add a bot for a job you do every week.** **Team → + → New agent**: a name, the role in one line, then its
    instructions on its page ([Creating bots](creating-bots.md)). To sort your personal email and draft replies, connect
    Google in **Library > Tools > Email** and tell your Assistant **"Sort my email"** (it proposes an inbox automation on a

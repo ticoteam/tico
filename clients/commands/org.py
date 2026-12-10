@@ -788,7 +788,7 @@ def _since_iso(value):
 
 @tool(
     "tico_history_list",
-    "Pull recent changes (kind='change': strategy, docs, pages, rules, automations, goals, tools, social) or activity from History.",
+    "Pull recent changes (kind='change': docs, pages, rules, automations, goals, tools, social) or activity from History.",
     {
         "kind": _s(
             "Comma-separated kinds: change, task, run, decision, permission.changed, outbound.blocked, credential.revealed"
@@ -944,7 +944,7 @@ HISTORY = (
     Group("history", "recent company changes and activity log (Settings > History > Log)"),
     Command(
         "history list",
-        "pull recent changes (strategy, docs, pages, rules, automations, goals, tools, social) or activity",
+        "pull recent changes (docs, pages, rules, automations, goals, tools, social) or activity",
         args=(
             Arg("since", "--from"),
             Arg("until", "--to"),

@@ -101,12 +101,6 @@ from .models_goals import (
     GoalProposalReason as GoalProposalReason,
     GoalReadBack as GoalReadBack,
     GoalWhy as GoalWhy,
-    StrategyDraft as StrategyDraft,
-    StrategyVision as StrategyVision,
-    StrategyPublish as StrategyPublish,
-    StrategyDraftFrom as StrategyDraftFrom,
-    StrategyBetCreate as StrategyBetCreate,
-    StrategyBetUpdate as StrategyBetUpdate,
 )
 from .models_team import (
     BotOwners as BotOwners,
@@ -2066,106 +2060,6 @@ class RuleDelete(Contract):
 
 class RuleSuggestionAct(Contract):
     pass
-
-
-# ----------------------------------------------------------------------------- brand
-# The brand page (backend/brand.py): one body per version, each section optional. The draft is written a
-# section at a time (null removes one) and checked whole against these shapes.
-S80 = Annotated[str, Field(max_length=80)]
-S300 = Annotated[str, Field(max_length=300)]
-S1000 = Annotated[str, Field(max_length=1000)]
-
-
-class BrandVoice(Contract):
-    trait: S80
-    do: S300 = ""
-    dont: S300 = ""
-
-
-class BrandTone(Contract):
-    situation: S80
-    guide: S300 = ""
-
-
-class BrandWordUse(Contract):
-    word: S80
-    not_: S300 = Field(default="", alias="not")
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, populate_by_name=True, serialize_by_alias=True)
-
-
-class BrandWordAvoid(Contract):
-    word: S80
-    why: S300 = ""
-    level: Literal["warn", "block"] = "warn"
-
-
-class BrandWords(Contract):
-    use: list[BrandWordUse] = Field(default_factory=list, max_length=100)
-    avoid: list[BrandWordAvoid] = Field(default_factory=list, max_length=200)
-
-
-class BrandNaming(Contract):
-    name: S80
-    rule: S300 = ""
-    wrong: list[S80] = Field(default_factory=list, max_length=20)
-
-
-class BrandColor(Contract):
-    name: S80
-    hex: Annotated[str, Field(pattern=r"^#[0-9A-Fa-f]{3,8}$")]
-
-
-class BrandVisual(Contract):
-    colors: list[BrandColor] = Field(default_factory=list, max_length=30)
-    fonts: list[S80] = Field(default_factory=list, max_length=10)
-    logo_files: list[S300] = Field(default_factory=list, max_length=20)
-    imagery: S1000 = ""
-
-
-class BrandClaim(Contract):
-    claim: S300
-    proof: S1000 = ""
-    check: S300 = ""
-    status: Literal["proven", "due"] = "proven"
-
-
-class BrandClaims(Contract):
-    allowed: list[BrandClaim] = Field(default_factory=list, max_length=100)
-    never: list[S300] = Field(default_factory=list, max_length=100)
-
-
-class BrandExample(Contract):
-    text: S1000
-    verdict: Literal["on", "off"]
-    why: S300 = ""
-
-
-class BrandBody(Contract):
-    name: Annotated[str, Field(max_length=60)] | None = None
-    positioning: Annotated[str, Field(max_length=120)] | None = None
-    voice: list[BrandVoice] | None = Field(default=None, max_length=12)
-    tone: list[BrandTone] | None = Field(default=None, max_length=20)
-    words: BrandWords | None = None
-    naming: list[BrandNaming] | None = Field(default=None, max_length=50)
-    visual: BrandVisual | None = None
-    claims: BrandClaims | None = None
-    examples: list[BrandExample] | None = Field(default=None, max_length=30)
-
-
-class PageDraft(Contract):
-    """`sections`: {name: value or null}; null removes the section. `revision` is the draft's as read; leave it out to
-    write without the check."""
-
-    sections: dict[str, Any] = Field(default_factory=dict)
-    revision: int | None = None
-
-
-class PagePublish(Contract):
-    note: str = ""
-
-
-class PageCheck(Contract):
-    text: str = Field(max_length=200_000)
 
 
 # Tools (backend/modules/channels/mail/mailboxes.py): connect a mailbox, and who can use it.

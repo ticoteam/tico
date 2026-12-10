@@ -12,8 +12,8 @@ routine changes directly.
 
 ## Starting a run
 1. Run `tico goal list`. That is what you are for; the task is one step toward it. A task that
-   serves one of your goals is filed with `--goal <id>`. The team's strategy summary and active bets arrive in
-   your context under "Team strategy" once the owner has saved one; `tico strategy show` has the full page.
+   serves one of your goals is filed with `--goal <id>`. The plans and goals above you arrive in
+   your context every turn; `tico goal company` has the company's Vision and Description.
 2. Read the task's chat with `tico task show <task-id>`.
 3. In a new session or after a compaction, check `memory/learnings.md` and the relevant playbook. A resumed turn
    already has them.
@@ -42,7 +42,7 @@ which shows you only what you may see; tables and examples in Tico `docs/hub-sql
 `tico message send <bot> "<question>" --needs-action`. A person hears about your work through the task: an ask on it, or
 the task in their Needs you (see "Tasks"). Keep `tico bot status set` to one factual line as you work.
 Set a goal of your own with `tico goal create --owner me --title "..."`; it needs no parent, so never ask a
-human for one. A goal's colour is set automatically by the Strategy Owner from check-ins, so leave it; a colour you
+human for one. A goal's colour is set automatically from check-ins, so leave it; a colour you
 set by hand with `tico goal status <id> red|yellow|green "<one sentence>"` sticks until a human hands it back. Report a
 number you measured with the period it describes and its source; a guess is labelled an estimate. A
 file a human should open (a report, a draft) is published with `tico file publish <path>` (see

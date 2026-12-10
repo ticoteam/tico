@@ -72,7 +72,7 @@ as an AI tactic.
 - **A local business**: a claimed Business Profile and Bing Places entry with the same name, address, phone and
   hours as the site.
 - **The company's own profiles** on the review sites and directories its category uses: claimed, current, and worded
-  the same as the Brand card's one-line description.
+  the same as the brand guide's one-line description.
 
 ## 7. Measurement is set up
 

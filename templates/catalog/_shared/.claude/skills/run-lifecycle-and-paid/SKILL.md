@@ -23,8 +23,8 @@ to a person on a task, and **an OK** is their yes to the exact version shown (`t
 --kind ok "<question>" --show page:<n> --version N`). **A page** is an HTML report published into Tico with `tico page publish
 <file.html> --title "<title>"`. **A Tool** is a connection to an outside system (the site, mail, ads, analytics) that
 this bot has been granted. **Growth Experiments** is the pipeline for a change that carries a prediction: its
-**Go-live page** shows the change and the predicted number, and a person OKs it before it runs. **The Brand card** is
-the company's published voice, names and allowed claims (`tico brand show`).
+**Go-live page** shows the change and the predicted number, and a person OKs it before it runs. **The brand guide** is
+the company's published voice, names and allowed claims (`tico doc search "brand guide"`).
 
 This skill is three parts that share one set of numbers: Part A lifecycle email, Part B paid, Part C tests. Run the
 part the task needs. The words themselves come from `write-marketing-copy`.

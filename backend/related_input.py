@@ -49,7 +49,7 @@ RETRY_S = (60, 300, 900)
 CALL_S = 90
 PITCH_CHARS, SPEC_CHARS, JOB_CHARS, WHY_CHARS = 2_000, 12_000, 300, 120
 SHOWN = 5  # scores the history line keeps, highest first
-HELPERS = ("bot:botops", "bot:strategy-owner")  # they work for people; they are not anyone's area
+HELPERS = ("bot:botops",)  # they work for people; they are not anyone's area
 PICKED, NONE, FAILED = "picked", "none", "failed"
 # The engine a test sets: (state, questions, label) -> {"answers": {...}, ...}. None asks the server's Jev.
 ENGINE: "Callable[[Row, Row, str], Row] | None" = None

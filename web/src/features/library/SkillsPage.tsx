@@ -528,7 +528,7 @@ export function diffLines(diff: string, many: boolean): DiffLine[] {
   return out;
 }
 
-/** Whether the server lets this reader approve or send back a proposal (backend/brand.py admin): the owner, or an admin
+/** Whether the server lets this reader approve or send back a proposal (backend/skills.py admin): the owner, or an admin
     on their own click. Never an agent; a member reads it only. */
 function useDecider(): boolean {
   const me = useQuery(meQuery).data;

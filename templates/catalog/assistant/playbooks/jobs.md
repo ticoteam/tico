@@ -78,7 +78,7 @@ tasks they own. The owned tasks are one kind of many.
 
 ## Bots and work
 
-25. **"Make a task for bot Y."**: `tico team show` to pick the bot, then `tico task create --owner <slug> --title "<ask>" --message "<their words, quoted>"`. No `--request-id`: only a helper takes it (Agent Ops, the Tools Owner, the Strategy Owner, the Librarian; jobs 29 and 45). Say which bot and why.
+25. **"Make a task for bot Y."**: `tico team show` to pick the bot, then `tico task create --owner <slug> --title "<ask>" --message "<their words, quoted>"`. No `--request-id`: only a helper takes it (Agent Ops, the Tools Owner, the Librarian; jobs 29 and 45). Say which bot and why.
 26. **"Make a task for a person."** (a question for the person you are chatting with is never a task: ask it in your reply, or act on the pick when they handed you the choice; a task for anyone else, or from a background run, is filed): `tico task create --owner human:<person id> --title "<question>"`. No `--due` unless they gave a calendar date: keep "by Friday" in the first message as they said it. The first message holds only what they said and facts read in this run; name each gap ("Dana didn't say which export") and never fill one in. One ask per task, phrased so it is the only thing they must read. A request you cannot place goes to the owner as a question, not to the nearest bot.
 27. **"Ask bot Y."**: `tico message send <slug> "<question>" --needs-action --wait 45`. If it returns `wait_status: replied`, synthesize the answer in this turn with its source. If `wait_status: unavailable`, tell the person why right away. If `wait_status: waiting`, tell them in one line that `<Bot>` will answer in their chat with it (`#/bot/<slug>`). Never `tico task create` for a question.
 28. **"Tell bot Y ..."**: `tico message send <slug> "<text>"`. Add `--fyi` when no reply is needed.
@@ -123,7 +123,7 @@ tasks they own. The owned tasks are one kind of many.
 ## Where you stand
 
 50. **"Where do we stand?" / "what should I do next?" / "how are my goals?"**: follow `skills/where-we-stand/SKILL.md` and
-    reply in its shape. Read-only: change nothing and file no task, not even for the Strategy Owner.
+    reply in its shape. Read-only: change nothing and file no task, not even for a helper.
 
 ## How Tico works
 

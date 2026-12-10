@@ -85,8 +85,8 @@ Open the link in your browser: the app opens on **Finish setup**. Then:
 2. **Name the team** and say what it does.
 3. **Add computer**: choose *A Linux or cloud server (Docker)*, press **Add computer**, and run the line it shows on this computer.
    It joins the server's own Docker network, so it needs no domain, and the computer shows online in a few seconds.
-4. **Create my team.** Eleven built-in bots are created automatically: Assistant, Agent Ops, Librarian, Strategy Owner, General Manager,
-   Finance Owner, Rules Owner, Design Owner, Updates Owner, Automations Owner and Tools Owner. Every other teammate is
+4. **Create my team.** Seven built-in bots are created automatically: Assistant, Agent Ops, Librarian, General Manager,
+   Rules Owner, Tools Owner and Loop Agent, and the Finance Owner once Finance is set up. Every other teammate is
    added on the team chart.
 5. **Sign in to your models.** For either Claude and ChatGPT subscription choice, sign in to each model subscription you chose:
    Claude Code and Codex (ChatGPT through Codex). One signed-in model is enough for the first result; Health lists the others

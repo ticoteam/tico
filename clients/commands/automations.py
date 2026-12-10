@@ -21,8 +21,7 @@ from clients.tico import APIError
     "for those, which an outgoing webhook cannot subscribe to.",
     {
         "group": _s(
-            "Only this group: task, approval, needs_you, bot, release, meeting, strategy, inbound, health, "
-            "webhook, tico, custom"
+            "Only this group: task, approval, needs_you, bot, release, meeting, inbound, health, webhook, tico, custom"
         )
     },
 )

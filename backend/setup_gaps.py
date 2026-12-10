@@ -7,18 +7,16 @@ that asks for it and fills it in: `id` as an actor, `slug`, `name`; null when th
 live) and `href` (the page or tab to open). Each area is one or two indexed `LIMIT 1` reads, so the read is cheap enough
 to repeat on every `setup` event (backend/events.py: a change that may open or close a gap rings it).
 
-  strategy  no strategy summary (draft or published) or no brand (draft or published): the Strategy page's owner
   goals     no goal: the Goals page's owner
   org       no bot of the company's own (only the built-ins): Agent Ops, which hires
   tools     no tool: the Tools page's owner (the Tools Owner)
   budget    no company spending limit (a pool or the default for each bot): Agent Ops, which sets limits for a person
 
 A page's owner is the one Settings > Page owners names (backend/page_owners.py), so a company that chose another bot
-for Strategy is asked by that bot. Nothing here writes, calls a model or keeps a table: the gaps are the data itself,
+for Goals is asked by that bot. Nothing here writes, calls a model or keeps a table: the gaps are the data itself,
 so a mark goes the moment its area is filled, by whoever fills it.
 """
 
-import json
 import sqlite3
 from collections.abc import Callable
 from typing import Any
@@ -38,16 +36,14 @@ H: Any = H_
 views: Any = views_
 SYSTEM_BOTS: tuple[str, ...] = tuple(groups_.SYSTEM_BOTS)
 
-AREAS = ("strategy", "goals", "org", "tools", "budget")
+AREAS = ("goals", "org", "tools", "budget")
 NAMES = {
-    "strategy": "Strategy",
     "goals": "Goals",
     "org": "Org",
     "tools": "Tools",
     "budget": "Budget",
 }
 HREF = {
-    "strategy": "#/strategy",
     "goals": "#/strategy/goals",
     "org": "#/strategy/org",
     "tools": "#/tools",
@@ -55,8 +51,7 @@ HREF = {
 }
 # (the page whose owner asks, or None; the bot when the page names none that is live).
 OWNER: dict[str, tuple[str | None, str]] = {
-    "strategy": ("strategy", "strategy-owner"),
-    "goals": ("goals", "strategy-owner"),
+    "goals": ("goals", "general-manager"),
     "org": (None, "botops"),
     "tools": ("tools", "botops"),
     "budget": (None, "botops"),
@@ -67,26 +62,6 @@ def _one(c: sqlite3.Connection, sql: str, args: tuple[Any, ...] = ()) -> bool:
     return c.execute(sql + " LIMIT 1", args).fetchone() is not None
 
 
-def _filled(body: object) -> bool:
-    try:
-        value: Any = json.loads(str(body or "")) if body else None
-    except ValueError:
-        return False
-    if not isinstance(value, dict):
-        return False
-    values: list[Any] = list(value.values())  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
-    return any(values)
-
-
-def _strategy(c: sqlite3.Connection) -> bool:
-    if not _one(c, "SELECT 1 FROM strategy_versions WHERE summary<>''"):
-        return True
-    if _one(c, "SELECT 1 FROM brand_versions"):
-        return False
-    row = c.execute("SELECT body FROM brand_drafts WHERE id=1").fetchone()
-    return not (row and _filled(row[0]))
-
-
 def _org(c: sqlite3.Connection) -> bool:
     marks = ",".join("?" * len(SYSTEM_BOTS))
     return not _one(
@@ -95,7 +70,6 @@ def _org(c: sqlite3.Connection) -> bool:
 
 
 OPEN: dict[str, Callable[[sqlite3.Connection], bool]] = {
-    "strategy": _strategy,
     "goals": lambda c: not _one(c, "SELECT 1 FROM goals"),
     "org": _org,
     "tools": lambda c: not _one(c, "SELECT 1 FROM tools"),
@@ -149,7 +123,7 @@ router = api_routing.router()
     **api_v2(
         "Needs you",
         "getSetupGaps",
-        "What of the company's setup still waits on a person, one row per area (strategy, goals, org, tools, "
+        "What of the company's setup still waits on a person, one row per area (goals, org, tools, "
         "budget), most important first: `needs` (still empty, and you are the owner or an admin; a bot reads the "
         "company's state), the `bot` that asks for it and fills it in, and the page to open (`href`). The `setup` "
         "event says when to read it again",

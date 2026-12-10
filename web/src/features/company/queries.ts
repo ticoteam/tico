@@ -20,10 +20,6 @@ import type {
   RiskList,
   RiskResult,
   RiskUpdate,
-  StrategyBet,
-  StrategyPublished,
-  StrategyVersionRow,
-  StrategyView,
   TaskBrief,
 } from '@/api/schema';
 import { keys, needsYouItems, queryClient, quietRoot, write } from '@/data';
@@ -41,16 +37,16 @@ import type {
   TaskResult,
 } from '@/api/schema';
 
-/* Company, Strategy, Products and Risk. None of these has a live topic: each root is read again after the person's
+/* Company, Goals, Products and Risk. None of these has a live topic: each root is read again after the person's
    own writes, on reconnect and on open when older than 60 s. Two figures on Company read other areas' endpoints
    under those areas' roots (finance, usage); Listening's
    reads (features/routines) are quiet under `listening`. */
 
-for (const root of ['company', 'goals', 'strategy', 'brand', 'products', 'risks', 'groups', 'finance', 'usage', 'needs', 'listening']) quietRoot(root);
+for (const root of ['company', 'goals', 'products', 'risks', 'groups', 'finance', 'usage', 'needs', 'listening']) quietRoot(root);
 
 const enc = encodeURIComponent;
-/* Typed by operation (src/api/client.ts) wherever the route is in the v2 contract. Outside it, so on `api`: Access, the brand and
-   its drafts and the contact search (no api_v2 mark on their routes). */
+/* Typed by operation (src/api/client.ts) wherever the route is in the v2 contract. Outside it, so on `api`: Access and the contact
+   search (no api_v2 mark on their routes). */
 const tmpId = () => `tmp:${Math.random().toString(36).slice(2, 10)}`;
 
 // ---------------------------------------------------------------- Company: the Floor and its figures
@@ -119,32 +115,6 @@ export const spendQuery = queryOptions({
   },
 });
 
-// ---------------------------------------------------------------- Strategy
-
-/** A bet, a published version and the Strategy page (GET /api/v2/strategy, backend/strategy.py view). */
-export type Bet = StrategyBet;
-export type StrategyVersion = StrategyPublished;
-export type Strategy = StrategyView;
-
-export const strategyQuery = queryOptions({
-  queryKey: ['strategy'],
-  queryFn: ({ signal }) => operation('GET /api/v2/strategy', {}, { signal }),
-});
-
-/** One row of the history: every save that changed something is a version (GET /api/v2/strategy/versions). */
-export type VersionRow = StrategyVersionRow;
-export const strategyVersionsQuery = queryOptions({
-  queryKey: ['strategy', 'versions'],
-  queryFn: ({ signal }) => operation('GET /api/v2/strategy/versions', { query: { limit: 50 } }, { signal }),
-});
-/** One version whole, with its bets as they were. A published version never changes. */
-export type StrategySnapshot = StrategyPublished;
-export const strategyVersionQuery = (n: number) =>
-  queryOptions({
-    queryKey: ['strategy', 'version', n],
-    queryFn: ({ signal }) => operation('GET /api/v2/strategy/versions/{n}', { path: { n } }, { signal }),
-    staleTime: Infinity,
-  });
 // ---------------------------------------------------------------- Org: who may change it
 
 /** The reader's company role ('owner', 'admin') and the company owner's person id, as Access gives them; nulls for a
@@ -205,63 +175,6 @@ export function setTeamLead(gid: string, who: string) {
     optimistic: (gs: Team[] | undefined) => gs?.map((g) => (g.id === gid ? { ...g, lead } : g)),
     send: (idempotencyKey) => operation('PATCH /api/v2/groups/{gid}', { path: { gid }, body: { lead } }, { idempotencyKey }),
     settle: (gs: Team[] | undefined, saved: Team) => (saved?.id ? gs?.map((g) => (g.id === saved.id ? { ...g, ...saved } : g)) : gs),
-  });
-}
-
-// Brand: the published book, its versions, and for an owner or admin the draft (backend/brand.py view).
-export interface BrandBody {
-  name?: string | null;
-  positioning?: string | null;
-  voice?: { trait: string; do?: string | null; dont?: string | null }[] | null;
-  tone?: { situation: string; guide: string }[] | null;
-  words?: { use?: { word: string; not?: string | null }[] | null; avoid?: { word: string; why?: string | null; level?: string }[] | null } | null;
-  naming?: { name: string; rule?: string | null; wrong?: string[] }[] | null;
-  visual?: { colors?: { name?: string | null; hex?: string | null }[] | null; fonts?: string[] | null; logo_files?: string[]; imagery?: string | null } | null;
-  claims?: { allowed?: { claim: string; proof?: string | null; check?: string; status?: string }[] | null; never?: string[] | null } | null;
-  examples?: { text: string; verdict: 'on' | 'off'; why?: string }[] | null;
-}
-export interface BrandVersion {
-  n: number;
-  body: BrandBody;
-  note?: string | null;
-  published_at?: string | null;
-  published_by?: string | null;
-}
-export interface Brand {
-  published: BrandVersion | null;
-  draft?: { body: BrandBody; revision: number; changed: string[] } | null;
-  versions?: VersionRow[];
-  may_edit?: boolean;
-}
-export const brandQuery = queryOptions({
-  queryKey: ['brand'],
-  queryFn: ({ signal }) => api.get<Brand>('/api/v2/brand', { signal }),
-});
-export const brandVersionQuery = (n: number) =>
-  queryOptions({
-    queryKey: ['brand', 'version', n],
-    queryFn: ({ signal }) => api.get<BrandVersion>(`/api/v2/brand/versions/${n}`, { signal }),
-    staleTime: Infinity,
-  });
-
-/** Sections onto the brand draft (null takes one out). `revision` is the draft's as read; a draft changed meanwhile
-    is refused (409) and read again. */
-export function saveBrandDraft(sections: Partial<Record<keyof BrandBody, unknown>>, revision?: number) {
-  return write<Brand>({
-    key: brandQuery.queryKey,
-    optimistic: (b: Brand | undefined) => b && { ...b, draft: { revision: revision ?? 0, changed: [], ...b.draft, body: { ...(b.draft?.body ?? b.published?.body), ...sections } as BrandBody } },
-    send: (idempotencyKey) => api.put<Brand>('/api/v2/brand/draft', { sections, ...(revision != null && { revision }) }, { idempotencyKey }),
-    settle: (_b: Brand | undefined, r) => r,
-  });
-}
-
-/** The draft becomes the next version. */
-export function publishBrand(note: string) {
-  return write<Brand>({
-    key: brandQuery.queryKey,
-    optimistic: (b: Brand | undefined) => b,
-    send: (idempotencyKey) => api.post<Brand>('/api/v2/brand/publish', { note }, { idempotencyKey }),
-    settle: (_b: Brand | undefined, r) => r,
   });
 }
 
@@ -486,7 +399,7 @@ export function createRisk(label: string) {
 
 // ---------------------------------------------------------------- tier 2 gaps: what waits on you in Goals, records' lists
 
-/** One item of GET /api/v2/goals/needs-you (backend/goal_routes.py goals_needs_you, goal_asks.py for_person). */
+/** One item of GET /api/v2/goals/needs-you (backend/goal_routes.py goals_needs_you). */
 export type GoalNeed = GetGoalsNeedsYouResponse['items'][number];
 export const goalNeedsQuery = queryOptions({
   queryKey: ['goals', 'needs'],
@@ -494,7 +407,7 @@ export const goalNeedsQuery = queryOptions({
 });
 
 /** Yes or no on a suggestion that waits on you: it leaves the list once the server has taken it. A yes may change
-    goals, the strategy or the brand draft, so those are read again. */
+    goals, so they are read again. */
 export function decideNeed(proposal: string, decision: 'confirm' | 'reject') {
   return write<{ proposal: Proposal }>({
     key: goalNeedsQuery.queryKey,
@@ -502,7 +415,6 @@ export function decideNeed(proposal: string, decision: 'confirm' | 'reject') {
     optimistic: (items: GoalNeed[] | undefined) => items?.filter((i) => (i.proposal as { id?: string } | undefined)?.id !== proposal),
     send: async (idempotencyKey) => {
       const out = await operation('POST /api/v2/proposals/{pid}/decide', { path: { pid: proposal }, body: { decision } }, { idempotencyKey });
-      for (const root of ['strategy', 'brand']) void queryClient.invalidateQueries({ queryKey: [root] });
       void queryClient.invalidateQueries({ queryKey: treeKey });
       return out;
     },
@@ -618,36 +530,6 @@ export function setProductList(key: string, field: ProductListField, values: str
     optimistic: (l: ProductList | undefined) => mapProducts(l, (p) => (p.key === key ? shown(p) : p)),
     send: (idempotencyKey) => operation('POST /api/v2/products/{key}', { path: { key }, body: { [field]: values } }, { idempotencyKey }),
     settle: (l: ProductList | undefined, r) => mapProducts(l, (p) => (p.key === key ? r.product : p)),
-  });
-}
-
-// Brand: the suggested changes to the book that wait on an editor, and checking copy against the published book.
-export interface BrandProposal {
-  id: string;
-  kind: string;
-  reason?: string;
-  proposed_by: string;
-  proposed_at: string;
-  may_decide?: boolean;
-  payload?: { sections?: Record<string, unknown> };
-  card?: { title?: string };
-}
-export const brandProposalsQuery = queryOptions({
-  queryKey: ['brand', 'proposals'],
-  queryFn: async ({ signal }) => (await operation('GET /api/v2/proposals', {}, { signal })).proposals?.filter((p) => p.kind === 'brand_draft' && p.may_decide !== false) ?? [],
-});
-
-/** Add a suggested change to the draft, or decline it; the draft is read again. */
-export function decideBrandProposal(id: string, decision: 'confirm' | 'reject') {
-  return write<unknown>({
-    key: brandProposalsQuery.queryKey,
-    wait: true,
-    optimistic: (ps: BrandProposal[] | undefined) => ps?.filter((p) => p.id !== id),
-    send: async (idempotencyKey) => {
-      const out = await operation('POST /api/v2/proposals/{pid}/decide', { path: { pid: id }, body: { decision } }, { idempotencyKey });
-      void queryClient.invalidateQueries({ queryKey: brandQuery.queryKey, exact: true });
-      return out;
-    },
   });
 }
 

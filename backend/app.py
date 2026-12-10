@@ -511,15 +511,6 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
             telemetry.capture("finance_setup", exc)
         # The Assistant's routines it never had, the Finance Owner once Finance is set up and the rest of what completes a
         # company run with the start jobs, below (Onboarding.complete_company).
-        # A strategy research run the last process was doing has no thread now: it stops, and setup shows the form.
-        try:
-            from . import strategy_setup
-
-            with store.transaction() as c:
-                strategy_setup.stop_running(c)
-        except Exception as exc:
-            telemetry.capture("strategy_setup", exc)
-
         # An assistant still named after the company becomes "Assistant" (idempotent).
         try:
             with store.transaction() as c:
@@ -1515,15 +1506,6 @@ def _configure_features(
     from . import task_context
 
     api_routing.include(app, task_context.router)
-    from . import strategy
-
-    api_routing.include(app, strategy.router)
-    from . import brand
-
-    api_routing.include(app, brand.router)
-    from . import strategy_setup
-
-    api_routing.include(app, strategy_setup.router)
 
     from . import listening
 

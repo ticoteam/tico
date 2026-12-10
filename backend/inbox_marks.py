@@ -23,9 +23,8 @@ It also comes back when the ask is asked again or asks something else: the snooz
 the ask's `since` and its words and each page it shows at the same version (`waiting_on.ask_version`). An ask on a task also ends early once its bot writes on the task's thread after the snooze (`state_at`, backend/waiting_on.py).
 
 A row without a task snoozes the same way, keyed on its Needs-you id (`<kind>:<id>`): an access request, a key card, a
-key proposal, a goal's decision and a Confirm card (TASKLESS). It holds only while the row is the same occurrence
-(`occurrence`: when it was asked, and what it asks), so a request asked again, a goal decision filed again or a new
-card is never hidden; one settled, expired or now someone else's is not listed, snoozed or not, so clearing the snooze
+key proposal and a Confirm card (TASKLESS). It holds only while the row is the same occurrence (`occurrence`: when it
+was asked, and what it asks), so a request asked again or a new card is never hidden; one settled, expired or now someone else's is not listed, snoozed or not, so clearing the snooze
 brings nothing of it back. A pin on the same row stays when the snooze ends.
 
 Nobody else's list changes, and the task does not: its bot is not told, not woken and not held, and the whole-task
@@ -66,7 +65,7 @@ MAX_DAYS = 366  # the latest a snooze may end: a year on (a leap year's day incl
 NOT_YOURS = "Only a person this ask waits on snoozes it, for themselves"
 # The Needs-you rows without a task a person snoozes for themselves, and every kind they may snooze. A task they must
 # share, a Paused cause and a notice are not snoozed here: each clears only when its cause does.
-TASKLESS = ("access", "key", "key_drop", "goal", "tico_ok")
+TASKLESS = ("access", "key", "key_drop", "tico_ok")
 SNOOZABLE = ("ask", *TASKLESS)
 
 
@@ -129,12 +128,9 @@ def may_snooze(who: Any) -> bool:
 
 
 def occurrence(item: Item) -> tuple[str, str]:
-    """(asked_at, version) of a row without a task, as its snooze holds it: when it was asked and what it asks. A goal's
-    decision is the one filed at its ask's `created_at` (the row's `since`); a Confirm card is its own card id; a
-    request is its words (`line`), which name the level, key or rows it asks for."""
+    """(asked_at, version) of a row without a task, as its snooze holds it: when it was asked and what it asks. A
+    Confirm card is its own card id; a request is its words (`line`), which name the level, key or rows it asks for."""
     since = str(item.get("since") or "")
-    if item["kind"] == "goal":
-        return since, since
     if item["kind"] == "tico_ok":
         return since, str(cast(Item, item.get("tico_ok") or {}).get("id") or item["id"])
     from hashlib import sha1

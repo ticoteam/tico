@@ -18,7 +18,7 @@
   occurrence as the Risk page does: due, met, waived, missed, passed, unconfirmed, or None (theirs, past: only watched).
   A date with no basis (every date made before slice 3) keeps its `status` and every rule above exactly as before.
 
-Unversioned and idempotent (`ensure`), like backend/strategy.py.
+Unversioned and idempotent (`ensure`).
 """
 
 import json

@@ -12,14 +12,12 @@ import {
   decideProposal,
   moveTeammate,
   setTeamLead,
-  publishBrand,
-  saveBrandDraft,
   updateGoal,
   updateProduct,
   updateRisk,
 } from './queries';
 
-/* Every change and every move a person makes on Company, Strategy, Products and Risk. Panels live in `?panel=`, so
+/* Every change and every move a person makes on Company, Goals, Products and Risk. Panels live in `?panel=`, so
    Back closes them; a change is shown first and taken back if the server refuses it. */
 
 const id = z.string().check(z.minLength(1), z.maxLength(200));
@@ -29,8 +27,6 @@ const goalOwner = z.string().check(z.minLength(1), z.maxLength(200), z.regex(/^(
 const day = z.string().check(z.regex(/^\d{4}-\d{2}-\d{2}$/), z.describe('a date, 2026-12-31'));
 
 const ALIGNMENT = '/alignment';
-const STRATEGY = '/company/strategy';
-const BRAND = '/company/strategy/brand';
 const go = (router: AnyRouter, to: string, search: Record<string, string> = {}) => router.navigate({ to, search });
 
 // ---------------------------------------------------------------- views
@@ -244,92 +240,6 @@ export const riskUpdate = defineAction({
   target: ({ risk }) => ({ kind: 'risk', id: risk }),
 });
 
-// ---------------------------------------------------------------- Strategy and Brand: versions and the brand draft
-
-const versionN = z.int().check(z.minimum(1));
-const nav = (router: AnyRouter, to: string, search: Record<string, unknown> = {}) => router.navigate({ to, search });
-
-export const strategyOpenVersion = defineAction({
-  id: 'strategy.openVersion',
-  title: 'Open a version of the strategy',
-  kind: 'view',
-  input: z.strictObject({ v: z.optional(versionN) }),
-  run: ({ router }, { v }) => {
-    return nav(router, STRATEGY, { v });
-  },
-  did: ({ v }) => (v ? `Opened v${v}` : 'Opened the latest version'),
-  target: () => ({ kind: 'page', id: STRATEGY }),
-});
-
-export const brandOpenVersion = defineAction({
-  id: 'brand.openVersion',
-  title: 'Open a version of the brand book',
-  kind: 'view',
-  input: z.strictObject({ v: z.optional(versionN) }),
-  run: ({ router }, { v }) => nav(router, BRAND, v ? { v } : {}),
-  did: ({ v }) => (v ? `Opened v${v}` : 'Opened the latest version'),
-  target: () => ({ kind: 'page', id: BRAND }),
-});
-
-export const brandEdit = defineAction({
-  id: 'brand.edit',
-  title: 'Edit the brand book',
-  kind: 'view',
-  input: z.strictObject({ on: z.boolean() }),
-  run: ({ router }, { on }) => nav(router, BRAND, on ? { edit: true } : {}),
-  did: ({ on }) => (on ? 'Opened the brand draft' : 'Closed the brand draft'),
-  target: () => ({ kind: 'page', id: BRAND }),
-});
-
-// The brand body's shapes (backend/models.py BrandBody); a row keeps the fields this form does not show.
-const text = (max: number) => z.string().check(z.maxLength(max));
-const brandSections = z.strictObject({
-  name: z.optional(z.nullable(text(60))),
-  positioning: z.optional(z.nullable(text(120))),
-  voice: z.optional(z.nullable(z.array(z.strictObject({ trait: text(80), do: z.optional(text(300)), dont: z.optional(text(300)) })).check(z.maxLength(12)))),
-  tone: z.optional(z.nullable(z.array(z.strictObject({ situation: text(80), guide: z.optional(text(300)) })).check(z.maxLength(20)))),
-  words: z.optional(z.nullable(z.strictObject({
-        use: z.optional(z.array(z.strictObject({ word: text(80), not: z.optional(text(300)) })).check(z.maxLength(100))),
-        avoid: z.optional(z.array(z.strictObject({ word: text(80), why: z.optional(text(300)), level: z.optional(z.enum(['warn', 'block'] as const)) })).check(z.maxLength(200))),
-      }))),
-  naming: z.optional(z.nullable(z.array(z.strictObject({ name: text(80), rule: z.optional(text(300)), wrong: z.optional(z.array(text(80)).check(z.maxLength(20))) })).check(z.maxLength(50)))),
-  visual: z.optional(z.nullable(z.strictObject({
-        colors: z.optional(z.array(z.strictObject({ name: text(80), hex: z.string().check(z.regex(/^#[0-9A-Fa-f]{3,8}$/), z.describe('a color, #2f5d3a')) })).check(z.maxLength(30))),
-        fonts: z.optional(z.array(text(80)).check(z.maxLength(10))),
-        logo_files: z.optional(z.array(text(300)).check(z.maxLength(20))),
-        imagery: z.optional(text(1000)),
-      }))),
-  claims: z.optional(z.nullable(z.strictObject({
-        allowed: z.optional(z.array(z.strictObject({ claim: text(300), proof: z.optional(text(1000)), check: z.optional(text(300)), status: z.optional(z.enum(['proven', 'due'] as const)) })).check(z.maxLength(100))),
-        never: z.optional(z.array(text(300)).check(z.maxLength(100))),
-      }))),
-  examples: z.optional(z.nullable(z.array(z.strictObject({ text: text(1000), verdict: z.enum(['on', 'off'] as const), why: z.optional(text(300)) })).check(z.maxLength(30)))),
-});
-
-export const brandSave = defineAction({
-  id: 'brand.save',
-  title: 'Save sections of the brand draft',
-  kind: 'change',
-  input: z.strictObject({ sections: brandSections, revision: z.optional(z.int().check(z.minimum(0))) }),
-  run: (_ctx, { sections, revision }) => saveBrandDraft(sections, revision),
-  did: () => 'Saved the brand draft',
-  target: () => ({ kind: 'page', id: BRAND }),
-});
-
-export const brandPublish = defineAction({
-  id: 'brand.publish',
-  title: 'Publish the brand draft as the next version',
-  kind: 'change',
-  input: z.strictObject({ note: z.string().check(z.maxLength(500)) }),
-  run: async ({ router }, { note }) => {
-    const out = await publishBrand(note);
-    await nav(router, BRAND);
-    return out;
-  },
-  did: () => 'Published the brand book',
-  target: () => ({ kind: 'page', id: BRAND }),
-});
-
 // ---------------------------------------------------------------- the team chart's changes, for agents and Tico
 
 /** Into another group, or out of its group (`to` empty). The owner moves anyone; a lead within what it leads. */
@@ -356,12 +266,11 @@ export const orgLead = defineAction({
   target: ({ who }) => (who ? { kind: 'mate', id: who } : null),
 });
 
-// ---------------------------------------------------------------- tier 2 gaps: Needs you, records, brand
+// ---------------------------------------------------------------- tier 2 gaps: Needs you, records
 
 import {
   addMatter,
   addMatterFile,
-  decideBrandProposal,
   decideNeed,
   editRisk,
   listValues,
@@ -373,7 +282,7 @@ import {
   type DateMark,
 } from './queries';
 
-/** Yes or no on what waits on you in Goals: a suggested change to a goal, the strategy or the brand book. */
+/** Yes or no on what waits on you in Goals: a suggested change to a goal. */
 export const goalsAnswer = defineAction({
   id: 'goals.answer',
   title: 'Answer a suggestion that waits on you in Goals',
@@ -488,17 +397,6 @@ export const productRemoveFrom = defineAction({
   },
   did: () => 'Removed it',
   target: ({ product, field }) => ({ kind: 'fact', id: `${product}:${field}` }),
-});
-
-/** A suggested change to the brand book: added to the draft, or declined. */
-export const brandDecide = defineAction({
-  id: 'brand.decide',
-  title: 'Add a suggested brand change to the draft, or decline it',
-  kind: 'change',
-  input: z.strictObject({ proposal: id, decision: z.enum(['confirm', 'reject'] as const) }),
-  run: (_ctx, { proposal, decision }) => decideBrandProposal(proposal, decision),
-  did: ({ decision }) => (decision === 'confirm' ? 'Added it to the draft' : 'Declined it'),
-  target: () => ({ kind: 'page', id: BRAND }),
 });
 
 // ---------------------------------------------------------------- a matter's own facts

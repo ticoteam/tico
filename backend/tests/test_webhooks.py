@@ -287,14 +287,9 @@ def test_task_changes_are_published_with_their_own_names_and_a_retried_write_sen
     assert (first, second) == (1, 0)
 
 
-def _the_strategy_bot_and_a_bot_without_the_send_switch_are_refused(api, net):
+def _a_bot_without_the_send_switch_is_refused(api, net):
     made = make(api)
-    assert (
-        publish(api, "custom.x", "s", {}, "bot:strategy-owner") == 0
-    )  # the broad path never raises, and sends nothing
     with api.app.state.store.transaction() as c:
-        with pytest.raises(W.Refused, match="Strategy Owner"):
-            W.publish(c, "custom.x", "s", {}, "bot:strategy-owner", only=made["id"])
         with pytest.raises(W.Refused, match="switch is off"):
             W.publish(c, "custom.x", "s", {}, "bot:ops", only=made["id"])
         with pytest.raises(W.Refused, match="does not exist"):
@@ -655,7 +650,7 @@ def test_endpoint_addresses_plain_http_and_refused_senders_story(api, net, subte
         _an_address_the_guard_refuses_or_that_is_not_public_by_its_spelling_cannot_be_saved_or_set,
         _a_public_ip_literal_and_a_name_that_only_looks_local_can_be_saved,
         _plain_http_is_for_localhost_and_the_owner_switch_alone,
-        _the_strategy_bot_and_a_bot_without_the_send_switch_are_refused,
+        _a_bot_without_the_send_switch_is_refused,
     ):
         with subtests.test(check.__name__):
             check(api, net)

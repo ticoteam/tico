@@ -25,7 +25,8 @@ CATALOG = Path(__file__).resolve().parents[2] / "templates" / "catalog"
 
 def _default_team():
     """The default company's bots: each required catalog card (the built-ins, Tools Owner included; a card's slug is its
-    bot's). The company below picks nothing, so these are all of its bots."""
+    bot's), and the Finance Owner, built once Finance is set up, which every install is. The company below picks
+    nothing, so these are all of its bots."""
     loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
     cards = [
         yaml.load((folder / "card.yaml").read_text(), Loader=loader)
@@ -33,7 +34,7 @@ def _default_team():
         if (folder / "card.yaml").is_file()
     ]
     required = {card.get("slug") or card["template"] for card in cards if card.get("required")}
-    return sorted(required)
+    return sorted(required | {"finance-owner"})
 
 
 DEFAULT_TEAM = _default_team()

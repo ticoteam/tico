@@ -102,7 +102,6 @@ def test_every_page_the_app_reaches_has_an_owner_in_a_new_company(api):
     assert set(pages) >= {
         'tasks',
         'company',
-        'strategy',
         'goals',
         'finance',
         'automations',
@@ -133,6 +132,8 @@ def test_every_page_the_app_reaches_has_an_owner_in_a_new_company(api):
         'updates',
         'roadmap',
         'growth',
+        'strategy',
+        'brand',
     ):
         assert gone not in pages, gone
     put(api, 'page-owners/calendar', {'bot': 'general-manager'}, expected=404)
@@ -156,18 +157,18 @@ def test_every_page_the_app_reaches_has_an_owner_in_a_new_company(api):
         assert e.read == 'page-owners#pages.' + page + '.bot', page
 
 
-def test_goals_is_owned_by_the_strategy_owner_until_an_admin_changes_it(api):
-    # Spec chat-on-every-page, Release 1: Goals' chat is the Strategy Owner's, changeable like Listening's.
+def test_goals_is_owned_by_the_general_manager_until_an_admin_changes_it(api):
+    # Spec chat-on-every-page, Release 1: Goals' chat is the General Manager's, changeable like Listening's.
     with api.app.state.store.transaction() as c:
         c.execute(
-            "INSERT INTO bots(id,slug,display_name,state) VALUES('strategy-owner','strategy-owner','Strategy Owner','active')"
+            "INSERT INTO bots(id,slug,display_name,state) VALUES('general-manager','general-manager','General Manager','active')"
         )
     goals = get(api, 'page-owners', 'cara-test')['pages']['goals']
-    assert (goals['bot'], goals['name']) == ('bot:strategy-owner', 'Alignment')
+    assert (goals['bot'], goals['name']) == ('bot:general-manager', 'Alignment')
     setup(api)
     assert put(api, 'page-owners/goals', {'bot': 'ops'}, 'ben-test')['bot'] == 'bot:ops'
     assert get(api, 'page-owners')['pages']['goals']['bot'] == 'bot:ops'
-    assert get(api, 'page-owners')['pages']['listening']['bot'] is None
+    assert get(api, 'page-owners')['pages']['listening']['bot'] == 'bot:general-manager'  # it stands in there
     e = settings_catalog.entry('pages.goals.owner')
     assert (e.method, e.route, e.field, e.who) == ('PUT', 'page-owners/goals', 'bot', 'admin')
     assert e.read == 'page-owners#pages.goals.bot'

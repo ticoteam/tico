@@ -224,18 +224,6 @@ def _build():
         aliases=("recording.ready",),
     )
     add(
-        "strategy.published",
-        "The strategy changed: every save is a new version, live at once.",
-        "Strategy published",
-        {"version": 3, "note": "Focus on Acme's renewals.", "published_by": "human:ana"},
-    )
-    add(
-        "brand.published",
-        "A new version of the brand page was published.",
-        "Brand published",
-        {"version": 2, "note": "Warmer voice for Acme's home visits.", "published_by": "human:ana"},
-    )
-    add(
         "inbound.received",
         "New mail arrived for a person's inbox bot.",
         "Mail received",

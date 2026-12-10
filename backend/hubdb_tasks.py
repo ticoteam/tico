@@ -1820,10 +1820,6 @@ def task_create(
     from .task_publication import BOTS_NEED_A_PUBLISH_OK
 
     # Bots (and Assistant/Agent Ops acting for a person) publish only through an approved publication.
-    if visibility == 'public' or public_title or public_summary:
-        from .person_only import gate  # pyright: ignore[reportUnknownVariableType]
-
-        cast(Any, gate)(conn, actor, "publish", f"publish a new task's public text: {public_title or title}")
     bot_review = (H.is_bot(actor) or H.VIA.get()) and BOTS_NEED_A_PUBLISH_OK
     if bot_review and (visibility == 'public' or public_title or public_summary):
         # Said rather than dropped, so the bot knows its public text was not saved.

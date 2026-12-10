@@ -1,13 +1,14 @@
-"""What a person's chat bot has learned, in two layers (backend/learned.py; spec: Strategy Owner v3, sections 10.7 and
-10.9 test 29): the company layer only the owner reads and changes, and only their Assistant uses in the owner's chat; a
+"""What a person's chat bot has learned, in two layers (backend/learned.py): the company layer only the owner reads and changes, and only their Assistant uses in the owner's chat; a
 personal layer per person that nobody else reads, the owner and admins included. Teaching happens in the person's own
 chat, and each turn there is handed both layers as they are when it starts, so an entry deleted now is gone from the
 next turn."""
 
+from backend import bot_settings as BS
+from backend.store import H
 from backend.tests.helpers.api import assign, get, headers, post, ready, runner  # noqa: F401
 from backend.tests.helpers.assistant import say
 from backend.tests.helpers.agent_ops_parity import act
-from backend.tests.helpers.strategy_bot_chat import strategy_bot, personal
+from backend.tests.helpers.chat_turns import personal
 from backend.tests.helpers.member_bots import agent_ops, turn  # noqa: F401  (fixture)
 from backend.tests.helpers.learned import learn
 
@@ -41,7 +42,6 @@ def layers(attempt):
 
 
 def test_only_the_owner_reads_and_changes_the_company_layer(api):
-    strategy_bot(api)
     post(api, "company", {"vision": "Every team runs on bots"})
     post(api, "goals", {"owner": "company", "title": "Ship the desktop app"})
     mine = get(api, "assistant/learned")
@@ -59,11 +59,6 @@ def test_only_the_owner_reads_and_changes_the_company_layer(api):
         learn(api, "Hiring news first", "company", token, expected=403)
         call(api, "PATCH", f"assistant/learned/{entry['id']}", {"text": "Hiring first"}, token, expected=404)
         call(api, "DELETE", f"assistant/learned/{entry['id']}", None, token, expected=404)
-    # Without its Strategy Owner there is no company layer, for the owner either.
-    with api.app.state.store.transaction() as c:
-        c.execute("UPDATE bots SET state='archived' WHERE slug='strategy-owner'")
-    assert get(api, "assistant/learned")["company"] is None
-    learn(api, "Partners matter most", "company", expected=403)
 
 
 def test_a_personal_layer_is_its_persons_alone(api):
@@ -145,14 +140,21 @@ def test_an_assistant_learns_in_its_persons_chat_and_reads_it_fresh_each_turn(ap
 
 
 def test_the_owners_assistant_learns_both_layers_in_the_owners_chat_and_nowhere_else(api):
-    strategy_bot(api)
     post(api, "company", {"vision": "Every team runs on bots"})
     post(api, "goals", {"owner": "company", "title": "Ship the desktop app"})
     learn(api, "Short summaries, numbers first")
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO bots(id,slug,display_name,effort,state,created_at) "
+            "VALUES('reviewer','reviewer','Reviewer','','active',?)",
+            (H.now(),),
+        )
+        c.execute("INSERT INTO bot_config(bot,team,owner_id) VALUES('reviewer',NULL,'ana')")
+        BS.write(c, "reviewer", {"runtime": "fake", "host": "keeper"})
     r = runner(api)
-    for bot in ("ops", "strategy-owner", "assistant"):
+    for bot in ("ops", "reviewer", "assistant"):
         assign(api, r, bot)
-    ready(api, r, ["ops", "strategy-owner", "assistant"])
+    ready(api, r, ["ops", "reviewer", "assistant"])
     turn = claim_turn(api, r, "assistant", "ana-test", "Launches matter more than hiring news")
     assert turn["learned"]["personal"] == ["Short summaries, numbers first"]
     assert (
@@ -170,16 +172,16 @@ def test_the_owners_assistant_learns_both_layers_in_the_owners_chat_and_nowhere_
     again = claim_turn(api, r, "assistant", "ana-test", "What's the top update today?")
     assert again["learned"]["company"]["taught"] == ["Launches matter more than hiring news"]
     finish(api, r, again)
-    # The Strategy Owner's goals session (a bot's message) is handed neither layer, and it reads none on its own.
+    # Another bot's session (a bot's message) is handed neither layer, and it reads none on its own.
     post(api, "chat/ops", {"text": "Check the launch goal"})
     ops = post(api, "jobs/claim", {"bot": "ops"}, token=r["token"])["attempt"]
     post(
         api,
         "messages",
-        {"to": "strategy-owner", "text": "The launch goal slipped", "needs_action": True},
+        {"to": "reviewer", "text": "The launch goal slipped", "needs_action": True},
         token=ops["token"],
     )
-    goals = post(api, "jobs/claim", {"bot": "strategy-owner"}, token=r["token"])["attempt"]
+    goals = post(api, "jobs/claim", {"bot": "reviewer"}, token=r["token"])["attempt"]
     assert layers(goals) == {}  # only the ambient strategy, goals and rules every turn carries
     get(api, "assistant/learned", goals["token"], expected=403)
     learn(api, "Hiring first", "company", goals["token"], expected=403)
@@ -187,7 +189,6 @@ def test_the_owners_assistant_learns_both_layers_in_the_owners_chat_and_nowhere_
 
 def test_an_owner_who_hands_ownership_on_keeps_their_layer_and_the_company_layer_stays(api):
     ana, ben = personal(api, "ana"), personal(api, "ben")
-    strategy_bot(api)
     learn(api, "Numbers first", token=ana)
     learn(api, "Launches matter most", "company", ana)
     owner = get(api, "access", ana)["owner"]
@@ -198,19 +199,3 @@ def test_an_owner_who_hands_ownership_on_keeps_their_layer_and_the_company_layer
     hers = get(api, "assistant/learned", ana)
     assert [e["text"] for e in hers["personal"]] == ["Numbers first"] and hers["company"] is None
     learn(api, "Hiring matters most", "company", ana, expected=403)
-
-
-def test_without_the_strategy_bot_the_owners_assistant_has_no_company_layer(api):
-    # The company layer comes with the Strategy Owner: before it, the owner's Assistant turn is handed none and may not
-    # add to it; her own layer is hers either way.
-    r = runner(api)
-    assign(api, r, "assistant")
-    ready(api, r, ["assistant"])
-    old = claim_turn(api, r, "assistant", "ana-test", "Launches matter more than hiring news")
-    assert layers(old) == {"personal": []}
-    assert get(api, "assistant/learned", old["token"])["company"] is None
-    learn(api, "Launches matter more than hiring news", "company", old["token"], expected=403)
-    learn(api, "Launches matter more than hiring news", token=old["token"])
-    strategy_bot(api)
-    assert [e["text"] for e in get(api, "assistant/learned")["personal"]] == ["Launches matter more than hiring news"]
-    assert get(api, "assistant/learned")["company"]["entries"] == []

@@ -14,7 +14,6 @@ from typing import Any
 
 from . import (
     people as _people,
-    strategy_bot as _strategy_bot,
     task_roles as _task_roles,
     teammate_access as _teammate_access,
     threads as _threads,
@@ -25,7 +24,6 @@ from .store import H as _H
 # The store, roster and thread modules are not strictly typed: they are used through Any here (as call_notes.py does).
 H: Any = _H
 P: Any = _people
-strategy_bot: Any = _strategy_bot
 task_roles: Any = _task_roles
 teammate_access: Any = _teammate_access
 threads: Any = _threads
@@ -45,7 +43,7 @@ def _text(value: Any) -> str | None:
 def roster(c: Any, auth: Any, who: Any, bots: list[Row]) -> list[Row]:
     """The people and agents `GET /api/v2/org` shows this caller, as the web directory reads them
     (web/src/data/directory.ts): the people on the roster they may see, and the configured agents they may see that are
-    not archived, less the Strategy Owner when they hid it from their chart."""
+    not archived."""
     hidden: set[str] = teammate_access.hidden(c, who, "see", ("human",), auth)
     people: list[Row] = [
         {
@@ -60,14 +58,11 @@ def roster(c: Any, auth: Any, who: Any, bots: list[Row]) -> list[Row]:
     entries: Row = views.entries(c, shared=True)
     access: Row = auth.bot_accesses(c, who)
     live: dict[str, Row] = {row["id"]: row for row in bots}
-    no_strategy = strategy_bot.hidden_for(c, who)
     agents: list[Row] = []
     for slug, entry in entries.items():
         bot: Row = live.get(slug) or {}
         config: Row = entry or {}
         if bot.get("state") == "archived" or not access.get(slug, auth.FULL)["see"]:
-            continue
-        if no_strategy and slug == strategy_bot.SLUG:
             continue
         name = _text(bot.get("slug")) or slug
         agents.append(

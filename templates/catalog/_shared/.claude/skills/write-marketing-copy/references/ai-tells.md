@@ -7,8 +7,8 @@ Most were bad copy before models existed: they sound like meaning without carryi
 see?" and write that. If nothing is left when the pattern is removed, the sentence had nothing in it: cut it.
 
 **Where it matters.** Zero hits in the headline, the line under it, the button, an email subject and an ad. In body
-copy, fix every hit you find. A pattern used once, on purpose, by a company whose Brand card says it writes that way,
-is allowed: the Brand card wins.
+copy, fix every hit you find. A pattern used once, on purpose, by a company whose brand guide says it writes that way,
+is allowed: the brand guide wins.
 
 ## 1. The contrast reveal
 
@@ -109,7 +109,7 @@ What the page looks like before a word is read.
 
 - Every section the same length, every list exactly three items, every bullet built the same way.
 - A bold lead-in on every bullet ("**Fast.** We are fast.").
-- Title Case On Every Heading (unless the Brand card asks for it).
+- Title Case On Every Heading (unless the brand guide asks for it).
 - Dashes used as pauses in short copy, and long chains joined with semicolons. Use a full stop.
 - Emoji as bullets or at the end of headings.
 - A closing paragraph that repeats the piece ("In summary", "Overall").

@@ -23,8 +23,8 @@ to a person on a task, and **an OK** is their yes to the exact version shown (`t
 --kind ok "<question>" --show page:<n> --version N`). **A page** is an HTML report published into Tico with `tico page publish
 <file.html> --title "<title>"`. **A Tool** is a connection to an outside system (the site, mail, ads, analytics) that
 this bot has been granted. **Growth Experiments** is the pipeline for a change that carries a prediction: its
-**Go-live page** shows the change and the predicted number, and a person OKs it before it runs. **The Brand card** is
-the company's published voice, names and allowed claims (`tico brand show`).
+**Go-live page** shows the change and the predicted number, and a person OKs it before it runs. **The brand guide** is
+the company's published voice, names and allowed claims (`tico doc search "brand guide"`).
 
 ## What great looks like
 
@@ -53,7 +53,7 @@ Read `knowledge/search.md`. If the setup answers are there, skip this. If not, a
 message, save the answers there with the date, and start on the defaults at once.
 
 1. Which 10 to 20 questions does a buyer ask before choosing a company like us? Default: I draft them from the
-   Strategy section "Who we serve", sales and support threads and Search Console queries, and you strike any that are
+   company Description (`tico goal company`), sales and support threads and Search Console queries, and you strike any that are
    wrong. The set then stays fixed.
 2. Which assistants do our buyers use? Default: ChatGPT, Google AI Overviews and AI Mode, Gemini, Perplexity, Claude
    and Copilot.
@@ -145,7 +145,7 @@ alerts.
   to the owner, with its reason, and it resets the trend.
 - **Never cut off a search crawler by accident.** Before any change to robots.txt, a meta robots tag, a canonical or
   bot protection, write down which crawlers and pages it affects. Changes can take about a day to show.
-- **Every claim on a page is sourced** and on the allowed list (`tico brand show --section claims`). Prices match the
+- **Every claim on a page is sourced** and on the allowed list (the guide's claims in `knowledge/brand.md`). Prices match the
   price sheet of the same date.
 - **An assistant's answer is what it said that day.** Never report it as a fact about the company or the market.
 

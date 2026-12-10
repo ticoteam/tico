@@ -8,7 +8,6 @@ Recruit; the automations' runs; and the demo keeps its edits, profiles, hosts an
 and an app start are most of this file's time, so there is one of each: the checks that write (the network probe, the
 saved demo reopened with an edit) run last."""
 
-import contextlib
 import hashlib
 import re
 import socket
@@ -102,7 +101,6 @@ PAGES = {
     # The Inbox (web/src/routes/inbox.tsx): Ana's asks, threads and her own mail (demo_sections/inbox.py).
     "inbox": page("inbox", "items"),
     "inbox-mail": page("inbox", "items", lane="mail"),
-    "strategy": page("strategy", "bets"),
     # Company › Products (ui/app/products.ts): what Acme Lights sells (backend/modules/demo/demo_sections/products.py).
     "products": page("products", "products"),
     "finance": page("finance/transactions", "rows"),
@@ -625,110 +623,6 @@ SERVICES_STORY = (
 )
 
 
-FIXED_SECTIONS = ("serve", "sell", "know", "how", "not")
-
-
-def _the_live_strategy_has_three_active_bets_and_its_sections(api, settings):
-    strategy = api.get("/api/v2/strategy").json()
-    version = strategy["current"]
-    assert version["n"] == 3
-    assert version["guide"] == "default"
-    assert version["vision"]
-    assert all(version["sections"][key].strip() for key in FIXED_SECTIONS)
-    active = [bet for bet in strategy["bets"] if bet["status"] == "active"]
-    assert len(active) == 3
-    for bet in active:
-        assert bet["why"] and bet["rules_out"]
-        assert bet["wrong_if"]["kind"] == "text" and bet["wrong_if"]["check_by"] > NOW.date().isoformat()
-    assert strategy["draft"] is not None and strategy["may_edit"] is True
-
-
-def _an_earlier_version_and_a_diff_show_the_change(api, settings):
-    versions = api.get("/api/v2/strategy/versions").json()
-    diff = api.get("/api/v2/strategy/diff?from=1&to=2").json()
-    assert [v["n"] for v in versions] == [3, 2, 1] and all(v["note"] for v in versions[1:])
-    assert [field["key"] for field in diff["fields"]] == [
-        "summary",
-        "sections.serve",
-        "sections.sell",
-        "sections.proof",
-        "sections.how",
-        "sections.not",
-    ]
-    assert [bet["statement"] for bet in diff["bets"]["added"]] == [
-        "Business installs are the margin; homes are the volume and the brand."
-    ]
-
-
-def _bets_serve_the_goals_the_core_seed_made(api, settings):
-    strategy = api.get("/api/v2/strategy").json()
-    goals = {g["id"]: g for g in api.get("/api/v2/goals?all=true").json()["goals"]}
-    active = [bet["id"] for bet in strategy["bets"] if bet["status"] == "active"]
-    assert all(strategy["goals_by_bet"].get(bet_id) for bet_id in active)
-    for bet_id, rows in strategy["goals_by_bet"].items():
-        assert all(goals[row["id"]]["bet_id"] == bet_id for row in rows)
-
-
-def _the_strategy_bot_proposal_is_accepted_and_live(api, settings):
-    """The bet was proposed by the Strategy Owner and Ana said yes on her card: it is live as a proposed
-    bet, and nothing waits on Goals."""
-    strategy = api.get("/api/v2/strategy").json()
-    pending = api.get("/api/v2/proposals?status=pending").json()["proposals"]
-    decided = api.get("/api/v2/proposals?status=confirmed").json()["proposals"]
-    needs = api.get("/api/v2/goals/needs-you").json()
-    assert pending == []
-    [proposal] = [p for p in decided if p["kind"] == "strategy_draft"]
-    assert proposal["proposed_by"] == "bot:strategy-owner" and proposal["decided_by"] == "human:ana"
-    assert "source" not in proposal["payload"]
-    statement = "Public bids from towns and HOAs are a motion of their own, with a survey and a fixed date."
-    [bet] = [b for b in strategy["bets"] if b["statement"] == statement]
-    assert bet["status"] == "proposed"
-    assert bet["wrong_if"]["kind"] == "text" and bet["wrong_if"]["check_by"] > NOW.date().isoformat()
-    assert statement in str(strategy["current"])
-    assert not [item for item in needs["items"] if item["kind"] == "proposal"]
-
-
-def parse(stamp):
-    return datetime.fromisoformat(stamp.replace("Z", "+00:00"))
-
-
-def _the_owners_card_for_the_proposal_was_filed_when_it_was_proposed_and_closed_by_her_yes(api, settings):
-    # Her yes settled the card (backend/strategy.py settle_card), which drops its goal_asks row: the task stays.
-    with sqlite3.connect(settings.db_path) as db:
-        row = db.execute(
-            "SELECT t.owner_id, t.status, t.created_at, p.proposed_at, p.decided_at FROM goal_proposals p "
-            "JOIN tasks t ON t.title = 'Decide a suggested change to your strategy' "
-            # What it was filed with is on its chat now (its request, or Tico's instructions to its bot).
-            "AND EXISTS (SELECT 1 FROM messages m WHERE json_extract(m.refs, '$.task') = t.id "
-            "AND m.body LIKE '%put their holiday light contracts out to public bid%') "
-            "WHERE p.kind = 'strategy_draft' AND p.status = 'confirmed'"
-        ).fetchone()
-        assert not db.execute("SELECT 1 FROM goal_asks WHERE kind = 'proposal'").fetchone()
-    assert row is not None
-    owner, status, created, proposed, decided = row
-    # The Strategy Owner's card, with its question to Ana (backend/person_asks.py), settled by her yes.
-    assert owner == "bot:strategy-owner" and status != "open"
-    assert parse(proposed) <= parse(created) < parse(proposed) + timedelta(minutes=1)
-    assert parse(created) > NOW - timedelta(days=2) and parse(decided) > parse(created)
-
-
-def _the_brand_book_is_published_by_the_owner(api, settings):
-    published = api.get("/api/v2/brand").json()["published"]
-    assert published["n"] == 1 and published["published_by"] == "human:ana"
-    assert published["body"]["name"] == "Acme Lights"
-    assert published["body"]["words"]["avoid"] and published["body"]["claims"]["never"]
-
-
-STRATEGY_STORY = (
-    _the_live_strategy_has_three_active_bets_and_its_sections,
-    _an_earlier_version_and_a_diff_show_the_change,
-    _bets_serve_the_goals_the_core_seed_made,
-    _the_strategy_bot_proposal_is_accepted_and_live,
-    _the_owners_card_for_the_proposal_was_filed_when_it_was_proposed_and_closed_by_her_yes,
-    _the_brand_book_is_published_by_the_owner,
-)
-
-
 def timeline(api, thread_id):
     return api.get(f"/api/v2/threads/{thread_id}/timeline").json()["messages"]
 
@@ -1159,7 +1053,6 @@ def test_the_built_demo_tells_its_whole_story(built, subtests):
             stories = (
                 RECORDS_STORY
                 + SERVICES_STORY
-                + STRATEGY_STORY
                 + THREADS_AND_RULES_STORY
                 + COMPANY_STORY
                 + RECRUIT_STORY

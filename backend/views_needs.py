@@ -33,7 +33,6 @@ __all__ = [
     "REQUEST_KINDS",
     "request_items",
     "TASKLESS_KINDS",
-    "goal_items",
     "tico_items",
     "notice_items",
     "needs_wake",
@@ -290,11 +289,10 @@ def needs_items(
     moves the share's change mark, so a kept list would list a request its reader just lost. So is each Help task's
     Directory link (_hide_help_links).
 
-    So are the rows without a task (TASKLESS_KINDS), each only the caller's own to act on: a goal's decision filed for
-    them (`goal`, goal_items), which stands in place of the ask on its Strategy Owner task, so one decision is listed
-    once; a Confirm card of theirs still in its day (`tico_ok`, tico_items), unless it only settles asks they have here
-    already; and a bot of theirs held by its own spending limit (`notice`, notice_items). A person snoozes the requests,
-    goal decisions and cards for themselves as they do an ask (backend/inbox_marks.py, TASKLESS). Every row says whether
+    So are the rows without a task (TASKLESS_KINDS), each only the caller's own to act on: a Confirm card of theirs
+    still in its day (`tico_ok`, tico_items), unless it only settles asks they have here already; and a bot of theirs
+    held by its own spending limit (`notice`, notice_items). A person snoozes the requests and cards for themselves as
+    they do an ask (backend/inbox_marks.py, TASKLESS). Every row says whether
     the caller may snooze it (`snoozable`).
 
     Last, one row per task (`group_tasks`): every ask and task wait on one task this caller may read, in this list
@@ -316,14 +314,13 @@ def needs_items(
     items = V._hide_help_links(c, auth, who, items)  # pyright: ignore[reportPrivateUsage] - views' own _hide_help_links, read through V so a patch of views reaches it
     me = str(who.actor)
     snoozes = waiting_on.inbox_snoozes(c, me)
-    goals = V.goal_items(c, auth, who, count_only)
     # The asks listed: a card that only settles asks waiting on them is not listed beside them (_settles_asks).
     asked = {(str(it["task_id"]), str(it["requirement_id"])) for it in items if it["kind"] == "ask"}
     cards = V.tico_items(c, who)
     read = V._step_reads(c, auth, who, cards) if any(card["tico_ok"].get("asks") for card in cards) else None  # pyright: ignore[reportPrivateUsage] - views' own _step_reads, read through V so a patch of views reaches it
     cards = [card for card in cards if not V._settles_asks(c, auth, who, card, asked, read)]  # pyright: ignore[reportPrivateUsage] - views' own _settles_asks, read through V so a patch of views reaches it
     taskless: list[dict[str, Any]] = []
-    for it in V.request_items(c, auth, who) + goals + cards + V.notice_items(c, auth, who):
+    for it in V.request_items(c, auth, who) + cards + V.notice_items(c, auth, who):
         until = inbox_marks.held(snoozes, me, it) if it["kind"] in inbox_marks.TASKLESS else None
         if (snoozed == "hide" and until) or (snoozed == "only" and not until):
             continue
@@ -367,8 +364,7 @@ def needs_items(
 
 
 # The waits on one task listed as one row (`group_tasks`): an ask and a task the person must let someone see. A
-# row without a task, a goal's decision (its own row in place of its Strategy Owner task's ask) and a Paused cause
-# (many tasks) never are.
+# row without a task and a Paused cause (many tasks) never are.
 GROUPED_KINDS = ("ask", "task")
 
 
@@ -521,42 +517,8 @@ def _needs_items(c: Any, auth: Any, who: Any, count_only: Any, snoozed: Any) -> 
 
 
 REQUEST_KINDS = ("access", "key", "key_drop")
-# Every row read for each caller and never shared (needs_items): the requests, a goal's decision, a Confirm card, a notice.
-TASKLESS_KINDS = (*REQUEST_KINDS, "goal", "tico_ok", "notice")
-
-
-def goal_items(c: Any, auth: Any, who: Any, count_only: Any) -> list[dict[str, Any]]:
-    """The decisions the Goals page filed for the caller that still wait on them (goal_asks.asked_of: a proposal to
-    decide), as Needs-you rows (`kind` goal), each on the Strategy Owner task
-    that asks it, which it stands in place of: one decision, one row. Only a task the caller reads; `since` is when it
-    was filed, which a snooze holds it at."""
-    V = _V()
-    from . import goal_asks, waiting_on
-
-    asked = cast(
-        "list[dict[str, Any]]",
-        goal_asks.asked_of(c, who.actor, auth.owner_id(c), goal_asks.readers(c, auth)),  # pyright: ignore[reportUnknownMemberType] - untyped goal_asks.asked_of, readers
-    )
-    if not asked:
-        return []
-    visible = auth.task_sql(c, who)
-    readable = V._readable_task_ids(c, visible, [a["task_id"] for a in asked])  # pyright: ignore[reportPrivateUsage] - views' own _readable_task_ids, read through V so a patch of views reaches it
-    briefs: dict[str | None, dict[str, Any]] = (
-        {} if count_only else V._briefs(c, auth, who, readable, visible, waiting_on.turn_viewer(who))  # pyright: ignore[reportPrivateUsage] - views' own _briefs, read through V so a patch of views reaches it
-    )
-    return [
-        {
-            "kind": "goal",
-            "id": f"goal:{a['kind']}:{a['ref']}",
-            "task_id": a["task_id"],
-            "line": a["title"],
-            "since": a["created_at"],
-            "task": briefs.get(a["task_id"]),
-            "goal": {"kind": a["kind"], "ref": a["ref"]},
-        }
-        for a in asked
-        if a["task_id"] in readable
-    ]
+# Every row read for each caller and never shared (needs_items): the requests, a Confirm card, a notice.
+TASKLESS_KINDS = (*REQUEST_KINDS, "tico_ok", "notice")
 
 
 def tico_items(c: Any, who: Any) -> list[dict[str, Any]]:
@@ -911,8 +873,6 @@ def needs_taskless_still(c: Any, auth: Any, who: Any, items: Any) -> bool:
             return False
     kinds = {item["kind"] for item in held}
     current: list[dict[str, Any]] = []
-    if "goal" in kinds:
-        current += V.goal_items(c, auth, who, True)
     if "tico_ok" in kinds:
         current += V.tico_items(c, who)
     if "notice" in kinds:

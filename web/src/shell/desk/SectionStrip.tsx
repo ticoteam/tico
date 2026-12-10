@@ -3,54 +3,26 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { Icon } from '@/kit/Icon';
 import { Menu, MenuItem } from '@/kit/Menu';
 import { useCards } from '@/kit/Popover';
-import { KIDS } from '@/shell/Menu';
-import { isCompany } from './model';
+import { sectionOf, sectionPageOf, type SectionPage } from './model';
 import { fitTabs, scrollTabFor } from './stripFit';
 
 const at = (path: string) => path.replace(/^\/next(?=\/|$)/, '') || '/';
 const to = (path: string) => path as LinkProps['to'];
-const under = (base: string) => (path: string) => path === base || path.startsWith(`${base}/`);
 
-interface Sub {
-  id: string;
-  label: string;
-  to: string;
-  count?: 'improve';
-}
-/* Company's pages, Overview first; the company module pages (Menu's KIDS) last, in the old menu's order. */
-const SUBS: Sub[] = [
-  { id: 'company', label: 'Overview', to: '/company' },
-  { id: 'rules', label: 'Rules', to: '/rules' },
-  { id: 'calendar', label: 'Calendar', to: '/calendar' },
-  { id: 'library', label: 'Library', to: '/library' },
-  { id: 'alignment', label: 'Alignment', to: '/alignment' },
-  { id: 'improve', label: 'Improve', to: '/improve', count: 'improve' },
-  { id: 'company/routines', label: 'Automations', to: '/company/routines' },
-  { id: 'permissions', label: 'Permissions', to: '/permissions' },
-  { id: 'limits', label: 'Limits', to: '/limits' },
-  ...(KIDS.company ?? []).filter((k) => k !== 'Routines').map((k) => ({ id: `company/${k.toLowerCase()}`, label: k, to: `/company/${k.toLowerCase()}` })),
-];
-
-export interface CompanyStripProps {
+export interface SectionStripProps {
   can?: (page: string) => boolean;
   counts?: { improve?: number };
 }
 
-/** Company's strip of pages over each of them, and Library's own pages under it on Library; nothing on any other page
-    (a phone draws it over every page, Frame). */
-export function CompanyStrip({ can = () => true, counts = {} }: CompanyStripProps) {
+/** The open section's strip of pages over each of them (model.ts SECTIONS), its open page marked; nothing outside a
+    section or in one with a single page (Calendar). A phone draws it over every page (Frame). */
+export function SectionStrip({ can = () => true, counts = {} }: SectionStripProps) {
   const path = useLocation({ select: (l) => at(l.pathname) });
-  if (!isCompany(path)) return null;
-  const onOf = (t: string) => (t === '/company' ? path === '/company' || path === '/company/' : under(t)(path));
-  const library = under('/library')(path)
-    ? (KIDS.library ?? []).filter((k) => can(`library/${k.toLowerCase()}`)).map((k) => ({ id: k, label: k, to: `/library/${k.toLowerCase()}` }))
-    : [];
-  return (
-    <>
-      <Row items={SUBS.filter((s) => can(s.id))} counts={counts} onOf={onOf} label="Company pages" cls="is-company" />
-      {library.length ? <Row items={library} counts={counts} onOf={onOf} label="Library pages" cls="is-library" /> : null}
-    </>
-  );
+  const section = sectionOf(path);
+  const pages = section?.pages.filter((k) => can(k.id)) ?? [];
+  if (!section || pages.length < 2) return null;
+  const open = sectionPageOf(path);
+  return <Row items={pages} counts={counts} open={open?.to} label={`${section.label} pages`} cls={`is-${section.id}`} />;
 }
 
 const same = (a: readonly number[] | null, b: readonly number[] | null) => a === b || (!!a && !!b && a.length === b.length && a.every((v, i) => v === b[i]));
@@ -59,14 +31,14 @@ const same = (a: readonly number[] | null, b: readonly number[] | null) => a ===
  * One row of the strip. On a computer the tabs that fit show and the rest go under "More" at the row's end, so no tab
  * is cut mid-word; the open one always shows. On a phone the row scrolls sideways and fades at the edge it runs off.
  */
-function Row({ items, counts, onOf, label, cls }: { items: Sub[]; counts: { improve?: number }; onOf: (to: string) => boolean; label: string; cls: string }) {
+function Row({ items, counts, open, label, cls }: { items: SectionPage[]; counts: { improve?: number }; open: string | undefined; label: string; cls: string }) {
   const cards = useCards();
   const navigate = useNavigate();
   const row = useRef<HTMLDivElement>(null);
   // null: every tab shows
   const [shown, setShown] = useState<number[] | null>(null);
-  const on = items.findIndex((k) => onOf(k.to));
-  const nOf = (k: Sub) => (k.count ? counts[k.count] : undefined);
+  const on = items.findIndex((k) => k.to === open);
+  const nOf = (k: SectionPage) => (k.count ? counts[k.count] : undefined);
   const key = items.map((k) => `${k.label}${nOf(k) ?? ''}`).join('|');
 
   useLayoutEffect(() => {
@@ -139,7 +111,7 @@ function Row({ items, counts, onOf, label, cls }: { items: Sub[]; counts: { impr
               key={k.to}
               className={['doc-tab', isOn && 'is-on', hid && 'is-over'].filter(Boolean).join(' ')}
               to={to(k.to)}
-              activeOptions={k.to === '/company' ? { exact: true } : undefined}
+              activeOptions={k === items[0] ? { exact: true } : undefined}
               aria-current={isOn ? 'page' : undefined}
               aria-label={n ? `${k.label}, ${n}` : undefined}
               aria-hidden={hid || undefined}

@@ -38,7 +38,7 @@ KEY = "page_owners"
 # The bot that does each page's work, one per company page the menu and the router reach, in the menu's order (Settings
 # lists them so). web/src/shell/pageOwner.ts maps every address to its key: a page with an item open (a pipeline) asks
 # the item's owner first, then the page's, then the General Manager. A default names a bot a new company has where one
-# fits (the built-ins: general-manager, strategy-owner, finance-owner, librarian, agent-ops, automations-owner,
+# fits (the built-ins: general-manager, finance-owner, librarian, agent-ops, automations-owner,
 # tools-owner); the others (legal-owner, product-lead) are catalogue bots a company may
 # not have hired: their pages fall back to the General Manager. A page may name a second bot in line (`then`): Tools goes
 # to an IT Support Specialist a company hired when it has no Tools Owner, and only then to the General Manager.
@@ -49,9 +49,8 @@ KEY = "page_owners"
 PAGES: dict[str, dict[str, str]] = {
     "tasks": {"name": "Tasks", "default": "general-manager"},  # a pipeline's own manager answers while one is shown
     "company": {"name": "Company", "default": "general-manager"},  # Company's dashboards, its teams', the Company page
-    "strategy": {"name": "Strategy", "default": "strategy-owner"},  # Strategy's other tabs: Org, Brand
     # /alignment: goals and updates by the org chart (and old /updates)
-    "goals": {"name": "Alignment", "default": "strategy-owner"},
+    "goals": {"name": "Alignment", "default": "general-manager"},
     "limits": {"name": "Limits", "default": "botops"},
     "products": {"name": "Products", "default": "product-lead"},
     "finance": {"name": "Finance", "default": "finance-owner"},  # with Bills (Payables)

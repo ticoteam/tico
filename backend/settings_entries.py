@@ -1694,7 +1694,6 @@ NOT_SETTINGS = {
     ("POST", "providers/gateway/check"): "checks the gateway connection",
     ("POST", "hosted-servers/{x}/start"): "starts one hosted server",
     ("POST", "settings/history/{x}/undo"): "undoes one past change; the owner does it from History",
-    ("POST", "strategy-bot/log/{x}/undo"): "undoes one Strategy bot action",
     ("POST", "repositories/refresh"): "re-reads the repositories from GitHub",
     ("POST", "release/now"): "starts one release (`tico release now`)",
     ("POST", "screening/test"): "runs screening's built-in samples; nothing is kept",

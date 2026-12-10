@@ -55,8 +55,8 @@ import { PanelHost, usePagePanelOpen } from '@/pagekinds';
 import { THEME_KEY, usePref, useTheme, type Theme } from '@/prefs';
 import { openSearch } from '@/search';
 import {
-  CompanyStrip,
   DeskRail,
+  SectionStrip,
   Frame,
   MateLive,
   MateRecent,
@@ -356,7 +356,7 @@ function App() {
 
   // The panel beside a page is its `?panel=`, or on Alignment the update it opened (`?open=`), which closes first.
   const closePanel = () =>
-    void router.navigate({ to: '.', search: (prev: Record<string, unknown>) => closedPanel(router.state.location.pathname, prev) } as never);
+    void router.navigate({ to: '.', search: (prev: Record<string, unknown>) => closedPanel(prev) } as never);
 
   /* What each place holds in this arrangement (layout.md 6): a teammate's chat stretching, with their page as the
      column beside it; otherwise the page, and a second chat when one is open. */
@@ -422,7 +422,7 @@ function App() {
           desk={{
             dock: <TicoDock />,
             rail: <AppRail note={note} />,
-            company: <AppCompany />,
+            strip: <AppSection />,
             team: <AppTeam />,
           }}
           chatKey={second ?? callChat ?? undefined}
@@ -746,17 +746,19 @@ function useDmRecency(on: boolean): ReadonlyMap<string, number> {
   return useMemo(() => new Map(text ? text.split('\n').map((l) => { const [id = '', ms = '0'] = l.split('\t'); return [id, Number(ms)] as const; }) : []), [text]);
 }
 
-/* The desk rail's lower half, with support's unread replies on Help, the Team section, and at its foot the offline bar
-   or the newer desktop app. */
+/* The desk rail's lower half, with support's unread replies on Help, Improve's pending changes on Alignment, the Team
+   section, and at its foot the offline bar or the newer desktop app. */
 function AppRail({ note }: { note: ReactNode }) {
   const { data: me } = useQuery(meQuery);
   const { data: config } = useQuery(configQuery);
-  const { data: support } = useQuery({ ...supportUnreadQuery, enabled: usePageOpened() && !!me });
+  const opened = usePageOpened() && !!me;
+  const { data: support } = useQuery({ ...supportUnreadQuery, enabled: opened });
+  const { data: improving } = useQuery({ ...improvePendingQuery, enabled: opened });
   const supportUp = useSupportOpen();
   return (
     <DeskRail
       can={pageShown(modulesOff(config))}
-      counts={{ support: some(support) }}
+      counts={{ support: some(support), improve: some(improving) }}
       onHelp={press(supportUp ? 'support.close' : 'support.open')}
       helpOpen={supportUp}
       note={note}
@@ -765,12 +767,12 @@ function AppRail({ note }: { note: ReactNode }) {
   );
 }
 
-/* Company's strip of pages, with Improve's pending changes as a quiet count. */
-function AppCompany() {
+/* The open section's strip of pages, with Improve's pending changes as a quiet count on its tab. */
+function AppSection() {
   const { data: me } = useQuery(meQuery);
   const { data: config } = useQuery(configQuery);
   const { data: improving } = useQuery({ ...improvePendingQuery, enabled: usePageOpened() && !!me });
-  return <CompanyStrip can={pageShown(modulesOff(config))} counts={{ improve: some(improving) }} />;
+  return <SectionStrip can={pageShown(modulesOff(config))} counts={{ improve: some(improving) }} />;
 }
 
 /* The pick's companies: every company the desktop app holds, this one checked, then Add company. A browser holds one

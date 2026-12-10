@@ -3,7 +3,7 @@ name: run-the-operating-cadence
 description: Run the company's weekly rhythm. Pulls 5 to 15 weekly numbers from live data (never typed in, never carried over), scores last week's commitments done or not done, checks goals and KPIs in Tico, keeps one issues list and works the top items down to a decision, a task with one owner and a date, or a drop, and publishes one weekly review page. Also writes SOPs (step-by-step playbooks) once work has been done the same way three times, sets quarterly goals with measurable key results, and makes decisions by reversibility, fast for two-way doors and with options, a pre-mortem and an OK for one-way doors. Use when a task says weekly review, weekly numbers, scorecard, metrics review, operating rhythm, cadence, Monday meeting, agenda, status report, issues list, what is stuck, OKRs, key results, quarterly goals, quarterly planning, SOP, playbook, process, runbook, "write down how we do this", decision, decision log, or "should we do X", and on the weekly routine.
 metadata:
   function: operations
-  roles: [chief-of-staff, operations-manager, general-manager, strategy-analyst, strategy-owner, initiative-owner, project-coordinator, updates-owner]
+  roles: [chief-of-staff, operations-manager, general-manager, strategy-analyst, initiative-owner, project-coordinator, updates-owner]
   actions: [read, draft, send, change-records]
   review: none
 ---
@@ -116,7 +116,7 @@ run at the time in answer 1 that opens a task "Weekly review, week ending <date>
     If you are unsure which kind it is, ask "what does it cost to undo this next month?" If the answer is small and
     known, it is two-way.
 13. **Set quarterly goals.** Follow `references/goals-and-key-results.md`. In the last two weeks of a quarter: grade
-    this quarter's key results from their sources; read the strategy (`tico strategy show`) and draft three to five goals,
+    this quarter's key results from their sources; read the vision and plans (`tico goal company`, `tico goal list`) and draft three to five goals,
     each tied to a bet, each with two to four key results with a baseline, a target and a date. Goals
     you own you create and update yourself (`tico goal create`). A change
     to someone else's goal, to a target mid-quarter, or to the strategy goes as a proposal the owner confirms

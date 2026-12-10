@@ -209,8 +209,6 @@ POST /api/v2/bots/{bot}/transitions
 POST /api/v2/bots/{bot}/turns-at-once
 POST /api/v2/bots/{bot}/updates
 POST /api/v2/bots/{bot}/verbosity
-POST /api/v2/brand/check
-POST /api/v2/brand/publish
 POST /api/v2/browser/commands
 POST /api/v2/browser/needs-you
 POST /api/v2/calendar/absences
@@ -591,11 +589,6 @@ POST /api/v2/stage-rules/{rule_id}/accept
 POST /api/v2/stage-rules/{rule_id}/retire
 POST /api/v2/stage-rules/{rule_id}/skip
 POST /api/v2/stages/{stage_id}/sort
-POST /api/v2/strategy/bets
-POST /api/v2/strategy/bets/{bet_id}
-POST /api/v2/strategy/draft-from
-POST /api/v2/strategy/publish
-POST /api/v2/strategy/vision
 POST /api/v2/subscriptions/refresh
 POST /api/v2/support/access
 POST /api/v2/support/access/{sid}/stop
@@ -736,7 +729,6 @@ PUT /api/v2/bots/{bot}/repositories
 PUT /api/v2/bots/{bot}/subscriptions
 PUT /api/v2/bots/{bot}/task-tabs
 PUT /api/v2/bots/{bot}/tool-guides/{slug}
-PUT /api/v2/brand/draft
 PUT /api/v2/calendar/settings
 PUT /api/v2/calendar/shared/{calendar_id}/access
 PUT /api/v2/calls/{call_id}/stage
@@ -788,7 +780,6 @@ PUT /api/v2/setup/tools
 PUT /api/v2/slack/tokens
 PUT /api/v2/social/posts/{post_id}
 PUT /api/v2/social/queue/slots
-PUT /api/v2/strategy/draft
 PUT /api/v2/subscriptions/name
 PUT /api/v2/subscriptions/weekly
 PUT /api/v2/system-routines/{key}

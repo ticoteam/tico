@@ -57,8 +57,6 @@ HAND_READ_PATHS = (
     "goal checkin list",
     "goals",
     "group list",
-    "gtm show",
-    "gtm summary",
     "integrations",
     "listening sources",
     "live stats",

@@ -21,12 +21,12 @@ in the chat:
    company has a plan or key that can run it (never Tico Gateway): checked at the end of the finish, at every start, when
    a computer enrolls, on a move onto cloud machines and when a plan or key is saved. A reload or a lost answer never
    loses it. Tico takes the setup over in its chat, winning first: what winning looks like, the company and its website,
-   the strategy, the chart, each owner's goal under the company's, then their first drafts in Flow, and the owner's
+   the chart, each owner's goal under the company's, then their first drafts in Flow, and the owner's
    feedback becomes rules (`templates/catalog/assistant/skills/set-up-the-company/`).
 
 The default model is in **Settings > Agents > Defaults**.
 
-Every team gets the assistant, Agent Ops, the Librarian and the Strategy Owner, and none of them can be archived.
+Every team gets the assistant, Agent Ops, the Librarian, the General Manager, the Rules Owner, the Tools Owner and the Loop Agent, and none of them can be archived.
 **Setup makes the built-ins, not the chart:** they are the bots on day one, and they work at once. Every other teammate
 is added on the [team chart](org-chart.md), a person or a bot made from scratch with its name, role, instructions and
 manager ([Adding a bot later](#adding-a-bot-later)). To get the most from a first team, read the
@@ -43,7 +43,7 @@ charts are gone. An install upgraded from a release that had them keeps every bo
 whose template the catalog no longer ships keeps working from the card it was built from.
 
 The implementation is `backend/onboarding.py` (the record, creating the built-ins), `web/src/features/start/` (the
-first run in Tico's sheet), `backend/strategy_setup.py` (What are you building), `clients/catalog.py` (turning a
+first run in Tico's sheet), `clients/catalog.py` (turning a
 template into a repository), `runner_support/catalog_job.py` (the bots the computer sets up itself, run by the runner
 as `python -m runner_support catalog`) and `templates/catalog/` (the templates). The quick start in the
 [README](../README.md) is the same flow with the commands in it.
@@ -57,13 +57,12 @@ returns the record.
 
 | Step | What it asks | What it stores |
 |---|---|---|
-| What are you building? | **Website** (optional) and **What you're building**: the team's one line, or a new idea in a few sentences. **Next** with either starts the strategy research (`POST /api/v2/strategy/draft-from`), which drafts the [strategy](strategy.md#setup) in the background, each section marked unconfirmed; nothing is shown or asked about it in setup. An address that is not a public website keeps you on the step with the reason. To retry interrupted research, see [Recover from interrupted strategy research](#recover-from-interrupted-strategy-research). On a fresh install with no team name yet it also asks the company name, and it asks your name only when Tico does not know it | `names.website` and `answers.building` (the website is stored as an `https://` address; anything that is not a public web address is refused with 422; finishing setup files the Librarian's market task from it), and `names.company_name`, `names.owner_name` when asked |
+| What are you building? | **Website** (optional) and **What you're building**: the team's one line, or a new idea in a few sentences. An address that is not a public website keeps you on the step with the reason. On a fresh install with no team name yet it also asks the company name, and it asks your name only when Tico does not know it | `names.website` and `answers.building` (the website is stored as an `https://` address; anything that is not a public web address is refused with 422; finishing setup files the Librarian's market task from it), and `names.company_name`, `names.owner_name` when asked |
 | Connect your AI plan | Start a Claude or ChatGPT sign-in inline, or choose **Use an API key**. **Continue** appears after a provider is ready | The plan or key is saved in **Settings > Providers** |
 
 **Removed from setup, still accepted.** Earlier setups also asked for the first bets (Your bets), names, About the
 team, a team (a starter chart, the team builder or a company file), an external agent and a review, and showed a screen
-after Create. Setup no longer shows them: the strategy draft
-is on the [Strategy](strategy.md) page, **Connect an external agent** is in the sidebar footer, and admins, bot owners,
+after Create. Setup no longer shows them: **Connect an external agent** is in the sidebar footer, and admins, bot owners,
 GitHub and credentials are where they always were (Settings > People, each bot's page, Tools). Every field those steps saved (`answers.what_we_do`, `customers`, `software_product`,
 `team_size`, `selected`, `names.*`) is still accepted by `PUT /api/v2/setup` and read as before. The team steps'
 answers (`departments`, `briefings`, `teams_off`, `first_job`) are accepted and read by nothing.
@@ -76,7 +75,7 @@ keys**, commands appear only for enabled providers. Each tool must support sign-
 
 | Field | Shape |
 |---|---|
-| `building` | What the team is building: the owner's one line, or a new idea in a few sentences, up to 4000 characters. With `names.website` it is what the strategy research reads ([Strategy](strategy.md#setup)) and what the Librarian's market task names |
+| `building` | What the team is building: the owner's one line, or a new idea in a few sentences, up to 4000 characters. With `names.website` it is what the Librarian's market task names |
 | `what_we_do` | Free text, up to 2000 characters |
 | `customers` | `businesses`, `consumers`, `both`, or empty |
 | `software_product` | `yes`, `no`, or empty: whether software is the product |
@@ -121,7 +120,7 @@ To have Tico sort your email and draft replies without adding a separate bot:
 **Create my team** (`POST /api/v2/setup/complete`) writes to the server only, in one request (a chart of 25 bots takes a fraction of a
 second). It reaches no computer.
 
-- Agent Ops, the assistant, the Librarian and the Strategy Owner, so they exist before anything is addressed to them, each `planned`
+- The built-ins (the `required` cards: Agent Ops, the assistant, the Librarian, the General Manager, the Rules Owner, the Tools Owner and the Loop Agent), so they exist before anything is addressed to them, each `planned`
   with the card's summary as its description, `bot-<slug>` as its repository, the card's runtime, model and reasoning effort, the human
   it reports to, and the owner as its owner. A model a deployment does not offer falls back to the product default. They are
   Active on day one.
@@ -229,7 +228,7 @@ setup  ->  tour (once; the owner's is marked seen at Create)  ->  "Ask to add or
 
 ### The tour
 
-Six spotlight steps: Updates, Tasks, your bots (the team list), Docs, Strategy, Meetings. **Next** moves
+Five spotlight steps: Updates, Tasks, your bots (the team list), Docs, Meetings. **Next** moves
 on, **Skip** or **Esc** closes it, and focus stays inside it. On a phone it opens the navigation drawer
 and shows the same steps. It never opens over setup. The owner's is marked seen when the team is created; anyone else's opens by itself once on their first visit. It can be replayed
 from the account menu with **Take the tour**. That it was seen is kept per human.
@@ -250,8 +249,7 @@ that asks for it:
 
 | Area | Waits while | Asked by |
 |---|---|---|
-| Strategy | no strategy summary, or no brand (draft or published) | the Strategy page's owner (Strategy Owner) |
-| Goals | no goal | the Goals page's owner (Strategy Owner) |
+| Goals | no goal | the Goals page's owner (General Manager) |
 | Org | no bot besides the built-ins | Agent Ops |
 | Tools | no tool | the Tools page's owner (Tools Owner) |
 | Budget | no company spending limit | Agent Ops |
@@ -320,9 +318,10 @@ An unattended setup task prepares and checks the repository, then reports readin
 path and any missing Tool or Credential to the owner. It leaves activation to the owner in that case.
 An existing repository is checked and updated for the requested work, rather than overwritten.
 
-## The assistant, Agent Ops, the Librarian and the Strategy Owner are built in
+## The built-in bots
 
-Every team gets all four, and none is a choice: their cards are `required: true` in the wizard, so the wizard
+Every team gets the assistant, Agent Ops, the Librarian, the General Manager, the Rules Owner, the Tools Owner and
+the Loop Agent, and none is a choice: their cards are `required: true` in the wizard, so the wizard
 builds them whatever else is ticked, and they become active once a computer is enrolled ([Activating](#activating)).
 The assistant is every human's private [Assistant](assistant.md) (its own page, **Assistant** in the left rail); it also works in the
 background: it routes Slack messages to the bot that owns them, takes meetings and tasks nobody was named for, reviews
@@ -337,15 +336,9 @@ whatever it says.
 The third, the [Librarian](librarian.md#built-in), answers questions from the team's docs. A team from before it existed gets it on
 update, without a click, once a model is chosen and a computer is enrolled; until then its owner gets **Turn on the Librarian** in Ask the Librarian.
 
-The fourth, the [Strategy Owner](goals-and-kpis.md#the-strategy-bot), keeps the KPIs and sets goals' automatic colours. It is
-built the same way (a required, bootstrap card; a team from before it existed gets it on update once a model is chosen
-and a computer is enrolled). Its routines start paused: the
-weekly goals review (the Monday note) stays paused until the owner starts it in Routines ([Your Strategy Owner](strategy-bot.md)).
-
-The Design Owner (`design-owner`) owns design: the brand book, the Brand card and the look of what the team makes. It is
-built the same way (a required, bootstrap card; a team from before it existed gets it on update once a model is chosen
-and a computer is enrolled) and sits outside the chart like the others. Its monthly brand audit starts off and goes on, once, when it runs
-`tico bot setup-done` at the end of its setup; one a person turned off stays off.
+The Finance Owner is built the same way once Finance is set up (every install sets it up), as a bootstrap card that is
+not required: it can be archived, and an archived one stays archived. The Design, Updates and Automations Owners are
+hired from the catalog like any starter: their routines start off and go on when the bot goes live.
 
 A team that set the assistant aside before it was built in (v0.2.1 to v0.2.9 let the wizard skip it) keeps it archived
 on update: nothing restores it automatically. Its owner sees "The Assistant is off" on the Assistant page and at the top of
@@ -397,9 +390,9 @@ Other ways in:
 
 ## Adding a template
 
-`templates/catalog/` holds the built-in bots' templates: the four built-ins (`assistant`, `agent-ops`,
-`strategy-owner`, `librarian`) and eight helpers (`finance-owner`, `design-owner`, `general-manager`, `rules-owner`,
-`updates-owner`, `automations-owner`, `tools-owner`, `loop-agent`, the stateless agent behind [Improve](improve.md)). It also keeps two retired templates (`support-owner`,
+`templates/catalog/` holds the built-in bots' templates: the seven built-ins (`assistant`, `agent-ops`,
+`librarian`, `general-manager`, `rules-owner`, `tools-owner`, `loop-agent`, the stateless agent behind [Improve](improve.md)), the Finance Owner
+(`finance-owner`, built once Finance is set up), and the hireable helpers (`design-owner`, `updates-owner`, `automations-owner`). It also keeps two retired templates (`support-owner`,
 `release-notes-writer`, `retired: true` on the card) that are offered nowhere: their software still runs for Tico's
 own support and release train, and a bot already built from one keeps its card. A bot whose template an older release
 shipped and this one does not keeps working: its stored template reads as no card, never as an error.
@@ -425,16 +418,6 @@ shipped and this one does not keeps working: its stored template reads as no car
   for real once that computer has pulled it. `TICO_CATALOG_DIR` points either side at another template folder.
 
 ## Troubleshooting
-
-### Recover from interrupted strategy research
-
-Setup starts the strategy research in the background and does not wait for it. A run that stopped (a server restart,
-or past 10 minutes) leaves the [strategy draft](strategy.md) as it was, with nothing marked from that run.
-
-To retry it, open **Finish setup** (before the team is created), go **Back** to **What are you building**, check
-**Website** and **What you're building**, and click **Next**. Tico reuses matching research that has not failed, or starts
-again if it failed; a start that received no confirmation is asked again. After setup, the Strategy page drafts from the
-website in the same way. To stop research you no longer want, go **Back**, clear both fields, and click **Next**.
 
 ### Other setup problems
 

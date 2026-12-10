@@ -260,15 +260,15 @@ fn session_keys_follow_clients_sessions() {
     );
     let agent_ops = json!({"bot": "botops", "config": {}, "conversation": {"id": "c2"}});
     assert_eq!(session_key(&agent_ops), "conversation:c2");
-    // A Strategy Owner on `session: bot`: its goals work keeps the bot thread, while the owner's chat, handed
-    // `session: task` by the server (backend/rooms.py session_config), keys every follow-up on that chat alone.
-    let strategy_turn = |config: Value, conversation: &str| json!({"bot": "strategy-owner", "config": config, "task": null, "conversation": {"id": conversation}});
+    // A bot on `session: bot` keeps the bot thread for its chatless work, while a chat handed `session: task` keys
+    // every follow-up on that chat alone.
+    let manager_turn = |config: Value, conversation: &str| json!({"bot": "general-manager", "config": config, "task": null, "conversation": {"id": conversation}});
     assert_eq!(
-        session_key(&strategy_turn(json!({"session": "bot"}), "c-goals")),
+        session_key(&manager_turn(json!({"session": "bot"}), "c-goals")),
         "bot"
     );
     assert_eq!(
-        session_key(&strategy_turn(json!({"session": "task"}), "c-owner")),
+        session_key(&manager_turn(json!({"session": "task"}), "c-owner")),
         "conversation:c-owner"
     );
 }
@@ -4566,7 +4566,7 @@ impl CodexRig {
     }
 }
 
-/// A Codex turn's standing lines (who the bot is, the team's strategy, how it works in Tico) go in turn/start's
+/// A Codex turn's standing lines (who the bot is, the goals it serves, how it works in Tico) go in turn/start's
 /// additionalContext, which Codex 0.171 on keeps through a compaction, so a long run that auto-compacts still holds
 /// them; the turn's text keeps the rest. A Codex older than that is sent them in the text, as before.
 #[tokio::test]

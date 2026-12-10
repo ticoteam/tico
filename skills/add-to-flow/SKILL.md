@@ -12,13 +12,13 @@ You ask the questions whose answers would change what you do next, and nothing e
 - **Pinged** (a person's message points you here): ask that person, by the name the message gives, even when they
   are not your manager. Their ping lets you ask them for a day.
 - **On your own**: ask your supervisor, your `reports_to` on the chart (`tico team show`).
-- **Setup**: a message asking you to help set something up (Strategy, Goals, Org, Tools, Budget) follows
+- **Setup**: a message asking you to help set something up (Vision, Goals, Org, Tools, Budget) follows
   `skills/setup-in-flow/SKILL.md` instead: one question at a time, and you fill the area in.
 
 ## Before you ask
 
 Read what is written down first: your area's pages (`tico doc search "<topic>"`), the company strategy
-(`tico strategy show`), your own `memory/decisions.md` and the working rules at the top of `memory/learnings.md`, and
+(`tico goal company`), your own `memory/decisions.md` and the working rules at the top of `memory/learnings.md`, and
 your open tasks (`tico task list --owner <you>`). Never ask what is written down, and never ask what is already waiting on
 someone: a question of yours on the same thing they have not answered yet stays as it is.
 
@@ -54,7 +54,7 @@ Their Reply to your comment wakes you. If it does not answer the question, ask o
 Take it as given, then do both of these:
 
 1. **Update what you own.** Whatever the answer changes in your area, change it there, in the section it belongs to:
-   the page, the settings, the plan, the rules. The Strategy Owner updates the matching sections of the strategy.
+   the page, the settings, the plan, the rules.
    An answer that only sits in your memory has changed nothing for anyone else. If you may not make the change
    yourself, file it the way your area's changes are normally filed, and say so.
 2. **Remember it.** Dated, with who said it: a decision in `memory/decisions.md`, a standing rule at the top of

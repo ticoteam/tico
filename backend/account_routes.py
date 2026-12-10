@@ -49,25 +49,6 @@ def catalog(request: Request, deps: Injected):
         return {"cards": onboarding.catalog(c)}
 
 
-@router.get(
-    "/api/v2/strategy-bot",
-    **api_v2(
-        "Goals",
-        "getStrategyBot",
-        "The Strategy Owner's name",
-        "StrategyBotView",
-    ),
-)
-def strategy_bot_settings(request: Request, deps: Injected):
-    """The Strategy Owner's name (backend/strategy_bot.py)."""
-    auth = deps.auth
-    auth.domain(request.state.identity)
-    from . import strategy_bot
-
-    with deps.store.read() as c:
-        return strategy_bot.view(c)
-
-
 @router.get("/api/v2/setup")
 def onboarding_record(request: Request, deps: Injected):
     store = deps.store

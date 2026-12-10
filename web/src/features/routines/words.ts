@@ -195,8 +195,6 @@ const EVENTS: Record<string, string> = {
   'rules.escalated': 'a rule asks first',
   'rules.warned': 'a rule warns',
   'meeting.ready': 'a meeting is ready',
-  'strategy.published': 'the strategy is published',
-  'brand.published': 'the brand is published',
   'inbound.received': 'a message comes in',
   'webhook.received': 'a webhook is called',
   'tico.builtin.wakes': 'anything happens',

@@ -16,8 +16,8 @@ on time and orders shipped are what cause it.
 | Money | Cash and runway in months | 2 |
 | Team health | Tasks done, failed runs, asks waiting on a person more than two days | 3 |
 
-If the team has no North Star yet, say so on the page and file a proposal to the
-Strategy Owner; run on money and team health until it exists.
+If the team has no North Star yet, say so on the page and ask the General
+Manager for one; run on money and team health until it exists.
 
 ## One row, fully written
 

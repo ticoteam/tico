@@ -1,4 +1,4 @@
-/* Company, Strategy, Products and Risk: the mock's rules (pages/3-company/company.css, pages/10-records/records.css)
+/* Company, Products and Risk: the mock's rules (pages/3-company/company.css, pages/10-records/records.css)
    on the token scale. Page rules sit under `.co`; a panel is drawn in the shell's place, so its rules sit under `.pnl`. */
 
 /* ---------- the head: no title (the trail names the page), the figures in a ruled strip in its place ---------- */
@@ -139,38 +139,21 @@
 .pnl .chip-file span{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .pnl .org-mark,.co .org-mark{width:var(--av-sm);height:var(--av-sm);border-radius:var(--r-chip);display:inline-grid;place-items:center;flex:none;background:var(--well-2);color:var(--ink-2);font-size:var(--t-xs);font-weight:var(--w-strong);box-shadow:inset 0 0 0 1px var(--line-strong)}
 
-/* ---------- Strategy: a page the Strategy owner keeps ---------- */
+/* ---------- a page's text: who reads it, then its sections ---------- */
 .co .read-by{display:flex;align-items:center;gap:var(--s-2);height:28px;margin-bottom:var(--s-3h);font-size:var(--t-sm);color:var(--muted)}
 .co .read-by b{color:var(--ink);font-weight:var(--w-strong)}
-/* on Strategy's board, the strategy reads first, its text in line with the sections under it */
-.co .strategy-read{padding-bottom:var(--s-4)}
 /* the page's text: section names bigger than the text under them, reading text at the reading size (company.css .read) */
 .co .read h2{font-family:var(--font-text);font-size:var(--t-sec);font-weight:var(--w-title);line-height:var(--lh-tight);color:var(--ink);margin:calc(var(--s-6) + var(--s-1)) 0 var(--s-2)}
 .co .read h2 .sec-fold{height:26px}
 .co .read p{font-size:var(--t-base);font-weight:var(--w-text);line-height:var(--lh-read);color:var(--ink-2);text-wrap:pretty}
 .co .read p+p{margin-top:var(--s-2h)}
-.co .bets{list-style:none;margin:0;padding:0;counter-reset:bet}
-.co .bet{display:grid;grid-template-columns:20px minmax(0,1fr) auto var(--av-sm);column-gap:var(--s-2h);align-items:start;padding:var(--s-2) 0;border-top:1px solid var(--line);font-size:var(--t-base);line-height:var(--lh-read)}
-.co .bet:first-child{border-top:0}
-.co .bet::before{counter-increment:bet;content:counter(bet);color:var(--muted);font-variant-numeric:tabular-nums}
-.co .bet .pill{margin-top:calc(var(--s-0) / 2)}
-.co .brand-frame{margin-top:0}
 
-/* ---------- versions: the pick in the head; who wrote a suggestion and when ---------- */
+/* ---------- versions: the pick in the head ---------- */
 .co .ver-pick{gap:var(--s-1);font-variant-numeric:tabular-nums}
 .co .ver-pick .ico{width:14px;height:14px;color:var(--muted)}
 .co .ver-pick.is-inline{display:inline-flex;align-items:center;height:22px;margin:0 calc(-1 * var(--s-1));padding:0 var(--s-1);border:0;border-radius:var(--r-row);background:none;color:inherit;font:inherit;transition:background var(--dur-fast) var(--ease)}
 .co .ver-pick.is-inline:hover{background:var(--hover);color:var(--ink)}
 .co .ver-pick.is-inline .ico{width:12px;height:12px}
-.co .chg-by{display:flex;align-items:center;gap:var(--s-1h);margin-top:var(--s-1h);color:var(--muted);font-size:var(--t-xs);line-height:var(--lh-meta)}
-.co .chg-by time{font-variant-numeric:tabular-nums}
-
-/* ---------- Brand: the draft as fields ---------- */
-.co .brand-edit{display:flex;flex-direction:column;gap:var(--s-2)}
-.co .be-rows{display:flex;flex-direction:column;align-items:flex-start;gap:var(--s-2)}
-.co .be-row{display:grid;column-gap:var(--s-2);align-items:end;width:100%}
-.co .be-row.c2{grid-template-columns:minmax(0,1fr) minmax(0,2fr) auto}
-.co .be-row.c3{grid-template-columns:minmax(0,1fr) minmax(0,2fr) minmax(0,2fr) auto}
 
 /* a block the server has nothing for yet: its quiet line, so the page keeps its shape */
 .co .none{color:var(--muted)}
@@ -280,7 +263,7 @@
 .pnl .kp-why{display:flex;align-items:flex-start;gap:var(--s-1h);margin:var(--s-2) var(--s-0) 0;font-size:var(--t-sm);line-height:var(--lh-meta);color:var(--ink-2)}
 .pnl .kp-why b{font-weight:var(--w-strong);color:var(--ink)}
 
-/* ---------- tier 2: Needs you over the goal tree, a record's dates and files, the brand rail, a segment's asks ---------- */
+/* ---------- tier 2: Needs you over the goal tree, a record's dates and files, a segment's asks ---------- */
 .pnl .need-row{grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);column-gap:var(--s-2)}
 .pnl .need-row .row-age{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:right}
 .pnl .dt{display:grid;grid-template-columns:14px minmax(0,1fr) auto;align-items:center;column-gap:var(--s-2h);min-height:var(--row)}

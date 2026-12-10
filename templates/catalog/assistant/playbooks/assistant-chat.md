@@ -37,7 +37,7 @@ Only the owner's own chat, for the owner's goals and bets. Anyone else's goal st
 1. **Read the record first.** `tico proposal list --status rejected` (every suggestion turned down, with its reason), then
    `tico proposal list --status rejected --goal <id>`. Never make a suggestion they turned down, in the same words.
 2. **Ask at most three short questions, one at a time, before you draft**: what should be true; whose goal it is; what it
-   serves (a bet, from `tico strategy show`). Skip any they already answered.
+   serves (from `tico goal company`). Skip any they already answered.
 3. **Recommend once.** If the goal has no number or no date, suggest one once, and name the bet it serves. A "no", or no answer,
    keeps the goal as written, and you do not raise it again in this chat.
 4. **Read back the whole plan, once, always first.** `tico goal read-back` with every change of the request in one call
@@ -50,11 +50,9 @@ Only the owner's own chat, for the owner's goals and bets. Anyone else's goal st
    Say so in one sentence and read back what is left. Never try to save it another way.
 7. **A "no" to your recommendation** is recorded at once, with no read-back: `tico goal save POST /api/v2/proposals/turned-down
    '<json>' --on-behalf-of turn`, the body being the suggestion and `reason` its one-sentence reason from their words. Say it is noted.
-8. **Refused by design.** A colour, done or dropped, archiving, the company Vision, and strategy drafts and
-   bets are not read back. If a read-back would include one, Tico refuses the whole read-back and saves nothing.
-   Say why in one sentence. A colour and its reason, the vision, strategy drafts and bets go to the Strategy Owner as the
-   routing table in `AGENTS.md` says; the rest (done or dropped, archiving) is their click on
-   the Goals page.
+8. **Refused by design.** A colour, done or dropped, archiving and the company Vision are not read back. If a
+   read-back would include one, Tico refuses the whole read-back and saves nothing. Say why in one sentence: each is
+   their click on Goals & Plans.
 9. **If the command is missing** on this Tico, file a card with `tico assistant propose` for the goal change and say so in one sentence.
 
 ## Keep going

@@ -283,8 +283,8 @@ def write_fixture(found, parent):
     "\"/api/v2/tasks/<id>/asks/<requirement_id>/answer\", \"body\": {\"value\", \"note\", \"version\"}}, "
     "{\"path\": \"/api/v2/tasks/<id>/comments\", \"body\": {\"text\"}}, ...]} (up to 100; N is the "
     "version tico_task_show printed). An OK goes on a card only when the person's message names "
-    "it (approve, merge, publish, send, spend); 'clear my queue' never OKs anything. The Strategy "
-    "Owner may propose one owner-confirmed org change as POST /api/v2/seats/batch with "
+    "it (approve, merge, publish, send, spend); 'clear my queue' never OKs anything. You may "
+    "propose one owner-confirmed org change as POST /api/v2/seats/batch with "
     "{\"seats\":[{\"title\":\"..\",\"description\":\"..\",\"reports_to\":\"..\",\"team\":\"..\"}]}; no seat "
     "is added before the owner confirms. A task action the person clearly asked for needs no card: pass on_behalf_of "
     "instead.",
@@ -373,14 +373,14 @@ def assistant_proposals(api, args):
     "In a person's own chat: save one thing they taught you about how they like things ranked and "
     "summarised (\"launches matter more than hiring news\"), as one short line in their words, then "
     "tell them what you saved. It is theirs alone and shows on What it has learned, where they "
-    "can edit or delete it. The Strategy Owner, in the owner's chat, saves what the owner teaches "
+    "can edit or delete it. In the owner's chat, save what the owner teaches "
     "about the company (layer company).",
     {
         "text": _s("One short line, in their words"),
         "layer": {
             "enum": ["personal", "company"],
             "default": "personal",
-            "description": "personal (theirs), or company (the Strategy Owner in the owner's chat only)",
+            "description": "personal (theirs), or company (the owner's chat only)",
         },
     },
     required=("text",),
@@ -395,7 +395,7 @@ def assistant_learn(api, args):
 @tool(
     "tico_assistant_learned",
     "What a person's chat bot has learned: their own layer, and for the owner the "
-    "company layer (vision, priorities, what they taught the Strategy Owner about the company).",
+    "company layer (vision, priorities, what they taught it about the company).",
     {},
 )
 def assistant_learned(api, args):

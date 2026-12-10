@@ -8,10 +8,9 @@ import pytest
 
 from backend import goal_read_back as GR
 from backend import goals as G
-from backend.store import H
 from backend.tests.helpers.api import get, post  # noqa: F401
 from backend.tests.helpers.assistant import asked, say
-from backend.tests.helpers.strategy_bot_chat import strategy_bot, turn
+from backend.tests.helpers.chat_turns import turn
 from backend.tests.helpers.goal_read_back import goal
 
 
@@ -84,7 +83,6 @@ NEW_GOAL = {
 
 
 def test_a_new_goal_is_read_back_with_a_confirm_card_and_only_the_tap_saves_exactly_it_once(api):
-    strategy_bot(api)
     serves = goal(api, "Developers and small companies keep using Tico", owner="company")
     r, attempt = turn(api, "assistant", "ana-test", "Set a goal for Ops: get 100 companies to try Tico")
     # Only the owner's Assistant, in their own chat: not the owner's own click, not another bot.
@@ -134,7 +132,6 @@ def test_a_new_goal_is_read_back_with_a_confirm_card_and_only_the_tap_saves_exac
 
 
 def test_a_step_the_turn_changes_is_refused_not_agreed_and_the_tap_saves_the_stored_one(api):
-    strategy_bot(api)
     other = goal(api, "Keep the bots running")
     target = goal(api, "Launch the docs")
     r, attempt = turn(api, "assistant", "ana-test", "Rename the docs goal")
@@ -161,7 +158,6 @@ def test_a_step_the_turn_changes_is_refused_not_agreed_and_the_tap_saves_the_sto
 
 
 def test_a_plan_of_28_goals_is_read_back_once_and_one_tap_saves_all_28(api):
-    strategy_bot(api)
     _, attempt = turn(api, "assistant", "ana-test", "Set up the owner goals")
     plan = [{"kind": "goal_create", "title": f"Owner goal {i}", "owner": "ops"} for i in range(1, 29)]
     back = read_back(api, attempt, *plan)
@@ -173,7 +169,6 @@ def test_a_plan_of_28_goals_is_read_back_once_and_one_tap_saves_all_28(api):
 
 
 def test_a_new_read_back_replaces_the_old_one_and_only_its_card_saves(api):
-    strategy_bot(api)
     row = goal(api, "Launch the docs")
     r, attempt = turn(api, "assistant", "ana-test", "Rename the docs goal")
     first = read_back(api, attempt, {"kind": "goal_update", "goal_id": row["id"], "title": "Ship the docs"})
@@ -188,7 +183,6 @@ def test_a_new_read_back_replaces_the_old_one_and_only_its_card_saves(api):
 
 
 def test_a_change_to_a_goal_reads_back_was_and_now_for_the_changed_fields_only(api):
-    strategy_bot(api)
     serves = goal(api, "Grow the company", owner="company")
     row = goal(api, "Launch the docs", parent_id=serves["id"])
     r, attempt = turn(api, "assistant", "ana-test", "Fix the docs goal")
@@ -216,7 +210,6 @@ def test_a_change_to_a_goal_reads_back_was_and_now_for_the_changed_fields_only(a
 
 
 def six_changes(api):
-    strategy_bot(api)
     a, b, c3 = goal(api, "Launch the docs"), goal(api, "Keep the bots running"), goal(api, "Win ten customers")
     d = goal(api, "Hire a support lead")
     with api.app.state.store.transaction() as c:
@@ -271,7 +264,6 @@ def test_a_suggestion_someone_settled_after_the_read_back_saves_nothing_and_says
 
 
 def test_a_goal_someone_changed_after_the_read_back_saves_nothing_and_says_what_changed(api):
-    strategy_bot(api)
     row = goal(api, "Launch the docs")
     r, attempt = turn(api, "assistant", "ana-test", "Rename the docs goal")
     plan = (
@@ -295,7 +287,6 @@ def test_a_goal_someone_changed_after_the_read_back_saves_nothing_and_says_what_
 
 
 def test_what_stays_a_click_is_refused_at_read_back_with_one_reason_and_nothing_is_posted(api):
-    strategy_bot(api)
     row = goal(api, "Launch the docs")
     _, attempt = turn(api, "assistant", "ana-test", "Make the docs goal green and log 40 pages")
     before = len(room_messages(api))
@@ -329,7 +320,6 @@ def test_what_stays_a_click_is_refused_at_read_back_with_one_reason_and_nothing_
 
 
 def test_only_the_owners_assistant_reads_back(api):
-    strategy_bot(api)
     from backend.tests.helpers.assistant import assistant_turn
 
     r, attempt = assistant_turn(api, "ben-test", "Set a goal for Ops")
@@ -340,7 +330,6 @@ def test_only_the_owners_assistant_reads_back(api):
 
 
 def test_repeated_changes_are_refused_before_posting_a_draft(api):
-    strategy_bot(api)
     r, attempt = turn(api, "assistant", "ana-test", "Set a goal")
     before = room_messages(api)
     result = read_back(api, attempt, NEW_GOAL, dict(reversed(list(NEW_GOAL.items()))), expected=422)
@@ -375,7 +364,6 @@ def test_cli_reads_back_and_a_cited_goal_save_is_refused(api, monkeypatch, capsy
         def post(self, path, body, key=None):
             return self.call("POST", path, body, key)
 
-    strategy_bot(api)
     r, attempt = turn(api, "assistant", "ana-test", "Set two goals")
     monkeypatch.setattr(remotecli, "Client", TurnClient)
     monkeypatch.setenv("HUB_API_URL", "https://synthetic.invalid")
@@ -397,33 +385,24 @@ def test_cli_reads_back_and_a_cited_goal_save_is_refused(api, monkeypatch, capsy
         assert not c.execute("SELECT id FROM goals WHERE title IN ('First','Second')").fetchone()
 
 
-def test_a_tap_saves_a_goal_and_later_sync_does_not_nag(api):
-    from backend import goal_asks as GA
-
-    strategy_bot(api)
+def test_a_tap_saves_a_goal_and_files_no_proposal_on_it(api):
     _, attempt = turn(api, "assistant", "ana-test", "Publish the guide")
     back = read_back(api, attempt, {"kind": "goal_create", "title": "Publish the guide", "owner": "ops"})
     assert "warning" not in back["text"].lower()
     assert tap(api, back)["status"] == "done"
     with api.app.state.store.transaction() as c:
         made = c.execute("SELECT id FROM goals WHERE title='Publish the guide'").fetchone()[0]
-        GA.sync(c, "ana", at=H.shift(H.now(), seconds=40 * 86400))
         assert not c.execute("SELECT 1 FROM goal_proposals WHERE goal_id=?", (made,)).fetchone()
 
 
-def test_read_back_refuses_goals_and_suggestions_the_strategy_bot_cannot_read(api):
+def test_read_back_refuses_goals_and_suggestions_of_a_bot_tico_may_not_read(api):
     from backend.tests.helpers.goal_cards import propose
-    from backend.tests.helpers.groups_leads import as_bot
 
     hidden = goal(api, "Private inbox objective", owner="inbox")
     public = goal(api, "Publish the guide")
     suggestion = propose(api, "goal_wording", {"title": "Private inbox objective, sooner"}, hidden["id"])
-    strategy_bot(api)
-    as_bot(api, "strategy-owner", "strategy-test")
-    # The Strategy Owner itself is refused the private bot's work; the owner's
-    # Assistant must preserve that boundary when it asks Tico for a read-back.
-    get(api, "status?bot=inbox", "strategy-test", expected=404)
-    get(api, "status?bot=ops", "strategy-test")
+    # Tico itself may not read the private bot's work; the owner's Assistant must preserve that boundary when it asks
+    # Tico for a read-back.
     _, attempt = turn(api, "assistant", "ana-test", "Go through suggestions")
     changes = [
         {"kind": "goal_update", "goal_id": hidden["id"], "title": "Changed"},
@@ -434,24 +413,23 @@ def test_read_back_refuses_goals_and_suggestions_the_strategy_bot_cannot_read(ap
     before = room_messages(api)
     for change in changes:
         refused = read_back(api, attempt, change, expected=403)
-        assert refused["error"]["detail"] == "The Strategy Owner can't see that bot's goals."
+        assert refused["error"]["detail"] == "A read-back can't show that bot's goals."
         assert "Private inbox" not in str(refused)
         assert room_messages(api) == before
     assert get(api, "goals/" + hidden["id"])["goal"]["title"] == "Private inbox objective"
     assert get(api, "goals/" + public["id"])["goal"]["title"] == "Publish the guide"
 
 
-def test_unattended_strategy_bot_can_file_a_card_but_cannot_save_a_goal(api):
+def test_an_unattended_bot_can_file_a_card_but_cannot_save_a_goal(api):
     from backend.tests.helpers.groups_leads import as_bot
 
-    strategy_bot(api)
-    as_bot(api, "strategy-owner", "strategy-test")
+    as_bot(api, "inbox", "inbox-bot-test")
     row = goal(api, "Publish the guide")
     for path, body, status in (
         ("goals", {"title": "Unattended", "owner": "ops"}, 403),
-        ("goals/" + row["id"], {"title": "Unattended"}, 409),
+        ("goals/" + row["id"], {"title": "Unattended"}, 403),
     ):
-        post(api, path, body, token="strategy-test", expected=status)
+        post(api, path, body, token="inbox-bot-test", expected=status)
     p = post(
         api,
         "proposals",
@@ -461,24 +439,23 @@ def test_unattended_strategy_bot_can_file_a_card_but_cannot_save_a_goal(api):
             "payload": {"title": "Publish the guide by Friday"},
             "reason": "Date stated by owner",
         },
-        token="strategy-test",
+        token="inbox-bot-test",
     )["proposal"]
     assert p["status"] == "pending"
     shown = get(api, "goals/" + row["id"])["goal"]
     assert shown["title"] == "Publish the guide"
 
 
-def test_read_back_cannot_be_read_or_saved_after_strategy_bot_read_access_is_revoked(api):
+def test_read_back_cannot_be_read_or_saved_after_read_access_is_revoked(api):
     from backend.tests.helpers.api import restrict
 
-    strategy_bot(api)
     _, attempt = turn(api, "assistant", "ana-test", "Publish the guide")
     row = goal(api, "Publish the guide")
     back = read_back(api, attempt, {"kind": "goal_update", "goal_id": row["id"], "title": "Publish guide today"})
     with api.app.state.store.transaction() as c:
         restrict(c, "ops", people=["ana"])
     denied = get(api, "goals/read-back/" + back["message_id"], attempt["token"], expected=403)
-    assert denied["error"]["detail"] == "The Strategy Owner can't see that bot's goals."
+    assert denied["error"]["detail"] == "A read-back can't show that bot's goals."
     assert tap(api, back)["status"] == "failed"
     assert get(api, "goals/" + row["id"])["goal"]["title"] == "Publish the guide"
 
@@ -486,7 +463,6 @@ def test_read_back_cannot_be_read_or_saved_after_strategy_bot_read_access_is_rev
 def test_stored_read_back_keeps_access_checks_for_the_old_parent_it_named(api):
     from backend.tests.helpers.api import restrict
 
-    strategy_bot(api)
     parent = goal(api, "Financial parent", owner="finance")
     child = goal(api, "Publish the guide", parent_id=parent["id"])
     _, attempt = turn(api, "assistant", "ana-test", "Unlink the parent")
@@ -497,16 +473,15 @@ def test_stored_read_back_keeps_access_checks_for_the_old_parent_it_named(api):
     with api.app.state.store.transaction() as c:
         restrict(c, "finance", people=["ana"])
     denied = get(api, "goals/read-back/" + back["message_id"], attempt["token"], expected=403)
-    assert denied["error"]["detail"] == "The Strategy Owner can't see that bot's goals."
+    assert denied["error"]["detail"] == "A read-back can't show that bot's goals."
 
 
 def test_unmeasured_flags_are_refused_without_saving_a_proposal(api):
     from backend.tests.helpers.groups_leads import as_bot
 
-    strategy_bot(api)
-    as_bot(api, "strategy-owner", "strategy-test")
+    as_bot(api, "inbox", "inbox-bot-test")
     row = goal(api, "Publish the guide")
-    for token in ("ana-test", "strategy-test"):
+    for token in ("ana-test", "inbox-bot-test"):
         refused = post(
             api,
             "proposals",
@@ -522,7 +497,7 @@ def test_unmeasured_flags_are_refused_without_saving_a_proposal(api):
         api,
         "proposals",
         {"kind": "flag", "goal_id": row["id"], "payload": {"issue": "vague"}},
-        token="strategy-test",
+        token="inbox-bot-test",
     )["proposal"]
     with api.app.state.store.transaction() as c:
         c.execute(
@@ -534,7 +509,6 @@ def test_unmeasured_flags_are_refused_without_saving_a_proposal(api):
 def test_legacy_read_backs_require_a_fresh_draft_before_read_or_save(api):
     from backend.tests.helpers.api import restrict
 
-    strategy_bot(api)
     parent = goal(api, "Private old parent", owner="finance")
     child = goal(api, "Publish the guide", parent_id=parent["id"])
     _, attempt = turn(api, "assistant", "ana-test", "Unlink the parent")
@@ -565,7 +539,6 @@ def test_legacy_read_backs_require_a_fresh_draft_before_read_or_save(api):
 def test_conflicts_do_not_name_a_bot_editor_in_stored_read_or_save(api, change_kind):
     from backend.tests.helpers.goal_cards import propose
 
-    strategy_bot(api)
     row = goal(api, "Publish the guide")
     suggestion = propose(api, "goal_wording", {"title": "Publish guide today"}, row["id"])
     _, attempt = turn(api, "assistant", "ana-test", "Update the guide goal")
@@ -591,7 +564,6 @@ def test_conflicts_do_not_name_a_bot_editor_in_stored_read_or_save(api, change_k
 def test_revoked_read_back_access_is_checked_before_conflict_details(api, edited):
     from backend.tests.helpers.api import restrict
 
-    strategy_bot(api)
     _, attempt = turn(api, "assistant", "ana-test", "Publish the guide")
     row = goal(api, "Publish the guide")
     back = read_back(api, attempt, {"kind": "goal_update", "goal_id": row["id"], "title": "Publish guide today"})
@@ -611,11 +583,11 @@ def test_revoked_read_back_access_is_checked_before_conflict_details(api, edited
     shown = get(api, "goals/read-back/" + back["message_id"], attempt["token"], expected=403)
     assert shown["error"] == {
         "code": "forbidden",
-        "detail": "The Strategy Owner can't see that bot's goals.",
+        "detail": "A read-back can't show that bot's goals.",
         "retryable": False,
     }
     card = tap(api, back)
-    assert card["result"] == {"status_code": 403, "error": "The Strategy Owner can't see that bot's goals."}
+    assert card["result"] == {"status_code": 403, "error": "A read-back can't show that bot's goals."}
     for denied in (shown, card):
         assert "Private revised words" not in str(denied) and "inbox" not in str(denied)
     with api.app.state.store.read() as c:
@@ -626,9 +598,8 @@ def test_revoked_read_back_access_is_checked_before_conflict_details(api, edited
 def test_only_the_read_backs_own_card_tap_saves_it_never_a_token_a_cancel_or_another_card(api):
     """S1: a read-back is bound to its own Confirm card. The owner's personal token, the owner's own call after the
     card was canceled, a generic proposal naming the save, and another card that names it all save nothing."""
-    from backend.tests.helpers.strategy_bot_chat import personal
+    from backend.tests.helpers.chat_turns import personal
 
-    strategy_bot(api)
     row = goal(api, "Launch the docs")
     _, attempt = turn(api, "assistant", "ana-test", "Rename the docs goal")
     back = read_back(api, attempt, {"kind": "goal_update", "goal_id": row["id"], "title": "Ship the docs"})
@@ -661,7 +632,6 @@ def test_no_unconfirmed_owner_assistant_turn_writes_or_ends_a_goal(api):
     turn (which clears `task_actor`) is held to the same gate as a cited chat turn."""
     from backend.auth import Identity
 
-    strategy_bot(api)
     row = goal(api, "Launch the docs")
     _, attempt = turn(api, "assistant", "ana-test", "Drop the docs goal")
     for path, body in (
@@ -672,13 +642,12 @@ def test_no_unconfirmed_owner_assistant_turn_writes_or_ends_a_goal(api):
         assert asked(api, path, body, attempt["token"], "turn", 403)["error"]["code"] == "stays_a_click"
     assert get(api, "goals/" + row["id"])["goal"]["status"] != "dropped"
     page = Identity("human:ana", "owner", via="assistant", attempt_id="a1", task_actor="")
-    assert GR.assistant_turn(page) and not GR.strategy_turn(page)
+    assert GR.assistant_turn(page) and not GR.chat_turn(page)
     assert not GR.assistant_turn(Identity("human:ana", "owner", via="assistant", confirmed=True))
 
 
 def test_a_replaced_read_backs_card_stops_waiting_and_frees_its_pending_slot(api):
     """S10: each new read-back withdraws the older one's card in the same write, leaving only the latest pending."""
-    strategy_bot(api)
     row = goal(api, "Launch the docs")
     r, attempt = turn(api, "assistant", "ana-test", "Rename the docs goal")
     backs = []

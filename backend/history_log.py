@@ -43,10 +43,8 @@ KINDS = {
     "decision": "Decision",
     "change": "Change",
 }
-# Company & content changes logged in `events` (strategy, docs, pages, rules, automations, goals, tools, settings, social).
+# Company & content changes logged in `events` (docs, pages, rules, automations, goals, tools, settings, social).
 CHANGES = {
-    "strategy.draft": ("Strategy", "updated", "#/strategy"),
-    "strategy.bet": ("Strategy bet", "updated", "#/strategy"),
     "docs.created": ("Doc", "created", "#/docs"),
     "docs.updated": ("Doc", "updated", "#/docs"),
     "docs.restored": ("Doc", "restored", "#/docs"),
@@ -356,7 +354,7 @@ def _readable_credentials(app, auth, c, who, ids, acted=frozenset()):
 
 
 def _shared_change_sources():
-    """Shared team change views (`doc_versions` and published `strategy_versions`) pulled when a non-owner explicitly
+    """Shared team change views (`doc_versions`) pulled when a non-owner explicitly
     requests `kind=change` (bots and regular members only see their own rows in `events`)."""
     return [
         (
@@ -372,19 +370,6 @@ def _shared_change_sources():
                 None,
             ),
             "d.doc_id",
-        ),
-        (
-            (
-                "change",
-                "SELECT 'change:strat:'||s.id AS rid, s.published_at AS at, s.published_by AS actor, NULL AS about, "
-                "'strategy.draft' AS action, s.id AS target, substr(coalesce(s.summary, ''),1,:text_n) AS label, "
-                "substr(coalesce(s.note, ''),1,:text_n) AS detail_text "
-                "FROM strategy_versions s WHERE s.published_at IS NOT NULL AND s.published_by IS NOT NULL",
-                "s.published_at",
-                "s.published_by",
-                None,
-            ),
-            "s.id",
         ),
     ]
 

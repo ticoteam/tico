@@ -823,9 +823,9 @@ def test_only_the_goals_owner_for_a_person_who_just_wrote_from_goals_gets_a_card
     # Goals moves to another owner: ops' card is refused at once.
     with api.app.state.store.transaction() as c:
         c.execute(
-            "INSERT INTO bots(id,slug,display_name,state) VALUES('strategy-owner','strategy-owner','Strategy Owner','active')"
+            "INSERT INTO bots(id,slug,display_name,state) VALUES('general-manager','general-manager','General Manager','active')"
         )
-    put(api, 'page-owners/goals', {'bot': 'strategy-owner'})
+    put(api, 'page-owners/goals', {'bot': 'general-manager'})
     post(api, 'page-chat/cards', body, turn['token'], expected=403)
     # A person cannot make a card for themselves, and only Goals takes cards.
     post(api, 'page-chat/cards', body, 'cara-test', expected=403)
@@ -858,10 +858,10 @@ def test_a_bot_that_does_not_own_goals_gets_no_card_even_while_the_person_writes
     turn = claim(api, machine)
     with api.app.state.store.transaction() as c:
         c.execute(
-            "INSERT INTO bots(id,slug,display_name,state) VALUES('strategy-owner','strategy-owner','Strategy Owner','active')"
+            "INSERT INTO bots(id,slug,display_name,state) VALUES('general-manager','general-manager','General Manager','active')"
         )
-    put(api, 'page-owners/goals', {'bot': 'strategy-owner'})
-    dm = post(api, 'threads/dm', {'members': ['bot:strategy-owner']}, 'cara-test')
+    put(api, 'page-owners/goals', {'bot': 'general-manager'})
+    dm = post(api, 'threads/dm', {'members': ['bot:general-manager']}, 'cara-test')
     post(
         api, f"threads/{dm['id']}/messages", {'text': 'Add these goals', 'refs': {'from_page': FROM_GOALS}}, 'cara-test'
     )

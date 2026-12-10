@@ -8,7 +8,7 @@ import { FoldButton } from '@/kit/SectionHead';
 import { toast, type ToastInput } from '@/kit/Toast';
 import type { PageState } from '@/pagekinds';
 
-/* The small parts Company, Strategy, Products and Risk share, ported from pages/3-company/company.js and
+/* The small parts Company, Products and Risk share, ported from pages/3-company/company.js and
    pages/10-records/records.js. */
 
 const bare = (id: string) => id.slice(id.indexOf(':') + 1);

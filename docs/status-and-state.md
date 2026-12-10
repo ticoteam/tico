@@ -32,7 +32,6 @@ they stay greppable.
 | [`bot_files.state`](#bot_filesstate) | check | refused | `ready`, `deleted`, `not_synced` |
 | [`doc_sources.status`](#doc_sourcesstatus) | check | refused | `link_only`, `queued`, `preparing`, `updating`, `ready`, `empty`, `failed`, `access_needed` |
 | [`model_subscriptions.status`](#model_subscriptionsstatus) | check | refused | `new`, `working`, `needs_reconnect` |
-| [`strategy_actions.state`](#strategy_actionsstate) | check | refused | `proposed`, `done`, `undone` |
 | [`google_connects.status`](#google_connectsstatus) | check | refused | `signing_in`, `finishing`, `connected`, `disconnected`, `failed` |
 | [`google_workspaces.status`](#google_workspacesstatus) | check | refused | `pending`, `connected`, `failing` |
 | [`fin_cards.status`](#fin_cardsstatus) | check | refused | `active`, `frozen`, `canceled` |

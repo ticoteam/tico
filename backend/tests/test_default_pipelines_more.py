@@ -2,8 +2,8 @@
 "Default pipelines"): a new company gets Growth Experiments, Growth Monitoring, Lead and Opportunity, and Customer,
 Success Experiments and Success Monitoring, once; nothing it retired comes back; no stage is left without an owner; an
 experiment goes live only once a person approves its Release report. Legal and Finance (private) are made once their
-owner bot is: a fresh install has the built-in Finance
-Owner (Legal starts once a company adds a Legal Owner)."""
+owner bot is: the Finance Owner is built once the company's bots can run, and Legal starts once a company adds a Legal
+Owner, so a new company with no runner has neither."""
 
 import pytest
 
@@ -59,7 +59,7 @@ def _snapshot(api):
 
 def test_a_new_company_gets_every_default_pipeline(environment):
     api = _new_company(environment)
-    assert _live(api) == {"general", "product", "engineering", "finance", *NEW}
+    assert _live(api) == {"general", "product", "engineering", *NEW}
     stages = [r["name"] for r in rows(api, "SELECT name FROM stages WHERE pipeline_id='lead' ORDER BY position")]
     assert stages == ["Targets", "Outreach", "Replies", "Qualified", "Done", "Closed"]
     stages = [
@@ -121,8 +121,8 @@ def test_a_company_set_up_before_these_presets_gets_them_at_its_next_start(envir
         c.execute(f"DELETE FROM requirements WHERE stage_id IN (SELECT id FROM stages WHERE pipeline_id IN ({ids}))")
         c.execute(f"DELETE FROM stages WHERE pipeline_id IN ({ids})")
         c.execute(f"DELETE FROM pipelines WHERE id IN ({ids})")
-    assert _live(api) == {"general", "product", "engineering", "finance"}
-    assert _live(_restart(environment)) == {"general", "product", "engineering", "finance", *NEW}
+    assert _live(api) == {"general", "product", "engineering"}
+    assert _live(_restart(environment)) == {"general", "product", "engineering", *NEW}
 
 
 # ----------------------------------------------------------------------------- an experiment, end to end

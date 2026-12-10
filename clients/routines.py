@@ -18,7 +18,6 @@ EVENTS = (
     'recording.ready',
     'inbound.received',
     'release_published',
-    'strategy.published',
     'finance.bill.due_soon',
     'finance.invoice.overdue',
     'finance.period.ready',

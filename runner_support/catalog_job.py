@@ -28,14 +28,13 @@ DEFAULT_NAMES = {
     "assistant_name": "Assistant",
     "assistant_bot": "assistant",
 }
-# The two bots the runner sets up from the catalog itself, and the template each one comes from.
+# The bots the runner sets up from the catalog itself, and the template each one comes from.
 # Everybody else is Agent Ops's to create in a turn (`tico bot create`); Agent Ops cannot create itself,
 # and the assistant is who the person talks to, so neither can wait for a bot that does not exist.
 BOOTSTRAP_TEMPLATES = {
     "assistant": "assistant",
     "botops": "agent-ops",  # Agent Ops keeps its first id
     "librarian": "librarian",
-    "strategy-owner": "strategy-owner",
 }
 PUBLIC_SLUGS = {"botops": "agent-ops"}  # a built-in whose id is not its slug: Agent Ops keeps its first id
 OLD_NAMES = {"botops": "agent-ops"}  # the server names it so to a computer it cannot tell is new (#4863)

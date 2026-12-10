@@ -50,8 +50,6 @@ from .deps import Injected
 
 MIN_RUNNER_VERSION = (0, 2, 0)
 DOC_BOT = "doc-updater"  # the documentation agent: docs questions and doc PR reviews
-# the Strategy Owner (backend/strategy_bot.py SLUG): of people, only the owner chats with it
-STRATEGY_BOT = "strategy-owner"
 
 
 def runner_version_supported(value: Any):
@@ -318,11 +316,8 @@ def seat_parents(c, settings, auth, who):
     """{open seat id: where it hangs on the team chart for this caller}, as GET /api/humans draws it
     (backend/lifecycle.py `chart_seats`): GET /api/v2/seats carries the same, so a client that refreshes the seats from
     there still hangs a seat under a closed seat where that seat answered to."""
-    from . import strategy_bot
-
-    r, configs = roster(c), entries(c)
+    r, chart = roster(c), entries(c)
     archived = H.archived_bots(c)
-    chart = strategy_bot.chart_entries(c, settings, r, configs, archived, hidden=strategy_bot.hidden_for(c, who))
     access = auth.bot_accesses(c, who)
     return {
         seat["id"]: seat["org_parent"]
@@ -391,29 +386,15 @@ def may_chat(c, auth, who, bot):
         return True
     # The assistant is chatted with in one place only: each person's own Assistant room, through
     # /api/v2/assistant (backend/assistant.py). It has no chat with anyone else and no shared or
-    # per-bot chat, so every other route that asks "may I chat with it" says no. The Strategy Owner the
-    # same: no person chats with it, their Assistant hands it work; an earlier chat with it anyone had
-    # stays readable, read-only.
-    return bot not in (auth.settings.assistant_bot, STRATEGY_BOT)
+    # per-bot chat, so every other route that asks "may I chat with it" says no.
+    return bot != auth.settings.assistant_bot
 
 
 def require_chat(c, auth, who, bot):
     """Write on the bot, and a bot that has a chat of its own (the Assistant has only the room
-    /api/v2/assistant gives each person, and no person chats with the Strategy Owner)."""
+    /api/v2/assistant gives each person)."""
     auth.require_write(c, who, bot)
     if not may_chat(c, auth, who, bot):
-        if bot == STRATEGY_BOT:
-            from . import strategy_bot
-
-            raise Problem(
-                "forbidden",
-                "Nobody chats with the "
-                + strategy_bot.name(c)
-                + " directly; ask your "
-                + auth.settings.assistant_name
-                + " (/api/v2/assistant), which hands it the work",
-                403,
-            )
         raise Problem(
             "forbidden",
             auth.settings.assistant_name + " chats only in your own Assistant "
@@ -864,13 +845,7 @@ def _employee_rows(c, store, auth, who):
     from .onboarding import helper_templates, template_icons
 
     icons, helpers = template_icons(store.settings), helper_templates(store.settings)
-    # Where each bot hangs on the chart; the Strategy Owner switch moves it there and nowhere else
-    # (backend/strategy_bot.py). A person who hid the Strategy Owner from their chart sees nothing moved, and its row
-    # says so (`chart_hidden`).
-    from . import strategy_bot
-
-    hide_strategy = strategy_bot.hidden_for(c, who)
-    chart = strategy_bot.chart_entries(c, store.settings, people, configs, archived, hidden=hide_strategy)
+    chart = configs  # where each bot hangs on the chart
     bare = True  # a bot's bare person id in reports_to is that person (backend/people.py)
 
     def icon_of(config):
@@ -922,14 +897,13 @@ def _employee_rows(c, store, auth, who):
                     "private_tasks_default": H.private_tasks_default(c, "bot:" + slug, declared),
                     "team": P.team_of(slug, configs, people),
                     "org_parent": P.org_parent("bot", slug, people, chart, archived, bare),
-                    **strategy_bot.chart_hidden_row(slug, hide_strategy),
                     "report_position": places.get("bot:" + slug),
                     "owner_id": registry["owner_id"] if registry else None,
                     "is_branch": bool((configs.get(slug) or {}).get("shared_from")),
                     "users": [P.brief(p) for p in P.primary_users(slug, people, configs)],
                     "icon": icon_of(configs.get(slug, {}) or {}),
                     "helper": helper(configs.get(slug, {}) or {}),
-                    "can_chat": level["write"] and slug not in (auth.settings.assistant_bot, STRATEGY_BOT),
+                    "can_chat": level["write"] and slug != auth.settings.assistant_bot,
                 }
             )
             continue
@@ -982,7 +956,6 @@ def _employee_rows(c, store, auth, who):
                 "turns_at_once": start_places.bot_limit(config),
                 "team": P.team_of(slug, configs, people),
                 "org_parent": P.org_parent("bot", slug, people, chart, archived, bare),
-                **strategy_bot.chart_hidden_row(slug, hide_strategy),
                 "report_position": places.get("bot:" + slug),
                 "owner_id": registry["owner_id"] if registry else None,
                 "revision": registry["revision"] if registry else None,
@@ -998,7 +971,7 @@ def _employee_rows(c, store, auth, who):
                 "profile": profiles.effective(config),
                 "my_access": mine_level,
                 **policy,
-                "can_chat": level["write"] and slug not in (auth.settings.assistant_bot, STRATEGY_BOT),
+                "can_chat": level["write"] and slug != auth.settings.assistant_bot,
                 # Onboarding or Active, and whether this person may mark onboarding complete (backend/lifecycle.py).
                 "stage": lifecycle.stage(config.get("onboarding_state")),
                 "can_complete_onboarding": (
@@ -1033,7 +1006,7 @@ def me(request: Request, deps: Injected):
             row["id"]
             for row in H.bots(c)
             if row["state"] != "archived"
-            and row["id"] not in (store.settings.assistant_bot, STRATEGY_BOT)
+            and row["id"] != store.settings.assistant_bot
             and access.get(row["id"], auth.FULL)["see"]
             and access.get(row["id"], auth.FULL)["write"]
         ]
@@ -1109,15 +1082,7 @@ def people(request: Request, deps: Injected):
         archived = H.archived_bots(c)
         bare = True  # a bot's bare person id in reports_to is that person (backend/people.py)
         view = P.org_view(r, configs, archived, bare_people=bare)
-        # The Strategy Owner switch hangs the Heads' groups under it on the chart (backend/strategy_bot.py).
-        from . import strategy_bot
-
-        # this person hid it from their chart: nothing moves
-        hide_strategy = strategy_bot.hidden_for(c, who)
-        chart = strategy_bot.chart_entries(c, store.settings, r, configs, archived, hidden=hide_strategy)
-        view["org_groups"] = strategy_bot.chart_groups(
-            r, configs, chart, view["org_groups"], archived, hidden=hide_strategy
-        )
+        chart = configs
         access = auth.bot_accesses(c, who)
         from .report_order import positions
 
@@ -1840,7 +1805,7 @@ def my_recent(request: Request, deps: Injected, days: int = 7, limit: int = 10):
     **api_v2(
         "Needs you",
         "getNeedsYou",
-        "What waits on the caller and is theirs to act on (kind task, ask, paused, question, access, key, key_drop, goal: a Goals decision filed for them, in place of its Strategy Owner task's ask; tico_ok: a Confirm card of theirs within its 24 hours; notice: a bot of theirs held by its own spending limit), each with `snoozable`, in a fixed order (what waits longest first), with its `version` and `count`; count=true for the counts alone (`count` for all items, `flow_count` for distinct Flow task rows plus requests, and `task_ids`, every task an item names, for the Dot), version=<held> answers `unchanged` without items while it holds, ids=<comma list> only those items and their `positions`, limit=<n> (at most 200) a page with `next` to pass as cursor=<next> for the one after it (cut from the build that gave the first page while it is held, about 30 s; a cursor from an older version starts again from the top, with `restart`); without limit or cursor, the whole list",
+        "What waits on the caller and is theirs to act on (kind task, ask, paused, question, access, key, key_drop, tico_ok: a Confirm card of theirs within its 24 hours; notice: a bot of theirs held by its own spending limit), each with `snoozable`, in a fixed order (what waits longest first), with its `version` and `count`; count=true for the counts alone (`count` for all items, `flow_count` for distinct Flow task rows plus requests, and `task_ids`, every task an item names, for the Dot), version=<held> answers `unchanged` without items while it holds, ids=<comma list> only those items and their `positions`, limit=<n> (at most 200) a page with `next` to pass as cursor=<next> for the one after it (cut from the build that gave the first page while it is held, about 30 s; a cursor from an older version starts again from the top, with `restart`); without limit or cursor, the whole list",
         "NeedsYou",
     ),
 )
@@ -2184,7 +2149,6 @@ from .views_needs import (
     REQUEST_KINDS as REQUEST_KINDS,
     request_items as request_items,
     TASKLESS_KINDS as TASKLESS_KINDS,
-    goal_items as goal_items,
     tico_items as tico_items,
     notice_items as notice_items,
     needs_wake as needs_wake,

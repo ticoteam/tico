@@ -23,11 +23,11 @@ SCHEMAS.update(
                 "status_at": "n",
                 "status_source": {
                     "type": ["string", "null"],
-                    "description": "auto: worked out by the Strategy Owner; person: set by hand and kept until handed back",
+                    "description": "auto: worked out by Tico; person: set by hand and kept until handed back",
                 },
                 "suggest_status": {
                     "type": ["string", "null"],
-                    "description": "On a colour set by hand: the colour the Strategy Owner would choose, when it differs",
+                    "description": "On a colour set by hand: the colour Tico would choose, when it differs",
                 },
                 "suggest_note": "n",
                 "suggest_at": "n",
@@ -79,15 +79,12 @@ SCHEMAS.update(
             {
                 "id": "s",
                 "kind": {
-                    # Every kind backend/goals.py PROPOSALS files: Brand reads brand_draft from this list.
+                    # Every kind backend/goals.py PROPOSALS files.
                     "enum": [
                         "goal_wording",
                         "flag",
                         "goal_why",
                         "recovery",  # retired: older rows keep the kind, nothing files one now
-                        "strategy_draft",
-                        "strategy_realign",
-                        "brand_draft",
                     ]
                 },
                 "goal_id": "n",
@@ -185,7 +182,6 @@ SCHEMAS.update(
             },
             required=["goals", "owners", "unaligned", "proposals"],
         ),
-        "StrategyBotView": obj({"name": "s"}, required=["name"]),
         "GoalsNeedsYou": obj(
             {
                 "actor": "s",
@@ -200,38 +196,24 @@ SCHEMAS.update(
                             "body": {"type": ["string", "null"]},
                             "subject": {
                                 "oneOf": [
-                                    obj({"type": {"enum": ["proposal", "strategy"]}, "id": "s"}),
+                                    obj({"type": {"enum": ["proposal"]}, "id": "s"}),
                                     {"type": "null"},
                                 ],
-                                "description": "The one thing it is about; null for an ask standing for several things",
+                                "description": "The one thing it is about",
                             },
                             "created_at": {
                                 "type": ["number", "null"],
-                                "description": "When its task was filed; null while it is not filed yet",
+                                "description": "Always null: a proposal waits on its own, with no task",
                             },
                             "actions": items({"enum": list(needs_shape.ACTIONS)})
                             | {
                                 "description": "The writes that settle it: "
                                 + "; ".join(f"`{k}` {v}" for k, v in needs_shape.ACTIONS.items())
                             },
-                            "kind": {"enum": ["vision", "why", "proposal"]},
+                            "kind": {"enum": ["proposal"]},
                             "goal_id": {"type": "string"},
-                            "goals": {
-                                "type": "array",
-                                "description": "kind why: the goals whose proposed Why lines wait on you",
-                                "items": {"type": "object"},
-                            },
                             "goal_title": {"type": ["string", "null"]},
                             "proposal": {"type": "object"},
-                            "task": {
-                                "type": "object",
-                                "required": ["id"],
-                                "properties": {
-                                    "id": {"type": "string"},
-                                    "title": {"type": "string"},
-                                    "status": {"type": "string"},
-                                },
-                            },
                         },
                     }
                 ),

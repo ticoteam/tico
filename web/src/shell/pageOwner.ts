@@ -30,7 +30,6 @@ const tico = (key: string, label: string): PageAt => ({ page: key, label, owner:
 const chat = (key: string, label: string, item?: PageAt['item']): PageAt => ({ page: key, label, owner: null, ...(item && { item }) });
 
 const COMPANY: Record<string, [string, string]> = {
-  strategy: ['strategy', 'Strategy'],
   listening: ['listening', 'Listening'],
   products: ['products', 'Products'],
   finance: ['finance', 'Finance'],
@@ -94,7 +93,8 @@ function mapped(path: string): PageAt {
     case 'permissions':
       return page('settings', 'Permissions');
     case 'company': {
-      if (a === 'strategy' && b === 'goals') return page('goals', 'Alignment');
+      // Strategy's old addresses pass on to Alignment
+      if (a === 'strategy' || a === 'growth') return page('goals', 'Alignment');
       const [key, label] = own(COMPANY, a) ?? ['company', 'Company'];
       return page(key, label);
     }

@@ -5,7 +5,7 @@ What this skill drew from. Ideas only; all wording is original. Checked 2026-11-
 ## Tico
 
 - `docs/finance-tools.md`: `tico finance metric` and `tico finance report` kinds.
-- `docs/goals-and-kpis.md`, `docs/strategy.md`, `docs/pages.md`, `docs/mail.md`: goals, bets, publishing a page
+- `docs/goals-and-kpis.md`, `docs/pages.md`, `docs/mail.md`: goals, bets, publishing a page
   for an OK, drafting and sending email under the team's sending rule.
 - Catalog skills folded in or kept as sub-steps: see `../../MERGES.md`.
 

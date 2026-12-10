@@ -13,16 +13,9 @@ The words Tico uses, and what each replaces.
 - **General Manager**: a built-in helper bot that manages the General pipeline: Tico hands it a General task that is stuck,
   Late or unassigned. It sits outside the org chart and never touches bots, credentials, sends or spending
   ([General Manager](general-manager.md)).
-- **Built-in**: a bot that comes with Tico and serves everyone: Assistant, Agent Ops, Librarian, Strategy Owner, General Manager, Finance Owner, Rules Owner, Design Owner, Updates Owner, Automations Owner, Tools Owner. The General Manager reports to the owner and runs the General pipeline; Agent Ops, the Librarian, the Strategy Owner and the Rules, Design, Updates, Automations and Tools Owners are its team (the General group). The Assistant and the Finance Owner report to the owner. They all appear as **Built-in** in Settings > Bots. Ask (bottom left, ⌘J; the phone's middle tab) opens the Assistant, which hands Agent Ops what needs it; the Strategy Owner is on Goals and Strategy, and the Librarian is on Docs. The Assistant, Agent Ops and the Librarian stay out of the team chart and goal owner list; the Strategy Owner stays out of the team chart too.
-- **Strategy Owner**: the built-in bot on every install that owns the **Strategy** section, the way the Librarian owns Docs. It proposes the strategy to the owner, proposes the org chart that follows from it, and keeps KPIs and goal colours current. It sits under the owner at the top of the team chart, with the Heads under it ([Goals](goals-and-kpis.md#the-strategy-bot)). It suggests and acts only when a person says yes ([Your Strategy Owner](strategy-bot.md)). It never changes the strategy except on the owner's own words.
-- **Strategy**: the section (`#/strategy`) where the team writes down its bets: a **summary** every bot reads on every run, a **vision**, three to five **bets**, and seven sections (Who we serve, What we sell, How we know they want it, Why now, What we know that others don't, How we sell, What we won't do). The owner writes it, and each save is live; the Strategy Owner proposes ([Strategy](strategy.md)).
-- **Bet**: one of the short decisions on the Strategy page that could turn out wrong, with a why, what it rules out, a **wrong-if**, and a status (proposed, active, retired). At most seven are active. Goals link to the bet they serve, and a bet's health is the worst colour of its goals.
-- **Wrong-if**: the observation that would retire a bet: a sentence with a check-by date ("not yet measurable"). Every active bet has one; the owner and the
-  Strategy Owner read the bet against it.
-- **Guide**: the interview questions the Strategy Owner works from when it proposes a strategy, and the word for bets. Only the Default guide, in the style of YC and a16z, is offered. A guide never changes what the page stores. The other frameworks are lenses now.
-- **Version**: the strategy as one save left it, numbered, with a note. Every save that changes something is the next version. Also a Tico release.
-- **Company section**: the old Vision and Description at the top of Goals; both now live on the Strategy page, and Goals shows one line linking there ([Goals](goals-and-kpis.md#the-company-section)).
-- **Why**: one line on a goal tying it to the team's vision. The Strategy Owner proposes it and a person accepts it; a goal tied to a bet needs none ([Goals](goals-and-kpis.md#a-goals-why)).
+- **Built-in**: a bot that comes with Tico and serves everyone: Assistant, Agent Ops, Librarian, General Manager, Rules Owner, Tools Owner and Loop Agent, and the Finance Owner once Finance is set up. The Design, Updates and Automations Owners are hired from the catalog. The General Manager reports to the owner and runs the General pipeline and Goals; Agent Ops, the Librarian and the Rules and Tools Owners are its team (the General group). The Assistant and the Finance Owner report to the owner. They all appear as **Built-in** in Settings > Bots. Ask (bottom left, ⌘J; the phone's middle tab) opens the Assistant, which hands Agent Ops what needs it; the General Manager is on Goals, and the Librarian is on Docs. The Assistant, Agent Ops and the Librarian stay out of the team chart and goal owner list.
+- **Company section**: the Vision and Description at the top of Goals ([Goals](goals-and-kpis.md#the-company-section)).
+- **Why**: one line on a goal tying it to the team's vision. A bot proposes it and a person accepts it ([Goals](goals-and-kpis.md#a-goals-why)).
 - **Message bot**: a bot that works a human's email or a Slack channel. A person's own inbox is their Assistant's work with the inbox's Message automation; a message bot made from the retired Inbox Manager template keeps working. These appear separately under **Message bots** in the sidebar, Goals and setup.
 - **External agent**: an agent outside the team connected to Tico (Codex, Claude, Grok), run by a human or a bot.
 - **MCP** and **CLI**: two ways for humans and agents to reach the same shared Tico tools; an external agent connects over MCP with a token.
@@ -60,7 +53,7 @@ The words Tico uses, and what each replaces.
 - **Snooze**: the one way to set a task aside, until a date or with no end.
 - **Routine**: a task that repeats on a schedule.
 - **Needs you**: only when it needs the viewer. Otherwise **Needs <Name>**, as in "Needs Sam".
-- **Proposal**: a suggested change to a goal or the strategy draft, for its owner to confirm. A `strategy_draft` proposal is how the Strategy Owner puts a draft or a bet change in front of the owner.
+- **Proposal**: a suggested change to a goal, for its owner to confirm.
 - **Run**: one time a bot works.
 - **Update**: a bot's daily or weekly post, and a new Tico version.
 - **Message**, **Comment**: a message is said in a thread. A comment is on a task.
@@ -73,13 +66,13 @@ The words Tico uses, and what each replaces.
 - **Decision**: the typed-question model that classifies and decides.
 - **Handoff**: delegating work by filing a sub-task; the parent waits on the tasks it filed.
 - **Session**: one model conversation a bot resumes (a Claude Code or Codex thread). A bot has several ([Sessions](sessions.md)).
-- **Home**: a bot's or a person's public thread, where a bot's open asks wait. A bot's Home is its main session's thread; it sees task work only as one-line reports. A person's personal chat with a bot moves into that bot's Home with its messages, unless its owner may not read that Home; the Assistant's and the Strategy Owner's chats, the Librarian's per-person docs chats, and chats with a bot synced from another app, stay where they are. Everyone who can read the Home can read those messages, except one whose own references name a task, a file under `target`, `answer`, `review` or `body_sources`, or a meeting under `live_meeting` or `live_meetings`, that its reader may not read, or one that replies to, answers, or takes its inputs from a message naming a task, or a meeting under `live_meeting` or `live_meetings`, that its reader may not read, directly or through a chain of such links. The check does not read the words typed into a message or the files attached to it ([Threads and their audiences](permissions.md#threads-and-their-audiences)).
+- **Home**: a bot's or a person's public thread, where a bot's open asks wait. A bot's Home is its main session's thread; it sees task work only as one-line reports. A person's personal chat with a bot moves into that bot's Home with its messages, unless its owner may not read that Home; the Assistant's and the retired Strategy Owner's chats, the Librarian's per-person docs chats, and chats with a bot synced from another app, stay where they are. Everyone who can read the Home can read those messages, except one whose own references name a task, a file under `target`, `answer`, `review` or `body_sources`, or a meeting under `live_meeting` or `live_meetings`, that its reader may not read, or one that replies to, answers, or takes its inputs from a message naming a task, or a meeting under `live_meeting` or `live_meetings`, that its reader may not read, directly or through a chain of such links. The check does not read the words typed into a message or the files attached to it ([Threads and their audiences](permissions.md#threads-and-their-audiences)).
 - **Task session**: the session for one task a bot owns, with its own thread and worktree. Subtasks continue it by default.
 - **Checkpoint**: a task's last turn reply, which a fresh session on the task starts from.
 
 ## Knowledge
 
-Docs (internal and linked), Files, Meetings, Strategy, Goals, Check-ins, Usage.
+Docs (internal and linked), Files, Meetings, Goals, Check-ins, Usage.
 
 - **Listening**: an automation of one special kind, under Automations in the sidebar. Its sources say what to read, its rules keep and tag or drop, and its rate limits say how many items are sent as text to its steps ([Listening](listening.md)).
 

@@ -1,5 +1,4 @@
-"""What a person's chat bot has learned (docs/assistant.md, docs/strategy-bot.md; spec: Strategy Owner v3, section 10.7),
-in two layers.
+"""What a person's chat bot has learned (docs/assistant.md), in two layers.
 
 - The personal layer: how one person likes things ranked and summarised. One per person, kept by their Assistant, so it
   goes with them when ownership moves on. Private to
@@ -23,7 +22,7 @@ import sqlite3
 
 from fastapi import Request
 
-from . import api_routing, strategy_bot, rooms, routine_principal
+from . import api_routing, rooms, routine_principal
 from . import goals as G
 from . import company as C
 from . import models as M
@@ -59,12 +58,9 @@ def _person(who, settings, read=False):
 
 
 def company_reader(c, who, settings):
-    """The owner, once the company has its Strategy Owner: on their own, or in their own Assistant chat. Nobody else's
-    Assistant, and no borrowed rights (Agent Ops acting for the owner)."""
+    """The owner: on their own, or in their own Assistant chat. Nobody else's Assistant, and no borrowed rights (Agent
+    Ops acting for the owner)."""
     if who.role != "owner" or not H.is_human(who.actor):
-        return False
-    row = H.bot(c, strategy_bot.SLUG)
-    if not row or row["state"] in ("archived", "planned"):
         return False
     return not who.via or (
         who.via == "assistant"
@@ -103,12 +99,10 @@ def priorities(c):
 
 
 def company_layer(c):
-    """The owner's alone (`company_reader`), so the vision is their strategy draft's (backend/strategy.py)."""
-    from . import strategy
-
+    """The owner's alone (`company_reader`)."""
     profile = C.profile(c)
     return {
-        "vision": strategy.vision(c, editor=True),
+        "vision": profile["vision"],
         "description": profile["description"],
         "priorities": priorities(c),
         "entries": entries(c, "company"),
@@ -125,27 +119,19 @@ def view(c, who, settings):
 
 def for_turn(c, settings, conversation, bot, auth=None, reader=None):
     """What a turn in a person's own chat is handed, read now: their personal layer, and in the owner's own Assistant
-    chat the company layer too. Neither for any other turn (a task, a shared room, the Strategy Owner's goals session).
-    Every turn, whoever it is for, also carries `strategy` (`ambient`): the team's live strategy, the goals the bot
-    serves and the org rules it follows, once there is any; None when there is nothing to hand over. `reader`: whom the
-    turn reads as (`ambient`)."""
+    chat the company layer too. Neither for any other turn (a task, a shared room). Every turn, whoever it is for, also
+    carries `strategy` (`ambient`; the key the runner reads): the plans and goals the bot serves and the org rules it
+    follows, once there is any; None when there is nothing to hand over. `reader`: whom the turn reads as (`ambient`)."""
     layers = _layers(c, settings, conversation, bot)
     text = ambient(c, bot, auth, reader)
     if text:
         layers = {**(layers or {}), "strategy": text}
-    if growth_facing(c, bot):
-        # The brand, for the bots whose words reach customers (backend/brand.py).
-        from . import brand
-
-        text = brand.summary_text(c)
-        if text:
-            layers = {**(layers or {}), "brand": text}
     return layers
 
 
 # The runner puts `strategy` in the standing part of the prompt, whose cached prefix is keyed by its text
-# (runner-rs/src/prompt.rs Part::Standing): nothing here changes between two turns unless a goal, a rule or the
-# strategy itself does. No colours, times or counts.
+# (runner-rs/src/prompt.rs Part::Standing): nothing here changes between two turns unless a plan, a goal or a rule
+# does. No colours, times or counts.
 AMBIENT_MAX = 4000
 AMBIENT_GOALS = 5
 AMBIENT_GOALS_CHARS = 450
@@ -153,61 +139,34 @@ AMBIENT_PLANS_CHARS = 450
 AMBIENT_TITLE = 80  # a goal's title in its line: one line from each level always fits AMBIENT_GOALS_CHARS
 AMBIENT_RULES = 8
 AMBIENT_RULES_CHARS = 1600
-NO_STRATEGY = "No strategy saved yet."
 MORE_RULES = "(+{n} more; tico rules list --mine)"
-WONT = "We won't: "  # backend/strategy.py summary_text: kept whole however long the rest is
 
 
 def ambient(c, bot, auth=None, reader=None):
-    """The strategy summary, then `Plans:`, `Your goals:` and `Rules you always follow:` for this bot, within
-    AMBIENT_MAX characters; "" when there is none. The goals and plan pointers always fit, then the strategy, then as
-    many whole rules as are left room for. `reader`: whom the turn reads as (the person of an Assistant turn), who must
-    be able to read every goal and plan named; the bot when None."""
-    from . import strategy
-
+    """`Plans:`, `Your goals:` and `Rules you always follow:` for this bot, within AMBIENT_MAX characters; "" when there
+    is none. The plan pointers and goals always fit, then as many whole rules as are left room for. `reader`: whom the
+    turn reads as (the person of an Assistant turn), who must be able to read every goal and plan named; the bot when
+    None."""
     boss = _direct_boss(c, bot)
     goals = _ambient_goals(c, bot, auth, reader, boss=boss)
     plans = _ambient_plans(c, bot, auth, reader, boss=boss)
     rules, total = _ambient_rules(c, bot)
-    text = strategy.summary_text(c)
-    if not (text or goals or plans or rules):
+    if not (goals or plans or rules):
         return ""
     blocks = []
     if plans:
         blocks.append("Plans:\n" + "\n".join(plans))
     if goals:
         blocks.append("Your goals:\n" + "\n".join(goals))
-    fixed = "\n\n".join(blocks)
-    room = AMBIENT_MAX - (len(fixed) + 2 if fixed else 0)
-    head = _fit_strategy(text or NO_STRATEGY, room) if (text or goals or rules) else ""
-    body = "\n\n".join(part for part in (head, fixed) if part)
+    body = "\n\n".join(blocks)
     shown = list(rules)
     while shown:
         more = [MORE_RULES.format(n=total - len(shown))] if len(shown) < total else []
         listed = "Rules you always follow:\n" + "\n".join([*(f"- {r}" for r in shown), *more])
         if len(body) + 2 + len(listed) <= AMBIENT_MAX:
-            return body + "\n\n" + listed
+            return body + "\n\n" + listed if body else listed
         shown.pop()
     return body
-
-
-def _fit_strategy(text, room):
-    """The strategy summary within `room` characters: its won't-do line and version whole, and as many whole lines
-    of the summary and bets before them as fit, then "…"."""
-    if len(text) <= room:
-        return text
-    cut = text.rfind("\n\n" + WONT)
-    cut = cut if cut >= 0 else text.rfind("\n\nversion ")
-    head, tail = (text[:cut], text[cut:]) if cut >= 0 else (text, "")
-    left = room - len(tail) - 1
-    if left <= 0:
-        return tail.lstrip("\n")[:room]
-    kept = []
-    for line in head.split("\n"):
-        if len("\n".join([*kept, line])) > left:
-            break
-        kept.append(line)
-    return ("\n".join(kept).rstrip() or head[:left]) + "…" + tail
 
 
 def _direct_boss(c, bot):
@@ -335,33 +294,6 @@ def _ambient_rules(c, bot):
     return shown, len(ranked)
 
 
-GROWTH_TEAMS = ("market", "sales", "growth", "partner", "design", "brand", "support")
-
-
-def growth_facing(c, bot):
-    """Whether a bot faces customers: it, or a team it sits in (up the team tree), is named for marketing, sales,
-    growth, partnerships, design, brand or support."""
-    try:
-        from . import people, views
-
-        label = (H.bot(c, bot) or {}).get("slug") or str(bot or "")
-        if any(word in label.lower() for word in GROWTH_TEAMS):
-            return True
-        roster = views.roster(c)
-        groups = (roster or {}).get("org_groups") or {}
-        gid, seen = people.team_of(bot, views.entries(c), roster), set()
-        while gid and gid not in seen:
-            seen.add(gid)
-            group = groups.get(gid) or {}
-            if any(word in f"{gid} {group.get('name') or ''}".lower() for word in GROWTH_TEAMS):
-                return True
-            gid = group.get("parent")
-    except (sqlite3.Error, LookupError, TypeError, ValueError, AttributeError):
-        # A roster that does not parse leaves the turn without the brand, never without a turn.
-        log.warning("growth-facing check failed for %s", bot, exc_info=True)
-    return False
-
-
 def _layers(c, settings, conversation, bot):
     conversation = conversation or {}
     owner = str(conversation.get("owner_id") or "")
@@ -380,13 +312,10 @@ def _layers(c, settings, conversation, bot):
 
 
 def _is_owner(c, settings, actor):
-    """Whether this person is the owner now, with the Strategy Owner there (the company layer's reader, `company_reader`):
-    a turn in a former owner's chat is handed no company layer."""
+    """Whether this person is the owner now (the company layer's reader, `company_reader`): a turn in a former owner's
+    chat is handed no company layer."""
     from . import access
 
-    row = H.bot(c, strategy_bot.SLUG)
-    if not row or row["state"] in ("archived", "planned"):
-        return False
     owner = access.load_owner(c, settings)["email"]
     email = str((H.human(c, H.actor_id(actor)) or {}).get("email") or "").strip().lower()
     return bool(owner) and email == owner

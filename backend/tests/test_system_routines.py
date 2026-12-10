@@ -28,10 +28,7 @@ def test_the_jobs_list_and_each_run_record(api):
         hidden = SR.not_applying(c, store.settings)  # a job that cannot run here is left out (Job.applies)
     assert "directory_sync" in hidden and "topic_fresh" not in hidden
     assert [j["key"] for j in data["jobs"]] == [job.key for job in SR.JOBS if job.key not in hidden]
-    assert {k for k, j in jobs.items() if j["controllable"]} == {
-        "kpi_asks",
-        "bookkeeper_check",
-    } - hidden
+    assert {k for k, j in jobs.items() if j["controllable"]} == {"bookkeeper_check"} - hidden
     assert {k for k, j in jobs.items() if j["ai"]} == {"skill_screening"} - hidden
     assert "learnings" not in jobs, "the nightly learnings job is gone"
     # Housekeeping has no switch; Task roundup runs in Maintenance.
@@ -57,10 +54,10 @@ def test_the_jobs_list_and_each_run_record(api):
     at = datetime.now(timezone.utc)
     Scheduler(store, api.app.state.execution).tick(at)
     jobs, _ = rows(api)
-    for key in ("heartbeat", "kpi_asks"):
+    for key in ("heartbeat", "never_stuck_reading"):
         assert jobs[key]["last"] and jobs[key]["last"]["ok"], key
         assert jobs[key]["last"]["result"], key
-    nxt = H.parse_ts(jobs["kpi_asks"]["next"])
+    nxt = H.parse_ts(jobs["never_stuck_reading"]["next"])
     assert timedelta(minutes=59) < nxt - at <= timedelta(hours=1, seconds=5), "hourly: an hour after its last run"
     assert "learnings" not in jobs
     # The steps that were jobs of their own: each one's last run and result on its Heartbeat row.
@@ -132,7 +129,7 @@ def test_a_failed_run_shows_a_plain_reason_and_each_wrapped_block_reports_its_ol
     assert jobs["heartbeat"]["last"]["ok"] is False and jobs["heartbeat"]["last"]["result"] == "Failed: Go-live expiry"
     assert "private" not in str(jobs) + str(steps), "an exception's own text never shows"
     # each wrapped block still reports its old failure name
-    from backend import billing_check, goal_asks
+    from backend import billing_check
     from backend import goals as G
 
     # The pass refreshes one live goal per transaction; an empty registry has no refresh to fail.
@@ -146,7 +143,6 @@ def test_a_failed_run_shows_a_plain_reason_and_each_wrapped_block_reports_its_ol
 
     for module, name in (
         (G, "refresh"),
-        (goal_asks, "sync"),
         (go_live, "expire"),
         (billing_check, "read_later"),
     ):
@@ -158,7 +154,6 @@ def test_a_failed_run_shows_a_plain_reason_and_each_wrapped_block_reports_its_ol
     failures = Scheduler(store, api.app.state.execution).tick(later)["failures"]
     for name in (
         "goals",
-        "goal_asks",
         "go_live",
         "billing_check",
         "gateway",

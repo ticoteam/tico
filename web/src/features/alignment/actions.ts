@@ -2,7 +2,7 @@ import type { AnyRouter } from '@tanstack/react-router';
 import * as z from 'zod/mini';
 import { defineAction } from '@/actions';
 
-/* Alignment's own moves: its filters and its Proposals panel. They live in the address, so Back undoes them; the goal
+/* Alignment's own moves: its filters. They live in the address, so Back undoes them; the goal
    and update changes are the goals.* and updates.* actions. */
 
 const here = (router: AnyRouter, patch: Record<string, unknown>, replace = false) =>
@@ -29,24 +29,4 @@ export const filterAlignment = defineAction({
       true,
     ),
   did: ({ scope, risk, q }) => (q ? `Found “${q}”` : risk ? 'Showing yellow and red goals' : scope === 'all' ? 'Showing everyone' : 'Showing your team'),
-});
-
-export const openProposals = defineAction({
-  id: 'alignment.openProposals',
-  title: 'Open the goal proposals that wait on you',
-  kind: 'view',
-  input: z.strictObject({}),
-  run: ({ router }) => here(router, { panel: 'proposals', open: undefined }),
-  show: ({ router }) => here(router, { panel: 'proposals', open: undefined }),
-  did: () => 'Opened the proposals',
-  target: () => ({ kind: 'panel', id: 'proposals' }),
-});
-
-export const closePanel = defineAction({
-  id: 'alignment.closePanel',
-  title: 'Close the proposals beside Alignment',
-  kind: 'view',
-  input: z.strictObject({}),
-  run: ({ router }) => here(router, { panel: undefined }),
-  did: () => 'Closed the proposals',
 });

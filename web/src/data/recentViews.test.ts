@@ -39,25 +39,25 @@ describe('recent views', () => {
 
     act(() => {
       noteView(view('page:/tasks/product', 'Tasks', 'Product'));
-      noteView(view('page:/company/strategy', 'Company', 'Strategy'));
-      setRecentHere(ME, 'page:/company/strategy');
+      noteView(view('page:/company/finance', 'Company', 'Finance'));
+      setRecentHere(ME, 'page:/company/finance');
     });
     expect(result.current.map((r) => r.key)).toEqual(['page:/tasks/product', 'page:/library/docs', 'task:12']);
   });
 
   it('lists a view two addresses show by the same trail once, the newest, and not when it is the one open', () => {
-    noteView(view('page:/company/strategy', 'Company', 'Strategy'));
+    noteView(view('page:/company/finance', 'Company', 'Finance'));
     noteView(view('page:/team/legal-owner', 'Team', 'Legal Owner', "legal@tidy.com's inbox"));
-    noteView(view('page:/company/strategy/strategy', 'Company', 'Strategy'));
+    noteView(view('page:/company/finance/finance', 'Company', 'Finance'));
     noteView(view('page:/team/bot:7', 'Team', 'Legal Owner', "legal@tidy.com's inbox"));
     noteView(view('page:/library/docs', 'Library', 'Docs'));
     setRecentHere(ME, 'page:/library/docs');
     const { result } = renderHook(() => useRecentViews());
-    expect(result.current.map((r) => r.key)).toEqual(['page:/team/bot:7', 'page:/company/strategy/strategy']);
+    expect(result.current.map((r) => r.key)).toEqual(['page:/team/bot:7', 'page:/company/finance/finance']);
     // both stay stored: only the list shows one
     expect(keys()).toHaveLength(5);
     // open on one address, the other address of the same view is not listed either
-    act(() => setRecentHere(ME, 'page:/company/strategy'));
+    act(() => setRecentHere(ME, 'page:/company/finance'));
     expect(result.current.map((r) => r.trail.join(' › '))).toEqual(['Library › Docs', "Team › Legal Owner › legal@tidy.com's inbox"]);
   });
 
