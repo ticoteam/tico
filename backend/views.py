@@ -1215,12 +1215,14 @@ def operations(request: Request, deps: Injected):
         from . import cloud_machines
 
         # {runner: {bot, shared, size, state}} for computers that are a cloud machine: a bot's own (`bot`), the
-        # company's shared one (`shared`, bot None), or an overflow pool machine (`overflow`, bot None).
+        # company's shared Bases (`shared`, bot None), or an overflow pool machine (`overflow`, bot None).
         overflow_ids = cloud_machines.overflow_runner_ids(c)
         cloud_of = {
             r["runner_id"]: {
-                "bot": None if (r["bot"] == cloud_machines.SHARED or cloud_machines.burst_key(r["bot"])) else r["bot"],
-                "shared": r["bot"] == cloud_machines.SHARED,
+                "bot": None
+                if (cloud_machines.shared_key(r["bot"]) or cloud_machines.burst_key(r["bot"]))
+                else r["bot"],
+                "shared": cloud_machines.shared_key(r["bot"]),
                 "size": r["machine_size"] or r["size"],
                 "state": r["state"],
             }

@@ -178,6 +178,7 @@ log = logging.getLogger(__name__)
 MODES = ("cloud", "computer")
 PLACEMENTS = ("shared", "own")
 SHARED = "_shared"  # the shared machine's row and HQ key: no bot id has an underscore
+SHARED_PREFIX = "_shared:"  # + n (2 and up): a numbered shared Base; SHARED itself is Base 1
 SIZES = ("small", "default", "large", "xlarge")  # the names before HQ has listed its own
 STATES = ("starting", "running", "stopping", "stopped", "deleted", "failed")
 ON = ("starting", "running")
@@ -532,6 +533,24 @@ ROW_SQL = MACHINE_SQL + " WHERE m.bot=?"
 DELETING_SQL = "SELECT 1 FROM cloud_machine_deletions WHERE machine_id=?"
 
 
+def shared_key(key):
+    """Whether machine `key` is a shared Base: SHARED (Base 1) or `_shared:<n>` for a whole n of 2 and up."""
+    if key == SHARED:
+        return True
+    number = key.removeprefix(SHARED_PREFIX) if key.startswith(SHARED_PREFIX) else ""
+    return number.isascii() and number.isdecimal() and not number.startswith("0") and int(number) >= 2
+
+
+def base_keys(count):
+    """The keys of a company's first `count` shared Bases, Base 1 (SHARED) first; none for a count below 1."""
+    return [SHARED] + [f"{SHARED_PREFIX}{n}" for n in range(2, count + 1)] if count >= 1 else []
+
+
+def base_label(key):
+    """The name a shared Base's computer enrolls with when nobody has named it: Base 1 keeps its single-Base name."""
+    return "Shared cloud machine" if key == SHARED else f"Shared cloud machine {key.removeprefix(SHARED_PREFIX)}"
+
+
 def row(c, bot):
     # Kept for the read snapshot (read_cache: a write starts it again); `prime_rows` reads many bots' together.
     from . import read_cache
@@ -725,7 +744,7 @@ def checked_in(c, runner_id):
 
 # What a task's status line reads of a machine (task_reads.waking, task_wakes.cannot_run): a change to one of them sends
 # the tasks of the bots that wait on it again, so a start that fails before any lease shows on their cards at once.
-SHOWN = ("state", "problem", "start_asked_at", "runner_id", "mode", "placement")
+SHOWN = ("state", "problem", "start_asked_at", "runner_id", "mode", "placement", "base")
 
 
 def _save_burst_launch(c, key, **fields):
@@ -770,11 +789,12 @@ def _status_moved(c, key):
         [
             r[0]
             for r in c.execute(
-                "SELECT bot FROM cloud_machines WHERE bot<>? AND mode='cloud' AND (placement='shared' OR runner_id IS NULL)",
-                (SHARED,),
+                "SELECT bot FROM cloud_machines WHERE bot NOT GLOB '_*' AND mode='cloud' "
+                "AND ((placement='shared' AND COALESCE(base,?)=?) OR (? AND runner_id IS NULL))",
+                (SHARED, key, key == SHARED),
             )
         ]
-        if key == SHARED
+        if shared_key(key)
         else [key]
     )
     task_reads.status_moved(c, bots)
@@ -809,31 +829,44 @@ def adopt(c, bot, actor=H.TICO_ACTOR):
     return current["mode"] == "cloud"
 
 
-def ensure_shared(c):
-    """The shared machine's row, made once: Large with Always on off, so Base pauses after PAUSE_MINUTES idle instead
+def ensure_shared(c, key=SHARED):
+    """Shared Base `key`'s row, made once: Large with Always on off, so a Base pauses after PAUSE_MINUTES idle instead
     of spending credit while idle. A person may turn Always on on with `tico cloud set --always-on` or `tico_cloud_set`."""
+    if not shared_key(key):
+        raise ValueError(f"not a shared Base key: {key!r}")
     c.execute(
         "INSERT OR IGNORE INTO cloud_machines(bot,mode,placement,size,always_on,changed_by,updated_at) "
         "VALUES(?,?,?,?,0,?,?)",
-        (SHARED, "cloud", "shared", BURST_SIZE, H.TICO_ACTOR, H.now()),
+        (key, "cloud", "shared", BURST_SIZE, H.TICO_ACTOR, H.now()),
     )
 
 
-def members(c):
-    """The bots set to run on the shared machine, in id order."""
+def members(c, key=None):
+    """The bots set to run on a shared Base, in id order: every Base's when `key` is None, else Base `key`'s (a NULL
+    `base` is Base 1, SHARED). A machine's own row (a shared Base, an overflow computer: keys start with `_`, which
+    no bot id has) is never one of them."""
     return [
         r["bot"]
         for r in c.execute(
-            "SELECT bot FROM cloud_machines WHERE bot<>? AND mode='cloud' AND placement='shared' ORDER BY bot",
-            (SHARED,),
+            "SELECT bot FROM cloud_machines WHERE bot NOT GLOB '_*' AND mode='cloud' AND placement='shared' "
+            "AND (? IS NULL OR COALESCE(base,?)=?) ORDER BY bot",
+            (key, SHARED, key),
         )
     ]
 
 
+def base_of(c, runner_id):
+    """The key of the shared Base whose computer `runner_id` is, or None when it is no shared Base's."""
+    for found in c.execute("SELECT bot FROM cloud_machines WHERE runner_id=? ORDER BY bot", (runner_id,)):
+        if shared_key(found["bot"]):
+            return found["bot"]
+    return None
+
+
 def hosted(c, key):
-    """The bots set to run on machine `key`: the shared machine's members, or the bot whose own machine it is."""
-    if key == SHARED:
-        return members(c)
+    """The bots set to run on machine `key`: a shared Base's members, or the bot whose own machine it is."""
+    if shared_key(key):
+        return members(c, key)
     if burst_key(key):
         return []
     current = row(c, key)
@@ -845,7 +878,7 @@ def home(c, bot, current=None):
     current = current or row(c, bot)
     if not current or current["mode"] != "cloud":
         return None
-    return row(c, SHARED) if current["placement"] == "shared" else current
+    return row(c, current.get("base") or SHARED) if current["placement"] == "shared" else current
 
 
 def states(c, bots):
@@ -857,7 +890,8 @@ def states(c, bots):
         "rs.last_seen_at AS seen, (SELECT max(e.created_at) FROM events e WHERE e.action = "
         "'cloud_machine.restart_failed' AND e.target = m.bot) AS restart_failed FROM json_each(?) b "
         "JOIN cloud_machines own ON own.bot = b.value AND own.mode = 'cloud' "
-        "JOIN cloud_machines m ON m.bot = CASE WHEN own.placement = 'shared' THEN ? ELSE own.bot END "
+        "JOIN cloud_machines m ON m.bot = "
+        "CASE WHEN own.placement = 'shared' THEN COALESCE(own.base, ?) ELSE own.bot END "
         "LEFT JOIN runner_states rs ON rs.runner_id = m.runner_id WHERE m.runner_id IS NOT NULL "
         "AND NOT EXISTS (SELECT 1 FROM cloud_machine_deletions d WHERE d.machine_id = m.machine_id)",
         (json.dumps(sorted(set(bots))), SHARED),
@@ -974,8 +1008,8 @@ def label_for(c, key):
             given = None
         if isinstance(given, str) and given:
             return given[:100]
-    if key == SHARED:
-        return "Shared cloud machine"
+    if shared_key(key):
+        return base_label(key)
     found = H.bot(c, key)
     return f"{(found or {}).get('display_name') or (found or {}).get('slug') or key} (cloud)"[:100]
 
@@ -1206,7 +1240,7 @@ def checked_pause(value):
 def mint(c, key, owner=None):
     """A one-time runner enrollment code for machine `key`: the add-a-runner flow's, with the bot's operator as the
     computer's, or `owner` (the company's) for the shared machine. Only its digest is kept, with the key it binds to."""
-    if key == SHARED or burst_key(key):
+    if shared_key(key) or burst_key(key):
         operator = owner
     else:
         config = c.execute("SELECT owner_id FROM bot_config WHERE bot=?", (key,)).fetchone()
@@ -1246,8 +1280,8 @@ def enrolling(c, code_hash):
 
 
 def opens(key):
-    """Whether machine `key`'s computer takes members' bots (`accepts_member_bots`): the shared one hosts everyone's."""
-    return key == SHARED
+    """Whether machine `key`'s computer takes members' bots (`accepts_member_bots`): a shared Base hosts everyone's."""
+    return shared_key(key)
 
 
 def enrolled(c, execution, runner_id, key):
@@ -1465,9 +1499,9 @@ def moving(c, bot, on):
 def check_host(c, bot, runner_id):
     """Execution.assign's check, whoever assigns: a bot's own cloud machine's computer takes that bot only. Placement
     never offers it to another, and this keeps the assignment API from putting another bot there. The shared machine's
-    takes any bot: choosing it is choosing the shared cloud machine (`placed`)."""
+    takes any bot: choosing it is choosing the shared cloud machine (`placed`). Any numbered shared Base's does too."""
     found = c.execute("SELECT bot FROM cloud_machines WHERE runner_id=?", (runner_id,)).fetchone()
-    if found and found["bot"] not in (bot, SHARED):
+    if found and found["bot"] != bot and not shared_key(found["bot"]):
         raise Problem(
             "cloud_machine",
             "That computer is another bot's own cloud machine. Choose the shared cloud machine or another computer",
@@ -1476,25 +1510,25 @@ def check_host(c, bot, runner_id):
 
 
 def placed(c, bot, runner_id, actor):
-    """Execution.assign put the bot on a computer: its own machine's keeps cloud mode on its own, the shared one's on
-    the shared one, and any other is the person's choice of computer; a machine left without its bot stops at the next
-    look. A bot with no row yet that is put on the shared machine's computer gets one there. Any move lifts the bot's
-    drain for a move (`moving`): it has moved."""
+    """Execution.assign put the bot on a computer: its own machine's keeps cloud mode on its own, a shared Base's on
+    that Base (`base`, NULL for Base 1), and any other is the person's choice of computer; a machine left without its
+    bot stops at the next look. A bot with no row yet that is put on a shared Base's computer gets one there. Any move
+    lifts the bot's drain for a move (`moving`): it has moved."""
     moving(c, bot, False)
     current = row(c, bot)
     if not current:
-        shared = row(c, SHARED)
-        if shared and shared["runner_id"] and runner_id == shared["runner_id"]:
+        base = base_of(c, runner_id)
+        if base:
             c.execute(
-                "INSERT OR IGNORE INTO cloud_machines(bot,mode,placement,changed_by,updated_at) VALUES(?,?,?,?,?)",
-                (bot, "cloud", "shared", actor, H.now()),
+                "INSERT OR IGNORE INTO cloud_machines(bot,mode,placement,base,changed_by,updated_at) "
+                "VALUES(?,?,?,?,?,?)",
+                (bot, "cloud", "shared", None if base == SHARED else base, actor, H.now()),
             )
         return
-    shared = row(c, SHARED) if runner_id != current["runner_id"] else None
     if runner_id == current["runner_id"]:
         fields = {"mode": "cloud", "placement": "own"}
-    elif shared and runner_id == shared["runner_id"]:
-        fields = {"mode": "cloud", "placement": "shared"}
+    elif base := base_of(c, runner_id):
+        fields = {"mode": "cloud", "placement": "shared", "base": None if base == SHARED else base}
     else:
         fields = {"mode": "computer"}
     if any(current[k] != v for k, v in fields.items()):

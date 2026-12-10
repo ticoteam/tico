@@ -19,7 +19,7 @@ from backend import cloud_access, cloud_machines as CM, placement
 from backend.cloud_machine_health import file_card as file_health_card
 from backend.store import H, Problem
 from backend.tests.app_snapshots import restore_new
-from backend.tests.helpers.api import get, headers, post, ready, runner  # noqa: F401
+from backend.tests.helpers.api import assign, get, headers, post, ready, runner  # noqa: F401
 from backend.tests.helpers.cloud_access import signals
 from backend.tests.helpers.credentials import setup
 from backend.tests.helpers.model_subscriptions import add, on
@@ -1638,3 +1638,63 @@ def test_health_names_a_deletion_left_over_24_hours(monkeypatch):
     assert found is not None and found["status"] == "warn"
     assert re.findall(r"\bm-\d\b", found["summary"]) == ["m-1", "m-2"]
     assert found["summary"].startswith("2 ")
+
+
+def test_only_shared_and_numbered_bases_from_2_are_shared_keys():
+    assert CM.shared_key(CM.SHARED) and CM.shared_key("_shared:2") and CM.shared_key("_shared:12")
+    for key in ("_shared:1", "_shared:0", "_shared:02", "_shared:", "_shared:x", "_shared:２", "_burst:1", "ops"):
+        assert not CM.shared_key(key), key
+    assert (
+        CM.base_keys(0) == []
+        and CM.base_keys(1) == [CM.SHARED]
+        and CM.base_keys(3) == [CM.SHARED, "_shared:2", "_shared:3"]
+    )
+    assert all(CM.shared_key(key) for key in CM.base_keys(4))
+    assert CM.base_label(CM.SHARED) == "Shared cloud machine"
+    assert CM.base_label("_shared:2") == "Shared cloud machine 2"
+
+
+def test_a_bot_homed_on_base_2_is_hosted_waits_and_shows_there_and_base_1_takes_it_back(api):  # noqa: F811
+    # A bot put on a numbered Base's computer is homed on that Base (`base`), never on Base 1 or another bot's machine;
+    # put back on Base 1's it is a NULL base again, which is every bot's home before numbered Bases.
+    store = api.app.state.store
+    base1, base2, own = (runner(api, label=label) for label in ("Base 1", "Base 2", "Own"))
+    with store.transaction() as c:
+        CM.ensure_shared(c)
+        CM.ensure_shared(c, "_shared:2")
+        with pytest.raises(ValueError):
+            CM.ensure_shared(c, "_burst:1")
+        CM.save(c, CM.SHARED, runner_id=base1["runner_id"], state="running")
+        CM.save(c, "_shared:2", runner_id=base2["runner_id"], state="starting")
+        # An overflow computer's row keeps the column default placement 'shared': it is no Base's member.
+        c.execute("INSERT INTO cloud_machines(bot,size) VALUES('_burst:1','large')")
+        c.execute(
+            "INSERT INTO cloud_machines(bot,mode,placement,runner_id,state) VALUES('cpo','cloud','own',?,'running')",
+            (own["runner_id"],),
+        )
+        CM.check_host(c, "ops", base2["runner_id"])
+        with pytest.raises(Problem):
+            CM.check_host(c, "ops", own["runner_id"])
+
+    assign(api, base2, "ops")
+    with store.read() as c:
+        assert (CM.row(c, "ops")["placement"], CM.row(c, "ops")["base"]) == ("shared", "_shared:2")
+        assert CM.home(c, "ops")["bot"] == "_shared:2"
+        assert CM.members(c, "_shared:2") == CM.hosted(c, "_shared:2") == ["ops"] == CM.members(c)
+        assert CM.hosted(c, CM.SHARED) == CM.members(c, CM.SHARED) == []
+        assert "_burst:1" not in CM.homes(c)
+        assert CM.states(c, ["ops"]) == {"ops": "waking"}  # Base 2 is starting; Base 1 is up
+        assert CM.label_for(c, "_shared:2") == "Shared cloud machine 2"
+    assert CM.opens("_shared:2") and CM.opens(CM.SHARED) and not CM.opens("_burst:1") and not CM.opens("ops")
+    computers = {m["id"]: m for m in get(api, "operations")["computers"]}
+    assert {k: computers[base2["runner_id"]]["cloud_machine"][k] for k in ("shared", "bot")} == {
+        "shared": True,
+        "bot": None,
+    }
+
+    assign(api, base1, "ops", generation=1)
+    with store.read() as c:
+        assert (CM.row(c, "ops")["placement"], CM.row(c, "ops")["base"]) == ("shared", None)
+        assert CM.home(c, "ops")["bot"] == CM.SHARED
+        assert CM.hosted(c, CM.SHARED) == ["ops"] and CM.hosted(c, "_shared:2") == []
+        assert CM.states(c, ["ops"]) == {}
