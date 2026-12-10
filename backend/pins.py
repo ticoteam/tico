@@ -85,7 +85,12 @@ def page_read(ctx, row, files_cache):
     return {**page_brief(row), **pages.view(ctx.c, ctx.who, found, pages.page_of(found), files_cache)}
 
 
-PAGE_ROW_SQL = "SELECT f.* FROM pages p JOIN bot_files f ON f.id=p.file_id WHERE p.file_id=? AND f.state<>'deleted'"
+_PAGE_COLS = (
+    "f.id,f.title,f.bot_id,f.scope,f.task_id,f.conversation_id,f.state,f.archived,f.current_version,f.last_activity_at"
+)
+PAGE_ROW_SQL = (
+    f"SELECT {_PAGE_COLS} FROM pages p JOIN bot_files f ON f.id=p.file_id WHERE p.file_id=? AND f.state<>'deleted'"
+)
 
 
 def page_row(c, fid):
@@ -162,7 +167,10 @@ def prime_pins(ctx, pins, views=True):
     c = ctx.c
     ids = {pin["item"][5:] for pin in pins if (pin.get("item") or "").startswith("page:")}
     pages = {}
-    sql = "SELECT f.* FROM pages p JOIN bot_files f ON f.id=p.file_id WHERE p.file_id IN (%s) AND f.state<>'deleted'"
+    sql = (
+        f"SELECT {_PAGE_COLS} FROM pages p JOIN bot_files f ON f.id=p.file_id "
+        "WHERE p.file_id IN (%s) AND f.state<>'deleted'"
+    )
     for part in H.chunks(sorted(ids)):
         for row in c.execute(sql % ",".join("?" * len(part)), part):
             pages[row["id"]] = row
