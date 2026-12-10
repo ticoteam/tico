@@ -7,6 +7,8 @@ from clients.commands import org as hubtools_org
 
 from clients.commands._registry import TOOLS, tool
 from clients.commands._requester import AGENT_OPS, BOTS, COUNSEL, KINDS, PEOPLE, REQUESTER
+from clients.commands._schemas import TASK_ID
+from clients.commands._shared import ASKED, ASKED_ON_TASK, VERSION, VISUALS
 
 
 # `hub` commands with no tool: they write the Mac's own workspace (`clients/catalog.py`), which
@@ -331,12 +333,15 @@ ASSISTANT_TOOLS = frozenset(
         "tico_tool_list",
         "tico_tool_index",
         "tico_tool_google",
-        # Goals (the owner's read-back).
+        # Goal changes use the route's permissions and the owner's read-back rules.
         "tico_goal_list",
         "tico_goal_show",
         "tico_goal_company",
         "tico_goal_read_back",
         "tico_goal_save",
+        "tico_goal_update",
+        "tico_goal_status",
+        "tico_goal_checkin",
         "tico_proposal_list",
         # Bots, routines, rules and settings it changes for the person.
         "tico_bot_pause",
@@ -354,6 +359,7 @@ ASSISTANT_TOOLS = frozenset(
         "tico_automation_recent_runs",
         "tico_automation_create",
         "tico_automation_update",
+        "tico_automation_held",
         "tico_automation_versions",
         "tico_automation_restore",
         "tico_automation_guide",
@@ -371,6 +377,7 @@ ASSISTANT_TOOLS = frozenset(
         "tico_settings_set",
         "tico_group_list",
         "tico_group_update",
+        "tico_support_report",
         # Finance, inboxes and email.
         "tico_finance_report",
         "tico_finance_act",
@@ -419,6 +426,18 @@ def offered_to(tool_):
 UNLISTED = frozenset({"tico_finance_card_fill"})
 
 
+# The Assistant already has playbook instructions for these common arguments.
+_ASSISTANT_PROPERTY_HELP = {
+    ASKED["description"]: "Use `turn` or the message id only when the person explicitly asked in this chat.",
+    ASKED_ON_TASK[
+        "description"
+    ]: "Use `turn` or the message id only when the person explicitly asked for this task change.",
+    TASK_ID["description"]: "Full task id or its 8+ character prefix.",
+    VERSION["description"]: "The last version from task show, a list or your wake. If stale, reread and decide again.",
+    VISUALS["description"]: "Ordered pictures, SVG, self-contained HTML, video or audio. Attach other types as files.",
+}
+
+
 # The tools of an optional module a company can turn off (backend/module_state.py), by the module that defines them:
 # where the company runs the module off, no list shows them and a call by name is refused.
 MODULE_TOOLS = {"finance": "clients.commands.finance"}
@@ -442,7 +461,7 @@ def listing(local=False, kind=None, off=frozenset(), packs=None):
         {
             "name": t["name"],
             "description": t["description"],
-            "inputSchema": _advertised(t["inputSchema"]) if compact else t["inputSchema"],
+            "inputSchema": _advertised(t) if compact else t["inputSchema"],
         }
         for t in sorted(TOOLS, key=lambda t: t["name"])
         if t["name"] not in UNLISTED
@@ -454,10 +473,17 @@ def listing(local=False, kind=None, off=frozenset(), packs=None):
     ]
 
 
-def _advertised(schema):
+def _advertised(tool):
     """Compact the Assistant's listing while retaining argument names, types and validation."""
-    advertised = _without_closed_object_flags(schema)
-    operation_id = advertised.get("properties", {}).get("operation_id", {})
+    advertised = _without_closed_object_flags(tool["inputSchema"])
+    properties = advertised["properties"]
+    for prop in properties.values():
+        description = prop.get("description")
+        if description in _ASSISTANT_PROPERTY_HELP:
+            prop["description"] = _ASSISTANT_PROPERTY_HELP[description]
+    if tool["name"] in {"tico_automation_create", "tico_automation_update"}:
+        properties["steps"]["description"] = "Step tree. See tico_automation_guide for step and action arguments."
+    operation_id = properties.get("operation_id", {})
     # Requiredness is already in the schema. Keep descriptions that explain tool-specific retry behavior.
     if operation_id.get("description") in {"Retry-safe id; optional.", "Retry-safe id; required."}:
         del operation_id["description"]

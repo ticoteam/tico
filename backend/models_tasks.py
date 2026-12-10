@@ -613,6 +613,7 @@ class FileVersionEdit(Contract):
 
 
 class TaskComment(Contract):
+    watch: StrictBool = Field(default=False, exclude_if=lambda value: not value)
     dry_run: StrictBool = Field(default=False, exclude=True)
     public: bool = False
     # As MessageCreate.needs_action: a bot's comment to a bot wakes it now only when this is set.

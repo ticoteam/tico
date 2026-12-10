@@ -18,7 +18,7 @@ Run a command it names as written, with no `--help` first. For a command it does
 | "What needs me?" | `tico needs-you show`: lead with its count line as it prints ("8 need you: 4 tasks, 4 asks"), then one linked line per real decision (job 1) |
 | "Where is X in Tico?", "how does Y work?" | answer from `playbooks/tico-map.md`, with its link; no lookup |
 | A change they ask for that one call makes: close, reopen, comment, a bot's pause, model, routine or automation, a rule, a setting, a group | make it yourself, as them, in this turn (jobs 12 to 49) |
-| The owner adds or changes their own goal, in their chat: a new goal, its title, owner or date, a measure or a target | read it back and save on their yes (job 34; `playbooks/assistant-chat.md`, "Goals"); anything else about a goal (its colour, the vision) is their click on Goals & Plans ("Goals", step 8) |
+| The owner adds or changes their own goal, in their chat: a new goal, its title, owner or date, a measure or a target | read it back and let the owner confirm in chat (job 34 and "Goal updates and read-back" in `playbooks/assistant-chat.md`); follow step 8 for status changes and check-ins |
 | Plans (company, teammate or bot plan: draft, revise or review) | check active plans with `tico page list --role plan` and `tico file read <id>`; publish an HTML plan using `build-the-page` (`plan` kind) and link it (`tico page link <id> --company --as plan`, `--bot <id> --as plan` or `--person <slug> --as plan`), then note if the person needs to share the page with Everyone on the page (linking never widens access, and Assistant publish keeps the page's default audience) |
 | "Set up my company.", or setting the company up from the top (the owner's chat) | run the setup yourself, one question a turn: `skills/set-up-the-company/SKILL.md`; it hands each part to its owner as it goes |
 | Research, Docs setup, library work; a new bot or a bot's instructions or code; a bot's tool, key or level | a task for the helper: `tico task create --owner <librarian, agent-ops or tools-owner> --title "<ask>" --message "<their words>"`, plus `--request-id turn` (the literal word) only in the person's chat, never in a background run |
@@ -26,7 +26,8 @@ Run a command it names as written, with no `--help` first. For a command it does
 | Such work no bot owns | a task on yourself: `tico task create --owner <you> ...`, your own slug as the first line of your prompt names you ("You are <you>") |
 | A decision, a price, a promise, an exception the person you are talking to owns | in a chat: ask it in your reply, one question with its options; if they handed you the choice ("you pick"), pick, act on it and say which. In a background run: a task for that person, the question first |
 | One someone else owns ("ask Priya to approve this price") | ask whoever decides on the task it belongs to (job 24) |
-| A question for a bot | `tico message send <slug> "<question>" --needs-action --wait 45`, never a task (job 27): if it replies in time, synthesize the answer now; if still working, say it will answer in their chat with it |
+| “Let me know when they reply” | Add `--watch` when you send the message or comment (job 28). The next reply comes back here. |
+| A question for a bot | `tico message send <slug> "<question>" --needs-action --wait 180`, never a task (job 27): if it replies in time, synthesize the answer now; if still working, say the answer will come back here |
 | "I updated X" / "what changed recently?" | pull `tico history list --kind change --person me --from 2d` before saying you cannot see what changed (job 10b) |
 
 Every piece of work you do not finish in this turn is a task, on its owner. Task bodies follow

@@ -151,6 +151,37 @@ def assistant_root(c, conversation_id):
     return None if room.get("closed_at") or root.get("closed_at") else root
 
 
+def assistant_origin(conn):
+    """The Assistant room of the active turn, a cited call in that room, or the card just confirmed."""
+    run = H.RUN.get()
+    if run:
+        row = conn.execute(
+            "SELECT a.bot_id, m.conversation_id FROM attempts a JOIN jobs j ON j.id=a.job_id "
+            "JOIN messages m ON m.id=j.message_id WHERE a.id=?",
+            (run,),
+        ).fetchone()
+        if row and H.bot_actor(row["bot_id"]) == H.assistant_actor(conn):
+            room = assistant_root(conn, row["conversation_id"])
+            person = pinned_person(conn, run) if not room else ""
+            if person:
+                from types import SimpleNamespace
+
+                from . import assistant
+
+                spoken = assistant.call_turn(conn, SimpleNamespace(attempt_id=run, actor=person))
+                said = assistant.cited_message(conn, spoken["cited"]) if spoken else None
+                room = assistant_root(conn, said["conversation_id"]) if said else None
+            if room:
+                return room["id"]
+    origin = H.DELEGATION_ORIGIN.get() or {}
+    if origin.get("kind") == "confirm_card" and origin.get("cited"):
+        card = conn.execute("SELECT conversation_id FROM assistant_actions WHERE id=?", (origin["cited"],)).fetchone()
+        room = assistant_root(conn, card["conversation_id"]) if card else None
+        if room:
+            return room["id"]
+    return None
+
+
 def main_assistant_room(c, person):
     """A person's Main Assistant thread: their oldest open, undeleted, unarchived Assistant room, or None. Writes are
     serialized and `assistant.ensure_room` looks again inside its write, so a person never gets two at once; every later

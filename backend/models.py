@@ -204,6 +204,7 @@ class ConversationCreate(Contract):
 
 
 class MessageCreate(Contract):
+    watch: StrictBool = Field(default=False, exclude_if=lambda value: not value)
     dry_run: StrictBool = Field(default=False, exclude=True)
     command: bool = False
     to: ID
@@ -226,6 +227,7 @@ UPLOAD_MAX_FILES = 25
 
 
 class ChatCreate(Contract):
+    watch: StrictBool = Field(default=False, exclude_if=lambda value: not value)
     command: bool = False
     text: Text
     delivery: Delivery | None = None
