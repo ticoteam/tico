@@ -9,8 +9,8 @@
    the page's own, so their text selects (a part with no region of its own takes the frame's drag) */
 :root[data-desktop="mac"] :is(.shell-place,.shell-handle,.shell-edge,.shell-bar,.sd-drop,.desk-row>*),
 :root[data-desktop="mac"] :is(button,a,input,textarea,select,label,summary,[role="button"],[role="tab"],[role="menuitem"],[role="combobox"],[tabindex],[contenteditable]),
-:root[data-desktop="mac"] :is(.menu,[role="menu"],[role="dialog"],[role="listbox"],.desk-modal,.vw),
-:root[data-desktop="mac"] :is([role="dialog"],.desk-modal,.vw) :is(.tico-head,.nav-head,.page-head,.side-head,.cw-head,.call-head){-webkit-app-region:no-drag}
+:root[data-desktop="mac"] :is(.menu,[role="menu"],[role="dialog"],[role="listbox"],.desk-modal,.vw,.sup-pop),
+:root[data-desktop="mac"] :is([role="dialog"],.desk-modal,.vw,.sup-pop) :is(.tico-head,.nav-head,.page-head,.side-head,.cw-head,.call-head){-webkit-app-region:no-drag}
 
 /* The title bar holds the top beside the buttons: the room above the sheets is as tall as they need, the title bar's
    row at its foot, in line with them, the trail right of them, and the sheets start below them. Its ground moves the

@@ -102,6 +102,12 @@ describe('the phone’s bar', () => {
     expect(phone().hasAttribute('data-under')).toBe(false);
   });
 
+  it('an address naming Tico support leaves the page’s own chat tucked (its popover floats over the cards)', () => {
+    window.history.replaceState(null, '', '/company?chat=support');
+    render(cards({ chat: <p>Owner's chat</p>, chatKey: OWNER, tucked: true }));
+    expect(up()).toBe('none');
+  });
+
   it('≡ over a card has a Page row: the page comes back as it was, with no navigation; over the page, none', () => {
     window.history.replaceState(null, '', '/tasks/eng?view=list');
     const before = window.history.length;

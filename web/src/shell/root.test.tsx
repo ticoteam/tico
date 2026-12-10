@@ -49,6 +49,8 @@ const { gate, q, catchUpRead, lists, pages, ranked, rankFails, listFails, owners
 }));
 /** The company's config read, held back where a test holds it (a slow reload). */
 const config = vi.hoisted(() => ({ held: null as Promise<void> | null }));
+/** Who is signed in, held back where a test holds it: the app draws while it is not known yet. */
+const meRead = vi.hoisted(() => ({ held: null as Promise<void> | null }));
 /** How many more times the Risk page breaks as it draws (a 500 from its read). */
 const risk = vi.hoisted(() => ({ fails: 0 }));
 
@@ -77,6 +79,7 @@ vi.mock('@/data', async (orig) => ({
   meQuery: {
     queryKey: ['me'],
     queryFn: async () => {
+      if (meRead.held) await meRead.held;
       if (gate.screen) throw new Error('signed out');
       return { id: 'human:maya', email: 'maya@example.com' };
     },
@@ -381,6 +384,7 @@ beforeEach(() => {
   needsRead.real = false;
   asks.length = 0;
   config.held = null;
+  meRead.held = null;
   risk.fails = 0;
   liveNow.status = 'live';
   resetDesktopReports();
@@ -430,6 +434,19 @@ describe('the root', () => {
     expect(document.querySelector('.shell-frame')?.getAttribute('data-arrangement')).toBe('page');
     await waitFor(() => expect(router.state.location.search).toEqual({}));
     expect(screen.getByRole('complementary', { name: 'Tico support' })).toBe(pop);
+  });
+
+  it('?chat=support waits for the person to be known: no popover and the word stays for sign-in to take back', async () => {
+    let known!: () => void;
+    meRead.held = new Promise<void>((resolve) => { known = resolve; });
+    const router = show('/tasks/eng?chat=support');
+    await screen.findByRole('navigation', { name: 'Main' });
+    await act(async () => {});
+    expect(router.state.location.search).toEqual({ chat: 'support' });
+    expect(screen.queryByRole('complementary', { name: 'Tico support' })).toBeNull();
+    await act(async () => known());
+    expect(await screen.findByRole('complementary', { name: 'Tico support' })).toBeTruthy();
+    await waitFor(() => expect(router.state.location.search).toEqual({}));
   });
 
   it('the rail’s Help pops Tico support open and closed, the Assistant and the arrangement as they were', async () => {

@@ -347,12 +347,13 @@ function App() {
     [router],
   );
 
-  // an old link's `?chat=support` (and `#/help`) opens Tico support's popover; the address keeps any other chat
+  // an old link's `?chat=support` (and `#/help`) opens Tico support's popover once the person is known (signed out,
+  // sign-in takes the address back with the word still on it); the address keeps any other chat
   useEffect(() => {
-    if (at.chat !== SUPPORT_CHAT) return;
+    if (!signedIn || at.chat !== SUPPORT_CHAT) return;
     setSupportOpen(true);
     void router.navigate({ to: '.', search: ({ chat: _, ...rest }: Record<string, unknown>) => rest, replace: true } as never);
-  }, [at.chat, router]);
+  }, [signedIn, at.chat, router]);
   const supportUp = useSupportOpen();
 
   // The panel beside a page is its `?panel=`, or on Alignment the update it opened (`?open=`), which closes first.
@@ -861,9 +862,10 @@ function MateDots({ who }: { who: string }) {
 
 /* Tico support's popover: a card over the stage beside the rail's Help (on a phone, the whole screen), outside the
    frame's places, so the page, a teammate's view, a call's chat and the Assistant stay as they are under it. Esc closes
-   it, unless a dialog or menu is open (Support's own included: that one goes first); a teammate's view under it stays.
+   it, unless a dialog, menu or picker is open (Support's own included: that one goes first); a teammate's view under it stays.
    It takes the focus unless the person is typing elsewhere (Tico opened it), and gives it back when it closes. */
-const POP_BLOCKED = `${OPEN_MODAL_SELECTOR}, [role="menu"]`;
+// a kit popup (a select, a combobox, a popover) opens over the popover too, and closes first
+const POP_BLOCKED = `${OPEN_MODAL_SELECTOR}, [role="menu"], .kit-layer:not([hidden])`;
 const closeSupport = () => void run('support.close', {}, { via: 'click' });
 function SupportPop() {
   const card = useRef<HTMLElement>(null);
