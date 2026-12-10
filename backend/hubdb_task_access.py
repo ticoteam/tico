@@ -29,6 +29,7 @@ __all__ = [
     "task_private_readable",
     "direct_task_human",
     "company_task_collaborator",
+    "company_task_bot_collaborator",
     "assigned_tasks",
     "stage_read_held",
     "STAGE_READ_FILED",
@@ -116,6 +117,18 @@ def direct_task_human(actor: Any) -> bool:
 def company_task_collaborator(actor: Any, row: Any) -> bool:
     """A direct person may collaborate after the caller has checked roster membership and task access."""
     return row.get("lane") == "company" and direct_task_human(actor)
+
+
+def company_task_bot_collaborator(conn: Any, actor: Any, row: Any) -> bool:
+    """An active, non-onboarding workspace bot that works tasks may edit normal fields on a non-private company task."""
+    H = _H()
+    if not H.is_bot(actor) or row.get("lane") != "company" or H.task_private(conn, row):
+        return False
+    slug = H.actor_id(actor)
+    bot = H.bot(conn, slug)
+    if not bot or bot.get("state") != "active" or H._onboarding(conn, slug):
+        return False
+    return H.task_taking_refusal(conn, H.TICO_ACTOR, actor) is None
 
 
 def task_private(conn: Any, row: Any):

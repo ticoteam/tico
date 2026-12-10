@@ -452,11 +452,39 @@ def test_people_can_change_visible_task_links_but_bots_need_task_rights(api):
         worktree = H.task_link(c, 'human:ana', task['id'], 'https://example.com/tree', kind='worktree')
     post(api, path, {'remove': worktree['id']}, token='priya-test', expected=403)
     token = bot_token(api, 'ops')
-    post(api, path, {'url': 'https://example.com/plan'}, token=token, expected=403)
-    link = post(api, path, {'url': 'https://example.com/work'})['links'][-1]
-    post(api, path, {'remove': link['id']}, token=token, expected=403)
-    # A session link follows the same rights: any person who sees the task, a bot only with task rights.
-    post(api, path, {'url': 'codex resume abc123', 'kind': 'session'}, token=token, expected=403)
+    # Active workspace bots can add/remove plain url/doc/issue links on non-private company tasks, and bare domains get https://.
+    bot_link = post(api, path, {'url': 'c.tidy.com/clients/123'}, token=token)['links'][-1]
+    assert bot_link['url'] == 'https://c.tidy.com/clients/123'
+    post(api, path, {'remove': bot_link['id']}, token=token)
+    # Scalar metadata edits (due, size) from a bot merge cleanly even with a stale version; note, labels, and title enforce version.
+    v_before = get(api, 'tasks/' + task['id'])['task']['version']
+    post(api, 'tasks/' + task['id'], {'due': '2026-12-10T00:00:00Z', 'version': v_before}, token=token)
+    merged = post(api, 'tasks/' + task['id'], {'size': 3, 'version': v_before}, token=token)
+    assert merged['size'] == 3 and merged['due_at'] == '2026-12-10T00:00:00Z'
+    post(api, 'tasks/' + task['id'], {'title': 'Stale title', 'version': v_before}, token=token, expected=409)
+    post(api, 'tasks/' + task['id'], {'labels': ['triage'], 'version': v_before}, token=token, expected=409)
+    post(api, 'tasks/' + task['id'], {'note': 'Stale note', 'version': v_before}, token=token, expected=409)
+    # Unsafe schemes and non-domains (including bare filenames) are refused.
+    for bad in ('javascript:alert(1)', 'not a url', 'README.md'):
+        post(api, path, {'url': bad}, token=token, expected=422)
+    # PR, session, and worktree links and private tasks keep their stricter task-control requirement for bots.
+    post(api, path, {'url': 'github.com/acme/app/pull/7'}, token=token, expected=403)
+    post(api, path, {'url': 'codex resume bot123', 'kind': 'session'}, token=token, expected=403)
+    post(api, path, {'remove': worktree['id']}, token=token, expected=403)
+    priv = post(api, 'tasks', {'owner': 'cpo', 'title': 'Private links', 'body': 'x', 'private': True})
+    post(api, f'tasks/{priv["id"]}/readers', {'add': ['bot:ops']})
+    post(api, f'tasks/{priv["id"]}/links', {'url': 'https://example.com/secret'}, token=token, expected=403)
+    # Responder bots (which answer external chat) cannot edit or link company tasks.
+    with api.app.state.store.transaction() as c:
+        from backend import bot_settings as BS, profiles as P
+
+        BS.update(c, 'ops', {'profile': P.RESPONDER})
+    try:
+        post(api, path, {'url': 'https://example.com/from-responder'}, token=token, expected=403)
+        post(api, 'tasks/' + task['id'], {'due': '2026-12-12T00:00:00Z'}, token=token, expected=403)
+    finally:
+        with api.app.state.store.transaction() as c:
+            BS.update(c, 'ops', {'profile': P.DOER})
     session = post(api, path, {'url': 'codex resume abc123', 'kind': 'session'}, token='priya-test')['links'][-1]
     assert (session['kind'], session['url']) == ('session', 'session:codex resume abc123')
     assert json.loads(session['detail']) == {'primary': False, 'harness': 'codex', 'thread_id': 'abc123'}

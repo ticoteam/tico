@@ -103,7 +103,11 @@ def _takes_task(c, actor, bot, title, routine=False):
         return False
     if (H.bot(c, bot) or {}).get("state") != "active" or H._onboarding(c, bot):
         return False
-    return H.task_taking_refusal(c, actor, "bot:" + bot, title, None, routine) is None
+    if H.task_taking_refusal(c, actor, "bot:" + bot, title, None, routine) is not None:
+        return False
+    from .. import profiles
+
+    return profiles.prefers_task(c, profiles.config_of(c, bot), title, None, routine, owner="bot:" + bot)
 
 
 def _title(args, dest):

@@ -361,6 +361,8 @@ def relate(conn, actor, task_id, other_id, kind="related", remove=False, mover=N
     ):
         from . import task_depends
 
+        if not _exists(conn, from_id, to_id, kind) and task_depends.already_met(conn, rows[0], rows[1], until):
+            return False
         task_depends.check(conn, actor, rows[0], rows[1], until)
     if remove:
         if not _delete(conn, from_id, to_id, kind):
@@ -414,12 +416,15 @@ def _name(conn, task_id):
     return (f"#{row['number']} " if row["number"] is not None else f"{task_id[:8]} ") + f'"{title}"'
 
 
-def readback(conn, task_id, other_id, kind="related", remove=False, changed=True):
+def readback(conn, task_id, other_id, kind="related", remove=False, changed=True, until=None):
     """The relation a write stored, in words from both ends, after normalizing. Each line names the direction so a
     reversed write is visible in the reply, and a dependency held until a release says so."""
     from_id, to_id, kind = normalize(str(task_id or "").strip(), str(other_id or "").strip(), kind)
     if kind not in SAYS:
         return []
+    if kind == "depends_on" and not remove and not changed and not _exists(conn, from_id, to_id, kind):
+        state = "already in production" if str(until or "").strip().lower() == "released" else "already done"
+        return [f"{_name(conn, to_id)} is {state} (no wait needed)"]
     until = None if remove or kind != "depends_on" else until_of(conn, from_id, to_id, kind)
     held = " until it is released" if until == "released" else ""
     if kind == "related":

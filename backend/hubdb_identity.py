@@ -295,11 +295,11 @@ def task_taking_refusal(
     task: Any = None,
 ):
     """A bot a person syncs in from another platform reads only its chat with them, so a task for it would
-    sit open with nobody to work it: it is refused with what to do instead. So is a task its profile says it does
-    not take (backend/profiles.py): none for a Responder, only review and QA requests for a Reviewer, and the
-    selected task types for a Custom profile. Returns (rule, why) or None without recording a refusal, so automatic
-    assignment can skip an ineligible bot. `title`, `parent` and `labels` say what is being filed, `task` which
-    existing task is being given; `routine` is a routine's own run."""
+    sit open with nobody to work it: it is refused with what to do instead. So is a Responder (`takes == "none"` in
+    backend/profiles.py), which never sees tasks. Other profiles (`reviewer`, `monitor`, `custom`) are descriptive
+    defaults for UI, pulling and Health rather than hard assignment blockers. Returns (rule, why) or None without
+    recording a refusal, so automatic assignment can skip an ineligible bot. `title`, `parent` and `labels` say what
+    is being filed, `task` which existing task is being given; `routine` is a routine's own run."""
     H = _H()
     if not is_bot(target) or not H._has_table(conn, "bot_config"):
         return
@@ -322,16 +322,8 @@ def task_taking_refusal(
         from . import profiles
 
         return cast(Any, profiles).refusal(
-            conn,
             row["display_name"] or actor_id(target),
             H._json(row["config"], {}) or {},
-            actor,
-            title,
-            parent,
-            routine,
-            owner=target,
-            labels=labels,
-            task=task,
         )
 
 

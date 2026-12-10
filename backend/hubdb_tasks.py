@@ -192,6 +192,28 @@ def worktree_heads(detail: Any):
     return sorted({detail.get("pushed"), local} - {None, ""})
 
 
+_HOST_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+_BARE_DOMAIN_URL = re.compile(
+    rf"^(?:(?:{_HOST_LABEL}\.){{2,}}[A-Za-z]{{2,63}}(?::\d{{1,5}})?(?:/\S*)?"
+    rf"|{_HOST_LABEL}\.[A-Za-z]{{2,63}}(?::\d{{1,5}}(?:/\S*)?|/\S*))$"
+)
+_BOT_COLLAB_LINK_KINDS = frozenset({"url", "doc", "issue"})
+SCALAR_METADATA_FIELDS = frozenset({"due", "rank", "goal_id", "entity", "entity_id", "size", "clear_size"})
+
+
+def is_scalar_metadata_update(fields: Any) -> bool:
+    """True when an update changes only non-conflicting scalar metadata (not title, labels, note, stage, or access)."""
+    return set(fields) <= SCALAR_METADATA_FIELDS
+
+
+def normalize_link_url(raw: Any) -> str:
+    """Auto-prepend https:// for bare domain URLs (e.g. github.com/..., c.tidy.com/...), never bare filenames."""
+    url = str(raw or "").strip()
+    if _BARE_DOMAIN_URL.match(url):
+        return f"https://{url}"
+    return url
+
+
 @_private_task_write
 def task_link(
     conn: Any,
@@ -227,8 +249,10 @@ def task_link(
     row = H.task(conn, task_id)
     if not row:
         H.refuse(conn, actor, "not-found", f"no task {task_id}")
-    H._task_link_allowed(conn, actor, row, mover, kind or H.link_kind(str(url or "")))
     url = str(url or "").strip()
+    if kind not in ("session", "worktree"):
+        url = normalize_link_url(url)
+    H._task_link_allowed(conn, actor, row, mover, kind or H.link_kind(url))
     if kind == "session":
         return H._task_session_link(conn, actor, task_id, url, title)
     connection_id = str(connection_id or "").strip()
@@ -615,6 +639,8 @@ def _task_link_allowed(conn: Any, actor: Any, row: Any, mover: Any = None, kind:
     H = _H()
     H._task_private_writer(conn, actor, row)
     if H.is_human(actor) and kind != "worktree":
+        return
+    if kind in _BOT_COLLAB_LINK_KINDS and H.company_task_bot_collaborator(conn, actor, row):
         return
     if mover is None:
         mover = actor == H.TICO_ACTOR or H.is_human(actor) and H.can_move(conn, actor)
@@ -2336,7 +2362,37 @@ def task_update(
     if not row:
         H.refuse(conn, actor, "not-found", f"no task {task_id}")
     H._task_private_writer(conn, actor, row)
-    if seen_version is not None and int(seen_version) != int(row.get("version") or 0):
+    changed_fields = {
+        name
+        for name, val in (
+            ("title", title),
+            ("note", note),
+            ("labels", labels),
+            ("due", due),
+            ("rank", rank),
+            ("goal_id", goal_id),
+            ("entity_id", entity_id),
+            ("size", size),
+            ("clear_size", True if clear_size else None),
+            ("status", status),
+            ("owner", owner),
+            ("private", private),
+            ("lane", lane),
+            ("number", number),
+            ("roles", roles),
+            ("human_role", human_role),
+            ("visibility", visibility),
+            ("public_title", public_title),
+            ("public_summary", public_summary),
+            ("approval_id", approval_id),
+        )
+        if val is not None
+    }
+    if (
+        seen_version is not None
+        and not is_scalar_metadata_update(changed_fields)
+        and int(seen_version) != int(row.get("version") or 0)
+    ):
         H.refuse(conn, actor, "task_changed", "The task changed since you looked. Read it again.", task=task_id)
     if private is not None and bool(private) != H.task_private(conn, row):
         if private and not H.task_participant(conn, actor, row):
@@ -2455,8 +2511,18 @@ def task_update(
         changed = set(H._labels(labels)) ^ set(H.task_labels(row))
         mine = bool(changed) and changed <= H._granted_labels(conn, actor, row, changed)
     collaborator = H.company_task_collaborator(actor, row)
+    bot_collaborator = H.company_task_bot_collaborator(conn, actor, row)
     edits_publication = any(v is not None for v in (visibility, public_title, public_summary))
-    can_edit = collaborator and not roles and human_role is None and not edits_publication
+    can_edit = (collaborator and not roles and human_role is None and not edits_publication) or (
+        bot_collaborator
+        and not roles
+        and human_role is None
+        and not edits_publication
+        and owner is None
+        and status is None
+        and private is None
+        and approval_id is None
+    )
     if not mine and not mover and not can_edit and actor != H.TICO_ACTOR:
         H.refuse(
             conn,
