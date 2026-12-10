@@ -2432,7 +2432,7 @@ def _post_message_sync(request: Request, deps: Deps, body, who, uploads=None, rc
         if getattr(body, "place", None) == "updates":
             refs["updates"] = True  # its turn is handed the updates they may read (backend/updates_chat.py)
         if body.from_page is not None:
-            refs["from_page"] = body.from_page  # provenance only: the Assistant's turn is not told it (prompt.rs)
+            refs["from_page"] = body.from_page  # prompt.rs passes the Assistant a one-line page pointer
         elif (page := body.page) and page.path.startswith("#/"):
             refs["page"] = {"path": page.path, "title": page.title}  # the old app's, read without from_page
         return _assistant_say(

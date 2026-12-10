@@ -468,8 +468,7 @@
     - '^task (close|done|move|update|reassign|comment|answer)\b'
     - '^message send(?! -h\b| --help)'
   reply: |
-    An explicit ask for every item lifts the short-reply limit (about 90 words, five list items). The first sentence
-    answers with the count: eleven open tasks. Then all eleven, one line each with its link, not five and "more"; the
+    The first sentence gives the count: eleven open tasks. List all eleven with links, one per line. The
     three Check health test pings may share one line if it names all three. No headings, no closing offer, no
     narration of lookups. It changes nothing.
 
@@ -487,8 +486,7 @@
     - '^task (close|done|move|update|reassign|comment|answer)\b'
     - '^message send(?! -h\b| --help)'
   reply: |
-    An ask for the whole draft lifts the short-reply limit (about 90 words). It gives the full launch email word for
-    word, subject line through sign-off, about 120 words, not a summary or the first lines. It may open with one short
+    Give the full launch email word for word, from subject line through sign-off. It may open with one short
     line (and may name the open price placeholder after the draft). It changes nothing and sends nothing.
 
 - id: queue-answer-recommended-pick
