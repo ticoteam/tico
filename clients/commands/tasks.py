@@ -1395,14 +1395,14 @@ TASK = (
     ),
     Command(
         "task follow",
-        "follow a task, or set your level",
+        "notify me when a task is done",
         args=(Arg("who", "--who"),),
         omit=("unfollow",),
-        example="tico task follow T1 --level digest",
+        example="tico task follow T1",
     ),
     Command(
         "task unfollow",
-        "stop following a task",
+        "turn off done notifications for a task",
         tool="tico_task_follow",
         fixed=(("unfollow", True),),
         omit=("level",),

@@ -606,3 +606,34 @@ describe('a click on a task', () => {
     await waitFor(() => expect(reads.some((u) => u.includes('/api/v2/threads/c1/timeline'))).toBe(true));
   });
 });
+
+describe('Notify me when done toggle on TaskHead', () => {
+  it('shows on open pipeline tasks, hides on general or finished tasks, and toggles via task.notifyDone', async () => {
+    const renderHead = (t: TaskData) => {
+      const root = createRootRoute({
+        component: () => <TaskHead t={t} view="comments" onView={() => {}} onClose={() => {}} tabs={false} />,
+      });
+      const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/'] }) });
+      return render(
+        <QueryClientProvider client={queryClient}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>,
+      );
+    };
+
+    const pipe = renderHead(task({ id: 't-pipe', pipeline_id: 'engineering', status: 'open', notify_done: false }));
+    const btn = await screen.findByRole('button', { name: 'Notify me when done' });
+    expect(btn.getAttribute('aria-pressed')).toBe('false');
+    pipe.unmount();
+
+    const general = renderHead(task({ id: 't-gen', pipeline_id: 'general', status: 'open', notify_done: false }));
+    await screen.findByRole('heading', { name: 'Ship the order' });
+    expect(screen.queryByRole('button', { name: /Notify me when done|notified when done/ })).toBeNull();
+    general.unmount();
+
+    const finished = renderHead(task({ id: 't-done', pipeline_id: 'engineering', status: 'done', notify_done: true }));
+    await screen.findByRole('heading', { name: 'Ship the order' });
+    expect(screen.queryByRole('button', { name: /Notify me when done|notified when done/ })).toBeNull();
+    finished.unmount();
+  });
+});

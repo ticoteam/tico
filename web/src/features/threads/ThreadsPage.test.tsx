@@ -623,6 +623,11 @@ describe('Thread settings @s178', () => {
     expect(within(dialog).queryByRole('button', { name: 'Delete thread' })).toBeNull();
   });
 
+  it('hides the thread Notify me selector on a task chat', async () => {
+    const dialog = await settings(thread({ audience: 'task', task_id: 'task-1' }));
+    expect(within(dialog).queryByText('Notify me')).toBeNull();
+  });
+
   it('lets a team be chosen as its reader', async () => {
     const dialog = await settings(thread());
     fireEvent.click(within(dialog).getByRole('combobox', { name: 'Who can read' }));

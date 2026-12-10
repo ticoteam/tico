@@ -8,7 +8,7 @@ import { Tooltip, TooltipGroup } from '@/kit/Tooltip';
 import { EditableTitle } from '@/pagekinds/_parts';
 import { DETAILS, failedToast } from './model';
 import { onWhom } from './Facts';
-import { MoreMenu } from './Head';
+import { MoreMenu, supportsNotifyDone, toggleNotifyDone } from './Head';
 import { Face, isActor } from './parts';
 import type { TaskData } from './queries';
 import { COMMENTS, type View } from './shell';
@@ -136,6 +136,22 @@ function Title({ t }: { t: TaskData }) {
   );
 }
 
+/** Bell toggle between People and ⋯ on open pipeline/routine tasks: opt in to hearing the closing Done line in Inbox. */
+function NotifyDone({ t }: { t: TaskData }) {
+  if (!supportsNotifyDone(t)) return null;
+  const on = !!t.notify_done;
+  return (
+    <IconButton
+      icon={on ? 'bellon' : 'bell'}
+      label={on ? "You'll be notified when done" : 'Notify me when done'}
+      quiet
+      on={on}
+      className="th-notify"
+      onClick={() => toggleNotifyDone(t)}
+    />
+  );
+}
+
 export function TaskHead({ t, view, onView, onClose, compact = false, tabs = true }: TaskHeadProps) {
   const close = <IconButton icon="close" label="Close" quiet className="th-close" onClick={onClose} />;
   if (!t)
@@ -165,6 +181,7 @@ export function TaskHead({ t, view, onView, onClose, compact = false, tabs = tru
         <div className="th-top">
           <Title key={`title:${t.id}`} t={t} />
           <People t={t} />
+          <NotifyDone t={t} />
           <MoreMenu key={`more:${t.id}`} t={t} />
           {close}
         </div>
@@ -176,6 +193,7 @@ export function TaskHead({ t, view, onView, onClose, compact = false, tabs = tru
         <StageCrumb key={`stage:${t.id}`} t={t} />
         <span className="grow" />
         <People t={t} />
+        <NotifyDone t={t} />
         <MoreMenu key={t.id} t={t} />
         {close}
       </div>

@@ -39,6 +39,7 @@ from . import threads as T
 from .store import H
 
 TASK_MENTIONS = 200  # open mentions on task threads read for one Inbox
+TOLD_TASKS = 200  # unread Done/Closed notices on finished tasks read for one Inbox
 LINE_MAX = 240
 LINE_TRIES = 5  # newest messages of a root read for its line: first non-watcher message the person may read
 BOT_ROOTS_EACH = 5  # roots one bot alone raised that one Inbox lists
@@ -95,6 +96,56 @@ def task_mentions(c, me, limit=TASK_MENTIONS):
     """The open @mentions of `me` on tasks' own threads (TASK_MENTIONS_SQL: of `limit` roots), newest first, as dicts,
     unchecked: each reader checks what `me` may read of each."""
     return [dict(r) for r in c.execute(TASK_MENTIONS_SQL, (me, me, me, limit, R.ATTENTION_EACH))]
+
+
+def _told_tasks(c, v, me, limit=TOLD_TASKS):
+    """Finished-task roots with an unread Done/Closed notice delivered to `me` (task_effects._tell_people):
+    a Closed task, a plain (non-pipeline, non-routine) task, or a task `me` opted into via `task_notify_done`.
+    Read-checked against both the thread and the notice message."""
+    sql = (
+        "SELECT m.id, m.conversation_id, coalesce(cv.root_id, cv.id) AS root, m.sender_id, m.created_at, m.seq, "
+        "(m.restricted=0 AND m.legacy_audience IS NULL) AS plain "
+        "FROM message_deliveries d INDEXED BY message_deliveries_addressed "
+        "CROSS JOIN messages m ON m.id=d.message_id "
+        "CROSS JOIN conversations cv ON cv.id=m.conversation_id "
+        "JOIN tasks t ON t.id=cv.task_id "
+        "LEFT JOIN thread_followers tf ON tf.thread_id=m.conversation_id AND tf.actor=d.recipient "
+        f"WHERE d.recipient=? AND d.reason IN ({_in(INDEXED_REASONS)}) AND d.state IN ({_in(WAITING)}) "
+        "AND d.reason='addressed' "
+        f"AND m.sender_id='{H.TICO_ACTOR}' "
+        "AND json_valid(m.refs) AND json_extract(m.refs,'$.told')=t.status "
+        "AND COALESCE(json_extract(m.refs,'$.task'),'')='' "
+        "AND m.deleted_at IS NULL AND m.superseded_at IS NULL "
+        "AND cv.closed_at IS NULL AND cv.archived_at IS NULL AND cv.parent_id IS NULL "
+        f"AND t.status IN ({_in(FINISHED_TASK_STATUSES)}) "
+        "AND m.seq > COALESCE(tf.last_read_seq, 0) "
+        "AND (t.status='closed' "
+        f"OR (COALESCE(t.pipeline_id,'') IN ('','{H.GENERAL_PIPELINE}') AND COALESCE(t.routine,0)=0) "
+        "OR EXISTS (SELECT 1 FROM task_notify_done nd WHERE nd.task_id=t.id AND nd.actor=d.recipient)) "
+        "ORDER BY m.seq DESC, m.id DESC LIMIT ?"
+    )
+    raw = [dict(r) for r in c.execute(sql, (me, limit + 1))]
+    capped = len(raw) > limit
+    deduped = []
+    seen_roots = set()
+    for r in raw[:limit]:
+        rid = str(r["root"])
+        if rid in seen_roots:
+            continue
+        seen_roots.add(rid)
+        deduped.append(r)
+    if not deduped:
+        return {}, capped
+    conv_rows = R._rows_by_id(c, list(seen_roots))
+    T.prime_members(c, v, list(conv_rows), roots=list(conv_rows))
+    readable_roots = {}
+    for rid, crow in conv_rows.items():
+        trow = T.thread_row(c, crow)
+        if trow and T.thread_readable(c, v, trow):
+            readable_roots[rid] = trow
+    kept_msgs = [r for r in deduped if str(r["root"]) in readable_roots]
+    ok_roots = {str(m["root"]) for m in R._readable_rows(c, v, kept_msgs, {})}
+    return {rid: readable_roots[rid] for rid in readable_roots if rid in ok_roots}, capped
 
 
 def versions(c, roots):
@@ -368,9 +419,16 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None):
     for rid, row in open_rows.items():
         if row and (marked(rid, activity.get(rid, "0"), True) if marked else None) != "done":
             extra[rid] = row
+    told_map, told_capped = _told_tasks(c, v, str(who.actor))
+    told_candidates = {rid: row for rid, row in told_map.items() if rid not in roots and rid not in extra}
+    told_activity = versions(c, list(told_candidates))
+    told_extra = {}
+    for rid, row in told_candidates.items():
+        if row and (marked(rid, told_activity.get(rid, "0"), False) if marked else None) != "done":
+            told_extra[rid] = row
     bots = _raisers(c, v, [rid for rid in extra if rid not in pinned], on_tasks, seen)
-    lines = _lines(c, v, [*roots, *extra])
-    names = T.shown_names(c, v, [it["row"] for it in walked] + list(extra.values()))
+    lines = _lines(c, v, [*roots, *extra, *told_extra])
+    names = T.shown_names(c, v, [it["row"] for it in walked] + list(extra.values()) + list(told_extra.values()))
     known = teammate_access.Known(c, who, auth)
 
     attention_ids = {it["row"]["id"]: set(it.get("attention") or ()) for it in walked}
@@ -378,14 +436,14 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None):
         attention_ids.setdefault(rid, set()).update(mid for mid, _, _ in msgs)
     me = str(who.actor)
 
-    def card(row, activity_, mention, new_count, bot):
+    def card(row, activity_, mention, new_count, bot, force_direct=False):
         line, preview_wrote, newest_wrote, msg_id, clean = lines.get(row["id"], ("", "", "", "", ""))
         sender = _from(c, known, row["id"], preview_wrote)
         audience = T.audience_of(row)
-        direct = bool(mention) or audience == "personal"
+        direct = force_direct or bool(mention) or audience == "personal"
         # On a task thread whose newest message is a bot status update that no longer addresses the reader,
         # drop the stale `direct` (+0.10) boost so bot-to-bot chatter doesn't stay pinned at the top of Inbox.
-        if direct and audience == "task" and newest_wrote.startswith("bot:"):
+        if direct and not force_direct and audience == "task" and newest_wrote.startswith("bot:"):
             newest_hits = msg_id in attention_ids.get(row["id"], ()) or T.names(c, me, clean)
             if not newest_hits:
                 direct = False
@@ -395,7 +453,10 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None):
 
     out = [card(it["row"], it["activity"], it["mention"], it["new_count"], it.get("bot")) for it in walked]
     out += [card(row, activity.get(rid, "0"), True, 1, bots.get(rid)) for rid, row in extra.items()]
-    return out, partial or capped
+    out += [
+        card(row, told_activity.get(rid, "0"), False, 1, None, force_direct=True) for rid, row in told_extra.items()
+    ]
+    return out, partial or capped or told_capped
 
 
 def attention(c, v):

@@ -505,8 +505,9 @@ def test_an_old_install_sending_an_ask_thumb_is_told_plainly_it_was_removed(api)
     assert show(api, made["id"])["version"] == made["version"]
 
 
-def test_the_retired_follower_route_lists_nobody_and_changes_nothing(api):
-    """Nobody follows a task: an older client's follow on create, the followers route and a new holder change nothing."""
+def test_task_followers_stores_notify_done_without_following_comments(api):
+    """Task comments have no followers (`thread_followers.following` stays 0), while GET/PUT /tasks/{id}/followers
+    toggles the per-person 'Notify me when done' opt-in and enforces private-task visibility."""
     made = post(api, "tasks", {"owner": "ops", "follow": True, "title": "Ops sweep", "body": "Check the queue."})
 
     def following():
@@ -514,11 +515,44 @@ def test_the_retired_follower_route_lists_nobody_and_changes_nothing(api):
             room = H.task(c, made["id"])["conversation_id"]
             return c.execute("SELECT actor FROM thread_followers WHERE thread_id=? AND following=1", (room,)).fetchall()
 
-    assert following() == [], "neither the holder nor a filer who asked to follow"
+    assert following() == [], "task comments stay a log: thread_followers.following never turns on"
     assert get(api, f"tasks/{made['id']}/followers")["followers"] == []
-    for body in ({"following": True, "actor": "ben", "notify": "live"}, {"following": False}):
-        r = api.put(f"/api/v2/tasks/{made['id']}/followers", json=body, headers=headers())
-        assert r.status_code == 200 and r.json()["followers"] == [], r.text
+
+    # Opt Ben in (Ana may work the task), then opt Ben out; Ana's own toggle reflects on GET /tasks/{id}.
+    r = api.put(
+        f"/api/v2/tasks/{made['id']}/followers",
+        json={"following": True, "actor": "ben", "notify": "live"},
+        headers=headers(),
+    )
+    assert r.status_code == 200 and r.json()["followers"] == [
+        {"actor": "human:ben", "notify": "done", "actor_name": "Ben"}
+    ], r.text
+    assert following() == []
+
+    r = api.put(f"/api/v2/tasks/{made['id']}/followers", json={"following": True}, headers=headers())
+    assert r.status_code == 200 and r.json()["following"] is True and r.json()["notify"] == "done"
+    assert show(api, made["id"])["notify_done"] is True
+
+    r = api.put(f"/api/v2/tasks/{made['id']}/followers", json={"following": False}, headers=headers())
+    assert r.status_code == 200 and r.json()["following"] is False and r.json()["notify"] is None
+    assert show(api, made["id"])["notify_done"] is False
+
+    # Private task: cannot opt in a person who may not read it, and legacy notify="muted" turns it off.
+    priv = post(api, "tasks", {"owner": "ops", "private": True, "title": "Private audit", "body": "Sensitive."})
+    r = api.put(
+        f"/api/v2/tasks/{priv['id']}/followers",
+        json={"following": True, "actor": "ben"},
+        headers=headers(),
+    )
+    assert r.status_code == 403, r.text
+    r = api.put(
+        f"/api/v2/tasks/{made['id']}/followers",
+        json={"following": True, "notify": "muted"},
+        headers=headers(),
+    )
+    assert r.status_code == 200 and r.json()["following"] is False
+    assert show(api, made["id"])["notify_done"] is False
+
     with api.app.state.store.transaction() as c:
         H.task_reassign(c, "human:ana", made["id"], "human:ben", "Ben takes it", mover=True)
     assert following() == []

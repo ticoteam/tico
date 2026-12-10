@@ -10,10 +10,12 @@ from .store import Problem
 from fastapi import Request
 from . import api_routing
 from . import org_rule_check
+from . import task_calls
+from . import task_followers
 from . import task_privacy as privacy
 from .api_contract import api_v2
 from .auth import delegated_unconfirmed
-from .api_answers.tasks import CommentResult
+from .api_answers.tasks import CommentResult, TaskFollowers
 from .deps import Injected
 
 
@@ -59,37 +61,72 @@ def _services(request: Request) -> Services:
     return request.app.state.task_followers_routes_services
 
 
-def _followers_answer(task_id):
-    # Nobody follows a task (backend/task_followers.py): the old answer's shape, listing nobody.
-    return {"task_id": task_id, "following": False, "notify": None, "followers": []}
+def _followers_answer(c, row, who_actor):
+    task_id = row["id"]
+    actors = [a for a in task_followers.notify_done_actors(c, task_id) if H.task_private_readable(c, a, row)]
+    following = who_actor in actors
+    return {
+        "task_id": task_id,
+        "following": following,
+        "notify": "done" if following else None,
+        "followers": [{"actor": a, "notify": "done"} for a in actors],
+    }
 
 
 router = api_routing.router()
 
 
-@router.get("/api/v2/tasks/{tid}/followers")
+@router.get(
+    "/api/v2/tasks/{tid}/followers",
+    **api_v2(
+        "Tasks",
+        "getTaskFollowers",
+        "Who opted into being notified when this task ends",
+        TaskFollowers,
+    ),
+)
 def get_task_followers(request: Request, tid: str, deps: Injected):
-    """Nobody follows a task any more (backend/task_followers.py): kept for older clients, it lists nobody."""
+    """Who opted into 'Notify me when done' on this task (`task_notify_done`)."""
     store = deps.store
     auth = deps.auth
     with store.read() as c:
         who = request.state.identity
         task_id = auth.resolve_task(c, who, tid)
-        auth.task(c, who, task_id)
-        return _followers_answer(task_id)
+        row = auth.task(c, who, task_id)
+        return _followers_answer(c, row, who.actor)
 
 
-@router.put("/api/v2/tasks/{tid}/followers")
+@router.put(
+    "/api/v2/tasks/{tid}/followers",
+    **api_v2(
+        "Tasks",
+        "setTaskFollowers",
+        "Turn 'Notify me when done' on or off for a task",
+        TaskFollowers,
+    ),
+)
 def put_task_followers(request: Request, tid: str, body: M.TaskFollower, deps: Injected):
-    """Kept for older clients: following a task does nothing (backend/task_followers.py)."""
+    """Turn 'Notify me when done' on or off for yourself, or for another human when you may work the task."""
     auth = deps.auth
     mutate = deps.mutate
 
     def work(c):
         who = request.state.identity
         task_id = auth.resolve_task(c, who, tid)
-        auth.task(c, who, task_id)
-        return _followers_answer(task_id)
+        row = auth.task(c, who, task_id)
+        target = H.resolve_actor(c, body.actor) if body.actor else who.actor
+        if body.actor and not target:
+            raise Problem("not_found", f"Unknown actor: {body.actor}", 404)
+        enabled = bool(body.following) and body.notify != "muted"
+        if target != who.actor:
+            mover = _services(request).mover(c, who) or None
+            if not task_calls.can_work(c, who.actor, row, mover):
+                raise Problem("forbidden", "You cannot change notifications for someone else on this task", 403)
+        if enabled and target and H.is_human(target) and not H.task_private_readable(c, target, row):
+            raise Problem("forbidden", "That person cannot read this task", 403)
+        if target and H.is_human(target):
+            task_followers.set_notify_done(c, task_id, target, enabled)
+        return _followers_answer(c, row, who.actor)
 
     return mutate(request, body, work)
 

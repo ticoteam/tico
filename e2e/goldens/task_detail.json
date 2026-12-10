@@ -328,6 +328,7 @@
       "live_meeting_id": null,
       "next": null,
       "note": "",
+      "notify_done": false,
       "number": 1,
       "organization": null,
       "origin_actor": null,

@@ -19,6 +19,7 @@ import {
   relateTask,
   renameTask,
   setTaskDue,
+  setTaskNotifyDone,
   setTaskParent,
   snoozeTask,
   tagTask,
@@ -152,6 +153,17 @@ export const snooze = defineAction({
   input: z.strictObject({ task, until: z.nullable(z.string().check(z.minLength(10), z.maxLength(40), z.describe('an ISO date and time'))) }),
   run: (_ctx, i) => said(snoozeTask(i.task, i.until)),
   did: (i) => (i.until ? 'Snoozed' : 'Unsnoozed'),
+  target: (i) => ({ kind: 'task-stage', id: i.task }),
+});
+
+/** Turn "Notify me when done" on or off for this person on a task. */
+export const notifyDone = defineAction({
+  id: 'task.notifyDone',
+  title: 'Notify me when a task is done',
+  kind: 'change',
+  input: z.strictObject({ task, on: z.boolean() }),
+  run: (_ctx, i) => said(setTaskNotifyDone(i.task, i.on)),
+  did: (i) => (i.on ? "You'll hear when this is done" : 'Done notifications off'),
   target: (i) => ({ kind: 'task-stage', id: i.task }),
 });
 
