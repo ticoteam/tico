@@ -634,6 +634,23 @@ describe('the decision', () => {
     await waitFor(() => expect(sent.at(-1)?.body).toEqual({ value: 'no', note: 'Shorter', page_version: 'f9@2', visit_id: 'v4' }));
   });
 
+  it('a page’s Approve refused for a newer version says the server’s reason in the card @approvals', async () => {
+    // The body exactly as the server sends a task refusal (backend/request_guard.py): flat, the code beside its detail.
+    const refusal = { error: 'task_changed', detail: 'A newer version is submitted. Look again.', retryable: false, approval: { document: true, visit_id: 'v4', file_id: 'f9', version: 2 } };
+    reply = (url, method) => {
+      if (url.endsWith('/oks/r1')) return { status: 404, body: { error: { code: 'not_found' } } };
+      if (method === 'POST' && url.endsWith('/asks/r1/answer')) return { status: 409, body: refusal };
+      return null;
+    };
+    const page = { file_id: 'f9', version: 1, ref: 'page:f9@1' };
+    shown = task({ visit_id: 'v4', to_leave: [req({ kind: 'page', shows: [], line: 'Go live page', page } as Partial<TaskRequirement>)] } as Partial<TaskData>);
+    show(<TaskPage task="12" tab="file" />, '/tasks/p1/12/file');
+    const box = await decision();
+    fireEvent.click(await ready(box));
+    expect(await within(box).findByText('A newer version is submitted. Look again.')).toBeTruthy();
+    expect(within(box).queryByText('Conflict')).toBeNull();
+  });
+
   it('a page’s Approve sends the version the card shows @approvals', async () => {
     reply = (url, method) => {
       if (url.endsWith('/oks/r1')) return { status: 404, body: { error: { code: 'not_found' } } };

@@ -95,6 +95,20 @@ describe('the client through a restart', () => {
     expect(keys).toHaveLength(2);
   });
 
+  it("reads the task engine's flat refusal: its code, its words and what it carries", async () => {
+    // backend/request_guard.py sends a `task_*` refusal flat, the code beside its detail, not in an `error` object.
+    const approval = { document: true, visit_id: 'v4', file_id: 'f9', version: 2 };
+    const body = { error: 'task_changed', detail: 'A newer version is submitted. Look again.', retryable: false, approval };
+    answers = [() => new Response(JSON.stringify(body), { status: 409, statusText: 'Conflict' })];
+    await expect(api.post('/api/v2/tasks/t1/asks/r1/answer', {}, { idempotencyKey: 'k3' })).rejects.toMatchObject({
+      status: 409,
+      code: 'task_changed',
+      message: 'A newer version is submitted. Look again.',
+      retryable: false,
+      extra: { approval },
+    });
+  });
+
   it('reports an unavailable stored file after the first read', async () => {
     answers = [
       () => new Response(JSON.stringify({ error: { code: 'blob_storage', detail: 'Stored file is unavailable', retryable: true } }), { status: 503 }),
