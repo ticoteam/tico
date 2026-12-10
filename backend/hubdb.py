@@ -378,6 +378,8 @@ from .hubdb_task_access import (
     general_manager_acts as general_manager_acts,
     task_private as task_private,
     task_private_readable as task_private_readable,
+    direct_task_human as direct_task_human,
+    company_task_collaborator as company_task_collaborator,
     assigned_tasks as assigned_tasks,
     stage_read_held as stage_read_held,
     STAGE_READ_FILED as STAGE_READ_FILED,

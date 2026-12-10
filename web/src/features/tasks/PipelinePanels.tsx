@@ -1991,7 +1991,7 @@ function StageEditorPanel({
                     what={leaveWords(x)}
                     title={
                       lockedReq(x)
-                        ? `${leaveWords(x)}: nobody moves a task past it`
+                        ? `${leaveWords(x)} requires an Owner or Admin to move past it`
                         : kind === 'ok' && peopleOnly(x)
                           ? asks
                           : summary

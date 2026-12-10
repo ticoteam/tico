@@ -213,18 +213,13 @@ def test_comments_reach_whom_they_name_and_edits_or_deletes_wake_nobody(api, sub
 
 
 # ----------------------------------------------------------------------------- movers
-def test_only_a_mover_changes_lane_or_labels_on_someone_elses_task(api):
+def test_a_teammate_changes_plain_labels_and_keeps_mover_limits(api):
     task = post(api, "tasks", {"owner": "cmo", "title": "Draft the newsletter", "body": "x"})
-    post(
-        api,
-        "tasks/" + task["id"],
-        {"version": task["version"], "labels": ["newsletter"]},
-        token="priya-test",
-        expected=403,
-    )
-    post(api, "tasks/" + task["id"] + "/done", {"version": task["version"]}, token="priya-test", expected=403)
-    ok = post(api, "tasks/" + task["id"], {"version": task["version"], "labels": ["newsletter"]}, token="ben-test")
+    path = "tasks/" + task["id"]
+    ok = post(api, path, {"version": task["version"], "labels": ["newsletter"]}, token="priya-test")
     assert ok["labels"] == ["newsletter"]
+    post(api, path, {"version": ok["version"], "lane": "company"}, token="priya-test", expected=403)
+    post(api, path + "/done", {"version": ok["version"]}, token="priya-test", expected=403)
     assert get(api, "tasks/" + task["id"], token="priya-test")["mover"] is False
     assert get(api, "tasks/" + task["id"], token="ben-test")["mover"] is True
     # the owner of a task still marks their own done, mover or not
@@ -330,13 +325,13 @@ def test_tag_owner_movers_and_stale_versions(api):
     mine = post(api, "tags", {"key": "my-checklist"}, token="priya-test")["tag"]
     assert mine["owner"] == "human:priya"
     task = post(api, "tasks", {"owner": "priya", "title": "Review the checklist", "body": "Read it."})
-    post(
+    tagged = post(
         api,
         "tasks/" + task["id"],
         {"version": task["version"], "labels": [mine["key"]]},
         token="priya-test",
-        expected=403,
     )
+    assert tagged["labels"] == [mine["key"]]
 
 
 # ----------------------------------------------------------------------------- task pipelines

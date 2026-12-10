@@ -28,7 +28,7 @@ const KINDS: Record<string, string> = {
   check: 'Decision model check',
 };
 
-/** Never pushed past: a person cannot wave these through (backend/item_sources/github.py, can_push_past="never"). */
+/** Only a direct Owner or Admin may push past these (backend/item_sources/github.py, can_push_past="never"). */
 const HARD = new Set(['pr_merged', 'in_release']);
 
 const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
@@ -46,7 +46,7 @@ export function leaveWords(q: StageReq): string {
   return KINDS[kind] || kind;
 }
 
-/** Whether nobody moves a task past it: the record says so, or its condition is one that never may. */
+/** Whether a push past requires a direct Owner or Admin. */
 export const lockedReq = (q: StageReq) => q.can_push_past === false || HARD.has(conditionOf(q));
 
 /**
