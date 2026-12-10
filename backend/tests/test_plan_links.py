@@ -125,9 +125,10 @@ def test_ambient_plans_respects_visibility_and_updates_prompt_handles_normal_vs_
         assert f"Company plan: Shared company plan ({pub})" in text_delegated
         assert priv not in text_delegated
 
-        # Normal update prompt includes Plan review step with real `--bot` flag without leaking private plan titles
+        # Normal update prompt includes Plan review step with `--audience everyone` and `--bot` flag without leaking
         normal = updates.request_text(c, "ops", "2026-12-09")
         assert "3. Plan:" in normal
+        assert "--audience everyone" in normal
         assert f"--bot {ops['id']} --as plan" in normal
         assert "--to " not in normal
         assert "Private ops plan" not in normal
@@ -185,3 +186,35 @@ def test_bot_reads_company_and_manager_plans_shared_with_everyone_but_not_privat
         assert f"Manager plan: Ben Delivery Plan ({mgr})" in text_scout
         assert peer not in text_scout
         assert secret not in text_scout
+
+
+def test_cli_page_link_and_unlink_company_flag(monkeypatch):
+    from clients import hubcli, remotecli
+
+    calls = []
+
+    class Api:
+        def __init__(self, *a, **kw):
+            pass
+
+        def get(self, path, *a, **kw):
+            return {}
+
+        def post(self, path, body=None, **kw):
+            calls.append(("POST", path, body))
+            return {"ok": True}
+
+        def call(self, method, path, body=None, key=None, *, query=None):
+            calls.append((method, path, query))
+            return {"ok": True}
+
+    monkeypatch.setattr(remotecli, "Client", Api)
+    monkeypatch.setenv("HUB_API_URL", "https://tico.acme.example/api/v2")
+    remotecli.run(hubcli.parser().parse_args(["page", "link", "file-abc", "--company", "--as", "plan"]))
+    remotecli.run(hubcli.parser().parse_args(["page", "link", "file-abc", "--bot", "bot-1", "--as", "plan"]))
+    remotecli.run(hubcli.parser().parse_args(["page", "unlink", "file-abc", "--company", "--as", "plan"]))
+    assert calls == [
+        ("POST", "pages/file-abc/links", {"target": "company:company", "role": "plan"}),
+        ("POST", "pages/file-abc/links", {"target": "bot:bot-1", "role": "plan"}),
+        ("DELETE", "pages/file-abc/links", {"target": "company:company", "role": "plan"}),
+    ]

@@ -662,11 +662,12 @@ def request_text(c, bot, day, redo=False, batch_id=None, suggestion_items=None, 
                 "3. Plan: check your plan and the plans above you with `tico page list --linked <target> --role plan` "
                 "(company:company, your manager, and "
                 + plan_target
-                + ") and `tico file read`. Revise your HTML plan (`tico page publish` then `tico page link <id> --bot "
+                + ") and `tico file read`. Revise your HTML plan (`tico page publish <file> --audience everyone` then "
+                "`tico page link <id> --bot "
                 + plan_bot_id
-                + " --as plan`) only if something materially changed, or draft a concise first plan if you own goals "
-                "and have none yet; note any plan change in your update. Never quote restricted plan details into a "
-                "wider-audience plan or update."
+                + " --as plan`; omit `--audience everyone` only if it holds restricted details) only if something "
+                "materially changed, or draft a concise first plan if you own goals and have none yet; note any plan "
+                "change in your update. Never quote restricted plan details into a wider-audience plan or update."
             ]
             if (not redo and (has_plan or goals))
             else []

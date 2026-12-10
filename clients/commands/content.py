@@ -816,8 +816,8 @@ def pages_publish_path(client, args):
     )
 
 
-# `tico page link|unlink ID --task ID|--bot ID|--person SLUG|--goal ID|--page ID|--entity REF`: one target flag,
-# sent as the target.
+# `tico page link|unlink ID --task ID|--bot ID|--person SLUG|--goal ID|--page ID|--entity REF|--company`: one target
+# flag, sent as the target.
 _TARGET_FLAGS = (
     Arg("task", local=True, help="a task: its id, short id or D-number"),
     Arg("bot", local=True, help="a bot: its id"),
@@ -825,18 +825,19 @@ _TARGET_FLAGS = (
     Arg("goal", local=True, help="a goal: its id"),
     Arg("page", local=True, help="another page: its file id"),
     Arg("entity", local=True, help="a Contacts entity: its id, email or domain"),
+    Arg("company", local=True, action="store_true", help="the company (company:company)"),
 )
 
 
 def _link_run(tool_name):
     """The `page link` and `page unlink` command: the one target flag given becomes `task:<id>` (or `human:<slug>` for a
-    person), and the tool runs with it."""
+    person, or `company:company` for `--company`), and the tool runs with it."""
 
     def run(client, fields, **targets):
         from clients import hubtools
 
-        kind, value = next((k, v) for k, v in targets.items() if v is not None)
-        target = f"{'human' if kind == 'person' else kind}:{value}"
+        kind, value = next((k, v) for k, v in targets.items() if v not in (None, False))
+        target = "company:company" if kind == "company" else f"{'human' if kind == 'person' else kind}:{value}"
         return hubtools.BY_NAME[tool_name]["fn"](client, {**fields, "target": target})
 
     return run
@@ -1152,10 +1153,10 @@ PAGE = (
     ),
     Command(
         "page link",
-        "link a page to a task, bot, person, goal, page or entity; --as sets the role (default related)",
+        "link a page to a task, bot, person, goal, page, entity or --company; --as sets the role (default related)",
         args=(Arg("role", "--as"), *_TARGET_FLAGS),
         omit=("target",),
-        one_of=(("task", "bot", "person", "goal", "page", "entity"),),
+        one_of=(("task", "bot", "person", "goal", "page", "entity", "company"),),
         run=_link_run("tico_page_link"),
         example="tico page link file-1 --task T1 --as Spec",
     ),
@@ -1164,7 +1165,7 @@ PAGE = (
         "remove a link: the same target and --as role that linked the page",
         args=(Arg("role", "--as"), *_TARGET_FLAGS),
         omit=("target",),
-        one_of=(("task", "bot", "person", "goal", "page", "entity"),),
+        one_of=(("task", "bot", "person", "goal", "page", "entity", "company"),),
         run=_link_run("tico_page_unlink"),
         example="tico page unlink file-1 --task T1 --as Spec",
     ),
