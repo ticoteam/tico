@@ -917,7 +917,7 @@ class Pages:
                     changed = drop_task_pin(c, fid, selected) or changed
             else:
                 changed = page_links.link(c, fid, selected, chosen_role, who.actor)
-            if changed and kind == "task" and chosen_role not in ("related", "writer"):
+            if changed and kind == "task" and chosen_role != "writer":
                 from . import task_pages
 
                 task_pages.submit(c, ident, chosen_role, fid, None, who.actor)

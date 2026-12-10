@@ -365,7 +365,7 @@ def test_a_page_a_person_oks_anyway_goes_to_them_every_version_and_after_a_send_
     assert standing.line == "Spec page"
     # The bot never asks its own OK of the page, or "OK to merge?" of it: Tico asks the person.
     for shows in ([f"page:{fid}@2"], None):
-        with _refused("Attach the new version; Tico asks the person"):
+        with _refused("Publish a new version of the page"):
             E.add_requirement(c, row["id"], WRITER, "ok", BEN, "OK to merge?", shows=shows, seen_version=_v(c, row))
     asked = _ask(c, WRITER, row["id"], ANA, "Round half up or half even?")
     assert asked["person_id"] == ANA, "a real question of someone else is still the bot's to ask, in a comment"
@@ -411,7 +411,7 @@ def test_a_plain_question_on_a_stage_with_a_page_a_person_oks_is_allowed(c, stor
     fid, _ = _page(c, store)
     _say(c, _attach(c, row, "page:" + fid, by=po), "met")
     assert _standing(c, row).state == R.WAITING, "the person OKs the Spec page"
-    with _refused("Attach the new version; Tico asks the person"):
+    with _refused("Publish a new version of the page"):
         E.add_requirement(
             c, row["id"], po, "ok", BEN, "Is this spec OK?", shows=[f"page:{fid}@1"], seen_version=_v(c, row)
         )
