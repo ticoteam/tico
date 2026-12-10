@@ -4,6 +4,7 @@ import { run } from '@/actions';
 import { meQuery, useActorIdentity } from '@/data';
 import { IconButton } from '@/kit/IconButton';
 import { toast } from '@/kit/Toast';
+import { Tooltip, TooltipGroup } from '@/kit/Tooltip';
 import { EditableTitle } from '@/pagekinds/_parts';
 import { DETAILS, failedToast } from './model';
 import { onWhom } from './Facts';
@@ -57,14 +58,25 @@ export function peopleOn(t: Pick<TaskData, 'requester_id' | 'owner_id' | 'assign
   return out;
 }
 
-/** One face of the head's people, named with its roles ("Requester, Assignee: Ana"). */
+/** One face of the head's people, named with its roles ("Ana · Requester, Assignee") on fast hover/focus. */
 function OnIt({ id, roles, me }: { id: string; roles: string[]; me: string | undefined }) {
   const a = useActorIdentity(id);
-  const label = `${roles.join(', ')}: ${id === me ? 'You' : (a?.name ?? id.slice(id.indexOf(':') + 1))}`;
+  const who = id === me ? 'You' : (a?.name ?? id.slice(id.indexOf(':') + 1));
+  const role = roles.join(', ');
   return (
-    <span className="th-person" role="listitem" title={label} aria-label={label}>
-      <Face id={id} decorative />
-    </span>
+    <Tooltip
+      side="bottom"
+      label={
+        <>
+          <b>{who}</b>
+          <span>{role}</span>
+        </>
+      }
+    >
+      <span className="th-person" role="listitem" tabIndex={0} aria-label={`${role}: ${who}`}>
+        <Face id={id} decorative />
+      </span>
+    </Tooltip>
   );
 }
 
@@ -74,11 +86,13 @@ function People({ t }: { t: TaskData }) {
   const people = peopleOn(t);
   if (!people.length) return null;
   return (
-    <span className="th-people" role="list" aria-label="People">
-      {people.map((p) => (
-        <OnIt key={p.id} id={p.id} roles={p.roles} me={me} />
-      ))}
-    </span>
+    <TooltipGroup delay={50}>
+      <span className="th-people" role="list" aria-label="People">
+        {people.map((p) => (
+          <OnIt key={p.id} id={p.id} roles={p.roles} me={me} />
+        ))}
+      </span>
+    </TooltipGroup>
   );
 }
 
