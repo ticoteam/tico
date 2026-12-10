@@ -52,7 +52,7 @@ export function ImprovePage({ search }: { search: ImproveSearch }) {
   const queue = useMemo(() => queueOf(graph.items, show), [graph.items, show]);
 
   const set = (patch: Partial<ImproveSearch>) =>
-    void navigate({ to: '/improve', search: (prev: ImproveSearch) => ({ ...prev, queue: undefined, ...patch }), replace: true });
+    void navigate({ to: '/improve', search: { ...search, queue: undefined, ...patch } as ImproveSearch, replace: true });
   const open = (node: string | undefined) => void press('improve.open', { node });
 
   const filters: readonly { value: QueueShow; label: string; n?: number }[] = [
