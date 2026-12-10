@@ -171,7 +171,10 @@ export class Shell {
     };
     const later = () => {
       if (timer) clearTimeout(timer);
-      timer = setTimeout(save, 400);
+      timer = setTimeout(() => {
+        save();
+        this.layoutHidden();
+      }, 400);
     };
     win.on('resize', () => {
       this.layout();
@@ -233,6 +236,16 @@ export class Shell {
       active?.view?.setBounds(bounds);
     }
     this.find.layout();
+  }
+
+  /** Syncs hidden warm company views once window resizing settles so switching back never jumps/reflows. */
+  private layoutHidden(): void {
+    if (this.win.isDestroyed()) return;
+    const bounds = this.contentBounds();
+    for (const e of this.entries.values()) {
+      if (e.company.id === this.file.active && this.localState === null) continue;
+      e.view?.setBounds(bounds);
+    }
   }
 
   preloadArgs(): string[] {
@@ -457,12 +470,17 @@ export class Shell {
     if (activeChanged) this.file = C.setActive(this.file, id);
     const bounds = this.contentBounds();
     const shown = this.viewOf(entry);
-    for (const e of this.entries.values()) if (e !== entry) e.view?.setVisible(false);
-    shown.setBounds(bounds);
-    shown.setVisible(true);
-    entry.shownAt = Date.now();
     const wc = shown.webContents;
     const to = url && url !== wc.getURL() ? url : entry.loaded ? null : (entry.company.lastUrl ?? appUrl(entry.company.url));
+    // Trigger the 100ms compositor fade-in right before revealing so the incoming view starts fading on frame 0.
+    if (activeChanged && !to && !entry.failed) this.sendToPage(entry, 'app:shown', undefined);
+    // Size, raise, and show the incoming view before hiding others so there is never a 1-frame blank flash.
+    this.win.contentView.addChildView(shown);
+    shown.setBounds(bounds);
+    shown.setVisible(true);
+    for (const e of this.entries.values()) if (e !== entry) e.view?.setVisible(false);
+    this.find.raise();
+    entry.shownAt = Date.now();
     if (to) {
       entry.failed = false;
       entry.crashed = false;

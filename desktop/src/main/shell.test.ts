@@ -969,10 +969,23 @@ describe('Shell start and memory: the company on screen first, at most MAX_LIVE 
     c1Wc.sent.length = 0;
     c2Wc.sent.length = 0;
 
-    // Switching to an already-loaded warm company sends app:wake (non-forced) to its page.
+    // Switching to an already-loaded warm company reveals it before hiding the old view, sends app:shown + app:wake.
+    const c1View = mocks.views.find((v) => v.webContents === c1Wc)!;
+    const c2View = mocks.views.find((v) => v.webContents === c2Wc)!;
+    const hideOld = vi.spyOn(c1View, 'setVisible');
+    const showNew = vi.spyOn(c2View, 'setVisible');
     shell.switchTo('c2');
+    expect(showNew).toHaveBeenCalledWith(true);
+    expect(hideOld).toHaveBeenCalledWith(false);
+    expect(showNew.mock.invocationCallOrder[0]!).toBeLessThan(hideOld.mock.invocationCallOrder[0]!);
+    expect(c2Wc.sent.some(([ch]) => ch === 'app:shown')).toBe(true);
     expect(c2Wc.sent.some(([ch, payload]) => ch === 'app:wake' && payload === false)).toBe(true);
     c1Wc.sent.length = 0;
+    c2Wc.sent.length = 0;
+
+    // Re-selecting the already-active company does not replay app:shown.
+    shell.switchTo('c2');
+    expect(c2Wc.sent.some(([ch]) => ch === 'app:shown')).toBe(false);
     c2Wc.sent.length = 0;
 
     // Resuming from OS sleep force-wakes every loaded company view.
