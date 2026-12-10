@@ -107,6 +107,10 @@ function withPending(ticket: SupportTicket, previous: SupportTicket | undefined)
   return pending.length ? { ...ticket, messages: [...(ticket.messages ?? []), ...pending] } : ticket;
 }
 
+/** How often the open chat asks for replies: sooner while the person's newest message waits for one. HQ answers a ticket
+    in view at most every 30 seconds (backend/modules/support/support.py FRESH_S). */
+export const refreshEvery = (waiting: boolean) => (waiting ? 15_000 : 60_000);
+
 /** While the chat is open: ask Tico support for replies (the ticket in view first) and keep the answer as the list. */
 export const refreshQuery = queryOptions({
   queryKey: ['support', 'refresh'] as const,
@@ -116,7 +120,7 @@ export const refreshQuery = queryOptions({
     queryClient.setQueryData(ticketsQuery.queryKey, (held: SupportList | undefined) => keepPending(next, held));
     return { failed: next.refresh_failed === true };
   },
-  refetchInterval: 60_000,
+  refetchInterval: refreshEvery(false),
   refetchIntervalInBackground: false,
   retry: false,
 });

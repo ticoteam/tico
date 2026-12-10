@@ -20,7 +20,9 @@ has replied to one of your requests and you haven't seen it.
 - With nothing sent yet, the chat is just the box: "Message Tico support".
 - **Enter** sends and **Shift+Enter** adds a new line; the round arrow button (labelled Send) does the same. While a
   message is sending the box is locked. If it fails, **Not sent** and the reason appear under the box and the message
-  stays in it; nothing has reached Tico support. A sent message appears in the chat at once.
+  stays in it; nothing has reached Tico support. A sent message appears in the chat at once. Once it has reached Tico
+  support, and until a reply comes, a line under the chat says so and that replies usually take under 10 minutes,
+  here and by email when your account has one. It is only on screen: it is not a message and adds nothing unread.
 - Your email, the version and the install ID go with each message on their own; there is no form.
 - The trash icon in the header, left of Close, is **Delete chat history**. It asks first, inside the chat ("Delete chat
   history?", Delete or Cancel); Delete removes every one of your tickets and their attachments at HQ and the local
@@ -285,10 +287,11 @@ with **Delete chat history**, or the team when you ask (say so in the chat, or o
 the anonymous install rows only. The reference for HQ's routes is in [telemetry.md](telemetry.md#support-tickets).
 
 Your Tico asks HQ about your tickets only when the app asks: when you open Help, when the app regains focus or comes back
-into view, and every 30 seconds while the support rail is open, or about every 5 minutes elsewhere while the app is open
-and you have a ticket that is not closed. It has no timer of its own. Each time, it asks about a ticket at most once every
-30 seconds when it was written on in the last hour or is the one you have open, every 5 minutes when it is open or
-answered but quiet, and every 6 hours when it is closed, the most recent first.
+into view, and while the chat is open every 15 seconds when your newest message waits for a reply and every minute
+otherwise, or about every 5 minutes elsewhere while the app is open and you have a ticket that is not closed. It has no
+timer of its own. Each time, it asks about a ticket at most once every 30 seconds when it was written on in the last
+hour or is the one you have open, every 5 minutes when it is open or answered but quiet, and every 6 hours when it is
+closed, the most recent first.
 
 ## How the project team works tickets
 

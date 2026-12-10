@@ -1,6 +1,6 @@
 import { notifyManager, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot, actionsCatalog, loadAllActions } from '@/actions';
 import { run } from '@/actions/run';
@@ -203,6 +203,58 @@ describe('Tico support', () => {
     expect(await screen.findByRole('button', { name: 'An agent is stuck' })).toBeTruthy();
     queryClient.setQueryData(['support', 'tickets'], { enabled: false, unread: 0, tickets: [] });
     expect(await screen.findByText('Tico support is off on this server')).toBeTruthy();
+  });
+});
+
+describe('Tico support › waiting for a reply', () => {
+  const NOTE = 'Sent to Tico support. Replies usually take under 10 minutes and show up here and by email.';
+  const mine = { id: 2, from: 'person' as const, body: 'Still failing after the new key', created_at: at(3) };
+  const waiting = (status = 'open'): SupportList => ({ ...OPEN, unread: 0, tickets: [{ ...OPEN.tickets[0]!, status, unread: 0, messages: [...OPEN.tickets[0]!.messages!, mine] }] });
+  const every = () => queryClient.getQueryCache().find({ queryKey: ['support', 'refresh'] })?.observers[0]?.options.refetchInterval;
+
+  it('says so under a delivered message, asks every 15 seconds, and steps back when Tico support replies', async () => {
+    list = waiting();
+    show();
+    expect(await screen.findByText(NOTE)).toBeTruthy();
+    expect(every()).toBe(15_000);
+    const answered = { ...waiting(), tickets: [{ ...waiting().tickets[0]!, messages: [...waiting().tickets[0]!.messages!, { id: 3, from: 'staff' as const, body: 'Fixed now', created_at: at(4) }] }] };
+    list = answered;
+    act(() => {
+      queryClient.setQueryData(ticketsQuery.queryKey, answered);
+    });
+    await screen.findByText('Fixed now');
+    expect(screen.queryByText(NOTE)).toBeNull();
+    expect(every()).toBe(60_000);
+  });
+
+  it('stays away when Tico support spoke last or the ticket is closed', async () => {
+    show();
+    await screen.findByText('We see it. Try the new key.');
+    expect(screen.queryByText(NOTE)).toBeNull();
+    expect(every()).toBe(60_000);
+    list = waiting('closed');
+    act(() => {
+      queryClient.setQueryData(ticketsQuery.queryKey, list);
+    });
+    await screen.findByText(mine.body);
+    expect(screen.queryByText(NOTE)).toBeNull();
+    expect(every()).toBe(60_000);
+  });
+
+  it('stays away while the message is sending or was not sent', async () => {
+    for (const pending of ['sending', 'failed'] as const) {
+      const held = waiting();
+      held.tickets[0]!.messages!.at(-1)!.pending = pending;
+      // the server has not seen it; the read that lands keeps the local row (queries.ts keepPending)
+      queryClient.setQueryData(ticketsQuery.queryKey, held);
+      show();
+      await screen.findByText(mine.body);
+      await waitFor(() => expect(calls.some((c) => c.url === '/api/v2/support/tickets')).toBe(true));
+      expect(screen.queryByText(/^Sent to Tico support/)).toBeNull();
+      expect(every()).toBe(60_000);
+      cleanup();
+      queryClient.clear();
+    }
   });
 });
 
