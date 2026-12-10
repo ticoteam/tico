@@ -776,8 +776,9 @@ Older Computers receive the same behavior without adding a delegation header. `X
 the calling credential so clients can discover which tools are offered; it does not change the rights used by tools.
 Every agent Tico runs but the Rules Owner gets `tool_packs: []` there and is listed no MCP tools: it works through the
 `tico` CLI, which has a command for every tool. Only the list is empty: a call by name to any tool its kind allows still
-runs. The Assistant keeps its list in chat. Where a company sets `PUT /api/v2/settings/tool-listing` to `short`, people
-and outside agents get the short core list.
+runs. Its turn's claim says `hub_mcp: false`, so its runner starts no Tico MCP server for that turn; a runner too old to
+read it starts one that lists nothing. The Assistant keeps its list (and its server) in chat. Where a company sets
+`PUT /api/v2/settings/tool-listing` to `short`, people and outside agents get the short core list.
 The route's normal permission checks apply, just as when the requester uses it directly. No per-tool opt-in is needed.
 A Credential never travels in a `tico api` body (a key named `secret`, `password`, `token`, `api_key` and the like is refused).
 

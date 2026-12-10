@@ -1950,6 +1950,12 @@ class Execution:
             # Receipts outlive the lease and must retain the person whose rights admitted this request.
             c.execute("UPDATE attempts SET acting_person=? WHERE id=?", (acting.actor, aid))
         mail_levels = {} if relationship else channel_hooks.mail().levels_for(c, acting or ("bot:" + row["bot_id"]))
+        # The kind of MCP caller the turn's token is (backend/mcp.py caller_kind, as its own requests resolve it:
+        # the person a person's own Assistant turn acts for, else the bot): an agent Tico runs is listed no tools, so
+        # its runner starts no Tico MCP server for the turn (`hub_mcp: false`).
+        from . import mcp as hub_mcp
+
+        hub_mcp_off = hub_mcp.packs_for_caller(hub_mcp.caller_kind(self.auth, acting or bot_who)) == []
         subscriptions = model_subscriptions.hand_out(c, aid, subscribed, who.runner_id)
         parked = c.execute("SELECT onboarding_state FROM bot_config WHERE bot=?", (row["bot_id"],)).fetchone()
         from .chat_goals import current
@@ -2092,6 +2098,9 @@ class Execution:
                         or call_pinned  # a private call's voice session or turn job, pinned to its person above
                         else {}
                     ),
+                    # Omitted for every turn whose caller is listed tools (the Rules Owner, the Assistant in a person's
+                    # own chat): its runner starts the server, as an older runner does for every turn.
+                    **({"hub_mcp": False} if hub_mcp_off else {}),
                     "task": wire_task,
                     **({"github_repository": github_repository} if github_repository else {}),
                     **({"continue_thread": continue_thread} if continue_thread and not relationship else {}),
