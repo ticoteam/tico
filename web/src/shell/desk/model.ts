@@ -145,6 +145,12 @@ export function pingsOf(
   return out;
 }
 
+/** The pings in the order the faces show them: who waits on you, then who works, then who is done, each kept in the
+    thread's own order (the sort is stable). */
+export function byUrgency(pings: ReadonlyMap<string, Ping>): [string, Ping][] {
+  return [...pings].sort((a, b) => RANK[b[1]] - RANK[a[1]]);
+}
+
 /** `tico-next:desk.team.shut.v1`: the rows of the rail's org chart the person closed, by key (every row is open until
     then). */
 export const TEAM_SHUT_PREF = 'desk.team.shut.v1';

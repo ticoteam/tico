@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { MenuNode } from '@/shell/Menu';
-import { flatOrg, isInbox, pingsOf, railPage, recentMates, SECTIONS, sectionOf, sectionPageOf, teammateOf } from './model';
+import { byUrgency, flatOrg, isInbox, pingsOf, railPage, recentMates, SECTIONS, sectionOf, sectionPageOf, teammateOf } from './model';
 
 const mate = (id: string, kids: MenuNode[] = []): MenuNode => ({
   kind: 'mate',
@@ -81,6 +81,11 @@ describe('who the thread pings', () => {
     ];
     expect(Object.fromEntries(pingsOf(tasks, new Set(['t3'])))).toEqual({ 'bot:em': 'work', 'bot:fo': 'ask', 'bot:ro': 'done' });
     expect(pingsOf(tasks, undefined).get('bot:fo')).toBe('work');
+  });
+
+  it('puts the faces that wait on you first, then who works, then who is done, each in the thread’s own order', () => {
+    const pings = new Map([['d1', 'done'], ['w1', 'work'], ['a1', 'ask'], ['d2', 'done'], ['a2', 'ask'], ['w2', 'work']] as const);
+    expect(byUrgency(pings).map(([id]) => id)).toEqual(['a1', 'a2', 'w1', 'w2', 'd1', 'd2']);
   });
 
   it('draws the whole chart top to bottom with each row’s depth', () => {

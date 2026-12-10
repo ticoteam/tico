@@ -108,8 +108,11 @@ html:has(.phone),html:has(.phone) body{height:100%;overflow:hidden;overscroll-be
 .phone .tico-head{flex:none;height:58px;display:flex;align-items:center;gap:4px;padding:0 6px 0 16px}
 .phone .tico-head b{font-weight:var(--w-title);font-size:var(--t-md);line-height:var(--lh-tight);margin-right:auto}
 .phone .ly-tico .chat-body{padding:4px 16px 8px}
-.phone .ly-tico .chat-foot{flex:none;padding:4px 62px calc(var(--sab) + 4px);display:flex;flex-direction:column;align-items:flex-start;gap:8px}
-.phone .ly-chat:not(.is-sheet) .chat-foot{padding:4px 62px calc(var(--sab) + 4px)}
+.phone .ly-tico .chat-foot{flex:none;--foot-x:62px;padding:4px var(--foot-x) calc(var(--sab) + 4px);display:flex;flex-direction:column;align-items:flex-start;gap:8px}
+.phone .ly-chat:not(.is-sheet) .chat-foot{--foot-x:62px;padding:4px var(--foot-x) calc(var(--sab) + 4px)}
+/* the foot's sides keep the box clear of the mark and ≡ below it; Tico's asks above the box span the card instead, so a
+   row that does not fit scrolls from edge to edge rather than ending short of the card's edge */
+.phone :is(.ly-tico,.ly-chat:not(.is-sheet)) .chat-foot>.qchips{align-self:stretch;max-width:none;margin-inline:calc(var(--foot-x) * -1);padding-inline:var(--s-4);touch-action:pan-x}
 
 /* the menu: ≡'s sheet. Its pages, Team and Threads scroll; the company and you hold its foot */
 .phone .m-scroll{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;touch-action:pan-y;scrollbar-width:none;padding:0 8px 8px}
@@ -139,7 +142,7 @@ html:has(.phone),html:has(.phone) body{height:100%;overflow:hidden;overscroll-be
 .phone[data-typing]{padding-bottom:var(--kb)}
 .phone:is([data-typing="tico"],[data-typing="chat"],[data-typing="page"]){--sab:4px}
 .phone[data-typing]>.tabbar,.phone:is([data-typing="tico"],[data-typing="menu"],[data-typing="chat"])>.ph-dock{display:none}
-.phone[data-typing] :is(.ly-tico .chat-foot,.ly-chat .chat-foot){padding-left:10px;padding-right:10px}
+.phone[data-typing] :is(.ly-tico .chat-foot,.ly-chat .chat-foot){--foot-x:10px;padding-left:10px;padding-right:10px}
 .phone[data-typing] :is(.ly-tico .chat-foot,.dock){padding-bottom:8px}
 .phone[data-typing="chat"] .ly-chat .chat-body{padding-bottom:8px}
 .phone[data-typing="page"] .chat-page>.chat-foot{padding-bottom:8px}
