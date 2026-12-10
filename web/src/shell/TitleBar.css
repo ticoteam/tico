@@ -1,7 +1,12 @@
 /* The title bar (TitleBar.tsx), in Frame.css's .shell-title grid: the companies at the start, over the rail, search
    centred, the trail and you at the end. Quiet like the trail: muted, small, no lift. No hover magnification, no
    pop-out: a tip names a mark. */
-.shell-title-start{justify-self:start;display:flex;align-items:center;min-width:0;max-width:100%}
+/* the start fills its column: the companies at its left edge, Back and Forward at its right, against search */
+.shell-title-start{justify-self:stretch;display:flex;align-items:center;gap:var(--s-2);min-width:0}
+/* the arrows never shrink or scroll away; the companies' row gives way first. Off the window's drag region on the Mac
+   app, the gap between them included, so a near miss does not move the window. */
+.shell-nav{flex:none;display:flex;align-items:center;gap:var(--s-1);margin-left:auto;-webkit-app-region:no-drag}
+.shell-nav>.shell-back>.ico{transform:rotate(180deg)}
 .shell-search{justify-self:center;display:flex;align-items:center;gap:var(--s-2);width:clamp(200px,28vw,360px);height:var(--ctl);padding:0 var(--s-2);border:1px solid var(--line-ground);border-radius:var(--r-ctl);
   background:var(--well);color:var(--muted);font:inherit;font-size:var(--t-sm);cursor:pointer;transition:border-color var(--dur-fast) var(--ease),color var(--dur-fast) var(--ease),scale var(--dur-fast) var(--ease)}
 .shell-search>.ico{flex:none;width:14px;height:14px}

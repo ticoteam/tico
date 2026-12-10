@@ -22,6 +22,7 @@ export type { Arrangement, ArrangementSpec, Saved, SheetId, SheetLayout, SheetSt
 export { resetSheetSizes } from './memory';
 export { useCompanies, type Company } from './companies';
 export { TitleBar, type TitleBarProps } from './TitleBar';
+export { installHistoryKeys } from './historyNav';
 export {
   desktop,
   desktopApp,
