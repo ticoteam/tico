@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery, type QueryClient } from '@tanstack/react-query';
 import { CatchBoundary, Outlet, createRootRouteWithContext, useLocation, useRouter, useRouterState } from '@tanstack/react-router';
-import { Suspense, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Suspense, useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { ActionsRoot, run } from '@/actions';
 import { reportCallToDesktop, useCallWindow } from '@/desktop';
@@ -31,7 +31,7 @@ import { callQuery, isCallActive, ringingQuery, useCall } from '@/features/calls
 import { useFileOpen } from '@/features/library/routing';
 import { PlanLock, UpdateNotice } from '@/features/notices/exports';
 import { StartScreen, useSetupOwed, useStartGate } from '@/features/start/routing';
-import { SUPPORT_CHAT, supportUnreadQuery } from '@/features/support/routing';
+import { SUPPORT_CHAT, setSupportOpen, supportUnreadQuery, useSupportOpen } from '@/features/support/routing';
 import { improvePendingQuery } from '@/features/improve/routing';
 import { TaskModal } from '@/features/task/exports';
 import { flowCountQuery, flowQuery, pipelinesQuery, roadmapPipeline, useFlowCountRefresh, useFlowListLive } from '@/features/tasks/routing';
@@ -96,7 +96,7 @@ import { usePhoneCards } from '@/shell/phone';
 import { PageIntro, TicoDock, TicoSheet, useTicoPower } from '@/tico';
 import { dot } from '@/tico/dot';
 import { pageName, usePageName } from '@/tico/pageName';
-import { chatAddress, closeTask, notePlace, openOf, pageSearch } from '@/lib';
+import { chatAddress, closeTask, hasOpenModal, isComposing, notePlace, OPEN_MODAL_SELECTOR, openOf, pageSearch, watchKeyboard } from '@/lib';
 
 export interface RouterContext {
   queryClient: QueryClient;
@@ -296,7 +296,9 @@ function App() {
   const known = useDirectory((d) => (who ? isTeammate(who, (key) => d.byId[key], me.data?.id) : false));
   // a team's old address is a plain page on its way home; a teammate's page is your DM with them
   const isActor = (w: string) => !w.startsWith('team:') && (known ?? isTeammate(w, undefined, me.data?.id));
-  const arrangement = arrangementFor(at.path, at.chat ? { chat: at.chat } : {}, isActor);
+  // Tico support is never the second chat: it floats over the frame (SupportPop), so the frame's chat is any other
+  const second = at.chat === SUPPORT_CHAT ? undefined : at.chat;
+  const arrangement = arrangementFor(at.path, second ? { chat: second } : {}, isActor);
   // An agent's page opens on its chat (paradigms P12), unless the address asks for a part of the page (`?tab=`).
   const isAgent = useDirectory((d) => (who ? d.byId[who]?.kind === 'agent' : false));
   const mateName = useDirectory((d) => (who ? (d.byId[who] ?? d.byId[`human:${who}`])?.name : undefined)) ?? who;
@@ -345,6 +347,15 @@ function App() {
     [router],
   );
 
+  // an old link's `?chat=support` (and `#/help`) opens Tico support's popover once the person is known (signed out,
+  // sign-in takes the address back with the word still on it); the address keeps any other chat
+  useEffect(() => {
+    if (!signedIn || at.chat !== SUPPORT_CHAT) return;
+    setSupportOpen(true);
+    void router.navigate({ to: '.', search: ({ chat: _, ...rest }: Record<string, unknown>) => rest, replace: true } as never);
+  }, [signedIn, at.chat, router]);
+  const supportUp = useSupportOpen();
+
   // The panel beside a page is its `?panel=`, or on Alignment the update it opened (`?open=`), which closes first.
   const closePanel = () =>
     void router.navigate({ to: '.', search: (prev: Record<string, unknown>) => closedPanel(router.state.location.pathname, prev) } as never);
@@ -352,16 +363,7 @@ function App() {
   /* What each place holds in this arrangement (layout.md 6): a teammate's chat stretching, with their page as the
      column beside it; otherwise the page, and a second chat when one is open. */
   let page: ReactNode = <Outlet />;
-  let chat: ReactNode =
-    at.chat === SUPPORT_CHAT ? (
-      <Sheet kind="chat" label="Tico support">
-        <SafeSuspense resetKey={SUPPORT_CHAT}>
-          <SupportChat />
-        </SafeSuspense>
-      </Sheet>
-    ) : at.chat ? (
-      <SecondChat chat={at.chat} />
-    ) : undefined;
+  let chat: ReactNode = second ? <SecondChat chat={second} /> : undefined;
   let widgets: ReactNode;
   let side: ReactNode;
   if (arrangement === 'call' && a) {
@@ -383,7 +385,7 @@ function App() {
   const callChat = arrangement === 'page' && !chat && isCallActive(callNow) ? (callNow.chat ?? null) : null;
   if (callChat) chat = <SecondChat chat={callChat} />;
   // On a phone: whose face the Agent icon shows (the page owner's comes with the bar)
-  const chatWho = arrangement === 'agent' ? who : at.chat ? (at.chat === SUPPORT_CHAT ? undefined : bare(at.chat)) : callChat ? bare(callChat) : undefined;
+  const chatWho = arrangement === 'agent' ? who : second ? bare(second) : callChat ? bare(callChat) : undefined;
   // Every company page's owner, in the Agent bar beside it (master plan P5): the viewer's own DM with them.
   const place = pageAt(at.path, `?watch=${encodeURIComponent(at.watch ?? '')}&panel=${encodeURIComponent(at.panel ?? '')}`);
   // the phone's card is set again on any change of the page's address (path and search; a task opened over it is not
@@ -425,7 +427,7 @@ function App() {
             company: <AppCompany />,
             team: <AppTeam />,
           }}
-          chatKey={at.chat ?? callChat ?? undefined}
+          chatKey={second ?? callChat ?? undefined}
           page={page}
           chat={chat}
           widgets={widgets}
@@ -464,6 +466,8 @@ function App() {
           bar={barShown ? bar : undefined}
         />
       </div>
+      {/* Tico support over any page, until it is closed */}
+      <Later on={supportUp}>{supportUp ? <SupportPop /> : null}</Later>
       {/* each page's first-visit intro, in Tico's chat (it waits while the first run is owed) */}
       {signedIn ? <PageIntro /> : null}
       {/* Add teammate over any page (`?add=`), onto the team the address names */}
@@ -646,6 +650,7 @@ function AppMenu({ note }: { note: ReactNode }) {
   const [messaging, setMessaging] = useState(false);
   const name = config?.company_name || config?.app_name || '';
   const { mate: meMate } = useMeMate();
+  const supportUp = useSupportOpen();
   return (
     <>
       <MateLive.Provider value={useWorking}>
@@ -665,7 +670,8 @@ function AppMenu({ note }: { note: ReactNode }) {
             // a module the company runs off has no page in the menu (Company › Finance)
             can={pageShown(modulesOff(config))}
             note={note}
-            onHelp={press('support.open')}
+            onHelp={press(supportUp ? 'support.close' : 'support.open')}
+            helpOpen={supportUp}
             onMessage={() => setMessaging(true)}
             onCall={() => setCalling(true)}
             companyMenu={<CompanyRows name={name} all={companies} />}
@@ -752,7 +758,17 @@ function AppRail({ note }: { note: ReactNode }) {
   const { data: me } = useQuery(meQuery);
   const { data: config } = useQuery(configQuery);
   const { data: support } = useQuery({ ...supportUnreadQuery, enabled: usePageOpened() && !!me });
-  return <DeskRail can={pageShown(modulesOff(config))} counts={{ support: some(support) }} onHelp={press('support.open')} note={note} team={<AppTeam rail />} />;
+  const supportUp = useSupportOpen();
+  return (
+    <DeskRail
+      can={pageShown(modulesOff(config))}
+      counts={{ support: some(support) }}
+      onHelp={press(supportUp ? 'support.close' : 'support.open')}
+      helpOpen={supportUp}
+      note={note}
+      team={<AppTeam rail />}
+    />
+  );
 }
 
 /* Company's strip of pages, with Improve's pending changes as a quiet count. */
@@ -843,6 +859,49 @@ function MateDots({ who }: { who: string }) {
 }
 
 /* ---------------------------------------------------------------- the chats */
+
+/* Tico support's popover: a card over the stage beside the rail's Help (on a phone, the whole screen), outside the
+   frame's places, so the page, a teammate's view, a call's chat and the Assistant stay as they are under it. Esc closes
+   it, unless a dialog, menu or picker is open (Support's own included: that one goes first); a teammate's view under it stays.
+   It takes the focus unless the person is typing elsewhere (Tico opened it), and gives it back when it closes. */
+// a kit popup (a select, a combobox, a popover) opens over the popover too, and closes first
+const POP_BLOCKED = `${OPEN_MODAL_SELECTOR}, [role="menu"], .kit-layer:not([hidden])`;
+const closeSupport = () => void run('support.close', {}, { via: 'click' });
+function SupportPop() {
+  const card = useRef<HTMLElement>(null);
+  const onKey = useEffectEvent((e: KeyboardEvent) => {
+    if (e.key !== 'Escape' || e.defaultPrevented || isComposing(e) || hasOpenModal(null, POP_BLOCKED)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    closeSupport();
+  });
+  useEffect(() => {
+    // the capture phase: before the teammate view's own Esc, which would close it under the popover
+    const on = (e: KeyboardEvent) => onKey(e);
+    window.addEventListener('keydown', on, true);
+    return () => window.removeEventListener('keydown', on, true);
+  }, []);
+  useEffect(() => {
+    const el = card.current;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (!opener?.matches('input, textarea, [contenteditable="true"]')) el?.focus();
+    // a phone's keyboard covers the bottom of the screen without shrinking it: the card ends above the keys
+    const stop = watchKeyboard(({ kb, top }) => {
+      el?.style.setProperty('--kb', `${kb}px`);
+      el?.style.setProperty('--vv-top', `${top}px`);
+    });
+    return () => {
+      stop();
+      const lost = !document.activeElement || document.activeElement === document.body;
+      if (opener?.isConnected && lost && !opener.closest('[inert]')) opener.focus();
+    };
+  }, []);
+  return (
+    <aside ref={card} className="pane side chat sup-pop" aria-label="Tico support" tabIndex={-1}>
+      <SupportChat />
+    </aside>
+  );
+}
 
 /** A chat beside the page. */
 function SecondChat({ chat }: { chat: string }) {

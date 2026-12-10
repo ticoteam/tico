@@ -9,7 +9,8 @@ is sent and kept.
 
 **Help**, the **?** beside Search (on a computer, in the sidebar's foot after Search; on a phone, beside Search in the More
 drawer) opens a chat with **Tico support**. It is its own conversation, apart from the Assistant: on a computer a panel
-over the bottom left of the page, on a phone the whole screen above the tab bar. The **?** carries a dot when the team
+over the bottom left of the page, on a phone the whole screen. The **?** again, the panel's **×** or Esc closes it; the
+page, the Assistant, a teammate's view or another chat under it stay as they were. The **?** carries a dot when the team
 has replied to one of your requests and you haven't seen it.
 
 - It is one ongoing conversation, oldest at the top, opening at the newest message; when messages arrive while you are

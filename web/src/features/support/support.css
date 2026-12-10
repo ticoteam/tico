@@ -1,5 +1,15 @@
-/* Tico support (pages/8-settings/more.css "Tico support"): the second chat, with the few facts support needs over the
-   conversation. Spacing on the scale. The note lines and the diagnostics line are this feature's own. */
+/* Tico support (pages/8-settings/more.css "Tico support"): a chat in a popover, with the few facts support needs over
+   the conversation. Spacing on the scale. The note lines and the diagnostics line are this feature's own. */
+/* The popover (routes/__root SupportPop): a card over the stage, its corner by the rail's Help, as tall as the window
+   allows. It sits over the sheets and a teammate's view (an overlay, as a menu does) and under any dialog, Support's
+   own included. 252px is the rail's width (desk.css). A phone's .side rule hides side sheets, so it says flex again. */
+.pane.sup-pop{position:fixed;z-index:var(--z-overlay);display:flex;
+  left:calc(252px + var(--gap-pane) * 2);bottom:calc(var(--gap-pane) * 2);
+  width:min(400px,calc(100vw - 252px - var(--gap-pane) * 4));height:min(620px,calc(100dvh - var(--s-4) * 2));
+  border:1px solid var(--line-strong);border-radius:var(--r-card);background:var(--surface);box-shadow:var(--lift-3);
+  transform-origin:bottom left;animation:sup-pop var(--dur-enter) var(--ease-arrive) both}
+.pane.sup-pop:focus-visible{outline:0}
+@keyframes sup-pop{from{opacity:0;transform:translateY(var(--move)) scale(var(--pop))}}
 .av.sup-av{background:var(--well-2);color:var(--ink-2)}
 .sup-av .ico{width:60%;height:60%;stroke-width:1.8}
 .sup-facts{flex:none;padding:var(--s-1h) var(--s-2);border-bottom:1px solid var(--line)}
@@ -17,6 +27,11 @@
 .chat-body:has(~ .chat-foot .composer:is(.is-typing,[data-in])) .starters{display:none}
 
 :where(html[data-layout="cards"]){
+  /* the whole screen, clear of the notch and the home bar, and of the keyboard while it is up (--kb, --vv-top) */
+  .pane.sup-pop{inset:0;width:auto;height:auto;border:0;border-radius:0;box-shadow:none;transform-origin:bottom center;
+    padding:calc(env(safe-area-inset-top,0px)) calc(env(safe-area-inset-right,0px)) calc(max(var(--kb,0px),env(safe-area-inset-bottom,0px))) calc(env(safe-area-inset-left,0px));
+    translate:0 var(--vv-top,0px)}
+  .sup-pop .side-head{height:60px;padding:var(--s-1h) var(--s-1h) 0 var(--s-4);border-bottom:0}
   .sup-facts{padding:var(--s-0) var(--s-2) var(--s-1h)}
   .sup-facts .fact{min-height:36px}
 }

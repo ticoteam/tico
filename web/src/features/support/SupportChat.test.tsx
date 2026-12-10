@@ -7,6 +7,7 @@ import { run } from '@/actions/run';
 import { queryClient } from '@/data';
 import { Diagnostics } from './Diagnostics';
 import { browserFailures, noteFailure } from './failures';
+import { setSupportOpen, supportOpen } from './open';
 import type * as Failures from './failures';
 import { sendToSupport, ticketsQuery, type SupportList } from './queries';
 import { SupportChat } from './SupportChat';
@@ -69,7 +70,7 @@ function show() {
       </>
     ),
   });
-  const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/tasks?chat=support'] }) });
+  const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/tasks'] }) });
   render(
     <QueryClientProvider client={queryClient}>
       <RouterProvider router={router} />
@@ -117,6 +118,13 @@ describe('Tico support', () => {
     expect(screen.getByText('Labels fail since this morning')).toBeTruthy();
     expect(calls.some((c) => c.method === 'GET' && c.url === '/api/v2/support/tickets')).toBe(true);
     await waitFor(() => expect(posts().map((c) => c.url)).toContain('/api/v2/support/tickets/t1/read'));
+  });
+
+  it('its × closes the popover', async () => {
+    setSupportOpen(true);
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(supportOpen()).toBe(false));
   });
 
   it('sends to the open ticket @s1123', async () => {

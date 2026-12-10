@@ -13,6 +13,7 @@
 import { useRouter } from '@tanstack/react-router';
 import { createContext, use, useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, MouseEvent, ReactNode } from 'react';
+import { SUPPORT_CHAT } from '@/features/support/routing';
 import { DockSlot } from '@/kit/Dock';
 import { Icon } from '@/kit/Icon';
 import { setOfflineSlot } from '@/kit/OfflineBar';
@@ -131,7 +132,11 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
   // a chat that opens comes up and one that ends goes down. An address that already names one (a shared link, a
   // reload) opens on it. A page's own chat (`tucked`) waits behind its icon unless the address names a chat.
   const second = !!chat;
-  const named = () => /[?&]chat=/.test(router ? router.state.location.searchStr : window.location.search);
+  // Tico support's word is not a chat here: its popover floats over the cards (routes/__root SupportPop)
+  const named = () => {
+    const c = new URLSearchParams(router ? router.state.location.searchStr : window.location.search).get('chat');
+    return !!c && c !== SUPPORT_CHAT;
+  };
   const comesUp = () => second && (!tucked || named());
   const [card, setCard] = useState<PhoneCard>(() => (comesUp() ? 'chat' : 'none'));
   // the card left in view under a sheet: Tico's (or a chat's) under the menu, Tico's under a chat opened over it

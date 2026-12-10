@@ -9247,6 +9247,16 @@
       }
     },
     {
+      "id": "support.close",
+      "title": "Close Tico support",
+      "kind": "view",
+      "input": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
       "id": "support.markRead",
       "title": "Mark Tico support’s replies read",
       "kind": "change",

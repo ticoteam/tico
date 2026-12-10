@@ -94,6 +94,8 @@ export interface MenuProps {
      and its fold, and the folded rail has no head. A phone's menu card keeps its pick. */
   titleBar?: boolean;
   onHelp?: () => void;
+  /* Tico support's popover is open: each Help shows it, and a press closes it */
+  helpOpen?: boolean;
   onMessage?: () => void;
   onCall?: () => void;
 }
@@ -334,7 +336,7 @@ export function Menu(p: MenuProps) {
         {/* the strip's foot: Tico support and the way back open; you and Settings are in the mark's menu (on a desktop, the
             title bar) */}
         <footer className="nav-foot">
-          <Help n={c.support} quiet onClick={p.onHelp} />
+          <Help n={c.support} quiet open={p.helpOpen} onClick={p.onHelp} />
           <IconButton icon="panel" label="Open the menu" quiet onClick={sheet.toggleFold} />
         </footer>
       </nav>
@@ -375,7 +377,7 @@ export function Menu(p: MenuProps) {
     </button>
   );
   const pick = dropIf(pickRows, pickButton, 'bottom', 'start');
-  const help = <Help n={c.support} onClick={p.onHelp} />;
+  const help = <Help n={c.support} open={p.helpOpen} onClick={p.onHelp} />;
   const itemsOf = (list: typeof rows, after?: Partial<Record<MenuRowId, ReactNode>>) => (
     <div className="nav-items">
       {list.map(r => {
@@ -598,7 +600,7 @@ export function Menu(p: MenuProps) {
               </span>,
             )}
             <hr className="m-rule" />
-            <button type="button" className="nav-item" onClick={p.onHelp}>
+            <button type="button" className={p.helpOpen ? 'nav-item is-active' : 'nav-item'} aria-expanded={!!p.helpOpen} onClick={p.onHelp}>
               <Icon name="help" />
               <span className="nav-label">Help</span>
               {c.support ? <span className="nav-pill">{c.support}</span> : null}
@@ -629,11 +631,11 @@ export function Menu(p: MenuProps) {
 }
 
 /* The head's "?": Tico support, with a count of its unread replies (the menu's grey count). */
-function Help({ n, quiet, onClick }: { n?: number; quiet?: boolean; onClick?: () => void }) {
+function Help({ n, quiet, open = false, onClick }: { n?: number; quiet?: boolean; open?: boolean; onClick?: () => void }) {
   const label = n ? `Tico support, ${n} unread` : 'Tico support';
   return (
     <span className="slot-ico help-slot">
-      <IconButton icon="help" label={label} quiet={quiet} onClick={onClick} />
+      <IconButton icon="help" label={label} quiet={quiet} className={open ? 'is-on' : undefined} aria-expanded={open} onClick={onClick} />
       {n ? (
         <i className="slot-n" aria-hidden="true">
           {n}
