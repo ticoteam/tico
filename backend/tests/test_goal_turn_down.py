@@ -9,7 +9,7 @@ from backend.store import H
 from backend.tests.helpers.api import get, headers, post  # noqa: F401
 from backend.tests.helpers.assistant import asked, turn_message
 from backend.tests.helpers.goal_read_back import goal
-from backend.tests.helpers.strategy_bot_chat import strategy_bot, turn
+from backend.tests.helpers.chat_turns import turn
 
 
 def suggestion(goal_id, **extra):
@@ -32,7 +32,6 @@ def proposals(api, status="all"):
 
 
 def test_a_no_in_chat_is_stored_as_turned_down_with_the_owners_words_and_changes_nothing_else(api):
-    strategy_bot(api)
     g = goal(api, "Get 100 companies to try Tico", owner="ops")
     r, attempt = turn(api, "assistant", "ana-test", "No, leave it without a number.")
     out = turn_down(api, attempt, suggestion(g["id"]))["proposal"]
@@ -48,7 +47,6 @@ def test_a_no_in_chat_is_stored_as_turned_down_with_the_owners_words_and_changes
 
 
 def test_a_bare_no_is_stored_as_it_was_said(api):
-    strategy_bot(api)
     g = goal(api, "Get 100 companies to try Tico", owner="ops")
     r, attempt = turn(api, "assistant", "ana-test", "No.")
     out = turn_down(api, attempt, suggestion(g["id"]))["proposal"]
@@ -56,7 +54,6 @@ def test_a_bare_no_is_stored_as_it_was_said(api):
 
 
 def test_another_persons_assistant_cannot_turn_the_owners_suggestion_down(api):
-    strategy_bot(api)
     g = goal(api, "Get 100 companies to try Tico", owner="ops")
     r, attempt = turn(api, "assistant", "ben-test", "No, leave it.")
     refused = turn_down(api, attempt, suggestion(g["id"]), expected=403)["error"]
@@ -67,7 +64,6 @@ def test_another_persons_assistant_cannot_turn_the_owners_suggestion_down(api):
 @pytest.mark.parametrize("citation", [{}, {"X-Tico-On-Behalf-Of": "turn"}], ids=["default", "explicit"])
 def test_the_citation_can_use_an_older_typed_no(api, citation):
     """A queued turn can record the owner's typed no using the message that started it."""
-    strategy_bot(api)
     g = goal(api, "Get 100 companies to try Tico", owner="ops")
     r, attempt = turn(api, "assistant", "ana-test", "No, leave it.")
     with api.app.state.store.transaction() as c:
@@ -87,7 +83,6 @@ def test_the_citation_can_use_an_older_typed_no(api, citation):
     ("citation", "code"), [({}, "confirm_required"), ({"X-Tico-On-Behalf-Of": "turn"}, "on_behalf_of")]
 )
 def test_an_edited_no_cannot_turn_down_a_suggestion(api, citation, code):
-    strategy_bot(api)
     g = goal(api, "Get 100 companies to try Tico", owner="ops")
     r, attempt = turn(api, "assistant", "ana-test", "No, leave it.")
     with api.app.state.store.transaction() as c:
@@ -103,7 +98,6 @@ def test_an_edited_no_cannot_turn_down_a_suggestion(api, citation, code):
 
 
 def test_a_why_is_not_turned_down_in_chat_so_a_waiting_one_is_left_alone(api):
-    strategy_bot(api)
     g = goal(api, "Get 100 companies to try Tico", owner="ops")
     r, attempt = turn(api, "assistant", "ana-test", "No.")
     refused = turn_down(
@@ -122,11 +116,10 @@ def test_a_why_is_not_turned_down_in_chat_so_a_waiting_one_is_left_alone(api):
 
 
 def test_a_kind_that_is_not_a_goal_suggestion_is_refused(api):
-    strategy_bot(api)
     g = goal(api, "Get 100 companies to try Tico", owner="ops")
     r, attempt = turn(api, "assistant", "ana-test", "No.")
-    refused = turn_down(api, attempt, {**suggestion(g["id"]), "kind": "strategy_draft"}, expected=403)["error"]
-    assert refused["code"] == "forbidden"
+    refused = turn_down(api, attempt, {**suggestion(g["id"]), "kind": "vision"}, expected=422)["error"]
+    assert refused["code"] == "validation"
     assert proposals(api) == []
 
 
@@ -136,7 +129,6 @@ def autonomous_actions(api, on):
 
 
 def test_a_no_is_recorded_when_the_assistant_does_not_act_without_asking(api):
-    strategy_bot(api)
     g = goal(api, "Get 100 companies to try Tico", owner="ops")
     autonomous_actions(api, False)
     r, attempt = turn(api, "assistant", "ana-test", "No, leave it without a number.")
@@ -148,7 +140,6 @@ def test_a_no_is_recorded_when_the_assistant_does_not_act_without_asking(api):
 def test_a_no_worded_differently_retires_the_waiting_card_it_refers_to(api):
     """The card on screen is the one the "no" is about: its words differ from the owner's, yet it is rejected, not left
     under Needs you beside a second rejected row. Another goal's card of the same kind is left alone."""
-    strategy_bot(api)
     g = goal(api, "Get 100 companies to try Tico", owner="ops")
     other = goal(api, "Ship the docs", owner="ops")
     waiting = {"title": "Get 50 companies to try Tico"}
@@ -164,7 +155,6 @@ def test_a_no_worded_differently_retires_the_waiting_card_it_refers_to(api):
 
 
 def test_two_waiting_cards_of_the_same_kind_turn_nothing_down_and_ask_which_one(api):
-    strategy_bot(api)
     g = goal(api, "Get 100 companies to try Tico", owner="ops")
     with api.app.state.store.transaction() as c:
         G.propose(

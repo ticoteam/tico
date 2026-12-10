@@ -52,8 +52,8 @@ describe('Search @s1209', () => {
     };
     beforeEach(() => {
       setRecentHere(ME, '');
-      noteView({ key: 'page:/company/strategy', to: '/company/strategy', trail: ['Company', 'Strategy'] });
-      noteView({ key: 'page:/company/strategy/strategy', to: '/company/strategy/strategy', trail: ['Company', 'Strategy'] });
+      noteView({ key: 'page:/company/finance', to: '/company/finance', trail: ['Company', 'Finance'] });
+      noteView({ key: 'page:/company/finance/finance', to: '/company/finance/finance', trail: ['Company', 'Finance'] });
     });
     afterEach(() => {
       forgetRecentViews();
@@ -67,12 +67,12 @@ describe('Search @s1209', () => {
       await screen.findByRole('dialog', { name: 'Search' });
       const list = screen.getByRole('listbox', { name: 'Search' });
       expect(within(list).getAllByRole('group').map((g) => g.getAttribute('aria-label'))).toEqual(['Recent', 'Go to', 'Team']);
-      expect(within(screen.getByRole('group', { name: 'Recent' })).getAllByRole('option').map((o) => o.textContent)).toEqual(['Company › Strategy']);
+      expect(within(screen.getByRole('group', { name: 'Recent' })).getAllByRole('option').map((o) => o.textContent)).toEqual(['Company › Finance']);
       const go = within(screen.getByRole('group', { name: 'Go to' })).getAllByRole('option');
       expect(go.slice(0, 3).map((o) => o.textContent)).toEqual(['Tasks', 'Calendar', 'Inbox']);
       // a section's page by its own name, set in under it
-      const strategy = go.find((o) => o.textContent === 'Strategy')!;
-      expect(strategy.previousElementSibling?.textContent).toBe('Company');
+      const finance = go.find((o) => o.textContent === 'Finance')!;
+      expect(finance.previousElementSibling?.textContent).toBe('Company');
       expect(within(screen.getByRole('group', { name: 'Team' })).getByRole('option', { name: /QA Owner/ })).toBeTruthy();
 
       fireEvent.change(screen.getByRole('combobox', { name: 'Search' }), { target: { value: 'QA' } });
@@ -87,7 +87,7 @@ describe('Search @s1209', () => {
       const field = await screen.findByRole('combobox', { name: 'Search' });
       const lit = () => document.getElementById(field.getAttribute('aria-activedescendant') ?? '')?.textContent;
       fireEvent.keyDown(field, { key: 'ArrowDown' });
-      expect(lit()).toBe('Company › Strategy');
+      expect(lit()).toBe('Company › Finance');
       fireEvent.keyDown(field, { key: 'ArrowRight' });
       expect(lit()).toBe('Tasks');
       fireEvent.keyDown(field, { key: 'ArrowDown' });
@@ -96,7 +96,7 @@ describe('Search @s1209', () => {
       fireEvent.keyDown(field, { key: 'ArrowRight' });
       expect(lit()).toMatch(/QA Owner/);
       fireEvent.keyDown(field, { key: 'ArrowRight' });
-      expect(lit()).toBe('Company › Strategy');
+      expect(lit()).toBe('Company › Finance');
       fireEvent.keyDown(field, { key: 'ArrowLeft' });
       expect(lit()).toMatch(/QA Owner/);
       fireEvent.keyDown(field, { key: 'ArrowLeft' });

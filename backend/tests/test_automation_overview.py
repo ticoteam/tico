@@ -136,27 +136,32 @@ def test_stats_count_runs_and_failures_per_bucket(api):
 
 def test_system_job_runs_show_under_their_built_in(api):
     flow = {
-        "name": "KPI stale asks",
+        "name": "Books check",
         "owner": "person:ana",
         "builtin": True,
         "readonly": True,
         "enabled": True,
-        "trigger": {"type": "event", "name": "tico.builtin.job.kpi_asks"},
+        "trigger": {"type": "event", "name": "tico.builtin.job.bookkeeper_check"},
         "steps": [],
         "controls": {"on": True},
-        "source": {"kind": "system_job", "id": "job:kpi_asks"},
+        "source": {"kind": "system_job", "id": "job:bookkeeper_check"},
     }
     with api.app.state.store.transaction() as c:
+        # Books check runs only with a Finance Owner (system_routines._bookkeeper).
+        c.execute(
+            "INSERT OR IGNORE INTO bots(id,slug,display_name,state) "
+            "VALUES('finance-owner','finance-owner','Finance Owner','active')"
+        )
         c.execute(
             "INSERT INTO automations(id,name,owner_id,trigger_type,enabled,builtin,flow,version,created_at,"
-            "created_by_id,updated_at) VALUES('auto_sys','KPI stale asks','person:ana','event',1,1,?,1,?,?,?)",
+            "created_by_id,updated_at) VALUES('auto_sys','Books check','person:ana','event',1,1,?,1,?,?,?)",
             (json.dumps(flow), H.now(), "human:ana", H.now()),
         )
         for i, ok in enumerate((1, 0)):
             at = H.shift(H.now(), minutes=-(i + 1))
             c.execute(
                 "INSERT INTO system_runs(id,job,started_at,finished_at,ok,result,runs) VALUES(?,?,?,?,?,?,1)",
-                (f"sr{i}", "kpi_asks", at, at, ok, "Asked 2" if ok else "Mail down"),
+                (f"sr{i}", "bookkeeper_check", at, at, ok, "Asked 2" if ok else "Mail down"),
             )
     runs = get(api, "automations/runs?range=1h&trigger=system")["runs"]
     assert [(r["id"], r["status"], r["outcome"]) for r in runs] == [

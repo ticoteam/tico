@@ -9,20 +9,18 @@ import { IconButton } from '@/kit/IconButton';
 import { Menu, MenuItem } from '@/kit/Menu';
 import { Segmented } from '@/kit/Segmented';
 import { List } from '@/pagekinds';
-import { goalNeedsQuery, goalsTreeQuery, type TreeGoal } from '@/features/company/exports';
+import { goalsTreeQuery, type TreeGoal } from '@/features/company/exports';
 import { latestUpdatesQuery, updateHistoryQuery, updateTitle, type Cadence, type Update } from '@/features/threads/exports';
 import { GoalList } from './Goals';
 import { bareId, CADENCES, cadenceLabel, cadenceWords, COMPANY, companyGoals, goalsByOwner, latestByAuthor, moveTargets, myTeam, orgRows, placeGoal, shownRows, type MoveTarget, type OrgRow, type Shown } from './model';
 import { takesGoal, usePress } from './parts';
 import { allPlansQuery, COMPANY_PLAN_TARGET, PlanChip, type PlanRef } from './plans';
-import { Proposals } from './Proposals';
 import type { AlignmentSearch } from './routing';
 import { UpdateDrawer } from './UpdateDrawer';
 import './alignment.css';
 
 /* Alignment: the company's goals over the org chart, every teammate with their own goals on the left and their newest
-   update on the right. Filters: My team or All, Yellow & red, Search. An update opens beside the chart (`?open=`), the
-   proposals that wait on the reader too (`?panel=proposals`). */
+   update on the right. Filters: My team or All, Yellow & red, Search. An update opens beside the chart (`?open=`). */
 
 const SCOPES = [
   { value: 'team', label: 'My team' },
@@ -38,7 +36,6 @@ export function AlignmentPage({ search }: { search: AlignmentSearch }) {
   const signedIn = useQuery(meQuery).data;
   const me = signedIn?.id;
   const owner = signedIn?.role === 'owner';
-  const needs = useQuery(goalNeedsQuery).data ?? [];
   const [folded, setFolded] = useState<ReadonlySet<string>>(new Set());
 
   const rows = useMemo(() => orgRows(dir?.actors ?? []), [dir]);
@@ -92,13 +89,6 @@ export function AlignmentPage({ search }: { search: AlignmentSearch }) {
       title="Alignment"
       path="/alignment"
       search={<SettledSearch label="Search" placeholder="Search" value={search.q ?? ''} onSettle={(q) => filter({ q })} />}
-      actions={
-        needs.length > 0 && (
-          <button type="button" className="pill al-props" data-phone data-target="panel:proposals" aria-pressed={search.panel === 'proposals'} onClick={() => void press('alignment.openProposals', {})}>
-            Proposals <b>{needs.length}</b>
-          </button>
-        )
-      }
       sections={
         <>
           <div className="al-bar">
@@ -147,8 +137,6 @@ export function AlignmentPage({ search }: { search: AlignmentSearch }) {
             goals={(author) => goals.get(dir?.byId[author]?.id ?? author) ?? []}
             cadence={(author) => cadenceOf(feed?.cadence, dir?.byId[author])?.every_hours}
           />
-        ) : search.panel === 'proposals' ? (
-          <Proposals />
         ) : null
       }
     />

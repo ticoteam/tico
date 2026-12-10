@@ -7,11 +7,10 @@ idea was taken.
 
 - `templates/catalog/design-owner/skills/build-the-brand-book`: the staged method, the taste and compliance split,
   claims with IDs and Catch phrases, the rival swap, the voice test, real pieces marked us or not us, the rule pack,
-  and the Brand card proposal shape.
+  and the guide's sections.
 - `templates/catalog/design-owner/skills/review-copy-against-the-brand-book`: the review steps (rule or suggestion,
   smallest fix, verdict first).
 - `templates/catalog/design-owner/knowledge/brand-practice.md`: contrast minimums and the four tone scales.
-- `docs/strategy.md`: what the Brand card holds and what `tico brand check` does and does not catch.
 
 ## Outside sources
 
@@ -38,4 +37,4 @@ idea was taken.
 ## Check before quoting
 
 - WCAG minimums are stable, but confirm the current version of the guidelines before quoting them in public.
-- The Brand card's sections and limits are Tico's and can change: read `tico brand show`.
+- The brand guide's sections and limits are Tico's and can change: read the brand guide (`tico doc search "brand guide"`).

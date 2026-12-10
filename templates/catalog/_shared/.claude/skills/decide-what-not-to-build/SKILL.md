@@ -24,7 +24,7 @@ Taste is simplicity. A product with taste does a few things completely, and ever
 
 Read `knowledge/product.md`. If it has a **Taste** section, skip this part. If not, ask your owner these in one direct chat message, numbered, each with its default (`tico message send <person> "<the questions>"`). Start on the defaults at once; save the answers, dated, under **Taste** when they arrive.
 
-1. **In one sentence, what is the product for, and who is it not for?** Default: the summary and "What we won't do" from `tico strategy show`.
+1. **In one sentence, what is the product for, and who is it not for?** Default: the Vision and Description from `tico goal company`.
 2. **How big may one feature be (the appetite)?** Default: **small** is one Product task with one pull request a reviewer reads in one sitting. **Big** is one parent task with at most five such tasks under it. Bigger than big is not one feature: it is split or declined. A team where people build may use time instead: small is one to two weeks for a designer and one or two engineers, big is six weeks.
 3. **When may I add a setting or an option?** Default: only when two real customers need opposite behaviour. Otherwise we choose the behaviour and ship no setting.
 4. **Which customers should hear a "no" from you first?** Default: I answer everyone myself, except your ten largest accounts by revenue and anyone you name; those answers come to you as a draft.

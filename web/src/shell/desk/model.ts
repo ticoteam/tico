@@ -1,4 +1,5 @@
 // The desktop's desk: what the address puts where. Pure: the desk (Desk.tsx) and the Team page (Team.tsx) draw from these.
+import type { IconName } from '@/kit/Icon';
 import type { MenuMate, MenuNode } from '@/shell/Menu';
 
 /** `tico-next:desk.team.sort.v1`: Team (the rail's, a phone's ≡) as the org chart, or the teammates you were last with
@@ -16,9 +17,101 @@ export const railPage = (path: string): string => parts(path)[0] ?? '';
 /** The Inbox open in the stage: the rail's Inbox lit. */
 export const isInbox = (path: string): boolean => railPage(path) === 'inbox';
 
-/** The pages under Company: the rail lights Company on each, and its strip of pages heads them. */
-const COMPANY = new Set(['company', 'rules', 'calendar', 'library', 'alignment', 'improve', 'permissions', 'limits']);
-export const isCompany = (path: string): boolean => COMPANY.has(railPage(path));
+/** A page of a section: its tab in the section's strip. `id` is its address without the leading slash, as `can`
+    takes it ('company/finance'); `count` names the figure its tab carries. */
+export interface SectionPage {
+  id: string;
+  label: string;
+  to: string;
+  count?: 'improve';
+}
+/** A section of the rail (and a phone's ≡): its row opens `to`, and its strip of pages heads each of them. A section
+    with one page or none (Calendar) draws no strip. */
+export interface Section {
+  id: 'alignment' | 'automations' | 'calendar' | 'library' | 'company';
+  label: string;
+  icon: IconName;
+  to: string;
+  pages: readonly SectionPage[];
+}
+
+/* The rail's sections under Tasks, in order: what each holds and where it opens. The rail (Rail.tsx), the strip over
+   each page (SectionStrip.tsx) and a phone's ≡ (Menu.tsx) all draw from this table. */
+export const SECTIONS: readonly Section[] = [
+  {
+    id: 'alignment',
+    label: 'Alignment',
+    icon: 'updates',
+    to: '/alignment',
+    pages: [
+      { id: 'alignment', label: 'Goals & Plans', to: '/alignment' },
+      { id: 'rules', label: 'Rules', to: '/rules' },
+      { id: 'permissions', label: 'Permissions', to: '/permissions' },
+      { id: 'limits', label: 'Limits', to: '/limits' },
+      { id: 'improve', label: 'Improve', to: '/improve', count: 'improve' },
+    ],
+  },
+  {
+    id: 'automations',
+    label: 'Automations',
+    icon: 'auto',
+    to: '/company/routines',
+    pages: [
+      { id: 'company/routines', label: 'Routines', to: '/company/routines' },
+      { id: 'company/listening', label: 'Listening', to: '/company/listening' },
+    ],
+  },
+  { id: 'calendar', label: 'Calendar', icon: 'calendar', to: '/calendar', pages: [] },
+  {
+    id: 'library',
+    label: 'Library',
+    icon: 'library',
+    to: '/library',
+    pages: [
+      { id: 'library/files', label: 'Files', to: '/library/files' },
+      { id: 'library/tools', label: 'Tools', to: '/library/tools' },
+      { id: 'library/skills', label: 'Skills', to: '/library/skills' },
+      { id: 'library/contacts', label: 'Contacts', to: '/library/contacts' },
+    ],
+  },
+  {
+    id: 'company',
+    label: 'Company',
+    icon: 'company',
+    to: '/company',
+    pages: [
+      { id: 'company', label: 'Overview', to: '/company' },
+      { id: 'company/finance', label: 'Finance', to: '/company/finance' },
+      { id: 'company/products', label: 'Products', to: '/company/products' },
+      { id: 'company/risk', label: 'Risk', to: '/company/risk' },
+      { id: 'company/usage', label: 'Usage', to: '/company/usage' },
+    ],
+  },
+];
+
+const bare = (path: string) => path.replace(/^\/next(?=\/|$)/, '').replace(/(.)\/$/, '$1') || '/';
+const under = (base: string, path: string) => path === base || path.startsWith(`${base}/`);
+
+/** The section an address is in: the one whose page (or own address) is the longest start of it, so
+    /company/routines is Automations' and /company/risk/disputes Company's; none outside every section. */
+export function sectionOf(path: string): Section | undefined {
+  const at = bare(path);
+  let best: { section: Section; length: number } | undefined;
+  for (const section of SECTIONS)
+    for (const to of [section.to, ...section.pages.map((p) => p.to)])
+      if (under(to, at) && (!best || to.length > best.length)) best = { section, length: to.length };
+  return best?.section;
+}
+
+/** The page of its section an address shows: the tab its strip marks. The section's first page is exact (/company is
+    Overview alone); the others hold what is under them. */
+export function sectionPageOf(path: string): SectionPage | undefined {
+  const at = bare(path);
+  const pages = sectionOf(at)?.pages ?? [];
+  let best: SectionPage | undefined;
+  for (const p of pages) if ((p.to === at || (p !== pages[0] && under(p.to, at))) && (!best || p.to.length > best.to.length)) best = p;
+  return best;
+}
 
 /** A teammate a chat address names (`agent:`/`bot:`, `person:`/`human:`), as their view's address (`/team/<who>`);
     none for a thread's own address (support, a team's thread). */

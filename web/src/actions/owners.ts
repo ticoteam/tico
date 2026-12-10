@@ -5,7 +5,6 @@
 export const AREAS: Readonly<Record<string, string>> = {
   'agents': 'features/team',
   'alignment': 'features/alignment',
-  'brand': 'features/company',
   'browser': 'features/team',
   'budget': 'features/money',
   'company': 'features/company',
@@ -33,7 +32,6 @@ export const AREAS: Readonly<Record<string, string>> = {
   'shell': 'shell',
   'skills': 'features/library',
   'start': 'features/start',
-  'strategy': 'features/company',
   'support': 'features/support',
   'tags': 'features/tasks',
   'task': 'features/task',

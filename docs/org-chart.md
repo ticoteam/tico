@@ -8,8 +8,8 @@ and bots, with the groups inside it below them. A group's name opens its team pa
 one more level: the owner, when nobody is above them and they are in no group (else the only human nobody is above), is a
 row of its own, and the groups, then the humans and bots, that report to them sit beside it rather than under it. Any other
 human nobody is above follows as an ordinary row with their reports under them. With no such top person it nests as before. The built-in bots (Agent Ops, the
-Librarian, the Strategy Owner and the others) are the General Manager's team: the General group comes last on the chart, folded until someone opens it, with the General Manager as its first row and its reports under it. The Assistant reports to its person and sits beside the top person's other reports. The built-ins stay out of the Goals tree. **Tico Assistant** opens the Assistant from any page except its own and setup, even while the signed-out banner shows, and the Assistant hands Agent Ops what needs it;
-the Librarian is reached from Docs, the Strategy Owner from its panel beside the Strategy tabs. Settings > Bots lists all four.
+Librarian and the others) are the General Manager's team: the General group comes last on the chart, folded until someone opens it, with the General Manager as its first row and its reports under it. The Assistant reports to its person and sits beside the top person's other reports. The built-ins stay out of the Goals tree. **Tico Assistant** opens the Assistant from any page except its own and setup, even while the signed-out banner shows, and the Assistant hands Agent Ops what needs it;
+the Librarian is reached from Docs. Settings > Bots lists them all.
 
 Your unread messages in a one-to-one DM with a teammate show as a count on that teammate's row, for people as well as bots.
 
@@ -22,7 +22,6 @@ and a **Recruiting** mark where its reporting line puts it: under its bot or hum
 chart lays out roles under roles, `reports_to: seat:<id>`). Hover it for its job description. Under a bot you may not see
 it hangs from the next row up, and it is left out of the recently-opened list.
 The sidebar reads seats from `seats` on `GET /api/humans`, the same rows as `seats` on `GET /api/v2/org`.
-The built-in **Strategy Owner** ([Your Strategy Owner](strategy-bot.md)) is on every install. In a company started on the Manager chart it reports to the General Manager and the chart is the reporting lines as they are. Where it reports to a person, the server hangs the bots that report to no one under it, each in its group, and the app shows them under the owner.
 Explicitly marked helper bots stay apart; the built-in bots are in the General group. Only the chart moves: nobody's `reports_to` and
 nobody's access changes, and `tico team show` still gives each bot the `reports_to` it has.
 Assigning a mailbox to a bot does not make it a helper: it stays on Team and Goals under its manager, or at the top
@@ -111,8 +110,7 @@ A lead can also move teammates within the groups they lead.
   [--remove-bot]` and `tico group delete <group>` (`tico_group_list`, `tico_group_update`, `tico_group_delete`); with no group given, `update`
   creates one from `--name`. Use `--lead person:<id>` or `--lead bot:<slug>` to make a member the group's lead, or `--lead ""` to clear it.
   `tico org reports-to <bot:slug|human:id> <manager>` (`tico_org_reports_to`) changes who a teammate reports to.
-- **With the Strategy Owner.** It suggests org changes in its chat. Ask it to apply a suggestion and it cites your message
-  (`--on-behalf-of turn`) and uses your permissions. To delete a group, use `tico group delete` yourself or ask Agent Ops.
+- **With your Assistant.** Ask it for an org change; to delete a group, use `tico group delete` yourself or ask Agent Ops.
 
 Naming a group in an access list (`group:legal`, [permissions.md](permissions.md)) or in a human's `primary_for` names everyone in that
 group and in the groups nested in it.

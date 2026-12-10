@@ -17,7 +17,7 @@ from backend.onboarding import AGENT_OPS
 from backend.store import Problem
 from backend.tests.helpers.api import get, headers, runner
 from backend.tests.helpers.assistant import assistant_turn
-from backend.tests.helpers.strategy_bot import as_bot
+from backend.tests.helpers.bot_headers import as_bot
 
 
 def _app():

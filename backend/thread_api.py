@@ -9,7 +9,6 @@ operation), an edit as `threads_edit`. Every list is paged and byte-capped by th
 """
 
 from . import views
-from . import strategy_bot
 from . import bot_home_merge
 from . import recipients as recipient_gate
 from . import connect_cards, holds
@@ -76,7 +75,7 @@ def require_message_read(c, auth, who, row):
 def _room_decides(c, who, row):
     """Whether the message's room decides whether `who` reads it: always, except a bot reading a message it sent or was
     directly addressed in a non-native room (a bot's keyed personal/shared chat or a legacy participants chat, never an
-    Assistant/Strategy room or a native thread where removing the bot revokes access)."""
+    Assistant room or a native thread where removing the bot revokes access)."""
     conv = H.conversation(c, row["conversation_id"]) or {}
     aud = conv.get("audience")
     rkey = conv.get("room_key") or ""
@@ -2068,11 +2067,7 @@ def topic_check(request, deps, who, bot, body):
         ).fetchone():
             return False
         target = H.actor_id(route(c, who.actor, "bot:" + bot))
-        return (
-            target == bot
-            and bot not in (deps.settings.assistant_bot, strategy_bot.SLUG)
-            and views.may_chat(c, deps.auth, who, bot)
-        )
+        return target == bot and bot != deps.settings.assistant_bot and views.may_chat(c, deps.auth, who, bot)
 
     return topic_change.check(deps.store, request.app.state.judge, who, bot, body, admit, uploads=())
 

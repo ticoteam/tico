@@ -523,7 +523,6 @@ def org(request: Request, deps: Injected, person: str | None = None, team: str |
     keeps those they hold that level on."""
     store = deps.store
     auth = deps.auth
-    settings = deps.settings
     who = request.state.identity
     auth.domain(who)
     if can not in (None, "", "read", "write"):
@@ -532,18 +531,8 @@ def org(request: Request, deps: Injected, person: str | None = None, team: str |
         access = auth.bot_accesses(c, who)
         roster, configs = views.roster(c), views.entries(c)
         archived = H.archived_bots(c)
-        # The Strategy Owner heads the chart: bots move on the chart only; each keeps the `reports_to` it has
-        # (backend/strategy_bot.py). A person who hid the Strategy Owner from their chart gets it without the Strategy
-        # Bot, nothing moved under it.
-        from . import strategy_bot
-
-        hide_strategy = strategy_bot.hidden_for(c, who)
-        chart = strategy_bot.chart_entries(c, settings, roster, configs, archived, hidden=hide_strategy)
         # A bot's bare person id in reports_to is that person (backend/people.py).
-        view = P.org_view(roster, chart, archived, person_id=person or "", team=team or "", bare_people=True)
-        view["org_groups"] = strategy_bot.chart_groups(
-            roster, configs, chart, view["org_groups"], archived, hidden=hide_strategy
-        )
+        view = P.org_view(roster, configs, archived, person_id=person or "", team=team or "", bare_people=True)
         for row in view["bots"]:
             row["reports_to"] = P._clean((configs.get(row["id"]) or {}).get("reports_to"))
         live = {row["id"]: row for row in H.bots(c)}
@@ -551,10 +540,9 @@ def org(request: Request, deps: Injected, person: str | None = None, team: str |
         by_id = {row["id"]: row for row in view["bots"]}
         departments = P.bot_departments(configs, roster, archived)
 
-        # On the chart: what the caller may see, less the Strategy Owner when they hid it (those under it hang from
-        # the next thing up, as under a bot they may not see; their `reports_to` stays the stored one).
+        # On the chart: what the caller may see.
         def drawn(slug):
-            return access.get(slug, auth.FULL)["see"] and not (hide_strategy and slug == strategy_bot.SLUG)
+            return access.get(slug, auth.FULL)["see"]
 
         for row in view["bots"]:
             level = access.get(row["id"], auth.FULL)
@@ -572,7 +560,7 @@ def org(request: Request, deps: Injected, person: str | None = None, team: str |
                 "access": level,
                 "onboarding_state": configs.get(row["id"], {}).get("onboarding_state") or "",
             }
-            # A bot the caller may not see (or a hidden Strategy Owner) is not in the chart, so those under it hang
+            # A bot the caller may not see is not in the chart, so those under it hang
             # from the nearest thing above it that is: another bot, else its person or department.
             parent, seen = row["org_parent"], set()
             while parent.startswith("b:") and parent[2:] in by_id and parent not in seen and not drawn(parent[2:]):
@@ -600,7 +588,7 @@ def org(request: Request, deps: Injected, person: str | None = None, team: str |
         seats, every = [], lifecycle.all_seats(c)
         parents = {}
         for seat in c.execute("SELECT * FROM seats WHERE closed_at IS NULL ORDER BY created_at,id").fetchall():
-            parent, seen = lifecycle.org_parent(seat, roster, chart, archived, every, True), set()
+            parent, seen = lifecycle.org_parent(seat, roster, configs, archived, every, True), set()
             while parent.startswith("b:") and parent[2:] in by_id and parent not in seen and not drawn(parent[2:]):
                 seen.add(parent)
                 parent = by_id[parent[2:]]["org_parent"]

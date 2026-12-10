@@ -7,7 +7,6 @@
     "company": [],
     "goals": [
       {
-        "bet_id": null,
         "body": "",
         "created_at": "<time>",
         "created_by_id": "human:ana",
@@ -20,7 +19,7 @@
         "rank": 0,
         "status": "green",
         "status_at": "<time>",
-        "status_by_id": "bot:strategy-owner",
+        "status_by_id": "keeper",
         "status_note": "Check-in today: on track",
         "status_source": "auto",
         "suggest_at": null,

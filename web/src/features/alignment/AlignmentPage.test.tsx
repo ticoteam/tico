@@ -101,8 +101,7 @@ async function show(at = '/alignment') {
   await queryClient.prefetchQuery(goalsTreeQuery);
   const root = createRootRoute({ component: Outlet });
   const page = createRoute({ getParentRoute: () => root, path: '/alignment', validateSearch: alignmentSearch, component: () => <AlignmentPage search={page.useSearch()} /> });
-  const strategy = createRoute({ getParentRoute: () => root, path: '/company/strategy', component: () => <p>Strategy</p> });
-  const router = createRouter({ routeTree: root.addChildren([page, strategy]), history: createMemoryHistory({ initialEntries: [at] }) });
+  const router = createRouter({ routeTree: root.addChildren([page]), history: createMemoryHistory({ initialEntries: [at] }) });
   render(
     <QueryClientProvider client={queryClient}>
       <RouterProvider router={router} />
@@ -366,27 +365,5 @@ describe('Alignment', () => {
     await waitFor(() =>
       expect(posts).toContainEqual({ path: '/pages/f-bo/links', body: { target: 'human:bo', role: 'plan' } }),
     );
-  });
-});
-
-describe('Alignment proposals', () => {
-  it('an update opened beside the chart takes the proposals’ place; Escape on it closes the update first', async () => {
-    needs = [{ id: 'n1', kind: 'why', title: 'Goals without a why', goals: [{ goal_id: 'g2', goal_title: 'Close the books by the 5th' }] }];
-    const router = await show('/alignment?panel=proposals&open=u1');
-    const update = await screen.findByRole('complementary', { name: 'Invoices sent' });
-    act(() => void fireEvent.keyDown(update, { key: 'Escape' }));
-    await waitFor(() => expect(router.state.location.search).toEqual({ panel: 'proposals' }));
-    expect(await screen.findByRole('complementary', { name: /Proposals/ })).toBeTruthy();
-    fireEvent.click(await within(row('Ops')).findByRole('button', { name: /Invoices sent/ }));
-    await waitFor(() => expect(router.state.location.search).toEqual({ open: 'u1' }));
-  });
-
-  it('opens what waits beside the chart, a goal without a why linking to its row', async () => {
-    needs = [{ id: 'n1', kind: 'why', title: 'Goals without a why', goals: [{ goal_id: 'g2', goal_title: 'Close the books by the 5th' }] }];
-    const router = await show();
-    fireEvent.click(await screen.findByRole('button', { name: /Proposals/ }));
-    await waitFor(() => expect(router.state.location.search).toEqual({ panel: 'proposals' }));
-    const panel = await screen.findByRole('complementary', { name: /Proposals/ });
-    expect(within(panel).getAllByText('Close the books by the 5th').at(-1)?.closest('a')?.getAttribute('href')).toBe('/alignment?goal=g2');
   });
 });

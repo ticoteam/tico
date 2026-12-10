@@ -18,12 +18,11 @@ NEEDS_ITEM = obj(
         "id": "s",
         "kind": {
             "type": "string",
-            "enum": ["task", "ask", "paused", "access", "key", "key_drop", "goal", "tico_ok", "notice"],
+            "enum": ["task", "ask", "paused", "access", "key", "key_drop", "tico_ok", "notice"],
             "description": "task: a private task they must let someone see (`task.turn.share`); ask: a requirement "
             "with their name (its fields in "
             "`ask`); paused: a bot that cannot run, which they can fix; access: an access request they can grant (`access`); key: a key "
-            "card they can fill (`key`); key_drop: the Tools owner's key proposal they can grant (`key_drop`); goal: a "
-            "Goals decision filed for them (`goal`), in place of the ask on its Strategy Owner task (`task`); tico_ok: "
+            "card they can fill (`key`); key_drop: the Tools owner's key proposal they can grant (`key_drop`); tico_ok: "
             "a Confirm card of theirs that may still run (`tico_ok`), until `expires_at`; notice: a bot of theirs held "
             "by its own spending limit (`notice`), until `until`. Only what is the caller's own to act on: an ask that "
             "waits on a teammate is theirs. An @ alone is not here: it is in the threads sidebar",
@@ -97,17 +96,6 @@ NEEDS_ITEM = obj(
         '`positions: "original"` (keep names places on the card as proposed: without it, a card with a row gone '
         "answers 409) and `seen` (`losses`, the loss preview shown: 409 when it moved)",
     ),
-    goal={
-        **obj(
-            {
-                "kind": {"type": "string", "enum": ["proposal"]},
-                "ref": {"type": "string", "description": "The proposal's id"},
-            },
-            required=["kind", "ref"],
-        ),
-        "description": "A Goals decision (backend/goal_asks.py asked_of): a proposal, decided with POST "
-        "/api/v2/proposals/{ref}/decide",
-    },
     tico_ok=described(
         {
             "id": "s",
@@ -261,7 +249,7 @@ SCHEMAS.update(
                         {
                             "area": {
                                 "type": "string",
-                                "enum": ["strategy", "goals", "org", "tools", "budget"],
+                                "enum": ["goals", "org", "tools", "budget"],
                             },
                             "needs": "b",
                             "bot": {"oneOf": [obj({"id": "s", "slug": "s", "name": "s"}), {"type": "null"}]},

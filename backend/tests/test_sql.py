@@ -276,7 +276,6 @@ def test_owner_sees_everything_but_other_peoples_rooms(api, world):
         "rules.asks_to_a_person",
         "rules.constitution",  # the constitution's recorded doc id, made at this completed company's start
         "rules.task_for_person",
-        "strategy-bot",
         "tool_settings.ids_repaired",
         "tool_settings.moved",
         "tool_templates.grouped",

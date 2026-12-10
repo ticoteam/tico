@@ -114,7 +114,7 @@ PEOPLE = [
 # The built-ins the demo's computers report ready beside the chart's bots: the ones whose routines the demo week runs
 # (backend/modules/demo/demo_sections/schedules.py). The Tools Owner is made by the start's complete_company and reviews the tools
 # each Monday.
-READY_BUILT_INS = ("librarian", "strategy-owner", "tools-owner")
+READY_BUILT_INS = ("librarian", "tools-owner")
 
 # slug, built-in template (None for a bot made from scratch), reports to. Each department has a lead bot under the
 # person who runs it (a `human:` parent), and the Assistant (assistant) hangs under Ana.
@@ -1143,7 +1143,6 @@ FOCUS = {
     "recruiter": "Crew lead interviews",
     "contracts-manager": "Homeworks clause",
     "librarian": "Watching Lumenhaus",
-    "strategy-owner": "Q4 bookings goal",
     "general-manager": "Open tasks by owner",
     "rules-owner": "Larkford bid terms",
 }
@@ -3314,20 +3313,11 @@ USAGE.update(
 # The built-in helpers (not on the team chart) that still run turns: goal checks, task sorting and counsel reads.
 USAGE.update(
     {
-        "strategy-owner": ("claude-haiku-5-5", "anthropic", "api"),
         "general-manager": ("claude-haiku-5-5", "anthropic", "api"),
         "rules-owner": ("claude-sonnet-5-5", "anthropic", "api"),
     }
 )
 HELPER_TURNS = [
-    (
-        "strategy-owner",
-        30,
-        "routine",
-        "Checked the company goals. The calibration goal is red and its owner has the next step.",
-        24000,
-        1900,
-    ),
     ("general-manager", 9, "routine", "Sorted 17 open tasks by owner. Two are waiting on Ana.", 18000, 1200),
     (
         "rules-owner",
@@ -3368,7 +3358,7 @@ def _turns():
 TURNS = _turns()
 
 # The token counts above are one model request's. A run makes about this many requests (reads, tool calls, edits), and
-# the runner reports the run's sum: what the usage page, Billing and Strategy › Budget price.
+# the runner reports the run's sum: what the usage page and Billing price.
 RUN_REQUESTS = 18
 
 # The weeks before the one the demo plays (2 to 8 weeks back): the routines ran on their schedules, the built-in
@@ -3773,7 +3763,7 @@ MEETINGS = [
 # Ana's own Granola account, connected and synced a few minutes before the demo opens (no tokens: the demo never calls Granola).
 GRANOLA = {"email": "ana@acme.example", "minutes_ago": 4, "imported_count": 3}
 
-# key, title, owner, parent key, colour a person set (None: the Strategy Owner's colour), why
+# key, title, owner, parent key, colour a person set (None: the automatic colour), why
 GOALS = [
     (
         "season",

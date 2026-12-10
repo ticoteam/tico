@@ -1,7 +1,6 @@
 """A feature that needs a person to act asks them a question (a comment on the task's chat that @mentions them), so it
 is in their Inbox (backend/person_asks.py): a plain task handed to them would be in no list they are told of.
-One test per feature here; the Strategy Owner's asks (test_goal_asks.py, test_strategy.py, test_strategy_bot_acts.py),
-legal mail (test_postal_mail.py) and the Task Creation Rule on a bot's task for a person (test_task_creation_rule.py)
+One test per feature here; legal mail (test_postal_mail.py) and the Task Creation Rule on a bot's task for a person (test_task_creation_rule.py)
 are in their own.
 
 Synthetic rows only (backend/tests/helpers/engine.py).

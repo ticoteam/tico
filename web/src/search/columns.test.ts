@@ -40,7 +40,7 @@ describe('Search columns with nothing typed (desktop)', () => {
     const cols = columnsOf({
       ...base,
       recent: [
-        { name: 'Recent views', hits: [hit('view:a', 'Company › Strategy'), hit('view:b', 'Tasks › Engineering')] },
+        { name: 'Recent views', hits: [hit('view:a', 'Company › Finance'), hit('view:b', 'Tasks › Engineering')] },
         { name: 'Recent', hits: [hit('task:4', 'Fix login'), hit('task:5', 'Fix login')] },
       ],
       actors: [

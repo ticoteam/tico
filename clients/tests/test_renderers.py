@@ -1,35 +1,10 @@
-"""Unit tests for the Brand and Contacts CLI text renderers (`clients/renderers.py`)."""
-
-import argparse
+"""Unit tests for the Contacts CLI text renderers (`clients/renderers.py`)."""
 
 from clients import remotecli, renderers
-from clients.commands import strategy
 
 
-def test_reexports_and_strategy_helper_share_renderers_without_cycle():
+def test_reexports_share_renderers_without_cycle():
     assert remotecli.contacts_text is renderers.contacts_text
-    out = strategy._brand_text(argparse.Namespace(fn="brand summary"), {"text": "Clear voice."})
-    assert out == "Clear voice."
-
-
-def test_plain_helper():
-    assert renderers._plain(
-        {"a": 1, "empty": "", "none": None, "nested": {"k": "v"}, "items": ["x", {"m": 2}, {}]}
-    ) == ["a: 1", "nested:", "  k: v", "items:", "  - x", "  - m: 2"]
-    assert renderers._plain("scalar") == ["scalar"]
-    assert renderers.brand_text("brand other", ["one", "two"]) == "- one\n- two"
-    assert renderers.brand_text("brand other", {}) == "Nothing yet."
-
-
-def test_brand_renderers():
-    assert renderers.brand_text("brand summary", {}) == "Nothing published yet."
-    assert renderers.brand_text("brand check", {"hits": [], "n": 0}) == "No brand published yet."
-    assert renderers.brand_text("brand check", {"hits": [], "n": 3}) == "No hits against brand v3."
-    hits = renderers.brand_text(
-        "brand check",
-        {"n": 3, "hits": [{"level": "warn", "kind": "word", "match": "synergy", "index": 5, "rule": "plain"}]},
-    )
-    assert hits == 'warn: word "synergy" at 5 (plain)'
 
 
 def test_contacts_text():

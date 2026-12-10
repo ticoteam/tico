@@ -3,7 +3,7 @@ name: measure-unit-economics
 description: "Compute and judge unit economics from live data. Covers cost to acquire a customer (CAC), blended and paid; lifetime value (LTV) on gross margin; payback in months with churn and expansion counted; cohort retention matrices for customers and revenue; net and gross revenue retention (NRR, GRR); and channel attribution under one fixed model, settled by holdout tests. Use when a task says unit economics, CAC, LTV, LTV to CAC, payback, cohort, retention curve, churn, NRR, net revenue retention, attribution, incrementality, holdout, is this channel worth it, can we afford to spend more, or asks for the monthly growth numbers, a board or investor metric, or a comparison with a benchmark. Every input is read through Tools in the same run (Growth, Finance, the database, billing) and nothing is typed in. Verdicts come from the company's own history and targets. Outside benchmarks are shown with their date, as context only."
 metadata:
   function: growth
-  roles: [growth-manager, segment-marketing-owner, product-analyst, fpa-analyst, strategy-owner, investor-relations-manager]
+  roles: [growth-manager, segment-marketing-owner, product-analyst, fpa-analyst, investor-relations-manager]
   actions: [read, change-records]
   review: none
 ---

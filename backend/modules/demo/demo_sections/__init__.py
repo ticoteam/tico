@@ -27,7 +27,6 @@ from . import (
     skills,
     social,
     software,
-    strategy,
     threads_rules,
     work_hours,
 )
@@ -35,7 +34,6 @@ from . import (
 # In this order: a later section builds on rows an earlier one made. Plain imports, so the PR check's import map sees
 # what the demo loads (a computed import would make it run every test on any change).
 SECTIONS = (
-    strategy,
     threads_rules,
     recruit,
     automations_learnings,

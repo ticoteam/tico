@@ -1,7 +1,7 @@
 # pyright: strict
 """History: what happened to each thing, one row per change, in `history_events` (backend/migrations/baseline.sql).
 
-A task's, a goal's, the company profile's and the strategy's. `kind` is the field that changed
+A task's, a goal's and the company profile's. `kind` is the field that changed
 (or what happened), `old`/`new` its values, `data` a JSON object of the type's own extras. A task's rows read the
 way its old `task_events` rows did through TASK_EVENT_COLUMNS, so its history keeps its shape in every answer.
 
@@ -34,7 +34,7 @@ def _H() -> Any:
     return hubdb
 
 
-HISTORY_SUBJECTS = ("task", "goal", "company", "strategy")
+HISTORY_SUBJECTS = ("task", "goal", "company")
 TASK_EVENT_COLUMNS = (
     "id, subject_id AS task_id, created_at, actor_id AS actor, kind AS field, old, new, note, action_id, via"
 )

@@ -25,7 +25,6 @@ from backend.tests.helpers.calls import (
 from backend.tests.helpers.credentials import setup as credential_setup
 from backend.tests.helpers.goal_read_back import goal
 from backend.tests.helpers.member_bots import agent_ops  # noqa: F401 - fixture
-from backend.tests.helpers.strategy_bot_chat import strategy_bot
 from backend.tests.helpers.live_meetings import live  # noqa: F401 - the meet fixture needs the live API
 from backend.tests.helpers.model_subscriptions import TOKEN, add, company, machine, on, pick
 
@@ -721,7 +720,6 @@ def test_a_spoken_hand_off_remembers_the_assistant_thread_the_call_is_in(meet):
 
 
 def test_a_spoken_no_turns_a_goal_suggestion_down_as_a_typed_one_does(meet, monkeypatch):
-    strategy_bot(meet)
     g = goal(meet, "Get 100 companies to try Tico", owner="ops")
     call, session, worker = _private_call(meet)
     _says(monkeypatch, "No, leave it without a number.")
@@ -737,7 +735,6 @@ def test_a_spoken_no_turns_a_goal_suggestion_down_as_a_typed_one_does(meet, monk
 
 
 def test_no_yes_in_a_call_saves_a_goal_read_back_spoken_or_typed(meet, monkeypatch):
-    strategy_bot(meet)
     call, session, worker = _private_call(meet)
     _answered(meet, session, worker, _heard(meet, call, session, worker))  # "set a goal", and its read-back
     change = {

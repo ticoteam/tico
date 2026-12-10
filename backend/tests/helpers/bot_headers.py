@@ -1,4 +1,4 @@
-"""Helpers that other tests share, moved out of test_strategy_bot.py so they import no test file."""
+"""A bot signed in as itself, for tests that call the API with its own credential."""
 
 import uuid
 from backend.auth import Identity

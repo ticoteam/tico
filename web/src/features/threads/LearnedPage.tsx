@@ -94,9 +94,9 @@ function Line({ e, on, onEdit, onDelete }: { e: LearnedEntry; on: boolean; onEdi
   );
 }
 
-/** A line the company layer takes from elsewhere: the strategy's vision, a live company goal. */
+/** A line the company layer takes from Goals & Plans: the vision, a live company goal. */
 function LinkLine({ text, goal = false }: { text: string; goal?: boolean }) {
-  const label = goal ? 'Goals' : 'Strategy';
+  const label = goal ? 'Goals' : 'Vision';
   const inner = (
     <>
       <span className="lr-text">{text}</span>
@@ -107,12 +107,8 @@ function LinkLine({ text, goal = false }: { text: string; goal?: boolean }) {
       <span />
     </>
   );
-  return goal ? (
+  return (
     <Link className="lr-row" to="/alignment" title="Open Alignment">
-      {inner}
-    </Link>
-  ) : (
-    <Link className="lr-row" to="/company/strategy" title="Open Strategy">
       {inner}
     </Link>
   );

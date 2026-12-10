@@ -8,19 +8,18 @@ optional. A bot reads its goals with `tico goal list`, and every run carries the
 
 A goal is coloured by its owner's check-ins, then by its tasks (tasks can only warn: finished tasks never make a goal
 green, they leave it gray, "No check-in yet"), or by a person's click. A colour a person sets sticks (`status_source` is
-`person`) until a newer check-in says otherwise or a person hands it back; the Strategy Owner may only *suggest* a
+`person`) until a newer check-in says otherwise or a person hands it back; the automatic colour may only *suggest* a
 different one. Every colour is stored with who set it (`status_by`) and how (`status_source`, auto or person), in
 `goals` and in its history rows.
 
 Rows are appended, never deleted: `dropped` is a status. Every change leaves a `history_events` row (subject_type
-`goal`, `status_by`/`status_source` in its `data`), as a task's changes do. Changes to a goal that the Strategy Owner
-wants are proposals (`goal_proposals`) that the goal's owner confirms.
+`goal`, `status_by`/`status_source` in its `data`), as a task's changes do. Changes to a goal that a bot wants are
+proposals (`goal_proposals`) that the goal's owner confirms.
 """
 
 from datetime import timezone
 
 from .batch_work import isolated
-from . import strategy_bot
 from . import hubdb as H
 from . import people as P
 
@@ -29,25 +28,14 @@ STATUSES = COLOURS + ("done", "dropped")
 AUTO_STATUSES = COLOURS + ("gray",)  # what the arithmetic may say; gray is no data
 LIVE = ("red", "yellow", "green")  # statuses a goal is still worked under; None is unscored
 COMPANY = "company"  # the owner of a company goal
-STRATEGY_OWNER = "strategy-owner"  # the built-in bot that sets the automatic colours
-AUTO_ACTOR = "bot:" + STRATEGY_OWNER  # who an automatic status says set it
+AUTO_ACTOR = H.TICO_ACTOR  # who an automatic status says set it
 SIGNALS = ("on_track", "at_risk", "off_track")
 SIGNAL_COLOUR = {"on_track": "green", "at_risk": "yellow", "off_track": "red"}
 CHECKIN_DAYS = 35  # longer than the longest update cadence (30 days), with slack
 TASK_DAYS = 14  # no task done for two weeks, on a goal at least that old: yellow
 NO_MEASURE = "No check-in yet"  # a goal with work done but no check-in to judge it by
-# goal_why: the Strategy Owner's one line tying a goal to the company's vision (backend/company.py).
-# strategy_draft: a change to the team's strategy draft and its bets, from any bot, the owner's to confirm.
-# strategy_realign: the goals of bets a strategy save retired or rewrote, filed by Tico for the owner (backend/strategy.py).
-# brand_draft: sections for the brand draft from any bot, an admin's to confirm (backend/brand.py).
-PROPOSALS = (
-    "goal_wording",
-    "flag",
-    "goal_why",
-    "strategy_draft",
-    "strategy_realign",
-    "brand_draft",
-)
+# goal_why: one line tying a goal to the company's vision (backend/company.py).
+PROPOSALS = ("goal_wording", "flag", "goal_why")
 FLAGS = ("vague", "duplicate")
 # Kinds still stored and decided, for the ones already waiting, but no longer proposed: a person writes a goal's Why on
 # their own click.
@@ -165,10 +153,6 @@ def _proposal_view(row, conn=None):
     if row:
         row["payload"] = H._json(row.pop("payload"), {}) or {}
         row["result"] = H._json(row.pop("result"), None)
-        if conn is not None and row["kind"] in ("strategy_draft", "strategy_realign"):
-            from . import strategy
-
-            strategy.card_view(conn, row)
     return row
 
 
@@ -262,17 +246,7 @@ def _next_rank(conn, owner, top=False):
     return (highest + 1) if highest is not None else 0
 
 
-def _bet(conn, actor, bet_id):
-    """The strategy bet a goal serves (backend/strategy.py), checked to exist. A retired bet still counts: the goal
-    keeps showing where it came from."""
-    from . import strategy
-
-    if not strategy.bet(conn, bet_id):
-        H.refuse(conn, actor, "not-found", f"no strategy bet {bet_id}")
-    return bet_id
-
-
-def create(conn, actor, title, owner, parent_id=None, body="", top=False, bet_id=None):
+def create(conn, actor, title, owner, parent_id=None, body="", top=False):
     """A new goal starts uncoloured until its data supplies an automatic colour or a person sets one.
     A parent links it to the goal it supports; with none it is simply unlinked."""
     H._writer(conn, actor)
@@ -283,7 +257,6 @@ def create(conn, actor, title, owner, parent_id=None, body="", top=False, bet_id
         H.refuse(conn, actor, "not-found", f"no goal {parent_id}")
     if parent_id and owner == COMPANY:
         H.refuse(conn, actor, "kind", "a company goal does not support another goal")
-    bet_id = _bet(conn, actor, bet_id) if bet_id else None
     ts = H.now()
     row = {
         "id": H.new_id(),
@@ -295,17 +268,14 @@ def create(conn, actor, title, owner, parent_id=None, body="", top=False, bet_id
         "created_at": ts,
         "created_by_id": actor,
         "updated_at": ts,
-        "bet_id": bet_id,
     }
     conn.execute(
         "INSERT INTO goals (id, title, owner_id, parent_id, body, status, status_note, rank, created_at, "
-        "created_by_id, updated_at, bet_id) VALUES (:id, :title, :owner_id, :parent_id, :body, NULL, '', :rank, "
-        ":created_at, :created_by_id, :updated_at, :bet_id)",
+        "created_by_id, updated_at) VALUES (:id, :title, :owner_id, :parent_id, :body, NULL, '', :rank, "
+        ":created_at, :created_by_id, :updated_at)",
         row,
     )
     _event(conn, row["id"], actor, "created", None, title)
-    if bet_id:
-        _event(conn, row["id"], actor, "bet_id", None, bet_id)
     H.event(conn, actor, "goal.create", row["id"], {"owner": owner, "title": title, "parent_id": parent_id})
     return goal(conn, row["id"])
 
@@ -384,7 +354,7 @@ def _before_drop(conn, goal_id):
 
 def reopen(conn, actor, goal_id, status=None, note="", undo=False):
     """A done or dropped goal back in the live list. `status` is a colour, which sticks as one set by hand does, or
-    `auto`: the colour it had is put back and the Strategy Owner works it out again (a goal that never had one gets it
+    `auto`: the colour it had is put back and Tico works it out again (a goal that never had one gets it
     from its data, if any). The goals that moved up when it was dropped stay where they are. The history says it was
     reopened, and why. `undo` is the "Goal removed" toast's Undo: a dropped goal gets back the colour it had, with its
     note, setter and time when a person set it, read from the history; it takes no colour or note."""
@@ -428,9 +398,8 @@ def reopen(conn, actor, goal_id, status=None, note="", undo=False):
     return goal(conn, goal_id)
 
 
-def update(conn, actor, goal_id, title=None, body=None, parent_id=None, owner=None, rank=None, top=False, bet_id=None):
-    """Edit the words, the parent, the owner, the place in the owner's order, or the strategy bet it serves
-    ("" unlinks)."""
+def update(conn, actor, goal_id, title=None, body=None, parent_id=None, owner=None, rank=None, top=False):
+    """Edit the words, the parent, the owner, or the place in the owner's order."""
     H._writer(conn, actor)
     row = goal(conn, goal_id)
     if not row:
@@ -477,10 +446,6 @@ def update(conn, actor, goal_id, title=None, body=None, parent_id=None, owner=No
         sets.append("rank=:rank")
         args["rank"] = _next_rank(conn, args.get("owner_id") or row["owner_id"], top=True) if top else int(rank)
         _event(conn, goal_id, actor, "rank", row["rank"], args["rank"])
-    if bet_id is not None and (bet_id or None) != row.get("bet_id"):
-        sets.append("bet_id=:bet_id")
-        args["bet_id"] = _bet(conn, actor, bet_id) if bet_id else None
-        _event(conn, goal_id, actor, "bet_id", row.get("bet_id"), args["bet_id"])
     if not sets:
         return row
     args["id"], args["updated_at"] = goal_id, H.now()
@@ -668,7 +633,7 @@ def apply_auto(conn, goal_id, at=None):
 
 
 def refresh(conn, goal_ids=None, at=None):
-    """The Strategy Owner's status pass: every live goal (or the ones named) gets its automatic colour
+    """The status pass: every live goal (or the ones named) gets its automatic colour
     worked out again, which is how time passing turns fresh data stale."""
     rows = [goal(conn, g) for g in goal_ids] if goal_ids else goals(conn, live_only=True)
     changed, suggested = [], []
@@ -683,7 +648,7 @@ def refresh(conn, goal_ids=None, at=None):
 
 
 def hand_back(conn, actor, goal_id):
-    """A person lets the Strategy Owner set the colour again: the override ends and it is worked out now."""
+    """A person lets Tico set the colour again: the override ends and it is worked out now."""
     H._writer(conn, actor)
     row = goal(conn, goal_id)
     if not row:
@@ -709,7 +674,7 @@ def hand_back(conn, actor, goal_id):
         "status_source",
         "person",
         "auto",
-        "Let " + strategy_bot.name(conn) + " set it",
+        "Let Tico set it",
         status_by=actor,
         status_source="auto",
     )
@@ -756,20 +721,10 @@ def _payload_error(conn, kind, goal_id, payload):
         return NO_LONGER_PROPOSED[kind]
     if kind in ("goal_wording", "flag", "goal_why") and not goal(conn, goal_id):
         return "name the goal this is about"
-    if kind == "brand_draft" and goal_id:
-        # A draft page proposal carries unpublished words: never filed under a goal members read.
-        return "a brand draft proposal is about the page, not a goal: leave goal_id out"
     try:
         if kind == "goal_wording":
-            # A bet alone links the goal to the strategy bet it serves (the Strategy Owner's goals per bet).
-            if not (payload.get("title") or payload.get("body") or payload.get("bet_id")):
-                return "propose a new title, body or bet_id"
-            if payload.get("bet_id"):
-                from . import strategy
-
-                found = strategy.bet(conn, str(payload["bet_id"]))
-                if not found or found["status"] == "retired":
-                    return f"no live strategy bet {payload['bet_id']}"
+            if not (payload.get("title") or payload.get("body")):
+                return "propose a new title or body"
         elif kind == "flag":
             if payload.get("issue") not in FLAGS:
                 return f"a flag says what is wrong: {'|'.join(FLAGS)}"
@@ -777,27 +732,15 @@ def _payload_error(conn, kind, goal_id, payload):
             from . import company as C
 
             return C.why_payload_error(payload)
-        elif kind == "strategy_draft":
-            from . import strategy
-
-            return strategy.proposal_error(conn, payload)
-        elif kind == "strategy_realign":
-            from . import strategy
-
-            return strategy.realign_error(conn, payload)
-        elif kind == "brand_draft":
-            from . import brand
-
-            return brand.proposal_error(conn, payload)
     except ValueError as exc:
         return str(exc)
     return None
 
 
-def card(conn, p, hidden, editor):
+def card(conn, p, hidden):
     """What a goal suggestion card says beside the payload: the goal's title, and Now / Proposed for new wording.
     `hidden`: owners whose goals the reader may not read (backend/goal_routes.py hidden_owners); nothing of theirs is
-    read in. `editor`: the reader edits the strategy, so reads every bet; anyone else reads the live version's."""
+    read in."""
     pl, kind = p.get("payload") or {}, p["kind"]
     seen = lambda record: record if record and record["owner_id"] not in hidden else None
     row = seen(goal(conn, p["goal_id"]) if p.get("goal_id") else None)
@@ -809,17 +752,6 @@ def card(conn, p, hidden, editor):
             for k, label in (("title", "Title"), ("body", "Description"))
             if pl.get(k) is not None
         ]
-        if pl.get("bet_id"):
-            from . import strategy
-
-            if editor:
-                bet = lambda bid: (strategy.bet(conn, str(bid)) or {}).get("statement") if bid else ""
-            else:
-                published = {b.get("id"): b.get("statement") for b in (strategy.current(conn) or {}).get("bets") or []}
-                bet = lambda bid: published.get(bid) if bid else ""
-            changes.append(
-                {"label": "Serves", "now": bet(row.get("bet_id")) or "", "proposed": bet(pl["bet_id"]) or ""}
-            )
         out["changes"] = changes
     return out
 
@@ -890,10 +822,9 @@ def proposal(conn, proposal_id):
     return _proposal_view(H._one(conn, "SELECT * FROM goal_proposals WHERE id=?", (proposal_id,)), conn)
 
 
-def decide(conn, actor, proposal_id, decision, note="", why=None, moves=None):
+def decide(conn, actor, proposal_id, decision, note="", why=None):
     """The owner confirms (the change is made, as them) or rejects. Only a pending proposal is decided, once. A Why may
-    be confirmed as edited: `why` is the line they kept. A strategy realignment is confirmed with `moves`, per goal:
-    keep, retire, or a bet id (backend/strategy.py)."""
+    be confirmed as edited: `why` is the line they kept."""
     H._writer(conn, actor)
     row = proposal(conn, proposal_id)
     if not row:
@@ -908,21 +839,11 @@ def decide(conn, actor, proposal_id, decision, note="", why=None, moves=None):
         H.refuse(conn, actor, "kind", f"a decision is confirm|reject, not {decision}")
     if why is not None and (row["kind"] != "goal_why" or decision != "confirm"):
         H.refuse(conn, actor, "kind", "only a Why proposal is confirmed with an edited line")
-
-    if moves and (row["kind"] != "strategy_realign" or decision != "confirm"):
-        H.refuse(conn, actor, "kind", "only a strategy realignment is confirmed with moves")
     result = None
     if decision == "confirm":
         payload, goal_id = row["payload"], row["goal_id"]
         if row["kind"] == "goal_wording":
-            update(
-                conn,
-                actor,
-                goal_id,
-                title=payload.get("title"),
-                body=payload.get("body"),
-                bet_id=payload.get("bet_id") or None,
-            )
+            update(conn, actor, goal_id, title=payload.get("title"), body=payload.get("body"))
         elif row["kind"] == "goal_why":
             from . import company as C
 
@@ -932,20 +853,6 @@ def decide(conn, actor, proposal_id, decision, note="", why=None, moves=None):
                 H.refuse(conn, actor, "lint", "an accepted Why is one line; reject the proposal to leave it out")
             C.set_why(conn, actor, goal_id, kept, settled_by=proposal_id)
             result = {"why": kept, "edited": kept != proposed}
-        elif row["kind"] == "strategy_draft":
-            # A bot's proposed strategy, written to the strategy and its bets as the owner, live at once.
-            from . import strategy
-
-            result = strategy.apply_proposal(conn, actor, payload)
-        elif row["kind"] == "strategy_realign":
-            from . import strategy
-
-            result = strategy.apply_realign(conn, actor, payload, moves)
-        elif row["kind"] == "brand_draft":
-            # Merged into the draft as the admin who confirmed it. Never published.
-            from . import brand
-
-            result = brand.apply_proposal(conn, actor, payload)
     conn.execute(
         "UPDATE goal_proposals SET status=?, decided_by=?, decided_at=?, decision_note=?, result=? WHERE id=?",
         (
@@ -957,9 +864,6 @@ def decide(conn, actor, proposal_id, decision, note="", why=None, moves=None):
             proposal_id,
         ),
     )
-    from . import goal_asks
-
-    goal_asks.decided(conn, row)  # its `goal` item leaves the Needs you it stood in
     if row["goal_id"]:
         _event(
             conn,
@@ -971,21 +875,6 @@ def decide(conn, actor, proposal_id, decision, note="", why=None, moves=None):
             str(note or ""),
         )
     H.event(conn, actor, "goal.decide", proposal_id, {"decision": decision, "kind": row["kind"]})
-    if row["kind"] == "strategy_realign":
-        from . import strategy
-
-        # Confirmed with every goal kept (or closed since) changes nothing: it reads as the goals staying.
-        changed = decision == "confirm" and any(
-            v in ("retired", "moved") for v in (result or {}).get("goals", {}).values()
-        )
-        strategy.settle_card(
-            conn,
-            actor,
-            proposal_id,
-            "Resolved: the goals were realigned with the strategy."
-            if changed
-            else "Resolved: the goals stay as they are.",
-        )
     return proposal(conn, proposal_id)
 
 
@@ -993,8 +882,8 @@ REASON_MAX = 1000  # one line
 
 
 def add_reason(conn, actor, proposal_id, note):
-    """The reason someone adds after turning a suggestion down ("Tell the Strategy Owner why?"): theirs alone, once, while
-    the rejection has none. One line; the Strategy Owner reads it before suggesting again (tico proposal list --status rejected)."""
+    """The reason someone adds after turning a suggestion down: theirs alone, once, while the rejection has none. One
+    line; the bot that suggested it reads it before suggesting again (tico proposal list --status rejected)."""
     H._writer(conn, actor)
     row = proposal(conn, proposal_id)
     if not row:

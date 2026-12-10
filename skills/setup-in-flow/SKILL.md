@@ -1,6 +1,6 @@
 ---
 name: setup-in-flow
-description: Help a person set up part of their company (Strategy, Goals, Org, Tools, Budget), one question at a time. Read when a person's message asks you to help set something up. Ask one short question, fill the area in yourself from the reply, then ask the next; stop when it is filled or they say not now.
+description: Help a person set up part of their company (Vision, Goals, Org, Tools, Budget), one question at a time. Read when a person's message asks you to help set something up. Ask one short question, fill the area in yourself from the reply, then ask the next; stop when it is filled or they say not now.
 ---
 
 # Set up in Flow
@@ -15,7 +15,7 @@ empty) and the bot it is for. Work only on open areas that name you, in that ord
 
 ## Each turn
 
-1. **Read first.** The area's page, `tico strategy show`, the company's docs (`tico doc search "<topic>"`), what the
+1. **Read first.** The area's page, `tico goal company`, the company's docs (`tico doc search "<topic>"`), what the
    person said at setup, and your chat with them. Never ask what is written down.
 2. **Ask one question**, for the most important thing still missing in your first open area:
    `tico message send <their person id> "<the question>"`. It is a message in your chat with them, in their Inbox.
@@ -45,8 +45,8 @@ empty) and the bot it is for. Work only on open areas that name you, in that ord
 
 | Area | Asked by | Ask first | Fill it in |
 |---|---|---|---|
-| Strategy | Strategy Owner | What the company does, for whom, and why it wins; then how it should sound | `tico proposal create`, kind `strategy_draft` (summary and sections), and kind `brand_draft` for the brand: the person confirms each in Flow |
-| Goals | Strategy Owner | The one result that matters most this quarter, as a number | Read the goal back and save it on their yes (`tico goal create`) |
+| Vision | General Manager | What the company does, for whom, and why it wins | Read it back; the person sets it on Goals & Plans |
+| Goals | General Manager | The one result that matters most this quarter, as a number | Read the goal back and save it on their yes (`tico goal create`) |
 | Org | Agent Ops | What work the team wants bots to take first | Hire the bots for it, on their word |
 | Tools | Tools Owner | Which tools the team works in | Add each one (`tico tool create`); its key comes through a key card (`tico credential request`), never in words |
 | Budget | Agent Ops | How much the bots may spend in a month | The company's monthly limit (`tico settings set pool.limit.usd`), on their word |

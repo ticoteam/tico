@@ -10,7 +10,7 @@ Who reads (C1). Every thread has an `audience`, evaluated on its root (a sub-thr
     members       the actors in `thread_members` (a `group:<id>` member names everyone in it, live); hidden
     task          whoever may read the task (auth.task)
     home          whoever holds Read on `owner_id` (a bot, a person or a group; backend/teammate_access.py)
-    personal      `owner_id` and the members; no owner bypass; the Strategy chat stays with the owner seat
+    personal      `owner_id` and the members; no owner bypass; the retired Strategy Owner chat stays with the owner seat
     participants  the actors in `participants`, and the company owner (migrated direct conversations)
     meeting       backend/live_privacy.py, as before (migrated meeting rooms)
 
@@ -116,7 +116,7 @@ NOTES_READ = 500  # waiting notes one claim looks through for those
 NOTE_WAKE = "thread_notes"  # the notice that starts a run in a thread for the notes waiting there
 NOTE_WAKE_THREADS = 20  # threads one claim starts such a run in; the rest at the bot's next run
 MIGRATION_KEY = "threads-migration"
-STRATEGY_ROOM = "ceo"  # rooms.STRATEGY_ROOM, read here without importing rooms
+STRATEGY_ROOM = "ceo"  # the retired Strategy Owner chat's stored key: its old rows stay the owner seat's
 EDITABLE_KINDS = ("say",)
 MAX_TITLE = 200
 MAX_PAGE = 200
@@ -367,7 +367,7 @@ def _room_bot_is(root, actor):
 
 
 def _strategy_refused(v, root):
-    """The owner's Strategy chat belongs to the owner seat (backend/assistant.py move_strategy_room)."""
+    """The retired Strategy Owner chat belongs to the owner seat."""
     return root.get("room_key") == STRATEGY_ROOM and v.role != "owner"
 
 

@@ -552,11 +552,11 @@ describe('the root', () => {
     expect(document.querySelector('.desk-tico')?.hasAttribute('hidden')).toBe(true);
     // no Maximize: every page has the whole stage
     expect(screen.queryByRole('button', { name: 'Maximize' })).toBeNull();
-    // the rail: the Assistant's threads (tico's own part), then Tasks and Company, then the Team section
+    // the rail: the Assistant's threads (tico's own part), then Tasks and the sections, then the Team section
     const rail = within(screen.getByRole('navigation', { name: 'Main' }));
     expect(rail.getByRole('navigation', { name: 'Threads' })).toBeTruthy();
     const modes = within(document.querySelector<HTMLElement>('.desk-modes')!);
-    expect(modes.getAllByRole('link').map((l) => l.textContent)).toEqual(['Tasks', 'Company']);
+    expect(modes.getAllByRole('link').map((l) => l.textContent)).toEqual(['Tasks', 'Alignment', 'Automations', 'Calendar', 'Library', 'Company']);
     expect(modes.getByRole('link', { name: 'Tasks' }).getAttribute('aria-current')).toBe('page');
     expect(rail.getByRole('region', { name: 'Team' })).toBeTruthy();
     // Team's own page, visited directly, still draws the chart across the stage
@@ -622,9 +622,10 @@ describe('the root', () => {
     expect(rail.getByRole('link', { name: 'Company' }).getAttribute('aria-current')).toBe('page');
     const strip = within(screen.getByRole('navigation', { name: 'Company pages' }));
     expect(strip.getByRole('link', { name: 'Finance' }).getAttribute('aria-current')).toBe('page');
+    expect(strip.getAllByRole('link').map((l) => l.textContent)).toEqual(['Overview', 'Finance', 'Products', 'Risk', 'Usage']);
     expect(strip.getByRole('link', { name: 'Overview' }).getAttribute('href')).toBe('/company');
-    expect(strip.getByRole('link', { name: 'Rules' }).getAttribute('href')).toBe('/rules');
-    expect(strip.getByRole('link', { name: 'Automations' }).getAttribute('href')).toBe('/company/routines');
+    // Routines are Automations': Company is not lit on them, Automations is, with its own strip
+    expect(rail.getByRole('link', { name: 'Automations' }).hasAttribute('aria-current')).toBe(false);
     expect(screen.getByRole('navigation', { name: 'Company pages' }).closest('.desk-wspage')).toBe(page.closest('.desk-wspage'));
   });
 

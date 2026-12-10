@@ -67,7 +67,7 @@ def test_group_tools_list_create_and_update_and_agent_ops_acts_as_the_requester(
     assert "tico_group_update" in hubtools.AUDIENCE
 
 
-def test_the_strategy_bot_makes_an_asked_for_org_change_citing_the_persons_words():
+def test_the_assistant_makes_an_asked_for_org_change_citing_the_persons_words():
     fn = hubtools.BY_NAME
     for name in ("tico_group_update", "tico_group_delete", "tico_org_reports_to"):
         assert "assistant" in hubtools.offered_to(fn[name]) and "bot" not in hubtools.offered_to(fn[name])

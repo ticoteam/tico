@@ -465,11 +465,11 @@ def core(
             reach.check(c, who, owner, "task", task_id=parent_id)
         asked_agent_ops = None
         if request_id and who.via == "assistant":
-            # The Assistant handing a helper (Agent Ops, the Strategy Owner, the Librarian; assistant.HELPERS) what the
+            # The Assistant handing a helper (Agent Ops, the Librarian; assistant.HELPERS) what the
             # person asked for in their own Assistant chat, citing that message (`--request-id turn`), only while the
             # owner lets the Assistant act without asking. Agent Ops then acts with the person's rights
-            # (delegated_identity, `assistant`); the Strategy Owner and the Librarian work it with their own rights, so
-            # what only the owner may change (strategy, goals) still reaches the owner as a proposal or a card.
+            # (delegated_identity, `assistant`); the other helpers work it with their own rights, so what only the
+            # owner may change still reaches the owner as a proposal or a card.
             # Any other owner is handed the task as the person files it, and the citation lends it nothing.
             if H.actor_id(owner) in assistant_mod.HELPERS and H.is_bot(owner):
                 asked_agent_ops = assistant_instruction(c, who, request_id) if assistant_direct(who.actor) else None
@@ -599,13 +599,6 @@ def core(
         # Routed work is the person's own task, not a bot's question to them.
         # The bot holds it when the person may read its work; else the task stays the person's, with the bot's question.
         holder = who.actor if asks_person and reads_bot(c, owner, who.actor) else owner
-        if H.is_human(holder) and not asks_person:
-            # A task handed to a person as theirs (routed work picks one) stays the person's to give (backend/
-            # person_only.py): the Strategy Owner proposes it. Its question to a person (`asks_person`) still goes.
-            from . import person_only
-
-            named = "a private task" if private else body.title
-            person_only.gate(c, who.actor, "person_task", f"give a task to {H.person_name(c, holder)}: {named}")
         # Decided private (a sensitive default included): a refusal while filing it keeps none of its words.
         with H.private_write(private):
             row = H.task_create(

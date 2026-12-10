@@ -8,7 +8,6 @@ Those live in the person's `preferences` row, so each person has their own.
 """
 
 import json
-import sqlite3
 
 from fastapi import Request
 
@@ -141,7 +140,6 @@ def built_in(settings):
         settings.assistant_bot,
         AGENT_OPS,
         LIBRARIAN,
-        "strategy-owner",
         "general-manager",
         "finance-owner",
         H.DESIGN_OWNER,
@@ -298,24 +296,8 @@ def checklist(c, who, settings, github):
             "Each active bot posts a short update every day.",
             "#/updates",
         ),
-        _item(
-            "strategy",
-            "Write your strategy",
-            _published(c),
-            "Your bets and what you won't do. Every save is live.",
-            "#/strategy",
-        ),
     ]
     return items
-
-
-def _published(c):
-    """The team has a strategy version, which every save makes (backend/strategy.py); a server without the table has
-    not."""
-    try:
-        return c.execute("SELECT 1 FROM strategy_versions WHERE status='published' LIMIT 1").fetchone()
-    except sqlite3.OperationalError:
-        return None
 
 
 # What each kind of person needs to see: the owner all of it, bot administrators what involves

@@ -2,7 +2,7 @@
 
 Schedule: the 1st of each month at 10:00 team time (routine `monthly-brand-audit`), after setup. Also run by hand. Budget 45 minutes.
 
-Inputs: the brand card (`tico brand show`), `knowledge/rulings.md`, last month's audit, and what went public last month on the surfaces the book names (pages that changed, emails sent, posts, listings). Any sales deck a person attached to a task.
+Inputs: the brand guide (`tico doc search "brand guide"`), `knowledge/rulings.md`, last month's audit, and what went public last month on the surfaces the book names (pages that changed, emails sent, posts, listings). Any sales deck a person attached to a task.
 
 Outcome: one report in the shape of `knowledge/examples/brand-audit.md`: the verdict, three fixes with the line as it should read, the score table, brand book gaps, last month's fixes, and what could not be checked. Nothing is edited.
 
@@ -14,11 +14,11 @@ Done when: every sampled item has four scores, each miss has its quoted line, ea
 
     tico task show <id>
 
-Then the brand card (`tico brand show`), `knowledge/rulings.md` and last month's audit. Check whether last month's three fixes were made, slipped or dropped.
+Then the brand guide (`tico doc search "brand guide"`), `knowledge/rulings.md` and last month's audit. Check whether last month's three fixes were made, slipped or dropped.
 
 ## 2. Take the sample
 
-Follow `skills/score-a-brand-audit-sample/SKILL.md` to choose twelve to fifteen items published last month, spread across the surfaces in the brand card: the pages that changed, emails sent (from the Email Owner's reports), posts, app store or marketplace listings, and any sales deck a human attached. Weight toward what most people see, and add a few from the rest so the sample is not only the front door. Write down the count and how you chose.
+Follow `skills/score-a-brand-audit-sample/SKILL.md` to choose twelve to fifteen items published last month, spread across the surfaces in the brand guide: the pages that changed, emails sent (from the Email Owner's reports), posts, app store or marketplace listings, and any sales deck a human attached. Weight toward what most people see, and add a few from the rest so the sample is not only the front door. Write down the count and how you chose.
 
 ## 3. Score each item
 
@@ -36,7 +36,7 @@ Follow the ranking in the skill: audience size first, then harm (a wrong price o
 
 ## 5. Find gaps in the book
 
-A question the audit could not answer from the brand card (how to write a price change, whether to use emoji in posts) becomes a proposed rule with one example, for the owner. Do not change the brand card without the owner's answer.
+A question the audit could not answer from the brand guide (how to write a price change, whether to use emoji in posts) becomes a proposed rule with one example, for the owner. Do not change the brand guide without the owner's answer.
 
 ## 6. Write and hand over
 

@@ -21,8 +21,8 @@ to a person on a task, and **an OK** is their yes to the exact version shown (`t
 --kind ok "<question>" --show page:<n> --version N`). **A page** is an HTML report published into Tico with `tico page publish
 <file.html> --title "<title>"`. **A Tool** is a connection to an outside system (the site, mail, ads, analytics) that
 this bot has been granted. **Growth Experiments** is the pipeline for a change that carries a prediction: its
-**Go-live page** shows the change and the predicted number, and a person OKs it before it runs. **The Brand card** is
-the company's published voice, names and allowed claims (`tico brand show`).
+**Go-live page** shows the change and the predicted number, and a person OKs it before it runs. **The brand guide** is
+the company's published voice, names and allowed claims (`tico doc search "brand guide"`).
 
 For emails in a sequence and ad variants at scale, use `run-lifecycle-and-paid`, which calls this skill for the words.
 For a press release or a pitch, use `handle-press-and-a-crisis`. For release notes, use
@@ -37,7 +37,7 @@ For a press release or a pitch, use `handle-press-and-a-crisis`. For release not
 - **It is in the customer's words.** The phrases come from calls, reviews and support threads, not from the team's
   internal vocabulary.
 - **One page, one reader, one action.** Everything on the page moves that reader toward that action or is cut.
-- **It sounds like this company**, as the Brand card defines it, and like a person wrote it.
+- **It sounds like this company**, as the brand guide defines it, and like a person wrote it.
 - **It ships and gets read back.** Copy that is not live has done nothing. Each piece carries a prediction, and the
   result is recorded.
 
@@ -47,10 +47,10 @@ Read `knowledge/messaging.md`. If the setup answers are there, skip this. If not
 message, save the answers there with the date, and start on the defaults at once.
 
 1. Who is the one buyer we most want, and what do they use today instead of us? Default: the first segment in the
-   Strategy section "Who we serve", and the alternatives it names.
+   company Description (`tico goal company`), and the alternatives it names.
 2. What is the one action we want from them? Default: the main button on the current home page.
 3. What proof may I use: which customers agreed to be named, which numbers are public? Default: only the allowed
-   claims on the Brand card. No customer is named until the permission is on record.
+   claims on the brand guide. No customer is named until the permission is on record.
 4. May I name competitors? Default: no. I describe the alternative ("booking a shop visit") without naming a company.
 5. What may I publish without an OK? Default: edits to existing pages, new articles, social posts and notes on small
    updates, when every claim is already allowed and the piece has none of: a price or plan change, a new promise or
@@ -59,7 +59,7 @@ message, save the answers there with the date, and start on the defaults at once
 6. How does copy go live? Default: through the site or mail Tool I have been granted. With no Tool, I publish the
    final copy as a page and file a task for the teammate who owns the site.
 
-If there is no Brand card (`tico brand show` is empty), write in plain, direct language, say so in the output, and
+If there is no brand guide (`tico doc search "brand guide"` finds none), write in plain, direct language, say so in the output, and
 suggest `build-the-brand-guide`. Do not wait for it.
 
 ## Steps
@@ -73,12 +73,12 @@ suggest `build-the-brand-guide`. Do not wait for it.
      sends people there. If visitors are the wrong people, the offer is weak, or the page is broken on a phone, say
      that first. New words will not fix it.
 2. **Gather the raw material.** Do not draft from memory.
-   - `tico brand show`, `tico strategy show`, `knowledge/brand.md`, `knowledge/messaging.md`.
+   - the brand guide (`tico doc search "brand guide"`), `tico goal company`, `knowledge/brand.md`, `knowledge/messaging.md`.
    - Customer words: `tico doc search` for call notes, support threads, reviews, survey answers and lost-deal notes.
      Copy at least ten phrases word for word with their source: how they describe the problem, what they tried, what
      made them choose, what nearly stopped them.
    - Facts: the current price sheet, the product as it is in the current release, the allowed claims
-     (`tico brand show --section claims`), `knowledge/results.md` for what past copy did.
+     (the guide's claims in `knowledge/brand.md`), `knowledge/results.md` for what past copy did.
    - Where a fact is missing, write a gap marker and file one sub-task for the teammate who has it
      (`tico task file "<question>" --parent <id> --owner <slug>`). Never fill a gap with a likely value.
 3. **Write the spine.** In `knowledge/messaging.md`, one block per buyer segment:
@@ -131,7 +131,7 @@ suggest `build-the-brand-guide`. Do not wait for it.
   - No gap marker is left in anything that ships.
 - **AI-tell gate.** Check against `references/ai-tells.md`. Zero hits in the headline, the line under it and the
   button. In the body, each hit is rewritten from the thought behind it.
-- **Brand gate.** `tico brand check -` on the final text passes. The tone matches the moment's row in the tone matrix.
+- **Brand gate.** the final text uses no avoided word, wrong name form or never-claim from the guide. The tone matches the moment's row in the tone matrix.
 - **No false pressure.** No countdown, "only 3 left" or "price goes up Friday" unless it is real and has a source.
 - **One action.** A page asks for one thing. A second button is a quieter path to the same decision, not a rival.
 - **Prices come from the price sheet** of the same date. This skill never changes a price, a plan or its terms.

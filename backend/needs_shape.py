@@ -18,11 +18,9 @@ ACTIONS = {
     "open": "nothing to send from the card: it opens its page (`link`, the subject, or the Goals page)",
 }
 TASK_KINDS = ("task", "paused")  # a task the person owns, or a Paused cause they can fix
-# The Goals page's own asks (backend/goal_asks.py): what each is about, and what settles it.
+# The Goals page's own asks (backend/goal_routes.py goals_needs_you): what each is about, and what settles it.
 GOAL_SUBJECTS = {
-    "vision": "strategy",
     "proposal": "proposal",
-    "why": None,
 }
 
 
@@ -53,7 +51,7 @@ def needs_item(x, reader):
 
 
 def goal_item(x, title, body, created):
-    """An item of `GET /api/v2/goals/needs-you` (backend/goal_asks.py for_person) in the common shape."""
+    """An item of `GET /api/v2/goals/needs-you` (backend/goal_routes.py goals_needs_you) in the common shape."""
     kind, ref = x["kind"], x["ref"]
     kind_of = GOAL_SUBJECTS[kind]
     subject = {"type": kind_of, "id": ref} if kind_of else None

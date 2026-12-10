@@ -34,7 +34,7 @@ CLAIM_WINDOW_SECONDS = 5 * 60
 # still its first one after now.
 SETTLE = timedelta(hours=1)
 
-# Routines whose summaries are not in D.ROUTINES: the Strategy, Librarian, Tools Owner and Agent Ops bots.
+# Routines whose summaries are not in D.ROUTINES: the Librarian, Tools Owner and Agent Ops bots.
 EXTRA_SUMMARIES = {
     "librarian:refresh-the-map": (
         "Refreshed the docs map: 214 pages, three moved.",

@@ -20,7 +20,7 @@ the bot through placement and setup as you.
 
 `templates/catalog/<template>/` holds the built-in bots' templates: a card saying what the bot owns and what it never
 does, and the repository the bot is created from, with your team's names filled in and the setup answers written into
-`knowledge/company.md`. Assistant, Agent Ops, Librarian, Strategy Owner, General Manager, Finance Owner and Design Owner
+`knowledge/company.md`. Assistant, Agent Ops, Librarian, General Manager, Rules Owner, Tools Owner and Loop Agent
 are Built-in bots; they cannot be archived or deleted. The card fields and the quality bar this page's advice is
 measured against are in [Bot templates](starter-bots.md).
 

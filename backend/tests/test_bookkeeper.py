@@ -204,6 +204,7 @@ def test_an_older_install_whose_owner_already_granted_everything_gets_no_second_
     store = api.app.state.store
     with store.transaction() as c:
         FA.ensure_setup(c, store.settings.owner_email)
+        api.app.state.onboarding.ensure_bookkeeper(c)  # built before the default view was
         BK.grant_defaults(c)
     sees_everything(api)
     ensure(api)
@@ -216,6 +217,7 @@ def test_an_older_install_whose_owner_revoked_the_view_gets_nothing(environment)
     store = api.app.state.store
     with store.transaction() as c:
         FA.ensure_setup(c, store.settings.owner_email)
+        api.app.state.onboarding.ensure_bookkeeper(c)  # built before the default view was
         BK.grant_defaults(c)
     sees_everything(api)
     with store.read() as c:
@@ -245,6 +247,7 @@ def test_a_paused_finance_owner_is_not_granted_the_view(environment):
     store = api.app.state.store
     with store.transaction() as c:
         FA.ensure_setup(c, store.settings.owner_email)
+        api.app.state.onboarding.ensure_bookkeeper(c)  # built before the default view was
         BK.grant_defaults(c)
         c.execute("UPDATE bots SET state='paused' WHERE id=?", (BK.SLUG,))
     ensure(api)

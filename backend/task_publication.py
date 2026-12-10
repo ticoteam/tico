@@ -51,24 +51,16 @@ def publication_payload(task_id, operation, values):
 
 def exact_approval(c, actor):
     """Whether `actor`'s public text needs an exact approved publish payload (approve): a bot's, or one acting for a
-    person, when the team asks for approval; the Strategy Owner's whatever the setting."""
+    person, when the team asks for approval."""
     if not H.is_bot(actor) and not H.VIA.get():
         return False
-    from . import person_only
-
-    return person_only.is_strategy_bot(actor) or BOTS_NEED_A_PUBLISH_OK
+    return BOTS_NEED_A_PUBLISH_OK
 
 
 def approve(c, actor, task_id, operation, values, approval_id=None):
     if not exact_approval(c, actor):
         return
-    from . import person_only
-
-    if person_only.is_strategy_bot(actor) and not approval_id:
-        # Publishing is the owner's at every level: the Strategy Owner publishes only what a person approved, whatever the
-        # team's setting for other bots.
-        person_only.gate(c, actor, "publish", f"publish a change to a task's public text ({operation})")
-    # From here the OK is checked exactly; for the Strategy Owner whatever the setting, so any id is not enough. The OK
+    # From here the OK is checked exactly, so any id is not enough. The OK
     # (backend/task_asks.py) is the one this actor asked on this task for exactly this publication, given from its
     # preview by the person's own click, and it is used here, once.
     from . import task_asks

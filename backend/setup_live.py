@@ -189,8 +189,8 @@ def setup_brief(company: str, files: list[str], pipelines: list[str]) -> str:
         "Run your setup now (`playbooks/onboarding.md`), with no person. You fill a seat on the company chart, and "
         "nobody is waiting to answer setup questions: a person signs off only on specs and on the pre-release page.",
         "",
-        "- Read what Tico already knows first: section 1 of the playbook, then `tico strategy show` and "
-        '`tico doc search "vision"` for the company\'s strategy or vision pages, if there are any.',
+        "- Read what Tico already knows first: section 1 of the playbook, then `tico goal company` and "
+        '`tico doc search "vision"` for the company\'s vision pages, if there are any.',
         "- Do not introduce yourself, ask the setup questions, message anyone or open a chat, and ask nothing on this "
         "task.",
         "- Answer each setup question from what Tico shows, else take its default. Record each, dated, in the "

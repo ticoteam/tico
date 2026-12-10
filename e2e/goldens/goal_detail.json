@@ -4,7 +4,6 @@
       "human:ana": "Ana"
     },
     "goal": {
-      "bet_id": null,
       "body": "",
       "chain": [],
       "checkins": [
@@ -51,7 +50,7 @@
           "status_source": null
         },
         {
-          "actor": "bot:strategy-owner",
+          "actor": "keeper",
           "created_at": "<time>",
           "field": "status",
           "goal_id": "<goal>",
@@ -59,7 +58,7 @@
           "new": "green",
           "note": "Check-in today: on track",
           "old": null,
-          "status_by": "bot:strategy-owner",
+          "status_by": "keeper",
           "status_source": "auto"
         }
       ],
@@ -73,7 +72,7 @@
       "rank": 0,
       "status": "green",
       "status_at": "<time>",
-      "status_by_id": "bot:strategy-owner",
+      "status_by_id": "keeper",
       "status_note": "Check-in today: on track",
       "status_source": "auto",
       "suggest_at": null,

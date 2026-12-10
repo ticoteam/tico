@@ -331,13 +331,12 @@ ASSISTANT_TOOLS = frozenset(
         "tico_tool_list",
         "tico_tool_index",
         "tico_tool_google",
-        # Goals and strategy (the owner's read-back).
+        # Goals (the owner's read-back).
         "tico_goal_list",
         "tico_goal_show",
         "tico_goal_read_back",
         "tico_goal_save",
         "tico_proposal_list",
-        "tico_strategy_show",
         # Bots, routines, rules and settings it changes for the person.
         "tico_bot_pause",
         "tico_bot_resume",

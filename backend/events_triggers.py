@@ -831,17 +831,6 @@ def _setup(area: str) -> str:
 
 
 SETUP_TRIGGERS: list[Trigger] = [
-    ("changes_setup_strategy_insert", "INSERT", "strategy_versions", None, _setup("strategy")),
-    (
-        "changes_setup_strategy_update",
-        "UPDATE",
-        "strategy_versions",
-        "(OLD.summary='') IS NOT (NEW.summary='')",
-        _setup("strategy"),
-    ),
-    ("changes_setup_brand_draft_insert", "INSERT", "brand_drafts", None, _setup("strategy")),
-    ("changes_setup_brand_draft_update", "UPDATE", "brand_drafts", "OLD.body IS NOT NEW.body", _setup("strategy")),
-    ("changes_setup_brand_versions_insert", "INSERT", "brand_versions", None, _setup("strategy")),
     (
         "changes_setup_goals_insert",
         "INSERT",

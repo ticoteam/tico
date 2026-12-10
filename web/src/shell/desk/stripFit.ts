@@ -1,7 +1,7 @@
 /**
  * Which of a tab row's tabs show on a computer when the row is wider than its room: the first ones that fit, and the
  * open one in place of the last when it would be cut; the rest go under More at the row's end. Pure, so it is tested
- * without a browser; CompanyStrip measures and applies it.
+ * without a browser; SectionStrip measures and applies it.
  *
  * `widths` are the tabs' own widths, `gap` the room between two, `room` the row's width and `more` the More button's.
  * `on` is the open tab's index, or -1. Returns the indexes that show, in order.

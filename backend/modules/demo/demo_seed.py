@@ -385,7 +385,7 @@ class Builder:
                 },
             ).raise_for_status()
         # The Mac hosts the bots; the Linux box gets the Gateway bots later (demo_sections/services.py).
-        for slug in [*(slug for slug, _, _ in D.BOTS), "librarian", "strategy-owner"]:
+        for slug in [*(slug for slug, _, _ in D.BOTS), "librarian"]:
             target = self.mac
             with self.store.read() as c:
                 have = c.execute("SELECT runner_id,generation FROM assignments WHERE bot=?", (slug,)).fetchone()
@@ -410,7 +410,7 @@ class Builder:
                     G.set_status(c, who, row["id"], colour, why)
                 elif parent:
                     # A goal under another starts with no colour until the owner of the one above accepts it;
-                    # accepting it and letting the Strategy Owner set it leaves it automatic.
+                    # accepting it and letting Tico set it leaves it automatic.
                     G.set_status(c, "human:ana", row["id"], "green", "Accepted")
                     G.hand_back(c, "human:ana", row["id"])
 
@@ -649,7 +649,7 @@ class Builder:
         def work(c):
             # The routine turns of the last week are the scheduled runs (demo_sections/schedules.py), so these are left
             # out for those bots.
-            scheduled = {routine[0] for routine in D.ROUTINES} | {"strategy-owner"}
+            scheduled = {routine[0] for routine in D.ROUTINES}
             for bot, hours, trigger, summary, tokens_in, tokens_out in D.TURNS:
                 if trigger == "routine" and bot in scheduled:
                     continue
@@ -695,7 +695,7 @@ class Builder:
     def past_weeks(self):
         """The weeks before the one the demo plays (D.PAST_WEEKS): each routine's runs on its schedule, the built-in
         helpers' daily runs and the bots' own finished work. Each is a task its bot finished in one run, priced as the
-        week's runs are, so Overview's Done per week, Usage and Strategy › Budget read a team that has been at work."""
+        week's runs are, so Overview's Done per week, and Usage read a team that has been at work."""
         start, end = self.now - timedelta(weeks=D.PAST_WEEKS + 1), self.now - timedelta(weeks=1)
         manager = {slug: up for slug, _, up in D.BOTS}
         work = []  # (when, bot, title, requester, trigger, note)

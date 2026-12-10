@@ -76,7 +76,7 @@ under Settings > General > Privacy. It starts off and cannot be enabled on a pla
 install or Tico Gateway connection is required, and fetching also needs the install's Gateway key. Demo and rehearsal
 installs send nothing. This consent is separate from the anonymous usage count.
 
-At most once every 24 hours, Suggest posts `snapshot_version: 1`, active bot counts (total and by Agent Ops, Strategy Owner,
+At most once every 24 hours, Suggest posts `snapshot_version: 1`, active bot counts (total and by Agent Ops, the retired Strategy Owner,
 Engineering Lead and Finance template), the open task count and enabled custom automation count to the Gateway's
 `/v1/suggestions`. Spend is never sent: when a company monthly usage pool cap is set, its spend and cap are read only by the
 local condition check at delivery.

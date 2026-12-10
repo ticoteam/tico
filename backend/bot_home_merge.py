@@ -35,7 +35,7 @@ def home_for_chat(c, person, bot_ref, *, create=True):
     """The Home a person's chat with this bot goes into once the bot's chats have moved (rooms.personal_room, the chat and
     work rooms, a bot's message with no room named). Only a covered bot is one whose rooms the move took (it has home_merges
     rows): a bot the move never reached, and a fresh install's, keep their chats as they are, for one lookup. None where the
-    move leaves the chat as it is: the Assistant and the Strategy Owner, a bot synced from an outside app, a person whose
+    move leaves the chat as it is: the Assistant, a bot synced from an outside app, a person whose
     viewer is refused the Home, and a bot with no Home when `create` is False. A person with no viewer (no record in the
     registry) gets the Home, as the move took their chat there."""
     from . import threads
@@ -192,11 +192,9 @@ def _moved(c, conversation_id):
 
 
 def _excluded_bots(assistant=None):
-    """The Assistant (no Home: its rooms are each person's own Assistant), and the Strategy Owner (no person chats with it)."""
-    from .strategy_bot import SLUG
-
+    """The Assistant (no Home: its rooms are each person's own Assistant)."""
     name = assistant or os.environ.get("TICO_ASSISTANT_BOT", "").strip() or "assistant"
-    return {name, SLUG}
+    return {name}
 
 
 def _synced(c, bot):

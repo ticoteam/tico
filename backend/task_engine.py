@@ -945,8 +945,8 @@ def _event(
     note: str | None = None,
     data: Row | None = None,
 ) -> str:
-    """One row of the task's history; returns its id. Through hubdb's writer, so a change made as part of a Strategy
-    Bot decision or by an Assistant for a person is marked as such."""
+    """One row of the task's history; returns its id. Through hubdb's writer, so a change made by an Assistant for a person
+    is marked as such."""
     return str(_h()._task_event(conn, task_id, by, kind, old, new, note or "", data=data))
 
 

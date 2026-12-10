@@ -11,8 +11,8 @@ const ROUTES: Record<string, [path: string, page: string, owner: 'page' | 'tico'
   'calendar.tsx': ['/calendar', 'calendar', 'tico'],
   'call.$room.tsx': ['/call/r1', 'call', null],
   'company.finance.tsx': ['/company/finance', 'finance', 'page'],
-  // the old Growth address: it only passes on to Strategy
-  'company.growth.tsx': ['/company/growth', 'company', 'page'],
+  // the old Growth address: it only passes on to Alignment
+  'company.growth.tsx': ['/company/growth', 'goals', 'page'],
   'company.index.tsx': ['/company', 'company', 'page'],
   'company.listening.tsx': ['/company/listening', 'listening', 'page'],
   // the old Market address: it only passes on to Listening
@@ -23,8 +23,9 @@ const ROUTES: Record<string, [path: string, page: string, owner: 'page' | 'tico'
   'company.routines.tsx': ['/company/routines', 'automations', 'page'],
   'company.rules.tsx': ['/company/rules', 'rules', 'page'],
   'company.rules_.links.tsx': ['/company/rules/links', 'rules', 'page'],
-  'company.strategy.tsx': ['/company/strategy', 'strategy', 'page'],
-  'company.strategy_.$tab.tsx': ['/company/strategy/brand', 'strategy', 'page'],
+  // Strategy's old addresses: they only pass on to Alignment
+  'company.strategy.tsx': ['/company/strategy', 'goals', 'page'],
+  'company.strategy_.$tab.tsx': ['/company/strategy/brand', 'goals', 'page'],
   'company.usage.tsx': ['/company/usage', 'usage', 'page'],
   // old Flow links: they only pass on, to the task and to the Inbox
   'flow.$task.tsx': ['/flow/t1', 'flow', null],
@@ -110,13 +111,12 @@ describe('the page map', () => {
     expect(pageAt('/company/listening', '?watch=w1&match=m1')).toEqual({ page: 'listening', label: 'Listening', owner: 'page', item: { kind: 'automation', id: 'w1' } });
     expect(pageAt('/next/company/listening', '?watch=w1').page).toBe('listening');
     expect(pageAt('/company/listening')).toEqual({ page: 'listening', label: 'Listening', owner: 'page' });
-    expect(pageAt('/company/strategy', '?watch=w1').page).toBe('strategy');
+    expect(pageAt('/company/products', '?watch=w1').page).toBe('products');
   });
 
-  it('names Strategy, a past version and Brand the Strategy Owner’s, whatever panel the address names', () => {
-    expect(pageAt('/company/strategy', '?v=2').page).toBe('strategy');
-    expect(pageAt('/company/strategy', '?panel=kpi%3Ak1')).toEqual({ page: 'strategy', label: 'Strategy', owner: 'page' });
-    expect(pageAt('/company/strategy/brand', '?panel=channel%3Asearch').page).toBe('strategy');
+  it('names Strategy and Brand’s old addresses Alignment, where they pass on to', () => {
+    expect(pageAt('/company/strategy', '?v=2')).toEqual({ page: 'goals', label: 'Alignment', owner: 'page' });
+    expect(pageAt('/company/strategy/brand').page).toBe('goals');
   });
 
   it('carries the open item as a pointer, with no words, in from_page', () => {

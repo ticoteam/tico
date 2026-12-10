@@ -6,7 +6,7 @@ from backend.tests.helpers.api import get
 
 BUILT_INS = (
     ("librarian", "Librarian"),
-    ("strategy-owner", "Strategy Owner"),
+    ("general-manager", "General Manager"),
     ("botops", "Agent Ops"),
     ("tools-owner", "Tools Owner"),
 )
@@ -36,16 +36,15 @@ def setup_rings(api):
 def test_each_area_needs_the_person_until_it_is_filled_and_names_the_bot_that_asks(api):
     built_ins(api)
     found = gaps(api)
-    assert list(found) == ["strategy", "goals", "org", "tools", "budget"]
+    assert list(found) == ["goals", "org", "tools", "budget"]
     assert {a: (g["bot"] or {}).get("id") for a, g in found.items()} == {
-        "strategy": "bot:strategy-owner",
-        "goals": "bot:strategy-owner",
+        "goals": "bot:general-manager",
         "org": "bot:botops",
         "tools": "bot:tools-owner",
         "budget": "bot:botops",
     }
-    assert found["tools"]["href"] == "#/tools" and found["goals"]["bot"]["name"] == "Strategy Owner"
-    assert needing(api) == ["strategy", "goals", "tools", "budget"]  # the fixture's own bots fill the org
+    assert found["tools"]["href"] == "#/tools" and found["goals"]["bot"]["name"] == "General Manager"
+    assert needing(api) == ["goals", "tools", "budget"]  # the fixture's own bots fill the org
     store = api.app.state.store
     with store.transaction() as c:
         c.execute("UPDATE bots SET state='archived' WHERE slug NOT IN (?,?,?,?)", tuple(s for s, _ in BUILT_INS))
@@ -65,15 +64,6 @@ def test_each_area_needs_the_person_until_it_is_filled_and_names_the_bot_that_as
             "VALUES('b1','company','monthly',100000000000,?,?)",
             (NOW, NOW),
         )
-    assert needing(api) == ["strategy"]
-    with store.transaction() as c:  # a strategy needs its summary and a brand, draft or published
-        if not c.execute("SELECT 1 FROM strategy_versions").fetchone():
-            c.execute("INSERT INTO strategy_versions(id,status) VALUES('s1','draft')")
-        c.execute("UPDATE strategy_versions SET summary='Clean offices, booked in a minute'")
-        c.execute("INSERT INTO brand_drafts(id,body) VALUES(1,'{\"voice\": \"\"}')")
-    assert needing(api) == ["strategy"]
-    with store.transaction() as c:
-        c.execute("""UPDATE brand_drafts SET body='{"voice": "Plain and warm"}'""")
     assert needing(api) == []
 
 
@@ -82,7 +72,7 @@ def test_only_the_owner_an_admin_or_a_bot_is_waited_on(api):
     assert "goals" in needing(api, "ben-test")
     assert needing(api, "cara-test") == []
     assert (
-        gaps(api, "cara-test")["goals"]["bot"]["id"] == "bot:strategy-owner"
+        gaps(api, "cara-test")["goals"]["bot"]["id"] == "bot:general-manager"
     )  # where it is, never that it waits on them
 
 

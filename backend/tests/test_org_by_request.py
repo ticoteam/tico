@@ -1,9 +1,9 @@
-"""Org changes by request (backend/assistant.py `instructed_org`): the Strategy Owner suggests them in words and makes one
-only when the person in its chat asks, citing their message, with exactly their rights. On its own it changes nothing."""
+"""Org changes by request (backend/assistant.py `instructed_org`): the Assistant suggests them in words and makes one only
+when the person in its chat asks, citing their message, with exactly their rights. On its own it changes nothing."""
 
 from backend.tests.helpers.api import get, headers  # noqa: F401  (the api fixture)
 from backend.tests.helpers.assistant import assistant_turn
-from backend.tests.helpers.strategy_bot_chat import strategy_bot, turn
+from backend.tests.helpers.chat_turns import turn
 from backend.tests.helpers.groups import group
 from backend.tests.helpers.groups_leads import as_bot
 
@@ -16,8 +16,7 @@ def cited(api, method, path, body, token, ref="turn", expected=200):
     return r.json()
 
 
-def test_the_strategy_bot_makes_the_org_change_the_owner_asked_for(api):
-    strategy_bot(api)
+def test_the_assistant_makes_the_org_change_the_owner_asked_for(api):
     _, attempt = turn(api, "assistant", "ana-test", "Make a Research group with ops leading it, and Ben reports to me")
     token = attempt["token"]
     # The turn cites the message that started it, so an uncited write is admitted on those words; a citation that is not
@@ -58,10 +57,9 @@ def test_the_strategy_bot_makes_the_org_change_the_owner_asked_for(api):
     cited(api, "POST", "humans/ben", {"reports_to": "ana", "title": "CTO"}, token)
 
 
-def test_on_its_own_the_strategy_bot_changes_no_group(api):
-    strategy_bot(api)
-    as_bot(api, "strategy-owner", "gm-test")
-    cited(api, "POST", "groups", {"name": "Research"}, "gm-test", ref=None, expected=403)
+def test_on_its_own_a_bot_changes_no_group(api):
+    as_bot(api, "inbox", "inbox-bot-test")
+    cited(api, "POST", "groups", {"name": "Research"}, "inbox-bot-test", ref=None, expected=403)
     assert "Research" not in {row["name"] for row in get(api, "groups")}
 
 

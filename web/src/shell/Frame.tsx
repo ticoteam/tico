@@ -456,8 +456,8 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
         <PhoneCards
           page={
             <>
-              {/* Company's strip of pages over each of them, as on a computer (nothing on any other page) */}
-              {p.desk?.company}
+              {/* the section's strip of pages over each of them, as on a computer (nothing on any other page) */}
+              {p.desk?.strip}
               {p.page}
             </>
           }

@@ -1,10 +1,8 @@
-"""One For you feed (GET /api/v2/needs-you): a Goals decision filed for the person (`goal`) stands in place of the ask
-on its Strategy Owner task, a Confirm card of theirs (`tico_ok`) is listed only within its 24 hours and never beside
+"""One For you feed (GET /api/v2/needs-you): a Confirm card of theirs (`tico_ok`) is listed only within its 24 hours and never beside
 the asks it settles, a row that waits on a teammate is theirs alone, and every row says whether it is `snoozable`.
 A row without a task is snoozed for one person in the same Inbox marks (`inbox_marks`, backend/inbox_marks.py, TASKLESS), and
 comes back when it is asked again."""
 
-import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -17,7 +15,6 @@ from backend.tests.helpers import credentials as creds
 from backend.tests.helpers.api import get, post, put
 from backend.tests.helpers.api_tools import key, tool
 from backend.tests.helpers.chat_goals import setup
-from backend.tests.helpers.goal_asks import asks, goal_manager
 from backend.tests.helpers.inbox_snooze import snooze, snoozed, unsnooze
 from backend.tests.helpers.openapi_v2 import conforms
 from backend.tests.helpers.usage_limits import finish, fleet, start
@@ -39,21 +36,6 @@ def count(api, token):
     return get(api, "needs-you?count=true", token)["count"]
 
 
-def ben_proposal(api):
-    """A wording proposal on Ben's goal, filed by the Strategy Owner as a task asking Ben: (proposal, its task)."""
-    goal_manager(api)
-    goal = post(api, "goals", {"title": "Raise activation", "owner": "ben"}, token="ben-test")["goal"]
-    body = {
-        "kind": "goal_wording",
-        "goal_id": goal["id"],
-        "reason": "The title says what is measured",
-        "payload": {"title": "Raise activation to 60%"},
-    }
-    proposal = post(api, "proposals", body, token="ben-test")["proposal"]
-    [task] = [a for a in asks(api) if a["kind"] == "proposal"]
-    return proposal, task
-
-
 def card(api, owner, path="/api/v2/tasks", body="{}", created=None):
     """A pending Confirm card for `owner`, proposed at `created` (now by default): its id."""
     aid = H.new_id()
@@ -71,26 +53,6 @@ def needs_rows(api, person, kind):
         return c.execute(
             "SELECT COUNT(*) FROM changes WHERE topic='needs' AND kind=? AND subject_id=?", (kind, person)
         ).fetchone()[0]
-
-
-def test_a_goal_decision_is_one_row_for_its_person_in_place_of_its_task_and_leaves_once_decided(api):
-    proposal, task = ben_proposal(api)
-    mine = get(api, "needs-you", "ben-test")
-    on_task = [i for i in mine["items"] if (i.get("task_id") or "") == task["id"]]
-    assert [(i["kind"], i["id"]) for i in on_task] == [("goal", f"goal:proposal:{proposal['id']}")]
-    [goal] = on_task
-    assert goal["goal"]["kind"] == "proposal" and goal["goal"]["ref"] == proposal["id"]
-    assert goal["task"]["id"] == task["id"]
-    assert goal["snoozable"] is True and all("snoozable" in i for i in mine["items"])
-    assert count(api, "ben-test") == mine["count"] == len(mine["items"])  # one decision, counted once
-    document = get(api, "openapi.json", "ben-test")
-    assert conforms(mine, {"$ref": "#/components/schemas/NeedsYou"}, document) is None
-    # Ana may decide it on the Goals page, but it was asked of Ben: not in her For you.
-    assert listed(api, "ana-test", "goal") == []
-    before = needs_rows(api, BEN, "goal")
-    post(api, f"proposals/{proposal['id']}/decide", {"decision": "reject", "note": "Keep it"}, token="ben-test")
-    assert needs_rows(api, BEN, "goal") > before, "its person's list is told it moved"
-    assert listed(api, "ben-test", "goal") == []
 
 
 def test_a_confirm_card_names_its_message_so_tico_can_open_it_there(api):
@@ -143,30 +105,22 @@ def test_a_confirm_card_is_listed_to_its_owner_within_its_day_and_never_beside_t
     assert needs_rows(api, BEN, "tico_ok") > before and listed(api, "ben-test", "tico_ok") == []
 
 
-def test_snoozing_a_goal_decision_or_a_card_is_one_persons_and_a_new_occurrence_comes_back(api):
-    proposal, task = ben_proposal(api)
+def test_snoozing_a_card_is_one_persons_and_unsnoozing_brings_it_back(api):
     aid = card(api, BEN)
-    goal_id, ok_id = f"goal:proposal:{proposal['id']}", f"tico_ok:{aid}"
+    ok_id = f"tico_ok:{aid}"
     before = count(api, "ben-test")
     until = at(hours=2)
-    for item in (goal_id, ok_id):
-        snooze(api, item, until, "ben-test")
+    snooze(api, ok_id, until, "ben-test")
     ids = [i["id"] for i in listed(api, "ben-test")]
-    assert goal_id not in ids and ok_id not in ids and count(api, "ben-test") == before - 2
-    assert snoozed(api, "ben-test") == {goal_id, ok_id}
+    assert ok_id not in ids and count(api, "ben-test") == before - 1
+    assert snoozed(api, "ben-test") == {ok_id}
     with api.app.state.store.read() as c:
         rows = c.execute("SELECT item_ref FROM inbox_marks WHERE state='snoozed' ORDER BY item_ref").fetchall()
-        assert [r[0] for r in rows] == [f"goal:proposal:{proposal['id']}", f"tico_ok:{aid}"]
-        # The Strategy Owner's task is not snoozed: a whole-task snooze is another thing, and nobody else's.
-        assert c.execute("SELECT COUNT(*) FROM snoozes WHERE task_id=?", (task["id"],)).fetchone()[0] == 0
+        assert [r[0] for r in rows] == [f"tico_ok:{aid}"]
     # A teammate's card is not Ben's to snooze.
     other = card(api, ANA)
     snooze(api, f"tico_ok:{other}", until, "ben-test", expected=404)
     assert f"tico_ok:{other}" in [i["id"] for i in listed(api, "ana-test")]
-    # Filed again (a new ask's `created_at`): the snooze held the old one, so the decision is back.
-    with api.app.state.store.transaction() as c:
-        c.execute("UPDATE goal_asks SET created_at=? WHERE ref=?", (H.now(), proposal["id"]))
-    assert goal_id in [i["id"] for i in listed(api, "ben-test")]
     # Unsnooze brings the card back now; an expired card is gone, snoozed or not: it is no item to unsnooze.
     unsnooze(api, ok_id, "ben-test")
     assert ok_id in [i["id"] for i in listed(api, "ben-test")]
@@ -216,14 +170,6 @@ def conforming(api, token):
     document = get(api, "openapi.json", token)
     assert conforms(listed, {"$ref": "#/components/schemas/NeedsYou"}, document) is None
     return listed
-
-
-def test_a_goal_decision_stands_in_place_of_its_filing_question_only(api):
-    """Another ask on the Strategy Owner's task stays beside the decision its question filed."""
-    proposal, task = ben_proposal(api)
-    post(api, f"tasks/{task['id']}/asks", {"to": "ben", "line": "OK the new deadline too?", "kind": "ok"})
-    on_task = [i for i in listed(api, "ben-test") if i.get("task_id") == task["id"]]
-    assert sorted(i["kind"] for i in on_task) == ["ask", "goal"]
 
 
 def test_a_card_is_dropped_only_beside_an_ask_that_waits_on_the_caller_now(api):

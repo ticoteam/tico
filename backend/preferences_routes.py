@@ -1,7 +1,7 @@
 # pyright: strict
 """A person's or a bot's own preferences: GET and POST /api/v2/preferences/{key}. Each actor reads and writes only its
-own. The server checks the values of the keys it acts on: the web's Send way, meetings' auto share and hiding the
-Strategy Owner from one's own chart, and the pages whose first-visit intro a person has had."""
+own. The server checks the values of the keys it acts on: the web's Send way, meetings' auto share, and the pages whose
+first-visit intro a person has had."""
 
 import json
 import re
@@ -11,7 +11,6 @@ from fastapi import Request
 
 from . import api_routing
 from . import models as M
-from . import strategy_bot as strategy_bot_module
 from . import task_privacy
 from . import views as views_module
 from .store import H as hubdb, Problem, encode
@@ -19,7 +18,6 @@ from .api_contract import api_v2
 from .deps import Injected
 
 H: Any = hubdb
-strategy_bot: Any = strategy_bot_module
 views: Any = views_module
 privacy: Any = task_privacy
 
@@ -27,8 +25,8 @@ privacy: Any = task_privacy
 SEND_WAY_DEFERS = frozenset("defer:" + f for f in ("30m", "1h", "4h", "24h", "2d", "7d", "never"))
 
 
-# The keys a client keeps here: the web's (ui/app: pill, rails, sidebar, tasks-page, task-list, pipeline-rail), the
-# Strategy Owner's chart switch and meetings' auto share. Every other row in `preferences` is the server's own
+# The keys a client keeps here: the web's (ui/app: pill, rails, sidebar, tasks-page, task-list, pipeline-rail) and
+# meetings' auto share. Every other row in `preferences` is the server's own
 # (getting started, the changelog, the Librarian's setup, ...) and is written only by its module.
 KEYS = frozenset(
     {
@@ -42,7 +40,6 @@ KEYS = frozenset(
         "meetings.auto_share",
         "ui.tracker_seen_at",
         "intros.seen",
-        strategy_bot.HIDE_PREF,
     }
 )
 MAX_BYTES = 4096
@@ -87,11 +84,6 @@ def check(who: Any, key: str, value: object) -> None:
             when = H.parse_ts(at) if isinstance(at, str) else None
             if not INTRO_PAGE.fullmatch(page) or when is None or when.tzinfo is None:
                 raise Problem("validation", "intros.seen maps a page to an ISO-8601 date/time with a timezone", 422)
-    # Hide from my chart on the Strategy Owner: a person's own view.
-    if key == strategy_bot.HIDE_PREF:
-        views.human_only(who)
-        if not isinstance(value, bool):
-            raise Problem("validation", strategy_bot.HIDE_PREF + " is a boolean", 422)
 
 
 def seen_union(c: Any, actor: str, value: dict[str, str]) -> dict[str, str]:
@@ -113,7 +105,7 @@ router = api_routing.router()
     **api_v2(
         "Team",
         "getPreference",
-        "One of your own preferences (the keys clients keep: compose.send_way, ui.rails, org.history, org.mine, tasks.view, tasks.pins, pipeline.rail_hidden, chart.hide_strategy_bot, meetings.auto_share, ui.tracker_seen_at, intros.seen); null when unset",
+        "One of your own preferences (the keys clients keep: compose.send_way, ui.rails, org.history, org.mine, tasks.view, tasks.pins, pipeline.rail_hidden, meetings.auto_share, ui.tracker_seen_at, intros.seen); null when unset",
         "PreferenceValue",
     ),
 )

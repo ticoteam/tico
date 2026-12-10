@@ -316,12 +316,6 @@ def model(request: Request, bot: str, body: M.BotModel, deps: Injected):
         bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
 
     def work(c):
-        from . import person_only
-
-        # the owner's at every level
-        person_only.gate(
-            c, who.actor, "cost", f"change {(H.bot(c, bot) or {}).get('slug') or bot}'s model to {body.model}"
-        )
         settings_admin._manager(c, who, bot, report="model")
         from .shared_bots import refuse_copy
 

@@ -1,6 +1,6 @@
 ---
 name: build-the-brand-guide
-description: Build, update or apply the company's brand guide - fixed voice traits each with a "but not", a tone matrix by moment, words to use and avoid, names, allowed and never claims, visual tokens (colour, type, logo, imagery) and real on-brand and off-brand examples. Derives the voice from the company's best existing copy and its customers' own words first, then asks the owner only the taste calls. Also reviews any piece of copy or any asset against the guide, line by line, with the smallest fix. Use when a task says brand guide, brand book, style guide, voice and tone, tone of voice, brand voice, visual identity, brand colours, logo rules, "is this on brand?", brand check, brand review, or when a bot has to write for the company and no Brand card is published yet.
+description: Build, update or apply the company's brand guide - fixed voice traits each with a "but not", a tone matrix by moment, words to use and avoid, names, allowed and never claims, visual tokens (colour, type, logo, imagery) and real on-brand and off-brand examples. Derives the voice from the company's best existing copy and its customers' own words first, then asks the owner only the taste calls. Also reviews any piece of copy or any asset against the guide, line by line, with the smallest fix. Use when a task says brand guide, brand book, style guide, voice and tone, tone of voice, brand voice, visual identity, brand colours, logo rules, "is this on brand?", brand check, brand review, or when a bot has to write for the company and no brand guide exists yet.
 metadata:
   function: marketing
   roles: [design-owner, content-owner, ux-writer, segment-marketing-owner, pr-manager]
@@ -13,8 +13,8 @@ When to use: a task asks for the brand guide (or brand book, style guide, voice 
 or asks whether a piece is on brand. Also your setup, if you are the bot that owns the brand.
 
 Words used here: **the company** is the business whose brand this is. **The team** is everyone in Tico, people and
-bots. **The owner** is the person who owns the brand's taste calls, by default the team's owner. **The Brand card** is
-Tico's structured copy of the guide (Strategy > Brand) that growth-facing bots get in their run context.
+bots. **The owner** is the person who owns the brand's taste calls, by default the team's owner. **The guide page** is
+the published HTML page of the guide (`reports/brand-guide.html`) that other bots read before they write.
 
 Three modes, all in this skill:
 
@@ -42,16 +42,16 @@ is the test, and it is why a great guide is mostly real lines, not adjectives.
 
 ## First time at a company
 
-Read `knowledge/brand.md` and run `tico brand show`. If the setup answers are there, skip this. If not, send the owner
+Read `knowledge/brand.md` and run the brand guide (`tico doc search "brand guide"`). If the setup answers are there, skip this. If not, send the owner
 these in one numbered message, save the answers with the date under "Setup answers" in `knowledge/brand.md`, and start
 work on the defaults at once. Do not wait for the reply.
 
 1. Which three to five pieces sound most like us: a page, an email, a post, a reply you wrote yourself? Default: I
    pick them from evidence (step 2) and show you which and why.
-2. Who do we write for first? Default: the primary buyer in the Strategy section "Who we serve".
+2. Who do we write for first? Default: the primary buyer the company Description names (`tico goal company`).
 3. What must we never say, promise or claim? Default: every claim I cannot source, every superlative, and anything
    about a competitor by name.
-4. Who owns the guide and who may change it? Default: you publish the Brand card; the bot that runs this skill keeps
+4. Who owns the guide and who may change it? Default: you publish the brand guide; the bot that runs this skill keeps
    the guide current; it is reviewed every six months and before any launch or rename.
 5. Where are the logo files, colours and fonts? Default: I read them from the live site's CSS and from Library > Files,
    and I invent none.
@@ -63,7 +63,7 @@ work on the defaults at once. Do not wait for the reply.
 ### Build
 
 1. **Read everything before you ask anything.** Cite each item in brackets when you use it.
-   - Strategy and brand: `tico strategy show`, `tico brand show`, `tico doc search "brand"`,
+   - Strategy and brand: `tico goal company`, the brand guide (`tico doc search "brand guide"`), `tico doc search "brand"`,
      `tico doc search "style guide"`, and the rivals in Contacts (`tico contacts find organization`).
    - Live copy: the site and its CSS, listings, emails, support macros, sales emails, social posts, app copy and error
      messages, and anything the founder wrote by hand.
@@ -108,24 +108,21 @@ work on the defaults at once. Do not wait for the reply.
    to mark each "us" or "not us". For each "not us", fix the rule that allowed it, then the piece.
 10. **Write the rule pack and the governance.** The rule pack is at most 12 rules a bot loads before writing: the
     promise and what we never promise, the traits with their "but not", where the tone changes, the top writing rules.
-    No word lists in it: `tico brand check` already checks avoided words, names and never-claims. Governance: the owner
+    No word lists in it: they stay in the full guide. Governance: the owner
     by name, who may change what, the review date, the version, and one line per change.
 11. **Publish and hand over.**
     - Write the full guide to `knowledge/brand.md`, rule pack first, setup answers and the change log last.
     - Build the guide page as HTML (layout in Output) and publish it:
       `tico page publish reports/brand-guide.html --title "Brand guide" --cadence none`.
       Colour the page as `.claude/skills/build-the-page` says, so it reads in dark mode.
-    - Propose the Brand card: `tico proposal create --kind brand_draft` with the sections and limits in
-      `references/guide-template.md`. The owner publishes it.
-    - If the work changed the positioning, propose that too: `tico proposal create --kind strategy_draft`.
+    - If the work changed the positioning, tell the owner: they change the vision on Goals & Plans.
     - File one sub-task per missing fact to the teammate who holds it (`tico task file "<question>" --parent <id>
       --owner <slug> --message "<section, the exact question, what the answer unlocks>"`).
-    - Tell the owner in three lines: where the guide is, that the card waits for their publish, and what is still open.
+    - Tell the owner in three lines: where the guide is, and what is still open.
 
 ### Review
 
-12. **Review a piece or an asset against the guide.** Follow `references/review-copy.md`. In short: read the Brand
-    card and `knowledge/brand.md` first; read the piece once as its audience and write what the reader takes away;
+12. **Review a piece or an asset against the guide.** Follow `references/review-copy.md`. In short: read the guide page and `knowledge/brand.md` first; read the piece once as its audience and write what the reader takes away;
     then go line by line. A line that breaks a rule gets the rule quoted and the smallest fix. A line that only
     breaks taste is marked "suggestion". Check every fact, name, price and date against a source. Run the compliance
     pass even when no guide exists. Put the verdict on line one: on brand, on brand with small fixes, or off brand.
@@ -145,8 +142,8 @@ has it, and feed its three fixes back into the guide's rules.
 - **The swap must fail.** The promise and the trait set do not read true with the strongest rival's name on them, or
   the owner kept them anyway and the guide records that call with the swap result.
 - **Claims hold.** No line in the guide asserts a product property, result or number without an allowed-claim ID. No
-  Catch phrase of a never-claim appears anywhere in the guide. Run `tico brand check -` on every outward line you
-  wrote.
+  Catch phrase of a never-claim appears anywhere in the guide. Check every outward line you
+  wrote against the avoided words, names and never-claims.
 - **Contrast is computed.** Normal text needs at least 4.5:1 against its background and large text 3:1 (WCAG 2.2, AA).
   Ratios are not rounded: 4.49:1 fails. A failing pair in use is shown with the nearest passing shade.
 - **Quotes need permission** before they appear in public examples. Inside the guide they need only their source.
@@ -161,11 +158,9 @@ Do on your own, without asking:
 - Write `knowledge/brand.md` and publish the guide page inside the team, as many versions as it takes.
 - Review any piece or asset and give the verdict. A brand review needs no person.
 - File sub-tasks for missing facts, and fix your own drafts.
-- Propose the Brand card and a strategy change.
 
 Needs a person:
 
-- **Publishing the Brand card.** Tico lets only the owner publish it. You propose; they click.
 - **Taste rows.** Traits, taglines and sample verdicts stay tagged `default` until the owner picks. Work goes on with
   the defaults; nothing waits.
 - **A change to the name, the logo, the positioning line or a never-claim.** It goes as a proposal with the reason.
@@ -179,7 +174,6 @@ Needs a person:
   type as live specimens; logo do and don't side by side; on-brand and off-brand pieces in two columns with the rule
   each off-brand piece breaks. Show, don't describe.
 - **`knowledge/brand.md`**: rule pack, the full guide in text, setup answers, governance and change log.
-- **A Brand card proposal** waiting in the owner's Needs you.
 - **Sub-tasks** for open facts, each with an owner and the exact question.
 - **For a review:** a comment on the task, verdict first, then the line-by-line changes.
 
@@ -188,7 +182,7 @@ Needs a person:
 - Every trait has a "but not", two real lines with sources, and a `by` tag: owner, accepted or default.
 - The tone matrix has at least eight moments, including bad news, an error and an apology.
 - Every allowed claim has proof, a source, an owner and a review date. Every never-claim has Catch phrases.
-- `tico brand check -` ran on the guide's own lines, and its output is on the task.
+- The guide's own lines were checked against its avoided words, names and never-claims, and the result is on the task.
 - Every colour pair in use has a computed ratio and a pass or fail. No hex or font is a guess.
 - At least six real pieces and two off-brand ones are in the guide, with the owner's verdicts or `default`.
 - The rule pack is 12 rules or fewer and none contradicts the guide.
@@ -213,4 +207,4 @@ Claims: A3 'a loan bike if we miss your commute' (proof: service terms v4, owner
 repair in the city' (no source; Catch: fastest, quickest in town, nobody is faster).
 Colours: Ink #1B1F23 on Paper #FAFAF7 = 15.85:1, pass. Signal #F4B942 on Paper = 1.69:1, fail for text. Ink on Signal =
 9.36:1, pass, so Signal is a background for Ink text and never a text colour on Paper.
-Open: logo clear-space numbers (sub-task to the designer). Brand card proposed; waiting for the owner's publish."
+Open: logo clear-space numbers (sub-task to the designer). brand guide proposed; waiting for the owner's publish."

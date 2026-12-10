@@ -847,8 +847,7 @@ class Auth:
         reference), by hand or with their personal token (rooms.assistant_turn_person), or the Assistant's voice session in a call in that room that is theirs alone. Any other turn of the
         assistant bot (a Slack route, a meeting delivery, a group call, a routine) stays the bot's own.
 
-        Everyone's chat is the Assistant, the owner's too (backend/assistant.py): a Strategy Owner turn, even one queued
-        in the owner's earlier Strategy Owner chat (`rooms.STRATEGY_ROOM`), is the bot's own and never the owner's."""
+        Everyone's chat is the Assistant, the owner's too (backend/assistant.py)."""
         # Only a live lease: a token kept from a finished turn means nothing (validate_identity says the
         # same for the plain bot identity; this repeats it where the token turns into a person).
         room_key = rooms.ASSISTANT_ROOM if attempt["bot_id"] == self.settings.assistant_bot else None
@@ -1143,7 +1142,7 @@ class Auth:
     FULL = {"see": True, "read": True, "write": True}
 
     def system_bot(self, slug):
-        """The built-in bots (the Assistant, Agent Ops, the Librarian, the Strategy Owner, the Health Monitor, the General
+        """The built-in bots (the Assistant, Agent Ops, the Librarian, the Health Monitor, the General
         Manager, the Finance Owner, the Rules Owner, the Design Owner, the Updates Owner, the Automations Owner, the Tools Owner, the Loop Agent): they act for the whole company, so only the company owner changes them. Admins
         manage every other bot."""
         return slug in (
@@ -1151,7 +1150,6 @@ class Auth:
             "assistant",
             "botops",
             "librarian",
-            "strategy-owner",
             "health-monitor",
             "general-manager",
             "finance-owner",

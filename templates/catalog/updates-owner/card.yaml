@@ -1,9 +1,9 @@
-# The Updates Owner. Installed with every environment: it writes the company update each period, for a person to review.
+# The Updates Owner. Hired from the catalog: it writes the company update each period, for a person to review.
 template: updates-owner
 slug: updates-owner
 name: Updates Owner
-required: true
-bootstrap: true
+required: false
+bootstrap: false
 kind: helper
 icon: newspaper
 default: true
@@ -18,6 +18,11 @@ never:
   - Write a figure, date or customer name that no teammate or source reported
   - Write a teammate's update in their name; each teammate writes their own
   - Put a private item into a draft meant for an outside audience without the owner's say
+first_routine:
+  title: "Draft the company update"
+  cadence: "The 1st of each month at 09:00 team time"
+  output: "A draft of the company update for the period, each figure with its source and date, and what was left out and why, for the owner to review"
+  draft_only: true
 # The cheap model by default (new installs only; a running bot keeps its model): it reads the team's updates and writes one draft a period.
 model: claude-haiku-5-5
 reasoning_effort: medium

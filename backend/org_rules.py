@@ -29,7 +29,7 @@ requires of us). A rule says who follows it and, for an internal rule, with whom
 - The constitution (`ensure_constitution`): a locked doc made once, recorded and read by its id (docs.CONSTITUTION_KEY),
   its path reserved; only people change a locked doc (backend/docs.py).
 
-Unversioned and idempotent (`ensure`), like backend/strategy.py.
+Unversioned and idempotent (`ensure`), like backend/rule_due.py.
 """
 
 import json

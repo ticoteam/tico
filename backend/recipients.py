@@ -103,7 +103,7 @@ def require_recipient(
     Existing message repairs preserve their room's audience and meeting gates. Fresh sends also check the sender's
     room and reply access and the entire destination. After writing, the same gate checks the actual deliveries.
     """
-    from . import assistant, delivery, lifecycle, rooms, strategy_bot, views
+    from . import assistant, delivery, lifecycle, rooms, views
 
     auth = auth or _recipient_auth(c)
     settings = auth.settings
@@ -174,23 +174,6 @@ def require_recipient(
                         "(/api/v2/assistant); message one of your bots here",
                         403,
                     )
-                in_assistant_room = True
-            elif who.role in ("human", "owner") and H.actor_id(to) == strategy_bot.SLUG:
-                # No person chats with the Strategy Owner: their Assistant asks it (backend/assistant.py HELPERS). A
-                # person's post with no room (the Goals page, `tico chat`) goes to their Assistant instead; the
-                # owner's earlier chat with it is history, read-only. Bots still message it: its goals session.
-                if body.conversation_id or who.via:
-                    raise Problem(
-                        "forbidden",
-                        "Nobody chats with the " + strategy_bot.name(c) + " directly; ask "
-                        "your " + settings.assistant_name + ", which hands it the work",
-                        403,
-                    )
-                info = assistant.availability(c, settings, who)
-                if not info["available"]:
-                    raise Problem("assistant_off", "The " + info["name"] + " is off", 409)
-                to = "bot:" + info["bot"]
-                body.conversation_id = assistant.chat_room(c, settings, who)["id"]
                 in_assistant_room = True
             auth.require_write(c, who, H.actor_id(to), missing="Unknown recipient")
     if body.conversation_id and not existing:

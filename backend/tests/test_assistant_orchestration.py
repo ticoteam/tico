@@ -4,7 +4,7 @@
 3. End-to-end wake-back when an Assistant-filed task finishes (done or closed, including a private task): runs in MAIN_LANE
    in `origin_thread_id`, hides the Tico wake notice from the person's timeline, posts the Assistant's synthesized reply to
    the person, and proves the Core Blast-Radius Safety Fact (no delegated human rights on wake-back).
-4. Pull-based `GET /api/v2/history?kind=change` and `tico_history_list` (including Social events + shared doc/strategy
+4. Pull-based `GET /api/v2/history?kind=change` and `tico_history_list` (including Social events + shared doc
    pull access for non-owner bots without leaking private items).
 """
 
@@ -482,9 +482,8 @@ def test_wake_back_fallback_when_failed_empty_or_assistant_held(api):
 
 
 def test_history_list_kind_change_pulls_recent_changes_for_owner_and_bots(api):
-    # Seed a strategy edit, a doc edit, an org rule addition, and a social channel edit by Ana (owner).
+    # Seed a doc edit, an org rule addition, and a social channel edit by Ana (owner).
     with api.app.state.store.transaction() as c:
-        H.event(c, "human:ana", "strategy.draft", "", {"fields": ["how"]})
         H.event(c, "human:ana", "social.connect", "x", {"platform": "x"})
         H.event(c, "human:ana", "org_rule.added", "rule-1", {"title": "No external spend without approval"})
         c.execute(
@@ -519,12 +518,10 @@ def test_history_list_kind_change_pulls_recent_changes_for_owner_and_bots(api):
 
     # Owner pulls GET /api/v2/history?kind=change&person=ana
     owner_changes = get(api, "history?kind=change&person=ana")
-    subjects = [item["subject"] for item in owner_changes["items"]]
     doc_item = next(item for item in owner_changes["items"] if "Social media approach" in item["subject"])
     assert doc_item["link"] == "#/docs/doc-social"
     social_item = next(item for item in owner_changes["items"] if "Social: x" in item["subject"])
     assert social_item["result"] == "sign-in started"
-    assert any("Strategy" in s for s in subjects)
     rule_item = next(item for item in owner_changes["items"] if "No external spend without approval" in item["subject"])
     assert rule_item["result"] == "added"
 

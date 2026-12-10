@@ -182,7 +182,6 @@ class GroupCreate(Contract):
     name: str = Field(min_length=1, max_length=60)
     parent: ID | None = None
     add: GroupMembers = Field(default_factory=GroupMembers)
-    bet_id: ID | None = None  # the strategy bet the group serves (owner only)
     lead: str | None = Field(default=None, max_length=200)  # `bot:<slug>` or `person:<id>`, a teammate of the group
 
 
@@ -194,7 +193,6 @@ class GroupUpdate(Contract):
     parent: str | None = Field(default=None, max_length=200)
     add: GroupMembers = Field(default_factory=GroupMembers)
     remove: GroupMembers = Field(default_factory=GroupMembers)
-    bet_id: str | None = Field(default=None, max_length=200)  # "" unlinks it from its bet (owner only)
     lead: str | None = Field(default=None, max_length=200)  # `bot:<slug>` or `person:<id>`; "" = no lead
 
 

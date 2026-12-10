@@ -1,7 +1,6 @@
 """Routines are automations (backend/automations.py). What is left here:
 
-- `create`, `row`, `update` and `remove` for the routines Tico seeds (a template's first routines, the Strategy
-  Owner's passes): each is an automation whose flow names the routine as its source
+- `create`, `row`, `update` and `remove` for the routines Tico seeds (a template's first routines): each is an automation whose flow names the routine as its source
   (`{"kind": "routine", "id": "<bot>:<key>"}`), made, read, switched and deleted as that automation. `had` says whether
   a bot ever had a keyed routine, so a seed never brings back one a person deleted.
 - The message bots' mailboxes (`message_bot_mailboxes` and friends), which mail and the converter read."""
@@ -131,10 +130,8 @@ def create(c, actor, bot, fields, *, key=None, at=None):
     automation's limit is cut to fit and starts off for its owner to finish."""
     bot = (H.resolve_bot(c, bot) or {}).get("id", H.actor_id(bot))  # a routine names its bot by id
     entry = validate(fields)
-    from . import automation_flow as F, automations, person_only
+    from . import automation_flow as F, automations
 
-    # more runs cost more: the owner's
-    person_only.gate(c, actor, "cost", f"add a routine for {bot}: {entry['title']}")
     require_trigger(c, entry["on"])
     H._takes_tasks(c, actor, "bot:" + bot, routine=True)  # every run of a routine is a task
     sid = bot + ":" + (key or H.new_id()[:12])
@@ -173,10 +170,6 @@ def update(c, actor, sid, changes):
     if not auto or auto["deleted_at"]:
         raise Problem("not_found", "Routine not found", 404)
     if changes.get("enabled") is not None and bool(changes["enabled"]) != bool(auto["enabled"]):
-        if changes["enabled"]:
-            from . import person_only
-
-            person_only.gate(c, actor, "cost", f"start the automation \"{auto['name']}\"")
         _switch(c, actor, auto, changes["enabled"], via="routine")  # its `routine.updated` event comes with it
     return row(c, sid)
 
@@ -245,12 +238,11 @@ def untouched(c, sid, found):
 
 def switch_on(c, actor, found):
     """Turn a seeded routine (`found`, as `seeded` returns it) on, as `actor`: its automation's switch."""
-    from . import automations, person_only
+    from . import automations
 
     auto = automations._row(c, found["automation"])
     if not auto:
         return
-    person_only.gate(c, actor, "cost", f"start the automation \"{auto['name']}\"")
     _switch(c, actor, auto, True, via="setup")
 
 

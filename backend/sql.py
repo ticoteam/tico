@@ -597,7 +597,6 @@ _TABLE_DEPS: dict[str, tuple[str, ...]] = {
     "task_roles": ("tasks",),
     "task_relations": ("tasks",),
     "task_wait_spans": ("tasks",),
-    "goal_asks": ("tasks",),
     "message_assets": (READABLE_MESSAGES,),
     "bot_control": ("tasks",),
     "bot_status": ("tasks",),
@@ -683,11 +682,7 @@ GUARDED_TABLES = frozenset(
         "goals",
         "goal_checkins",
         "goal_proposals",
-        "goal_asks",
         "company_profile",
-        "strategy_versions",
-        "strategy_bets",
-        "lens_runs",
         "entities",
         "entity_links",
         "history_events",
@@ -1349,32 +1344,18 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
         # bare "1" (the same reason as listening_items below).
         "goals": goals,
         "goal_checkins": "goal_id IN (SELECT id FROM goals)",
-        # A strategy proposal carries the unpublished draft or every affected goal's title (goal_routes.strategy_visible):
-        # the owner's, and the bot's that proposed it.
-        "goal_proposals": "(goal_id IS NULL OR goal_id IN (SELECT id FROM goals)) AND "
-        + ("1" if owner else f"(kind NOT IN ('strategy_draft','strategy_realign','brand_draft') OR proposed_by={me})"),
-        "goal_asks": "task_id IN (SELECT id FROM tasks)",
+        "goal_proposals": "goal_id IS NULL OR goal_id IN (SELECT id FROM goals)",
         # The company's Vision and Description and their history: everyone's to read, like the company's goals.
         "company_profile": "id IS NOT NULL",
-        # The team's strategy (backend/strategy.py): the versions are everyone's, like the goals. The draft (the same as
-        # the newest version), the bets with the retired ones and the history of both are the owner's.
-        "strategy_versions": "id IS NOT NULL" if owner else "status='published'",
-        "strategy_bets": "id IS NOT NULL" if owner else "id IS NULL",
-        # An older lens run on the draft carries the unpublished strategy's words: the owner's. Every other run only
-        # discusses what is published.
-        "lens_runs": "id IS NOT NULL" if owner else "on_draft=0",
         # Directory entities and links follow backend/entities/visible.py (one read rule across Directory, threads, SQL).
         "entities": _entities_sql(c, who, inner) if want("entities") else "0",
         "entity_links": "from_entity_id IN (SELECT id FROM entities) AND to_entity_id IN (SELECT id FROM entities)",
         # One history table (backend/migrations/baseline.sql), each row read as its subject is: a task's
-        # with the task (and its words through the content gate), a goal's with the goal, the company's by everyone,
-        # the strategy's by the owner (its draft's words may be unpublished).
+        # with the task (and its words through the content gate), a goal's with the goal, the company's by everyone.
         "history_events": (
             "CASE subject_type WHEN 'task' THEN subject_id IN (SELECT id FROM tasks) AND "
             + content_gate(("old", "new", "note", "data"))
             + " WHEN 'goal' THEN subject_id IN (SELECT id FROM goals)"
-            + " WHEN 'strategy' THEN "
-            + ("1" if owner else "0")
             + " WHEN 'company' THEN 1 ELSE 0 END"
         ),
         # A listening's sources and saved posts (backend/listening.py) carry third parties' names and handles, and a
@@ -1383,13 +1364,11 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
         "listening_sources": "id IS NOT NULL" if admin and not bot else "id IS NULL",
         "listening_items": "id IS NOT NULL" if admin and not bot else "id IS NULL",
         # The roster, the sign-in lists and roles, onboarding: for the owner and the Admins.
-        # The setup research job (backend/strategy_setup.py) holds the owner's words and an unpublished draft, and a
-        # company file an older release imported (`onboarding.company_file`) its unpublished strategy: the owner's.
+        # A company file an older release imported (`onboarding.company_file`) holds the owner's words: the owner's.
         # Nor the never-stuck reading's tasks and break sentences (health.NEVER_STUCK_TASKS_KEY): they name tasks an
         # Admin may not read. Its numbers (health:never_stuck) are readable.
         "registry_metadata": (
-            "key NOT IN ('health:never_stuck:tasks')"
-            + ("" if owner else " AND key NOT IN ('strategy.draft_from','onboarding.company_file')")
+            "key NOT IN ('health:never_stuck:tasks')" + ("" if owner else " AND key NOT IN ('onboarding.company_file')")
         )
         if admin and not bot
         else "0",

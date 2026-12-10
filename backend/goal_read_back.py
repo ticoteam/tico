@@ -1,7 +1,7 @@
 """Goals agreed on a Confirm card: the goal read-back (docs/goals-and-kpis.md; spec chat-first-goals.md).
 
-In the owner's own chat, their Assistant asks Tico to read back the whole plan: every change to goals and the Strategy
-Owner's suggestions (`POST /api/v2/goals/read-back`). Tico writes the message itself, from the changes and what is
+In the owner's own chat, their Assistant asks Tico to read back the whole plan: every change to goals and the
+suggestions on them (`POST /api/v2/goals/read-back`). Tico writes the message itself, from the changes and what is
 stored now, posts it as the Assistant's reply, stores the exact saves it stands for (event `goal.read_back` on the
 message: each change is one or more steps, a route, a body), and puts a Confirm card under it. A change the owner
 could not make by their own click is refused before anything is posted.
@@ -18,7 +18,6 @@ already (409): each step is saved once (`record`)."""
 import json
 import re
 
-from . import strategy_bot
 from . import goals as G
 from .store import H, Problem
 
@@ -44,16 +43,16 @@ _SAVING = [
     )
 ]
 
-# A suggestion the read-back does not take: a strategy or brand draft.
+# A suggestion the read-back does not take.
 STAYS_A_CLICK = "Nothing was saved: that suggestion is decided by you on its card."
-# Only goals and suggestions are read back: a colour, done or dropped, archiving, the Vision and strategy
-# drafts stay the owner's click (docs/assistant.md "Goals, read back").
+# Only goals and suggestions are read back: a colour, done or dropped, archiving and the Vision stay the owner's click
+# (docs/assistant.md "Goals, read back").
 NOT_READ_BACK = (
-    "Nothing was saved: a colour, done or dropped, archiving, the Vision and strategy drafts stay your click, and "
-    "only goals and suggestions are read back."
+    "Nothing was saved: a colour, done or dropped, archiving and the Vision stay your click, and only goals and "
+    "suggestions are read back."
 )
 KINDS = ("goal_create", "goal_update", "suggestion")
-GOAL_FIELDS = ("title", "owner", "parent_id", "bet_id", "why")
+GOAL_FIELDS = ("title", "owner", "parent_id", "why")
 SUGGESTIONS = ("goal_wording", "flag", "goal_why")
 
 
@@ -89,7 +88,7 @@ def turns_down(method, path):
     return method == "POST" and str(path or "") == "/api/v2/proposals/turned-down"
 
 
-def strategy_turn(who):
+def chat_turn(who):
     """The owner's Assistant's turn in their own chat (backend/auth.py assistant_principal, the only identity `via`
     assistant): the owner's rights, via their Assistant, not a click."""
     return bool(
@@ -98,7 +97,6 @@ def strategy_turn(who):
         and who.attempt_id
         and who.role == "owner"
         and str(who.task_actor or "").startswith("bot:")
-        and who.task_actor != "bot:" + strategy_bot.SLUG
     )
 
 
@@ -200,7 +198,7 @@ def retire_replaced(c, owner, room_id):
 
 # The owner's "no" to a suggestion in their chat (`POST /api/v2/proposals/turned-down`): no read-back and no Confirm
 # card, since it changes nothing; the Assistant's words for it are the reason.
-# A Why is left out: proposing one replaces the Strategy Owner's Why still waiting, which a "no" must not reject.
+# A Why is left out: proposing one replaces the Why still waiting, which a "no" must not reject.
 TURN_DOWN_KINDS = ("goal_wording", "flag")
 
 
@@ -273,7 +271,7 @@ def changed_since(c, back, change, done):
 
 
 def read_back_access(c, auth, raw):
-    """The owner's rights do not widen the Strategy Owner's read access in a read-back."""
+    """The owner's rights do not widen what Tico itself may read in a read-back: a private bot's goals stay out."""
     owners = []
 
     def goal(gid):
@@ -307,7 +305,7 @@ def read_back_owners(c, auth, owners):
     reader = Identity(G.AUTO_ACTOR, "bot")
     for owner in set(owners):
         if H.is_bot(owner) and not auth.bot_access(c, reader, H.actor_id(owner))["read"]:
-            raise Problem("forbidden", "The Strategy Owner can't see that bot's goals.", 403)
+            raise Problem("forbidden", "A read-back can't show that bot's goals.", 403)
 
 
 def read_back_access_stored(c, auth, changes, done):

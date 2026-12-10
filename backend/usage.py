@@ -521,7 +521,7 @@ def limits(request: Request, deps: Injected):
     """The company default, the limits of every bot the caller may see usage for (a lead's: also the bots in the
     groups it leads) and, for the owner and administrators, the team's and each group's combined limits; a lead gets
     the pools of what it leads, listed in `leads`. Each bot and pool row carries `spent`, what it has spent so far in
-    each window whether capped or not, which Strategy › Budget adds up the org chart: one read for the whole tree."""
+    each window whether capped or not, which Limits adds up the org chart: one read for the whole tree."""
     store = deps.store
     auth = deps.auth
     who = request.state.identity

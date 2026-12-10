@@ -38,7 +38,7 @@ Use `releases/download/vX.Y.Z/install.sh` to pin a release. For a shared server,
 - Knowledge and results: [Docs](docs.md), [Librarian](librarian.md), [Files](files.md), [Pages](pages.md), [Meetings](meetings.md), [Listening](listening.md), [Physical mail](physical-mail.md).
 - [General Manager](general-manager.md): the built-in helper that manages the General pipeline.
 - [Finance Owner](bookkeeper.md): the built-in helper that keeps the books, and the [Finance tools](finance-tools.md) it and every bot use.
-- [Strategy](strategy.md), [Goals](goals-and-kpis.md), [Your Strategy Owner](strategy-bot.md), [People](people.md), [Groups](org-chart.md) and [Access](permissions.md).
+- [Goals](goals-and-kpis.md), [People](people.md), [Groups](org-chart.md) and [Access](permissions.md).
 - [Glossary](glossary.md) and [Help](support.md).
 
 ## Developer or computer operator

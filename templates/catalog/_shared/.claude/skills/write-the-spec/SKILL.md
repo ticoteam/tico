@@ -125,7 +125,7 @@ One page is the default. Many actors, many states, or money and data that cannot
 Before publishing, read the things a spec can quietly contradict:
 
 - **Room.** `tico pipeline show product`: what is already in Build, and whether this depends on any of it (`tico task relate <id> depends_on <task>`).
-- **Direction.** `tico strategy show`: it serves a segment the strategy names, and breaks nothing under "What we won't do".
+- **Direction.** `tico goal company` and `tico goal list`: it serves the vision and moves a goal.
 - **Appetite.** The plan fits the appetite that was set. If not, cut scope with `decide-what-not-to-build`; do not raise the appetite.
 - **Other areas.** Each screen or record the plan touches that another Feature Owner owns: name that bot in Open questions so Related input reaches it.
 - **Money, privacy, law.** If the change bills a customer, shows one customer's data to another, sends messages to customers or changes what the terms promise, say so in the line under the title.

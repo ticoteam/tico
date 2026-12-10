@@ -116,10 +116,11 @@ def test_the_mirror_sync_makes_retires_renames_and_waits_out_a_broken_write(api,
 
 @pytest.fixture
 def switch(monkeypatch):
-    """kpi_asks applies only while `on["kpi"]` is true."""
+    """bookkeeper_check applies only while `on["kpi"]` is true."""
     on = {"kpi": False}
     jobs = [
-        dataclasses.replace(job, applies=lambda c, s: on["kpi"]) if job.key == "kpi_asks" else job for job in SR.JOBS
+        dataclasses.replace(job, applies=lambda c, s: on["kpi"]) if job.key == "bookkeeper_check" else job
+        for job in SR.JOBS
     ]
     monkeypatch.setattr(SR, "JOBS", jobs)
     monkeypatch.setattr(SR, "BY_KEY", {job.key: job for job in jobs})
@@ -128,11 +129,11 @@ def switch(monkeypatch):
 
 def test_a_job_that_does_not_apply_is_left_out_of_the_list_runs_and_counts_and_comes_back(api, switch):
     sync(api)
-    (aid,) = live(api, "tico.builtin.job.kpi_asks")
+    (aid,) = live(api, "tico.builtin.job.bookkeeper_check")
     at = H.shift(H.now(), minutes=-1)
     with db(api).transaction() as c:
         c.execute(
-            "INSERT INTO system_runs(id,job,started_at,finished_at,ok,result,runs) VALUES('k1','kpi_asks',?,?,1,'Asked 2',1)",
+            "INSERT INTO system_runs(id,job,started_at,finished_at,ok,result,runs) VALUES('k1','bookkeeper_check',?,?,1,'Asked 2',1)",
             (at, at),
         )
 
@@ -141,7 +142,7 @@ def test_a_job_that_does_not_apply_is_left_out_of_the_list_runs_and_counts_and_c
         runs = {r["id"] for r in get(api, "automations/runs?range=1h&trigger=system")["runs"]}
         counted = {s["id"] for s in get(api, "automations/stats?range=1h")["automations"]}
         routines = {j["key"] for j in get(api, "system-routines")["jobs"]}
-        return aid in listed, "sys_k1" in runs, aid in counted, "kpi_asks" in routines
+        return aid in listed, "sys_k1" in runs, aid in counted, "bookkeeper_check" in routines
 
     assert seen() == (False, False, False, False)
     assert sync(api) == {"made": [], "retired": [], "renamed": []}, "hidden in the reads, never retired"
@@ -153,10 +154,10 @@ def test_a_job_whose_check_fails_stays_listed(api, monkeypatch):
     def broken(c, settings):
         raise RuntimeError("no such table")
 
-    jobs = [dataclasses.replace(job, applies=broken) if job.key == "kpi_asks" else job for job in SR.JOBS]
+    jobs = [dataclasses.replace(job, applies=broken) if job.key == "bookkeeper_check" else job for job in SR.JOBS]
     monkeypatch.setattr(SR, "JOBS", jobs)
     with db(api).read() as c:
-        assert "kpi_asks" not in SR.not_applying(c, db(api).settings)
+        assert "bookkeeper_check" not in SR.not_applying(c, db(api).settings)
 
 
 def test_on_a_plain_install_the_feature_jobs_are_hidden_and_the_rest_listed(api, monkeypatch):

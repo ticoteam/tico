@@ -62,7 +62,7 @@ def company_store(tmp_path, api_database=None):
 
 
 def bot(api, slug):
-    """The bot itself, as an agent credential (backend/tests/test_strategy_bot.py as_bot)."""
+    """The bot itself, as an agent credential (backend/tests/helpers/bot_headers.py as_bot)."""
     from backend.auth import Identity
 
     token = slug + "-test"
@@ -75,14 +75,6 @@ def bot(api, slug):
         )
     api.app.state.store.settings.test_identities[token] = Identity("bot:" + slug, "bot", agent="hermes")
     return token
-
-
-def with_strategy_bot(api):
-    """The Strategy Owner, as its own agent credential."""
-    from backend.tests.helpers.goal_asks import goal_manager
-
-    goal_manager(api)
-    return bot(api, "strategy-owner")
 
 
 def propose_why(api, goal_id, why, token, reason="The vision is about rental owners."):

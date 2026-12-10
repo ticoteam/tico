@@ -131,14 +131,13 @@ describe('goals and updates', () => {
 });
 
 describe('the address', () => {
-  it('keeps open, scope, status, q, goal and panel; an old update link opens its update; day is dropped', () => {
+  it('keeps open, scope, status, q and goal; an old update link opens its update; day is dropped', () => {
     expect(alignmentSearch({ update: 'u1', day: '2026-12-01', scope: 'all', status: 'at_risk', q: ' acme ', goal: 'g1', panel: 'proposals', x: 1 })).toEqual({
       open: 'u1',
       scope: 'all',
       status: 'at_risk',
       q: 'acme',
       goal: 'g1',
-      panel: 'proposals',
     });
     expect(alignmentSearch({ scope: 'team', status: 'red' })).toEqual({});
   });

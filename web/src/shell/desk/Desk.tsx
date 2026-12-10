@@ -10,7 +10,7 @@ import { OpenSheetsContext, SheetContext, type SheetControls } from '@/shell/She
 import { TitleTrail } from '@/shell/TitleBar';
 import { Trail, type TrailPart } from '@/shell/Trail';
 import { DeskContext, type DeskControls } from './context';
-import { isCompany, isInbox, railPage, teammateOf } from './model';
+import { isInbox, railPage, sectionOf, teammateOf } from './model';
 import { noteTeammate } from './Team';
 import './desk.css';
 
@@ -25,10 +25,10 @@ import './desk.css';
 export interface DeskParts {
   /** the rail's upper half: the Inbox and the Assistant with its threads (tico TicoDock) */
   dock: ReactNode;
-  /** the rail's lower half: Tasks, Company, the Team section and Help, with its counts (DeskRail) */
+  /** the rail's lower half: Tasks, the sections, the Team section and Help, with its counts (DeskRail) */
   rail: ReactNode;
-  /** Company's strip of pages over each of them (CompanyStrip, with its counts) */
-  company: ReactNode;
+  /** the open section's strip of pages over each of them (SectionStrip, with its counts) */
+  strip: ReactNode;
   /** the org chart (TeamColumn, with what the root reads for it): behind a teammate opened from the Team page */
   team: ReactNode;
 }
@@ -144,7 +144,7 @@ export function Desk(p: DeskProps) {
     tucked: [],
   });
   const mate = center === 'teammate';
-  const company = isCompany(path);
+  const section = sectionOf(path)?.id;
 
   return (
     <CardsContext value={false}>
@@ -171,14 +171,14 @@ export function Desk(p: DeskProps) {
                   </div>
                 ) : null
               ) : assistant ? null : (
-                <div className="desk-ws" key={thread ? `chat:${p.chatKey ?? ''}` : company ? 'company' : top}>
+                <div className="desk-ws" key={thread ? `chat:${p.chatKey ?? ''}` : section ? `section:${section}` : top}>
                   {thread ? (
                     <SheetContext value={sheet('chat', () => p.onCloseChat?.())}>{thread}</SheetContext>
                   ) : (
                     <>
                       <div className="desk-wspage" data-target="sheet:page">
                         <SheetContext value={sheet('page', via && p.chatKey ? toChat : undefined)}>
-                          {company && p.parts.company}
+                          {section && p.parts.strip}
                           {p.page}
                         </SheetContext>
                       </div>

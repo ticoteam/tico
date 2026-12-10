@@ -11,11 +11,11 @@ model subscriptions and sends the results back. The in-app Help page (**?** in t
 - **Computers**: your Macs or Linux and Docker machines, with the runner. Each bot is a Git repository with its
   Instructions and memory, on one computer.
 - **Team**: humans and bots are teammates on one team chart, in groups.
-- **Built-in**: four bots every team gets. The [Assistant](assistant.md) is each human's own helper and their one DM,
-  the owner's too; the other three are helpers it hands work to. Agent Ops sets up and
+- **Built-in**: the bots every team gets. The [Assistant](assistant.md) is each human's own helper and their one DM,
+  the owner's too; the others are helpers it hands work to. Agent Ops sets up and
   fixes bots, computers, Tools and Credentials; the [Librarian](librarian.md) answers from the team's docs and the Tico
-  manual; the [Strategy Owner](goals-and-kpis.md#the-strategy-bot) keeps KPIs and goal status current. The [General Manager](general-manager.md)
-  is a built-in helper outside the chart: it manages the General pipeline, and wakes only when Tico hands it a General task
+  manual. The [General Manager](general-manager.md)
+  is a built-in helper outside the chart: it owns Goals and manages the General pipeline, and wakes only when Tico hands it a General task
   that is stuck, Late or unassigned. [Check health](health-monitor.md) is a
   plain-code step that runs hourly and opens one Agent Ops task
   per install problem.
@@ -31,7 +31,6 @@ model subscriptions and sends the results back. The in-app Help page (**?** in t
 | Assistant (built-in) | Your own helper: finds things, makes tasks, drafts the rest for your click | Sidebar, or ⌘K | “What needs me today?” |
 | Agent Ops (built-in) | Sets up and fixes bots, computers, Tools and Credentials | Sidebar | “Add a bot that answers #support” |
 | Librarian (built-in) | Answers from your docs and the Tico manual, with sources | Ask the Librarian on Docs | “What is our refund limit?” |
-| Strategy Owner (built-in) | Keeps the strategy and goal colours current | Top of Goals; ask your Assistant | “Why is this goal yellow?” |
 | General Manager (built-in) | Manages General: a General task that is stuck, Late or unassigned | The General tasks handed to it; its bot page → Settings | `tico general-manager status` |
 | Your bots | Do the team's work from their Instructions | Team in the sidebar: its Home or a task | “Draft replies to the open tickets” |
 | Message bots (Beta) | Work a human's email or a Slack channel | Message bots in the sidebar | “Sort today's email” |
@@ -72,7 +71,7 @@ Words are defined in the [Glossary](glossary.md).
   (a playbook file) or inline `instructions`, `labels`. Each occurrence becomes a task.
 - **Goal** — what a human or a bot is for: a title, an owner (`company`, a human or a bot), the goal it
   supports (`parent_id`, optional) and a colour with a one-line note. The colour is set automatically
-  from its owner's check-ins and tasks by the built-in **Strategy Owner**; a human
+  from its owner's check-ins and tasks by Tico; a human
   may override it, and it stays theirs until they hand it back. `done` or `dropped` when it ends. A task
   may name the goal it serves. Bots read theirs with `tico goal list`; nothing is pushed into a run.
 
@@ -129,11 +128,11 @@ and, for the owner and admins, **SQL**. Tasks has You and a view of each pipelin
 and Closed behind
 the archive button; Routines and wake rules are **Automations**.
 Credentials are under the **Keys** filter in **Tools**. See [Navigation](navigation.md). A bot's page has **Chat**,
-**Tasks**, **Docs** and **More**. The assistant (Tico, `assistant`), Agent Ops, the Librarian, the Strategy Owner, the General Manager, the Finance Owner and the Design Owner are built in and cannot be archived or deleted (`409 system_bot`); the assistant
+**Tasks**, **Docs** and **More**. The assistant (Tico, `assistant`), Agent Ops, the Librarian, the General Manager, the Tools Owner and the Loop Agent are built in and cannot be archived or deleted (`409 system_bot`); the assistant
 and the Librarian work in the background and are not listed for humans. Each human has one private **Assistant** DM, opened by **Tico Assistant** (or a page's **Ask**) from any page except its own and setup, even while the signed-out banner shows
 (`#/assistant`, also the first tab on their own page, is the same chat in full): it looks things up at once, does low-risk things as that human, and
 proposes anything with a side effect for their own click ([The Assistant](assistant.md)). The owner's DM is the
-Assistant too: it hands strategy and goal work to the Strategy Owner, research to the Librarian and bot work to Agent Ops. There is no shared
+Assistant too: it hands research to the Librarian and bot work to Agent Ops. There is no shared
 Tico chat page and no Tico Live; humans can also act across Tico through their own external agent over Tico's
 MCP ([Connect an external agent](connect-an-agent.md)).
 The database itself is readable with plain SQL (`tico sql`, the SQL page, `POST /api/v2/sql`):

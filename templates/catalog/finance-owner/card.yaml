@@ -1,8 +1,8 @@
-# The Finance Owner: the bookkeeper bot. Installed with every environment once Finance is set up: it keeps the books (docs/bookkeeper.md).
+# The Finance Owner: the bookkeeper bot. Built in once Finance is set up: it keeps the books (docs/bookkeeper.md).
 template: finance-owner
 slug: finance-owner
 name: Finance Owner
-required: true
+required: false
 bootstrap: true
 # A helper: it works for the install, not for a department, so it is in no group and not on the team chart.
 kind: helper

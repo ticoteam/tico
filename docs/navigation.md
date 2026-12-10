@@ -43,16 +43,16 @@ For example, Repositories says **Ask Ana Rivera to connect GitHub** when Ana own
 | See how full each stage is and who holds it | Company's Floor: every live pipeline, a stage opens its tasks ([Company](overview.md#floor)) |
 | See the team chart | Alignment (`/alignment`; `#/strategy/org` and `/company/strategy/org` open it) |
 | Open a page full size | Tap its card, or `#/page/<id>` ([Pages](pages.md)) |
-| Read or write the team's strategy | Company → Strategy (`#/strategy`); the owner writes it, each save live, the Strategy Owner proposes ([Strategy](strategy.md)) |
 | See what Listening heard, or its watches | Company → Listening (`/company/listening`; `/company/market`, `#/market` and `#/strategy/market` redirect there) ([Listening](listening.md)) |
-| See marketing tasks | The Tasks page, type Marketing (`#/growth` and `/company/growth` open Strategy) |
-| Review goals | Goals; a goal's **Bet** picker links it to a strategy bet |
+| See marketing tasks | The Tasks page, type Marketing (`#/growth` and `/company/growth` open Alignment) |
+| Read or change the vision | Alignment (`/alignment`; `#/strategy`, `/company/strategy` and `/company/strategy/brand` open it) |
+| Review goals | Alignment (`/alignment`) |
 | Message Tico support | **?** beside Search (phone: More drawer, beside Search), or any `#/support` link |
 
-All four system bots appear as **Built-in** in Settings > Bots. Neither Assistant nor Agent Ops has a rail entry: **Tico Assistant**
+The built-in bots appear as **Built-in** in Settings > Bots. Neither Assistant nor Agent Ops has a rail entry: **Tico Assistant**
 (the sidebar's bottom row, ⌘J; **Assistant**, the phone's middle tab) opens your Assistant over any page except the Assistant page and setup, even while the signed-out banner shows, `#/assistant`
 opens it full page, and the Assistant hands Agent Ops what needs Agent Ops;
-the Strategy Owner is on Goals and proposes Strategy, and Ask the Librarian is on Docs. The Strategy Owner is at the top of the team chart; the other three stay out of it.
+the General Manager is on Goals, and Ask the Librarian is on Docs.
 Repeating message work appears under **Message bots**.
 An older app may show Instructions under the bot's Docs tab; the action is still **Edit Instructions**.
 Removing a Computer revokes its registration and leaves its local files and bots in place.

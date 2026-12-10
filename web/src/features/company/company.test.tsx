@@ -12,9 +12,8 @@ import { ProductsPage } from './ProductsPage';
 import { floorQuery, productsQuery } from './queries';
 import { RiskPage } from './RiskPage';
 import { loadCompany } from './routing';
-import { BrandPage } from './StrategyPage';
 
-/* Company: the Floor, the Strategy and Risk tabs' addresses, and Products. Sample data only. */
+/* Company: the Floor, Risk's addresses, and Products. Sample data only. */
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 const toasts = vi.hoisted(() => vi.fn());
@@ -277,21 +276,10 @@ const addresses = Object.keys(import.meta.glob('/src/routes/*.tsx')).map((f) => 
   const parts = (f.split('/').pop() ?? '').replace(/\.tsx$/, '').split('.').map((s) => s.replace(/_$/, '')).filter((s) => s && s !== 'index' && s !== '__root');
   return new RegExp(`^/${parts.map((s) => (s.startsWith('$') ? '[^/]+' : s.replace(/[-]/g, '\\-'))).join('/')}$`);
 });
-const tabHrefs = (name: string) =>
-  within(screen.getByRole('navigation', { name: `${name} pages` }))
-    .getAllByRole('link')
-    .map((a) => a.getAttribute('href') ?? '');
-
 describe('Tabs', () => {
-  it('sends every Strategy and Risk tab to an address the app has; an empty Risk list says so', async () => {
+  it('sends Risk and Disputes to addresses the app has; an empty Risk list says so', async () => {
     serve((url) => (url.includes('/api/v2/risks') ? ok({ risks: [] }) : ok({ matters: [], next_offset: null })));
-    show(<BrandPage />, '/company/strategy/brand');
-    await screen.findByRole('navigation', { name: 'Strategy pages' });
-    const strategy = tabHrefs('Strategy');
-    // Goals and the team chart are on Alignment, the agents' limits are in Limits
-    expect(strategy).toEqual(['/company/strategy', '/company/strategy/brand']);
-    for (const h of [...strategy, '/company/risk', '/company/risk/disputes']) expect(addresses.some((re) => re.test(h.split('?')[0] ?? h)), h).toBe(true);
-    cleanup();
+    for (const h of ['/company/risk', '/company/risk/disputes']) expect(addresses.some((re) => re.test(h)), h).toBe(true);
     // Risk switches to Disputes in its head, not with a tab row
     show(<RiskPage search={{}} />, '/company/risk');
     await screen.findByText('No risks yet');

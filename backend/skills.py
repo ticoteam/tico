@@ -19,7 +19,6 @@ from fastapi import Query, Request
 from clients import botcopy
 from clients import skills as bundles
 from . import api_routing
-from . import brand
 from . import hubdb as H
 from . import models as M
 from . import skill_catalog as SC
@@ -81,8 +80,12 @@ def _actor(c, who):
 
 
 def _admin(auth, who):
-    """The owner or an admin, on their own click (backend/brand.py): never a bot, never someone acting for them."""
-    return brand.admin(auth, who)
+    """The owner or an admin, on their own click: never a bot, never someone acting for them."""
+    return (
+        who.role in ("owner", "human")
+        and not getattr(who, "via", None)
+        and auth.company_role(who) in ("owner", "admin")
+    )
 
 
 def _skill(c, name):

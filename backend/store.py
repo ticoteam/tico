@@ -41,12 +41,6 @@ def refused(c, identity, exc, savepoint="domain_write"):
     write undone: the whole request's, or one task's of a bulk change (app.py task_bulk), which goes on to the next."""
     c.execute("ROLLBACK TO " + savepoint)
     c.execute("RELEASE " + savepoint)
-    from . import person_only
-
-    if isinstance(exc, person_only.Proposed):
-        # Not a mistake to count toward quarantine: what stays the owner's becomes their proposal instead.
-        person_only.settle(c, exc)
-        return Problem(exc.rule, exc.detail, 409)
     # Preserve refusal auditing, but never a partial domain operation.
     token = H.PRIVATE_WRITE.set(getattr(exc, 'private', False))
     try:
@@ -1109,10 +1103,6 @@ class Store:
                 from .repositories import release_cleared_overrides
 
                 release_cleared_overrides(c)
-                # The team's strategy: the first start makes the draft from the company profile (backend/strategy.py).
-                from .strategy import ensure as ensure_strategy
-
-                ensure_strategy(c)
                 # The built-in rule "Asks to a person", once per team (org_rules.ensure_builtin).
                 from .org_rules import ensure_builtin as ensure_builtin_rules
 
@@ -1154,11 +1144,6 @@ class Store:
                 from . import groups as Groups
 
                 Groups.migrate(c, self.settings)
-                # The Goal Manager becomes the Strategy Owner on every install, once (backend/strategy_bot.py).
-                # Idempotent.
-                from . import strategy_bot as StrategyBot
-
-                StrategyBot.migrate(c)
                 # Every bot gets a profile by its name, once; a bot that has one is left alone (backend/profiles.py).
                 from . import profiles as Profiles
 

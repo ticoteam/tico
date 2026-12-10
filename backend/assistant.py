@@ -36,7 +36,6 @@ from . import api_routing
 from . import destinations
 from . import page_owners
 from . import route_policy
-from . import strategy_bot
 from . import models as M
 from . import visuals
 from .media import PERSON_ATTACHMENT_UPLOAD, message_rule_text, upload_contract
@@ -185,11 +184,7 @@ def write_allowed(method, path, settings=None, body=b"", actor="", owns=None, di
     if direct and to_bot:
         chatting = re.fullmatch(r"/api/v2/chat/([^/]+)", path)
         if (
-            chatting
-            and (
-                settings is None
-                or unquote(chatting.group(1)).removeprefix("bot:") not in (settings.assistant_bot, strategy_bot.SLUG)
-            )
+            chatting and (settings is None or unquote(chatting.group(1)).removeprefix("bot:") != settings.assistant_bot)
         ) or (path == "/api/v2/messages" and to_bot(fields.get("to"))):
             return True
     commenting = re.fullmatch(r"/api/v2/tasks/([^/]+)/comments", path)
@@ -592,7 +587,7 @@ def instruction(c, who, ref):
         refuse("That message was edited after it was posted, so it does not say what they asked")
     room = H.conversation(c, msg["conversation_id"]) if msg else None
     refs = (msg or {}).get("refs") or {}
-    # Only the person's own Assistant room: the owner's earlier Strategy Owner chat (`rooms.STRATEGY_ROOM`) is history.
+    # Only the person's own Assistant room.
     if (
         not msg
         or msg["sender_id"] != who.actor
@@ -1848,9 +1843,8 @@ def speaker(c, settings, room, proposer):
 
 
 def room_bot(settings, room):
-    """The bot that talks in this person's own room: the Assistant, and the Strategy Owner in the owner's earlier
-    Strategy Owner chat (its old cards and their results)."""
-    return strategy_bot.SLUG if (room or {}).get("room_key") == rooms.STRATEGY_ROOM else settings.assistant_bot
+    """The bot that talks in this person's own room: the Assistant."""
+    return settings.assistant_bot
 
 
 def find_room(c, actor):
@@ -1929,20 +1923,10 @@ def turn_room(c, settings, who):
 
 
 # ------------------------------------------------------------------ one Assistant for everyone (docs/assistant.md)
-# Every person, the owner included, has one chat: their Assistant. The Strategy Owner, the Librarian and Agent Ops are
-# helpers it hands work to (`HELPERS`, backend/app.py task_create). The owner's earlier chat with the Strategy Owner
-# (`rooms.STRATEGY_ROOM`, one per company, belonging to the owner seat) is history: readable by the owner under
-# "Earlier chats", never written to again. A transfer of ownership still moves it to the new owner
-# (`move_strategy_room`). Up to v0.6.0-rc.1 each start moved the cards still waiting in it to the owner's Assistant room,
-# so none is left there.
+# Every person, the owner included, has one chat: their Assistant. The Librarian, Agent Ops, the Rules Owner and the
+# Tools Owner are helpers it hands work to (`HELPERS`, backend/app.py task_create).
 # The Tools Owner works a Tools change it was handed with the person's rights (backend/tools_delegation.py).
-HELPERS = ("botops", strategy_bot.SLUG, "librarian", H.RULES_OWNER, H.TOOLS_OWNER)
-
-
-def strategy_on(c):
-    """Whether this install has its Strategy Owner (every install does once it is set up)."""
-    row = H.bot(c, strategy_bot.SLUG)
-    return bool(row) and row["state"] not in ("archived", "planned")
+HELPERS = ("botops", "librarian", H.RULES_OWNER, H.TOOLS_OWNER)
 
 
 def chat_bot(c, settings, who):
@@ -1951,55 +1935,7 @@ def chat_bot(c, settings, who):
 
 
 def chat_name(c, settings, bot):
-    return strategy_bot.name(c) if bot == strategy_bot.SLUG else settings.assistant_name
-
-
-def find_strategy_room(c, actor=None):
-    """The owner's earlier Strategy Owner chat: the owner seat's one room. With `actor`, only while it is theirs."""
-    row = c.execute(
-        "SELECT id FROM conversations WHERE scope='personal' AND room_key=? AND closed_at IS NULL "
-        "ORDER BY created_at LIMIT 1",
-        (rooms.STRATEGY_ROOM,),
-    ).fetchone()
-    room = H.conversation(c, row["id"]) if row else None
-    return room if room and (actor is None or room.get("owner_id") == actor) else None
-
-
-def move_strategy_room(c, actor, to):
-    """The earlier Strategy Owner chat goes with the owner seat to `to`, the new owner, as history. A card still in it
-    is withdrawn: it ran as the old owner, who is no longer the owner."""
-    room = find_strategy_room(c)
-    if not room or room.get("owner_id") == to:
-        return room
-    before = room.get("owner_id")
-    c.execute(
-        "UPDATE conversations SET owner_id=?, participants=? WHERE id=?",
-        (to, json.dumps([to, "bot:" + strategy_bot.SLUG]), room["id"]),
-    )
-    c.execute(
-        "UPDATE assistant_actions SET status='canceled', decided_at=? WHERE conversation_id=? AND owner=? "
-        "AND status='pending'",
-        (H.now(), room["id"], before),
-    )
-    _needs_moved(c, before)
-    H.event(c, actor, "strategy_bot.chat_moved", room["id"], {"from": before, "to": to})
-    return H.conversation(c, room["id"])
-
-
-def earlier_chat(c, settings, who):
-    """ "Earlier chats" on the owner's Assistant page: their earlier Strategy Owner chat, read-only (GET
-    /api/v2/conversations/<id>/messages), once it has a message. None for anyone else."""
-    if who.role != "owner":
-        return None
-    old = find_strategy_room(c, who.actor)
-    if (
-        not old
-        or not c.execute(
-            "SELECT 1 FROM messages WHERE conversation_id=? AND deleted_at IS NULL LIMIT 1", (old["id"],)
-        ).fetchone()
-    ):
-        return None
-    return {"room_id": old["id"], "bot": strategy_bot.SLUG, "name": strategy_bot.name(c)}
+    return settings.assistant_name
 
 
 def chat_room(c, settings, who, create=True):
@@ -2112,10 +2048,6 @@ def action_view(row, c=None):
         view["listed"] = [f"{d['field']}: {d['new']}" for d in view["diff"] if d.get("field") in comment_cards_listed()]
         if "closes_too" in view["body"]:
             view["decline"] = "Keep open"  # turning a comment's close down leaves the task open
-    if c is not None and view["proposer"] == "assistant" and view["conversation_id"]:
-        # A card the Strategy Owner put in the owner's earlier chat with it says it is the Strategy Owner's, by its name.
-        if (H.conversation(c, view["conversation_id"]) or {}).get("room_key") == rooms.STRATEGY_ROOM:
-            view["by_name"] = strategy_bot.name(c)
     if c is not None and str(view["proposer"] or "").startswith("page:") and view["conversation_id"]:
         # A page card is said by the page's owner in the person's chat with it, by its name.
         from . import page_chat_cards
@@ -2286,7 +2218,6 @@ def _view(app: "FastAPI", settings: "Settings", c, who, room):
         )
     ]
     info = availability(c, settings, who)
-    earlier = earlier_chat(c, settings, who)
     from . import visibility
 
     return {
@@ -2300,7 +2231,6 @@ def _view(app: "FastAPI", settings: "Settings", c, who, room):
         "execution": snap["execution"],
         "actions": actions_for(c, who.actor, ids),
         "pending": pending,
-        "earlier": earlier,
     }
 
 
@@ -2309,7 +2239,7 @@ def _view(app: "FastAPI", settings: "Settings", c, who, room):
     **api_v2(
         "Assistant",
         "getAssistant",
-        "The caller's Assistant (the Strategy Owner, for the owner): their private room id, whether it is on, the recent messages and what waits for their OK",
+        "The caller's Assistant: their private room id, whether it is on, the recent messages and what waits for their OK",
         "Assistant",
     ),
 )
@@ -2735,10 +2665,9 @@ def propose(request: Request, body: M.AssistantAction, deps: Injected):
             who = caller_person
         if route_policy.strict_path(body.path) == "/api/v2/seats/batch" and who.role != "owner":
             raise Problem("forbidden", "Only the owner may confirm a chart-model re-org", 403)
-        if route_policy.strict_path(body.path) in (
-            "/api/v2/chat/" + settings.assistant_bot,
-            "/api/v2/chat/" + strategy_bot.SLUG,
-        ) or not valid_operation(body.method, body.path, settings):
+        if route_policy.strict_path(body.path) in ("/api/v2/chat/" + settings.assistant_bot,) or not valid_operation(
+            body.method, body.path, settings
+        ):
             raise Problem(
                 "operation",
                 "That is not something the "

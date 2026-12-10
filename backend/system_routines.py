@@ -104,10 +104,6 @@ TRIGGERS = {
     "directory": ("a company directory is connected", ("directory",)),
 }
 ACTIONS = {
-    "ask_goal_decisions": (
-        "ask a person for the goal decisions that wait on them: the vision while it is empty, and each proposal",
-        ("goal", "ask", "proposal", "vision", "decide"),
-    ),
     "check_health": ("check Tico's health", ("health", "check")),
     "check_invariants": (
         "check production invariants (stuck runs, refusal loops, "
@@ -374,17 +370,6 @@ JOBS = [
         "Every 10 s",
         10,
         then=("run_heartbeat",),
-    ),
-    Job(
-        "kpi_asks",
-        "Goal asks",
-        "Asks a person for the goal decisions that wait on them: the vision while it is empty, and each proposal to "
-        "confirm or reject. Closes an ask once it is settled.",
-        CHECKS,
-        "Hourly",
-        3600,
-        control=True,
-        then=("ask_goal_decisions",),
     ),
     Job(
         "bookkeeper_check",
@@ -785,7 +770,6 @@ class Control:
 
 
 CONTROLS = {
-    "kpi_asks": Control(presets=EVERY_PRESET, preset=HOURLY, at="09:00"),
     "bookkeeper_check": Control(presets=EVERY_PRESET, preset=HOURLY, at="09:00"),
     "topic_fresh": Control(rule="topic_fresh"),
 }
@@ -793,7 +777,6 @@ CONTROLS = {
 
 # Last runs read by backend/scheduler.py (QUICK and FIXED) and backend/thread_retention.py.
 QUICK_KEYS = (
-    "kpi_asks",
     "bookkeeper_check",
     "bookkeeper_watch",
     "bookkeeper_rules_digest",

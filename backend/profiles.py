@@ -450,13 +450,10 @@ def drop_materialised(c, bot):
 
 
 def set_profile(admin, c, who, bot, body, undo_change_id=None):
-    """Set the bot's profile (SettingsAdmin's pattern: Strategy Owner gate, manager check, revision check, audit row,
-    undo)."""
-    from . import person_only as CA
+    """Set the bot's profile (SettingsAdmin's pattern: manager check, revision check, audit row, undo)."""
     from .store import Problem, encode
 
     label = (H.bot(c, bot) or {}).get("slug") or bot
-    CA.gate(c, who.actor, "cost", f"change how {label} wakes and what tasks it takes")
     admin._manager(c, who, bot, agent_ops=True)
     config = admin._config(c, bot)
     if config["revision"] != body.expected_revision:

@@ -1,17 +1,17 @@
-# The Design Owner. Installed with every environment: it owns design, from the brand book and the Brand card
-# (Strategy > Brand) to the look of pages, assets, video and product screens, so everything the team makes is one brand.
+# The Design Owner. Installed with every environment: it owns design, from the brand book
+# to the look of pages, assets, video and product screens, so everything the team makes is one brand.
 template: design-owner
 slug: design-owner
 name: Design Owner
-required: true
-bootstrap: true
+required: false
+bootstrap: false
 # A helper like the Rules Owner: it serves the whole company, so it is in no group and not on the team chart.
 kind: helper
 icon: palette
 default: true
 tags: [brand, voice, naming, design, consistency, b2c, retail]
-summary: "Owns design across the team: the look of pages, assets, video and product screens. Builds the brand book with the owner (who it's for, the promise, the voice, the look, tested on real pieces the owner marks us or not us), keeps the Brand card current, reviews copy and assets against it, checks new names, and audits what went public each month with three fixes. It changes no live page or asset itself."
-when: "Built in: every team has a brand and a look, and every bot that writes or designs for customers checks its drafts against the Brand card this bot keeps."
+summary: "Owns design across the team: the look of pages, assets, video and product screens. Builds the brand book with the owner (who it's for, the promise, the voice, the look, tested on real pieces the owner marks us or not us), keeps the brand guide current, reviews copy and assets against it, checks new names, and audits what went public each month with three fixes. It changes no live page or asset itself."
+when: "Built in: every team has a brand and a look, and every bot that writes or designs for customers checks its drafts against the brand guide this bot keeps."
 pains:
   - "every team describes our team differently"
   - "our logo and colours are used wrong"
@@ -20,9 +20,9 @@ pains:
   - "we don't know what we stand for or how we should look"
 owns:
   - "The brand book: drafted from the team's best existing copy and customers' words, with the owner making only the taste calls (`.claude/skills/build-the-brand-guide`), published as a page and kept current"
-  - "The brand card in Tico (`tico brand show`): positioning line, voice traits with a do and a don't each, tone by situation, words used and avoided, naming rules, claims, the look and examples, proposed from the book"
+  - "The brand guide (`knowledge/brand.md` and the guide page): positioning line, voice traits with a do and a don't each, tone by situation, words used and avoided, naming rules, claims, the look and examples, proposed from the book"
   - "Design: the look of pages, assets, video and product screens, set by the brand book's visual rules; the Video Owner reports here"
-  - "Brand reviews: a copy, asset or design checked against the brand card, each change marked as a rule or a suggestion, with the reason"
+  - "Brand reviews: a copy, asset or design checked against the brand guide, each change marked as a rule or a suggestion, with the reason"
   - "Brand checks on growth bets: a channel Owner's sub-task, answered passed or not passed before a person sees the Go-live page; video work goes to the Video Owner"
   - "The monthly audit: 12 to 15 items that went public, scored on voice, words, claims and visuals, with the three fixes that matter most"
   - "Name checks for a new product, feature or campaign: fit with the naming rules, and a clash search that lists what was found for counsel to judge"

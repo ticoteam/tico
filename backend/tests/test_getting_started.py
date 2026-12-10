@@ -40,7 +40,6 @@ def test_each_person_sees_only_what_they_can_act_on(environment):
         "next_bot",
         "first_output",
         "first_update",
-        "strategy",
     ]
     assert [r["id"] for r in items(api, riley)[0]["items"]] == [
         "signed_in",
@@ -52,24 +51,6 @@ def test_each_person_sees_only_what_they_can_act_on(environment):
     ]
     assert [r["id"] for r in items(api, quinn)[0]["items"]] == ["signed_in", "first_output", "first_update"]
     assert api.get("/api/v2/setup/getting-started").status_code in (401, 403)
-
-
-def test_write_your_strategy_is_ticked_by_the_first_save(environment):
-    api, owner = environment(), signed_in()
-    step = items(api)[1]["strategy"]
-    assert (step["label"], step["done"], step["href"]) == ("Write your strategy", False, "#/strategy")
-    revision = api.get("/api/v2/strategy", headers=owner).json()["draft"]["revision"]
-    assert (
-        api.put(
-            "/api/v2/strategy/draft",
-            headers=owner,
-            json={"revision": revision, "sections": {"not": "No enterprise deals."}},
-        ).status_code
-        == 200
-    )
-    # Every save is live: no publish step.
-    step = items(api)[1]["strategy"]
-    assert step["done"] is True and step["why"] == ""
 
 
 def plan_step(api):

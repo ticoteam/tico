@@ -2,8 +2,7 @@
 
 An endpoint belongs to a person (`created_by`), who sees through it what they could see in Tico: `publish` builds one
 message per distinct owner, and a task they cannot read produces nothing for them. A bot cannot make an endpoint. It
-asks, a person approves, and the person owns what is made (`requested_by` names the bot). The Strategy Owner sends
-nothing.
+asks, a person approves, and the person owns what is made (`requested_by` names the bot).
 
 `publish` runs in the caller's write transaction and only inserts: one `webhook_events` row for the event and one
 `webhook_sends` row for each endpoint that should hear of it, so a rolled-back change tells nobody. The workers in
@@ -177,8 +176,8 @@ def links_for(type_, subject, data):
         api = f"/api/v2/threads/{subject}/timeline"
     elif group == "message" and data.get("thread_id"):
         api = f"/api/v2/threads/{data['thread_id']}/timeline"
-    elif group in ("meeting", "strategy", "health"):
-        app = {"meeting": "#/meetings", "strategy": "#/strategy", "health": "#/health"}[group]
+    elif group in ("meeting", "health"):
+        app = {"meeting": "#/meetings", "health": "#/health"}[group]
     out = {}
     if app:
         out["app"] = f"{base}/{app}" if base else app
@@ -294,12 +293,6 @@ def listening(c):
     return c.execute("SELECT 1 FROM webhooks WHERE deleted_at IS NULL LIMIT 1").fetchone() is not None
 
 
-def _is_strategy_bot(actor):
-    from . import strategy_bot
-
-    return actor == H.bot_actor(strategy_bot.SLUG)
-
-
 def _refresh(c):
     if hasattr(c, "after_commit"):
         c.after_commit.append(D.ring)
@@ -350,7 +343,7 @@ def publish(c, type, subject, data, actor, *, only=None, revision=None):
     journal while any endpoint exists (paused ones too, for "Send missed"), and every enabled endpoint subscribed to
     `type` gets a message built through its owner's read view, at most MAX_PER_EVENT of them. With
     `only` (an endpoint id) it sends to that one and raises Refused when it cannot: the endpoint is missing, paused
-    or deleted, the sender is the Strategy Owner or a bot whose send switch is off, or the endpoint's owner may not read
+    or deleted, the sender is a bot whose send switch is off, or the endpoint's owner may not read
     the subject. `revision` makes the event id repeatable, so a retried write queues nothing twice."""
     if only is not None:
         return _publish_only(c, str(type), str(subject), data or {}, actor, only, revision)
@@ -358,7 +351,7 @@ def publish(c, type, subject, data, actor, *, only=None, revision=None):
         name = canonical(type)
         # One indexed query when nobody listens, which is nearly always.
         every = c.execute("SELECT * FROM webhooks WHERE deleted_at IS NULL ORDER BY created_at, id").fetchall()
-        if not name or not every or _is_strategy_bot(actor):
+        if not name or not every:
             return 0
         hooks = [h for h in every if h["enabled"] and subscribed(json.loads(h["events"]), name)]
         c.execute("SAVEPOINT webhook_publish")
@@ -411,8 +404,6 @@ def publishable(c, type_, subject, data, actor, only):
         raise Refused("That endpoint does not exist")
     if not hook["enabled"]:
         raise Refused("That endpoint is paused")
-    if _is_strategy_bot(actor):
-        raise Refused("The Strategy Owner does not send webhooks")
     if H.is_bot(actor):
         from . import channel_hooks
 
@@ -662,11 +653,11 @@ def readable_send(c, owner, row):
 
 def may_send(c, who, hook, name):
     """Who may send a custom event to an endpoint: a person who manages it; a bot only with its send switch on, and
-    only to an endpoint that listens for that name; never the Strategy Owner."""
+    only to an endpoint that listens for that name."""
     if is_person(who):
         may_manage(who, hook)
         return
-    if who.role != "bot" or _is_strategy_bot(who.actor):
+    if who.role != "bot":
         raise Problem("forbidden", "Only people and bots with sending switched on send webhooks", 403)
     from . import channel_hooks
 
@@ -955,7 +946,7 @@ def create(c, vault, who, body):
     if is_person(who):
         owner_only_http(who, spec["allow_http"])
         return _insert(c, vault, who, spec, who.actor, headers=body.headers)
-    if who.role != "bot" or _is_strategy_bot(who.actor):
+    if who.role != "bot":
         raise Problem("forbidden", "Only people and bots ask for webhook endpoints", 403)
     if body.headers:
         raise Problem("forbidden", "A person sets custom headers; a bot asks without them", 403)

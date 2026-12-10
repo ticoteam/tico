@@ -117,7 +117,6 @@ def goal_show(api, args):
         "parent_id": _s("The goal this one supports, if any; leave it out when there is none"),
         "body": _s("What it means, what counts, what does not", default=""),
         "top": {"type": "boolean", "default": False, "description": "Put it first in the owner's order"},
-        "bet_id": _s("The strategy bet it serves (`strategy show` lists them)"),
         "on_behalf_of": GOAL_YES,
     },
     required=("owner", "title"),
@@ -132,7 +131,6 @@ def goal_create(api, args):
             "parent_id": args.get("parent_id"),
             "body": args.get("body") or "",
             "top": bool(args.get("top")),
-            "bet_id": args.get("bet_id") or None,
         },
         key=_key(args),
     )["goal"]
@@ -142,8 +140,8 @@ def goal_create(api, args):
     "tico_goal_status",
     "Set a goal's colour by hand: red, yellow or green with one honest sentence; "
     "done when reached, dropped when it stops mattering. A colour set by hand sticks, with your name and "
-    "note, until a person hands it back (status `auto`); the Strategy Owner only suggests a different one. "
-    "`auto` lets the Strategy Owner set the colour again: it ends a colour set by hand and works the automatic one "
+    "note, until a person hands it back (status `auto`); Tico only suggests a different one. "
+    "`auto` lets Tico set the colour again: it ends a colour set by hand and works the automatic one "
     "out now, from its owner's check-ins and tasks. The goal's owner, the owner of the goal "
     "it serves, or someone above them.",
     {
@@ -164,9 +162,9 @@ def goal_status(api, args):
 
 @tool(
     "tico_goal_refresh",
-    "The Strategy Owner's status pass: work the automatic colour of every live goal (or "
+    "The status pass: work the automatic colour of every live goal (or "
     "the ones named) out again. A goal whose colour a person set only gets a visible suggestion. "
-    "Returns {changed, suggested, checked}. The Strategy Owner or the team owner.",
+    "Returns {changed, suggested, checked}. The team owner, or the bot that owns the Goals page.",
     {"goal_ids": {"type": "array", "items": {"type": "string"}, "description": "Only these goals; default all"}},
     writes=True,
 )
@@ -177,7 +175,7 @@ def goal_refresh(api, args):
 @tool(
     "tico_goal_checkin",
     "Record how the owner says a goal is going, in their words. It colours the goal. The goal's owner, someone above "
-    "them, or the Strategy Owner recording an owner's answer (`from_actor`).",
+    "them, recording an owner's answer (`from_actor`).",
     {
         "id": _s("Goal id"),
         "body": _s("What is going on, in a sentence or two"),
@@ -212,22 +210,13 @@ def goal_needs_you(api, args):
 
 @tool(
     "tico_goal_company",
-    "The company's Vision and Description (the Company section at the top of Goals, "
-    "where the Strategy Owner is on), empty until a person writes them. Read-only: only the owner or an admin "
+    "The company's Vision and Description (the Company section at the top of Goals), "
+    "empty until a person writes them. Read-only: only the owner or an admin "
     "changes them.",
     {},
 )
 def goal_company(api, args):
     return api.get("company")
-
-
-@tool(
-    "tico_goal_strategy_bot",
-    "The Strategy Owner's name.",
-    {},
-)
-def goal_strategy_bot(api, args):
-    return api.get("strategy-bot")
 
 
 @tool(
@@ -242,14 +231,13 @@ def goal_strategy_bot(api, args):
         "owner": _s("New owner: a bot slug or a person id"),
         "rank": {"type": "integer", "description": "Position in the owner's order"},
         "top": {"type": "boolean", "default": False},
-        "bet_id": _s("The strategy bet it serves; an empty string unlinks it"),
         "on_behalf_of": GOAL_YES,
     },
     required=("id",),
     writes=True,
 )
 def goal_update(api, args):
-    body = {k: args.get(k) for k in ("title", "body", "parent_id", "rank", "bet_id")}
+    body = {k: args.get(k) for k in ("title", "body", "parent_id", "rank")}
     body["owner"] = _target(api, args["owner"]) if args.get("owner") else None
     body["top"] = bool(args.get("top"))
     return _asked(api, args).post("goals/" + args["id"], body, key=_key(args))["goal"]
@@ -258,16 +246,8 @@ def goal_update(api, args):
 @tool(
     "tico_proposal_create",
     "Propose a change you may not make yourself, for the owner to confirm: clearer "
-    "goal wording (goal_wording: payload title/body), or a flag (flag: payload issue vague|duplicate), or, where the Strategy Owner "
-    "is on, a goal's Why (goal_why: "
-    "payload why, one line tying the goal to the company's vision), or, "
-    "from any bot, a change to the strategy draft (strategy_draft: payload "
-    "summary, vision, sections {serve, sell, proof, now, know, how, not, extra: {key: {title, body}}}, bets [{id?, "
-    "statement, why, rules_out, wrong_if, cites, status}], each optional; a bet with an id changes only the fields sent, one "
-    "without is new; source bet_tripped when a tripped bet prompted it; confirmed, the owner's draft and bets "
-    "change, nothing is published), or a change to the brand draft (brand_draft: payload "
-    "{sections: {name: value or null}}; confirmed by an admin, merged into the draft, never published). "
-    "goal_wording may be only {bet_id} to link a goal to a bet.",
+    "goal wording (goal_wording: payload title/body), or a flag (flag: payload issue vague|duplicate), or a goal's "
+    "Why (goal_why: payload why, one line tying the goal to the company's vision).",
     {
         "kind": {"type": "string", "enum": list(PROPOSAL_KINDS)},
         "goal_id": _s("The goal it is about"),
@@ -329,7 +309,7 @@ _TO = Arg("goal_id", "--goal")
 _YES = Arg("on_behalf_of", metavar="MESSAGE_ID")
 
 _BODY = (Arg("body"), Arg("body", "--body-file", type=text_file, metavar="FILE"))
-_GOAL_FLAGS = (*_BODY, Arg("parent_id", "--parent"), Arg("bet_id", "--bet"))
+_GOAL_FLAGS = (*_BODY, Arg("parent_id", "--parent"))
 
 GOAL = (
     Group("goal", "goals: list, read-back, create and edit"),
@@ -366,13 +346,13 @@ GOAL = (
     ),
     Command(
         "goal update",
-        "change a goal's title, body, parent, owner, order or bet",
+        "change a goal's title, body, parent, owner or order",
         args=(*_GOAL_FLAGS, _YES),
         example="tico goal update g_1 --title 'Ship 0.6 by Friday'",
     ),
     Command(
         "goal refresh",
-        "the Strategy Owner's status pass: work automatic colours out again",
+        "the status pass: work automatic colours out again",
         args=(Arg("goal_ids", "--goal"),),
         example="tico goal refresh --goal g_1",
     ),
@@ -389,11 +369,6 @@ GOAL = (
         example="tico goal needs-you",
     ),
     Command("goal company", "the company's Vision and Description (read-only)", example="tico goal company"),
-    Command(
-        "goal strategy-bot",
-        "the Strategy Owner's name",
-        example="tico goal strategy-bot",
-    ),
 )
 
 

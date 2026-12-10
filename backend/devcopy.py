@@ -410,7 +410,6 @@ KEEP = frozenset(
         "bot_transition_checkpoints",
         "bot_transitions",
         "bots",
-        "strategy_actions",
         "changes",
         "chat_goals",
         "schema_migrations",
@@ -437,7 +436,6 @@ KEEP = frozenset(
         "provenance_clock",
         "roster_clock",
         "row_clock",
-        "goal_asks",
         "goal_checkins",
         "goal_proposals",
         "goals",
@@ -454,7 +452,6 @@ KEEP = frozenset(
         # The Tools registry's guides and each agent's list (backend/tool_guides.py): words and names, no key.
         "tool_guides",
         "bot_tool_guides",
-        "lens_runs",
         "learned_entries",
         "improve_items",  # Improve's proposals and what a person decided: words and ids, they reach nothing
         "assistant_shares",  # who a person lets view their Assistant chat: a choice, it sends nothing
@@ -542,8 +539,6 @@ KEEP = frozenset(
         "memory_tidy_cards",
         "memory_tidy_keeps",
         "storage_moves",
-        "strategy_bets",
-        "strategy_versions",
         "system_runs",
         "tags",
         "task_assets",
@@ -629,9 +624,6 @@ KEEP = frozenset(
         "locations",
         "projects",
         "record_aliases",
-        # Brand (backend/brand.py)
-        "brand_drafts",
-        "brand_versions",
         # Native threads (backend/threads.py) and teammate permissions (backend/teammate_access.py). A delivery to an
         # outside destination that has not gone is made moot below, so the copy never sends it.
         "message_deliveries",

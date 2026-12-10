@@ -36,10 +36,8 @@ def test_a_server_answers_while_its_start_jobs_run_and_waits_for_them_to_stop(tm
         return run
 
     monkeypatch.setattr(Onboarding, "ensure_librarian", job("librarian", wait=True))
-    monkeypatch.setattr(Onboarding, "ensure_goal_manager", job("goal_manager"))
     monkeypatch.setattr(Onboarding, "ensure_general_manager", job("general_manager"))
     monkeypatch.setattr(Onboarding, "ensure_counsel", job("counsel"))
-    monkeypatch.setattr(Onboarding, "ensure_brand_owner", job("brand_owner"))
     monkeypatch.setattr(google_workspace, "backfill_mailboxes", job("own_mailboxes"))
     monkeypatch.setattr(github, "ship_deployed", job("ship_deployed"))
     monkeypatch.setattr(Observability, "capture", lambda self, source, exc: captured.append((source, exc)))
@@ -68,10 +66,8 @@ def test_a_server_answers_while_its_start_jobs_run_and_waits_for_them_to_stop(tm
     # Stopping waited for them, and they ran in their old order, off the event loop's thread.
     assert ran == [
         "librarian",
-        "goal_manager",
         "general_manager",
         "counsel",
-        "brand_owner",
         "own_mailboxes",
         "ship_deployed",
     ]

@@ -14,11 +14,6 @@ SHARED = "shared"
 # they open beside it; distinct from the room the person's tasks for the assistant bot land in, so their history is
 # only what they said to it.
 ASSISTANT_ROOM = "assistant"
-# The owner's earlier chat with the Strategy Owner (backend/strategy_bot.py), from when the owner had it in place of an
-# Assistant room: one per company, belonging to the owner seat, history now (read-only under "Earlier chats",
-# backend/assistant.py). No new message goes to it; a transfer of ownership still moves it to the new owner. Its stored
-# value stays "ceo": the rows stored so far carry it.
-STRATEGY_ROOM = "ceo"
 # A message a person sent by hand (no `via`) or with their personal token ("token"): their own words. Anything else
 # was written in their name by the Assistant, Agent Ops, a relay or a tool (hubdb._write_message refs.via).
 OWN_VIA = (None, "", "token")
@@ -372,21 +367,7 @@ def personal_attempt(c, assistant_bot, attempt_id):
 
 
 def session_config(conversation, bot, config):
-    """The config a turn is handed. In the owner's earlier Strategy Owner chat (a turn queued there before it became
-    history) it keys its session on that conversation
-    (clients/sessions.py, `session: task`), so the owner's chat is one session and the Strategy Owner's goals session (its
-    regular checks and goal work) another, and neither shares the other's context. The bot's own `session` setting
-    never applies here: `session: bot` would put the owner's chat on the thread its goals session and other bots'
-    messages use. Every runner reads `session` from the turn it is handed, so none needs to know this room."""
-    from .strategy_bot import SLUG
-
-    if (
-        bot == SLUG
-        and conversation
-        and conversation.get("scope") == PERSONAL
-        and conversation.get("room_key") == STRATEGY_ROOM
-    ):
-        return {**(config or {}), "session": "task"}
+    """The config a turn is handed. Every runner reads `session` from the turn it is handed."""
     return config
 
 

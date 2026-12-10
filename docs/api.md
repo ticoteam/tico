@@ -66,7 +66,7 @@ tag, run `python3 scripts/build_api_docs.py`; `--check` verifies the guide match
 | Pages | HTML pages bots publish and keep current ([guide](pages.md)): a file with a cadence, a data date and a status line. |
 | Docs | The team's docs ([guide](docs.md)): internal docs written or imported in Tico, with history and locks; external sources, including indexed public GitHub docs; and search across them. |
 | Assistant | The signed-in person's own private Assistant chat ([guide](assistant.md)): ask, and confirm what it proposes. |
-| Goals | What every person and bot is for ([guide](goals-and-kpis.md)): goals with a colour the Strategy Owner works out, unless a person set one; check-ins in the owner's words; proposals the owner confirms. |
+| Goals | What every person and bot is for ([guide](goals-and-kpis.md)): goals with a colour Tico works out, unless a person set one; check-ins in the owner's words; proposals the owner confirms. |
 | Usage | Estimated model spend per bot ([guide](usage.md)): tokens counted by each run's computer, priced at list price. |
 | Limits | Live operational spend caps, rate limits, active blockers, and runaway guard controls filtered to the caller's view. |
 | Health | Whether the installation is working. |
@@ -84,7 +84,6 @@ tag, run `python3 scripts/build_api_docs.py`; `--check` verifies the guide match
 | Page history | The pages the signed-in person opened in the app in the last 30 days, newest first, kept so Tico knows where they have been. Nobody else reads them; clearing removes the list. |
 | Contacts | People, organizations and places as the caller sees them, records per connection, and relationship activity including outside conversations. |
 | Products | Our products: kind, status, tax kind, owner, code, the agreement each is sold under and the vendors it depends on. Each is a Contacts Product record company/self owns. |
-| Strategy | The team's strategy: what the owner saves is live at once as the next numbered version; the bets goals serve. |
 | Inbound | Shared company inbound email and SMS for people and agents; reads never consume messages. |
 | Triggers | Webhook triggers: an address any sender can post to, how its calls are verified, kept and run again. |
 | Tools | Every way the company reaches the outside world in one list, and API tools: their keys per level, who can use each, its checks and calls. |

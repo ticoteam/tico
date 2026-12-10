@@ -633,7 +633,6 @@ def remove_line(c, auth, who, line_id, via=None, checked=True):
 HELPERS = (
     "botops",
     "general-manager",
-    "strategy-owner",
     "librarian",
     "support-owner",
     "assistant",

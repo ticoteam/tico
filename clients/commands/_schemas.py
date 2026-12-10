@@ -15,8 +15,6 @@ PROPOSAL_KINDS = (
     "goal_wording",
     "flag",
     "goal_why",
-    "strategy_draft",
-    "brand_draft",
 )
 
 

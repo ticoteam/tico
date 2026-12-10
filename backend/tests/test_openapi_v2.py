@@ -11,9 +11,8 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 from typing_extensions import TypeAliasType
 
-from backend import goals, openapi_v2, strategy
+from backend import goals, openapi_v2
 from backend.api_answers._base import ONE_OF, DateTime, answer, hand_written
-from backend.api_schemas.strategy import SECTION_KEYS
 from backend.modules.finance.finance import actions as FA
 from backend.tests.helpers.api import headers  # noqa: F401  (the api fixture)
 from backend.tests.helpers.credentials import setup as setup_vault
@@ -378,14 +377,9 @@ def test_a_schema_requires_only_what_it_declares():
     assert not wrong
 
 
-def test_the_sections_declared_are_the_fixed_ones():
-    """A section the server adds to strategy.FIXED is declared too, so the page can read it typed."""
-    assert SECTION_KEYS == strategy.FIXED_KEYS
-
-
 def test_the_vocabularies_the_pages_read_match_the_server():
-    """Each value the server can answer is one the typed web client knows: every proposal kind backend/goals.py files
-    (brand_draft among them, which Brand reads), the `slug` the Add teammate action opens the new agent's page by
+    """Each value the server can answer is one the typed web client knows: every proposal kind backend/goals.py files, the
+    `slug` the Add teammate action opens the new agent's page by
     (web/src/features/team/actions.ts), and every filter the Usage handler reads."""
     document = openapi_v2.generate()
     schemas = document["components"]["schemas"]

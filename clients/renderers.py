@@ -1,48 +1,6 @@
-"""Human-readable text renderers for Brand and Contacts CLI commands."""
+"""Human-readable text renderers for Contacts CLI commands."""
 
 import json
-
-
-def _plain(value, indent=""):
-    """Any JSON value as indented `key: value` lines, empty fields left out."""
-    if isinstance(value, dict):
-        lines = []
-        for k, v in value.items():
-            if v in (None, "", [], {}):
-                continue
-            if isinstance(v, (dict, list)):
-                lines += [f"{indent}{k}:", *_plain(v, indent + "  ")]
-            else:
-                lines.append(f"{indent}{k}: {v}")
-        return lines
-    if isinstance(value, list):
-        lines = []
-        for v in value:
-            if isinstance(v, (dict, list)):
-                inner = _plain(v, indent + "  ")
-                lines += [indent + "- " + inner[0].lstrip(), *inner[1:]] if inner else []
-            else:
-                lines.append(f"{indent}- {v}")
-        return lines
-    return [f"{indent}{value}"]
-
-
-def brand_text(fn, result):
-    """`tico brand ...` for a person: the summary as text, a check's hits one a line, the rest as indented lines.
-    `--json` prints the API response instead."""
-    if not isinstance(result, dict):
-        return "\n".join(_plain(result))
-    if fn == "brand summary":
-        return result.get("text") or "Nothing published yet."
-    if fn == "brand check":
-        hits = result.get("hits") or []
-        if not hits:
-            return f"No hits against brand v{result.get('n', 0)}." if result.get("n") else "No brand published yet."
-        return "\n".join(
-            f"{h['level']}: {h['kind']} \"{h['match']}\" at {h['index']}" + (f" ({h['rule']})" if h.get("rule") else "")
-            for h in hits
-        )
-    return "\n".join(_plain(result)) or "Nothing yet."
 
 
 def _entity_line(row):

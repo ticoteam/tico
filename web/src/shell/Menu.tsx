@@ -6,18 +6,19 @@ import { IconButton } from '@/kit/IconButton';
 import { FlowMark } from '@/kit/FlowMark';
 import { ContextMenu, Menu as Drop, MenuGroup, MenuItem, MenuRule } from '@/kit/Menu';
 import { usePref } from '@/prefs';
-import { isCompany, recentMates, TEAM_SEEN_PREF, TEAM_SORT_PREF, type TeamSort } from './desk/model';
+import { recentMates, SECTIONS, sectionOf, TEAM_SEEN_PREF, TEAM_SORT_PREF, type Section, type TeamSort } from './desk/model';
 import { revealTeam } from './orgTree';
 import { usePhoneCards } from './phone';
 import { useSheet } from './Sheet';
 import './Menu.css';
 
-/* The menu: a port of PK.menu and its rail in the design's system/shell.js, with the mock's classes.
-   Calendar holds Meetings, so there is no Meetings row. Pages a person cannot open are not drawn. Under the places,
+/* The menu: a port of PK.menu and its rail in the design's system/shell.js, with the mock's classes. Its rows are the
+   Inbox, Tasks and the rail's sections (desk/model.ts SECTIONS), each section's pages under it. Calendar holds Meetings,
+   so there is no Meetings row. Pages a person cannot open are not drawn. Under the places,
    Team: the org chart and your DMs, with Message and Call beside it; every other conversation is the Inbox's Threads.
    No counts, dots or asks there: a face's thin ring while they work is its one signal. */
 
-export type MenuRowId = 'inbox' | 'tasks' | 'alignment' | 'improve' | 'permissions' | 'limits' | 'rules' | 'calendar' | 'company' | 'library';
+export type MenuRowId = 'inbox' | 'tasks' | Section['id'];
 
 export interface MenuCounts {
   /* what is left in the Inbox's main list, beside Inbox ("99+" past its cap) */
@@ -26,7 +27,7 @@ export interface MenuCounts {
   next?: string;
   /* Tico support's replies not read yet, on the "?" */
   support?: number;
-  /* the changes waiting on Improve, in a pill beside it */
+  /* the changes waiting on Improve, in a pill beside Alignment and beside Improve under it */
   improve?: number;
 }
 export interface MenuMate {
@@ -75,7 +76,7 @@ export interface MenuProps {
   /* a team to show (`?team=<id>`, where old team links land): the Team tab, open down to it, its row in view */
   reveal?: string;
   counts?: MenuCounts;
-  /* the pipelines, drawn under Tasks while it is open (as Company's pages are under Company) */
+  /* the pipelines, drawn under Tasks while it is open (as a section's pages are under it) */
   pipelines?: { id: string; name: string; to: string }[];
   /* whether the person may open a page: 'tasks', 'company/finance', 'library/tools', 'settings' … (default: yes) */
   can?: (page: string) => boolean;
@@ -100,28 +101,14 @@ export interface MenuProps {
   onCall?: () => void;
 }
 
-const ROWS: { id: MenuRowId; label: string; icon: IconName }[] = [
-  { id: 'inbox', label: 'Inbox', icon: 'inbox' },
-  { id: 'tasks', label: 'Tasks', icon: 'tasks' },
-  { id: 'alignment', label: 'Alignment', icon: 'updates' },
-  { id: 'improve', label: 'Improve', icon: 'spark' },
-  { id: 'permissions', label: 'Permissions', icon: 'lock' },
-  { id: 'limits', label: 'Limits', icon: 'sliders' },
-  { id: 'rules', label: 'Rules', icon: 'rules' },
-  { id: 'calendar', label: 'Calendar', icon: 'calendar' },
-  { id: 'company', label: 'Company', icon: 'company' },
-  { id: 'library', label: 'Library', icon: 'library' },
+const ROWS: { id: MenuRowId; label: string; icon: IconName; to: string; section?: Section }[] = [
+  { id: 'inbox', label: 'Inbox', icon: 'inbox', to: '/inbox' },
+  { id: 'tasks', label: 'Tasks', icon: 'tasks', to: '/tasks' },
+  ...SECTIONS.map((x) => ({ id: x.id, label: x.label, icon: x.icon, to: x.to, section: x })),
 ];
-/* ≡'s order on a phone, as the desk's rail: the Inbox (the mark's too, but the mark needs Tico's chat), Tasks, then
-   Company, whose pages are its strip over each of them (desk/CompanyStrip.tsx) */
-const PHONE_ROWS: MenuRowId[] = ['inbox', 'tasks', 'company'];
-export const KIDS: Partial<Record<MenuRowId, string[]>> = {
-  company: ['Strategy', 'Finance', 'Products', 'Risk', 'Routines', 'Listening', 'Usage'],
-  library: ['Files', 'Tools', 'Skills', 'Contacts'],
-};
-const slug = (s: string) => s.toLowerCase();
 type Shown = Record<string, boolean>;
-const topOf = (path: string) => path.split('/')[1] ?? '';
+/* the row an address is under: its section, or its first part (Inbox, Tasks) */
+const topOf = (path: string) => sectionOf(path)?.id ?? path.split('/')[1] ?? '';
 /* the menu's paths are plain strings from the table above; the router resolves them under its base path */
 const to = (path: string) => path as LinkProps['to'];
 const ACTIVE = { className: 'is-active', 'aria-current': 'page' as const };
@@ -223,13 +210,12 @@ export function Menu(p: MenuProps) {
   const everyone = useMemo(() => (phone ? recentMates(p.org, NO_TIMES, {}) : []), [phone, p.org]);
   const rows = ROWS.filter(r => can(r.id));
   const c = p.counts ?? {};
-  const kidsOf = (id: MenuRowId) =>
-    // on a phone Company's pages are its strip, over each of them
-    phone && id === 'company'
-      ? []
-      : id === 'tasks'
-      ? (p.pipelines ?? []).map(x => ({ key: x.id, label: x.name, to: x.to }))
-      : (KIDS[id] ?? []).filter(k => can(`${id}/${slug(k)}`)).map(k => ({ key: k, label: k, to: `/${id}/${slug(k)}` }));
+  const kidsOf = (r: (typeof ROWS)[number]): { key: string; label: string; to: string; n?: number }[] => {
+    if (r.id === 'tasks') return (p.pipelines ?? []).map(x => ({ key: x.id, label: x.name, to: x.to }));
+    // on a phone a section's pages are its strip, over each of them; a section of one page is that page
+    const pages = phone ? [] : (r.section?.pages ?? []).filter(k => can(k.id));
+    return pages.length > 1 ? pages.map(k => ({ key: k.id, label: k.label, to: k.to, n: k.count ? c[k.count] : undefined })) : [];
+  };
 
   const navigate = useNavigate();
   // the pick's one menu: the companies, this one's settings (a person who may open them), then you and Sign out
@@ -283,7 +269,7 @@ export function Menu(p: MenuProps) {
               );
               // A section with pages under it opens the menu on that section, which shows them; the page stays. One
               // without (Calendar) is its page.
-              if (kidsOf(r.id).length)
+              if (kidsOf(r).length)
                 return (
                   <button
                     key={r.id}
@@ -311,9 +297,9 @@ export function Menu(p: MenuProps) {
               return (
                 <Link
                   key={r.id}
-                  className={at !== path && path === `/${r.id}` ? 'nav-item is-active' : 'nav-item'}
-                  aria-current={at !== path && path === `/${r.id}` ? 'page' : undefined}
-                  to={to(`/${r.id}`)}
+                  className={at !== path && path === r.to ? 'nav-item is-active' : 'nav-item'}
+                  aria-current={at !== path && path === r.to ? 'page' : undefined}
+                  to={to(r.to)}
                   activeProps={ACTIVE}
                   aria-label={r.label}
                   title={r.label}
@@ -346,14 +332,17 @@ export function Menu(p: MenuProps) {
   const right = (id: MenuRowId, hasKids: boolean, expanded: boolean) => {
     if (id === 'calendar' && c.next) return <span className="nav-next">{c.next}</span>;
     if (id === 'inbox' && c.inbox) return <span className="nav-n">{c.inbox}</span>;
-    if (id === 'improve' && c.improve) return <span className="nav-pill">{c.improve}</span>;
+    const pill = id === 'alignment' && c.improve ? <span className="nav-pill">{c.improve}</span> : null;
     if (hasKids)
       return (
-        <span className={`nav-chev${expanded ? ' is-open' : ''}`}>
-          <Icon name="chevron" />
-        </span>
+        <>
+          {pill}
+          <span className={`nav-chev${expanded ? ' is-open' : ''}`}>
+            <Icon name="chevron" />
+          </span>
+        </>
       );
-    return null;
+    return pill;
   };
 
   // the head: the company over your name, then Tico support's "?" and the fold (the foot moved up here, concept D)
@@ -381,14 +370,14 @@ export function Menu(p: MenuProps) {
   const itemsOf = (list: typeof rows, after?: Partial<Record<MenuRowId, ReactNode>>) => (
     <div className="nav-items">
       {list.map(r => {
-        const kids = kidsOf(r.id);
+        const kids = kidsOf(r);
         const hasKids = kids.length > 0;
-        const canToggle = hasKids && top === r.id && !!KIDS[r.id];
+        const canToggle = hasKids && top === r.id && !!r.section;
         const expanded = hasKids && shownSections[r.id] === true;
-        // shut, the section marks the page inside it, which changes nothing else; on a phone Company marks each of its
-        // pages (Rules, Calendar, Library…)
-        const inside = !!phone && r.id === 'company' && path !== '/company' && isCompany(path);
-        const here = path === `/${r.id}` || (!expanded && top === r.id) || inside;
+        // shut, the section marks the page inside it, which changes nothing else; on a phone a section marks each of its
+        // pages (Alignment its Rules, Library its Files…)
+        const inside = !!phone && !!r.section && path !== r.to && top === r.id;
+        const here = path === r.to || (!expanded && top === r.id) || inside;
         const content = (
           <>
             <Icon name={r.icon} className={r.id === 'inbox' && c.inbox ? 'is-ask' : undefined} />
@@ -410,15 +399,16 @@ export function Menu(p: MenuProps) {
               {content}
             </button>
           ) : (
-            // choosing a section here opens it, and shuts the others
+            // choosing a section here opens it, and shuts the others; it is lit on its own pages alone (Company is not
+            // lit on Automations' /company/routines)
             <Link
               key={r.id}
               data-section={r.id}
-              className={here && (at !== path || inside) ? 'nav-item is-active' : 'nav-item'}
-              aria-current={here && (at !== path || inside) ? 'page' : undefined}
-              to={to(`/${r.id}`)}
-              activeProps={ACTIVE}
-              activeOptions={{ exact: expanded }}
+              className={here ? 'nav-item is-active' : 'nav-item'}
+              aria-current={here ? 'page' : undefined}
+              to={to(r.to)}
+              // the router marks a link to an address the page is under too; only its own address is it
+              activeOptions={{ exact: true }}
               onClick={() => setSections({ [r.id]: true })}
             >
               {content}
@@ -427,8 +417,9 @@ export function Menu(p: MenuProps) {
           expanded ? (
             <div key={`${r.id}-kids`} className="nav-kids">
               {kids.map(k => (
-                <Link key={k.key} className="nav-kid" to={to(k.to)} activeProps={ACTIVE}>
+                <Link key={k.key} className="nav-kid" to={to(k.to)} activeProps={ACTIVE} activeOptions={{ exact: kids.some(o => o !== k && o.to.startsWith(`${k.to}/`)) }}>
                   {k.label}
+                  {k.n ? <span className="nav-pill">{k.n}</span> : null}
                 </Link>
               ))}
             </div>
@@ -534,8 +525,8 @@ export function Menu(p: MenuProps) {
       <div className="ca-list tree-org">{p.org.map(row)}</div>
     </section>
   );
-  /* On the phone the menu is ≡'s sheet, as the desk's rail: Inbox (with what waits in it), Tasks and Company (its pages
-     are its strip over each of them), then Team, opening in place with Org | Recent, Message and Call, then Help, and
+  /* On the phone the menu is ≡'s sheet, as the desk's rail: Inbox (with what waits in it), Tasks and the sections (a
+     section's pages are its strip over each of them), then Team, opening in place with Org | Recent, Message and Call, then Help, and
      at the foot the pick: the companies, this one's settings, you. Search and the page owner's chat sit over it
      (PhoneCards). */
   if (phone) {
@@ -556,12 +547,11 @@ export function Menu(p: MenuProps) {
         </>
       );
     };
-    const order = PHONE_ROWS.map(id => rows.find(r => r.id === id)).filter(r => !!r);
     const foot = dropIf(pickRows, pickButton, 'top', 'start');
     return (
       <>
         <nav className="m-scroll" aria-label="Main">
-          {itemsOf(order)}
+          {itemsOf(rows)}
           <div className="nav-items">
             {talk(
               'team',

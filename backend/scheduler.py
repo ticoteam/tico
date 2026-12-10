@@ -60,22 +60,6 @@ def next_due(expr, at, zone):
 
 # The controlled system routines' blocks (backend/system_routines.py CONTROLS), shared by the scheduler and Run now: a
 # manual run goes through the same code, so the same limits.
-def run_kpi_asks(store, auth, at, failures=None):
-    # The goal decisions that wait on a person are asked here, and settled ones closed (backend/goal_asks.py). Its own
-    # transaction: a failure here never undoes the goal colours.
-    with SR.recording(store, "kpi_asks", failures, "goal_asks") as run:
-        from . import goal_asks
-
-        with store.transaction() as c:
-            found = goal_asks.sync(c, auth.owner_id(c), at, goal_asks.readers(c, auth))
-        run.did(
-            SR.words_of(
-                {"asked": (found or {}).get("created") or [], "closed": (found or {}).get("closed") or []},
-                none="Nothing to ask",
-            )
-        )
-
-
 def run_invariants(store, auth, at, failures=None):
     # Plain SQL over the hub (backend/invariants.py): no model. Reads take no write lock; a run is recorded only when a
     # check changed, inside the one write transaction that changes it. A quiet sweep writes nothing.
@@ -160,7 +144,6 @@ def run_skill_usage_rollup(store, auth, at, failures=None):
 
 # The two thread digests are Heartbeat steps (backend/heartbeat.py STEPS), timed from their last start.
 QUICK = {
-    "kpi_asks": run_kpi_asks,
     "bookkeeper_check": run_bookkeeper_check,
 }
 
