@@ -278,6 +278,15 @@ export const validAt = (at: string | null | undefined) => (at && !Number.isNaN(D
 export const when = (at: string | null | undefined) =>
   validAt(at) ? new Date(at!).toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
 
+/** The text as it reads under the page's title: a first "# heading" that only repeats the title (or its start, as
+    "Docs sweep findings" under "Docs sweep findings, 2026-11-16") is left out, as the mock's docs start with their
+    first paragraph. The text itself keeps it. */
+export const unTitled = (body: string, title: string) => {
+  const m = /^\s*#[ \t]+(.+?)[ \t#]*(?:\r?\n|$)/.exec(body);
+  const same = (a: string) => a.trim().toLowerCase().replace(/\s+/g, ' ');
+  return m?.[1] && same(title).startsWith(same(m[1])) ? body.slice(m[0].length) : body;
+};
+
 /** "1.2 MB" */
 export function size(bytes: number | null | undefined) {
   if (bytes == null) return '';

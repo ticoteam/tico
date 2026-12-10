@@ -3,9 +3,10 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { loadAllActions, registry, type Ctx } from '@/actions';
 import { queryClient } from '@/data';
 import type { SearchHit } from '@/search/define';
-import { countsQuery, docsListQuery, skillsQuery, toolsQuery, typesQuery } from './queries';
+import { countsQuery, docsListQuery, fileQuery, skillsQuery, toolsQuery, typesQuery } from './queries';
 import { contactsFind, docsFind, filesFind, skillsFind, toolsFind } from './search';
 import { contactsOpen, filesOpen } from './actions';
+import { viewing } from './viewing';
 
 // every area's actions, as Search loads them on its first open
 beforeAll(async () => {
@@ -82,7 +83,7 @@ describe('library search', () => {
     expect([...files, ...contacts].every(valid)).toBe(true);
   });
 
-  it('opens a file or a contact from any page, and keeps the page’s own words when already on it', async () => {
+  it('opens a file over any page and a contact in Contacts, each keeping the page’s own words when already on it', async () => {
     const at = (where: string) => {
       const root = createRootRoute();
       const pages = ['library/files', 'library/contacts', 'threads/$thread'].map((path) => createRoute({ getParentRoute: () => root, path }));
@@ -90,8 +91,12 @@ describe('library search', () => {
       return { ctx: { router, queryClient, via: 'search' } as Ctx, here: () => [router.state.location.pathname, router.state.location.search] };
     };
     const away = at('/threads/t1?chat=agent:helper');
+    queryClient.setQueryData(fileQuery('f1').queryKey, { id: 'f1', title: 'Frost dates', name: 'frost.pdf', mime: 'application/pdf' } as never);
     await filesOpen.run(away.ctx, { file: 'f1' });
-    expect(away.here()).toEqual(['/library/files', { file: 'f1' }]);
+    // a file found from Search opens over the page it was found on, never in Files
+    expect(away.here()).toEqual(['/threads/t1', { chat: 'agent:helper' }]);
+    expect(viewing.get()).toMatchObject({ file: 'f1', name: 'Frost dates', full: { mime: 'application/pdf' } });
+    viewing.set(null);
     await contactsOpen.run(away.ctx, { contact: 'c2', type: 'organization' });
     expect(away.here()).toEqual(['/library/contacts', { type: 'organization', panel: 'c2' }]);
 

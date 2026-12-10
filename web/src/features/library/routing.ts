@@ -48,7 +48,7 @@ export {
   type ToolsSearch,
 } from './search';
 
-/** A picture `files.view` opened is over the page: the root mounts FileViewerHost (and loads its code) from then on. */
+/** A file or doc opened over the page (`files.view`, `files.preview`, `docs.preview`): the root mounts FileViewerHost (and loads its code) from then on. */
 export const useFileOpen = (): boolean => useSyncExternalStore(viewing.subscribe, () => viewing.get() !== null, () => false);
 
 // What each page draws first, read before it draws: a read that fails is the router's fault page (no access on a 403).

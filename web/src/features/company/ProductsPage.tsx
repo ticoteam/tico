@@ -1,6 +1,7 @@
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { useIdentities } from '@/data';
+import { FileLink } from '@/conversation/FileLink';
 import { Button } from '@/kit/Button';
 import { Field } from '@/kit/Field';
 import { Icon } from '@/kit/Icon';
@@ -194,10 +195,10 @@ function ProductRecord({ p }: { p: Product }) {
               {p.agreements.map((a) => (
                 <span key={a.id} className="chip-file">
                   {a.file?.page ? (
-                    <Go to={`/library/${encodeURIComponent(a.file.id)}`}>
+                    <FileLink file={a.file.id}>
                       <Icon name="file" />
                       <span>{a.file.title || a.name}</span>
-                    </Go>
+                    </FileLink>
                   ) : a.file ? (
                     <a href={`/api/v2/files/${encodeURIComponent(a.file.id)}`} target="_blank" rel="noopener">
                       <Icon name="file" />

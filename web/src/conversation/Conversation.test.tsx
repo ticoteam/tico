@@ -662,6 +662,17 @@ describe('Message', () => {
     expect(fireEvent.click(link, { button: 1 })).toBe(true);
     expect(ran).toHaveBeenCalledTimes(1);
   });
+
+  it('opens a Library page linked in the words over the page, never in Library', async () => {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Message m={msg(1, 'bot:qa', 'Read [the plan](/library/pages?file=file-0123456789abcdef&v=2) first')} variant="page" me={ME} />
+      </QueryClientProvider>,
+    );
+    const link = await screen.findByRole('link', { name: /the plan/ });
+    expect(fireEvent.click(link)).toBe(false);
+    expect(ran).toHaveBeenCalledExactlyOnceWith('files.preview', { file: 'file-0123456789abcdef', version: 2 }, { via: 'click' });
+  });
 });
 
 describe('Conversation loading @s157', () => {

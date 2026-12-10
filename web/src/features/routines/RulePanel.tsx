@@ -5,6 +5,7 @@ import { ApiError } from "@/api/client";
 import { answerLine, jumpTo, RuleCheck } from "@/conversation";
 import { queryClient } from "@/data";
 import { useIdentities } from "@/data/directory";
+import { FileLink } from "@/conversation/FileLink";
 import { pipelinesQuery } from "@/features/tasks/routing";
 import { Ago } from "@/kit/Ago";
 import { Button } from "@/kit/Button";
@@ -238,12 +239,9 @@ function OrgView({ id, onClose }: { id: string; onClose: () => void }) {
         {quote && (
           <blockquote className="rr-quote t-read">
             {quote.file_id ? (
-              <Link
-                className="verb"
-                href={`/library/files?file=${encodeURIComponent(quote.file_id)}`}
-              >
+              <FileLink className="verb" file={quote.file_id}>
                 {quote.section || "Document"}
-              </Link>
+              </FileLink>
             ) : (
               <b>{quote.section || "Document"}</b>
             )}{" "}

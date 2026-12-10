@@ -4,7 +4,7 @@ import type { Place } from '@/api/schema';
 import { LivePage, PageCard } from '@/conversation';
 import { useAppSlot } from '@/data';
 import { Ago } from '@/kit/Ago';
-import { Link } from '@/kit/Link';
+import { FileLink } from '@/conversation/FileLink';
 import { readable, type SidebarWidget } from './queries';
 
 /* An agent's sidebar as it arranged it (backend/bot_task_tabs.py widgets): its built-ins, and the Library pages it
@@ -39,19 +39,16 @@ export function Sized({ height, children }: { height: number | null; children: R
 }
 
 const fileHref = (id: string): `/api/${string}` => `/api/v2/files/${encodeURIComponent(id)}`;
-/** A file's page in Files (its viewer: a page shown, never downloaded), as Files links it. */
-const viewerHref = (id: string) => `/library/files?${new URLSearchParams({ file: id }).toString()}`;
-
-/** A pinned page's row: its title and age. It opens the page in Files in a new tab. */
+/** A pinned page's row: its title and age. It opens the page over this one; a new-tab click, in Files. */
 function PageRow({ title, file, at }: { title: string; file: string; at?: string | null }) {
   return (
-    <Link className="row task" title={title} href={viewerHref(file)} target="_blank" rel="noreferrer">
+    <FileLink className="row task" title={title} file={file}>
       <span className="row-mark" />
       <span className="row-title">{title}</span>
       <span className="row-pills" />
       <span className="av-gap" />
       {at ? <Ago at={at} className="row-age" /> : <span />}
-    </Link>
+    </FileLink>
   );
 }
 

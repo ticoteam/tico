@@ -3,7 +3,7 @@ import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ActionsRoot } from '@/actions';
+import { ActionsRoot, run } from '@/actions';
 import { pageOwnersQuery, queryClient } from '@/data';
 import { pipelinesQuery } from '@/features/tasks/exports';
 import { onJump } from '@/conversation/Outline';
@@ -365,7 +365,13 @@ describe('Rules: zero-tab flat table, pills, action filter, /limits link', () =>
     queryClient.setQueryData(pageOwnersQuery.queryKey, { pages: { rules: { bot: 'bot:rel', name: 'Rules' } }, canChange: true });
     const router = show('/rules');
 
-    expect(href(await screen.findByTitle('Company Constitution'))).toBe('/library/doc1');
+    // a new-tab click opens it in Library; a plain one reads it over Rules
+    const constitution = await screen.findByTitle('Company Constitution');
+    expect(href(constitution)).toBe('/library/doc1');
+    fireEvent.click(constitution);
+    await waitFor(() => expect(sent.reads.some((u) => u.endsWith('/api/v2/docs/doc1'))).toBe(true));
+    expect(router.state.location.pathname).toBe('/rules');
+    await run('docs.preview', { doc: null }, { via: 'click' });
     fireEvent.click(screen.getByRole('button', { name: 'More' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Make this a rule' }));
     const dialog = await screen.findByRole('dialog', { name: 'Make this a rule' });
