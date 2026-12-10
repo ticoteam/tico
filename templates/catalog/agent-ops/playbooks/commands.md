@@ -86,7 +86,7 @@ Done when: the change is made as the requester and read back, or the refusal is 
   value is read on the computer, never typed. `tico credential update <name>` renames it or replaces it the same way.
 
 ## Every Tools change, without the Tools page
-Do it yourself, as the requester; the server decides and a refusal names who can. The MCP tools have the same names.
+Do it yourself, as the requester; the server decides and a refusal names who can.
 - Read: `tico tool index`, `tico tool detail <tool>`, `tico tool vendor <vendor>`, `tico tool website show <tool>`.
 - API tools: `tico tool create <name> --base-url <url>`, `tico tool edit <tool> --delivery proxy --everyone-reads off`,
   `tico tool delete <tool>`, `tico tool level <tool> <slug> read`, `tico tool check <tool>`.
@@ -108,7 +108,7 @@ Do it yourself, as the requester; the server decides and a refusal names who can
 - A bot that needs a level on a tool or a repository that exists: `tico access request <tool or owner/repo> --level read
   --for <slug> --why "..."`. Read Tico can hold to reads is granted at once; anything else is one card to each person who
   can grant it, and it closes itself once the access exists. Never file a person a task for it.
-- A person's own change to a bot's repository access uses `tico_bot_repos_set` / `tico bot repos` (`tico bot repos <slug>`
+- A person's own change to a bot's repository access uses `tico bot repos` (`tico bot repos <slug>`
   reads it; `--chosen owner/repo:read` sets it). Then read `effective` to verify the requested repositories and read/write
   grants. Preserve existing grants unless the requester asked to change them.
 - Putting a bot's local repository on GitHub, when the team has connected it: `tico bot repo-create <slug> --empty`.

@@ -17,7 +17,7 @@
   "tools": [],
   "http": [],
   "stdout": "",
-  "stderr": "tico cloud: error: argument sub: invalid choice: 'nope' (choose from show, set, replace) Did you mean: tico cloud set, tico cloud show?",
+  "stderr": "tico cloud: error: argument sub: invalid choice: 'nope' (choose from show, set, replace) Did you mean: tico cloud set, tico cloud show? To find a command, run: tico find \"<what you want to do>\"",
   "exit": 64
  },
  {

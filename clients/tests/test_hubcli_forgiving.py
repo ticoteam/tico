@@ -78,6 +78,14 @@ def test_a_mistyped_command_names_the_closest_commands_that_exist(capsys):
     assert "Did you mean: tico task list" in err.splitlines()[-1]
 
 
+def test_an_unknown_command_says_how_to_find_one(capsys):
+    """An agent has no MCP tool list: the error for a command that does not exist names `tico find`."""
+    for argv in (["frobnicate"], ["task", "frobnicate"], ["zzzzzz"], ["task", "zzzzzz"]):
+        code, err = parse_failure(capsys, argv)
+        assert code == 2
+        assert err.splitlines()[-1].endswith('To find a command, run: tico find "<what you want to do>"'), argv
+
+
 def test_a_bad_flag_value_lists_its_choices(capsys):
     code, err = parse_failure(capsys, ["task", "list", "--status", "todo"])
     assert code == 2
