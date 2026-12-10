@@ -692,7 +692,7 @@ def _http_wait_probe(monkeypatch, *, deadline=False):
                 assert entered.wait(2)
                 raise TimeoutError('synthetic timeout')
             result = self.raw.result(5)
-            # The first response represents121 virtual seconds. No wall-clock
+            # The first response represents 121 virtual seconds. No wall-clock
             # race: scheduler load must not turn a budget regression into a flake.
             if len(budgets) == 1 and timeout < 121:
                 raise TimeoutError('synthetic timeout')
@@ -747,17 +747,27 @@ def _http_wait_probe(monkeypatch, *, deadline=False):
             future.raw.cancel()
 
 
-def test_http_mcp_honors_long_wait_and_keeps_other_request_budget(monkeypatch):
+@pytest.mark.parametrize(
+    'short_default, expected_budgets',
+    [(False, [305, 305]), (True, [135, 65])],
+    ids=['production-default', 'extended-inbox-wait'],
+)
+def test_http_mcp_honors_long_wait_and_keeps_other_request_budget(monkeypatch, short_default, expected_budgets):
+    if short_default:
+        from backend import mcp
+
+        # A caller with a shorter default still needs the Inbox wait extension.
+        monkeypatch.setattr(mcp, 'INTERNAL_TIMEOUT_S', 60)
     response, budgets, canceled = _http_wait_probe(monkeypatch)
     assert response.status_code == 200
     assert response.json()['result']['structuredContent'] == {'messages': [], 'cursor': 0, 'next': None}
     assert response.json()['result']['isError'] is False
-    assert budgets == [135, 65] and canceled == [0, 0]
+    assert budgets == expected_budgets and canceled == [0, 0]
 
 
 def test_http_mcp_cancels_timed_out_wait_and_returns_typed_retryable_error(monkeypatch):
     response, budgets, canceled = _http_wait_probe(monkeypatch, deadline=True)
-    assert response.status_code == 200 and budgets == [135] and canceled == [1]
+    assert response.status_code == 200 and budgets == [305] and canceled == [1]
     result = response.json()['result']
     assert result['isError'] is True
     assert result['structuredContent']['error'] == 'unavailable' and result['structuredContent']['retryable'] is True

@@ -503,12 +503,17 @@ def _services(request: Request) -> Services:
 
 @router.api_route(PREFIX + '{tool_id}/{path:path}', methods=METHODS, include_in_schema=False)
 async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
+    from . import api_tools
+
     app = request.app
     store = deps.store
     vault = _services(request).vault
     loop = asyncio.get_running_loop
 
-    def record(tool_id, credential_id, subject, level, method, path, status, result, detail, began, gate=None):
+    def record(
+        tool_id, credential_id, subject, level, method, path, status, result, detail, began, gate=None, can_retest=False
+    ):
+        retest = False
         with cast('AbstractContextManager[sqlite3.Connection]', store.transaction()) as c:
             c.execute(
                 'INSERT INTO tool_calls(id,tool_id,credential_id,actor,bot,access_level,method,path,status_code,'
@@ -534,8 +539,12 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
                 from . import reconnect_tasks
 
                 record_use(c, subject, 'credential.proxied_call', credential_id, {'tool': tool_id}, windowed=True)
-                reconnect_tasks.called(c, tool_id, status)  # Key rejected opens its Reconnect task, Working ends it
+                if can_retest and status == 401 and detail != api_tools.MISSING_SCOPE:
+                    retest = api_tools.should_retest(c, tool_id, credential_id)
+                if not retest:
+                    reconnect_tasks.called(c, tool_id, status)
             rule_links.record(c, gate)  # the write's rule check, in the same transaction as its row (in a savepoint)
+        return retest
 
     def gated(subject, tool_id, name, method, body, calls, key, unread, hinted, marked):
         """The write's rule check. A retry under an Idempotency-Key is checked again, never let through on its first
@@ -581,8 +590,6 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
                     'This tool token has ended with the run it was made for. A new run gets a new one.',
                     None,
                 ), None
-            from . import api_tools
-
             name = tool['name'] or tool_id
             tool_id = tool['id']
             auth = None
@@ -660,6 +667,7 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
         scrub_text(detail, secrets),
         began,
         checked.pop('found', None),
+        credential['kind'] != 'oauth' and api_tools._checked_today(tool, credential),
     )
     size = request.headers.get('content-length', '')
     if size.isdigit() and int(size) > MAX_BODY:
@@ -804,8 +812,6 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
         ),
         stream=True,
     )
-    from . import api_tools
-
     try:
         upstream = await forward(key)
         if upstream.status_code == 401 and credential['kind'] == 'oauth':
@@ -844,7 +850,10 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
     scoped = upstream.status_code == 401 and api_tools.said_missing_scope(
         upstream.headers.get('www-authenticate', ''), b''.join(ahead)
     )
-    await log(upstream.status_code, 'sent', api_tools.MISSING_SCOPE if scoped else '')
+    retest = await log(upstream.status_code, 'sent', api_tools.MISSING_SCOPE if scoped else '')
+    if retest:
+        check_auth = (auth['headers'], auth['query']) if auth else None
+        await loop().run_in_executor(None, api_tools.retest_key, store, tool, credential, key, check_auth)
     headers = [
         (name, scrub_text(value, secrets))
         for name, value in upstream.headers.multi_items()

@@ -41,7 +41,7 @@ from .models import Contract
 from .store import H, Problem
 
 # Rows and seconds per query; `max_rows` in the request may only lower the cap.
-LIMITS = {"owner": (5000, 20.0), "human": (500, 5.0), "bot": (500, 5.0)}
+LIMITS = {"owner": (5000, 20.0), "human": (5000, 30.0), "bot": (5000, 30.0)}
 # The most one answer's rows may take as JSON, base64 included, whatever the row cap: wide values stop it sooner.
 ANSWER_BYTES = 16 << 20
 FETCH_ROWS = 100  # rows read and converted at a time

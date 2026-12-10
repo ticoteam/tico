@@ -128,6 +128,18 @@ def test_social_client_waits_past_the_gateway_deadline(monkeypatch):
     assert opener.timeouts == [40, 40, 15]
 
 
+@pytest.mark.parametrize("configured_timeout, expected", [(15, 45), (90, 90)])
+def test_sql_client_waits_past_the_server_deadline(monkeypatch, configured_timeout, expected):
+    def open_query(request, timeout=None):
+        assert request.full_url == "https://runner.example/api/v2/sql"
+        assert timeout == expected
+        return _Response({"rows": [[1]]})
+
+    client = Client("https://runner.example", "tok", timeout=configured_timeout)
+    monkeypatch.setattr(client.opener, "open", open_query)
+    assert client.post("sql", {"sql": "SELECT 1"}) == {"rows": [[1]]}
+
+
 if __name__ == "__main__":
     unittest.main()
 

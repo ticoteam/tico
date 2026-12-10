@@ -52,7 +52,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-MAX_PER_EVENT = 20  # endpoints one event reaches; the rest are skipped and Health says so
+MAX_PER_EVENT = 100  # endpoints one event reaches; the rest are skipped and Health says so
 MAX_PER_PERSON = 50
 MAX_DATA = 64 * 1024
 LISTED = 100
@@ -311,11 +311,19 @@ def _event_row(c, event_id, type_, subject, data, actor, skipped=0, only=""):
     payload = json.dumps(data, separators=(",", ":"), default=str)
     if len(payload) > MAX_DATA:
         payload = json.dumps({"truncated": True, "bytes": len(payload)})
-    c.execute(
+    inserted = c.execute(
         "INSERT OR IGNORE INTO webhook_events(id,type,subject,version,payload,actor,skipped,created_at,only_id) "
         "VALUES(?,?,?,?,?,?,?,?,?)",
         (event_id, type_, str(subject), version_of(type_), payload, actor, skipped, H.now(), only),
     )
+    if skipped and inserted.rowcount:
+        log.warning(
+            "Webhook event %s (%s) skipped %d endpoints after reaching its cap of %d",
+            event_id,
+            type_,
+            skipped,
+            MAX_PER_EVENT,
+        )
 
 
 def _queue(c, hook, event_id, type_, subject, data, at=None):

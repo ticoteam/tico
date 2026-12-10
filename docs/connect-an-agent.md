@@ -39,7 +39,7 @@ A personal token can use `tico_api` on v2 routes and `tico_bot_update` with the 
 delete meetings, and run Routines now.
 
 `tico_api` supports bodyless writes, including DELETE. A file read returns its content type and
-either `text` or `base64`, with `bytes` and `truncated`; at most 1 MiB is returned. A human may close
+either `text` or `base64`, with `bytes` and `truncated`; at most 10 MiB is returned. A human may close
 any task they can edit with `tico_task_close`; `wake: false` closes without waking a bot. Agent Ops uses
 the requester's rights for that tool. `tico_bot_model` accepts a `harness` from the model's list.
 For a correction to your active Agent Ops request, send `tico_message_send` with `in_reply_to` set to

@@ -175,7 +175,7 @@ def test_google_tico_and_runs_merge_into_one_list(api, google):
     assert any(o["kind"] == "run" for o in answer["occurrences"])
     assert answer["errors"] == []
     google_one = next(o for o in answer["occurrences"] if o["home"] == "google")
-    assert google_one["calendar"]["ref"] == "human:ben" and google_one["can"]["edit"] is False  # people view
+    assert google_one["calendar"]["ref"] == "human:ben" and google_one["can"]["edit"] is False  # no mailbox write grant
 
 
 def test_a_persons_calendar_leaves_out_the_runs_of_bots_that_report_to_them_until_one_is_added(api, google):
@@ -283,15 +283,39 @@ def test_a_bot_write_is_refused_by_book_rule_none(api, google):
     assert free.status_code == 403 and free.json()["error"]["code"] == "book_rule"
 
 
-def test_a_person_writing_someone_elses_calendar_is_view_only(api, google):
+def test_a_connected_person_can_create_and_edit_an_event_on_their_google_calendar(api, google):
+    people(api)
+    address = "ben@acme.example"
+    google.connected.add(address)
+    made = create(api, {"title": "Design review", "start": at(9), "end": at(10)}, "ben-test")
+    assert made["home"] == "google"
+    assert google.writes[0][:3] == ("insert", address, address)
+    google.cals[address] = [made]
+    shown = events(api, WINDOW, "ben-test")
+    assert shown["calendars"][0]["can_write"]
+    assert shown["occurrences"][0]["can"]["edit"]
+
+    path = "/api/v2/calendar/events/" + made["occurrence_id"]
+    changed = api.patch(path, json={"title": "Updated review"}, headers=headers("ben-test"))
+    assert changed.status_code == 200 and changed.json()["title"] == "Updated review", changed.text
+    assert google.writes[1][:4] == ("patch", address, address, made["event_id"])
+
+
+def test_a_person_cannot_write_an_ungranted_calendar(api, google):
     people(api)
     _, bot_id = bot(api)
-    for calendar in ("human:ben", "bot:" + bot_id):
-        refused = create(api, {"calendar": calendar, "title": "X", "start": at(9), "end": at(10)}, "ana-test", 403)
-        assert refused["error"]["code"] == "view_only"
-    google.connected.add("ana@acme.example")
-    refused = create(api, {"title": "Mine on Google", "start": at(9), "end": at(10)}, "ana-test", 403)
-    assert refused["error"]["code"] == "view_only" and google.writes == []
+    google.connected.add("cara@acme.example")
+    for calendar in ("human:eve", "bot:" + bot_id, "human:cara"):
+        refused = create(api, {"calendar": calendar, "title": "X", "start": at(9), "end": at(10)}, "ben-test", 403)
+        assert refused["error"]["code"] == "forbidden"
+    event = g_occ("cara@acme.example", "c1", "Private appointment", at(9), at(10))
+    path = "/api/v2/calendar/events/" + event["occurrence_id"]
+    for response in (
+        api.patch(path, json={"title": "Moved"}, headers=headers("ben-test")),
+        api.delete(path, headers=headers("ben-test")),
+    ):
+        assert response.status_code == 403
+    assert not google.writes
 
 
 def test_a_bot_changes_and_cancels_only_the_event_it_added_to_a_persons_calendar(api, google):

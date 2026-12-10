@@ -287,7 +287,7 @@ description and an example (`--group task` narrows it). A few:
 | `custom` | `custom.<name>`, which only a person or a rule sends (below) |
 
 `webhook.received` and `tico.notice` are for rules only: an endpoint cannot subscribe to them (use a rule with `forward`).
-An endpoint can hold up to 60 patterns, and an event goes to at most 20 endpoints.
+An endpoint can hold up to 60 patterns, and an event goes to at most 100 endpoints. Tico logs skipped endpoints and reports the capped events in Health.
 
 ### What arrives
 

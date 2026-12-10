@@ -161,8 +161,9 @@ def test_the_working_health_check_leaves_a_reconnect_task_in_its_side_stage(api,
         assert not c.execute("SELECT 1 FROM refusals WHERE rule='task_side_stage'").fetchone()
 
 
-def test_proxied_calls_open_it_after_rejections_in_a_row_and_a_2xx_ends_it(api):
+def test_a_check_confirms_a_proxy_401_streak_and_a_2xx_ends_the_task(api, monkeypatch):
     tid, kid = connected(api)
+    checks(api, monkeypatch)
 
     def call(c, code):
         c.execute(
@@ -179,6 +180,8 @@ def test_proxied_calls_open_it_after_rejections_in_a_row_and_a_2xx_ends_it(api):
     with api.app.state.store.transaction() as c:
         for _ in range(api_tools.REJECTED_AFTER):
             call(c, 401)
+    assert tasks(api, tid) == []
+    post(api, f"api-tools/{tid}/check", {})
     [task] = tasks(api, tid)
     with api.app.state.store.transaction() as c:
         call(c, 200)

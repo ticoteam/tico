@@ -180,8 +180,8 @@ All under `/api/v2/calendar`. Callers: people, owner, bots. Reads use `store.rea
   home → gcal_live insert as that mailbox (needs Read and write + company `change_calendar`); a bot booking one
   connected person writes onto that person's Google calendar; several connected people → host = bot's manager if on
   it, else first connected attendee; only bots/unconnected → Tico. Every bot write checks `reach.may_book` for each
-  person attendee (403 `book_rule` naming the rule). People (not bots, not the Assistant) get 403 `view_only` in v1
-  except on their own Tico calendar when they have no Google (decision 13 lets the Assistant do it).
+  person attendee (403 `book_rule` naming the rule). People can write to their own Tico calendar or to a Google calendar when they have
+  Read and write on the mailbox and the company allows calendar changes.
 - `PATCH /events/{occurrence_id}` body fields + `scope` + `expected_sequence`; `DELETE /events/{occurrence_id}?scope=`.
 - `POST /events/{occurrence_id}/response` body `{response}`.
 - `GET /settings` / `PUT /settings` (the caller's own time_zone, work_starts, work_ends, work_days; time_zone from

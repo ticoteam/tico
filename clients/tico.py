@@ -69,10 +69,9 @@ def gateway_data_timeout(method, path, default):
     return default
 
 
-# Routes the server answers only after a chain of model calls (backend/judge.py CHAIN_SECONDS, 25 s, for decisions):
-# their callers wait past it.
+# Leave time for the server to finish slow model calls and read-only SQL queries (up to 30 seconds).
 SLOW_POSTS = frozenset(
-    {"/api/v2/decisions", "/api/v2/gateway/search", "/api/v2/gateway/fetch", "/api/v2/gateway/digest"}
+    {"/api/v2/decisions", "/api/v2/gateway/search", "/api/v2/gateway/fetch", "/api/v2/gateway/digest", "/api/v2/sql"}
 )
 SLOW_WAIT = 45
 # A file streamed from disk (a video up to the server's limit): the server stores the bytes after the last one is sent.
