@@ -341,6 +341,10 @@ def command_paths(p, prefix=()):
 PROG = "tico"
 
 
+# Every unknown command's error ends with this: an agent with no MCP tool list finds a command by what it wants to do.
+FIND_HINT = f' To find a command, run: {PROG} find "<what you want to do>"'
+
+
 def did_you_mean(words, names):
     """A one-line hint naming the closest of `names` (commands that exist), or "" when none is close."""
     close = difflib.get_close_matches(" ".join(words), names, n=2, cutoff=0.5)
@@ -446,7 +450,7 @@ class HubParser(argparse.ArgumentParser):
             argv = None  # the line is the parser `parse` was given's; a subparser's own error names none
         if argv is not None and message.startswith("argument cmd: invalid choice"):
             names = [" ".join(path) for path in command_paths(self)]
-            hint = did_you_mean(typed_words(argv), names)
+            hint = did_you_mean(typed_words(argv), names) + FIND_HINT
         elif argv is not None and message.startswith("unrecognized arguments: "):
             hint = unknown_flag_hint(self, argv, message[len("unrecognized arguments: ") :].split())
             # The usage and name of the command the line names (`tico task relate`), not of the whole CLI: a flag the
@@ -459,7 +463,7 @@ class HubParser(argparse.ArgumentParser):
             bad = message.split("invalid choice: '", 1)[-1].split("'", 1)[0]
             under = self.prog.split()[1:]
             names = [" ".join(under + list(path)) for path in command_paths(self)]
-            hint = did_you_mean(under + [bad], names)
+            hint = did_you_mean(under + [bad], names) + FIND_HINT
         self.print_usage(sys.stderr)
         self.exit(2, f"{self.prog}: error: {message}{hint}\n")
 
