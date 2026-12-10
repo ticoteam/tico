@@ -19,7 +19,6 @@ from backend import (
     needs_cache,
     rooms,
     shared_reads,
-    sql as hubsql,
     teammate_access as TA,
     threads,
     visibility,
@@ -589,25 +588,9 @@ def test_cross_surface_parity_and_guards_s3_s11(api):
         assert (api.get(f"/api/v2/threads/{cdid}", headers=headers(tok)).status_code == 200) is exp_cd, (tok, "REST cd")
         assert (api.get(f"/api/v2/threads/{ddid}", headers=headers(tok)).status_code == 200) is exp_dd, (tok, "REST dd")
 
-        # SQL parity (tico sql; delegated assistant is refused /api/v2/sql by person_only, so check hubsql directly)
-        if tok == "mgr-assistant":
-            assert (
-                api.post("/api/v2/sql", json={"sql": "SELECT id FROM tasks"}, headers=headers(tok)).status_code == 403
-            )
-            with store.read() as sc:
-                tconn = hubsql.connect(store.settings.db_path, sc, auth, who, statement="SELECT id FROM tasks")
-                try:
-                    sql_tasks = {r[0] for r in hubsql.run(tconn, "SELECT id FROM tasks", [], 1000, 5.0)["rows"]}
-                finally:
-                    tconn.close()
-                cconn = hubsql.connect(store.settings.db_path, sc, auth, who, statement="SELECT id FROM conversations")
-                try:
-                    sql_convs = {r[0] for r in hubsql.run(cconn, "SELECT id FROM conversations", [], 1000, 5.0)["rows"]}
-                finally:
-                    cconn.close()
-        else:
-            sql_tasks = _sql_ids(api, "tasks", tok)
-            sql_convs = _sql_ids(api, "conversations", tok)
+        # SQL parity includes the Assistant's public query route.
+        sql_tasks = _sql_ids(api, "tasks", tok)
+        sql_convs = _sql_ids(api, "conversations", tok)
         assert (ctid in sql_tasks) is exp_ct, (tok, "SQL ct")
         assert (dtid in sql_tasks) is exp_dt, (tok, "SQL dt")
         assert (cdid in sql_convs) is exp_cd, (tok, "SQL cd")
