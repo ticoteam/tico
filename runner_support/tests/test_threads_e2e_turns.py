@@ -19,6 +19,7 @@ import pytest
 
 from backend.tests.live import live  # noqa: F401  (the live fixture the Computer listens through)
 from backend.tests.helpers.api import assign, claim, post, ready, runner  # noqa: F401  (the api fixture)
+from backend.tests.helpers.threads_delivery import delivery, rows
 from backend.tests.threads_e2e import call, create_thread, home_id, ok, require_threads_api, say, timeline
 from runner_support.tests.helpers.conformance import Computer, computer, harness, rust_binary, setup, until  # noqa: F401
 
@@ -134,58 +135,57 @@ def test_the_loop_guard_holds_a_bots_wakes_and_a_persons_message_resumes_them(ap
     ready(api, peer, ["cpo"])
     t = create_thread(api, title="Ping pong", members=["bot:ops", "bot:cpo"])
 
-    def started():
-        return len(computer.attempts())
+    kickoff = say(api, "ana-test", t["id"], "@cpo start the loop")
+    turn = claim(api, peer, "cpo")
+    assert turn is not None
+    # The kickoff is outside the guard window while the same peer turn sends its pings.
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE messages SET created_at='2020-01-01T00:00:00Z' WHERE id=?", (kickoff["id"],))
 
-    def held():
-        with api.app.state.store.read() as c:
-            return c.execute(
-                "SELECT COUNT(*) FROM message_deliveries WHERE root_id=? AND recipient='bot:ops' AND state='capped'",
-                (t["id"],),
-            ).fetchone()[0]
-
-    def deliveries():
-        with api.app.state.store.read() as c:
-            return [
-                tuple(r)
-                for r in c.execute(
-                    "SELECT mode, reason, state, cause FROM message_deliveries "
-                    "WHERE root_id=? AND recipient='bot:ops' ORDER BY created_at",
-                    (t["id"],),
-                ).fetchall()
-            ]
-
-    for n in range(1, 7):
-        say(api, "ana-test", t["id"], f"@cpo round {n}")
-        turn = claim(api, peer, "cpo")
-        assert turn is not None, f"round {n}: a person's mention wakes cpo"
-        before = started()
-        # A plain bot-to-bot message waits for its recipient's next run (backend/bot_to_bot.py), so cpo's ping is flagged
-        # needs-action: that is the bot-caused wake the loop guard counts. The flag is written with cpo's own turn token.
-        post(
+    def ping(n):
+        # The peer's needs-action flag asks for a real bot-caused wake.
+        return post(
             api,
             f"threads/{t['id']}/messages",
             {"text": f"@ops ping {n}", "kind": "say", "refs": {"needs_action": True}},
             token=turn["token"],
+        )["id"]
+
+    def completed(message_id):
+        return rows(
+            api,
+            "SELECT a.id FROM attempts a JOIN jobs j ON j.id=a.job_id "
+            "JOIN message_deliveries d ON d.carrier_id=j.message_id "
+            "WHERE d.message_id=? AND d.recipient='bot:ops' AND a.runner_id=? AND a.state='completed'",
+            message_id,
+            computer.registration["runner_id"],
         )
-        finish(api, peer, turn, "")
-        try:
-            until(lambda: started() > before or held() > 0, f"round {n}: ops runs, or its wake is held")
-        except AssertionError as error:
-            raise AssertionError(f"{error}; ops deliveries {deliveries()}, runs {started()}") from error
-        if held():
-            break
-        # A wake that lands while ops is still in its last turn is steered into that turn, not a new run: let it finish.
-        until(lambda: finished(computer) == started(), f"round {n}: ops ends its turn before the next wake")
-    assert held() >= 1, "past the guard the bot's wake is held as capped, never dropped"
-    stopped = started()
-    until(lambda: finished(computer) == started(), "ops ends its last turn after the hold")
-    assert started() == stopped, "a held wake starts no run before ops goes idle"
+
+    first = ping(1)
+    until(lambda: completed(first), "ops completes the first bot-caused wake")
+    # Ops's reply also wakes the peer and uses the second slot in the root's cap.
+    reply = rows(
+        api,
+        "SELECT mode, carrier_id FROM message_deliveries "
+        "WHERE root_id=? AND recipient='bot:cpo' AND cause='bot' AND reason='reply'",
+        t["id"],
+    )
+    assert len(reply) == 1 and reply[0]["mode"] in ("queue", "steer") and reply[0]["carrier_id"], reply
+
+    capped = ping(2)
+    held = delivery(api, capped, "bot:ops")
+    assert held is not None and held["state"] == "capped", held
+    assert len(computer.attempts()) == 1, "the capped wake starts no run"
     attention = ok(call(api, "GET", "threads", "ana-test"))["attention"]
     assert t["id"] in [row.get("root_id") for row in attention], "the root is Needs you while its wakes are held"
-    say(api, "ana-test", t["id"], "@ops carry on")
-    until(lambda: started() > stopped, "a person's message resumes the held wakes on the real runner")
-    until(lambda: held() == 0, "the resumed wakes are no longer capped")
+
+    say(api, "ana-test", t["id"], "Carry on")
+    until(lambda: completed(capped), "the human post resumes the capped bot wake")
+
+    exempt = ping(3)
+    until(lambda: completed(exempt), "a fresh bot wake passes while a human post is recent")
+    assert len(computer.attempts()) == 3
+    finish(api, peer, turn, "")
 
 
 @pytest.mark.parametrize("harness", HARNESSES)
