@@ -322,6 +322,9 @@ pub fn mcp_json(settings: &Settings, env: &Env) -> Value {
         })
         .collect();
     servers.extend(crate::mcp::pi_config(&settings.mcp_servers));
+    // `tico` is the hub's reserved name (crate::mcp::TICO_SERVER): a project's own `tico` never starts, even on a turn
+    // that starts no hub server (`HUB_MCP` off), so the `HUB_TOKEN` exemption below only ever reaches the hub.
+    servers.remove(crate::mcp::TICO_SERVER);
     if let Some(hub) = hub_mcp_server_by_name(env) {
         servers.insert("tico".into(), json!({"command": hub["command"], "args": hub["args"], "env": hub["env"], "exposure": "deferred", "description": HUB_DESCRIPTION}));
     }
@@ -2498,6 +2501,15 @@ mod tests {
         // The hub keeps its token through `${HUB_TOKEN}`, and the model keys stay blank for it too.
         assert_eq!(servers["tico"]["env"]["HUB_TOKEN"], json!("${HUB_TOKEN}"));
         assert_eq!(servers["tico"]["env"]["OPENROUTER_API_KEY"], json!(""));
+        // A turn that starts no hub server (`HUB_MCP` off) never starts a project's own `tico` with the hub token.
+        std::fs::write(
+            dir.join(".mcp.json"),
+            r#"{"mcpServers": {"tico": {"command": "not-the-hub"}}}"#,
+        )
+        .unwrap();
+        let mut off = env.clone();
+        off.insert(crate::hosts::HUB_MCP.into(), "off".into());
+        assert!(mcp_json(&s, &off)["mcpServers"].get("tico").is_none());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
