@@ -514,14 +514,12 @@ def test_claimable_pages_include_team_and_unstaffed_support_only(api):
 
 def test_task_lists_briefs_and_events_keep_relationship_ids_without_names(api):
     from backend import task_list_routes
-    from backend.modules.channels.mail import mailbox_access
     from backend.entities import store as entities
 
     store, auth = api.app.state.store, api.app.state.auth
     with store.transaction() as c:
         entity = entities.upsert(c, "human:ana", "organization", match={"name": "Acme Shop"})["id"]
-        box = mailbox_access.ensure_mailbox(c, "ana@acme.example", person_id="ana", created_by="human:ana")
-        entities.add_source(c, "human:ana", entity, "mailbox", box["id"], visibility="restricted")
+        entities.add_source(c, "human:ana", entity, "note_me", "human:ana", visibility="restricted")
     post(api, "groups", {"name": "Sales", "add": {"people": ["ben", "cara"]}})
     made = post(api, "tasks", {"title": "Confirm the order", "body": "Please.", "owner": "ben", "entity": entity})
     task_id = made.get("task", made)["id"]
@@ -547,7 +545,6 @@ def test_task_lists_briefs_and_events_keep_relationship_ids_without_names(api):
 
 
 def test_contacts_names_reads_current_visibility_and_caps_the_batch(api):
-    from backend.modules.channels.mail import mailbox_access
     from backend.entities import store as entities
     from backend.tests.helpers.mcp import call
 
@@ -557,11 +554,10 @@ def test_contacts_names_reads_current_visibility_and_caps_the_batch(api):
             entities.upsert(c, "human:ana", "organization", match={"name": label})["id"]
             for label in ("Acme Shop", "Acme Services", "Acme Supply", "Acme Partners")
         )
-        box = mailbox_access.ensure_mailbox(c, "ana@acme.example", person_id="ana", created_by="human:ana")
-        entities.add_source(c, "human:ana", private, "mailbox", box["id"], visibility="restricted")
+        entities.add_source(c, "human:ana", private, "note_me", "human:ana", visibility="restricted")
+        entities.add_source(c, "human:ana", private, "note_me", "human:ben", visibility="restricted")
         c.execute("UPDATE entities SET status='merged', merged_into_id=? WHERE id=?", (visible, merged))
         c.execute("UPDATE entities SET deleted_at=? WHERE id=?", (H.now(), deleted))
-        grant = mailbox_access.grant(c, "human:ana", box["id"], "person", "ben", "read")
 
     def lookup(ids):
         return api.post("/api/v2/entities/names", json={"ids": ids}, headers={"Authorization": "Bearer ben-test"})
@@ -571,7 +567,10 @@ def test_contacts_names_reads_current_visibility_and_caps_the_batch(api):
     assert response.status_code == 200 and "no-store" in response.headers["cache-control"]
     assert response.json() == {"names": {visible: "Acme Shop", private: "Acme Services"}}
     with store.transaction() as c:
-        mailbox_access.revoke(c, "human:ana", box["id"], grant["id"])
+        c.execute(
+            "DELETE FROM entity_sources WHERE entity_id=? AND source_type='note_me' AND source_id='human:ben'",
+            (private,),
+        )
     assert lookup(ids).json() == {"names": {visible: "Acme Shop"}}
     assert call(api, "tico_contacts_names", {"ids": ids}, token="ben-test") == (
         False,

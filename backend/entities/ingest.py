@@ -15,9 +15,10 @@ Each step is safe inside the action that caused it: safely() runs it in a savepo
 so the action goes on. Running a step again adds nothing: an entity found by its identifier is not written again, and a
 link that is already current is not repeated.
 
-Sources and who sees them: a mailbox source is restricted to that mailbox, so only its readers see the entity. Meeting
-sources are company-wide. An entity with no source shows to everyone, and an entity known only
-from a restricted source hides from everyone else, so _record never adds a source that would change who sees an entity.
+Sources and who sees them: mailbox sources (for Directory-feeding inboxes) and meeting sources are company-wide,
+matching Directory's open contact defaults while keeping email messages and threads private to mailbox readers.
+An entity with no source shows to everyone, and an entity known only from a restricted source (Finance book or a
+personal `me` note) hides from everyone else, so _record never adds a source that would change who sees an entity.
 """
 
 import logging
@@ -170,8 +171,9 @@ def _works_at(c: sqlite3.Connection, person_id: str, org_id: str, source_type: s
 
 def from_mail(c: sqlite3.Connection, mailbox_id: str, headers: Mapping[str, object]) -> dict[str, object]:
     """One new message in an inbox: its sender becomes a person (unless automated) with the organization their domain
-    names, and the mailbox is a restricted source for both. Nothing is made for an inbox that does not feed the Directory.
-    `headers` carries from_addr, from_header, list_id, has_unsubscribe and send_facts (as mail_publish receives them)."""
+    names, company-visible in the Directory (email messages themselves stay private to mailbox readers). Nothing is
+    made for an inbox that does not feed the Directory. `headers` carries from_addr, from_header, list_id,
+    has_unsubscribe and send_facts (as mail_publish receives them)."""
     box = _row(c, mailbox_id)
     if not _feeds(c, box):
         return {}
@@ -191,9 +193,9 @@ def from_mail(c: sqlite3.Connection, mailbox_id: str, headers: Mapping[str, obje
     if not is_automated:
         person = _entity(c, "person", {"email": address}, _name(headers.get("from_header")))
     if org:
-        _record(c, org[0], "mailbox", mailbox_id, created=org[1], visibility="restricted")
+        _record(c, org[0], "mailbox", mailbox_id, created=org[1], visibility="company")
     if person:
-        _record(c, person[0], "mailbox", mailbox_id, created=person[1], visibility="restricted")
+        _record(c, person[0], "mailbox", mailbox_id, created=person[1], visibility="company")
         if org:
             _works_at(c, person[0], org[0], "mailbox", mailbox_id)
     made = [entity[0] for entity in (org, person) if entity and entity[1]]

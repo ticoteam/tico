@@ -506,8 +506,11 @@ def answer(
     the last thing missing, the task moves in the same step. The same answer given twice is one answer. `own_click`:
     the person's own click in their own session (_may_answer)."""
     row = _open_task(conn, task_id, by)
-    E.check_version(conn, by, row, seen_version)
     requirement = _asked(conn, row, requirement_id, by)
+    # `owner_done` triggers a structural advance out of the stage; keep optimistic locking on it while non-structural
+    # `ok`/`page` answers rely on `_open_task`, `_asked`, and `_page_version`.
+    if requirement["kind"] == "owner_done":
+        E.check_version(conn, by, row, seen_version)
     value = normalize_value(str(requirement.get("kind") or ""), value)
     pinned = _page_version(conn, by, row, requirement, page_version, value, visit_id, keyed, page_reader, notes)
     _may_answer(conn, by, row, requirement, value, notes, own_click=own_click)
@@ -567,10 +570,9 @@ def give_to(
 ) -> Row:
     """Give an ask to another person: it gets their name and moves to their list. A requirement added to one task gets
     the new name. A stage's OK gets a `give` answer naming them. The owner's own "done" is a reassign (C29: only a
-    person is named, and one who is still here). A bot says which version of the task it saw."""
+    person is named, and one who is still here; bots send `seen_version` because reassign is a structural change)."""
     H = _h()
     row = _open_task(conn, task_id, by)
-    E.check_version(conn, by, row, seen_version)
     if not is_human(person):
         _refuse(conn, by, "task_requirement", "Give it to a person", task_id)
     if not R.active_person(conn, person):
@@ -582,7 +584,7 @@ def give_to(
     if kind == "owner_done":
         if by != row.get("owner_id") and not is_human(by):
             _refuse(conn, by, "task_requirement", "Only the owner or a person gives this task to someone", task_id)
-        return E.reassign(conn, task_id, person, by, seen_version=row.get("version"))
+        return E.reassign(conn, task_id, person, by, seen_version=seen_version)
     if kind != "ok":
         _refuse(conn, by, "task_requirement", f"{R.name_of(requirement)} can't name a person", task_id)
     visit = row["visit"]

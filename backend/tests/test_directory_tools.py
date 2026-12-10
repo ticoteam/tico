@@ -34,14 +34,13 @@ def seed_person_title(c):
 
 
 def hidden_jane(api):
-    """A person whose only source is ana's mailbox: ana sees her, nobody else does. Her title has one past value (CFO)."""
+    """A person whose only source is ana's private note: ana sees her, nobody else does. Her title has one past value (CFO)."""
     with api.app.state.store.transaction() as c:
         seed_person_title(c)
-        box = MA.ensure_mailbox(c, "ana@acme.example", person_id="ana", created_by=ANA)
         jane = ES.upsert(
             c, ANA, "person", match={"email": "jane@quiet.example"}, name="Jane Quiet", values={"title": "CFO"}
         )["id"]
-        ES.add_source(c, ANA, jane, "mailbox", box["id"], visibility="restricted")
+        ES.add_source(c, ANA, jane, "note_me", ANA, visibility="restricted")
         ES.upsert(c, ANA, "person", match={"id": jane}, values={"title": "CEO"})
     return jane
 
@@ -202,9 +201,8 @@ def test_the_store_resolves_targets_types_and_the_company_summary_by_the_one_rea
     with api.app.state.store.transaction() as c:
         self_id = ES.ensure_self(c, company_name="Acme Lights", domain="acme.example")
         open_place = ES.upsert(c, ANA, "place", match={"name": "Ontario"}, name="Ontario")["id"]
-        box = MA.ensure_mailbox(c, "ana@acme.example", person_id="ana", created_by=ANA)
         private = ES.upsert(c, ANA, "place", match={"name": "Secret Lot"}, name="Secret Lot")["id"]
-        ES.add_source(c, ANA, private, "mailbox", box["id"], visibility="restricted")
+        ES.add_source(c, ANA, private, "note_me", ANA, visibility="restricted")
         ES.link(c, ANA, self_id, "operates_in", open_place)
         ES.link(c, ANA, self_id, "operates_in", private)
 

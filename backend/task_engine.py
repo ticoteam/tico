@@ -130,14 +130,15 @@ def _runs_commands(by: str) -> bool:
 
 
 # The commands a refusal may offer, by name (`_then`).
-THEN = ("push", "back", "ask", "file", "snooze", "close", "show", "depends")
+THEN = ("done", "push", "back", "ask", "file", "snooze", "close", "show", "depends")
 
 
 def _then(row: Row, *which: str) -> list[str]:
-    """The commands a refusal offers, for this task at its version: `push` (go on anyway), `back`, `ask`, `file`,
-    `snooze`, `close`, `show`, `depends` (blocked by another task, no date) (THEN)."""
+    """The commands a refusal offers, for this task at its version: `done` (say stage work is done), `push` (go on
+    anyway), `back`, `ask`, `file`, `snooze`, `close`, `show`, `depends` (blocked by another task, no date) (THEN)."""
     ident, version = row["id"], row.get("version")
     said = {
+        "done": f"tico task done {ident} --version {version}",
         "push": f'tico task move {ident} next -m "why" --version {version}',
         "back": f'tico task move {ident} <earlier stage> -m "why" --version {version}',
         "ask": f'tico task comment {ident} "@<person> <question>"',
@@ -1456,17 +1457,54 @@ def _may_push_past(
         )
     if not (why or "").strip():
         first = missing[0]
+        owner_unmet = (
+            row.get("owner_id")
+            and by == row.get("owner_id")
+            and any(
+                s.requirement.get("kind") == "owner_done" and s.requirement.get("stage_id") == row["stage_id"]
+                for s in missing
+            )
+        )
+        other_missing = [
+            s
+            for s in missing
+            if not (s.requirement.get("kind") == "owner_done" and s.requirement.get("stage_id") == row["stage_id"])
+        ]
+        if owner_unmet and other_missing:
+            from . import task_asks
+
+            viewer = None if by == SYSTEM else by
+
+            def _label_for(standing: R.Standing, *, on_record: bool) -> str:
+                req = standing.requirement
+                if req.get("kind") == "ok":
+                    rid = str(req.get("id") or "")
+                    if (on_record and task_asks.bound(conn, rid)) or (
+                        not on_record and task_asks.hidden_from(conn, viewer, rid)
+                    ):
+                        return task_asks.PRIVATE_LINE
+                return standing.name
+
+            other_names = ", ".join(_label_for(s, on_record=False) for s in other_missing)
+            kept_other_names = ", ".join(_label_for(s, on_record=True) for s in other_missing)
+            detail = f"Say done first (this stage also needs {other_names})"
+            kept_detail = f"Say done first (this stage also needs {kept_other_names})"
+        else:
+            detail = f"Not met: {first.name}. {said[0]}".strip()
+            kept_detail = f"Not met: {first.name}. {on_record[0]}".strip()
+        base_then = ("ask", "file", "snooze", "close") if person else ("push", "ask", "file", "snooze", "close")
+        then = ("done", *base_then) if owner_unmet else base_then
         _refuse(
             conn,
             by,
             "task_not_met",
-            f"Not met: {first.name}. {said[0]}".strip(),
+            detail,
             row["id"],
             missing=lines,
             row=row,
-            then=("ask", "file", "snooze", "close") if person else ("push", "ask", "file", "snooze", "close"),
+            then=then,
             version=version,
-            kept=(f"Not met: {first.name}. {on_record[0]}".strip(), kept_lines),
+            kept=(kept_detail, kept_lines),
             to=to,
         )
     if person is not None:
@@ -3084,7 +3122,8 @@ def snooze(
     row = task(conn, task_id)
     if not row:
         _refuse(conn, by, "not-found", "No such task")
-    check_version(conn, by, row, seen_version)
+    if row["status"] != "open":
+        check_version(conn, by, row, seen_version)
     row = reopen_for_write(conn, row, by)
     if customer_wait:
         why = why or "Waiting for a customer reply"
@@ -3366,7 +3405,8 @@ def add_requirement(
     row = task(conn, task_id)
     if not row:
         _refuse(conn, by, "not-found", "No such task")
-    check_version(conn, by, row, seen_version)
+    if row["status"] != "open":
+        check_version(conn, by, row, seen_version)
     row = reopen_for_write(conn, row, by)
     if kind == "answer":
         # A question is a comment that @mentions the person, not an ask the task waits on.

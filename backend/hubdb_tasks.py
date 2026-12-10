@@ -198,11 +198,12 @@ _BARE_DOMAIN_URL = re.compile(
     rf"|{_HOST_LABEL}\.[A-Za-z]{{2,63}}(?::\d{{1,5}}(?:/\S*)?|/\S*))$"
 )
 _BOT_COLLAB_LINK_KINDS = frozenset({"url", "doc", "issue"})
-SCALAR_METADATA_FIELDS = frozenset({"due", "rank", "goal_id", "entity", "entity_id", "size", "clear_size"})
+SCALAR_METADATA_FIELDS = frozenset({"due", "labels", "rank", "goal_id", "entity", "entity_id", "size", "clear_size"})
 
 
 def is_scalar_metadata_update(fields: Any) -> bool:
-    """True when an update changes only non-conflicting scalar metadata (not title, labels, note, stage, or access)."""
+    """True when an update changes only low-risk metadata (due, labels, rank, goal/entity, size) without requiring
+    a seen_version match; note that `labels` replaces the task's tag set (last-writer-wins)."""
     return set(fields) <= SCALAR_METADATA_FIELDS
 
 

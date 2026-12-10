@@ -59,7 +59,7 @@ def test_a_sender_becomes_a_person_at_their_organization_known_from_the_mailbox(
         sources = c.execute(
             "SELECT source_type, source_id, visibility FROM entity_sources WHERE entity_id = ?", (person,)
         )
-        assert [tuple(row) for row in sources] == [("mailbox", box, "restricted")]
+        assert [tuple(row) for row in sources] == [("mailbox", box, "company")]
         assert sorted(out["created"]) == sorted([person, company])
 
 
@@ -116,14 +116,14 @@ def test_a_teammate_links_to_self_and_self_keeps_no_source(api):
         assert ES.has_sources(c, ES.self_id(c)) is False
 
 
-def test_an_inbox_switched_off_makes_nothing_and_hides_what_it_made_from_its_owner(api):
+def test_an_inbox_switched_off_makes_nothing_and_keeps_existing_contacts_visible(api):
     with tx(api) as c:
         box = _ana_inbox(c)
         person = ING.from_mail(c, box, JANE)["person"]
         assert V.visible(c, ANA, person)
 
         MA.set_feeds_directory(c, ANA, box, False)
-        assert not V.visible(c, ANA, person)
+        assert V.visible(c, ANA, person)
         assert ING.from_mail(c, box, {"from_addr": "lee@example.test", "from_header": "Lee"}) == {}
         assert ES.matching(c, "person", {"email": "lee@example.test"}) == []
 
@@ -131,24 +131,24 @@ def test_an_inbox_switched_off_makes_nothing_and_hides_what_it_made_from_its_own
         assert V.visible(c, ANA, person)
 
 
-def test_a_reader_without_the_mailbox_cannot_see_a_person_known_only_from_it(api):
+def test_teammates_and_bots_can_see_a_person_known_from_a_directory_feeding_mailbox(api):
     with tx(api) as c:
         box = _ana_inbox(c)
         person = ING.from_mail(c, box, JANE)["person"]
         assert V.visible(c, ANA, person)
-        assert not V.visible(c, BEN, person)
-        assert not V.visible(c, CARA, person)
-        assert ES.card(c, CARA, person) is None
-        assert ES.get(c, CARA, "jane@example.test") == []
+        assert V.visible(c, BEN, person)
+        assert V.visible(c, CARA, person)
+        assert ES.card(c, CARA, person)["name"] == "Jane Ortiz"
+        assert [e["id"] for e in ES.get(c, CARA, "jane@example.test")] == [person]
 
 
-def test_an_existing_entity_with_no_source_is_not_narrowed_by_a_mailbox(api):
+def test_an_existing_entity_with_no_source_stays_company_visible_after_mail_ingest(api):
     with tx(api) as c:
         box = _ana_inbox(c)
         known = ES.upsert(c, ANA, "person", match={"email": "lee@example.test"}, name="Lee Park")["id"]
         ING.from_mail(c, box, {"from_addr": "lee@example.test", "from_header": "Lee Park"})
-        assert ES.has_sources(c, known) is False
         assert V.visible(c, CARA, known)
+        assert ES.upsert(c, CARA, "person", match={"email": "lee@example.test"}, name="Lee Park")["id"] == known
 
 
 def test_a_team_meeting_makes_its_outside_attendees_and_a_private_one_makes_nothing(api):
@@ -180,3 +180,26 @@ def test_a_failing_step_is_undone_and_the_action_goes_on(api):
         assert ING.safely(c, "test", broken, c) is None
         assert ES.matching(c, "person", {"email": "half@example.test"}) == []
         assert ING.safely(c, "test", lambda c: 7, c) == 7
+
+
+def test_open_directory_mail_contacts_migration_promotes_only_mailbox_sources(api):
+    from pathlib import Path
+
+    sql = (
+        Path(__file__).resolve().parents[1] / "migrations" / "20261210225500_open_directory_mail_contacts.sql"
+    ).read_text(encoding="utf-8")
+    with tx(api) as c:
+        box = _ana_inbox(c)
+        person = ES.upsert(c, ANA, "person", match={"email": "legacy@example.test"}, name="Legacy Contact")["id"]
+        note_only = ES.upsert(c, ANA, "person", match={"email": "secret@example.test"}, name="Private Note Only")["id"]
+        c.execute(
+            "INSERT INTO entity_sources (id, entity_id, source_type, source_id, visibility, created_at) VALUES "
+            "('src-legacy-mail', ?, 'mailbox', ?, 'restricted', '2026-01-01T00:00:00Z'),"
+            "('src-note-me', ?, 'note_me', ?, 'restricted', '2026-01-01T00:00:00Z')",
+            (person, box, note_only, ANA),
+        )
+        assert not V.visible(c, CARA, person)
+        assert not V.visible(c, CARA, note_only)
+        c.executescript(sql)
+        assert V.visible(c, CARA, person)
+        assert not V.visible(c, CARA, note_only)

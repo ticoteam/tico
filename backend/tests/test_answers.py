@@ -103,7 +103,7 @@ def test_the_owner_the_manager_or_any_person_says_done_and_nobody_else(c, genera
     assert A.answer(c, other["id"], _owner_done(c, other), BEN, "done")["status"] == "done"
 
 
-def test_a_bot_sends_the_version_it_saw_and_an_old_one_is_refused(c, general):
+def test_owner_done_checks_version_while_ok_answers_skip_version_friction(c, general):
     row = X.new_task(c, ANA, "Write the launch note", assignee="bot:builder")
     rid = _owner_done(c, row)
     with _refused("task_changed"):
@@ -113,7 +113,28 @@ def test_a_bot_sends_the_version_it_saw_and_an_old_one_is_refused(c, general):
     with _refused("task_changed"):
         A.answer(c, row["id"], rid, "bot:builder", "done", seen_version=row["version"])
     assert E.task(c, row["id"])["status"] == "open"
-    assert A.answer(c, row["id"], rid, "bot:builder", "done", seen_version=row["version"] + 2)["status"] == "done"
+
+    # A bot answering a non-structural OK requirement does not hit task_changed on omitted or stale seen_version.
+    stages = (
+        {
+            "name": "Check",
+            "owner": "bot:builder",
+            "requirements": [{"kind": "ok", "person": "bot:reviewer", "line": "Bot check"}],
+        },
+    )
+    X.pipeline(c, "check", "Check", stages, manager="bot:manager")
+    ok_task = X.new_task(c, ANA, "Verify copy", "check")
+    ok_rid = R.on_stage(c, ok_task["stage_id"])[0]["id"]
+    v0 = ok_task["version"]
+    H.task_update(c, ANA, ok_task["id"], title="Verify updated copy")
+    assert A.answer(c, ok_task["id"], ok_rid, "bot:reviewer", "ok", seen_version=v0)["status"] == "done"
+
+    # Giving away owner_done is a structural reassign and still enforces seen_version for bots.
+    hand = X.new_task(c, ANA, "Hand over work", assignee="bot:builder")
+    hand_rid = _owner_done(c, hand)
+    with _refused("task_changed"):
+        A.give_to(c, hand["id"], hand_rid, "bot:builder", BEN)
+    assert A.give_to(c, hand["id"], hand_rid, "bot:builder", BEN, seen_version=hand["version"])["owner_id"] == BEN
 
 
 # ----------------------------------------------------------------------------- OK, send back

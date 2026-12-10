@@ -192,9 +192,6 @@ class Mail:
     def feeds_directory(self, c: Any, row: Any) -> bool:
         return bool(_mailbox_access.feeds_directory(c, row))
 
-    def directory_mailboxes(self, c: Any, who: str, ids: Iterable[str]) -> list[str]:
-        return list(_mailbox_access.directory_mailboxes(c, who, ids))
-
     def bot_mailboxes(self, c: Any) -> dict[str, list[str]]:
         return dict(_mailbox_access.bot_mailboxes(c))
 
