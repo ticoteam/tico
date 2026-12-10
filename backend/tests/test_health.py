@@ -1376,7 +1376,7 @@ def test_manual_quarantine_has_no_lift_promise_and_other_holds_keep_their_explan
     runner = silent_computer(api, 0)
     with api.app.state.store.transaction() as c:
         claimable(c, runner, "helper")
-        H.quarantine(c, "helper", "A person is checking its work")
+        H.status_set(c, "human:morgan", "helper", state="quarantined", reason="A person is checking its work")
     [held] = health_of(api)[0]["stuck"]
     status = api.get("/api/v2/status", headers=signed_in()).json()["bots"]
     quarantine = next(row for row in status if row["bot"] == "helper")["quarantine"]

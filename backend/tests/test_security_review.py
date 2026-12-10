@@ -168,7 +168,7 @@ def test_an_importer_machine_cannot_send_work_in_a_persons_name(api):
     assert reply.status_code == 403
 
 
-def test_a_quarantined_bots_status_says_when_it_resumes_and_a_persons_message_waits(api):
+def test_a_quarantined_bots_status_reports_the_cooldown_and_accepts_a_human_message(api):
     from backend import hubdb as H
 
     with api.app.state.store.transaction() as c:
@@ -182,7 +182,8 @@ def test_a_quarantined_bots_status_says_when_it_resumes_and_a_persons_message_wa
     with api.app.state.store.transaction() as c:
         H.quarantine(c, "ops", "escape: a secrets path")
     q = next(b for b in get(api, "status")["bots"] if b["bot"] == "ops")["quarantine"]
-    assert q["auto"] is False and q["resumes_at"] is None, "an escape waits for a person"
+    assert q["auto"] is True
+    assert q["resumes_at"] == H.shift(q["since"], seconds=H.QUARANTINE_COOLDOWN_S)
 
 
 def test_an_escape_pause_tells_its_manager_what_was_refused_and_one_click_resumes_it(api):

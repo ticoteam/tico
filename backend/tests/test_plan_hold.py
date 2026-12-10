@@ -128,7 +128,7 @@ def test_a_held_pick_waits_even_with_a_local_login(api):
 
 def test_a_held_pool_reports_the_earliest_reset(api):
     box, _, other = plans(api, pool=True, second=True)
-    earliest = "2999-11-21T09:00:00.000000Z"
+    earliest = H.shift(H.now(), seconds=600)
     hold(api, other, earliest)
     assert claim(api, box) is None
     with api.app.state.store.read() as c:

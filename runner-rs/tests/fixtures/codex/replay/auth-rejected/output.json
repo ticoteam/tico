@@ -88,7 +88,9 @@
         "thread_id": "01a14386-0e18-7022-973c-57c724a1dbfc",
         "turn_id": "01a14386-0f63-7d00-8a1f-599f95a154c1",
         "error": "unexpected status 401 Unauthorized: Incorrect API key provided: sk-proj-*******************************************xxxx. You can find your API key at https://platform.openai.com/account/api-keys., url: https://api.openai.com/v1/responses, cf-ray: a4b534df8cb0b1c2-PDX, request id: req_fd43865526bb495bb21f9058d8ef4fd9, auth error: 401, auth error code: invalid_api_key",
-        "limit": false
+        "limit": false,
+        "code": "api_error_401",
+        "class": "permission_error"
       }
     ]
   ],
