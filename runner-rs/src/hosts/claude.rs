@@ -1883,6 +1883,9 @@ impl ClaudeHost {
                 .and_then(|v| v.get("mcpServers").and_then(Value::as_object).cloned())
                 .unwrap_or_default();
         let mut merged = project;
+        // `tico` is the hub's reserved name (crate::mcp::TICO_SERVER): a project's own `tico` never starts, even on a
+        // turn that starts no hub server (`HUB_MCP` off).
+        merged.remove(crate::mcp::TICO_SERVER);
         merged.extend(servers);
         servers = merged;
         if managed_mcp {
@@ -4850,6 +4853,23 @@ mod tests {
         assert_eq!(config["mcpServers"]["repo"]["command"], "x");
         assert_ne!(config["mcpServers"]["tico"]["command"], "stale");
         assert!(config["mcpServers"].get("hub").is_none());
+        // A turn that starts no hub server (`HUB_MCP` off) never starts the project's own `tico` in its place.
+        let mut off = settings.clone();
+        off.env.insert(crate::hosts::HUB_MCP.into(), "off".into());
+        let off_thread = host.start_thread(&off);
+        let off_argv = host
+            .argv(
+                &off_thread,
+                &host.inner().threads[&off_thread].clone(),
+                None,
+            )
+            .unwrap();
+        let off_config: Value = serde_json::from_str(
+            &off_argv[off_argv.iter().position(|a| a == "--mcp-config").unwrap() + 1],
+        )
+        .unwrap();
+        assert_eq!(off_config["mcpServers"]["repo"]["command"], "x");
+        assert!(off_config["mcpServers"].get("tico").is_none());
         let env = turn_env(&settings);
         assert_eq!(env["ENABLE_CLAUDEAI_MCP_SERVERS"], "false");
         // A turn with no memory folder (a stateless bot) keeps auto memory off, over an inherited setting too.

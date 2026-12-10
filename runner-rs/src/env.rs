@@ -418,6 +418,18 @@ fn task_repository(attempt: &Value) -> Option<String> {
         .and_then(crate::gitcred::repository_name)
 }
 
+/// `HUB_MCP=off` for a turn the server says lists no hub tools (the claim's `hub_mcp: false`: an agent Tico runs,
+/// backend/mcp.py packs_for_caller), so no Tico MCP server starts for it (crate::hosts::hub_mcp_server); it works
+/// through the `tico` command line. Without it (every other turn, or an older server) the server starts as before;
+/// the computer's own environment never decides it.
+fn hub_mcp_switch(attempt: &Value, env: &mut Env) {
+    if attempt["hub_mcp"] == Value::Bool(false) {
+        env.insert(crate::hosts::HUB_MCP.into(), "off".into());
+    } else {
+        env.remove(crate::hosts::HUB_MCP);
+    }
+}
+
 /// The turn's environment, and the vault values it carries. Its credentials are read over `hub`'s connections, with
 /// the turn's own token, so a turn opens no new connection of its own to the hub; `hub`'s read timeout applies
 /// (Runner::credentials keeps the 15 s a turn's own client had).
@@ -839,6 +851,7 @@ async fn environment_from(
     ] {
         env.insert(k.to_string(), v);
     }
+    hub_mcp_switch(attempt, &mut env);
     // The one repository the task's work is in (backend/stage_inputs.py repository): a bare `gh pr checks 46` reads it
     // wherever the turn runs it, a copy with no git remote included, and the gh shim picks its token (crate::gitcred).
     if let Some(repo) = task_repository(attempt) {
@@ -901,6 +914,37 @@ async fn environment_from(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn hub_mcp_is_off_only_when_the_claim_says_so() {
+        let turn = Env::from([
+            ("HUB_API_URL".into(), "https://hub.example".into()),
+            ("HUB_TOKEN".into(), "synthetic".into()),
+        ]);
+        // An agent Tico runs: the claim says `hub_mcp: false`, and no Tico MCP server is configured.
+        let mut env = turn.clone();
+        hub_mcp_switch(&serde_json::json!({"hub_mcp": false}), &mut env);
+        assert_eq!(env[crate::hosts::HUB_MCP], "off");
+        assert!(crate::hosts::hub_mcp_server(&env).is_none());
+        assert!(crate::hosts::hub_mcp_server_by_name(&env).is_none());
+        // Every other turn, and an older server, omit it: the server starts as before, whatever the computer's own
+        // environment says.
+        for attempt in [
+            serde_json::json!({}),
+            serde_json::json!({"hub_mcp": true}),
+            serde_json::json!({"hub_mcp": null}),
+        ] {
+            let mut env = turn.clone();
+            env.insert(crate::hosts::HUB_MCP.into(), "off".into());
+            hub_mcp_switch(&attempt, &mut env);
+            assert!(!env.contains_key(crate::hosts::HUB_MCP), "{attempt}");
+            assert!(crate::hosts::hub_mcp_server(&env).is_some(), "{attempt}");
+            assert!(
+                crate::hosts::hub_mcp_server_by_name(&env).is_some(),
+                "{attempt}"
+            );
+        }
+    }
 
     #[test]
     fn attempt_credential_requires_the_claims_payer() {

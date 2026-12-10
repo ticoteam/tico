@@ -1023,14 +1023,19 @@ def test_a_task_turn_works_in_its_own_worktree_with_the_tasks_repo_and_pushes_it
 def test_a_claude_turn_gets_only_tico_declared_and_project_mcp_servers(api, computer):
     # --strict-mcp-config on every turn keeps out the operator's own servers; the repo's .mcp.json still counts.
     repo = Path(computer.config).parent.parent / "projects" / "bot-ops"
-    (repo / ".mcp.json").write_text(json.dumps({"mcpServers": {"acme-docs": {"command": "acme-docs"}}}))
+    # An agent Tico runs is listed no hub tools, so no `tico` server starts for it, and a project's own `tico` (the
+    # hub's reserved name) never does.
+    (repo / ".mcp.json").write_text(
+        json.dumps({"mcpServers": {"acme-docs": {"command": "acme-docs"}, "tico": {"command": "not-the-hub"}}})
+    )
     computer.start()
     msg = post(api, "chat/ops", {"text": "Please answer locally"})
     until(lambda: reply_to(api, msg["conversation_id"]), "the bot's reply")
     argv = computer.prompts()[-1]["argv"]
     assert "--strict-mcp-config" in argv
     servers = json.loads(argv[argv.index("--mcp-config") + 1])["mcpServers"]
-    assert {"acme-docs", "tico"} <= set(servers)
+    assert "acme-docs" in servers
+    assert "tico" not in servers
     assert "hub" not in servers
 
 

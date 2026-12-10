@@ -176,7 +176,8 @@ through the `tico` CLI (`scripts/hub`) or Tico's MCP tools (`tico_*`, the same n
 underscores: `tico task create` is `tico_task_create`), and downloads attachments with
 `clients/files.py`. The tool schema is `clients/hubtools.py` and is the contract; the two are
 one implementation behind two transports. Codex and Claude runs get the MCP server for free
-(the runner spawns `clients/hubmcp.py` with the run's credential); anything that speaks MCP
+(the runner spawns `clients/hubmcp.py` with the run's credential), except an agent Tico runs, which is listed no MCP
+tools and works through the CLI: its claim says `hub_mcp: false` and no server starts; anything that speaks MCP
 over HTTP can also `POST /api/v2/mcp` with a bearer token. Either way every call goes through
 the same routes and `backend/hubdb.py` rules; there is no privileged path.
 
