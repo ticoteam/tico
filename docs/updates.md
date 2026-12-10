@@ -550,8 +550,11 @@ overwritten. A new template file is added. A file the template dropped is remove
 seat bot's `AGENTS.md` keeps its `## Job description`. The repository's `.tico-template.json` records what the bot was
 given; a bot made before that record counts its first commit ("Set up ... from the ... template") as what it was given.
 
-The Assistant, Agent Ops and the Librarian are the exception for `AGENTS.md`, `playbooks/` and
-skills: the release's text wins over their edits, which stay in the repository's history.
+Every built-in bot, the ones Tico sets up itself (a template card with `bootstrap: true`), is the exception for
+`AGENTS.md`, `playbooks/` and skills. When a release changes those template files, the release's text wins over
+their edits, which stay in the repository's history. Today these are the Assistant, the General Manager, Agent Ops,
+the Librarian, the Rules Owner, the Finance Owner, the Loop Agent and the Tools Owner.
+A lasting correction to a built-in bot belongs in its template in Tico, or in its own `memory/` and `knowledge/` files.
 
 Each refresh is a `bot.template_refreshed` event naming the bot, the release its files came from and the one they come
 from now, and the files added, updated, removed and kept because they were changed. The bot's `template_version` moves
