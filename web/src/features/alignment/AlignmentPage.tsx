@@ -103,11 +103,19 @@ export function AlignmentPage({ search }: { search: AlignmentSearch }) {
             <div className="al-co-top">
               <GoalList owner={COMPANY} goals={top} drag={drag} mayAdd={mayArrange(null)} selected={search.goal} addLabel="Add company goal" targets={targets} />
               <div className="al-co-plan">
-                <PlanChip target={COMPANY_PLAN_TARGET} plan={companyPlan} maySet={owner || top.some((g) => g.may_edit)} label="Company plan" />
+                <PlanChip target={COMPANY_PLAN_TARGET} plan={companyPlan} maySet={owner || top.some((g) => g.may_edit)} label="Company plan" ownerName="the company" />
               </div>
             </div>
           </section>
           <section className="al-org" aria-label="Teammates">
+            {shown.length > 0 && (
+              <div className="al-row al-head" aria-hidden>
+                <span>Teammate</span>
+                <span>Goals</span>
+                <span>Plan</span>
+                <span>Update cycle &amp; latest</span>
+              </div>
+            )}
             {shown.map((s) => (
               <Teammate
                 key={s.row.actor.id}
@@ -183,7 +191,7 @@ function Teammate({ s, goals, plan, update, cadence, folded, onFold, drag, mayAd
       {!s.context && <GoalList owner={actor.id} goals={goals} drag={drag} mayAdd={mayAdd} selected={selected} targets={targets} />}
       {!s.context && (
         <div className="al-plan-col">
-          <PlanChip target={actor.id} plan={plan} maySet={mayAdd} />
+          <PlanChip target={actor.id} plan={plan} maySet={mayAdd} ownerName={actor.name} />
         </div>
       )}
       {!s.context && actor.kind !== 'agent' && <div className="al-up" />}
@@ -239,11 +247,17 @@ function History({ author, name }: { author: string; name: string }) {
 function CadenceTag({ bot, c }: { bot: string; c: Cadence }) {
   const press = usePress();
   const label = cadenceLabel(c.every_hours);
-  if (!c.may_edit) return <span className="pill al-cad">{label}</span>;
+  const cycle = `Update cycle: ${cadenceWords(c.every_hours)}`;
+  if (!c.may_edit)
+    return (
+      <span className="pill al-cad" title={cycle}>
+        {label}
+      </span>
+    );
   return (
     <Menu
       trigger={
-        <button type="button" className="pill al-cad" aria-label={`Writes ${cadenceWords(c.every_hours)}: change`}>
+        <button type="button" className="pill al-cad" aria-label={`Writes ${cadenceWords(c.every_hours)}: change`} title={`${cycle} — click to change`}>
           {label}
         </button>
       }

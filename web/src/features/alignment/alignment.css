@@ -51,10 +51,29 @@
 .al-plan-col{display:flex;align-items:center;min-width:0;min-height:28px}
 .al-plan-add{height:26px;padding:0 var(--s-1)}
 
+/* + Plan: Tico drafts a new plan on top; under a hairline, a page already written is searched and attached */
+.al-plan-pop{--surface:var(--raised);display:flex;flex-direction:column;gap:var(--s-2);width:288px;max-width:calc(100vw - 2 * var(--s-4));padding:var(--s-3);border-radius:var(--r-card);background:var(--raised);box-shadow:var(--lift-3)}
+.al-plan-pop .al-plan-new{justify-content:center;width:100%}
+.al-plan-or{margin-top:var(--s-1);padding-top:var(--s-3);border-top:1px solid var(--line);font-size:var(--t-xs);font-weight:var(--w-strong);color:var(--muted)}
+.al-plan-find{width:100%;height:28px;padding:0 var(--s-2);border:0;border-radius:var(--r-ctl);background:var(--well);font:inherit;font-size:var(--t-sm);color:var(--ink)}
+.al-plan-find::placeholder{color:var(--muted)}
+.al-plan-find:focus-visible{outline:var(--focus-ring)}
+.al-plan-list{display:flex;flex-direction:column;max-height:200px;margin:0;padding:0;overflow-y:auto;list-style:none}
+.al-plan-list:empty{display:none}
+.al-plan-pick{display:flex;align-items:center;gap:var(--s-2);width:100%;min-height:30px;padding:0 var(--s-2);border:0;border-radius:var(--r-row);background:none;color:var(--ink);font-size:var(--t-sm);text-align:left;cursor:pointer}
+.al-plan-pick:hover{background:var(--hover)}
+.al-plan-pick:focus-visible{outline:var(--focus-ring)}
+.al-plan-pick .al-plan-t{flex:1}
+.al-plan-empty{margin:0;padding:var(--s-1) var(--s-2);font-size:var(--t-sm);color:var(--muted)}
+
 /* the chart: one row per teammate */
 .al .al-org{display:flex;flex-direction:column;container-type:inline-size}
-.al .al-row{display:grid;grid-template-columns:minmax(120px,180px) minmax(0,3fr) minmax(0,1.4fr) minmax(0,2fr);align-items:start;gap:var(--s-3);padding:var(--s-1) 0;border-top:1px solid var(--line)}
+.al .al-row{display:grid;grid-template-columns:minmax(150px,210px) minmax(0,2.8fr) minmax(110px,1.1fr) minmax(0,2.1fr);align-items:start;gap:var(--s-3);padding:var(--s-1) 0;border-top:1px solid var(--line)}
 .al .al-row.is-context{opacity:.6}
+/* the column names over the chart; a narrow page or a phone stacks the columns and drops them */
+.al .al-head{align-items:end;padding:0 0 var(--s-1);border-top:0;font-size:var(--t-xs);font-weight:var(--w-strong);color:var(--muted)}
+.al .al-head>span{min-width:0;padding-left:var(--s-1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.al .al-head>span:first-child{padding-left:0}
 .al .al-who{display:flex;align-items:center;gap:var(--s-2);min-width:0;min-height:28px;padding-left:calc(var(--d, 0) * var(--s-4))}
 .al .al-fold{flex:none;width:20px}
 .al .al-fold.is-folded svg{transform:rotate(-90deg)}
@@ -77,29 +96,43 @@
 /* a narrow page (an update open beside it): who on top, then goals, then plan, then the update, as on a phone */
 @container (max-width: 640px){
   .al .al-row{grid-template-columns:minmax(0,1fr);gap:var(--s-1);padding:var(--s-2) 0}
+  .al .al-head{display:none}
   .al .al-row .al-goals,.al .al-row .al-plan-col,.al .al-row .al-up{padding-left:calc(var(--d, 0) * var(--s-3) + var(--s-6))}
   .al .al-row .al-who{padding-left:calc(var(--d, 0) * var(--s-3))}
 }
 
-/* the update beside the chart */
-.al-drawer .al-by{display:flex;align-items:center;flex-wrap:wrap;gap:var(--s-2);margin:0 0 var(--s-3);font-size:var(--t-sm);color:var(--muted)}
-.al-drawer .al-by b{color:var(--ink);font-weight:var(--w-strong)}
-.al-drawer .al-body section h3,.al-drawer .al-sec h3{margin:var(--s-4) 0 var(--s-1);font-size:var(--t-sm);font-weight:var(--w-strong);color:var(--ink-2)}
-.al-drawer .al-sec{margin-top:var(--s-4)}
-.al-drawer .al-checkins,.al-drawer .al-past{display:flex;flex-direction:column;gap:var(--s-1);margin:0;padding:0;list-style:none}
-.al-drawer .al-checkins li{display:flex;align-items:baseline;gap:var(--s-2);font-size:var(--t-sm)}
+/* the update beside the chart: who wrote it and when over a hairline, the update, then each section under its own */
+.al-drawer .al-by{display:flex;align-items:center;gap:var(--s-3);margin:0 0 var(--s-4);padding-bottom:var(--s-4);border-bottom:1px solid var(--line)}
+.al-drawer .al-by-who{display:flex;flex-direction:column;gap:var(--s-0);flex:1;min-width:0;font-size:var(--t-sm);line-height:var(--lh-tight);color:var(--muted)}
+.al-drawer .al-by-who b{color:var(--ink);font-weight:var(--w-strong);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.al-drawer .al-by .pill{flex:none}
+.al-drawer .al-body{line-height:var(--lh-read);color:var(--ink)}
+.al-drawer .al-body p{margin:0 0 var(--s-3)}
+.al-drawer .al-body :is(ul,ol){margin:0 0 var(--s-3);padding-left:var(--s-5)}
+.al-drawer .al-body li{margin:0 0 var(--s-1)}
+.al-drawer .al-body li>p{margin:0}
+.al-drawer .al-body :is(ul,ol) :is(ul,ol){margin:var(--s-1) 0 0}
+.al-drawer .al-body>:last-child,.al-drawer .al-body section>:last-child{margin-bottom:0}
+.al-drawer .al-body section{margin-top:var(--s-4)}
+.al-drawer .al-body section h3,.al-drawer .al-sec h3{margin:0 0 var(--s-2);font-size:var(--t-xs);font-weight:var(--w-strong);color:var(--muted)}
+.al-drawer .al-sec{margin-top:var(--s-5);padding-top:var(--s-4);border-top:1px solid var(--line)}
+.al-drawer .al-checkins{display:flex;flex-direction:column;gap:var(--s-2);margin:0;padding:0;list-style:none}
+.al-drawer .al-past{display:flex;flex-direction:column;gap:var(--s-0);margin:0 calc(-1 * var(--s-2));padding:0;list-style:none}
+.al-drawer .al-checkins li{display:flex;align-items:baseline;gap:var(--s-2);font-size:var(--t-sm);line-height:var(--lh)}
 .al-drawer .al-checkins b{font-weight:var(--w-strong)}
 .al-drawer .al-dot{flex:none;display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--track)}
 .al-drawer .al-dot[data-c="green"]{background:var(--goal-green)}
 .al-drawer .al-dot[data-c="yellow"]{background:var(--goal-yellow)}
 .al-drawer .al-dot[data-c="red"]{background:var(--goal-red)}
-.al-drawer .al-past-row{display:flex;align-items:center;gap:var(--s-2);width:100%;height:28px;padding:0 var(--s-1);border:0;border-radius:var(--r-row);background:none;color:var(--ink);text-align:left;cursor:pointer}
+.al-drawer .al-past-row{display:flex;align-items:center;gap:var(--s-3);width:100%;min-height:34px;padding:var(--s-1) var(--s-2);border:0;border-radius:var(--r-row);background:none;color:var(--ink);text-align:left;cursor:pointer;transition:background var(--dur-fast) var(--ease)}
 .al-drawer .al-past-row:hover{background:var(--hover)}
 .al-drawer .al-past-row:focus-visible{outline:var(--focus-ring)}
 .al-drawer .al-past-title{flex:1;min-width:0;font-size:var(--t-sm);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.al-drawer .al-past-row .row-age{flex:none;margin-left:auto;color:var(--muted);font-size:var(--t-xs)}
 .al-drawer .al-none{font-size:var(--t-sm);color:var(--muted)}
 
 /* a phone: who on top, then goals, then plan, then the update, each full width */
+:root[data-layout="cards"] .al .al-head{display:none}
 :root[data-layout="cards"] .al .al-row{grid-template-columns:minmax(0,1fr);gap:var(--s-1);padding:var(--s-2) 0}
 :root[data-layout="cards"] .al .al-row .al-goals,:root[data-layout="cards"] .al .al-row .al-plan-col,:root[data-layout="cards"] .al .al-row .al-up{padding-left:calc(var(--d, 0) * var(--s-3) + var(--s-6))}
 :root[data-layout="cards"] .al .al-who{padding-left:calc(var(--d, 0) * var(--s-3))}

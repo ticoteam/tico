@@ -1,11 +1,13 @@
 import { queryOptions, useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
+import { refusal, run } from '@/actions';
 import { operation } from '@/api/client';
 import type { Page } from '@/api/schema';
 import { queryClient } from '@/data';
 import { Ago } from '@/kit/Ago';
+import { Button } from '@/kit/Button';
 import { Link } from '@/kit/Link';
-import { Menu, MenuItem } from '@/kit/Menu';
+import { Popover } from '@/kit/Popover';
 import { toast } from '@/kit/Toast';
 
 export const COMPANY_PLAN_TARGET = 'company:company';
@@ -70,20 +72,33 @@ export function planHref(pageId: string): string {
   return `/library/pages?${new URLSearchParams({ file: pageId }).toString()}`;
 }
 
+/** What Tico is asked to do for `+ Plan`'s New plan: write the page and link it to this node, as `attachPlan` would. */
+function planAsk(target: string, ownerName: string | undefined): string {
+  const goals = ownerName ? `${ownerName}'s goals` : 'these goals';
+  return `Draft a concise plan page for ${goals} on Alignment, as an HTML page in the Library, then link it as the plan for ${target} (role "plan").`;
+}
+
+/** Pages listed while the search box is empty; a search shows every page that matches. */
+const FIRST_PAGES = 8;
+
 export function PlanChip({
   target,
   plan,
   maySet = false,
   label = 'Plan',
   className = 'al-plan',
+  ownerName,
 }: {
   target: string;
   plan: PlanRef | null | undefined;
   maySet?: boolean;
   label?: string;
   className?: string;
+  /** Whose plan it is, in Tico's words: "the company", or the teammate's name. */
+  ownerName?: string;
 }) {
   const [open, setOpen] = useState(false);
+  const [words, setWords] = useState('');
   const pages = useQuery({ ...pickablePagesQuery, enabled: open && maySet && !plan });
   if (plan) {
     return (
@@ -94,27 +109,64 @@ export function PlanChip({
     );
   }
   if (!maySet) return null;
-  const list = (pages.data?.pages ?? []).filter((p) => p.may_write !== false);
+  const toggle = (next: boolean) => {
+    setOpen(next);
+    if (!next) setWords('');
+  };
+  const writable = (pages.data?.pages ?? []).filter((p) => p.may_write !== false);
+  const needle = words.trim().toLowerCase();
+  const list = needle ? writable.filter((p) => (p.title || 'Untitled page').toLowerCase().includes(needle)) : writable.slice(0, FIRST_PAGES);
+  const draft = async () => {
+    toggle(false);
+    const r = await run('tico.ask', { text: planAsk(target, ownerName) }, { via: 'click' });
+    if (!r.ok) toast(refusal(r, "Couldn't ask Tico"));
+  };
   return (
-    <Menu
+    <Popover
       open={open}
-      onOpenChange={setOpen}
+      onOpenChange={toggle}
+      className="al-plan-pop"
+      label={`Add a ${label.toLowerCase()}`}
       trigger={
         <button type="button" className="al-add-btn al-plan-add" data-target={`plan-add:${target}`}>
           + {label}
         </button>
       }
     >
-      {list.map((p) => (
-        <MenuItem key={p.file_id} label={p.title || 'Untitled page'} onSelect={() => void attachPlan(p.file_id, target)} />
-      ))}
+      <Button variant="primary" icon="plus" className="al-plan-new" onClick={() => void draft()}>
+        New plan
+      </Button>
+      <div className="al-plan-or">Or attach an existing page</div>
+      <input
+        type="search"
+        className="al-plan-find"
+        placeholder="Search pages…"
+        aria-label="Search pages"
+        value={words}
+        onChange={(e) => setWords(e.target.value)}
+      />
+      <ul className="al-plan-list" aria-label="Pages">
+        {list.map((p) => (
+          <li key={p.file_id}>
+            <button
+              type="button"
+              className="al-plan-pick"
+              onClick={() => {
+                toggle(false);
+                void attachPlan(p.file_id, target);
+              }}
+            >
+              <span className="al-plan-t">{p.title || 'Untitled page'}</span>
+              {p.updated_at && <Ago at={p.updated_at} className="row-age" />}
+            </button>
+          </li>
+        ))}
+      </ul>
       {!list.length && (
-        <MenuItem
-          label={pages.isSuccess ? 'No pages yet' : pages.isError ? "Couldn't load pages" : 'Loading'}
-          disabled
-          onSelect={() => {}}
-        />
+        <p className="al-plan-empty">
+          {pages.isError ? "Couldn't load pages" : !pages.isSuccess ? 'Loading' : needle ? 'No pages match' : 'No pages yet'}
+        </p>
       )}
-    </Menu>
+    </Popover>
   );
 }

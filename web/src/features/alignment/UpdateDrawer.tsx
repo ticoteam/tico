@@ -9,7 +9,7 @@ import { fmtDate } from '@/lib';
 import { SidePanel } from '@/pagekinds';
 import type { TreeGoal } from '@/features/company/exports';
 import { updateHistoryQuery, updateQuery, updateRest, updateTitle, type Update } from '@/features/threads/exports';
-import { authorOf, cadenceLabel, COLOUR_NAME, isColour } from './model';
+import { authorOf, cadenceWords, COLOUR_NAME, isColour } from './model';
 import { usePress } from './parts';
 
 /* One update beside the chart (`?open=`): its author, date and cadence; archive; the whole update, the goal check-ins
@@ -21,6 +21,12 @@ const SLIDES = [
   ['focus', 'Next'],
   ['blockers', 'Blocked'],
 ] as const;
+
+/** The cadence as the pill says it: "Every 7 days", "Off". */
+const cycleLabel = (hours: number) => {
+  const words = cadenceWords(hours);
+  return words.charAt(0).toUpperCase() + words.slice(1);
+};
 
 export function UpdateDrawer({ id, goals, cadence }: { id: string; goals: (author: string) => readonly TreeGoal[]; cadence: (author: string) => number | undefined }) {
   const press = usePress();
@@ -57,12 +63,18 @@ function Opened({ u, goals, every, onClose }: { u: Update; goals: readonly TreeG
         />
       }
     >
-      <p className="al-by">
-        <Avatar kind={who?.kind ?? (author.startsWith('bot:') ? 'agent' : 'person')} name={who?.name ?? ''} hue={who?.hue} size={22} />
-        <b>{who?.name ?? ''}</b>
-        <time dateTime={u.updated_at ?? u.created_at}>{fmtDate(new Date(u.updated_at ?? u.created_at))}</time>
-        {every != null && <Pill>{cadenceLabel(every)}</Pill>}
-      </p>
+      <div className="al-by">
+        <Avatar kind={who?.kind ?? (author.startsWith('bot:') ? 'agent' : 'person')} name={who?.name ?? ''} hue={who?.hue} size={28} />
+        <span className="al-by-who">
+          <b>{who?.name ?? ''}</b>
+          <time dateTime={u.updated_at ?? u.created_at}>{fmtDate(new Date(u.updated_at ?? u.created_at))}</time>
+        </span>
+        {every != null && (
+          <Pill title={`Update cycle: ${cadenceWords(every)}`}>
+            {cycleLabel(every)}
+          </Pill>
+        )}
+      </div>
       <div className="al-body">
         {rest && <Markdown text={rest} />}
         {u.slides &&
