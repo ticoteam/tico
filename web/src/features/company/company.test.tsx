@@ -369,7 +369,7 @@ describe('Products @n:re:products @n:re:product', () => {
     products(product);
     show(productsPage, '/company/products?panel=garden-kit', '/next');
     const panel = await screen.findByRole('complementary', { name: 'Garden kit' });
-    expect(href(within(panel).getByText('Terms of sale, v4'))).toBe('/next/library/f1');
+    expect(href(within(panel).getByText('Terms of sale, v4'))).toBe('/library/files?file=f1'); // opens over the page; a new tab, in Files
     expect(href(within(panel).getByText('Tall Oaks Timber'))).toBe('/next/library/contacts?type=organization&panel=organization/oaks');
     fireEvent.click(within(panel).getByRole('button', { name: 'Add an agreement' }));
     fireEvent.change(within(panel).getByRole('textbox', { name: 'Agreement' }), { target: { value: 'Rental terms' } });

@@ -4,9 +4,9 @@ import { refusal, run } from '@/actions';
 import { operation } from '@/api/client';
 import type { Page } from '@/api/schema';
 import { queryClient } from '@/data';
+import { FileLink } from '@/conversation/FileLink';
 import { Ago } from '@/kit/Ago';
 import { Button } from '@/kit/Button';
-import { Link } from '@/kit/Link';
 import { Popover } from '@/kit/Popover';
 import { toast } from '@/kit/Toast';
 
@@ -68,10 +68,6 @@ async function attachPlan(pageId: string, target: string) {
   }
 }
 
-export function planHref(pageId: string): string {
-  return `/library/pages?${new URLSearchParams({ file: pageId }).toString()}`;
-}
-
 /** What Tico is asked to do for `+ Plan`'s New plan: write the page and link it to this node, as `attachPlan` would. */
 function planAsk(target: string, ownerName: string | undefined): string {
   const goals = ownerName ? `${ownerName}'s goals` : 'these goals';
@@ -102,10 +98,10 @@ export function PlanChip({
   const pages = useQuery({ ...pickablePagesQuery, enabled: open && maySet && !plan });
   if (plan) {
     return (
-      <Link href={planHref(plan.id)} className={className} title={plan.title} data-target={`plan:${target}`}>
+      <FileLink file={plan.id} className={className} title={plan.title} data-target={`plan:${target}`}>
         <span className="al-plan-t">{plan.title || label}</span>
         {plan.updated_at && <Ago at={plan.updated_at} className="row-age" />}
-      </Link>
+      </FileLink>
     );
   }
   if (!maySet) return null;

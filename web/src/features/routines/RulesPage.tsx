@@ -1,6 +1,7 @@
 import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { useState, type ReactNode } from 'react';
+import { run } from '@/actions';
 import { Ago } from '@/kit/Ago';
 import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
@@ -12,6 +13,7 @@ import { MenuItem } from '@/kit/Menu';
 import { Row } from '@/kit/Row';
 import { Select } from '@/kit/Select';
 import { LinksEntry } from '@/features/company/exports';
+import { plainClick } from '@/conversation/FileLink';
 import { CompanyDefaults } from '@/features/permissions/exports';
 import { List, PageMore, Section, SidePanel } from '@/pagekinds';
 import { hasWho, RULES, type RuleActionFilter, type RuleScope, type RuleTab } from './actions';
@@ -467,7 +469,18 @@ function Constitution() {
   const doc = useQuery(constitutionQuery).data;
   if (!doc) return null;
   return (
-    <Row className="rule rr-law" title={doc.title} href={`/library/${encodeURIComponent(doc.id)}`} target="constitution">
+    <Row
+      className="rule rr-law"
+      title={doc.title}
+      href={`/library/${encodeURIComponent(doc.id)}`}
+      target="constitution"
+      onClick={(e) => {
+        // read over Rules; a new-tab click opens it in Library, where an owner changes it
+        if (!plainClick(e)) return;
+        e.preventDefault();
+        void run('docs.preview', { doc: doc.id }, { via: 'click' });
+      }}
+    >
       <span className="rule-how" title="Only people change it">
         <Icon name="lock" />
       </span>

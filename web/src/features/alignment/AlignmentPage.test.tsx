@@ -11,14 +11,17 @@ import { takesGoal } from './parts';
 import { alignmentSearch } from './routing';
 
 const asked = vi.hoisted(() => [] as unknown[]);
-// Tico's own sheet is not on this page: New plan's ask is caught here, every other action runs as it would.
+const previewed = vi.hoisted(() => [] as unknown[]);
+// Tico's own sheet and the file layer are not on this page: New plan's ask and a plan's preview are caught here, every
+// other action runs as it would.
 vi.mock('@/actions', async (importOriginal) => {
   const real = await importOriginal<typeof Actions>();
   return {
     ...real,
     run: (id: string, input: unknown, opts: { via: 'click' }) => {
-      if (id !== 'tico.ask') return real.run(id, input, opts);
-      asked.push(input);
+      if (id === 'files.preview') previewed.push(input);
+      else if (id === 'tico.ask') asked.push(input);
+      else return real.run(id, input, opts);
       return Promise.resolve({ ok: true });
     },
   };
@@ -136,6 +139,7 @@ beforeEach(() => {
   queryClient.clear();
   posts.length = 0;
   asked.length = 0;
+  previewed.length = 0;
   needs = [];
   planPages = [];
   libraryPages = [];
@@ -359,7 +363,7 @@ describe('Alignment', () => {
     expect(screen.queryByRole('button', { name: /Proposals/ })).toBeNull();
   });
 
-  it('shows linked Plan chips pointing straight to Library Pages, and + Plan searches pages and links the chosen one', async () => {
+  it('shows linked Plan chips that open the plan over the page, never in Files, and + Plan searches pages and links the chosen one', async () => {
     planPages = [
       { file_id: 'f-co', title: 'Q4 Company Plan', links: [{ target: 'company:company', role: 'plan' }] },
       { file_id: 'f-ops', title: 'Ops Delivery Plan', links: [{ target: 'bot:ops', role: 'plan' }] },
@@ -369,12 +373,15 @@ describe('Alignment', () => {
       { file_id: 'f-menu', title: 'Winter menu', links: [] },
       { file_id: 'f-ro', title: 'Read-only notes', links: [], may_write: false },
     ];
-    await show();
+    const router = await show();
     await screen.findByText('Bo', { selector: '.al-name' });
     const companyChip = await within(strip()).findByRole('link', { name: 'Q4 Company Plan' });
-    expect(companyChip.getAttribute('href')).toBe('/library/pages?file=f-co');
+    // a new-tab click still has the plan's place in Files; a plain one opens it over Alignment
+    expect(companyChip.getAttribute('href')).toBe('/library/files?file=f-co');
     const opsChip = await within(row('Ops')).findByRole('link', { name: 'Ops Delivery Plan' });
-    expect(opsChip.getAttribute('href')).toBe('/library/pages?file=f-ops');
+    fireEvent.click(opsChip);
+    expect(previewed).toEqual([{ file: 'f-ops' }]);
+    expect(router.state.location.pathname).toBe('/alignment');
     // Bo has no plan yet: + Plan lists the pages the viewer may write, and the search keeps the ones whose title matches
     fireEvent.click(within(row('Bo')).getByRole('button', { name: '+ Plan' }));
     const pop = await screen.findByRole('dialog', { name: 'Add a plan' });

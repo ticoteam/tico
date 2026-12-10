@@ -1,7 +1,7 @@
+import type { QueryClient } from '@tanstack/react-query';
 import type { AnyRouter } from '@tanstack/react-router';
 import * as z from 'zod/mini';
 import { defineAction } from '@/actions';
-import { fileKind } from '@/lib';
 import {
   addAccount,
   addApiTool,
@@ -45,6 +45,7 @@ import {
   createDoc,
   decideDevice,
   declineProposal,
+  docQuery,
   docRows,
   docsListQuery,
   fileQuery,
@@ -387,26 +388,26 @@ export const filesOpen = defineAction({
   title: 'Open a file',
   kind: 'view',
   input: z.strictObject({ file: id, version: z.optional(z.int().check(z.minimum(1))) }),
-  // On Files it keeps the page's filters; from anywhere else it goes to the file.
-  run: ({ router }, i) => {
-    const change = { file: i.file, v: i.version };
-    return on(router, '/library/files') ? set(router, change) : go(router, '/library/files', change);
-  },
+  // On Files it opens there and keeps the page's filters; anywhere else it opens over the page, never leaving for Files.
+  run: ({ router, queryClient }, i) =>
+    on(router, '/library/files') ? set(router, { file: i.file, v: i.version }) : showFile(queryClient, i.file, i.version),
   target: (i) => ({ kind: 'file', id: i.file }),
 });
 
-/** A file from wherever it shows (a task, a chat): a picture full size over the page, anything else its page in Files. */
+/** One of the library's files over the page, whatever it is: a picture full size, anything else (a page, a PDF, text)
+    in the full-screen layer. Its title is read first; one that does not read shows why in the layer. */
+async function showFile(queryClient: QueryClient, file: string, version?: number) {
+  const f = await queryClient.ensureQueryData(fileQuery(file)).catch(() => null);
+  viewing.set({ file, version, name: f?.title || f?.name || 'File', full: { mime: f?.mime ?? '', kind: f?.library_kind, size: f?.size } });
+}
+
+/** A file from wherever it shows (a task, a chat, a link): over the page, whatever it is. Files opens only from Files. */
 export const filesView = defineAction({
   id: 'files.view',
   title: 'Show a file',
   kind: 'view',
   input: z.strictObject({ file: z.nullable(id), version: z.optional(z.int().check(z.minimum(1))) }),
-  run: async ({ router, queryClient }, i) => {
-    if (!i.file) return viewing.set(null);
-    const f = await queryClient.ensureQueryData(fileQuery(i.file)).catch(() => null);
-    if (f && fileKind(f.mime, f.name, f.library_kind) === 'image') return viewing.set({ file: i.file, version: i.version, name: f.title });
-    await go(router, '/library/files', { file: i.file, v: i.version });
-  },
+  run: ({ queryClient }, i) => (i.file ? showFile(queryClient, i.file, i.version) : viewing.set(null)),
   target: () => null,
 });
 
@@ -433,8 +434,23 @@ export const filesPreview = defineAction({
   run: async ({ queryClient }, i) => {
     if (!i.file) return viewing.set(null);
     if (i.held) return viewing.set({ file: i.file, name: i.held.name, full: { mime: i.held.mime, name: i.held.filename, size: i.held.size, url: i.held.url } });
-    const f = await queryClient.ensureQueryData(fileQuery(i.file)).catch(() => null);
-    viewing.set({ file: i.file, version: i.version, name: f?.title || f?.name || 'File', full: { mime: f?.mime ?? '', kind: f?.library_kind, size: f?.size } });
+    await showFile(queryClient, i.file, i.version);
+  },
+  target: () => null,
+});
+
+/** A Library doc read over the page (the constitution from Rules), its words only; Open in Library edits it there.
+    Closed with `doc: null`. */
+export const docsPreview = defineAction({
+  id: 'docs.preview',
+  title: 'Preview a doc',
+  kind: 'view',
+  tico: false,
+  input: z.strictObject({ doc: z.nullable(id) }),
+  run: async ({ queryClient }, i) => {
+    if (!i.doc) return viewing.set(null);
+    const d = await queryClient.ensureQueryData(docQuery(i.doc)).catch(() => null);
+    viewing.set({ file: i.doc, name: d?.title || 'Doc', doc: true });
   },
   target: () => null,
 });

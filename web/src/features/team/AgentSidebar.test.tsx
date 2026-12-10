@@ -185,13 +185,15 @@ describe("An agent's own sidebar", () => {
     await waitFor(() => expect(within(card).getByTitle('Videos by stage').getAttribute('src')).toBe('https://visuals.acme.example/visuals/tok3#tico-view=card&tico-size=small'));
   });
 
-  it('opens a pinned page past the live ones from its row in Files in a new tab, never its download', async () => {
+  it('opens a pinned page past the live ones from its row over the page, never in Files or as its download', async () => {
     const page = (n: number) => ({ id: `p${n}`, item: `page:f${n}`, position: n, size: 'medium', page: { file_id: `f${n}`, title: `Page ${n}`, bot: '0190-ana', updated_at: '2026-11-20T10:00:00Z', archived: false } });
     await open([1, 2, 3, 7].map((n) => w(`page:f${n}`)), pinsReply({ ...pins, pins: [1, 2, 3, 7].map(page) }));
     const link = within(await screen.findByRole('region', { name: 'Page 7' })).getByRole('link') as HTMLAnchorElement;
-    expect([link.getAttribute('href'), link.target, link.rel]).toEqual(['/library/files?file=f7', '_blank', 'noreferrer']);
-    expect(fireEvent.click(link)).toBe(true); // a plain click is the browser's: the new tab, not a preview over the page
+    expect(link.getAttribute('href')).toBe('/library/files?file=f7'); // a new-tab click's place
+    expect(fireEvent.click(link, { metaKey: true })).toBe(true); // a modified click is the browser's
     expect(previews()).toEqual([]);
+    expect(fireEvent.click(link)).toBe(false); // a plain one opens it over the page
+    expect(previews()).toEqual([{ file: 'f7' }]);
   });
 
   it('opens a pinned page full screen at the version it shows', async () => {

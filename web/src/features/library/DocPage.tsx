@@ -9,7 +9,7 @@ import { Menu, MenuItem } from '@/kit/Menu';
 import { toast } from '@/kit/Toast';
 import { Document, PageMore } from '@/pagekinds';
 import { headings, Markdown } from '@/kit/Markdown';
-import { Face, press, when } from './parts';
+import { Face, press, unTitled, when } from './parts';
 import { docQuery, docVersionQuery, docVersionsQuery, externalDocAtQuery, externalDocQuery, type Doc } from './queries';
 import type { DocSearch } from './search';
 import './library.css';
@@ -38,15 +38,6 @@ async function keep(from: Doc, change: { title?: string; body?: string }, refuse
   const saved = (r.out as { doc?: Doc } | undefined)?.doc;
   return saved ?? { ...from, ...change, version: from.version + 1 };
 }
-
-/** The text as it reads under the page's title: a first "# heading" that only repeats the title (or its start, as
-    "Docs sweep findings" under "Docs sweep findings, 2026-11-16") is left out, as the mock's docs start with their
-    first paragraph. The text itself keeps it. */
-const unTitled = (body: string, title: string) => {
-  const m = /^\s*#[ \t]+(.+?)[ \t#]*(?:\r?\n|$)/.exec(body);
-  const same = (a: string) => a.trim().toLowerCase().replace(/\s+/g, ' ');
-  return m?.[1] && same(title).startsWith(same(m[1])) ? body.slice(m[0].length) : body;
-};
 
 function OneDoc({ id, search }: { id: string; search: DocSearch }) {
   const { data: doc } = useSuspenseQuery(docQuery(id));
