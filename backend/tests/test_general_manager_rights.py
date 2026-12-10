@@ -223,16 +223,30 @@ def _nonmanager_unchanged_and_refusal_names_managers(api, manager):
     outsider = bot_token(api, 'cmo')
     private = make(api)
     get(api, 'tasks/' + private['id'], token=outsider, expected=404)
-    task = make(api, private=False)
+    # A private task shared reader-only still refuses edits from a non-manager bot, naming owners and managers.
+    post(api, f'tasks/{private["id"]}/readers', {'add': ['bot:cmo']})
     refusal = post(
-        api, 'tasks/' + task['id'], {'version': task['version'], 'title': 'Renamed'}, token=outsider, expected=403
+        api, 'tasks/' + private['id'], {'version': private['version'], 'title': 'Renamed'}, token=outsider, expected=403
     )
     assert 'managers' in str(refusal) and 'owner' in str(refusal)
+    task = make(api, private=False)
+    # Active workspace bots can edit normal fields on non-private company tasks, while structural fields stay gated.
+    renamed = post(api, 'tasks/' + task['id'], {'version': task['version'], 'title': 'Renamed'}, token=outsider)
+    assert renamed['title'] == 'Renamed'
+    role_refusal = post(
+        api,
+        'tasks/' + task['id'],
+        {'version': renamed['version'], 'roles': {'human': ['human:ana']}},
+        token=outsider,
+        expected=403,
+    )
+    assert 'managers' in str(role_refusal) and 'owner' in str(role_refusal)
     # Any bot that reads a task may comment on it, as a person may (task_reads.comment_rights); a private one it can't read
     # stays closed. The comment is held for the owner's next run: commenting wakes nobody.
     sent = post(api, 'tasks/' + task['id'] + '/comments', {'text': 'Unrelated comment.'}, token=outsider)
     assert sent['woke'] is False
-    post(api, 'tasks/' + private['id'] + '/comments', {'text': 'Unrelated comment.'}, token=outsider, expected=404)
+    hidden = make(api)
+    post(api, 'tasks/' + hidden['id'] + '/comments', {'text': 'Unrelated comment.'}, token=outsider, expected=404)
 
 
 def _manager_cannot_edit_or_delete_another_authors_comment(api, bot_manager):
