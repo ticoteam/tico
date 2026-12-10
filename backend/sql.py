@@ -1982,6 +1982,7 @@ def connect(
             "entity_sources",
             "pages",
             "page_identities",
+            "page_links",
             "mail_items",
             "postal_mail_grants",
             "rule_reads",
