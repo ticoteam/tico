@@ -99,9 +99,9 @@ def task_mentions(c, me, limit=TASK_MENTIONS):
 
 
 def _told_tasks(c, v, me, limit=TOLD_TASKS):
-    """Finished-task roots with an unread Done/Closed notice delivered to `me` (task_effects._tell_people):
-    a Closed task, a plain (non-pipeline, non-routine) task, or a task `me` opted into via `task_notify_done`.
-    Read-checked against both the thread and the notice message."""
+    """Done-task roots with an unread Done notice delivered to `me` (task_effects._tell_people):
+    a plain (non-pipeline, non-routine) task, or a task `me` opted into via `task_notify_done`.
+    Closed tasks never surface in Inbox. Read-checked against both the thread and the notice message."""
     sql = (
         "SELECT m.id, m.conversation_id, coalesce(cv.root_id, cv.id) AS root, m.sender_id, m.created_at, m.seq, "
         "(m.restricted=0 AND m.legacy_audience IS NULL) AS plain "
@@ -113,14 +113,13 @@ def _told_tasks(c, v, me, limit=TOLD_TASKS):
         f"WHERE d.recipient=? AND d.reason IN ({_in(INDEXED_REASONS)}) AND d.state IN ({_in(WAITING)}) "
         "AND d.reason='addressed' "
         f"AND m.sender_id='{H.TICO_ACTOR}' "
-        "AND json_valid(m.refs) AND json_extract(m.refs,'$.told')=t.status "
+        "AND json_valid(m.refs) AND json_extract(m.refs,'$.told')='done' "
         "AND COALESCE(json_extract(m.refs,'$.task'),'')='' "
         "AND m.deleted_at IS NULL AND m.superseded_at IS NULL "
         "AND cv.closed_at IS NULL AND cv.archived_at IS NULL AND cv.parent_id IS NULL "
-        f"AND t.status IN ({_in(FINISHED_TASK_STATUSES)}) "
+        "AND t.status='done' "
         "AND m.seq > COALESCE(tf.last_read_seq, 0) "
-        "AND (t.status='closed' "
-        f"OR (COALESCE(t.pipeline_id,'') IN ('','{H.GENERAL_PIPELINE}') AND COALESCE(t.routine,0)=0) "
+        f"AND ((COALESCE(t.pipeline_id,'') IN ('','{H.GENERAL_PIPELINE}') AND COALESCE(t.routine,0)=0) "
         "OR EXISTS (SELECT 1 FROM task_notify_done nd WHERE nd.task_id=t.id AND nd.actor=d.recipient)) "
         "ORDER BY m.seq DESC, m.id DESC LIMIT ?"
     )
@@ -324,6 +323,63 @@ def _finished_tasks(c, task_ids):
     return out
 
 
+def _task_owners(c, task_ids):
+    """{task_id: owner_id} for `task_ids`: used to tell when a reader is not the task's active owner."""
+    ids = sorted({str(t) for t in task_ids if t})
+    if not ids:
+        return {}
+    out = {}
+    for part in H.chunks(ids):
+        for r in c.execute(
+            "SELECT id, owner_id FROM tasks WHERE id IN (SELECT value FROM json_each(?))",
+            (json.dumps(part),),
+        ):
+            out[str(r[0])] = str(r[1] or "")
+    return out
+
+
+def _mention_seqs(c, msg_ids):
+    """{message_id: seq} for open-attention message ids, looked up by primary key."""
+    ids = sorted({str(m) for m in msg_ids if m})
+    if not ids:
+        return {}
+    out = {}
+    for part in H.chunks(ids):
+        for r in c.execute(
+            "SELECT id, seq FROM messages WHERE id IN (SELECT value FROM json_each(?))",
+            (json.dumps(part),),
+        ):
+            out[str(r[0])] = int(r[1] or 0)
+    return out
+
+
+def _has_mention_after(c, v, thresholds, seen):
+    """Subset of `thresholds` ({root_id: done_seq}) that have a readable mention/ask/assign/reply for `v.actor` with
+    `m.seq > done_seq`, using the partial `message_deliveries_addressed` index (fallback when `_mentioned` flagged a
+    root without populating `it['attention']`)."""
+    if not thresholds:
+        return set()
+    min_seq = min(thresholds.values())
+    rows = [
+        dict(r)
+        for r in c.execute(
+            f"SELECT m.id, m.conversation_id, m.seq, {R.PLAIN} AS plain, COALESCE(s.root_id, s.id) AS root "
+            "FROM message_deliveries d INDEXED BY message_deliveries_addressed "
+            "CROSS JOIN messages m ON m.id=d.message_id "
+            "CROSS JOIN conversations s ON s.id=m.conversation_id "
+            f"WHERE d.recipient=? AND d.reason IN ({_in(INDEXED_REASONS)}) AND d.state IN ({_in(WAITING)}) "
+            "AND d.reason IN ('mention', 'reply', 'ask', 'assign') "
+            "AND m.seq>? AND m.sender_id<>? AND m.deleted_at IS NULL AND m.superseded_at IS NULL "
+            f"AND {T._SUBTREE_OPEN} "
+            "AND COALESCE(s.root_id, s.id) IN (SELECT value FROM json_each(?)) "
+            f"AND {H.delivery_counts_sql('m', 'd.recipient', 'd.reason')}",
+            (v.actor, min_seq, v.actor, json.dumps(sorted(thresholds))),
+        )
+    ]
+    rows = [r for r in rows if int(r["seq"] or 0) > thresholds.get(str(r["root"]), 0)]
+    return {str(r["root"]) for r in R._readable_rows(c, v, rows, seen)}
+
+
 def _source_roots(c, root_ids):
     """{root_id: (source_id, default_mode)} for roots owned by any registered thread-backed InboxSourceProvider."""
     from . import channel_hooks
@@ -338,7 +394,7 @@ def _source_roots(c, root_ids):
     return out
 
 
-def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None):
+def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done_versions=None):
     """(the lane's items, newest activity first as the walk orders them; whether it is partial). `marked(root,
     version, mention)` names the section a mark puts a root in ("done", "snoozed" or None): a Done root is left out, a
     snoozed one listed for the Snoozed section. A root bots alone raised carries its bot (`_raisers`), for the cap the
@@ -346,7 +402,8 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None):
     section that a person raised or the person pinned are found: roots bots alone raised never stop it, so however many
     bots write, an older root of a person's is still read. `pinned`: the root ids the person pinned. `source_modes`:
     {source_id: 'mentions'|'all'|'off'} saved for thread-backed InboxSourceProviders (pinned and snoozed roots always
-    remain reachable)."""
+    remain reachable). `done_versions`: {root_id: seq} for roots with a Done mark, used by `mentions`-mode external
+    sources so an older handled mention does not re-open the channel on later unrelated messages."""
     v = R._viewer(viewer(auth, who))
     stats, seen = {}, {}
     flags = R._flags(c, v, include_held=False, stats=stats, open_only=True)
@@ -354,12 +411,36 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None):
     walk = R._walk(c, v, flags, include_held=False)
     found, snoozed, scanned, people, full = [], [], 0, 0, False
     modes = source_modes or {}
+    dones = done_versions or {}
     while not full:
         batch = list(itertools.islice(walk, R.CATCH_UP_BATCH))
         if not batch:
             break
         finished = _finished_tasks(c, [it["row"].get("task_id") for it in batch])
         sourced = _source_roots(c, [it["row"]["id"] for it in batch])
+        # For mentions-mode external sources with an existing Done mark, require a mention strictly newer than the Done
+        # watermark so unrelated channel chatter cannot re-open a channel whose earlier mention was already marked Done.
+        done_check_ids = set()
+        empty_attention_thresholds = {}
+        for it in batch:
+            rid = it["row"]["id"]
+            if (
+                it["row"].get("task_id") in finished
+                or rid not in sourced
+                or rid in pinned
+                or rid not in dones
+                or modes.get(sourced[rid][0], sourced[rid][1]) != "mentions"
+            ):
+                continue
+            if not (bool(it["mention"]) or rid in on_tasks):
+                continue
+            att = it.get("attention") or ()
+            if att:
+                done_check_ids.update(att)
+            else:
+                empty_attention_thresholds[rid] = dones[rid]
+        att_seqs = _mention_seqs(c, done_check_ids)
+        fallback_new = _has_mention_after(c, v, empty_attention_thresholds, seen)
         listed = []
         for it in batch:
             scanned = int(it["scanned"])
@@ -378,8 +459,15 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None):
                 mode = modes.get(sid, default_mode)
                 if mode == "off":
                     continue
-                if mode == "mentions" and not it["mention"]:
-                    continue
+                if mode == "mentions":
+                    if not it["mention"]:
+                        continue
+                    done_seq = dones.get(rid)
+                    if done_seq is not None:
+                        att = it.get("attention") or ()
+                        has_newer = any(att_seqs.get(m, 0) > done_seq for m in att) if att else rid in fallback_new
+                        if not has_newer:
+                            continue
             listed.append(it)
         opened = _opened(c, {m for it in listed for m in it.get("attention") or ()})
         bots = _raisers(
@@ -393,8 +481,16 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None):
             },
             seen,
         )
+        task_owners = _task_owners(c, [it["row"].get("task_id") for it in listed if it["row"].get("task_id")])
+        me = str(who.actor)
         for it in listed:
-            it["bot"] = bots.get(it["row"]["id"])
+            rid = it["row"]["id"]
+            it["bot"] = bots.get(rid)
+            tid = it["row"].get("task_id")
+            # Routine bot progress updates on a task thread where the reader is not the task's active owner
+            # (and not explicitly @mentioned / replied to / pinned) stay readable on the task, not in Inbox.
+            if tid and rid not in pinned and it["bot"] is not None and not it["mention"] and task_owners.get(tid) != me:
+                continue
             found.append(it)
             if it["bot"] is None:
                 people += 1

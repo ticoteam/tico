@@ -307,10 +307,11 @@ def test_a_mention_of_a_dotted_id_names_only_that_person_and_a_trailing_full_sto
         assert threads.names(c, "human:ana", "cc @ana.lee") is False
 
 
-def test_finished_pipeline_tasks_stay_quiet_while_opt_in_plain_and_closed_surface_in_inbox(api):
+def test_finished_pipeline_tasks_stay_quiet_while_opt_in_and_plain_done_surface_in_inbox(api):
     """Pipeline and routine tasks ending Done write a quiet Done line in the thread and stay out of Inbox (even with
-    an old @mention or follow), while (a) opted-in readers (including non-requesters), (b) plain direct tasks, and
-    (c) tasks Closed by a bot surface their completion line in Inbox and clear once marked read."""
+    an old @mention or follow), Closed tasks ALWAYS stay out of Inbox (even if bot-closed or opted-in), while
+    (a) opted-in readers (including non-requesters) and (b) plain direct tasks ending Done surface their Done line in
+    Inbox and clear once marked read."""
     setup_attempt(api, "finance")
     now = H.now()
 
@@ -361,11 +362,12 @@ def test_finished_pipeline_tasks_stay_quiet_while_opt_in_plain_and_closed_surfac
         plain_done_root = plain_done["conversation_id"]
         H.task_done(c, "bot:finance", plain_done["id"], "HubSpot 14, Salesforce 6.", seen_version=plain_done["version"])
 
-        # AC-4: Pipeline task Closed by a bot -> requester Ana hears it; self-closed by Ana stays quiet.
+        # AC-4: Closed tasks ALWAYS clear out of Inbox (bot-closed, opted-in, pinned, or self-closed).
         bot_closed = H.task_create(
             c, "human:ana", "Migrate Slack links", "Old links.", "bot:finance", pipeline="ship", lint=False
         )
         bot_closed_root = bot_closed["conversation_id"]
+        task_followers.set_notify_done(c, bot_closed["id"], "human:ana", True)
         H.task_close(
             c, "bot:finance", bot_closed["id"], "Blocked on missing token.", seen_version=bot_closed["version"]
         )
@@ -427,7 +429,7 @@ def test_finished_pipeline_tasks_stay_quiet_while_opt_in_plain_and_closed_surfac
     assert routine_done_root not in ana_listed, "housekeeping routine Done stays out of Inbox"
     assert person_occ_root in ana_listed, "person's own scheduled task (routine=0) still notifies requester"
     assert plain_done_root in ana_listed, "plain direct task Done surfaces in requester's Inbox"
-    assert bot_closed_root in ana_listed, "bot-closed pipeline task surfaces in requester's Inbox"
+    assert bot_closed_root not in ana_listed, "closed task always stays out of Inbox (even bot-closed or opted-in)"
     assert open_root in ana_listed, "open task stays visible"
 
     ben_listed, _ = lane(api, "ben-test")
@@ -587,3 +589,80 @@ def test_legacy_participants_on_open_task_thread_do_not_pull_unmentioned_person_
         threads.post(c, "bot:finance", root, "@ana Can you check this hotfix?")
     listed, _ = lane(api, "ana-test")
     assert root in listed and listed[root]["mention"] is True
+
+
+def test_routine_bot_progress_on_task_thread_stays_out_of_inbox_unless_mentioned_or_owned(api):
+    """Routine unmentioned bot status updates on an open task owned by a bot do not wake the requester's Inbox, while
+    a human comment, an explicit @mention of the reader, or a task owned by the reader still surfaces."""
+    setup_attempt(api, "finance")
+    now = H.now()
+    with api.app.state.store.transaction() as c:
+        bot_task = H.task_create(c, "human:ana", "Build pricing", "Details.", "bot:finance", lint=False)
+        bot_root = bot_task["conversation_id"]
+        c.execute(
+            "INSERT OR REPLACE INTO thread_followers(id,thread_id,actor,following,notify,reason,created_at,updated_at) "
+            "VALUES (?,?,?,1,'live','manual',?,?)",
+            (f"f-{bot_root}", bot_root, "human:ana", now, now),
+        )
+        threads.post(c, "bot:finance", bot_root, "Moved to Human QA. Waiting on sandbox deploy.")
+
+        owned_task = H.task_create(c, "human:ben", "Review pricing", "Details.", "human:ana", lint=False)
+        owned_root = owned_task["conversation_id"]
+        threads.post(c, "bot:finance", owned_root, "Attached the latest sheet for your review.")
+
+    listed, _ = lane(api, "ana-test")
+    assert bot_root not in listed, "unmentioned bot progress on bot-owned task stays out of requester Inbox"
+    assert owned_root in listed, "bot note on task owned by reader still appears"
+
+    # An explicit @mention of Ana on the bot-owned task surfaces it immediately.
+    with api.app.state.store.transaction() as c:
+        threads.post(c, "bot:finance", bot_root, "@ana ready for your approval.")
+    assert bot_root in lane(api, "ana-test")[0]
+
+
+def test_slack_mentions_channel_marked_done_does_not_reopen_on_unrelated_messages(api):
+    """Opening a mentions-mode Slack channel without replying keeps an unanswered @mention in Inbox; marking it Done
+    clears handled mentions (surviving inbox_marks.collect across later unrelated chatter), and a new @mention brings
+    it right back."""
+    from backend import inbox_marks
+
+    now = H.now()
+    with api.app.state.store.transaction() as c:
+        ch = threads.create(c, "human:ana", audience="company", title="#deploy")["id"]
+        c.execute(
+            "INSERT INTO slack_thread_links(id,thread_id,channel_ref,channel_id,channel_name,state,linked_by,"
+            "created_at,updated_at) VALUES ('lnk-dep',?,'#deploy','C000999999','deploy','active','human:ana',?,?)",
+            (ch, now, now),
+        )
+        c.execute(
+            "INSERT OR REPLACE INTO thread_followers(id,thread_id,actor,following,notify,reason,created_at,updated_at) "
+            "VALUES ('fl-dep',?,?,1,'live','manual',?,?)",
+            (ch, "human:ana", now, now),
+        )
+        threads.post(c, "human:ben", ch, "@ana can you check the deploy?")
+
+    listed, _ = lane(api, "ana-test")
+    assert ch in listed
+    # Simply opening/reading the channel without replying or marking Done keeps the unanswered @mention in Inbox.
+    post(api, f"threads/{ch}/read", {"seq": int(listed[ch]["item_version"])}, token="ana-test")
+    assert ch in lane(api, "ana-test")[0]
+
+    put(
+        api,
+        "inbox/marks",
+        {"item_ref": f"thread:{ch}", "state": "done", "expected_version": listed[ch]["item_version"]},
+        token="ana-test",
+    )
+    assert ch not in lane(api, "ana-test")[0]
+
+    # Unrelated messages in Slack bump channel activity and collect() runs, yet the mentions-only channel stays clear.
+    with api.app.state.store.transaction() as c:
+        threads.post(c, "human:ben", ch, "@here Back-end Deploy finished")
+        threads.post(c, "human:ben", ch, "Hey @cara can you check staging?")
+        inbox_marks.collect(c, "human:ana")
+    assert ch not in lane(api, "ana-test")[0]
+
+    # A new direct @mention of Ana brings the channel back into Inbox.
+    with api.app.state.store.transaction() as c:
+        threads.post(c, "human:ben", ch, "@ana hotfix needs your eyes")
+    assert ch in lane(api, "ana-test")[0]

@@ -1005,6 +1005,8 @@ def may_start_decision(conn: "sqlite3.Connection", message: str | Row, attempt: 
         kind = parts[2] if found[0] and task["id"] == parts[0] and len(parts) > 2 else ""
         if found[3] == H.TICO_ACTOR and refs.get("monitor") and refs.get("monitor_action") == "tell_manager":
             kind = MONITOR_MANAGER  # only the server writes as Tico, so the refs are its own
+        elif found[3] == H.TICO_ACTOR and kind == "quiet" and refs.get("monitor") == "quiet":
+            kind = QUIET_MANAGER  # only the server writes as Tico, so the quiet-floor escalation is its own
         allowed = _may_start(conn, task, str(found[1] or ""), kind, attempt, H.in_person_name(said))
     if allowed:
         return Admit(str(task["id"]))
@@ -1095,9 +1097,11 @@ def _may_start(
         return False
     waits = None
     ruled = kind in (STAGE_RULE, FILED, MONITOR) and bot == task.get("owner_id")
-    # A Monitor's tell to the pipeline's manager bot: the Monitor judged the task stalled, so the manager needs no turn.
+    # A Monitor's tell to the pipeline's manager bot, or the Quiet floor's escalation to a manager bot:
+    # the task stalled, so the manager bot needs no turn of its own.
     ruled = ruled or (kind == MONITOR_MANAGER and bot == (task.get("pipeline") or {}).get("manager_id"))
-    if ruled and kind in (STAGE_RULE, MONITOR, MONITOR_MANAGER):
+    ruled = ruled or kind == QUIET_MANAGER
+    if ruled and kind in (STAGE_RULE, MONITOR, MONITOR_MANAGER, QUIET_MANAGER):
         # A rule's or a Monitor's tell runs with no turn of its own (a blocked task's waits are its blockers), not
         # while a person holds the turn: a person's OK or answer asked since the wake was written comes first.
         waits = W.of(conn, task)
@@ -1119,6 +1123,8 @@ def _related(conn: "sqlite3.Connection", task: Row, bot: str, kind: str) -> bool
 
 # The wake key's kind for a bot Jev picked to comment on a Related input stage (backend/related_input.py).
 RELATED = "related"
+# Server-only internal kind for never_stuck.quiet_floor's manager-bot escalation (trusted via sender_id == keeper).
+QUIET_MANAGER = "quiet_manager"
 # The wake key's kind for "what this task filed has ended" (task_engine._ended): its owner bot's run may start though
 # it has no turn, since the task waits on a person's OK that the filed review was about.
 FILED = "filed"

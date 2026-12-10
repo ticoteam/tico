@@ -101,13 +101,13 @@ def _said(c, task_id, actor):
     return [str(row[0]).split("\n")[0] for row in rows]
 
 
-def test_a_bot_that_stops_early_is_left_to_its_monitors_and_the_quiet_floor_asks_a_person_after_three_days(
+def test_a_bot_that_stops_early_is_left_to_its_monitors_and_the_quiet_floor_wakes_manager_bot_after_three_days(
     c, general, later
 ):
     """The pass counts no tries and climbs no ladder: a run that finished is the bot's word on where the task stands, and
     whether a stalled task needs its owner woken, its manager told or a person asked is its Monitors' to judge (the
-    Stuck check). Under them is the Quiet floor: 72 hours with no activity and no Monitor action puts the task to a
-    person who reads it, with one comment that @mentions them, at most once a week."""
+    Stuck check). Under them is the Quiet floor: 72 hours with no activity and no Monitor action escalates once a week
+    to a usable manager bot first (never pinging the human when a bot manager can take it)."""
     task_id = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)["id"]
     assert later(minutes=30) == {}  # its first wake still waits for a run: nothing more is sent
     X.ran(c, task_id, BUILDER)  # the run ended and nothing changed
@@ -116,16 +116,77 @@ def test_a_bot_that_stops_early_is_left_to_its_monitors_and_the_quiet_floor_asks
     assert X.wakes(c, task_id, MANAGER) == []
     assert later(hours=17, minutes=14) == {} and _asked(c, task_id) == []
     assert later(minutes=1) == {"flagged": 1}  # 72 hours from its start: a run is no activity
+    assert _asked(c, task_id) == []  # human was not pinged while a manager bot is available
+    assert _queued(c, task_id) == [MANAGER] and len(X.wakes(c, task_id, MANAGER)) == 1
+    [mgr_msg] = [
+        r[0]
+        for r in c.execute(
+            "SELECT m.id FROM messages m JOIN jobs j ON j.message_id=m.id "
+            "WHERE m.wake_key LIKE ? AND j.bot_id='manager' AND j.state='queued'",
+            (f"{task_id}:%:quiet:%",),
+        ).fetchall()
+    ]
+    assert task_wakes.may_start(c, mgr_msg) is True
+    assert later(days=1) == {}  # same week: once
+    # If the manager bot runs and leaves the task untouched, the next week escalates to a person once.
+    X.ran(c, task_id, MANAGER)
+    assert later(days=7) == {"flagged": 1}
     assert _asked(c, task_id) == [(ANA, BUILDER)]
-    assert later(days=1) == {} and later(days=9) == {}  # the ask is open: once
-    assert X.wakes(c, task_id, MANAGER) == [] and _queued(c, task_id) == []
+    assert later(days=9) == {}  # open human ask stops further quiet-floor flags
+
+
+def test_quiet_floor_prefers_direct_org_chart_bot_manager_over_pipeline_manager(c, general, later):
+    c.execute("UPDATE bot_config SET reports_to='reviewer' WHERE bot='builder'")
+    task_id = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)["id"]
+    X.ran(c, task_id, BUILDER)
+    assert later(days=3, minutes=1) == {"flagged": 1}
+    assert _asked(c, task_id) == []
+    assert _queued(c, task_id) == [REVIEWER]
+    # Real claim-time check: task_wakes.may_start admits the quiet-floor manager wake (not canceled as no_turn).
+    [wake_msg] = [
+        r[0]
+        for r in c.execute(
+            "SELECT m.id FROM messages m JOIN jobs j ON j.message_id=m.id "
+            "WHERE m.wake_key LIKE ? AND j.bot_id='reviewer' AND j.state='queued'",
+            (f"{task_id}:%:quiet:%",),
+        ).fetchall()
+    ]
+    assert task_wakes.may_start(c, wake_msg) is True
+    # A non-Tico sender cannot spoof a quiet-floor manager wake, and a person holding the turn blocks it.
+    c.execute("UPDATE messages SET sender_id=? WHERE id=?", (BUILDER, wake_msg))
+    assert task_wakes.may_start(c, wake_msg) is False
+    c.execute("UPDATE messages SET sender_id=? WHERE id=?", (H.TICO_ACTOR, wake_msg))
+    c.execute("UPDATE jobs SET state='queued' WHERE message_id=?", (wake_msg,))
+    X.ok_ask(c, task_id, BUILDER, ANA, "Approve this?")
+    assert task_wakes.may_start(c, wake_msg) is False
+
+
+def test_quiet_floor_falls_back_to_general_manager_and_is_claimable(c, general, later):
+    from backend import general_manager
+
+    X.bot(c, general_manager.SLUG)
+    c.execute("UPDATE bots SET state='paused' WHERE id='manager'")
+    task_id = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)["id"]
+    X.ran(c, task_id, BUILDER)
+    assert later(days=3, minutes=1) == {"flagged": 1}
+    gm = f"bot:{general_manager.SLUG}"
+    assert _asked(c, task_id) == [] and _queued(c, task_id) == [gm]
+    [wake_msg] = [
+        r[0]
+        for r in c.execute(
+            "SELECT m.id FROM messages m JOIN jobs j ON j.message_id=m.id "
+            "WHERE m.wake_key LIKE ? AND j.bot_id=? AND j.state='queued'",
+            (f"{task_id}:%:quiet:%", general_manager.SLUG),
+        ).fetchall()
+    ]
+    assert task_wakes.may_start(c, wake_msg) is True
 
 
 def test_the_quiet_floor_asks_through_agent_ops_for_a_bot_that_cannot_run(c, general, later):
     X.bot(c, "botops")
     task_id = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)["id"]
     X.ran(c, task_id, BUILDER)
-    c.execute("UPDATE bots SET state='paused' WHERE id='builder'")
+    c.execute("UPDATE bots SET state='paused' WHERE id IN ('builder', 'manager')")
     assert later(days=3, minutes=1) == {"flagged": 1}
     assert _asked(c, task_id) == [(ANA, "bot:botops")]
 
@@ -151,6 +212,7 @@ def test_a_queued_wake_keeps_the_quiet_floor_off_only_when_the_first_wait_is_a_r
 def test_a_quiet_floor_ask_that_is_refused_keeps_the_weeks_flag_and_lets_nobody_in(c, general, later, monkeypatch):
     task_id = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)["id"]
     X.ran(c, task_id, BUILDER)
+    c.execute("UPDATE bots SET state='paused' WHERE id='manager'")
     asked = []
 
     def refuse(*args, **kwargs):
@@ -594,14 +656,14 @@ def test_a_bot_that_reads_its_own_inbox_is_on_its_way_until_it_reads_its_wake(c,
     assert later(minutes=10) == {} and len(_said(c, task_id, BUILDER)) == 1
 
 
-def test_an_outside_agent_that_stops_reading_its_inbox_is_put_to_a_person_by_the_quiet_floor(c, general, later):
+def test_an_outside_agent_that_stops_reading_its_inbox_is_escalated_to_manager_bot_by_quiet_floor(c, general, later):
     """While its start sits unread it is on its way, as a queued wake is; three days with nothing and the Quiet floor
-    asks a person who reads it, with its bot as the one asking."""
+    escalates to its manager bot first (falling back to a person only if no manager bot is usable)."""
     _reads_its_inbox(c, "builder")
     task_id = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)["id"]
     assert later(hours=71, minutes=59) == {} and _asked(c, task_id) == []
     assert later(minutes=1) == {"flagged": 1}
-    assert _asked(c, task_id) == [(ANA, BUILDER)]
+    assert _asked(c, task_id) == [] and _queued(c, task_id) == [MANAGER]
     assert later(days=1) == {}  # once, not every pass
 
 

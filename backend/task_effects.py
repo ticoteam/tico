@@ -159,12 +159,11 @@ def _tell_requester(conn: "sqlite3.Connection", after: Row, actor: str, why: str
 def _tell_people(conn: "sqlite3.Connection", after: Row, actor: str, why: str | None) -> None:
     """Write one Tico completion line ("Done:" or "Closed:") in the task's own thread and deliver it only to the people
     who should hear it in Inbox:
-    - anyone who turned on "Notify me when done" (`task_notify_done`) and still reads the task (even if not a requester),
-    - human requesters (`requester_id` and `task_requesters`) when the task ended Closed (without a result) or is a
-      plain (non-pipeline, non-routine) task.
-    Routine or pipeline tasks ending Done with nobody opted in still write the "Done:" line in the thread as quiet task
-    news (`refs.task`), so the record is unchanged without creating an unread Inbox item or delivery. Never delivers to
-    the actor who ended the task, and never widens private-task visibility."""
+    - anyone who turned on "Notify me when done" (`task_notify_done`) and still reads the task (when it ends Done),
+    - human requesters (`requester_id` and `task_requesters`) when a plain (non-pipeline, non-routine) task ends Done.
+    Closed tasks and routine/pipeline tasks ending Done with nobody opted in still write their line in the thread as
+    quiet task news (`refs.task`), so the record is unchanged without creating an unread Inbox item or delivery. Never
+    delivers to the actor who ended the task, and never widens private-task visibility."""
     H = _h()
     visit: Row = after.get("visit") or {}
     room = H.conversation(conn, after.get("conversation_id")) if after.get("conversation_id") else None
@@ -190,7 +189,10 @@ def _tell_people(conn: "sqlite3.Connection", after: Row, actor: str, why: str | 
     done = after["status"] == "done"
     is_pipeline = bool(after.get("pipeline_id")) and after.get("pipeline_id") != H.GENERAL_PIPELINE
     is_routine = bool(after.get("routine"))
-    if not done or (not is_pipeline and not is_routine):
+    if not done:
+        # Closing a task always clears it out of Inbox — never deliver a "Closed:" notification to anyone.
+        notify_people = []
+    elif not is_pipeline and not is_routine:
         notify_people = list(dict.fromkeys([*human_requesters, *opted_in]))
     else:
         notify_people = list(dict.fromkeys(opted_in))

@@ -417,13 +417,18 @@ def test_a_human_requester_hears_the_end_once_per_completion(api):
     with api.app.state.store.transaction() as c:
         H.task_move(c, "human:ana", row["id"], H.TASK_REOPEN, "One more account", mover=True)
         H.task_close(c, "human:ana", row["id"], "Moved to June", mover=True)
-    assert [r["body"] for r in told(api, "human:ben")] == ["Done: May is closed.", "Closed: Moved to June"]
+    # Closing writes a quiet audit line on the thread with no delivery, so closed tasks never surface in Inbox.
+    assert [r["body"] for r in told(api, "human:ben")] == ["Done: May is closed."]
+    assert rows(api, "SELECT body FROM messages WHERE wake_key LIKE ? ORDER BY rowid", f"{row['id']}:%:told") == [
+        {"body": "Done: May is closed."},
+        {"body": "Closed: Moved to June"},
+    ]
     assert told(api, "human:ana") == []
-    # A requester who also holds it hears it too, unless they ended it themselves.
+    # A requester who also holds it stays quiet on close as well (no Inbox delivery on Closed).
     with api.app.state.store.transaction() as c:
         own = H.task_create(c, "human:ben", "File the May report", "For the board.", "human:ben", lint=False)
         H.task_close(c, "human:ana", own["id"], "Not needed this month", mover=True)
-    assert told(api, "human:ben")[-1]["body"] == "Closed: Not needed this month"
+    assert [r["body"] for r in told(api, "human:ben")] == ["Done: May is closed."]
     # An agent requester gets only its quiet report, as before.
     with api.app.state.store.transaction() as c:
         filed = H.task_create(c, "bot:cpo", "Check the refunds", "For May.", "bot:ops", lint=False)

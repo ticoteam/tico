@@ -94,8 +94,19 @@ def _holds(c: Any, auth: Any, who: Any) -> list[dict[str, Any]]:
     known = teammate_access.Known(c, who, auth) if holds else None
     out = []
     for h in holds:
-        row = c.execute("SELECT task_id FROM org_rule_holds WHERE id=?", (h["id"],)).fetchone()
         place = org_rule_check.held_thread(c, v, h["id"])
+        row = c.execute(
+            "SELECT h.task_id, t.status AS task_status, pt.status AS place_status "
+            "FROM org_rule_holds h "
+            "LEFT JOIN tasks t ON t.id=h.task_id "
+            "LEFT JOIN conversations cv ON cv.id=? "
+            "LEFT JOIN conversations r ON r.id=cv.root_id "
+            "LEFT JOIN tasks pt ON pt.id=COALESCE(cv.task_id, r.task_id) "
+            "WHERE h.id=?",
+            (place, h["id"]),
+        ).fetchone()
+        if row and (row["task_status"] == "closed" or row["place_status"] == "closed"):
+            continue
         task = row["task_id"] if row else None
         href = f"/threads/{place}" if place else f"/task/{task}" if task else "/rules"
         out.append({**dict(h), "href": href, "author": _hold_author(known, h["author"])})
@@ -246,7 +257,14 @@ def build(
         cards += tasks_lane(c, auth, who, count_only=count_only)
     if lane in ("all", "threads"):
         pins = {ref.partition(":")[2] for ref, row in held.items() if ref.startswith("thread:") and row.get("pinned")}
-        found, out.partial = inbox_threads.items(c, auth, who, marked, pins, source_modes=source_modes)
+        done_versions = {
+            ref.partition(":")[2]: int(row["at_version"])
+            for ref, row in held.items()
+            if ref.startswith("thread:") and row.get("state") == "done" and str(row.get("at_version") or "").isdigit()
+        }
+        found, out.partial = inbox_threads.items(
+            c, auth, who, marked, pins, source_modes=source_modes, done_versions=done_versions
+        )
         cards += found
     if lane in ("all", "mail"):
         mail = channel_hooks.mail().inbox_mail(
