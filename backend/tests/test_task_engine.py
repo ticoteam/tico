@@ -740,3 +740,30 @@ def test_moves_record_automatic_met_push_past_and_requests_move_on_reasons(c, ge
     # _met_reason avoids redundant Name: Name (e.g. GitHub "Checks pass: Checks pass")
     req = {"id": "r1", "kind": "item", "line": "Checks pass"}
     assert E._met_reason(R.Standing(req, R.MET, line="Checks pass")) == "Checks pass"
+
+    # Bound OK wording is confidential to its parties and never copied into move reasons
+    from backend import task_asks as K
+
+    email = {"to": ["pat@acme.example"], "subject": "Payroll", "body_sha256": "a" * 64}
+    asked = K.ask_ok(
+        c,
+        "bot:builder",
+        ANA,
+        "Approve confidential Acme Payroll wire",
+        shows=["email:e1"],
+        subject="hq_reply:TK-9",
+        content=email,
+    )
+    bound_task_id, bound_rid = asked["task_id"], asked["requirement_id"]
+    X.say_done(c, E.task(c, bound_task_id))
+    shown = K.show(c, ANA, bound_rid, email, own_click=True)
+    K.give_ok(c, ANA, bound_rid, shown, own_click=True)
+    E.advance(c, bound_task_id)
+    bound_move = json.loads(
+        c.execute(
+            "SELECT data FROM history_events WHERE subject_type='task' AND subject_id=? AND kind='move' "
+            "ORDER BY rowid DESC LIMIT 1",
+            (bound_task_id,),
+        ).fetchone()[0]
+    )
+    assert all("Acme Payroll" not in reason for reason in bound_move.get("reasons", []))
