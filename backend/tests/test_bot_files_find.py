@@ -1,8 +1,12 @@
 """A bot's Files rail: search and kind narrow the newest-first list, recent means the content changed, and the files a
 bot names in its messages resolve to links (docs/files.md)."""
 
+import base64
+
+from backend import file_library
 from backend.tests.helpers.api import headers
 from backend.tests.helpers.files import publish, turn
+from backend.tests.helpers.office_files import PKG, R, W, bomb, docx, locked_pdf, pack, text_pdf
 
 SEPT = 1757000000  # 2025-09-04T15:33:20Z, an old commit's time
 
@@ -130,3 +134,128 @@ def test_the_agent_file_list_tool_passes_the_kind_filter():
     api = Api()
     files_list(api, {"bot": "ops", "kind": "page"})
     assert api.call == ("bots/ops/files", {"limit": None, "cursor": None, "kind": "page"})
+
+
+# ---------------------------------------------------------------------------------------- words inside PDF and Word
+def office(api, attempt, name, data):
+    """Publish a PDF or Word file's bytes, as a bot's computer does."""
+    r = publish(api, attempt, name, None, content_base64=base64.b64encode(data).decode())
+    assert r.status_code == 200, r.text
+    return r.json()["file"]["id"]
+
+
+def found(api, q, who="ben-test"):
+    """Library search: {file id: excerpt}."""
+    r = api.get("/api/v2/files/search?q=" + q, headers=headers(who))
+    assert r.status_code == 200, r.text
+    return {hit["id"]: hit["excerpt"] for hit in r.json()["results"]}
+
+
+def background(api):
+    """The background pass, run until it has nothing left (the server runs it every minute), in a bounded number of
+    calls: a pass that never empties its queue fails here instead of hanging."""
+    for _ in range(20):
+        if not file_library.backfill(api.app.state.store, api.app.state.blobs):
+            return
+    raise AssertionError("the background pass never finished")
+
+
+def word(*runs):
+    """A .docx whose one paragraph holds these runs; a run (text, True) is bold. Its first line is a heading."""
+    body = "".join(
+        "<w:r>" + ("<w:rPr><w:b/></w:rPr>" if bold else "") + f"<w:t xml:space='preserve'>{text}</w:t></w:r>"
+        for text, bold in runs
+    )
+    return pack(
+        {
+            "_rels/.rels": f'<?xml version="1.0"?><Relationships xmlns="{PKG}">'
+            f'<Relationship Id="rId1" Type="{R}/officeDocument" Target="word/document.xml"/></Relationships>',
+            "word/document.xml": f'<?xml version="1.0"?><w:document xmlns:w="{W}"><w:body>'
+            '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Supplier agreement</w:t></w:r></w:p>'
+            f"<w:p>{body}</w:p></w:body></w:document>",
+        }
+    )
+
+
+def test_a_word_in_the_body_of_a_word_file_or_a_pdf_finds_it_with_an_excerpt(api):
+    _, attempt = turn(api)
+    letter = office(
+        api, attempt, "agreement.docx", word(("Signed with ", False), ("Harbour Logistics", True), (".", False))
+    )
+    cert = office(
+        api, attempt, "certificate.pdf", text_pdf("Insurance certificate", "Cover", "Harbour Logistics renewal")
+    )
+    assert found(api, "agreement") == {letter: ""}, "the name finds it at once, as today"
+    background(api)
+    hits = found(api, "harbour")
+    assert set(hits) == {letter, cert}
+    assert hits[letter] == "Supplier agreement Signed with Harbour Logistics.", "plain words: no # or ** marks"
+    assert "Harbour Logistics renewal" in hits[cert], "page 3 of the PDF"
+    assert found(api, "harbour", who="cara-test") == {}, "a file the viewer may not read stays hidden"
+
+
+def test_publishing_a_pdf_reads_none_of_it_until_the_background_pass(api, monkeypatch):
+    """A 25 MB PDF uploads as fast as on main: its text is read later, in the background, never in the upload."""
+    from backend import docs_import_run
+
+    _, attempt = turn(api)
+    calls = []
+    real = docs_import_run.to_text
+    monkeypatch.setattr(docs_import_run, "to_text", lambda *a, **k: calls.append(a[0]) or real(*a, **k))
+    cert = office(api, attempt, "certificate.pdf", text_pdf("Harbour Logistics"))
+    assert calls == [] and found(api, "harbour") == {}
+    background(api)
+    assert len(calls) == 1 and set(found(api, "harbour")) == {cert}
+
+
+def test_a_new_version_drops_the_old_words_and_finds_the_new_ones_after_the_pass(api):
+    _, attempt = turn(api)
+    cert = office(api, attempt, "certificate.pdf", text_pdf("Harbour Logistics 2026"))
+    background(api)
+    assert set(found(api, "harbour")) == {cert}
+    office(api, attempt, "certificate.pdf", text_pdf("Seaway Freight 2027"))
+    assert found(api, "harbour") == {}, "a word only the old version had no longer finds it"
+    background(api)
+    assert found(api, "harbour") == {} and set(found(api, "seaway")) == {cert}
+
+
+def test_a_file_that_cannot_be_read_is_found_by_its_name_and_the_pass_goes_on(api):
+    _, attempt = turn(api)
+    bad = {
+        office(api, attempt, "scan.pdf", text_pdf("")): "scan",
+        office(api, attempt, "locked.pdf", locked_pdf("Harbour Logistics")): "locked",
+        office(api, attempt, "broken.pdf", b"%PDF-1.4\nnot really a pdf"): "broken",
+        office(api, attempt, "bomb.docx", bomb("docx")): "bomb",
+        office(
+            api,
+            attempt,
+            "entities.docx",
+            docx(
+                [(None, "Harbour")],
+                extra={"word/document.xml": '<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "Harbour">]><x/>'},
+            ),
+        ): "entities",
+    }
+    good = office(api, attempt, "certificate.pdf", text_pdf("Harbour Logistics"))
+    background(api)
+    assert set(found(api, "harbour")) == {good}, "the readable file beside them is still read"
+    for fid, name in bad.items():
+        assert set(found(api, name)) == {fid}, name
+    assert file_library.backfill(api.app.state.store, api.app.state.blobs) == 0, "each is tried once, not every pass"
+
+
+def test_pdf_and_word_files_indexed_before_the_release_are_read_once(api):
+    _, attempt = turn(api)
+    old = [office(api, attempt, f"contract-{n}.pdf", text_pdf(f"Harbour Logistics clause {n}")) for n in range(3)]
+    old.append(office(api, attempt, "letter.docx", docx([(None, "Harbour Logistics letter")])))
+    store = api.app.state.store
+    with store.transaction() as c:  # what main left: each held at its version with no text
+        for fid in old:
+            file_library.index(c, fid, 1, c.execute("SELECT title FROM bot_files WHERE id=?", (fid,)).fetchone()[0], "")
+    assert found(api, "harbour") == {}
+    background(api)
+    assert set(found(api, "harbour")) == set(old)
+    with store.transaction() as c:  # a later empty row (a scan read after the release) is never swept again
+        file_library.index(c, old[0], 1, "contract-0.pdf", "")
+    background(api)
+    assert set(found(api, "harbour")) == set(old[1:])

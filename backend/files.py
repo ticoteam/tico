@@ -2664,6 +2664,7 @@ class Files:
                     row["current_version"],
                     row["title"],
                     "" if staged else file_library.extract(mime, data),
+                    later=file_library.reads_later(mime),  # PDF and Word: the words in the background, never here
                 )
             elif fields.get("title"):
                 file_library.retitle(c, row["id"], row["title"])

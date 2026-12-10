@@ -52,12 +52,24 @@ def to_markdown(filename, data, *, max_chars, cancel=None):
         _slots.release()
 
 
-def _convert(filename, data, max_chars, cancel):
+def to_text(filename, data, *, max_chars):
+    """The plain words of a .docx or .pdf for Files search (docs_import.to_text), at most `max_chars`, read in the
+    same worker under the same budgets and slots as an import. ValueError when it cannot be read; Busy when every
+    slot is taken (a person's import comes first, so the caller tries again later)."""
+    if not _slots.acquire(blocking=False):
+        raise Busy(BUSY_MESSAGE)
+    try:
+        return _convert(filename, data, max_chars, None, mode="text")[0]
+    finally:
+        _slots.release()
+
+
+def _convert(filename, data, max_chars, cancel, mode="markdown"):
     with tempfile.TemporaryDirectory(prefix="tico-import-") as work:
         root = Path(work)
         (root / "input").write_bytes(data)
         (root / "request.json").write_text(
-            json.dumps({"filename": filename, "max_chars": max_chars, "memory_bytes": MEMORY_LIMIT})
+            json.dumps({"filename": filename, "max_chars": max_chars, "memory_bytes": MEMORY_LIMIT, "mode": mode})
         )
         stderr_path = root / "stderr.log"
         with open(stderr_path, "wb") as errors:

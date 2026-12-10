@@ -61,6 +61,8 @@ WORD_STYLES = "\n".join(
 )
 WORD_TITLE = re.compile(r'<h1 class="title">(.*?)</h1>', re.S)
 WORD_NOTE_BACK = re.compile(r'<a href="#(?:footnote|endnote)-ref-[^"]*">\u2191</a>')  # a note's way back up
+# Bold, italic, links and the like: their words run on with the words beside them ("Harbour Logistics." not "... .").
+WORD_INLINE = re.compile(r"</?(?:strong|em|u|s|sup|sub|a)(?:\s[^>]*)?>")
 MAX_PARTS = 5_000
 MAX_UNPACKED = 4 * MAX_XML
 
@@ -95,11 +97,9 @@ def _check_docx(data):
             raise ValueError("That Word file uses XML features Tico does not read")
 
 
-def from_docx(data):
-    """mammoth reads the Word file as HTML (headings, lists, tables, links, bold and italic, notes; no pictures) with
-    Tico's style map only, and the HTML becomes Markdown as an HTML import does, keeping only web and mail links."""
+def _docx_html(data):
+    """The Word file as mammoth's HTML, after the safety check, with Tico's style map only and no pictures."""
     import mammoth
-    from bs4 import BeautifulSoup
 
     _check_docx(data)
     try:
@@ -113,7 +113,15 @@ def from_docx(data):
         raise
     except Exception as exc:  # mammoth's own: a missing part or reference, bad XML, a bad number, nesting too deep
         raise ValueError("That Word file could not be read") from exc
-    html = WORD_NOTE_BACK.sub("", html)
+    return WORD_NOTE_BACK.sub("", html)
+
+
+def from_docx(data):
+    """mammoth reads the Word file as HTML (headings, lists, tables, links, bold and italic, notes; no pictures) with
+    Tico's style map only, and the HTML becomes Markdown as an HTML import does, keeping only web and mail links."""
+    from bs4 import BeautifulSoup
+
+    html = _docx_html(data)
     text = from_html(html, links=("http://", "https://", "mailto:"))[0]
     if not text.strip():
         raise ValueError("That Word file has no text")
@@ -122,7 +130,8 @@ def from_docx(data):
 
 
 # ---------------------------------------------------------------------------- PDF
-def from_pdf(data):
+def pdf_pages(data):
+    """Each page's text, under the import's checks: not password protected, at most MAX_PDF_PAGES pages."""
     try:
         from pypdf import PdfReader
 
@@ -137,13 +146,33 @@ def from_pdf(data):
         raise
     except Exception as exc:
         raise ValueError("That PDF could not be read") from exc
+    return pages, title
+
+
+def from_pdf(data):
+    pages, title = pdf_pages(data)
     text = "\n\n".join(p for p in pages if p)
     if not text:
         raise ValueError("That PDF has no text to import (a scan needs OCR first)")
     return normalize(text), title
 
 
-# ---------------------------------------------------------------------------- entry point
+# ---------------------------------------------------------------------------- entry points
+def to_text(filename, data):
+    """The plain words of a .docx or .pdf for Files search: no Markdown marks, a line per block, "" for a file with
+    none (a scan). ValueError for a file the import would refuse (too large, password protected, unsafe, broken)."""
+    name = str(filename or "").lower()
+    if len(data) > MAX_BYTES:
+        raise ValueError("That file is larger than 50 MB")
+    if name.endswith(".pdf"):
+        text = "\n\n".join(p for p in pdf_pages(data)[0] if p)
+    elif name.endswith(".docx"):
+        text = html_convert.to_text(WORD_INLINE.sub("", _docx_html(data)))[0]
+    else:
+        raise ValueError("Only .docx and .pdf files are read for search")
+    return normalize(text).strip()
+
+
 def to_markdown(filename, data):
     """(markdown, title guess) for an uploaded file. ValueError says what is wrong with it."""
     name = str(filename or "").lower()
