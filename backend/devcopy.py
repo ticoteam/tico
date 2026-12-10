@@ -539,6 +539,7 @@ KEEP = frozenset(
         "memory_tidy_cards",
         "memory_tidy_keeps",
         "storage_moves",
+        "strategy_bets",  # kept empty so pending Market migration commutes; dropped in a follow-up migration
         "system_runs",
         "tags",
         "task_assets",
