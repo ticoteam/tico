@@ -1,8 +1,9 @@
 # The Assistant
 
 Every human has one private DM with the team's assistant (the `assistant` bot; you may have renamed it): a personal
-bot that knows how Tico is laid out and does things in it on your behalf. **Tico Assistant** opens it from any page except its own page and setup, and still opens while the signed-out banner shows. Where no person has loaded, the row is not shown and ⌘J does nothing; Search's icon becomes a row of its own. On a computer **Assistant** starts the sidebar's foot, one row with Search's icon (⌘K), **Help** and your picture (its up arrow opens the account menu); it (or ⌘J / Ctrl+J) opens the Assistant in the sidebar, in place of the list, with the foot still below it. The sidebar is wider while it is open (340 px where the window has room); the page moves over and is never covered, and a page's own chat on the right stays open beside it. On a phone the Liquid Dot in the middle of the tab bar (**Assistant**) opens it as a sheet, even while the signed-out banner shows. On the Assistant page a tap on that tab does not open the sheet at once; it comes up when you leave that page by a link, not by the tab bar. Where no person has loaded, a tap on that tab opens the sheet only once one does. During setup the tab bar is not shown. The panel names the page it sees. A message sent from it records that page, but the Assistant is not told it, so the page open behind the chat never steers an answer: it reads what your words name and looks a page up when you ask about one. The panel is called **Tico Assistant** (or the name your team
-gave the assistant); its header has the dot, the name and the page it sees. The DM is also a
+bot that knows how Tico is laid out and does things in it on your behalf. **Tico Assistant** opens it from any page except its own page and setup, and still opens while the signed-out banner shows. Where no person has loaded, the row is not shown and ⌘J does nothing; Search's icon becomes a row of its own. On a computer **Assistant** starts the sidebar's foot, one row with Search's icon (⌘K), **Help** and your picture (its up arrow opens the account menu); it (or ⌘J / Ctrl+J) opens the Assistant in the sidebar, in place of the list, with the foot still below it. The sidebar is wider while it is open (340 px where the window has room); the page moves over and is never covered, and a page's own chat on the right stays open beside it. On a phone the Liquid Dot in the middle of the tab bar (**Assistant**) opens it as a sheet, even while the signed-out banner shows. On the Assistant page a tap on that tab does not open the sheet at once; it comes up when you leave that page by a link, not by the tab bar. Where no person has loaded, a tap on that tab opens the sheet only once one does. During setup the tab bar is not shown. The panel is called **Tico Assistant** (or the name your team
+gave the assistant). Its header has the dot, the name and the current page. Each message includes a pointer to that page
+and any open item. The Assistant uses the pointer when the page helps answer your question. The DM is also a
 page of its own (`#/assistant`): the assistant's name, then the same thread and composer as a bot's Home, with a
 few things to ask while it is empty. The **Assistant** tab, first on your own page (`#/person/<you>`), opens the same
 page. Attach files or
@@ -448,10 +449,11 @@ Names come with ids (`sender_name`, `owner_name`, and an `actors` map), as elsew
 Its rulebook is one page, `templates/catalog/assistant/AGENTS.md`: the routing table (answer a question from the record
 itself, make a one-call change as you, hand real work to the bot that owns it with `tico task create --owner`), its
 authority (never beyond you, never an OK, a card for what the server holds) and its receipts (one line per change with
-its link and how to undo it, about 90 words a reply). Its playbooks are procedures it opens when a job needs one, never
-before each turn: `jobs.md` (the command per job), `assistant-chat.md` (cards, clearing a queue, goals),
-`acting-for-them.md` (bots' questions, inbox routines, email), `tico-map.md` (how Tico is organised) and
-`daily-sweep.md` (the morning message). Its MCP tool listing (`tools/list`) is the short set those files name
+its link and how to undo it). Replies are concise by default and include the detail the request needs. Its playbooks
+are procedures it opens when a job needs one, never before each turn: `jobs.md` (the command per job),
+`assistant-chat.md` (cards, clearing a queue, goals), `acting-for-them.md` (bots' questions, inbox routines, email),
+`tico-map.md` (how Tico is organised) and `daily-sweep.md` (the morning message). Its MCP tool listing (`tools/list`)
+is the short set those files name
 (`ASSISTANT_TOOLS` in `clients/commands/_access.py`), while every tool offered to any person is offered to the
 Assistant by name, through `tico_find`/`tico_call`, and through the `tico` CLI; the server's gate
 (`backend/route_policy.py`) and each route's own checks decide what runs. They live in the bot's repository; edit them

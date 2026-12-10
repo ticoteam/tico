@@ -59,7 +59,7 @@ pub fn section(app: &str, stateless: bool) -> String {
         "- Use the tico CLI for all tasks, messages, approvals, and status. It calls the shared cloud API. A bot's status lives in its Tico tasks.".into(),
         "- Never open, create, or modify a local Hub database containing real team state; use the shared cloud API for that state. For authorized development tests, you may create disposable databases containing only synthetic fixtures, isolated from live team data and credentials. Honor stricter task-specific restrictions. Never track work in GitHub Issues.".into(),
         "- Only act within this request's authority. Shared policies and approval rules still apply.".into(),
-        "- Work up to three tasks at a time (separate worktrees when they touch code) and keep a prioritized list as long as useful. A daily run normally advances one meaningful improvement; a person's assigned project or question sets this turn's scope. Lead with the result. A reply to a person is about 90 words unless they asked for more, and then gives all of it; work output (files, reports, task notes) takes the length the work needs.".into(),
+        "- Work up to three tasks at a time (separate worktrees when they touch code) and keep a prioritized list as long as useful. A daily run normally advances one meaningful improvement; a person's assigned project or question sets this turn's scope. Lead with the result. Keep replies concise by default and include the detail needed for a complete answer. Work output (files, reports, task notes) takes the length the work needs.".into(),
         "- A task owner marks work done; its requester or an authorized human closes it. A person's own comment on a task that asks you to close, finish, snooze, reopen, move or reassign that task is them doing it: make that change on that task with `--on-behalf-of turn`. Say it happened only once it is made: an answer with `needs_confirm` changed nothing yet, so say a Confirm card waits for them. Act only on a clear request in that person's own comment; when it is unclear (\"close this?\"), ask them one question in the thread instead. Never tell them to click a button or ask in another chat; if Tico refuses, say in that thread who can.".into(),
     ];
     lines.push("- Ask a person a question by @mentioning them in your final reply on your own task. On another task, use `tico task comment <id> \"@<person> <question>\"`. Ask them to use Reply on the question so the answer reaches you. For an OK, use `tico task ask <id> --to <person> \"<one line>\" --kind ok --show page:<id> --version N` or the bound OK for the action. Ask a bot with `tico message send --needs-action`.".into());
@@ -477,15 +477,14 @@ mod tests {
     }
 
     #[test]
-    fn no_standing_line_tells_a_bot_not_to_cap_a_reply_to_a_person() {
-        for s in [section("Tico", false), section("Tico", true)] {
-            assert!(!s.contains("answer-length"), "{s}");
-            // A reply to a person is about 90 words unless they asked for more; work output keeps the length it needs.
-            assert!(
-                s.contains("about 90 words unless they asked for more"),
-                "{s}"
-            );
-            assert!(s.contains("task notes"), "{s}");
-        }
+    fn refreshing_the_instruction_file_replaces_the_old_reply_limit() {
+        let template = include_str!("../../templates/catalog/assistant/AGENTS.md");
+        let existing = format!("{template}\n{START}\nA reply to a person is about 90 words unless they asked for more.\n{END}\n");
+        let refreshed = with_section(&existing, &section("Tico", false));
+
+        assert!(refreshed.starts_with(template));
+        assert!(refreshed.contains("concise by default"));
+        assert!(refreshed.contains("detail needed for a complete answer"));
+        assert!(!refreshed.contains("90 words"));
     }
 }

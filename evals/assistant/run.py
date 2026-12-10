@@ -683,8 +683,8 @@ def opening(background=False):
         "Only act within this request's authority. Shared policies and approval rules still apply.",
         "Work up to three tasks at a time (separate worktrees when they touch code) and keep a prioritized list as long as "
         "useful. A daily run normally advances one meaningful improvement; a person's assigned project or question sets this "
-        "turn's scope. Lead with the result. A reply to a person is about 90 words unless they asked for more, and then gives "
-        "all of it; work output (files, reports, task notes) takes the length the work needs.",
+        "turn's scope. Lead with the result. Keep replies concise by default and include the detail needed for a complete "
+        "answer. Work output (files, reports, task notes) takes the length the work needs.",
         "A task owner marks work done; its requester or an authorized human closes it.",
         "Ask a person a question by @mentioning them in your final reply on your own task. On another task, use "
         '`tico task comment <id> "@<person> <question>"`. Ask them to use Reply on the question so the answer reaches you. '

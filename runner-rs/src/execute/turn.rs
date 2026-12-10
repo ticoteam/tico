@@ -972,12 +972,23 @@ impl Runner {
                 // Held only until the sign-in this turn triggers has landed, not for the length of the turn: the
                 // others follow a few seconds behind, warm.
                 let t = self.start_turn(&aid, &bot, h, &th, &prompt, effort.as_deref(), &refs, &attempt, &mut goal, &own).await?;
-                let warm_by = Instant::now() + Duration::from_secs(CLAUDE_COLD_START_HOLD_S);
-                while Instant::now() < warm_by && crate::profiles::claude_token_cold(selected.as_ref()) {
-                    if self.stopping() || flags.lost.load(Ordering::SeqCst) {
-                        break;
+                let wait_for_sign_in = async {
+                    let warm_by = Instant::now() + Duration::from_secs(CLAUDE_COLD_START_HOLD_S);
+                    while Instant::now() < warm_by && crate::profiles::claude_token_cold(selected.as_ref()) {
+                        if self.stopping() || flags.lost.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(500)).await;
                     }
-                    tokio::time::sleep(Duration::from_millis(500)).await;
+                };
+                if let Host::Claude(claude) = &*h {
+                    // Leave the host's failure event (with its drained stderr) for drive to settle.
+                    tokio::select! {
+                        _ = wait_for_sign_in => {},
+                        _ = claude.wait_for_process_exit(&t) => {},
+                    }
+                } else {
+                    wait_for_sign_in.await;
                 }
                 t
             } else {

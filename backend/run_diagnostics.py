@@ -302,6 +302,9 @@ def reason(c, row: AttemptRow, outcome, summary=''):
             code = p['exit_code']
             if p.get('oom_killed') is True:
                 return 'OOM-killed (reported by the runner)'
+            detail = p.get('process_exit_detail')
+            if isinstance(detail, str) and detail.strip():
+                return scrub(detail)[:500]
             return f'Process exited (signal {-code})' if code < 0 else f'Process exited (exit code {code})'
         if ev['kind'] == 'error' and p.get('error'):
             err = p['error']
