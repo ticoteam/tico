@@ -922,6 +922,19 @@ fn bot_checkout(tmp: &Path) -> (PathBuf, PathBuf) {
 async fn the_session_worktree_cap_evicts_the_oldest_idle_checkout_and_restores_its_work() {
     let tmp = Tmp::new();
     let (projects, main) = bot_checkout(&tmp.0);
+    std::fs::write(main.join(".git/info/exclude"), "notes/\ntarget/\n").unwrap();
+    std::fs::write(main.join("user-draft"), "user stash").unwrap();
+    sh(
+        &main,
+        &[
+            "stash",
+            "push",
+            "--include-untracked",
+            "-m",
+            "existing user stash",
+        ],
+    );
+    let user_stash = sh(&main, &["stash", "list", "--format=%H"]);
     let env = turn_env(&tmp.0, &[]);
     let path = |task: &str| sessions::path_for(&projects, "ops", task);
     for n in 0..sessions::SESSION_CAP {
@@ -945,6 +958,14 @@ async fn the_session_worktree_cap_evicts_the_oldest_idle_checkout_and_restores_i
     sh(&dirty, &["add", "draft.md"]);
     std::fs::write(dirty.join("draft.md"), "unstaged content").unwrap();
     std::fs::write(dirty.join("untracked.md"), "untracked content").unwrap();
+    for (name, bytes) in [
+        ("notes/local.md", "ignored draft"),
+        ("target/blob", "build output"),
+    ] {
+        let file = dirty.join(name);
+        std::fs::create_dir(file.parent().unwrap()).unwrap();
+        std::fs::write(file, bytes).unwrap();
+    }
     std::fs::File::open(&dirty)
         .unwrap()
         .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1001))
@@ -1000,6 +1021,14 @@ async fn the_session_worktree_cap_evicts_the_oldest_idle_checkout_and_restores_i
     assert!(path("t00").exists() && path("t02").exists());
     assert!(!dirty.exists());
 
+    let saved = "refs/tico/session-wip/t01";
+    let extra_files = sh(
+        &main,
+        &["ls-tree", "-r", "--name-only", &format!("{saved}^3")],
+    );
+    assert!(extra_files.lines().any(|name| name == "notes/local.md"));
+    assert!(!extra_files.lines().any(|name| name.starts_with("target/")));
+
     // Make room, then reopen. The stash restores both sides of the index and untracked files.
     sh(&main, &["worktree", "remove", extra.to_str().unwrap()]);
     assert_eq!(
@@ -1017,6 +1046,136 @@ async fn the_session_worktree_cap_evicts_the_oldest_idle_checkout_and_restores_i
     assert_eq!(
         std::fs::read_to_string(dirty.join("untracked.md")).unwrap(),
         "untracked content"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dirty.join("notes/local.md")).unwrap(),
+        "ignored draft"
+    );
+    assert!(!dirty.join("target").exists());
+    assert_eq!(sh(&main, &["stash", "list", "--format=%H"]), user_stash);
+    assert_eq!(
+        sh(
+            &main,
+            &[
+                "for-each-ref",
+                "--format=%(refname)",
+                "refs/tico/session-wip",
+                "refs/tico/session-recovery"
+            ]
+        ),
+        ""
+    );
+}
+
+#[tokio::test]
+async fn an_interrupted_eviction_keeps_the_original_or_restores_from_its_durable_backup() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = Tmp::new();
+    let (projects, main) = bot_checkout(&tmp.0);
+    let env = turn_env(&tmp.0, &[]);
+    let task = "interrupted";
+    let path = sessions::path_for(&projects, "ops", task);
+    let open = || sessions::ensure(&main, &path, task, &env);
+    assert_eq!(open().await.unwrap().1, "");
+    let admin = PathBuf::from(sh(&path, &["rev-parse", "--absolute-git-dir"]));
+    std::fs::write(path.join("draft"), "keep this").unwrap();
+    std::fs::write(path.join("AGENT.md"), "edited tracked file").unwrap();
+    let safe_env = crate::safegit::environment(&env);
+    let backup = || sessions::save_session_wip(&path, &admin, task, &safe_env);
+    assert_eq!(sh(&path, &["status", "--short"]).lines().count(), 2);
+
+    // Interrupted after publishing the backup, before moving the original.
+    backup().await.unwrap();
+    assert_eq!(open().await.unwrap().1, "");
+    assert_eq!(
+        std::fs::read_to_string(path.join("draft")).unwrap(),
+        "keep this"
+    );
+    assert_eq!(
+        sh(
+            &main,
+            &[
+                "for-each-ref",
+                "--format=%(refname)",
+                "refs/tico/session-wip"
+            ]
+        ),
+        ""
+    );
+
+    // Interrupted after the move and after cleanup already removed a draft.
+    backup().await.unwrap();
+    let parked = path.with_file_name(".evicted-interrupted");
+    std::fs::rename(&path, &parked).unwrap();
+    std::fs::remove_file(parked.join("draft")).unwrap();
+    let locked = parked.join("build");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::write(locked.join("cached"), "discard this").unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    assert_eq!(open().await.unwrap().1, "");
+    assert_eq!(
+        std::fs::read_to_string(path.join("draft")).unwrap(),
+        "keep this"
+    );
+    assert_eq!(
+        std::fs::read_to_string(path.join("AGENT.md")).unwrap(),
+        "edited tracked file"
+    );
+    assert_eq!(sh(&main, &["stash", "list"]), "");
+    if locked.exists() {
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    assert_eq!(open().await.unwrap().1, "");
+    assert!(!parked.exists());
+}
+
+#[tokio::test]
+async fn a_failed_session_restore_keeps_its_backup_without_replaying_it() {
+    let tmp = Tmp::new();
+    let (projects, main) = bot_checkout(&tmp.0);
+    let env = turn_env(&tmp.0, &[]);
+    let safe_env = crate::safegit::environment(&env);
+    let task = "restore-conflict";
+    let path = sessions::path_for(&projects, "ops", task);
+    let open = || sessions::ensure(&main, &path, task, &env);
+    assert_eq!(open().await.unwrap().1, "");
+    std::fs::write(main.join(".git/info/exclude"), "draft\n").unwrap();
+    let admin = PathBuf::from(sh(&path, &["rev-parse", "--absolute-git-dir"]));
+    std::fs::write(path.join("draft"), "saved draft").unwrap();
+    sessions::save_session_wip(&path, &admin, task, &safe_env)
+        .await
+        .unwrap();
+    sh(&main, &["worktree", "remove", path.to_str().unwrap()]);
+    sh(
+        &main,
+        &[
+            "worktree",
+            "add",
+            path.to_str().unwrap(),
+            "tico-session/restore-conflict",
+        ],
+    );
+    std::fs::write(path.join("draft"), "new draft").unwrap();
+
+    assert_eq!(open().await.unwrap().1, "");
+    assert_eq!(
+        std::fs::read_to_string(path.join("draft")).unwrap(),
+        "new draft"
+    );
+    let recovery = "refs/tico/session-recovery/restore-conflict";
+    assert_eq!(
+        sh(&main, &["show", &format!("{recovery}^3:draft")]),
+        "saved draft"
+    );
+
+    std::fs::remove_file(path.join("draft")).unwrap();
+    assert_eq!(open().await.unwrap().1, "");
+    assert!(!path.join("draft").exists());
+    assert_eq!(
+        sh(&main, &["for-each-ref", "--format=%(refname)", recovery]),
+        recovery
     );
 }
 
