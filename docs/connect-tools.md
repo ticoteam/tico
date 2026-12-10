@@ -326,7 +326,8 @@ reads the tool's page.
 
 Status: **Working** (the check got 2xx, or a real call through the proxy did in the last 24 hours), **Works (limited)**
 (the check got 403: the key works, the check path needs a scope it lacks), **Key rejected** (a key check confirms an authentication failure. Three consecutive 401s on a key through
-the proxy trigger one live check when the replies give no indication that a scope is missing), **Check failed**, **Expires in N days** (14 or fewer), or **Not checked**. Only a real problem puts a tool under Needs you: how its key reaches runs never does (a key on
+the proxy trigger one live check when the replies give no indication that a scope is missing. For keys without a
+health check, three such replies mark the key rejected directly), **Check failed**, **Expires in N days** (14 or fewer), or **Not checked**. Only a real problem puts a tool under Needs you: how its key reaches runs never does (a key on
 computers goes to each run's environment, as every key stored before API tools did; Move to proxy on the tool's page
 changes that).
 

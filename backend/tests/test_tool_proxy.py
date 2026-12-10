@@ -9,9 +9,9 @@ import uuid
 import httpx
 import pytest
 
-from backend import api_tools, egress
+from backend import api_tools, egress, reconnect_tasks
 from backend.store import H
-from backend.tests.helpers.api import assign, claim, expire, get, post, ready, runner  # noqa: F401
+from backend.tests.helpers.api import assign, claim, expire, get, post, put, ready, runner  # noqa: F401
 from backend.tests.helpers.credentials import explicit_only, setup
 
 FULL = "close-synthetic-full-key-4815162342"
@@ -55,13 +55,14 @@ def tool(
     delivery="proxy",
     base="https://api.close.example",
     service="close",
+    check_path="/api/v1/me/",
 ):
     with api.app.state.store.transaction() as c:
         now = H.now()
         c.execute(
             "INSERT INTO tools(id,name,service,base_url,auth_scheme,check_path,delivery,created_by,created_at,"
             "updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
-            (tid, name, service, base, scheme, "/api/v1/me/", delivery, "human:ana", now, now),
+            (tid, name, service, base, scheme, check_path, delivery, "human:ana", now, now),
         )
 
 
@@ -654,6 +655,42 @@ def test_three_plain_401s_retest_once_and_only_a_confirmed_rejection_wins(api, m
         assert call(api, "GET", "api/v1/lead/", token, how="basic").status_code == 401
     assert checks == ["/api/v1/me/"]
     assert health(api) == ("rejected" if check_status == 401 else "working")
+
+
+def test_three_plain_401s_open_reconnect_for_a_tool_without_a_check_path(api, monkeypatch):
+    setup(api)
+    put(api, "page-owners/tools", {"bot": "ops"})
+    tid = "acme-api"
+    tool(api, tid, "Acme API", "bearer", base="https://api.acme.example", service="", check_path="")
+    give(api, key(api, tid, FULL, env="ACME_API_KEY"), "bot:ops")
+    _, attempt = run(api)
+    token = handed(api, attempt, "ACME_API_KEY")["value"]
+    vendor = Vendor()
+    api.app.state.tool_proxy_transport = httpx.MockTransport(vendor)
+
+    def unexpected_check(request):
+        pytest.fail("A tool with no health path cannot send a health check")
+
+    monkeypatch.setattr(api_tools, "TRANSPORT", httpx.MockTransport(unexpected_check))
+    assert call(api, "GET", "items", token, tid=tid).status_code == 200
+    vendor.status = 401
+    for _ in range(2):
+        assert call(api, "GET", "items", token, tid=tid).status_code == 401
+    with api.app.state.store.read() as c:
+        assert not reconnect_tasks.open_task(c, tid)
+    assert get(api, f"api-tools/{tid}")["status"]["text"] == "Working"
+
+    assert call(api, "GET", "items", token, tid=tid).status_code == 401
+    assert get(api, f"api-tools/{tid}")["status"]["text"] == "Key rejected"
+    with api.app.state.store.read() as c:
+        assert reconnect_tasks.open_task(c, tid)
+        assert not api_tools.latest_checks(c, tid)
+
+    vendor.status = 200
+    assert call(api, "GET", "items", token, tid=tid).status_code == 200
+    assert get(api, f"api-tools/{tid}")["status"]["text"] == "Working"
+    with api.app.state.store.read() as c:
+        assert not reconnect_tasks.open_task(c, tid)
 
 
 def test_a_streamed_401_reaches_the_caller_unchanged_with_the_phrase_split_across_pieces(api):

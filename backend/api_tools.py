@@ -25,9 +25,9 @@ path needs a scope it lacks), a 401 whose reply says the key lacks a permission 
 (limited) too, only any other 401 Key rejected, anything else (a timeout, a refused address, a 500) Check failed.
 An id stored as a key (`tool_settings.known_name`) is never sent as one, and a status never comes from a check that
 would not run today (`_checked_today`). A proxied tool's real calls (`call_health`, over CALLS_WINDOW) can make it
-Working even when a check failed. REJECTED_AFTER consecutive plain 401s on a key trigger a live check. The streak counts
-as Key rejected only when a fresh check confirms it. The scheduler checks every API tool with a check path every
-CHECK_EVERY on a background thread, its keys on the proxy or on computers alike (the server holds every value);
+Working even when a check failed. REJECTED_AFTER consecutive plain 401s on a key trigger a live check when available.
+The streak counts as Key rejected when the check confirms it or the key has no check. The scheduler checks every API
+tool with a check path every CHECK_EVERY on a background thread, its keys on the proxy or on computers alike;
 "Check now" runs one at once. A check sends
 the key only to the tool's own https address, pinned to the public IP it resolved to (backend/egress.py), and nothing
 about a key but its tool and id is logged or stored. A tool with an MCP address (`mcp_url`, backend/mcp_connect.py) is a
@@ -382,8 +382,8 @@ def should_retest(c, tool_id, key_id):
     )
 
 
-def call_health(c, tool_id, now=None, *, checks=None):
-    """A recent 2xx makes the tool Working. A check confirming rejection after a 401 streak on that key overrides it."""
+def call_health(c, tool_id, now=None, *, checks=None, unchecked_keys=()):
+    """A 401 streak overrides recent success when the check confirms rejection or the key has no check."""
     calls = c.execute(
         "SELECT credential_id, status_code, detail, created_at FROM tool_calls "
         "WHERE tool_id=? AND result='sent' AND status_code IS NOT NULL AND created_at>=? "
@@ -402,6 +402,8 @@ def call_health(c, tool_id, now=None, *, checks=None):
     for key, streak in streaks.items():
         if len(streak) < REJECTED_AFTER:
             continue
+        if key in unchecked_keys:
+            return "rejected"
         if checks is None:
             checks = latest_checks(c, tool_id)
         check = checks.get(key)
@@ -414,12 +416,13 @@ def state_of(c, tool, keys=None, now=None):
     """`status` for a tool row from the database: its keys, last checks and real calls."""
     keys = _keys(c, tool["id"]) if keys is None else keys
     checks = latest_checks(c, tool["id"])
-    current = {
-        key["id"]: checks[key["id"]]
-        for key in keys
-        if key["ciphertext"] is not None and key["id"] in checks and _checked_today(tool, key)
-    }
-    return status(tool, keys, checks, calls=call_health(c, tool["id"], now, checks=current))
+    stored = [key for key in keys if key["ciphertext"] is not None]
+    checkable = {key["id"] for key in stored if _checked_today(tool, key)}
+    unchecked = {key["id"] for key in stored} - checkable
+    calls = call_health(
+        c, tool["id"], now, checks={kid: checks.get(kid) for kid in checkable}, unchecked_keys=unchecked
+    )
+    return status(tool, keys, checks, calls=calls)
 
 
 def latest_checks(c, tool_id):
@@ -432,8 +435,8 @@ def latest_checks(c, tool_id):
 
 def status(tool, keys, checks, today=None, calls=None):
     """{tone, text, needs_you} for an API tool. Worst first: no stored key; real calls rejected (`calls`, from
-    `call_health`: a checked 401 streak); a refused sign-in; a failed check, unless a real call got a 2xx
-    within CALLS_WINDOW (a check's path may need a scope the key's calls do not); an expired key; then a key expiring
+    `call_health`: a 401 streak confirmed where a check is available); a refused sign-in; a failed check, unless
+    a real call got a 2xx within CALLS_WINDOW (a check's path may need a scope the key's calls do not); an expired key; then a key expiring
     within EXPIRING_DAYS (Needs you, not broken); then Working once a real call worked or every stored key passed its
     last check (Works (limited) when a check got 403), else Not checked. Only the checks that would run today count
     (`_checked_today`): an id stored as a key, or a tool whose check path went, is never Key rejected from an old check.
