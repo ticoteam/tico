@@ -81,7 +81,9 @@ button.th-title{cursor:pointer}
 .th-pick.is-on{box-shadow:inset 0 0 0 1.5px var(--focus)}
 
 /* ---- the phone's faces under the thread's title: who it pings, a face opens your chat with them ---- */
-.th-faces{flex:none;display:flex;flex-wrap:wrap;gap:var(--s-1);padding:0 var(--s-3) var(--s-1h)}
-.th-face{position:relative;width:32px;height:32px;border:0;border-radius:50%;background:none;padding:0;display:grid;place-items:center;cursor:pointer;-webkit-tap-highlight-color:transparent}
+/* one row that scrolls sideways, however many it pings, ruled off from the messages under it */
+.th-faces{flex:none;display:flex;flex-wrap:nowrap;gap:var(--s-1);padding:0 var(--s-3) var(--s-1h);overflow-x:auto;overscroll-behavior-x:contain;touch-action:pan-x;scrollbar-width:none;border-bottom:1px solid var(--line)}
+.th-faces:empty{display:none}
+.th-face{flex:none;position:relative;width:32px;height:32px;border:0;border-radius:50%;background:none;padding:0;display:grid;place-items:center;cursor:pointer;-webkit-tap-highlight-color:transparent}
 .th-face:focus-visible{outline:var(--focus-ring);outline-offset:-2px}
 .th-face>.desk-ping{position:absolute;right:1px;bottom:1px}

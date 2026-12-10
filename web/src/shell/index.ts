@@ -15,7 +15,7 @@ export { type DeskParts } from './desk/Desk';
 export { DeskRail, type DeskRailProps } from './desk/Rail';
 export { SectionStrip, type SectionStripProps } from './desk/SectionStrip';
 export { RailTeam, TeamColumn, type TeamProps } from './desk/Team';
-export { pingsOf, type Ping } from './desk/model';
+export { byUrgency, pingsOf, type Ping } from './desk/model';
 export { useArrangement, arrangementFor, isTeammate } from './arrangement';
 export { layout, modeFor, press, forwardFor, openCount, C, SPEC, ARR, TICO_MARK } from './layout';
 export type { Arrangement, ArrangementSpec, Saved, SheetId, SheetLayout, SheetState, Layout } from './layout';
