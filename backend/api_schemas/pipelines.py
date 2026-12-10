@@ -103,6 +103,32 @@ SCHEMAS.update(
                 },
             }
         ),
+        "PipelineEvents": obj(
+            {
+                "events": items(
+                    obj(
+                        {
+                            "id": "s",
+                            "task_id": "s",
+                            "number": {"type": ["integer", "null"]},
+                            "at": "s",
+                            "actor_id": "n",
+                            "kind": "s",
+                            "old": "n",
+                            "new": "n",
+                        }
+                    )
+                ),
+                "next_after": {
+                    "type": ["string", "null"],
+                    "description": "The next page's `after` while there is more; null on the last page",
+                },
+                "cursor": {
+                    "type": ["string", "null"],
+                    "description": "Where this page ended: pass it as `after` later to read only newer events",
+                },
+            }
+        ),
         "CompanyFloor": obj(
             {
                 "pipelines": items(

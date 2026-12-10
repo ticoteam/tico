@@ -9,6 +9,7 @@ from backend import events as E
 from backend import org_rule_check
 from backend.tests.helpers.api import get, headers, post, setup_attempt
 from backend.tests.helpers.openapi_v2 import conforms
+from backend.tests.helpers.teammate_access import NOBODY, acme, set_access  # noqa: F401
 
 MARKER = "TOOL-OUTPUT-MARKER-51c2"
 
@@ -188,6 +189,169 @@ def test_a_pipelines_visits_refuse_what_they_do_not_take(api):
     ):
         assert visits(api, query, expected=422)["error"]["code"] == code
     assert api.get("/api/v2/pipelines/nope/visits", headers=headers()).status_code == 404
+
+
+def pipeline_events(api, query="", token="ana-test", expected=200, pipeline="product"):
+    got = api.get(f"/api/v2/pipelines/{pipeline}/events?{query}", headers=headers(token))
+    assert got.status_code == expected, got.text
+    return got.json()
+
+
+def test_a_pipelines_events_page_filter_tail_and_omit_non_move_text(api, monkeypatch):
+    from backend import task_floor_routes as TFR
+    from backend.store import H
+
+    product(api)
+    one, two = task(api, "Saved carts"), task(api, "Guest checkout")
+    post(api, f"tasks/{one['id']}/move", {"to": "build", "why": "The spec is in the PR"})
+    post(api, f"tasks/{one['id']}/links", {"url": "https://github.com/acme/app/pull/42", "title": "PR 42"})
+    # Hidden-entity kinds (entity_id, goal_id) are omitted even as metadata.
+    with api.app.state.store.transaction() as c:
+        H._task_event(c, one["id"], "human:ana", "entity_id", None, "secret-entity", "")
+        H._task_event(c, one["id"], "human:ana", "goal_id", None, "secret-goal", "")
+    whole = pipeline_events(api)
+    schema_check(api, "listPipelineEvents", whole)
+    rows = whole["events"]
+    assert rows and whole["next_after"] is None
+    assert [(e["at"], e["id"]) for e in rows] == sorted((e["at"], e["id"]) for e in rows)
+    assert not any(e["kind"] in ("entity_id", "goal_id") for e in rows)
+    moves = [e for e in rows if e["kind"] == "move"]
+    assert any(
+        e["task_id"] == one["id"] and e["old"] == "spec" and e["new"] == "build" and e["actor_id"] == "human:ana"
+        for e in moves
+    )
+    non_moves = [e for e in rows if e["kind"] != "move"]
+    assert non_moves, "expected at least one non-move event (e.g. link/create)"
+    assert all(e["old"] is None and e["new"] is None for e in non_moves)
+    # Filtering by kind=move, stage=build, and tasks works generically for any pipeline/stage.
+    only_moves = pipeline_events(api, "kind=move")["events"]
+    assert only_moves == moves
+    entered_build = pipeline_events(api, "stage=build")["events"]
+    assert [(e["task_id"], e["new"]) for e in entered_build] == [(one["id"], "build")]
+    one_only = pipeline_events(api, f"tasks={one['id']}")["events"]
+    assert one_only and all(e["task_id"] == one["id"] for e in one_only)
+    # Combining stage with a non-move kind never probes `new` on non-move rows.
+    assert pipeline_events(api, "kind=link&stage=https://github.com/acme/app/pull/42")["events"] == []
+    # Keyset paging one at a time reproduces the exact feed, and tailing after cursor gets only new events.
+    seen, after = [], None
+    while True:
+        page = pipeline_events(api, "limit=1" + (f"&after={after}" if after else ""))
+        seen += page["events"]
+        if page["next_after"] is None:
+            break
+        after = page["next_after"]
+    assert seen == rows
+    # Byte-cap truncation stops early with next_after set and paging completes cleanly with no duplicates or gaps.
+    monkeypatch.setattr(TFR, "EVENT_BYTES", 450)
+    capped, after, pages = [], None, 0
+    while True:
+        page = pipeline_events(api, "limit=500" + (f"&after={after}" if after else ""))
+        capped += page["events"]
+        pages += 1
+        if page["next_after"] is None:
+            break
+        after = page["next_after"]
+    assert pages > 1 and capped == rows
+    monkeypatch.undo()
+    post(api, f"tasks/{two['id']}/move", {"to": "build", "why": "Spec agreed"})
+    later = pipeline_events(api, f"after={whole['cursor']}")
+    assert any(e["task_id"] == two["id"] and e["kind"] == "move" and e["new"] == "build" for e in later["events"])
+    assert pipeline_events(api, f"after={later['cursor']}") == {
+        "events": [],
+        "next_after": None,
+        "cursor": later["cursor"],
+    }
+    # since and until bound created_at.
+    cutoff = later["events"][0]["at"]
+    assert pipeline_events(api, "until=" + quote(cutoff))["events"] == rows
+    assert pipeline_events(api, "since=" + quote(cutoff))["events"] == later["events"]
+
+
+def test_a_pipelines_events_scope_moves_to_pipeline_stages_across_transfers(api):
+    """Moves stay with the pipeline whose stages they touched even after a task transfers to another pipeline."""
+    product(api)
+    stage = {"owner": "assignee", "requirements": [{"kind": "owner_done"}]}
+    post(
+        api,
+        "pipelines/ops",
+        {
+            "name": "Ops",
+            "goal": "Run ops",
+            "stages": [{"id": "triage", "name": "Triage", **stage}, {"id": "active", "name": "Active", **stage}],
+        },
+    )
+    t = task(api, "Cross-pipeline card")
+    post(api, f"tasks/{t['id']}/move", {"to": "build", "why": "In product"})
+    post(api, f"tasks/{t['id']}/move", {"to_pipeline": "ops", "to": "triage", "why": "Transferred to ops"})
+    post(api, f"tasks/{t['id']}/move", {"to": "active", "why": "In ops"})
+    prod_pairs = [(e["old"], e["new"]) for e in pipeline_events(api, "kind=move", pipeline="product")["events"]]
+    ops_pairs = [(e["old"], e["new"]) for e in pipeline_events(api, "kind=move", pipeline="ops")["events"]]
+    assert ("spec", "build") in prod_pairs and ("build", "triage") in prod_pairs
+    assert ("triage", "active") not in prod_pairs
+    assert ("build", "triage") in ops_pairs and ("triage", "active") in ops_pairs
+    assert ("spec", "build") not in ops_pairs
+
+
+def test_a_pipelines_events_respect_task_privacy_and_hidden_teammates(acme):
+    from backend.store import H
+
+    api, _ = acme
+    product(api)
+    hidden = task(api, "Quiet pricing", private=True)
+    shown = task(api, "Saved carts")
+    caras = post(
+        api,
+        "tasks",
+        {"title": "Cara owned", "body": "x", "owner": "cara", "pipeline": "product"},
+    )
+    # Hide bot:analyst from cara; simulate historical moves made by analyst on a public task and Cara's task.
+    set_access(api, "bots/analyst", token="ana-test", see=NOBODY, read=NOBODY, write=NOBODY)
+    post(api, f"tasks/{hidden['id']}/move", {"to": "build", "why": "Secret"})
+    post(api, f"tasks/{shown['id']}/move", {"to": "build", "why": "Public"})
+    post(api, f"tasks/{caras['id']}/move", {"to": "build", "why": "For Cara"})
+    with api.app.state.store.transaction() as c:
+        analyst_actor = "bot:" + str(H.resolve_bot(c, "analyst")["id"])
+        c.execute(
+            "UPDATE history_events SET actor_id=? WHERE kind='move' AND subject_id IN (?, ?)",
+            (analyst_actor, shown["id"], caras["id"]),
+        )
+    ana_events = {e["task_id"]: e for e in pipeline_events(api, "stage=build")["events"]}
+    assert set(ana_events) == {hidden["id"], shown["id"], caras["id"]}
+    assert ana_events[shown["id"]]["actor_id"] == analyst_actor
+    assert ana_events[caras["id"]]["actor_id"] == analyst_actor
+    # Cara never sees private task events (even when explicitly requesting its id in tasks=).
+    assert pipeline_events(api, f"tasks={hidden['id']}", token="cara-test")["events"] == []
+    cara_events = {e["task_id"]: e for e in pipeline_events(api, "stage=build", token="cara-test")["events"]}
+    assert set(cara_events) == {shown["id"], caras["id"]}
+    # Hidden teammate actor_id is masked on non-party tasks, kept on tasks where Cara is a party (owner).
+    assert cara_events[shown["id"]]["actor_id"] == ""
+    assert cara_events[caras["id"]]["actor_id"] == analyst_actor
+
+
+def test_a_pipelines_events_refuse_invalid_params_and_enforce_timeout(api, monkeypatch):
+    from backend import task_floor_routes as TFR
+
+    product(api)
+    for query, code in (
+        ("after=not-a-cursor", "after"),
+        ("after=WyJhIl0", "after"),
+        ("limit=0", "limit"),
+        ("limit=2001", "limit"),
+        ("since=yesterday", "since"),
+        ("until=tomorrow", "until"),
+        ("kind=,", "kind"),
+        ("stage=,", "stage"),
+        ("tasks=,", "tasks"),
+    ):
+        assert pipeline_events(api, query, expected=422)["error"]["code"] == code
+    assert api.get("/api/v2/pipelines/nope/events", headers=headers()).status_code == 404
+    # Progress-handler timeout returns 422 timeout rather than hanging a request worker.
+    t = task(api, "Timeout card")
+    post(api, f"tasks/{t['id']}/move", {"to": "build", "why": "Move"})
+    monkeypatch.setattr(TFR, "EVENT_SECONDS", -1.0)
+    monkeypatch.setattr(TFR, "EVENT_PROGRESS_STEPS", 1)
+    err = pipeline_events(api, "kind=move", expected=422)
+    assert err["error"]["code"] == "timeout"
 
 
 def tasks_linking(api, url, token="ana-test", extra=""):
