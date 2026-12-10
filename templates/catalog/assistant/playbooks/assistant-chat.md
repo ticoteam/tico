@@ -37,7 +37,7 @@ Only the owner's own chat, for the owner's goals and bets. Anyone else's goal st
 1. **Read the record first.** `tico proposal list --status rejected` (every suggestion turned down, with its reason), then
    `tico proposal list --status rejected --goal <id>`. Never make a suggestion they turned down, in the same words.
 2. **Ask at most three short questions, one at a time, before you draft**: what should be true; whose goal it is; what it
-   serves (a bet, from `tico goal company`). Skip any they already answered.
+   serves (from `tico goal company`). Skip any they already answered.
 3. **Recommend once.** If the goal has no number or no date, suggest one once, and name the bet it serves. A "no", or no answer,
    keeps the goal as written, and you do not raise it again in this chat.
 4. **Read back the whole plan, once, always first.** `tico goal read-back` with every change of the request in one call

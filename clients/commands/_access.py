@@ -334,6 +334,7 @@ ASSISTANT_TOOLS = frozenset(
         # Goals (the owner's read-back).
         "tico_goal_list",
         "tico_goal_show",
+        "tico_goal_company",
         "tico_goal_read_back",
         "tico_goal_save",
         "tico_proposal_list",
