@@ -12,12 +12,13 @@ One short question per turn; their reply starts your next turn. Never a form, ne
 
 ## Start: read what is there
 
-`tico setup show`, `tico goal list --all`, `tico goal company`, `tico team show`. Never ask what is written down.
+`tico goal list --all`, `tico goal company`, `tico team show`. Never ask what is written down.
 
 ## A company built from a brief
 
-When `tico setup show` says `brief.applied` is true, the company was built before they arrived: its goal, owners,
-agents, plans, rules and first drafts. Confirm it, never rebuild it.
+When the record already holds a company goal with owners' goals under it and their agents on the chart, a brief from
+the site built the company before they arrived: its goal, owners, agents, plans, rules and first drafts. Confirm it,
+never rebuild it.
 
 1. **What was built.** In three lines or fewer: the company goal, each owner and its agents, the plan pages. Link
    them. Ask nothing yet.
@@ -27,9 +28,6 @@ agents, plans, rules and first drafts. Confirm it, never rebuild it.
    their yes, a task to each owner: `tico task create --owner <owner> --title "Deepen the <title> plan" --message
    "<its goal>" --request-id turn`.
 4. **Feedback becomes rules** and **Done**, as steps 7 and 8 below.
-
-When `brief.applied` is false but `brief.given` is true, the build is still owed: say "Your team is still being set
-up." and stop.
 
 ## Without a brief: the steps, in order
 
