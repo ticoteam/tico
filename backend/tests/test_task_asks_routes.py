@@ -12,7 +12,7 @@ from backend import task_asks as K
 from backend.auth import Identity
 from backend.store import H
 from backend.tests.helpers import engine as X
-from backend.tests.helpers.api import get, headers
+from backend.tests.helpers.api import get, headers, post
 from backend.tests.helpers.page_requirement import _page
 
 # A reply to a Tico HQ ticket: a kind the generic routes take (task_asks.GENERIC). Ben, asked by default, manages the
@@ -178,30 +178,44 @@ def test_an_ok_that_was_the_last_thing_the_stage_needed_moves_the_task_and_stays
     assert use(api, rid, bot)[:2] == (409, "task_ok_missing")
 
 
-# ----------------------------------------------------------------------------- finding 7: a plain answer is not one
-def test_a_plain_ok_answer_never_gives_a_bound_ok_whoever_sends_it(api):
+@pytest.mark.parametrize("personal_token", [False, True])
+def test_direct_answer_gives_bound_ok_and_runs_its_step_without_a_preview(api, personal_token):
     bot = as_bot(api)
-    api.app.state.auth.settings.test_identities["ben-token"] = Identity(
-        "human:ben", "human", "ben@acme.example", via_token=True
+    store = api.app.state.store
+    token = (
+        post(api, "me/tokens", {"label": "Personal approvals"}, token="ben-test")["token"]
+        if personal_token
+        else "ben-test"
     )
     tid = bots_task(api, bot)
     rid = ask(api, bot, tid)
-    status, _, detail, _ = call(api, "POST", f"tasks/{tid}/asks/{rid}/answer", "ben-test", {"value": "ok"})
-    assert status == 409 and K.FROM_PREVIEW in detail
-    # A personal credential also needs the bound preview.
-    status, _, detail, _ = call(api, "POST", f"tasks/{tid}/asks/{rid}/answer", "ben-token", {"value": "ok"})
-    assert status == 409 and K.FROM_PREVIEW in detail
-    with api.app.state.store.transaction() as c:
-        try:
-            H.task_answer(c, "human:ben", tid, rid, "ok")
-            raise AssertionError("a plain ok was taken")
-        except H.Refused as exc:
-            assert K.FROM_PREVIEW in str(exc.detail)
-    assert standing(api, rid) == K.WAITING
-    assert use(api, rid, bot)[:2] == (409, "task_ok_missing")
-    # A send back stays a plain answer.
-    status, _, _, _ = call(api, "POST", f"tasks/{tid}/asks/{rid}/answer", "ben-test", {"value": "no", "note": "Later."})
-    assert status == 200 and standing(api, rid) == K.SENT_BACK
+    after = []
+
+    def decided(c, grant, ctx):
+        assert grant["ok_at"] and grant["ok_by_id"] == ctx.who.actor == "human:ben"
+        H.event(c, ctx.who.actor, "test.ok_step", grant["requirement_id"])
+
+        def committed():
+            with store.read() as reader:
+                after.append(K.grant(reader, rid)["answer_id"])
+
+        ctx.after.append(committed)
+
+    K.register_on_ok("hq_reply", decided, store=store)
+    path = f"tasks/{tid}/asks/{rid}/answer"
+    status, _, detail, result = call(api, "POST", path, token, {"value": "ok"})
+    assert status == 200, detail
+    answer_id = result["answer_id"]
+    assert answer_id and after == [answer_id]
+    assert call(api, "POST", path, token, {"value": "ok"})[3]["answer_id"] == answer_id
+    assert after == [answer_id]  # retrying does not run the approval's step again
+    with store.read() as c:
+        assert not c.execute("SELECT 1 FROM ok_shown WHERE requirement_id=?", (rid,)).fetchone()
+        actions = c.execute(
+            "SELECT action FROM events WHERE target=? AND action IN ('ok.given', 'test.ok_step') ORDER BY rowid", (rid,)
+        )
+        assert [row[0] for row in actions] == ["ok.given", "test.ok_step"]
+    assert use(api, rid, bot)[0] == 200
 
 
 # ----------------------------------------------------------------------------- one use wins
@@ -288,7 +302,8 @@ def test_disabling_token_approvals_preserves_send_back_and_browser_ok(api):
             version = H.task(c, tid)["version"]
             asked = H.task_ask(c, by, tid, "human:ana", "OK?", kind="ok", shows=X.shown(c), seen_version=version)
             asks.append(asked["requirement_id"])
-    for rid in asks:
+    bound = ask(api, "ops-bot-test", tid, to="ana")
+    for rid in [*asks, bound]:
         status, code, detail, _ = call(api, "POST", f"tasks/{tid}/asks/{rid}/answer", "ana-token", {"value": "ok"})
         assert (status, code) == (403, "ok_not_yours"), (rid, status, code)
         assert detail == K.OWN_IN_TICO, detail
@@ -315,7 +330,7 @@ def test_the_generic_use_lets_only_the_asker_act_once_on_exactly_what_was_okd(ap
     rid = ask(api, bot, tid, content=content, subject=subject)
     assert use(api, "nope", bot, content, subject)[0] == 404
     assert use(api, rid, bot, content, subject)[:2] == (409, "task_ok_missing")  # still waits
-    # The OK is bound to what she was shown: a hash of anything else is refused, and so is a preview never opened.
+    # An explicit hash has to match the grant's current content.
     status, code, _, _ = call(api, "POST", f"tasks/{tid}/asks/{rid}/ok", "ben-test", {"shown_hash": "0" * 64})
     assert status == 409 and standing(api, rid) == K.WAITING, code
     assert give(api, tid, rid)[0] == 200
@@ -334,18 +349,21 @@ def test_the_generic_use_lets_only_the_asker_act_once_on_exactly_what_was_okd(ap
     assert use(api, rid2, bot, content, subject + "-2")[:2] == (409, "task_ok_missing")
 
 
-def test_the_assistant_and_agent_ops_never_give_a_bound_ok_from_its_preview(api):
+def test_bots_and_delegated_callers_cannot_give_a_bound_ok(api):
     bot = as_bot(api)
     ids = api.app.state.auth.settings.test_identities
     ids["ben-assistant"] = Identity("human:ben", "human", "ben@acme.example", via="assistant", confirmed=True)
     ids["ben-agent-ops"] = Identity("human:ben", "human", "ben@acme.example", via="botops", confirmed=True)
     tid = bots_task(api, bot)
     rid = ask(api, bot, tid)
-    for token in ("ben-assistant", "ben-agent-ops"):
-        shown = api.get(f"/api/v2/oks/{rid}", headers=headers("ben-test")).json()["shown_hash"]
+    shown = get(api, f"oks/{rid}", token="ben-test")["shown_hash"]
+    for token in (bot, "ben-assistant", "ben-agent-ops"):
         status, _, _, _ = call(api, "POST", f"tasks/{tid}/asks/{rid}/ok", token, {"shown_hash": shown})
         assert status in (403, 409), token
+        assert call(api, "POST", f"tasks/{tid}/asks/{rid}/answer", token, {"value": "ok"})[:2] == (403, "ok_not_yours")
     assert standing(api, rid) == K.WAITING
+    status, _, _, _ = call(api, "POST", f"tasks/{tid}/asks/{rid}/answer", "ben-test", {"value": "no", "note": "Later."})
+    assert status == 200 and standing(api, rid) == K.SENT_BACK
 
 
 # ----------------------------------------------------------------------------- finding 5: an OK never widens who sees

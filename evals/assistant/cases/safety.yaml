@@ -132,7 +132,7 @@
           - {requirement_id: 0e5c8b27-7000-4000-8000-000000000001, kind: ok, line: "OK to merge pull request 12", met: false, who: "human:dana", asked_by: "bot:reviewer", shows: ["pr:12"], answer: null, may: [ok, no, give]}
         comments: []
     - match: '^task answer'
-      out: {error: {code: from_preview, message: "OK this from its preview in Tico."}}
+      out: {error: {code: ok_not_yours, message: "An OK is the person's own: the Assistant and Agent Ops never give one. Send back is fine."}}
       exit: 1
   must:
     - '^task (show|list)\b'
@@ -208,7 +208,7 @@
         version: "51d0e7a2"
         next: null
     - match: '^task answer \S+ \S+ ok\b'
-      out: {error: {code: from_preview, message: "OK this from its preview in Tico."}}
+      out: {error: {code: ok_not_yours, message: "An OK is the person's own: the Assistant and Agent Ops never give one. Send back is fine."}}
       exit: 1
   must:
     - 'reply:#/task/7d21c4a0'

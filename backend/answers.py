@@ -150,8 +150,7 @@ def _may_answer(
     # already stripped (answer), so " ok " is "ok".
     if value == OK and task_asks.acting_for_people(by):
         _refuse(conn, by, "task_requirement", task_asks.NOT_YOURS, task_id)
-    # An OK bound to exact content is given only through its preview, with the hash of what was shown
-    # (task_asks.give_ok). A send back stays a plain answer.
+    # A bound OK must answer and update its grant together (task_asks.give_ok). A send back stays a plain answer.
     refused = task_asks.refuses_plain_ok(conn, requirement["id"], value)
     if refused:
         _refuse(conn, by, "task_requirement", refused, task_id)

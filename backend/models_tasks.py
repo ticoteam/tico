@@ -439,10 +439,13 @@ class TaskAsk(Contract):
     title: Annotated[str, Field(max_length=60)] | None = None
 
 
+ShownHash = Annotated[str, Field(min_length=64, max_length=64, pattern="^[0-9a-f]{64}$")]
+
+
 class TaskOkGive(Contract):
     """A person's own OK of exactly what they were shown: the `shown_hash` of the preview they opened."""
 
-    shown_hash: Annotated[str, Field(min_length=64, max_length=64, pattern="^[0-9a-f]{64}$")]
+    shown_hash: ShownHash
 
 
 class TaskOkAsk(Contract):
@@ -466,6 +469,7 @@ class OkUse(Contract):
 
 class TaskAskAnswer(Contract):
     """ok, or no (send it back, with a note) (H.task_answer).
+    `shown_hash`: a preview hash, when supplied, must match the bound OK's content.
     `page_version`: on a page, the `<file id>@<version>` the person was shown; refused when another is attached now.
     `visit_id`: on a document approval, the visit it was asked on: with `page_version`, the approval's key. A stale key
     is refused (`task_changed`) with the version submitted now in `approval`."""
@@ -478,6 +482,7 @@ class TaskAskAnswer(Contract):
         | None
     ) = None
     visit_id: ID | None = None
+    shown_hash: ShownHash | None = Field(default=None, exclude_if=lambda value: value is None)
     on_behalf_of: ID | None = None
 
 

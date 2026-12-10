@@ -492,10 +492,10 @@ def test_undo_of_one_answer_takes_only_its_words_out_of_the_wake_they_were_folde
     assert _waiting_for(c, row["id"], "bot:builder") == []  # nothing is left of it
 
 
-def test_an_ok_bound_to_exact_content_is_never_a_plain_answer_only_given_from_its_preview(c, general):
+def test_a_bound_ok_must_be_recorded_with_its_grant_to_advance_the_task(c, general):
     """Through the task call everything answers by (H.task_answer): a plain ok on a bound OK is refused for the person
     it is asked of, for a bot, and for the Assistant (its own actor, or the person's when it acts for them: below the
-    routes that is the person's name). Nothing is met and the task does not move. The OK route gives it."""
+    routes that is the person's name). Nothing is met and the task does not move. Recording the grant gives it."""
     from backend import task_asks as K
 
     X.bot(c, "assistant")
@@ -506,7 +506,7 @@ def test_an_ok_bound_to_exact_content_is_never_a_plain_answer_only_given_from_it
     task_id, rid = asked["task_id"], asked["requirement_id"]
     X.say_done(c, E.task(c, task_id))  # the owner's own work is done: the OK is all the task waits for
     stage = E.task(c, task_id)["stage_id"]
-    with pytest.raises(H.Refused, match="task_requirement: " + K.FROM_PREVIEW):
+    with _refused("task_requirement"):
         H.task_answer(c, ANA, task_id, rid, "ok")  # a plain ok, even from the person it is asked of
     for other in ("bot:builder", "bot:assistant"):
         # The task filed for it is private to its parties: a bot not asked does not even find it.
@@ -515,8 +515,8 @@ def test_an_ok_bound_to_exact_content_is_never_a_plain_answer_only_given_from_it
     row = E.task(c, task_id)
     assert K.standing(c, rid) == K.WAITING and rid not in R.newest_answers(c, row["visit"]["id"])
     assert (row["status"], row["stage_id"]) == ("open", stage)
-    shown = K.show(c, ANA, rid, email, own_click=True)
-    K.give_ok(c, ANA, rid, shown, own_click=True)  # the OK route, with the hash of what she was shown
+    assert K.give_ok(c, ANA, rid, None, own_click=True) == K.grant(c, rid)["answer_id"]
+    assert K.grant(c, rid)["ok_at"] and K.grant(c, rid)["ok_by_id"] == ANA
     assert R.newest_answers(c, row["visit"]["id"])[rid]["answer"] == "ok"
     assert E.task(c, task_id)["status"] == "done"  # and the task moves on
 
