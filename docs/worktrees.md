@@ -116,8 +116,11 @@ volumes. Before each removal it refuses anything that is, holds or sits inside t
 profiles included), its configuration or a subscription profile, or a sign-in, credential or browser profile in the
 home folder (`.claude`, `.codex`, `.gemini`, `.ssh`, `.gnupg`, `.aws`, `.config/gh`, `.docker`, `.kube`, Chrome,
 Chromium and Firefox profiles and the like; `HOME_DENY` in `runner-rs/src/disk_clean.rs`), and any tree holding a file
-named like a credential, key or browser database (`Cookies`, `Login Data`, `auth.json`, `credentials*`, `*token*`,
-`id_*`, `*.pem`, `*.key`) or a symlink into one of those folders. It never follows a symlink, never
+named like a credential, key or browser database (`Cookies`, `Login Data`, `Local State`, `auth.json`, `hosts.yml`,
+`credentials*`, `id_rsa` and the other SSH key names) or a symlink into one of those folders. A file named like a
+token or key (`*token*`, `id_*`, `*.pem`, `*.key`) keeps the tree too, except where it is a package's own file (in
+`site-packages`, a package under `node_modules`, a crate under Cargo's `registry/src` or uv's unpacked archives, as
+`tokenize.js` and certifi's `cacert.pem` are); in the temp folder it always does. It never follows a symlink, never
 removes anything on another volume or under a mount point, and never cleans a folder inside the Tico install. Each
 removal is logged with its kind and size; only space freed on the workspace volume is counted. The computer's
 readiness report carries the last clean-up (`disk_cleanup`: when, free space before and after, count and bytes per

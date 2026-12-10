@@ -25,7 +25,8 @@
 //! outside HOME_CACHES, a git checkout itself, bot repositories, Docker, and anything on another volume or under a
 //! mount point. Before any removal, a path that is, holds or sits inside the runner's state, configuration or
 //! subscription profiles, or a sign-in, credential or browser profile in the home folder (HOME_DENY) is refused, and
-//! so is a tree with a file named like a credential or browser database in it, or a symlink into one of those
+//! so is a tree with a file named like a credential or browser database in it (one named like a token or key, too,
+//! unless it is a package's own file, as `tokenize.js` or certifi's `cacert.pem` are), or a symlink into one of those
 //! (`tripwire`). Nothing is followed through a symlink, and every path is checked again just before it goes. Each
 //! removal is logged with its class and size, and the last run rides on the readiness report (`disk_cleanup`). What
 //! is left is for the machine's disk to grow (cloud machines do it on their own) or for a person.
@@ -531,7 +532,7 @@ fn home_denied(path: &Path, home: &Path, entry: &str) -> bool {
     }
 }
 
-/// A name a sign-in, credential, key or browser profile file goes by.
+/// A name only a sign-in, credential, private key or browser profile goes by, wherever it is.
 fn secret_name(name: &str) -> bool {
     let n = name.to_lowercase();
     [
@@ -544,31 +545,67 @@ fn secret_name(name: &str) -> bool {
     ]
     .contains(&n.as_str())
         || n.starts_with("credentials")
-        || n.starts_with("id_")
-        || n.contains("token")
-        || n.ends_with(".pem")
-        || n.ends_with(".key")
+        || ["id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"]
+            .iter()
+            .any(|k| n.starts_with(k))
+}
+
+/// A file name a token or key may go by, and also many a package's source (`tokenize.js`, certifi's `cacert.pem`).
+fn loose_secret_name(name: &str) -> bool {
+    let n = name.to_lowercase();
+    n.contains("token") || n.starts_with("id_") || n.ends_with(".pem") || n.ends_with(".key")
+}
+
+/// Whether the file at `path` sits inside a published package's own files under `root`: below `site-packages` or
+/// `dist-packages`, a package under `node_modules`, a crate under Cargo's `registry/src/<index>`, or an unpacked
+/// archive under uv's `archive-v0`. Read from `root`'s last two names and the folders between it and the file.
+fn in_package(root: &Path, path: &Path) -> bool {
+    let Ok(rest) = path.strip_prefix(root) else {
+        return false;
+    };
+    let mut parts: Vec<String> = root
+        .components()
+        .rev()
+        .take(2)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .chain(rest.parent().into_iter().flat_map(|p| p.components()))
+        .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+        .collect();
+    parts.retain(|p| !p.is_empty());
+    let n = parts.len();
+    (0..n).any(|i| match parts[i].as_str() {
+        "site-packages" | "dist-packages" => true,
+        "node_modules" | "archive-v0" => i + 1 < n,
+        "registry" => parts.get(i + 1).is_some_and(|p| p == "src") && i + 3 < n,
+        _ => false,
+    })
 }
 
 /// Whether `root`'s tree may hold a sign-in or credential, so nothing of it goes: an entry named like one
-/// (`secret_name`), a symlink that points at something `deny` refuses, a folder that could not be read, or more than
-/// TRIPWIRE_MAX_ENTRIES entries. Symlinks are read, never followed.
-fn tripwire(root: &Path, deny: &Deny) -> bool {
+/// (`secret_name`), a file named like a token or key (`loose_secret_name`) anywhere when `strict`, else outside a
+/// package's own files (`in_package`), a symlink that points at something `deny` refuses, a folder that could not be
+/// read, or more than TRIPWIRE_MAX_ENTRIES entries. Symlinks are read, never followed.
+fn tripwire(root: &Path, deny: &Deny, strict: bool) -> bool {
     let mut stack = vec![root.to_path_buf()];
     let mut seen = 0u64;
     while let Some(path) = stack.pop() {
         seen += 1;
-        if seen > TRIPWIRE_MAX_ENTRIES
-            || path
-                .file_name()
-                .is_some_and(|n| secret_name(&n.to_string_lossy()))
-        {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if seen > TRIPWIRE_MAX_ENTRIES || secret_name(&name) {
             return true;
         }
         let Ok(meta) = path.symlink_metadata() else {
             return true;
         };
         let kind = meta.file_type();
+        if !kind.is_dir() && loose_secret_name(&name) && (strict || !in_package(root, &path)) {
+            return true;
+        }
         if kind.is_symlink() {
             let Ok(to) = std::fs::read_link(&path) else {
                 return true;
@@ -654,7 +691,7 @@ pub fn plan(scope: &Scope) -> Vec<Candidate> {
                     if !tree.plain()
                         || scope.held.as_ref().is_some_and(|h| held_under(&dir, h))
                         || deny.refuses(&dir)
-                        || tripwire(&dir, &deny)
+                        || tripwire(&dir, &deny, false)
                     {
                         continue;
                     }
@@ -702,7 +739,7 @@ pub fn plan(scope: &Scope) -> Vec<Candidate> {
                     || tree.foreign
                     || tree.newest >= cutoff
                     || deny.refuses(&path)
-                    || tripwire(&path, &deny)
+                    || tripwire(&path, &deny, true)
                 {
                     continue;
                 }
@@ -727,7 +764,7 @@ pub fn plan(scope: &Scope) -> Vec<Candidate> {
                 continue;
             }
             let tree = walk(&dir, dev);
-            if !tree.plain() || tree.foreign || tree.bytes == 0 || tripwire(&dir, &deny) {
+            if !tree.plain() || tree.foreign || tree.bytes == 0 || tripwire(&dir, &deny, false) {
                 continue;
             }
             found.push(Candidate {
@@ -863,7 +900,7 @@ pub fn remove(c: &Candidate, scope: &Scope) -> u64 {
     let tree = walk(&c.path, dev);
     if !tree.plain()
         || (matches!(c.class, Class::Tmp | Class::HomeCache) && tree.foreign)
-        || tripwire(&c.path, &deny)
+        || tripwire(&c.path, &deny, c.class == Class::Tmp)
     {
         return 0;
     }
@@ -2468,6 +2505,97 @@ mod tests {
         // With nothing of the kind left, the cache goes.
         let c = plan(&s).into_iter().find(|c| c.path == uv).unwrap();
         assert!(remove(&c, &s) > 0);
+    }
+
+    #[test]
+    fn a_packages_own_token_or_pem_file_does_not_keep_its_cache_but_a_sign_in_inside_one_does() {
+        let (_g, root) = temp("packages");
+        let s = deny_scope(&root);
+        let home = root.join("home");
+        let app = root.join("ws/tasks/done1/acme__app");
+        let modules = app.join("node_modules");
+        let venv = app.join(".venv");
+        let uv = home.join(".cache/uv");
+        let src = home.join(".cargo/registry/src");
+        let fill = || {
+            file(&venv.join("pyvenv.cfg"), 10);
+            file(&modules.join("postcss/lib/tokenize.js"), 4096);
+            file(&modules.join("@babel/parser/lib/tokens.key"), 10);
+            file(
+                &venv.join("lib/python3.12/site-packages/certifi/cacert.pem"),
+                4096,
+            );
+            file(
+                &venv.join("lib/python3.12/site-packages/packaging/_tokenizer.py"),
+                10,
+            );
+            file(&uv.join("archive-v0/abc123/certifi/cacert.pem"), 4096);
+            file(
+                &src.join("index.crates.io-1/cssparser-0.38.0/src/tokenizer.rs"),
+                4096,
+            );
+        };
+        fill();
+        // A realistic package's own tokenize.js, cacert.pem or tokenizer.rs: planned and removed.
+        let got = plan(&s);
+        for want in [&modules, &venv, &uv, &src] {
+            let c = got.iter().find(|c| c.path == *want);
+            assert!(c.is_some(), "{} not planned", want.display());
+            assert!(remove(c.unwrap(), &s) > 0, "{}", want.display());
+            assert!(!want.exists());
+        }
+        // A sign-in file or a link into a denied folder inside a package's own files: refused.
+        file(&home.join(".ssh/config"), 10);
+        let inside: [(&Path, &str); 4] = [
+            (&modules, "pkg/Cookies"),
+            (&venv, "lib/python3.12/site-packages/pkg/auth.json"),
+            (&uv, "archive-v0/abc123/pkg/credentials.json"),
+            (&src, "index.crates.io-1/crate-1.0/id_ed25519"),
+        ];
+        for (tree, rel) in inside {
+            fill();
+            file(&tree.join(rel), 10);
+            assert!(plan(&s).iter().all(|c| c.path != tree), "{rel}");
+            let class = if tree.starts_with(&home) {
+                Class::HomeCache
+            } else {
+                Class::FinishedTaskCache
+            };
+            assert_eq!(remove(&forged(class, tree), &s), 0, "{rel}");
+            assert!(tree.join(rel).exists());
+            std::fs::remove_file(tree.join(rel)).unwrap();
+        }
+        for tree in [&modules, &uv] {
+            fill();
+            let link = tree.join(if tree == &modules {
+                "pkg/lib/link"
+            } else {
+                "archive-v0/abc123/link"
+            });
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(home.join(".ssh"), &link).unwrap();
+            assert!(plan(&s).iter().all(|c| c.path != *tree));
+            let class = if tree == &uv {
+                Class::HomeCache
+            } else {
+                Class::FinishedTaskCache
+            };
+            assert_eq!(remove(&forged(class, tree), &s), 0);
+            std::fs::remove_file(&link).unwrap();
+        }
+        assert!(home.join(".ssh/config").exists());
+        // A token-named file outside any package (straight in node_modules) still keeps the folder.
+        fill();
+        file(&modules.join("server.pem"), 10);
+        assert!(plan(&s).iter().all(|c| c.path != modules));
+        assert_eq!(remove(&forged(Class::FinishedTaskCache, &modules), &s), 0);
+        // In the temp folder the loose names keep an entry even inside a package's files.
+        let old = root.join("tmp/old-env");
+        file(&old.join("lib/site-packages/certifi/cacert.pem"), 4096);
+        age_tree(&old, 2.0 * 86400.0);
+        assert!(plan(&s).iter().all(|c| c.path != old));
+        assert_eq!(remove(&forged(Class::Tmp, &old), &s), 0);
+        assert!(old.join("lib/site-packages/certifi/cacert.pem").exists());
     }
 
     #[test]
