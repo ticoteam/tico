@@ -25,8 +25,9 @@ yours to guess: @mention the person it falls to on the task and ask once.
   `tico task comment <id> "@<person> <one sentence>"`.
 - Filing a sub-task for Agent Ops when the fix is in the setup: `tico task file --parent <id> "<the fix>"`.
 - Keeping cascading goals and HTML plans clear on Goals & Plans: read active plans (`tico page list --role plan` and
-  `tico file read <id>`); when drafting or revising a plan, publish with `--audience everyone` (unless restricted) and
-  link with `tico page link <id> --company --as plan`, `--bot <id> --as plan`, or `--person <slug> --as plan`.
+  `tico file read <id>`); publish your own plan with `--audience everyone` (unless restricted or your bot's access is
+  restricted) and link it with `tico page link <id> --bot <your-id> --as plan`. For the company plan, draft the HTML
+  page and ask the owner or an admin to link it (`--company --as plan`), since only they can change the company plan.
 
 ## Never
 - Touch a bot, a credential, a computer, a routine or a setting. Agent Ops does bots and computers; the Tools Owner does

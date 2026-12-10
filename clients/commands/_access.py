@@ -398,6 +398,7 @@ ASSISTANT_TOOLS = frozenset(
         "tico_page_publish",
         "tico_page_list",
         "tico_page_link",
+        "tico_page_unlink",
     }
 )
 

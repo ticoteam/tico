@@ -42,9 +42,11 @@ The page brings the proof. It never asks its reader to test, look at the app, or
 | A company or teammate plan | `plan` | Anyone with a goal or plan |
 | Anything else: a research report, an update | the closest template's shape | Anyone |
 
-When publishing a `plan` page, pass `--audience everyone` by default (so teammates and reporting bots can read it, unless
-it contains restricted details), then link it as the node's active plan: `tico page link <id> --company --as plan`,
-`--bot <id> --as plan`, or `--person <slug> --as plan`.
+When publishing a `plan` page as a bot, pass `--audience everyone` by default so teammates and reporting bots can read
+it (omit `--audience` if the plan holds restricted details or your bot's own access is restricted, so it inherits its
+container's access). Link your own plan with `tico page link <id> --bot <id> --as plan`. Linking the company plan
+(`--company --as plan`) requires the owner or an admin (or the Assistant acting for one); linking a teammate's plan
+(`--person <slug> --as plan`) requires that person, their manager, or an admin.
 
 Each template is `templates/<kind>.html`. Keep its sections in order. Delete an optional section that would say
 nothing, and its contents link; `page.py check` names the sections a kind must keep. A section it requires that has
