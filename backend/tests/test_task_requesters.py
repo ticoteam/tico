@@ -121,3 +121,11 @@ def test_the_roadmap_shows_a_reader_only_what_they_may_read_and_only_editors_pub
     post(api, 'tasks/' + shared['id'], public)
     row = _ranked(api, token='priya-test')['tasks'][0]
     assert (row['visibility'], row['public_title']) == ('public', 'Exports')
+
+    for fields in (
+        {'visibility': 'private'},
+        {'public_title': 'New public title'},
+        {'public_summary': 'New summary'},
+    ):
+        post(api, 'tasks/' + shared['id'], fields, token='priya-test', expected=403)
+    assert _ranked(api, token='priya-test')['tasks'][0] == row

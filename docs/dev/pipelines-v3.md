@@ -45,6 +45,7 @@ architecture) and C (the screens).
 ### Settled
 
 - Direct teammates can edit fields, change plain labels, and move readable company tasks between stages.
+- Roadmap publication and its public text require existing task edit authority.
 - A push past needs a reason and is recorded with its actor and unmet requirements. A direct Owner or Admin can push
   past any stage requirement.
 - Validate loops have no limit.

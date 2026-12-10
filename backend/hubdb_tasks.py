@@ -2438,7 +2438,8 @@ def task_update(
         changed = set(H._labels(labels)) ^ set(H.task_labels(row))
         mine = bool(changed) and changed <= H._granted_labels(conn, actor, row, changed)
     collaborator = H.company_task_collaborator(actor, row)
-    can_edit = collaborator and not roles and human_role is None
+    edits_publication = any(v is not None for v in (visibility, public_title, public_summary))
+    can_edit = collaborator and not roles and human_role is None and not edits_publication
     if not mine and not mover and not can_edit and actor != H.TICO_ACTOR:
         H.refuse(
             conn,
