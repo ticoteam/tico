@@ -155,37 +155,39 @@ def test_the_loop_guard_holds_a_bots_wakes_and_a_persons_message_resumes_them(ap
                 ).fetchall()
             ]
 
-    for n in range(1, 7):
-        say(api, "ana-test", t["id"], f"@cpo round {n}")
-        turn = claim(api, peer, "cpo")
-        assert turn is not None, f"round {n}: a person's mention wakes cpo"
-        before = started()
-        # A plain bot-to-bot message waits for its recipient's next run (backend/bot_to_bot.py), so cpo's ping is flagged
-        # needs-action: that is the bot-caused wake the loop guard counts. The flag is written with cpo's own turn token.
+    kickoff = say(api, "ana-test", t["id"], "@cpo start the loop")
+    turn = claim(api, peer, "cpo")
+    assert turn is not None
+    # The kickoff is outside the guard window while the same peer turn sends its pings.
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE messages SET created_at='2020-01-01T00:00:00Z' WHERE id=?", (kickoff["id"],))
+
+    def ping(n):
+        # The peer's needs-action flag asks for a real bot-caused wake.
         post(
             api,
             f"threads/{t['id']}/messages",
             {"text": f"@ops ping {n}", "kind": "say", "refs": {"needs_action": True}},
             token=turn["token"],
         )
-        finish(api, peer, turn, "")
-        try:
-            until(lambda: started() > before or held() > 0, f"round {n}: ops runs, or its wake is held")
-        except AssertionError as error:
-            raise AssertionError(f"{error}; ops deliveries {deliveries()}, runs {started()}") from error
-        if held():
-            break
-        # A wake that lands while ops is still in its last turn is steered into that turn, not a new run: let it finish.
-        until(lambda: finished(computer) == started(), f"round {n}: ops ends its turn before the next wake")
-    assert held() >= 1, "past the guard the bot's wake is held as capped, never dropped"
-    stopped = started()
-    until(lambda: finished(computer) == started(), "ops ends its last turn after the hold")
-    assert started() == stopped, "a held wake starts no run before ops goes idle"
+
+    for n in (1, 2):
+        ping(n)
+        until(lambda: finished(computer) == n, f"ops finishes bot-caused wake {n}")
+    ping(3)
+    assert held() == 1, deliveries()
+    assert started() == 2, "the capped wake starts no run"
     attention = ok(call(api, "GET", "threads", "ana-test"))["attention"]
     assert t["id"] in [row.get("root_id") for row in attention], "the root is Needs you while its wakes are held"
-    say(api, "ana-test", t["id"], "@ops carry on")
-    until(lambda: started() > stopped, "a person's message resumes the held wakes on the real runner")
-    until(lambda: held() == 0, "the resumed wakes are no longer capped")
+
+    say(api, "ana-test", t["id"], "Carry on")
+    until(lambda: finished(computer) == 3, "the human post resumes the capped bot wake")
+    assert held() == 0
+
+    ping(4)
+    until(lambda: finished(computer) == 4, "a fresh bot wake passes while a human post is recent")
+    assert held() == 0
+    finish(api, peer, turn, "")
 
 
 @pytest.mark.parametrize("harness", HARNESSES)
