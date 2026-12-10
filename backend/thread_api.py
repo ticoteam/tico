@@ -1891,7 +1891,7 @@ def message_sender(app, auth, may_reference, routed_message, visual_view):
                 message = {**message, "warnings": said}
         # An onboarding bot starts only a person's message or its manager's; anyone else's waits for it to be Active.
         if note := (
-            H.held_note(c, to)
+            H.held_note(c, to, message)
             or usage_limits.warning(c, to)
             or holds.warning(c, to)
             or (None if H.is_human(who.actor) else H.setup_hold(c, to, who.actor))

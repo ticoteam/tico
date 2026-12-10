@@ -1437,13 +1437,14 @@ class Gateway:
                 decision["dropped"].append({"bot": bot, "confidence": one.get("confidence"), "reason": reason[:300]})
                 decision["recipients"] = [r for r in decision["recipients"] if r["bot"] != bot]
                 continue
+            assert out is not None
             delivered.append(
                 {
                     "bot": bot,
                     "conversation_id": out["conversation_id"],
                     "message_id": out["message"]["id"],
                     "opened": out["opened"],
-                    **({"held": held} if (held := H.held_note(c, "bot:" + bot)) else {}),
+                    **({"held": held} if (held := H.held_note(c, "bot:" + bot, out["message"])) else {}),
                 }
             )
         if not delivered and not decision["fallback"] and decision["dropped"]:

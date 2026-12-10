@@ -208,7 +208,7 @@ def target_inactive(conn: Any, slug: Any, state: Any, sender: Any = None):
     )
 
 
-def held_note(conn: Any, target: Any):
+def held_note(conn: Any, target: Any, message: Any = None):
     """What the sender of a kept message reads when its bot is paused or quarantined; else None."""
     H = _H()
     if not is_bot(target):
@@ -217,6 +217,11 @@ def held_note(conn: Any, target: Any):
     state = cast("dict[str, Any]", H.bot(conn, slug) or {}).get("state")
     if state not in H.HELD_STATES:
         return None
+    if state == "quarantined" and H.typed_by_person(message):
+        from . import holds
+
+        if H.quarantine_hold(conn, slug) and not holds.get(conn, holds.PAUSED, "bot", slug):
+            return None
     return f"{H.actor_name(conn, target)} {H.back_when(conn, slug, state)}. Your message is kept for when it is back; no need to resend it."
 
 
