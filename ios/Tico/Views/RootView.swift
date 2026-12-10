@@ -5,10 +5,13 @@ import TicoCore
 /// and the native sheets. The company menu, switching and every screen stay in the web page.
 struct RootView: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack {
-            Color(uiColor: app.chromeColor).ignoresSafeArea()
+            Color(uiColor: app.chromeColor)
+                .ignoresSafeArea()
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: app.chromeColor)
             if app.store.companies.isEmpty {
                 AddCompanyView(prefill: nil, welcome: true)
             } else {
