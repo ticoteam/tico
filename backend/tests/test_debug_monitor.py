@@ -314,3 +314,288 @@ def test_monitor_gates_raw_tool_output_and_keeps_user_retry_in_detail(api):
     retry_detail = get(api, f"debug/activity/{m_retry}:ops")
     assert retry_detail["status"] == "user_retry"
     assert any("Correction cue" in s["text"] for s in retry_detail["steps"])
+
+
+def test_monitor_v1_1_digest_surfaces_models_names_and_recovered_bash(api):
+    """Digest writes=0 stays ok, refs.via surfaces Slack, JSON models unpack, human refusals show names,
+    and recovered plain Bash retries don't flag tool_error while blocked Bash and MCP errors do."""
+    store = api.app.state.store
+    now = H.now()
+    with store.transaction() as c:
+        th = T.create(c, "human:ana", title="Slack bridge", audience="company")["id"]
+
+        # 1. Digest message via Slack with writes=0 / did_nothing=1 -> ok (not silent) + Slack surface + bot-own-model JSON prefers handed_model.
+        m_digest = H.new_id()
+        att_digest = H.new_id()
+        c.execute(
+            "INSERT INTO messages(id, conversation_id, sender_id, recipient_id, kind, body, created_at, channel, refs) "
+            "VALUES(?, ?, 'human:ana', 'bot:ops', 'say', 'Leaving for the day!', ?, 'web', ?)",
+            (m_digest, th, H.shift(now, seconds=-50), json.dumps({"via": "slack"})),
+        )
+        c.execute(
+            "INSERT OR REPLACE INTO message_deliveries(id, message_id, recipient, root_id, mode, state, reason, created_at, updated_at) "
+            "VALUES(?, ?, 'bot:ops', ?, 'digest', 'delivered', 'digest', ?, ?)",
+            (H.new_id(), m_digest, th, H.shift(now, seconds=-50), H.shift(now, seconds=-50)),
+        )
+        c.execute(
+            "INSERT INTO attempts(id, bot_id, state, created_at, started_at, finished_at, model, handed_model, exit, writes, did_nothing, message_id) "
+            "VALUES(?, 'ops', 'completed', ?, ?, ?, ?, 'claude-opus-5-5', 'completed', 0, 1, ?)",
+            (
+                att_digest,
+                H.shift(now, seconds=-49),
+                H.shift(now, seconds=-49),
+                H.shift(now, seconds=-45),
+                json.dumps({"source": "task", "asked": {"model": "", "reasoning_effort": "medium"}}),
+                m_digest,
+            ),
+        )
+
+        # 2. Non-digest writes=0 / did_nothing=1 with internal via="botops" + fallback decision record -> stays Web, flags silent, shows ran model.
+        m_silent = H.new_id()
+        att_silent = H.new_id()
+        c.execute(
+            "INSERT INTO messages(id, conversation_id, sender_id, recipient_id, kind, body, created_at, channel, refs) "
+            "VALUES(?, ?, 'human:ana', 'bot:ops', 'say', 'Check status please', ?, 'web', ?)",
+            (m_silent, th, H.shift(now, seconds=-40), json.dumps({"via": "botops"})),
+        )
+        c.execute(
+            "INSERT OR REPLACE INTO message_deliveries(id, message_id, recipient, root_id, mode, state, reason, created_at, updated_at) "
+            "VALUES(?, ?, 'bot:ops', ?, 'queue', 'delivered', 'mention', ?, ?)",
+            (H.new_id(), m_silent, th, H.shift(now, seconds=-40), H.shift(now, seconds=-40)),
+        )
+        c.execute(
+            "INSERT INTO attempts(id, bot_id, state, created_at, started_at, finished_at, model, handed_model, exit, writes, did_nothing, message_id) "
+            "VALUES(?, 'ops', 'completed', ?, ?, ?, ?, 'gemini-4-neon', 'completed', 0, 1, ?)",
+            (
+                att_silent,
+                H.shift(now, seconds=-39),
+                H.shift(now, seconds=-39),
+                H.shift(now, seconds=-35),
+                json.dumps(
+                    {
+                        "source": "fallback",
+                        "asked": {"model": "claude-opus-5-5"},
+                        "ran": "gemini-4-neon (medium)",
+                        "ran_model": {"model": "gemini-4-neon"},
+                    }
+                ),
+                m_silent,
+            ),
+        )
+
+        # 3. Recovered plain shell retry (Codex exec_command) where bot posted a reply -> ok (step is warn, not bad).
+        m_recovered = H.new_id()
+        att_recovered = H.new_id()
+        c.execute(
+            "INSERT INTO messages(id, conversation_id, sender_id, recipient_id, kind, body, created_at, channel) "
+            "VALUES(?, ?, 'human:ana', 'bot:ops', 'say', 'Check metrics', ?, 'web')",
+            (m_recovered, th, H.shift(now, seconds=-30)),
+        )
+        c.execute(
+            "INSERT INTO attempts(id, bot_id, state, created_at, started_at, finished_at, model, exit, writes, did_nothing, message_id) "
+            "VALUES(?, 'ops', 'completed', ?, ?, ?, 'claude-opus-5-5', 'completed', 1, 0, ?)",
+            (
+                att_recovered,
+                H.shift(now, seconds=-29),
+                H.shift(now, seconds=-29),
+                H.shift(now, seconds=-25),
+                m_recovered,
+            ),
+        )
+        c.execute(
+            "INSERT INTO messages(id, conversation_id, sender_id, kind, body, refs, created_at) "
+            "VALUES(?, ?, 'bot:ops', 'say', 'Metrics look healthy.', ?, ?)",
+            (H.new_id(), th, json.dumps({"turn_id": att_recovered}), H.shift(now, seconds=-25)),
+        )
+        c.execute(
+            "INSERT INTO attempt_diagnostics(attempt_id, failed_tools, failed_tools_at) VALUES(?, ?, ?)",
+            (
+                att_recovered,
+                json.dumps(
+                    [
+                        {
+                            "tool": "exec_command",
+                            "command": "python3 check.py",
+                            "exit_code": 1,
+                            "output_tail": "AssertionError",
+                        }
+                    ]
+                ),
+                H.shift(now, seconds=-25),
+            ),
+        )
+
+        # 3b. Un-replied run with final_text set + plain Bash exit 1 (no posted reply message) -> still flags tool_error.
+        m_unreplied = H.new_id()
+        att_unreplied = H.new_id()
+        c.execute(
+            "INSERT INTO messages(id, conversation_id, sender_id, recipient_id, kind, body, created_at, channel) "
+            "VALUES(?, ?, 'human:ana', 'bot:ops', 'say', 'Run script', ?, 'web')",
+            (m_unreplied, th, H.shift(now, seconds=-24)),
+        )
+        c.execute(
+            "INSERT INTO attempts(id, bot_id, state, created_at, started_at, finished_at, model, exit, writes, did_nothing, final_text, message_id) "
+            "VALUES(?, 'ops', 'completed', ?, ?, ?, 'claude-opus-5-5', 'completed', 1, 0, 'Could not run check.py', ?)",
+            (
+                att_unreplied,
+                H.shift(now, seconds=-23),
+                H.shift(now, seconds=-23),
+                H.shift(now, seconds=-21),
+                m_unreplied,
+            ),
+        )
+        c.execute(
+            "INSERT INTO attempt_diagnostics(attempt_id, failed_tools, failed_tools_at) VALUES(?, ?, ?)",
+            (
+                att_unreplied,
+                json.dumps([{"tool": "Bash", "command": "python3 check.py", "exit_code": 1, "output_tail": "Error"}]),
+                H.shift(now, seconds=-21),
+            ),
+        )
+
+        # 4. Blocked Bash harness error even with a reply -> still flags tool_error.
+        m_blocked = H.new_id()
+        att_blocked = H.new_id()
+        c.execute(
+            "INSERT INTO messages(id, conversation_id, sender_id, recipient_id, kind, body, created_at, channel) "
+            "VALUES(?, ?, 'human:ana', 'bot:ops', 'say', 'Watch deploy', ?, 'web')",
+            (m_blocked, th, H.shift(now, seconds=-20)),
+        )
+        c.execute(
+            "INSERT INTO attempts(id, bot_id, state, created_at, started_at, finished_at, model, exit, writes, did_nothing, message_id) "
+            "VALUES(?, 'ops', 'completed', ?, ?, ?, 'claude-opus-5-5', 'completed', 1, 0, ?)",
+            (att_blocked, H.shift(now, seconds=-19), H.shift(now, seconds=-19), H.shift(now, seconds=-15), m_blocked),
+        )
+        c.execute(
+            "INSERT INTO messages(id, conversation_id, sender_id, kind, body, refs, created_at) "
+            "VALUES(?, ?, 'bot:ops', 'say', 'Deploy checked.', ?, ?)",
+            (H.new_id(), th, json.dumps({"turn_id": att_blocked}), H.shift(now, seconds=-15)),
+        )
+        c.execute(
+            "INSERT INTO attempt_diagnostics(attempt_id, failed_tools, failed_tools_at) VALUES(?, ?, ?)",
+            (
+                att_blocked,
+                json.dumps(
+                    [
+                        {
+                            "tool": "Bash",
+                            "command": "sleep 45; gh run view",
+                            "exit_code": None,
+                            "output_tail": "<tool_use_error>Blocked: sleep 45 followed by gh run view",
+                        }
+                    ]
+                ),
+                H.shift(now, seconds=-15),
+            ),
+        )
+
+        # 5. Non-Bash MCP tool error even with a reply -> still flags tool_error.
+        m_mcp = H.new_id()
+        att_mcp = H.new_id()
+        c.execute(
+            "INSERT INTO messages(id, conversation_id, sender_id, recipient_id, kind, body, created_at, channel) "
+            "VALUES(?, ?, 'human:ana', 'bot:ops', 'say', 'Open portal', ?, 'web')",
+            (m_mcp, th, H.shift(now, seconds=-12)),
+        )
+        c.execute(
+            "INSERT INTO attempts(id, bot_id, state, created_at, started_at, finished_at, model, exit, writes, did_nothing, message_id) "
+            "VALUES(?, 'ops', 'completed', ?, ?, ?, 'claude-opus-5-5', 'completed', 1, 0, ?)",
+            (att_mcp, H.shift(now, seconds=-11), H.shift(now, seconds=-11), H.shift(now, seconds=-8), m_mcp),
+        )
+        c.execute(
+            "INSERT INTO messages(id, conversation_id, sender_id, kind, body, refs, created_at) "
+            "VALUES(?, ?, 'bot:ops', 'say', 'Could not open that portal.', ?, ?)",
+            (H.new_id(), th, json.dumps({"turn_id": att_mcp}), H.shift(now, seconds=-8)),
+        )
+        c.execute(
+            "INSERT INTO attempt_diagnostics(attempt_id, failed_tools, failed_tools_at) VALUES(?, ?, ?)",
+            (
+                att_mcp,
+                json.dumps(
+                    [
+                        {
+                            "tool": "mcp__tico__tico_browser_open",
+                            "command": "{}",
+                            "output_tail": '{"error":"no_such_site"}',
+                        }
+                    ]
+                ),
+                H.shift(now, seconds=-8),
+            ),
+        )
+
+        # 6. Human actor refusal -> resolved to display name ("Ana"), not raw "human:ana".
+        c.execute(
+            "INSERT INTO refusals(id, created_at, actor, rule, detail, severity) VALUES(?, ?, 'human:ana', 'task_settings', ?, 'normal')",
+            (H.new_id(), H.shift(now, seconds=-5), json.dumps({"detail": "Unknown setting"})),
+        )
+
+    page = get(api, "debug/activity?range=24h")
+    by_msg = {item["message_id"]: item for item in page["items"]}
+    assert by_msg[m_digest]["status"] == "ok" and by_msg[m_digest]["channel"] == "Slack"
+    assert by_msg[m_silent]["status"] == "silent" and by_msg[m_silent]["channel"] == "Web"
+    assert by_msg[m_recovered]["status"] == "ok" and by_msg[m_recovered]["is_issue"] is False
+    assert by_msg[m_unreplied]["status"] == "tool_error"
+    assert by_msg[m_blocked]["status"] == "tool_error"
+    assert by_msg[m_mcp]["status"] == "tool_error"
+
+    digest_detail = get(api, f"debug/activity/{m_digest}:ops")
+    assert digest_detail["model"] == "claude-opus-5-5"
+    silent_detail = get(api, f"debug/activity/{m_silent}:ops")
+    assert silent_detail["model"] == "gemini-4-neon"
+    rec_detail = get(api, f"debug/activity/{m_recovered}:ops")
+    assert any(s["state"] == "warn" and "Tool failed: exec_command" in s["text"] for s in rec_detail["steps"])
+
+    people = get(api, "debug/people?range=24h")
+    ana_row = next(p for p in people["people"] if p["person_id"] == "human:ana")
+    assert set(ana_row["surfaces"]) >= {"Slack", "Web"}
+
+    refusals = get(api, "debug/refusals?range=24h")
+    human_ref = next(r for r in refusals["refusals"] if r["rule"] == "task_settings")
+    assert "Ana" in human_ref["bots"] and "human:ana" not in human_ref["bots"]
+
+    # Direct verification of all real task_models.py JSON shapes when handed_model is NULL/empty.
+    from backend import debug_monitor
+
+    assert (
+        debug_monitor._model_label(
+            json.dumps(
+                {
+                    "source": "fallback",
+                    "asked": {"model": "claude-opus-5-5"},
+                    "ran": "gemini-4-neon (medium)",
+                    "ran_model": {"model": "gemini-4-neon"},
+                }
+            ),
+            None,
+        )
+        == "gemini-4-neon"
+    )
+    assert (
+        debug_monitor._model_label(
+            json.dumps({"source": "fallback", "asked": {"model": "claude-opus-5-5"}, "ran": "bot's own model"}),
+            None,
+        )
+        == ""
+    )
+    assert (
+        debug_monitor._model_label(
+            json.dumps({"source": "check", "asked": {"model": "claude-opus-5-5"}}),
+            None,
+        )
+        == ""
+    )
+    assert (
+        debug_monitor._model_label(
+            json.dumps({"source": "task", "asked": {"model": "claude-opus-5-5"}}),
+            None,
+        )
+        == "claude-opus-5-5"
+    )
+    assert (
+        debug_monitor._model_label(
+            json.dumps({"source": "task", "asked": {"model": ""}}),
+            None,
+        )
+        == ""
+    )

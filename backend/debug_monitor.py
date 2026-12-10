@@ -9,6 +9,7 @@ only for already-authorized message and attempt ids.
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 import json
 import re
 import sqlite3
@@ -20,7 +21,7 @@ from fastapi import Request
 
 from . import api_routing
 from . import hubdb as _hubdb
-from . import org_rule_check, queue_refusals, run_diagnostics, sql, threads
+from . import execution_retry_facts, org_rule_check, queue_refusals, run_diagnostics, sql, threads
 from .api_answers.monitor import (
     MonitorActivityDetail,
     MonitorActivityItem,
@@ -46,7 +47,7 @@ FilterKey = Literal["all", "issues", "refusals"]
 RANGES: dict[RangeKey, int] = {"24h": 24, "7d": 24 * 7, "30d": 24 * 30}
 LIMIT = 50
 MAX_LIMIT = 100
-SCAN_CAP = 500
+SCAN_CAP = 2500
 LIST_BYTES = 256 * 1024
 QUERY_CLIP = 280
 DETAIL_TEXT_CLIP = 8000
@@ -176,15 +177,66 @@ def _latency_ms(start: str | None, end: str | None) -> int | None:
     return ms if ms >= 0 else None
 
 
-def _channel_label(channel: str | None) -> str:
+_SURFACE_VIA: dict[str, str] = {
+    "slack": "Slack",
+    "email": "Email",
+    "mail": "Email",
+    "ios": "iOS",
+    "mcp": "MCP",
+    "cli": "CLI",
+    "whatsapp": "WhatsApp",
+    "telegram": "Telegram",
+    "sms": "SMS",
+    "voice": "Voice",
+}
+_BASH_BLOCK_MARKERS = ("<tool_use_error>Blocked:", "Permission to use Bash", "has been denied")
+
+
+def _channel_label(channel: str | None, refs: Any = None) -> str:
     raw = (channel or "").strip().lower()
-    if not raw or raw in ("web", "app", "hub", "internal"):
-        return "Web"
-    if raw == "ios":
-        return "iOS"
-    if raw == "mcp":
-        return "MCP"
-    return raw.title()
+    if raw and raw not in ("web", "app", "hub", "internal"):
+        if raw in _SURFACE_VIA:
+            return _SURFACE_VIA[raw]
+        return raw.title()
+    via = str(_json_obj(refs).get("via") or "").strip().lower()
+    if via in _SURFACE_VIA:
+        return _SURFACE_VIA[via]
+    return "Web"
+
+
+_SHELL_TOOLS = frozenset(name.lower() for name in execution_retry_facts.SHELL_CALLS)
+
+
+def _model_label(model_raw: Any, handed_model: Any = None) -> str:
+    """Resolve the model that actually ran for an attempt, never returning a raw task-model decision JSON blob."""
+    handed = str(handed_model or "").strip()
+    text = str(model_raw or "").strip()
+    if text.startswith("{"):
+        if handed:
+            return handed
+        parsed = _json_obj(text)
+        ran_model = parsed.get("ran_model")
+        if isinstance(ran_model, dict) and ran_model.get("model"):
+            return str(ran_model["model"])
+        if parsed.get("source") == "task":
+            asked = parsed.get("asked")
+            if isinstance(asked, dict) and asked.get("model"):
+                return str(asked["model"])
+        if parsed.get("model"):
+            return str(parsed["model"])
+        return ""
+    return text or handed
+
+
+def _is_actionable_tool_failure(ft: dict[str, Any], *, replied: bool) -> bool:
+    """Distinguish real tool errors from benign recovered shell retries on completed runs that posted a reply."""
+    if not replied:
+        return True
+    name = str(ft.get("tool") or ft.get("name") or "").strip().lower()
+    if name not in _SHELL_TOOLS:
+        return True
+    tail = str(ft.get("output_tail") or "")
+    return any(marker in tail for marker in _BASH_BLOCK_MARKERS)
 
 
 def _soft_refusal(reply_text: str) -> tuple[str, str, str] | None:
@@ -290,7 +342,7 @@ def _load_snapshot(
             messages = [
                 dict(r)
                 for r in conn.execute(
-                    "SELECT id, conversation_id, sender_id, recipient_id, kind, body, created_at, channel, seq "
+                    "SELECT id, conversation_id, sender_id, recipient_id, kind, body, created_at, channel, seq, refs "
                     "FROM messages WHERE id=? AND kind IN ('say','steer') AND sender_id LIKE 'human:%' "
                     "AND deleted_at IS NULL",
                     (message_id,),
@@ -300,7 +352,7 @@ def _load_snapshot(
             messages = [
                 dict(r)
                 for r in conn.execute(
-                    "SELECT id, conversation_id, sender_id, recipient_id, kind, body, created_at, channel, seq "
+                    "SELECT id, conversation_id, sender_id, recipient_id, kind, body, created_at, channel, seq, refs "
                     "FROM messages WHERE kind IN ('say','steer') AND sender_id LIKE 'human:%' "
                     "AND deleted_at IS NULL AND created_at>=? ORDER BY created_at DESC, id DESC LIMIT ?",
                     (since, SCAN_CAP + 1),
@@ -657,8 +709,12 @@ def _build_records(snap: dict[str, Any]) -> list[dict[str, Any]]:
             attempts_by_msg.setdefault(str(a["message_id"]), []).append(a)
 
     refusals_by_actor: dict[str, list[dict[str, Any]]] = {}
+    refusal_times_by_actor: dict[str, list[str]] = {}
     for r in refusals:
         refusals_by_actor.setdefault(str(r.get("actor") or ""), []).append(r)
+    for actor_key, rows in refusals_by_actor.items():
+        rows.sort(key=lambda r: str(r.get("created_at") or ""))
+        refusal_times_by_actor[actor_key] = [str(r.get("created_at") or "") for r in rows]
 
     qevents_by_target: dict[str, list[dict[str, Any]]] = {}
     for ev in queue_events:
@@ -679,7 +735,7 @@ def _build_records(snap: dict[str, Any]) -> list[dict[str, Any]]:
         sender = str(m.get("sender_id") or "")
         person_name = humans.get(sender, sender.removeprefix("human:"))
         conv = convs.get(str(m.get("conversation_id") or ""), {})
-        channel = _channel_label(m.get("channel"))
+        channel = _channel_label(m.get("channel"), m.get("refs"))
         body = str(m.get("body") or "")
 
         # Determine each bot this human message targeted (deliveries, direct jobs, attempt_inputs, direct attempts, or DM recipient).
@@ -735,17 +791,19 @@ def _build_records(snap: dict[str, Any]) -> list[dict[str, Any]]:
                 a_start = str(attempt.get("started_at") or attempt.get("created_at") or "")
                 a_end = str(attempt.get("finished_at") or H.now())
                 a_task = str(attempt.get("task_id") or conv.get("task_id") or "")
-                for r in refusals_by_actor.get(bot_actor, []):
-                    r_at = str(r.get("created_at") or "")
-                    if a_start <= r_at <= a_end:
-                        rd = _json_obj(r.get("detail"))
-                        r_rule = str(r.get("rule") or "")
-                        r_detail = str(rd.get("detail") or "")
-                        if reply_text and H.writing_refusal(r_rule, r_detail):
-                            continue
-                        r_task = str(rd.get("task") or "")
-                        if not a_task or not r_task or r_task == a_task:
-                            matched_refusals.append(r)
+                actor_refs = refusals_by_actor.get(bot_actor, [])
+                actor_times = refusal_times_by_actor.get(bot_actor, [])
+                lo = bisect_left(actor_times, a_start)
+                hi = bisect_right(actor_times, a_end)
+                for r in actor_refs[lo:hi]:
+                    rd = _json_obj(r.get("detail"))
+                    r_rule = str(r.get("rule") or "")
+                    r_detail = str(rd.get("detail") or "")
+                    if reply_text and H.writing_refusal(r_rule, r_detail):
+                        continue
+                    r_task = str(rd.get("task") or "")
+                    if not a_task or not r_task or r_task == a_task:
+                        matched_refusals.append(r)
 
             # Queue refusals (live registry_metadata + historical job.refusal-observed events targeting job/message id).
             qref_reason = ""
@@ -801,6 +859,9 @@ def _build_records(snap: dict[str, Any]) -> list[dict[str, Any]]:
             att_final = str((attempt or {}).get("final_text") or "")
             job_state = str((job or {}).get("state") or "")
             delivery_state = str((delivery or {}).get("state") or "")
+            delivery_mode = str((delivery or {}).get("mode") or "")
+            replied_clean = bool(reply_row and att_state == "completed" and att_exit not in FAILED_EXITS)
+            actionable_tools = [ft for ft in failed_tools if _is_actionable_tool_failure(ft, replied=replied_clean)]
 
             status: MonitorStatus = "ok"
             rule = ""
@@ -823,13 +884,13 @@ def _build_records(snap: dict[str, Any]) -> list[dict[str, Any]]:
                 rule = "queue:" + qref_reason
                 issue_title = f"Queue refused: {qref_reason.replace('_', ' ')}"
                 issue_body = qref_detail or f"{bot_name}'s queued job was not claimed ({qref_reason})."
-            elif failed_tools:
+            elif actionable_tools:
                 status = "tool_error"
-                first_tool = failed_tools[0]
+                first_tool = actionable_tools[0]
                 t_name = str(first_tool.get("tool") or first_tool.get("name") or "tool")
                 rule = f"tool:{t_name}"
                 issue_title = f"Tool error in {t_name}" + (
-                    f" ({len(failed_tools)} failed)" if len(failed_tools) > 1 else ""
+                    f" ({len(actionable_tools)} failed)" if len(actionable_tools) > 1 else ""
                 )
                 allow_raw = bool(aid and aid in raw_tool_allowed)
                 err_txt = (
@@ -863,9 +924,13 @@ def _build_records(snap: dict[str, Any]) -> list[dict[str, Any]]:
                 rule, desc, reply_highlight = soft
                 issue_title = desc
                 issue_body = f'{bot_name} replied with "{reply_highlight}". Check tool grants or agent instructions.'
-            elif attempt and (
-                attempt.get("did_nothing") == 1
-                or (att_state == "completed" and not reply_text and (attempt.get("writes") or 0) == 0)
+            elif (
+                attempt
+                and delivery_mode != "digest"
+                and (
+                    attempt.get("did_nothing") == 1
+                    or (att_state == "completed" and not reply_text and (attempt.get("writes") or 0) == 0)
+                )
             ):
                 status = "silent"
                 rule = "run:silent"
@@ -906,7 +971,7 @@ def _build_records(snap: dict[str, Any]) -> list[dict[str, Any]]:
                 ),
                 str((attempt or {}).get("finished_at") or (reply_row or {}).get("created_at") or ""),
             )
-            model = str((attempt or {}).get("model") or (attempt or {}).get("handed_model") or "")
+            model = _model_label((attempt or {}).get("model"), (attempt or {}).get("handed_model"))
             computer = runners.get(str((attempt or {}).get("runner_id") or ""), "")
             task_id = str((attempt or {}).get("task_id") or conv.get("task_id") or "") or None
             root_id = str((delivery or {}).get("root_id") or conv.get("root_id") or m.get("conversation_id") or "")
@@ -965,7 +1030,7 @@ def _build_records(snap: dict[str, Any]) -> list[dict[str, Any]]:
                 exit_code = ft.get("exit_code")
                 meta = f"exit {exit_code}" if exit_code is not None else "error"
                 step_t: MonitorTraceStep = {
-                    "state": "bad",
+                    "state": "bad" if _is_actionable_tool_failure(ft, replied=replied_clean) else "warn",
                     "text": f"Tool failed: {t_name}" + (f" ({t_cmd})" if t_cmd else ""),
                     "meta": meta,
                 }
@@ -1313,6 +1378,7 @@ def list_refusals(request: Request, deps: Injected, range: str = "24h") -> Monit
     records = _build_records(snap)
     counts = _counts(records, snap["refusals"], snap["capped"], snap["refusals_partial"])
     bots: dict[str, str] = snap["bots"]
+    humans: dict[str, str] = snap["humans"]
 
     # Map successful bot completion timestamps so we can tell if a hard refusal left a bot stuck.
     ok_times_by_bot: dict[str, list[datetime]] = {}
@@ -1348,7 +1414,12 @@ def list_refusals(request: Request, deps: Injected, range: str = "24h") -> Monit
         )
         g["count"] += 1
         actor = str(r.get("actor") or "")
-        label = bots.get(actor.removeprefix("bot:"), actor) if actor.startswith("bot:") else actor
+        if actor.startswith("bot:"):
+            label = bots.get(actor.removeprefix("bot:"), actor)
+        elif actor.startswith("human:"):
+            label = humans.get(actor, actor.removeprefix("human:"))
+        else:
+            label = actor
         if label and label not in g["bots"]:
             g["bots"].append(label)
         if not g["description"]:
