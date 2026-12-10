@@ -113,7 +113,7 @@ export function AlignmentPage({ search }: { search: AlignmentSearch }) {
             <div className="al-co-top">
               <GoalList owner={COMPANY} goals={top} drag={drag} mayAdd={mayArrange(null)} selected={search.goal} addLabel="Add company goal" targets={targets} />
               <div className="al-co-plan">
-                <PlanChip target={COMPANY_PLAN_TARGET} plan={companyPlan} maySet={mayArrange(null)} label="Company plan" />
+                <PlanChip target={COMPANY_PLAN_TARGET} plan={companyPlan} maySet={owner || top.some((g) => g.may_edit)} label="Company plan" />
               </div>
             </div>
           </section>

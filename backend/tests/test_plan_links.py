@@ -125,9 +125,11 @@ def test_ambient_plans_respects_visibility_and_updates_prompt_handles_normal_vs_
         assert f"Company plan: Shared company plan ({pub})" in text_delegated
         assert priv not in text_delegated
 
-        # Normal update prompt includes Plan review step without leaking private plan titles
+        # Normal update prompt includes Plan review step with real `--bot` flag without leaking private plan titles
         normal = updates.request_text(c, "ops", "2026-12-09")
         assert "3. Plan:" in normal
+        assert f"--bot {ops['id']} --as plan" in normal
+        assert "--to " not in normal
         assert "Private ops plan" not in normal
 
         # Retry and redo omit the Plan step
@@ -135,3 +137,42 @@ def test_ambient_plans_respects_visibility_and_updates_prompt_handles_normal_vs_
         redone = updates.request_text(c, "ops", "2026-12-09", redo=True)
         assert "3. Plan:" not in retried
         assert "3. Plan:" not in redone
+
+
+def test_bot_reads_company_and_manager_plans_shared_with_everyone_but_not_private_or_peer_plans(api):
+    # Another bot (ops) authors a Company plan (Everyone), a private plan (ana only), and a peer plan (Everyone).
+    # Create a second bot ("scout") reporting to human:ben, and verify scout sees the Company plan and ben's Manager
+    # plan (shared with Everyone), but NOT ana's private plan or ops's peer plan.
+    from backend.tests.helpers.bot_access import bot as make_bot
+
+    make_bot(api, "scout", reports_to="human:ben")
+    scout_tok = api.post("/api/v2/bots/scout/agent-credential", json={}, headers=headers("ana-test")).json()["token"]
+    _, attempt = turn(api)
+    co = page(api, attempt, name="co-plan.html", title="Acme 2026 Plan").json()["page"]["file_id"]
+    mgr = page(api, attempt, name="ben-plan.html", title="Ben Delivery Plan").json()["page"]["file_id"]
+    peer = page(api, attempt, name="ops-peer.html", title="Ops Internal Plan").json()["page"]["file_id"]
+    secret = page(api, attempt, name="secret-plan.html", title="Board Secret Plan").json()["page"]["file_id"]
+    with api.app.state.store.transaction() as c:
+        for fid in (co, mgr, peer):
+            c.execute("UPDATE pages SET audience=?, own_permissions=1 WHERE file_id=?", ('{"everyone":true}', fid))
+        c.execute("UPDATE pages SET audience=?, own_permissions=1 WHERE file_id=?", ('{"people":["ana"]}', secret))
+        page_links.link(c, co, "company:company", "plan", "human:ana")
+        page_links.link(c, mgr, "human:ben", "plan", "human:ben")
+        ops = H.resolve_bot(c, "ops")
+        assert ops is not None
+        page_links.link(c, peer, "bot:" + ops["id"], "plan", "bot:" + ops["id"])
+        page_links.link(c, secret, "human:ana", "plan", "human:ana")
+
+    # Scout sees Company plan via API list (`tico page list --linked company:company --role plan`)
+    listed = api.get(
+        "/api/v2/pages", params={"linked": "company:company", "role": "plan"}, headers=headers(scout_tok)
+    ).json()["pages"]
+    assert [p["file_id"] for p in listed] == [co]
+
+    # Scout's ambient prompt includes Company plan and Manager plan, never private or peer plans
+    with api.app.state.store.read() as c:
+        text_scout = learned.ambient(c, "scout", api.app.state.auth)
+        assert f"Company plan: Acme 2026 Plan ({co})" in text_scout
+        assert f"Manager plan: Ben Delivery Plan ({mgr})" in text_scout
+        assert peer not in text_scout
+        assert secret not in text_scout

@@ -667,15 +667,19 @@ def pages_publish(api, args):
     return ambiguous_page(lambda: api.post("pages", body, key=_key(args)))
 
 
-_LINK_TARGET = _s("task:<id>, bot:<id>, human:<slug>, goal:<id>, page:<id> or entity:<id, email or domain>")
+_LINK_TARGET = _s(
+    "task:<id>, bot:<id>, human:<slug>, goal:<id>, page:<id>, entity:<id, email or domain> or company:company"
+)
 _LINK_ROLE = _s(
-    "writer, related (the default), memory (an entity's one memory page) or a document name on a task: Spec, QA report"
+    "writer, related (the default), plan (a node's one plan page on company:company, bot:<id> or human:<slug>), "
+    "memory (an entity's one memory page) or a document name on a task: Spec, QA report"
 )
 
 
 @tool(
     "tico_page_link",
-    "Link a page to a task, bot, person, goal, Contacts entity or another page with a role: writer, related, on a task "
+    "Link a page to a task, bot, person, goal, Contacts entity, company:company or another page with a role: writer, "
+    "related, plan (one HTML plan per company/bot/person; linking a new plan replaces the previous one), on a task "
     "a document name, or on an entity memory (its one memory page: find it with tico_page_list linked=entity:<id> "
     "role=memory; a second is refused, 409). A page may have many links. A link never widens who can read the page.",
     {"id": _s("Page id"), "target": _LINK_TARGET, "role": _LINK_ROLE},

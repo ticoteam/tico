@@ -165,8 +165,9 @@ def ambient(c, bot, auth=None, reader=None):
     be able to read every goal and plan named; the bot when None."""
     from . import strategy
 
-    goals = _ambient_goals(c, bot, auth, reader)
-    plans = _ambient_plans(c, bot, auth, reader)
+    boss = _direct_boss(c, bot)
+    goals = _ambient_goals(c, bot, auth, reader, boss=boss)
+    plans = _ambient_plans(c, bot, auth, reader, boss=boss)
     rules, total = _ambient_rules(c, bot)
     text = strategy.summary_text(c)
     if not (text or goals or plans or rules):
@@ -209,21 +210,29 @@ def _fit_strategy(text, room):
     return ("\n".join(kept).rstrip() or head[:left]) + "…" + tail
 
 
-def _ambient_goals(c, bot, auth, reader=None):
+def _direct_boss(c, bot):
+    """The nearest manager above `bot` on the org chart, or None if unreadable."""
+    resolved = H.resolve_bot(c, str(bot or ""))
+    actor = "bot:" + (resolved["id"] if resolved else str(bot or ""))
+    try:
+        from . import views
+
+        roster, entries, archived = views.roster(c), views.entries(c), H.archived_bots(c)
+        return next(iter(G.above(actor, roster, entries, archived, True)), None)
+    except (sqlite3.Error, LookupError, TypeError, ValueError, AttributeError):
+        # An org chart that does not parse leaves out the manager's goals/plan, never the turn.
+        log.warning("manager lookup failed for %s", bot, exc_info=True)
+        return None
+
+
+def _ambient_goals(c, bot, auth, reader=None, *, boss=None):
     """Up to AMBIENT_GOALS live goals, AMBIENT_GOALS_CHARS in all, as lines with their ids: the bot's own, its
     manager's (the nearest one above it on the org chart) and the company's, one line from each level first, then
     the rest in that order. A goal is named only when the bot, and the turn's reader, may read it. Shown company
     first, as the chain reads top down."""
     actor = "bot:" + str(bot or "")
-    try:
-        from . import views
-
-        roster, entries, archived = views.roster(c), views.entries(c), H.archived_bots(c)
-        boss = next(iter(G.above(actor, roster, entries, archived, True)), None)
-    except (sqlite3.Error, LookupError, TypeError, ValueError, AttributeError):
-        # An org chart that does not parse leaves out the manager's goals, never the turn.
-        log.warning("manager lookup failed for %s", bot, exc_info=True)
-        boss = None
+    if boss is None:
+        boss = _direct_boss(c, bot)
     if boss and H.is_bot(boss) and auth is None:
         boss = None  # with no auth to ask, a bot manager's goals stay out
     groups = [("Yours", G.goals(c, owner=actor, live_only=True))]
@@ -259,20 +268,15 @@ def _ambient_goals(c, bot, auth, reader=None):
     return [line for label, _ in reversed(groups) for line in picked[label]]
 
 
-def _ambient_plans(c, bot, auth, reader=None):
+def _ambient_plans(c, bot, auth, reader=None, *, boss=None):
     """Up to 3 cache-stable plan pointers (Company, direct manager, self) within AMBIENT_PLANS_CHARS: title and page
     id only, no counts or timestamps. Emitted only when both the bot and the turn's reader may read the page."""
     from . import files, page_links
 
     resolved = H.resolve_bot(c, str(bot or ""))
     actor = "bot:" + (resolved["id"] if resolved else str(bot or ""))
-    try:
-        from . import views
-
-        roster, entries, archived = views.roster(c), views.entries(c), H.archived_bots(c)
-        boss = next(iter(G.above(actor, roster, entries, archived, True)), None)
-    except (sqlite3.Error, LookupError, TypeError, ValueError, AttributeError):
-        boss = None
+    if boss is None:
+        boss = _direct_boss(c, bot)
     targets = [(page_links.COMPANY_TARGET, "Company plan")]
     if boss and (auth is not None or not H.is_bot(boss)):
         boss_row = H.resolve_bot(c, boss[4:]) if H.is_bot(boss) else None

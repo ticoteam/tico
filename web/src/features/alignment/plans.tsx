@@ -94,7 +94,7 @@ export function PlanChip({
     );
   }
   if (!maySet) return null;
-  const list = pages.data?.pages ?? [];
+  const list = (pages.data?.pages ?? []).filter((p) => p.may_write !== false);
   return (
     <Menu
       open={open}

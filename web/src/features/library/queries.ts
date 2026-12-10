@@ -2105,6 +2105,7 @@ export function pageHref(search: { file?: string; v?: number; vs?: number; [filt
 export function refreshPages(id: string) {
   return Promise.all([
     queryClient.invalidateQueries({ queryKey: ['pages', 'list'] }),
+    queryClient.invalidateQueries({ queryKey: ['pages', 'plans'] }),
     queryClient.invalidateQueries({ queryKey: ['pages', 'search'] }),
     queryClient.invalidateQueries({ queryKey: ['pages', 'detail', id] }),
     queryClient.invalidateQueries({ queryKey: ['files'] }),

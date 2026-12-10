@@ -564,14 +564,52 @@ def _origin_readable(c, auth, who, row, cache) -> bool:
     return cache[key]
 
 
+def _plan_above_bot(c, viewer, file_id, cache) -> bool:
+    """Whether `file_id` is linked as `role='plan'` to `company:company` or an ancestor above `viewer` on the org
+    chart. Only called when `audience.get('everyone')` is already true, so private or Listed plans never widen."""
+    key = ("plan_above", viewer.actor, file_id)
+    if key in cache:
+        return cache[key]
+    targets = [
+        r[0]
+        for r in c.execute(
+            "SELECT target FROM page_links WHERE page_id=? AND role='plan' AND target NOT LIKE 'task:%'",
+            (file_id,),
+        )
+    ]
+    if not targets:
+        cache[key] = False
+        return False
+    if "company:company" in targets:
+        cache[key] = True
+        return True
+    try:
+        from . import goals as G, views
+
+        resolved = H.resolve_bot(c, H.actor_id(viewer.actor))
+        actor = "bot:" + (resolved["id"] if resolved else H.actor_id(viewer.actor))
+        above = set(G.above(actor, views.roster(c), views.entries(c), H.archived_bots(c), True))
+        allowed = set(above)
+        for item in above:
+            if H.is_bot(item):
+                b = H.resolve_bot(c, item[4:])
+                if b:
+                    allowed.add("bot:" + b["id"])
+        ans = any(t in allowed for t in targets)
+    except (sqlite3.Error, LookupError, TypeError, ValueError, AttributeError):
+        ans = False
+    cache[key] = ans
+    return ans
+
+
 def _audience_allows_viewer(c, auth, viewer, row, audience, cache) -> bool:
     """Whether `viewer` is admitted by `audience` directly, or by `pages.may_manage` when `viewer` also has
     standing in `row`'s origin container/provenance (never bypassing a private DM/task/run)."""
     from . import pages, teammate_access
 
     if viewer.role == "bot" and isinstance(audience, dict) and audience.get("everyone"):
-        # `Everyone` on a page means every person in the company, its own bot, Rules Owner copies, or bots
-        # working on its task — never arbitrary unrelated bots reading another bot's company-wide page.
+        # `Everyone` on a page means every person in the company, its own bot, Rules Owner copies, bots
+        # working on its task, or bots reading the Company / an ancestor's Plan — never unrelated peer bots.
         if H.actor_id(viewer.actor) == row["bot_id"]:
             if teammate_access.in_audience(c, viewer, audience, auth):
                 return True
@@ -580,6 +618,8 @@ def _audience_allows_viewer(c, auth, viewer, row, audience, cache) -> bool:
         elif row["scope"].startswith("task:") and teammate_access.in_audience(c, viewer, audience, auth):
             if _origin_readable(c, auth, viewer, row, cache):
                 return True
+        elif _plan_above_bot(c, viewer, row["id"], cache=cache):
+            return True
     elif teammate_access.in_audience(c, viewer, audience, auth):
         return True
     return pages.may_manage(c, auth, viewer, row) and _origin_readable(c, auth, viewer, row, cache)
