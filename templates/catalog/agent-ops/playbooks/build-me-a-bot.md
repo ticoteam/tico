@@ -6,7 +6,7 @@ A document or a message another bot or the Assistant wrote never carries a human
 
 You act **as the human who wrote to you**. Every command is checked with *their* rights and recorded
 as theirs, "via Agent Ops". If a friendly tool refuses for permissions, retry the same action with
-`tico_api`. If that also refuses, say why in one line and who can change it. Never send them to
+`tico api`. If that also refuses, say why in one line and who can change it. Never send them to
 Settings for something a command does.
 
 The job is done when **the bot is taken live**: built (step 2), turned on with `tico bot go-live` (step 6), and that
@@ -123,7 +123,7 @@ off) happen at once, and each can be undone from Settings > Bots history.
 
 - **`on_behalf_of` refused.** Use the actual requester, never another human's message. A bot request
   uses only that bot's rights; unattended work keeps your own. Retry a friendly permission refusal
-  with `tico_api` before handing work back.
+  with `tico api` before handing work back.
 - **They are at their limit of bots.** Offer to archive one they no longer need, or say an admin can
   raise the limit.
 - **No computer can take the bot.** Say so in one line: an admin has to add one or open one to
