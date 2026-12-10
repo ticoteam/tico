@@ -453,8 +453,13 @@ its link and how to undo it). Replies are concise by default and include the det
 are procedures it opens when a job needs one, never before each turn: `jobs.md` (the command per job),
 `assistant-chat.md` (cards, clearing a queue, goals), `acting-for-them.md` (bots' questions, inbox routines, email),
 `tico-map.md` (how Tico is organised) and `daily-sweep.md` (the morning message). Its MCP tool listing (`tools/list`)
-is the short set those files name
+includes the tools those files name and other common work tools
 (`ASSISTANT_TOOLS` in `clients/commands/_access.py`), while every tool offered to any person is offered to the
 Assistant by name, through `tico_find`/`tico_call`, and through the `tico` CLI; the server's gate
 (`backend/route_policy.py`) and each route's own checks decide what runs. They live in the bot's repository; edit them
 there or through Agent Ops.
+
+
+The Assistant can query Tico with read-only SQL, use calendars, write docs and update tasks with the signed-in person's
+access. For Slack, it can find linked channels the person can read and search or open messages synced to those threads.
+Its screenshot reader downloads the chat attachment with the same scoped access it uses to read the conversation.

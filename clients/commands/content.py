@@ -381,7 +381,8 @@ def files_meta_set_run(client, fields, json_set=None):
 
 @tool(
     "tico_file_read",
-    "Read a file as text, in full. Defaults to its current version.",
+    "Read a text file in full. Defaults to its current version. For images, download with "
+    'python3 "$HUB_DIR/clients/files.py" FILE_ID NEW_DESTINATION and open the local image with your image viewer.',
     {"id": _s("File id"), "version": {"type": "integer", "minimum": 1}},
     required=("id",),
     pack='core',

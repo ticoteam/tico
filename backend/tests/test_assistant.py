@@ -2,6 +2,7 @@
 that reads it, a bot turn that acts as the person and never more, and side effects that wait for the person's own
 click."""
 
+import base64
 import hashlib
 
 import httpx
@@ -106,6 +107,53 @@ def test_assistant_upload_accepts_a_transcript_without_text_but_rejects_an_empty
     [attachment] = message["refs"]["attachments"]
     assert attachment["name"] == "pasted-text.txt"
     assert api.get(attachment["url"], headers=headers("ana-test")).content == transcript
+
+
+def test_assistant_downloads_its_own_chat_screenshot(api, monkeypatch):
+    from backend import tico_storage
+
+    png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR5sAAAAASUVORK5CYII="
+    )
+    sent = api.post(
+        "/api/v2/uploads/assistant/messages",
+        data={"text": "Read this screenshot"},
+        files={"files": ("screenshot.png", png, "image/png")},
+        headers=headers("ben-test"),
+    )
+    assert sent.status_code == 200, sent.text
+    [attachment] = sent.json()["message"]["refs"]["attachments"]
+    r = runner(api)
+    assign(api, r, "assistant")
+    ready(api, r, ["assistant"])
+    attempt = post(api, "jobs/claim", {}, token=r["token"])["attempt"]
+    assert turn_message(api, attempt) == sent.json()["message"]["id"]
+    post(api, f"attempts/{attempt['id']}/started", {"thread_id": "screenshot-turn"}, token=r["token"])
+    token = attempt["token"]
+
+    paths = (attachment["url"], f"/api/v2/files/{attachment['file_id']}")
+    for path in paths:
+        downloaded = api.get(path, headers=headers(token))
+        assert downloaded.status_code == 200, downloaded.text
+        assert downloaded.headers["Content-Type"] == "image/png"
+        assert downloaded.content == png
+
+    edge = tico_storage._signed(
+        {"address": "files.acme.example", "secret": "fixture-secret", "key_id": "k"}, "/screenshot", now=1
+    )
+    monkeypatch.setattr(tico_storage, "edge_link", lambda *_: edge)
+    for path in paths:
+        redirected = api.get(path, headers=headers(token), follow_redirects=False)
+        assert redirected.status_code == 302
+        assert redirected.headers["Location"] == edge
+        assert redirected.headers["X-Content-SHA256"] == hashlib.sha256(png).hexdigest()
+
+    post(api, f"attempts/{attempt['id']}/complete", {"outcome": "completed", "last_seq": 0}, token=r["token"])
+    say(api, "Open my screenshot", "cara-test")
+    other = post(api, "jobs/claim", {}, token=r["token"])["attempt"]
+    for path in paths:
+        denied = api.get(path, headers=headers(other["token"]), follow_redirects=False)
+        assert denied.status_code in (403, 404), denied.text
 
 
 def test_the_assistant_acts_as_the_person_and_never_more(api):

@@ -257,13 +257,19 @@ class Client:
                         target = exc.headers.get("Location", "")
                         parsed = urllib.parse.urlsplit(target)
                         signed = urllib.parse.parse_qs(parsed.query)
+                        # Tico file hosting uses e/k/s; gateway video can use CloudFront's signed query.
+                        signed_link = {"e", "k", "s"} <= signed.keys() or {
+                            "Signature",
+                            "Expires",
+                            "Key-Pair-Id",
+                        } <= signed.keys()
                         digest = exc.headers.get("X-Content-SHA256", "")
                         if (
                             parsed.scheme != "https"
                             or not parsed.netloc
                             or parsed.username
                             or parsed.password
-                            or not {"Signature", "Expires", "Key-Pair-Id"} <= signed.keys()
+                            or not signed_link
                             or not re.fullmatch(r"[0-9a-f]{64}", digest)
                         ):
                             raise APIError("file_integrity", "Tico returned an invalid file redirect") from exc

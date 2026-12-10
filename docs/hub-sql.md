@@ -12,7 +12,8 @@ the caller and not by prompt text.
 - **`tico sql "<select>"`** from a bot run or from a computer. Prints an aligned table and a
   trailing `N rows (M ms)` line; `--json` for the API response, `--csv` for CSV, `--max-rows N`
   to ask for fewer rows, `--param key=value` to bind `:key` (numbers bind as numbers). Inside a
-  run it is the bot. Outside a run, `tico sql` alone falls back to the computer's runner credential
+  bot run it queries as the bot. In a person’s Assistant chat, the Assistant queries with that person’s read access.
+  Outside a run, `tico sql` alone falls back to the computer's runner credential
   (`~/.config/tico/runner.json`) and queries as the human who registered the computer, so a
   script or an agent on Ana's Mac needs no browser session. From any other computer, a
   personal API token (Settings > Account > API tokens; any human, unless the owner limits it to admins) makes

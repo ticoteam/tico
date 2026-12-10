@@ -51,7 +51,12 @@ def serve(request, blobs, row, versioned=False):
         if link:
             return Response(
                 status_code=302,
-                headers={"Location": link, "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer"},
+                headers={
+                    "Location": link,
+                    "Cache-Control": "private, no-store",
+                    "Referrer-Policy": "no-referrer",
+                    "X-Content-SHA256": digest,
+                },
             )
     start, end, status = 0, size - 1, 200
     value = request.headers.get("range")

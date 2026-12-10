@@ -204,6 +204,16 @@ def _bot_of(api, args):
 
 
 @tool(
+    "tico_slack_readable_channels",
+    "Linked Slack channels you can read in Tico. Each source id is slack:<thread_id>. "
+    "Pass its thread id to tico_thread_show for messages and authors, or use tico_thread_search to find synced messages.",
+    {},
+)
+def slack_readable_channels(api, args):
+    return {"channels": [source for source in api.get("inbox/sources")["sources"] if source["provider"] == "slack"]}
+
+
+@tool(
     "tico_slack_channel_list",
     "The Slack channels bots may read and post in: each one's name and id, which bots read it, "
     "whether bots may post there, and its note.",

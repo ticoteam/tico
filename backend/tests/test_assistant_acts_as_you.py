@@ -812,7 +812,7 @@ def _template_tools():
 
 def test_the_assistant_is_offered_every_person_tool_and_keeps_its_short_listing():
     """The Assistant is offered every tool any person kind is offered, nothing agents-only, and its MCP listing stays
-    the short allowlist ASSISTANT_TOOLS (under 105 KB)."""
+    the short allowlist ASSISTANT_TOOLS (under 130 KB)."""
     from clients.commands._access import ASSISTANT_TOOLS, AUDIENCE
     from clients.commands._requester import PEOPLE
 
@@ -822,7 +822,7 @@ def test_the_assistant_is_offered_every_person_tool_and_keeps_its_short_listing(
     assert len(template) >= 40, sorted(template)
     assert template - names == set(), sorted(template - names)
     assert names == ASSISTANT_TOOLS, sorted(names ^ ASSISTANT_TOOLS)
-    assert len(json.dumps(offered)) <= 105_000, len(json.dumps(offered))
+    assert len(json.dumps(offered)) <= 130_000, len(json.dumps(offered))
     for entry in hubtools.TOOLS:
         kinds = hubtools.offered_to(entry)
         name = entry["name"]
@@ -862,9 +862,8 @@ def test_assistant_runs_person_tools_over_mcp_and_enforces_server_gates(api):
         row = c.execute("SELECT by_id, until_at FROM snoozes WHERE task_id=?", (task_id,)).fetchone()
     assert row and row["by_id"] == "human:ana" and row["until_at"], row
 
-    # Person-only tools (secret-returning or raw SQL) are offered to the Assistant and refused at the server gate.
+    # Person-only tools (secret-returning) are offered to the Assistant and refused at the server gate.
     for tool_name, arguments in (
-        ("tico_sql", {"sql": "SELECT 1"}),
         ("tico_token_create", {"label": "from-assistant"}),
         ("tico_call_token", {"call_id": "call-1"}),
         ("tico_call_join", {"call_id": "call-1"}),
