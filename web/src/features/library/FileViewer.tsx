@@ -8,9 +8,9 @@ import { PictureViewer } from '@/kit/PictureViewer';
 import { Viewer } from '@/kit/Viewer';
 import { csvRows, fileKind, safeFrame, type FileKind } from '@/lib';
 import { ReadFault } from '@/pagekinds';
-import { size } from './parts';
+import { size, unTitled } from './parts';
 import { PdfView } from './PdfView';
-import { fileQuery, fileTextQuery, fileUrl, fileVersionsQuery, heldFileQuery } from './queries';
+import { docQuery, fileQuery, fileTextQuery, fileUrl, fileVersionsQuery, heldFileQuery } from './queries';
 import { viewing, type Viewing } from './viewing';
 import './library.css';
 
@@ -365,13 +365,45 @@ function FullFile({ v }: { v: Viewing & { full: NonNullable<Viewing['full']> } }
   );
 }
 
+/** A Library doc in the full-screen layer, as reading text; Open in Library goes to it there, to change it. */
+function FullDoc({ v }: { v: Viewing }) {
+  const doc = useQuery(docQuery(v.file));
+  const close = () => viewing.set(null);
+  return (
+    <Viewer
+      open
+      onClose={close}
+      title={doc.data?.title || v.name}
+      meta="Doc"
+      actions={
+        <Link className="ib" href={`/library/${encodeURIComponent(v.file)}`} aria-label="Open in Library" title="Open in Library" onClick={close}>
+          <Icon name="popout" />
+        </Link>
+      }
+    >
+      {doc.isError ? (
+        <ReadFault what="This doc" reads={[doc]} />
+      ) : doc.data ? (
+        <div className="lib fv-embed">
+          <div className="fv-desk is-paper">
+            <article className="fv-paper read">
+              <Markdown text={unTitled(doc.data.body, doc.data.title)} />
+            </article>
+          </div>
+        </div>
+      ) : null}
+    </Viewer>
+  );
+}
+
 const pictureOf = (v: Viewing) => !v.full || viewOf(v.full.mime, v.full.kind, v.full.name || v.name) === 'image';
 
-/** Mounted once at the app's root: the picture `files.view` opened, full size over the page (any other file opens as
-    its page in Files), or any file `files.preview` opened, in the full-screen layer. */
+/** Mounted once at the app's root: the file `files.view`, `files.open` (away from Files) or `files.preview` opened,
+    over the page (a picture full size, anything else in the full-screen layer), or the doc `docs.preview` did. */
 export function FileViewerHost() {
   const v = useSyncExternalStore(viewing.subscribe, viewing.get, viewing.get);
   if (!v) return null;
+  if (v.doc) return <FullDoc v={v} />;
   if (v.full && !pictureOf(v)) return <FullFile v={{ ...v, full: v.full }} />;
   const src = v.full?.url ?? fileUrl(v.file, v.version);
   return <PictureViewer pictures={[{ src, name: v.name }]} at={0} onAtChange={(at) => at == null && viewing.set(null)} />;

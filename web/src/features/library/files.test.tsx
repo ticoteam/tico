@@ -10,7 +10,7 @@ import { ApiError } from '@/api/client';
 import { queryClient } from '@/data';
 import { FilePreview, FileViewerHost, Preview } from './FileViewer';
 import { FilesPage } from './FilesPage';
-import { fileQuery, filesQuery, fileVersionsQuery, heldFileQuery } from './queries';
+import { docQuery, fileQuery, filesQuery, fileVersionsQuery, heldFileQuery } from './queries';
 import { viewing } from './viewing';
 
 /* Files: the list, one file and its versions, and a file opened from a task or a chat. What a person sees and presses,
@@ -329,16 +329,33 @@ describe('Files', () => {
 });
 
 describe('a file from a task or a chat', () => {
-  it('opens as its page in Files, never a dialog over the page @s75 @s76', async () => {
+  it('opens full screen over the page, whatever it is, and never goes to Files @s75 @s76', async () => {
+    serve((url) => (url.includes('/versions') ? { versions: [] } : url.startsWith('/api/v2/files/p1') ? new Response('<h1>Spend by week</h1>', { headers: { 'Content-Type': 'text/html' } }) : {}));
+    const plan = file({ id: 'p1', title: 'Rental Paid Social Plan', name: 'plan.html', mime: 'text/html', library_kind: 'page' });
+    queryClient.setQueryData(fileQuery('p1').queryKey, plan as never);
+    const router = at('/tasks?task=12', <FileViewerHost />);
+    await act(async () => {
+      expect((await run('files.view', { file: 'p1' }, { via: 'click' })).ok).toBe(true);
+    });
+    const dialog = await screen.findByRole('dialog', { name: 'Rental Paid Social Plan' });
+    expect(within(dialog).getByText('Page')).toBeTruthy();
+    await waitFor(() => expect(dialog.querySelector('iframe.fv-frame')).toBeTruthy());
+    expect([router.state.location.pathname, router.state.location.search]).toEqual(['/tasks', { task: 12 }]);
+    // Files only on a press of its own link, which closes the layer as it goes
+    fireEvent.click(within(dialog).getByRole('link', { name: 'Open in Files' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('a file at an older version opens over the page at that version', async () => {
     serve();
     queryClient.setQueryData(fileQuery('f1').queryKey, file() as never);
     const router = at('/tasks', <FileViewerHost />);
-    await act(async () => {
-      expect((await run('files.view', { file: 'f1', version: 2 }, { via: 'click' })).ok).toBe(true);
-    });
-    await waitFor(() => expect(router.state.location.pathname).toBe('/library/files'));
-    expect(router.state.location.search).toEqual({ file: 'f1', v: 2 });
-    expect(screen.queryByRole('dialog')).toBeNull();
+    await act(async () => void (await run('files.view', { file: 'f1', version: 1 }, { via: 'click' })));
+    const dialog = await screen.findByRole('dialog', { name: file().title });
+    expect(within(dialog).getAllByRole('link', { name: 'Download' })[0]?.getAttribute('href')).toBe('/api/v2/files/f1/versions/1');
+    expect(router.state.location.pathname).toBe('/tasks');
+    await act(async () => void (await run('files.view', { file: null }, { via: 'click' })));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
   it('from a chat, any file opens full screen over the page and stays on the page', async () => {
@@ -363,6 +380,19 @@ describe('a file from a task or a chat', () => {
     expect(within(dialog).getAllByRole('link', { name: 'Download' })[0]?.getAttribute('href')).toBe('/api/v2/files/a1');
     expect(within(dialog).queryByRole('link', { name: 'Open in Files' })).toBeNull();
     await act(async () => void (await run('files.preview', { file: null }, { via: 'click' })));
+  });
+
+  it('a Library doc reads over the page as its words, with Library one press away', async () => {
+    serve();
+    queryClient.setQueryData(docQuery('doc1').queryKey, { id: 'doc1', title: 'Company Constitution', body: '# Company Constitution\n\nWe ship small.', version: 3 } as never);
+    const router = at('/rules', <FileViewerHost />);
+    await act(async () => void (await run('docs.preview', { doc: 'doc1' }, { via: 'click' })));
+    const dialog = await screen.findByRole('dialog', { name: 'Company Constitution' });
+    expect(within(dialog).getByText('We ship small.')).toBeTruthy();
+    expect(within(dialog).getByRole('link', { name: 'Open in Library' }).getAttribute('href')).toBe('/library/doc1');
+    expect(router.state.location.pathname).toBe('/rules');
+    await act(async () => void (await run('docs.preview', { doc: null }, { via: 'click' })));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
   it('a picture shows full size over the page, and closes @s77', async () => {

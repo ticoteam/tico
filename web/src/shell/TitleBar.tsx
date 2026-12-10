@@ -7,14 +7,15 @@ import { IconButton } from '@/kit/IconButton';
 import { Menu as Drop } from '@/kit/Menu';
 import { Tooltip, TooltipGroup } from '@/kit/Tooltip';
 import type { Company } from './companies';
+import { useHistoryNav } from './historyNav';
 import './TitleBar.css';
 
 /* The desktop's title bar (J1c, Dec 2), the row above the rail and the stage (on the Mac app, beside the window's
-   buttons): the companies over the rail, search in the middle, and at the end where you are (the trail, with its
-   recent views) and you. Every company's mark (only the desktop app holds the list; a browser shows this one): this
-   one with its name and the wheel to its settings, another switches the window to it, and a faint + adds one
-   (desktop only). After a hairline, your face opens your menu (you, the theme, Sign out). Phones keep the menu's pick
-   (Menu.tsx). */
+   buttons): the companies over the rail, Back and Forward against search, search in the middle, and at the end where
+   you are (the trail, with its recent views) and you. Every company's mark (only the desktop app holds the list; a
+   browser shows this one): this one with its name and the wheel to its settings, another switches the window to it,
+   and a faint + adds one (desktop only). After a hairline, your face opens your menu (you, the theme, Sign out).
+   Phones keep the menu's pick (Menu.tsx). */
 
 /** The trail the frame draws (Trail), given to the title bar for its end, before you. */
 export const TitleTrail = createContext<ReactNode>(null);
@@ -37,6 +38,35 @@ export interface TitleBarProps {
 }
 
 const initial = (name: string) => name.slice(0, 1).toUpperCase();
+
+/* Back and Forward, against search (historyNav.ts): faint and unpressable when there is no step that way in the app */
+function BackForward() {
+  const nav = useHistoryNav();
+  const mac = isMac();
+  return (
+    <div className="shell-nav" role="group" aria-label="History">
+      <IconButton
+        icon="arrow"
+        label={mac ? 'Back (⌘[)' : 'Back (Alt+←)'}
+        aria-keyshortcuts={mac ? 'Meta+[' : 'Alt+ArrowLeft'}
+        size="sm"
+        quiet
+        className="shell-back"
+        disabled={!nav.canBack}
+        onClick={nav.back}
+      />
+      <IconButton
+        icon="arrow"
+        label={mac ? 'Forward (⌘])' : 'Forward (Alt+→)'}
+        aria-keyshortcuts={mac ? 'Meta+]' : 'Alt+ArrowRight'}
+        size="sm"
+        quiet
+        disabled={!nav.canForward}
+        onClick={nav.forward}
+      />
+    </div>
+  );
+}
 
 export function TitleBar(p: TitleBarProps) {
   const list = p.companies ?? [{ id: '', name: p.company, active: true, self: true, needs: 0 }];
@@ -78,6 +108,7 @@ export function TitleBar(p: TitleBarProps) {
             ) : null}
           </div>
         </TooltipGroup>
+        <BackForward />
       </div>
       <button type="button" className="shell-search" onClick={(e) => p.onSearch(e.detail > 0)} aria-label={`Search ${p.company}`} aria-keyshortcuts={isMac() ? 'Meta+K' : 'Control+K'}>
         <Icon name="search" />

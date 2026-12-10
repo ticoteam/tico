@@ -22,14 +22,15 @@ function fileAt(path: string, search: URLSearchParams): Pointer | null {
   return { kind: 'file', file: decodeURIComponent(m[1]!), version: whole(m[2] ?? search.get('v')) };
 }
 
-/** A page of this app, by its new address (path and search). Files in the library open as files. */
+/** A page of this app, by its new address (path and search). Files and pages in the library open as files, over the
+    page: a link never leaves for Files. */
 function appAt(to: string): Pointer {
   const u = new URL(to, 'http://app');
   const p = u.pathname;
-  if (p === '/library/files' && u.searchParams.get('file')) {
-    return { kind: 'file', file: u.searchParams.get('file')!, version: whole(u.searchParams.get('v')) };
+  const file = u.searchParams.get('file');
+  if ((p === '/library/files' || p === '/library/pages') && file && FILE_ID.test(file)) {
+    return { kind: 'file', file, version: whole(u.searchParams.get('v')) };
   }
-  if (p === '/library/pages' && u.searchParams.get('file')) return { kind: 'app', to, icon: 'tobar', what: 'page' };
   if (/^\/(task|flow)\/[^/]+|^\/tasks\/[^/]+\/[^/]+/.test(p)) return { kind: 'app', to, icon: 'tasks', what: 'task' };
   if (/^\/team\/[^/]+/.test(p)) return { kind: 'app', to, icon: 'people', what: 'teammate' };
   if (/^\/threads\/[^/]+/.test(p)) return { kind: 'app', to, icon: 'threads', what: 'thread' };
