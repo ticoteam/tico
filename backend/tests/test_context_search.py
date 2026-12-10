@@ -1,6 +1,5 @@
 """Source discovery is identical over HTTP and MCP, with no private-source leakage."""
 
-from backend.modules.market import market
 from backend.modules.channels.calls import meetings
 from backend.tests.helpers.api import headers, setup_attempt, runner  # noqa: F401
 from backend.tests.helpers.mcp import call
@@ -8,9 +7,6 @@ from backend.tests.helpers.mcp import call
 
 def seed(api):
     with api.app.state.store.transaction() as c:
-        market.create_evidence(
-            c, market.SEED_ACTOR, quote="Cancellation terms in the market", source_url="https://example.test/market"
-        )
         for rid, kind, private in (("shared", "meeting", False), ("private", "meeting", True), ("note", "note", False)):
             meetings.snapshot(
                 {

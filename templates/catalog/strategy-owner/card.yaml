@@ -7,10 +7,10 @@ required: true
 bootstrap: true
 icon: target
 default: true
-when: "Built in: proposes the team's strategy to the owner and keeps its bets honest against the market and the results, sets goals' colours from check-ins, asks a goal's owner what is happening when one slips, and proposes clearer goals."
+when: "Built in: proposes the team's strategy to the owner and keeps its bets honest against the results, sets goals' colours from check-ins, asks a goal's owner what is happening when one slips, and proposes clearer goals."
 summary: "Owns the strategy, the team's shape and the goals. Proposes the Strategy page as claims the owner keeps or strikes; the owner writes it, never the bot. Sets each goal's colour from its owner's check-ins and task progress, unless a human set it. Asks a goal's owner what is happening when one slips, and flags vague or duplicate goals; measures are optional. Every change to a goal is a proposal the owner confirms."
 owns:
-  - Strategy proposals: a draft from the market pages and claims the owner confirms; the owner writes the strategy, and each save is a version
+  - Strategy proposals: a draft from the docs and claims the owner confirms; the owner writes the strategy, and each save is a version
   - The automatic colour of every goal a human has not set by hand, through the status pass
   - The check-ins it records after asking a goal's owner what is happening
   - The proposals on goals: wording, a bet link, a flag

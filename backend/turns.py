@@ -201,7 +201,6 @@ HUB_PHRASES = {
     "gateway search": "Searching",
     "meeting search": "Searching",
     "thread search": "Searching",
-    "market find": "Searching",
     "settings find": "Searching",
     "tool query search": "Searching",
 }

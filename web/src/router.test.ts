@@ -76,12 +76,12 @@ describe('the address the app starts at', () => {
 });
 
 describe('where a page keeps its scroll place', () => {
-  it('keeps one place per page, whatever its search, and one for each watch opened over Market', () => {
+  it('keeps one place per page, whatever its search, and one for each watch opened on Listening', () => {
     expect(scrollKey({ pathname: '/company/finance', search: { tab: 'budgets' } })).toBe('/company/finance');
-    expect(scrollKey({ pathname: '/company/market', search: { panel: 'definition', q: 'seed' } })).toBe('/company/market');
-    expect(scrollKey({ pathname: '/company/market', search: { watch: 'w1', match: 'm1' } })).toBe('/company/market?watch=w1');
+    expect(scrollKey({ pathname: '/company/listening', search: { q: 'seed' } })).toBe('/company/listening');
+    expect(scrollKey({ pathname: '/company/listening', search: { watch: 'w1', match: 'm1' } })).toBe('/company/listening?watch=w1');
     // the address parses a numeric id as a number; it is the same watch
-    expect(scrollKey({ pathname: '/company/market', search: { watch: 42 } })).toBe('/company/market?watch=42');
-    expect(scrollKey({ pathname: '/company/market', search: { watch: true } })).toBe('/company/market');
+    expect(scrollKey({ pathname: '/company/listening', search: { watch: 42 } })).toBe('/company/listening?watch=42');
+    expect(scrollKey({ pathname: '/company/listening', search: { watch: true } })).toBe('/company/listening');
   });
 });

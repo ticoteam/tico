@@ -240,7 +240,7 @@ def test_a_resolve_without_a_job_uses_the_inputs_a_page_primed(api, monkeypatch)
 )
 def test_live_turns_uses_attempts_live_lease_index(tmp_path, stats):
     path = tmp_path / "hub.sqlite"
-    Store(Settings(db_path=path)).initialize(seed_market=False)
+    Store(Settings(db_path=path)).initialize()
     if stats:
         c = sqlite3.connect(path)
         c.execute("ANALYZE")

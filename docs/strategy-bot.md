@@ -22,7 +22,7 @@ history and the version's note saying they were your words. It notes your answer
 where it lands.
 
 - **Drafting.** A task "Draft the strategy", or you asking in your DM, runs its `draft-the-strategy` playbook. It reads
-  the market pages, the setup answers, the goals, and puts **claims** to you to keep, edit or strike ("Your
+  the setup answers, the goals, and puts **claims** to you to keep, edit or strike ("Your
   site implies you compete on price; that rules out white-glove service"), at most eight. It proposes three to five
   bets, each with why, what it rules out and what would prove it wrong, and the seven sections, and never invents a
   number. The result is one `strategy_draft` proposal in your **Needs you**; confirming writes it into your draft.
@@ -32,7 +32,7 @@ where it lands.
   says so in one line when the section is empty or unchanged for more than 30 days.
 - **Confirming is yours.** The Strategy Owner ends a drafting run by asking you to confirm its proposal; confirming makes it live.
   On its own reading it cannot write the strategy: the server refuses every bot.
-- **When a bet may be wrong.** When the weekly market briefing touches a bet and it is no longer right, the Strategy
+- **When a bet may be wrong.** When a bet is no longer right, the Strategy
   Owner writes one proposal: retire the bet, rewrite it, or keep it with a new wrong-if, with its pick.
 - **Goals from the strategy.** When you ask for goals, or after the bets change, it suggests one or two per active bet,
   each tied to its bet, and the Monday note names each active bet with no goal or with gray health. A goal tied to a bet needs no Why line.

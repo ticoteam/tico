@@ -31,7 +31,7 @@ const chat = (key: string, label: string, item?: PageAt['item']): PageAt => ({ p
 
 const COMPANY: Record<string, [string, string]> = {
   strategy: ['strategy', 'Strategy'],
-  market: ['strategy', 'Market'],
+  listening: ['listening', 'Listening'],
   products: ['products', 'Products'],
   finance: ['finance', 'Finance'],
   risk: ['risk', 'Risk'],
@@ -39,7 +39,7 @@ const COMPANY: Record<string, [string, string]> = {
   routines: ['automations', 'Routines'],
   usage: ['usage', 'Usage'],
 };
-const MARKET = /^(?:\/next)?\/company\/market\/?$/;
+const LISTENING = /^(?:\/next)?\/company\/listening\/?$/;
 const LIBRARY: Record<string, [string, string]> = {
   docs: ['docs', 'Docs'],
   files: ['docs', 'Files'],
@@ -53,11 +53,11 @@ const own = (map: Record<string, [string, string]>, key: string | undefined) => 
 
 /** The page an address is; `search` (the address's search) names what is open there when the path does not: a file
     open over any page (`?file=`, files.view), the mail open in Mail (`?box=&open=`, as AgentBox names it), or a watch
-    open in Market's place (`?watch=`), which is Listening's, so its owner answers there. */
+    open on Listening (`?watch=`). */
 export function pageAt(path: string, search = ''): PageAt {
   const q = new URLSearchParams(search);
   const watch = q.get('watch');
-  const at = watch && MARKET.test(path) ? page('listening', 'Listening', { kind: 'automation', id: watch.slice(0, 200) }) : mapped(path);
+  const at = watch && LISTENING.test(path) ? page('listening', 'Listening', { kind: 'automation', id: watch.slice(0, 200) }) : mapped(path);
   const file = q.get('file');
   if (file) return { ...at, item: { kind: 'file', id: file.slice(0, 200) } };
   const open = q.get('open');

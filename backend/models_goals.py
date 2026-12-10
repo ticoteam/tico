@@ -1,5 +1,5 @@
-"""Requests about where the company is going (backend/models.py re-exports each): goals, goal proposals, the market
-and the strategy."""
+"""Requests about where the company is going (backend/models.py re-exports each): goals, goal proposals and the
+strategy."""
 
 # pyright: strict
 
@@ -96,22 +96,6 @@ class GoalWhy(Contract):
     why: str = Field(default="", max_length=1000)  # "" clears it: the goal is not tied to the vision
 
 
-# Market (backend/modules/market/market.py). Reporters send prose. The Librarian (the curator) and the owner write the graph.
-class MarketReport(Contract):
-    kind: Literal["new-entity", "edge", "property-change", "correction", "question", "other"]
-    about: str = Field(default="", max_length=300)
-    claim: str = Field(min_length=1, max_length=20_000)
-    source_url: str = Field(default="", max_length=2000)
-    quote: str = Field(default="", max_length=20_000)
-    confidence: Literal["high", "medium", "low"] = "medium"
-    urgent: bool = False
-    source_ref: str | None = Field(default=None, max_length=200)
-
-
-class MarketAsk(Contract):
-    question: str = Field(min_length=1, max_length=2000)
-
-
 # The team's strategy (backend/strategy.py): it is edited a field at a time against the revision the writer read, the
 # bets one by one, and every save is live. Lengths and shapes are checked there, where the refusal is recorded.
 class StrategyDraft(Contract):
@@ -152,7 +136,7 @@ class StrategyBetCreate(Contract):
     statement: str = Field(min_length=1, max_length=2000)
     why: str = Field(default="", max_length=20_000)
     rules_out: str = Field(default="", max_length=20_000)
-    wrong_if: dict[Any, Any] | None = None  # {kind: thesis|text, market_id?, text?, check_by?}
+    wrong_if: dict[Any, Any] | None = None  # {kind: text, text, check_by}
     cites: list[str] | None = Field(default=None, max_length=100)
     status: Literal["proposed", "active", "retired"] = "proposed"
     rank: int | None = None
@@ -170,102 +154,3 @@ class StrategyBetUpdate(Contract):
     rank: int | None = None
     revision: int | None = None
     task: str | None = Field(default=None, max_length=128)  # the Strategy Owner's: the task holding the owner's words
-
-
-class MarketEvidenceCreate(Contract):
-    source_url: str = Field(default="", max_length=2000)
-    source_kind: str = Field(default="other", max_length=40)
-    captured_at: str | None = None
-    quote: str = Field(default="", max_length=100_000)
-    our_read: str = Field(default="", max_length=20_000)
-    insight_id: str | None = Field(default=None, max_length=80)
-
-
-class MarketEntityCreate(Contract):
-    id: str | None = Field(default=None, max_length=200)
-    type: Literal["organization", "product", "person", "segment", "channel", "place", "document", "event"]
-    name: str = Field(min_length=1, max_length=300)
-    aliases: list[str] = Field(default_factory=list, max_length=50)
-    external_ids: dict[Any, Any] = Field(default_factory=dict)
-    tier: Literal["core", "lookalike", "phrase-stealer", "secondary"] | None = None
-    summary: str = Field(default="", max_length=20_000)
-    properties: dict[Any, Any] = Field(default_factory=dict)
-    last_verified_at: str | None = None
-    evidence_ids: list[str] = Field(default_factory=list, max_length=20)
-    force: bool = False
-    insight_id: str | None = Field(default=None, max_length=80)
-
-
-class MarketEntityWrite(Contract):
-    name: str | None = Field(default=None, max_length=300)
-    aliases: list[str] | None = None
-    external_ids: dict[Any, Any] | None = None
-    tier: Literal["core", "lookalike", "phrase-stealer", "secondary"] | None = None
-    clear_tier: bool = False
-    summary: str | None = Field(default=None, max_length=20_000)
-    properties: dict[Any, Any] | None = None
-    last_verified_at: str | None = None
-    status: Literal["active", "retired", "merged"] | None = None
-    evidence_ids: list[str] | None = None
-    insight_id: str | None = Field(default=None, max_length=80)
-    into: str | None = Field(default=None, max_length=200)
-
-
-class MarketEdgeCreate(Contract):
-    id: str | None = Field(default=None, max_length=200)
-    src: str = Field(min_length=1, max_length=200)
-    rel: str = Field(min_length=1, max_length=40)
-    dst: str = Field(min_length=1, max_length=200)
-    since: str | None = None
-    until: str | None = None
-    confidence: Literal["high", "medium", "low"] = "medium"
-    properties: dict[Any, Any] = Field(default_factory=dict)
-    evidence_ids: list[str] = Field(default_factory=list, max_length=20)
-    insight_id: str | None = Field(default=None, max_length=80)
-
-
-class MarketResolve(Contract):
-    status: Literal["applied", "merged", "rejected", "needs-human"]
-    resolution: str = Field(default="", max_length=2000)
-    applied_events: list[str] = Field(default_factory=list, max_length=50)
-
-
-class MarketApply(Contract):
-    evidence: MarketEvidenceCreate
-    entity: MarketEntityCreate | None = None
-    edge: MarketEdgeCreate | None = None
-    entity_id: str | None = Field(default=None, max_length=200)
-    summary: str | None = Field(default=None, max_length=20_000)
-    properties: dict[Any, Any] | None = None
-    tier: Literal["core", "lookalike", "phrase-stealer", "secondary"] | None = None
-    aliases: list[str] | None = None
-    last_verified_at: str | None = None
-
-
-class MarketImport(Contract):
-    """A verified batch, one JSON object per line (backend/market.py `import_batch`)."""
-
-    name: str = Field(default="", max_length=300)
-    lines: str = Field(min_length=1, max_length=20_000_000)
-    note: str = Field(default="", max_length=2000)
-    dry_run: bool = False
-
-
-class MarketUnverified(Contract):
-    id: str = Field(min_length=1, max_length=200)
-    look_for: str = Field(default="", max_length=2000)
-
-
-class MarketSweep(Contract):
-    today: str | None = None
-    unverified: list[MarketUnverified] = Field(default_factory=list, max_length=100)
-
-
-class MarketRefresh(Contract):
-    today: str | None = None
-
-
-class MarketPage(Contract):
-    """A market page rewritten by the Librarian, the curator (backend/market.py `PAGES`), whole, in Markdown."""
-
-    body: str = Field(min_length=1, max_length=100_000)

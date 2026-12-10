@@ -21,7 +21,7 @@ from clients.tico import APIError
     "for those, which an outgoing webhook cannot subscribe to.",
     {
         "group": _s(
-            "Only this group: task, approval, needs_you, bot, release, meeting, strategy, market, inbound, health, "
+            "Only this group: task, approval, needs_you, bot, release, meeting, strategy, inbound, health, "
             "webhook, tico, custom"
         )
     },
@@ -78,8 +78,7 @@ _AUTO_FIELDS = {
         "send_reply (body or text, to, bot; Slack send); forward (to, body, "
         "webhook); label (name or tag); create_task (title, body, owner, due: a "
         "date, a due trigger's day by default); assign (owner, text); note (text "
-        "or note, bot); wake_bot (bot, text); post_update (to: updates, market or "
-        "[updates, market]; text, or none to post what the bot_turn before it "
+        "or note, bot); wake_bot (bot, text); post_update (to: updates; text, or none to post what the bot_turn before it "
         "wrote); notify_person (text, push: true for Web Push; person-owned only); "
         "call_webhook (webhook, type, data); archive, leave_for_you, "
         "unsubscribe: none.",

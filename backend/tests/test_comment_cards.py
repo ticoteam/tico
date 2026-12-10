@@ -511,8 +511,8 @@ def test_a_withdrawn_cards_list_stays_its_owners(api, agent_ops):
     assert "listed" not in took.json()["action"] and "Old draft" not in json.dumps(took.json()["action"])
 
 
-def test_a_card_names_a_letter_file_or_research_only_to_an_owner_who_may_read_it(api, monkeypatch):
-    """Criterion 13: a letter's card names its recipient, a delete's card its file and a research card its research, in
+def test_a_card_names_a_letter_or_file_only_to_an_owner_who_may_read_it(api, monkeypatch):
+    """Criterion 13: a letter's card names its recipient, a delete's card its file, in
     the owner's list; the recipient and the file only when the owner may read that letter or file themselves."""
     from backend import channel_hooks, files
     from backend.store import Problem
@@ -536,13 +536,11 @@ def test_a_card_names_a_letter_file_or_research_only_to_an_owner_who_may_read_it
         assert said("human:ben", "/api/v2/letters/l1/send") == []
         assert said("human:ana", f"/api/v2/files/{file_id}") == [{"field": "File", "new": "Old draft"}]
         assert said("human:ben", f"/api/v2/files/{file_id}") == []
-        research = said("human:ben", "/api/v2/market/spend/research", {"description": "Prices of the three rivals"})
-    assert research == [{"field": "Research", "new": "Prices of the three rivals"}]
 
 
 def test_a_comment_raises_no_card_for_non_delete_admin_writes(api, agent_ops):
     """Outside a task's own state, a comment card carries only a delete on the card list or an OWN action (OK, letter
-    send, research spend): never an Agent Ops admin/config write like registering a bot or changing repo access."""
+    send): never an Agent Ops admin/config write like registering a bot or changing repo access."""
     _, attempt = commented(api, agent_ops, text="give Ops write everywhere", requester="ana-test")
     tried = api.put(
         "/api/v2/bots/ops/repositories",

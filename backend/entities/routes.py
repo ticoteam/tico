@@ -40,7 +40,6 @@ class ContactsUpsert(Contract):
     match: dict[str, str] = Field(default_factory=dict)  # one of: id, email, domain, name
     values: dict[str, Any] = Field(default_factory=dict)
     name: str | None = None
-    evidence_id: str | None = None
     confidence: float = Field(0.6, ge=0, le=1)
 
 
@@ -51,7 +50,6 @@ class ContactsLinkCreate(Contract):
     valid_from_on: str | None = None
     valid_until_on: str | None = None
     confidence: float = Field(0.6, ge=0, le=1)
-    evidence_id: str | None = None
 
 
 class ContactsUnlink(Contract):
@@ -87,7 +85,6 @@ class ContactsNoteCreate(Contract):
     ref: str
     body: str
     audience: str = "company"
-    evidence_id: str | None = None
 
 
 class ContactsExternalRef(Contract):
@@ -627,7 +624,6 @@ def contacts_upsert(request: Request, body: ContactsUpsert, deps: Injected):
             match=body.match,
             values=body.values,
             name=body.name,
-            evidence_id=body.evidence_id,
             source_type=SOURCE,
             source_id=actor,
             confidence=body.confidence,
@@ -658,7 +654,6 @@ def contacts_link(request: Request, body: ContactsLinkCreate, deps: Injected):
             confidence=body.confidence,
             source_type=SOURCE,
             source_id=actor,
-            evidence_id=body.evidence_id,
         )
         return {"id": link_id, "from": from_id, "link_key": body.link_key, "to": to_id}
 
@@ -768,7 +763,7 @@ def contacts_note(request: Request, body: ContactsNoteCreate, deps: Injected):
 
     def work(c: sqlite3.Connection):
         entity_id = ES.target(c, actor, body.ref)
-        note_id = ES.note(c, actor, entity_id, body.body, audience=body.audience, evidence_id=body.evidence_id)
+        note_id = ES.note(c, actor, entity_id, body.body, audience=body.audience)
         return {"id": note_id, "entity": entity_id}
 
     return mutate(request, body, work)

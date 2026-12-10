@@ -9,4 +9,4 @@ FIXTURES = Path(__file__).parents[1] / "fixtures"
 
 
 def boot(path, **kw):
-    Store(Settings(db_path=path, registry_dir=FIXTURES / "registry")).initialize(seed_market=False, **kw)
+    Store(Settings(db_path=path, registry_dir=FIXTURES / "registry")).initialize(**kw)

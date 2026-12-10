@@ -30,7 +30,7 @@ model subscriptions and sends the results back. The in-app Help page (**?** in t
 |---|---|---|---|
 | Assistant (built-in) | Your own helper: finds things, makes tasks, drafts the rest for your click | Sidebar, or ⌘K | “What needs me today?” |
 | Agent Ops (built-in) | Sets up and fixes bots, computers, Tools and Credentials | Sidebar | “Add a bot that answers #support” |
-| Librarian (built-in) | Answers from your docs and the Tico manual, with sources | Ask the Librarian on Docs and on Strategy's Market tab | “What is our refund limit?” |
+| Librarian (built-in) | Answers from your docs and the Tico manual, with sources | Ask the Librarian on Docs | “What is our refund limit?” |
 | Strategy Owner (built-in) | Keeps the strategy and goal colours current | Top of Goals; ask your Assistant | “Why is this goal yellow?” |
 | General Manager (built-in) | Manages General: a General task that is stuck, Late or unassigned | The General tasks handed to it; its bot page → Settings | `tico general-manager status` |
 | Your bots | Do the team's work from their Instructions | Team in the sidebar: its Home or a task | “Draft replies to the open tickets” |

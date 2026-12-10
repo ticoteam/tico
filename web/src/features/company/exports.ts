@@ -1,8 +1,7 @@
-// Company, Strategy (and Brand), Market, Products and Risk. The only file other code imports from this feature.
+// Company, Strategy (and Brand), Products and Risk. The only file other code imports from this feature.
 
 export { CompanyPage, type CompanySearch } from './CompanyPage';
 export { BrandPage, STRATEGY_TABS, strategyHead, StrategyPage, StrategyRead, strategyTabs, type StrategySearch, type StrategyTab } from './StrategyPage';
-export { MarketPage } from './MarketPage';
 export { ProductsPage, type ProductsSearch } from './ProductsPage';
 export { matterWhen, RiskPage, type RiskSearch, type RiskView } from './RiskPage';
 export { LinksEntry, RuleLinks } from './RuleLinks';
@@ -11,12 +10,10 @@ export { Face, NameOf } from './parts';
 export {
   loadCompany,
   loadDisputes,
-  loadMarket,
   loadProducts,
   loadRisk,
   loadRuleLinks,
   loadStrategy,
-  marketSearch,
   panelSearch,
   riskSearch,
   strategySearch,

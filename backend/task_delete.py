@@ -126,7 +126,7 @@ MESSAGE_ROWS = (
 )
 CONVERSATION_ROWS = (("slack_digests", "conversation_id"), ("slack_threads", "conversation_id"))
 # Rows that point at the task but belong to something else, by their key: restored only if still unset.
-POINTERS = (("market_insights", "id", "filed_task"), ("meeting_items", "id", "proposed_task_id"))
+POINTERS = (("meeting_items", "id", "proposed_task_id"),)
 LINKS = ("conversation_id",)
 CORE = ("tasks", "conversations", "messages")
 # A key a trashed row holds that is not a column: the rowid the snapshot read it with.
@@ -630,6 +630,8 @@ def restore_tasks(c, ids, actor=None):
             )
         for spec, keys in snap.get("pointers", {}).items():
             table, key, column = spec.split(".")
+            if not _has(c, table, column):  # a table gone since the task was trashed
+                continue
             for value in keys:
                 c.execute(f"UPDATE {table} SET {column}=? WHERE {key}=? AND {column} IS NULL", (e["task_id"], value))
         c.execute("DELETE FROM task_trash WHERE task_id=?", (e["task_id"],))

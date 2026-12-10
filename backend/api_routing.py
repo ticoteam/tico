@@ -78,7 +78,7 @@ class BodyLimit:
 # as base64 in JSON. Anyone else (a bot, a runner) keeps 2 MB.
 PERSON_UPLOAD_MAX_BYTES = 20_000_000
 PERSON_UPLOAD = BodyLimit(PERSON_UPLOAD_MAX_BYTES, roles=("human", "owner"))
-# A document or Market import, which a bot may send for a person too.
+# A document import, which a bot may send for a person too.
 IMPORT = BodyLimit(20_000_000, roles=("human", "owner", "bot"))
 
 
@@ -247,18 +247,15 @@ def _stable_keys(route: Any) -> list[Any]:
 
 def register_modules() -> None:
     """Each module under backend/modules/ fills Core's hooks for it (backend/modules/support/registration.py,
-    backend/modules/channels/registration.py, backend/modules/finance/registration.py,
-    backend/modules/market/registration.py), once a process: create_app does it first, `manage.py` before every Core
+    backend/modules/channels/registration.py, backend/modules/finance/registration.py), once a process: create_app does it first, `manage.py` before every Core
     command, and the test session at its start. A second call changes nothing. Core never imports a module itself; this
     file and backend/app.py are where it does."""
 
     from .modules.channels import registration as channels
     from .modules.finance import registration as finance
-    from .modules.market import registration as market
     from .modules.support import registration as support
 
     finance.register()  # Finance, as Core reads it (backend/area_hooks.py and the registries it fills)
-    market.register()  # Market, as Core reads it (backend/area_hooks.py); always registered, it has no Off
 
     channels.register()  # Slack, Calendar and Mail, as Core reads them (backend/channel_hooks.py)
     support.register()

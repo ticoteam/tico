@@ -21,7 +21,6 @@ export const AREAS: Readonly<Record<string, string>> = {
   'learned': 'features/threads',
   'listening': 'features/routines',
   'mail': 'features/threads',
-  'market': 'features/company',
   'messaging': 'features/threads',
   'org': 'features/company',
   'people': 'features/team',

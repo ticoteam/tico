@@ -1739,8 +1739,8 @@ TASKS = [
         None,
     ),
     (
-        "market-graph",
-        "Add the six competitors to the market graph",
+        "directory-competitors",
+        "Add the six competitors to the Directory",
         "Add each competitor we track, with its website as the source.",
         "bot:librarian",
         "human:ana",
@@ -3379,7 +3379,6 @@ PAST_WEEKS = 7
 PAST_ONE_OFFS = (6, 10, 14, 18, 22, 26, 30)
 # The built-in routines that run every day: (bot, title). D.ROUTINES' own run on their cron.
 PAST_DAILY = (
-    ("librarian", "Curate the market"),
     ("librarian", "Refresh the map of the docs"),
     ("finance-owner", "Post yesterday's orders to the ledger"),
 )
@@ -3532,17 +3531,6 @@ DOCS = [
         "content": "# Firmware rings\n\nNew firmware goes out in three rings.\n\n- Ring 1: 50 test units, for one day.\n- Ring 2: 1,100 owners, for 48 hours.\n- Ring 3: everyone else, after Eli signs off.\n\nStop a ring if the crash rate passes one in a thousand devices in a day.\n",
     },
     {
-        "id": "market-customer-themes",
-        "title": "Customer themes",
-        "category": "Internal / Market",
-        "content": "# Customer themes\n\nWhat customers keep asking for, complaining about and objecting to. Read from live meetings and support threads.\n\n"
-        "## Top themes\n\n- **Calibration on the first try.** 84 percent of owners get it right first time; the target is 95. The lens-mount step causes most of the rest.\n"
-        "- **The retry is hard to find.** Owners call support instead of retrying. A visible Try again button is on the feature list.\n"
-        "- **Port fees and freight.** A $310 port fee was charged twice on the last sailing; the broker is disputing one.\n"
-        "- **Lens failures after two tries.** Owners ask for a new projector. Ops is deciding whether to swap the lens set instead.\n\n"
-        "## Sources\n\n- Weekly ops sync\n- Holiday season planning\n",
-    },
-    {
         "id": "help-add-project",
         "title": "How to calibrate your projector",
         "category": "External / Help centre",
@@ -3571,19 +3559,6 @@ DOCS = [
 ]
 
 # The links the help centre and the team's shared folder show, with what each is for.
-# The routine's task for each live meeting is closed by its bot once the page is kept up to date.
-ROUTINE_DONE = {
-    "title": "Customer themes",
-    "owner": "bot:librarian",
-    "note": "Read the two live meetings and updated market/customer-themes.",
-}
-# The Market briefing routine's bet review (strategy-owner's playbook): it reads the briefing against the bets it touches.
-BRIEFING_DONE = {
-    "title": "Market briefing",
-    "owner": "bot:strategy-owner",
-    "note": "Read the briefing against the bets it touches. No bet changes.",
-}
-
 # Task threads Ana still has to settle stay unread in her sidebar; the seed reads the rest of hers when it finishes.
 KEEP_UNREAD = (
     "Raise Home Pro from $449 to $479 for December?",
@@ -3797,185 +3772,6 @@ MEETINGS = [
 
 # Ana's own Granola account, connected and synced a few minutes before the demo opens (no tokens: the demo never calls Granola).
 GRANOLA = {"email": "ana@acme.example", "minutes_ago": 4, "imported_count": 3}
-
-# Companies in the market graph. `rel` is how each relates to Acme Lights: a competitor (its tier says how close) points at
-# us with competes_with; a partner is pointed at with partners_with or distributes_through.
-COMPANIES = [
-    {
-        "id": "company/self",
-        "name": "Acme Lights",
-        "type": "organization",
-        "tier": None,
-        "aliases": ["Acme Lights", "acme.example"],
-        "external_ids": {"domain": "acme.example"},
-        "summary": "Holiday projector kits for homes, and installs for shops, hotels and towns.",
-    },
-    {
-        "id": "company/lumenhaus",
-        "name": "Lumenhaus",
-        "tier": "core",
-        "rel": "competes_with",
-        "aliases": ["Lumenhaus"],
-        "external_ids": {"domain": "lumenhaus.example"},
-        "summary": "A projector brand with a phone app and a cheaper single-unit kit.",
-    },
-    {
-        "id": "company/brightyard",
-        "name": "Brightyard",
-        "tier": "core",
-        "rel": "competes_with",
-        "aliases": ["Brightyard"],
-        "external_ids": {"domain": "brightyard.example"},
-        "summary": "A phone-first scene app with a free tier for home projectors.",
-    },
-    {
-        "id": "company/stringcraft",
-        "name": "Stringcraft",
-        "tier": "core",
-        "rel": "competes_with",
-        "aliases": ["Stringcraft"],
-        "external_ids": {},
-        "summary": "Pre-cut light strings and a subscription for seasonal scenes.",
-    },
-    {
-        "id": "company/glowline",
-        "name": "Glowline",
-        "tier": "lookalike",
-        "rel": "competes_with",
-        "aliases": ["Glowline"],
-        "external_ids": {},
-        "summary": "An installer network for storefronts; it sells installs, not kits.",
-    },
-    {
-        "id": "company/yardwise",
-        "name": "Yardwise",
-        "tier": "lookalike",
-        "rel": "competes_with",
-        "aliases": ["Yardwise"],
-        "external_ids": {},
-        "summary": "Garden lighting kits sold through hardware stores.",
-    },
-    {
-        "id": "company/sparkfield",
-        "name": "Sparkfield",
-        "tier": "phrase-stealer",
-        "rel": "competes_with",
-        "aliases": ["Sparkfield"],
-        "external_ids": {},
-        "summary": "Seasonal decorations; its pages rank for projector light searches.",
-    },
-    {
-        "id": "company/homeworks",
-        "name": "Homeworks",
-        "tier": None,
-        "rel": "distributes_through",
-        "aliases": ["Homeworks"],
-        "external_ids": {"domain": "homeworks.example"},
-        "summary": "A home improvement chain that is talking about stocking Home Starter.",
-    },
-    {
-        "id": "company/bigmarket",
-        "name": "Bigmarket",
-        "tier": None,
-        "rel": "distributes_through",
-        "aliases": ["Bigmarket"],
-        "external_ids": {"domain": "bigmarket.example"},
-        "summary": "An online marketplace where Home Pro and Home Starter are listed.",
-    },
-    {
-        "id": "company/crewline",
-        "name": "Crewline",
-        "tier": None,
-        "rel": "partners_with",
-        "aliases": ["Crewline"],
-        "external_ids": {"domain": "crewline.example"},
-        "summary": "The install crew network we use for shops, hotels and towns.",
-    },
-]
-SEGMENTS = [
-    {
-        "id": "segment/home-light-shows",
-        "name": "Home light shows",
-        "summary": "Families who decorate the house every season and want the setup done in an afternoon.",
-    },
-    {
-        "id": "segment/shops-hotels",
-        "name": "Shops and hotels",
-        "summary": "Storefronts, hotel fronts and lobbies that want a scene schedule and a professional install.",
-    },
-    {
-        "id": "segment/towns-malls",
-        "name": "Towns, malls and HOAs",
-        "summary": "Buyers who run public bids, requests for proposals and shared spaces.",
-    },
-]
-CHANNELS = [
-    {"id": "channel/holiday-forums", "name": "Holiday light forums"},
-    {"id": "channel/online-marketplaces", "name": "Online marketplaces"},
-]
-# (key, source kind, url, quote, our read). The evidence id is "ev-" plus the key.
-EVIDENCE = [
-    (
-        "lumenhaus-price",
-        "site",
-        "https://lumenhaus.example/pricing",
-        "Single projector kit: $249. Two kits: $399.",
-        "Lumenhaus undercuts our one-unit kit, but not our two-unit Home Pro.",
-    ),
-    (
-        "brightyard-app",
-        "news",
-        "https://news.example/brightyard-free-scene-app",
-        "Brightyard launches a free scene app for home projectors.",
-        "Brightyard's free app is aimed at the same family buyers we sell to.",
-    ),
-]
-# The curator's summary and evidence for a company once it has been checked: (entity, summary, evidence key, days ago).
-ENTITY_UPDATES = [
-    (
-        "company/lumenhaus",
-        "A projector brand with a phone app. Its single-unit kit is cheaper than ours; its two-unit kit is not.",
-        "lumenhaus-price",
-        3.8,
-    ),
-    (
-        "company/brightyard",
-        "A phone-first scene app. It launched a free scene tier for home projectors last month.",
-        "brightyard-app",
-        3.0,
-    ),
-]
-# (actor, kind, about, claim, source url, quote, confidence), one line each for the Insights page.
-INSIGHTS = [
-    (
-        "bot:inbound-sales-owner",
-        "edge",
-        "Stringcraft",
-        "Stringcraft says it will add a subscription for seasonal scenes this quarter, which overlaps our scene library.",
-        "https://stringcraft.example/blog/seasonal-scenes",
-        "Seasonal scene subscription coming this quarter.",
-        "medium",
-    ),
-    (
-        "bot:support-quality-analyst",
-        "other",
-        "Glowline",
-        "A customer told Support they switched to Glowline's installer because it booked a crew the same week.",
-        "",
-        "We switched to Glowline because they had a crew free the same week.",
-        "low",
-    ),
-]
-WATCH_EVIDENCE = {
-    "id": "ev-watchlist",
-    "source_kind": "other",
-    "our_read": "Names on the holiday forum watchlist, each treated as competing with Acme Lights.",
-}
-MARKET_CONTEXT = {
-    "customers": "Families who decorate, and shops, hotels, malls and towns that buy installs",
-    "competitors": "Lumenhaus, Brightyard, Stringcraft, Glowline, Yardwise, Sparkfield",
-    "channels": "Holiday light forums and online marketplaces",
-}
 
 # key, title, owner, parent key, colour a person set (None: the Strategy Owner's colour), why
 GOALS = [
@@ -4320,57 +4116,6 @@ GOALS = [
         "books",
         None,
         "",
-    ),
-]
-
-# The curator's own pages, written over the seed's outlines: id, title, category, body.
-MARKET_PAGES = [
-    (
-        "market/overview",
-        "Overview",
-        "Market / Overview",
-        "# Market\n\n"
-        "Acme Lights sells holiday projector kits to families, and installs scene systems for shops, hotels, malls and towns.\n\n"
-        "## Who we compete with\n\n"
-        "- **Lumenhaus** is the price setter on single-unit kits. Its one-unit kit is $249.\n"
-        "- **Brightyard** is the fast follower. Its free scene app targets the same family buyers.\n"
-        "- **Stringcraft** sells light strings and a seasonal subscription; it overlaps on the scene library.\n"
-        "- **Glowline** and **Yardwise** are lookalikes: installers and garden kits that solve one slice well.\n\n"
-        "## What we hear from buyers\n\n"
-        "Families on the holiday forums ask for the same thing: a setup they can finish in an afternoon. "
-        "Shops ask when the crew arrives. Both ask for scenes that look right on their building.\n",
-    ),
-    (
-        "market/structure-and-size",
-        "Structure and size",
-        "Market / Structure",
-        "# Structure and size\n\n"
-        "The market has three layers: kit sellers for families, scene subscriptions, and installers for businesses. "
-        "Acme Lights sells in the first two and installs for the third through Crewline.\n\n"
-        "| Segment | Who buys | Typical spend |\n|---|---|---|\n"
-        "| Home light shows | Families with one house | $299 to $449 a kit |\n"
-        "| Shops and hotels | Storefronts and lobbies | $1,200 a unit plus a yearly license |\n"
-        "| Towns, malls and HOAs | Public bids and shared spaces | Quoted per site |\n\n"
-        "We treat any size figure as a thesis with a source, not as a fact about a company.\n",
-    ),
-    (
-        "market/theses",
-        "Theses",
-        "Market / Theses",
-        "# Theses\n\n"
-        "1. **Installs are where the margin is.** Shops and hotels pay per unit plus a license, and they renew it. "
-        "Source: this season's quotes and the two repeat hotel accounts.\n"
-        "2. **Price is not the only fight.** Lumenhaus wins on one-unit price, but our two-unit kit is still cheaper for families.\n"
-        "3. **Scenes keep customers.** Owners who calibrate in the first hour keep using scenes; 78 percent of them do.\n",
-    ),
-    (
-        "market/people-who-matter",
-        "People who matter",
-        "Market / People",
-        "# People who matter\n\n"
-        "The graph does not track individual people yet. The names that come up most in buyer conversations are "
-        "Tom Reid, events manager at Crown Hotel, and Priya Shah on the Maple Mall holiday committee. The moderators of the "
-        "two biggest holiday light forums matter for launches.\n",
     ),
 ]
 

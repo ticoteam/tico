@@ -14,19 +14,17 @@ metadata:
 
 ## Steps
 
-1. Read the evidence first: `tico strategy show` for the live bets, then `tico doc search --market "<topic>"` and `tico market show <id>` for the pages the bet rests on.
+1. Read the evidence first: `tico strategy show` for the live bets, then `tico doc search "<topic>"` for the docs the bet rests on.
 2. Write the statement as one sentence: a decision the team has made that could turn out wrong. "We sell to small teams first" is a bet. "We care about customers" is not.
 3. Write `rules_out`: what the team gives up by choosing it. If you cannot name anything, the statement is not a bet yet. Rewrite it or drop it.
-4. Write `why` in one or two sentences, and put the market ids it rests on in `cites`.
-5. Write one wrong-if, in this order of preference:
-   - a market entity: `{"kind": "thesis", "market_id": "<id>", "check_by": "2027-03-31"}`;
-   - a dated sentence: `{"kind": "text", "text": "<what would show it is wrong>", "check_by": "2027-03-31"}`.
-6. Check the wrong-if has not already tripped: read the market delta and the goals that serve the bet. A condition that is already crossed is not a wrong-if.
+4. Write `why` in one or two sentences, and put the doc ids it rests on in `cites`.
+5. Write one wrong-if, a dated sentence: `{"kind": "text", "text": "<what would show it is wrong>", "check_by": "2027-03-31"}`.
+6. Check the wrong-if has not already tripped: read the goals that serve the bet. A condition that is already crossed is not a wrong-if.
 7. Set `status` to `active` only when the bet has a rules-out and a wrong-if. Keep three to five bets in the draft, and no more than seven active.
 
 ## Checks before you finish
 
-- Every number in the bet came from a market page, a cited source or the owner. None came from memory.
+- Every number in the bet came from a doc, a cited source or the owner. None came from memory.
 - The wrong-if is observable: a threshold or a dated check, not a feeling.
 - `rules_out` names something real that the team gives up.
 - The bet does not set a goal, a target or a bot's task. Those are separate proposals.

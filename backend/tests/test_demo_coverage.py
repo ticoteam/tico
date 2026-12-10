@@ -5,7 +5,7 @@ its moment, and every rule of the task engine holds; the services (inboxes, the 
 computers, GitHub, Slack, Billing) read as configured and never call out; the Strategy section; the Home threads, the
 org rules, Ben's suggestion and the one draft a rule held for Ben; the org chart, goals and budgets; Finance's books and
 Recruit; the automations' runs; and the demo keeps its edits, profiles, hosts and network. A build
-and an app start are most of this file's time, so there is one of each: the checks that write (a market question, the
+and an app start are most of this file's time, so there is one of each: the checks that write (the network probe, the
 saved demo reopened with an edit) run last."""
 
 import contextlib
@@ -30,7 +30,6 @@ from backend.modules.demo.demo_sections import budgets as B
 from backend.modules.demo.demo_sections.finance import CONTENT as FINANCE
 from backend.modules.demo.demo_sections.services import CONTENT as SERVICES
 from backend.modules.demo.demo_sections.threads_rules import CONTENT
-from backend.modules.market.market_briefing import this_week
 from backend.scheduler import next_due
 from backend.modules.demo.demo_sections.schedules import SETTLE
 from backend.tests.helpers import demo_finance as finance
@@ -671,7 +670,7 @@ def _bets_serve_the_goals_the_core_seed_made(api, settings):
 
 
 def _the_strategy_bot_proposal_is_accepted_and_live(api, settings):
-    """The briefing's bet was proposed by the Strategy Owner and Ana said yes on her card: it is live as a proposed
+    """The bet was proposed by the Strategy Owner and Ana said yes on her card: it is live as a proposed
     bet, and nothing waits on Goals."""
     strategy = api.get("/api/v2/strategy").json()
     pending = api.get("/api/v2/proposals?status=pending").json()["proposals"]
@@ -680,20 +679,13 @@ def _the_strategy_bot_proposal_is_accepted_and_live(api, settings):
     assert pending == []
     [proposal] = [p for p in decided if p["kind"] == "strategy_draft"]
     assert proposal["proposed_by"] == "bot:strategy-owner" and proposal["decided_by"] == "human:ana"
-    assert proposal["payload"]["source"] == "briefing"
+    assert "source" not in proposal["payload"]
     statement = "Public bids from towns and HOAs are a motion of their own, with a survey and a fixed date."
     [bet] = [b for b in strategy["bets"] if b["statement"] == statement]
     assert bet["status"] == "proposed"
     assert bet["wrong_if"]["kind"] == "text" and bet["wrong_if"]["check_by"] > NOW.date().isoformat()
     assert statement in str(strategy["current"])
     assert not [item for item in needs["items"] if item["kind"] == "proposal"]
-
-
-def _this_weeks_briefing_is_posted_by_the_librarian(api, settings):
-    briefing = api.get("/api/v2/market/briefings/latest").json()["briefing"]
-    assert briefing["week"] == this_week(NOW)
-    assert briefing["created_by"] == "bot:librarian"
-    assert len(briefing["items"]) == 3
 
 
 def parse(stamp):
@@ -708,7 +700,7 @@ def _the_owners_card_for_the_proposal_was_filed_when_it_was_proposed_and_closed_
             "JOIN tasks t ON t.title = 'Decide a suggested change to your strategy' "
             # What it was filed with is on its chat now (its request, or Tico's instructions to its bot).
             "AND EXISTS (SELECT 1 FROM messages m WHERE json_extract(m.refs, '$.task') = t.id "
-            "AND m.body LIKE '%from this week''s market briefing%') "
+            "AND m.body LIKE '%put their holiday light contracts out to public bid%') "
             "WHERE p.kind = 'strategy_draft' AND p.status = 'confirmed'"
         ).fetchone()
         assert not db.execute("SELECT 1 FROM goal_asks WHERE kind = 'proposal'").fetchone()
@@ -718,30 +710,6 @@ def _the_owners_card_for_the_proposal_was_filed_when_it_was_proposed_and_closed_
     assert owner == "bot:strategy-owner" and status != "open"
     assert parse(proposed) <= parse(created) < parse(proposed) + timedelta(minutes=1)
     assert parse(created) > NOW - timedelta(days=2) and parse(decided) > parse(created)
-
-
-def _where_we_play_has_a_market_with_us_next_and_sized_segments(api, settings):
-    spend = api.get("/api/v2/market/spend").json()
-    assert spend["definition"]["root"] == "segment/holiday-light-shows"
-    assert spend["year"] == spend["definition"]["year"] == NOW.year
-    urls = [e["source_url"] for seg in spend["segments"] for row in seg["estimates"] for e in row["evidence"]]
-    assert urls and all(f"-{NOW.year}" in url for url in urls)
-    segments = {seg["name"]: seg for seg in spend["segments"]}
-    assert {"Home light shows", "Shops and hotels", "Towns, malls and HOAs", "Event venues"} <= set(segments)
-    assert segments["Home light shows"]["self"] and segments["Shops and hotels"]["self"]
-    assert segments["Towns, malls and HOAs"]["next"] and segments["Event venues"]["next"]
-    sized = [seg for seg in spend["segments"] if seg["size"]]
-    assert len(sized) >= 2 and all(seg["size"]["accepted"] for seg in sized)
-    assert spend["total"]["spend_usd"] > 0
-    assert "Lumenhaus" in {player["name"] for player in segments["Home light shows"]["players"]}
-
-
-def _related_news_lists_listening_finds_from_the_last_week(api, settings):
-    insights = api.get("/api/v2/market/insights").json()["insights"]
-    finds = [i for i in insights if i["about"].startswith("Listening:") and i["status"] != "rejected"]
-    recent = [i for i in finds if parse(i["reported_at"]) >= NOW - timedelta(days=7)]
-    assert {i["about"] for i in recent} >= {"Listening: rival", "Listening: market"}
-    assert all(i["source_url"].startswith("https://") for i in recent)
 
 
 def _the_brand_book_is_published_by_the_owner(api, settings):
@@ -756,10 +724,7 @@ STRATEGY_STORY = (
     _an_earlier_version_and_a_diff_show_the_change,
     _bets_serve_the_goals_the_core_seed_made,
     _the_strategy_bot_proposal_is_accepted_and_live,
-    _this_weeks_briefing_is_posted_by_the_librarian,
     _the_owners_card_for_the_proposal_was_filed_when_it_was_proposed_and_closed_by_her_yes,
-    _where_we_play_has_a_market_with_us_next_and_sized_segments,
-    _related_news_lists_listening_finds_from_the_last_week,
     _the_brand_book_is_published_by_the_owner,
 )
 
@@ -1118,7 +1083,7 @@ PROBED = ["example.com", "93.184.216.34", "api.github.com"]
 
 def _nothing_leaves_the_machine(api, settings):
     """Run inside the app's own network block: a connection or name lookup out of the machine is refused and recorded,
-    this machine is fine, and so is every page of the demo, a market question included (it falls back to the graph)."""
+    this machine is fine, and so is every page of the demo."""
     server = socket.socket()
     server.bind(("127.0.0.1", 0))
     server.listen()
@@ -1129,20 +1094,13 @@ def _nothing_leaves_the_machine(api, settings):
     with pytest.raises(OSError):
         socket.getaddrinfo("api.github.com", 443)
     socket.create_connection(server.getsockname(), timeout=1).close()  # this machine is fine
-    for path in ("/api/v2/config", "/api/v2/health", "/api/v2/updates", "/api/v2/market/entities"):
+    for path in ("/api/v2/config", "/api/v2/health", "/api/v2/updates", "/api/v2/listening/stats"):
         assert api.get(path).status_code == 200
-    asked = api.post(
-        "/api/v2/market/ask", json={"question": "Who competes with us?"}, headers={"Idempotency-Key": "net-1"}
-    )
-    assert asked.status_code == 200  # falls back to the graph, no model
-    from backend.modules.market import market
-
-    assert market.complete.__module__ == "backend.modules.market.market"  # the demo never replaces the model call
     server.close()
     assert demo.ATTEMPTS[tried:] == PROBED  # only the three we tried
 
 
-# Last, with the app still open: a market question is asked with the network blocked.
+# Last, with the app still open: the network is blocked and every page still answers.
 PROFILES_HOSTS_AND_NETWORK = (
     _every_bot_has_a_profile_and_no_one_is_told_of_a_change,
     _only_localhost_may_ask,

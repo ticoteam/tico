@@ -64,7 +64,7 @@ work on the defaults at once. Do not wait for the reply.
 
 1. **Read everything before you ask anything.** Cite each item in brackets when you use it.
    - Strategy and brand: `tico strategy show`, `tico brand show`, `tico doc search "brand"`,
-     `tico doc search "style guide"`, the Market tab (`tico market show`) for rivals.
+     `tico doc search "style guide"`, and the rivals in Contacts (`tico contacts find organization`).
    - Live copy: the site and its CSS, listings, emails, support macros, sales emails, social posts, app copy and error
      messages, and anything the founder wrote by hand.
    - Customer words: reviews, support threads, call notes, quote lists.
@@ -208,7 +208,7 @@ Traits, derived then picked by the owner in the voice test:
 2. On the rider's side, but not chummy. 'If we can't fix it by your commute, we lend you a bike.' [pricing page; A3]
 3. Dry, but never at the customer's cost. 'It rained. Your brakes noticed.' [founder post, 2026-03-02]
 
-Swap: with the strongest rival's name on it, trait 2's line fails, because they have no loan bikes [Market: players].
+Swap: with the strongest rival's name on it, trait 2's line fails, because they have no loan bikes [Contacts: rivals].
 Claims: A3 'a loan bike if we miss your commute' (proof: service terms v4, owner: ops, review 2027-05). Never: 'fastest
 repair in the city' (no source; Catch: fastest, quickest in town, nobody is faster).
 Colours: Ink #1B1F23 on Paper #FAFAF7 = 15.85:1, pass. Signal #F4B942 on Paper = 1.69:1, fail for text. Ink on Signal =

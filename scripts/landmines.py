@@ -1506,7 +1506,7 @@ RULES = [
         "ratchet",
         core_backend,
         [],
-        "Core imports a Non-Core module (Finance, Market, Calendar, Calls, Meetings, Mail, Letters, Slack, "
+        "Core imports a Non-Core module (Finance, Calendar, Calls, Meetings, Mail, Letters, Slack, "
         "Granola, the company page, lenses). Core never imports Non-Core: the module registers itself with Core "
         "(a route, a worker, an event handler, or a hook in backend/area_hooks.py that Core calls).",
         "L37",
@@ -1517,7 +1517,7 @@ RULES = [
         "ban",
         core_backend,
         [],
-        "Core imports a module under backend/modules/ (Support, Feedback, Demo, Market, and the channels: Mail, "
+        "Core imports a module under backend/modules/ (Support, Feedback, Demo, and the channels: Mail, "
         "Calls, Meetings, Slack, Calendar). Core never imports one: the module "
         "registers itself with Core (a route, a worker, an event handler) in backend/app.py or backend/api_routing.py, "
         "the only Core files that may import from backend/modules/, besides the demo command "

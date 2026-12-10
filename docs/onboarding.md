@@ -135,8 +135,6 @@ second). It reaches no computer.
 - Built-in bots and helpers go in the General group, made when the company has none, each reporting to the General
   Manager; the Assistant reports to its person and is in no group. Any other bot is left in the group it has, or in
   none until someone adds it to one ([the team chart](org-chart.md#groups)).
-- With a website (`names.website`), the Librarian's "Set up the market map" is filed now, once, from the website and `building`,
-  unless the owner already filed it from the Market page ([An empty Market page](#an-empty-market-page)).
 - The template and the reviewed instructions are stored in the bot's server-side config, with the **template version** (the release whose
   templates it came from: `template_version`).
 - A **starter** template (a card with a `first_routine` and an `onboarding` thread) is created whole and parked:
@@ -195,7 +193,7 @@ Every bot goes **Recruiting -> Onboarding -> Active** (`backend/lifecycle.py`).
 - **Onboarding** replaces *Set up*. A starter is created Onboarding: the team chart shows a small amber gear (hover it for
   *Onboarding*) and its page an **Onboarding** pill. **Start onboarding** sends it "Let's set you up." as the person, in their
   own DM with it (the **Chat** tab); any first message from a person does the same. Every bot interviews top-down
-  (runner-rs `SETUP_TURN`): the company (its market, target segments and who it loses to), then its goals, then its own job
+  (runner-rs `SETUP_TURN`): the company (who it serves and who it loses to), then its goals, then its own job
   from its playbook. It reads what Tico knows first and never asks what that says, adds what it learns about the company to
   the shared doc `onboarding/interview.md` so the next bot only asks whether anything changed, and suggests the person open
   the mic and just talk; the Onboarding pill carries the same tip. It learns only: it answers and asks in
@@ -252,7 +250,6 @@ that asks for it:
 
 | Area | Waits while | Asked by |
 |---|---|---|
-| Market | no active market entity, no page past the seed, no open "Set up the market map" task | the Librarian |
 | Strategy | no strategy summary, or no brand (draft or published) | the Strategy page's owner (Strategy Owner) |
 | Goals | no goal | the Goals page's owner (Strategy Owner) |
 | Org | no bot besides the built-ins | Agent Ops |
@@ -263,25 +260,6 @@ The bot that fills an area follows `skills/setup-in-flow/SKILL.md` when asked: o
 the person, it fills the area in from the reply, then asks the next, and it stops when the area is filled or the person
 says not now. A write that may open or close a gap rings the `setup` topic of `GET /api/v2/events`, so an area leaves
 the list as soon as it is filled, by whoever fills it.
-
-### An empty Market page
-
-Market is the Market tab of [Strategy](strategy.md) (`#/strategy/market`; `#/market` redirects there). While the market has
-no entity and no page someone wrote (the seed's pages do not count), the tab is an empty state
-instead of the graph, the index and the ask box. The owner sees the Librarian's four questions, one at a time (what you sell,
-who buys it, who you compete with, what to watch), with **Skip for now** and an **Attach files** link to the Docs import.
-Answers are kept as given, so a skipped setup shows **Continue** at the same question next time
-([librarian.md](librarian.md#first-run-setup)). Everyone else sees "Nothing here yet."
-
-The last question's **Start research** calls `POST /api/v2/librarian/setup/market` with `action: finish`, which files one task,
-"Set up the market map", to the Librarian; `409 librarian` while the Librarian is not running. (`POST
-/api/v2/setup/getting-started/market` `{"text"}` still files the same task from one box of text.) The Librarian's
-`playbooks/market-setup.md` researches the answers and writes the market pages and graph ([librarian.md](librarian.md)). The page
-then shows "The Librarian is researching your market. This usually takes 5–10 minutes." with a link to the task, until the market
-has content (at least two minutes, at most thirty), kept in the browser, polling the market every 30 seconds. Then the normal
-Market page is drawn. The page is `web/src/features/company/MarketPage.tsx`. When setup was given the team's website (`names.website`), finishing setup files "Set up the
-market map" from it and the market page opens on the researching notice; the Librarian reads that website from `tico strategy show`
-when the task has none, and the four questions stay for a team that gave no website.
 
 ### What is stored, and who may do what
 
@@ -297,7 +275,6 @@ the caller's own choices. Runners and bots get `403`.
 |---|---|
 | `GET /api/v2/setup/getting-started` | Any human (the Agent Ops line and the tour read it) |
 | `POST /api/v2/setup/getting-started/state` | Any human, for themselves |
-| `POST /api/v2/setup/getting-started/market` | Owner |
 
 The code is `backend/getting_started.py`. Tests: `backend/tests/test_getting_started.py`.
 

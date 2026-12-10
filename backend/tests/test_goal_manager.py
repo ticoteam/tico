@@ -51,7 +51,6 @@ def test_it_is_built_for_every_company_with_its_weekly_review_paused(environment
     assert states(api)["strategy-owner"] == "active"
     assert {k: v["enabled"] for k, v in routines(api).items()} == {
         "strategy-owner:goals-review": 0,
-        "strategy-owner:market-briefing": 1,
     }
     api.post("/api/v2/setup/complete", json={}, headers=signed_in())
     assert set(routines(api)) == TEMPLATE_ROUTINES  # twice is still the same set

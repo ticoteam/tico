@@ -21,7 +21,6 @@ turn on it cannot start them again.
 
 from datetime import datetime, timezone
 import json
-import re
 
 from . import rules as R
 from . import task_run_models
@@ -718,9 +717,7 @@ def _wake_bot(c, auto, run_id, args, values):
     return {"ok": ok, "detail": detail}
 
 
-POST_TO = ("updates", "market")
-BRIEFING_LINK = "#/strategy/market/briefing"
-POINTER_WORDS = 14  # the Updates line for a briefing: its title cut to fit a daily bullet
+POST_TO = ("updates",)
 
 
 def _turn_output(values):
@@ -729,32 +726,13 @@ def _turn_output(values):
     return found[-1] if found else {}
 
 
-def _briefing(text, title):
-    """A turn's briefing as Market keeps it: the title given, else its first line without markdown marks; the body
-    without that line when it was a heading and more follows."""
-    lines = [line for line in text.strip().splitlines()]
-    first = re.sub(r"^\s*(?:#+|[-*•])\s*", "", lines[0] if lines else "").strip()
-    rest = "\n".join(lines[1:]).strip()
-    body = rest if not title and lines and lines[0].lstrip().startswith("#") and rest else text.strip()
-    return (str(title or first or "Market briefing").strip()[:200]), body
-
-
-def _may_write_market(c, author):
-    """Market's writers (backend/modules/market/market.py): the Librarian, and the top of the org."""
-    from . import area_hooks
-    from .automations import top_person
-
-    return author in area_hooks.market().writers() or author == "human:" + str(top_person(c) or "")
-
-
 def _post_update(c, auto, run_id, args, values):
-    """Post the text (else what the turn before wrote) as the owner. `to` is where: `updates` (the default), and
-    `market`, the week's briefing on Market. With both, Updates gets one line pointing at the briefing, added to the
-    owner's daily update. Each post carries `source: {automation, run, task}`."""
+    """Post the text (else what the turn before wrote) as the owner's update. `to` is where: `updates` (the default
+    and only place). Each post carries `source: {automation, run, task}`."""
     to = args.get("to", ["updates"])
     to = [to] if isinstance(to, str) else to
     if not isinstance(to, list) or not to or any(t not in POST_TO for t in to):
-        return _fail("to lists where to post: updates, market")
+        return _fail("to lists where to post: updates")
     said = _turn_output(values)
     text = _text(args, "text", "body") or str(said.get("text") or "")[:MAX_TEXT]
     if not text.strip():
@@ -773,14 +751,6 @@ def _post_update(c, auto, run_id, args, values):
     }
     out = {"ok": True, "detail": "posted"}
     poster = H.actor_id(author) if author.startswith("bot:") else author
-    if "market" in to:
-        if not _may_write_market(c, author):
-            return _fail("only the Librarian and the top of the org post to Market")
-        from . import area_hooks
-
-        title, body = _briefing(text, args.get("title"))
-        out["briefing"] = area_hooks.market().post_briefing(c, author, title, body, source)
-        text = _pointer(c, poster, title)
     if "updates" in to:
         # A warned step's text leads with its warn line (_warned_args): it goes on after the writing checks.
         from .org_rule_check import unwarned
@@ -789,41 +759,6 @@ def _post_update(c, auto, run_id, args, values):
         posted = updates.post(c, poster, bare, source=source, warning=text[: len(text) - len(bare)].rstrip("\n"))
         out["update"] = (posted or {}).get("id")
     return out
-
-
-def _pointer(c, poster, title):
-    """The owner's update for today with one more line for the briefing (the same line is not added twice). It always
-    fits updates.MAX_CHARS, so the briefing it points at is never rolled back over the update's length: the line is
-    room reserved first, then the oldest bullets give way, and a single bullet still too long is cut (`_fitted`)."""
-    from . import updates
-
-    words = str(title).split()
-    line = (
-        f"- Market briefing: {' '.join(words[:POINTER_WORDS])}{'…' if len(words) > POINTER_WORDS else ''} "
-        f"([read]({BRIEFING_LINK}))"
-    )
-    row = updates.day_update(c, poster, updates.today(), "body")
-    # A warned daily's warn line stays its own paragraph on top (unwarned), out of the bullets kept.
-    from .org_rule_check import unwarned
-
-    body = str(row["body"] if row else "")
-    bare = unwarned(body)
-    warned = body[: len(body) - len(bare)]
-    kept = [x for x in bare.splitlines() if x.strip() and not x.startswith("- Market briefing:")]
-    return warned + "\n".join(_fitted(kept[-(updates.BULLETS_MAX - 1) :], line, updates.MAX_CHARS))
-
-
-def _fitted(kept, line, most):
-    """`kept` and then `line`, at most `most` characters joined by newlines: the oldest of `kept` dropped until they
-    fit beside `line`, and the last one left cut with an ellipsis when it alone is too long."""
-    line = line[:most]
-    room = most - len(line) - 1
-    kept = list(kept)
-    while len(kept) > 1 and len("\n".join(kept)) > room:
-        kept.pop(0)
-    if kept and len(kept[0]) > room:
-        kept = [kept[0][: room - 1].rstrip() + "…"] if room > 1 else []
-    return kept + [line]
 
 
 def _webhook(c, auto, kind, hook, data):

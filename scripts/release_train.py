@@ -157,7 +157,6 @@ SPEED_OUTSIDE = (
     "/support/tickets/refresh",
     "/mail/messages",
     "/calendar/events",
-    "/market/import",
 )
 REPUBLISH_AFTER = timedelta(minutes=30)  # a tag still unpublished this long after its Release run started
 RELEASE_RUNS = 2  # the first Release run on a tag, and one more

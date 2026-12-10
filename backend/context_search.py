@@ -10,7 +10,7 @@ from urllib.parse import quote
 
 from fastapi import Query, Request
 
-from . import api_routing, area_hooks, documents, media, threads
+from . import api_routing, media, threads
 from .channel_hooks import calls
 from .store import Problem
 from . import task_privacy as privacy
@@ -203,7 +203,7 @@ def search(
     request: Request,
     deps: Injected,
     q: str = Query(min_length=1, max_length=500),
-    source: Literal["all", "docs", "market", "threads"] = "all",
+    source: Literal["all", "docs", "threads"] = "all",
     limit: int = Query(default=20, ge=1, le=50),
 ):
     store = deps.store
@@ -217,7 +217,7 @@ def search(
     index = getattr(request.app.state, "thread_index", None)  # the thread search index, made on first use
     if index and source in ("all", "threads"):
         index()
-    with store.read_transaction() as c:  # one snapshot: market pages are listed once
+    with store.read_transaction() as c:
         if source in ("all", "threads"):
             # Thread messages the viewer may read: C1 for each hit, so a thread they may not read is never one.
             v = threads.viewer(auth, who)
@@ -234,11 +234,9 @@ def search(
                     }
                 )
         if source in ("all", "docs"):
-            # The company's own docs: internal ones (written or imported in Tico) and linked ones. A market page is
-            # a Core doc too; with every source it is listed once, as the market page below.
-            pages = area_hooks.market().page_doc_ids(c) if source == "all" else frozenset()
+            # The company's own docs: internal ones (written or imported in Tico) and linked ones.
             docs: Docs = request.app.state.docs
-            for hit in docs.find(c, q, limit, skip=pages):
+            for hit in docs.find(c, q, limit):
                 if not privacy.content_readable(c, privacy.actor(who), hit):
                     continue
                 if hit["type"] == "internal":
@@ -275,42 +273,6 @@ def search(
                             "score": hit["score"],
                         }
                     )
-        if source in ("all", "market"):
-            for doc in area_hooks.market().notes(c):
-                if not privacy.content_readable(c, privacy.actor(who), doc):
-                    continue
-                title, content = doc.get("title", ""), doc.get("content", "")
-                body = "\n".join((content, str(doc.get("search", ""))))
-                if all(word in (title + " " + body).casefold() for word in words):
-                    found.append(
-                        {
-                            "kind": "document",
-                            "id": doc["id"],
-                            "title": title,
-                            "collection": doc["collection"],
-                            "updated_at": doc["fetched"],
-                            "url": "#/strategy/market?note=" + quote(doc["id"], safe=""),
-                            "excerpt": excerpt(body, words),
-                            "score": sum(10 if w in title.casefold() else 1 for w in words),
-                        }
-                    )
-        if source in ("all", "market"):
-            matches = area_hooks.market().find(c, q, limit)
-            for kind, rows in (("market_entity", matches["entities"]), ("market_evidence", matches["evidence"])):
-                for row in rows:
-                    if not privacy.content_readable(c, privacy.actor(who), row):
-                        continue
-                    body = row.get("summary") or row.get("quote") or row.get("our_read") or ""
-                    found.append(
-                        {
-                            "kind": kind,
-                            "id": row["id"],
-                            "title": row.get("name") or row["id"],
-                            "excerpt": excerpt(body, words),
-                            "url": row.get("source_url") or "#/strategy/market?note=" + quote(row["id"], safe=""),
-                            "score": len(words),
-                        }
-                    )
     found.sort(key=lambda r: (-r["score"], r["kind"], r["id"]))
     return {"query": q, "mode": "keyword", "results": found[:limit], "has_more": len(found) > limit}
 
@@ -341,10 +303,7 @@ def document(request: Request, deps: Injected, id: str = Query(min_length=1, max
                 "version": row["version"],
                 "updated_at": row["updated_at"],
             }
-        result = documents.document(c, auth, request.state.identity, id)
-        if not privacy.content_readable(c, privacy.actor(request.state.identity), result):
-            raise Problem("not_found", "Document not found", 404)
-        return result
+        raise Problem("not_found", "Document not found or unavailable to this account", 404)
 
 
 # `recordings` is the old name of both routes; installed CLIs and MCP clients still call it.

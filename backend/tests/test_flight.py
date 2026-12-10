@@ -35,7 +35,7 @@ def initialized(tmp_path_factory, request):
         return None
     folder = tmp_path_factory.mktemp("flight-schema")
     template = Store(Settings(db_path=folder / "hub.db", registry_dir=folder), flight.Recorder())
-    template.initialize(seed_market=False)
+    template.initialize()
     template.close()
     return folder / "hub.db"
 
@@ -46,7 +46,7 @@ def store(tmp_path, initialized):
         with closing(sqlite3.connect(initialized)) as source, closing(sqlite3.connect(tmp_path / "hub.db")) as target:
             source.backup(target)
     s = Store(Settings(db_path=tmp_path / "hub.db", registry_dir=tmp_path), flight.Recorder())
-    s.initialize(seed_market=False)
+    s.initialize()
     return s
 
 
@@ -674,7 +674,7 @@ def test_a_real_request_holding_the_lock_is_named_while_held_and_after(tmp_path,
         )
     )
     store, rec = app.state.store, app.state.flight
-    store.initialize(seed_market=False)
+    store.initialize()
     with store.transaction() as c:
         H.sync_registry(c, {}, {"people": [{"id": "ana", "email": "ana@acme.example"}]})
     entered, release = threading.Event(), threading.Event()

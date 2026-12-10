@@ -50,7 +50,6 @@ TEAM_BODY_CHARS = 300  # a report's update as its manager's request quotes it
 # the writer reads (`_post_step`), never checked at the door: rewriting for a linter cost bots whole runs. A post is
 # refused only when it is empty or past MAX_CHARS. `format_version` records the request a post was written under.
 FORMAT_VERSION = 2
-# BULLETS_MAX also bounds a rolling window that automations keep (automation_actions._pointer).
 BULLETS_MAX = 3
 LIMITS = {"words": 90, "bullet": 25}
 MAX_CHARS = 8000  # a sanity bound on one post, far past the shape the request asks for

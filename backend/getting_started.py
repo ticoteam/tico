@@ -1,4 +1,4 @@
-"""After the wizard: the Getting started checklist, the tour and the market research request.
+"""After the wizard: the Getting started checklist and the tour.
 
 The checklist is computed from what the database says right now (a runner's last heartbeat, a
 bot's row, a finished task), so a step can never be ticked by hand and can never stay ticked
@@ -22,7 +22,6 @@ from .deps import Injected
 PREFERENCE = "onboarding.progress"
 AGENT_OPS = "botops"
 LIBRARIAN = "librarian"
-MARKET_TASK = "Set up the market map"
 # The checklist items a person may skip. GitHub is not one: without it a bot's repository cannot be made.
 OPTIONAL = ("subscription",)
 
@@ -381,40 +380,6 @@ def _agent_ops(c):
         raise Problem("botops", "Agent Ops is not active yet. It starts once a computer hosts it.", 409)
 
 
-def _market_title(c, owner, actor):
-    """A title this request can still open: Tico refuses a second open task with the same one."""
-    marks = ",".join("?" * len(H.ACTIVE_STATUSES))
-    for n in range(1, 20):
-        title = MARKET_TASK if n == 1 else f"{MARKET_TASK} ({n})"
-        if not c.execute(
-            f"SELECT 1 FROM tasks WHERE requester_id=? AND owner_id=? AND title=? AND status IN ({marks})",
-            (actor, owner, title, *H.ACTIVE_STATUSES),
-        ).fetchone():
-            return title
-    return f"{MARKET_TASK} ({n})"
-
-
-def market_context(c, auth, who, body):
-    """What the owner gave us about their market (a website, a description, links) goes to the
-    Librarian as one task. Its playbook (templates/catalog/librarian/playbooks/market-setup.md)
-    researches it and writes the market pages and graph; the page polls for them."""
-    _owner(who, "sets up the market")
-    if not _active(c, LIBRARIAN):
-        raise Problem("librarian", "The Librarian is not running yet. It starts once a computer hosts it.", 409)
-    text = "\n".join(
-        [
-            "Build our market map from what the owner gave us. Follow playbooks/market-setup.md.",
-            "",
-            "The owner's words: a website, a description, links, or all three.",
-            "",
-            body.text.strip(),
-        ]
-    )
-    task = _task(c, auth, who, LIBRARIAN, _market_title(c, "bot:" + LIBRARIAN, who.actor), text)
-    H.event(c, who.actor, "getting_started.market_requested", LIBRARIAN, {"task": task["id"]})
-    return {"task_id": task["id"], "bot": LIBRARIAN}
-
-
 router = api_routing.router()
 
 
@@ -435,12 +400,3 @@ def state(request: Request, body: M.GettingStartedState, deps: Injected):
     mutate = deps.mutate
     who = request.state.identity
     return mutate(request, body, lambda c: change_state(c, who, body))
-
-
-@router.post("/api/v2/setup/getting-started/market")
-def market(request: Request, body: M.GettingStartedMarket, deps: Injected):
-    auth = deps.auth
-    mutate = deps.mutate
-    who = request.state.identity
-    _person(who)
-    return mutate(request, body, lambda c: market_context(c, auth, who, body))

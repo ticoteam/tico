@@ -61,7 +61,7 @@ message, save the answers there with the date, and start on the defaults at once
    crawler does not remove us from answers, and blocking a search crawler does (`references/ai-crawlers.md`).
 4. Who can change the site, and through which Tool or repository? Default: I change what a granted Tool lets me
    change and file the exact change, as a task, for the teammate who owns the site.
-5. Which competitors do we track in answers? Default: the players on the Market tab (`tico market show`).
+5. Which competitors do we track in answers? Default: the rivals in Contacts (`tico contacts find organization`).
 6. What may I change on the live site without an OK? Default: fixes and improvements to existing pages. New pages,
    and rewrites of the home page and the pricing page, go through Growth Experiments with a Go-live page.
 

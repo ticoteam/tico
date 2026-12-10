@@ -154,7 +154,7 @@ def _hist(*values):
 
 def test_people_only_gives_their_own_p99_and_ranks_by_their_requests(tmp_path):
     store = Store(Settings(db_path=tmp_path / "hub.db", registry_dir=tmp_path), flight.Recorder())
-    store.initialize(seed_market=False)
+    store.initialize()
     now = 1_800_000_000
     people_tasks = _hist(*([10] * 98 + [300, 900]))  # 100 calls: the 99th is the 300 ms one
     rows = [
@@ -198,7 +198,7 @@ def test_the_metrics_read_refuses_an_unknown_caller(hub):
 
 def test_browser_minutes_become_hours_and_go_after_14_days(tmp_path):
     store = Store(Settings(db_path=tmp_path / "hub.db", registry_dir=tmp_path), flight.Recorder())
-    store.initialize(seed_market=False)
+    store.initialize()
     now = 1_800_000_000
     hour = (now - 3 * 86400) // 3600 * 3600
     with flight.tables(store, write=True) as c:
@@ -239,7 +239,7 @@ def test_task_view_and_home_are_kept_and_an_id_is_not(hub):
 
 def test_people_only_lists_the_browsers_timing_sends_apart(tmp_path):
     store = Store(Settings(db_path=tmp_path / "hub.db", registry_dir=tmp_path), flight.Recorder())
-    store.initialize(seed_market=False)
+    store.initialize()
     now = 1_800_000_000
     with flight.tables(store, write=True) as c:
         for route, n in ((flight.WEB_TIMINGS_ROUTE, 500), ("GET /api/v2/tasks/{tid}", 100)):

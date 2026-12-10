@@ -116,7 +116,7 @@ const ROWS: { id: MenuRowId; label: string; icon: IconName }[] = [
    Company, whose pages are its strip over each of them (desk/CompanyStrip.tsx) */
 const PHONE_ROWS: MenuRowId[] = ['inbox', 'tasks', 'company'];
 export const KIDS: Partial<Record<MenuRowId, string[]>> = {
-  company: ['Strategy', 'Finance', 'Products', 'Risk', 'Routines', 'Market', 'Usage'],
+  company: ['Strategy', 'Finance', 'Products', 'Risk', 'Routines', 'Listening', 'Usage'],
   library: ['Files', 'Tools', 'Skills', 'Contacts'],
 };
 const slug = (s: string) => s.toLowerCase();

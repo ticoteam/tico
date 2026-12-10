@@ -9,7 +9,7 @@ one more level: the owner, when nobody is above them and they are in no group (e
 row of its own, and the groups, then the humans and bots, that report to them sit beside it rather than under it. Any other
 human nobody is above follows as an ordinary row with their reports under them. With no such top person it nests as before. The built-in bots (Agent Ops, the
 Librarian, the Strategy Owner and the others) are the General Manager's team: the General group comes last on the chart, folded until someone opens it, with the General Manager as its first row and its reports under it. The Assistant reports to its person and sits beside the top person's other reports. The built-ins stay out of the Goals tree. **Tico Assistant** opens the Assistant from any page except its own and setup, even while the signed-out banner shows, and the Assistant hands Agent Ops what needs it;
-the Librarian is reached from Docs and Market, the Strategy Owner from its panel beside the Strategy tabs. Settings > Bots lists all four.
+the Librarian is reached from Docs, the Strategy Owner from its panel beside the Strategy tabs. Settings > Bots lists all four.
 
 Your unread messages in a one-to-one DM with a teammate show as a count on that teammate's row, for people as well as bots.
 

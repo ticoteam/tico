@@ -18,7 +18,6 @@ from typing import TYPE_CHECKING
 from fastapi import Request
 
 from . import api_routing
-from . import area_hooks
 from . import models as M
 from . import rooms
 from .assistant import Internal
@@ -80,24 +79,16 @@ RESEARCH_PLAYBOOK = "playbooks/research-a-section.md"
 
 
 def research_target(c, target):
-    """What a research request adds to: an internal doc, a market page or a market entity, as
-    (kind, id, title). Locked docs are refused here: the Librarian could not save its edit."""
+    """What a research request adds to: an internal doc, as (kind, id, title). Locked docs are refused here: the
+    Librarian could not save its edit."""
     doc = c.execute(
         "SELECT id,title,path,locked FROM docs WHERE (id=? OR path=?) AND archived=0", (target, target)
     ).fetchone()
-    if doc:
-        if doc["locked"]:
-            raise Problem("locked", "This doc is locked: unlock it first so the " + NAME + " can add to it", 409)
-        return "doc", doc["id"], doc["title"] or doc["path"]
-    page = next((p for p in area_hooks.market().pages() if p[0] == target and p[0] != "market/weekly-delta"), None)
-    if page:
-        return "market page", page[0], page[1]
-    row = c.execute(
-        "SELECT id,name FROM entities WHERE id=? AND status NOT IN ('retired','merged')", (target,)
-    ).fetchone()
-    if row:
-        return "market entity", row["id"], row["name"] or row["id"]
-    raise Problem("not_found", "That is not a doc, a market page or a market entry the " + NAME + " can add to", 404)
+    if not doc:
+        raise Problem("not_found", "That is not a doc the " + NAME + " can add to", 404)
+    if doc["locked"]:
+        raise Problem("locked", "This doc is locked: unlock it first so the " + NAME + " can add to it", 409)
+    return "doc", doc["id"], doc["title"] or doc["path"]
 
 
 def free_title(c, actor, want):
@@ -114,16 +105,13 @@ def free_title(c, actor, want):
 
 
 def research(c, auth, who, body):
-    """A person's research request is one task to the Librarian, as the market setup is
-    (backend/getting_started.py): it searches the web, then writes what it found, cited, into
-    that page. The task is where its note and the changed version land."""
+    """A person's research request is one task to the Librarian: it searches the web, then writes what it found,
+    cited, into that doc. The task is where its note and the changed version land."""
     from . import rooms
 
     if not availability(c, who)["available"]:
         raise Problem("librarian_off", "The " + NAME + " is off", 409)
     kind, target, title = research_target(c, body.target.strip())
-    if kind != "doc":
-        area_hooks.market().require_writer(who)  # the market is the owner's and the Librarian's to change
     section = body.section.strip()
     where = f'the section "{section}" of the {kind} "{title}"' if section else f'the {kind} "{title}"'
     text = "\n".join(
@@ -208,7 +196,7 @@ def turn_on(request: Request, body: M.Empty, deps: Injected):
     **api_v2(
         "Docs",
         "requestLibrarianResearch",
-        "Ask the Librarian to research the web and add what it finds, cited, to one doc, market page or market entity (`target`), optionally one `section` of it; it files one task to the Librarian",
+        "Ask the Librarian to research the web and add what it finds, cited, to one doc (`target`), optionally one `section` of it; it files one task to the Librarian",
         "LibrarianResearchFiled",
     ),
 )

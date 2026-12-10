@@ -558,7 +558,6 @@ def _native_propose(
             raise Problem("validation", f"There is no doc {p.target}", 422)
         if row["locked"] or p.target == docs.constitution_id(c):
             raise Problem("validation", "A locked doc is changed by a person on Docs", 422)
-        docs.managed(c, p.target)  # a doc another module writes (Market's pages) is changed there
         if p.op == "update" and not str(change.get("body") or "").strip():
             raise Problem("validation", "A doc update says its new body", 422)
         return p.target, row["version"], change

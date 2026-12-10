@@ -856,46 +856,9 @@ class Onboarding:
         # The tools the owner named: a Connect task each and the Tasks-tool rule, made once (backend/setup_tools.py).
         record = setup_tools.finish(c, self.auth, who, record)
         self._store(c, record, who.actor)
-        self._market_task(c, who, record)
         H.event(c, who.actor, "onboarding.completed", "", {"bots": sorted(plan)})
         self.complete_company(c)  # what the next start would do, now
         return self.view(c, who)
-
-    def _market_task(self, c, who, record):
-        """Setup gave the team's website: the Librarian's "Set up the market map" is filed from it now, once, unless
-        the owner already filed it from the Market page (backend/librarian_setup.py). Its playbook reads the strategy for
-        the rest (templates/catalog/librarian/playbooks/market-setup.md)."""
-        from . import getting_started as GS
-        from . import librarian_setup as LS
-
-        website = str(record["names"].get("website") or "").strip()
-        librarian = H.bot(c, LIBRARIAN) if website else None
-        if not librarian or librarian["state"] == "archived":
-            return None
-        state = LS._load(c, who.actor, LS.MARKET_KEY)
-        if state.get("task_id"):
-            return None
-        building = str(record["answers"].get("building") or record["answers"].get("what_we_do") or "").strip()
-        answers = {**{key: "" for key in LS.QUESTIONS}, "sell": "\n".join(x for x in (website, building) if x)}
-        # Best effort: finishing setup never fails because the Librarian could not be handed the task.
-        c.execute("SAVEPOINT setup_market_task")
-        try:
-            task = GS._task(
-                c,
-                self.auth,
-                who,
-                LIBRARIAN,
-                GS._market_title(c, "bot:" + LIBRARIAN, who.actor),
-                LS.market_text(answers, record["answers"].get("regions") or []),
-            )
-        except (H.Refused, Problem):
-            c.execute("ROLLBACK TO setup_market_task")
-            c.execute("RELEASE setup_market_task")
-            return None
-        c.execute("RELEASE setup_market_task")
-        LS._save(c, who.actor, LS.MARKET_KEY, {**state, "answers": answers, "task_id": task["id"], "skipped": False})
-        H.event(c, who.actor, "getting_started.market_requested", LIBRARIAN, {"task": task["id"], "setup": True})
-        return task
 
     def _make_starter(self, c, who, slug, template, rank=None):
         """A starter template's bot, as first run creates it: it records the template and its version,

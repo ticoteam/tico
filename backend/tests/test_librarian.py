@@ -231,23 +231,20 @@ def test_a_research_request_is_one_task_to_the_librarian_for_that_page_and_secti
         {"target": "sales/competitors.md", "section": "Pricing", "instructions": "And Initech."},
     )
     assert again["task_id"] != asked["task_id"]  # asking again is a second task
-    page = post(desk, "librarian/research", {"target": "market/overview", "instructions": "Add the EU market."})
-    assert page["kind"] == "market page"
-    post(desk, "librarian/research", {"target": "market/overview", "instructions": "x"}, token="ben-test", expected=403)
     assert "research" in str(task["labels"])  # the playbook checks it
-    # Nothing to add to, a locked doc, and a bot asking are refused before anything is filed.
-    post(desk, "librarian/research", {"target": "market/weekly-delta", "instructions": "x"}, expected=404)
+    # Nothing to add to, a bot asking, and a locked doc are refused before anything is filed.
+    post(desk, "librarian/research", {"target": "market/overview", "instructions": "x"}, expected=404)
     post(desk, "librarian/research", {"target": "nope", "instructions": "x"}, expected=404)
-    with desk.app.state.store.transaction() as c:
-        c.execute("UPDATE docs SET locked=1 WHERE id=?", (doc["id"],))
-    post(desk, "librarian/research", {"target": doc["id"], "instructions": "x"}, expected=409)
     post(
         desk,
         "librarian/research",
-        {"target": "market/overview", "instructions": "x"},
+        {"target": doc["id"], "instructions": "x"},
         token=desk.runner["token"],
         expected=403,
     )
+    with desk.app.state.store.transaction() as c:
+        c.execute("UPDATE docs SET locked=1 WHERE id=?", (doc["id"],))
+    post(desk, "librarian/research", {"target": doc["id"], "instructions": "x"}, expected=409)
 
 
 def test_docs_first_visit_takes_the_sources_and_files_one_setup_task(desk):
@@ -291,66 +288,3 @@ def test_docs_first_visit_takes_the_sources_and_files_one_setup_task(desk):
     with desk.app.state.store.transaction() as c:
         c.execute("UPDATE bots SET state='paused' WHERE slug='librarian'")
     post(desk, "librarian/setup/docs", {"note": "x"}, expected=409)
-
-
-def test_market_questions_are_kept_as_answered_so_the_owner_can_skip_and_resume(desk):
-    first = get(desk, "librarian/setup")["market"]
-    assert first["can_answer"] is True and first["step"] == 0 and first["task"] is None
-    answers = {"sell": "https://northwind.example", "buyers": "Property managers in Ohio"}
-    post(desk, "librarian/setup/market", {"answers": answers, "step": 2, "action": "skip"})
-    later = get(desk, "librarian/setup")["market"]  # another browser, a day later
-    assert later["skipped"] is True and later["step"] == 2
-    assert later["answers"] == {**answers, "competitors": "", "watch": ""}
-    # The first answer is the one that must be there; the Librarian finds the rest.
-    post(desk, "librarian/setup/market", {"answers": {"buyers": "x"}, "step": 3, "action": "finish"}, expected=422)
-    done = post(
-        desk,
-        "librarian/setup/market",
-        {
-            "answers": {**answers, "competitors": "CleanCo\nSparkle", "watch": "r/PropertyManagement"},
-            "step": 3,
-            "action": "finish",
-        },
-    )
-    task = get(desk, f"tasks/{done['task']['id']}")
-    task = task.get("task", task)
-    assert task["owner_id"] == "bot:librarian" and task["title"] == "Set up the market map"
-    for text in (
-        "## Who we compete with\n\nCleanCo\nSparkle",
-        "## What to watch\n\nr/PropertyManagement",
-        "What Market tracks",
-        "playbooks/market-setup.md",
-    ):
-        assert text in words(desk, task["id"])
-    assert done["skipped"] is False
-    # Only the owner answers: the market is the owner's and the Librarian's to change.
-    assert get(desk, "librarian/setup", token="ben-test")["market"] == {
-        "can_answer": False,
-        "answers": {"sell": "", "buyers": "", "competitors": "", "watch": ""},
-        "step": 0,
-        "skipped": False,
-        "task": None,
-    }
-    post(desk, "librarian/setup/market", {"answers": answers, "action": "save"}, token="ben-test", expected=403)
-
-
-def test_a_market_setup_task_is_only_ever_the_owners_own_librarian_task(desk):
-    # A preferences row may hold any task id (an old client, a restore), so a stored task id is checked: it must be the Librarian's task and
-    # the owner's own, or the setup shows no task.
-    elsewhere = post(desk, "tasks", {"owner": "ops", "title": "Not the Librarian's", "body": "x"})
-    elsewhere = elsewhere.get("task", elsewhere)
-    bens = post(desk, "librarian/setup/docs", {"note": "On the wiki"}, token="ben-test")["task_id"]
-    for forged in (elsewhere["id"], bens):
-        with desk.app.state.store.transaction() as c:
-            c.execute(
-                "INSERT INTO preferences(actor,key,value,updated_at) VALUES('human:ana','librarian.market_setup',?,?) "
-                "ON CONFLICT(actor,key) DO UPDATE SET value=excluded.value",
-                (json.dumps({"task_id": forged}), "2026-11-10T00:00:00Z"),
-            )
-        assert get(desk, "librarian/setup")["market"]["task"] is None
-    done = post(
-        desk,
-        "librarian/setup/market",
-        {"answers": {"sell": "https://northwind.example"}, "step": 3, "action": "finish"},
-    )
-    assert get(desk, "librarian/setup")["market"]["task"]["id"] == done["task"]["id"]

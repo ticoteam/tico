@@ -283,7 +283,7 @@ description and an example (`--group task` narrows it). A few:
 | `task` | `task.created`, `assigned`, `step_changed` (moved to another stage, Done and Closed included), `moved` (to another pipeline: `change` has from_pipeline, from_stage, to_pipeline, to_stage, by, batch_id), `commented`, `done`, `closed`, `reopened` |
 | `bot` | `bot.run_failed`, `held`, `released` |
 | `thread` | `thread.created`, `message.created` (outgoing webhooks only), `message.held` ([Threads](threads.md)) |
-| other | `meeting.ready`, `strategy.published`, `market.insight.urgent`, `market.briefing`, `inbound.received`, `health.finding` |
+| other | `meeting.ready`, `strategy.published`, `inbound.received`, `health.finding` |
 | `custom` | `custom.<name>`, which only a person or a rule sends (below) |
 
 `webhook.received` and `tico.notice` are for rules only: an endpoint cannot subscribe to them (use a rule with `forward`).

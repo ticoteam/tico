@@ -1505,9 +1505,6 @@ def _configure_features(
     from . import run_view
 
     api_routing.include(app, run_view.router)
-    from . import documents
-
-    api_routing.include(app, documents.router)
     from . import docs
 
     docs.wire(app, store, auth, mutate)
@@ -1518,20 +1515,6 @@ def _configure_features(
     from . import task_context
 
     api_routing.include(app, task_context.router)
-    from .modules.market import market
-
-    api_routing.include(app, market.router)
-    from .modules.market import market_watch
-
-    api_routing.include(app, market_watch.router)
-    from .modules.market import market_briefing
-
-    api_routing.include(app, market_briefing.router)
-    from .modules.market import market_spend
-
-    api_routing.include(app, market_spend.router)
-    api_routing.include(app, market_spend.strategy_cards_router())
-    # The Strategy page's market cards install with the spend routes (backend/modules/market/market_strategy.py).
     from . import strategy
 
     api_routing.include(app, strategy.router)

@@ -47,7 +47,7 @@ Read `knowledge/messaging.md`. If the setup answers are there, skip this. If not
 message, save the answers there with the date, and start on the defaults at once.
 
 1. Who is the one buyer we most want, and what do they use today instead of us? Default: the first segment in the
-   Strategy section "Who we serve", and the alternatives on the Market tab (`tico market show`).
+   Strategy section "Who we serve", and the alternatives it names.
 2. What is the one action we want from them? Default: the main button on the current home page.
 3. What proof may I use: which customers agreed to be named, which numbers are public? Default: only the allowed
    claims on the Brand card. No customer is named until the permission is on record.

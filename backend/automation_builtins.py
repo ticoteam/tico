@@ -1,5 +1,5 @@
 # pyright: strict
-"""The built-in automations: the market briefing, Listening, the catalog's built-ins and the read-only mirrors of Tico's own system jobs, kept in step on every automations tick (`sync_system_mirrors`).
+"""The built-in automations: Listening, the catalog's built-ins and the read-only mirrors of Tico's own system jobs, kept in step on every automations tick (`sync_system_mirrors`).
 
 automations.py re-exports every name here, and the code reaches automations' own helpers and imports through `_AU()` at call time, so a test that patches `automations.<name>` still reaches it.
 """
@@ -12,18 +12,10 @@ from typing import Any, cast
 __all__ = [
     "BUILTINS",
     "LIBRARIAN",
-    "BRIEFING_KEY",
-    "BRIEFING_PROMPT",
     "LISTENING_NAME",
     "LISTENING_MADE",
-    "LISTENING_PROMPT",
-    "briefing_flow",
-    "is_briefing_routine",
-    "_market_builtins",
     "listening_flow",
     "ensure_listening",
-    "_posts_market",
-    "_stands_down",
     "top_person",
     "_catalog",
     "ensure_builtins",
@@ -48,88 +40,24 @@ def _AU() -> Any:
 # on, never by POST. Each is {key, name, owner, trigger, steps}. The first is `What wakes bots`, owned by the top of the
 # org: the wake rules rules.py keeps in code, shown read-only (`readonly`: the engine never runs it, and pausing it
 # leaves those rules working). The system jobs move here with their migration; until then the old jobs run as they do.
-# With a Librarian on the team, `Market briefing` (daily at 07:00 team time: the Librarian's turn writes it and
-# `post_update` posts it to Market and Updates). The top of the org pauses it; nobody deletes it. It stands down while
-# the team's own Librarian automation does the same work (`_stands_down`), and starts paused while a Librarian
-# briefing routine still runs. `Market listening` is not a built-in: it
-# is made once (`ensure_listening`) and is its owner's to change or delete.
+# `Listening` is not a built-in: it is made once (`ensure_listening`) and is its owner's to change or delete.
 BUILTINS = ()
 
 
 LIBRARIAN = "librarian"
 
 
-BRIEFING_KEY = "market_briefing"
-
-
-BRIEFING_PROMPT = (
-    "Write today's market briefing from the graph: what changed since yesterday, what listening heard and "
-    "which bets it touches. Start with a one-line title; then one bullet per point."
-)
-
-
-LISTENING_NAME = "Market listening"
+LISTENING_NAME = "Listening"
 
 
 LISTENING_MADE = "listening.ready_made"  # registry_metadata: the ready-made listening was made once; never again
 
 
-LISTENING_PROMPT = (
-    "What listening kept for Market:\n\n{{listening.text}}"
-    "\n\nFor each item that changes what we know about the market, file it as evidence and change the graph "
-    "through the market routes, citing its address. If none changes anything, say so and stop."
-)
-
-
-def briefing_flow(cron: Any = "0 7 * * *", tz: Any = None, prompt: Any = BRIEFING_PROMPT):
-    """`Market briefing`: the Librarian's turn writes it; the run posts what it wrote to Market and Updates."""
+def listening_flow(owner: Any):
+    """The ready-made `Listening`: no sources yet, ten items a day, and one step: what was kept posted to Updates as
+    its owner (the Librarian, else the top of the org)."""
     AU = _AU()
-    from .redesign_migration import _zone  # pyright: ignore[reportPrivateUsage]
-
-    return {
-        "name": "Market briefing",
-        "owner": "bot:" + AU.LIBRARIAN,
-        "trigger": {"type": "schedule", "cron": cron, "tz": tz or cast(Any, _zone)()},
-        "steps": [
-            {"id": "brief", "type": "bot_turn", "bot": "bot:" + AU.LIBRARIAN, "prompt": prompt},
-            {"id": "post", "type": "action", "do": "post_update", "args": {"to": ["market", "updates"]}},
-        ],
-    }
-
-
-def is_briefing_routine(row: Any):
-    """A Librarian routine that writes the market briefing on a schedule: the built-in does that now, so a new one
-    becomes it (routines.create) and, while an old one is live, the built-in starts paused."""
-    AU = _AU()
-    words = f"{row['title'] or ''} {row['routine_key'] or ''}".lower()
-    return row["bot"] == AU.LIBRARIAN and not row["event_name"] and "briefing" in words
-
-
-def _market_builtins(c: Any, settings: Any = None) -> Any:
-    """The Librarian's built-in."""
-    AU = _AU()
-    found = AU.H.bot(c, AU.LIBRARIAN)
-    if not found or found.get("state") == "archived":
-        return cast("list[Any]", [])
-    live = any(
-        AU.is_briefing_routine(r)
-        for r in c.execute(
-            "SELECT bot, title, routine_key, event_name FROM schedules WHERE bot=? AND deleted_at IS NULL",
-            (AU.LIBRARIAN,),
-        )
-    )
-    return [{**AU.briefing_flow(), "key": AU.BRIEFING_KEY, "enabled": not live}]
-
-
-def listening_flow(owner: Any, librarian: Any):
-    """The ready-made `Market listening`: no sources yet, ten items a day, and one step: the Librarian's turn on what
-    was kept, or with no Librarian a post to Updates."""
-    AU = _AU()
-    step = (
-        {"id": "update", "type": "bot_turn", "bot": "bot:" + AU.LIBRARIAN, "prompt": AU.LISTENING_PROMPT}
-        if librarian
-        else {"id": "post", "type": "action", "do": "post_update", "args": {"text": "{{listening.text}}"}}
-    )
+    step = {"id": "post", "type": "action", "do": "post_update", "args": {"text": "{{listening.text}}"}}
     return {
         "name": AU.LISTENING_NAME,
         "owner": owner,
@@ -171,41 +99,11 @@ def ensure_listening(c: Any):
         c,
         AU.H.TICO_ACTOR,
         aid,
-        AU.F.check(AU.listening_flow("bot:" + AU.LIBRARIAN if librarian else "person:" + top, librarian)),
+        AU.F.check(AU.listening_flow("bot:" + AU.LIBRARIAN if librarian else "person:" + top)),
         None,
     )
     c.execute("INSERT INTO registry_metadata VALUES(?,?)", (AU.LISTENING_MADE, json.dumps({"automation": aid})))
     return aid
-
-
-def _posts_market(steps: Any):
-    """Whether a step (nested paths included) posts to Market."""
-    AU = _AU()
-    for step in steps or cast("list[Any]", []):
-        to = (step.get("args") or cast("dict[Any, Any]", {})).get("to") if step.get("do") == "post_update" else None
-        if to == "market" or (isinstance(to, list) and "market" in to):
-            return True
-        if any(
-            AU._posts_market(p.get("steps")) for p in step.get("paths") or cast("list[Any]", [])
-        ) or AU._posts_market((step.get("otherwise") or cast("dict[Any, Any]", {})).get("steps")):
-            return True
-    return False
-
-
-def _stands_down(c: Any, aid: Any, trigger: Any):
-    """The market briefing does not run while the team's own Librarian automation posts to Market: one briefing a
-    day."""
-    AU = _AU()
-    if aid != "auto_builtin_" + AU.BRIEFING_KEY:
-        return False
-    return any(
-        AU._posts_market(AU.flow_of(r)["steps"])
-        for r in c.execute(
-            "SELECT flow FROM automations WHERE builtin=0 AND enabled=1 AND deleted_at IS NULL AND owner_id=? "
-            "AND trigger_type=?",
-            ("bot:" + AU.LIBRARIAN, trigger["type"]),
-        )
-    )
 
 
 def top_person(c: Any):
@@ -232,7 +130,7 @@ def _catalog(c: Any, settings: Any = None) -> Any:
         if top
         else cast("list[Any]", [])
     )
-    return [*wakes, *AU.BUILTINS, *AU._market_builtins(c, settings)]
+    return [*wakes, *AU.BUILTINS]
 
 
 def ensure_builtins(c: Any, catalog: Any = None, settings: Any = None) -> Any:

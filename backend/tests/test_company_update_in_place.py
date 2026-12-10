@@ -178,9 +178,17 @@ def changes(before, after, path=""):
 
 def migrated(before):
     """The company once the migrations after the last release have run: `before` with each change one makes on purpose.
-    migrations/20261204182918_retire_task_sweep.py deletes Agent Ops' daily "Sweep stuck tasks" routine."""
+    migrations/20261204182918_retire_task_sweep.py deletes Agent Ops' daily "Sweep stuck tasks" routine, and
+    migrations/20261210054222_remove_market.sql retires the four built-in Market routines."""
+    retired = {
+        "Sweep stuck tasks",
+        "Briefing touches a bet",
+        "Curate the market",
+        "Customer themes",
+        "Urgent market insight",
+    }
     after = copy.deepcopy(before)
-    after["automations"] = [a for a in after["automations"] if a[0] != "Sweep stuck tasks"]
+    after["automations"] = [a for a in after["automations"] if a[0] not in retired]
     return after
 
 

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/api/client';
 import { queryClient } from '@/data';
-import { accessQuery, listeningStatsQuery, revenueQuery, spendQuery } from './queries';
+import { accessQuery, revenueQuery, spendQuery } from './queries';
 
 beforeEach(() => {
   queryClient.clear();
@@ -24,7 +24,6 @@ describe('company queries error handling', () => {
   const cases = [
     ['revenueQuery', revenueQuery, null],
     ['spendQuery', spendQuery, null],
-    ['listeningStatsQuery', listeningStatsQuery, null],
     ['accessQuery', accessQuery, { you: null, owner: null }],
   ] as const;
 

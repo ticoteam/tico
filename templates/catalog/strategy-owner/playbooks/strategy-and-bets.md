@@ -8,7 +8,7 @@ Read this before you draft a strategy, judge a bet, or file a goal proposal.
 - The sections are `serve`, `sell`, `proof` (how we know they want it), `now` (why now), `know` (what we know that others don't),
   `how` (how we sell) and `not` (what we won't do), plus any extra the owner adds. `proof_since` says when proof last changed. The owner writes it, never you; your drafts are proposals.
 - A bet is `proposed`, `active` or `retired`. Three to five bets (at most seven active). Every active bet has a `rules_out` and a
-  `wrong_if`: a market entity, or a sentence with a check-by date.
+  `wrong_if`: a sentence with a check-by date.
 - Goals carry the bet they serve (`--bet` on `tico goal create|update`). Drafting is `playbooks/draft-the-strategy.md`.
 
 ## Goals
@@ -20,8 +20,8 @@ Read this before you draft a strategy, judge a bet, or file a goal proposal.
 
 ## Talking to Tico: the commands
 Read with `tico strategy show`, `tico strategy versions`, `tico strategy diff --from <n> --to <n>`,
-`tico goal list`, `tico goal show`, `tico goal checkin-list`, the market with `tico doc search --market`,
-`tico market show <id>` and `tico market delta`, customers with `tico meeting search`, and the bots' state
+`tico goal list`, `tico goal show`, `tico goal checkin-list`, the docs with `tico doc search`,
+customers with `tico meeting search`, and the bots' state
 with `tico health check`.
 Write with `tico goal refresh`, `tico goal checkin`, `tico proposal create`. Nothing else changes a
 goal or the strategy. An org change the owner asked for through their Assistant is `tico group update|delete` or

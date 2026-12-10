@@ -1,6 +1,6 @@
 ---
 name: setup-in-flow
-description: Help a person set up part of their company (Market, Strategy, Goals, Org, Tools, Budget), one question at a time. Read when a person's message asks you to help set something up. Ask one short question, fill the area in yourself from the reply, then ask the next; stop when it is filled or they say not now.
+description: Help a person set up part of their company (Strategy, Goals, Org, Tools, Budget), one question at a time. Read when a person's message asks you to help set something up. Ask one short question, fill the area in yourself from the reply, then ask the next; stop when it is filled or they say not now.
 ---
 
 # Set up in Flow
@@ -45,7 +45,6 @@ empty) and the bot it is for. Work only on open areas that name you, in that ord
 
 | Area | Asked by | Ask first | Fill it in |
 |---|---|---|---|
-| Market | Librarian | What you sell and who buys it; then rivals, then what to watch | Build the market from the answers, as your market-setup playbook does |
 | Strategy | Strategy Owner | What the company does, for whom, and why it wins; then how it should sound | `tico proposal create`, kind `strategy_draft` (summary and sections), and kind `brand_draft` for the brand: the person confirms each in Flow |
 | Goals | Strategy Owner | The one result that matters most this quarter, as a number | Read the goal back and save it on their yes (`tico goal create`) |
 | Org | Agent Ops | What work the team wants bots to take first | Hire the bots for it, on their word |

@@ -8,7 +8,7 @@ Inputs: the task, whose opening quotes the owner's words, and the record it poin
 
 1. **Read what they asked.** One sentence: do they want advice, or a change made?
 2. **Look before you answer.** `tico strategy show`, `tico goal list`, `tico team show`, `tico group list`,
-   `tico doc search --market`. For a goal, `tico goal show <id>` gives its reason line and check-ins. What you cannot
+   `tico doc search`. For a goal, `tico goal show <id>` gives its reason line and check-ins. What you cannot
    find, say you could not find.
 3. **Advice**: 2 to 4 short lines, plain words, with links where they help (`[title](#/task/<id>)`, `[bot](#/bot/<slug>)`).
    The answer first, one line per item that matters with its number and date, then one line on anything you could not check.

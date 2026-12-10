@@ -497,7 +497,6 @@ def _parser(off):
     sub = p.add_subparsers(dest="cmd")
     from clients.commands import mail as mail_commands, rules as rule_commands, strategy as strategy_commands
     from clients.commands import risk as risk_commands
-    from clients.commands import market as market_commands
     from clients.commands import finance, listening as listening_commands, threads as thread_commands
     from clients.commands import calls, outbound, social, webhooks
     from clients.commands import contacts as contacts_commands
@@ -946,8 +945,6 @@ def _parser(off):
     cli_spec.add(sub, browser_commands.CLI)  # tico browser: clients/commands/browser.py
     cli_spec.add(sub, logins.CLI)  # tico login: clients/commands/logins.py
     cli_spec.add(sub, tools_commands.ACCESS)  # tico access: clients/commands/tools.py
-
-    cli_spec.add(sub, market_commands.CLI)  # tico market: clients/commands/market.py
 
     # `tico listening` (clients/commands/listening.py): every leaf but save, which reads a file or stdin here.
     cli_spec.add(sub, listening_commands.LISTENING)
@@ -1442,17 +1439,17 @@ def _goal_auto(rest):  # tico goal auto <id>  ->  tico goal status <id> auto
     return rest[:1] + ["auto"] + rest[1:]
 
 
-def _context_search(rest):  # --source all|docs|market  ->  --market (docs are always searched)
-    out, market, i = [], True, 0
+def _context_search(rest):  # --source all|docs  ->  dropped (docs are always searched)
+    out, i = [], 0
     while i < len(rest):
         if rest[i] == "--source" and i + 1 < len(rest):
-            market, i = rest[i + 1] != "docs", i + 2
+            i += 2
         elif rest[i].startswith("--source="):
-            market, i = rest[i].split("=", 1)[1] != "docs", i + 1
+            i += 1
         else:
             out.append(rest[i])
             i += 1
-    return out + (["--market"] if market else [])
+    return out
 
 
 def _gtm_how(rest):

@@ -258,7 +258,7 @@ Services today: **Decide** (live), **Inbox** email addresses (live) and numbers 
 US **Maps** and sending letters next, and sending email and enrichment later.
 A choice question (which of your labels fits) is a Decide question. Bots and agents read
 the same list with the `tico_gateway_catalog` tool and search the web with `tico_gateway_search` (`tico gateway catalog [query]`,
-`tico gateway search QUERY`, `tico gateway fetch URL`, `tico gateway digest --items-file FILE`, the `tico_gateway_digest` tool, which groups many items into a summary at Low prices; Signals watch pages and releases for changes, which [market watch](market-watch.md) uses); search is billed like Low tokens plus $0.00875 per answered search, from the same cap. `tico_gateway_fetch` reads a page or PDF by URL, billed like Low tokens plus $0.00125 per page. The
+`tico gateway search QUERY`, `tico gateway fetch URL`, `tico gateway digest --items-file FILE`, the `tico_gateway_digest` tool, which groups many items into a summary at Low prices; Signals watch pages and releases for changes); search is billed like Low tokens plus $0.00875 per answered search, from the same cap. `tico_gateway_fetch` reads a page or PDF by URL, billed like Low tokens plus $0.00125 per page. The
 skill is `skills/gateway/SKILL.md`.
 
 ## API keys

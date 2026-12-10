@@ -61,7 +61,6 @@ def test_the_catalog_names_aliases_and_pass_throughs():
         "bot",
         "meeting",
         "strategy",
-        "market",
         "inbound",
         "health",
         "webhook",

@@ -350,12 +350,12 @@ def share_task_file(api, attempt, data):
     return lambda: api.get(f"/api/v2/files/{made['file_id']}", headers=headers("ana-test")).content == data
 
 
-def share_market_evidence(api, attempt, data):
+def share_registered_blob(api, attempt, data):
     from types import SimpleNamespace
 
     with api.app.state.store.transaction() as c:
         digest = api.app.state.blobs.put(data, "text/plain")
-        bid = B.register(c, SimpleNamespace(actor="seed"), digest, len(data), "evidence.txt", "text/plain")["id"]
+        bid = B.register(c, SimpleNamespace(actor="seed"), digest, len(data), "note.txt", "text/plain")["id"]
     return lambda: api.app.state.blobs.get(hashlib.sha256(data).hexdigest()) == data and bid
 
 
@@ -393,7 +393,7 @@ def test_bytes_another_kind_of_row_still_names_survive_a_hard_delete(api):
     for share in [
         share_another_file,
         share_task_file,
-        share_market_evidence,
+        share_registered_blob,
         share_meeting_media,
         share_team_icon,
         share_retired_icon,

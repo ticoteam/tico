@@ -107,7 +107,7 @@ def build(out):
 
     work = Path(tempfile.mkdtemp())
     db = work / "hub.sqlite"
-    Store(Settings(db_path=db, registry_dir=Path("registry"))).initialize(seed_market=False)
+    Store(Settings(db_path=db, registry_dir=Path("registry"))).initialize()
     c = sqlite3.connect(db)
     seed(c)
     c.commit()

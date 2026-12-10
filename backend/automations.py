@@ -118,18 +118,10 @@ from .automation_access import (
 from .automation_builtins import (
     BUILTINS as BUILTINS,
     LIBRARIAN as LIBRARIAN,
-    BRIEFING_KEY as BRIEFING_KEY,
-    BRIEFING_PROMPT as BRIEFING_PROMPT,
     LISTENING_NAME as LISTENING_NAME,
     LISTENING_MADE as LISTENING_MADE,
-    LISTENING_PROMPT as LISTENING_PROMPT,
-    briefing_flow as briefing_flow,
-    is_briefing_routine as is_briefing_routine,
-    _market_builtins as _market_builtins,
     listening_flow as listening_flow,
     ensure_listening as ensure_listening,
-    _posts_market as _posts_market,
-    _stands_down as _stands_down,
     top_person as top_person,
     _catalog as _catalog,
     ensure_builtins as ensure_builtins,
@@ -158,7 +150,6 @@ from .automation_triggers import (
     _unhold as _unhold,
     _absorbed as _absorbed,
     _bot_away as _bot_away,
-    _no_input as _no_input,
     _stored_ref as _stored_ref,
     queue as queue,
     queue_sweep as queue_sweep,
@@ -1837,12 +1828,7 @@ def tick(store, at=None, drain=True):
             if row["next_due_at"] > now:
                 continue
             # A Tico Cloud company out of credit or locked passes its schedules over (backend/cloud_access.py).
-            if why := (
-                cloud_access.routines_paused(c)
-                or _bot_away(c, row)
-                or _no_input(c, row, getattr(store, "settings", None), at, zone)
-            ):
-                # A converted built-in routine with nothing to work on is passed over, as the routine was.
+            if why := (cloud_access.routines_paused(c) or _bot_away(c, row)):
                 _count(c, row["id"], "dropped")
                 H.event(c, H.TICO_ACTOR, "automation.skipped", row["id"], {"at": row["next_due_at"], "reason": why})
             else:

@@ -28,8 +28,8 @@ SEED_ROWS = (
     "SELECT key, label, kind FROM tags WHERE kind = 'builtin'",
     "SELECT id, name, on_kind, target_id, then_do, status FROM stage_rules WHERE id LIKE 'builtin:%'",
 )
-# Tables only an install's own past fills: the floor fixture's cutover records and the profile its strategy writes.
-HISTORY = {"company_profile", "redesign_migrated"}
+# Tables only an install's own past fills: the floor fixture's cutover records, strategy profile, and append-only history.
+HISTORY = {"company_profile", "history_events", "redesign_migrated"}
 
 
 def start(path):

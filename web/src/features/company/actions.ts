@@ -2,7 +2,6 @@ import type { AnyRouter } from '@tanstack/react-router';
 import * as z from 'zod/mini';
 import { defineAction } from '@/actions';
 import {
-  acceptSize,
   closeGoal,
   handBackGoalColour,
   moveGoal,
@@ -15,9 +14,6 @@ import {
   setTeamLead,
   publishBrand,
   saveBrandDraft,
-  setSizeParam,
-  setUpMarket,
-  sizeMarket,
   updateGoal,
   updateProduct,
   updateRisk,
@@ -35,7 +31,6 @@ const day = z.string().check(z.regex(/^\d{4}-\d{2}-\d{2}$/), z.describe('a date,
 const ALIGNMENT = '/alignment';
 const STRATEGY = '/company/strategy';
 const BRAND = '/company/strategy/brand';
-const MARKET = '/company/market';
 const go = (router: AnyRouter, to: string, search: Record<string, string> = {}) => router.navigate({ to, search });
 
 // ---------------------------------------------------------------- views
@@ -335,66 +330,6 @@ export const brandPublish = defineAction({
   target: () => ({ kind: 'page', id: BRAND }),
 });
 
-// ---------------------------------------------------------------- Market: its panels, set-up and sizes
-
-/** Market, or one of its panels: 'segment:<id>', 'player:<entity id>', 'definition', 'briefing'. */
-export const openMarket = defineAction({
-  id: 'market.open',
-  title: 'Open Market or one of its panels',
-  kind: 'view',
-  input: z.strictObject({ panel: z.optional(z.string().check(z.minLength(1), z.maxLength(200), z.regex(/^(?:(?:segment|player):.*\S.*|definition|briefing)$/), z.describe('segment:<id>, player:<id>, definition or briefing'))) }),
-  run: ({ router }, { panel }) => go(router, MARKET, panel ? { panel } : {}),
-  did: ({ panel }) => (panel ? 'Opened it on Market' : 'Opened Market'),
-  target: ({ panel }) => (panel ? { kind: 'panel', id: panel } : { kind: 'page', id: MARKET }),
-});
-
-const answer = z.string().check(z.maxLength(4000));
-
-/** The owner's answers to Market's four questions: kept (`save`, `skip`), or `finish` files the research. */
-export const marketSetUp = defineAction({
-  id: 'market.setUp',
-  title: "Answer Market's set-up questions",
-  kind: 'change',
-  input: z.strictObject({
-    answers: z.strictObject({ sell: answer, buyers: answer, competitors: answer, watch: answer }),
-    step: z.int().check(z.minimum(0)),
-    action: z.enum(['save', 'skip', 'finish'] as const),
-  }),
-  run: (_ctx, { answers, step, action }) => setUpMarket(answers, Math.min(step, 3), action),
-  did: ({ action }) => (action === 'finish' ? 'Asked for the market research' : action === 'skip' ? 'Set Market aside' : 'Kept the answers'),
-  target: () => ({ kind: 'page', id: MARKET }),
-});
-
-export const marketSize = defineAction({
-  id: 'market.size',
-  title: 'Ask for the market to be defined and sized',
-  kind: 'change',
-  input: z.strictObject({ description: z.string().check(z.minLength(1), z.maxLength(500)) }),
-  run: (_ctx, { description }) => sizeMarket(description.trim()),
-  did: () => 'Asked for the market to be sized',
-  target: () => ({ kind: 'panel', id: 'definition' }),
-});
-
-export const marketAcceptSize = defineAction({
-  id: 'market.acceptSize',
-  title: "Accept an estimate as its segment's size",
-  kind: 'change',
-  input: z.strictObject({ size: id }),
-  run: (_ctx, { size }) => acceptSize(size),
-  did: () => 'Accepted the estimate',
-  target: ({ size }) => ({ kind: 'estimate', id: size }),
-});
-
-export const marketSetParam = defineAction({
-  id: 'market.setParam',
-  title: "Change a parameter of a market estimate",
-  kind: 'change',
-  input: z.strictObject({ size: id, name: z.string().check(z.minLength(1), z.maxLength(100)), value: z.number() }),
-  run: (_ctx, { size, name, value }) => setSizeParam(size, name, value),
-  did: ({ name, value }) => `Set ${name} to ${value}`,
-  target: ({ size }) => ({ kind: 'estimate', id: size }),
-});
-
 // ---------------------------------------------------------------- the team chart's changes, for agents and Tico
 
 /** Into another group, or out of its group (`to` empty). The owner moves anyone; a lead within what it leads. */
@@ -421,7 +356,7 @@ export const orgLead = defineAction({
   target: ({ who }) => (who ? { kind: 'mate', id: who } : null),
 });
 
-// ---------------------------------------------------------------- tier 2 gaps: Needs you, records, brand, market
+// ---------------------------------------------------------------- tier 2 gaps: Needs you, records, brand
 
 import {
   addMatter,

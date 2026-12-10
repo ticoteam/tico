@@ -241,7 +241,7 @@ def run(args, who=None):
         else 30
         if args.cmd == "sql"
         else 120
-        if args.cmd == "listening" or args.fn == "market import"
+        if args.cmd == "listening"
         else 130
         if args.cmd == "inbound"
         else 15,

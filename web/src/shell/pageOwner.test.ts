@@ -14,9 +14,9 @@ const ROUTES: Record<string, [path: string, page: string, owner: 'page' | 'tico'
   // the old Growth address: it only passes on to Strategy
   'company.growth.tsx': ['/company/growth', 'company', 'page'],
   'company.index.tsx': ['/company', 'company', 'page'],
-  // the old Listening address: it only passes on to Market
-  'company.listening.tsx': ['/company/listening', 'company', 'page'],
-  'company.market.tsx': ['/company/market', 'strategy', 'page'],
+  'company.listening.tsx': ['/company/listening', 'listening', 'page'],
+  // the old Market address: it only passes on to Listening
+  'company.market.tsx': ['/company/market', 'company', 'page'],
   'company.products.tsx': ['/company/products', 'products', 'page'],
   'company.risk.tsx': ['/company/risk', 'risk', 'page'],
   'company.risk_.disputes.tsx': ['/company/risk/disputes', 'risk', 'page'],
@@ -106,10 +106,10 @@ describe('the page map', () => {
     expect(pageAt('/threads/mail', '?box=help%40acme.example').item).toBeUndefined();
   });
 
-  it('names a watch open over Market Listening’s, so its owner answers there, and Market alone the Strategy Owner’s', () => {
-    expect(pageAt('/company/market', '?watch=w1&match=m1')).toEqual({ page: 'listening', label: 'Listening', owner: 'page', item: { kind: 'automation', id: 'w1' } });
-    expect(pageAt('/next/company/market', '?watch=w1').page).toBe('listening');
-    expect(pageAt('/company/market', '?panel=definition')).toEqual({ page: 'strategy', label: 'Market', owner: 'page' });
+  it('names a watch open on Listening as its item, and Listening alone its own page', () => {
+    expect(pageAt('/company/listening', '?watch=w1&match=m1')).toEqual({ page: 'listening', label: 'Listening', owner: 'page', item: { kind: 'automation', id: 'w1' } });
+    expect(pageAt('/next/company/listening', '?watch=w1').page).toBe('listening');
+    expect(pageAt('/company/listening')).toEqual({ page: 'listening', label: 'Listening', owner: 'page' });
     expect(pageAt('/company/strategy', '?watch=w1').page).toBe('strategy');
   });
 

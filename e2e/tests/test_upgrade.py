@@ -46,13 +46,13 @@ def test_an_upgrade_keeps_every_row_column_and_viewers_view(api, tmp_path):  # n
     upgraded = tmp_path / "upgraded" / "hub.sqlite"
     snapshot(populated, upgraded)
     settings = settings_for(tmp_path / "upgrade-settings", upgraded)
-    Store(settings).initialize(seed_market=False)
+    Store(settings).initialize()
     assert compare(before, table_state(upgraded), rename_map) == []
     assert integrity(upgraded) == []
     first = table_state(upgraded)
 
     # A second initialize changes no data.
-    Store(settings).initialize(seed_market=False)
+    Store(settings).initialize()
     assert compare(first, table_state(upgraded), {}) == []
 
     # Two boots of a server on the upgraded copy (its startup runs more than initialize): nothing changes between them.

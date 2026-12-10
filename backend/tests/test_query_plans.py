@@ -33,7 +33,7 @@ def copy_of(template, path):
 @pytest.fixture(scope="module")
 def initialized(tmp_path_factory):
     path = tmp_path_factory.mktemp("initialized") / "hub.sqlite"
-    Store(Settings(db_path=path)).initialize(seed_market=False)
+    Store(Settings(db_path=path)).initialize()
     return path
 
 
