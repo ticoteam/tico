@@ -811,16 +811,20 @@ def covers(c, task_ids):
 
 
 def move_facts(c, history):
-    """Each move row of a task's history with what its Comments line says (R3: done, closed, reopened, a handoff),
-    read from its `data` before the answer drops it: `move` (forward, back, done, closed, reopen…), `owner` and
-    `was_owner` (the stage's owner after and before it), and the kind of the stage it left and entered (`from_kind`,
-    `to_kind`: work, done or closed). Stage moves alone stay silent in Comments; these let the reader tell them apart."""
+    """Each move row of a task's history with what its Comments line says (R3: stage move, done, closed, reopened,
+    handoff), read from its `data` before the answer drops it: `move` (forward, back, done, closed, reopen…), `owner`
+    and `was_owner` (the stage's owner after and before it), `reasons` (met criteria, skipped stages or push-past),
+    and the name and kind of the stage it left and entered (`from_stage`, `to_stage`, `from_kind`, `to_kind`)."""
     moves = [e for e in history if e.get("field") == "move"]
     stages = sorted({str(e[k]) for e in moves for k in ("old", "new") if e.get(k)})
-    kinds = (
-        dict(
-            c.execute("SELECT id, kind FROM stages WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(stages),))
-        )
+    info = (
+        {
+            row[0]: (row[1], row[2])
+            for row in c.execute(
+                "SELECT id, name, kind FROM stages WHERE id IN (SELECT value FROM json_each(?))",
+                (json.dumps(stages),),
+            )
+        }
         if stages
         else {}
     )
@@ -833,6 +837,15 @@ def move_facts(c, history):
         for key in ("move", "owner", "was_owner"):
             if isinstance(data.get(key), str) and data[key]:
                 event[key] = data[key]
-        event["from_kind"] = kinds.get(event.get("old"))
-        event["to_kind"] = kinds.get(event.get("new"))
+        raw_reasons = data.get("reasons")
+        if isinstance(raw_reasons, list):
+            kept = [item for item in raw_reasons if isinstance(item, str) and item]
+            if kept:
+                event["reasons"] = kept
+        old_info = info.get(event.get("old"))
+        new_info = info.get(event.get("new"))
+        event["from_stage"] = old_info[0] if old_info else None
+        event["to_stage"] = new_info[0] if new_info else None
+        event["from_kind"] = old_info[1] if old_info else None
+        event["to_kind"] = new_info[1] if new_info else None
     return history

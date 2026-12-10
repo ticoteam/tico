@@ -1467,6 +1467,14 @@ def _may_close(conn: "sqlite3.Connection", by: str, row: Row) -> None:
     )
 
 
+def _met_reason(standing: R.Standing) -> str:
+    """One short line saying which requirement was met and how, avoiding redundant `Name: Name` or `... done: Done`."""
+    name = standing.name.strip()
+    line = standing.line.strip()
+    text = name if not line or line.lower() in name.lower() else f"{name}: {line}"
+    return text[:200]
+
+
 def move(
     conn: "sqlite3.Connection",
     task_id: str,
@@ -1563,11 +1571,22 @@ def move(
         )
     ts = H.now()
     visit = row["visit"]
+    from . import task_asks
+
     pushed: list[Row] = []
     decided: list[R.Standing] = []
     missing: list[R.Standing] = []
+    met_reasons: list[str] = []
     if kind in ("forward", "done") and not side:
         missing = R.unmet(conn, row) + _skipped(conn, row, target, [s["stage"]["id"] for s in skips])
+        met_reasons = [
+            _met_reason(s)
+            for s in R.standings(conn, row)
+            if s.met
+            and not s.about
+            and s.line != "Pushed past"
+            and not task_asks.bound(conn, str(s.requirement.get("id") or ""))
+        ]
         if is_bot(by) and (why or "").strip():
             # The bot asked to decide a page Jev was unsure of moved it on with a reason: that is its decision, an OK
             # with its why on the requirement, not a check skipped.
@@ -1729,6 +1748,15 @@ def move(
         _picked(conn, task_id, entered_visit, target, picked[0])
     if target["kind"] == "work" and not restored:
         stage_read(conn, task_id, target)
+    reasons: list[str] = [stage_skips.skip_line(s)[:200] for s in skips]
+    if pushed:
+        push_names = [str(p["name"]) for p in pushed if not task_asks.bound(conn, str(p.get("id") or ""))]
+        if push_names:
+            reasons.append(("Pushed past " + ", ".join(push_names))[:200])
+    reasons.extend(met_reasons)
+    if not reasons and engine and row["stage"].get("by_hand") and row["stage"].get("requests_move_on"):
+        reasons.append(f"{row['stage']['name']} moves a person's request on"[:200])
+    reasons = reasons[:6]
     revision = _event(
         conn,
         task_id,
@@ -1741,6 +1769,7 @@ def move(
             "move": how if pushed or side else kind,
             "owner": owner,
             "was_owner": row.get("owner_id"),
+            **({"reasons": reasons} if reasons else {}),
             **({"pushed_past": pushed} if pushed else {}),
             **({"skipped": [s["stage"]["id"] for s in skips]} if skips else {}),
             **({"stage_rule": ruled["id"]} if ruled else {}),

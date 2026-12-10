@@ -662,10 +662,16 @@ class TaskDetailEvent(TypedDict):
     """On a move: the owner of the stage it entered"""
     was_owner: NotRequired[str]
     """On a move: the owner before it"""
+    from_stage: NotRequired[str | None]
+    """On a move: the name of the stage it left"""
+    to_stage: NotRequired[str | None]
+    """On a move: the name of the stage it entered"""
     from_kind: NotRequired[Literal["work", "done", "closed"] | None]
     """On a move: the kind of the stage it left"""
     to_kind: NotRequired[Literal["work", "done", "closed"] | None]
     """On a move: the kind of the stage it entered"""
+    reasons: NotRequired[list[str]]
+    """On a move: why it moved (met criteria, skipped stages, or requirements pushed past)"""
 
 
 @answer

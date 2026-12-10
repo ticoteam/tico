@@ -96,6 +96,10 @@ html:not([data-layout="cards"]) .tmd>.tmd-chat>.side-head .head-sub{min-width:0;
 .th-tabs{display:flex;gap:var(--s-4);border-bottom:1px solid var(--line)}
 .th-tab{flex:none;min-height:44px;padding:0;border:0;border-bottom:2px solid transparent;background:none;color:var(--muted);font:inherit;font-weight:var(--w-title);cursor:pointer}
 .th-tab[aria-selected="true"]{color:var(--ink);border-bottom-color:var(--ink)}
+/* who is on it: small faces before ⋯, quiet until hovered; they never shrink, the title gives way */
+.th-people{display:flex;align-items:center;gap:var(--s-0);flex:none;padding:0 var(--s-1);opacity:.8;transition:opacity var(--dur) var(--ease)}
+.th-people:hover{opacity:1}
+.th-person{display:flex}
 .th.is-compact .th-top{gap:var(--s-3)}
 .th.is-compact .th-title{flex:1;min-width:0;font-size:var(--t-md);white-space:nowrap;text-overflow:ellipsis;display:block}
 .th.is-compact .th-tabs{border:0}

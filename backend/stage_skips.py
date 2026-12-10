@@ -359,6 +359,12 @@ def verified(conn: "sqlite3.Connection", row: Row, target: Row) -> list[Row]:
     return skips if landed is not None and landed["id"] == target["id"] else []
 
 
+def skip_line(skip: Row) -> str:
+    """One line saying which stage a skip passed over, under which rule, and the model's reason when it gave one."""
+    stage, rule = skip["stage"], skip["rule"]
+    return f"Skipped {stage['name']}: {rule['name']}" + (f". {skip['reason']}" if skip.get("reason") else "")
+
+
 def record_skips(conn: "sqlite3.Connection", row: Row, skips: list[Row], by: str) -> None:
     """A `skipped` row and a history line for each stage the move passes over. Never a visit."""
     H = _h()
@@ -366,7 +372,7 @@ def record_skips(conn: "sqlite3.Connection", row: Row, skips: list[Row], by: str
     now = H.now()
     for skip in skips:
         stage, rule = skip["stage"], skip["rule"]
-        line = f"Skipped {stage['name']}: {rule['name']}" + (f". {skip['reason']}" if skip.get("reason") else "")
+        line = skip_line(skip)
         conn.execute(
             "INSERT INTO stage_skips (id, task_id, stage_id, kind, rule_id, visit_id, verdict_id, heads_json, reason, "
             "by_actor, created_at) VALUES (?,?,?,'skipped',?,?,?,?,?,?,?)",

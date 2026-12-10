@@ -3,7 +3,7 @@ import type { ChatMessage } from '@/conversation';
 import { askingMe, inWindow, streamLines, type StreamEvent } from './rows';
 
 /* Made-up rows only. */
-const names: Record<string, string> = { 'bot:b': 'Builder', 'bot:qa': 'QA Owner', 'human:chris': 'Chris', 'human:me': 'Me' };
+const names: Record<string, string> = { keeper: 'Tico', 'bot:b': 'Builder', 'bot:qa': 'QA Owner', 'human:chris': 'Chris', 'human:me': 'Me' };
 const name = (a: string | null | undefined) => names[a ?? ''] ?? 'Someone';
 const at = (h: number, m = 0) => `2026-11-30T${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:00Z`;
 const ev = (id: string, field: string, h: number, more: Partial<StreamEvent> = {}): StreamEvent => ({ id, field, created_at: at(h), actor: 'bot:b', source: { kind: 'agent' }, ...more }) as StreamEvent;
@@ -11,7 +11,7 @@ const t = { children: [{ id: 'k1', title: 'Write the release notes', label: null
 const lines = (events: StreamEvent[], times: number[] = []) => streamLines(t, events, times, name, 'human:me');
 
 describe('a task’s history in Comments (R3)', () => {
-  it('says Done, Closed, Reopened and a handoff, and keeps a plain stage move silent', () => {
+  it('says Done, Closed, Reopened, and a handoff for a move whose stages are gone', () => {
     const out = lines([
       ev('e1', 'move', 9, { from_kind: 'work', to_kind: 'work', owner: 'bot:b', was_owner: 'bot:b' }),
       ev('e2', 'move', 10, { from_kind: 'work', to_kind: 'work', owner: 'bot:qa', was_owner: 'bot:b' }),
@@ -26,6 +26,22 @@ describe('a task’s history in Comments (R3)', () => {
       ['check', '', '', 'Done', ''],
       ['refresh', '', '', 'Reopened by Chris', 'Slack'],
       ['close', '', '', 'Closed', ''],
+    ]);
+  });
+
+  it('says a stage move from where to where, by whom, with why under it', () => {
+    const out = lines([
+      ev('s1', 'move', 9, { actor: 'keeper', from_kind: 'work', to_kind: 'work', from_stage: 'Build', to_stage: 'Merge', owner: 'bot:qa', was_owner: 'bot:b', reasons: ['Skipped Review: Docs only. Only docs changed.', 'Checks pass'] }),
+      ev('s2', 'move', 10, { actor: 'human:chris', from_kind: 'work', to_kind: 'work', from_stage: 'Merge', to_stage: 'Build', note: 'The migration is missing' }),
+      ev('s3', 'move', 11, { actor: 'human:me', from_kind: 'work', to_kind: 'work', from_stage: 'Ideas', to_stage: 'Spec' }),
+      ev('s4', 'move', 12, { from_kind: 'work', to_kind: 'done', note: 'Shipped in v2.1' }),
+      ev('s5', 'move', 13, { actor: 'human:me', from_kind: null, to_kind: 'work', to_stage: 'Ideas', move: 'new' }),
+    ]);
+    expect(out.map((l) => [l.who, l.to, l.text, l.detail])).toEqual([
+      ['Build', 'Merge', 'by Tico', 'Skipped Review: Docs only. Only docs changed. Checks pass.'],
+      ['Merge', 'Build', 'by Chris', 'The migration is missing.'],
+      ['Ideas', 'Spec', 'by you', undefined],
+      [undefined, undefined, 'Done', 'Shipped in v2.1.'],
     ]);
   });
 

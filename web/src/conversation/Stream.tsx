@@ -46,12 +46,19 @@ export function StreamLineRow({ line }: { line: StreamLine }) {
   );
   if (!line.items?.length)
     return (
-      <div className="stream-ev" data-target={`event:${line.key}`}>
-        <span className="stream-ev-ico" aria-hidden>
-          <Icon name={line.icon} />
-        </span>
-        {words}
-      </div>
+      <>
+        <div className="stream-ev" data-target={`event:${line.key}`}>
+          <span className="stream-ev-ico" aria-hidden>
+            <Icon name={line.icon} />
+          </span>
+          {words}
+        </div>
+        {line.detail && (
+          <p className="stream-ev-detail" title={line.detail}>
+            {line.detail}
+          </p>
+        )}
+      </>
     );
   return (
     <div className="stream-ev-bundle" data-target={`bundle:${line.key}`}>

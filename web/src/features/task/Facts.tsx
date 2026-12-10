@@ -63,7 +63,7 @@ type Turn = NonNullable<TaskData['turn']>;
 const ON_SOMEONE = new Set(['person', 'bot', 'paused']);
 
 /** The teammate a wait is on, or null: a task's, a stage's or a snoozer's `who` is never named as what it waits on. */
-const onWhom = (turn: Turn) => (ON_SOMEONE.has(turn.state) && isActor(turn.who) ? turn.who : null);
+export const onWhom = (turn: Turn) => (ON_SOMEONE.has(turn.state) && isActor(turn.who) ? turn.who : null);
 
 /** Paused: a Paused wait, or an agent's turn whose cloud computer failed to start (task_reads.paused_turn), which the
     status line says and whose line and Fix are the cause's. */

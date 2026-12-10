@@ -4,10 +4,11 @@ import type { IconName } from '@/kit/Icon';
 import { tabLabel } from './model';
 import type { TaskData } from './queries';
 
-/* What a task's Comments draws of its history (task.events) among the messages: R3 event lines (done, closed,
-   reopened, a handoff, an answer given) and R4 bundles (an agent's files, links, sub-tasks and merge-queue failures
-   between two messages). Stage moves alone, snoozes, label and field edits stay silent. Only the history inside the
-   loaded messages' time is read (`inWindow`), before anything is bundled. */
+/* What a task's Comments draws of its history (task.events) among the messages: R3 event lines (a stage move, done,
+   closed, reopened, a handoff, an answer given), each with why under it when the move says (its note and `reasons`),
+   and R4 bundles (an agent's files, links, sub-tasks and merge-queue failures between two messages). Snoozes, label and
+   field edits stay silent. Only the history inside the loaded messages' time is read (`inWindow`), before anything is
+   bundled. */
 
 export type StreamEvent = TaskDetailEvent;
 
@@ -25,6 +26,13 @@ const VIA: Record<string, string> = {
 };
 const viaOf = (via: string | null | undefined) => (via && Object.hasOwn(VIA, via) ? { via: VIA[via]! } : {});
 
+/** A move's why as one run of sentences: its note (a person's or a bot's own words), then what the server recorded
+    (backend/task_engine.py `reasons`: a stage skipped, what was met, what was pushed past). */
+function whyOf(e: StreamEvent): { detail?: string } {
+  const parts = [e.note, ...(e.reasons ?? [])].map((x) => (x ?? '').trim()).filter(Boolean);
+  return parts.length ? { detail: parts.map((x) => (/[.!?…]$/.test(x) ? x : `${x}.`)).join(' ') } : {};
+}
+
 const timeOf = (iso: string | null | undefined) => {
   const t = Date.parse(iso ?? '');
   return Number.isNaN(t) ? null : t;
@@ -37,10 +45,15 @@ export function eventLine(e: StreamEvent, name: NameOf, me: string | undefined):
   if (e.field === 'move') {
     // A bot did it for the person whose own comment asked (backend/comment_lend.py): say whose word it was. Short, as
     // "via Slack" is: in the task's narrow thread column a longer via cut the name and the verb (QA, 1280 px).
-    const asked = e.via === 'comment' ? { who: by(e.actor), via: e.actor && e.actor === me ? 'your comment' : 'comment' } : via;
-    if (e.to_kind === 'done') return { icon: 'check', text: 'Done', ...asked };
-    if (e.to_kind === 'closed') return { icon: 'close', text: 'Closed', ...asked };
-    if ((e.from_kind === 'done' || e.from_kind === 'closed') && e.to_kind === 'work') return { icon: 'refresh', text: `Reopened by ${by(e.actor)}`, ...via };
+    const lent = e.via === 'comment' ? { via: e.actor && e.actor === me ? 'your comment' : 'comment' } : via;
+    const asked = e.via === 'comment' ? { who: by(e.actor), ...lent } : via;
+    const why = whyOf(e);
+    if (e.to_kind === 'done') return { icon: 'check', text: 'Done', ...asked, ...why };
+    if (e.to_kind === 'closed') return { icon: 'close', text: 'Closed', ...asked, ...why };
+    if ((e.from_kind === 'done' || e.from_kind === 'closed') && e.to_kind === 'work') return { icon: 'refresh', text: `Reopened by ${by(e.actor)}`, ...via, ...why };
+    // One stage to another, by whom ("by Tico" when it moved on by itself): who holds it now is Details' Owner.
+    if (e.from_kind === 'work' && e.to_kind === 'work' && e.from_stage && e.to_stage) return { icon: 'arrow', who: e.from_stage, to: e.to_stage, text: `by ${by(e.actor)}`, ...lent, ...why };
+    // a move between stages since deleted names only its handoff
     if (e.owner && e.was_owner && e.owner !== e.was_owner) return { icon: 'arrow', who: name(e.was_owner), to: name(e.owner), text: '', ...via };
     return null;
   }

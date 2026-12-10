@@ -1,10 +1,14 @@
+import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { run } from '@/actions';
+import { meQuery, useActorIdentity } from '@/data';
 import { IconButton } from '@/kit/IconButton';
 import { toast } from '@/kit/Toast';
 import { EditableTitle } from '@/pagekinds/_parts';
 import { DETAILS, failedToast } from './model';
+import { onWhom } from './Facts';
 import { MoreMenu } from './Head';
+import { Face, isActor } from './parts';
 import type { TaskData } from './queries';
 import { COMMENTS, type View } from './shell';
 import { StageCrumb } from './StageSheet';
@@ -13,7 +17,8 @@ import { StageCrumb } from './StageSheet';
    gives it one line, the title alone with ⋯ and ✕ at the right (the stage is Details' Stage, the list beside it says
    the pipeline), so the columns under it start a row higher. A phone puts the title (renamed in place, two lines at
    most) under the crumb "Dev › Human QA ▾", then Comments | Details, switched by a tap (no swipe between them); with
-   the keyboard up the title and the tabs share one compact line, so the message being answered stays in sight. */
+   the keyboard up the title and the tabs share one compact line, so the message being answered stays in sight. Both
+   show who is on it as small faces before ⋯, each named with its roles on hover. */
 
 const TABS: { value: View; label: string }[] = [
   { value: COMMENTS, label: 'Comments' },
@@ -30,6 +35,50 @@ export function ViewTabs({ view, onView }: { view: View; onView: (view: View) =>
         </button>
       ))}
     </div>
+  );
+}
+
+/** Who is on the task, each once in the order of their first role: who asked, who has it, whom it serves, whom it waits
+    on (a teammate only: a wait on a task, a stage or a snooze names nobody). */
+export function peopleOn(t: Pick<TaskData, 'requester_id' | 'owner_id' | 'assignee_id' | 'turn'>): { id: string; roles: string[] }[] {
+  const out: { id: string; roles: string[] }[] = [];
+  const roles: [string, string | null | undefined][] = [
+    ['Requester', t.requester_id],
+    ['Owner', t.owner_id],
+    ['Assignee', t.assignee_id],
+    ['Waiting on', t.turn ? onWhom(t.turn) : null],
+  ];
+  for (const [role, id] of roles) {
+    if (!isActor(id)) continue;
+    const found = out.find((p) => p.id === id);
+    if (found) found.roles.push(role);
+    else out.push({ id, roles: [role] });
+  }
+  return out;
+}
+
+/** One face of the head's people, named with its roles ("Requester, Assignee: Ana"). */
+function OnIt({ id, roles, me }: { id: string; roles: string[]; me: string | undefined }) {
+  const a = useActorIdentity(id);
+  const label = `${roles.join(', ')}: ${id === me ? 'You' : (a?.name ?? id.slice(id.indexOf(':') + 1))}`;
+  return (
+    <span className="th-person" role="listitem" title={label} aria-label={label}>
+      <Face id={id} decorative />
+    </span>
+  );
+}
+
+/** The faces of who is on the task, quiet, before ⋯. */
+function People({ t }: { t: TaskData }) {
+  const me = useQuery(meQuery).data?.id;
+  const people = peopleOn(t);
+  if (!people.length) return null;
+  return (
+    <span className="th-people" role="list" aria-label="People">
+      {people.map((p) => (
+        <OnIt key={p.id} id={p.id} roles={p.roles} me={me} />
+      ))}
+    </span>
   );
 }
 
@@ -101,6 +150,7 @@ export function TaskHead({ t, view, onView, onClose, compact = false, tabs = tru
       <header className="th is-line" data-target-holds={`task-stage:${t.id}`}>
         <div className="th-top">
           <Title key={`title:${t.id}`} t={t} />
+          <People t={t} />
           <MoreMenu key={`more:${t.id}`} t={t} />
           {close}
         </div>
@@ -111,6 +161,7 @@ export function TaskHead({ t, view, onView, onClose, compact = false, tabs = tru
       <div className="th-top">
         <StageCrumb key={`stage:${t.id}`} t={t} />
         <span className="grow" />
+        <People t={t} />
         <MoreMenu key={t.id} t={t} />
         {close}
       </div>
