@@ -1632,6 +1632,16 @@ git -C "$1" config credential.helper "!touch $4-credential"; git -C "$1" config 
             .for_model(&mut grant_env, Some("tico-medium-1.0"), false)
             .unwrap()
             .is_some());
+        // A pi hop of its own user off the Gateway keeps its agent directory in the lease too, apart from the Gateway's.
+        let mut off_gateway = grant_env.clone();
+        assert!(grant_vault
+            .for_model(&mut off_gateway, Some("opus-5-5"), true)
+            .unwrap()
+            .is_some());
+        assert_eq!(
+            off_gateway[DIR_ENV],
+            private_dir.join("pi-agent").display().to_string()
+        );
         let mut user = grant_vault.turn_user.take().unwrap();
         let mut relay = grant_vault.relay.take().unwrap();
         let private = user.dir.join("private");

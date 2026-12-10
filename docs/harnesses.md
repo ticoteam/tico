@@ -30,16 +30,18 @@ takes an API key. Candidates:
 
 - **pi** (already a Tico host, `runner-rs/src/hosts/pi.rs`): a long-lived process driven over JSON on stdin and stdout
   (`pi --mode rpc`), a JSON event stream Tico already parses, resumable sessions, read/bash/edit/write/grep tools, MCP servers (the bot
-  reaches Tico through the hub MCP server and the `tico` CLI over bash), no permission prompts, an npm package, and keys
+  reaches Tico through the `tico` CLI over bash; the Rules Owner and the Assistant in a person's chat also get the hub MCP server), no permission prompts, an npm package, and keys
   for many providers by environment variable. Tico reaches every model through OpenRouter, so one key covers all of them.
 - **OpenCode**: also capable and widely used, with a large provider list, but it would need a new host adapter and its
   own event format, and ships a per-platform native binary. Nothing in a headless run needs what it adds.
 - **aider**: edits a git repository well, but it is a chat-driven editor, not an agent with a shell; a bot's run
   (read the repo, call Tico, run tests, commit) does not fit.
 
-A pi turn gets the same MCP servers as a Claude Code or Codex turn (the hub, the bot's bot.yaml servers and the
-repository's `.mcp.json`), in the turn's `mcp.json` under its agent folder (`PI_CODING_AGENT_DIR`: `runtime/pi-agent/<bot>`,
-or the turn's own folder for a Tico model). The file is written atomically per turn. pi takes streamable HTTP only, so an
+A pi turn gets the same MCP servers as a Claude Code or Codex turn (the hub unless the claim says `hub_mcp: false`, the
+bot's bot.yaml servers and the repository's `.mcp.json`), in the turn's `mcp.json` under its agent folder (`PI_CODING_AGENT_DIR`: the turn
+user's own folder where the turn runs as a user of its own or on a Tico model, else `runtime/pi-agent/<bot>/` and a digest
+of what the folder holds, one per configuration, so two turns with different servers never read each other's). The file is
+written atomically per turn. pi takes streamable HTTP only, so an
 SSE server is named as not passed. Every server is `exposure: deferred` and the turn's `--tools` names `tool_search`
 and no `mcp__` entry: pi 1.5 declares an MCP tool only when `--tools` names it, and naming every hub tool would add about
 95k tokens to each request. So no MCP tool is declared before the model searches; `tool_search` loads the matches for the
