@@ -22,9 +22,8 @@ A rule the --base ref's copy of this script does not have yet may bring its own 
 
 Four rules hold the architecture rather than the tests (CLAUDE.md, "Refactor rules"): Core code in backend/ imports no
 Non-Core module, Core imports nothing under backend/modules/ (the Non-Core home; a ban, as every module there registers)
-outside backend/app.py, backend/api_routing.py and the demo command (backend/demo/__main__.py, every module but
-Growth), backend/ and clients/ import no more runner_support, and
-runner_support/ gets no new file. The import rules read import statements token by token (one hit per Non-Core module a
+outside backend/app.py, backend/api_routing.py and the demo command (backend/demo/__main__.py), backend/ and clients/
+import no more runner_support, and runner_support/ gets no new file. The import rules read import statements token by token (one hit per Non-Core module a
 statement imports). The new-file rule compares the tracked paths with the --base ref's tree, so it runs only with
 --base, as CI runs it. Two bans keep retired things out: no-flight-in-hub (the flight recorder's tables are made only in
 hub.flight.db) and no-tauri (desktop/, Electron, is the one desktop app).
@@ -127,9 +126,6 @@ NON_CORE = re.compile(
 # Core files may import from backend/modules/.
 MODULES = "modules"
 MODULE_REGISTRARS = {"backend/app.py", "backend/api_routing.py", "backend/demo/__main__.py"}
-# Growth (backend/modules/growth/) registers through these two only: the demo entry point registers other modules.
-GROWTH_REGISTRARS = {"backend/app.py", "backend/api_routing.py"}
-GROWTH = "growth"
 APP_RULE = "core-imports-app"
 
 
@@ -259,12 +255,9 @@ def module_package(parts):
 
 
 def core_imports_module(path, text):
-    """A registrar (MODULE_REGISTRARS) may import every module it registers; the demo command does not register Growth,
-    so its Growth imports count. Every other Core file counts them all."""
-    if path in GROWTH_REGISTRARS:
-        return []
+    """A registrar (MODULE_REGISTRARS) may import every module it registers. Every other Core file counts them all."""
     if path in MODULE_REGISTRARS:
-        return imports_matching(path, text, lambda parts: GROWTH if module_package(parts) == GROWTH else None)
+        return []
     return imports_matching(path, text, module_package)
 
 
@@ -1513,7 +1506,7 @@ RULES = [
         "ratchet",
         core_backend,
         [],
-        "Core imports a Non-Core module (Finance, Growth, Market, Calendar, Calls, Meetings, Mail, Letters, Slack, "
+        "Core imports a Non-Core module (Finance, Market, Calendar, Calls, Meetings, Mail, Letters, Slack, "
         "Granola, the company page, lenses). Core never imports Non-Core: the module registers itself with Core "
         "(a route, a worker, an event handler, or a hook in backend/area_hooks.py that Core calls).",
         "L37",
@@ -1524,11 +1517,11 @@ RULES = [
         "ban",
         core_backend,
         [],
-        "Core imports a module under backend/modules/ (Support, Feedback, Demo, Growth, Market, and the channels: Mail, "
+        "Core imports a module under backend/modules/ (Support, Feedback, Demo, Market, and the channels: Mail, "
         "Calls, Meetings, Slack, Calendar). Core never imports one: the module "
         "registers itself with Core (a route, a worker, an event handler) in backend/app.py or backend/api_routing.py, "
         "the only Core files that may import from backend/modules/, besides the demo command "
-        "(backend/demo/__main__.py), which may import every module but Growth.",
+        "(backend/demo/__main__.py).",
         "L37",
         find=core_imports_module,
     ),
@@ -1538,7 +1531,7 @@ RULES = [
         module_outside_finance,
         [],
         "A module imports Finance (backend/modules/finance/). Finance can be off for a company, so another module "
-        "(Growth, Mail, the Demo, ...) never imports it, eagerly or inside a function: it calls the store's Finance "
+        "(Mail, the Demo, ...) never imports it, eagerly or inside a function: it calls the store's Finance "
         "through backend/area_hooks.py `finance()`, which answers as Off where the company runs Finance off.",
         "L37",
         find=module_imports_finance,

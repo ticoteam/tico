@@ -9,7 +9,7 @@
   The draft carries a `revision`: a write against an older one answers 409, so two editors never overwrite each other
   silently.
 - Bets (`strategy_bets`) are the spine: a statement that could turn out wrong, why, what it rules out, what would show
-  it is wrong (`wrong_if`: a KPI crossing a threshold, a market thesis changing, or a sentence with a check date), the
+  it is wrong (`wrong_if`: a market thesis changing, or a sentence with a check date), the
   market ids it rests on (`cites`), and a status (proposed, active, retired). `rules_out` and `wrong_if` are optional,
   and at most 7 are active. A `wrong_if` is what the owner and the Strategy Owner read the bet against: nothing trips
   it by itself. Goals and groups link to a bet (`goals.bet_id`, a group's `bet_id`); a retired
@@ -66,8 +66,7 @@ NOT_SHOWN = 600  # the "We won't" line every run carries: room for a few real ex
 VERSIONS_PAGE = 100
 DEFAULT_GUIDE = "default"
 BET_STATUSES = ("proposed", "active", "retired")
-WRONG_KINDS = ("kpi", "thesis", "text")
-DIRECTIONS = ("above", "below")
+WRONG_KINDS = ("thesis", "text")
 FIXED = (
     ("serve", "Who we serve"),
     ("sell", "What we sell, and for how much"),
@@ -370,17 +369,10 @@ def view(c, auth, who):
 
 # ----------------------------------------------------------------------------- the words
 def wrong_if_text(c, wrong):
-    """A wrong-if in one line: "churn goes above 4 by 2027-03-31"."""
+    """A wrong-if in one line: "the market changes on m1 by 2027-03-31"."""
     if not wrong:
         return ""
     by = f" by {wrong['check_by']}" if wrong.get("check_by") else ""
-    if wrong["kind"] == "kpi":
-        from . import kpis as K
-
-        record = K.kpi(c, wrong["kpi_id"]) or {}
-        value = wrong["threshold"]
-        value = int(value) if float(value).is_integer() else value
-        return f"{record.get('name') or wrong['kpi_id']} goes {wrong['direction']} {value}{by}"
     if wrong["kind"] == "thesis":
         return f"the market changes on {wrong['market_id']}{by}"
     return _one_line(wrong.get("text")) + by
@@ -573,12 +565,12 @@ def sync_vision(c):
 
 # ----------------------------------------------------------------------------- bets
 def _wrong_if(c, actor, value):
-    """A wrong-if, checked and in its stored shape, or None for none. {kind: kpi, kpi_id, direction above|below,
-    threshold}, {kind: thesis, market_id} or {kind: text, text, check_by}; `check_by` (YYYY-MM-DD) on any kind."""
+    """A wrong-if, checked and in its stored shape, or None for none. {kind: thesis, market_id} or {kind: text, text,
+    check_by}; `check_by` (YYYY-MM-DD) on either kind."""
     if not value:
         return None
     if not isinstance(value, dict):
-        H.refuse(c, actor, "kind", "wrong_if is {kind: kpi|thesis|text, ...}")
+        H.refuse(c, actor, "kind", "wrong_if is {kind: thesis|text, ...}")
     kind = value.get("kind")
     if kind not in WRONG_KINDS:
         H.refuse(c, actor, "kind", f"a wrong-if is kind {'|'.join(WRONG_KINDS)}, not {kind}")
@@ -589,20 +581,7 @@ def _wrong_if(c, actor, value):
             out["check_by"] = date.fromisoformat(check_by[:10]).isoformat()
         except ValueError:
             H.refuse(c, actor, "date", "check_by is a date (YYYY-MM-DD)")
-    if kind == "kpi":
-        from . import kpis as K
-
-        kpi_id = str(value.get("kpi_id") or "")
-        if not kpi_id or not K.kpi(c, kpi_id):
-            H.refuse(c, actor, "not-found", f"no KPI {kpi_id or '(name one with kpi_id)'}")
-        if value.get("direction") not in DIRECTIONS:
-            H.refuse(c, actor, "kind", "a KPI wrong-if says which way trips it: direction above|below")
-        try:
-            threshold = float(value.get("threshold"))
-        except (TypeError, ValueError):
-            H.refuse(c, actor, "lint", "a KPI wrong-if has a threshold, a number")
-        out.update(kpi_id=kpi_id, direction=value["direction"], threshold=threshold)
-    elif kind == "thesis":
+    if kind == "thesis":
         market_id = " ".join(str(value.get("market_id") or "").split())
         if not market_id or len(market_id) > 200:
             H.refuse(c, actor, "lint", "a thesis wrong-if names the market entity or page it watches: market_id")
@@ -1027,7 +1006,7 @@ def settle_card(c, actor, proposal_id, note):
 def settle_vision(c):
     """The vision ask ("Tell your Strategy Owner what this team is for", backend/goal_asks.py) closes once a vision is
     saved, at once, as the Strategy Owner: a strategy saved with one. Not at the next hourly
-    pass (kpi_asks), which left it in Needs you for up to an hour after the owner had done it."""
+    goal asks pass, which left it in Needs you for up to an hour after the owner had done it."""
     if not vision(c, editor=True):
         return
     from . import goal_asks as GA

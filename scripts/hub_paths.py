@@ -9,8 +9,7 @@ running this.
   (clients/cli_spec.py) is one when none of the tools it can run writes (`writes` on the tool) or runs on this computer
   (`local`: it saves files), and it is not a paid lookup (PAID). The commands the hand parser still builds are listed in
   HAND_READ_PATHS, which shrinks as they move to specs. Left out on purpose: reads that mark something (`inbox`,
-  `message list`, `update read`, `changelog list`, and the MARKS commands such as `growth setup`), reads with a writing
-  flag (`rules read --from`), paid lookups
+  `message list`, `update read`, `changelog list`), reads with a writing flag (`rules read --from`), paid lookups
   (`gateway search`, `doc fetch`), checks, spec'd reads not yet decided (UNDECIDED), and every group or alias of a
   group (`status`, `org`, `docs`).
 """
@@ -155,9 +154,6 @@ PAID = (
     "market ask",
     "feedback rule-draft",
 )
-# Spec'd reads that also mark something: their first call records a team date (`growth setup` records the first open and
-# the step dates, backend/modules/growth/growth_setup.py), so the runner asks before running them.
-MARKS = ("growth setup",)
 # Spec'd reads the runner did not run without asking before they became specs, so the hand list left them out. They stay
 # out so the runner list does not widen; each one needs its own decision. `call token` mints a token, a POST that its
 # tool does not mark as a write; `file approved` reads a checkout file's bytes; the automation reads (and their
@@ -203,7 +199,7 @@ def read_paths():
     reads = set(HAND_READ_PATHS)
     for path, command in spec_paths().items():
         tools = [hubtools.BY_NAME[name] for name in (command.tool, *command.tools)]
-        if path in PAID or path in MARKS or path in UNDECIDED:
+        if path in PAID or path in UNDECIDED:
             continue
         if not any(tool["writes"] or tool["local"] for tool in tools):
             reads.add(path)

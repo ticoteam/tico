@@ -15,7 +15,7 @@ describe('the desk', () => {
     expect(railPage('/')).toBe('');
     expect(railPage('/next')).toBe('');
     expect(railPage('/tasks/launch/3')).toBe('tasks');
-    expect(railPage('/next/roadmap')).toBe('roadmap');
+    expect(railPage('/next/tags')).toBe('tags');
     expect(railPage('/company/strategy')).toBe('company');
   });
 

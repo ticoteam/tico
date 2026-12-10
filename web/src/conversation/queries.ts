@@ -348,7 +348,7 @@ const answerOf = (r: Sent): ChatMessage | null => {
 };
 
 /**
- * A message to an agent from a page that is not its chat (Mail's box, an outside thread's box, Growth's ask line): to
+ * A message to an agent from a page that is not its chat (Mail's box, an outside thread's box): to
  * the sender's DM with exactly that agent, which the server finds (or makes with this message) as it writes
  * (`/threads/dm/messages`, `to_dm`, the Agent bar's path and checks). `from` says the page, and what is open there as
  * a pointer {kind, id}. Resolves with the message, whose thread is where it went, or null when it was held.

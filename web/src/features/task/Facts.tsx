@@ -15,17 +15,18 @@ import { Select } from '@/kit/Select';
 import { toast } from '@/kit/Toast';
 import { ReadFault, Section } from '@/pagekinds';
 import { goalLink } from '@/features/company/exports';
-import { pipelinesQuery, roadmapPipeline } from '@/features/tasks/routing';
+import { featuresPipeline, pipelinesQuery } from '@/features/tasks/routing';
 import { EditKv, Inline, Kv, PickKv, saved } from './Fact';
 import { ActorItems } from './Head';
 import { failedToast, reasonOf } from './model';
 import { Face, Go, isActor, NameOf } from './parts';
 import { fixHref } from './StatusLine';
 import { taskGoalQuery, taskMeetingsQuery, visibleOf, type TaskData, type TaskFacts, type Visible } from './queries';
+import { RequestersDialog } from './Requesters';
 import { questionLine } from './waits';
 
 /* The facts the old task window had (ui/app/task-props.ts) that Details draws as rows (more.js dKv): Size,
-   Assignee, Goal, Roadmap, People, Visible to, the public text; and the Meetings section. Each value edits
+   Assignee, Goal, Requesters, People, Visible to, the public text; and the Meetings section. Each value edits
    in place or through a small pick, and saves at once. */
 
 const act = async (id: string, input: object) => {
@@ -183,12 +184,12 @@ export function SizeFact({ t }: { t: TaskData }) {
   );
 }
 
-/** Goal, Roadmap, People, Visible to: after Tags (the assignee stands by the owner, in Details' Now). */
+/** Goal, Requesters, People, Visible to: after Tags (the assignee stands by the owner, in Details' Now). */
 export function MoreFacts({ t }: { t: TaskFacts }) {
   return (
     <>
       {t.goal_id && <GoalFact goal={t.goal_id} />}
-      <RoadmapFact t={t} />
+      <RequestersFact t={t} />
       <PeopleFact t={t} />
       <VisibleFact t={t} />
     </>
@@ -207,19 +208,20 @@ function GoalFact({ goal }: { goal: string }) {
   );
 }
 
-/** A task in the Features pipeline is on the roadmap: who asked for it opens there. */
-function RoadmapFact({ t }: { t: TaskData }) {
+/** Who asked for a Features task, or any task someone asked for: the count opens the list to add, change or remove one. */
+function RequestersFact({ t }: { t: TaskData }) {
+  const [open, setOpen] = useState(false);
   const pipelines = useQuery(pipelinesQuery);
-  const road = roadmapPipeline(pipelines.data ?? []);
-  if (!road || road.id !== t.pipeline_id) return null;
   const n = t.requester_count ?? 0;
+  if (!n && featuresPipeline(pipelines.data ?? [])?.id !== t.pipeline_id) return null;
   return (
-    <Kv k="Roadmap">
-      <Go to="/roadmap" search={{ requesters: t.id }}>
-        {n ? `${n} asked` : 'On the roadmap'}
-      </Go>
-      {t.visibility === 'public' && !t.private && <small>Public</small>}
-    </Kv>
+    <div className="dt-kv" data-target={`task-requesters:${t.id}`}>
+      <span className="dt-k">Requesters</span>
+      <button type="button" className="dt-v dt-val" aria-label="Requesters" onClick={() => setOpen(true)}>
+        {n ? `${n} asked` : 'None'}
+      </button>
+      {open && <RequestersDialog task={t.id} title={t.title} onClose={() => setOpen(false)} />}
+    </div>
   );
 }
 
@@ -288,14 +290,14 @@ function PeopleFact({ t }: { t: TaskData }) {
 
 const VISIBLE: Record<Visible, string> = { team: 'Team', public: 'Public', private: 'Private' };
 
-/** Team, Public (a roadmap task whose public title and summary may go outside the team) or Private; a private task's people: who asked, who has it and a person
+/** Team, Public (a Features task whose public title and summary may go outside the team) or Private; a private task's people: who asked, who has it and a person
     assignee (each reads it by being that, hubdb.task_private_readable), then readers. */
 function VisibleFact({ t }: { t: TaskData }) {
   const nameOf = useNames();
   const pipelines = useQuery(pipelinesQuery);
-  const onRoad = roadmapPipeline(pipelines.data ?? [])?.id === t.pipeline_id;
+  const onFeatures = featuresPipeline(pipelines.data ?? [])?.id === t.pipeline_id;
   const now = visibleOf(t);
-  const choices: Visible[] = onRoad || now === 'public' ? ['team', 'public', 'private'] : ['team', 'private'];
+  const choices: Visible[] = onFeatures || now === 'public' ? ['team', 'public', 'private'] : ['team', 'private'];
   const assignee = t.assignee_id?.startsWith('human:') ? t.assignee_id : null;
   const fixed = [...new Set([t.requester_id, t.owner_id, assignee].filter((x): x is string => !!x))];
   const readers = (t.readers ?? []).filter((r) => !fixed.includes(r));
@@ -332,13 +334,13 @@ function VisibleFact({ t }: { t: TaskData }) {
   );
 }
 
-/** Public title and summary: a roadmap task's words for the public, written in place. */
+/** Public title and summary: a Features task's words for the public, written in place. */
 export function PublicFacts({ t }: { t: TaskData }) {
   const pipelines = useQuery(pipelinesQuery);
-  const onRoad = roadmapPipeline(pipelines.data ?? [])?.id === t.pipeline_id;
+  const onFeatures = featuresPipeline(pipelines.data ?? [])?.id === t.pipeline_id;
   const fact = (field: 'public_title' | 'public_summary', k: string) => {
     const text = t[field] ?? '';
-    if (!text && !onRoad) return null;
+    if (!text && !onFeatures) return null;
     return (
       <EditKv
         k={k}

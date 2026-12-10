@@ -66,8 +66,7 @@ tag, run `python3 scripts/build_api_docs.py`; `--check` verifies the guide match
 | Pages | HTML pages bots publish and keep current ([guide](pages.md)): a file with a cadence, a data date and a status line. |
 | Docs | The team's docs ([guide](docs.md)): internal docs written or imported in Tico, with history and locks; external sources, including indexed public GitHub docs; and search across them. |
 | Assistant | The signed-in person's own private Assistant chat ([guide](assistant.md)): ask, and confirm what it proposes. |
-| Goals | What every person and bot is for ([guide](goals-and-kpis.md)): goals with a colour the Strategy Owner works out from their KPIs, unless a person set one; check-ins in the owner's words; proposals the owner confirms. |
-| KPIs | Measures that stand on their own: a goal links to them and carries the target. Readings are facts with a period, evidence and a quality, never edited; a correction supersedes the old one. |
+| Goals | What every person and bot is for ([guide](goals-and-kpis.md)): goals with a colour the Strategy Owner works out, unless a person set one; check-ins in the owner's words; proposals the owner confirms. |
 | Usage | Estimated model spend per bot ([guide](usage.md)): tokens counted by each run's computer, priced at list price. |
 | Limits | Live operational spend caps, rate limits, active blockers, and runaway guard controls filtered to the caller's view. |
 | Health | Whether the installation is working. |
@@ -77,7 +76,7 @@ tag, run `python3 scripts/build_api_docs.py`; `--check` verifies the guide match
 | Events | The catalog of named events ([guide](routines.md)). |
 | Finance | Budgets, the P&L, expenses, bills, invoices, contacts, reports and the work inbox, as far as the caller sees; Finance actions, committed or sent to one person for approval. |
 | Automations | A trigger and a tree of steps (filter, decide, llm, find, bot_turn, paths, action), saved as versions; one permission rule for UI, CLI and MCP. |
-| Roadmaps | The Roadmap's ranked Product tasks and internal requesters ([guide](roadmaps.md)). |
+| Requesters | Who asked for a task: teammates and outside contacts, and the moderation of a task's public comments ([guide](roadmaps.md)). |
 | Support | Reports to Tico support ([guide](support.md)). |
 | Improve | Improve ([guide](improve.md)): the changes the Loop Agent and the daily pre-pass propose for the company and each shared pipeline, on its org chart, each accepted, dismissed or undone by a person through the object's own path. |
 | Rules | Org rules: what teammates follow (internal) and what someone outside requires (external), with their due dates and sources. |
@@ -188,8 +187,8 @@ included:
   `403 forbidden` with what is missing. A task, update, file or run of a bot they cannot read is left out of
   lists (counts and pages included) and answers `403` when asked for by id.
 - `GET /api/v2/bots/{bot}` is one bot: its profile if the caller can see it, its status, queue and goals too if they can
-  read it. `GET /api/v2/bots/{bot}/routines` needs Read, and so do `GET /api/v2/bots/{bot}/kpis` and a bot's goals and
-  KPIs on the Goals routes ([goals-and-kpis.md](goals-and-kpis.md)); a team goal is visible to everyone.
+  read it. `GET /api/v2/bots/{bot}/routines` needs Read, and so do a bot's goals on the Goals
+  routes ([goals-and-kpis.md](goals-and-kpis.md)); a team goal is visible to everyone.
 - `GET /api/v2/bots/{bot}/access` and `PUT /api/v2/bots/{bot}/access` read and set the three audiences, for the
   bot's managers: `{"see": {"everyone": true}, "read": {"teams": ["legal"]}, "write": {"everyone": true}, "revision": 3}`.
   A stale `revision` is `409 version_conflict`.

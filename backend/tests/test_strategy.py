@@ -9,7 +9,6 @@ from backend.auth import Identity
 from backend.store import H
 from backend.tests.helpers.api import get, post, put  # noqa: F401
 from backend.tests.helpers.company import with_strategy_bot
-from backend.tests.helpers.kpis import goal_with_kpi, log
 from backend.tests.helpers.strategy import add_bet, draft, publish, ready, write
 
 
@@ -290,10 +289,9 @@ def test_goals_by_bet_hides_goals_the_reader_may_not_see_and_a_bet_takes_its_goa
         listed = S.goals_by_bet(c, Auth, Identity("human:cara", "human"), [bet["id"]])
     assert [g["id"] for g in listed[bet["id"]]] == [mine["id"]]
     post(api, "goals", {"title": "Nope", "owner": "ana", "bet_id": "missing"}, expected=404)
-    goal, kpi = goal_with_kpi(api)
+    goal = post(api, "goals", {"title": "Raise activation", "owner": "ana"})["goal"]
     post(api, f"goals/{goal['id']}", {"bet_id": bet["id"]})
-    log(api, kpi["id"], 41)
-    assert get(api, "strategy")["health_by_bet"][bet["id"]] == "gray"  # a KPI never colours a goal or its bet
+    assert get(api, "strategy")["health_by_bet"][bet["id"]] == "gray"  # no check-in yet colours neither
     # The bet takes its goals' stored colours, the worst of them: a check-in's and a person's alike.
     post(api, f"goals/{goal['id']}/checkins", {"body": "Ahead of plan.", "signal": "on_track"})
     assert get(api, "strategy")["health_by_bet"][bet["id"]] == "green"

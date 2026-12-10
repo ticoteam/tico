@@ -189,8 +189,6 @@ describe('typed operations (operation)', () => {
       void operation('GET /api/v2/bots/{bot}/rules', { path: { bot: 'a' }, query: { limit: 'five' } });
       // @ts-expect-error: a read takes no body
       void operation('GET /api/v2/groups', { body: { name: 'x' } });
-      // @ts-expect-error: Empty is closed, so no field fits
-      void operation('POST /api/v2/kpis/{kid}/archive', { path: { kid: 'k1' }, body: { why: 'old' } });
       // @ts-expect-error: an event stream is read by src/live, not as one JSON answer
       void operation('GET /api/v2/events', {});
       // @ts-expect-error: file bytes are not JSON or text

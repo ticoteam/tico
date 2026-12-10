@@ -15,9 +15,8 @@ revenue in that month. Raw payment and activity records go in; the tables come o
 5. **Revenue retention cell** = net revenue of the cohort at that age / net revenue of the cohort at age 1.
 6. **Keep the counts.** Each cell holds its top and bottom numbers, so a reader can open any percentage.
 
-Tico Growth already keeps cohorts by channel, segment and plan: `tico growth cohort list --by channel --grain month`
-(add `--customers` for counts, `--json` to work with it). Use it to check the tables, and build from the rows when
-revenue or margin is needed, because Growth's cohort read is about customers.
+Build the tables from the billing rows, one row per customer per month, and keep the query that made them beside
+the page.
 
 ## Layout
 

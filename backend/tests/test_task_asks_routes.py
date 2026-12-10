@@ -521,7 +521,7 @@ def test_a_roadmap_oks_needs_you_row_names_the_post_by_its_public_title(api):
     """Review 1 on task #389: a roadmap OK's row said only "Publish to the roadmap". It names the public title the
     change publishes, or, for a change that keeps it (a summary only), the task's public title; never its internal
     title, and nothing when there is neither. (One task per OK: a newer OK of one subject replaces the older.)"""
-    from backend import roadmaps
+    from backend import task_publication
 
     as_bot(api)
     with api.app.state.store.transaction() as c:
@@ -536,8 +536,8 @@ def test_a_roadmap_oks_needs_you_row_names_the_post_by_its_public_title(api):
                 "human:ben",
                 "Publish this roadmap change?",
                 shows=[],
-                subject=roadmaps.publication_subject(task),
-                content=roadmaps.publication_payload(task, "update", values),
+                subject=task_publication.publication_subject(task),
+                content=task_publication.publication_payload(task, "update", values),
             )["requirement_id"]
             for name, task, values in (
                 ("new", other, {"public_title": "Dark mode for every screen", "visibility": "public"}),

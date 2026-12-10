@@ -47,7 +47,7 @@ Write the problem in one sentence: who is trying to do what, and what stops them
 
 ### 3. Weigh the evidence
 
-From `knowledge/customers/findings.md`, the requests file (`knowledge/requests.md`, where the team keeps one) and usage data (`tico db list`, `tico kpi show <id>`), write:
+From `knowledge/customers/findings.md`, the requests file (`knowledge/requests.md`, where the team keeps one) and usage data (`tico db list`), write:
 
 - **Distinct accounts** that have the problem, and from how many kinds of source (tickets, calls, usage, reviews). One account that asked five times is one account.
 - **Failure or wish.** Something broken outranks something missing, whatever the counts.

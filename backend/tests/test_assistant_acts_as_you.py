@@ -882,10 +882,6 @@ def test_assistant_runs_person_tools_over_mcp_and_enforces_server_gates(api):
     err, out = mcp_call(api, "tico_webhook_send", {"id": "wh-1", "type": "custom.ping"}, ana_token)
     assert err and out["error"] == "confirm_required", out
 
-    # Growth file source signed-address route (returns HMAC signing secret) answers person_only.
-    res = api.post("/api/v2/growth/sources/src-1/address", json={}, headers=headers(ana_token))
-    assert res.status_code == 403 and res.json()["error"]["code"] == "person_only", res.text
-
     # Agents-only tools remain unoffered and forbidden at the MCP gate.
     err, out = mcp_call(api, "tico_update_create", {"body": "- Shipped"}, ana_token)
     assert err and out["error"] == "forbidden", out

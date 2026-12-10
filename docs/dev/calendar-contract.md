@@ -23,7 +23,7 @@ occurrence_id   string, stable per instance:
                   tico:<event id>:<original start, UTC ISO Z>      (single events: tico:<event id>)
                   google:<google calendar id>:<google event id>    (Google instance ids already carry the start)
                   run:<attempt id> | runs:<bot id>:<start ISO>      (a grouped block, see dense runs)
-                  auto:<automation id>:<start ISO> | due:task:<id> | due:kpi:<id> | away:<absence id>
+                  auto:<automation id>:<start ISO> | due:task:<id> | away:<absence id>
                   due:matter:<task id>:<date id>:not_before | due:matter:<task id>:<date id>:due_by
 event_id        the series or single event id (tico id, google event id or recurringEventId); null for derived
 calendar        {ref, type: human|bot|shared|google, id, name}
@@ -142,7 +142,7 @@ version is news. A listing saves its page each write and goes on from it in the 
   `scheduler.next_due`, `planned` True, length = median of the last 10 `automation_runs` (min 15 min); anything firing
   more than hourly collapses to one all-day pill per day; bots that are away are skipped.
 - `due(c, owners: list[tuple[str,str]], start_utc, end_utc) -> list[dict]`: open tasks' `due_at` owned by those
-  teammates and `goal_kpis.deadline`, all-day.
+  teammates, all-day.
 - `matter_dates(c, owners, start_utc, end_utc) -> list[dict]`: each open key date (`matter_dates`, not done) of an
   open matter: its `starts_at` ("Not before: <label>") and `due_at` ("Due: <label>") on the calendar of the task's
   owner, else its requester; a day is all-day, a time an instant (start = end). A change to them is a `calendar` row of

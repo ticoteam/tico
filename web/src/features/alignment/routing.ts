@@ -44,12 +44,8 @@ export const fromUpdates = (s: Record<string, unknown>): AlignmentSearch => {
   return open ? { open } : {};
 };
 
-/** Where an old Goals address lands: a KPI, or Add KPI (`kpi-new:<goal>`, on that goal), opens on Strategy, where
-    Growth's numbers are; a goal on Alignment. */
-export function fromGoals(panel: string | undefined): { to: '/alignment'; search: AlignmentSearch } | { to: '/company/strategy'; search: { panel: string } } {
-  if (panel && /^kpi(-edit|-place)?:\S+$/.test(panel)) return { to: '/company/strategy', search: { panel } };
-  const fresh = panel && /^kpi-new(?::(\S*))?$/.exec(panel);
-  if (fresh) return { to: '/company/strategy', search: { panel: fresh[1] ? `kpi-new:${fresh[1]}` : 'kpi-new' } };
+/** Where an old Goals address lands: Alignment, with the goal it named open. */
+export function fromGoals(panel: string | undefined): { to: '/alignment'; search: AlignmentSearch } {
   const goal = panel?.startsWith('goal:') ? panel.slice('goal:'.length) : undefined;
   return { to: '/alignment', search: goal ? { goal } : {} };
 }

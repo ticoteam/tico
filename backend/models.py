@@ -95,11 +95,6 @@ from .models_goals import (
     GoalUpdate as GoalUpdate,
     GoalRefresh as GoalRefresh,
     GoalCheckin as GoalCheckin,
-    KpiTarget as KpiTarget,
-    KpiCreate as KpiCreate,
-    KpiUpdate as KpiUpdate,
-    GoalKpiLink as GoalKpiLink,
-    KpiReading as KpiReading,
     GoalProposalCreate as GoalProposalCreate,
     GoalProposal as GoalProposal,
     GoalProposalDecision as GoalProposalDecision,
@@ -2090,7 +2085,7 @@ class RuleSuggestionAct(Contract):
     pass
 
 
-# ----------------------------------------------------------------------------- brand, growth
+# ----------------------------------------------------------------------------- brand
 # The brand page (backend/brand.py): one body per version, each section optional. The draft is written a
 # section at a time (null removes one) and checked whole against these shapes.
 S80 = Annotated[str, Field(max_length=80)]
@@ -2188,197 +2183,6 @@ class PagePublish(Contract):
 
 class PageCheck(Contract):
     text: str = Field(max_length=200_000)
-
-
-# Growth (backend/modules/growth/growth.py)
-class GrowthChannelCreate(Contract):
-    slug: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")]
-    name: Annotated[str, Field(min_length=1, max_length=80)]
-    track: Literal["performance", "brand"] = "performance"
-    stage: Literal["idea", "testing", "scaling", "paused"] = "idea"
-    owner_ref: str | None = Field(default=None, max_length=200)
-    budget_month: float | None = Field(default=None, ge=0)
-    source_id: str | None = Field(default=None, max_length=200)
-    why: str = Field(default="", max_length=1000)
-    guardrail_kpi_id: str | None = Field(default=None, max_length=200)
-    guardrail_max: float | None = None
-    input_kpi_id: str | None = Field(default=None, max_length=200)
-    sort: int = 0
-    segment: str | None = Field(default=None, max_length=80)  # a segment's slug or name; blank is company-wide
-
-
-class GrowthChannelUpdate(Contract):
-    name: str | None = Field(default=None, min_length=1, max_length=80)
-    track: Literal["performance", "brand"] | None = None
-    stage: Literal["idea", "testing", "scaling", "paused"] | None = None
-    owner_ref: str | None = Field(default=None, max_length=200)
-    budget_month: float | None = Field(default=None, ge=0)
-    source_id: str | None = Field(default=None, max_length=200)
-    why: str | None = Field(default=None, max_length=1000)
-    guardrail_kpi_id: str | None = Field(default=None, max_length=200)
-    guardrail_max: float | None = None
-    input_kpi_id: str | None = Field(default=None, max_length=200)
-    sort: int | None = None
-    segment: str | None = Field(default=None, max_length=80)  # a segment's slug or name; "" or null is company-wide
-
-
-# A segment (backend/modules/growth/growth_segments.py): who the team sells to. Blank money and minimum fall back to the settings.
-class GrowthSegmentCreate(Contract):
-    slug: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")]
-    name: Annotated[str, Field(min_length=1, max_length=80)]
-    customer_rule: str = Field(default="", max_length=1000)
-    churn_days: int = Field(default=0, ge=0, le=730)
-    revenue_month: float | None = Field(default=None, ge=0)
-    margin_pct: float | None = Field(default=None, ge=0, le=100)
-    min_cohort: int | None = Field(default=None, ge=5, le=100000)
-    sort: int = 0
-    owner_ref: str | None = Field(default=None, max_length=200)
-    value_kind: Literal["revenue", "retention"] = "revenue"
-
-
-class GrowthSegmentUpdate(Contract):
-    name: str | None = Field(default=None, min_length=1, max_length=80)
-    customer_rule: str | None = Field(default=None, max_length=1000)
-    churn_days: int | None = Field(default=None, ge=0, le=730)
-    revenue_month: float | None = Field(default=None, ge=0)
-    margin_pct: float | None = Field(default=None, ge=0, le=100)
-    min_cohort: int | None = Field(default=None, ge=5, le=100000)
-    sort: int | None = None
-    owner_ref: str | None = Field(default=None, max_length=200)
-    value_kind: Literal["revenue", "retention"] | None = None
-
-
-class GrowthLineUse(Contract):
-    use: Literal["trace", "source"]
-
-
-# A synced source's kind (backend/modules/growth/growth_sync.py): file import, database query, Finance ad spend
-# (backend/modules/growth/growth_finance.py) and bot cost.
-GrowthSyncKind = Literal["file", "db_query", "finance_ad_spend", "bot_cost"]
-
-
-class GrowthSyncMap(Contract):
-    # "customers": each run posts customer rows (backend/modules/growth/growth_customers.py) and maps no numbers.
-    shape: Literal["numbers", "customers"] | None = None
-    month: str | None = Field(default=None, min_length=1, max_length=80)
-    channel: str | None = Field(default=None, min_length=1, max_length=80)
-    fields: dict[Annotated[str, Field(max_length=40)], Annotated[str, Field(max_length=80)]] | None = None
-    # A database query source: the database (as `tico db` names it), a named query in its catalog, and the bot granted
-    # that database, which runs it daily.
-    database: str | None = Field(default=None, min_length=1, max_length=80)
-    query: str | None = Field(default=None, min_length=1, max_length=120)
-    bot: str | None = Field(default=None, min_length=1, max_length=200)
-    # Finance ad spend: campaign key (platform:account:campaign) -> channel slug; "unknown" or "" is Unknown.
-    campaigns: dict[Annotated[str, Field(max_length=200)], Annotated[str, Field(max_length=80)]] | None = Field(
-        default=None, max_length=2000
-    )
-
-
-class GrowthSourceCreate(Contract):
-    truth_for: Annotated[str, Field(min_length=1, max_length=80)]
-    system: Annotated[str, Field(min_length=1, max_length=80)]
-    reach_kind: Literal["mcp", "credential", "url", "person"] | None = None  # a file source defaults to person
-    reach_ref: str = Field(default="", max_length=300)
-    may: str = Field(default="", max_length=300)
-    owner_ref: str | None = Field(default=None, max_length=200)
-    sync_kind: GrowthSyncKind | None = None
-    sync_map: GrowthSyncMap | None = None
-    refresh_hours: int | None = Field(default=None, ge=1, le=24 * 92)
-
-
-class GrowthProposal(Contract):
-    """A bot's channel, source or both, that it will own, for the owner or an admin to OK (backend/modules/growth/growth_proposals.py)."""
-
-    channel: GrowthChannelCreate | None = None
-    source: GrowthSourceCreate | None = None
-    for_channel: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")
-    ask: str | None = Field(default=None, max_length=200)
-
-
-class GrowthSourceUpdate(Contract):
-    truth_for: str | None = Field(default=None, min_length=1, max_length=80)
-    system: str | None = Field(default=None, min_length=1, max_length=80)
-    reach_kind: Literal["mcp", "credential", "url", "person"] | None = None
-    reach_ref: str | None = Field(default=None, max_length=300)
-    may: str | None = Field(default=None, max_length=300)
-    owner_ref: str | None = Field(default=None, max_length=200)
-    sync_kind: GrowthSyncKind | None = None  # null stops syncing: its numbers become typeable again
-    sync_map: GrowthSyncMap | None = None
-    refresh_hours: int | None = Field(default=None, ge=1, le=24 * 92)
-
-
-class GrowthSourceRows(Contract):
-    """One run's input: a CSV, or rows (each a column-to-value object), or the error the fetch ended with."""
-
-    csv: str | None = Field(default=None, max_length=1_000_000)
-    rows: list[dict[Annotated[str, Field(max_length=80)], str | float | int | None]] | None = Field(
-        default=None, max_length=5000
-    )
-    error: str | None = Field(default=None, max_length=2000)
-
-
-class GrowthConflictResolve(Contract):
-    channel: str | None = Field(default=None, max_length=40)  # a channel slug; "unknown" or null is Unknown
-    month: Annotated[str, Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")]
-    field: Literal[
-        "spend", "bot_cost", "new_customers", "kept_d30", "kept_d90", "kept_d180", "revenue_month", "margin_pct"
-    ]
-    keep: Literal["typed", "source", "computed"]
-    # What the typed number differs from: a synced source's value (the default) or the figure computed from customers.
-    against: Literal["source", "computed"] | None = None
-
-
-class GrowthCohortSet(Contract):
-    channel: str | None = Field(default=None, max_length=40)  # a channel slug; "unknown" or null is Unknown
-    month: Annotated[str, Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")]
-    spend: float | None = Field(default=None, ge=0)
-    bot_cost: float | None = Field(default=None, ge=0)
-    new_customers: int | None = Field(default=None, ge=0)
-    kept_d30: float | None = Field(default=None, ge=0, le=100)
-    kept_d90: float | None = Field(default=None, ge=0, le=100)
-    kept_d180: float | None = Field(default=None, ge=0, le=100)
-    revenue_month: float | None = Field(default=None, ge=0)
-    margin_pct: float | None = Field(default=None, ge=0, le=100)
-    quality: Literal["actual", "estimate"] | None = None
-    sources: dict[Annotated[str, Field(max_length=40)], Annotated[str, Field(max_length=300)]] | None = None
-
-
-class GrowthSettingsUpdate(Contract):
-    unit: str | None = Field(default=None, min_length=1, max_length=40)
-    revenue_month: float | None = Field(default=None, ge=0)
-    margin_pct: float | None = Field(default=None, ge=0, le=100)
-    min_cohort: int | None = Field(default=None, ge=5, le=100000)  # the fewest customers a cohort needs for a rate
-    time_zone: str | None = Field(default=None, min_length=1, max_length=64)  # IANA; customer dates are read in it
-    key_readers: list[Annotated[str, Field(max_length=200)]] | None = Field(default=None, max_length=50)
-
-
-# Customer facts (backend/modules/growth/growth_customers.py): CSV text, or rows as objects. The cells are checked by the load itself,
-# whose refusals never echo a value; nothing here constrains a cell, so the contract's 422 has none to echo either.
-class GrowthCustomersLoad(Contract):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=False, defer_build=True)
-    csv: str | None = Field(default=None, max_length=20_000_000)
-    rows: list[dict[str, str | float | int | None]] | None = Field(default=None, max_length=200_000)
-
-    @model_validator(mode="after")
-    def one_shape(self):
-        if (self.csv is None) == (self.rows is None):
-            raise ValueError("send csv or rows, not both")
-        return self
-
-
-# Growth core pushes (backend/modules/growth/growth_core.py): cohort rows or costs of one source, as CSV text or rows as objects. The
-# cells are checked by the push itself, so a refusal names the column and row, never a value.
-class GrowthCorePush(Contract):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=False, defer_build=True)
-    source: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9:_.-]{0,79}$")]
-    csv: str | None = Field(default=None, max_length=5_000_000)
-    rows: list[dict[str, str | float | int | None]] | None = Field(default=None, max_length=20_000)
-
-    @model_validator(mode="after")
-    def one_shape(self):
-        if (self.csv is None) == (self.rows is None):
-            raise ValueError("send csv or rows, not both")
-        return self
 
 
 # Tools (backend/modules/channels/mail/mailboxes.py): connect a mailbox, and who can use it.

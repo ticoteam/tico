@@ -142,7 +142,7 @@ export type LineChartProps = {
   points: readonly number[];
   width?: number;
   height?: number;
-  /** A dashed line at this value, named at the right: a KPI's target. */
+  /** A dashed line at this value, named at the right: a target. */
   target?: number | null;
   /** Writes a value: the last point's name and the target's. */
   fmt: (v: number) => string;

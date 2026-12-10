@@ -7,18 +7,12 @@ import sqlite3
 
 import pytest
 
-from backend import groups, kpis, observability, risk, shared_bots, task_documents, tool_services
+from backend import groups, observability, risk, shared_bots, task_documents, tool_services
 from backend.modules.market import market
 from backend.entities import store as entities
 from backend.slugs import slugify
 
 A39 = "a" * 39 + " b"
-
-
-def _kpi_slug(name):
-    c = sqlite3.connect(":memory:")
-    c.execute("CREATE TABLE kpis (slug TEXT)")
-    return kpis._unique_slug(c, name)
 
 
 def _entity_id(name):
@@ -34,10 +28,6 @@ CASES = [
     (lambda x: slugify(str(x).casefold(), limit=80, fallback="untitled"), "🙂", "untitled"),
     (lambda x: slugify(str(x).casefold(), limit=80, fallback="untitled"), None, "none"),
     (lambda x: slugify(str(x).casefold(), limit=80, fallback="untitled"), "x" * 79 + " y", "x" * 79),
-    (_kpi_slug, "Weekly Active Users (WAU)", "weekly-active-users-wau"),
-    (_kpi_slug, "", "kpi"),
-    (_kpi_slug, None, "kpi"),
-    (_kpi_slug, "a" * 59 + " b", "a" * 59),
     (market.slug, "AT&T Wireless", "at-and-t-wireless"),
     (market.slug, "  Café & Co.  ", "caf-and-co"),
     (market.slug, None, "untitled"),

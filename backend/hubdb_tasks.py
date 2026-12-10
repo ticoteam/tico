@@ -969,7 +969,7 @@ def task_comment(
     if not text:
         H.refuse(conn, actor, "lint", "write the comment")
     if public:
-        from .roadmaps import check_public_comment  # pyright: ignore[reportUnknownVariableType]
+        from .task_publication import check_public_comment  # pyright: ignore[reportUnknownVariableType]
 
         if extra_refs:
             H.refuse(conn, actor, 'kind', 'A public comment is plain text without attachments')
@@ -1441,7 +1441,7 @@ def task_comment_edit(conn: Any, actor: Any, task_id: Any, message_id: Any, text
     if not text:
         H.refuse(conn, actor, "lint", "write the comment")
     if msg.get('public') and text != msg['body']:
-        from .roadmaps import check_public_comment  # pyright: ignore[reportUnknownVariableType]
+        from .task_publication import check_public_comment  # pyright: ignore[reportUnknownVariableType]
 
         check_public_comment(conn, actor, H.task(conn, task_id), text, approval_id)
     H.path_mentioned(conn, actor, "task note edit", text, task_id)
@@ -1788,7 +1788,7 @@ def task_create(
         ):
             H.refuse_stage_reader(conn, actor, parent)
         readers = shared
-    from .roadmaps import BOTS_NEED_A_PUBLISH_OK
+    from .task_publication import BOTS_NEED_A_PUBLISH_OK
 
     # Bots (and Assistant/Agent Ops acting for a person) publish only through an approved publication.
     if visibility == 'public' or public_title or public_summary:
@@ -2597,7 +2597,7 @@ def task_update(
                 "UPDATE conversations SET subject=? WHERE id=? AND task_id=? AND subject=?",
                 (title, row["conversation_id"], task_id, row["title"]),
             )
-        from .roadmaps import publication  # pyright: ignore[reportUnknownVariableType]
+        from .task_publication import publication  # pyright: ignore[reportUnknownVariableType]
 
         updated_row = H.task(conn, task_id)
         if H.task_private(conn, updated_row):

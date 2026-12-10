@@ -51,7 +51,7 @@ they reply.
    (class, project, location, item). With no tags: one segment per revenue account. With one revenue account: one
    segment, and the page says so.
 2. **What is one unit?** Default: a paying customer in the month for a subscription; an order or a job for one-off
-   sales. Name where the count comes from (the billing tool, the product database, the KPI on Goals).
+   sales. Name where the count comes from (the billing tool, the product database).
 3. **What counts as cost of revenue?** Default: the list in `references/pnl-layout.md`: hosting and infrastructure, AI
    and model usage that serves customers, payment processing fees, support and onboarding, third-party software or data
    inside the product, delivery labour. Not sales commissions, marketing, building the product, or overhead.

@@ -5,8 +5,8 @@ import { loadStrategy, marketSearch, strategySearch } from '@/features/company/r
 import { pageSearch } from '@/lib';
 
 /* Strategy's other tab: Brand. Strategy itself is /company/strategy. Old tabs pass on with the shell's words (a
-   thread's chat beside it, an open task): Goals to Alignment, or to Strategy's numbers for a KPI it had open; Market
-   to Market, with its panel; Org to Alignment, where the team chart is. */
+   thread's chat beside it, an open task): Goals to Alignment, with the goal it had open; Market to
+   Market, with its panel; Org to Alignment, where the team chart is. */
 export const Route = createFileRoute('/company/strategy_/$tab')({
   validateSearch: strategySearch,
   beforeLoad: ({ params, search }) => {

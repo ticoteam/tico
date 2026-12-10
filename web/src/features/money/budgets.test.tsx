@@ -8,7 +8,7 @@ import { bind } from '@/actions/bind';
 import { queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
 import { FinancePage } from './Finance';
-import { addMonths, budgetDay, monthName, monthSpan, pnlRange } from './model';
+import { addMonths, budgetDay, monthSpan, pnlRange } from './model';
 import { budgetsKey, pnlQuery, type Budget, type Pnl } from './queries';
 import { validateFinanceSearch } from './search';
 
@@ -189,8 +189,8 @@ describe('Finance tabs @s398 @s402', () => {
   });
 });
 
-/** Growth's read and the Limits catalog, with no channel budget and no cap to show. */
-const quiet = (url: string) => (url.includes('/growth/read') ? ok({ channels: [] }) : url.includes('/api/v2/limits') ? ok({ money: { rows: [] } }) : null);
+/** The Limits catalog, with no cap to show. */
+const quiet = (url: string) => (url.includes('/api/v2/limits') ? ok({ money: { rows: [] } }) : null);
 
 describe('Budgets @s404 @s462 @s463', () => {
   const access = (url: string) => (url.endsWith('/finance/access') ? ok(OWNER) : quiet(url));
@@ -403,17 +403,7 @@ describe('Budgets @s404 @s462 @s463', () => {
   });
 });
 
-describe('Growth channels and spend limits on Budgets', () => {
-  const CHANNEL = (slug: string, name: string, budget: number | null, cost: number, over_budget: number | null = null) => ({
-    slug,
-    name,
-    signups: 0,
-    new_customers: null,
-    new_share: null,
-    budget,
-    cost,
-    over_budget,
-  });
+describe('Spend limits on Budgets', () => {
   const CAP = (id: string, title: string, more: Record<string, unknown> = {}) => ({
     id,
     target: id,
@@ -435,58 +425,52 @@ describe('Growth channels and spend limits on Budgets', () => {
     href: null,
     ...more,
   });
-  const GROWTH = ok({ channels: [CHANNEL('ads', 'Paid ads', 1000, 1000.25, 0.25), CHANNEL('seo', 'Search', 300, 100), CHANNEL('events', 'Events', null, 50)] });
   const CAPS = ok({ money: { rows: [CAP('ai_company_pool', 'Company AI'), CAP('ai_agent', 'Hidden cap', { redacted: true })] } });
-  const sideReads = () => gets.filter((u) => u.includes('/growth/read') || u.includes('/api/v2/limits'));
-  const answer = (growth: Reply, caps: Reply) => (url: string) => {
+  const sideReads = () => gets.filter((u) => u.includes('/api/v2/limits'));
+  const answer = (caps: Reply) => (url: string) => {
     if (url.endsWith('/finance/access')) return ok(OWNER);
     if (url.includes('/finance/budgets')) return ok({ budgets: [BUDGET('b1', 'Tools', { teammate: 'human:me' })] });
     if (url.includes('budget_vs_actual')) return ok({ columns: [], budgets: [] });
-    if (url.includes('/growth/read')) return growth;
     if (url.includes('/api/v2/limits')) return caps;
     return ok({});
   };
-  const growthName = `Growth channels, ${monthName(ym)}`;
-
   it.each([
     ['My budget', '/company/finance?tab=mine', 'My budget'],
     ['the owner reading as a teammate', '/company/finance?tab=budgets&as=human:lee', 'Budgets'],
-  ])('%s never asks Growth or Limits, and shows neither', async (_, at, table) => {
-    serve(answer(GROWTH, CAPS));
+  ])('%s never asks Limits, and does not show them', async (_, at, table) => {
+    serve(answer(CAPS));
     show(at);
     expect(await within(await screen.findByRole('table', { name: table })).findByText('Tools')).toBeTruthy();
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(sideReads()).toEqual([]);
-    expect(screen.queryByRole('region', { name: growthName })).toBeNull();
     expect(screen.queryByRole('region', { name: 'Spend limits' })).toBeNull();
   });
 
-  it('switching to My budget while either read is under way cancels it', async () => {
+  it('switching to My budget while the limits read is under way cancels it', async () => {
     const held: AbortSignal[] = [];
-    const reply = answer(GROWTH, CAPS);
+    const reply = answer(CAPS);
     vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
       const u = String(url);
-      if (u.includes('/growth/read') || u.includes('/api/v2/limits')) {
+      if (u.includes('/api/v2/limits')) {
         held.push(init!.signal!);
         return new Promise<Response>(() => {});
       }
       return Promise.resolve(new Response(JSON.stringify(reply(u).body), { status: 200, headers: { 'Content-Type': 'application/json' } }));
     });
     const router = show('/company/finance?tab=budgets');
-    await waitFor(() => expect(held).toHaveLength(2));
+    await waitFor(() => expect(held).toHaveLength(1));
     expect(held.some((s) => s.aborted)).toBe(false);
     await router.navigate({ to: '/company/finance', search: { tab: 'mine' } as never });
     expect(await screen.findByRole('table', { name: 'My budget' })).toBeTruthy();
     await waitFor(() => expect(held.every((s) => s.aborted)).toBe(true));
   });
 
-  it('a refused read, or one with nothing to show, leaves its section out; another failure says so in it; the operating budgets stay', async () => {
-    serve(answer({ status: 403, body: {} }, ok({ money: { rows: [CAP('ai_agent', 'Hidden cap', { redacted: true })] } })));
+  it('a limits read with nothing to show leaves its section out; the operating budgets stay', async () => {
+    serve(answer(ok({ money: { rows: [CAP('ai_agent', 'Hidden cap', { redacted: true })] } })));
     show('/company/finance?tab=budgets');
     expect(await screen.findByRole('link', { name: 'Tools' })).toBeTruthy();
-    await waitFor(() => expect(sideReads()).toHaveLength(2));
+    await waitFor(() => expect(sideReads()).toHaveLength(1));
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    expect(screen.queryByRole('region', { name: growthName })).toBeNull();
     expect(screen.queryByRole('region', { name: 'Spend limits' })).toBeNull();
   });
 });

@@ -1,4 +1,4 @@
-"""Work on a task beside its lifecycle (comments, links, readers, runs, worktrees, caps), tags, feedback, the roadmap and the General Manager.
+"""Work on a task beside its lifecycle (comments, links, readers, runs, worktrees, caps), tags, feedback and the General Manager.
 
 Moved from clients/hubtools.py; clients/commands/__init__.py says how the table is put together."""
 
@@ -787,20 +787,6 @@ def general_manager_status(api, args):
 )
 def general_manager_set(api, args):
     return {"bot": _as_person(api).post("general-manager/turn-" + args["bot"], {}, key=_key(args, ":bot"))}
-
-
-@tool(
-    "tico_roadmap_tasks",
-    "Rank roadmap tasks by requester count, external requests, important requests, organization or size.",
-    {
-        "sort": _s("Sort", enum=['requester_count', 'external_requesters', 'important', 'organization', 'size']),
-        "direction": _s("Direction", enum=['asc', 'desc']),
-        "limit": {"type": "integer"},
-        "offset": {"type": "integer"},
-    },
-)
-def roadmap_tasks(api, args):
-    return api.get('roadmap-tasks', **{k: args[k] for k in ('sort', 'direction', 'limit', 'offset') if k in args})
 
 
 def _metadata(text):

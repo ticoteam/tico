@@ -47,7 +47,7 @@ below that is more than 90 days old should be opened again before you rely on it
   retrieved as separate results, counts over checked answers, "not checked" is not "not named".
 - `templates/catalog/seo-owner/skills/check-a-page-as-a-crawler` and `read-search-console-without-misreading`: used as
   sub-steps.
-- `docs/growth.md` and `templates/catalog/_shared/playbooks/`: the Growth Experiments pipeline, the Go-live page with
+- `docs/dev/pipelines-v3.md` and `templates/catalog/_shared/playbooks/`: the Growth Experiments pipeline, the Go-live page with
   a prediction as a number, channel labels.
 
 ## Other skill libraries (ideas only)

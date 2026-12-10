@@ -1,7 +1,7 @@
 # pyright: strict
 """The one slug rule for ids and file names made from free text: `Customer Theft Claims!` -> `customer-theft-claims`.
 
-Many of these slugs are stored (stage, entity, tool, KPI and trigger ids, doc paths), so the rule never changes:
+Many of these slugs are stored (stage, entity, tool and trigger ids, doc paths), so the rule never changes:
 test_slugs.py pins its output for each caller's style.
 """
 

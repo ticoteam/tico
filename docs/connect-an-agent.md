@@ -31,7 +31,7 @@ tokens and revoke any of them.
 | URL | `https://<your team hostname>/api/v2/mcp`: `TICO_RUNNER_URL`, or `TICO_PUBLIC_URL` when that is unset. The dialog shows the right one |
 | Transport | Streamable HTTP, JSON replies, stateless (no session id; `GET` answers 405) |
 | Auth | `Authorization: Bearer <token>`, or [OAuth sign-in](#oauth-sign-in) for agents that cannot send a header |
-| Tools | The `tico` command set (`clients/hubtools.py`): tasks, goals and KPIs, docs, bots, messages, asks and OKs, updates, SQL. Each call runs as the token's human through the same routes the web app uses |
+| Tools | The `tico` command set (`clients/hubtools.py`): tasks, goals, docs, bots, messages, asks and OKs, updates, SQL. Each call runs as the token's human through the same routes the web app uses |
 | Instructions | The server's `initialize` reply carries the "who needs me" skill (`skills/who-needs-me/SKILL.md`), so nothing else needs pasting |
 
 A personal token can use `tico_api` on v2 routes and `tico_bot_update` with the human's own rights. It never sends

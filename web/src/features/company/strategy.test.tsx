@@ -9,8 +9,7 @@ import type { StrategySections } from '@/api/schema';
 import { brandProposalsQuery, brandQuery, brandVersionQuery, strategyQuery, strategyVersionQuery, strategyVersionsQuery, type Brand, type Strategy } from './queries';
 import { BrandPage, StrategyRead, type StrategyTab } from './StrategyPage';
 
-/* Strategy's own tabs: the strategy and its versions (as Growth's board leads with it), and the Brand book. The board
-   itself, with Growth's numbers, is money/growth.test.tsx. Sample data only. */
+/* Strategy's own tabs: the strategy and its versions, and the Brand book. Sample data only. */
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 const toasts = vi.hoisted(() => vi.fn());
@@ -201,7 +200,7 @@ describe('Brand edit @s308', () => {
   it('adds a suggested change to the draft from the rail', async () => {
     const sent = serve((_url, method) => (method === 'POST' ? ok({ proposal: { id: 'bp1' } }) : nothing()));
     queryClient.setQueryData(brandQuery.queryKey, book({ draft: null, versions: [], may_edit: true }));
-    queryClient.setQueryData(brandProposalsQuery.queryKey, [{ id: 'bp1', kind: 'brand_draft', goal_id: null, kpi_id: null, payload: {}, status: 'pending', reason: 'Say kit, not bundle', proposed_by: 'bot:writer', proposed_at: '2026-11-18T10:00:00Z' }]);
+    queryClient.setQueryData(brandProposalsQuery.queryKey, [{ id: 'bp1', kind: 'brand_draft', goal_id: null, payload: {}, status: 'pending', reason: 'Say kit, not bundle', proposed_by: 'bot:writer', proposed_at: '2026-11-18T10:00:00Z' }]);
     show('brand', `${BRAND}?edit=true`);
     const rail = await screen.findByRole('region', { name: 'Suggested' });
     expect(within(rail).getByText('Say kit, not bundle')).toBeTruthy();

@@ -71,10 +71,6 @@ export function trailOf(path: string, n: TrailNames): TrailPart[] {
     case 'inbox':
       add('Inbox', '/inbox');
       break;
-    case 'roadmap':
-      add('Tasks', '/tasks');
-      add('Roadmap', '/roadmap');
-      break;
     case 'company':
       add('Company', '/company');
       if (a) add(words(a), at('company', a));

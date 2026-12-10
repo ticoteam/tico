@@ -95,7 +95,6 @@ def gate(tmp_path_factory, api_database):
         ("POST", "/api/v2/triggers/t1/relay", {}, "person"),
         ("POST", "/api/v2/triggers/t1/relay/rotate", {}, "person"),
         ("POST", "/api/v2/webhooks", {"name": "Hook", "url": "https://hooks.acme.example/in"}, "person"),
-        ("POST", "/api/v2/growth/sources/s1/address", {}, "person"),
         ("POST", "/api/v2/tasks/t1/asks/r1/ok", {}, "person"),  # an OK is the person's own click
         ("GET", "/api/v2/tasks", None, "person"),
     ],
@@ -218,7 +217,6 @@ def test_a_send_or_spend_is_what_the_assistant_may_put_on_a_card():
         "/api/v2/triggers/t1/relay",
         "/api/v2/triggers/t1/relay/rotate",
         "/api/v2/webhooks",
-        "/api/v2/growth/sources/s1/address",
     ):
         assert not assistant.valid_operation("POST", path, None, "assistant"), path
 

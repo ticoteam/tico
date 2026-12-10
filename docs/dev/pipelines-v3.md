@@ -1161,7 +1161,7 @@ Success Monitoring. Who manages a pipeline is that pipeline's setting, and a per
     `result:watching` the owner first files a Monitoring task as its follow-up, and the page names and links it (Jev
     reads the page's text, so it sees the name, not the link). Expected time: 2 days, snoozed time not counted. Done is a measured experiment; Closed is one stopped before.
 - **Growth Monitoring** (GM) and **Success Monitoring** (SM). Keep what worked working. One task per kept thing: what
-  it is (a link), its KPI and range, and the experiment it came from. Every stage is the assignee's.
+  it is (a link), its number and range, and the experiment it came from. Every stage is the assignee's.
   Stages: Watching → Slipping → Done · Closed
   - **Watching.** By hand: the resting stage. Nothing is Late; nobody is woken. The owner moves it to Slipping when its
     number leaves its range.

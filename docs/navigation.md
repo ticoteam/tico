@@ -45,8 +45,8 @@ For example, Repositories says **Ask Ana Rivera to connect GitHub** when Ana own
 | Open a page full size | Tap its card, or `#/page/<id>` ([Pages](pages.md)) |
 | Read or write the team's strategy | Company → Strategy (`#/strategy`); the owner writes it, each save live, the Strategy Owner proposes ([Strategy](strategy.md)) |
 | See the market, its watches, or ask the Librarian about it | Company → Market (`/company/market`; `#/market`, `#/strategy/market` and `/company/listening` redirect there) |
-| See growth numbers, or marketing tasks | Company → Strategy, under the strategy (`/company/strategy`; `#/growth` and `/company/growth` open it) ([Growth](growth.md)). Marketing tasks are on the Tasks page, type Marketing |
-| Review goals and KPIs | Goals; a goal's **Bet** picker links it to a strategy bet |
+| See marketing tasks | The Tasks page, type Marketing (`#/growth` and `/company/growth` open Strategy) |
+| Review goals | Goals; a goal's **Bet** picker links it to a strategy bet |
 | Message Tico support | **?** beside Search (phone: More drawer, beside Search), or any `#/support` link |
 
 All four system bots appear as **Built-in** in Settings > Bots. Neither Assistant nor Agent Ops has a rail entry: **Tico Assistant**

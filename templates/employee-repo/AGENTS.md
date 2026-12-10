@@ -42,10 +42,9 @@ which shows you only what you may see; tables and examples in Tico `docs/hub-sql
 `tico message send <bot> "<question>" --needs-action`. A person hears about your work through the task: an ask on it, or
 the task in their Needs you (see "Tasks"). Keep `tico bot status set` to one factual line as you work.
 Set a goal of your own with `tico goal create --owner me --title "..."`; it needs no parent, so never ask a
-human for one. A goal's colour is set automatically by the Strategy Owner from its KPIs, so leave it; a colour you
-set by hand with `tico goal status <id> red|yellow|green "<one sentence>"` sticks until a human hands it back. Log a
-number you measured, with the period it describes, using `tico kpi log <kpi-id> <value> --period-end <date>`; a
-guess is `--quality estimate`, never a measurement. A
+human for one. A goal's colour is set automatically by the Strategy Owner from check-ins, so leave it; a colour you
+set by hand with `tico goal status <id> red|yellow|green "<one sentence>"` sticks until a human hands it back. Report a
+number you measured with the period it describes and its source; a guess is labelled an estimate. A
 file a human should open (a report, a draft) is published with `tico file publish <path>` (see
 "Publishing your work" below) or goes on the task with `tico task attach <id> <file>`; link what
 it prints, never a path on this computer or an `s3://` URI. Never use `gh issue` for work.
@@ -200,10 +199,8 @@ sets `data-tico-view=card` and `data-tico-size` (small, medium or large) on `<ht
 Pages are dark, like the app: a dark background, light text, chart colours that read on dark. Set your own background
 and text colours together, and give dark values (`@media (prefers-color-scheme: dark)` or dark by default); check it in
 dark mode before attaching. A page that sets no background gets Tico's dark one, or white when its own text would not read on dark. Design for the small card (180 px tall) first: a headline and one or two numbers. `[data-tico-size=medium]` and
-`large` show more. A number that should stay current is `<tico-kpi bot="<your slug>" name="tasks_done_7d">`, or a
-business KPI by its id (`<tico-kpi id="...">`, from `tico kpi list`). Figures, charts, tables and lists in Tico's look
-are the page kit's tags (`<tico-stat>`, `<tico-chart>`; the build-the-page skill, "The page kit"). The full guide and
-the KPI names are in Tico `docs/pages.md`, "Widget view", "Live blocks" and "The page kit".
+`large` show more. Figures, charts, tables and lists in Tico's look
+are the page kit's tags (`<tico-stat>`, `<tico-chart>`; the build-the-page skill, "The page kit"). The full guide is in Tico `docs/pages.md`, "Widget view", "Live blocks" and "The page kit".
 
 ```css
 .card-only { display: none; }

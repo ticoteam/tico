@@ -251,16 +251,7 @@ def test_the_strategy_bot_heads_the_chart_and_gains_no_access(environment):
 
 def test_the_name_sticks_and_only_the_owner_renames_it(environment):
     api = company(environment)
-    # the name sticks and its history stays attached
-    kpi = api.post(
-        "/api/v2/kpis", json={"name": "Weekly signups", "owner": "company", "cadence": "weekly"}, headers=signed_in()
-    )
-    assert kpi.status_code == 200, kpi.text
-    kid = kpi.json()["kpi"]["id"]
-    logged = api.post(f"/api/v2/kpis/{kid}/readings", json={"value": 12}, headers=as_bot(api, "strategy-owner"))
-    assert logged.status_code == 200, logged.text
-    readings = api.get(f"/api/v2/kpis/{kid}/readings", headers=signed_in()).json()["readings"]
-    assert [r["actor_id"] for r in readings] == ["bot:strategy-owner"]
+    # the name sticks
     from backend import names
 
     with api.app.state.store.read() as c:

@@ -1652,10 +1652,9 @@ describe('All tasks (/tasks/all)', () => {
     expect(JSON.parse(localStorage.getItem('tico-next:tasks.pipeline.v1') ?? 'null')).toBe('ops');
     expect(tasksHome([PIPE, OPS, PRODUCT])).toBe('ops');
     expect(tasksHome([])).toBe(ALL_TASKS);
-    // the crumb switches to a pipeline, back to All tasks, or to the Roadmap
+    // the crumb switches to a pipeline, or back to All tasks
     fireEvent.click(screen.getByRole('button', { name: 'All tasks' }));
     expect(await screen.findByRole('menuitem', { name: 'Engineering' })).toBeTruthy();
     expect(screen.getByRole('menuitem', { name: /All tasks/ })).toBeTruthy();
-    expect(screen.getByRole('menuitem', { name: 'Roadmap' })).toBeTruthy();
   });
 });

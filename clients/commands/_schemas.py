@@ -13,9 +13,6 @@ GOAL_STATUSES = ("red", "yellow", "green", "done", "dropped")  # what a person o
 
 PROPOSAL_KINDS = (
     "goal_wording",
-    "goal_kpi",
-    "kpi_definition",
-    "kpi_target",
     "flag",
     "goal_why",
     "strategy_draft",

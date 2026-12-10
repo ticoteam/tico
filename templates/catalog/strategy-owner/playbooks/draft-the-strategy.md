@@ -6,7 +6,7 @@ recognise, so that every bot reads the same summary on every run and the goals h
 propose; they write and confirm. A strategy with no trade-offs is a description, so "What we won't do" is
 part of every draft.
 
-Inputs: `tico strategy show` and `tico strategy versions`, the market pages (`tico market show company/self`, `tico doc search --market`), `knowledge/company.md`, the goals and KPIs, the Growth numbers and what customers said (`playbooks/keep-proof-current.md`), and the owner's words in the task.
+Inputs: `tico strategy show` and `tico strategy versions`, the market pages (`tico market show company/self`, `tico doc search --market`), `knowledge/company.md`, the goals, and what customers said (`playbooks/keep-proof-current.md`), and the owner's words in the task.
 
 The outcome is one `strategy_draft` proposal the owner can confirm after twenty minutes of their time:
 a summary of at most 400 characters, the vision (at most 400), the seven sections filled or marked unknown, and three
@@ -18,7 +18,7 @@ working draft is in a file within five minutes; after that you rewrite it as you
 the budget runs out, propose what you have, mark what is missing, and hand it to the owner.
 
 **Never invent a number.** A market size, a price, a share, a head count, a growth rate or a wrong-if threshold
-appears only when a market page, a KPI reading or a source you read this run states it, cited the way the Librarian
+appears only when a market page or a source you read this run states it, cited the way the Librarian
 cites it, or when the owner said it. Otherwise the section says "unknown" and the gap is a claim for the owner or an
 Open question for the Librarian. No round figures, no "typically", no "roughly" from your own memory.
 
@@ -46,8 +46,7 @@ Start from the record, not from memory.
   pages are the evidence the bets cite. If the market is empty, say so in the proposal's reason: the Librarian's
   "Set up the market map" task fills it, and you do not do its research.
 - `knowledge/company.md` and the setup answers in the task: what the team does, for whom, and the words it uses.
-- The goals and KPIs: `tico goal list --all`, `tico kpi list`. A live goal often shows a bet the team already made
-  without writing it down, and a KPI is the best wrong-if a bet can have.
+- The goals: `tico goal list --all`. A live goal often shows a bet the team already made without writing it down.
 
 ## 2. Build claims, not questions
 
@@ -73,13 +72,10 @@ Each bet has four fields:
 - **rules_out**: what the team gives up by choosing it. A bet that rules out nothing is not a bet: rewrite it or
   drop it.
 - **wrong_if**: the observation that would retire it. In this order of preference:
-  1. a KPI with a threshold: `{"kind": "kpi", "kpi_id": "...", "direction": "above", "threshold": 4, "check_by":
-     "2027-03-31"}` ("wrong if monthly churn passes 4%"). The threshold comes from the owner, the KPI's target or its
-     readings, cited; never from you;
-  2. a market entity or page the bet rests on: `{"kind": "thesis", "market_id": "...", "check_by": "..."}`: the bet
+  1. a market entity or page the bet rests on: `{"kind": "thesis", "market_id": "...", "check_by": "..."}`: the bet
      is wrong if that entity changes;
-  3. a sentence with a check-by date: `{"kind": "text", "text": "...", "check_by": "..."}`. Say in the claim that
-     it is **not yet measurable**, and name the KPI that would make it so.
+  2. a sentence with a check-by date: `{"kind": "text", "text": "...", "check_by": "..."}`. Any number in it comes
+     from the owner or a cited source, never from you.
 
 Propose a bet as `active` when it has a rules-out and a wrong-if (OKing the proposal is the owner keeping it),
 and as `proposed` when it still lacks one.
@@ -115,9 +111,9 @@ An example, for a fictional cleaning team (the threshold is the owner's number, 
 Bet 1: Charge half what other cleaning companies charge, because bots do the office work.
   why        Booking, scheduling and billing are most of a cleaning company's overhead; bots do them for almost nothing.
   rules out  A premium tier; one-off deep cleans.
-  wrong if   Monthly churn among property managers passes 4% (KPI), checked by 2027-03-31.
+  wrong if   Monthly churn among property managers passes 4%, checked by 2027-03-31.
 Who we serve       Property managers with ten or more units, who use a local cleaner today.
-How we know        12 managers book weekly; 10 of them are still booking after 90 days. (Growth, October 2026)
+How we know        12 managers book weekly; 10 of them are still booking after 90 days. (Support task 412, October 2026)
 Why now            Bots can now book, schedule and bill for almost nothing.
 What we know       The office work, not the cleaning, is what makes cleaning expensive.
 What we won't do   No premium tier, no one-off jobs, no phone support, no new cities yet.
@@ -146,7 +142,7 @@ The payload is partial: send only the fields you have something for.
     {"summary": "...", "vision": "...",
      "sections": {"serve": "...", "sell": "...", "proof": "...", "now": "...", "know": "...", "how": "...", "not": "..."},
      "bets": [{"statement": "...", "why": "...", "rules_out": "...",
-               "wrong_if": {"kind": "kpi", "kpi_id": "...", "direction": "above", "threshold": 4, "check_by": "2027-03-31"},
+               "wrong_if": {"kind": "text", "text": "Monthly churn passes 4%", "check_by": "2027-03-31"},
                "cites": ["..."], "status": "active"}]}
 
 A bet already on the page carries its `id`. Look at `tico proposal list` first: one pending `strategy_draft` from a
@@ -170,7 +166,6 @@ Every bot gets the new summary and active bets in its next run's context under "
 yourself. When a bet was retired or rewritten, the server puts one realignment ask in the owner's Needs you
 listing the goals tied to it; that ask is theirs.
 
-Your next job is the goals: for each active bet with no KPI-backed goal (`goals_by_bet` and `health_by_bet` in
-`tico strategy show`), suggest one or two goals that serve it, each with `bet_id` set and a KPI that could be the
-bet's wrong-if, as proposals the owner accepts (`playbooks/goals-make-sense.md`). Never create a team goal
+Your next job is the goals: for each active bet with no goal (`goals_by_bet` in `tico strategy show`), suggest one
+or two goals that serve it, each with `bet_id` set, as proposals the owner accepts (`playbooks/goals-make-sense.md`). Never create a team goal
 yourself.

@@ -89,7 +89,7 @@
 .co .pl-st.is-open .pl-n{box-shadow:inset 0 0 0 1px var(--ink-2)}
 .co .pl-st.needs.is-open .pl-n{box-shadow:0 0 0 1.5px var(--surface),0 0 0 3px var(--st-ask)}
 
-/* ---------- a panel: a stage, a goal, a KPI, a product, a matter ---------- */
+/* ---------- a panel: a stage, a goal, a product, a matter ---------- */
 .pnl .rail-sec h3{display:flex;align-items:center;justify-content:space-between}
 .pnl .rail-sec h3>span{font-size:var(--t-sm);font-weight:var(--w-text);color:var(--muted);font-variant-numeric:tabular-nums}
 .pnl .rail-sec h3 .sec-fold{height:24px}
@@ -112,7 +112,7 @@
 .pnl .side-head .pnl-back{margin:0 calc(-1 * var(--s-1)) 0 calc(-1 * var(--s-2));transform:scaleX(-1)}
 
 
-/* the KPI and goal forms: label, control */
+/* the goal forms: label, control */
 .pnl .kf{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--s-2) var(--s-3h);align-items:center}
 .pnl .kf-l{color:var(--muted)}
 .pnl .kf-c{display:flex;gap:var(--s-2);min-width:0}
@@ -144,7 +144,6 @@
 .co .read-by b{color:var(--ink);font-weight:var(--w-strong)}
 /* on Strategy's board, the strategy reads first, its text in line with the sections under it */
 .co .strategy-read{padding-bottom:var(--s-4)}
-:where(html:not([data-layout="cards"])) .co .pk-widgets .strategy-read{padding-left:var(--s-8)}
 /* the page's text: section names bigger than the text under them, reading text at the reading size (company.css .read) */
 .co .read h2{font-family:var(--font-text);font-size:var(--t-sec);font-weight:var(--w-title);line-height:var(--lh-tight);color:var(--ink);margin:calc(var(--s-6) + var(--s-1)) 0 var(--s-2)}
 .co .read h2 .sec-fold{height:26px}
@@ -228,9 +227,6 @@
 
 .pnl .pnl-title{font-size:var(--t-md);font-weight:var(--w-title);line-height:var(--lh-tight);margin:var(--s-0) 0 var(--s-2h);text-wrap:balance}
 .pnl .pnl-title .pill{display:inline-block;margin-left:var(--s-2);vertical-align:1px;font-weight:var(--w-text)}
-.co .trend{display:block;width:56px;height:16px}
-.co .trend path{fill:none;stroke:var(--muted);stroke-width:1.25;stroke-linecap:round;stroke-linejoin:round}
-.co .trend circle{fill:var(--ink-2)}
 
 /* ---------- the records table: a mark column on the left ---------- */
 .co .table td a{color:inherit}

@@ -221,7 +221,6 @@ def test_each_route_keeps_its_exact_body_limit(api):
         ("/api/v2/uploads/tasks", person, 20_000_000),
         ("/api/v2/uploads/tasks", bot, 2_000_000),  # a person's upload: anyone else keeps 2 MB
         ("/api/send", owner, 20_000_000),
-        ("/api/v2/growth/customers", owner, 20_000_000),
         ("/api/v2/docs/import", bot, 20_000_000),
         ("/api/v2/docs/import", machine, 2_000_000),
         ("/api/v2/files/uploads", bot, 27_000_000),

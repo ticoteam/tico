@@ -55,10 +55,19 @@ export interface Pipeline {
   closed: Stage | null;
   /** The reader may edit its stages. */
   mayChange: boolean;
-  /** The preset it was made from ('features', 'engineering'...): the Roadmap reads the Product one. */
+  /** The preset it was made from ('features', 'engineering'...). */
   preset?: string | null;
   /** Its Manager, a person or an agent (only the company's owner and Admins choose it): an actor id. */
   manager?: string | null;
+}
+
+/** The presets a Features pipeline is made from, under either name. */
+const FEATURE_PRESETS = new Set(['product', 'features']);
+
+/** The company's Features pipeline, whose tasks may go public: the first made from a Features preset, else the one
+    with id `product`. */
+export function featuresPipeline(pipelines: readonly Pipeline[]): Pipeline | null {
+  return pipelines.find((p) => p.preset && FEATURE_PRESETS.has(p.preset)) ?? pipelines.find((p) => p.id === 'product') ?? null;
 }
 
 type PipelineRecord = PipelineSettings & {
@@ -1388,7 +1397,7 @@ export const tagQuery = (tag: string) =>
     queryFn: ({ signal }) => operation('GET /api/v2/tags/{tag_id}', { path: { tag_id: tag } }, { signal }),
   });
 
-/* ---------------------------------------------------------------- Roadmap: who asked for a task */
+/* ---------------------------------------------------------------- who asked for a task */
 
 // Who asked for a task has no live topic: read again after the person's own writes and on reconnect.
 quietRoot('requesters');
@@ -1402,12 +1411,12 @@ export type RequesterList = TaskRequesterList;
    removes with Remove, so the token is never read here: it is not kept, shown or handed on. */
 type RequesterAdded = Pick<TaskRequesterAdded, 'id'>;
 
-/** The server's most per page (backend/roadmaps.py). */
+/** The server's most per page (backend/task_publication.py). */
 export const REQUESTERS_PAGE = 100;
 
 const requestersKey = (task: string) => ['requesters', task] as const;
 
-/** GET /api/v2/tasks/{tid}/requesters: oldest first, a page at a time, following `next_offset` (backend/roadmaps.py). */
+/** GET /api/v2/tasks/{tid}/requesters: oldest first, a page at a time, following `next_offset` (backend/task_publication.py). */
 export const requestersQuery = (task: string) =>
   infiniteQueryOptions({
     queryKey: requestersKey(task),

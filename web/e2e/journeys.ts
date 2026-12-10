@@ -946,12 +946,10 @@ const MORE = /^\d+\+? more$|^More tasks$|^Show more$/;
 const stageTotal = async (hub: Seeded, pipeline: string, stage: string) =>
   (await api<{ counts: { stage: Record<string, number> } }>(hub, `tasks?pipeline=${pipeline}&status=open&counts=stage&limit=1`)).counts.stage[stage] ?? 0;
 
-test('long lists run on: a stage of 300 in List view and on a phone board, a tag and the roadmap, each next page read by scrolling', async ({ browser, hub }) => {
+test('long lists run on: a stage of 300 in List view and on a phone board and a tag, each next page read by scrolling', async ({ browser, hub }) => {
   await call(hub, `/_e2e/many?n=300&title=${encodeURIComponent('Long task')}&pipeline=launch`, 'POST');
   const { tag } = await post<{ tag: { id: string } }>(hub, 'tags', { key: 'bulk', label: 'bulk' });
   await call(hub, `/_e2e/many?n=30&title=${encodeURIComponent('Tagged task')}&label=bulk`, 'POST');
-  await post(hub, 'pipelines/product', { name: 'Product', prefix: 'PR', goal: 'Features ship.', stages: ['Spec', 'Build', 'QA'].map((name) => ({ name, owner: 'assignee' })) });
-  await call(hub, `/_e2e/many?n=130&title=${encodeURIComponent('Feature')}&pipeline=product`, 'POST');
   const plan = await stageTotal(hub, 'launch', 'launch-plan');
   expect(plan).toBeGreaterThanOrEqual(300);
   const stagePageSize = 100;
@@ -1003,13 +1001,4 @@ test('long lists run on: a stage of 300 in List view and on a phone board, a tag
   expect(reads.filter((r) => r.startsWith(`/api/v2/tags/${tag.id}`))).toHaveLength(1);
   clean(tagged);
   await tagged.context().close();
-
-  // Roadmap also starts its scroll reads at the top of the stage: 130 features, 50 per stage request.
-  reads = [];
-  const roadmap = await open(browser, hub, '/roadmap', { ...DESKTOP, prep: smallPages(50, reads) });
-  await expect(roadmap.locator('[title="Feature 1"]').first()).toBeVisible();
-  await expect(roadmap.getByRole('button', { name: MORE })).toHaveCount(0);
-  await reachEvery(roadmap.locator('.pk-body'), roadmap.locator('a.row.task[title^="Feature "]'), 130);
-  expect(reads.filter((r) => r.includes('pipeline=product'))).toHaveLength(3);
-  clean(roadmap);
 });

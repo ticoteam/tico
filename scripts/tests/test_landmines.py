@@ -606,7 +606,7 @@ def test_core_imports_module_lets_registration_and_the_modules_themselves_import
         "backend/api_routing.py",
         "backend/demo/__main__.py",
         "backend/modules/feedback/feedback.py",
-        "backend/modules/demo/demo_sections/growth.py",
+        "backend/modules/demo/demo_sections/finance.py",
         "backend/tests/test_support.py",
         "backend/tests/helpers/support.py",
         "clients/x.py",
@@ -615,39 +615,8 @@ def test_core_imports_module_lets_registration_and_the_modules_themselves_import
         assert "core-imports-module" not in hits(path, text), path
 
 
-def test_a_core_import_of_growth_under_backend_modules_counts_on_core_imports_module():
-    """Growth is a module like the others (task 4702): a Core import of it counts on core-imports-module, one hit per
-    statement, and no longer on core-imports-app."""
-    text = (
-        "from .modules.growth import growth_sync as GS\n"
-        "from .modules.growth.growth_setup import attach\n"
-        "from .modules.growth import growth, growth_core\n"
-        "from backend.modules.growth import growth_numbers\n"
-        "import backend.modules.growth.growth_line\n"
-        "from .modules import growth\n"
-    )
-    assert hits(CORE, text) == {"core-imports-module": 6}
-    assert hits(CORE, "from .modules.growth import growth\nfrom .modules.support import support\n") == {
-        "core-imports-module": 2
-    }
-
-
-def test_only_app_and_api_routing_may_import_growth_under_backend_modules():
-    """Growth registers through backend/app.py and backend/api_routing.py only. The scheduler is not a registrar, and
-    the demo command registers other modules, not Growth."""
-    growth = "from backend.modules.growth.growth import install\nfrom backend.modules.growth import growth_numbers\n"
-    for path in ("backend/app.py", "backend/api_routing.py"):
-        assert hits(path, growth) == {}, path
-        assert hits(path, "from backend.finance_routes import install\n") == {"core-imports-app": 1}, path
-    for path in ("backend/scheduler.py", "backend/demo/__main__.py", "backend/cards.py"):
-        assert hits(path, growth) == {"core-imports-module": 2}, path
-    assert hits("backend/demo/__main__.py", "from backend.modules.support import support\n") == {}
-    for path in ("backend/modules/growth/growth_finance.py", "backend/modules/growth/__init__.py"):
-        assert hits(path, "from ...finance.store import ads\nfrom ... import mail\nfrom . import growth_sync\n") == {}
-
-
 def test_no_module_but_finance_imports_finance_eagerly_or_inside_a_function():
-    """Finance can be off for a company (task 5713): Growth, Mail and the Demo reach it through backend/area_hooks.py,
+    """Finance can be off for a company (task 5713): Market, Mail and the Demo reach it through backend/area_hooks.py,
     and each import of its package from another module counts, one hit per statement."""
     text = (
         "from backend.modules.finance.finance.context import load\n"
@@ -657,30 +626,28 @@ def test_no_module_but_finance_imports_finance_eagerly_or_inside_a_function():
         "    from backend.modules.finance.finance import ad_import\n"
     )
     for path in (
-        "backend/modules/growth/growth_finance.py",
+        "backend/modules/market/market_finance.py",
         "backend/modules/channels/mail/email_sending.py",
         "backend/modules/demo/demo_sections/finance.py",
     ):
         assert hits(path, text) == {"module-imports-finance": 4}, path
-    for path in ("backend/modules/finance/registration.py", "backend/tests/test_growth_finance.py", "backend/app.py"):
+    for path in ("backend/modules/finance/registration.py", "backend/tests/test_finance_off_mode.py", "backend/app.py"):
         assert "module-imports-finance" not in hits(path, text), path
     relative = "from ..finance.finance.context import load\ndef wire():\n    from ..finance.finance import ad_import\n"
-    assert hits("backend/modules/growth/growth_finance.py", relative) == {"module-imports-finance": 2}
+    assert hits("backend/modules/market/market_finance.py", relative) == {"module-imports-finance": 2}
     assert hits("backend/modules/channels/mail/email_sending.py", "from ...finance import delivery\n") == {
         "module-imports-finance": 1
     }
-    calls = "from backend import area_hooks\nfrom ..demo_sections import growth\n"
+    calls = "from backend import area_hooks\nfrom ..demo_sections import mail\n"
     assert hits("backend/modules/demo/demo_sections/finance.py", calls) == {}
 
 
-@pytest.mark.parametrize(
-    "path", ["backend/scheduler.py", "backend/cards.py", "backend/task_asks.py", "backend/kpis.py"]
-)
-def test_a_new_growth_import_in_a_core_file_that_is_not_a_registrar_fails_the_check(path):
-    """Against the baselines in this tree, one more Core import of backend/modules/growth/ in a Core file is a
+@pytest.mark.parametrize("path", ["backend/scheduler.py", "backend/cards.py", "backend/task_asks.py"])
+def test_a_new_module_import_in_a_core_file_that_is_not_a_registrar_fails_the_check(path):
+    """Against the baselines in this tree, one more Core import of a package under backend/modules/ in a Core file is a
     problem, the scheduler included (task 4702)."""
     root = Path(__file__).resolve().parents[2]
-    text = (root / path).read_text(encoding="utf-8") + "\n\ndef later():\n    from .modules.growth import growth\n"
+    text = (root / path).read_text(encoding="utf-8") + "\n\ndef later():\n    from .modules.support import support\n"
     found = landmines.hits_in(path, text, landmines.RULES)
     baseline = {k: v for k, v in landmines.read_baseline().items() if k == path}
     problems = landmines.compare({path: found}, baseline)
@@ -697,12 +664,12 @@ def module_packages():
 def test_core_imports_module_is_a_ban_on_every_package_under_backend_modules():
     """Every module reaches Core only through its registration (C-4c and C-4b, tasks 4543, 4702, 4703, 4719, 4720 and
     4721), so a new Core import of any package under backend/modules/ fails whatever a baseline says. The registrars
-    may import what they register: backend/demo/__main__.py registers all but Growth."""
+    may import what they register."""
     assert landmines.BY_ID["core-imports-module"].mode == "ban"
     packages = module_packages()
     assert {
         "backend.modules.support",
-        "backend.modules.growth",
+        "backend.modules.demo",
         "backend.modules.channels.mail",
         "backend.modules.market",
     } <= set(packages)
@@ -713,17 +680,15 @@ def test_core_imports_module_is_a_ban_on_every_package_under_backend_modules():
         problems = landmines.compare(found, {CORE: {"core-imports-module": 1}})
         assert any("core-imports-module is a ban and has no baseline" in p for p in problems), package
         assert any("has 1, its baseline allows 0" in p for p in problems), package
-        for path in ("backend/app.py", "backend/api_routing.py"):
+        for path in ("backend/app.py", "backend/api_routing.py", "backend/demo/__main__.py"):
             assert hits(path, text) == {}, (path, package)
-        demo = {} if package != "backend.modules.growth" else {"core-imports-module": 1}
-        assert hits("backend/demo/__main__.py", text) == demo, package
 
 
 def test_a_counted_non_core_import_swapped_for_a_module_import_fails():
-    """A Core file with a core-imports-app allowance (a Finance import) that swaps it for a Growth import keeps its
+    """A Core file with a core-imports-app allowance (a Finance import) that swaps it for a Support import keeps its
     import count but fails: the module import is a ban hit, and the freed allowance is stale (Reviewer 2 on #5577)."""
     path = "backend/execution.py"
-    found = {path: landmines.hits_in(path, "from .modules.growth import growth\n", landmines.RULES)}
+    found = {path: landmines.hits_in(path, "from .modules.support import support\n", landmines.RULES)}
     problems = landmines.compare(found, {path: {"core-imports-app": 1}})
     assert any(p.startswith(f"core-imports-module: {path} has 1, its baseline allows 0") for p in problems), problems
     assert any(p.startswith(f"core-imports-app: {path} now has 0") for p in problems), problems

@@ -20,7 +20,7 @@ from . import sources as SRC
 from . import owner_link, setup_handoff
 from . import account_routes, org_routes
 from . import org_rule_check
-from . import cors, roadmaps
+from . import cors, task_publication
 from . import rule_breaks
 from . import task_rule_gate
 from . import bot_home_merge
@@ -1301,7 +1301,7 @@ def _rule_checks(app, assistant_mod, auth, routed_message, settings, store):
         summary when the store makes it public (its type's default included: H.task_create's `public_warning`). A
         change that publishes (a public title on a task that is or becomes public, or making it public) carries the
         line on the public summary the roadmap shows. Neither does when the public text goes out only as a person
-        approved it (`approved`, roadmaps.exact_approval): that text is kept exactly as approved, the approver its
+        approved it (`approved`, task_publication.exact_approval): that text is kept exactly as approved, the approver its
         safeguard. Any other change that sets no other text field (a title, a hand-off alone) puts the line before the
         task's note (`row`'s), which stays whole."""
         out = {}
@@ -1471,9 +1471,9 @@ def _configure_features(
     events.wire_runner(app, store, execution)
     api_routing.include(app, events.runner_router)
 
-    roadmaps.wire(app, mover=mover)
-    api_routing.include(app, roadmaps.internal_router)
-    api_routing.include(app, roadmaps.router)
+    task_publication.wire(app, mover=mover)
+    api_routing.include(app, task_publication.internal_router)
+    api_routing.include(app, task_publication.router)
     from . import service_keys
 
     api_routing.include(app, service_keys.router)
@@ -1538,22 +1538,6 @@ def _configure_features(
     from . import brand
 
     api_routing.include(app, brand.router)
-    from .modules.growth import growth, growth_computed, growth_core, growth_customers
-    from .modules.growth import growth_segments as SEG
-
-    # channels, sources, cohorts, unit economics, KPIs; first the routes Growth's own build on
-    api_routing.include(app, growth_customers.router)  # customer facts in: load, delete
-    api_routing.include(app, SEG.router)  # who the team sells to
-    api_routing.include(app, growth_computed.router)  # cohorts computed from them
-    api_routing.include(app, growth_core.router)  # cohort rows, costs and the one read
-    api_routing.include(app, growth.router)
-    from .modules.growth import growth_numbers
-
-    api_routing.include(app, growth_numbers.router)  # the Growth page's numbers and the Growth line
-    from .modules.growth import growth_finance
-
-    growth_finance.wire(app)
-    api_routing.include(app, growth_finance.router)  # Finance ad spend source: the campaign mapping step
     from . import strategy_setup
 
     api_routing.include(app, strategy_setup.router)

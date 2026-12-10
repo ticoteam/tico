@@ -1,5 +1,5 @@
 """A decision the Goals page needs from a person is a Strategy Owner task (backend/goal_asks.py): one per proposal, kind
-and person, in Tasks and Decide, closed by itself once resolved. An out-of-date measure is listed, never asked."""
+and person, in Tasks and Decide, closed by itself once resolved."""
 
 import pytest
 
@@ -9,7 +9,6 @@ from backend.store import H
 from backend.tests.helpers.api import get, post  # noqa: F401
 from backend.tests.helpers.company import with_strategy_bot
 from backend.tests.helpers.goal_cards import filed_earlier
-from backend.tests.helpers.kpis import goal_with_kpi, log
 from backend.tests.helpers.goal_asks import MANAGER, asks, goal_manager, needs_tasks, sync
 from backend.tests.helpers.strategy import add_bet, publish, write
 
@@ -26,19 +25,6 @@ def close_note(c, task_id):
         (task_id,),
     ).fetchone()
     return (found[0] if found else None) or ""
-
-
-def stale_asks(api, owner="human:ana"):
-    return [a for a in asks(api, owner) if a["kind"] == "kpi_stale"]
-
-
-def test_a_stale_kpi_is_listed_on_the_goals_page_and_files_no_task(api):
-    goal_manager(api)
-    kpi = post(api, "kpis", {"name": "Unreported measure", "owner": "me", "cadence": "weekly"})["kpi"]
-    sync(api)
-    assert stale_asks(api) == []
-    [item] = [i for i in get(api, "goals/needs-you")["items"] if i["kind"] == "kpi_stale"]
-    assert [k["kpi_id"] for k in item["kpis"]] == [kpi["id"]] and "task" not in item
 
 
 def filed_by_an_older_release(api, kind, ref):
@@ -65,11 +51,11 @@ def filed_by_an_older_release(api, kind, ref):
 @pytest.mark.parametrize(
     ("kind", "ref", "state"),
     [
-        ("kpi_stale", GA.KPIS_REF, "active"),
+        ("kpi_stale", "kpis", "active"),
         ("why", GA.WHY_REF, "active"),
         ("kpi_red", "k1", "active"),
         ("recovery", "k1", "archived"),
-        ("kpi_stale", GA.KPIS_REF, "quarantined"),
+        ("kpi_stale", "kpis", "quarantined"),
     ],
 )
 def test_a_retired_ask_closes_as_tico_with_its_question_even_when_the_strategy_owner_cannot_file_asks(
@@ -78,7 +64,7 @@ def test_a_retired_ask_closes_as_tico_with_its_question_even_when_the_strategy_o
     """An ask of a kind nothing files any more (an out-of-date measure, a Why line, an off-track KPI, a recovery) is
     closed by the next pass, with its question, though the Strategy Owner is archived or quarantined."""
     goal_manager(api)
-    post(api, "kpis", {"name": "Unreported measure", "owner": "me", "cadence": "weekly"})
+    write(api, vision="Every small landlord runs on bots.")  # an empty vision is asked about; this test files nothing
     task = filed_by_an_older_release(api, kind, ref)
     with api.app.state.store.read() as c:
         assert person_asks.open_on_task(c, task), "its question waits on Ana"
@@ -94,20 +80,18 @@ def test_a_retired_ask_closes_as_tico_with_its_question_even_when_the_strategy_o
 
 
 def bens_proposal(api):
-    """A target proposal on Ben's goal, which Ben decides, and its ask."""
+    """A wording proposal on Ben's goal, which Ben decides, and its ask."""
     goal_manager(api)
-    goal, kpi = goal_with_kpi(api, token="ben-test", owner="ben")
-    log(api, kpi["id"], 45, token="ben-test", period_end=H.now())
+    goal = post(api, "goals", {"title": "Raise activation", "owner": "ben"}, token="ben-test")["goal"]
     with filed_earlier():
         proposal = post(
             api,
             "proposals",
             {
-                "kind": "kpi_target",
+                "kind": "goal_wording",
                 "goal_id": goal["id"],
-                "kpi_id": kpi["id"],
-                "reason": "The deadline cannot be met at this pace",
-                "payload": {"kind": "improve", "baseline": 40, "target": 60, "deadline": "2099-12-31"},
+                "reason": "The title says what is measured",
+                "payload": {"title": "Raise activation to 60%"},
             },
             token="ben-test",
         )["proposal"]
@@ -122,7 +106,7 @@ def test_a_proposal_asks_whoever_decides_it_and_closes_when_decided(api):
     proposal, [task] = bens_proposal(api)
     assert (task["ref"], task["owner_id"], task["asked"]) == (proposal["id"], MANAGER, "human:ben")
     assert task["id"] in needs_tasks(api, "ben-test")  # its question to him
-    assert task["title"] == "Use a new Activation target on Raise activation?"
+    assert task["title"] == "Use new wording for Raise activation?"
     [item] = [i for i in get(api, "goals/needs-you", "ben-test")["items"] if i["kind"] == "proposal"]
     assert item["task"]["id"] == task["id"] and item["proposal"]["id"] == proposal["id"]
     assert (item["subject"], item["actions"]) == ({"type": "proposal", "id": proposal["id"]}, ["decide"])

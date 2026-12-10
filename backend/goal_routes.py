@@ -1,12 +1,9 @@
-"""The goals, KPIs, check-ins and proposals API (docs/goals-and-kpis.md).
+"""The goals, check-ins and proposals API (docs/goals-and-kpis.md).
 
-Who may do what, in one place. Company goals and KPIs are visible to everyone signed in; a bot's own
-are visible to whoever may Read the bot (docs/permissions.md). A goal's owner, the owner of the goal
-it serves and anyone above the owner on the org chart set its colour and its KPIs. A KPI's owner (or
-anyone above them; the company owner for a company KPI) edits it and its readings. The Strategy Owner,
-the built-in steward of every KPI, reads all of them and writes readings and automatic colours, and
-nothing else: a change to a definition or a target it is judged against is a proposal that a
-person confirms.
+Who may do what, in one place. Company goals are visible to everyone signed in; a bot's own are visible to whoever may
+Read the bot (docs/permissions.md). A goal's owner, the owner of the goal it serves and anyone above the owner on the
+org chart set its colour. The Strategy Owner reads every goal and writes automatic colours, and nothing else: a change
+to a goal it wants is a proposal that a person confirms.
 """
 
 import json
@@ -15,14 +12,12 @@ from dataclasses import replace
 from fastapi import Request
 
 from . import api_routing
-from . import botkpis
 from . import person_only as PO
 from . import strategy_bot
 from . import company as C
 from . import goal_asks as GA
 from . import goal_read_back as GR
 from . import goals as G
-from . import kpis as K
 from . import models as M
 from . import names as N
 from . import strategy as S
@@ -92,7 +87,7 @@ def hidden_goal_ids(c, auth, who, goal_ids):
 
 def readable_goals(c, auth, who, rows):
     """A bot's goals are its work: a caller sees them only when they may Read the bot (People's goals stay the
-    team's, as before). The Strategy Owner reads every goal, as it keeps every KPI."""
+    team's, as before). The Strategy Owner reads every goal."""
     hidden = _hidden_owners(c, auth, who)
     return [row for row in rows if row["owner_id"] not in hidden] if hidden else list(rows)
 
@@ -119,21 +114,6 @@ def stands_above(c, who, owner):
     return who.actor in G.above(owner, roster, entries, archived, True)
 
 
-def may_edit_kpi(c, who, record):
-    """Whether the KPI's owner, or someone above them on the org chart, may change it."""
-    if who.role == "owner":
-        return True
-    if is_manager(who) or record["owner_id"] == G.COMPANY:
-        return False
-    return who.actor == record["owner_id"] or stands_above(c, who, record["owner_id"])
-
-
-def kpi_editable(c, who, record):
-    """Whether the KPI update route lets `who` change this KPI: the Strategy Owner proposes instead, and a KPI Tico
-    computes is fixed. The growth KPI list flags each KPI with this."""
-    return not is_manager(who) and not K.auto(record["id"]) and may_edit_kpi(c, who, record)
-
-
 router = api_routing.router()
 
 
@@ -158,7 +138,7 @@ def _mutate(request, deps: Deps, body, work):
 
 # ------------------------------------------------------------------ who may
 def _goal_owner(c, auth, who, value):
-    """A slug, a person id, `me` or `company`, as the actor string a goal or KPI is owned by."""
+    """A slug, a person id, `me` or `company`, as the actor string a goal is owned by."""
     if value in ("me", "self", None, ""):
         auth.domain(who)
         return who.actor
@@ -248,27 +228,11 @@ def _order_ranks(c, auth, who, gid, owner, order):
     return ranks
 
 
-def _may_log(c, who, record):
-    """Whoever keeps the KPI, the Strategy Owner, or the owner of a goal that uses it."""
-    if is_manager(who) or may_edit_kpi(c, who, record):
-        return True
-    return any(
-        _may_colour(c, who, g) for g in (G.goal(c, link["goal_id"]) for link in K.links_of(c, kpi_id=record["id"])) if g
-    )
-
-
 def _goal_or_404(c, goal_id):
     row = G.goal(c, goal_id)
     if not row:
         raise Problem("not_found", "Unknown goal", 404)
     return row
-
-
-def _kpi_or_404(c, auth, who, kpi_id):
-    record = K.kpi(c, kpi_id)
-    if not record or record["owner_id"] in _hidden_owners(c, auth, who):
-        raise Problem("not_found", "Unknown KPI", 404)
-    return record
 
 
 def _refuse_manager(c, who, what, gated=""):
@@ -322,37 +286,16 @@ def _decider(c, auth, who, item, turn=False):
 
         return brand.admin(auth, who)
     goal = G.goal(c, item["goal_id"]) if item["goal_id"] else None
-    record = K.kpi(c, item["kpi_id"]) if item["kpi_id"] else None
-    by_goal = bool(goal) and _may_colour(c, who, goal)
-    by_kpi = bool(record) and may_edit_kpi(c, who, record)
-    if item["kind"] in ("goal_wording", "flag", "goal_why"):
-        return by_goal
-    if item["kind"] == "kpi_definition":
-        return by_kpi
-    return by_goal or by_kpi
-
-
-def _kpi_hidden(c, p, hidden):
-    """A suggestion about a KPI whose owner the reader may not read: its KPI's, as the KPI is."""
-    record = K.kpi(c, p["kpi_id"]) if p["kpi_id"] and hidden else None
-    return bool(record) and record["owner_id"] in hidden
+    return bool(goal) and _may_colour(c, who, goal)
 
 
 def _reason_hidden(c, p, hidden):
-    """Whether a turned-down suggestion's reason is kept from this reader: one who may not read a bot it is about,
-    the goal's or the measure's (kpi_hidden hides the suggestion with it), a reused measure's (whose card shows
-    "a measure you cannot see") or the owner a new measure would have."""
+    """Whether a turned-down suggestion's reason is kept from this reader: one who may not read the bot whose goal it
+    is about."""
     if not hidden:
         return False
     goal = G.goal(c, p["goal_id"]) if p["goal_id"] else None
-    if _kpi_hidden(c, p, hidden) or (goal and goal["owner_id"] in hidden):
-        return True
-    pl = p.get("payload") or {}
-    if p["kind"] != "goal_kpi":
-        return False
-    used = K.kpi(c, pl["kpi_id"]) if pl.get("kpi_id") else None
-    named = H.resolve_actor(c, str(pl.get("owner") or "")) or ""
-    return bool(used and used["owner_id"] in hidden) or bool(named) and named in hidden
+    return bool(goal) and goal["owner_id"] in hidden
 
 
 def _reason_view(c, who, p, hidden):
@@ -371,86 +314,10 @@ def _reason_view(c, who, p, hidden):
     return {**p, **({"decision_note": ""} if kept else {}), "may_reason": may}
 
 
-def _readable_kpis(views, hidden):
-    """A goal's KPI lines without the ones whose owner the reader may not read, as kpi_or_404 hides them: a
-    goal the reader sees may still be measured by a bot's KPI they may not read."""
-    return [v for v in views if v.get("owner_id") not in hidden] if hidden else views
-
-
-def _exposes(c, auth, goal_owner_actor, kpi_owner):
-    """Whether a KPI of `kpi_owner` on a goal of `goal_owner_actor` would show to someone who may read the goal
-    but not the KPI. A goal names its KPIs to every reader: its lines, history and the automatic colour's
-    reason ("<KPI> 7 above max 3"), so a bot's KPI goes only on a goal no one else reads than its own readers."""
-    if not H.is_bot(kpi_owner) or kpi_owner == goal_owner_actor:
-        return False
-    from .auth import Identity
-
-    slug = H.actor_id(kpi_owner)
-    goal_bot = H.actor_id(goal_owner_actor) if H.is_bot(goal_owner_actor) else None
-    readers = []
-    for person in H.humans(c):
-        try:
-            readers.append(auth.identity_for_actor(c, H.human_actor(person["id"])))
-        except Problem:
-            continue  # no longer on the roster: reads nothing
-    readers += [Identity(H.bot_actor(b["id"]), "bot") for b in H.bot_roster(c) if H.bot_actor(b["id"]) != G.AUTO_ACTOR]
-    for reader in readers:
-        access = auth.bot_accesses(c, reader, [s for s in (slug, goal_bot) if s])
-        if (not goal_bot or access[goal_bot]["read"]) and not access[slug]["read"]:
-            return True
-    return False
-
-
-def _refuse_exposed(c, auth, goal_row, kpi_owner):
-    if _exposes(c, auth, goal_row["owner_id"], kpi_owner):
-        name = (H.bot(c, H.actor_id(kpi_owner)) or {}).get("slug") or H.actor_id(kpi_owner)
-        raise Problem(
-            "forbidden",
-            f"That KPI is {name}'s, and some who read this goal may not "
-            "read it: a goal shows its KPIs to everyone who reads it. Use it on a goal of "
-            f"{name}'s, or a KPI everyone may read",
-            403,
-        )
-
-
-def _hidden_names(c, hidden):
-    marks = ",".join("?" * len(hidden))
-    return {r[0] for r in c.execute(f"SELECT name FROM kpis WHERE owner_id IN ({marks})", tuple(hidden)) if r[0]}
-
-
-def _names_any(text, names):
-    return bool(text) and any(name in str(text) for name in names)
-
-
-def _scrub_status(row, names):
-    """A link made before links were checked (exposes) may still colour a goal with a hidden KPI's reason, or
-    suggest a colour for one a person set with it."""
-    for key in ("status_note", "suggest_note"):
-        if _names_any(row.get(key), names):
-            row[key] = "" if key == "status_note" else None
-
-
-def _scrub_rows(c, auth, who, rows):
-    hidden = _hidden_owners(c, auth, who)
-    secret = _hidden_names(c, hidden) if hidden else set()
-    if secret:
-        for row in rows:
-            _scrub_status(row, secret)
-    return rows
-
-
 def _goal_view(c, auth, who, row, *visible):
-    """One goal (G.view) as this caller may read it: no hidden KPI's line, no suggestion about one, and no
-    history line or colour reason naming one (links refuse them now; this is for a link made before)."""
+    """One goal (G.view) as this caller may read it: no decision note from a bot they may not read."""
     out, hidden = G.view(c, row, *visible), _hidden_owners(c, auth, who)
     if hidden:
-        out["kpis"] = _readable_kpis(out["kpis"], hidden)
-        out["proposals"] = [p for p in out["proposals"] if not _kpi_hidden(c, p, hidden)]
-        names = _hidden_names(c, hidden)
-        out["events"] = [
-            e for e in out["events"] if not any(_names_any(e.get(k), names) for k in ("old", "new", "note"))
-        ]
-        _scrub_status(out, names)
         # A decision's history line carries the note it was given: kept from a reader who may not read its bot.
         kept = {
             p["decision_note"].strip()
@@ -597,13 +464,13 @@ def goals_list(
             statuses = tuple(status.split(",")) if status else None
             whose = _goal_owner(c, auth, who, owner) if owner else None
             rows = readable_goals(c, auth, who, G.goals(c, owner=whose, status=statuses, live_only=not statuses))
-            return {"goals": _scrub_rows(c, auth, who, rows)}
+            return {"goals": rows}
         actor = _goal_owner(c, auth, who, owner)
         roster, entries, archived = org_shape(c)
         out = G.for_actor(c, actor, roster, entries, archived)
         # Every group under the same Read rule as the tree: a See-only bot named as `owner` shows nothing of its goals.
         for key in ("goals", "chain", "reports", "company"):
-            out[key] = _scrub_rows(c, auth, who, readable_goals(c, auth, who, out[key]))
+            out[key] = readable_goals(c, auth, who, out[key])
         if who.role == "bot" and actor == who.actor:
             due = G.reads_due(c, who.actor, [g["id"] for g in out["goals"] + out["chain"]])
     _mark_read(store, who, due)
@@ -615,13 +482,12 @@ def goals_list(
     **api_v2(
         "Goals",
         "getGoalTree",
-        "Every goal with its owner, its KPIs (each with its target and colour), the KPIs no goal uses and the pending proposals: what the Goals page draws",
+        "Every goal with its owner and the pending proposals: what the Goals page draws",
         "GoalTree",
     ),
 )
 def goals_tree(request: Request, deps: Injected):
-    """Every goal with its owner's name and kind, its KPIs (each with its target and colour), and the KPIs no
-    goal uses, for the page's tree and list."""
+    """Every goal with its owner's name and kind, for the page's tree and list."""
     auth = deps.auth
     settings = deps.settings
     store = deps.store
@@ -639,7 +505,6 @@ def goals_tree(request: Request, deps: Injected):
                 f"AND {readable} GROUP BY goal_id"
             )
         }
-        by_goal = K.goal_views(c, [r["id"] for r in rows], include_archived=True)
         said = {}
         for row in c.execute(
             "SELECT * FROM goal_checkins k WHERE created_at=(SELECT max(created_at) FROM goal_checkins "
@@ -647,11 +512,8 @@ def goals_tree(request: Request, deps: Injected):
         ):
             said[row["goal_id"]] = dict(row)
         hidden = _hidden_owners(c, auth, who)
-        secret = _hidden_names(c, hidden) if hidden else set()
         rights = _goal_rights(c, who, rows)
         for row in rows:
-            row["kpis"] = _readable_kpis(by_goal.get(row["id"], []), hidden)
-            _scrub_status(row, secret)
             row["open_tasks"] = open_counts.get(row["id"], 0)
             row["checkin"] = said.get(row["id"])
             row.update(rights[row["id"]])
@@ -663,32 +525,17 @@ def goals_tree(request: Request, deps: Injected):
             )
         }
         unaligned = {owner: n for owner, n in unaligned.items() if owner not in hidden}
-        loose = [
-            dict(r)
-            for r in c.execute(
-                "SELECT * FROM kpis WHERE archived_at IS NULL "
-                "AND id NOT IN (SELECT kpi_id FROM goal_kpis) "
-                "ORDER BY created_at"
-            )
-            if r["owner_id"] not in hidden
-        ]
-        data = K.effective_many(c, [r["id"] for r in loose])
-        other = [K.view(r, data.get(r["id"], []), None) for r in loose]
-        names.update(_owner_names(c, settings, other))
         visible = {r["id"] for r in rows}
         pending = [
             p
             for p in G.proposals(c, "pending")
-            if (not p["goal_id"] or p["goal_id"] in visible)
-            and not _kpi_hidden(c, p, hidden)
-            and strategy_visible(who, p, auth)
+            if (not p["goal_id"] or p["goal_id"] in visible) and strategy_visible(who, p, auth)
         ]
         editor = company_editor(who)
         return {
             "goals": rows,
             "owners": names,
             "unaligned": unaligned,
-            "other_kpis": other,
             "proposals": [
                 {**p, "card": G.card(c, p, hidden, editor), "may_decide": _decider(c, auth, who, p)} for p in pending
             ],
@@ -700,13 +547,13 @@ def goals_tree(request: Request, deps: Injected):
     **api_v2(
         "Goals",
         "getGoalsNeedsYou",
-        "Stale KPIs the caller owns, the Why lines and the definitions or targets they are asked to confirm, and the vision while it is empty; a decision asked of a person carries its Strategy Owner task (`task`), the one Tasks and Decide show",
+        "The Why lines and the suggestions the caller is asked to confirm, and the vision while it is empty; a decision asked of a person carries its Strategy Owner task (`task`), the one Tasks and Decide show",
         "GoalsNeedsYou",
     ),
 )
 def goals_needs_you(request: Request, deps: Injected):
-    """What waits on the caller here: stale KPIs they own, the Why lines and the definitions and targets they are
-    asked to confirm, and the vision while it is empty. A decision asked of a person is a Strategy Owner task
+    """What waits on the caller here: the Why lines and the suggestions they are asked to confirm, and the vision while
+    it is empty. A decision asked of a person is a Strategy Owner task
     (backend/goal_asks.py), shown with it; one they closed while its cause stands is left out."""
     auth = deps.auth
     store = deps.store
@@ -714,7 +561,7 @@ def goals_needs_you(request: Request, deps: Injected):
     auth.domain(who)
     with store.read() as c:
         wanted = GA.wanted(c, auth.owner_id(c), reads=GA.readers(c, auth))
-        # Stale KPIs and Why lines are the asker's; a proposal shows to everyone who may decide it, with the task
+        # Why lines are the asker's; a proposal shows to everyone who may decide it, with the task
         # only for the one it is asked of.
         items = [i for i in wanted if i["kind"] != "proposal" and i["owner"] == who.actor]
         asked = {i["ref"]: i for i in wanted if i["kind"] == "proposal"}
@@ -723,18 +570,13 @@ def goals_needs_you(request: Request, deps: Injected):
             # A Why waits on its goal, not here: the asker's Why lines are one item.
             if p["kind"] != "goal_why" and _decider(c, auth, who, p):
                 goal = G.goal(c, p["goal_id"]) if p["goal_id"] else None
-                record = K.kpi(c, p["kpi_id"]) if p["kpi_id"] else None
-                # Deciding for a visible KPI does not make a hidden goal's target proposal or title visible.
-                if (goal and goal["owner_id"] in hidden) or (
-                    p["kind"] != "goal_kpi" and record and record["owner_id"] in hidden
-                ):
+                if goal and goal["owner_id"] in hidden:
                     continue
                 item = asked.get(p["id"]) or {
                     "kind": "proposal",
                     "ref": p["id"],
                     "proposal": p,
                     "goal_title": goal and goal["title"],
-                    "kpi_name": record and record["name"],
                 }
                 items.append({**item, "proposal": {**item["proposal"], "card": G.card(c, p, hidden, editor)}})
         return {"actor": who.actor, "items": GA.for_person(c, who.actor, items)}
@@ -782,17 +624,6 @@ def _suggestion_words(c, p):
     kind = p["kind"]
     if kind == "goal_wording":
         return was_now(card.get("changes") or [])
-    if kind == "kpi_definition":
-        return f"{_q(card.get('kpi_name') or '')}: " + was_now(card.get("changes") or [])
-    if kind == "goal_kpi":
-        label = (card.get("target_label") or "").removeprefix("→ ")
-        return f"add the measure {_q((card.get('measure') or {}).get('name') or '')}, target {label or 'none'}"
-    if kind == "kpi_target":
-        return (
-            f"the target of {_q(card.get('kpi_name') or '')} was "
-            f"{(card.get('now_label') or '').removeprefix('→ ') or 'none'}, now "
-            f"{(card.get('target_label') or '').removeprefix('→ ') or 'none'}"
-        )
     if kind == "flag":
         return f"flag it as {_plain(pl.get('issue'))}" + (f": {_plain(p.get('reason'))}" if p.get("reason") else "")
     row = G.goal(c, p["goal_id"]) or {}
@@ -807,7 +638,7 @@ def _read_back_plan(c, auth, settings, who, n, raw):
     kind = raw.get("kind")
     if kind not in GR.KINDS:
         raise Problem("stays_a_click", GR.NOT_READ_BACK, 403)
-    steps, watch, kpis = [], [], []
+    steps, watch = [], []
     step = lambda path, body: steps.append({"method": "POST", "path": path, "body": body})
     if kind == "goal_create":
         _fields_of(n, raw, GR.GOAL_FIELDS)
@@ -894,11 +725,8 @@ def _read_back_plan(c, auth, settings, who, n, raw):
         row = G.goal(c, p["goal_id"]) if p["goal_id"] else None
         if row:
             watch.append(row["id"])
-        if p["kind"] == "kpi_definition" and (measure := K.kpi(c, p["kpi_id"]) if p.get("kpi_id") else None):
-            # The definition the card shows, linked to a goal or not: the save refuses if it changed since.
-            kpis.append(GR.kpi_snapshot(measure))
         step(f"/api/v2/proposals/{p['id']}/decide", {"decision": raw["decision"]})
-        about = _bold(row["title"]) if row else _q((K.kpi(c, p["kpi_id"]) or {}).get("name") or "")
+        about = _bold(row["title"]) if row else _q("")
         text = (
             ("Accept" if raw["decision"] == "confirm" else "Turn down")
             + f" the suggestion on {about}: "
@@ -910,7 +738,6 @@ def _read_back_plan(c, auth, settings, who, n, raw):
         "text": text,
         "steps": steps,
         "watch": watch,
-        "kpis": kpis,
         "read_owners": read_owners,
     }
 
@@ -1101,7 +928,7 @@ def _own_read_back(c, who, mid):
     **api_v2(
         "Goals",
         "saveGoalReadBack",
-        "The owner's tap on the read-back's own Confirm card, and nothing else: saves exactly the steps Tico stored with it, in order, once, as the owner. 403 not_agreed for any other caller (the Assistant's own turn, a personal token, the owner's own call, another card); 403 not_agreed when a newer read-back replaced it; 409 when it was saved already or a goal or measure it changes was changed by someone since",
+        "The owner's tap on the read-back's own Confirm card, and nothing else: saves exactly the steps Tico stored with it, in order, once, as the owner. 403 not_agreed for any other caller (the Assistant's own turn, a personal token, the owner's own call, another card); 403 not_agreed when a newer read-back replaced it; 409 when it was saved already or a goal it changes was changed by someone since",
     ),
 )
 def goal_read_back_save(request: Request, mid: str, body: M.Empty, deps: Injected):
@@ -1179,7 +1006,7 @@ def goals_refresh(request: Request, body: M.GoalRefresh, deps: Injected):
     **api_v2(
         "Goals",
         "getGoal",
-        "One goal with its KPIs, the goals under and above it, tasks, history, recent check-ins and pending proposals",
+        "One goal with the goals under and above it, tasks, history, recent check-ins and pending proposals",
         "GoalResult",
     ),
 )
@@ -1349,12 +1176,6 @@ def _update_goal(c, auth, who, gid, body):
     if not structural and not _may_colour(c, who, row):
         raise Problem("forbidden", "You cannot edit this goal", 403)
     owner = _goal_owner(c, auth, who, body.owner) if body.owner else None
-    if owner and owner != row["owner_id"]:
-        # Its KPIs go with it: a bot's KPI moves only to an owner whose goal its own readers alone read.
-        for link in K.links_of(c, goal_id=gid):
-            record = K.kpi(c, link["kpi_id"])
-            if record:
-                _refuse_exposed(c, auth, {**row, "owner_id": owner}, record["owner_id"])
     ranks = _order_ranks(c, auth, who, gid, owner or row["owner_id"], body.order) if body.order else {}
     rank = ranks.pop(gid, body.rank)
     if body.order and rank == row["rank"] and (owner or row["owner_id"]) == row["owner_id"]:
@@ -1452,7 +1273,7 @@ def goal_checkins(request: Request, gid: str, deps: Injected):
     **api_v2(
         "Goals",
         "addGoalCheckin",
-        "The owner's own words on how it is going, with an optional signal; it colours a goal that has no KPI",
+        "The owner's own words on how it is going, with an optional signal that colours the goal",
         "GoalCheckinResult",
     ),
 )
@@ -1474,441 +1295,9 @@ def goal_checkin(request: Request, gid: str, body: M.GoalCheckin, deps: Injected
         source = None
         if body.from_actor:
             source = auth.target(c, who, body.from_actor)
-        return {"checkin": G.checkin_add(c, who.actor, gid, body.body, body.signal, source, body.kpi_id)}
+        return {"checkin": G.checkin_add(c, who.actor, gid, body.body, body.signal, source)}
 
     return _mutate(request, deps, body, work)
-
-
-# ------------------------------------------------------------------ KPIs on goals
-def _refuse_assistant_link(c, who):
-    """Goals take no KPIs: the Assistant never links, retargets or unlinks one, for anyone, nor names a goal on a KPI it
-    makes. Growth's own KPI routes (create without a goal, log, read) stay open to it."""
-    if who.via == "assistant" or H.assistant_actor(c) in (who.actor, who.task_actor):
-        raise Problem("forbidden", "Goals take no KPIs: a measure and its target are set on Growth", 403)
-
-
-@router.post(
-    "/api/v2/goals/{gid}/kpis",
-    **api_v2(
-        "Goals",
-        "linkGoalKpi",
-        "Link a goal to a KPI (kpi_id) or make a new one and link it (name), with the target on the link; linking again replaces the target",
-        "GoalKpiResult",
-    ),
-)
-def goal_kpi_link(request: Request, gid: str, body: M.GoalKpiLink, deps: Injected):
-    """Link a goal to a KPI (`kpi_id`), or make a new one and link it (`name`). The target is on the link."""
-    auth = deps.auth
-    who = request.state.identity
-
-    def work(c):
-        auth.domain(who)
-        _refuse_assistant_link(c, who)
-        row = _goal_or_404(c, gid)
-        _refuse_manager(c, who, "a KPI for a goal")
-        if not _may_colour(c, who, row):
-            raise Problem("forbidden", "The goal's owner or someone above them adds a measure", 403)
-        target = {k: getattr(body, k) for k in ("kind", "baseline", "baseline_at", "target", "deadline", "min", "max")}
-        if body.kpi_id:
-            _refuse_exposed(c, auth, row, _kpi_or_404(c, auth, who, body.kpi_id)["owner_id"])
-            G.kpi_link(c, who.actor, gid, body.kpi_id, target)
-            return {"kpi": _views_of(c, gid, body.kpi_id)}
-        if not body.name:
-            raise Problem("validation", "Give a kpi_id to link, or a name to make a new KPI", 422)
-        owner = _goal_owner(c, auth, who, body.owner) if body.owner else row["owner_id"]
-        _refuse_exposed(c, auth, row, owner)
-        made = G.kpi_create(
-            c,
-            who.actor,
-            owner,
-            {k: getattr(body, k) for k in ("name", "definition", "unit", "direction", "cadence", "source_note")},
-            goal_id=gid,
-            target=target,
-        )
-        return {"kpi": _views_of(c, gid, made["id"])}
-
-    return _mutate(request, deps, body, work)
-
-
-def _views_of(c, goal_id, kpi_id):
-    return next(v for v in K.goal_views(c, [goal_id])[goal_id] if v["id"] == kpi_id)
-
-
-@router.post(
-    "/api/v2/goals/{gid}/kpis/{kid}",
-    **api_v2(
-        "Goals",
-        "setGoalKpiTarget",
-        "Change the target on a goal's link to a KPI: an improvement (baseline, target, deadline), a range (min, max) or none",
-        "GoalKpiResult",
-    ),
-)
-def goal_kpi_target(request: Request, gid: str, kid: str, body: M.KpiTarget, deps: Injected):
-    """Set the target on a goal's link to a KPI: an improvement (baseline, target, deadline), a range, or none."""
-    auth = deps.auth
-    who = request.state.identity
-
-    def work(c):
-        auth.domain(who)
-        _refuse_assistant_link(c, who)
-        row = _goal_or_404(c, gid)
-        _refuse_manager(
-            c,
-            who,
-            "a target it is judged against",
-            gated=f"change the target of the goal \"{row['title']}\" to "
-            + ", ".join(f"{k} {v}" for k, v in body.model_dump(exclude_none=True).items()),
-        )
-        if not _may_colour(c, who, row):
-            raise Problem("forbidden", "The goal's owner or someone above them sets a target", 403)
-        _kpi_or_404(c, auth, who, kid)
-        if not K.link(c, gid, kid):
-            raise Problem("not_found", "That KPI is not linked to this goal", 404)
-        G.kpi_link(c, who.actor, gid, kid, body.model_dump())
-        return {"kpi": _views_of(c, gid, kid)}
-
-    return _mutate(request, deps, body, work)
-
-
-@router.post(
-    "/api/v2/goals/{gid}/kpis/{kid}/unlink",
-    **api_v2("Goals", "unlinkGoalKpi", "Take a KPI off a goal; the KPI and its readings stay", "GoalResult"),
-)
-def goal_kpi_unlink(request: Request, gid: str, kid: str, body: M.Empty, deps: Injected):
-    auth = deps.auth
-    who = request.state.identity
-
-    def work(c):
-        auth.domain(who)
-        _refuse_assistant_link(c, who)
-        row = _goal_or_404(c, gid)
-        _refuse_manager(c, who, "removing a KPI from a goal")
-        if not _may_colour(c, who, row):
-            raise Problem("forbidden", "The goal's owner or someone above them removes a measure", 403)
-        G.kpi_unlink(c, who.actor, gid, kid)
-        return {"goal": _goal_view(c, auth, who, G.goal(c, gid))}
-
-    return _mutate(request, deps, body, work)
-
-
-# ------------------------------------------------------------------ KPIs
-def _kpi_detail(c, auth, who, record):
-    hidden = _hidden_owners(c, auth, who)
-    rows = K.readings(c, record["id"])
-    effective = [r for r in rows if not r.get("superseded_by")]
-    links = []
-    for link in K.links_of(c, kpi_id=record["id"]):
-        goal = G.goal(c, link["goal_id"])
-        if not goal or goal["owner_id"] in hidden:
-            continue
-        state = K.assess(record, link, effective)
-        links.append(
-            {
-                **link,
-                "goal_title": goal["title"],
-                "goal_owner": goal["owner_id"],
-                "goal_status": goal["status"],
-                "target_label": K.target_label(record, link),
-                "status": state["status"],
-                "reason": state["reason"],
-                "expected": state["expected"],
-            }
-        )
-    goal_ids = [link["goal_id"] for link in links]
-    # A target suggestion on a goal the reader may not read is that goal's, as its link is.
-    pending = [
-        p for p in G.proposals(c, "pending", kpi_id=record["id"]) if not p["goal_id"] or p["goal_id"] in goal_ids
-    ]
-    marks = ",".join("?" * len(goal_ids))
-    said = (
-        H._rows(
-            c.execute(
-                f"SELECT * FROM goal_checkins WHERE kpi_id=? OR goal_id IN ({marks}) ORDER BY created_at DESC LIMIT 5",
-                (record["id"], *goal_ids),
-            )
-        )
-        if goal_ids
-        else H._rows(
-            c.execute("SELECT * FROM goal_checkins WHERE kpi_id=? ORDER BY created_at DESC LIMIT 5", (record["id"],))
-        )
-    )
-    return {
-        "kpi": K.view(record, effective),
-        "links": links,
-        "readings": rows,
-        "definitions": [] if K.auto(record["id"]) else K.definitions(c, record["id"]),
-        "checkins": said,
-        "proposals": [
-            {**p, "card": G.card(c, p, hidden, company_editor(who)), "may_decide": _decider(c, auth, who, p)}
-            for p in pending
-        ],
-        "may_edit": may_edit_kpi(c, who, record),
-        "may_log": _may_log(c, who, record) and not K.auto(record["id"]),
-    }
-
-
-@router.get(
-    "/api/v2/kpis",
-    **api_v2(
-        "KPIs",
-        "listKpis",
-        "The KPIs the caller may see; archived KPIs are omitted unless include_archived=true; goal_id, owner, unlinked=true narrow it; auto_for=<bot> is that bot's five automatic KPIs",
-        "KpiList",
-    ),
-)
-def kpi_list(
-    request: Request,
-    deps: Injected,
-    goal_id: str | None = None,
-    owner: str | None = None,
-    unlinked: bool = False,
-    auto_for: str | None = None,
-    include_archived: bool = False,
-):
-    """The KPIs the caller may see. `unlinked` keeps the ones no goal uses; `auto_for` is one bot's five
-    automatic KPIs (Read on the bot)."""
-    auth = deps.auth
-    store = deps.store
-    who = request.state.identity
-    auth.domain(who)
-    with store.read() as c:
-        if auto_for:
-            auto_for = (H.resolve_bot(c, auto_for) or {}).get("id", auto_for)
-            auth.require_read(c, who, auto_for)
-            return {"kpis": botkpis.for_bot(c, auto_for)}
-        hidden = _hidden_owners(c, auth, who)
-        actor = _goal_owner(c, auth, who, owner) if owner else None
-        sql, args, clauses = "SELECT * FROM kpis", [], []
-        if goal_id:
-            clauses.append("id IN (SELECT kpi_id FROM goal_kpis WHERE goal_id=?)")
-            args.append(goal_id)
-        elif unlinked:
-            clauses.append("id NOT IN (SELECT kpi_id FROM goal_kpis)")
-        if not include_archived:
-            clauses.append("archived_at IS NULL")
-        if clauses:
-            sql += " WHERE " + " AND ".join(clauses)
-        records = [
-            dict(r)
-            for r in c.execute(sql + " ORDER BY created_at", args)
-            if r["owner_id"] not in hidden and (not actor or r["owner_id"] == actor)
-        ]
-        data = K.effective_many(c, [r["id"] for r in records])
-        out = []
-        for record in records:
-            item = K.view(record, data.get(record["id"], []), None)
-            item["goals"] = [
-                {"goal_id": link["goal_id"], "kind": link["kind"]} for link in K.links_of(c, kpi_id=record["id"])
-            ]
-            out.append(item)
-        return {"kpis": out}
-
-
-@router.post(
-    "/api/v2/kpis",
-    **api_v2(
-        "KPIs",
-        "createKpi",
-        "Make a KPI (definition, unit, direction, cadence, owner, source note); with goal_id it is linked, the target fields on the link",
-        "KpiDetail",
-    ),
-)
-def kpi_create(request: Request, body: M.KpiCreate, deps: Injected):
-    """A new KPI. With `goal_id` it is linked to that goal, with the target fields on the link."""
-    auth = deps.auth
-    who = request.state.identity
-
-    def work(c):
-        auth.domain(who)
-        _refuse_manager(c, who, "a new KPI (a proposal of kind goal_kpi)")
-        if body.goal_id:
-            _refuse_assistant_link(c, who)
-        goal = _goal_or_404(c, body.goal_id) if body.goal_id else None
-        if goal and not _may_colour(c, who, goal):
-            raise Problem("forbidden", "The goal's owner or someone above them adds a measure", 403)
-        owner = _goal_owner(c, auth, who, body.owner) if body.owner else (goal["owner_id"] if goal else who.actor)
-        if goal:
-            _refuse_exposed(c, auth, goal, owner)
-        target = {k: getattr(body, k) for k in ("kind", "baseline", "baseline_at", "target", "deadline", "min", "max")}
-        made = G.kpi_create(
-            c,
-            who.actor,
-            owner,
-            {k: getattr(body, k) for k in ("name", "definition", "unit", "direction", "cadence", "source_note")},
-            goal_id=body.goal_id,
-            target=target,
-        )
-        return _kpi_detail(c, auth, who, made)
-
-    return _mutate(request, deps, body, work)
-
-
-@router.get(
-    "/api/v2/kpis/{kid}",
-    **api_v2(
-        "KPIs",
-        "getKpi",
-        "One KPI: definition and its versions, the goals using it with each target and colour, every reading, check-ins, pending proposals",
-        "KpiDetail",
-    ),
-)
-def kpi_show(request: Request, kid: str, deps: Injected):
-    auth = deps.auth
-    store = deps.store
-    who = request.state.identity
-    auth.domain(who)
-    with store.read() as c:
-        return _kpi_detail(c, auth, who, _kpi_or_404(c, auth, who, kid))
-
-
-@router.post(
-    "/api/v2/kpis/{kid}",
-    **api_v2(
-        "KPIs", "updateKpi", "Change a KPI; a change to what it measures is a new definition version", "KpiDetail"
-    ),
-)
-def kpi_update(request: Request, kid: str, body: M.KpiUpdate, deps: Injected):
-    """Change a KPI. A change to what it measures is a new definition version."""
-    auth = deps.auth
-    who = request.state.identity
-
-    def work(c):
-        auth.domain(who)
-        record = _kpi_or_404(c, auth, who, kid)
-        _refuse_manager(c, who, "a change to a definition")
-        if K.auto(kid):
-            raise Problem("forbidden", "Tico computes this KPI itself; its definition is fixed", 403)
-        if not may_edit_kpi(c, who, record):
-            raise Problem("forbidden", "The KPI's owner or someone above them changes it", 403)
-        owner = _goal_owner(c, auth, who, body.owner) if body.owner else None
-        if body.growth_role == "north_star" and "growth_role" in body.model_fields_set:
-            # Naming a North Star moves the role off the old one, so the caller must be able to change that too.
-            for old in H._rows(c.execute("SELECT * FROM kpis WHERE growth_role='north_star' AND id<>?", (kid,))):
-                if not kpi_editable(c, who, old):
-                    raise Problem("forbidden", "Only whoever may change the current North Star KPI moves the role", 403)
-        fields = body.model_dump(exclude={"owner", *K.TREE_FIELDS})
-        G.kpi_edit(c, who.actor, kid, fields, owner)
-        K.save_tree(c, who.actor, kid, {k: getattr(body, k) for k in K.TREE_FIELDS if k in body.model_fields_set})
-        return _kpi_detail(c, auth, who, K.kpi(c, kid))
-
-    return _mutate(request, deps, body, work)
-
-
-def _kpi_archive_change(request, deps: Deps, kid, body, archived):
-    auth = deps.auth
-    who = request.state.identity
-
-    def work(c):
-        auth.domain(who)
-        record = _kpi_or_404(c, auth, who, kid)
-        _refuse_manager(c, who, "archiving or restoring a KPI definition")
-        if K.auto(kid) or not may_edit_kpi(c, who, record):
-            raise Problem("forbidden", "The KPI's owner or someone above them archives or restores it", 403)
-        updated = K.set_archived(c, who.actor, kid, archived)  # KPIs never colour a goal: none is rescored
-        return _kpi_detail(c, auth, who, updated)
-
-    return _mutate(request, deps, body, work)
-
-
-@router.post(
-    "/api/v2/kpis/{kid}/archive",
-    **api_v2(
-        "KPIs",
-        "archiveKpi",
-        "Hide a KPI from active views; only its owner or someone above them; definitions, links, readings and audit history stay",
-        "KpiDetail",
-    ),
-)
-def kpi_archive(request: Request, kid: str, body: M.Empty, deps: Injected):
-    """Hide a stored KPI from active lists and freshness checks. Its history and links stay intact."""
-    return _kpi_archive_change(request, deps, kid, body, True)
-
-
-@router.post(
-    "/api/v2/kpis/{kid}/restore",
-    **api_v2(
-        "KPIs",
-        "restoreKpi",
-        "Restore an archived KPI to active views; only its owner or someone above them; history stays",
-        "KpiDetail",
-    ),
-)
-def kpi_restore(request: Request, kid: str, body: M.Empty, deps: Injected):
-    """Restore an archived KPI to active lists without changing its history or links."""
-    return _kpi_archive_change(request, deps, kid, body, False)
-
-
-@router.get(
-    "/api/v2/kpis/{kid}/readings",
-    **api_v2(
-        "KPIs",
-        "listKpiReadings",
-        "Every reading oldest first, each with the reading that superseded it; effective=true leaves out the corrected ones",
-        "KpiReadings",
-    ),
-)
-def kpi_readings(request: Request, kid: str, deps: Injected, effective: bool = False):
-    auth = deps.auth
-    store = deps.store
-    who = request.state.identity
-    auth.domain(who)
-    with store.read() as c:
-        record = _kpi_or_404(c, auth, who, kid)
-        return {"kpi": record, "readings": K.readings(c, kid, effective=effective)}
-
-
-@router.post(
-    "/api/v2/kpis/{kid}/readings",
-    **api_v2(
-        "KPIs",
-        "addKpiReading",
-        "Log a reading: a value with its period, evidence and quality. Never edited; supersedes names the reading it corrects",
-        "KpiReadingResult",
-    ),
-)
-def kpi_log(request: Request, kid: str, body: M.KpiReading, deps: Injected):
-    """A reading: a fact with a period, evidence and a quality. Never edited; a correction is a new
-    reading that names the one it supersedes."""
-    auth = deps.auth
-    who = request.state.identity
-
-    def work(c):
-        auth.domain(who)
-        record = _kpi_or_404(c, auth, who, kid)
-        if not _may_log(c, who, record):
-            raise Problem(
-                "forbidden",
-                f"The KPI's owner, the {strategy_bot.name(c)}, or the owner of a goal that uses it logs a reading",
-                403,
-            )
-        fields = body.model_dump(exclude={"value", "note", "source", "at"})
-        return {"reading": G.kpi_log(c, who.actor, kid, body.value, body.note, body.source, body.at, **fields)}
-
-    return _mutate(request, deps, body, work)
-
-
-@router.get(
-    "/api/v2/bots/{bot}/kpis",
-    **api_v2(
-        "KPIs",
-        "listBotKpis",
-        "A bot's five automatic KPIs, computed from Tico's own data (Read on the bot)",
-        "BotKpis",
-    ),
-)
-def bot_kpis(request: Request, bot: str, deps: Injected):
-    """A bot's automatic KPIs, computed from Tico's own data: tasks done, time to first response, approval
-    rate, failed runs, model cost. Read on the bot."""
-    auth = deps.auth
-    store = deps.store
-    who = request.state.identity
-    auth.domain(who)
-    with store.read() as c:
-        bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
-        if not H.bot(c, bot):
-            raise Problem("not_found", "Bot not found", 404)
-        auth.require_read(c, who, bot)
-        return {"bot": bot, "kpis": botkpis.for_bot(c, bot)}
 
 
 # ------------------------------------------------------------------ proposals
@@ -1921,9 +1310,7 @@ def bot_kpis(request: Request, bot: str, deps: Injected):
         "GoalProposalList",
     ),
 )
-def proposal_list(
-    request: Request, deps: Injected, status: str = "pending", goal_id: str | None = None, kpi_id: str | None = None
-):
+def proposal_list(request: Request, deps: Injected, status: str = "pending", goal_id: str | None = None):
     auth = deps.auth
     store = deps.store
     who = request.state.identity
@@ -1931,18 +1318,16 @@ def proposal_list(
     with store.read() as c:
         hidden = _hidden_owners(c, auth, who)
         rows = []
-        for p in G.proposals(c, status if status != "all" else None, goal_id, kpi_id):
+        for p in G.proposals(c, status if status != "all" else None, goal_id):
             if not strategy_visible(who, p, auth):
                 continue
             goal = G.goal(c, p["goal_id"]) if p["goal_id"] else None
-            record = K.kpi(c, p["kpi_id"]) if p["kpi_id"] else None
-            if (goal and goal["owner_id"] in hidden) or (record and record["owner_id"] in hidden):
+            if goal and goal["owner_id"] in hidden:
                 continue
             rows.append(
                 {
                     **_reason_view(c, who, p, hidden),
                     "goal_title": goal and goal["title"],
-                    "kpi_name": record and record["name"],
                     "card": G.card(c, p, hidden, company_editor(who)),
                     "may_decide": _decider(c, auth, who, p),
                 }
@@ -1955,24 +1340,22 @@ def proposal_list(
     **api_v2(
         "Goals",
         "createGoalProposal",
-        "Propose a change the caller may not make: goal wording, a KPI for a goal, a definition, a target, or a flag",
+        "Propose a change the caller may not make: goal wording or a flag, a strategy draft or a brand draft",
         "GoalProposalResult",
     ),
 )
 def proposal_create(request: Request, body: M.GoalProposal, deps: Injected):
-    """Propose a change the caller may not make: clearer wording, a KPI for a goal, a new definition,
-    a target, or a flag (vague or duplicate). The owner confirms or rejects."""
+    """Propose a change the caller may not make: clearer wording or a flag (vague or duplicate), a strategy draft or a
+    brand draft. The owner confirms or rejects."""
     auth = deps.auth
     who = request.state.identity
 
     def work(c):
         auth.domain(who)
         goal = _goal_or_404(c, body.goal_id) if body.goal_id else None
-        if body.kpi_id:
-            _kpi_or_404(c, auth, who, body.kpi_id)
         if goal and not readable_goals(c, auth, who, [goal]):
             raise Problem("not_found", "Unknown goal", 404)
-        return {"proposal": G.propose(c, who.actor, body.kind, body.goal_id, body.kpi_id, body.payload, body.reason)}
+        return {"proposal": G.propose(c, who.actor, body.kind, body.goal_id, body.payload, body.reason)}
 
     return _mutate(request, deps, body, work)
 
@@ -1984,37 +1367,7 @@ def _decide_proposal(c, auth, who, pid, body):
     if not item:
         raise Problem("not_found", "Unknown proposal", 404)
     if not _decider(c, auth, who, item):
-        raise Problem(
-            "forbidden", "Whoever owns the goal or the KPI decides, and only a person, on their own click", 403
-        )
-    reused = (item.get("payload") or {}).get("kpi_id") if item["kind"] == "goal_kpi" else None
-    record = K.kpi(c, reused) if reused and body.decision == "confirm" else None
-    if record and record["owner_id"] in _hidden_owners(c, auth, who):
-        # As linking it by hand is (kpi_or_404): no one puts a measure they may not read on a goal.
-        raise Problem(
-            "forbidden",
-            "That measure is one you may not read, so you cannot add it; leave it, or someone who may read it adds it",
-            403,
-        )
-    if (
-        item["kind"] == "kpi_target"
-        and body.decision == "confirm"
-        and item["goal_id"]
-        and item["kpi_id"]
-        and not K.link(c, item["goal_id"], item["kpi_id"])
-    ):
-        # A target for a KPI the goal does not use yet links it (backend/goals.py decide): the same rule.
-        target_kpi = K.kpi(c, item["kpi_id"])
-        if target_kpi:
-            _refuse_exposed(c, auth, _goal_or_404(c, item["goal_id"]), target_kpi["owner_id"])
-    if item["kind"] == "goal_kpi" and body.decision == "confirm":
-        goal = _goal_or_404(c, item["goal_id"])
-        if record:
-            _refuse_exposed(c, auth, goal, record["owner_id"])
-        elif not reused:
-            named = (item.get("payload") or {}).get("owner_id")
-            named = (G.COMPANY if named == G.COMPANY else H.resolve_actor(c, named)) if named else None
-            _refuse_exposed(c, auth, goal, named or goal["owner_id"])
+        raise Problem("forbidden", "Whoever owns the goal decides, and only a person, on their own click", 403)
     done = G.decide(
         c,
         who.actor,
@@ -2023,7 +1376,6 @@ def _decide_proposal(c, auth, who, pid, body):
         body.note,
         why=body.why,
         moves=body.moves,
-        target=body.target.model_dump() if body.target else None,
     )
     return {"proposal": _reason_view(c, who, done, _hidden_owners(c, auth, who))}
 
@@ -2033,7 +1385,7 @@ def _decide_proposal(c, auth, who, pid, body):
     **api_v2(
         "Goals",
         "decideGoalProposal",
-        "A person's own decision, made by whoever owns the goal or KPI: confirm makes the change as them, reject drops it. An Add a KPI suggestion may be confirmed with a `target` for the link (as a goal's KPI target), used in place of its own.",
+        "A person's own decision, made by whoever owns the goal: confirm makes the change as them, reject drops it.",
         "GoalProposalResult",
     ),
 )
@@ -2050,9 +1402,9 @@ def proposal_decide(request: Request, pid: str, body: M.GoalProposalDecision, de
 
 @router.post("/api/v2/proposals/turned-down")
 def proposal_turned_down(request: Request, body: M.GoalProposal, deps: Injected):
-    """The owner's "no" in their Assistant chat to a suggestion the Strategy Owner would make (a number or a date, a
-    measure, new words, a flag): stored in this one call as a turned-down suggestion on the goal, with the owner's
-    message as its reason. It cites their message (`--on-behalf-of turn`): no read-back and no Confirm card, since a
+    """The owner's "no" in their Assistant chat to a suggestion the Strategy Owner would make (new
+    words, a flag): stored in this one call as a turned-down suggestion on the goal, with the owner's message as its
+    reason. It cites their message (`--on-behalf-of turn`): no read-back and no Confirm card, since a
     "no" changes nothing."""
     auth = deps.auth
     who = request.state.identity
@@ -2064,21 +1416,19 @@ def proposal_turned_down(request: Request, body: M.GoalProposal, deps: Injected)
         if who.role != "owner" or body.kind not in GR.TURN_DOWN_KINDS:
             raise Problem(
                 "forbidden",
-                "Only the owner's Assistant turns a suggestion down in chat, for a goal, measure, wording, flag or Why",
+                "Only the owner's Assistant turns a suggestion down in chat, for a goal's wording or a flag",
                 403,
             )
         # Their words, as they wrote them: the Assistant judged them a no, and a no changes nothing but this record.
         cited = assistant_mod.cited_message(c, assistant_mod.instruction(c, who, "turn")["cited"]) or {}
         note = " ".join(str(cited.get("body") or "").split())[:1000]
         goal = _goal_or_404(c, body.goal_id) if body.goal_id else None
-        if body.kpi_id:
-            _kpi_or_404(c, auth, who, body.kpi_id)
         if goal and not readable_goals(c, auth, who, [goal]):
             raise Problem("not_found", "Unknown goal", 404)
-        # The "no" retires the card it refers to, whatever its words: the waiting card about the same measure,
+        # The "no" retires the card it refers to, whatever its words: the waiting card of the same kind on the goal,
         # not left under Needs you beside a second rejected row. Two waiting cards it could mean: nothing is
         # turned down, and the owner is asked which one.
-        cards = G.pending_like(c, body.kind, body.goal_id, body.kpi_id, body.payload)
+        cards = G.pending_like(c, body.kind, body.goal_id)
         if len(cards) > 1:
             raise Problem(
                 "conflict",
@@ -2086,15 +1436,9 @@ def proposal_turned_down(request: Request, body: M.GoalProposal, deps: Injected)
                 "ask the owner which one they mean",
                 409,
             )
-        item = (
-            cards[0]
-            if cards
-            else G.propose(c, who.actor, body.kind, body.goal_id, body.kpi_id, body.payload, body.reason)
-        )
+        item = cards[0] if cards else G.propose(c, who.actor, body.kind, body.goal_id, body.payload, body.reason)
         if not _decider(c, auth, who, item, turn=True):
-            raise Problem(
-                "forbidden", "Whoever owns the goal or the KPI decides, and only a person, on their own click", 403
-            )
+            raise Problem("forbidden", "Whoever owns the goal decides, and only a person, on their own click", 403)
         done = G.decide(c, who.actor, item["id"], "reject", note)
         return {"proposal": _reason_view(c, who, done, _hidden_owners(c, auth, who))}
 

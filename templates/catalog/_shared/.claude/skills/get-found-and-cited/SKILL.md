@@ -119,8 +119,7 @@ alerts.
    page and a prediction as a number ("named in 3 of 16 checked answers for question 4 to 8 of 16 by 2027-01-15").
 9. **Read the month and report.** Compare the same question in the same assistant across the months. Report movement
    only where it holds across more than one week or more than one assistant; a single change is an observation. Tie it
-   to what shipped, and say plainly when nothing explains a change. Publish the page in Output, log the KPI
-   (`tico kpi log`; `--help` shows the form), and file next month's three highest-value changes as tasks labelled
+   to what shipped, and say plainly when nothing explains a change. Publish the page in Output and file next month's three highest-value changes as tasks labelled
    with the search channel's slug, for example `channel:seo`.
 
 ## Gates

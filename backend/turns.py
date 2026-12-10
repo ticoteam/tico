@@ -188,7 +188,6 @@ HUB_PHRASES = {
     "rule": "Working on rules",
     "goal show": "Reading a goal",
     "goal create": "Creating a goal",
-    "kpi update": "Updating a KPI",
     "settings show": "Reading settings",
     "settings set": "Changing a setting",
     "finance": "Working in Finance",

@@ -122,7 +122,7 @@ export const openMatter = defineAction({
   target: ({ task }) => ({ kind: 'matter', id: task }),
 });
 
-// ---------------------------------------------------------------- goals and KPIs
+// ---------------------------------------------------------------- goals
 
 export const goalCreate = defineAction({
   id: 'goals.create',
@@ -183,10 +183,10 @@ export const goalMove = defineAction({
   target: ({ goal }) => ({ kind: 'goal', id: goal }),
 });
 
-/** Yes or no on what a teammate proposes for a goal or a KPI (a target, a measure, new words, a flag, a why). */
+/** Yes or no on what a teammate proposes for a goal (new words, a flag, a why). */
 export const goalDecide = defineAction({
   id: 'goals.decide',
-  title: 'Decide a proposal on a goal or a KPI',
+  title: 'Decide a proposal on a goal',
   kind: 'change',
   input: z.strictObject({ proposal: id, decision: z.enum(['confirm', 'reject'] as const) }),
   run: (_ctx, { proposal, decision }) => decideProposal(proposal, decision),
@@ -260,10 +260,7 @@ export const strategyOpenVersion = defineAction({
   kind: 'view',
   input: z.strictObject({ v: z.optional(versionN) }),
   run: ({ router }, { v }) => {
-    const loc = router.state.location;
-    // Growth's numbers beside it stay on the segment and month shown; an open panel closes.
-    const { segment, month } = loc.pathname === STRATEGY ? (loc.search as { segment?: string; month?: string }) : {};
-    return nav(router, STRATEGY, { segment, month, v });
+    return nav(router, STRATEGY, { v });
   },
   did: ({ v }) => (v ? `Opened v${v}` : 'Opened the latest version'),
   target: () => ({ kind: 'page', id: STRATEGY }),
@@ -441,7 +438,7 @@ import {
   type DateMark,
 } from './queries';
 
-/** Yes or no on what waits on you in Goals: a suggested change to the strategy or the brand book, a KPI or a target. */
+/** Yes or no on what waits on you in Goals: a suggested change to a goal, the strategy or the brand book. */
 export const goalsAnswer = defineAction({
   id: 'goals.answer',
   title: 'Answer a suggestion that waits on you in Goals',

@@ -574,8 +574,6 @@ class Stub(BaseHTTPRequestHandler):
         self.seen.append(("GET", self.path, self.headers.get("Authorization"), None))
         if self.path == "/api/v2/me":
             return self.reply(200, {"actor": "bot:assistant", "kind": "bot", "id": "assistant"})
-        if self.path.startswith("/api/v2/roadmap"):
-            return self.reply(200, {"ok": True})
         if self.path.startswith("/api/v2/decisions/readout"):
             return self.reply(200, {"sets": [], "text": "Decide readout"})
         if self.path.startswith("/api/v2/tasks/T1"):
@@ -613,7 +611,6 @@ class Stub(BaseHTTPRequestHandler):
             for part in (
                 "/requesters",
                 "/moderate",
-                "/roadmaps/settings",
                 "/waits",
                 "/snooze",
                 "/comments",
@@ -1589,7 +1586,6 @@ def test_chat_send_runs_message_send_with_a_notice(monkeypatch):
         (["task", "type", "create", "--name", "Ops"], "tico task show"),
         (["task", "stuck"], "tico task list"),
         (["task", "thumbs", "t1", "r1", "up"], "tico task answer"),
-        (["growth", "idea", "create", "--title", "Referral"], "tico task create"),
     ],
 )
 def test_a_removed_command_prints_one_line_naming_its_replacement(argv, instead, capsys, monkeypatch):
@@ -1773,7 +1769,7 @@ def test_file_approved_by_path_asks_with_the_path_and_digest_as_query_fields(tmp
     }
 
 
-def test_growth_cli_flags_become_the_api_bodies_the_playbooks_rely_on(monkeypatch):
+def test_brand_draft_flags_become_the_api_body_the_playbooks_rely_on(monkeypatch):
     """The playbooks call these exact flags; each must land in the API field it names."""
     from clients import remotecli
 
@@ -1784,226 +1780,21 @@ def test_growth_cli_flags_become_the_api_bodies_the_playbooks_rely_on(monkeypatc
             self.__dict__["_tico_is_agent_ops"] = False
 
         def get(self, path, **query):
-            if path.startswith("growth/"):
-                sent.append(("GET", path, query))
-                return {}
-            return {"actor": "bot:growth", "kind": "bot"}
+            return {"actor": "bot:brand-lead", "kind": "bot"}
 
         def call(self, method, path, body=None, key=None, query=None, delegate=False):
             sent.append((method, path, body))
-            return {"kpi": {}}
+            return {}
 
         def post(self, path, body=None, key=None):
             return self.call("POST", path, body)
 
-        def patch(self, path, body=None, key=None):
-            return self.call("PATCH", path, body)
-
     monkeypatch.setattr(remotecli, "Client", Client)
     monkeypatch.setenv("HUB_API_URL", "https://hub.example.test")
-
-    def run(*argv):
-        remotecli.run(hubcli.parser().parse_args(list(argv)))
-        return sent[-1]
-
-    assert run(
-        "growth",
-        "channel",
-        "add",
-        "google-search",
-        "--name",
-        "Google search",
-        "--track",
-        "performance",
-        "--stage",
-        "testing",
-        "--owner",
-        "me",
-        "--budget",
-        "500",
-        "--source",
-        "src1",
-        "--why",
-        "Demand exists",
-        "--guardrail-kpi",
-        "k9",
-        "--guardrail-max",
-        "80",
-        "--sort",
-        "2",
-    ) == (
-        "POST",
-        "growth/channels",
-        {
-            "slug": "google-search",
-            "name": "Google search",
-            "track": "performance",
-            "stage": "testing",
-            "owner_ref": "bot:growth",
-            "budget_month": 500.0,
-            "source_id": "src1",
-            "why": "Demand exists",
-            "guardrail_kpi_id": "k9",
-            "guardrail_max": 80.0,
-            "sort": 2,
-        },
+    remotecli.run(
+        hubcli.parser().parse_args(["brand", "draft", "--section", "positioning", "--body", '"Acme cleans homes"'])
     )
-    assert run("growth", "channel", "update", "door", "--stage", "paused", "--owner", "") == (
-        "PATCH",
-        "growth/channels/door",
-        {"stage": "paused", "owner_ref": None},
-    )  # "" clears
-    assert run("growth", "channel", "update", "door", "--input-kpi", "kpi_new") == (
-        "PATCH",
-        "growth/channels/door",
-        {"input_kpi_id": "kpi_new"},
-    )
-    assert run("growth", "channel", "retire", "door") == ("POST", "growth/channels/door/retire", {})
-    assert run(
-        "growth",
-        "source",
-        "add",
-        "--truth-for",
-        "bookings",
-        "--system",
-        "Stripe",
-        "--reach-kind",
-        "mcp",
-        "--reach-ref",
-        "stripe",
-        "--may",
-        "read only",
-        "--owner",
-        "me",
-    ) == (
-        "POST",
-        "growth/sources",
-        {
-            "truth_for": "bookings",
-            "system": "Stripe",
-            "reach_kind": "mcp",
-            "reach_ref": "stripe",
-            "may": "read only",
-            "owner_ref": "bot:growth",
-        },
-    )
-    # A bot proposes the channel and its source in one ask; the source's fields go under source, without the prefix.
-    assert run(
-        "growth",
-        "channel",
-        "propose",
-        "linkedin",
-        "--name",
-        "LinkedIn posts",
-        "--source-system",
-        "HubSpot",
-        "--source-truth-for",
-        "signups",
-        "--source-reach-kind",
-        "mcp",
-        "--source-map",
-        "new_customers=signups",
-        "--ask",
-        "human:ana",
-    ) == (
-        "POST",
-        "growth/proposals",
-        {
-            "channel": {"slug": "linkedin", "name": "LinkedIn posts"},
-            "source": {
-                "truth_for": "signups",
-                "system": "HubSpot",
-                "reach_kind": "mcp",
-                "sync_map": {"fields": {"new_customers": "signups"}},
-            },
-            "ask": "human:ana",
-        },
-    )
-    assert run("growth", "channel", "propose", "linkedin", "--name", "LinkedIn") == (
-        "POST",
-        "growth/proposals",
-        {"channel": {"slug": "linkedin", "name": "LinkedIn"}},
-    )  # no source: none is proposed
-    assert run(
-        "growth", "source", "propose", "--channel", "linkedin", "--truth-for", "signups", "--system", "HubSpot"
-    ) == (
-        "POST",
-        "growth/proposals",
-        {"source": {"truth_for": "signups", "system": "HubSpot"}, "for_channel": "linkedin"},
-    )
-    assert run("growth", "source", "update", "src1", "--may", "pause ads") == (
-        "PATCH",
-        "growth/sources/src1",
-        {"may": "pause ads"},
-    )
-    assert run(
-        "growth",
-        "cohort",
-        "set",
-        "--channel",
-        "unknown",
-        "--month",
-        "2026-10",
-        "--new",
-        "18",
-        "--source",
-        "new_customers=Stripe",
-    ) == (
-        "PUT",
-        "growth/cohorts",
-        {"channel": "unknown", "month": "2026-10", "new_customers": 18, "sources": {"new_customers": "Stripe"}},
-    )
-    assert run(
-        "growth",
-        "cohort",
-        "set",
-        "--channel",
-        "door",
-        "--month",
-        "2026-10",
-        "--spend",
-        "900",
-        "--d30",
-        "42",
-        "--margin",
-        "70",
-        "--quality",
-        "estimate",
-    )[2] == {
-        "channel": "door",
-        "month": "2026-10",
-        "spend": 900.0,
-        "kept_d30": 42.0,
-        "margin_pct": 70.0,
-        "quality": "estimate",
-    }
-    assert run("growth", "cohort", "list", "--channel", "door", "--month", "2026-10", "--limit", "5") == (
-        "GET",
-        "growth/cohorts",
-        {"channel": "door", "month": "2026-10", "limit": 5},
-    )
-    assert run("growth", "economics", "--month", "2026-10") == ("GET", "growth/economics", {"month": "2026-10"})
-    assert run("growth", "numbers", "--months", "6") == ("GET", "growth/numbers", {"months": 6})
-    assert run("growth", "numbers", "--month", "2026-10") == ("GET", "growth/numbers", {"month": "2026-10"})
-    assert run("growth", "kpis") == ("GET", "growth/kpis", {})
-    assert run("growth", "settings") == ("GET", "growth/settings", {})
-    assert run("growth", "settings", "--set", "margin_pct=40", "--set", "unit=orders") == (
-        "PUT",
-        "growth/settings",
-        {"margin_pct": 40.0, "unit": "orders"},
-    )
-    kpi = run("kpi", "update", "k1", "--parent", "k0", "--role", "north_star", "--loop", "referral:2")[2]
-    assert (kpi["parent_kpi_id"], kpi["growth_role"], kpi["loop_name"], kpi["loop_step"]) == (
-        "k0",
-        "north_star",
-        "referral",
-        2,
-    )
-    assert "stage" not in kpi
-    assert run("brand", "draft", "--section", "positioning", "--body", '"Acme cleans homes"')[1:] == (
-        "brand/draft",
-        {"sections": {"positioning": "Acme cleans homes"}},
-    )
+    assert sent[-1][1:] == ("brand/draft", {"sections": {"positioning": "Acme cleans homes"}})
 
 
 def test_finance_has_no_card_fill_command():
@@ -2018,7 +1809,6 @@ def test_the_retired_gtm_lines_run_their_new_commands_with_a_notice(monkeypatch,
     for old, new in (
         (["gtm", "show", "--json"], ["strategy", "show", "--section", "how", "--json"]),
         (["gtm", "summary"], ["strategy", "show", "--section", "how"]),
-        (["gtm", "sources"], ["growth", "source", "list"]),
     ):
         assert hubcli.main(old) == 0
         assert ran[-1] == new
@@ -2035,7 +1825,7 @@ def test_strategy_show_section_how_prints_the_section_or_says_there_is_no_strate
             self.__dict__["_tico_is_agent_ops"] = False
 
         def get(self, path, **query):
-            return {"actor": "bot:growth", "kind": "bot"} if path == "me" else published
+            return {"actor": "bot:brand-lead", "kind": "bot"} if path == "me" else published
 
     monkeypatch.setattr(remotecli, "Client", Client)
     monkeypatch.setenv("HUB_API_URL", "https://hub.example.test")
@@ -2825,76 +2615,3 @@ def test_app_view_cli_sends_on_off_as_booleans_and_app_shot_keeps_the_token_off_
     assert command[2] == 'https://team.example/#/tasks' and command[4] == '390'
     assert 'tico_av_secret' not in ' '.join(command) and env['TICO_VIEW_TOKEN'] == 'tico_av_secret'
     assert out['view'] == 'v1' and out['read_only'] is True
-
-
-def test_a_growth_read_prints_the_next_setup_step_or_who_may_and_nothing_once_set_up():
-    from clients import remotecli
-
-    nxt = {
-        "step": "month",
-        "number": 4,
-        "says": "Add Search ads's first month: spend and new customers.",
-        "command": "tico growth cohort set --channel search-ads --month 2026-10 --spend <spend> --new <new customers>",
-        "you_may": True,
-    }
-    setup = {"done": False, "steps": [], "next": nxt}
-    out = remotecli.growth_text("growth cohort list", {"cohorts": [], "you_may": {}, "setup": setup})
-    assert out.splitlines() == [
-        "No months yet.",
-        "Next (step 4 of 4): Add Search ads's first month: spend and new customers.",
-        "  " + nxt["command"],
-    ]
-    who = [{"ref": "human:ana", "name": "Ana"}, {"ref": "human:ben", "name": "Ben"}]
-    setup["next"] = {**nxt, "you_may": False, "who_may": who, "bots_may": True}
-    out = remotecli.growth_text("growth economics", {"month": None, "rows": [], "setup": setup})
-    assert out.splitlines()[-1] == "  Only the owner, an admin or a bot can: Ana, Ben."
-    done = remotecli.growth_text("growth channel list", {"channels": [], "setup": {"done": True}, "you_may": {}})
-    assert done == "No channels yet."
-
-
-def test_an_unmarked_growth_month_sends_no_quality_and_the_help_says_it_is_an_estimate(monkeypatch):
-    """#292 C1, C2 and C9: the command and the MCP tool send no quality unless one is given (the server then saves an
-    estimate: backend/tests/test_growth_typed_quality.py), and both say so."""
-    from clients import hubtools, remotecli
-
-    sent = []
-
-    class Api:
-        def get(self, path, **kw):
-            return {"actor": "bot:growth", "kind": "bot"}
-
-        def call(self, method, path, body=None, key=None, query=None, delegate=False):
-            sent.append((method, path, body))
-            return {}
-
-    api = Api()
-    monkeypatch.setenv("HUB_API_URL", "https://api.example.invalid")
-    monkeypatch.setattr(remotecli, "Client", lambda *a, **kw: api)
-    argv = [
-        "growth",
-        "cohort",
-        "set",
-        "--channel",
-        "google-search",
-        "--month",
-        "2026-10",
-        "--spend",
-        "1800",
-        "--new",
-        "6",
-    ]
-    remotecli.run(hubcli.parser().parse_args(argv))
-    tool = hubtools.BY_NAME["tico_growth_cohort_set"]
-    tool["fn"](api, {"channel": "google-search", "month": "2026-10", "spend": 1800, "new_customers": 6})
-    tool["fn"](
-        api, {"channel": "google-search", "month": "2026-10", "spend": 1800, "new_customers": 6, "quality": None}
-    )
-    body = {"channel": "google-search", "month": "2026-10", "spend": 1800, "new_customers": 6}
-    assert sent == [("PUT", "growth/cohorts", body)] * 3
-    remotecli.run(hubcli.parser().parse_args([*argv, "--quality", "actual"]))
-    assert sent[-1][2] == {**body, "quality": "actual"}
-    assert tool["inputSchema"]["properties"]["quality"]["description"].startswith("Default estimate")
-    out = io.StringIO()
-    with contextlib.redirect_stdout(out), pytest.raises(SystemExit):
-        hubcli.parser().parse_args(["growth", "cohort", "set", "--help"])
-    assert "saved as estimates unless --quality actual" in " ".join(out.getvalue().split())

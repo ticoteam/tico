@@ -3,7 +3,7 @@
 Demo mode runs Tico on your own computer with a made-up company, Acme Lights, already in it: a holiday projector
 maker with a consumer side (families buy kits online) and a business side (shops, hotels and towns buy installs).
 Four people run it, Ana, Ben, Cara and Eli, with 55 AI employees on the team chart. It comes with a week of
-Updates, tasks in every state, a decision that needs you, strategy and goals, growth numbers, rules, automations,
+Updates, tasks in every state, a decision that needs you, strategy and goals, rules, automations,
 learnings, chats, meetings with transcripts, docs, files with versions, sample email and Slack threads, and two
 connected computers. No domain, no DNS, no sign-in, no model account.
 
@@ -90,7 +90,7 @@ node scripts/screenshots --only updates,settings-health   # some pages
 ```
 
 `scripts/screenshots` starts a demo, visits Updates, Tasks, Needs you, the team chart, a bot chat, Meetings, a
-meeting, Settings > General > Health > Details, Settings > Computers, Finish setup, a tour step, Docs, Market, Strategy, Growth, Finance,
+meeting, Settings > General > Health > Details, Settings > Computers, Finish setup, a tour step, Docs, Market, Strategy, Finance,
 Rules, Automations, Learnings, Threads, a Recruiting seat and Tools at a desktop and a phone
 width, light and dark, and writes `<page>-<desktop|phone>-<light|dark>.png`. It waits for the icon font and
 fails, instead of saving a bad picture, on any console error, failed request, error banner, unloaded icon or

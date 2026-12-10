@@ -39,7 +39,7 @@ All text in this skill is original. Ideas were drawn from the sources below. Rea
 
 ## Tico
 
-- `docs/growth.md`, `docs/goals-and-kpis.md`, `docs/finance-tools.md`, `docs/databases.md`, `docs/pages.md`,
+- `docs/goals-and-kpis.md`, `docs/finance-tools.md`, `docs/databases.md`, `docs/pages.md`,
   `docs/tasks.md` on `origin/main`, 2026-11-18: how Growth computes CAC, expected months, LTV and payback; the 60-month
   cap; observed LTV as net revenue; direct and loaded CAC; the minimum cohort; which rule named a channel; source
   health; KPI readings and proposals.

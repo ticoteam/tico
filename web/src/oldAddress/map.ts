@@ -237,7 +237,7 @@ export const ROWS: readonly Row[] = [
   { page: 'Tools', path: new RegExp(`^#/tools${tail}$`), to: ([rest], q) => toolsAddress(rest ?? '', q) },
 
   { page: 'Strategy › Brand', path: new RegExp(`^#/strategy/brand${tail}$`), to: () => '/company/strategy/brand' },
-  // Growth's numbers are on Strategy.
+  // Growth is gone: its old address opens Strategy.
   { page: 'Growth', path: new RegExp(`^#/growth${tail}$`), to: () => '/company/strategy' },
   { page: 'Risk › Disputes', path: /^#\/risk\/disputes\/?$/, to: () => '/company/risk/disputes' },
   { page: 'Risk, one risk', path: /^#\/risk\/r\/([^/]+)$/, to: ([slug]) => at('/company/risk', { risk: dec(slug) }) },
@@ -303,8 +303,8 @@ export const ROWS: readonly Row[] = [
   { page: 'Company page (Share, in Overview)', path: /^#\/overview\/company-page$/, to: () => '/company' },
   { page: 'Team', path: /^#\/team\/([^/]+)(?:\/.*)?$/, to: ([name]) => `/team/${seg(name)}` },
   { page: 'Welcome (first run)', path: /^#\/welcome$/, to: () => '/' },
-  // The Roadmap ranked the Product pipeline's tasks; that pipeline is on Tasks.
-  { page: 'Roadmap', path: /^#\/roadmap$/, to: () => '/roadmap' },
+  // The Roadmap is gone: its pipeline is on Tasks.
+  { page: 'Roadmap', path: /^#\/roadmap$/, to: () => '/tasks' },
   { page: 'Tags', path: /^#\/tags$/, to: () => '/tags' },
   { page: 'Tag', path: /^#\/tag\/(.+)$/, to: ([tag]) => `/tags/${seg(tag)}` },
   // A task by number: the new app finds its pipeline and replaces the address.

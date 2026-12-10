@@ -29,7 +29,6 @@ from .json_response import TAGGED
 
 # Reads that change something when they are read (a "seen" mark, a shown-email record, a stream) are never shared.
 UNSHARED = frozenset({"/api/v2/events", "/api/v2/email/sends/{sid}"})
-UNSHARED_PLACES = frozenset({"growth"})
 DEFAULT_SECONDS = 1.0
 
 clock: Callable[[], float] = time.monotonic
@@ -53,8 +52,6 @@ def key_of(request: Any, route: str) -> tuple[Any, ...] | None:
     if who is None or who.role not in ("human", "owner") or who.via or who.support or who.view:
         return None
     if getattr(request.state, "delegation", None):
-        return None
-    if route == "/api/v2/places/{place}" and request.path_params.get("place") in UNSHARED_PLACES:
         return None
     headers = request.headers
     # A route that answers If-None-Match itself (GET /api/v2/tasks) answers each validator differently; on the tagged

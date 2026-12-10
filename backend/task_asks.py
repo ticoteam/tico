@@ -187,8 +187,8 @@ _ON_OK_STORES: StoreHooks[Callable[..., object]] = StoreHooks()
 
 
 def register_on_ok(kind: str, step: Callable[..., object] | None, *, store: object = None) -> None:
-    """A module's own step for an OK on its kind (Support's report: backend/modules/support/registration.py, a Growth
-    proposal: backend/modules/growth/registration.py, a Finance action: backend/modules/finance/registration.py). With
+    """A module's own step for an OK on its kind (Support's report: backend/modules/support/registration.py, a Finance
+    action: backend/modules/finance/registration.py). With
     `store`, that store's own step (backend/store_hooks.py), never another store's; None there is its module off in that
     store, where an OK of its kind is refused rather than handed to the process's step."""
     if store is not None:
@@ -206,10 +206,6 @@ def on_ok(conn: "sqlite3.Connection", kind: str) -> Callable[..., object] | Off 
     return own if own is not None else ON_OK.get(kind)
 
 
-# Kinds whose OK is its module's registered step (register_on_ok) under its module's own rule (register_may_ok): a
-# Growth proposal is added only by its step, and OK'd only by whom its rule allows. With either not registered, the OK
-# is refused, never recorded with nothing done or given by whoever it was asked of.
-NEEDS_STEP = ("growth",)
 # Kinds whose OK is its module's step and nothing else, under the usual rule for who may give it: a Finance action is
 # done by Finance's step in the OK's transaction (backend/modules/finance/registration.py). With no step registered in
 # the OK's store, the OK is refused and stays waiting, never recorded with its action skipped.
@@ -226,15 +222,13 @@ OWNED = (
     "webhook",
     "publish",
     "finance",
-    "growth",
     "rule",
     "outbound",
 )
 
 # Who may OK a subject of this kind under the subject's own rule, called as fn(conn, person, grant) -> the refusal's
-# words, or None when `person` may. Checked when the OK is given and again when it is used. A NEEDS_STEP kind (Growth)
-# that is not here is OK'd by nobody until its module registers its rule. An OWNED kind that is not here is OK'd only
-# by the person its module asked: giving the ask to someone else never hands on the right to OK it.
+# words, or None when `person` may. Checked when the OK is given and again when it is used. An OWNED kind that is not
+# here is OK'd only by the person its module asked: giving the ask to someone else never hands on the right to OK it.
 # A module whose check needs the caller's sign-in (an inbox's approvers, a letter's) checks it itself, in its ON_OK
 # step and again before it acts: CHECKS_ITSELF.
 MAY_OK: dict[str, Callable[..., str | None]] = {
@@ -246,14 +240,9 @@ CHECKS_ITSELF = ("email_send", "letter")
 
 
 def register_may_ok(kind: str, check: Callable[..., str | None]) -> None:
-    """A module's own rule for who may OK its kind (a Growth proposal's: backend/modules/growth/registration.py). Until
-    it registers, nobody may OK a NEEDS_STEP kind (Growth's)."""
+    """A module's own rule for who may OK its kind."""
     MAY_OK[kind] = check
 
-
-# Kinds whose OK anyone its MAY_OK rule lets OK it may give, not only the person it waits on: a bot's Growth proposal is
-# asked of the owner, and any admin may OK it (backend/modules/growth/growth_proposals.py). Shown, own click and used once still hold.
-ANY_ALLOWED = ("growth",)
 
 # The kinds a bot may ask for and use through the generic routes (POST /api/v2/tasks/{id}/oks, POST
 # /api/v2/oks/{id}/use), each with who may OK it. Nothing else: a kind not here is refused when asked, and an OK of a
@@ -297,7 +286,6 @@ FILED_TITLES: dict[str, str] = {
     "webhook": "Make a webhook endpoint",
     "publish": "Publish to the roadmap",
     "finance": "OK a Finance action",
-    "growth": "Add to Growth",
     "outbound": "Approve a send",
 }
 
@@ -371,7 +359,7 @@ FINANCE_ABOUT_CHARS = 200  # room for a full payee and amount before the reasons
 
 def _published_title(content: object) -> str:
     """The public title a roadmap OK publishes: its content's text is the JSON of the published values
-    (roadmaps.publication_payload). "" when the change does not set one (a summary only); about() then reads the task's
+    (task_publication.publication_payload). "" when the change does not set one (a summary only); about() then reads the task's
     own public title."""
     text = cast("dict[str, object]", content).get("text") if isinstance(content, dict) else None
     try:
@@ -641,15 +629,6 @@ def refuses_plain_ok(conn: "sqlite3.Connection", requirement_id: str, value: obj
     if value != "ok" or _GIVING.get() == requirement_id:
         return None
     return FROM_PREVIEW if bound(conn, requirement_id) else None
-
-
-def given_by_another_allowed(conn: "sqlite3.Connection", requirement_id: str, value: object) -> bool:
-    """For the engine's answer check: whether give_ok is answering `ok` to an OK of an ANY_ALLOWED kind, whose giver
-    it already checked against the kind's rule (MAY_OK), so someone other than the person it waits on may answer."""
-    if value != "ok" or _GIVING.get() != requirement_id:
-        return False
-    found = grant(conn, requirement_id)
-    return bool(found) and kind_of(found["subject"]) in ANY_ALLOWED
 
 
 # The bots that act for a person (backend/assistant.py, backend/agent_ops_act.py): they never give an OK of any kind.
@@ -1000,14 +979,14 @@ def give_ok(
     if state == OK:
         return row.get("answer_id")
     # A waiting OK whose module is off here, or whose step it needs is not registered, is refused and stays waiting.
-    if isinstance(found, Off) or found is None and kind_of(row["subject"]) in (*NEEDS_STEP, *STEP_REQUIRED):
+    if isinstance(found, Off) or found is None and kind_of(row["subject"]) in STEP_REQUIRED:
         _refuse(conn, person, "task_requirement", "The module this OK is for is not running here: nothing is given")
     if row.get("revoked_at"):
         _refuse(conn, person, "task_requirement", "This was sent back or taken back: it needs a new ask", task_id)
     if state == WITHDRAWN or not requirement or not visit or visit.get("left_at"):
         _refuse(conn, person, "task_requirement", "This is not asked any more", task_id)
     asked_of = R.person_of(conn, requirement, visit["id"])
-    if asked_of != person and kind_of(row["subject"]) not in ANY_ALLOWED:
+    if asked_of != person:
         name = H.actor_name(conn, asked_of) if asked_of else "someone who is here: give it to them"
         _refuse(conn, person, "task_requirement", f"This is asked of {name}", task_id)
     if str(shown_hash or "") != row["content_hash"]:
@@ -1074,8 +1053,6 @@ def _authority(conn: "sqlite3.Connection", person: str, row: Row) -> str | None:
     check = MAY_OK.get(kind)
     if check:
         return check(conn, person, row)
-    if kind in NEEDS_STEP:
-        return "The module this OK is for is not running here: nobody may OK it"  # its own rule says who: fail closed
     if kind not in OWNED:
         return "Nobody may OK this kind of act"  # no rule says who may: fail closed
     named = str(row.get("asked_of_id") or "")

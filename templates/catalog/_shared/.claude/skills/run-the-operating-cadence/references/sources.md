@@ -4,9 +4,8 @@ What this skill drew from. Ideas only; all wording is original. Checked 2026-11-
 
 ## Tico
 
-- `docs/goals-and-kpis.md`: KPI fields, immutable readings, weeks ending Sunday, quality (measured, estimate, partial),
-  freshness (fresh, stale, missing), improvement and maintenance targets, the automatic per-bot KPIs, proposals.
-- `docs/strategy.md`: bets, what they rule out, wrong-if, bet health from KPI-backed goals only.
+- `docs/goals-and-kpis.md`: goals, check-ins, their colours and proposals.
+- `docs/strategy.md`: bets, what they rule out, wrong-if, bet health from the goals that serve it.
 - `docs/tasks.md`, `docs/pages.md`: tasks, labels, asks and OKs, publishing pages with a cadence.
 - `docs/finance-tools.md`: `tico finance metric` and `tico finance report`.
 - Catalog skills folded in or kept as sub-steps: see `../../MERGES.md`.

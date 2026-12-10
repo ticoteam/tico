@@ -250,14 +250,14 @@ def test_server_env_sources_whole_with_spaces(tmp_path, booted):
 
 def test_a_dev_copy_drops_deleted_tasks_requesters(tmp_path, booted):
     import json
-    from backend import roadmaps
+    from backend import task_publication
     from backend.task_delete import delete_tasks
 
     store = Store(Settings(db_path=_copy(booted, tmp_path / "live" / "hub.sqlite")))
     with store.transaction() as c:
         c.execute("INSERT INTO humans(id,name,email) VALUES('morgan','Morgan','morgan@acme.example')")
         task = H.task_create(c, "human:morgan", "Faster exports", "Customer asks", "human:morgan")
-        roadmaps.add_requester(
+        task_publication.add_requester(
             c, task["id"], {"email": "jane@customer.example", "phone": "555-0100", "source": "public_form"}
         )
         assert delete_tasks(c, [task["id"]], apply=True)["applied"]

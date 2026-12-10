@@ -1,7 +1,7 @@
 # Company
 
 Open Company from the desktop sidebar or the mobile More menu (it was called Overview; ⌘K still finds it by that name).
-It is where Tico opens. Strategy, Finance (for those who see it) and Growth sit under it in the sidebar; its chevron
+It is where Tico opens. Strategy and Finance (for those who see it) sit under it in the sidebar; its chevron
 folds them, kept per browser. Company is one page (`#/home`), with no tabs: the company's figures across the top, then
 the [Floor](#floor). The addresses of the
 views it once had (`#/overview`, `#/overview/floor`, `#/overview/campus`, `#/overview/graph`, `#/overview/factories`)
@@ -32,7 +32,6 @@ not a pin.
 | Done per week | Tasks done each week | team, weeks (4 to 26, 8 by default) |
 | Needs you | The reader's own count and top three; with a team, the items its bots are behind | team |
 | Spend | This month's spend against the monthly budget | team |
-| KPI | One KPI's latest value and trend | kpi |
 | Automation runs | Runs in the last 24 hours, failures first | team |
 | Latest pages | The newest current [pages](pages.md): not archived or replaced | team, count (1 to 10) |
 | Needs attention | The reader's own Needs you: count and top five | none |
@@ -40,8 +39,8 @@ not a pin.
 | My tasks | Open tasks the reader owns, the soonest due first | count (1 to 10) |
 | Updates | The newest updates the reader may read, and how many are unread | count (1 to 10) |
 
-Every card is drawn for whoever reads it, from what they may already see: tasks they may read, their own Needs you, KPIs
-whose owner they may read, automations they may see. Spend shows to the owner and admins, and to a lead for a group they
+Every card is drawn for whoever reads it, from what they may already see: tasks they may read, their own Needs you,
+automations they may see. Spend shows to the owner and admins, and to a lead for a group they
 lead. A card that shows the reader nothing is hidden for them.
 
 People change a sidebar from its ⋯ menu; bots and Agent Ops (with the rights of the person who asked) use `tico card

@@ -7,7 +7,7 @@ should be re-read at the primary source before use.
 
 - `docs/creating-bots.md`, `docs/starter-bots.md`, `docs/org-chart.md`, `docs/permissions.md`: how bots are created
   through Agent Ops, the weekly create and archive limits, the first-week routine, and the bar for a good bot.
-- `docs/goals-and-kpis.md`: KPI fields, readings, the automatic per-bot KPIs.
+- `docs/goals-and-kpis.md`: goals, check-ins and their colours.
 - Catalog skills folded in or kept as sub-steps: see `../../MERGES.md`.
 
 ## Role definition and hiring method

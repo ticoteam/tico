@@ -128,7 +128,7 @@ Tico draws one line above every page, as a card and at full size. The page canno
 
 ## Live blocks
 
-A page can carry four live tags. The server replaces each one, when the page is shown, with a short list made for
+A page can carry three live tags. The server replaces each one, when the page is shown, with a short list made for
 the one person or bot viewing it. The tags themselves fetch nothing: the lists are in the page when it loads.
 
 - `<tico-tasks waiting-on="viewer" [bot="SLUG"] [parent="TASK"] [limit="N"]></tico-tasks>`: the tasks waiting on the
@@ -136,23 +136,6 @@ the one person or bot viewing it. The tags themselves fetch nothing: the lists a
 - `<tico-task id="TASK"></tico-task>`: one task's title, status and a link. Nothing when the viewer may not see it.
 - `<tico-files task="TASK" [kind="page|document|image|data|media|video|audio"] [limit="N"]></tico-files>`: the files on a task
   the viewer may see. A page links to its page view, any other file to the task. `video` and `audio` mean `media`.
-- `<tico-kpi bot="SLUG" name="KPI" [period="7d|30d"]></tico-kpi>`: one of the bot's automatic KPIs
-  ([KPIs](goals-and-kpis.md)), its current value and its change on the previous period. `name` is the KPI's key:
-  `tasks_done_7d`, `first_response_min`, `approval_rate_30d`, `failed_runs_7d` or `cost_7d`, or its name. `period` is
-  optional. Set it only to the KPI's own window; any other value makes the tag show nothing.
-- `<tico-kpi id="KPI_ID"></tico-kpi>`: a stored KPI, such as "Booked demos" ([KPIs](goals-and-kpis.md)). The id is in
-  `tico kpi list`. It shows the latest reading's value and unit, and its change on the reading closest to one cadence
-  period before (the previous reading when the KPI has no cadence), such as `▲ 3 demos vs previous week`. `period`
-  does not apply to `id`. Readings marked partial, and readings a correction replaced, are not used. For a KPI with a
-  cadence, the change is left out when that reading is more than two periods older than the latest. The value still
-  shows.
-
-A KPI tag shows nothing when the viewer may not read its owner, when the name or id is not a KPI, when a stored KPI is
-archived, or when there is no reading yet. An automatic KPI tag also shows nothing when the bot's history includes
-private work, even for its manager. Private work is a private task the bot owned, requested or carried into its next
-run. It also includes a private task that a chat message to the bot was about. This rule does not apply to stored KPIs.
-A stored KPI owned by a bot is hidden from a viewer who may not read that bot, as its API route hides it. A KPI never
-shows a zero for a missing value.
 
 `limit` defaults to 10 and is at most 50. Links open the task in the app in a new tab. A list uses the same rules as
 Needs you, the task page and the Library, so a viewer never sees a title, a count or a name they could not open.
@@ -234,9 +217,9 @@ line, and opens in the file viewer's sandboxed preview, which shows it without i
 
 A page version can be an app: it reads Tico as the person viewing it, through Tico's bridge.
 
-    tico page publish reports/spend.html --app "reads=tasks,kpis,store"
+    tico page publish reports/spend.html --app "reads=tasks,store"
 
-- **`--app reads=...`** names what this version may read: `tasks`, `files`, `pages`, `kpis`, `contacts` and
+- **`--app reads=...`** names what this version may read: `tasks`, `files`, `pages`, `contacts` and
   `store` (the page's own data). Each version declares its own, and a change of access is a new version, approved
   like any other. Leave it out and the version is a plain page.
 - **Sealed.** An app is framed without same-origin, so it has an origin of its own: no `localStorage` or cookies,

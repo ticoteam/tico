@@ -16,10 +16,8 @@ import type { StrategySections } from '@/api/schema';
 import { STRATEGY_TABS, type StrategyTab } from './routing';
 import './company.css';
 
-/* Strategy and Brand, each its own address under /company/strategy, so Back and a shared link restore it. Strategy
-   shares its page with Growth's numbers: the route lays `StrategyRead` into Growth's board, under this head, because
-   Growth imports Company and never the other way round. Both keep versions: a past one opens at `?v=`. Market is its
-   own page; the team chart is on Alignment. */
+/* Strategy and Brand, each its own address under /company/strategy, so Back and a shared link restore it. Both keep
+   versions: a past one opens at `?v=`. Market is its own page; the team chart is on Alignment. */
 
 export { STRATEGY_TABS, type StrategyTab };
 export type StrategySearch = { panel?: string; v?: number; edit?: boolean };
@@ -84,17 +82,18 @@ const paragraphs = (text: string) =>
     .map((p) => p.trim().replace(/^#+\s*/, ''))
     .filter(Boolean);
 
-/** No strategy and no bets, once read: with no numbers either, the page says it has nothing yet. */
-export const useNoStrategy = () => useQuery({ ...strategyQuery, select: (s) => !s.current && !s.bets.length }).data === true;
+/** The Strategy tab: the strategy as written, or a past version at `?v=`. */
+export function StrategyPage({ v }: { v?: number }) {
+  return <Document {...strategyHead('strategy')} body={<StrategyRead v={v} />} />;
+}
 
 /** The strategy as written, at the reading measure: who published it and its version, the summary, the bets and each
-    part. It and a past version (`v`) are reads with their own states, kept here so they never blank the numbers
-    beside them. */
+    part. It and a past version (`v`) are reads with their own states, so a slow one shows its own loading in place. */
 export function StrategyRead({ v }: { v?: number }) {
   const q = useQuery(strategyQuery);
   if (!q.data)
     return (
-      <article className="read strategy-read" data-target="strategy:read">
+      <div className="strategy-read" data-target="strategy:read">
         {readState(q) === 'loading' ? (
           <SkeletonRows rows={4} />
         ) : (
@@ -102,7 +101,7 @@ export function StrategyRead({ v }: { v?: number }) {
             <ReadFault what="Strategy" reads={[q]} inline />
           </p>
         )}
-      </article>
+      </div>
     );
   return <StrategyText s={q.data} v={v} />;
 }
@@ -119,7 +118,7 @@ function StrategyText({ s, v: want }: { s: Strategy; v?: number }) {
   const pick = (versions.data?.length ?? 0) > 1 && shown ? <VersionPick rows={versions.data ?? []} shown={shown} action="strategy.openVersion" inline /> : null;
   if (asked && !past.isSuccess)
     return (
-      <article className="read strategy-read" data-target="strategy:read">
+      <div className="strategy-read" data-target="strategy:read">
         {pick && <div className="read-by">{pick}</div>}
         {readState(past) === 'loading' ? (
           <SkeletonRows rows={4} />
@@ -128,10 +127,10 @@ function StrategyText({ s, v: want }: { s: Strategy; v?: number }) {
             <ReadFault what={`v${asked}`} reads={[past]} inline />
           </p>
         )}
-      </article>
+      </div>
     );
   return (
-    <article className="read strategy-read" data-target="strategy:read">
+    <div className="strategy-read" data-target="strategy:read">
       {v && (
         <div className="read-by">
           <Face id={v.published_by} />
@@ -172,7 +171,7 @@ function StrategyText({ s, v: want }: { s: Strategy; v?: number }) {
           </Part>
         ) : null,
       )}
-    </article>
+    </div>
   );
 }
 

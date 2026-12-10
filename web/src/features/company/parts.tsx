@@ -100,41 +100,6 @@ export function useDo(id: string) {
   };
 }
 
-/** How a KPI has moved: its last readings as one thin line that ends in a point (company.js trend). */
-export function Trend({ points }: { points: readonly number[] }) {
-  const w = 56;
-  const h = 16;
-  const n = points.length;
-  if (!n) return <span className="trend" />;
-  const min = Math.min(...points);
-  const max = Math.max(...points);
-  const x = (i: number) => (n > 1 ? 2.5 + (i * (w - 5)) / (n - 1) : w - 2.5);
-  const y = (v: number) => (max === min ? h / 2 : h - 3 - ((v - min) / (max - min)) * (h - 6));
-  return (
-    <svg className="trend" viewBox={`0 0 ${w} ${h}`} aria-hidden="true">
-      {n > 1 && <path d={points.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)} ${y(v).toFixed(1)}`).join(' ')} />}
-      <circle cx={x(n - 1).toFixed(1)} cy={y(points[n - 1] ?? 0).toFixed(1)} r="2" />
-    </svg>
-  );
-}
-
-/* A number with its unit, as the server writes it (backend/kpis.py amount): '52%', '$1,200', '148 studios'. */
-const SYMBOLS = new Set(['%', 'pp', '$', '€', '£']);
-const COUNT_WORDS = /^(count|people|customers|users|orders|tasks|items|studios)$/i;
-export function amount(value: number | null | undefined, unit = ''): string {
-  if (value == null || !Number.isFinite(value)) return '';
-  const u = unit.trim();
-  const whole = Number.isInteger(value) || (!!u && !SYMBOLS.has(u) && COUNT_WORDS.test(u));
-  const abs = Math.abs(value);
-  const rounded = whole ? Math.round(abs) : Math.round(abs * 10) / 10;
-  const sign = value < 0 && rounded > 0 ? '−' : '';
-  const text = whole ? rounded.toLocaleString('en-US') : rounded.toLocaleString('en-US', { maximumFractionDigits: 1 });
-  if (!u) return sign + text;
-  if (u === '%' || u === 'pp') return sign + text + u;
-  if (u === '$' || u === '€' || u === '£') return sign + u + text;
-  return `${sign}${text} ${u}`;
-}
-
 /** Dollars, whole: '$1,284', '−$500'. Money from a figure, not from a ledger, so no cents. */
 export function usd(v: number): string {
   const rounded = Math.round(Math.abs(v));

@@ -10,7 +10,7 @@ import { toast } from '@/kit/Toast';
 import type { PageState } from '@/pagekinds';
 import { validateFinanceSearch } from './search';
 
-/* The parts Finance and Growth share, ported from pages/3-company/finance.js. */
+/* Finance's parts, ported from pages/3-company/finance.js. */
 
 /** The teammate the owner reads Finance as (`?as=`), or undefined for their own view. */
 export const useViewAs = () => validateFinanceSearch(useSearch({ strict: false }) as Record<string, unknown>).as;

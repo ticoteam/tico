@@ -140,7 +140,7 @@ def is_public_or_self_authed(request, settings, route):
     path, method = request.url.path, request.method
     reads = method in ("GET", "HEAD")
     return bool(
-        # An outside requester's withdrawal link (backend/roadmaps.py withdraw): its token is the credential.
+        # An outside requester's withdrawal link (backend/task_publication.py withdraw): its token is the credential.
         (method == "DELETE" and cors.WITHDRAW_PATH.fullmatch(path))
         # A visual in a reply (backend/visuals.py): its signed token is the credential, and the app's cookies are
         # never read there. Its own headers stand: nothing below adds the app's framing or caching rules.
@@ -153,8 +153,6 @@ def is_public_or_self_authed(request, settings, route):
         or (path in DOWNLOAD_PATHS and method == "GET")
         # A webhook trigger's address carries its own secret (backend/triggers.py).
         or (path.startswith(TRIGGER_HOOK_PATH) and method == "POST")
-        # A file source's signed address (backend/modules/growth/growth.py): its HMAC signature is the right to post.
-        or (path.startswith("/api/v2/growth/in/") and method == "POST")
         # A listening's push address carries its own token (backend/listening.py).
         or (path.startswith(LISTENING_PUSH_PATH) and method == "POST")
         # A proxied tool call (backend/tool_proxy.py) carries its own signed token where the vendor's key goes, and

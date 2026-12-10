@@ -1,4 +1,4 @@
-"""Goals, KPIs and proposals.
+"""Goals and proposals.
 
 Moved from clients/hubtools.py; clients/commands/__init__.py says how the table is put together."""
 
@@ -11,7 +11,6 @@ from clients.commands._registry import tool
 from clients.commands._schemas import GOAL_STATUSES, PROPOSAL_KINDS, _key, _s, _target
 from clients.commands._requester import _asked
 from clients.commands._shared import json_file, text_file
-from clients.tico import APIError
 
 
 # ----------------------------------------------------------------------------- goals
@@ -52,12 +51,12 @@ def goal_read_back(api, args):
 @tool(
     "tico_goal_save",
     "Record the owner's \"no\" to a suggestion you made in chat (path /api/v2/proposals/turned-down, with kind, "
-    "goal_id, kpi_id, payload and the owner's words as reason), citing their message. A goal change is never "
+    "goal_id, payload and the owner's words as reason), citing their message. A goal change is never "
     "saved here: read it back (tico_goal_read_back) and the owner's tap on its Confirm card saves it.",
     {
         "method": {"type": "string", "enum": ["POST"]},
         "path": _s("/api/v2/proposals/turned-down"),
-        "body": _s("The JSON body: kind, goal_id, kpi_id, payload and reason"),
+        "body": _s("The JSON body: kind, goal_id, payload and reason"),
         "on_behalf_of": GOAL_YES,
     },
     required=("method", "path", "body", "on_behalf_of"),
@@ -97,7 +96,7 @@ def goals(api, args):
 
 @tool(
     "tico_goal_show",
-    "One goal: its body, KPIs with their latest readings, the goals it serves and "
+    "One goal: its body, its check-ins, the goals it serves and "
     "the goals under it, the tasks naming it, and its history.",
     {"id": _s("Goal id")},
     required=("id",),
@@ -145,7 +144,7 @@ def goal_create(api, args):
     "done when reached, dropped when it stops mattering. A colour set by hand sticks, with your name and "
     "note, until a person hands it back (status `auto`); the Strategy Owner only suggests a different one. "
     "`auto` lets the Strategy Owner set the colour again: it ends a colour set by hand and works the automatic one "
-    "out now, from the goal's KPIs, or its owner's check-ins and tasks. The goal's owner, the owner of the goal "
+    "out now, from its owner's check-ins and tasks. The goal's owner, the owner of the goal "
     "it serves, or someone above them.",
     {
         "id": _s("Goal id"),
@@ -177,15 +176,13 @@ def goal_refresh(api, args):
 
 @tool(
     "tico_goal_checkin",
-    "Record how the owner says a goal is going, in their words: interpretation, kept "
-    "apart from the readings (facts). It colours a goal that has no KPI. The goal's owner, someone above "
+    "Record how the owner says a goal is going, in their words. It colours the goal. The goal's owner, someone above "
     "them, or the Strategy Owner recording an owner's answer (`from_actor`).",
     {
         "id": _s("Goal id"),
         "body": _s("What is going on, in a sentence or two"),
         "signal": {"type": "string", "enum": ["on_track", "at_risk", "off_track"]},
         "from_actor": _s("Whose words these are, when you record them for someone else: a bot slug or a person id"),
-        "kpi_id": _s("The KPI that prompted it, if any"),
     },
     required=("id", "body"),
     writes=True,
@@ -194,7 +191,6 @@ def goal_checkin(api, args):
     body = {
         "body": args["body"],
         "signal": args.get("signal"),
-        "kpi_id": args.get("kpi_id"),
         "from_actor": _target(api, args["from_actor"]) if args.get("from_actor") else None,
     }
     return api.post(f"goals/{args['id']}/checkins", body, key=_key(args))["checkin"]
@@ -207,8 +203,7 @@ def goal_checkins(api, args):
 
 @tool(
     "tico_goal_needs_you",
-    "What waits on you among goals: red KPIs on goals you own, stale KPIs you own, "
-    "and definition or target changes you are asked to confirm.",
+    "What waits on you among goals: proposals you are asked to confirm.",
     {},
 )
 def goal_needs_you(api, args):
@@ -260,284 +255,10 @@ def goal_update(api, args):
     return _asked(api, args).post("goals/" + args["id"], body, key=_key(args))["goal"]
 
 
-# The target lives on the link between a goal and a KPI: an improvement (baseline, target, deadline) or a
-# range to stay inside (min, max).
-TARGET_PROPS = {
-    "baseline": {"type": "number", "description": "Improvement: where it starts; default the latest reading"},
-    "target": {"type": "number", "description": "Improvement: the value to reach (needs a deadline)"},
-    "deadline": _s("Improvement: the date the target is due, YYYY-MM-DD"),
-    "min": {"type": "number", "description": "Range to keep it in: the lowest acceptable value"},
-    "max": {"type": "number", "description": "Range to keep it in: the highest acceptable value"},
-}
-
-
-KPI_PROPS = {
-    "definition": _s("What exactly is counted, in a sentence"),
-    "unit": _s("demos, $, %, days", default=""),
-    "direction": {"type": "string", "enum": ["up", "down", "range"], "description": "Which way is good"},
-    "cadence": {"type": "string", "enum": ["daily", "weekly", "monthly"], "description": "How often it is read"},
-    "source_note": _s("Where the number comes from"),
-}
-
-
-KPI_TREE_PROPS = {
-    "parent_kpi_id": _s("The KPI this one feeds in the growth tree; \"\" clears"),
-    "growth_role": {
-        "type": "string",
-        "enum": ["north_star", "input", "guardrail", "check_signups", "check_new_customers", "check_cost", ""],
-        "description": "One North Star at a time: naming a new one moves the role; \"\" clears. check_*: an outside "
-        "total (Stripe, Finance, analytics) that Growth's health compares with its own figure for the month",
-    },
-    "stage": {
-        "type": "string",
-        "enum": ["reach", "acquire", "activate", "retain", "refer", ""],
-        "description": "Funnel stage; \"\" clears",
-    },
-    "loop": _s("NAME:STEP, its place in a growth loop (referral:2); \"\" clears"),
-}
-
-
-def _target_body(args):
-    """The link's target fields: a range when min or max is given, an improvement when a target is, else none."""
-    body = {k: args.get(k) for k in ("baseline", "target", "deadline", "min", "max") if args.get(k) is not None}
-    body["kind"] = (
-        "maintain"
-        if body.get("min") is not None or body.get("max") is not None
-        else "improve"
-        if body.get("target") is not None
-        else "none"
-    )
-    return body
-
-
-@tool(
-    "tico_kpi_list",
-    "The KPIs you may see, each with its latest reading, freshness and colour. `bot` is one bot's "
-    "five automatic KPIs (tasks done, time to first response, approval rate, failed runs, model "
-    "cost; Read on the bot).",
-    {
-        "goal_id": _s("Only the KPIs this goal uses"),
-        "owner": _s("Only this owner's: me, a bot slug or a person id"),
-        "unlinked": {"type": "boolean", "default": False, "description": "Only the KPIs no goal uses"},
-        "include_archived": {
-            "type": "boolean",
-            "default": False,
-            "description": "Include archived KPIs for explicit historical review",
-        },
-        "bot": _s("A bot slug: its automatic KPIs"),
-    },
-)
-def kpi_list(api, args):
-    return api.get(
-        "kpis",
-        goal_id=args.get("goal_id") or None,
-        owner=_target(api, args["owner"]) if args.get("owner") else None,
-        unlinked="1" if args.get("unlinked") else None,
-        auto_for=args.get("bot") or None,
-        include_archived="1" if args.get("include_archived") else None,
-    )
-
-
-@tool(
-    "tico_kpi_show",
-    "One KPI: its definition and version history, owner, the goals that use it with each target "
-    "and colour, every reading (oldest first, with what superseded what), and the latest "
-    "check-ins. `effective` leaves out the readings a correction replaced.",
-    {"id": _s("KPI id"), "effective": {"type": "boolean", "default": False}},
-    required=("id",),
-)
-def kpi_show(api, args):
-    kpi = api.get("kpis/" + args["id"])
-    if args.get("effective"):
-        readings = api.get(f"kpis/{args['id']}/readings", effective="1")
-        kpi = {**kpi, "readings": readings.get("readings", readings) if isinstance(readings, dict) else readings}
-    return kpi
-
-
-@tool(
-    "tico_kpi_create",
-    "Make a KPI: a measure that goals link to. Name what is counted, per what; give a definition, "
-    "the unit, which way is good, how often it is read and who is accountable (default you). With "
-    "`goal_id` it is linked to that goal, with the target on the link (an improvement: target and "
-    "deadline; or a range: min and max). The Strategy Owner proposes instead "
-    "(tico_proposal_create).",
-    {
-        "name": _s("'booked Calendly demos per two weeks'"),
-        "goal_id": _s("Link it to this goal"),
-        "owner": _s("`me` (default), `company` (the owner's), a bot slug or a person id"),
-        **KPI_PROPS,
-        **TARGET_PROPS,
-        "on_behalf_of": GOAL_YES,
-    },
-    required=("name",),
-    writes=True,
-)
-def kpi_add(api, args):
-    body = {
-        "name": args["name"],
-        "goal_id": args.get("goal_id"),
-        "owner": _target(api, args["owner"]) if args.get("owner") else None,
-        **{k: args[k] for k in KPI_PROPS if args.get(k) is not None},
-        **_target_body(args),
-    }
-    if args.get("on_behalf_of") and args.get("goal_id"):
-        body.pop("goal_id")
-        return _asked(api, args).post(f"goals/{args['goal_id']}/kpis", body, key=_key(args))["kpi"]
-    return _asked(api, args).post("kpis", body, key=_key(args))["kpi"]
-
-
-@tool(
-    "tico_kpi_update",
-    "Change a KPI. A change to what it measures (definition, unit, direction, cadence, "
-    "source note) is a new definition version; a rename or a new owner is not. The KPI's owner or someone above.",
-    {
-        "id": _s("KPI id"),
-        "name": _s("New name"),
-        "owner": _s("New owner: `me`, a bot slug or a person id"),
-        **KPI_PROPS,
-        **KPI_TREE_PROPS,
-    },
-    required=("id",),
-    writes=True,
-)
-def kpi_update(api, args):
-    body = {k: args.get(k) for k in ("name", *KPI_PROPS)}
-    body["owner"] = _target(api, args["owner"]) if args.get("owner") else None
-    # The tree fields go only when named, so a rename never clears a KPI's place in the tree; "" clears one.
-    for k in ("parent_kpi_id", "growth_role", "stage"):
-        if args.get(k) is not None:
-            body[k] = args[k] or None
-    if args.get("loop") is not None:
-        name, sep, step = str(args["loop"]).rpartition(":")
-        if args["loop"] and (not sep or not name or not step.isdigit()):
-            raise APIError("loop", "--loop is NAME:STEP, for example referral:2; \"\" clears it")
-        body["loop_name"], body["loop_step"] = (name, int(step)) if args["loop"] else (None, None)
-    return api.post("kpis/" + args["id"], body, key=_key(args))["kpi"]
-
-
-@tool(
-    "tico_kpi_archive",
-    "Archive a KPI from active lists and freshness checks. Definitions, links, readings and audit history stay; the owner or someone above them may restore it.",
-    {"id": _s("KPI id")},
-    required=("id",),
-    writes=True,
-)
-def kpi_archive(api, args):
-    return api.post("kpis/" + args["id"] + "/archive", {}, key=_key(args))["kpi"]
-
-
-@tool(
-    "tico_kpi_restore",
-    "Restore an archived KPI to active lists and freshness checks. Its definitions, links, readings and audit history stay.",
-    {"id": _s("KPI id")},
-    required=("id",),
-    writes=True,
-)
-def kpi_restore(api, args):
-    return api.post("kpis/" + args["id"] + "/restore", {}, key=_key(args))["kpi"]
-
-
-@tool(
-    "tico_kpi_link",
-    "Link a goal to a KPI and set the target on that link, or change the target of an existing "
-    "link: an improvement (baseline, target, deadline) or a range (min, max); none is just "
-    "linked. The goal's owner or someone above them; the Strategy Owner proposes instead.",
-    {
-        "goal_id": _s("Goal id"),
-        "kpi_id": _s("KPI id (auto:<bot>:<metric> for a bot's automatic KPI)"),
-        **TARGET_PROPS,
-        "on_behalf_of": GOAL_YES,
-    },
-    required=("goal_id", "kpi_id"),
-    writes=True,
-)
-def kpi_link(api, args):
-    body = {"kpi_id": args["kpi_id"], **_target_body(args)}
-    return _asked(api, args).post(f"goals/{args['goal_id']}/kpis", body, key=_key(args))["kpi"]
-
-
-@tool(
-    "tico_kpi_target",
-    "Set or remove the target on a goal's measure. Cite the owner's yes to its read-back.",
-    {"goal_id": _s("Goal id"), "kpi_id": _s("KPI id"), **TARGET_PROPS, "on_behalf_of": GOAL_YES},
-    required=("goal_id", "kpi_id"),
-    writes=True,
-)
-def kpi_target(api, args):
-    return _asked(api, args).post(f"goals/{args['goal_id']}/kpis/{args['kpi_id']}", _target_body(args), key=_key(args))[
-        "kpi"
-    ]
-
-
-@tool(
-    "tico_kpi_unlink",
-    "Take a KPI off a goal. The KPI and its readings stay.",
-    {"goal_id": _s("Goal id"), "kpi_id": _s("KPI id"), "on_behalf_of": GOAL_YES},
-    required=("goal_id", "kpi_id"),
-    writes=True,
-)
-def kpi_unlink(api, args):
-    return _asked(api, args).post(f"goals/{args['goal_id']}/kpis/{args['kpi_id']}/unlink", {}, key=_key(args))["goal"]
-
-
-@tool(
-    "tico_kpi_log",
-    "Log a reading on a KPI: a fact, with the period it describes, where it came from and how "
-    "good it is. Never edited: to correct one, log a new reading that `supersedes` it. The KPI's owner, the "
-    "Strategy Owner, or the owner of a goal that uses it.",
-    {
-        "kpi_id": _s("KPI id"),
-        "value": {"type": "number", "description": "The value read"},
-        "note": _s("Where the number came from", default=""),
-        "period_start": _s(
-            "Start of the period it describes, ISO date or date-time; default one cadence before the end"
-        ),
-        "period_end": _s("End of the period it describes (business time), ISO date or date-time; default now"),
-        "at": _s("The old name of period_end"),
-        "collected_at": _s("When it was collected, ISO date-time; default now"),
-        "evidence": _s("A link or a note that shows where the value came from"),
-        "quality": {
-            "type": "string",
-            "enum": ["measured", "estimate", "partial"],
-            "description": "measured (default); estimate is a guess; partial is half a period, not judged",
-        },
-        "source": _s("Tool or system name (posthog, close)"),
-        "definition_version": {
-            "type": "integer",
-            "description": "The definition version the value was computed under; default current",
-        },
-        "supersedes": _s("The id of the reading this one corrects (say why in the note)"),
-    },
-    required=("kpi_id", "value"),
-    writes=True,
-)
-def kpi_log(api, args):
-    body = {
-        k: args[k]
-        for k in (
-            "period_start",
-            "period_end",
-            "at",
-            "collected_at",
-            "evidence",
-            "quality",
-            "source",
-            "definition_version",
-            "supersedes",
-        )
-        if args.get(k) is not None
-    }
-    body.update(value=args["value"], note=args.get("note") or "")
-    return api.post(f"kpis/{args['kpi_id']}/readings", body, key=_key(args))["reading"]
-
-
-# ----------------------------------------------------------------------------- proposals
 @tool(
     "tico_proposal_create",
     "Propose a change you may not make yourself, for the owner to confirm: clearer "
-    "goal wording (goal_wording: payload title/body), a KPI for a goal (goal_kpi: payload kpi or kpi_id, and "
-    "target), a new definition (kpi_definition), a target (kpi_target: payload is the target fields), or a "
-    "flag (flag: payload issue vague|duplicate), or, where the Strategy Owner "
+    "goal wording (goal_wording: payload title/body), or a flag (flag: payload issue vague|duplicate), or, where the Strategy Owner "
     "is on, a goal's Why (goal_why: "
     "payload why, one line tying the goal to the company's vision), or, "
     "from any bot, a change to the strategy draft (strategy_draft: payload "
@@ -546,12 +267,10 @@ def kpi_log(api, args):
     "without is new; source bet_tripped when a tripped bet prompted it; confirmed, the owner's draft and bets "
     "change, nothing is published), or a change to the brand draft (brand_draft: payload "
     "{sections: {name: value or null}}; confirmed by an admin, merged into the draft, never published). "
-    "goal_wording may be only {bet_id} to link a goal to a bet. The Strategy Owner "
-    "cannot change a definition or a target it is judged against without one.",
+    "goal_wording may be only {bet_id} to link a goal to a bet.",
     {
         "kind": {"type": "string", "enum": list(PROPOSAL_KINDS)},
         "goal_id": _s("The goal it is about"),
-        "kpi_id": _s("The KPI it is about"),
         "payload": {"type": "object", "description": "The proposed change"},
         "reason": _s("One sentence: why"),
     },
@@ -564,7 +283,6 @@ def proposal_create(api, args):
         {
             "kind": args["kind"],
             "goal_id": args.get("goal_id"),
-            "kpi_id": args.get("kpi_id"),
             "payload": args.get("payload") or {},
             "reason": args.get("reason") or "",
         },
@@ -578,7 +296,6 @@ def proposal_create(api, args):
     {
         "status": _s("pending (default), confirmed, rejected or all", enum=["pending", "confirmed", "rejected", "all"]),
         "goal_id": _s("Only this goal's"),
-        "kpi_id": _s("Only this KPI's"),
     },
 )
 def proposal_list(api, args):
@@ -586,14 +303,13 @@ def proposal_list(api, args):
         "proposals",
         status=args.get("status") or None,
         goal_id=args.get("goal_id") or None,
-        kpi_id=args.get("kpi_id") or None,
     )
 
 
 @tool(
     "tico_proposal_decide",
     "Confirm or reject a proposal. A person's own decision, made by whoever owns "
-    "the goal or the KPI: a bot is refused. Confirming makes the change as that person.",
+    "the goal: a bot is refused. Confirming makes the change as that person.",
     {
         "id": _s("Proposal id"),
         "decision": {"type": "string", "enum": ["confirm", "reject"]},
@@ -635,7 +351,7 @@ GOAL = (
         "what you are for: your goals, the chain above them, your reports' goals",
         example="tico goal list --all --status red,yellow",
     ),
-    Command("goal show", "one goal, its KPIs and check-ins", example="tico goal show g_1"),
+    Command("goal show", "one goal and its check-ins", example="tico goal show g_1"),
     Command(
         "goal create",
         "set a goal; a parent is optional, and it starts with no colour",
@@ -663,13 +379,13 @@ GOAL = (
     Command(
         "goal checkin",
         "how the owner says the goal is going, in their words",
-        args=(Arg("from_actor", "--from"), Arg("kpi_id", "--kpi")),
+        args=(Arg("from_actor", "--from"),),
         example="tico goal checkin g_1 'two customers live' --signal on_track",
     ),
     Command("goal checkin-list", "a goal's check-ins, newest first", example="tico goal checkin-list g_1"),
     Command(
         "goal needs-you",
-        "stale KPIs you own, proposals to confirm",
+        "proposals to confirm",
         example="tico goal needs-you",
     ),
     Command("goal company", "the company's Vision and Description (read-only)", example="tico goal company"),
@@ -681,7 +397,7 @@ GOAL = (
 )
 
 
-# ----------------------------------------------------------------------------- the `tico kpi` and `tico proposal` commands
+# ----------------------------------------------------------------------------- the `tico proposal` commands
 def _json(text):
     """`--payload`: the proposed change, as JSON."""
     try:
@@ -689,64 +405,6 @@ def _json(text):
     except ValueError:
         raise argparse.ArgumentTypeError("--payload must be JSON") from None
 
-
-KPI = (
-    Group("kpi", "a measure on its own that goals link to, and its readings"),
-    Command(
-        "kpi list",
-        "KPIs with latest reading and colour",
-        args=(_TO, Arg("include_archived", "--archived")),
-        example="tico kpi list --goal g_1",
-    ),
-    Command(
-        "kpi show",
-        "definition and versions, the goals using it, every reading, check-ins",
-        example="tico kpi show k_1 --effective",
-    ),
-    Command(
-        "kpi archive", "archive a KPI, keeping its definitions, links and readings", example="tico kpi archive k_1"
-    ),
-    Command("kpi restore", "restore an archived KPI", example="tico kpi restore k_1"),
-    Command(
-        "kpi create",
-        "make a KPI; with --goal it is linked, the target on the link",
-        args=(_TO, _YES),
-        example="tico kpi create 'booked demos per two weeks' --goal g_1 --target 20 --deadline 2026-12-31",
-    ),
-    Command(
-        "kpi update",
-        "a change to what it measures is a new definition version",
-        args=(
-            Arg("parent_kpi_id", "--parent", metavar="ID"),
-            Arg("growth_role", "--role"),
-            Arg("loop", metavar="NAME:STEP"),
-        ),
-        example="tico kpi update k_1 --role north_star",
-    ),
-    Command(
-        "kpi link",
-        "link a goal to a KPI, or change the target on the link",
-        args=(_YES,),
-        example="tico kpi link g_1 k_1 --min 3 --max 9",
-    ),
-    Command(
-        "kpi target",
-        "set or remove the target on a goal's measure",
-        args=(_YES,),
-        example="tico kpi target g_1 k_1 --target 20 --deadline 2026-12-31",
-    ),
-    Command("kpi unlink", "take a KPI off a goal", args=(_YES,), example="tico kpi unlink g_1 k_1"),
-    Command(
-        "kpi log",
-        "a reading: a fact with its period; to correct one, supersede it",
-        args=(
-            Arg("note", positional=True, nargs="?", default=""),
-            Arg("quality"),
-            Arg("quality", "--estimate", action="store_const", const="estimate"),
-        ),
-        example="tico kpi log k_1 12 'from the CRM' --period-end 2026-11-10",
-    ),
-)
 
 PROPOSAL = (
     Group("proposal", "a change you may not make yourself, for the owner to confirm"),
@@ -756,7 +414,6 @@ PROPOSAL = (
         args=(
             Arg("kind", "--kind"),
             _TO,
-            Arg("kpi_id", "--kpi"),
             Arg("payload", "--payload", type=_json, metavar="JSON"),
             Arg("payload", "--payload-file", type=json_file, metavar="FILE"),
         ),
@@ -765,7 +422,7 @@ PROPOSAL = (
     Command(
         "proposal list",
         "proposals waiting for a decision",
-        args=(Arg("status", default="pending"), _TO, Arg("kpi_id", "--kpi")),
+        args=(Arg("status", default="pending"), _TO),
         example="tico proposal list --status all",
     ),
     Command(

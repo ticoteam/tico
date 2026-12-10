@@ -259,7 +259,7 @@ class Drop:
 
 
 # A module's own context function for a sealed column, by "table.column": Support's ticket secrets
-# (backend/modules/support/registration.py) and Growth's source signing secrets (backend/modules/growth/registration.py).
+# (backend/modules/support/registration.py).
 # backend/manage.py registers the modules before the step runs.
 CONTEXTS: dict[str, Callable[[str], str]] = {}
 
@@ -299,7 +299,6 @@ def registry() -> list[Raw | Column | Json | Drop]:
     webhook_sealed_as = cast("Callable[..., str]", webhook_delivery.sealed_as)
     trigger_sealed_as = cast("Callable[[str], str]", triggers.sealed_as)
     support_context = _context("support_tickets.hq_secret")
-    source_context = _context("growth_source_secrets.signing_secret")
     tool_context = cast("Callable[[str], str]", mcp_connect._secret_context)  # pyright: ignore[reportPrivateUsage]
     storage_context = cast("Callable[[str], str]", company_storage._context)  # pyright: ignore[reportPrivateUsage]
     subscription_context = cast("Callable[[str], str]", model_subscriptions._context)  # pyright: ignore[reportPrivateUsage]
@@ -353,13 +352,6 @@ def registry() -> list[Raw | Column | Json | Drop]:
         Json("webhooks", "webhooks", "id", "headers", headers),
         Column("triggers", "triggers", "id", "signing_secret", lambda r: trigger_sealed_as(r["id"])),
         Column("tico_storage", "tico_storage", "id", "secret", lambda r: tico_storage.CONTEXT),
-        Column(
-            "growth_source_secrets",
-            "growth_source_secrets",
-            "source_id",
-            "signing_secret",
-            lambda r: source_context(r["source_id"]),
-        ),
         Column("tools", "tools", "id", "mcp_client_secret", lambda r: tool_context(r["id"])),
         Column("tool_oauth_states", "tool_oauth_states", "id", "verifier", lambda r: "tool_oauth_states:" + r["id"]),
         Column("company_storage", "company_storage", "id", "secret", lambda r: storage_context(r["id"])),

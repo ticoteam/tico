@@ -55,7 +55,7 @@ Three piles. Each item carries where it came from and its date.
 | Pile | Where | What you need |
 |---|---|---|
 | **Requests** | The task's requesters (`tico task requesters`; run it with `--help` for its options); `knowledge/customers/findings.md` and its evidence log; `knowledge/requests.md`; tickets and calls (`tico meeting search "<term>"`, `tico meeting read <id>`) | How many distinct accounts, from which kinds of source, and one or two quotes copied exactly, each with its evidence id |
-| **Data** | `tico kpi show <id>`; the team's named queries (`tico db list`, `tico tool query-search <database> <words>`, `tico db <database> --query <id>`) | How many customers meet the problem and how often: the number, what it is out of, the query's name, the date |
+| **Data** | The team's named queries (`tico db list`, `tico tool query-search <database> <words>`, `tico db <database> --query <id>`) | How many customers meet the problem and how often: the number, what it is out of, the query's name, the date |
 | **Scenarios** | The same tickets and calls, and the records themselves | Three to five cases that really happened: which account (by id and kind), what they were doing, what went wrong, what it cost them |
 
 Where a pile is empty, write `missing: <what>, <how to get it>` and carry that line into the spec. Do not fill the gap with a plausible number or a typical-sounding customer. If a quote or a number cannot be traced to its record, it does not go in.

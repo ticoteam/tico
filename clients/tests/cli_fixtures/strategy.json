@@ -263,12 +263,6 @@
    "why-1",
    "--rules-out",
    "rules-out-1",
-   "--wrong-if-kpi",
-   "wrong-if-kpi-1",
-   "--wrong-if-direction",
-   "above",
-   "--wrong-if-threshold",
-   "2.5",
    "--wrong-if-thesis",
    "wrong-if-thesis-1",
    "--wrong-if-text",
@@ -299,11 +293,8 @@
      "statement": "statement-1",
      "status": "proposed",
      "why": "why-1",
-     "wrong_if_direction": "above",
-     "wrong_if_kpi": "wrong-if-kpi-1",
      "wrong_if_text": "wrong-if-text-1",
-     "wrong_if_thesis": "wrong-if-thesis-1",
-     "wrong_if_threshold": 2.5
+     "wrong_if_thesis": "wrong-if-thesis-1"
     }
    ]
   ],
@@ -327,10 +318,8 @@
      "status": "proposed",
      "rank": 5,
      "wrong_if": {
-      "kind": "kpi",
-      "kpi_id": "wrong-if-kpi-1",
-      "direction": "above",
-      "threshold": 2.5,
+      "kind": "thesis",
+      "market_id": "wrong-if-thesis-1",
       "check_by": "check-by-1"
      }
     }
@@ -384,12 +373,6 @@
    "why-1",
    "--rules-out",
    "rules-out-1",
-   "--wrong-if-kpi",
-   "wrong-if-kpi-1",
-   "--wrong-if-direction",
-   "above",
-   "--wrong-if-threshold",
-   "2.5",
    "--wrong-if-thesis",
    "wrong-if-thesis-1",
    "--wrong-if-text",
@@ -421,11 +404,8 @@
      "statement": "statement-1",
      "status": "proposed",
      "why": "why-1",
-     "wrong_if_direction": "above",
-     "wrong_if_kpi": "wrong-if-kpi-1",
      "wrong_if_text": "wrong-if-text-1",
-     "wrong_if_thesis": "wrong-if-thesis-1",
-     "wrong_if_threshold": 2.5
+     "wrong_if_thesis": "wrong-if-thesis-1"
     }
    ]
   ],
@@ -449,10 +429,8 @@
      "status": "proposed",
      "rank": 5,
      "wrong_if": {
-      "kind": "kpi",
-      "kpi_id": "wrong-if-kpi-1",
-      "direction": "above",
-      "threshold": 2.5,
+      "kind": "thesis",
+      "market_id": "wrong-if-thesis-1",
       "check_by": "check-by-1"
      }
     }

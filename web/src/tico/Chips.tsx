@@ -28,7 +28,7 @@ const SHOW_ME: Chip = { text: 'Show me how this works', icon: 'help' };
 
 /** Threads' own tabs, which share `/threads/<x>` with a thread. */
 const THREAD_TABS = new Set(['mail', 'messaging', 'catch-up']);
-/** The Company pages that read as numbers over time: Strategy holds Growth's. */
+/** The Company pages that change over time: Finance's numbers, Strategy's versions. */
 const NUMBERS = new Set([undefined, 'finance', 'strategy']);
 
 /** The asks for a page: a thread's, the Company numbers', or the default (Catch up only while something is new). */

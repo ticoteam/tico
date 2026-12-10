@@ -32,7 +32,7 @@ One real screenshot of the app as it is, with a one-line caption saying what goe
 
 **4. The map** (a nested list, or the same thing as inline SVG)
 
-    Number: <the KPI and its value>
+    Number: <the number and its value>
       Problem: <in the customer's words> (<accounts>, <sources>)
         Option: <candidate 1>
           Test: <cheapest test>

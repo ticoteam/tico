@@ -40,11 +40,6 @@ const COMPANY: Record<string, [string, string]> = {
   usage: ['usage', 'Usage'],
 };
 const MARKET = /^(?:\/next)?\/company\/market\/?$/;
-const STRATEGY = /^(?:\/next)?\/company\/strategy\/?$/;
-/** A channel or a KPI open beside Strategy's numbers: `?panel=channel:<slug>`, `kpi:<id>` or one of its forms, or Add
-    KPI (`kpi-new`, on a goal `kpi-new:<goal>`), which has no item yet. The panels Strategy's address keeps
-    (money/search.ts GROWTH_PANEL), `kpi-new:` included, which it reads as `kpi-new`. */
-const GROWTH_PANEL = /^(channel|kpi|kpi-edit|kpi-place):(\S+)$|^kpi-new(?::\S*)?$/;
 const LIBRARY: Record<string, [string, string]> = {
   docs: ['docs', 'Docs'],
   files: ['docs', 'Files'],
@@ -58,18 +53,11 @@ const own = (map: Record<string, [string, string]>, key: string | undefined) => 
 
 /** The page an address is; `search` (the address's search) names what is open there when the path does not: a file
     open over any page (`?file=`, files.view), the mail open in Mail (`?box=&open=`, as AgentBox names it), or a watch
-    open in Market's place (`?watch=`), which is Listening's, so its owner answers there, or a channel or a KPI open
-    beside Strategy's numbers, which are Growth's, so the Growth Manager does. */
+    open in Market's place (`?watch=`), which is Listening's, so its owner answers there. */
 export function pageAt(path: string, search = ''): PageAt {
   const q = new URLSearchParams(search);
   const watch = q.get('watch');
-  const growth = STRATEGY.test(path) ? GROWTH_PANEL.exec(q.get('panel') ?? '') : null;
-  const at =
-    watch && MARKET.test(path)
-      ? page('listening', 'Listening', { kind: 'automation', id: watch.slice(0, 200) })
-      : growth
-        ? page('growth', 'Growth', growth[1] && growth[2] ? { kind: growth[1] === 'channel' ? 'channel' : 'kpi', id: growth[2].slice(0, 200) } : undefined)
-        : mapped(path);
+  const at = watch && MARKET.test(path) ? page('listening', 'Listening', { kind: 'automation', id: watch.slice(0, 200) }) : mapped(path);
   const file = q.get('file');
   if (file) return { ...at, item: { kind: 'file', id: file.slice(0, 200) } };
   const open = q.get('open');
@@ -88,12 +76,13 @@ function mapped(path: string): PageAt {
       return page('tasks', 'Tasks', { kind: 'pipeline', id: a });
     case 'task':
       return a ? chat('task', 'Task', { kind: 'task', id: a }) : page('tasks', 'Tasks');
+    // Roadmap's old address passes on to Tasks
+    case 'roadmap':
+      return page('tasks', 'Tasks');
     // an old Needs you link opens the Inbox
     case 'needs-you':
     case 'inbox':
       return tico('inbox', 'Inbox');
-    case 'roadmap':
-      return page('roadmap', 'Roadmap');
     // Updates is part of Alignment: an old address lands there, and the page is Goals' (its owner key stays `goals`).
     case 'alignment':
     case 'updates':

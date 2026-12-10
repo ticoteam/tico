@@ -3,18 +3,10 @@ display_name: "Strategy Owner"
 labels: [owner:strategy-owner]
 reads: []                        # other bot repositories this one may clone read-only
 
-# The first two routines are declared paused (`enabled: false`), like a starter bot's first routine. The server
-# arms `kpi-pass` itself once a KPI exists; `goals-review`, the Monday note, stays paused until the owner starts it in
-# Routines. The server seeds them once, when the Strategy Owner is built in; from then on Tico's rows are the routines
+# `goals-review`, the Monday note, is declared paused (`enabled: false`), like a starter bot's first routine, and
+# stays paused until the owner starts it in Routines. The server seeds them once, when the Strategy Owner is built in; from then on Tico's rows are the routines
 # (docs/routines.md). Set the timezone to the team's own.
 routines:
-  - id: kpi-pass
-    title: KPI pass
-    cron: "0 6 * * *"
-    timezone: America/Los_Angeles
-    template: playbooks/kpi-pass.md
-    labels: [priority:p2]
-    enabled: false
   - id: goals-review
     title: Weekly goals review
     cron: "0 9 * * 1"
@@ -31,14 +23,13 @@ routines:
     template: playbooks/market-briefing.md
     labels: [priority:p3]
 
-# What this bot may touch. The KPI sources are tools the owner declares here (an analytics project, an API, a
-# read-only database) and grants a stored Credential for; `env:` names the variable, never the value. Without a declared tool a
-# KPI can only be computed from Tico itself (`tico sql`). The bot never edits this file: it files a task for
-# the owner to add a source.
+# What this bot may touch. Sources are tools the owner declares here (an analytics project, an API, a read-only
+# database) and grants a stored Credential for; `env:` names the variable, never the value. The bot never edits this
+# file: it files a task for the owner to add a source.
 # tools:
 #   - service: posthog
 #     identity: the team project
 #     can: [read]
 #     env: POSTHOG_API_KEY
-#     note: "reads events to compute activation and signup KPIs; never writes"
+#     note: "reads events to see who uses the product; never writes"
 tools: []

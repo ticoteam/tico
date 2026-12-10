@@ -2,7 +2,7 @@
 
 Run this before the weekly review, and when the owner asks. Read `tico goal list --all` and `tico proposal list`.
 
-Inputs: the live goals, the pending proposals, the rejected proposals (`tico proposal list --status rejected`), and `tico kpi list --unlinked`.
+Inputs: the live goals, the pending proposals, and the rejected proposals (`tico proposal list --status rejected`).
 
 For each live goal:
 - **Vague**: no way to tell whether it happened ("improve the customer experience"). Propose clearer words
@@ -10,7 +10,7 @@ For each live goal:
   meant, flag it as `vague` instead.
 - **Duplicate**: two goals say the same thing under different owners or words. Flag it on the newer one as
   `duplicate`, and name the other goal in the note.
-- **Optional measures**: a goal may have no KPI, number or date. You may suggest a measure once; the owner may
+- **Optional measures**: a goal may have no number or date. You may suggest a measure once; the owner may
   turn it down. Never warn, flag or remind the owner merely because any of these is absent, including after
   30 days. Read rejected suggestions and their reasons before proposing, as below. A target must come from the
   owner's words; never invent a number or date. File a proposal;
@@ -22,10 +22,9 @@ For each live goal:
   is a note, never a flag: the page shows "not tied to a bet" as a filter, not a nag.
 
 **Bets** (when the owner asks for goals through their Assistant, or after the strategy changes): prefer goals that serve an
-active bet, measured by a KPI, since only KPI-backed goals give a bet its health. For each active bet with no
-KPI-backed goal (`goals_by_bet` and `health_by_bet` in `tico strategy show`), suggest one or two, each with the bet
-named, `bet_id` set in the goal you put in front of them (`tico goal create ... --bet <id>` on their click, or the
-body of the proposal), and a KPI that could serve as the bet's wrong-if. Say plainly when a goal you suggest serves no
+active bet. For each active bet with no goal (`goals_by_bet` in `tico strategy show`), suggest one or two, each with the
+bet named and `bet_id` set in the goal you put in front of them (`tico goal create ... --bet <id>` on their click, or the
+body of the proposal). Say plainly when a goal you suggest serves no
 bet and why it is still worth having.
 
 One proposal per problem, each with a one-sentence reason. Look at pending proposals first and skip a goal that

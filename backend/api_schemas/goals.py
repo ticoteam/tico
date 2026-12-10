@@ -7,7 +7,6 @@ from ._base import SCHEMAS, items, merge, obj
 
 SCHEMAS.update(
     {
-        # Goals and KPIs
         "Goal": obj(
             {
                 "id": "s",
@@ -66,7 +65,6 @@ SCHEMAS.update(
             {
                 "id": "s",
                 "goal_id": "s",
-                "kpi_id": "n",
                 "created_at": "s",
                 "author": "s",
                 "sender_id": "s",
@@ -84,9 +82,6 @@ SCHEMAS.update(
                     # Every kind backend/goals.py PROPOSALS files: Brand reads brand_draft from this list.
                     "enum": [
                         "goal_wording",
-                        "goal_kpi",
-                        "kpi_definition",
-                        "kpi_target",
                         "flag",
                         "goal_why",
                         "recovery",  # retired: older rows keep the kind, nothing files one now
@@ -96,7 +91,6 @@ SCHEMAS.update(
                     ]
                 },
                 "goal_id": "n",
-                "kpi_id": "n",
                 "payload": "o",
                 "reason": "s",
                 "proposed_by": "s",
@@ -107,15 +101,12 @@ SCHEMAS.update(
                 "decision_note": "s",
                 "result": {"type": ["object", "null"]},
             },
-            required=["id", "kind", "goal_id", "kpi_id", "payload", "reason", "proposed_by", "proposed_at", "status"],
+            required=["id", "kind", "goal_id", "payload", "reason", "proposed_by", "proposed_at", "status"],
             goal_title={"type": ["string", "null"]},
-            kpi_name={"type": ["string", "null"]},
             card={
                 "type": "object",
-                "description": "What its card says beside the payload: goal_title, kpi_name; "
-                "an Add a KPI suggestion's measure {name, definition, source_note, unit, direction, existing} "
-                "and target_label; a new target's now_label and target_label; a new definition's or wording's "
-                "changes [{label, now, proposed}]",
+                "description": "What its card says beside the payload: goal_title; new wording's changes "
+                "[{label, now, proposed}]",
             },
             may_decide={"type": "boolean", "description": "Whether the caller may confirm or reject it"},
             may_reason={
@@ -126,8 +117,7 @@ SCHEMAS.update(
         ),
         "GoalView": obj(
             {},
-            required=["kpis", "children", "chain", "tasks", "events", "checkins", "proposals"],
-            kpis=items(ref("Kpi")),
+            required=["children", "chain", "tasks", "events", "checkins", "proposals"],
             children=items(ref("Goal")),
             chain=items(ref("Goal")),
             tasks=items({"type": "object"}),
@@ -171,8 +161,7 @@ SCHEMAS.update(
         ),
         "GoalTreeRow": obj(
             {},
-            required=["kpis", "open_tasks"],
-            kpis=items(ref("Kpi")),
+            required=["open_tasks"],
             open_tasks={"type": "integer"},
             checkin={"oneOf": [ref("GoalCheckinView"), {"type": "null"}], "description": "The latest check-in"},
             may_edit={
@@ -192,10 +181,9 @@ SCHEMAS.update(
                     "description": "{actor: {kind: company|person|bot, id, name}} for every owner",
                 },
                 "unaligned": {"type": "object", "description": "{actor: open tasks that serve no goal}"},
-                "other_kpis": items(ref("Kpi")),
                 "proposals": items(ref("GoalProposalView")),
             },
-            required=["goals", "owners", "unaligned", "other_kpis", "proposals"],
+            required=["goals", "owners", "unaligned", "proposals"],
         ),
         "StrategyBotView": obj({"name": "s"}, required=["name"]),
         "GoalsNeedsYou": obj(
@@ -212,7 +200,7 @@ SCHEMAS.update(
                             "body": {"type": ["string", "null"]},
                             "subject": {
                                 "oneOf": [
-                                    obj({"type": {"enum": ["proposal", "kpi", "strategy"]}, "id": "s"}),
+                                    obj({"type": {"enum": ["proposal", "strategy"]}, "id": "s"}),
                                     {"type": "null"},
                                 ],
                                 "description": "The one thing it is about; null for an ask standing for several things",
@@ -226,7 +214,7 @@ SCHEMAS.update(
                                 "description": "The writes that settle it: "
                                 + "; ".join(f"`{k}` {v}" for k, v in needs_shape.ACTIONS.items())
                             },
-                            "kind": {"enum": ["vision", "why", "proposal", "kpi_stale"]},
+                            "kind": {"enum": ["vision", "why", "proposal"]},
                             "goal_id": {"type": "string"},
                             "goals": {
                                 "type": "array",
@@ -234,15 +222,6 @@ SCHEMAS.update(
                                 "items": {"type": "object"},
                             },
                             "goal_title": {"type": ["string", "null"]},
-                            "kpi_id": {"type": "string"},
-                            "kpi_name": {"type": ["string", "null"]},
-                            "reason": {"type": "string"},
-                            "kpis": {
-                                "type": "array",
-                                "description": "kind kpi_stale: each of the person's measures whose reading is out of "
-                                "date, in the one ask: {kpi_id, kpi_name, freshness, reason}",
-                                "items": {"type": "object"},
-                            },
                             "proposal": {"type": "object"},
                             "task": {
                                 "type": "object",
@@ -262,7 +241,6 @@ SCHEMAS.update(
         "GoalRefreshView": obj({"changed": "a", "suggested": "a", "checked": "i"}),
         "GoalCheckins": obj({"goal_id": "s", "checkins": items(ref("GoalCheckinView"))}),
         "GoalCheckinResult": obj({"checkin": ref("GoalCheckinView")}),
-        "GoalKpiResult": obj({"kpi": ref("Kpi")}),
         "GoalProposalList": obj({"proposals": items(ref("GoalProposalView"))}),
         "GoalProposalResult": obj({"proposal": ref("GoalProposalView")}),
     }

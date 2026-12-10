@@ -339,8 +339,8 @@ def _bot_away(c: Any, row: Any):
 
 
 def _no_input(c: Any, row: Any, settings: Any, at: Any, zone: Any):
-    """Why a converted routine's scheduled run would have nothing to work on (backend/routines.py `no_input`: the
-    Strategy Owner's KPI pass with the regular checks off, the Librarian's curate run with nothing new), or None."""
+    """Why a converted routine's scheduled run would have nothing to work on (backend/routines.py `no_input`:
+    the Librarian's curate run with nothing new), or None."""
     AU = _AU()
     flow = AU.flow_of(row)
     source = flow.get("source")

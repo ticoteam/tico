@@ -275,7 +275,7 @@ html[data-layout="cards"] .pk-panel>.side{display:flex}
    little room */
 :where(html[data-layout="cards"]){
   .pnl>.side-head{height:calc(var(--head-h) + var(--page-top));padding-top:var(--page-top);padding-left:var(--page-x)}
-  /* a panel with its own way back (a KPI back to its goal) keeps that one */
+  /* a panel with its own way back (a sub-panel back to its parent) keeps that one */
   .pnl>.side-head>.pk-back:has(+.pnl-back){display:none}
   .pnl .rail-sec>:is(a,button){min-height:var(--row);align-content:center}
   .pnl>.pnl-foot{padding-bottom:var(--s-3)}

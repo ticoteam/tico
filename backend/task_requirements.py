@@ -469,16 +469,7 @@ def _ok_authority_valid(conn: "sqlite3.Connection", requirement: Row, person: st
     if not by:
         return False
     if person is not None:
-        if by == person:
-            return True
-        from . import task_asks
-
-        found = task_asks.grant(conn, str(requirement["id"]))
-        return (
-            bool(found)
-            and task_asks.kind_of(found["subject"]) in task_asks.ANY_ALLOWED
-            and str(by).startswith("human:")
-        )
+        return by == person
     return str(by).startswith("human:")
 
 

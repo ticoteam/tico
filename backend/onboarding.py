@@ -3,7 +3,7 @@
 A company starts with four built-in bots: the assistant, which is each person's private Assistant
 chat (backend/assistant.py) and works in the background (Slack routing, meetings' Auto delivery),
 Agent Ops, which builds every other bot, the Librarian, which answers questions from the company's
-docs (backend/librarian.py), and the Strategy Owner, which keeps the KPIs (docs/goals-and-kpis.md). Onboarding
+docs (backend/librarian.py), and the Strategy Owner, which keeps the goals (docs/goals-and-kpis.md). Onboarding
 names the company, asks the first-run questions, and on completion defines the built-in bots. Every other teammate
 is added later from scratch on the org chart. A starter is created at once, `needs_setup`, and its repository is
 materialized by the computer; every other template is still a task for Agent Ops. Nothing here reaches a machine: it
@@ -44,7 +44,7 @@ def register_page_fields(fields):
 
 AGENT_OPS = "botops"
 LIBRARIAN = "librarian"
-STRATEGY_OWNER = G.STRATEGY_OWNER  # keeps the KPIs and sets goals' automatic colours (docs/goals-and-kpis.md)
+STRATEGY_OWNER = G.STRATEGY_OWNER  # keeps the goals and sets their automatic colours (docs/goals-and-kpis.md)
 ASSISTANT_TEMPLATE_SLUG = "assistant"
 CARD_FILE = "card.yaml"
 INSTRUCTIONS_FILE = "AGENTS.md"
@@ -1334,8 +1334,6 @@ class Onboarding:
                 M.BotDefinitionUpdate(status="active", expected_revision=self.admin._config(c, slug)["revision"]),
             )
         self._seed_routines(c, who, slug, template)
-        if slug == STRATEGY_OWNER:
-            G.arm_pass(c)  # KPIs already exist: its daily pass may start
         H.event(c, who.actor, event, slug, {"restored": restored, "placed": placed})
         return {"bot": slug, "state": H.bot(c, slug)["state"], "restored": restored, "placed": placed}
 
@@ -1509,9 +1507,9 @@ class Onboarding:
         """Setting a bot up turns on the routines its template came with: the template seeds them off, and starting the
         setup (Start setup, go-live) is the go-ahead, so nobody approves them separately. Once per bot, and only a
         routine nobody has changed since it was made (routines.untouched): one a person turned off, edited or left as a
-        draft stays as it is. A built-in bot's routines are started by the server's own rules (the Strategy Owner's KPI
-        pass once a KPI exists), so going live starts none of them, unless it is a starter (the Design Owner). Returns the
-        routines it turned on, `{id, name}` each (the id is the template's key)."""
+        draft stays as it is. A built-in bot's routines are started by the server's own rules, so going live starts none
+        of them, unless it is a starter (the Design Owner). Returns the routines it turned on, `{id, name}` each (the id
+        is the template's key)."""
         declared = self._declared(c, slug)
         template = declared.get("template")
         if declared.get("routine_armed") or not template:

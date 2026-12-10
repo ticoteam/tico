@@ -231,7 +231,7 @@ describe('Team pages', () => {
     const pages = {
       finance: { bot: 'bot:0190-ana', name: 'Finance', choice: 'default' },
       docs: { bot: 'bot:0190-ana', name: 'Docs', choice: 'bot:0190-ana' },
-      growth: { bot: 'bot:gm', name: 'Growth', choice: 'default' },
+      risk: { bot: 'bot:gm', name: 'Risk', choice: 'default' },
       // chosen, but not the owner now (the server gave it to the next in line): what the server says wins @4857-S22
       rules: { bot: 'bot:gm', name: 'Rules', choice: 'bot:0190-ana' },
     };
@@ -247,8 +247,8 @@ describe('Team pages', () => {
     show(<TeamWho who="ana" tab="settings" />, '/team/ana?tab=settings');
     fireEvent.click(await screen.findByRole('button', { name: /^Pages\s*Finance, Docs/ }));
     expect((await screen.findByRole('menuitem', { name: /Finance/ })).getAttribute('aria-disabled')).toBe('true');
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Growth' }));
-    await waitFor(() => expect(posted('/page-owners/growth')).toMatchObject({ method: 'PUT', body: { bot: '0190-ana' } }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Risk' }));
+    await waitFor(() => expect(posted('/page-owners/risk')).toMatchObject({ method: 'PUT', body: { bot: '0190-ana' } }));
     fireEvent.click(await screen.findByRole('button', { name: /^Pages/ }));
     fireEvent.click(await screen.findByRole('menuitem', { name: /Docs/ }));
     await waitFor(() => expect(posted('/page-owners/docs')).toMatchObject({ method: 'PUT', body: { bot: 'default' } }));
@@ -256,13 +256,11 @@ describe('Team pages', () => {
 
   it('lists a person’s goals, each opening its row on Alignment', async () => {
     serve();
-    const kpi = { id: 'k1', name: 'Signups', unit: '', latest: { value: 12 }, link: { target: 20 } };
     queryClient.setQueryData(goalsTreeQuery.queryKey, {
       goals: [
-        { id: 'g1', title: 'Grow signups', owner_id: pat.id, kpis: [kpi] },
-        { id: 'g2', title: 'Ship kits', owner_id: ana.id, kpis: [] },
+        { id: 'g1', title: 'Grow signups', owner_id: pat.id },
+        { id: 'g2', title: 'Ship kits', owner_id: ana.id },
       ],
-      other_kpis: [],
       owners: {},
       proposals: [],
       unaligned: {},

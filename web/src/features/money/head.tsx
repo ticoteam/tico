@@ -6,8 +6,6 @@ import { FINANCE_TABS } from './search';
 import './money.css';
 
 export const FIN = '/company/finance';
-/** Growth's numbers are on Strategy's page. */
-export const GROWTH = '/company/strategy';
 
 /** Finance's tab row: the twelve pages, each `?tab=` (Overview has none). A tab link starts its page clean. */
 const FINANCE_PAGE_TABS: readonly PageTab[] = FINANCE_TABS.map(([id, label]) => ({

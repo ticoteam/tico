@@ -63,8 +63,6 @@ CHANGES = {
     "goal.create": ("Goal", "created", "#/goals/"),
     "goal.update": ("Goal", "updated", "#/goals/"),
     "goal.status": ("Goal", "status changed", "#/goals/"),
-    "kpi.create": ("KPI", "created", "#/goals"),
-    "kpi.update": ("KPI", "updated", "#/goals"),
     "tool.created": ("Tool", "added", "#/tools"),
     "tool.updated": ("Tool", "updated", "#/tools"),
     "settings.undo": ("Settings", "undone", "#/settings"),

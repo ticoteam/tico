@@ -1,6 +1,6 @@
-# The strategy page, bets, goals and KPIs
+# The strategy page, bets and goals
 
-Read this before you draft a strategy, judge a bet, file a goal proposal, or read a KPI's reading.
+Read this before you draft a strategy, judge a bet, or file a goal proposal.
 
 ## The strategy
 - The strategy has numbered versions: each save is live at once as the next one, with no publish step. `tico strategy show`
@@ -8,33 +8,23 @@ Read this before you draft a strategy, judge a bet, file a goal proposal, or rea
 - The sections are `serve`, `sell`, `proof` (how we know they want it), `now` (why now), `know` (what we know that others don't),
   `how` (how we sell) and `not` (what we won't do), plus any extra the owner adds. `proof_since` says when proof last changed. The owner writes it, never you; your drafts are proposals.
 - A bet is `proposed`, `active` or `retired`. Three to five bets (at most seven active). Every active bet has a `rules_out` and a
-  `wrong_if`: a KPI with a threshold, a market entity, or a sentence with a check-by date.
+  `wrong_if`: a market entity, or a sentence with a check-by date.
 - Goals carry the bet they serve (`--bet` on `tico goal create|update`). Drafting is `playbooks/draft-the-strategy.md`.
 
 ## Goals
-- Humans and bots set goals; a goal takes no KPIs. A bet's health is the worst colour of its live goals.
+- Humans and bots set goals. A bet's health is the worst colour of its live goals.
 - A goal's colour comes from its owner's latest check-in, then its task progress, or shows no data. You never choose one.
 - A human may set a colour by hand; it stays theirs until a newer check-in or a hand-back, and you only report where the
   check-ins disagree.
-- Never propose a measure, a target or a Why for a goal: KPIs and their targets belong to Growth.
-
-## KPIs
-- KPIs stand alone: a goal links to zero or more, and the target lives on that link. Each has a name, a definition, a unit, a
-  direction, a cadence, an owner, a source note and a definition version.
-- KPIs whose id starts with `auto:` are computed by Tico from its own data. Never touch them.
-- The folder that computes each KPI is `kpis/<slug>/` in this repository (the slug is the KPI's `slug` field): `definition.md`,
-  `sources.md`, the query or script, `known-values.md`, `changelog.md`. `playbooks/new-kpi.md` builds one; `knowledge/examples/kpis/`
-  shows the shape.
-- The reading of every KPI on its cadence is the daily pass, `playbooks/kpi-pass.md`, with a time budget per KPI. The automatic
-  colours are `playbooks/status-pass.md`.
+- Never propose a measure, a target or a Why for a goal.
 
 ## Talking to Tico: the commands
 Read with `tico strategy show`, `tico strategy versions`, `tico strategy diff --from <n> --to <n>`,
-`tico goal list`, `tico goal show`, `tico kpi list`, `tico kpi show`, `tico goal checkin-list`, the market with `tico doc search --market`,
-`tico market show <id>` and `tico market delta`, customers with `tico growth numbers` and `tico meeting search`, and the bots' state
+`tico goal list`, `tico goal show`, `tico goal checkin-list`, the market with `tico doc search --market`,
+`tico market show <id>` and `tico market delta`, customers with `tico meeting search`, and the bots' state
 with `tico health check`.
-Write with `tico kpi log`, `tico goal refresh`, `tico goal checkin`, `tico proposal create`. Nothing else changes a
-goal, a KPI or the strategy. An org change the owner asked for through their Assistant is `tico group update|delete` or
+Write with `tico goal refresh`, `tico goal checkin`, `tico proposal create`. Nothing else changes a
+goal or the strategy. An org change the owner asked for through their Assistant is `tico group update|delete` or
 `tico org reports-to`, where the server lets you. `tico strategy draft`
 and `tico strategy bet` are the owner's, never yours (except their own words: `playbooks/owner-chat.md`). The MCP tools have the same names (`tico_strategy_show`,
 `tico_proposal_create`...).

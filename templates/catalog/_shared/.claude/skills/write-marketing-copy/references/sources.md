@@ -25,7 +25,7 @@ Read 2026-11-18. All text in this skill is original. Where a licence limits reus
   `templates/catalog/feature-owner/skills/run-a-launch-readiness-check`: used for minor updates and for the check
   before an announcement.
 - `templates/catalog/cro-owner/skills/find-the-leak-in-a-funnel`: used in the diagnosis.
-- `docs/strategy.md` (the Brand card, allowed and never claims, `tico brand check`) and `docs/growth.md` (Growth
+- `docs/strategy.md` (the Brand card, allowed and never claims, `tico brand check`) and `docs/dev/pipelines-v3.md` (Growth
   Experiments, the Go-live page with a prediction as a number).
 
 ## Law and rules referred to (US default)

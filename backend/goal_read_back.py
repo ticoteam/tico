@@ -12,7 +12,7 @@ write. The read-back is bound to its own card (`action_id`): only that card's ve
 token, the owner's own call, or another card naming the same route. Nothing the Assistant sends is saved: a goal route
 any unconfirmed turn of the owner's Assistant calls is `403 not_agreed` (backend/app.py, `saving`), and a colour, done,
 dropped or reopened stays the owner's click (`click_only`). The save is refused when a newer read-back replaced this one
-(`replaced`), when a goal or measure it changes was changed by anyone since (`changed_since`, 409), or when it was saved
+(`replaced`), when a goal it changes was changed by anyone since (`changed_since`, 409), or when it was saved
 already (409): each step is saved once (`record`)."""
 
 import json
@@ -20,7 +20,6 @@ import re
 
 from . import strategy_bot
 from . import goals as G
-from . import kpis as K
 from .store import H, Problem
 
 # A bound against runaway input, not a plan size: a plan is read back whole and never cut short.
@@ -45,21 +44,17 @@ _SAVING = [
     )
 ]
 
-# A suggestion the read-back does not take: a strategy draft, a measure, a target.
+# A suggestion the read-back does not take: a strategy or brand draft.
 STAYS_A_CLICK = "Nothing was saved: that suggestion is decided by you on its card."
-# Only goals and suggestions are read back: a colour, done or dropped, archiving, a KPI reading, the Vision and strategy
+# Only goals and suggestions are read back: a colour, done or dropped, archiving, the Vision and strategy
 # drafts stay the owner's click (docs/assistant.md "Goals, read back").
 NOT_READ_BACK = (
-    "Nothing was saved: a colour, done or dropped, archiving, a KPI reading, the Vision and strategy drafts stay "
-    "your click, and only goals and suggestions are read back."
+    "Nothing was saved: a colour, done or dropped, archiving, the Vision and strategy drafts stay your click, and "
+    "only goals and suggestions are read back."
 )
-# Goals take no KPIs (Growth owns measures), so a read-back adds, retargets or removes none.
 KINDS = ("goal_create", "goal_update", "suggestion")
 GOAL_FIELDS = ("title", "owner", "parent_id", "bet_id", "why")
-# A measure's definition as a suggestion's card shows it: stored with the read-back, so a save never writes over a
-# definition someone changed since (`changed_since`).
-KPI_FIELDS = ("name", "definition", "unit", "direction", "cadence", "source_note", "archived_at")
-SUGGESTIONS = ("goal_wording", "kpi_definition", "flag", "goal_why")
+SUGGESTIONS = ("goal_wording", "flag", "goal_why")
 
 
 def save_path(mid):
@@ -206,8 +201,7 @@ def retire_replaced(c, owner, room_id):
 # The owner's "no" to a suggestion in their chat (`POST /api/v2/proposals/turned-down`): no read-back and no Confirm
 # card, since it changes nothing; the Assistant's words for it are the reason.
 # A Why is left out: proposing one replaces the Strategy Owner's Why still waiting, which a "no" must not reject.
-# A KPI suggestion filed before goals stopped taking them may still be turned down: a no links nothing.
-TURN_DOWN_KINDS = ("goal_wording", "goal_kpi", "kpi_definition", "kpi_target", "flag")
+TURN_DOWN_KINDS = ("goal_wording", "flag")
 
 
 def owner_actor(c, value, actor):
@@ -240,16 +234,6 @@ def editor_words(actor):
     return "someone" if H.is_bot(actor or "") else H.actor_id(actor or "") or "someone"
 
 
-def kpi_snapshot(record):
-    """The measure as the read-back's card shows it (`KPI_FIELDS`), and its version."""
-    return {
-        "id": record["id"],
-        "fields": {k: record.get(k) for k in KPI_FIELDS},
-        "version": record.get("definition_version"),
-        "updated_at": record.get("updated_at"),
-    }
-
-
 def changed_since(c, back, change, done):
     """What someone changed on this change's goals since the read-back, other than its own saves, in words."""
     mine = {m for d in done.values() for m in d.get("marks") or []}
@@ -266,13 +250,6 @@ def changed_since(c, back, change, done):
             said.append(
                 f"{editor_words(p['decided_by'])} {did} the suggestion" if did else f"the suggestion was {p['status']}"
             )
-    # A measure whose definition the card showed, changed by anyone since (linked to a goal or not).
-    for seen in change.get("kpis") or []:
-        now = K.kpi(c, seen["id"])
-        if not now:
-            said.append(f"the measure “{seen['fields'].get('name') or 'none'}” was removed")
-        elif kpi_snapshot(now) != seen:
-            said.append(f"someone changed the measure “{seen['fields'].get('name') or 'none'}”")
     for gid in dict.fromkeys(goals):
         for r in c.execute(
             "SELECT id, actor_id AS actor, kind AS field, old, new, json_extract(data, '$.status_source') AS "
@@ -288,11 +265,8 @@ def changed_since(c, back, change, done):
             ):
                 continue
             who = editor_words(r["actor"])
-            if r["field"] in ("title", "why", "owner", "status", "kpi_target"):
-                said.append(
-                    f"{who} changed the {r['field'].replace('kpi_', '')} from “{r['old'] or 'none'}” to "
-                    f"“{r['new'] or 'none'}”"
-                )
+            if r["field"] in ("title", "why", "owner", "status"):
+                said.append(f"{who} changed the {r['field']} from “{r['old'] or 'none'}” to “{r['new'] or 'none'}”")
             else:
                 said.append(f"{who} changed its {r['field'].replace('_id', '').replace('_', ' ')}")
     return said[:3]
@@ -308,28 +282,20 @@ def read_back_access(c, auth, raw):
             owners.append(row["owner_id"])
         return row
 
-    def measure(kid):
-        row = K.kpi(c, kid) if kid else None
-        if row:
-            owners.append(row["owner_id"])
-
     def fields(body):
         if not isinstance(body, dict):
             return
         if body.get("owner"):
             owners.append(owner_actor(c, body["owner"], G.AUTO_ACTOR))
-        measure(body.get("kpi_id"))
         goal(body.get("parent_id"))
 
     row = goal(raw.get("goal_id"))
     if row and "parent_id" in raw:
         goal(row.get("parent_id"))  # the old parent's words are read back too
     fields(raw)
-    fields(raw.get("measure"))
     p = G.proposal(c, raw["proposal_id"]) if raw.get("proposal_id") else None
     if p:
         goal(p.get("goal_id"))
-        measure(p.get("kpi_id"))
         fields(p.get("payload"))
     read_back_owners(c, auth, owners)
     return sorted(set(owners))
@@ -357,8 +323,6 @@ def read_back_access_stored(c, auth, changes, done):
             if m := re.fullmatch(r"/api/v2/goals/([^/]+)(?:/.*)?", path):
                 if m.group(1) != NEW:
                     raw["goal_id"] = m.group(1)
-                if "/kpis/" in path:
-                    raw["kpi_id"] = path.split("/kpis/")[1].split("/")[0]
             elif path.endswith("/decide"):
                 raw["proposal_id"] = path.split("/")[-2]
             read_back_access(c, auth, raw)

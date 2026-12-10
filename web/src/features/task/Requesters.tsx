@@ -11,13 +11,13 @@ import { Row } from '@/kit/Row';
 import { Select } from '@/kit/Select';
 import { SkeletonRows } from '@/kit/Skeleton';
 import { ReadFault } from '@/pagekinds';
+import { requestersQuery, type Requester } from '@/features/tasks/routing';
 import { Face } from './parts';
-import { requestersQuery, type Requester } from './queries';
 
 type Source = Requester['source'];
 const SOURCES: { value: Source; label: string }[] = [
   { value: 'manual', label: 'Added by hand' },
-  { value: 'public_form', label: 'Public roadmap' },
+  { value: 'public_form', label: 'Public page' },
   { value: 'inbox', label: 'Email' },
   { value: 'meeting', label: 'Meeting' },
 ];
@@ -27,8 +27,8 @@ const OUTSIDE = 'outside';
 type View = { at: 'list' } | { at: 'edit'; who: Requester | null };
 
 /**
- * Who asked for a roadmap task (old app: roadmaps.ts requesters): teammates and people outside the team, each with
- * their organization, contact, note and whether they are important. Add, change and remove are actions.
+ * Who asked for a task, opened from its Facts: teammates and people outside the team, each with their organization,
+ * contact, note and whether they are important. Add, change and remove are actions.
  */
 export function RequestersDialog({ task, title, onClose }: { task: string; title: string; onClose: () => void }) {
   const [view, setView] = useState<View>({ at: 'list' });
@@ -89,7 +89,7 @@ function RequesterRow({ r, onEdit }: { r: Requester; onEdit: () => void }) {
   const pending = r.id.startsWith('tmp:');
   return (
     <Row className="rq" title={name} target={`requester:${r.id}`}>
-      {r.actor ? <Face actor={r.actor} /> : <span className="av-gap" />}
+      {r.actor ? <Face id={r.actor} /> : <span className="av-gap" />}
       <span className="row-title">{name}</span>
       <span className="row-stage">{meta}</span>
       {pending ? <span /> : <IconButton icon="edit" label={`Edit ${name}`} size="sm" onClick={onEdit} />}
@@ -121,7 +121,7 @@ const draftOf = (r: Requester | null): Draft => ({
   important: !!r?.important,
 });
 
-/** Add or change one requester (old app: roadmapRequesterEditor). Who they are is chosen once, when they are added. */
+/** Add or change one requester. Who they are is chosen once, when they are added. */
 function Editor({ task, who, onDone, onClose }: { task: string; who: Requester | null; onDone: () => void; onClose: (open: boolean) => void }) {
   const actors = useIdentities()?.actors ?? [];
   const add = useAction('tasks.addRequester');

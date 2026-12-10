@@ -137,7 +137,7 @@
   "tools": [],
   "http": [],
   "stdout": "",
-  "stderr": "Example: tico card add {tasks_by_status|tasks_by_stage|done_per_week|needs_you|spend|kpi|automation_runs|latest_pages|needs_attention|unread_threads|my_tasks|updates}\ntemplate: The card\ntico card add: error: the following arguments are required: template",
+  "stderr": "Example: tico card add {tasks_by_status|tasks_by_stage|done_per_week|needs_you|spend|automation_runs|latest_pages|needs_attention|unread_threads|my_tasks|updates}\ntemplate: The card\ntico card add: error: the following arguments are required: template",
   "exit": 64
  },
  {
@@ -186,7 +186,7 @@
   "tools": [],
   "http": [],
   "stdout": "",
-  "stderr": "tico card add: error: argument template: invalid choice: 'nope' (choose from tasks_by_status, tasks_by_stage, done_per_week, needs_you, spend, kpi, automation_runs, latest_pages, needs_attention, unread_threads, my_tasks, updates)",
+  "stderr": "tico card add: error: argument template: invalid choice: 'nope' (choose from tasks_by_status, tasks_by_stage, done_per_week, needs_you, spend, automation_runs, latest_pages, needs_attention, unread_threads, my_tasks, updates)",
   "exit": 64
  },
  {
@@ -202,8 +202,6 @@
    "8",
    "--count",
    "3",
-   "--kpi",
-   "k1",
    "--place",
    "bot:scout",
    "--size",
@@ -214,7 +212,6 @@
     "tico_card_add",
     {
      "count": 3,
-     "kpi": "k1",
      "operation_id": null,
      "place": "bot:scout",
      "size": "large",
@@ -239,8 +236,7 @@
      "settings": {
       "team": "eng",
       "weeks": 8,
-      "count": 3,
-      "kpi": "k1"
+      "count": 3
      },
      "title": "Shipped",
      "place": "bot:scout",
@@ -312,7 +308,7 @@
   "argv": [
    "card",
    "add",
-   "kpi",
+   "spend",
    "--size",
    "huge"
   ],
@@ -326,7 +322,7 @@
   "argv": [
    "card",
    "add",
-   "kpi",
+   "spend",
    "--weeks",
    "many"
   ],
@@ -390,9 +386,7 @@
    "--weeks",
    "8",
    "--count",
-   "3",
-   "--kpi",
-   "k1"
+   "3"
   ],
   "tools": [
    [
@@ -400,7 +394,6 @@
     {
      "card": "c1",
      "count": 3,
-     "kpi": "k1",
      "operation_id": null,
      "team": "eng",
      "title": "Shipped",
@@ -421,8 +414,7 @@
      "settings": {
       "team": "eng",
       "weeks": 8,
-      "count": 3,
-      "kpi": "k1"
+      "count": 3
      },
      "title": "Shipped"
     }
@@ -443,7 +435,7 @@
   "tools": [],
   "http": [],
   "stdout": "",
-  "stderr": "tico card update: error: unrecognized arguments: --place bot:scout It takes: --agent, --count, --kpi, --pipeline, --team, --title, --weeks",
+  "stderr": "tico card update: error: unrecognized arguments: --place bot:scout It takes: --agent, --count, --pipeline, --team, --title, --weeks",
   "exit": 64
  },
  {

@@ -42,7 +42,7 @@ from .api_answers.pages import PageAppActAnswer, PageAppAnswer, PageDataList, Pa
 from .api_contract import api_v2
 from .store import H, Problem
 
-READS = ("tasks", "files", "pages", "kpis", "contacts", "store")
+READS = ("tasks", "files", "pages", "contacts", "store")
 READ_OPS = ("me", "query", "thumb", "open", "store.get", "store.list")
 OPS = READ_OPS + page_app_writes.OPS
 ROWS_MAX = 200  # rows in one reply
@@ -269,7 +269,6 @@ class DataRow(M.Contract):
 TASK_FIELDS = ("id", "number", "title", "status", "pipeline_id", "stage_id", "owner_id", "assignee_id", "labels")
 FILE_FIELDS = ("id", "title", "kind", "library_kind", "mime", "version", "task_id", "last_activity_at")
 PAGE_FIELDS = ("file_id", "title", "version", "updated_at", "cadence", "stale_days", "task_id")
-KPI_FIELDS = ("id", "name", "unit", "owner_id", "cadence", "latest", "status")
 CONTACT_FIELDS = ("id", "type", "name", "status", "primary_email", "primary_domain", "last_activity_at")
 
 
@@ -448,23 +447,6 @@ class PageApps:
         cast(Any, files).prime_visible(c, list(found.values()))
         cache: dict[str, Any] = {}
         return {fid for fid, r in found.items() if self.files.visible(c, writer, r, cache)}
-
-    def query_kpis(self, c: Any, who: Any, writer: Any, args: dict[str, Any]) -> dict[str, Any]:
-        from . import goal_routes, kpis
-
-        K, hidden_owners = cast(Any, kpis), cast(Any, goal_routes)._hidden_owners
-        hidden: set[str] = hidden_owners(c, self.auth, who) | hidden_owners(c, self.auth, writer)
-        offset, limit = _offset(args.get("cursor")), _limit(args)
-        records = [
-            dict(r)
-            for r in c.execute("SELECT * FROM kpis WHERE archived_at IS NULL ORDER BY created_at,id")
-            if r["owner_id"] not in hidden
-        ]
-        page = records[offset : offset + limit]
-        data = K.effective_many(c, [r["id"] for r in page])
-        rows = [_pick(K.view(r, data.get(r["id"], []), None), KPI_FIELDS) for r in page]
-        more = len(records) > offset + limit
-        return {"rows": rows, "next": str(offset + limit) if more else None}
 
     def query_contacts(self, c: Any, who: Any, writer: Any, args: dict[str, Any]) -> dict[str, Any]:
         from .entities import store as ES

@@ -8,11 +8,11 @@ Inputs: the task, whose opening quotes the owner's words, and the record it poin
 
 1. **Read what they asked.** One sentence: do they want advice, or a change made?
 2. **Look before you answer.** `tico strategy show`, `tico goal list`, `tico team show`, `tico group list`,
-   `tico doc search --market`. For a KPI, `tico kpi show <id>` gives its latest reading and its pace or target. What you cannot
+   `tico doc search --market`. For a goal, `tico goal show <id>` gives its reason line and check-ins. What you cannot
    find, say you could not find.
 3. **Advice**: 2 to 4 short lines, plain words, with links where they help (`[title](#/task/<id>)`, `[bot](#/bot/<slug>)`).
    The answer first, one line per item that matters with its number and date, then one line on anything you could not check.
-   Shape: "Three goals are behind. The first is the one to decide on: its KPI has been under its line for two weeks. The others
+   Shape: "Three goals are behind. The first is the one to decide on: its owner has said it is off track for two weeks. The others
    are a week short of pace." Org changes are a short list, each with the bet it serves.
 4. **A change they asked for**: make it when the server lets you, and say what you did. **The strategy in their own words**
    (their answer or comment on this task; the quoted body is not enough, so ask them on it in one plain question and

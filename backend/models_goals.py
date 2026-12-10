@@ -1,5 +1,5 @@
-"""Requests about where the company is going (backend/models.py re-exports each): goals, KPIs and their targets, goal
-proposals, the market and the strategy."""
+"""Requests about where the company is going (backend/models.py re-exports each): goals, goal proposals, the market
+and the strategy."""
 
 # pyright: strict
 
@@ -53,88 +53,17 @@ class GoalCheckin(Contract):
     body: str = Field(min_length=1, max_length=4000)
     signal: Literal["on_track", "at_risk", "off_track"] | None = None
     from_actor: str | None = Field(default=None, max_length=200)  # whose words these are, when recorded for them
-    kpi_id: str | None = Field(default=None, max_length=200)
-
-
-# KPIs (backend/kpis.py). A target lives on the link between a goal and a KPI: `kind` improve wants a
-# target and a deadline (and may name a baseline), `kind` maintain wants a min, a max or both.
-class KpiTarget(Contract):
-    kind: Literal["none", "improve", "maintain"] = "none"
-    baseline: float | None = None
-    baseline_at: str | None = Field(default=None, max_length=40)
-    target: float | None = None
-    deadline: str | None = Field(default=None, max_length=40)
-    min: float | None = None
-    max: float | None = None
-
-
-class KpiCreate(KpiTarget):
-    name: str = Field(min_length=1, max_length=300)
-    definition: str = Field(default="", max_length=2000)
-    unit: str = Field(default="", max_length=40)
-    direction: Literal["up", "down", "range"] = "up"
-    cadence: Literal["daily", "weekly", "monthly"] = "weekly"
-    source_note: str = Field(default="", max_length=2000)
-    owner: str | None = Field(default=None, max_length=200)  # me, company, a bot slug or a person id
-    goal_id: str | None = Field(default=None, max_length=200)  # link it to this goal, with the target above
-
-
-class KpiUpdate(Contract):
-    name: str | None = Field(default=None, min_length=1, max_length=300)
-    definition: str | None = Field(default=None, max_length=2000)
-    unit: str | None = Field(default=None, max_length=40)
-    direction: Literal["up", "down", "range"] | None = None
-    cadence: Literal["daily", "weekly", "monthly"] | None = None
-    source_note: str | None = Field(default=None, max_length=2000)
-    owner: str | None = Field(default=None, max_length=200)
-    # The KPI tree (backend/modules/growth/growth.py): sent as null, a field is cleared. At most one KPI is the North Star.
-    parent_kpi_id: str | None = Field(default=None, max_length=200)
-    growth_role: (
-        Literal["north_star", "input", "guardrail", "check_signups", "check_new_customers", "check_cost"] | None
-    ) = None
-    stage: Literal["reach", "acquire", "activate", "retain", "refer"] | None = None
-    loop_name: str | None = Field(default=None, max_length=80)
-    loop_step: int | None = Field(default=None, ge=1, le=50)
-
-
-class GoalKpiLink(KpiTarget):
-    kpi_id: str | None = Field(default=None, max_length=200)  # an existing KPI, or leave it out and name a new one
-    name: str | None = Field(default=None, min_length=1, max_length=300)
-    definition: str = Field(default="", max_length=2000)
-    unit: str = Field(default="", max_length=40)
-    direction: Literal["up", "down", "range"] = "up"
-    cadence: Literal["daily", "weekly", "monthly"] = "weekly"
-    source_note: str = Field(default="", max_length=2000)
-    owner: str | None = Field(default=None, max_length=200)
-
-
-class KpiReading(Contract):
-    value: float
-    period_start: str | None = Field(default=None, max_length=40)
-    period_end: str | None = Field(default=None, max_length=40)
-    collected_at: str | None = Field(default=None, max_length=40)
-    evidence: str = Field(default="", max_length=2000)
-    quality: Literal["measured", "estimate", "partial"] | None = None
-    source: str = Field(default="", max_length=40)
-    note: str = Field(default="", max_length=2000)
-    definition_version: int | None = Field(default=None, ge=1)
-    supersedes: str | None = Field(default=None, max_length=200)
-    at: str | None = Field(default=None, max_length=40)  # the old name of period_end
 
 
 class GoalProposalCreate(Contract):
     kind: Literal[
         "goal_wording",
-        "goal_kpi",
-        "kpi_definition",
-        "kpi_target",
         "flag",
         "goal_why",
         "strategy_draft",
         "brand_draft",
     ]
     goal_id: str | None = Field(default=None, max_length=200)
-    kpi_id: str | None = Field(default=None, max_length=200)
     payload: dict[Any, Any] = Field(default_factory=dict)
     reason: str = Field(default="", max_length=1000)
 
@@ -149,7 +78,6 @@ class GoalProposalDecision(Contract):
 
     # A strategy realignment, per goal on the card: keep (the default), retire, or the id of the bet it moves to.
     moves: dict[str, str] | None = Field(default=None, max_length=200)
-    target: KpiTarget | None = None  # an Add a KPI suggestion confirmed with the person's own target on the link
 
 
 class GoalProposalReason(Contract):
@@ -158,7 +86,7 @@ class GoalProposalReason(Contract):
 
 class GoalReadBack(Contract):
     """The whole plan the owner's Assistant reads back in their chat (backend/goal_read_back.py): each change an object
-    with a `kind` (goal_create, goal_update, measure_add, target_set, measure_remove, suggestion) and its fields. The
+    with a `kind` (goal_create, goal_update, suggestion) and its fields. The
     bound is against runaway input, not a plan size (goal_read_back.MOST)."""
 
     changes: list[dict[Any, Any]] = Field(min_length=1, max_length=500)
@@ -224,9 +152,7 @@ class StrategyBetCreate(Contract):
     statement: str = Field(min_length=1, max_length=2000)
     why: str = Field(default="", max_length=20_000)
     rules_out: str = Field(default="", max_length=20_000)
-    wrong_if: dict[Any, Any] | None = (
-        None  # {kind: kpi|thesis|text, kpi_id?, direction?, threshold?, market_id?, text?, check_by?}
-    )
+    wrong_if: dict[Any, Any] | None = None  # {kind: thesis|text, market_id?, text?, check_by?}
     cites: list[str] | None = Field(default=None, max_length=100)
     status: Literal["proposed", "active", "retired"] = "proposed"
     rank: int | None = None

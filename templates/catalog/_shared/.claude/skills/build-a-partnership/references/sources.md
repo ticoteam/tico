@@ -41,7 +41,7 @@ No reliable public data on reseller margins was found. The skill says so and giv
   dated next step or lapse; read every layer of terms before reselling.
 - Anthropic, knowledge-work-plugins, sales skills (Apache-2.0), for the shape of a mutual plan with owners and
   dates on both sides. https://github.com/anthropics/knowledge-work-plugins
-- Tico docs: `docs/mail.md`, `docs/tasks.md`, `docs/pages.md`, `docs/growth.md`, `docs/finance-tools.md`.
+- Tico docs: `docs/mail.md`, `docs/tasks.md`, `docs/pages.md`, `docs/finance-tools.md`.
 
 ## Law to check locally
 

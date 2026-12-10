@@ -480,8 +480,6 @@ def test_the_declared_answers_match_the_live_ones(api):
     call("addTaskRequester", "post", requesters, json={"actor": "human:ana"})
     call("updateTaskRequester", "post", "%s/%s" % (requesters, added["id"]), json={"important": True})
     assert call("listTaskRequesters", "get", requesters)["requester_count"] == 2
-    ranked = call("listRoadmapTasks", "get", "/api/v2/roadmap-tasks", params={"sort": "organization", "limit": "1"})
-    assert ranked["tasks"][0]["organization"] == "Globex"
     call("deleteTaskRequester", "post", "%s/%s/delete" % (requesters, added["id"]), json={})
     call("listPipelines", "get", "/api/v2/pipelines")
     call("getPipeline", "get", "/api/v2/pipelines/general")
@@ -520,59 +518,6 @@ def test_the_declared_answers_match_the_live_ones(api):
     call("updateLinkedDoc", "patch", "/api/v2/linked-docs/" + link["id"], json={"description": "Public refunds page"})
     call("searchInternalAndLinkedDocs", "get", "/api/v2/docs/search", params={"q": "refund"})
     goal = call("createGoal", "post", "/api/v2/goals", json={"title": "Raise activation", "owner": "me"})["goal"]
-    kpi = call(
-        "createKpi",
-        "post",
-        "/api/v2/kpis",
-        json={
-            "name": "Activation",
-            "unit": "%",
-            "cadence": "daily",
-            "goal_id": goal["id"],
-            "kind": "improve",
-            "baseline": 40,
-            "target": 70,
-            "deadline": "2099-12-31",
-        },
-    )["kpi"]
-    reading = call(
-        "addKpiReading",
-        "post",
-        "/api/v2/kpis/%s/readings" % kpi["id"],
-        json={"value": 41, "evidence": "https://bi.example/q/1"},
-    )["reading"]
-    call(
-        "addKpiReading",
-        "post",
-        "/api/v2/kpis/%s/readings" % kpi["id"],
-        json={"value": 42, "supersedes": reading["id"], "note": "Double counted"},
-    )
-    call("listKpiReadings", "get", "/api/v2/kpis/%s/readings" % kpi["id"])
-    call("getKpi", "get", "/api/v2/kpis/" + kpi["id"])
-    call("listKpis", "get", "/api/v2/kpis")
-    call("listKpis", "get", "/api/v2/kpis", params={"include_archived": "true"})
-    call("updateKpi", "post", "/api/v2/kpis/" + kpi["id"], json={"definition": "Accounts that finish setup"})
-    call("archiveKpi", "post", "/api/v2/kpis/%s/archive" % kpi["id"], json={})
-    archived_goal = call("getGoal", "get", "/api/v2/goals/" + goal["id"])["goal"]
-    archived_measure = next(k for k in archived_goal["kpis"] if k["id"] == kpi["id"])
-    assert conforms(archived_measure, document["components"]["schemas"]["Kpi"], document) is None
-    assert archived_measure["status"] is None and archived_measure["freshness"] == "archived"
-    call("restoreKpi", "post", "/api/v2/kpis/%s/restore" % kpi["id"], json={})
-    other = call("createKpi", "post", "/api/v2/kpis", json={"name": "NPS", "direction": "range"})["kpi"]
-    call(
-        "linkGoalKpi",
-        "post",
-        "/api/v2/goals/%s/kpis" % goal["id"],
-        json={"kpi_id": other["id"], "kind": "maintain", "min": 30},
-    )
-    call(
-        "setGoalKpiTarget",
-        "post",
-        "/api/v2/goals/%s/kpis/%s" % (goal["id"], other["id"]),
-        json={"kind": "maintain", "min": 30, "max": 60},
-    )
-    call("unlinkGoalKpi", "post", "/api/v2/goals/%s/kpis/%s/unlink" % (goal["id"], other["id"]), json={})
-    call("listBotKpis", "get", "/api/v2/bots/ops/kpis")
     call(
         "addGoalCheckin",
         "post",
@@ -597,7 +542,12 @@ def test_the_declared_answers_match_the_live_ones(api):
         "createGoalProposal",
         "post",
         "/api/v2/proposals",
-        json={"kind": "kpi_definition", "kpi_id": kpi["id"], "payload": {"unit": "pct"}, "reason": "Say it plainly"},
+        json={
+            "kind": "goal_wording",
+            "goal_id": goal["id"],
+            "payload": {"body": "Accounts that finish setup"},
+            "reason": "Say it plainly",
+        },
     )["proposal"]
     call("listGoalProposals", "get", "/api/v2/proposals")
     call("getGoalsNeedsYou", "get", "/api/v2/goals/needs-you")
@@ -606,10 +556,12 @@ def test_the_declared_answers_match_the_live_ones(api):
         "createGoalProposal",
         "post",
         "/api/v2/proposals",
-        json={"kind": "kpi_definition", "kpi_id": kpi["id"], "payload": {"unit": "percent"}, "reason": "Spell it out"},
+        json={"kind": "flag", "goal_id": goal["id"], "payload": {"issue": "vague"}, "reason": "Spell it out"},
     )["proposal"]
     call("decideGoalProposal", "post", "/api/v2/proposals/%s/decide" % turned["id"], json={"decision": "reject"})
-    call("addGoalProposalReason", "post", "/api/v2/proposals/%s/note" % turned["id"], json={"note": "pct is fine"})
+    call(
+        "addGoalProposalReason", "post", "/api/v2/proposals/%s/note" % turned["id"], json={"note": "It is clear enough"}
+    )
     call("getUsage", "get", "/api/v2/usage")
     call("getUsageLimits", "get", "/api/v2/usage/limits")
     call("setUsageDefault", "put", "/api/v2/usage/limits", json={"monthly_usd": 500, "count_subscription": False})

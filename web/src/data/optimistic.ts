@@ -54,7 +54,7 @@ export const QUIET_STALE_MS = 60_000;
 const quiet = new Set<string>();
 
 /**
- * Mark a key root as having no live topic (goals, KPIs, budgets, finance, records: README). Its keys are read
+ * Mark a key root as having no live topic (goals, budgets, finance, records: README). Its keys are read
  * again after the person's own writes (below), when the stream is back after being down (live/stream.ts), and on
  * page open when older than `staleTime` (QUIET_STALE_MS unless a live signal of its own keeps it current). Nothing
  * polls. A query's own staleTime still wins (a version never changes: Infinity).

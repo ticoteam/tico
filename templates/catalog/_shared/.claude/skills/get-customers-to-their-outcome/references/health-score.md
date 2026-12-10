@@ -67,7 +67,7 @@ The plain rules above decide the band; the number only orders accounts within a 
 
 Do this twice a year, and the first time as soon as the history allows.
 
-**1. Collect decided accounts.** From the billing Tool or `tico growth`, list every account that reached a renewal
+**1. Collect decided accounts.** From the billing Tool, list every account that reached a renewal
 decision in the last four to eight quarters. For each: the decision date and the result (renewed at the same or
 higher value, renewed lower, left). Treat "renewed lower" and "left" together as a **bad outcome** unless there are
 enough of each to study separately. Leave out accounts lost for reasons no signal could show, such as the customer

@@ -51,10 +51,8 @@ TAGS = {
     "Docs": "The team's docs (docs/docs.md): internal docs written or imported in Tico, with history and locks; external sources, including indexed public GitHub docs; and search across them.",
     "Assistant": "The signed-in person's own private Assistant chat (docs/assistant.md): ask, and confirm what it proposes.",
     "Goals": "What every person and bot is for (docs/goals-and-kpis.md): "
-    "goals with a colour the Strategy Owner works out from their KPIs, "
-    "unless a person set one; check-ins in the owner's words; proposals the owner confirms.",
-    "KPIs": "Measures that stand on their own: a goal links to them and carries the target. Readings are facts with a period, "
-    "evidence and a quality, never edited; a correction supersedes the old one.",
+    "goals with a colour the Strategy Owner works out, unless a person set one; check-ins in the owner's words; "
+    "proposals the owner confirms.",
     "Usage": "Estimated model spend per bot (docs/usage.md): tokens counted by each run's computer, priced at list price.",
     "Limits": "Live operational spend caps, rate limits, active blockers, and runaway guard controls filtered to the caller's view.",
     "Health": "Whether the installation is working.",
@@ -70,7 +68,7 @@ TAGS = {
     # Automations (backend/automations.py).
     'Automations': "A trigger and a tree of steps (filter, decide, llm, find, bot_turn, paths, action), saved as versions; "
     "one permission rule for UI, CLI and MCP.",
-    'Roadmaps': "The Roadmap's ranked Product tasks and internal requesters (docs/roadmaps.md).",
+    'Requesters': "Who asked for a task: teammates and outside contacts, and the moderation of a task's public comments (docs/roadmaps.md).",
     'Support': 'Reports to Tico support (docs/support.md).',
     'Improve': "Improve (docs/improve.md): the changes the Loop Agent and the daily pre-pass propose for the company and each "
     "shared pipeline, on its org chart, each accepted, dismissed or undone by a person through the object's own path.",

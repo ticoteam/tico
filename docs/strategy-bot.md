@@ -1,9 +1,9 @@
 # Your Strategy Owner
 
 Every Tico install has a **Strategy Owner**, beside the Strategy tabs; like the other built-ins it is not on the
-[team chart](org-chart.md). Its slug is `strategy-owner`, which keeps its KPI readings, goal history and old messages its own.
+[team chart](org-chart.md). Its slug is `strategy-owner`, which keeps its goal history and old messages its own.
 It owns three things, in this order: the team's [strategy](strategy.md), the org changes that follow from it (suggested in its chat, made when you say so),
-and the [goals and KPIs](goals-and-kpis.md) that say whether it is working. This page says what it does on its own and
+and the [goals](goals-and-kpis.md) that say whether it is working. This page says what it does on its own and
 what stays yours. There is no On/Off switch.
 
 ## Its name
@@ -22,11 +22,11 @@ history and the version's note saying they were your words. It notes your answer
 where it lands.
 
 - **Drafting.** A task "Draft the strategy", or you asking in your DM, runs its `draft-the-strategy` playbook. It reads
-  the market pages, the setup answers, the goals and KPIs, and puts **claims** to you to keep, edit or strike ("Your
+  the market pages, the setup answers, the goals, and puts **claims** to you to keep, edit or strike ("Your
   site implies you compete on price; that rules out white-glove service"), at most eight. It proposes three to five
   bets, each with why, what it rules out and what would prove it wrong, and the seven sections, and never invents a
   number. The result is one `strategy_draft` proposal in your **Needs you**; confirming writes it into your draft.
-- **Keeping proof current.** *How we know they want it* is evidence: Growth numbers and KPIs, what customers told
+- **Keeping proof current.** *How we know they want it* is evidence: what customers told
   your support and sales bots, team meetings, Listening. Its `keep-proof-current` playbook gathers that, writes each
   line with its source and period, and proposes it as one `strategy_draft`. It never invents a number. The Monday note
   says so in one line when the section is empty or unchanged for more than 30 days.
@@ -35,14 +35,13 @@ where it lands.
 - **When a bet may be wrong.** When the weekly market briefing touches a bet and it is no longer right, the Strategy
   Owner writes one proposal: retire the bet, rewrite it, or keep it with a new wrong-if, with its pick.
 - **Goals from the strategy.** When you ask for goals, or after the bets change, it suggests one or two per active bet,
-  each tied to its bet with a KPI, and the Monday note names each active bet with no KPI-backed goal or with gray
-  health. A goal tied to a bet needs no Why line.
+  each tied to its bet, and the Monday note names each active bet with no goal or with gray health. A goal tied to a bet needs no Why line.
 
 ## What it does on its own
 
-- **Runs the regular checks.** Its KPI pass posts KPI readings, and the status pass keeps each goal's automatic colour.
+- **Runs the regular checks.** Its status pass, run with the Monday note, keeps each goal's automatic colour.
   Pause or start its routines in Routines, like any bot's.
-- **Answers when asked.** Ask your Assistant for the strategy, a KPI, a goal or a Why line and it suggests one. It changes
+- **Answers when asked.** Ask your Assistant for the strategy, a goal or a Why line and it suggests one. It changes
   nothing until you accept ([A goal's Why](goals-and-kpis.md#a-goals-why), [Strategy](#strategy)).
 - **Takes "Draft the strategy" tasks.** A drafting run ends in a `strategy_draft` proposal you confirm
   ([Strategy](#strategy)); it writes nothing to the page itself.
@@ -52,7 +51,7 @@ where it lands.
   decides them, never one per goal. You accept, edit or replace each on its goal.
 - **Sends a Monday note** in the owner's DM once the owner starts its weekly goals review in Routines: a short review
   with a line on the strategy (or that there is none, or that *How we know they want it* is empty or more than 30 days
-  old), how many goals still have no bet and no Why, and each active bet with no KPI-backed goal or gray health.
+  old), how many goals still have no bet and no Why, and each active bet with no goal or gray health.
 - **Asks a goal's owner what is happening** when a goal turns yellow or red, and records their answer as a check-in.
 - **Changes no tasks.** It creates, reorders, reassigns and closes nothing of anyone's.
 
@@ -90,7 +89,7 @@ These stay yours, and the server refuses the Strategy Owner each one:
 - publishing a task's public text without your approval, and writing the strategy on its own reading;
 - sending anything outside the company, such as a calendar invitation to someone outside it;
 - adding, removing or bringing back bots;
-- changing a goal, or a goal's KPI target;
+- changing a goal or its target;
 - writing the strategy draft or a bet (it proposes instead);
 - changing a bot's instructions or settings;
 - giving a task to a person.
@@ -101,4 +100,4 @@ change is yours to make. It is not counted as one of the bot's mistakes.
 The Strategy Owner can propose a goal's Why, wording or target. It cannot accept one. Nobody's `reports_to` changes and it
 gets no access it did not have before it was the Strategy Owner.
 
-Related: [Strategy](strategy.md), [Goals and KPIs](goals-and-kpis.md), [Team chart](org-chart.md).
+Related: [Strategy](strategy.md), [Goals](goals-and-kpis.md), [Team chart](org-chart.md).

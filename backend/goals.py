@@ -9,13 +9,12 @@ optional. A bot reads its goals with `tico goal list`, and every run carries the
 A goal is coloured by its owner's check-ins, then by its tasks (tasks can only warn: finished tasks never make a goal
 green, they leave it gray, "No check-in yet"), or by a person's click. A colour a person sets sticks (`status_source` is
 `person`) until a newer check-in says otherwise or a person hands it back; the Strategy Owner may only *suggest* a
-different one. KPIs belong to Growth (backend/kpis.py): a goal's KPI links stay for Growth's targets and guardrails,
-and never colour it. Every colour is stored with who set it (`status_by`) and how (`status_source`, auto or person),
-in `goals` and in its history rows.
+different one. Every colour is stored with who set it (`status_by`) and how (`status_source`, auto or person), in
+`goals` and in its history rows.
 
 Rows are appended, never deleted: `dropped` is a status. Every change leaves a `history_events` row (subject_type
-`goal`, `status_by`/`status_source` in its `data`), as a task's changes do. Changes to a definition or a target that the Strategy Owner wants are
-proposals (`goal_proposals`) that the goal's or KPI's owner confirms.
+`goal`, `status_by`/`status_source` in its `data`), as a task's changes do. Changes to a goal that the Strategy Owner
+wants are proposals (`goal_proposals`) that the goal's owner confirms.
 """
 
 from datetime import timezone
@@ -23,7 +22,6 @@ from datetime import timezone
 from .batch_work import isolated
 from . import strategy_bot
 from . import hubdb as H
-from . import kpis as K
 from . import people as P
 
 COLOURS = ("red", "yellow", "green")
@@ -31,23 +29,19 @@ STATUSES = COLOURS + ("done", "dropped")
 AUTO_STATUSES = COLOURS + ("gray",)  # what the arithmetic may say; gray is no data
 LIVE = ("red", "yellow", "green")  # statuses a goal is still worked under; None is unscored
 COMPANY = "company"  # the owner of a company goal
-STRATEGY_OWNER = "strategy-owner"  # the built-in bot that keeps the KPIs and sets the automatic colours
+STRATEGY_OWNER = "strategy-owner"  # the built-in bot that sets the automatic colours
 AUTO_ACTOR = "bot:" + STRATEGY_OWNER  # who an automatic status says set it
 SIGNALS = ("on_track", "at_risk", "off_track")
 SIGNAL_COLOUR = {"on_track": "green", "at_risk": "yellow", "off_track": "red"}
 CHECKIN_DAYS = 35  # longer than the longest update cadence (30 days), with slack
 TASK_DAYS = 14  # no task done for two weeks, on a goal at least that old: yellow
 NO_MEASURE = "No check-in yet"  # a goal with work done but no check-in to judge it by
-SOURCES = ("measured", "estimate")  # legacy names of a reading's quality; a connector name is a source
 # goal_why: the Strategy Owner's one line tying a goal to the company's vision (backend/company.py).
 # strategy_draft: a change to the team's strategy draft and its bets, from any bot, the owner's to confirm.
 # strategy_realign: the goals of bets a strategy save retired or rewrote, filed by Tico for the owner (backend/strategy.py).
 # brand_draft: sections for the brand draft from any bot, an admin's to confirm (backend/brand.py).
 PROPOSALS = (
     "goal_wording",
-    "goal_kpi",
-    "kpi_definition",
-    "kpi_target",
     "flag",
     "goal_why",
     "strategy_draft",
@@ -55,11 +49,9 @@ PROPOSALS = (
     "brand_draft",
 )
 FLAGS = ("vague", "duplicate")
-# Kinds still stored and decided, for the ones already waiting, but no longer proposed: goals are coloured by check-ins
-# and Growth owns measures; a person writes a goal's Why on their own click.
+# Kinds still stored and decided, for the ones already waiting, but no longer proposed: a person writes a goal's Why on
+# their own click.
 NO_LONGER_PROPOSED = {
-    "goal_kpi": "goals don't take KPIs; Growth owns measures",
-    "kpi_target": "goals don't take KPIs; a KPI's target is set on Growth",
     "goal_why": "a goal's Why is a person's to write on Goals; say it in a check-in instead",
 }
 
@@ -131,19 +123,6 @@ def history(conn, goal_id):
     )
 
 
-def kpis(conn, goal_id):
-    """The goal's KPIs: each one's fields and latest reading, its link with the target, and its status."""
-    return K.goal_views(conn, [goal_id], include_archived=True)[goal_id]
-
-
-def kpi(conn, kpi_id):
-    return K.kpi(conn, kpi_id)
-
-
-def readings(conn, kpi_id, limit=500):
-    return K.readings(conn, kpi_id, limit=limit)
-
-
 def tasks_of(conn, goal_id, visible="coalesce(private,1)=0"):
     return H._rows(
         conn.execute(
@@ -161,7 +140,7 @@ def checkins(conn, goal_id, limit=50):
     )
 
 
-def proposals(conn, status="pending", goal_id=None, kpi_id=None):
+def proposals(conn, status="pending", goal_id=None):
     where, args = [], []
     if status:
         where.append("status=?")
@@ -169,9 +148,6 @@ def proposals(conn, status="pending", goal_id=None, kpi_id=None):
     if goal_id:
         where.append("goal_id=?")
         args.append(goal_id)
-    if kpi_id:
-        where.append("kpi_id=?")
-        args.append(kpi_id)
     return [
         _proposal_view(r, conn)
         for r in H._rows(
@@ -200,7 +176,6 @@ def view(conn, row, visible="coalesce(private,1)=0"):
     """One goal with everything the page and `tico goal show` print."""
     return {
         **row,
-        "kpis": kpis(conn, row["id"]),
         "children": children(conn, row["id"]),
         "chain": chain(conn, row["id"]),
         "tasks": tasks_of(conn, row["id"], visible),
@@ -536,141 +511,16 @@ def mark_read(conn, actor, goal_ids):
         conn.execute("UPDATE goals SET last_read_at=?, last_read_by_id=? WHERE id=?", (ts, actor, gid))
 
 
-# ----------------------------------------------------------------------------- KPIs on goals
-def _lint(conn, actor, error):
-    H.refuse(conn, actor, "lint", str(error))
-
-
-def kpi_create(conn, actor, owner, fields, goal_id=None, target=None):
-    """A standalone KPI (backend/kpis.py), and with `goal_id` its link to that goal in one go."""
-    H._writer(conn, actor)
-    if goal_id and not goal(conn, goal_id):
-        H.refuse(conn, actor, "not-found", f"no goal {goal_id}")
-    try:
-        row = K.create(conn, actor, owner, fields)
-        values = None
-        if goal_id and target is not None:
-            values, error = K.validate_target(row, target)
-            if error:
-                raise ValueError(error)
-    except ValueError as exc:
-        _lint(conn, actor, exc)
-    H.event(conn, actor, "kpi.create", row["id"], {"name": row["name"], "owner": owner})
-    arm_pass(conn)
-    if goal_id:
-        kpi_link(conn, actor, goal_id, row["id"], target or {"kind": "none"})
-    return kpi(conn, row["id"])
-
-
-def kpi_edit(conn, actor, kpi_id, fields, owner=None):
-    """Change a KPI. A change to what it measures is a new definition version, noted on every goal it serves."""
-    H._writer(conn, actor)
-    row = kpi(conn, kpi_id)
-    if not row or K.auto(kpi_id):
-        H.refuse(conn, actor, "not-found", f"no kpi {kpi_id}")
-    try:
-        after, changes = K.update(conn, actor, kpi_id, fields, owner)
-    except ValueError as exc:
-        _lint(conn, actor, exc)
-    if not changes:
-        return row
-    H.event(conn, actor, "kpi.update", kpi_id, {k: v[1] for k, v in changes.items()})
-    if after["definition_version"] != row["definition_version"]:
-        for link in K.links_of(conn, kpi_id=kpi_id):
-            _event(
-                conn,
-                link["goal_id"],
-                actor,
-                "kpi_definition",
-                row["definition_version"],
-                after["definition_version"],
-                after["name"],
-            )
-    return after  # KPIs never colour a goal (`score`): a definition change rescores none
-
-
-def kpi_log(conn, actor, kpi_id, value, note="", source="", at=None, **fields):
-    """A reading: a fact somebody measured, with the period it describes. Appended, never edited; a
-    correction names the reading it replaces in `supersedes`. `at` is the old spelling of `period_end`."""
-    H._writer(conn, actor)
-    row = kpi(conn, kpi_id)
-    if not row or K.auto(kpi_id):
-        H.refuse(
-            conn,
-            actor,
-            "not-found",
-            f"no kpi {kpi_id}" if not row else f"{row['name']} is computed by Tico, not logged",
-        )
-    if at and not fields.get("period_end"):
-        fields["period_end"] = at
-    try:
-        reading = K.add_reading(conn, actor, row, value, note=note, source=source, **fields)
-    except ValueError as exc:
-        _lint(conn, actor, exc)
-    H.event(conn, actor, "kpi.log", kpi_id, {"value": reading["value"], "quality": reading["quality"]})
-    # KPIs never colour a goal (`score`): a reading rescores none, so it never expires a check-in's colour.
-    return reading
-
-
-def kpi_link(conn, actor, goal_id, kpi_id, target):
-    """Link a goal to a KPI, with the target on the link (`kind` none, improve or maintain). Linking again
-    replaces the target."""
-    H._writer(conn, actor)
-    row = kpi(conn, kpi_id)
-    if not goal(conn, goal_id):
-        H.refuse(conn, actor, "not-found", f"no goal {goal_id}")
-    if not row:
-        H.refuse(conn, actor, "not-found", f"no kpi {kpi_id}")
-    values, error = K.validate_target(row, target or {"kind": "none"})
-    if error:
-        _lint(conn, actor, error)
-    if values["kind"] == "improve" and values["baseline"] is None:
-        # No baseline given: the line starts from the latest reading, or from the first one to come.
-        newest = K.latest(K.readings(conn, kpi_id, effective=True), usable=True)
-        if newest:
-            values["baseline"], values["baseline_at"] = newest["value"], newest["period_end"]
-    made, old = K.set_link(conn, actor, goal_id, kpi_id, values)
-    if not old:
-        _event(conn, goal_id, actor, "kpi", None, row["name"], K.target_label(row, made))
-    elif K.target_label(row, old) != K.target_label(row, made):
-        _event(conn, goal_id, actor, "kpi_target", K.target_label(row, old), K.target_label(row, made), row["name"])
-    H.event(conn, actor, "kpi.link", kpi_id, {"goal_id": goal_id, "kind": values["kind"]})
-    return made  # a link is Growth's target or guardrail, and never colours the goal
-
-
-def kpi_unlink(conn, actor, goal_id, kpi_id):
-    H._writer(conn, actor)
-    row = kpi(conn, kpi_id)
-    made = K.link(conn, goal_id, kpi_id)
-    if not made:
-        H.refuse(conn, actor, "not-found", "that KPI is not linked to this goal")
-    K.unlink(conn, goal_id, kpi_id)
-    _event(conn, goal_id, actor, "kpi", (row or {}).get("name") or kpi_id, None, "unlinked")
-    H.event(conn, actor, "kpi.unlink", kpi_id, {"goal_id": goal_id})
-
-
-def arm_pass(conn):
-    """The Strategy Owner's daily pass starts paused, like a starter bot's first routine, and may start once a
-    KPI exists. Once: a person who pauses it afterwards is not overruled."""
-    from . import routines
-
-    sid = f"{STRATEGY_OWNER}:kpi-pass"
-    row = routines.row(conn, sid)
-    if not row or row["deleted_at"] or row["enabled"] or not conn.execute("SELECT 1 FROM kpis LIMIT 1").fetchone():
-        return False
-    if conn.execute("SELECT 1 FROM events WHERE action='goal_manager.armed'").fetchone():
-        return False
-    routines.update(conn, H.TICO_ACTOR, sid, {"enabled": True})
-    H.event(conn, H.TICO_ACTOR, "goal_manager.armed", sid, {})
-    return True
-
-
 # ----------------------------------------------------------------------------- the colour, worked out
+def _now():
+    """The hub's clock (`hubdb.now`) as an aware datetime."""
+    return H.parse_ts(H.now()).astimezone(timezone.utc)
+
+
 def _age(then, at):
     """How long ago, as a person says it: "today" or "3d ago"."""
     days = (at - H.parse_ts(then).astimezone(timezone.utc)).total_seconds() / 86400 if H.parse_ts(then) else 0
-    words = K.age_words(days)
-    return words if words == "today" else f"{words} ago"
+    return f"{int(days)}d ago" if days >= 1 else "today"
 
 
 def _all_done(count):
@@ -748,8 +598,8 @@ def _from_owner(conn, row, at):
 
 def score(conn, row, at=None):
     """The automatic colour of a goal and the one line that says why: {status, reason, basis}, and `at` for a
-    check-in. From its owner's latest check-in, then its tasks; else gray. KPIs never colour a goal."""
-    return _from_owner(conn, row, at or K.now()) or {"status": "gray", "basis": "none", "reason": NO_MEASURE}
+    check-in. From its owner's latest check-in, then its tasks; else gray."""
+    return _from_owner(conn, row, at or _now()) or {"status": "gray", "basis": "none", "reason": NO_MEASURE}
 
 
 def apply_auto(conn, goal_id, at=None):
@@ -868,9 +718,9 @@ def hand_back(conn, actor, goal_id):
     return goal(conn, goal_id)
 
 
-def checkin_add(conn, actor, goal_id, body, signal=None, sender_id=None, kpi_id=None):
-    """The owner's own answer about how a goal is going, in their words: interpretation, kept apart from
-    the readings (facts). `sender_id` is whose answer it is when someone records it for them."""
+def checkin_add(conn, actor, goal_id, body, signal=None, sender_id=None):
+    """The owner's own answer about how a goal is going, in their words. `sender_id` is whose answer it is when someone
+    records it for them."""
     H._writer(conn, actor)
     if not goal(conn, goal_id):
         H.refuse(conn, actor, "not-found", f"no goal {goal_id}")
@@ -879,12 +729,9 @@ def checkin_add(conn, actor, goal_id, body, signal=None, sender_id=None, kpi_id=
         H.refuse(conn, actor, "lint", "a check-in says what is going on, in a sentence")
     if signal and signal not in SIGNALS:
         H.refuse(conn, actor, "kind", f"a signal is {'|'.join(SIGNALS)}, not {signal}")
-    if kpi_id and not kpi(conn, kpi_id):
-        H.refuse(conn, actor, "not-found", f"no kpi {kpi_id}")
     row = {
         "id": H.new_id(),
         "goal_id": goal_id,
-        "kpi_id": kpi_id or None,
         "created_at": H.now(),
         "author": actor,
         "sender_id": sender_id or actor,
@@ -892,8 +739,8 @@ def checkin_add(conn, actor, goal_id, body, signal=None, sender_id=None, kpi_id=
         "signal": signal or None,
     }
     conn.execute(
-        "INSERT INTO goal_checkins (id, goal_id, kpi_id, created_at, author, sender_id, body, signal) VALUES "
-        "(:id, :goal_id, :kpi_id, :created_at, :author, :sender_id, :body, :signal)",
+        "INSERT INTO goal_checkins (id, goal_id, created_at, author, sender_id, body, signal) VALUES "
+        "(:id, :goal_id, :created_at, :author, :sender_id, :body, :signal)",
         row,
     )
     _event(conn, goal_id, actor, "checkin", None, signal, body[:300])
@@ -903,19 +750,15 @@ def checkin_add(conn, actor, goal_id, body, signal=None, sender_id=None, kpi_id=
 
 
 # ----------------------------------------------------------------------------- proposals
-def _payload_error(conn, kind, goal_id, kpi_id, payload):
+def _payload_error(conn, kind, goal_id, payload):
     """What is wrong with a proposal's payload, in a sentence, or None."""
     if kind in NO_LONGER_PROPOSED:
         return NO_LONGER_PROPOSED[kind]
-    if kind in ("goal_wording", "goal_kpi", "flag", "goal_why") and not goal(conn, goal_id):
+    if kind in ("goal_wording", "flag", "goal_why") and not goal(conn, goal_id):
         return "name the goal this is about"
-    if kind == "brand_draft" and (goal_id or kpi_id):
-        # A draft page proposal carries unpublished words: never filed under a goal or KPI members read.
-        return "a brand draft proposal is about the page, not a goal or KPI: leave goal_id and kpi_id out"
-    if kind in ("kpi_definition", "kpi_target") and (
-        not kpi_id or not kpi(conn, kpi_id) or (kind == "kpi_definition" and K.auto(kpi_id))
-    ):
-        return "name a KPI this is about (a KPI Tico computes itself has no definition to change)"
+    if kind == "brand_draft" and goal_id:
+        # A draft page proposal carries unpublished words: never filed under a goal members read.
+        return "a brand draft proposal is about the page, not a goal: leave goal_id out"
     try:
         if kind == "goal_wording":
             # A bet alone links the goal to the strategy bet it serves (the Strategy Owner's goals per bet).
@@ -927,32 +770,6 @@ def _payload_error(conn, kind, goal_id, kpi_id, payload):
                 found = strategy.bet(conn, str(payload["bet_id"]))
                 if not found or found["status"] == "retired":
                     return f"no live strategy bet {payload['bet_id']}"
-        elif kind == "kpi_definition":
-            if not K.clean(payload):
-                return "propose a change to the name, definition, unit, direction, cadence or source note"
-        elif kind == "kpi_target":
-            if not goal_id or not goal(conn, goal_id):
-                return "name the goal whose target this changes"
-            _, error = K.validate_target(kpi(conn, kpi_id), payload)
-            return error
-        elif kind == "goal_kpi":
-            if payload.get("kpi_id"):
-                if not kpi(conn, payload["kpi_id"]):
-                    return "no such KPI to link"
-            else:
-                K.clean(payload.get("kpi") or {})
-                if not (payload.get("kpi") or {}).get("name"):
-                    return "name the KPI, or name an existing one with kpi_id"
-                owner = payload.get("owner")
-                if owner and owner != COMPANY and not H.resolve_actor(conn, owner):
-                    return f"no person or bot {owner} to own the KPI"
-            _, error = K.validate_target(
-                kpi(conn, payload["kpi_id"])
-                if payload.get("kpi_id")
-                else {**{"direction": "up"}, **(payload.get("kpi") or {})},
-                payload.get("target") or {"kind": "none"},
-            )
-            return error
         elif kind == "flag":
             if payload.get("issue") not in FLAGS:
                 return f"a flag says what is wrong: {'|'.join(FLAGS)}"
@@ -977,63 +794,15 @@ def _payload_error(conn, kind, goal_id, kpi_id, payload):
     return None
 
 
-# What a goal suggestion card says beside the payload (ui/goals-kpis.ts goalPropHtml): the names, the measure an Add a
-# KPI suggestion adds (new or reused), targets in words, and Now / Proposed for new wording or a new definition.
-CARD_FIELDS = {
-    "name": "Name",
-    "definition": "Definition",
-    "unit": "Unit",
-    "direction": "Direction",
-    "cadence": "Cadence",
-    "source_note": "Source",
-}
-
-
 def card(conn, p, hidden, editor):
-    """What the card tells this reader. `hidden`: owners whose goals and KPIs the reader may not read
-    (backend/goal_routes.py hidden_owners); nothing of theirs is read in, not a reused measure's unit either.
-    `editor`: the reader edits the strategy, so reads every bet; anyone else reads the live version's."""
+    """What a goal suggestion card says beside the payload: the goal's title, and Now / Proposed for new wording.
+    `hidden`: owners whose goals the reader may not read (backend/goal_routes.py hidden_owners); nothing of theirs is
+    read in. `editor`: the reader edits the strategy, so reads every bet; anyone else reads the live version's."""
     pl, kind = p.get("payload") or {}, p["kind"]
     seen = lambda record: record if record and record["owner_id"] not in hidden else None
     row = seen(goal(conn, p["goal_id"]) if p.get("goal_id") else None)
-    record = seen(kpi(conn, p["kpi_id"]) if p.get("kpi_id") else None)
-    out = {"goal_title": row and row["title"], "kpi_name": record and record["name"]}
-    if kind == "goal_kpi":
-        used = kpi(conn, pl["kpi_id"]) if pl.get("kpi_id") else None
-        if used and not seen(used):
-            out["measure"] = {
-                "name": "a measure you cannot see",
-                "definition": "",
-                "source_note": "",
-                "unit": "",
-                "direction": "up",
-                "existing": True,
-                "hidden": True,
-            }
-            out["target_label"] = K.target_label({}, pl.get("target"))
-            return out
-        spec = used or {"direction": "up", **(pl.get("kpi") or {})}
-        out["measure"] = {
-            "name": spec.get("name") or "",
-            "definition": spec.get("definition") or "",
-            "source_note": spec.get("source_note") or "",
-            "unit": spec.get("unit") or "",
-            "direction": spec.get("direction") or "up",
-            "existing": bool(used),
-        }
-        out["target_label"] = K.target_label(spec, pl.get("target"))
-    elif kind == "kpi_target" and record:
-        # The target it has now is the link's on that goal: only for a reader of the goal.
-        link = next(iter(K.links_of(conn, goal_id=row["id"], kpi_id=record["id"])), None) if row else None
-        out["target_label"] = K.target_label(record, pl)
-        if row:
-            out["now_label"] = K.target_label(record, link)
-    elif kind == "kpi_definition" and record:
-        out["changes"] = [
-            {"label": CARD_FIELDS.get(k, k), "now": record.get(k) or "", "proposed": v}
-            for k, v in K.clean(dict(pl)).items()
-        ]
-    elif kind == "goal_wording" and row:
+    out = {"goal_title": row and row["title"]}
+    if kind == "goal_wording" and row:
         # Every field yes writes (update writes any that is not None): an empty body clears the description.
         changes = [
             {"label": label, "now": row.get(k) or "", "proposed": pl[k]}
@@ -1058,22 +827,21 @@ def card(conn, p, hidden, editor):
 WHY_REPLACED = "Replaced by a newer Why"
 
 
-def propose(conn, actor, kind, goal_id=None, kpi_id=None, payload=None, reason=""):
-    """A change somebody may not make themselves (the Strategy Owner, above all, may not change a target it
-    is judged against): stored for the goal's or KPI's owner to confirm. The same proposal twice is one."""
+def propose(conn, actor, kind, goal_id=None, payload=None, reason=""):
+    """A change somebody may not make themselves: stored for the goal's owner to confirm. The same proposal twice is
+    one."""
     H._writer(conn, actor)
     payload = payload if isinstance(payload, dict) else {}
     if kind not in PROPOSALS:
         H.refuse(conn, actor, "kind", f"a proposal is {'|'.join(PROPOSALS)}, not {kind}")
-    error = _payload_error(conn, kind, goal_id, kpi_id, payload)
+    error = _payload_error(conn, kind, goal_id, payload)
     if error:
         H.refuse(conn, actor, "lint", error)
     body = H._dump(payload)
     same = H._one(
         conn,
-        "SELECT id FROM goal_proposals WHERE status='pending' AND kind=? AND coalesce(goal_id,'')=? "
-        "AND coalesce(kpi_id,'')=? AND payload=?",
-        (kind, goal_id or "", kpi_id or "", body),
+        "SELECT id FROM goal_proposals WHERE status='pending' AND kind=? AND coalesce(goal_id,'')=? AND payload=?",
+        (kind, goal_id or "", body),
     )
     if same:
         return proposal(conn, same["id"])
@@ -1090,55 +858,42 @@ def propose(conn, actor, kind, goal_id=None, kpi_id=None, payload=None, reason="
         "id": H.new_id(),
         "kind": kind,
         "goal_id": goal_id or None,
-        "kpi_id": kpi_id or None,
         "payload": body,
         "reason": str(reason or "").strip()[:1000],
         "proposed_by": actor,
         "proposed_at": H.now(),
     }
     conn.execute(
-        "INSERT INTO goal_proposals (id, kind, goal_id, kpi_id, payload, reason, proposed_by, proposed_at) "
-        "VALUES (:id, :kind, :goal_id, :kpi_id, :payload, :reason, :proposed_by, :proposed_at)",
+        "INSERT INTO goal_proposals (id, kind, goal_id, payload, reason, proposed_by, proposed_at) "
+        "VALUES (:id, :kind, :goal_id, :payload, :reason, :proposed_by, :proposed_at)",
         row,
     )
     if goal_id:
         _event(conn, goal_id, actor, "proposal", None, kind, row["reason"])
-    H.event(conn, actor, "goal.propose", row["id"], {"kind": kind, "goal_id": goal_id, "kpi_id": kpi_id})
+    H.event(conn, actor, "goal.propose", row["id"], {"kind": kind, "goal_id": goal_id})
     return proposal(conn, row["id"])
 
 
-def subject(payload):
-    """What a suggestion is about, whatever its words: the KPI it links or the measure it names. Two suggestions for
-    different measures on one goal are different subjects."""
-    payload = payload if isinstance(payload, dict) else {}
-    kpi_part = payload.get("kpi")
-    kpi_part = kpi_part if isinstance(kpi_part, dict) else {}
-    return str(payload.get("kpi_id") or kpi_part.get("name") or "").strip().lower()
-
-
-def pending_like(conn, kind, goal_id, kpi_id, payload):
-    """The pending suggestions about the same subject as this one (same kind, goal and KPI), newest first: the cards a
-    "no" to it refers to. Another measure's card on the same goal is not one of them."""
-    want = subject(payload)
+def pending_like(conn, kind, goal_id):
+    """The pending suggestions of the same kind on the same goal, newest first: the cards a "no" to one refers to."""
     cards = H._rows(
         conn.execute(
             "SELECT * FROM goal_proposals WHERE status='pending' AND kind=? AND coalesce(goal_id,'')=? "
-            "AND coalesce(kpi_id,'')=? ORDER BY proposed_at DESC",
-            (kind, goal_id or "", kpi_id or ""),
+            "ORDER BY proposed_at DESC",
+            (kind, goal_id or ""),
         )
     )
-    return [_proposal_view(r, conn) for r in cards if subject(H._json(r["payload"], {})) == want]
+    return [_proposal_view(r, conn) for r in cards]
 
 
 def proposal(conn, proposal_id):
     return _proposal_view(H._one(conn, "SELECT * FROM goal_proposals WHERE id=?", (proposal_id,)), conn)
 
 
-def decide(conn, actor, proposal_id, decision, note="", why=None, moves=None, target=None):
+def decide(conn, actor, proposal_id, decision, note="", why=None, moves=None):
     """The owner confirms (the change is made, as them) or rejects. Only a pending proposal is decided, once. A Why may
-    be confirmed as edited: `why` is the line they kept. A strategy realignment is
-    confirmed with `moves`, per goal: keep, retire, or a bet id (backend/strategy.py). An Add a KPI suggestion may be
-    confirmed with the person's own `target` for the link, checked as any link's target is, in place of its own."""
+    be confirmed as edited: `why` is the line they kept. A strategy realignment is confirmed with `moves`, per goal:
+    keep, retire, or a bet id (backend/strategy.py)."""
     H._writer(conn, actor)
     row = proposal(conn, proposal_id)
     if not row:
@@ -1156,19 +911,9 @@ def decide(conn, actor, proposal_id, decision, note="", why=None, moves=None, ta
 
     if moves and (row["kind"] != "strategy_realign" or decision != "confirm"):
         H.refuse(conn, actor, "kind", "only a strategy realignment is confirmed with moves")
-    if target is not None:
-        if row["kind"] != "goal_kpi" or decision != "confirm":
-            H.refuse(conn, actor, "kind", "only an Add a KPI suggestion is confirmed with a target")
-        payload = row["payload"]
-        measure = (
-            kpi(conn, payload["kpi_id"]) if payload.get("kpi_id") else {"direction": "up", **(payload.get("kpi") or {})}
-        ) or {}
-        _, error = K.validate_target(measure, target)
-        if error:
-            _lint(conn, actor, error)
     result = None
     if decision == "confirm":
-        payload, goal_id, kpi_id = row["payload"], row["goal_id"], row["kpi_id"]
+        payload, goal_id = row["payload"], row["goal_id"]
         if row["kind"] == "goal_wording":
             update(
                 conn,
@@ -1178,27 +923,6 @@ def decide(conn, actor, proposal_id, decision, note="", why=None, moves=None, ta
                 body=payload.get("body"),
                 bet_id=payload.get("bet_id") or None,
             )
-        elif row["kind"] == "kpi_definition":
-            kpi_edit(conn, actor, kpi_id, payload)
-        elif row["kind"] == "kpi_target":
-            kpi_link(conn, actor, goal_id, kpi_id, payload)
-        elif row["kind"] == "goal_kpi":
-            target = target if target is not None else payload.get("target") or {"kind": "none"}
-            if payload.get("kpi_id"):
-                kpi_link(conn, actor, goal_id, payload["kpi_id"], target)
-                result = {"kpi_id": payload["kpi_id"]}
-            else:
-                owner = payload.get("owner")
-                owner = (COMPANY if owner == COMPANY else H.resolve_actor(conn, owner)) if owner else None
-                made = kpi_create(
-                    conn,
-                    actor,
-                    owner or (goal(conn, goal_id) or {}).get("owner_id"),
-                    payload["kpi"],
-                    goal_id=goal_id,
-                    target=target,
-                )
-                result = {"kpi_id": made["id"]}
         elif row["kind"] == "goal_why":
             from . import company as C
 
@@ -1341,53 +1065,5 @@ def seed(conn, document, resolve):
             ),
         )
         _event(conn, gid, H.TICO_ACTOR, "created", None, entry.get("title"), "registry/goals.yaml")
-        for measure in entry.get("kpis") or []:
-            kid = str(measure.get("id") or "").strip() or None
-            if kid and kpi(conn, kid):
-                continue
-            made = K.create(
-                conn,
-                H.TICO_ACTOR,
-                owner,
-                {
-                    "name": measure.get("name") or kid or "KPI",
-                    "unit": measure.get("unit"),
-                    "definition": measure.get("definition"),
-                    "direction": measure.get("direction"),
-                    "cadence": measure.get("cadence"),
-                },
-                kid=kid,
-            )
-            target = {"kind": "none"}
-            if measure.get("target") is not None:
-                target = {"kind": "improve", "target": measure["target"], "deadline": measure.get("deadline")}
-            K.set_link(
-                conn,
-                H.TICO_ACTOR,
-                gid,
-                made["id"],
-                {
-                    "kind": target["kind"],
-                    "baseline": None,
-                    "baseline_at": None,
-                    "target": target.get("target"),
-                    "deadline": str(target.get("deadline") or "")[:10] or None,
-                    "min": None,
-                    "max": None,
-                },
-            )
-            for reading in measure.get("readings") or []:
-                try:
-                    K.add_reading(
-                        conn,
-                        resolve(reading.get("by")) or H.TICO_ACTOR,
-                        made,
-                        float(reading.get("value")),
-                        period_end=reading.get("at"),
-                        source=str(reading.get("source") or "measured"),
-                        note=str(reading.get("note") or ""),
-                    )
-                except (ValueError, TypeError):
-                    continue
         added.append(gid)
     return added

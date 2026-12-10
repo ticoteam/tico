@@ -406,7 +406,7 @@ class Builder:
         keys = {}
 
         def work(c):
-            for key, title, owner, parent, colour, why, measures in D.GOALS:
+            for key, title, owner, parent, colour, why in D.GOALS:
                 row = G.create(c, "human:ana", title, owner, keys.get(parent))
                 keys[key] = row["id"]
                 who = "human:ana" if owner == G.COMPANY else owner
@@ -417,24 +417,6 @@ class Builder:
                     # accepting it and letting the Strategy Owner set it leaves it automatic.
                     G.set_status(c, "human:ana", row["id"], "green", "Accepted")
                     G.hand_back(c, "human:ana", row["id"])
-                for name, unit, target, values, days in measures:
-                    kpi = G.kpi_create(c, who, owner, {"name": name, "unit": unit, "cadence": "weekly"})
-                    for index, value in enumerate(values):
-                        self.at(days=6 - index * 2.5)
-                        G.kpi_log(c, who, kpi["id"], value, quality="measured", period_end=self.clock.at.isoformat())
-                    G.kpi_link(
-                        c,
-                        who,
-                        row["id"],
-                        kpi["id"],
-                        {
-                            "kind": "improve",
-                            "baseline": values[0],
-                            "baseline_at": self.ago(days=6).isoformat(),
-                            "target": target,
-                            "deadline": (self.ago(days=6) + timedelta(days=days + 6)).date().isoformat(),
-                        },
-                    )
 
         self.write(work)
 

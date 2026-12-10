@@ -1,7 +1,7 @@
 """What stays a person's, whoever asks the Strategy Owner to do it (docs/strategy-bot.md, "What stays yours").
 
 "Always the person's" (`PERSON_ONLY`) is checked on the server (`gate`): anything that raises cost (wake schedules,
-routines, models), publishing, sending outside the company, adding or removing bots, changing a goal or KPI target,
+routines, models), publishing, sending outside the company, adding or removing bots, changing a goal's target,
 changing the vision, changing a bot's instructions, and any task for a person. The Strategy Owner never does these,
 itself or acting for someone: each try is refused like any other write (`Proposed`), and once it is rolled back
 (backend/store.py `refused`) `settle` files it in the owner's Needs you, saying what it wanted and why it can't do it
@@ -19,7 +19,7 @@ PERSON_ONLY = {
     "publish": "publishing",
     "send": "sending anything outside the company",
     "bots": "adding or removing bots",
-    "target": "changing a goal or KPI target",
+    "target": "changing a goal's target",
     "vision": "changing the company's vision or description",
     "instructions": "changing a bot's instructions",
     "person_task": "a task for a person",
