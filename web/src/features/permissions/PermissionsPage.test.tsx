@@ -3,8 +3,9 @@ import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { keys, queryClient, type Directory } from '@/data';
+import { CompanyDefaults } from './CompanyDefaults';
 import { PermissionsPage } from './PermissionsPage';
-import { loadPermissions, permissionsSearch } from './routing';
+import { capsSearch, loadPermissions, permissionsSearch } from './routing';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 
@@ -189,23 +190,44 @@ afterEach(() => {
 });
 
 describe('PermissionsPage', () => {
-  it('validates search params and prefetches only the active tab', async () => {
+  it('maps old view names onto the three views and prefetches only the open one', async () => {
     expect(permissionsSearch({ tab: 'resources', kind: 'bot', id: 'scout', actor: 'me', q: 'ana' })).toEqual({
-      tab: 'resources',
+      tab: 'access',
       kind: 'bot',
       id: 'scout',
       actor: 'me',
       q: 'ana',
     });
+    expect(permissionsSearch({ tab: 'people' }).tab).toBe('access');
+    expect(permissionsSearch({ tab: 'log' }).tab).toBe('requests');
+    expect(permissionsSearch({ tab: 'rules' }).tab).toBe('rules');
     expect(permissionsSearch({ tab: 'invalid', kind: 'unknown' })).toEqual({});
-    await loadPermissions(queryClient, { tab: 'rules' });
-    expect(reads).toContain('/permissions/rules');
+    expect(capsSearch({ scope: 'bot:ada', period: 'daily', edit: 'ai_agent' })).toEqual({ tab: 'caps', scope: 'bot:ada', period: 'daily', edit: 'ai_agent' });
+    await loadPermissions(queryClient, { tab: 'requests' });
+    expect(reads).toContain('/permissions/requests');
+    expect(reads).not.toContain('/permissions/me');
+    await loadPermissions(queryClient, { tab: 'caps' });
+    expect(reads).toContain('/limits');
     expect(reads).not.toContain('/permissions/me');
   });
 
-  it('renders People & agents tab, opens My access drawer with groups, and explains access with live status', async () => {
+  it('switches between Access, Caps & Budgets and Requests & Log in one control', async () => {
     show('/permissions');
-    expect(await screen.findByRole('heading', { name: 'Permissions' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Access & Limits' })).toBeTruthy();
+    expect(await screen.findByRole('region', { name: 'People & agents' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Inspect a resource' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Caps & Budgets' }));
+    await waitFor(() => expect(reads).toContain('/limits'));
+    expect(screen.queryByRole('region', { name: 'People & agents' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /^Requests & Log/ }));
+    expect(await screen.findByRole('region', { name: 'Access requests' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'My access' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Access', pressed: false }));
+    expect(await screen.findByRole('region', { name: 'People & agents' })).toBeTruthy();
+  });
+
+  it('renders People & agents on Access, opens My access drawer with groups, and explains access with live status', async () => {
+    show('/permissions');
     expect(await screen.findByText('Cara')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'My access' }));
     expect(await screen.findByText('Stripe Key')).toBeTruthy();
@@ -213,7 +235,7 @@ describe('PermissionsPage', () => {
     expect(await screen.findByText('Org chart (direct access)')).toBeTruthy();
   });
 
-  it('inspects a resource on Resources tab and hides stale data on 404/500 errors', async () => {
+  it('inspects a resource from an old Resources address and hides stale data on 404/500 errors', async () => {
     show('/permissions?tab=resources&kind=bot&id=scout');
     expect(await screen.findByText('Agent (private)')).toBeTruthy();
     expect(await screen.findByText('Org chart (direct access)')).toBeTruthy();
@@ -227,8 +249,14 @@ describe('PermissionsPage', () => {
     expect(screen.queryByText('Agent (private)')).toBeNull();
   });
 
-  it('shows and toggles company rules on Rules & defaults tab', async () => {
-    show('/permissions?tab=rules');
+  it('shows and toggles the company rules in Company defaults', async () => {
+    const root = createRootRoute({ component: CompanyDefaults });
+    const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/rules'] }) });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
     expect(await screen.findByText('Agent limit per member')).toBeTruthy();
     const sw = await screen.findByRole('switch', { name: 'Tico support access' });
     fireEvent.click(sw);

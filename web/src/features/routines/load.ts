@@ -79,7 +79,8 @@ export function validateRulesSearch(raw: Record<string, unknown>): RulesSearch {
   }
 
   const panel = text(raw.panel);
-  if (panel && PANEL.test(panel)) out.panel = panel;
+  // `defaults`: the company's access defaults, beside the rules (Access & Limits' old Rules & defaults view)
+  if (panel && (PANEL.test(panel) || panel === 'defaults')) out.panel = panel;
   const who = text(raw.who);
   if (who && PARTY.test(who)) out.who = who;
   const q = text(raw.q);

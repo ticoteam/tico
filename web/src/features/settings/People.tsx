@@ -124,8 +124,8 @@ export function Joining({ v }: { v: AccessFull }) {
           </Line>
         )}
         <Line label="Permissions" target="setting:permissions-link">
-          <Link to="/permissions" search={{ tab: 'rules' }}>
-            Manage in Permissions
+          <Link to="/rules" search={{ panel: 'defaults' }}>
+            Company defaults
           </Link>
         </Line>
       </Facts>

@@ -1,19 +1,101 @@
-.perm-bar {
+/* Access & Limits (features/permissions): one view switch by the title, a line saying what the view is for, then cards.
+   Every view keeps one grammar with Caps & Budgets (limits.css): a section's name on --page-x, its card's edge under it,
+   rows 12 by 16 inside, a hairline between them. */
+
+.perm .perm-views {
+  margin-left: var(--s-3);
+}
+
+.perm-lede {
+  margin: var(--s-1) 0 var(--s-4) var(--page-x);
+  font-size: var(--t-sm);
+  color: var(--muted);
+}
+
+.perm-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+  max-width: 980px;
+  container-type: inline-size;
+}
+
+.perm-stack.is-wide {
+  max-width: 1240px;
+}
+
+/* Access: people and agents on the left, a resource on the right; one column when the page is narrow */
+.perm-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: start;
+}
+
+.perm-col {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--s-4);
+}
+
+@container (max-width: 760px) {
+  .perm-grid {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: var(--s-4);
+  }
+}
+
+.perm-card {
+  margin-left: var(--page-x);
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--sheet-low);
+  overflow: hidden;
+}
+
+:where(html:not([data-layout="cards"])) .perm-card {
+  margin-right: var(--s-5);
+}
+
+.perm-card-top,
+.perm-card-body,
+.perm-card-foot {
+  padding: var(--s-3) var(--s-4);
+}
+
+.perm-card-top {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--s-2);
-  margin-bottom: var(--s-4);
+  border-bottom: 1px solid var(--line);
 }
 
-:where(html:not([data-layout="cards"])) :is(.perm-bar, .perm-list, .perm-chips, .perm-note) {
-  margin-left: var(--page-x);
+.perm-card-foot {
+  border-top: 1px solid var(--line);
 }
 
-.perm-list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-1);
+.perm-card-none {
+  margin: 0;
+  padding: var(--s-3) var(--s-4);
+  font-size: var(--t-sm);
+  color: var(--muted);
+}
+
+.perm-alert {
+  justify-content: space-between;
+}
+
+.perm-group + .perm-group {
+  border-top: 1px solid var(--line);
+}
+
+.perm-group-head {
+  margin: 0;
+  padding: var(--s-3) var(--s-4) var(--s-1);
+  font-size: var(--t-xs);
+  font-weight: var(--w-strong);
+  color: var(--muted);
 }
 
 .perm-row {
@@ -21,9 +103,9 @@
   align-items: center;
   gap: var(--s-3);
   width: 100%;
-  padding: var(--s-2) var(--s-3);
-  border: 1px solid transparent;
-  border-radius: var(--r-row);
+  min-height: var(--row);
+  padding: var(--s-2) var(--s-4);
+  border: 0;
   background: transparent;
   color: inherit;
   font: inherit;
@@ -35,9 +117,22 @@
   background: var(--hover);
 }
 
+.perm-row.is-static {
+  cursor: default;
+}
+
+.perm-row.is-static:hover {
+  background: transparent;
+}
+
+.perm-row:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-gap-in);
+}
+
 .perm-row.is-selected {
-  border-color: var(--line-strong);
   background: var(--selected);
+  box-shadow: inset 3px 0 0 var(--ink);
 }
 
 .perm-row-main {
@@ -45,7 +140,7 @@
   flex: 1;
   min-width: 0;
   flex-direction: column;
-  gap: var(--s-1);
+  gap: var(--s-0);
 }
 
 .perm-row-name {
@@ -64,6 +159,36 @@
   white-space: nowrap;
 }
 
+.perm-row-sub.is-wrap {
+  white-space: normal;
+}
+
+/* a row in a card: words on the left, pills or verbs on the right */
+.perm-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+  min-height: var(--row);
+  padding: var(--s-3) var(--s-4);
+  border-top: 1px solid var(--line);
+  font-size: var(--t-sm);
+}
+
+.perm-card > .perm-line:first-child,
+.perm-card-top + .perm-line {
+  border-top: 0;
+}
+
+.perm-req-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--s-2);
+  flex-shrink: 0;
+}
+
 .perm-pills {
   display: flex;
   flex-wrap: wrap;
@@ -71,70 +196,32 @@
   gap: var(--s-1);
 }
 
-.perm-panel {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-4);
-}
-
-.perm-block {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-2);
-}
-
-.perm-block-head {
-  font-size: var(--t-sm);
-  font-weight: var(--w-strong);
-  color: var(--muted);
-  margin: 0;
-}
-
-.perm-kv {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--s-2);
-  padding: var(--s-2) 0;
-  border-bottom: 1px solid var(--line);
-  font-size: var(--t-sm);
-}
-
-.perm-kv:last-child {
-  border-bottom: none;
-}
-
+/* the inspect form: kind, id and the button on one line, wrapping when narrow */
 .perm-form {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
-  gap: var(--s-2);
+  gap: var(--s-2) var(--s-3);
+}
+
+.perm-kind {
+  flex: 0 0 auto;
+  min-width: 140px;
 }
 
 .perm-field {
-  flex: 1;
-  min-width: 150px;
-}
-
-.perm-result {
-  padding: var(--s-3);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--r-card);
-  background: var(--surface-card);
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-1);
+  flex: 1 1 180px;
+  min-width: 0;
 }
 
 .perm-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--s-1);
-  margin-bottom: var(--s-3);
+  gap: var(--s-1h);
 }
 
 .perm-chip {
-  padding: var(--s-1) var(--s-2);
+  padding: var(--s-1) var(--s-2h);
   border: 1px solid var(--line-strong);
   border-radius: var(--r-chip);
   background: transparent;
@@ -148,24 +235,9 @@
   background: var(--hover);
 }
 
-.perm-req-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--s-3);
-  padding: var(--s-2) 0;
-  border-bottom: 1px solid var(--line);
-}
-
-.perm-req-row:last-child {
-  border-bottom: none;
-}
-
-.perm-req-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--s-2);
-  flex-shrink: 0;
+.perm-chip:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-gap-in);
 }
 
 .perm-note {
@@ -179,4 +251,57 @@
   font-size: var(--t-sm);
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+
+/* a side panel: My access, a teammate's access, Rules › Company defaults */
+.perm-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-5);
+}
+
+.perm-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+}
+
+.perm-block-head {
+  margin: 0 0 var(--s-1);
+  font-size: var(--t-sm);
+  font-weight: var(--w-strong);
+  color: var(--muted);
+}
+
+.perm-kv {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+  padding: var(--s-2h) 0;
+  border-bottom: 1px solid var(--line);
+  font-size: var(--t-sm);
+}
+
+.perm-kv:last-child {
+  border-bottom: none;
+}
+
+.perm-result {
+  padding: var(--s-3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-card);
+  background: var(--surface-card);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+}
+
+:where(html[data-layout="cards"]) .perm-req-row {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+:where(html[data-layout="cards"]) .perm-req-actions {
+  justify-content: flex-start;
 }

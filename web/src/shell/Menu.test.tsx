@@ -127,12 +127,14 @@ describe('Menu', () => {
     expect(within(nav).queryByRole('link', { name: 'Docs' })).toBeNull();
   });
 
-  it('opens Alignment on Improve, Improve’s count on its row and on Improve under it', async () => {
+  it('opens Alignment on Suggestions, its count on the Alignment row and on Suggestions under it', async () => {
     const nav = await show({ counts: { improve: 3 } }, '/improve');
     expect(within(nav).getByRole('button', { name: /^Alignment/, expanded: true }).querySelector('.nav-pill')?.textContent).toBe('3');
     expect(within(nav).getByRole('link', { name: 'Goals & Plans' }).getAttribute('href')).toBe('/alignment');
-    for (const name of ['Rules', 'Permissions', 'Limits']) expect(within(nav).getByRole('link', { name }).getAttribute('href')).toBe(`/${name.toLowerCase()}`);
-    const improve = within(nav).getByRole('link', { name: /^Improve/ });
+    expect(within(nav).getByRole('link', { name: 'Rules' }).getAttribute('href')).toBe('/rules');
+    expect(within(nav).getByRole('link', { name: 'Access & Limits' }).getAttribute('href')).toBe('/permissions');
+    expect(within(nav).queryByRole('link', { name: 'Limits' })).toBeNull();
+    const improve = within(nav).getByRole('link', { name: /^Suggestions/ });
     expect(improve.getAttribute('aria-current')).toBe('page');
     expect(improve.querySelector('.nav-pill')?.textContent).toBe('3');
   });

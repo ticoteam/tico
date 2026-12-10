@@ -52,8 +52,8 @@ export function ReposSection({ slug, name }: { slug: string; name: string }) {
           </LabelValue>
         ))}
         <LabelValue label="Permissions">
-          <Link to="/permissions" search={{ tab: 'people', actor: `bot:${slug}` }}>
-            Manage in Permissions
+          <Link to="/permissions" search={{ tab: 'access', actor: `bot:${slug}` }}>
+            Manage in Access & Limits
           </Link>
         </LabelValue>
       </Facts>
