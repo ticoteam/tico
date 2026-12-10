@@ -561,10 +561,17 @@ test("the desk counts the Inbox without reading its cards, at most once a second
   const counts = reads.map((r) => r.at).filter((at) => at > from);
   for (let i = 1; i < counts.length; i++) expect(counts[i]! - counts[i - 1]!, 'a second between count reads').toBeGreaterThanOrEqual(900);
 
-  // Both ask Dana in the Inbox: the thread that @s her, and Omar's line in their DM.
+  // Both ask Dana in the Inbox: the thread that @s her, and Omar's line in their DM. Both have the same score and
+  // frozen clock timestamp, so either may be card 1 and the other card 2 (tie-broken by thread id).
   await badge.click();
   const inbox = page.getByRole('main', { name: 'Inbox', exact: true });
-  await expect(inbox.getByText('Lunch at one?')).toBeVisible();
+  const heading = inbox.getByRole('article').getByRole('heading', { level: 2 });
+  await expect(heading).toHaveText(/^(Omar|Launch copy)$/);
+  const firstIsDm = (await heading.textContent()) === 'Omar';
+  await expect(inbox.getByText(firstIsDm ? 'Lunch at one?' : '@dana can you sign off the launch copy?')).toBeVisible();
+  await inbox.getByRole('button', { name: 'Next' }).click();
+  await expect(heading).toHaveText(firstIsDm ? 'Launch copy' : 'Omar');
+  await expect(inbox.getByText(firstIsDm ? '@dana can you sign off the launch copy?' : 'Lunch at one?')).toBeVisible();
   await page.goto(`${hub.url}/inbox?lane=threads`);
   await expect(inbox.getByRole('link', { name: /Launch copy/ }).getByRole('img', { name: 'Asks you' })).toBeVisible();
   clean(page);
