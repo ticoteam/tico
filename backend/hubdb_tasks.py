@@ -2031,7 +2031,9 @@ def task_create(
                         H.task_reach(conn, H.TICO_ACTOR, H.task(conn, row["id"]), owner_actor)
         if filer_reads:
             H.task_reach(conn, H.TICO_ACTOR, row, actor)
-        if readers:
+        filing_readers: list[str] = []
+
+        def apply_readers() -> None:
             H.set_task_readers(
                 conn,
                 actor,
@@ -2040,6 +2042,10 @@ def task_create(
                 mover=mover,
                 check=(lambda added: readers_check(row["id"], added)) if readers_check else None,  # pyright: ignore[reportUnknownLambdaType]
             )
+            filing_readers[:] = H.task_readers(H.task(conn, row["id"]))
+
+        if private and readers:
+            apply_readers()
         if sealed:  # after its readers, the parent's, are copied: from here the filer shares it no more than them
             H._task_event(conn, row["id"], actor, H.STAGE_READ_FILED, None, actor, sealed)
         if in_private_pipeline:
@@ -2085,11 +2091,11 @@ def task_create(
             # The wake lands in this task's conversation. A private task its readers can't read is left out: listed
             # there, it made the whole run private and its reply undeliverable. A public task's own room is read by
             # everyone who may read the task, so it lists no private task.
-            readers = set(conv.get("participants") or []) | {conv.get("owner_id"), target} - {None}
+            audience = set(conv.get("participants") or []) | {conv.get("owner_id"), target} - {None}
             related = [
                 item
                 for item in related
-                if all(H.task_private_readable(conn, reader, item) for reader in readers)
+                if all(H.task_private_readable(conn, reader, item) for reader in audience)
                 and (private or not dedicated or not H.task_private(conn, item))
                 # A turn of the shared Assistant reads its own task and no other private one (rooms.run_scope).
                 and not (target == H.assistant_actor(conn) and H.task_private(conn, item))
@@ -2119,6 +2125,7 @@ def task_create(
         }
         # The request comes before anything the move into its first stage writes.
         H.first_message(conn, actor, row["id"], conv["id"], body, title)
+        filing_readers[:] = H.task_readers(H.task(conn, row["id"])) if private else []
         # Into the first stage of its pipeline: the engine sets the stage and the owner, opens the visit and wakes a bot
         # that owns it, with `wake` on that wake.
         entered = task_engine.enter(
@@ -2133,12 +2140,13 @@ def task_create(
             trigger=trigger,
             source=trigger_source,
             start=stage,
+            apply_readers=apply_readers if readers and not private else None,
         )
         H._next_number(conn, actor, row["id"], pipeline_id)
         # A private task's filer is told who else reads it as it moves (Product #449); never a refusal.
         from . import private_readers
 
-        told_readers = private_readers.told(conn, row["id"], actor)
+        told_readers = private_readers.told(conn, row["id"], actor, filing_readers)
         H.event(conn, actor, "task.create", row["id"], {"owner": target, "title": title})
         H._building(conn, None)
         if dedicated:
@@ -2327,10 +2335,15 @@ def task_update(
     if seen_version is not None and int(seen_version) != int(row.get("version") or 0):
         H.refuse(conn, actor, "task_changed", "The task changed since you looked. Read it again.", task=task_id)
     if private is not None and bool(private) != H.task_private(conn, row):
-        if not H.task_participant(conn, actor, row):
+        if private and not H.task_participant(conn, actor, row):
             H.refuse(conn, actor, "private", "Only the requester, assignee or their managers can change task privacy")
-        if not private and (actor != row["requester_id"] or not H.is_human(actor) or H.VIA.get()):
-            H.refuse(conn, actor, "private", "Only the human requester can publish a private task")
+        requester = row["requester_id"]
+        if not private and not (
+            H.is_human(actor)
+            and not H.VIA.get()
+            and (actor == requester or H.is_bot(requester) and H.can_move(conn, actor))
+        ):
+            H.refuse(conn, actor, "private", "Only the requester or an Owner or Admin on a bot's task can publish it")
         # A private parent does not keep it private: privacy does not spread (new_task_private).
         from . import private_pipelines
 

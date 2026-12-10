@@ -1728,7 +1728,7 @@ def requeue(conn: "sqlite3.Connection", task_id: str, by: str, *, seen_version: 
         else:
             note, data = "Queue again", {}
         E._event(conn, task_id, by, "pr_queued", None, ref, note, {"ref": ref, "head": head, "again": True, **data})
-    conn.execute("UPDATE tasks SET version=?, updated_at=? WHERE id=?", (int(row.get("version") or 0) + 1, ts, task_id))
+    conn.execute("UPDATE tasks SET updated_at=? WHERE id=?", (ts, task_id))
     E.changed(conn, task_id, by)
     return owed
 

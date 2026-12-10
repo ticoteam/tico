@@ -30,6 +30,7 @@ from . import routing
 from . import task_requirements
 from . import item_sources as IS
 from .item_sources import close as close_items
+from .hubdb_task_access import COMPANY_READERS_NOTE
 from .store import H, Problem, encode
 from . import bot_settings as BS
 from . import (
@@ -824,6 +825,7 @@ def core(
             **({"warning": note} if note else {}),
             **({"warnings": row["warnings"]} if row.get("warnings") else {}),
             **({"private_readers": row["private_readers"]} if row.get("private_readers") else {}),
+            **({"note": COMPANY_READERS_NOTE} if body.readers and not H.task_private(c, created) else {}),
         }
 
     def cap_before_preflight(request, who, owner_ref, parent_ref=None, primary_link=None, request_id=None):
@@ -1017,7 +1019,7 @@ def core(
         if body.private is False and H.task_private(c, row) and (caller.role == "bot" or caller.task_actor):
             raise Problem(
                 "privacy",
-                "Only the human requester can make a private task company-visible",
+                "A person must act directly to make a private task company-visible",
                 422 if who.role == "bot" else 403,
             )
         if who is not caller:
@@ -1063,9 +1065,19 @@ def core(
         fields["entity_id"] = None if entity is None else for_entity(c, who, entity)
         if "size" in body.model_fields_set and body.size is None:
             fields["clear_size"] = True
+        actor = who.actor
+        if (
+            body.private is False
+            and H.task_private(c, row)
+            and body.model_fields_set <= {"private", "version"}
+            and who is caller
+            and not who.via
+        ):
+            # Browser chain access applies to this publication, without lending authority to edit other fields.
+            actor = privacy.actor(who)
         after = H.task_update(
             c,
-            who.actor,
+            actor,
             task_id,
             **fields,
             mover=mover(c, who) or None,

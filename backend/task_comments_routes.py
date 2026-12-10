@@ -21,6 +21,7 @@ from .auth import delegated_unconfirmed
 from .api_contract import ASK_REFUSED, api_v2
 from .api_answers.tasks import CommentResult, HeldWrite, TaskComments
 from .deps import Deps, Injected
+from .hubdb_task_access import COMPANY_READERS_NOTE
 
 
 # What a bot is told when it comments on its own task during its turn (decision (c): a bot talks one way).
@@ -541,7 +542,9 @@ def _change_readers(deps: Deps, request, tid, body, what, **change):
     def work(c):
         who = request.state.identity
         task_id = auth.resolve_task(c, who, tid)
-        auth.task(c, who, task_id)
+        row = auth.task(c, who, task_id)
+        if not H.task_private(c, row):
+            return {**_readers_answer(auth, c, who, task_id), "note": COMPANY_READERS_NOTE}
         if delegated_unconfirmed(who):
             # Agent Ops acting for a person changes who sees a task only on that person's own tap (a Confirm card).
             return request.app.state.agent_ops_propose(

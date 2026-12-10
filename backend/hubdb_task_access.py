@@ -18,6 +18,8 @@ import re
 from collections.abc import Callable
 from typing import Any, cast
 
+from .hubdb_identity import writer_refusal
+
 
 # What hubdb re-exports: the private ones too, which hubdb itself and its callers use.
 __all__ = [
@@ -45,6 +47,8 @@ __all__ = [
     "task_parties",
     "new_readers",
     "may_change_readers",
+    "may_add_assignment_reader",
+    "COMPANY_READERS_NOTE",
     "set_task_readers",
     "MAX_TASK_READERS",
     "bot_only",
@@ -465,6 +469,43 @@ def may_change_readers(conn: Any, actor: Any, row: Any, mover: Any = None):
     return actor == H.TICO_ACTOR or H._task_party(conn, actor, row) or bool(H.task_mover(conn, actor, row, mover))
 
 
+def may_add_assignment_reader(conn: Any, actor: Any, row: Any, bot: Any, mover: Any = None) -> bool:
+    """Whether an assignment may add a new bot to the reader list, using the assigner's existing access."""
+    H = _H()
+    if H.is_human(actor) and H.VIA.get():
+        from .auth import CURRENT_CONFIRMED_IDENTITY
+
+        confirmed = CURRENT_CONFIRMED_IDENTITY.get()
+        if not confirmed or confirmed.actor != actor:
+            return False
+    return bool(
+        actor
+        and H.is_bot(bot)
+        and bot != H.assistant_actor(conn)
+        and bot != row.get("requester_id")
+        and H.task_private(conn, row)
+        and _can_write_task(conn, actor, row)
+        and H.may_change_readers(conn, actor, row, mover)
+        and not H.stage_read_only(conn, actor, row)
+        and bot not in (readers := H.task_readers(row))
+        and len(readers) < H.MAX_TASK_READERS
+        and H._actor_exists(conn, bot)
+        and writer_refusal(conn, actor, row["id"]) is None
+    )
+
+
+def add_assignment_reader(conn: Any, actor: Any, row: Any, bot: Any, mover: Any = None) -> bool:
+    """Keep an assigned bot's access after it stops holding the task."""
+    if not may_add_assignment_reader(conn, actor, row, bot, mover):
+        return False
+    before = _H().task_readers(row)
+    _write_readers(conn, row["id"], actor, before, [*before, bot])
+    return True
+
+
+COMPANY_READERS_NOTE = "company task: visible to all"
+
+
 def set_task_readers(
     conn: Any,
     actor: Any,
@@ -485,7 +526,7 @@ def set_task_readers(
         H.refuse(conn, actor, "not-found", f"no task {task_id}")
     H._task_private_writer(conn, actor, row)
     if not H.task_private(conn, row):
-        H.refuse(conn, actor, "private", "A company task is seen by everyone: make it private to choose who sees it")
+        return []
     H.refuse_stage_reader(conn, actor, row)
     if not H.may_change_readers(conn, actor, row, mover):
         H.refuse(
@@ -512,8 +553,14 @@ def set_task_readers(
         check(fresh)
     if len(wanted) > H.MAX_TASK_READERS:
         H.refuse(conn, actor, "lint", f"A private task lists at most {H.MAX_TASK_READERS} readers: add a group instead")
+    _write_readers(conn, task_id, actor, before, wanted)
+    return wanted
+
+
+def _write_readers(conn: Any, task_id: str, actor: str, before: list[str], wanted: list[str]) -> None:
     if wanted == before:
-        return before
+        return
+    H = _H()
     conn.execute(
         "UPDATE tasks SET readers=?, updated_at=? WHERE id=?", (H._dump(wanted) if wanted else None, H.now(), task_id)
     )
@@ -523,7 +570,6 @@ def set_task_readers(
     for reader in wanted:
         if reader not in before:
             H._task_event(conn, task_id, actor, "reader", None, reader, "")
-    return wanted
 
 
 MAX_TASK_READERS = 50
@@ -607,18 +653,20 @@ def task_reach(conn: Any, actor: Any, row: Any, person: Any):
     H._task_event(conn, row["id"], actor, "reader", None, person, "")
 
 
-def _task_private_writer(conn: Any, actor: Any, row: Any):
+def _can_write_task(conn: Any, actor: Any, row: Any) -> bool:
     # Tico performs internal maintenance; it is never an authenticated task reader.
     H = _H()
     if H.actor_kind(actor) == "integration":
         from . import issue_sync
 
         # Two-way issue sync's integration writes only the task its active pair syncs, which its owner consented to.
-        if not issue_sync.integration_task(conn, actor, row["id"]):
-            H.refuse(conn, actor, "not-found", "Task not found")
-        return
-    if actor != H.TICO_ACTOR and not H.task_private_readable(conn, actor, row):
-        H.refuse(conn, actor, "not-found", "Task not found")
+        return bool(issue_sync.integration_task(conn, actor, row["id"]))
+    return bool(actor == H.TICO_ACTOR or H.task_private_readable(conn, actor, row))
+
+
+def _task_private_writer(conn: Any, actor: Any, row: Any):
+    if not _can_write_task(conn, actor, row):
+        _H().refuse(conn, actor, "not-found", "Task not found")
 
 
 def private_tasks_default(conn: Any, actor: Any, declared: Callable[[Any], Any] | None = None):

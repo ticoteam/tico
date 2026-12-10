@@ -74,7 +74,9 @@ def test_entering_release_wakes_the_release_owner_whose_one_ask_brings_the_relea
         assert line(c, task_id) == (R.NOT_MET, RM, expected)
         told = [body for key, body in wakes(c, task_id) if expected in body]
         assert told, wakes(c, task_id)  # woken on entering Release, with what is missing
-        GR.cut(c, task_id, RM, seen_version=version(c, task_id))
+        seen_version = version(c, task_id)
+        GR.cut(c, task_id, RM, seen_version=seen_version)
+        assert version(c, task_id) == seen_version
         assert line(c, task_id) == (
             R.WAITING,
             "github",

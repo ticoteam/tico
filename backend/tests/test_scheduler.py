@@ -252,7 +252,7 @@ def test_completed_tasks_stay_done_after_scheduler_ticks_and_restarts(api, monke
         assert c.execute("SELECT last_succeeded_at FROM service_health WHERE service='scheduler'").fetchone()[0]
 
 
-def test_claim_reselects_when_private_task_is_reassigned_after_the_read(api, monkeypatch):
+def test_claim_reselects_when_private_task_access_is_revoked_after_the_read(api, monkeypatch):
     from backend.tests.helpers.api import assign, claim, ready, runner
     from backend.tests.helpers.member_bots import finish
 
@@ -271,18 +271,20 @@ def test_claim_reselects_when_private_task_is_reassigned_after_the_read(api, mon
         selections.append(1)
         return candidate(*args, **kwargs)
 
-    def reassign_after_read(c, who, body, picked, failed):
+    def revoke_access_after_read(c, who, body, picked, failed):
         result = idle(c, who, body, picked, failed)
         selected.extend(picked)
         with store.transaction() as c:
-            H.task_update(c, 'human:ana', task['id'], owner='bot:finance')
+            moved = H.task_update(c, 'human:ana', task['id'], owner='bot:finance')
+            assert 'bot:ops' in H.task_readers(moved)
+            H.set_task_readers(c, 'human:ana', task['id'], remove=['bot:ops'])
         return result
 
-    monkeypatch.setattr(execution, "_idle_claim", reassign_after_read)
+    monkeypatch.setattr(execution, "_idle_claim", revoke_access_after_read)
     monkeypatch.setattr(execution, "candidate", select_again)
     assert post(api, "jobs/claim", {}, token=machine["token"])["attempt"] is None
     assert selected and selected[0]['bot_id'] == 'ops'
-    # The read's pick, its recheck under the writer, then one more pick that passes over the reassigned job.
+    # The read's pick, its recheck under the writer, then one more pick that passes over the job after access is revoked.
     assert selections == [1, 1, 1]
     with store.read() as c:
         assert H.task(c, task['id'])['private']

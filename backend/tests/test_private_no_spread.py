@@ -203,7 +203,7 @@ def test_a_public_sub_task_for_a_person_brings_nobody_into_the_bot_only_private_
     )
     assert child["private"] is False
     with api.app.state.store.read() as c:
-        assert H.task_readers(H.task(c, row["id"])) == []
+        assert H.task_readers(H.task(c, row["id"])) == ["bot:ops"]
     get(api, "tasks/" + row["id"], "ben-test", expected=404)
 
 

@@ -25,6 +25,7 @@ from . import approval_asks, hubdb_core, stage_effects, stage_pick, task_effects
 from . import task_requirements as R
 from . import task_depends, task_wakes
 from .hubdb_core import TICO_ACTOR as SYSTEM
+from .hubdb_task_access import add_assignment_reader, may_add_assignment_reader
 from .models_base import is_probe_text
 
 # The only tasks a close may close with it, when the close says so (TaskMove.closes_too: what a Confirm card listed);
@@ -502,16 +503,30 @@ def stage_read(conn: "sqlite3.Connection", task_id: str, stage_row: Row) -> None
     _event(conn, task_id, SYSTEM, "stage_read", None, bot, line, {"stage": stage_row["id"], "bot": bot})
 
 
+def _assigner(row: Row, by: str) -> str | None:
+    """An automatic handoff uses the current holder's sharing rights when nobody initiated the move."""
+    actor = task_effects.cause(by)
+    return row.get("owner_id") if actor == SYSTEM else actor
+
+
+def _stage_assignment(target: Row, owner: str | None, fields: Row) -> bool:
+    """A bot named by the pipeline reads while it holds a stage. A task assignment can follow it to later stages."""
+    return is_bot(owner) and (target.get("owner") == "assignee" or fields.get("assignee_id") == owner)
+
+
 def shut_out(
-    conn: "sqlite3.Connection", row: Row, target: Row, owner: str | None = None, *, new: bool = False
+    conn: "sqlite3.Connection",
+    row: Row,
+    target: Row,
+    owner: str | None = None,
+    *,
+    new: bool = False,
+    by: str | None = SYSTEM,
 ) -> Row | None:
-    """Why private task `row` may not go into work stage `target`, as a plain `{"who", "cause", "fix"}`, or None when
-    it may. The engine never adds a reader, an owner or a party to a private task (docs/dev/pipelines-v3.md, "Private
-    tasks. Same engine. Who can see them doesn't change."), so the task stops before a stage whose owner, or someone the
-    stage asks, cannot read it, and waits until a person who can see it shares it. A bot the pipeline names for the
-    stage (`names`) is the exception: it reads the task while it holds the stage, and only then (`stage_read`).
-    `owner` is who would own it there (`owner_for`). A task the new owner keeps private by default is judged as it will
-    be: private. `new`: the task is being made (`enter`), so whoever makes it is told to add the reader as they do."""
+    """Why private task `row` may not go into work stage `target`, or None when everyone there can read it.
+    A bot the pipeline names for the stage reads while it holds it. An assignee bot can be added as a reader
+    when the assigner can share the task. This check also runs in previews, so the move saves that reader
+    when it writes the new owner. Restoring a task checks its readers as they are."""
     H = _h()
     if target["kind"] != "work":
         return None
@@ -525,7 +540,18 @@ def shut_out(
     full: Row = H.task_untagged(conn, row["id"]) or row  # who may read it: no tag says
     after: Row = {**full, "owner_id": owner, "private": 1}
     blocked: list[tuple[str, str]] = []
-    if private and new_owner and not names(target, new_owner) and not H.task_private_readable(conn, new_owner, full):
+    if (
+        private
+        and new_owner
+        and not names(target, new_owner)
+        and not H.task_private_readable(conn, new_owner, full)
+        and not (
+            by is not None
+            and not new
+            and target.get("owner") == "assignee"
+            and may_add_assignment_reader(conn, _assigner(full, by), full, new_owner)
+        )
+    ):
         blocked.append((new_owner, "owns"))
     for requirement in R.on_stage(conn, target["id"]):
         who = R.person_of(conn, requirement, "") if requirement["kind"] == "ok" else None
@@ -706,7 +732,7 @@ def _undoes_done(
         no("Its Done was also your OK. Take the OK back instead.")
     before: Row = done.get("before") or {}
     holder = before.get("owner")
-    if holder and shut_out(conn, row, target, str(holder)):
+    if holder and shut_out(conn, row, target, str(holder), by=None):
         no("Who held it can't read it now. Reopen it with a reason.")
     return left, done
 
@@ -1038,6 +1064,23 @@ def _picked(
     )
 
 
+def _pick_assigner(conn: "sqlite3.Connection", row: Row) -> str | None:
+    """A delayed pick uses the authority of the move that first tried to assign the task."""
+    entered = conn.execute(
+        "SELECT actor_id, via, old, json_extract(data, '$.was_owner') FROM history_events "
+        "WHERE subject_type='task' AND subject_id=? AND kind='move' AND new=? AND created_at>=? "
+        "ORDER BY rowid DESC LIMIT 1",
+        (row["id"], row["stage_id"], row["visit"]["entered_at"]),
+    ).fetchone()
+    if not entered:
+        return None
+    actor, via, from_stage, former_owner = entered
+    if actor == SYSTEM and from_stage:
+        actor = former_owner
+    # A delegated human's confirmation is scoped to the original request, which has ended.
+    return None if via and is_human(actor) else cast("str | None", actor)
+
+
 def pick_again(conn: "sqlite3.Connection", task_id: str) -> bool:
     """Pick again for a task that waits for one ("Waiting for a free Reviewer", or nobody could take it): the
     never-stuck pass calls it on every open task, oldest first, so the first bot with room gets the oldest. Returns
@@ -1064,6 +1107,8 @@ def pick_again(conn: "sqlite3.Connection", task_id: str) -> bool:
     fields: Row = {"owner_id": choice.bot, "version": int(row.get("version") or 0) + 1, "updated_at": ts}
     if pick.owns_task:
         fields["assignee_id"] = choice.bot
+        if _h().task_private(conn, row):
+            add_assignment_reader(conn, _pick_assigner(conn, row), row, choice.bot)
     _write(conn, task_id, **fields)
     _picked(conn, task_id, str(visit["id"]), row["stage"], choice)
     stage_read(conn, task_id, row["stage"])
@@ -1098,6 +1143,7 @@ def enter(
     trigger: str | None = None,
     source: str | None = None,
     start: str | None = None,
+    apply_readers: Callable[[], None] | None = None,
 ) -> Row:
     """New. Put a task that is not on the engine yet into its pipeline's first stage, open its visit and wake the
     owner. `parent` links it to the task that filed it, on that task's open visit. `wake` (what the owner bot's run
@@ -1135,11 +1181,25 @@ def enter(
         owner = picked[0].bot
         if picked[1].owns_task:
             assignee = owner
-    # The rule a move into a stage keeps keeps a new task out of its first stage too: a private task never goes where
-    # its owner, or someone the stage asks, cannot read it, for nobody could take it on from there.
-    held = shut_out(conn, row, first, owner, new=True)
-    if held:
-        _refuse(conn, by, "task_not_shared", f"{held['cause']}. {held['fix']} as you create it.", task_id, said=held)
+
+    def require_stage_access() -> None:
+        held = shut_out(conn, row, first, owner, new=True)
+        if held:
+            _refuse(
+                conn, by, "task_not_shared", f"{held['cause']}. {held['fix']} as you create it.", task_id, said=held
+            )
+
+    # A new owner can make a company task private. Apply readers in that case before checking who can take the stage.
+    # The caller rolls back the entire filing if a reader or the stage is refused.
+    readers_on_entry = (
+        apply_readers
+        if apply_readers and owner != row.get("owner_id") and H.private_tasks_default(conn, owner)
+        else None
+    )
+    if not readers_on_entry:
+        require_stage_access()
+    if assignee:
+        add_assignment_reader(conn, by, row, assignee)
     ts = H.now()
     _write(
         conn,
@@ -1156,7 +1216,6 @@ def enter(
     entered_visit = _open_visit(conn, task_id, first["id"], "new", ts)
     if picked:
         _picked(conn, task_id, entered_visit, first, picked[0])
-    stage_read(conn, task_id, first)
     if above:
         conn.execute(
             "INSERT INTO links (id, from_task_id, to_task_id, visit_id, kind, created_at) VALUES (?,?,?,?,?,?)",
@@ -1181,6 +1240,13 @@ def enter(
     if above:
         _drop_stale(conn, str(parent))  # the parent waits on it now: its owner's queued wake for the parent goes
     _owned(conn, row, _task(conn, task_id), by)
+    if readers_on_entry:
+        with H.private_write(True):
+            readers_on_entry()
+            require_stage_access()
+            if assignee:
+                add_assignment_reader(conn, by, _task(conn, task_id), assignee)
+    stage_read(conn, task_id, first)
     entered = _task(conn, task_id)
     lead = stage_effects.enter(conn, entered, by)
     _wake_turn(conn, entered, lead, refs=wake, trigger=trigger, source=source)
@@ -1556,7 +1622,9 @@ def move(
         restored = _undoes_close(conn, row, target, by)
     # Who held it, and its snooze, before the Done its Undo takes back: they come back with the visit.
     before: Row = done_was.get("before") or {}
-    held = shut_out(conn, row, target, str(before["owner"]) if before.get("owner") else None)
+    held = shut_out(
+        conn, row, target, str(before["owner"]) if before.get("owner") else None, by=None if restored else by
+    )
     if held:
         _refuse(
             conn,
@@ -1705,6 +1773,8 @@ def move(
         owner = picked[0].bot
         if picked[1].owns_task:
             extra["assignee_id"] = owner  # the pick becomes the task's owner, for life
+    if not restored and _stage_assignment(target, owner, extra):
+        add_assignment_reader(conn, _assigner(row, by), row, owner)
     _write(
         conn,
         task_id,
@@ -1937,7 +2007,7 @@ def refile(
             )
         private_pipelines.admit(conn, task_id, pipe)  # undone with the move if the move is refused
         row = task(conn, task_id) or row
-    held = shut_out(conn, row, target)
+    held = shut_out(conn, row, target, by=by)
     if held:
         _refuse(
             conn,
@@ -1975,6 +2045,8 @@ def refile(
     if row.get("prefix") is None:
         # The label keeps the letters of the pipeline the task was made in ('' when that one had none).
         extra["prefix"] = _part(row, "pipeline").get("prefix") or ""
+    if _stage_assignment(target, owner, extra):
+        add_assignment_reader(conn, _assigner(row, by), row, owner)
     _write(
         conn,
         task_id,
@@ -2029,8 +2101,8 @@ def refile(
 
 def _owned(conn: "sqlite3.Connection", before: Row, after: Row, by: str) -> None:
     """Who has the task now comes first, before anyone is woken or anything hears of the move: what follows a new
-    owner, its private default among it (task_effects.owner_moved). Nobody is made a reader: a move that would need
-    one is held first (`shut_out`). The caller reads the task again after."""
+    owner, its private default among it (task_effects.owner_moved). The move checks reader access before changing
+    owners. The caller reads the task again after."""
     task_effects.owner_moved(conn, before, after, by)
 
 
@@ -2446,6 +2518,7 @@ def reassign(
     *,
     set_anyway: bool = False,
     assignee_from: str | None = None,
+    mover: bool | None = None,
 ) -> Row:
     """Change who owns the task for this visit. Same writer, so it is logged and raises the version. It resets the
     tries, drops the old owner's queued wakes for the task (a bot that still has a turn, named on an OK, keeps its
@@ -2475,6 +2548,11 @@ def reassign(
         fields["assignee_id"] = owner
     elif assignee_from and row.get("assignee_id") == assignee_from:
         fields["assignee_id"] = owner
+    if owner and is_bot(owner) and H.task_private(conn, row):
+        H.refuse_shared_assistant(conn, by, owner, task=task_id)
+        shared = add_assignment_reader(conn, by, row, owner, mover)
+        if not shared and not names(row["stage"], owner) and (held := not_shared(conn, row, owner)):
+            _refuse(conn, by, "task_not_shared", told(conn, by, row, held), task_id)
     _write(conn, task_id, **fields)
     if pick:
         # Whoever has it now holds this stage: a task back here goes to them, and it no longer waits for a pick.
@@ -2514,6 +2592,7 @@ def hand_assignee(conn: "sqlite3.Connection", task_id: str, was: str, to: str, b
     row = task(conn, task_id)
     if not row or row["status"] != "open" or row.get("assignee_id") != was:
         return None
+    add_assignment_reader(conn, by, row, to)
     _write(conn, task_id, assignee_id=to, version=int(row.get("version") or 0) + 1, updated_at=_h().now())
     _event(conn, task_id, by, "assignee_id", was, to, why)
     return _task(conn, task_id)
@@ -2772,7 +2851,7 @@ def _restore_stage(conn: "sqlite3.Connection", by: str, row: Row, work: Sequence
     for stage in (saved, first):
         if not stage or (stage is saved and stage is not first and not has_room(conn, stage)):
             continue
-        out = shut_out(conn, row, stage, owner_for(stage, row.get("assignee_id")))
+        out = shut_out(conn, row, stage, owner_for(stage, row.get("assignee_id")), by=None)
         if not out:
             return stage
         held = held or out

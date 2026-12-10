@@ -587,9 +587,10 @@ def task_dry_run(c, auth, who, body):
     """The checks `task_create` would refuse on, without writing or counting a refusal."""
     from . import hubdb as H
 
-    from . import pipeline_settings
+    from . import pipeline_settings, private_readers, task_engine
 
     problems = []
+    told = None
     if getattr(body, "primary_link", None):
         # Its form only: the create alone reads from a provider to match the entity.
         from . import item_sources as IS
@@ -714,20 +715,50 @@ def task_dry_run(c, auth, who, body):
                 auth.resolve_task(c, who, ref)
         except Problem as exc:
             problems.append(exc.detail)
-        if body.readers:
-            # The create's reader refusals (hubdb.new_readers, task_privacy.require_readers), none of them counted.
+        private = H.new_task_private(
+            c,
+            who.actor,
+            target,
+            body.private,
+            bot=who.task_actor or (who.actor if who.role == "bot" else None),
+            parent=H.task(c, parent_id) if parent_id else None,
+            pipeline=pipeline,
+        )
+        reader_owner = target
+        # A known first-stage owner may make it private. A stage pick happens when the task enters.
+        if pipeline and not private:
+            first = next(
+                (stage for stage in task_engine.stages(c, pipeline_id) if task_engine.is_main_work(stage)), None
+            )
+            if first:
+                candidate = task_engine.owner_for(first, None if unassigned else target)
+                first_owner, _, _ = task_engine.owner_ruled(
+                    c,
+                    {"pipeline_id": pipeline_id, "requester_id": who.actor, "tags": H._labels(body.labels)},
+                    first,
+                    candidate,
+                )
+                if first_owner != target and H.private_tasks_default(c, first_owner):
+                    private = True
+                    reader_owner = first_owner
+        if body.readers and private:
+            # The create checks only readers it will add; company tasks already have a company audience.
             from . import task_privacy as privacy
 
             probe = H.CLOSE_PROBE.set(True)
             try:
-                parties = {"owner_id": target, "requester_id": who.actor, "readers": None}
+                parties = {"owner_id": reader_owner, "requester_id": who.actor, "readers": None}
                 privacy.require_readers(
-                    c, who, None, H.new_readers(c, who.actor, parties, body.readers), parent_id, owner=target
+                    c, who, None, H.new_readers(c, who.actor, parties, body.readers), parent_id, owner=reader_owner
                 )
             except (Problem, H.Refused) as exc:
                 problems.append(exc.detail)
             finally:
                 H.CLOSE_PROBE.reset(probe)
+        if pipeline and private:
+            named = [H.resolve_actor(c, reader) or reader for reader in body.readers or []]
+            found = private_readers.readers(c, pipeline_id, [who.actor, *named])
+            told = found["line"] if found else None
     if body.roles:
         from . import task_roles as TRo
 
@@ -738,28 +769,9 @@ def task_dry_run(c, auth, who, body):
             problems.append(str(exc))
     if (not pipeline or pipeline.get("retired_at")) and not (routed and not getattr(body, "pipeline", None)):
         problems.append(f"No pipeline {pipeline_id}")  # routed work's Support pipeline is made by the create
-    told = _private_readers_preview(c, auth, who, body, target, pipeline_id) if pipeline and target else None
     return {
         "ok": not problems,
         "owner": None if unassigned else target,
         "problems": problems,
         **({"private_readers": told} if told else {}),
     }
-
-
-def _private_readers_preview(c, auth, who, body, target, pipeline_id):
-    """What the create would tell its filer about who else reads the task (backend/private_readers.py), or None when it
-    would not be private or nobody else reads it. A parent the caller cannot read counts as none."""
-    from . import hubdb as H, private_readers as PR
-
-    parent = None
-    if getattr(body, "parent", None):
-        try:
-            parent = H.task(c, auth.resolve_task(c, who, body.parent))
-        except Problem:
-            parent = None
-    if not PR.will_be_private(c, who.actor, target, body.private, parent, pipeline_id):
-        return None
-    named = [H.resolve_actor(c, r) or r for r in body.readers or []]
-    found = PR.readers(c, pipeline_id, [who.actor, *named])
-    return found["line"] if found else None

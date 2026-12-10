@@ -765,7 +765,7 @@ def test_an_ask_on_a_private_task_makes_nobody_a_reader_and_says_how_to_share_it
             and "Who can see" not in refused.value.detail
         )
     task = H.task(c, row["id"])
-    assert H.task_readers(task) == [] and not H.task_private_readable(c, BEN, task)
+    assert H.task_readers(task) == [BUILDER] and not H.task_private_readable(c, BEN, task)
     assert len(H.task_view(c, row["id"], BUILDER)["to_leave"]) == 1
     H.set_task_readers(c, BUILDER, row["id"], add=[ANA])
     with _refused("private") as refused:
@@ -936,7 +936,7 @@ def test_a_private_task_is_not_made_into_a_first_stage_that_asks_someone_who_can
     after = [c.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in ("tasks", "conversations", "messages")]
     assert after == before
     made = E.task(c, _new(c, pipeline="payroll", private=True, title="Salary bands", readers=[BEN])["id"])
-    assert made["stage"]["name"] == "Approve" and H.task_readers(made) == [BEN]
+    assert made["stage"]["name"] == "Approve" and H.task_readers(made) == [BEN, BUILDER]
     assert _new(c, pipeline="payroll", title="Office hours")["status"] == "open"  # a company task: Ben reads it
 
 

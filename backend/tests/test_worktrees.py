@@ -1325,7 +1325,9 @@ def test_readiness_skips_a_private_worktree_it_cannot_read_and_keeps_the_ones_it
     assert mark_ready(api, tid, link['link_id']).status_code == 200
     # A removal always reaches the computer holding the worktree, even once nobody it hosts can read the task.
     with api.app_state.store.transaction() as c:
-        give(c, tid, 'human:ana'), end(c, tid)
+        give(c, tid, 'human:ana')
+        H.set_task_readers(c, 'human:ana', tid, remove=['bot:cmo'])
+        end(c, tid)
     present = {
         **quiet,
         'worktrees': [

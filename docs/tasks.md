@@ -650,9 +650,11 @@ release that made it so, older clients keep working: `follow` on create is accep
 A new task is readable by the company's people and bots. Reading does not give the right to change it.
 
 Turn on **Private** to limit reads to the requester, the owner, a person assignee, its readers and the managers of any
-bot on it (not of an agent assignee). Only
-the person who asked for it can make it company-visible again; a bot never can. Reassigning a private task gives the
-new owner access and takes it from the old one, unless they are still the requester, a reader or a manager.
+bot on it (not of an agent assignee). The human requester can make it company-visible again. For a bot's request,
+a company Owner or Admin who can already read the task can do this directly. Tasks in private pipelines stay private.
+Reassigning a private task takes access from the old owner unless they still read it through another role or the reader
+list. When the assigner can manage readers, the assigned bot goes on that list at creation or handoff. Bots that hold
+a stage temporarily, such as a reviewer, can read the task for the duration of that stage.
 
 ### Who can see a private task
 
@@ -667,7 +669,8 @@ assignee or owner, a reader taken off) no longer reaches it or is reached on it.
 - API: `GET /api/v2/tasks/{id}/readers`; `POST` with `{"add": [...], "remove": [...]}`; `PUT` with
   `{"readers": [...]}`. A task lists at most 50 readers. `shared_with` is the same list by its newer name: the task's
   read and the `/readers` answers carry both, and create and `PUT` take either (both, naming different people, is
-  refused).
+  refused). Adding or replacing readers on a company task succeeds with the note `company task: visible to all` and
+  leaves the reader list empty.
 - A reader reads that task only: not the task above it or its other sub-tasks.
 - A private task stuck because the next stage's owner or someone it asks can't see it says so on its person's Needs
   you card, naming everyone shut out ("Stuck in Build: Reviewer 1 can't see this task"), with **Let Reviewer 1 see

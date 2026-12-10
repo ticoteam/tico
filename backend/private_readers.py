@@ -147,7 +147,7 @@ def will_be_private(
     )
 
 
-def told(conn: "sqlite3.Connection", task_id: str, by: str) -> str | None:
+def told(conn: "sqlite3.Connection", task_id: str, by: str, filing_readers: list[str]) -> str | None:
     """At filing: when the new task is private and others read it as it moves, write what the filer was told into its
     history and return the line, else None."""
     from . import hubdb, task_engine
@@ -156,8 +156,8 @@ def told(conn: "sqlite3.Connection", task_id: str, by: str) -> str | None:
     row: Row | None = H.task(conn, task_id)
     if not row or not row.get("pipeline_id") or not H.task_private(conn, row):
         return None
-    # Its owner is not left out: the first stage's bot owns it now, and the filer is told of every stage alike.
-    found = readers(conn, row["pipeline_id"], [row.get("requester_id"), *H.task_readers(row)])
+    # Include the assignee in the warning about stage access, as in the preview before the assignment is written.
+    found = readers(conn, row["pipeline_id"], [row.get("requester_id"), *filing_readers])
     if not found:
         return None
     task_engine._event(conn, task_id, by, KIND, None, found["line"], None, {"pipeline": row["pipeline_id"]})  # pyright: ignore[reportPrivateUsage]
