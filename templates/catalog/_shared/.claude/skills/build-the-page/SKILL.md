@@ -39,7 +39,8 @@ The page brings the proof. It never asks its reader to test, look at the app, or
 | The QA page | `qa` | Feature Owner or Builder, QA |
 | The release report for a batch | `release` | Release Owner |
 | Checked in production | `validation` | Feature Owner, Validate |
-| Anything else: a plan, a research report, an update | the closest template's shape | Anyone |
+| A company or teammate plan | `plan` | Anyone with a goal or plan |
+| Anything else: a research report, an update | the closest template's shape | Anyone |
 
 Each template is `templates/<kind>.html`. Keep its sections in order. Delete an optional section that would say
 nothing, and its contents link; `page.py check` names the sections a kind must keep. A section it requires that has

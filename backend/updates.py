@@ -642,10 +642,37 @@ def request_text(c, bot, day, redo=False, batch_id=None, suggestion_items=None, 
         "AND (status IS NULL OR status NOT IN ('done','dropped')) ORDER BY rank LIMIT 5",
         (actor,),
     ).fetchall()
+    resolved_bot = H.resolve_bot(c, bot)
+    plan_bot_id = resolved_bot["id"] if resolved_bot else bot
+    plan_target = "bot:" + plan_bot_id
+    has_plan = bool(
+        not retry
+        and not redo
+        and c.execute(
+            "SELECT 1 FROM page_links l JOIN bot_files f ON f.id=l.page_id JOIN pages p ON p.file_id=f.id "
+            "WHERE l.target=? AND l.role='plan' AND f.state<>'deleted' AND f.archived=0 AND p.archived=0 LIMIT 1",
+            (plan_target,),
+        ).fetchone()
+    )
     post_day = f" with day {day}" if redo else ""
     if retry:
         ask = [RETRY_LEAD.format(day=day), "", _post_step(post_day)]
     else:
+        plan_step = (
+            [
+                "3. Plan: check your plan and the plans above you with `tico page list --linked <target> --role plan` "
+                "(company:company, your manager, and "
+                + plan_target
+                + ") and `tico file read`. Revise your HTML plan (`tico page publish` then `tico page link <id> --bot "
+                + plan_bot_id
+                + " --as plan`) only if something materially changed, or draft a concise first plan if you own goals "
+                "and have none yet; note any plan change in your update. Never quote restricted plan details into a "
+                "wider-audience plan or update."
+            ]
+            if (not redo and (has_plan or goals))
+            else []
+        )
+        n = 3 + len(plan_step)
         ask = [
             f"Time for your update ({day}). Keep this turn short: do these steps in order, then carry on.",
             "",
@@ -655,9 +682,10 @@ def request_text(c, bot, day, redo=False, batch_id=None, suggestion_items=None, 
             "2. Check in on each of your goals below, one check-in each with a signal: tico_goal_checkin (or "
             '`tico goal checkin <id> "<one line>" --signal on_track|at_risk|off_track`). You may link up to three of '
             "your open tasks that serve a goal to it (tico_task_update with goal_id).",
-            "3. You may move at most one open task to the top of your queue, or file at most one task. Do not start "
+            *plan_step,
+            f"{n}. You may move at most one open task to the top of your queue, or file at most one task. Do not start "
             "the work in this turn: your normal runs pick it up.",
-            "4. " + _post_step(post_day),
+            f"{n + 1}. " + _post_step(post_day),
         ]
     facts = [
         "",

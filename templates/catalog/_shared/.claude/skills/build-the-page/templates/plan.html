@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{Node Name — Q4 Plan}}</title>
+<style>
+:root{--sans:system-ui,-apple-system,sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,monospace;--t-xs:12px;--t-sm:13px;--t-base:15px;--t-md:16px;--t-lg:19px;--t-xl:26px;--bg:#1a1a1a;--surface:#222322;--surface2:#2a2c2b;--line:#333635;--ink:#eceeed;--muted:#9aa29f;--accent:#6ea8fe;--ok:#4ade80;--wait:#fbbf24;--fail:#f87171}
+html{color-scheme:dark;background:var(--bg);color:var(--ink)}
+body{margin:0;background:var(--bg);color:var(--ink);font:var(--t-base)/1.55 var(--sans)}
+.pg{max-width:920px;margin:0 auto;padding:20px 18px 40px}
+.pg h1{font-size:var(--t-xl);line-height:1.2;margin:0 0 6px;letter-spacing:-.015em}
+.desc{font-size:var(--t-md);color:var(--muted);margin:0 0 14px;max-width:68ch}
+.meta{display:flex;flex-wrap:wrap;gap:8px 16px;font-size:var(--t-xs);color:var(--muted);margin:0 0 16px}
+.meta a,.pg a{color:var(--accent);text-decoration:none}
+.meta a:hover,.pg a:hover{text-decoration:underline}
+.toc{border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:10px 0;margin:0 0 20px}
+.toc b{font-size:var(--t-xs);text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+.toc ol{display:flex;flex-wrap:wrap;gap:4px 20px;margin:6px 0 0;padding-left:18px;font-size:var(--t-sm)}
+.toc a{color:var(--ink)}
+.pg h2{font-size:var(--t-lg);margin:28px 0 10px;letter-spacing:-.01em}
+.pg p,.pg li{max-width:72ch}
+.pg ul{margin:6px 0 0;padding-left:20px}
+.pg li{margin:4px 0}
+.strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:10px 0 6px}
+.tile{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:12px 14px}
+.tile b{display:block;font-size:var(--t-xl);line-height:1.15;margin:2px 0;font-variant-numeric:tabular-nums}
+.tile span{display:block;font-size:var(--t-xs);color:var(--muted)}
+.tile .delta{margin-top:4px;font-size:var(--t-xs)}
+.ok{color:var(--ok)}.wait{color:var(--wait)}.fail{color:var(--fail)}
+.rows{width:100%;border-collapse:collapse;font-size:var(--t-sm);margin:8px 0}
+.rows th,.rows td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+.rows th{color:var(--muted);font-weight:500;font-size:var(--t-xs);text-transform:uppercase;letter-spacing:.05em}
+.tag{display:inline-block;padding:1px 7px;border-radius:999px;font-size:var(--t-xs);background:var(--surface2);color:var(--ink)}
+.tag.ok{color:var(--ok)}.tag.wait{color:var(--wait)}.tag.fail{color:var(--fail)}
+.bars{display:grid;grid-template-columns:minmax(110px,max-content) 1fr;gap:8px 12px;align-items:center;max-width:640px;margin:10px 0}
+.bars span{font-size:var(--t-sm);color:var(--muted)}
+.bars i{display:block;min-width:3em;padding:3px 8px;border-radius:4px;background:var(--surface2);border-left:3px solid var(--accent);color:var(--ink);font-style:normal;font-size:var(--t-xs);font-variant-numeric:tabular-nums}
+.note{background:var(--surface);border-left:3px solid var(--line);padding:10px 14px;border-radius:0 6px 6px 0;font-size:var(--t-sm);color:var(--muted);margin:10px 0}
+@media (max-width:520px){.pg{padding:14px 12px 32px}.rows th:nth-child(3),.rows td:nth-child(3){display:none}}
+</style></head><body><main class="pg">
+<h1>{{Node Name — Q4 Plan}}</h1>
+<p class="desc">This is the active plan for {{node name}}: {{one plain sentence stating the thesis and main bet}}.</p>
+<div class="meta">
+  <span>Owner: {{owner name}}</span>
+  <span>Horizon: {{Q4 2026}}</span>
+  <span>Supports: <a href="{{/library/pages?file=PARENT_PAGE_ID}}">{{Parent Plan Title}}</a></span>
+</div>
+<nav class="toc" aria-label="Contents"><b>Contents</b><ol>
+  <li><a href="#focus">Main bets</a></li>
+  <li><a href="#now">Active work</a></li>
+  <li><a href="#metrics">Numbers that prove it</a></li>
+  <li><a href="#not-doing">Not doing</a></li>
+  <li><a href="#changes">Recent revisions</a></li>
+</ol></nav>
+
+<section id="focus">
+  <h2>Main bets</h2>
+  <ul>
+    <li><strong>{{Bet 1}}:</strong> {{what changes, for whom, and why it moves the parent goal}}.</li>
+    <li><strong>{{Bet 2}}:</strong> {{what changes, for whom, and why now}}.</li>
+    <li><strong>{{Bet 3}}:</strong> {{keep to 2–3 bets; cut anything minor}}.</li>
+  </ul>
+</section>
+
+<section id="now">
+  <h2>Active work</h2>
+  <table class="rows">
+    <thead><tr><th>Milestone</th><th>Owner</th><th>Target</th><th>Status</th></tr></thead>
+    <tbody>
+      <tr><td>{{Deliverable 1}}</td><td>{{who}}</td><td>{{date}}</td><td><span class="tag ok">On track</span></td></tr>
+      <tr><td>{{Deliverable 2}}</td><td>{{who}}</td><td>{{date}}</td><td><span class="tag wait">At risk</span></td></tr>
+      <tr><td>{{Deliverable 3}}</td><td>{{who}}</td><td>{{date}}</td><td><span class="tag">Queued</span></td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section id="metrics">
+  <h2>Numbers that prove it</h2>
+  <div class="strip">
+    <div class="tile"><span>{{Primary metric}}</span><b>{{42%}}</b><div class="delta ok">{{+8pp vs target 50%}}</div></div>
+    <div class="tile"><span>{{Guardrail metric}}</span><b>{{1.2%}}</b><div class="delta">{{cap under 2.0%}}</div></div>
+    <div class="tile"><span>{{Pace / volume}}</span><b>{{18/wk}}</b><div class="delta wait">{{target 25/wk}}</div></div>
+  </div>
+  <div class="bars" aria-label="{{Progress by track}}">
+    <span>{{Track A}}</span><i style="width:72%">72%</i>
+    <span>{{Track B}}</span><i style="width:45%">45%</i>
+  </div>
+</section>
+
+<section id="not-doing">
+  <h2>Not doing</h2>
+  <ul>
+    <li>{{Explicit cut 1 — what we are saying no to this quarter and why}}.</li>
+    <li>{{Explicit cut 2 — deferred work so focus stays sharp}}.</li>
+  </ul>
+  <p class="note">Supporting detail lives in linked Library pages, not here — keep this plan scannable in under 60 seconds.</p>
+</section>
+
+<section id="changes">
+  <h2>Recent revisions</h2>
+  <ul>
+    <li><strong>{{YYYY-MM-DD}}:</strong> {{what changed and why (1 line)}}.</li>
+  </ul>
+</section>
+</main></body></html>

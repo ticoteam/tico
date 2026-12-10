@@ -7,7 +7,7 @@
     python3 page.py render FILE_ID --kind KIND [--out DIR]    the published page, checked again and drawn at 390 and 1280 px
     python3 page.py kit    PAGE.html                          hints on its page kit tags (any page, a widget too); never fails
 
-KIND is bug-spec, screen-spec, change-spec, validation, review, qa or release. Standard library only.
+KIND is bug-spec, screen-spec, change-spec, validation, review, qa, release or plan. Standard library only.
 """
 
 import argparse
@@ -23,7 +23,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-KINDS = ("bug-spec", "screen-spec", "change-spec", "validation", "review", "qa", "release")
+KINDS = ("bug-spec", "screen-spec", "change-spec", "validation", "review", "qa", "release", "plan")
 # The sections each kind must have, by id. Every page is a title, one line saying what it is, the contents, then its
 # sections, each an H2 (SKILL.md, "The eight rules"). Other sections are the template's too, kept when they say something.
 SECTIONS = {
@@ -34,6 +34,7 @@ SECTIONS = {
     "review": ("findings", "checked", "head", "not-checked"),
     "qa": ("strip", "plan", "proof", "how", "risk", "findings", "head", "reviews", "not-checked"),
     "release": ("changelog", "confidence", "plan", "risks", "tasks"),
+    "plan": ("focus", "now", "metrics", "not-doing"),
 }
 MAX_RISKS = 3
 TILES = 4  # a QA page's verdict strip: criteria, checks, review findings, risk
@@ -52,6 +53,7 @@ PAGE_WORDS = {
     "review": 1800,
     "qa": 1800,
     "release": 1500,
+    "plan": 900,
 }
 # What only the team reads: a changelog entry is for customers.
 INTERNAL = re.compile(r"(?<![\w&])#\d+\b|\b(PR|pull request|commit|refactor(ed|ing)?|migration)\b", re.I)
