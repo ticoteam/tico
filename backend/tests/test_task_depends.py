@@ -164,6 +164,12 @@ def test_a_loop_a_dependency_on_an_ended_task_and_on_itself_are_refused(c):
     assert TR.relate(c, X.ANA, a, done, "depends_on") is False
     assert not any(w.requirement_id.endswith(done) for w in W.waiting_on(c, a))
     assert "already done" in TR.readback(c, a, done, "depends_on", changed=False)[0]
+    # Private done tasks omit their title from the no-edge readback so cached idempotency replays cannot leak it.
+    priv_done = H.task_create(c, X.ANA, "Secret payroll cut", "x", B, private=True, lint=False)["id"]
+    ended(c, priv_done)
+    assert TR.relate(c, X.ANA, a, priv_done, "depends_on") is False
+    priv_line = TR.readback(c, a, priv_done, "depends_on", changed=False)[0]
+    assert "already done" in priv_line and "Secret payroll" not in priv_line
     # Depending on a closed (dropped) task or from an ended task is still refused.
     closed = task(c, "Dropped task")
     E.move(c, closed, E.CLOSED, X.ANA, "Dropped", E.task(c, closed)["version"])

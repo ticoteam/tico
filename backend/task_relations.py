@@ -424,7 +424,9 @@ def readback(conn, task_id, other_id, kind="related", remove=False, changed=True
         return []
     if kind == "depends_on" and not remove and not changed and not _exists(conn, from_id, to_id, kind):
         state = "already in production" if str(until or "").strip().lower() == "released" else "already done"
-        return [f"{_name(conn, to_id)} is {state} (no wait needed)"]
+        row = _H().task(conn, to_id)
+        label = "That task" if row and _H().task_private(conn, row) else _name(conn, to_id)
+        return [f"{label} is {state} (no wait needed)"]
     until = None if remove or kind != "depends_on" else until_of(conn, from_id, to_id, kind)
     held = " until it is released" if until == "released" else ""
     if kind == "related":
