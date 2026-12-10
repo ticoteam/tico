@@ -7,8 +7,8 @@ import { Dialog } from '@/kit/Dialog';
 import { Empty } from '@/kit/Empty';
 import { Field } from '@/kit/Field';
 import { Link } from '@/kit/Link';
-import { Markdown } from '@/kit/Markdown';
 import { MenuItem } from '@/kit/Menu';
+import { toast } from '@/kit/Toast';
 import { CompanyDefaults } from '@/features/permissions/exports';
 import { List, Section } from '@/pagekinds';
 import { hasWho, RULES, type RuleActionFilter, type RuleScope, type RuleTab } from './actions';
@@ -18,6 +18,7 @@ import {
   constitutionQuery,
   monitorsInventoryInfiniteQuery,
   orgRulesQuery,
+  saveConstitutionDoc,
   stageRulesQuery,
   teamsQuery,
   type MonitorInventoryRow,
@@ -331,31 +332,63 @@ function DefaultsDialog() {
   );
 }
 
-/** The text under the dialog's title: a first heading that only repeats the title is left out. */
-const unTitled = (body: string, title: string) => {
-  const m = /^\s*#[ \t]+(.+?)[ \t#]*(?:\r?\n|$)/.exec(body);
-  const same = (a: string) => a.trim().toLowerCase().replace(/\s+/g, ' ');
-  return m?.[1] && same(title).startsWith(same(m[1])) ? body.slice(m[0].length) : body;
-};
-
-/** The constitution at the root of Rules, read in place: the locked doc only people change. */
+/** The human-written constitution at the root of Rules, edited in plain Markdown right in place. */
 function ConstitutionDialog({ id, title, onClose }: { id: string; title: string; onClose: () => void }) {
   const doc = useQuery(constitutionDocQuery(id));
+  const [draft, setDraft] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const body = draft ?? doc.data?.body ?? '';
+  const dirty = draft !== null && doc.data !== undefined && draft !== doc.data.body;
+
+  const save = async () => {
+    if (!doc.data || !dirty) return;
+    setBusy(true);
+    try {
+      await saveConstitutionDoc(id, body, doc.data.version);
+      setDraft(null);
+      toast({ text: 'Saved', kind: 'done' });
+      onClose();
+    } catch (err) {
+      toast({ text: err instanceof Error && err.message ? err.message : "Couldn't save the constitution", kind: 'failed' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <Dialog
       open
       onOpenChange={(o) => !o && onClose()}
       title={title}
-      description="Only people change it."
+      description="Human-written in plain Markdown. Only people can change it."
       className="rr modal-wide rr-law"
       actions={
-        <Button variant="quiet" onClick={onClose}>
-          Close
-        </Button>
+        <>
+          <Button variant="quiet" onClick={onClose}>
+            {dirty ? 'Cancel' : 'Close'}
+          </Button>
+          {doc.data && (
+            <Button variant="primary" busy={busy} disabled={!dirty} onClick={() => void save()}>
+              Save
+            </Button>
+          )}
+        </>
       }
     >
       <div className="rr-law-text" aria-busy={doc.isPending || undefined}>
-        {doc.data ? <Markdown text={unTitled(doc.data.body, title)} /> : doc.isError ? <p className="row-sub">Couldn't load the constitution</p> : null}
+        {doc.data ? (
+          <textarea
+            className="rr-law-edit"
+            aria-label={title}
+            value={body}
+            onChange={(e) => setDraft(e.target.value)}
+            placeholder="Write your company's core principles in Markdown…"
+            rows={14}
+            autoFocus
+          />
+        ) : doc.isError ? (
+          <p className="row-sub">Couldn't load the constitution</p>
+        ) : null}
       </div>
     </Dialog>
   );

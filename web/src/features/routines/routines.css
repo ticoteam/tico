@@ -324,6 +324,8 @@
 .rr.modal-wide .rr-dlg-foot{display:flex;flex-direction:row-reverse;gap:var(--s-2)}
 .rr-aside{display:flex;flex-wrap:wrap;gap:var(--s-1) var(--s-3)}
 .rr.rr-law .rr-law-text{min-width:0;color:var(--ink-2)}
+.rr.rr-law .rr-law-edit{display:block;width:100%;min-height:280px;padding:var(--s-3);border:1px solid var(--line);border-radius:var(--r-md);background:var(--well);color:var(--ink);font-family:inherit;font-size:var(--t-body);line-height:1.55;resize:vertical}
+.rr.rr-law .rr-law-edit:focus{outline:none;border-color:var(--line-2)}
 :where(html[data-layout="cards"]){
   .rr.modal-wide .modal-row{flex-wrap:wrap}
   .rr.modal-wide .rr-aside{flex:1 1 100%}

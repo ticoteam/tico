@@ -555,6 +555,16 @@ export const constitutionDocQuery = (id: string) =>
     queryFn: ({ signal }) => operation('GET /api/v2/docs/{doc_id}', { path: { doc_id: id } }, { signal }).then((r) => r.doc),
   });
 
+/** Save edits to the human-written constitution doc in place from Rules. */
+export async function saveConstitutionDoc(id: string, body: string, version: number) {
+  const { doc } = await operation('PATCH /api/v2/docs/{doc_id}', {
+    path: { doc_id: id },
+    body: { body, version },
+  });
+  queryClient.setQueryData(['docs', 'detail', id], doc);
+  return doc;
+}
+
 /** What makes a task a clerk's (backend/org_rules.py MAKE_LABEL). */
 export const MAKE_LABEL = 'make-rule';
 

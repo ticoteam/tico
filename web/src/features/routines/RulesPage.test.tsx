@@ -419,17 +419,30 @@ describe('Rules: one table of rules, scope pills, and every click a dialog', () 
     expect(validateRulesSearch({ tab: 'due', panel: 'due:d1', q: 'tax' })).toEqual({ tab: 'due', panel: 'due:d1', q: 'tax' });
   });
 
-  it('reads the constitution in a dialog, and has no More menu, Links or Add due date', async () => {
-    record((url) => (url.endsWith('/api/v2/docs/doc1') ? ok({ doc: { id: 'doc1', title: 'Company Constitution', body: '# Company Constitution\n\nAgents never spend money without a person.' } }) : nothing()));
+  it('edits the human-written constitution in a plain Markdown dialog, and has no More menu, Links or Add due date', async () => {
+    const sent = record((url, method) => {
+      if (method === 'PATCH' && url.endsWith('/api/v2/docs/doc1')) {
+        return ok({ doc: { id: 'doc1', title: 'Company Constitution', body: 'Updated principles.', version: 2 } });
+      }
+      if (url.endsWith('/api/v2/docs/doc1')) {
+        return ok({ doc: { id: 'doc1', title: 'Company Constitution', body: '# Company Constitution\n\nAgents never spend money without a person.', version: 1 } });
+      }
+      return nothing();
+    });
     seedFlat([]);
     queryClient.setQueryData(constitutionQuery.queryKey, { id: 'doc1', title: 'Company Constitution' } as never);
     const router = show('/rules');
 
     fireEvent.click(await screen.findByRole('button', { name: 'Constitution' }));
     const d = await dialog('Company Constitution');
-    expect(await within(d).findByText('Agents never spend money without a person.')).toBeTruthy();
+    const editor = (await within(d).findByRole('textbox', { name: 'Company Constitution' })) as HTMLTextAreaElement;
+    expect(editor.value).toContain('Agents never spend money without a person.');
     expect(document.querySelector('a[href^="/library"]')).toBeNull();
     expect(router.state.location.pathname).toBe('/rules');
+
+    fireEvent.change(editor, { target: { value: 'Updated principles.' } });
+    fireEvent.click(within(d).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(sent.some((s) => s.method === 'PATCH' && s.url.endsWith('/api/v2/docs/doc1'))).toBe(true));
 
     expect(screen.queryByRole('button', { name: 'More' })).toBeNull();
     expect(screen.queryByText('Links')).toBeNull();
