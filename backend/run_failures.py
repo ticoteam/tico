@@ -258,15 +258,29 @@ def take_probe(c, bot, job_id):
         holds.mark_probe(c, hold, job_id)
 
 
+_PERSON_WAITING_FROM = (
+    "FROM jobs j JOIN messages m ON m.id=j.message_id WHERE j.state='queued' "
+    f"AND j.held=0 AND j.attempt_id IS NULL AND {H.typed_by_person_sql()}"
+)
+_PERSON_WAITING_SQL = f"SELECT 1 {_PERSON_WAITING_FROM} AND j.bot_id=? LIMIT 1"
+
+
 def person_waiting(c, bot):
     """Whether a person's own queued message can go past the bot's failed-run hold."""
-    return bool(
-        c.execute(
-            "SELECT 1 FROM jobs j JOIN messages m ON m.id=j.message_id WHERE j.bot_id=? AND j.state='queued' "
-            f"AND j.held=0 AND j.attempt_id IS NULL AND {H.typed_by_person_sql()} LIMIT 1",
-            (bot,),
-        ).fetchone()
-    )
+    from .read_cache import one
+
+    return one(c, _PERSON_WAITING_SQL, (bot,)) is not None
+
+
+def prime_person_waiting(c, bots):
+    """Read the claim's human-message bypass for a batch of bots in the current snapshot."""
+    from .read_cache import prime
+
+    marks = ",".join("?" * len(bots))
+    waiting = {
+        row[0] for row in c.execute(f"SELECT DISTINCT j.bot_id {_PERSON_WAITING_FROM} AND j.bot_id IN ({marks})", bots)
+    }
+    prime(c, _PERSON_WAITING_SQL, {(bot,): (1,) if bot in waiting else None for bot in bots})
 
 
 def _put(c, bot, hold, **change):

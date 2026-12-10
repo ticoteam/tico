@@ -1081,7 +1081,7 @@ def prime_claimables(c: Any, bots: Any, first: int | None = 3, *, loads: Any = N
     None reads every queued job's message: Health walks the whole queue (`queued_reasons`), and the first few are
     only enough for the claim's next job. Outside a snapshot nothing is kept."""
     E = _E()
-    from . import readiness
+    from . import readiness, run_failures
     from .read_cache import cache, prime, prime_rows
 
     if cast(Any, cache)(c) is None:
@@ -1089,6 +1089,7 @@ def prime_claimables(c: Any, bots: Any, first: int | None = 3, *, loads: Any = N
     bots = set(bots)
     all_jobs: list[Any] = []
     for part in E.H.chunks(sorted(bots)):
+        cast(Any, run_failures).prime_person_waiting(c, part)
         marks = ",".join("?" * len(part))
         found = {
             r["bot"]: r
