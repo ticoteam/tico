@@ -305,6 +305,7 @@ function Palette({ n, opened, grow }: { n: number; opened: string; grow: boolean
           {shown.number && <span className="pal-num">{shown.number} </span>}
           {highlight(shown.title, q).map((p, k) => (p.hit ? <mark key={k}>{p.text}</mark> : p.text))}
           {showsAside(hit, q, shared) && <span className="pal-aside"> {hit.aside}</span>}
+          {hit.excerpt && <span className="pal-excerpt"> {hit.excerpt}</span>}
         </span>
         <em>{tag ? [tag, hit.meta].filter(Boolean).join(' · ') : (hit.meta ?? '')}</em>
       </div>

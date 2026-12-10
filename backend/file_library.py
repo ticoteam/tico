@@ -8,7 +8,9 @@ back a cursor.
 
 Search is SQLite FTS5 (`file_text`): the current version's text, filled when a version is published from the bytes in
 hand, and by a bounded background pass for everything else (`backfill`). Markdown and text as is, HTML as its visible
-text, CSV and TSV as the header and the first rows. Ranking follows Docs: title first, then text, with an excerpt.
+text, CSV and TSV as the header and the first rows. PDF and Word (.docx) files are found by their name at once and by
+their words once the background pass has read them in the document import's worker (docs_import_run.to_text), never in
+the upload. Ranking follows Docs: title first, then text, with an excerpt.
 
 Hard delete (the owner only) removes every version's bytes from wherever they are stored and keeps one row that says
 the file was deleted, by whom and when, without its title or content. Bytes another file still uses stay.
@@ -24,6 +26,7 @@ import json
 import logging
 import secrets
 import sqlite3
+import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -70,6 +73,19 @@ BLOB_HOLDERS = (
 )
 TEXT_TYPES = ("text/markdown", "text/plain", "application/json", "text/yaml")
 TABLE_TYPES = {"text/csv": ",", "text/tab-separated-values": "\t"}
+# Read by the background pass only, each in the document import's worker: the name the worker reads it as.
+OFFICE_TYPES = {
+    "application/pdf": "file.pdf",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "file.docx",
+}
+OFFICE_BATCH = 5  # PDF and Word files one backfill call reads (a worker process each)
+READ_SECONDS = 30  # the worker's time for one PDF or Word file read for search; past it, the file is found by name
+PASS_SECONDS = 45  # no PDF or Word read starts this long after a pass began: newer uploads wait one pass at most
+LATER = 0  # the version file_text_state holds while a file's title is indexed and its words wait for the pass
+SWEPT = -1  # the same for a PDF or Word file from before words were read: read after every newer upload
+SOON = 5  # seconds the pass loop rests, not its minute, while PDF or Word files still wait to be read
+SWEEP_KEY = "file_library.office_sweep"  # registry_metadata: how far the pass over older PDF and Word files has come
+SWEEP_BATCH = 1000  # index rows that pass looks at per call
 
 # Library kinds: the filter's words, from a file's stored kind (clients/bot_files.py KINDS); a page is its own kind.
 KINDS = {
@@ -182,7 +198,8 @@ def scan(c, select, where, params, limit, cursor, keep, *, cursor_key):
 
 # ---------------------------------------------------------------------------------------------- text
 def extract(mime, data, full=False):
-    """The searchable text of one version's bytes, or "" for a type Tico does not read (PDF and office files later).
+    """The searchable text of one version's bytes, or "" for a type it does not read here (PDF and Word are read by the
+    background pass, `office_text`; other office files not at all).
     `full`: the whole text the bytes hold (up to READ_MAX bytes), with no cut for the search index (the Rules Owner reads it)."""
     mime = (mime or "").split(";", 1)[0].strip().lower()
     data = data[:READ_MAX]
@@ -207,9 +224,16 @@ def extract(mime, data, full=False):
     return text if full else text[:TEXT_MAX]
 
 
-def index(c, fid, version, title, text):
-    """Hold `text` as file `fid`'s searchable text at `version` (its title too)."""
+def reads_later(mime):
+    """Whether a version of this type is indexed by its title now and by its words in the background pass."""
+    return (mime or "").split(";", 1)[0].strip().lower() in OFFICE_TYPES
+
+
+def index(c, fid, version, title, text, *, later=False):
+    """Hold `text` as file `fid`'s searchable text at `version` (its title too). `later`: the words are read by the
+    background pass, which takes it up because the version held (LATER) is not the file's."""
     now = H.now()
+    version = LATER if later else version
     row = c.execute("SELECT doc FROM file_text_state WHERE file_id=?", (fid,)).fetchone()
     if row:
         c.execute("UPDATE file_text_state SET version=?,indexed_at=? WHERE file_id=?", (version, now, fid))
@@ -238,9 +262,11 @@ def unindex(c, fid):
         c.execute("DELETE FROM file_text_state WHERE file_id=?", (fid,))
 
 
-def adopt_attachments(c, settings, limit=BACKFILL_BATCH):
+def adopt_attachments(c, settings, limit=BACKFILL_BATCH, task_id=None):
     """Task attachments people added when they made a task (`task_assets`) become files of the task, as a later
-    attachment with the same name makes them (files.attach_task), so the Library lists them. How many."""
+    attachment with the same name makes them (files.attach_task), so the Library lists them and search finds them by
+    name at once; the pass reads their words. Only `task_id`'s when given (the upload that makes the task). How
+    many."""
     from .files import Files
     from .views import default_bot
     from clients import bot_files as BF
@@ -248,8 +274,8 @@ def adopt_attachments(c, settings, limit=BACKFILL_BATCH):
     rows = c.execute(
         "SELECT a.task_id,b.* FROM task_assets a JOIN blobs b ON b.id=a.blob_id "
         "WHERE NOT EXISTS (SELECT 1 FROM bot_file_versions v WHERE v.blob_id=b.id) "
-        "AND NOT EXISTS (SELECT 1 FROM bot_files f WHERE f.id=b.id) LIMIT ?",
-        (limit,),
+        "AND NOT EXISTS (SELECT 1 FROM bot_files f WHERE f.id=b.id) AND (? IS NULL OR a.task_id=?) LIMIT ?",
+        (task_id, task_id, limit),
     ).fetchall()
     for b in rows:
         task = H.task(c, b["task_id"])
@@ -294,44 +320,121 @@ def adopt_attachments(c, settings, limit=BACKFILL_BATCH):
             b["created_at"],
             pending=False,
         )
+        index(c, b["id"], 1, b["name"], "", later=True)
     return len(rows)
 
 
-def backfill(store, blobs, limit=BACKFILL_BATCH):
-    """One bounded pass: adopt task attachments, then index files whose current version the index does not hold yet.
+def sweep_office(c, limit=SWEEP_BATCH):
+    """Once per database, in resumable steps: PDF and Word files indexed before their words were read (with no text)
+    go back in line for the background pass. registry_metadata keeps the last index row looked at, then "done". How
+    many it put back in line."""
+    row = c.execute("SELECT value FROM registry_metadata WHERE key=?", (SWEEP_KEY,)).fetchone()
+    after = row[0] if row else "0"
+    if after == "done":
+        return 0
+    if not has_fts(c):
+        rows, queued = [], []
+    else:
+        rows = c.execute(
+            "SELECT s.doc,s.file_id,s.version=f.current_version AND t.text='' AND lower(v.mime) IN (?,?) AS queue "
+            "FROM file_text_state s JOIN bot_files f ON f.id=s.file_id "
+            "LEFT JOIN bot_file_versions v ON v.file_id=f.id AND v.version=f.current_version "
+            "LEFT JOIN file_text t ON t.rowid=s.doc WHERE s.doc>? ORDER BY s.doc LIMIT ?",
+            (*OFFICE_TYPES, int(after), limit),
+        ).fetchall()
+        queued = [r["file_id"] for r in rows if r["queue"]]
+        c.executemany("UPDATE file_text_state SET version=? WHERE file_id=?", [(SWEPT, fid) for fid in queued])
+    mark = "done" if len(rows) < limit else str(rows[-1]["doc"])
+    c.execute(
+        "INSERT INTO registry_metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (SWEEP_KEY, mark),
+    )
+    return len(queued)
+
+
+def clock():
+    """Seconds on a monotonic clock (tests set it)."""
+    return time.monotonic()
+
+
+def office_text(mime, data):
+    """A PDF or Word file's words, read in the document import's worker; "" when it has none to give (a scan, a
+    password, a broken or unsafe file). docs_import_run.Busy when a person's imports hold every worker."""
+    from . import docs_import_run
+
+    try:
+        return docs_import_run.to_text(OFFICE_TYPES[mime], data, max_chars=TEXT_MAX, time_limit=READ_SECONDS)
+    except ValueError as exc:
+        LOG.info("a %s is found by its name only: %s", OFFICE_TYPES[mime].rsplit(".", 1)[1].upper(), exc)
+        return ""
+
+
+def _write(store, found):
+    with store.transaction() as c:
+        for fid, version, text in found:
+            # The title as it is now: a rename while the bytes were read had no index row to retitle yet.
+            now = c.execute("SELECT current_version,state,title FROM bot_files WHERE id=?", (fid,)).fetchone()
+            if now and now["current_version"] == version and now["state"] != "deleted":
+                index(c, fid, version, now["title"], text)
+
+
+def backfill(store, blobs, limit=BACKFILL_BATCH, deadline=None, waiting=None):
+    """One bounded pass: adopt task attachments, then index files whose current version the index does not hold yet,
+    oldest upload first, so a newer upload never holds an older one back, and files from before words were read
+    (SWEPT) last. At most OFFICE_BATCH of them PDF or Word, none started after `deadline` (clock(); PASS_SECONDS from
+    now when not given), each saved as soon as it is read; the ids of those left for a later call go in `waiting`.
     Bytes are read with no transaction open. How many files it indexed."""
+    from . import docs_import_run
+
+    if deadline is None:
+        deadline = clock() + PASS_SECONDS
+
     with store.transaction() as c:
         adopt_attachments(c, store.settings, limit)
+        sweep_office(c)
     with store.read() as c:
         todo = c.execute(
             "SELECT f.id,f.locator,f.url,f.current_version,v.mime,v.size,v.digest FROM bot_files f "
             "LEFT JOIN file_text_state s ON s.file_id=f.id "
             "LEFT JOIN bot_file_versions v ON v.file_id=f.id AND v.version=f.current_version "
             "WHERE f.state<>'deleted' AND (s.file_id IS NULL OR s.version<>f.current_version) "
-            "ORDER BY f.last_activity_at DESC LIMIT ?",
-            (limit,),
+            "ORDER BY COALESCE(s.version=?,0),f.last_activity_at LIMIT ?",
+            (SWEPT, limit),
         ).fetchall()
-    found = []
+    found, office, read = [], 0, 0
     for r in todo:
         text = ""
         if r["locator"] == "remote_link":
             text = r["url"] or ""
         elif r["digest"] and (r["size"] or 0) <= READ_MAX:
             mime = (r["mime"] or "").split(";", 1)[0].strip().lower()
-            if mime in TEXT_TYPES or mime in TABLE_TYPES or mime == "text/html":
+            if mime in OFFICE_TYPES:
+                if office >= OFFICE_BATCH or clock() >= deadline:
+                    if waiting is not None:
+                        waiting.append(r["id"])
+                    continue  # the next call reads it
+                office += 1
+                try:
+                    text = office_text(mime, blobs.get(r["digest"]))
+                except docs_import_run.Busy:
+                    office = OFFICE_BATCH  # people's imports first: the next pass tries again
+                    if waiting is not None:
+                        waiting.append(r["id"])
+                    continue
+                except (OSError, Problem):  # its bytes are not where they should be: found by its name
+                    LOG.warning("file %s: its text could not be read for search", r["id"], exc_info=True)
+                _write(store, [(r["id"], r["current_version"], text)])  # searchable now, not after the batch
+                read += 1
+                continue
+            elif mime in TEXT_TYPES or mime in TABLE_TYPES or mime == "text/html":
                 try:
                     text = extract(mime, blobs.get(r["digest"]))
                 except Exception:
                     LOG.warning("file %s: its text could not be read for search", r["id"], exc_info=True)
         found.append((r["id"], r["current_version"], text))
     if found:
-        with store.transaction() as c:
-            for fid, version, text in found:
-                # The title as it is now: a rename while the bytes were read had no index row to retitle yet.
-                now = c.execute("SELECT current_version,state,title FROM bot_files WHERE id=?", (fid,)).fetchone()
-                if now and now["current_version"] == version and now["state"] != "deleted":
-                    index(c, fid, version, now["title"], text)
-    return len(found)
+        _write(store, found)
+    return len(found) + read
 
 
 # ---------------------------------------------------------------------------------------------- the library
@@ -988,22 +1091,31 @@ def periodic(store, blobs, stop, interval=60):
     way out) ends the indexing part way."""
     from .loops import Periodic
 
-    pass_ = Passes(store, blobs, stop).one_pass
-    return Periodic("file_library", pass_, every=interval, first_wait=FIRST_WAIT, on_error=_failed)
+    passes = Passes(store, blobs, stop, interval)
+    return Periodic("file_library", passes.one_pass, every=passes.rest, first_wait=FIRST_WAIT, on_error=_failed)
 
 
 class Passes:
-    """One pass of Library files, and the page-live cursor it leaves the next."""
+    """One pass of Library files, the page-live cursor it leaves the next, and how long to rest before it."""
 
-    def __init__(self, store, blobs, stop):
-        self.store, self.blobs, self.stop = store, blobs, stop
+    def __init__(self, store, blobs, stop, interval=60):
+        self.store, self.blobs, self.stop, self.interval = store, blobs, stop, interval
         self.live_after = ""
+        self.waiting = False  # the last pass left PDF or Word files to read
+
+    def rest(self):
+        """Seconds until the next pass: SOON while PDF or Word files wait, so a queue of slow ones is not read one
+        minute-long pass at a time; the interval otherwise."""
+        return SOON if self.waiting else self.interval
 
     def one_pass(self):
         store, blobs, stop = self.store, self.blobs, self.stop
+        deadline = clock() + PASS_SECONDS  # slow PDF and Word reads leave the live marks and purges their turn
         for _ in range(20):  # at most 2,000 files a minute
-            if stop.is_set() or not backfill(store, blobs):
+            waiting = []
+            if stop.is_set() or not backfill(store, blobs, deadline=deadline, waiting=waiting):
                 break
+        self.waiting = bool(waiting)
         for _ in range(5):
             if stop.is_set():
                 break

@@ -2078,6 +2078,9 @@ class Files:
             "UPDATE bot_files SET current_version=?,mime=?,last_activity_at=? WHERE id=?",
             (number, item["content_type"], H.now(), row["id"]),
         )
+        # Found by its name at once, and the old version's words gone; the background pass reads the new ones.
+        title = c.execute("SELECT title FROM bot_files WHERE id=?", (row["id"],)).fetchone()["title"]
+        file_library.index(c, row["id"], number, title, "", later=True)
         self.activity(
             c, row["id"], who.actor, "created" if created else "modified", task=task_id, version=number, digest=digest
         )
@@ -2664,6 +2667,7 @@ class Files:
                     row["current_version"],
                     row["title"],
                     "" if staged else file_library.extract(mime, data),
+                    later=file_library.reads_later(mime),  # PDF and Word: the words in the background, never here
                 )
             elif fields.get("title"):
                 file_library.retitle(c, row["id"], row["title"])

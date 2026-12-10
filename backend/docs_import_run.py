@@ -52,12 +52,24 @@ def to_markdown(filename, data, *, max_chars, cancel=None):
         _slots.release()
 
 
-def _convert(filename, data, max_chars, cancel):
+def to_text(filename, data, *, max_chars, time_limit=TIME_LIMIT):
+    """The plain words of a .docx or .pdf for Files search (docs_import.to_text), at most `max_chars`, read in the
+    same worker under the same budgets and slots as an import. ValueError when it cannot be read; Busy when every
+    slot is taken (a person's import comes first, so the caller tries again later)."""
+    if not _slots.acquire(blocking=False):
+        raise Busy(BUSY_MESSAGE)
+    try:
+        return _convert(filename, data, max_chars, None, mode="text", time_limit=time_limit)[0]
+    finally:
+        _slots.release()
+
+
+def _convert(filename, data, max_chars, cancel, mode="markdown", time_limit=TIME_LIMIT):
     with tempfile.TemporaryDirectory(prefix="tico-import-") as work:
         root = Path(work)
         (root / "input").write_bytes(data)
         (root / "request.json").write_text(
-            json.dumps({"filename": filename, "max_chars": max_chars, "memory_bytes": MEMORY_LIMIT})
+            json.dumps({"filename": filename, "max_chars": max_chars, "memory_bytes": MEMORY_LIMIT, "mode": mode})
         )
         stderr_path = root / "stderr.log"
         with open(stderr_path, "wb") as errors:
@@ -69,7 +81,7 @@ def _convert(filename, data, max_chars, cancel):
                 stderr=errors,
             )
             try:
-                _watch(child, cancel)
+                _watch(child, cancel, time_limit)
             finally:
                 if child.poll() is None:
                     child.kill()
@@ -77,8 +89,8 @@ def _convert(filename, data, max_chars, cancel):
         return _outcome(root / "result.json", stderr_path)
 
 
-def _watch(child, cancel):
-    deadline = time.monotonic() + TIME_LIMIT
+def _watch(child, cancel, time_limit=TIME_LIMIT):
+    deadline = time.monotonic() + time_limit
     while True:
         try:
             child.wait(timeout=0.05)
