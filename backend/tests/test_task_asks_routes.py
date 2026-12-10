@@ -207,7 +207,12 @@ def test_direct_answer_gives_bound_ok_and_runs_its_step_without_a_preview(api, p
     assert status == 200, detail
     answer_id = result["answer_id"]
     assert answer_id and after == [answer_id]
-    assert call(api, "POST", path, token, {"value": "ok"})[3]["answer_id"] == answer_id
+    wrong_hash = {"value": "ok", "shown_hash": "0" * 64}
+    assert call(api, "POST", path, token, wrong_hash)[:2] == (409, "task_changed")
+    assert call(api, "POST", path, "ana-test", {"value": "ok"})[:2] == (409, "task_requirement")
+    valid_retry = {"value": "ok", "shown_hash": K.content_hash(POST)}
+    status, _, detail, result = call(api, "POST", path, token, valid_retry)
+    assert status == 200 and result["answer_id"] == answer_id, detail
     assert after == [answer_id]  # retrying does not run the approval's step again
     with store.read() as c:
         assert not c.execute("SELECT 1 FROM ok_shown WHERE requirement_id=?", (rid,)).fetchone()

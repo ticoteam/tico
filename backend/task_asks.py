@@ -962,7 +962,8 @@ def give_ok(
     """The only way a bound OK is given. The person it waits on approves the grant's current content directly.
     If they supply a preview hash, it must match. This answers the requirement `ok` and marks the grant, and the
     subject's own step runs (ON_OK) in the same transaction. Returns the answer's id, which takes it back
-    (POST /api/v2/answers/{id}/undo); an OK already given returns its own. Otherwise H.Refused, with nothing written."""
+    (POST /api/v2/answers/{id}/undo). A valid retry by the recorded approver returns the existing answer.
+    Otherwise H.Refused, with nothing written."""
     from . import task_requirements as R
 
     H = _h()
@@ -981,20 +982,23 @@ def give_ok(
     if state == USED:
         _refuse(conn, person, "consumed", "This OK was already used", task_id)
     if state == OK:
-        return row.get("answer_id")
-    # A waiting OK whose module is off here, or whose step it needs is not registered, is refused and stays waiting.
-    if isinstance(found, Off) or found is None and kind_of(row["subject"]) in STEP_REQUIRED:
-        _refuse(conn, person, "task_requirement", "The module this OK is for is not running here: nothing is given")
-    if row.get("revoked_at"):
-        _refuse(conn, person, "task_requirement", "This was sent back or taken back: it needs a new ask", task_id)
-    if state == WITHDRAWN or not requirement or not visit or visit.get("left_at"):
-        _refuse(conn, person, "task_requirement", "This is not asked any more", task_id)
-    asked_of = R.person_of(conn, requirement, visit["id"])
+        asked_of = row["ok_by_id"]
+    else:
+        # A waiting OK whose module is off here, or whose step it needs is not registered, is refused and stays waiting.
+        if isinstance(found, Off) or found is None and kind_of(row["subject"]) in STEP_REQUIRED:
+            _refuse(conn, person, "task_requirement", "The module this OK is for is not running here: nothing is given")
+        if row.get("revoked_at"):
+            _refuse(conn, person, "task_requirement", "This was sent back or taken back: it needs a new ask", task_id)
+        if state == WITHDRAWN or not requirement or not visit or visit.get("left_at"):
+            _refuse(conn, person, "task_requirement", "This is not asked any more", task_id)
+        asked_of = R.person_of(conn, requirement, visit["id"])
     if asked_of != person:
         name = H.actor_name(conn, asked_of) if asked_of else "someone who is here: give it to them"
         _refuse(conn, person, "task_requirement", f"This is asked of {name}", task_id)
     if shown_hash is not None and shown_hash != row["content_hash"]:
         _refuse(conn, person, "task_changed", "What you saw is not what is asked now. Open it again.", task_id)
+    if state == OK:
+        return row.get("answer_id")
     refused = _authority(conn, person, row)
     if refused:
         _refuse(conn, person, "task_requirement", refused, task_id)
