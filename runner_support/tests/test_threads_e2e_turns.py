@@ -161,23 +161,30 @@ def test_the_loop_guard_holds_a_bots_wakes_and_a_persons_message_resumes_them(ap
             computer.registration["runner_id"],
         )
 
-    for n in (1, 2):
-        message_id = ping(n)
-        until(lambda: completed(message_id), f"ops completes bot-caused wake {n}")
+    first = ping(1)
+    until(lambda: completed(first), "ops completes the first bot-caused wake")
+    # Ops's reply also wakes the peer and uses the second slot in the root's cap.
+    reply = rows(
+        api,
+        "SELECT mode, carrier_id FROM message_deliveries "
+        "WHERE root_id=? AND recipient='bot:cpo' AND cause='bot' AND reason='reply'",
+        t["id"],
+    )
+    assert len(reply) == 1 and reply[0]["mode"] in ("queue", "steer") and reply[0]["carrier_id"], reply
 
-    capped = ping(3)
+    capped = ping(2)
     held = delivery(api, capped, "bot:ops")
     assert held is not None and held["state"] == "capped", held
-    assert len(computer.attempts()) == 2, "the capped wake starts no run"
+    assert len(computer.attempts()) == 1, "the capped wake starts no run"
     attention = ok(call(api, "GET", "threads", "ana-test"))["attention"]
     assert t["id"] in [row.get("root_id") for row in attention], "the root is Needs you while its wakes are held"
 
     say(api, "ana-test", t["id"], "Carry on")
     until(lambda: completed(capped), "the human post resumes the capped bot wake")
 
-    exempt = ping(4)
+    exempt = ping(3)
     until(lambda: completed(exempt), "a fresh bot wake passes while a human post is recent")
-    assert len(computer.attempts()) == 4
+    assert len(computer.attempts()) == 3
     finish(api, peer, turn, "")
 
 
