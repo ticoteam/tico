@@ -343,9 +343,8 @@ def test_malformed_mcp_params_are_json_rpc_errors(api, method, params):
 
 
 def test_a_bot_asks_a_person_on_its_own_task_and_the_ask_is_in_their_needs_you(api):
-    """One OK, on the task: no second task just to ask. It carries the version the bot was shown; a stale one is
-    refused with the version the task has now; the ask is one line in the person's Needs you, and the bot takes it
-    back with --withdraw."""
+    """One OK, on the task: no second task just to ask. Asking on an open task does not fail on a stale task version;
+    the ask is one line in the person's Needs you, and the bot takes it back with --withdraw."""
     r = runner(api, "ana")
     assign(api, r, "ops")
     ready(api, r, ["ops"])
@@ -361,9 +360,7 @@ def test_a_bot_asks_a_person_on_its_own_task_and_the_ask_is_in_their_needs_you(a
         "kind": "ok",
         "show": X.shown_on(api),
     }
-    err, refused = call(api, "tico_task_ask", {**ask, "version": version - 1}, token=attempt["token"])
-    assert err and refused["error"] == "task_changed" and refused["version"] == version, refused
-    err, asked = call(api, "tico_task_ask", {**ask, "version": version}, token=attempt["token"])
+    err, asked = call(api, "tico_task_ask", {**ask, "version": version - 1}, token=attempt["token"])
     assert not err, asked
     with api.app.state.store.read() as c:
         assert c.execute("SELECT count(*) FROM tasks").fetchone()[0] == 1, "an ask is not a task"
