@@ -214,11 +214,14 @@ def test_task_completion_replay_requires_current_runner_ownership_and_private_ac
     elif revocation == "runner":
         post(api, f"computers/{machine['runner_id']}/revoke", {"confirm_assigned": True})
     elif revocation == "private-task":
-        # A done task keeps its owner: reopened, it goes to someone else and the runner loses the private task.
+        # Assignment keeps the former owner's reader grant, so revoke that grant after reassignment.
         task = post(
             api, f"tasks/{task['id']}/move", {"version": task["version"], "to": "reopen", "why": "Finance takes it"}
         )
-        post(api, f"tasks/{task['id']}/owner", {"version": task["version"], "owner": "finance"})
+        task = post(api, f"tasks/{task['id']}/owner", {"version": task["version"], "owner": "finance"})
+        assert "bot:ops" in task["readers"]
+        readers = post(api, f"tasks/{task['id']}/readers", {"remove": ["bot:ops"]})
+        assert "bot:ops" not in readers["readers"]
     else:
         with api.app.state.store.transaction() as c:
             c.execute("UPDATE bots SET state='paused' WHERE slug='ops'")
