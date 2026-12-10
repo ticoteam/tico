@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot, watch};
 
-const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 /// A single CDP message larger than this (a full-page screenshot is a few MB) ends the connection.
 const MESSAGE_LIMIT: usize = 256 * 1024 * 1024;
 

@@ -17,11 +17,34 @@ use crate::util::text_of;
 const WORLD: &str = "tico";
 /// Objects the runner's scripts hand back are kept in this group and released after each command.
 const GROUP: &str = "tico";
-const LOAD_WAIT: Duration = Duration::from_secs(15);
-const SHOT_LIMIT: usize = 1_000_000;
-const DOWNLOAD_LIMIT: u64 = 20 * 1024 * 1024;
-const UPLOAD_LIMIT: usize = 10 * 1024 * 1024;
-const TEXT_LIMIT: usize = 10_000;
+const LOAD_WAIT: Duration = Duration::from_secs(120);
+// The hub caps the base64 field, so measure the encoded JPEG.
+const SHOT_LIMIT: usize = 5_000_000;
+const DOWNLOAD_LIMIT: u64 = 50_000_000;
+const UPLOAD_LIMIT: usize = 25_000_000;
+const TEXT_LIMIT: usize = 50_000;
+
+#[test]
+fn browser_limits_match_the_hub() {
+    let hub = include_str!("../../../backend/browser_commands.py");
+    for (name, value) in [
+        ("MAX_IMAGE_B64", SHOT_LIMIT as u64),
+        ("MAX_UPLOAD", UPLOAD_LIMIT as u64),
+        ("MAX_FILE", DOWNLOAD_LIMIT),
+        ("MAX_TEXT", TEXT_LIMIT as u64),
+    ] {
+        let limit: u64 = hub
+            .lines()
+            .find_map(|line| line.strip_prefix(&format!("{name} = ")))
+            .unwrap()
+            .replace('_', "")
+            .parse()
+            .unwrap();
+        assert_eq!(value, limit, "{name}");
+    }
+    assert_eq!(LOAD_WAIT, Duration::from_secs(120));
+    assert_eq!(super::cdp::CALL_TIMEOUT, Duration::from_secs(120));
+}
 
 /// Why a command failed: a code the hub passes on, and a sentence for whoever sent it.
 #[derive(Debug, Clone, PartialEq)]
@@ -670,7 +693,7 @@ impl Session {
         Ok(Answer::default())
     }
 
-    /// The visible part of the page as a JPEG of at most 1 MB, one image pixel per page pixel (so a person's click at
+    /// The visible part of the page as a JPEG of at most 5 MB of base64, one image pixel per page pixel (so a person's click at
     /// x,y on it lands at x,y on the page). A field the runner filled with a login value is covered while it is taken.
     pub async fn screenshot(&mut self) -> Done<Answer> {
         self.capture(true).await
@@ -807,7 +830,7 @@ impl Session {
                 )
                 .await?;
             let data = text_of(&r["data"]);
-            if data.len() / 4 * 3 <= SHOT_LIMIT {
+            if data.len() <= SHOT_LIMIT {
                 return Ok(Answer {
                     image: Some(data),
                     ..Answer::default()
@@ -816,7 +839,7 @@ impl Session {
         }
         Err(failed(
             "too_large",
-            "The page's picture stays over 1 MB at any quality.",
+            "The page's picture stays over 5 MB of base64 at any quality.",
         ))
     }
 
@@ -842,7 +865,7 @@ impl Session {
                     ));
                 };
                 if size > DOWNLOAD_LIMIT {
-                    return Err(failed("too_large", "That file is over 20 MB."));
+                    return Err(failed("too_large", "That file is over 50 MB."));
                 }
                 let bytes = std::fs::read(&path)
                     .map_err(|e| failed("no_download", format!("cannot read the file ({e})")))?;
@@ -865,7 +888,7 @@ impl Session {
             .decode(data.trim())
             .map_err(|_| failed("bad_request", "The file is not base64."))?;
         if bytes.len() > UPLOAD_LIMIT {
-            return Err(failed("too_large", "That file is over 10 MB."));
+            return Err(failed("too_large", "That file is over 25 MB."));
         }
         let object = self.element(r).await?;
         let takes = call_on(

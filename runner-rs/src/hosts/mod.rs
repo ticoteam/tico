@@ -331,6 +331,8 @@ pub struct Settings {
     /// What each Gateway model of the turn reads, `{model id: ["text", "image", "pdf"]}` from the server's
     /// `gateway_inputs`; Null from an older server (hosts/pi.rs `gateway_models_json_for`).
     pub gateway_inputs: Value,
+    /// Per-model context and output limits from the same Gateway catalog as gateway_inputs.
+    pub gateway_limits: Value,
     /// The task's worktrees in other repos the session may work in (Claude `--add-dir`; others ignore it).
     pub add_dirs: Vec<String>,
     /// The turn's staged company skills folder (crate::company_skills::stage): Codex loads its skills as the app

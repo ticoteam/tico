@@ -21,7 +21,7 @@ use crate::util::{epoch_s, iso, text_of};
 pub const FETCH_INTERVAL: f64 = 15.0 * 60.0;
 pub const RETRY_FIRST: f64 = 5.0 * 60.0;
 pub const RETRY_MOST: f64 = 6.0 * 3600.0;
-pub const CLONE_TIMEOUT: u64 = 120;
+pub const CLONE_TIMEOUT: u64 = 600;
 pub const REMOVE_AFTER: f64 = 30.0 * 86400.0;
 pub const GB: f64 = 1024.0 * 1024.0 * 1024.0;
 const ELSEWHERE: &str = "already exists and is not an empty directory.";
