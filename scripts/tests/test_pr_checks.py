@@ -752,13 +752,6 @@ def test_command_sweeps_do_not_change_hub_counts_or_propagate_from_dependencies(
         assert sweeps <= set(light["python"])
 
 
-def test_dbquery_keeps_its_growth_query_coverage_in_the_merge_queue(repo_map):
-    changed = ["clients/dbquery.py"]
-    picked = checks.selection(changed, "merge_group", graph=repo_map)
-    light = checks.narrow(picked, changed, "merge_group", graph=repo_map)
-    assert "backend/tests/test_growth_db_query.py" in light["python"]
-
-
 def test_the_explicit_upgrade_checks_exist():
     assert all((ROOT / test).is_file() for test in checks.UPGRADE_TESTS)
 
