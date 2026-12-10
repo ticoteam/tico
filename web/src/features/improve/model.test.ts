@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { chartRows, itemsOf } from './model';
+import { changeRows, chartRows, itemsOf } from './model';
 import type { ImproveItem, ImproveNode } from './queries';
 
 const node = (kind: ImproveNode['kind'], id: string, parents: string[]): ImproveNode => ({ kind, id, name: id || 'Company', parents, pending: 0, applied: 0 });
@@ -37,5 +37,18 @@ describe('itemsOf', () => {
   it('lists a node’s own items, pending first', () => {
     const list = itemsOf([item('x', 'company', '', 'applied'), item('y', 'company', ''), item('z', 'bot', 'closer')], 'company:');
     expect(list.map((i) => i.id)).toEqual(['y', 'x']);
+  });
+});
+
+describe('changeRows', () => {
+  it('shows a changed record field by field in words, never as JSON', () => {
+    const rows = changeRows({ text: 'Ask first', strict: false, every_hours: 24 }, { text: 'Ask first', strict: true, every_hours: 4, tags: ['a', 'b'] }, 'Setting');
+    expect(rows).toEqual([
+      { key: 'strict', label: 'Strict', before: 'Off', after: 'On' },
+      { key: 'every_hours', label: 'Every hours', before: '24', after: '4' },
+      { key: 'tags', label: 'Tags', before: '—', after: 'a, b' },
+    ]);
+    expect(changeRows(null, 'Log all refunds', 'Company rule')).toEqual([{ key: '', label: 'Company rule', before: '—', after: 'Log all refunds' }]);
+    expect(changeRows(null, { rule: { scope: 'sales' } }, 'Setting')[0]!.after).toBe('Scope: sales');
   });
 });

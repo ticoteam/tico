@@ -72,7 +72,7 @@ The owner and the admins see every bot. Anyone else sees the bots they own. A bo
 
 ## Limits
 
-**Limits** (`/limits`, in the top-level sidebar) is the single place to see what is currently stopped (**Right now**), change operational **Money** and **Pace** caps, and adjust or release the **Safety net** runaway guard. Legacy links to Usage > Limits (`/company/usage?view=limits`) redirect directly to `/limits`.
+**Budgets** (Alignment › Access & Budgets › Budgets, `/permissions?tab=caps`) is the single place to see what is currently stopped (**Stopped right now**), change operational **Spending** and **Pace** caps, and adjust or release the **Safety net** runaway guard. A provider quota hold shows there until its reset time passes. Old `/limits` links and Usage > Limits (`/company/usage?view=limits`) land there.
 
 Unified API: `GET /api/v2/limits?scope=company|team:<id>|bot:<slug>` (viewer-filtered), `PATCH /api/v2/limits` (delegates to each owning store with person-only / Confirm gates), and `POST /api/v2/limits/release` (targeted runaway-only release with optional `hold_id` incident binding).
 

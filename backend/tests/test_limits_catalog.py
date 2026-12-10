@@ -295,6 +295,23 @@ def test_privacy_filtering_redacts_pools_tasks_routines_and_provider_ids(api, mo
     assert not any(i["kind"] == "provider_quota" for i in member_view["active"])
 
 
+def test_lapsed_provider_quota_hold_leaves_right_now_while_a_current_one_stays(api):
+    store = api.app.state.store
+    now = H.now()
+    with store.transaction() as c:
+        for login, until in (("runner-a:prof:claude", H.shift(now, days=-30)), ("runner-b:prof:codex", H.shift(now, hours=2))):
+            holds.put(c, holds.LOGIN_LIMIT, "login", login, actor=H.TICO_ACTOR, reason=f"{login} quota", until_at=until)
+        lapsed_id, current_id = (
+            str(c.execute("SELECT id FROM holds WHERE holdable_id=?", (login,)).fetchone()["id"])
+            for login in ("runner-a:prof:claude", "runner-b:prof:codex")
+        )
+        assert c.execute("SELECT released_at FROM holds WHERE id=?", (lapsed_id,)).fetchone()["released_at"] is None
+
+    shown = {i["id"] for i in get(api, "limits")["active"] if i["kind"] == "provider_quota"}
+    assert f"provider:{current_id}" in shown
+    assert f"provider:{lapsed_id}" not in shown
+
+
 def test_autonomous_bot_cannot_patch_limits_and_release_checks_visibility(api, monkeypatch):
     # Autonomous bot identity cannot mutate via PATCH /api/v2/limits without human confirmation.
     from backend.store import Problem

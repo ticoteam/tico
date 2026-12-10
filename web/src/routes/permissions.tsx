@@ -3,7 +3,7 @@ import { PermissionsPage } from '@/features/permissions/exports';
 import { loadPermissions, permissionsSearch } from '@/features/permissions/routing';
 import { pageSearch } from '@/lib';
 
-/** Access & Limits: who can see, read, write and manage (`?tab=access`), caps and budgets (`?tab=caps`), and access
+/** Access & Budgets: who can see, read, write and manage (`?tab=access`), caps and budgets (`?tab=caps`), and access
     requests with their log (`?tab=requests`). The old Rules & defaults view (`?tab=rules`) moved to Rules. */
 export const Route = createFileRoute('/permissions')({
   validateSearch: permissionsSearch,

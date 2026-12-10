@@ -1,6 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from '@tanstack/react-router';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { keys, queryClient, type Directory } from '@/data';
 import { CompanyDefaults } from './CompanyDefaults';
@@ -211,37 +211,66 @@ describe('PermissionsPage', () => {
     expect(reads).not.toContain('/permissions/me');
   });
 
-  it('switches between Access, Caps & Budgets and Requests & Log in one control', async () => {
+  it('switches between Access, Budgets and Requests in one control', async () => {
     show('/permissions');
-    expect(await screen.findByRole('heading', { name: 'Access & Limits' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Access & Budgets' })).toBeTruthy();
     expect(await screen.findByRole('region', { name: 'People & agents' })).toBeTruthy();
-    expect(screen.getByRole('region', { name: 'Inspect a resource' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Caps & Budgets' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Budgets' }));
     await waitFor(() => expect(reads).toContain('/limits'));
     expect(screen.queryByRole('region', { name: 'People & agents' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: /^Requests & Log/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Requests \(1\)/ }));
     expect(await screen.findByRole('region', { name: 'Access requests' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'My access' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Access', pressed: false }));
     expect(await screen.findByRole('region', { name: 'People & agents' })).toBeTruthy();
   });
 
-  it('renders People & agents on Access, opens My access drawer with groups, and explains access with live status', async () => {
+  it('lists people and agents by team, never by internal id, and opens their access in a pop-up', async () => {
     show('/permissions');
-    expect(await screen.findByText('Cara')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'My access' }));
-    expect(await screen.findByText('Stripe Key')).toBeTruthy();
-    expect(await screen.findByText('Groups (1)')).toBeTruthy();
-    expect(await screen.findByText('Org chart (direct access)')).toBeTruthy();
+    const people = await screen.findByRole('group', { name: 'People' });
+    expect(await within(people).findByText('Cara')).toBeTruthy();
+    expect(within(people).getByText('Legal')).toBeTruthy();
+    expect(within(screen.getByRole('group', { name: 'Agents' })).getByText('Scout')).toBeTruthy();
+    expect(screen.queryByText(/human:|bot:/)).toBeNull();
+    expect(screen.queryByText('Inspect')).toBeNull();
+    expect(screen.queryByText(/Signed in as/)).toBeNull();
+
+    fireEvent.click(within(people).getByRole('button', { name: /Cara/ }));
+    const dialog = await screen.findByRole('dialog', { name: "Ana's access" });
+    expect(reads).toContain('/permissions/subject/human%3Acara');
+    for (const name of ['Manages', 'Teams', 'Agents', 'Tools', 'Keys & logins', 'Repositories']) {
+      expect(within(dialog).getByRole('group', { name })).toBeTruthy();
+    }
+    expect(within(dialog).queryByRole('group', { name: 'Pages' })).toBeNull();
+    expect(within(dialog).queryByText('Access check')).toBeNull();
+    const agents = within(dialog).getByRole('group', { name: 'Agents' });
+    expect(within(agents).getByText('Can manage')).toBeTruthy();
+    expect(within(agents).getByText('from the org chart')).toBeTruthy();
+    expect(within(within(dialog).getByRole('group', { name: 'Keys & logins' })).getByText('Read only')).toBeTruthy();
+    expect(within(dialog).getByText('Owner, Leadership')).toBeTruthy();
   });
 
-  it('inspects a resource from an old Resources address and hides stale data on 404/500 errors', async () => {
-    show('/permissions?tab=resources&kind=bot&id=scout');
-    expect(await screen.findByText('Agent (private)')).toBeTruthy();
-    expect(await screen.findByText('Org chart (direct access)')).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Open resource' }).getAttribute('href')).toBe('/team/scout');
+  it('turns a thing named in someone\'s access into who can use it, in the same pop-up, with Back to them', async () => {
+    show('/permissions?actor=me');
+    const dialog = await screen.findByRole('dialog', { name: "Ana's access" });
+    fireEvent.click(within(within(dialog).getByRole('group', { name: 'Agents' })).getByRole('button', { name: 'Scout' }));
+    const who = await screen.findByRole('dialog', { name: 'Who can use Scout' });
+    expect(await within(who).findByText('Agent (private)')).toBeTruthy();
+    expect(reads).toContain('/permissions/resource/bot/scout');
+    expect(within(who).getByText('Can manage')).toBeTruthy();
+    fireEvent.click(within(who).getByRole('button', { name: '← Back' }));
+    expect(await screen.findByRole('dialog', { name: "Ana's access" })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
 
-    // Blocker 11 + Should-fix 9: 500 error renders alert and does not leave stale resource data visible
+  it('opens an old resource address as who can use it and hides stale data on errors', async () => {
+    show('/permissions?tab=resources&kind=bot&id=scout');
+    const who = await screen.findByRole('dialog', { name: 'Who can use Scout' });
+    expect(await within(who).findByText('Agent (private)')).toBeTruthy();
+    expect(within(who).getByRole('link', { name: 'Open Scout' }).getAttribute('href')).toBe('/team/scout');
+    expect(within(who).queryByRole('button', { name: '← Back' })).toBeNull();
+
     cleanup();
     resourceStatus = 500;
     show('/permissions?tab=resources&kind=bot&id=scout');
@@ -272,13 +301,16 @@ describe('PermissionsPage', () => {
     expect(screen.queryByText('Personal API tokens')).toBeNull();
   });
 
-  it('shows pending access requests with accessible actions and filters audit log to permission objects', async () => {
+  it('says requests in plain words and keeps what changed folded, by name', async () => {
     show('/permissions?tab=requests');
-    expect(await screen.findByText(/Scout requested read_write on acme\/web/)).toBeTruthy();
-    expect(await screen.findByText('bot:scout:access')).toBeTruthy();
-    expect(screen.queryByText('automation:unrelated')).toBeNull();
+    expect(await screen.findByText('Scout asked for read & write access to acme/web')).toBeTruthy();
+    expect(screen.getByText('Waiting')).toBeTruthy();
+    expect(screen.queryByText("Scout's access")).toBeNull();
+    fireEvent.click(within(screen.getByRole('region', { name: 'What changed' })).getByRole('button', { expanded: false }));
+    expect(await screen.findByText("Scout's access")).toBeTruthy();
+    expect(screen.getByText('by Ana')).toBeTruthy();
+    expect(screen.queryByText(/automation:unrelated|bot:scout/)).toBeNull();
 
-    // Distinct accessible labels for Grant and Read only
     fireEvent.click(screen.getByRole('button', { name: 'Grant Scout read access to acme/web' }));
     await waitFor(() => expect(writes).toContainEqual({ method: 'POST', path: '/access-requests/req-1/grant', body: { level: 'read' } }));
   });

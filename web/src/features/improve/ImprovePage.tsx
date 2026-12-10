@@ -9,14 +9,15 @@ import { Empty } from '@/kit/Empty';
 import { Segmented } from '@/kit/Segmented';
 import { toast } from '@/kit/Toast';
 import { List } from '@/pagekinds';
-import { chartRows, itemLabel, itemNode, itemsOf, keyOf, queueOf, statusWord, type ChartRow, type QueueShow } from './model';
+import { changeRows, chartRows, itemLabel, itemNode, itemsOf, keyOf, objectWords, queueOf, statusWord, type ChartRow, type QueueShow } from './model';
 import { improveQuery, type Decision, type ImproveItem } from './queries';
 import type { ImproveSearch } from './routing';
 import './improve.css';
 
 /* Suggestions (the address stays /improve): the changes proposed for the company, its pipelines, stages and agents.
-   First a queue: each suggestion as a card with where it applies, its why, its sources, its diff on demand, and Accept,
-   Dismiss or Undo; Waiting, Applied and All filter it. Then the org chart, the same suggestions on a quiet blueprint
+   First a list: each suggestion as a card with where it applies, its why, its sources, its change on demand (each field
+   that changes, as it was and as it becomes), and Accept, Dismiss or Undo; Waiting, Applied and All filter it. Then
+   By area, the same suggestions on a quiet blueprint
    (Company, its shared pipelines, their stages and agents, and the agents no stage names under a quiet group), each
    part with a suggestion waiting marked amber and opening its inspector in place. */
 
@@ -35,8 +36,8 @@ function usePress() {
 type View = 'queue' | 'chart';
 
 const VIEWS: readonly { value: View; label: string }[] = [
-  { value: 'queue', label: 'Queue' },
-  { value: 'chart', label: 'Org chart' },
+  { value: 'queue', label: 'List' },
+  { value: 'chart', label: 'By area' },
 ];
 
 export function ImprovePage({ search }: { search: ImproveSearch }) {
@@ -69,7 +70,7 @@ export function ImprovePage({ search }: { search: ImproveSearch }) {
       after={<Segmented label="View" className="imp-views" options={VIEWS} value={view} onValueChange={(v) => set({ view: v })} />}
       sections={
         view === 'queue' ? (
-          <section className="imp-queue" aria-label="Queue" data-target="panel:improve-queue">
+          <section className="imp-queue" aria-label="List" data-target="panel:improve-queue">
             <div className="imp-filters" role="group" aria-label="Status">
               {filters.map((f) => (
                 <button
@@ -96,11 +97,11 @@ export function ImprovePage({ search }: { search: ImproveSearch }) {
                 ))}
               </div>
             ) : (
-              <Empty title={show === 'pending' ? 'Nothing waits' : show === 'applied' ? 'Nothing applied yet' : 'No suggestions yet'} />
+              <Empty title={show === 'pending' ? 'Nothing to review' : show === 'applied' ? 'Nothing applied yet' : 'No suggestions yet'} />
             )}
           </section>
         ) : (
-          <section className="imp-chart" aria-label="Org chart">
+          <section className="imp-chart" aria-label="By area">
             {rows.map((r) => (
               <Node
                 key={r.at}
@@ -138,7 +139,7 @@ function Node({ r, open, items, canDecide, onOpen }: { r: ChartRow; open: boolea
   );
 }
 
-/** One suggestion: its state and where it applies, what it does and why, its sources, its diff on demand, and the
+/** One suggestion: its state and where it applies, what it does and why, its sources, its change on demand, and the
     decision. */
 function Item({ item, where, canDecide }: { item: ImproveItem; where?: string; canDecide: boolean }) {
   const press = usePress();
@@ -163,18 +164,30 @@ function Item({ item, where, canDecide }: { item: ImproveItem; where?: string; c
         </ul>
       )}
       {diff && (
-        <div className="imp-diff" id={diffId}>
-          <pre className="imp-before" aria-label="Before">
-            {show(item.diff.before)}
-          </pre>
-          <pre className="imp-after" aria-label="After">
-            {show(item.diff.after)}
-          </pre>
-        </div>
+        <dl className="imp-change" id={diffId} aria-label="The change">
+          {changeRows(item.diff.before, item.diff.after, objectWords(item.object)).map((r) => (
+            <div key={r.key} className="imp-kv">
+              <dt>{r.label}</dt>
+              <dd>
+                {r.before !== '—' && (
+                  <>
+                    <span className="sr-only">was </span>
+                    <span className="imp-was">{r.before}</span>
+                    <span className="imp-arrow" aria-hidden="true">
+                      →
+                    </span>
+                  </>
+                )}
+                {r.before !== '—' && <span className="sr-only">, now </span>}
+                <span className="imp-now">{r.after}</span>
+              </dd>
+            </div>
+          ))}
+        </dl>
       )}
       <footer className="imp-foot">
         <Button variant="quiet" aria-expanded={diff} aria-controls={diffId} onClick={() => setDiff(!diff)}>
-          {diff ? 'Hide diff' : 'Show diff'}
+          {diff ? 'Hide change' : 'See change'}
         </Button>
         <span className="grow" />
         {canDecide && item.status === 'pending' && (
@@ -191,4 +204,3 @@ function Item({ item, where, canDecide }: { item: ImproveItem; where?: string; c
   );
 }
 
-const show = (v: unknown) => (v === null || v === undefined ? '—' : typeof v === 'string' ? v : JSON.stringify(v, null, 2));

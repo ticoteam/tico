@@ -263,7 +263,7 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
     if (edit.kind === 'pace') {
       const wlabel = (currentPaceWin?.label ?? paceWindow).toLowerCase();
       if (noLimitPace) return `${edit.row.title} will have no ${wlabel} limit. Any deferred runs waiting on it re-enter the queue.`;
-      return `${edit.row.title} allows up to ${paceCount || '0'} per ${wlabel} (sliding window). Over the limit, it ${edit.row.behavior_label}.`;
+      return `${edit.row.title} allows up to ${paceCount || '0'} per ${wlabel}. Over the limit, it ${edit.row.behavior_label}.`;
     }
     if (edit.kind === 'runaway') {
       const subject = edit.scopeKind === 'company' ? 'Every agent without its own runaway limit (company-wide)' : edit.scopeLabel;
@@ -271,7 +271,7 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
       return `${subject} stops for review after ${runsHour || '0'} runs in an hour or ${runsDay || '0'} runs in a day. Queued work is kept until someone releases it.`;
     }
     if (noLimitTask) return 'Removes the daily task cap for this sender-to-manager pair.';
-    return `Allows up to ${taskCount || '0'} tasks per team-local day from this sender to the chosen manager. Excess tasks are refused.`;
+    return `Allows up to ${taskCount || '0'} tasks a day from this sender to the chosen manager. Excess tasks are refused.`;
   })();
 
   const showUseDefault =
@@ -386,7 +386,7 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
         {edit.kind === 'runaway' && (
           <>
             <Field
-              label="Runs per hour (sliding window)"
+              label="Runs per hour"
               type="number"
               value={noLimitRunaway ? '' : runsHour}
               disabled={noLimitRunaway}
@@ -395,7 +395,7 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
               autoFocus
             />
             <Field
-              label="Runs per day (sliding window)"
+              label="Runs per day"
               type="number"
               value={noLimitRunaway ? '' : runsDay}
               disabled={noLimitRunaway}
@@ -426,7 +426,7 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
               onValueChange={setReceiver}
             />
             <Field
-              label="Tasks per team-local day"
+              label="Tasks per day"
               type="number"
               value={noLimitTask ? '' : taskCount}
               disabled={noLimitTask}

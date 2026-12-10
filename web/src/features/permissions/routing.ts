@@ -7,7 +7,7 @@ import {
   type PermissionResourceKind,
 } from './queries';
 
-/** Access & Limits' three views: who may do what, how much and how often, and what was asked and changed. `rules` is an
+/** Access & Budgets' three views: who may do what, how much and how often, and what was asked and changed. `rules` is an
     old address only: the route sends it to Rules › Company defaults. */
 export type PermissionsTab = 'access' | 'caps' | 'requests';
 
@@ -55,7 +55,7 @@ export function permissionsSearch(s: Record<string, unknown>): PermissionsSearch
 /** The view an address shows: Access unless it names another. */
 export const viewOf = (search: PermissionsSearch): PermissionsTab => (search.tab === 'caps' || search.tab === 'requests' ? search.tab : 'access');
 
-/** Where an old `/limits` address lands: Caps & Budgets, its scope, period and editor kept. */
+/** Where an old `/limits` address lands: Budgets, its scope, period and editor kept. */
 export function capsSearch(limits: LimitsSearch): PermissionsSearch {
   return {
     tab: 'caps',

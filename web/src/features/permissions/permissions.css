@@ -1,5 +1,5 @@
-/* Access & Limits (features/permissions): one view switch by the title, a line saying what the view is for, then cards.
-   Every view keeps one grammar with Caps & Budgets (limits.css): a section's name on --page-x, its card's edge under it,
+/* Access & Budgets (features/permissions): one view switch by the title, a line saying what the view is for, then cards.
+   Every view keeps one grammar with Budgets (limits.css): a section's name on --page-x, its card's edge under it,
    rows 12 by 16 inside, a hairline between them. */
 
 .perm .perm-views {
@@ -22,27 +22,6 @@
 
 .perm-stack.is-wide {
   max-width: 1240px;
-}
-
-/* Access: people and agents on the left, a resource on the right; one column when the page is narrow */
-.perm-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  align-items: start;
-}
-
-.perm-col {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: var(--s-4);
-}
-
-@container (max-width: 760px) {
-  .perm-grid {
-    grid-template-columns: minmax(0, 1fr);
-    row-gap: var(--s-4);
-  }
 }
 
 .perm-card {
@@ -130,11 +109,6 @@
   outline-offset: var(--focus-gap-in);
 }
 
-.perm-row.is-selected {
-  background: var(--selected);
-  box-shadow: inset 3px 0 0 var(--ink);
-}
-
 .perm-row-main {
   display: flex;
   flex: 1;
@@ -159,8 +133,24 @@
   white-space: nowrap;
 }
 
-.perm-row-sub.is-wrap {
+.perm-row-sub.is-wrap,
+.perm-row-name.is-wrap {
   white-space: normal;
+}
+
+.perm-row-go {
+  flex-shrink: 0;
+  font-size: var(--t-md);
+  line-height: 1;
+  color: var(--faint);
+}
+
+.perm-row:hover .perm-row-go {
+  color: var(--muted);
+}
+
+.perm-group-count {
+  font-weight: var(--w-text);
 }
 
 /* a row in a card: words on the left, pills or verbs on the right */
@@ -196,50 +186,6 @@
   gap: var(--s-1);
 }
 
-/* the inspect form: kind, id and the button on one line, wrapping when narrow */
-.perm-form {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: var(--s-2) var(--s-3);
-}
-
-.perm-kind {
-  flex: 0 0 auto;
-  min-width: 140px;
-}
-
-.perm-field {
-  flex: 1 1 180px;
-  min-width: 0;
-}
-
-.perm-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--s-1h);
-}
-
-.perm-chip {
-  padding: var(--s-1) var(--s-2h);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--r-chip);
-  background: transparent;
-  color: var(--ink);
-  font: inherit;
-  font-size: var(--t-sm);
-  cursor: pointer;
-}
-
-.perm-chip:hover {
-  background: var(--hover);
-}
-
-.perm-chip:focus-visible {
-  outline: var(--focus-ring);
-  outline-offset: var(--focus-gap-in);
-}
-
 .perm-note {
   margin: 0;
   font-size: var(--t-sm);
@@ -253,7 +199,7 @@
   text-underline-offset: 2px;
 }
 
-/* a side panel: My access, a teammate's access, Rules › Company defaults */
+/* a pop-up's body: someone's access, who can use a thing, Rules › Company defaults */
 .perm-panel {
   display: flex;
   flex-direction: column;
@@ -304,4 +250,88 @@
 
 :where(html[data-layout="cards"]) .perm-req-actions {
   justify-content: flex-start;
+}
+
+/* The access pop-up: wide enough for a name, its level and where it comes from on one line */
+.modal.perm-dialog {
+  width: 640px;
+}
+
+.perm-dialog-face {
+  display: flex;
+}
+
+.perm-acc-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.perm-acc {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 12em);
+  align-items: center;
+  gap: var(--s-3);
+  min-height: var(--row);
+  padding: var(--s-2) 0;
+  border-bottom: 1px solid var(--line);
+  font-size: var(--t-sm);
+}
+
+.perm-acc:last-child {
+  border-bottom: none;
+}
+
+.perm-acc-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+}
+
+.perm-acc-name.is-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.perm-acc-name.is-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.perm-acc-name.is-link:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-gap);
+}
+
+.perm-acc-level {
+  font-weight: var(--w-strong);
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.perm-acc-src {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  text-align: right;
+}
+
+:where(html[data-layout="cards"]) .modal.perm-dialog {
+  width: auto;
+}
+
+:where(html[data-layout="cards"]) .perm-acc {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+:where(html[data-layout="cards"]) .perm-acc-src {
+  grid-column: 1 / -1;
+  text-align: left;
 }

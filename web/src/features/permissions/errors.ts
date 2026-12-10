@@ -1,6 +1,6 @@
 import { ApiError } from '@/api/client';
 
-/* How Access & Limits words a failed read or write. */
+/* How Access & Budgets words a failed read or write. */
 
 export function isNotFound(err: unknown): boolean {
   return err instanceof ApiError && err.status === 404;

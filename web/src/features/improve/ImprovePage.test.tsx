@@ -94,14 +94,17 @@ describe('Suggestions', () => {
   it('opens on the queue of suggestions waiting, filters it, and decides one', async () => {
     const router = show();
     expect(await screen.findByRole('heading', { name: 'Suggestions' })).toBeTruthy();
-    const queue = screen.getByRole('region', { name: 'Queue' });
+    const queue = screen.getByRole('region', { name: 'List' });
     expect(within(queue).getByRole('button', { name: 'Waiting 1' }).getAttribute('aria-pressed')).toBe('true');
     const card = within(queue).getByRole('article', { name: 'Log all refunds' });
     expect(within(card).getByText('Company')).toBeTruthy();
     expect(within(queue).queryByText('Ask before discounts')).toBeNull();
 
-    fireEvent.click(within(card).getByRole('button', { name: 'Show diff' }));
-    expect(within(card).getByLabelText('After').textContent).toBe('Log all refunds');
+    fireEvent.click(within(card).getByRole('button', { name: 'See change' }));
+    const change = within(card).getByRole('definition');
+    expect(within(card).getByRole('term').textContent).toBe('Company rule');
+    expect(change.textContent).toBe('Log all refunds');
+    expect(within(card).getByRole('button', { name: 'Hide change' })).toBeTruthy();
 
     fireEvent.click(within(card).getByRole('button', { name: 'Dismiss' }));
     await waitFor(() => expect(sent).toContainEqual(expect.objectContaining({ method: 'POST', body: { do: 'dismiss' } })));
@@ -115,11 +118,11 @@ describe('Suggestions', () => {
     expect(within(applied).queryByRole('button', { name: 'Accept' })).toBeNull();
   });
 
-  it('switches to the org chart and opens a node’s suggestions in place', async () => {
+  it('switches to By area and opens a node’s suggestions in place', async () => {
     const router = show();
-    fireEvent.click(await screen.findByRole('button', { name: 'Org chart' }));
-    const chart = await screen.findByRole('region', { name: 'Org chart' });
-    expect(screen.queryByRole('region', { name: 'Queue' })).toBeNull();
+    fireEvent.click(await screen.findByRole('button', { name: 'By area' }));
+    const chart = await screen.findByRole('region', { name: 'By area' });
+    expect(screen.queryByRole('region', { name: 'List' })).toBeNull();
     expect((router.state.location.search as { view?: string }).view).toBe('chart');
     fireEvent.click(within(chart).getByRole('button', { name: /Company/ }));
     const card = await within(chart).findByRole('article', { name: 'Log all refunds' });
@@ -127,9 +130,9 @@ describe('Suggestions', () => {
     expect((router.state.location.search as { node?: string }).node).toBe('company:');
   });
 
-  it('opens an old node address on the chart', async () => {
+  it('opens an old node address on By area', async () => {
     show('/improve?node=company%3A');
-    expect(await screen.findByRole('region', { name: 'Org chart' })).toBeTruthy();
+    expect(await screen.findByRole('region', { name: 'By area' })).toBeTruthy();
     expect(await screen.findByRole('article', { name: 'Log all refunds' })).toBeTruthy();
   });
 });

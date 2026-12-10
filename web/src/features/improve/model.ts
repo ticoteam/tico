@@ -93,3 +93,48 @@ const STATUS: Record<ImproveItem['status'], string> = { pending: 'Waiting', appl
 
 /** An item's state in a person's words. */
 export const statusWord = (s: ImproveItem['status']) => STATUS[s] ?? s;
+
+/** One line of a suggestion's change: what it touches, what it was and what it becomes, in words. */
+export interface ChangeRow {
+  key: string;
+  label: string;
+  before: string;
+  after: string;
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/** "every_hours" as "Every hours". */
+const keyWords = (k: string) => {
+  const s = k.replace(/[_-]+/g, ' ').trim();
+  return s ? s.charAt(0).toUpperCase() + s.slice(1) : 'Value';
+};
+
+/** A value as a person reads it: "—" for nothing, On or Off, a list joined, a nested record as "key: value" pairs. */
+export function valueWords(v: unknown): string {
+  if (v === null || v === undefined || v === '') return '—';
+  if (typeof v === 'boolean') return v ? 'On' : 'Off';
+  if (typeof v === 'string' || typeof v === 'number') return String(v);
+  if (Array.isArray(v)) return v.length ? v.map(valueWords).join(', ') : '—';
+  if (isRecord(v)) {
+    const pairs = Object.entries(v).map(([k, x]) => `${keyWords(k)}: ${valueWords(x)}`);
+    return pairs.length ? pairs.join('; ') : '—';
+  }
+  return String(v);
+}
+
+/** A suggestion's change as labelled rows: a record's fields that differ (all of them when none do), or one row named
+    `label` for a single value. Never raw JSON. */
+export function changeRows(before: unknown, after: unknown, label: string): ChangeRow[] {
+  if (isRecord(before) || isRecord(after)) {
+    const b = isRecord(before) ? before : {};
+    const a = isRecord(after) ? after : {};
+    const rows = [...new Set([...Object.keys(b), ...Object.keys(a)])].map((key) => ({ key, label: keyWords(key), before: valueWords(b[key]), after: valueWords(a[key]) }));
+    const changed = rows.filter((r) => r.before !== r.after);
+    return changed.length ? changed : rows;
+  }
+  return [{ key: '', label, before: valueWords(before), after: valueWords(after) }];
+}
+
+/** What a suggestion is about, in a word: "Company rule". */
+export const objectWords = (o: ImproveItem['object']) => WORDS[o];

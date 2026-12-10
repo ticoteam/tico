@@ -182,8 +182,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('LimitsBody (Access & Limits › Caps & Budgets)', () => {
-  it('renders Right now, Money, Pace, Safety net, and releases a runaway hold via /api/v2/limits/release', async () => {
+describe('LimitsBody (Access & Budgets › Budgets)', () => {
+  it('renders Stopped right now, Spending, Pace, Safety net, and releases a runaway hold via /api/v2/limits/release', async () => {
     let served = catalogFixture();
     const quiet = catalogFixture({ active: [] });
     vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
@@ -212,10 +212,11 @@ describe('LimitsBody (Access & Limits › Caps & Budgets)', () => {
     expect(screen.getByText('AI runs, each agent by default')).toBeTruthy();
     expect(screen.getByText('Automatic task runs')).toBeTruthy();
     expect(screen.getByText(/— Blocked/)).toBeTruthy();
+    for (const name of ['Stopped right now', 'Spending', 'Pace', 'Safety net']) expect(screen.getByRole('region', { name })).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Release incident' }));
     await waitFor(() => expect(sent.some((s) => s.url.includes('/api/v2/limits/release') && s.method === 'POST')).toBe(true));
-    await waitFor(() => expect(screen.queryByText('Right now')).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Stopped right now' })).toBeNull());
   });
 
   it('opens the 3-field drawer and warns when typing 0 instead of using the No limit toggle', async () => {
@@ -235,7 +236,7 @@ describe('LimitsBody (Access & Limits › Caps & Budgets)', () => {
 
     show(<LimitsBody search={{}} onSearch={() => {}} />);
     expect(await screen.findByText('AI runs, each agent by default')).toBeTruthy();
-    expect(screen.queryByText('Right now')).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Stopped right now' })).toBeNull();
 
     fireEvent.click(screen.getAllByRole('button', { name: 'Change' })[0]!);
     const input = await screen.findByLabelText('Dollars per month');
