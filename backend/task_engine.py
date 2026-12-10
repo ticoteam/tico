@@ -1753,7 +1753,8 @@ def move(
     if forward or leaves_detour:
         pushed = _push_past(conn, by, row, why, missing, ts)
     elif kind == "reopen" and not restored:
-        if to == REOPEN:
+        # Issue sync sends a stage without a reason. Keep its reopen pending until the sync owner confirms it.
+        if to == REOPEN or H.actor_kind(by) == "integration":
             _need_why(conn, by, why, "reopen it", task_id, everyone=True)
         else:
             why = why or "Work resumed"

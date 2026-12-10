@@ -255,6 +255,13 @@ def test_an_explicit_reopen_still_needs_a_reason(c):
     assert [w[1] for w in X.wakes(c, row["id"])][-1] == BUILDER
 
 
+def test_moving_a_closed_task_to_a_named_work_stage_reopens_it(c):
+    row = _new(c)
+    H.task_close(c, ANA, row["id"], "Not now.")
+    moved = H.task_move(c, ANA, row["id"], "general-todo")
+    assert (moved["status"], moved["stage_id"], moved["closed_at"]) == ("open", "general-todo", None)
+
+
 def test_a_bot_closes_what_a_bot_asked_for_with_a_reason(c):
     row = _new(c, by=HELPER)
     with _refused("task_why"):
