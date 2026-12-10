@@ -256,12 +256,19 @@ carrying that tag ([Tags, metadata and made from](#tags-metadata-and-made-from))
 ## Search
 
 Search finds files by title and text: Markdown and plain text as they are, HTML as its visible text (never its
-scripts or styles), and CSV or TSV by its header and first 50 rows. PDFs and office files are found by title. The
-ranking follows [Docs](docs.md#search): title first, then text, each hit with an excerpt. Every hit passes the same
-visibility check as a list row.
+scripts or styles), CSV or TSV by its header and first 50 rows, and a PDF or Word file (`.docx`) by its plain words
+(no Markdown marks in the excerpt). Other office files (old `.doc`, Excel, PowerPoint) and scanned PDFs with no text
+layer are found by title only. The ranking follows [Docs](docs.md#search): title first, then text, each hit with an
+excerpt. Every hit passes the same visibility check as a list row.
 
-Tico indexes a version when it is published. A file from before this release is indexed in the background, a few
-hundred at a time; until then only its title is found.
+Tico indexes a version when it is published. A PDF or Word file is found by its title at once and by its words within
+a few minutes: a background pass reads it with the same worker, limits and safety checks as a [Docs
+import](docs.md) (500 pages, no password-protected PDFs, Word files with XML entities or that unpack too large are
+refused), five files at a time and never while people's imports need every worker. A file it cannot read stays
+findable by its title and the uploader sees no error. The first 200,000 characters are kept. A new version replaces
+the old words at once. PDF and Word files indexed before their words were read are put back in line once, in the
+background. A file from before this release is indexed in the background, a few hundred at a time; until then only
+its title is found.
 
 `GET /api/v2/files/search?q=&limit=&kind=&tag=`, `tico file search "<words>" [--kind page] [--tag client:acme]`, file hits
 in the search box (⌘K), and the Librarian, which searches files beside the docs. With `tag` and no words, the files

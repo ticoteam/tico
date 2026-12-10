@@ -18,6 +18,7 @@ from backend.modules.finance.finance.core.errors import FinanceError
 from backend.modules.finance.finance.store import ap as SAP
 from backend.modules.finance.finance.store import ledger as SL
 from backend.modules.finance.finance.store import receipts as RS
+from backend.tests.helpers.office_files import text_pdf
 from backend.tests.helpers.finance_fixtures import AT, OWNER, account, act, books, finance_template, store  # noqa: F401
 
 BOT = "bot:coder"  # holds the card in these tests; its Library files are the coder bot's
@@ -397,3 +398,85 @@ def test_the_missing_receipt_and_category_lists_read_no_provider_body(books):  #
         for rows in (missing, waiting):
             assert [r["id"] for r in rows] == [charge]
             assert "raw" not in rows[0].keys() and rows[0]["provider_id"] == "txn-" + charge[:8]
+
+
+# ----------------------------------------------------------- PDF receipts the Library now reads (docs/files.md)
+def _pdf_receipt(store, fid: str, pdf: bytes, bot: str = BOT):  # noqa: F811
+    """`bot` puts a PDF in the Library and files it as an unmatched receipt, before the Library has read it. Returns the
+    blob store the Library's background pass reads it from (`_library_reads`)."""
+    from backend.auth import Identity
+    from backend.blobs import Blobs, register
+    from backend.files import Files
+
+    blobs = Blobs(store.settings)
+    digest = blobs.put(pdf, "application/pdf")
+    with store.transaction() as c:
+        _library_file(c, fid, None)
+        c.execute("UPDATE bot_files SET mime='application/pdf' WHERE id=?", (fid,))
+        item = register(c, Identity(bot, "bot"), digest, len(pdf), "receipt.pdf", "application/pdf")
+        Files.insert_task_version(
+            c, fid, 1, item["id"], digest, len(pdf), "receipt.pdf", "application/pdf", bot, AT, pending=False
+        )
+        _bot_upload(c, fid, bot)
+    return blobs
+
+
+def _library_reads(store, blobs) -> None:
+    """The Library's background pass, run until it has nothing left (the server runs it every minute)."""
+    for _ in range(20):
+        if not FL.backfill(store, blobs):
+            return
+    raise AssertionError("the Library's pass never finished")
+
+
+def _canva_charge(c) -> str:
+    program = _account(c, "card_program", "Card program")
+    _card(c, "card_canva", BOT, program)
+    return _charge(c, program, "2026-10-14", 1200, "Canva", "card_canva")
+
+
+CANVA_PDF = ("Canva", "Receipt #INV-1042", "Date: October 14, 2026", "Total $12.00")  # one line a page
+
+
+def test_a_text_pdf_receipt_is_read_and_suggested_and_nothing_attaches(books):  # noqa: F811
+    with books.transaction() as c:
+        charge = _canva_charge(c)
+    blobs = _pdf_receipt(books, "file-pdf", text_pdf(*CANVA_PDF))
+    with books.read() as c:
+        assert _receipt(c, "file-pdf")["status"] == "unread"
+    _library_reads(books, blobs)
+    with books.transaction() as c:
+        RCP.sweep(load(c, AT))
+        row = _receipt(c, "file-pdf")
+        assert (row["status"], row["match_feed_id"], row["read_by"]) == ("suggested", charge, "text")
+        assert (row["read_amount"], row["read_date"], row["read_vendor_name"]) == (1200, "2026-10-14", "Canva")
+        assert SL.setting(c, RCP.AUTO_KEY) is None and _attached(c, charge) == []
+
+
+def test_a_scanned_pdf_receipt_still_waits_for_someone_to_read_it(books):  # noqa: F811
+    _library_reads(books, _pdf_receipt(books, "file-scan", text_pdf("")))
+    with books.transaction() as c:
+        RCP.sweep(load(c, AT))
+        row = _receipt(c, "file-scan")
+        assert (row["status"], row["read_amount"], row["read_by"]) == ("unread", None, "")
+
+
+def test_a_reading_a_bot_entered_stays_when_the_pdfs_text_arrives(books):  # noqa: F811
+    with books.transaction() as c:
+        _canva_charge(c)
+    blobs = _pdf_receipt(books, "file-pdf", text_pdf(*CANVA_PDF))
+    with books.transaction() as c:
+        read = {
+            "receipt_id": _receipt(c, "file-pdf")["id"],
+            "amount": 1500,
+            "date": "2026-10-13",
+            "vendor": "Canva Pty",
+        }
+        assert act(c, BOT, "receipt_read", read).status == "committed"
+    _library_reads(books, blobs)
+    with books.transaction() as c:
+        assert "Total $12.00" in (RS.library_text(c, "file-pdf") or ("", ""))[1], "the Library read the PDF"
+        RCP.sweep(load(c, AT))
+        row = _receipt(c, "file-pdf")
+        keys = ("read_amount", "read_date", "read_vendor_name", "read_by")
+        assert [row[k] for k in keys] == [1500, "2026-10-13", "Canva Pty", BOT]
