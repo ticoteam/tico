@@ -1487,10 +1487,9 @@ def _configure_features(
 
     bot_task_tabs.wire(app, task_views)
     api_routing.include(app, bot_task_tabs.router)
-    from . import cards
+    from . import pins
 
-    cards.wire(app, task_view)
-    api_routing.include(app, cards.router)
+    api_routing.include(app, pins.router)
 
     api_routing.include(app, turn_work.router)
     from . import run_view

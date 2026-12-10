@@ -34,8 +34,8 @@ change.
 
 - Hide, show or move a section (**Updates**, **Tasks**, **Files**, **Tools**) with
   `tico pin update <section> --place bot:<bot>` and `--hide`, `--show` or `--position` (0 is the top).
-- Pin a page or a card beside them with `tico pin add bot:<bot> page:<file id>` (or `card:<id>`), move or resize it
-  with `tico pin update`, and take it off with `tico pin remove`.
+- Pin a page beside them with `tico pin add bot:<bot> page:<file id>`, list the pins with `tico pin list bot:<bot>`,
+  move or resize one with `tico pin update`, and take it off with `tico pin remove`.
 - Set how tall a section may grow by saving the rail's layout (`PUT /api/v2/bots/{bot}/task-tabs` with its
   `widgets`); `widgets: null` goes back to the defaults.
 

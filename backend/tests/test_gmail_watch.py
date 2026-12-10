@@ -437,18 +437,12 @@ def test_only_inbox_owner_ends_intake_hold_and_visibility_follows_mailbox(api, a
         aid = automations.INTAKE_AUTOMATION + box["id"]
         automations._hold(c, automations._row(c, aid), "flood")
 
-    card = post(api, "cards", {"template": "automation_runs", "settings": {"team": ""}})["card"]["id"]
-
-    def card_data():
-        return get(api, f"cards?ids={card}")["cards"][0]["data"]
-
     def listed(token):
         rows = get(api, "automations", token=token)["automations"]
         return aid in {row["id"] for row in rows}
 
     assert not listed("ana-test")
     assert listed("ben-test")
-    assert card_data() == {"total": 0, "failed": 0, "running": 0, "runs": []}
     assert get(api, f"automations/{aid}", token="ben-test")["can_end_hold"]
     get(api, f"automations/{aid}/runs", expected=404)
     assert get(api, f"automations/runs?ids={aid}")["runs"] == []
@@ -458,8 +452,6 @@ def test_only_inbox_owner_ends_intake_hold_and_visibility_follows_mailbox(api, a
 
     assert listed("ana-test")
     assert not get(api, f"automations/{aid}")["can_end_hold"]
-    data = card_data()
-    assert data["total"] == 1 and data["runs"][0]["id"] == rid
     assert get(api, f"automations/{aid}/runs")["runs"][0]["id"] == rid
     assert get(api, f"automations/runs?ids={aid}")["runs"][0]["id"] == rid
     post(api, f"automations/{aid}/held", {"action": action}, expected=403)

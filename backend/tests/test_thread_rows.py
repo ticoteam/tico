@@ -1,9 +1,7 @@
 """A row in a thread list: a root speaks for its sub-threads and opens what is new in them; a DM says who it is with."""
 
-from types import SimpleNamespace
-
 from backend.tests.slug_ids import bot_ids_are_their_slugs  # noqa: F401  (each bot's id is its slug)
-from backend import cards, threads
+from backend import threads
 from backend.auth import Identity
 from backend.tests.helpers.api import headers  # noqa: F401  (the fixture and its helpers)
 from backend.tests.helpers.teammate_access import NOBODY, acme, set_access, who  # noqa: F401
@@ -132,7 +130,7 @@ def test_following_only_a_sub_thread_lists_its_root_and_unfollowing_takes_it_awa
     assert row_of(sidebar(api, token="ana-test"), thread["id"]) is None
 
 
-def test_the_unread_threads_card_lists_roots_with_a_dms_people_and_the_place_to_open(api):
+def test_the_sidebar_lists_roots_with_a_dms_people_and_the_place_to_open(api):
     thread = new_thread(api, title="Launch", members=("human:ben",), body="Launch is Tuesday")
     first = say(api, thread["id"], "Kickoff notes")
     reply = reply_under(api, thread["id"], first["id"], "Risks?")
@@ -142,8 +140,9 @@ def test_the_unread_threads_card_lists_roots_with_a_dms_people_and_the_place_to_
     assert made.status_code == 200, made.text
     dm = made.json().get("thread") or made.json()
     with api.app.state.store.read() as c:
-        ctx = SimpleNamespace(c=c, auth=api.app.state.auth, who=Identity("human:ana", "owner", "ana@acme.example"))
-        rows = {r["id"]: r for r in cards.thread_rows(ctx, 50)}
+        viewer = threads.viewer(api.app.state.auth, Identity("human:ana", "owner", "ana@acme.example"))
+        data = threads.sidebar(c, viewer, limit=50)
+        rows = {t["id"]: t for key in ("attention", "threads", "dms") for t in data.get(key) or []}
     assert reply["thread_id"] not in rows
     assert rows[thread["id"]]["new_at"]["message_id"] == reply["id"]
     assert rows[dm["id"]]["audience"] == "personal"

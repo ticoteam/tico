@@ -86,7 +86,7 @@ def test_a_document_is_not_a_contact_and_its_party_links_to_its_file(api):
     """Contacts never list documents: no type, no count, no find, for people or bots. A contact's page links the
     documents it is party to to their files (an external ref system 'tico', external_type 'file'), and names one with no
     file without a link."""
-    from backend.tests.helpers.cards import page
+    from backend.tests.helpers.pins import page
 
     fid = page(api, "inbox", "Bright Homes MSA")
     with api.app.state.store.transaction() as c:

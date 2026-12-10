@@ -10,7 +10,7 @@ from backend import reconnects
 from backend.tests.helpers.api import get, headers, post, put
 from backend.tests.helpers.api_tools import key, level, tool
 from backend.store import H
-from backend.tests.helpers.cards import task
+from backend.tests.helpers.pins import task
 from backend.tests.helpers.credentials import setup
 
 SECRET = "acme-close-synthetic-rw-0011223344"

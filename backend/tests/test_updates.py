@@ -338,9 +338,8 @@ def test_a_managers_card_links_only_the_report_updates_its_reader_may_read(api, 
     assert "Planned the launch" not in str(hers) and analyst_id in {u["bot"] for u in hers["updates"]}
 
 
-def test_the_feed_reads_a_page_in_fixed_statements_and_homes_card_shows_the_same_updates(api, monkeypatch):
-    """Nov 4 web pass: Home's Updates card built the whole feed to show five headlines; a longer page of history takes
-    no more statements."""
+def test_the_feed_reads_a_page_in_fixed_statements(api, monkeypatch):
+    """Nov 4 web pass: a longer page of history takes no more statements."""
     from backend.tests.helpers.health_queries import counted
 
     store = api.app.state.store
@@ -351,8 +350,6 @@ def test_the_feed_reads_a_page_in_fixed_statements_and_homes_card_shows_the_same
     page = "/api/v2/updates?limit=40&include_archive=true"  # with history: older days of the same bots
     feed, few = counted(api, monkeypatch, page)
     assert {u["id"] for u in feed["updates"]} == set(made)
-    post(api, "cards", {"template": "updates", "place": "bot:ops"})
-    _, card_few = counted(api, monkeypatch, "/api/v2/places/bot:ops")
     with store.transaction() as c:
         now = H.now()
         c.executemany(
@@ -372,23 +369,6 @@ def test_the_feed_reads_a_page_in_fixed_statements_and_homes_card_shows_the_same
         )
     history, many = counted(api, monkeypatch, page)
     assert len(history["updates"]) == 33 and many == few, "thirty more updates on the page take no more statements"
-    feed = get(api, "updates")
-    home, card_many = counted(api, monkeypatch, "/api/v2/places/bot:ops")
-    assert card_many == card_few
-    card = next(p["card"]["data"] for p in home["pins"] if p.get("card", {}).get("template") == "updates")
-    shown = len(card["updates"])
-    assert shown and "unread" not in card
-    assert card["updates"] == [
-        {
-            "id": u["id"],
-            "author": u["bot"],
-            "kind": u["kind"],
-            "day": u["day"],
-            "headline": u["headline"],
-            "created_at": u["created_at"],
-        }
-        for u in feed["updates"][:shown]
-    ]
 
 
 def test_hourly_reports_due_again_never_jump_ahead_of_a_manager_waiting_in_the_queue(api, monkeypatch):

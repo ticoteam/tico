@@ -416,7 +416,7 @@ def test_an_agent_attaches_any_work_file_a_person_can_but_never_a_program(api):
     and extensionless work files go alongside common documents and images with credential-related names.
     Recognized credential files and programs are refused.
     A person's upload is unchanged: no type check at all."""
-    from backend.tests.helpers.cards import task
+    from backend.tests.helpers.pins import task
 
     tid = task(api, "bot:ops", "Caption the launch video")
     _, attempt = turn(api)

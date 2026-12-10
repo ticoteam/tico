@@ -1,10 +1,10 @@
 """Task page links keep both resources' read rules and invalidate the task's Pages section. A task is no place to pin
-to (backend/cards.py): a pin there from before still lists its page, and goes with its link."""
+to (backend/pins.py): a pin there from before still lists its page, and goes with its link."""
 
 from backend import events as E, file_library, hubdb as H
 from backend.auth import Identity
 from backend.tests.helpers.api import get, headers, post, restrict  # noqa: F401
-from backend.tests.helpers.cards import legacy_pin, page as seeded_page, task
+from backend.tests.helpers.pins import legacy_pin, page as seeded_page, task
 from backend.tests.helpers.files import publish, turn
 from backend.tests.helpers.pages import page, read
 

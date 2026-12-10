@@ -104,7 +104,7 @@ def _published(imported):
 PUBLISHED, IMPORTED = _published(False), _published(True)
 
 
-# pinned / unpinned: a page put on or taken off an agent's sidebar (backend/cards.py), with the place in its detail.
+# pinned / unpinned: a page put on or taken off an agent's sidebar (backend/pins.py), with the place in its detail.
 # reviewed: a verdict on one version from an answer to a review question (backend/file_reviews.py), in its detail.
 ACTIONS = (
     "created",

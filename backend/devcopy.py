@@ -403,7 +403,7 @@ KEEP = frozenset(
         "bot_status",
         "bot_task_tabs",
         "bot_tool_requests",
-        "cards",
+        "cards",  # kept empty so the pending Growth and KPIs migration commutes; dropped in a follow-up migration
         "deferrals",
         "pin_places",
         "pins",

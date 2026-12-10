@@ -169,18 +169,6 @@ def test_a_page_filed_on_a_task_lists_on_it_once_and_is_pinned_nowhere(api):
     assert read(api, fid, "cara-test").status_code == 404  # a private task's page
 
 
-def test_latest_pages_lists_current_pages_only(api):
-    _, attempt = turn(api)
-    old = page(api, attempt).json()["page"]["file_id"]
-    new = page(api, attempt, name="weekly-2.html", data=HTML + b"<p>v2</p>", replaces=old).json()["page"]["file_id"]
-    publish(api, attempt, name="notes.html", text="<p>not a page</p>")  # an HTML file, never published as a page
-    card = api.post("/api/v2/cards", json={"template": "latest_pages", "place": "bot:ops"}, headers=headers())
-    assert card.status_code == 200, card.text
-    shown = api.get("/api/v2/cards?ids=" + card.json()["card"]["id"], headers=headers("ben-test")).json()
-    latest = shown["cards"][0]["data"]
-    assert [p["file_id"] for p in latest["pages"]] == [new]
-
-
 def test_archiving_hides_a_page_from_lists_and_search_until_its_bot_publishes_a_change(api):
     _, attempt = turn(api)
     fid = page(api, attempt).json()["page"]["file_id"]

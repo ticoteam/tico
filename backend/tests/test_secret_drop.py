@@ -9,7 +9,7 @@ from pathlib import Path
 
 from backend import secret_drop
 from backend.tests.helpers.api import claim, get, post, put
-from backend.tests.helpers.cards import patch
+from backend.tests.helpers.pins import patch
 from backend.tests.helpers.chat_goals import setup
 
 CASES = json.loads((Path(__file__).parent / 'fixtures' / 'secret_drop_cases.json').read_text())

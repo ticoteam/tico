@@ -234,7 +234,7 @@ def needs_moved(c, people, kind):
 
 def sidebar_moved(c, bot):
     """A `bots` row (kind `sidebar`) for the bot: its sidebar's widgets or pins changed (backend/bot_task_tabs.py,
-    cards.py), so an open page of it reads its sidebar again; who may see the bot is checked as for its status."""
+    pins.py), so an open page of it reads its sidebar again; who may see the bot is checked as for its status."""
     c.execute(
         "INSERT INTO changes(topic,kind,subject_id,bot,created_at) VALUES('bots','sidebar',?,?,?)", (bot, bot, H.now())
     )

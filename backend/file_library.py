@@ -342,12 +342,16 @@ class Library:
     def _team_where(self, c, who, gid):
         """A team's files: its bots' (the group and the groups under it, as team pages count them) and any file on a
         task one of its bots or people owns."""
-        from . import cards
+        from . import groups as G
+        from . import people as P
 
-        ctx = cards.Ctx(c, self.auth, who, self.store.settings)
-        if gid not in ctx.groups:
+        roster = G._roster(c)
+        if gid not in (roster.get("org_groups") or {}):
             raise Problem("not_found", "Team not found", 404)
-        actors = sorted(ctx.team_actors(gid))
+        below, configs = P.group_and_below(gid, roster), G._configs(c)
+        team = {"bot:" + s for s in configs if P.team_of(s, configs, roster) in below}
+        team |= {"human:" + p["id"] for p in P.visible_people(roster) if p.get("team") in below}
+        actors = sorted(team)
         bots = [a[4:] for a in actors if a.startswith("bot:")]
         return (
             "(f.bot_id IN (SELECT value FROM json_each(?)) OR f.task_id IN "
@@ -355,7 +359,7 @@ class Library:
         ), [json.dumps(bots), json.dumps(actors)]
 
     def _readable_pin_places(self, c, who):
-        """Agent sidebar places (`bot:<slug>`) with page pins that exist and the caller may read (cards.pinned_places)."""
+        """Agent sidebar places (`bot:<slug>`) with page pins that exist and the caller may read (pins.pinned_places)."""
         from . import relationship_runs
 
         if not has_pins(c) or who.actor == relationship_runs.ACTOR or who.role not in ("owner", "human", "bot"):
@@ -375,7 +379,7 @@ class Library:
 
     @staticmethod
     def _pins(c, fid, readable_places=None):
-        """The readable agent sidebars a file is pinned to (backend/cards.py): private sidebars stay hidden."""
+        """The readable agent sidebars a file is pinned to (backend/pins.py): private sidebars stay hidden."""
         if not has_pins(c) or (readable_places is not None and not readable_places):
             return []
         places = [

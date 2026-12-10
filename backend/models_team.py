@@ -467,7 +467,7 @@ class BotVerbosity(Contract):
     expected_revision: int = Field(ge=1)
 
 
-SIDEBAR_ITEMS = 60  # pages and cards on one bot's sidebar (backend/cards.py PLACE_MAX)
+SIDEBAR_ITEMS = 60  # pages on one bot's sidebar (backend/pins.py PLACE_MAX)
 SIDEBAR_WIDGETS = 5 + SIDEBAR_ITEMS  # widgets on one saved sidebar layout, its built-ins with them; a position <= this
 
 
@@ -476,8 +476,8 @@ class BotSidebarWidget(Contract):
     Tasks: 500)."""
 
     id: str = Field(
-        pattern=r"^(tasks|updates|files|tools|routines|(page|card):[A-Za-z0-9_.-]{1,100})$",
-        description="A built-in widget, or a pinned page (page:<file id>) or card (card:<id>)",
+        pattern=r"^(tasks|updates|files|tools|routines|page:[A-Za-z0-9_.-]{1,100})$",
+        description="A built-in widget, or a pinned page (page:<file id>)",
     )
     hidden: bool = False
     height: int | None = Field(default=None, ge=80, le=2000)

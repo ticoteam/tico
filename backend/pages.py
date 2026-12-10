@@ -19,7 +19,7 @@ from pydantic import Field
 
 from . import api_routing
 from . import auth as auth_mod
-from . import cards
+from . import pins
 from . import models as M
 from . import names
 from . import page_access
@@ -442,7 +442,7 @@ class Pages:
                 "can_share": can_share,
                 "can_convert": can_share and mode == "inherit",
                 "can_request_access": not can_share and page_access.is_restricted_audience(r["audience"]),
-                "pinned": cards.pinned_places(cards.Ctx(c, self.auth, who, self.store.settings), fid),
+                "pinned": pins.pinned_places(pins.Ctx(c, self.auth, who, self.store.settings), fid),
             }
 
     def many(self, who, ids):

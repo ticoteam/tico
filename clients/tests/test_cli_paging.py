@@ -48,7 +48,6 @@ def test_list_commands_send_their_paging_flags(calls):
             ["update", "list", "--before", "2026-11-10T00:00:00Z"],
             ("GET", "updates", {"before": "2026-11-10T00:00:00Z"}),
         ),
-        (["card", "list", "--limit", "3", "--cursor", "a|b"], ("GET", "cards", {"limit": 3, "cursor": "a|b"})),
         # The search route reads a page's next_cursor as `before`: `cursor=` was ignored, so page 2 was page 1.
         (["thread", "search", "refund", "--cursor", "k9"], ("GET", "threads/search", {"q": "refund", "before": "k9"})),
     ]

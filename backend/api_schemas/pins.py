@@ -1,39 +1,7 @@
 # pyright: strict
-"""The answers of the Cards and pins routes (backend/openapi_v2.py gathers them)."""
+"""The answers of the Pins routes (backend/openapi_v2.py gathers them)."""
 
-from ..api_contract import ref
 from ._base import SCHEMAS, items, obj
-
-SCHEMAS['Card'] = obj(
-    {
-        'id': 'n',
-        'template': {
-            'enum': [
-                'tasks_by_status',
-                'tasks_by_stage',
-                'done_per_week',
-                'needs_you',
-                'spend',
-                'automation_runs',
-                'latest_pages',
-                'needs_attention',
-                'unread_threads',
-                'my_tasks',
-                'updates',
-            ]
-        },
-        'title': 's',
-        'heading': 's',
-        'name': 's',
-        'team_name': 's',
-        'settings': 'o',
-        'hidden': 'b',
-        'data': {'type': ['object', 'null'], 'description': 'What the card shows the caller; null when hidden'},
-    },
-    required=['id', 'template', 'heading', 'settings', 'hidden', 'data'],
-)
-
-SCHEMAS['CardList'] = obj({'cards': items(ref('Card')), 'next': 'n'})
 
 SCHEMAS['Place'] = obj(
     {
@@ -48,7 +16,6 @@ SCHEMAS['Place'] = obj(
                     'item': 'n',
                     'position': 'i',
                     'size': {'enum': ['small', 'medium', 'large']},
-                    'card': ref('Card'),
                     'page': obj(
                         {
                             'file_id': 's',

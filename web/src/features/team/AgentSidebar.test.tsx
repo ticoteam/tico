@@ -33,7 +33,7 @@ const groups: Group[] = [{ id: 'g1', name: 'Design', parent: '', lead: 'human:p1
 const roster: AgentRow[] = [{ id: '0190-ana', slug: 'ana', display_name: 'Ana', revision: 3 } as AgentRow];
 const w = (id: string, more: Partial<SidebarWidget> = {}): SidebarWidget => ({ id, hidden: false, height: null, ...more });
 
-/** What Pat may see of Ana's pins: a page, a Needs you card with what waits on Pat, a card that shows Pat nothing. */
+/** What Pat may see of Ana's pins: two pages (the server leaves out any Pat may not read). */
 const pins = {
   place: 'bot:0190-ana',
   kind: 'bot',
@@ -41,43 +41,7 @@ const pins = {
   can_edit: true,
   pins: [
     { id: 'p1', item: 'page:f1', position: 0, size: 'medium', page: { file_id: 'f1', title: 'Videos by stage', bot: '0190-ana', updated_at: '2026-11-20T10:00:00Z', archived: false, version: 2 } },
-    {
-      id: 'p2',
-      item: 'card:c1',
-      position: 1,
-      size: 'medium',
-      card: { id: 'c1', template: 'needs_you', heading: 'Waiting on Pat', settings: {}, hidden: false, data: { count: 1, items: [{ id: 'q1', kind: 'ask', title: 'Approve the storyboard', task_id: 't9', act: 'ok' }] } },
-    },
-    { id: 'p3', item: 'card:c2', position: 2, size: 'medium', card: { id: 'c2', template: 'spend', heading: 'Spend', settings: {}, hidden: true, data: null } },
-    {
-      id: 'p4',
-      item: 'card:c3',
-      position: 3,
-      size: 'medium',
-      card: {
-        id: 'c3',
-        template: 'tasks_by_stage',
-        heading: 'Video stages',
-        settings: { pipeline: 'videos', agent: '0190-ana', count: 3 },
-        hidden: false,
-        data: {
-          pipeline: 'Videos',
-          count: 3,
-          stages: [
-            {
-              id: 'videos-concept',
-              name: 'Concept',
-              count: 2,
-              tasks: [
-                { id: 't1', number: 4, pipeline_id: 'videos', title: 'Spring promo', updated_at: '2026-11-20T10:00:00Z' },
-                { id: 't2', number: 5, pipeline_id: 'videos', title: 'Beach clean', updated_at: '2026-11-20T10:00:00Z' },
-              ],
-            },
-            { id: 'videos-draft', name: 'Draft', count: 1, tasks: [{ id: 't3', number: 7, pipeline_id: 'videos', title: 'Host intro', updated_at: '2026-11-20T10:00:00Z' }] },
-          ],
-        },
-      },
-    },
+    { id: 'p2', item: 'page:f5', position: 1, size: 'medium', page: { file_id: 'f5', title: 'Launch notes', bot: '0190-ana', updated_at: '2026-11-20T10:00:00Z', archived: false, version: 1 } },
   ],
 };
 
@@ -127,16 +91,11 @@ async function open(widgets?: SidebarWidget[], reply: (url: string) => Reply | u
   return router;
 }
 
-/** Ana's pins with one card of `template` showing `data`, pinned as card:c9. */
-const cardPins = (template: string, data: unknown) => ({
-  ...pins,
-  pins: [{ id: 'p9', item: 'card:c9', position: 0, size: 'medium', card: { id: 'c9', template, heading: 'Card', settings: {}, hidden: false, data } }],
-});
 const pinsReply = (body: unknown) => (u: string) => (u.includes('/api/v2/places/bot%3Aana') ? { body } : undefined);
 /** A read of what it holds that has come (the page drew from it). */
 const settled = (key: unknown[]) => waitFor(() => expect(queryClient.getQueryState(key)?.status).toBe('success'));
 
-const SECTIONS = ['Latest update', 'Dream', 'Tasks', 'Made recently', 'Videos by stage', 'Waiting on Pat', 'Spend', 'Video stages'];
+const SECTIONS = ['Latest update', 'Dream', 'Tasks', 'Made recently', 'Videos by stage', 'Launch notes'];
 /** The sidebar's sections in the order they are drawn. */
 const order = () => screen.getAllByRole('region').map((r) => r.getAttribute('aria-label') ?? '').filter((n) => SECTIONS.includes(n));
 
@@ -164,24 +123,22 @@ describe("An agent's own sidebar", () => {
   });
 
   it('draws its widgets in its stored order, leaving out the hidden ones, a set height its most', async () => {
-    await open([w('page:f1'), w('files', { height: 120 }), w('card:c1'), w('tasks'), w('updates', { hidden: true })]);
-    await screen.findByRole('region', { name: 'Waiting on Pat' });
-    expect(order()).toEqual(['Videos by stage', 'Made recently', 'Waiting on Pat', 'Tasks']);
+    await open([w('page:f1'), w('files', { height: 120 }), w('page:f5'), w('tasks'), w('updates', { hidden: true })]);
+    await screen.findByRole('region', { name: 'Launch notes' });
+    expect(order()).toEqual(['Videos by stage', 'Made recently', 'Launch notes', 'Tasks']);
     expect(screen.queryByText('Cut the intro')).toBeNull();
   });
 
-  it('draws a card from what it shows this reader, and nothing for one that shows them nothing', async () => {
-    await open([w('card:c1'), w('card:c2'), w('tasks'), w('updates'), w('files')]);
-    const card = await screen.findByRole('region', { name: 'Waiting on Pat' });
-    expect(within(card).getByText('Approve the storyboard').closest('a')?.getAttribute('href')).toBe('/task/t9');
-    await waitFor(() => expect(order()).toEqual(['Waiting on Pat', 'Tasks', 'Latest update', 'Made recently']));
-    expect(screen.queryByRole('region', { name: 'Spend' })).toBeNull();
+  it('draws nothing for a pinned page the server left out: one this reader may not read', async () => {
+    await open([w('page:f9'), w('page:f5'), w('tasks'), w('updates'), w('files')]);
+    await screen.findByRole('region', { name: 'Launch notes' });
+    await waitFor(() => expect(order()).toEqual(['Launch notes', 'Tasks', 'Latest update', 'Made recently']));
   });
 
   it('draws none of its pins once a read of them is refused, not the last ones it was shown', async () => {
     let refused = false;
-    await open([w('page:f1'), w('card:c1'), w('tasks'), w('updates')], (u) => (refused && u.includes('/api/v2/places/') ? { status: 403, body: { error: { code: 'forbidden', detail: 'No' } } } : undefined));
-    await screen.findByRole('region', { name: 'Waiting on Pat' });
+    await open([w('page:f1'), w('page:f5'), w('tasks'), w('updates')], (u) => (refused && u.includes('/api/v2/places/') ? { status: 403, body: { error: { code: 'forbidden', detail: 'No' } } } : undefined));
+    await screen.findByRole('region', { name: 'Launch notes' });
     refused = true;
     await act(() => queryClient.invalidateQueries({ queryKey: ['team', 'pins'] }));
     await waitFor(() => expect(order()).toEqual(['Tasks', 'Latest update']));
@@ -228,9 +185,10 @@ describe("An agent's own sidebar", () => {
     await waitFor(() => expect(within(card).getByTitle('Videos by stage').getAttribute('src')).toBe('https://visuals.acme.example/visuals/tok3#tico-view=card&tico-size=small'));
   });
 
-  it('opens a latest page from its row in Files in a new tab, never its download', async () => {
-    await open([w('card:c9'), w('tasks')], pinsReply(cardPins('latest_pages', { pages: [{ file_id: 'f7', title: 'Q3 plan', updated_at: '2026-11-20T10:00:00Z' }] })));
-    const link = (await screen.findByText('Q3 plan')).closest('a') as HTMLAnchorElement;
+  it('opens a pinned page past the live ones from its row in Files in a new tab, never its download', async () => {
+    const page = (n: number) => ({ id: `p${n}`, item: `page:f${n}`, position: n, size: 'medium', page: { file_id: `f${n}`, title: `Page ${n}`, bot: '0190-ana', updated_at: '2026-11-20T10:00:00Z', archived: false } });
+    await open([1, 2, 3, 7].map((n) => w(`page:f${n}`)), pinsReply({ ...pins, pins: [1, 2, 3, 7].map(page) }));
+    const link = within(await screen.findByRole('region', { name: 'Page 7' })).getByRole('link') as HTMLAnchorElement;
     expect([link.getAttribute('href'), link.target, link.rel]).toEqual(['/library/files?file=f7', '_blank', 'noreferrer']);
     expect(fireEvent.click(link)).toBe(true); // a plain click is the browser's: the new tab, not a preview over the page
     expect(previews()).toEqual([]);
@@ -268,15 +226,6 @@ describe("An agent's own sidebar", () => {
     down = false;
     fireEvent.click(retry);
     expect(await screen.findByRole('region', { name: 'Videos by stage' })).toBeTruthy();
-  });
-
-  it('draws tasks by stage: each stage and its count, then its tasks, each opening its task', async () => {
-    await open([w('card:c3'), w('tasks'), w('updates'), w('files')]);
-    const card = await screen.findByRole('region', { name: 'Video stages' });
-    expect([...card.querySelectorAll('.stage-fold')].map((s) => s.textContent)).toEqual(['Concept2', 'Draft1']);
-    const href = (title: string) => within(card).getByText(title).closest('a')?.getAttribute('href');
-    expect([href('Spring promo'), href('Beach clean'), href('Host intro')]).toEqual(['/tasks/videos/4', '/tasks/videos/5', '/tasks/videos/7']);
-    await waitFor(() => expect(order()).toEqual(['Video stages', 'Tasks', 'Latest update', 'Made recently']));
   });
 });
 
