@@ -564,7 +564,17 @@ test("the desk counts the Inbox without reading its cards, at most once a second
   // Both ask Dana in the Inbox: the thread that @s her, and Omar's line in their DM.
   await badge.click();
   const inbox = page.getByRole('main', { name: 'Inbox', exact: true });
-  await expect(inbox.getByText('Lunch at one?')).toBeVisible();
+  const card = kind(inbox, 'inbox-item');
+  const dm = target(inbox, `inbox-item:thread:${hub.facts.thread}`);
+  const next = inbox.getByRole('button', { name: 'Next', exact: true });
+  // The deck shows one card at a time, and the Inbox can rank either thread first.
+  await expect(card).toBeVisible();
+  for (let visited = 1; visited < before + 2 && !(await dm.isVisible()); visited++) {
+    const previous = await card.getAttribute('data-target');
+    await next.click();
+    await expect(card).not.toHaveAttribute('data-target', previous!);
+  }
+  await expect(dm.getByText('Lunch at one?', { exact: true })).toBeVisible();
   await page.goto(`${hub.url}/inbox?lane=threads`);
   await expect(inbox.getByRole('link', { name: /Launch copy/ }).getByRole('img', { name: 'Asks you' })).toBeVisible();
   clean(page);
