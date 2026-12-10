@@ -209,7 +209,11 @@ describe('Tico support', () => {
 describe('Tico support › waiting for a reply', () => {
   const NOTE = 'Sent to Tico support. Replies usually take under 10 minutes and show up here and by email.';
   const mine = { id: 2, from: 'person' as const, body: 'Still failing after the new key', created_at: at(3) };
-  const waiting = (status = 'open'): SupportList => ({ ...OPEN, unread: 0, tickets: [{ ...OPEN.tickets[0]!, status, unread: 0, messages: [...OPEN.tickets[0]!.messages!, mine] }] });
+  const waiting = (status = 'open', pending?: 'sending' | 'failed'): SupportList => ({
+    ...OPEN,
+    unread: 0,
+    tickets: [{ ...OPEN.tickets[0]!, status, unread: 0, messages: [...OPEN.tickets[0]!.messages!, { ...mine, ...(pending && { pending }) }] }],
+  });
   const every = () => queryClient.getQueryCache().find({ queryKey: ['support', 'refresh'] })?.observers[0]?.options.refetchInterval;
 
   it('says so under a delivered message, asks every 15 seconds, and steps back when Tico support replies', async () => {
@@ -241,10 +245,20 @@ describe('Tico support › waiting for a reply', () => {
     expect(every()).toBe(60_000);
   });
 
+  it('stays away when the person spoke last on a newer ticket that is closed, though an older one is open', async () => {
+    const older = { ...OPEN.tickets[0]!, unread: 0 };
+    const newer = { ...waiting('closed').tickets[0]!, id: 't2', message: 'A second question', created_at: at(2) };
+    list = { ...OPEN, unread: 0, tickets: [newer, older] };
+    show();
+    await screen.findByText(mine.body);
+    expect(screen.queryByText(NOTE)).toBeNull();
+    expect(every()).toBe(60_000);
+  });
+
   it('stays away while the message is sending or was not sent', async () => {
     for (const pending of ['sending', 'failed'] as const) {
-      const held = waiting();
-      held.tickets[0]!.messages!.at(-1)!.pending = pending;
+      calls = [];
+      const held = waiting('open', pending);
       // the server has not seen it; the read that lands keeps the local row (queries.ts keepPending)
       queryClient.setQueryData(ticketsQuery.queryKey, held);
       show();

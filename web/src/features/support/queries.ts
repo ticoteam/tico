@@ -86,12 +86,13 @@ export const supportUnreadQuery = queryOptions({
   select: (d: SupportList) => (d.enabled ? d.unread : 0),
 });
 
-const ended = (t: SupportTicket) => t.status === 'closed' || t.status === 'gone';
+/** Filed, and neither closed nor gone: a message to it is a follow-up. */
+export const isOpen = (t: SupportTicket) => !t.pending && t.status !== 'closed' && t.status !== 'gone';
 const lastAt = (t: SupportTicket) => Date.parse(t.messages?.at(-1)?.created_at ?? t.created_at) || 0;
 
 /** The ticket written on most recently that is still open (none: the next message starts one). */
 export function latestOpen(list: SupportList | undefined): SupportTicket | undefined {
-  return [...(list?.tickets ?? [])].filter((t) => !t.pending && !ended(t)).sort((a, b) => lastAt(b) - lastAt(a))[0];
+  return [...(list?.tickets ?? [])].filter(isOpen).sort((a, b) => lastAt(b) - lastAt(a))[0];
 }
 
 /* A read that lands while a send is on its way must not wipe the row it shows. */

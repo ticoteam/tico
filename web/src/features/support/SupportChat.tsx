@@ -16,7 +16,7 @@ import { fmtDate, newId } from '@/lib';
 import { ReadFault } from '@/pagekinds';
 import { SUPPORT_CHAT } from './actions';
 import { Diagnostics, type Attached } from './Diagnostics';
-import { composeQuery, latestOpen, refreshEvery, refreshQuery, ticketsQuery, type Retry, type SupportList } from './queries';
+import { composeQuery, isOpen, refreshEvery, refreshQuery, ticketsQuery, type Retry, type SupportList } from './queries';
 import './support.css';
 
 const NAME = 'Tico support';
@@ -38,6 +38,8 @@ export function SupportFace({ size }: { size: 22 | 28 }) {
 interface Row {
   m: ChatMessage;
   diag: boolean;
+  /** Its ticket is still open (queries.ts isOpen). */
+  open: boolean;
   retry?: Retry;
 }
 
@@ -47,10 +49,12 @@ type Item = { k: 'day'; key: string; label: string } | { k: 'msg'; key: string; 
 function linesOf(list: SupportList): Item[] {
   const rows: (Row & { i: number })[] = [];
   for (const t of list.tickets) {
+    const open = isOpen(t);
     rows.push({
       i: rows.length,
       m: { id: `t:${t.id}`, sender_id: YOU, body: t.message, created_at: t.created_at, ...(t.pending && { pending: t.pending }) },
       diag: !!t.sent?.diagnostics,
+      open,
       ...(t.retry && { retry: t.retry }),
     });
     for (const m of t.messages ?? []) {
@@ -59,6 +63,7 @@ function linesOf(list: SupportList): Item[] {
         i: rows.length,
         m: { id: `m:${t.id}:${m.id}`, sender_id: mine ? YOU : 'support', sender_name: NAME, body: m.body, created_at: m.created_at, ...(m.pending && { pending: m.pending }) },
         diag: mine && !!m.has_diagnostics,
+        open,
         ...(m.retry && { retry: m.retry }),
       });
     }
@@ -88,7 +93,7 @@ export function SupportChat() {
   const items = list.data ? linesOf(list.data) : [];
   // Delivered, on a ticket still open, and nothing from Tico support after it: a reply is what comes next.
   const last = items.findLast((it) => it.k === 'msg');
-  const waiting = on && !!latestOpen(list.data) && last?.row.m.sender_id === YOU && !last.row.m.pending;
+  const waiting = on && !!last?.row.open && last.row.m.sender_id === YOU && !last.row.m.pending;
   const refresh = useQuery({ ...refreshQuery, enabled: on, refetchInterval: refreshEvery(waiting) });
   const compose = useQuery({ ...composeQuery, enabled: on });
   const { data: config } = useQuery(configQuery);
