@@ -23,7 +23,8 @@ import './start.css';
    hands the rest to Tico, which sets the company up in its own chat (its set-up-the-company skill). Each step follows
    what is true: a connected plan or Google account is done whether it was done here or not. A skipped step is kept on
    this device, so a reload (a sign-in's return) skips it again; the tools answer, done or skipped, is kept on the setup
-   record instead. */
+   record instead. A company given a brief (its goal, owners and plans, from the site) opens on connecting its AI and
+   skips the tools: the brief named them. */
 
 const ConnectPlan = lazy(() => import('@/features/settings/exports').then((m) => ({ default: m.ConnectPlan })));
 const ConnectGoogle = lazy(() => import('@/features/library/exports').then((m) => ({ default: m.ConnectGoogle })));
@@ -34,12 +35,15 @@ const FAILED = 'That did not go through. Try again.';
 const PLANQ = "Connect your own Claude or ChatGPT subscription (or an API key) so your agents' model calls run on your subscription.";
 const EMAILQ = 'Connect Gmail so agents can read and draft your mail.';
 const TOOLSQ = 'What tools do you use?';
+const BRIEFQ = 'Your team is ready. Connect your AI so it can start.';
 const TOUCHQ = ['I’ll reach you in the ', 'desktop app', ' when you’re needed. Change it anytime.'] as const;
 
 const PLANS = [
   { kind: 'claude_token', runtime: 'claude', name: 'Claude' },
   { kind: 'codex_login', runtime: 'codex', name: 'ChatGPT' },
 ] as const;
+/** A brief's company: Gemini too (an Antigravity sign-in). */
+const BRIEF_PLANS = [...PLANS, { kind: 'antigravity_login', runtime: 'antigravity', name: 'Gemini' }] as const;
 
 const KEYS: readonly { value: KeyKind; label: string }[] = [
   { value: 'anthropic_key', label: 'Anthropic' },
@@ -110,10 +114,13 @@ function Chat({ me, record }: { me: Me; record: SetupRecord }) {
   const mailbox = mine.data?.status === 'connected' ? mine.data.mailbox || 'Connected' : google.data?.me?.covered_by_workspace ? google.data.me.mailbox : '';
 
   // Each step's line, with its card under it until it is done; the next step starts once it is done or skipped.
-  const lines: Line[] = [
-    { id: 'welcome', text: WELCOME },
-    { id: 'plan', text: PLANQ, card: plan ? <Done title={planName(plan)} sub={me.email || plan.name} /> : <PlanCard /> },
-  ];
+  const briefed = !!record.brief?.given;
+  const planLine: Line = {
+    id: 'plan',
+    text: briefed ? BRIEFQ : PLANQ,
+    card: plan ? <Done title={planName(plan)} sub={me.email || plan.name} /> : <PlanCard plans={briefed ? BRIEF_PLANS : PLANS} />,
+  };
+  const lines: Line[] = briefed ? [planLine] : [{ id: 'welcome', text: WELCOME }, planLine];
   let next = !!plan;
   if (next) {
     const skippedIt = skipped.has('email');
@@ -124,7 +131,7 @@ function Chat({ me, record }: { me: Me; record: SetupRecord }) {
     });
     next = !!mailbox || skippedIt;
   }
-  if (next) {
+  if (next && !briefed) {
     const tools = record.tools;
     const names = (tools?.named ?? []).map((t) => t.name).join(', ');
     lines.push({
@@ -191,7 +198,7 @@ function Chat({ me, record }: { me: Me; record: SetupRecord }) {
   );
 }
 
-const planName = (s: { runtime?: string | null; name: string }) => PLANS.find((p) => p.runtime === s.runtime)?.name ?? s.name;
+const planName = (s: { runtime?: string | null; name: string }) => BRIEF_PLANS.find((p) => p.runtime === s.runtime)?.name ?? s.name;
 
 /** The chat's lines as messages, a second apart and ending now, so they sort before whatever Tico says next. */
 function asMessages(lines: Line[]): ChatMessage[] {
@@ -206,9 +213,9 @@ function asMessages(lines: Line[]): ChatMessage[] {
 
 /* ---------------------------------------------------------------- the cards */
 
-/** Claude or ChatGPT, signed in on a computer (ConnectPlan: retry, or paste its token, when that fails); another
+/** Claude or ChatGPT (and Gemini, for a brief's company), signed in on a computer (ConnectPlan: retry, or paste its token, when that fails); another
     provider at any time; or an API key. Done once the server says a plan is ready. */
-function PlanCard() {
+function PlanCard({ plans }: { plans: readonly { kind: SignInKind; name: string }[] }) {
   const { data } = useQuery(subscriptionsQuery);
   const [kind, setKind] = useState<SignInKind | null>(null);
   const [pasting, setPasting] = useState(false);
@@ -216,7 +223,7 @@ function PlanCard() {
   const broken = (data?.subscriptions ?? []).find((s) => !providerReady(s));
   return (
     <div className="setup-card kcard">
-      {PLANS.map((plan) => (
+      {plans.map((plan) => (
         <div className="setup-row" key={plan.kind}>
           <b>{plan.name}</b>
           <Button

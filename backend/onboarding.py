@@ -624,6 +624,7 @@ class Onboarding:
         self.store, self.auth, self.admin = store, auth, settings_admin
         self.execution, self.models = execution, models
         self.settings = store.settings
+        self.files = None  # the Files service, set once media is wired (backend/app.py): a brief's pages need it
 
     # ------------------------------------------------------------------ access
     @staticmethod
@@ -668,6 +669,8 @@ class Onboarding:
 
     # ------------------------------------------------------------------ reads
     def view(self, c, who):
+        from . import setup_brief_apply
+
         record = load(c)
         owner = self.auth.owner_id(c)
         # Where every department head reports: the owner, at the top of the chart.
@@ -675,6 +678,7 @@ class Onboarding:
         return {
             **record,
             "tools": setup_tools.shown(record),
+            "brief": setup_brief_apply.summary(c),
             "home": home,
             "bots": self._bots(c),
             "machine": self._machine(c, self.settings),
@@ -798,6 +802,14 @@ class Onboarding:
         if saved is not record:
             self._store(c, saved, who.actor)
             H.event(c, who.actor, "onboarding.tools", "", {"named": [t["id"] for t in saved["tools"]["named"]]})
+        return self.view(c, who)
+
+    def give_brief(self, c, who, brief):
+        """The owner's onboarding brief, kept for setup (setup_brief_apply.give)."""
+        from . import setup_brief_apply
+
+        self._owner(who)
+        setup_brief_apply.give(c, who.actor, brief)
         return self.view(c, who)
 
     def _reports_to_valid(self, c, slug, reports_to):
@@ -1126,6 +1138,7 @@ class Onboarding:
         once Finance is set up), the constitution at the root of Rules (org_rules.ensure_constitution), the Assistant's
         routines it never had, General's manager once the General Manager exists
         (pipeline_settings.ensure_presets), the models of the bots that follow the company's plans (plan_models.follow),
+        the company the onboarding brief describes, once, after the General Manager's team (setup_brief_apply.apply),
         and the hand-off to Tico the app's first run owes (`hand_off`). Every start
         runs it (start_jobs), and so do the end of every first run (complete(), a company file's import) and a
         computer's enrollment, so none of it waits for the next start. Each step is idempotent and leaves
@@ -1133,7 +1146,7 @@ class Onboarding:
 
         Each step runs in its own savepoint. `failed(step, exc)` takes a step's failure and the next step runs; with no
         `failed` the failure is raised (the caller's transaction then keeps nothing)."""
-        from . import org_rules, pipeline_settings, plan_models
+        from . import org_rules, pipeline_settings, plan_models, setup_brief_apply
 
         # In order: a later step reads a bot an earlier one makes (General's manager is the General Manager).
         steps = (
@@ -1145,6 +1158,7 @@ class Onboarding:
             ("loop_agent", self.ensure_loop_agent),
             ("bookkeeper", lambda c: area_hooks.finance().ensure_owner(c, self, self.auth)),
             ("general_team", self.ensure_general_team),
+            ("brief", lambda c: setup_brief_apply.apply(self, c)),
             ("builtin_routines", self.ensure_builtin_routines),
             ("seat_routines", self.arm_live_seats),
             ("seat_repositories", self.seat_repositories),

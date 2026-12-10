@@ -76,6 +76,16 @@ def onboarding_tools(request: Request, body: M.SetupTools, deps: Injected):
     return mutate(request, body, lambda c: onboarding.name_tools(c, who, body))
 
 
+@router.post("/api/v2/setup/brief")
+def onboarding_brief(request: Request, body: M.SetupBrief, deps: Injected):
+    """The onboarding brief this company is built from when setup completes (backend/setup_brief_apply.py): the owner
+    only. The same brief again changes nothing; another replaces it until setup is complete."""
+    mutate = deps.mutate
+    onboarding: Onboarding = request.app.state.onboarding
+    who = request.state.identity
+    return mutate(request, body, lambda c: onboarding.give_brief(c, who, body.brief))
+
+
 @router.post("/api/v2/setup/complete")
 def onboarding_complete(request: Request, body: M.SetupComplete, deps: Injected):
     mutate = deps.mutate

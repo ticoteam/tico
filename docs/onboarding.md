@@ -21,8 +21,25 @@ in the chat:
    company has a plan or key that can run it (never Tico Gateway): checked at the end of the finish, at every start, when
    a computer enrolls, on a move onto cloud machines and when a plan or key is saved. A reload or a lost answer never
    loses it. Tico takes the setup over in its chat, winning first: what winning looks like, the company and its website,
-   the chart, each owner's goal under the company's, then their first drafts in Flow, and the owner's
+   the chart, each owner's goal under the company's, then their first drafts in the Inbox, and the owner's
    feedback becomes rules (`templates/catalog/assistant/skills/set-up-the-company/`).
+
+### From a brief
+
+A company started from the site arrives with a brief: its goal, plan, people, owners (each with a goal, plan, agents
+and a first draft), rules, limits and tools (`backend/setup_brief.py` checks it; unknown keys are refused). The cell
+stages it at `add` (`--brief`, [cell](cell.md#companies)), or the owner gives it with `POST /api/v2/setup/brief`
+before setup is finished (the same brief again is a no-op; another replaces it; after the finish, 409). It sets the
+company name and website when blank and names the tools, so the first run skips **What tools do you use?** and opens on
+connecting the AI (Claude, ChatGPT, Gemini, or an API key). `GET /api/v2/setup` says `brief: {given, applied}`.
+
+The finish builds it once, with no model (`backend/setup_brief_apply.py`), right after the built-ins and once the
+General Manager is there (else at the next start or enrollment): the company goal and plan page, each owner as an
+active agent reporting to the General Manager (or the named person), its goal under the company's, its plan page and
+its agents, then its first draft held in the approver's Inbox (nothing is sent). A person with an email joins the
+roster; one without gets the owner a task "Invite <name>", and their items fall to the owner. Rules become company
+rules, limits become rules or the company's daily AI budget. An item that fails is logged and skipped. Tico then
+confirms what was built instead of building it again.
 
 The default model is in **Settings > Agents > Defaults**.
 

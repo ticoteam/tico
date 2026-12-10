@@ -158,6 +158,7 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     ),
     _p(None, rf"access/humans/{_S}/invite", assistant="person"),
     _p("POST", r"setup/handoff(?:/off)?", assistant="person"),
+    _p("POST", r"setup/brief", assistant="person"),
     _p("POST", rf"humans/{_S}", agent_ops="confirm", proposable=("assistant", "botops")),
     _p("DELETE", rf"humans/{_S}", assistant="person", proposable=("botops",)),
     _p("DELETE", rf"groups/{_S}", agent_ops="do", assistant="person"),

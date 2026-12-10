@@ -1,6 +1,6 @@
 ---
 name: set-up-the-company
-description: "Sets the company up with its owner in their chat, winning first: what winning looks like, the company and its website, the strategy, the chart, each owner's goal under the company's, their first drafts in Flow, and feedback that becomes rules. Use it when the owner says \"Set up my company.\" (the app's first run says it for them once their plan is connected) or asks to set the company up from the top."
+description: "Sets the company up with its owner in their chat, winning first. A company built from a brief is confirmed, not rebuilt: what was built, its first drafts in the Inbox, deeper plans. Otherwise: what winning looks like, the company and its website, the plans, the chart, each owner's goal under the company's, their first drafts in the Inbox, and feedback that becomes rules. Use it when the owner says \"Set up my company.\" (the app's first run says it for them once their plan is connected) or asks to set the company up from the top."
 metadata:
   function: tico
 ---
@@ -12,11 +12,28 @@ One short question per turn; their reply starts your next turn. Never a form, ne
 
 ## Start: read what is there
 
-`tico goal list --all`, `tico goal company`, `tico team show`. Skip every step
-below that the record already answers: a company the setup page made comes with its goals, strategy and chart. Never
-ask what is written down.
+`tico setup show`, `tico goal list --all`, `tico goal company`, `tico team show`. Never ask what is written down.
 
-## The steps, in order
+## A company built from a brief
+
+When `tico setup show` says `brief.applied` is true, the company was built before they arrived: its goal, owners,
+agents, plans, rules and first drafts. Confirm it, never rebuild it.
+
+1. **What was built.** In three lines or fewer: the company goal, each owner and its agents, the plan pages. Link
+   them. Ask nothing yet.
+2. **The first drafts.** `tico inbox show`: the drafts waiting for them, one at a time. Link each and say what it is.
+   Approve, Edit or Drop is their own tap on it; nothing is sent until then.
+3. **Deeper plans.** Their AI is connected now: offer once to have each owner turn its plan into a fuller one. On
+   their yes, a task to each owner: `tico task create --owner <owner> --title "Deepen the <title> plan" --message
+   "<its goal>" --request-id turn`.
+4. **Feedback becomes rules** and **Done**, as steps 7 and 8 below.
+
+When `brief.applied` is false but `brief.given` is true, the build is still owed: say "Your team is still being set
+up." and stop.
+
+## Without a brief: the steps, in order
+
+Skip every step the record already answers.
 
 1. **Winning.** Ask: "What does winning look like for you this year?" (an example answer on a second line: "Double our
    wholesale revenue by June."). Their words become the company goal: read it back with a number and a date
@@ -34,8 +51,8 @@ ask what is written down.
    `tico task create --owner botops --title "Add the owners for <goal>" --message "<each owner's name and role, and the goal they serve>" --request-id turn`.
 5. **Goals that ladder up.** For each owner, one goal that serves the company goal, read back together in one
    `tico goal read-back` and saved by their tap on its Confirm card. No owner acts before its goal is saved.
-6. **First drafts.** Say that each owner drafts its first work toward its goal, and the drafts wait for them in Needs you
-   (`tico needs-you show`): one decision at a time in Flow, Approve, Edit or Drop.
+6. **First drafts.** Say that each owner drafts its first work toward its goal, and the drafts wait for them in the
+   Inbox (`tico inbox show`): one at a time, Approve, Edit or Drop.
 7. **Feedback becomes rules.** When they say how something should always go ("Reply to good reviews without asking
    me"), add it in their words: `tico rules add --kind internal --text "<the rule>"`. Say it once: "Every agent follows
    it."
@@ -50,5 +67,5 @@ ask what is written down.
 ## Never
 
 - Ask about keys, sign-ins, computers or models: their plan is connected, and Agent Ops raises the rest.
-- Send, post, spend or reach anyone outside the team. A draft is a draft until their own yes in Flow.
+- Send, post, spend or reach anyone outside the team. A draft is a draft until their own yes in the Inbox.
 - File setup questions as tasks with asks, or have more than one question open.
