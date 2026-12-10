@@ -197,8 +197,9 @@ export function Answer({ t, r, onAsking, hold, slim = false, preview: showMail =
     const res = await approve.run({ task: t.id, requirement: r.requirement_id, shown: preview?.hash ?? null, ...(drawn && { key: drawn }) });
     hold?.(res.ok ? null : r);
     if (!res.ok) {
-      // It moved under the person: read it again, say Changed, and wait for a new press.
-      if (res.error?.startsWith('task_changed') && here.current) return void shown.refetch();
+      // What Approve is bound to moved under the person: read it again, say Changed, and wait for a new press. A page
+      // has no hash to say Changed by, so its refusal says the server's reason (open the newer version).
+      if (res.error?.startsWith('task_changed') && here.current && preview?.hash) return void shown.refetch();
       return refused(res);
     }
     // The answer to take back: a plain answer names it; an OK bound to what was shown leaves it on the task's request.

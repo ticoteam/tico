@@ -195,7 +195,13 @@ export async function toError(res: Response): Promise<ApiError> {
   const text = await res.text().catch(() => '');
   let problem: Problem['error'] | undefined;
   try {
-    problem = (JSON.parse(text) as Partial<Problem>).error;
+    const body = JSON.parse(text) as { error?: Problem['error'] | string } | null;
+    if (typeof body?.error === 'string') {
+      // The task engine's refusal is flat (backend/request_guard.py, a `task_*` code): the code is `error` itself, and
+      // its detail and what it carries (approval, missing, version) sit beside it.
+      const { error: code, ...beside } = body as Record<string, unknown> & { error: string };
+      problem = { ...beside, code } as Problem['error'];
+    } else problem = body?.error;
   } catch {
     // not JSON: a proxy or a crash page
   }
