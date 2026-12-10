@@ -203,7 +203,8 @@ def coming_key(c: Any, bot: str, current: Any = None) -> str | None:
     own = current if current["placement"] == "own" else None
     if own and own["runner_id"]:
         return bot
-    return CM.SHARED if CM.row(c, CM.SHARED) else (bot if own else None)
+    base = (None if own else current.get("base")) or CM.SHARED
+    return base if CM.row(c, base) else (bot if own else None)
 
 
 def coming(c: Any, bot: str) -> dict[str, str] | None:
@@ -229,8 +230,8 @@ def coming_rows(c: Any) -> list[dict[str, Any]]:
     for key, current in sorted(found.items(), key=lambda item: (item[0] != CM.SHARED, item[0])):
         if current["runner_id"] or current["deleting"] or current["mode"] != "cloud":
             continue
-        if key == CM.SHARED:
-            if not CM.members(c):
+        if CM.shared_key(key):
+            if not CM.members(c, key):
                 continue
         elif current["placement"] != "own" or not (current["machine_id"] or current["problem"]):
             continue
@@ -239,8 +240,8 @@ def coming_rows(c: Any) -> list[dict[str, Any]]:
             {
                 "key": key,
                 "label": CM.label_for(c, key),
-                "shared": key == CM.SHARED,
-                "bot": None if key == CM.SHARED else key,
+                "shared": CM.shared_key(key),
+                "bot": None if CM.shared_key(key) else key,
                 "status": status,
                 "words": words,
                 "replace": status == "failed" and CM.present(current),
@@ -253,12 +254,12 @@ def homes(c: Any):
     """Each cloud-mode bot's machine state, computer and what keeps it from starting."""
     CM = _CM()
     found = CM.rows(c)
-    shared = found.get(CM.SHARED)
     out: dict[str, Any] = {}
     for bot, current in found.items():
-        if bot == CM.SHARED or current["mode"] != "cloud":
+        if CM.shared_key(bot) or current["mode"] != "cloud":
             continue
-        machine = (shared if current["placement"] == "shared" else current) or current
+        base = found.get(current.get("base") or CM.SHARED)
+        machine = (base if current["placement"] == "shared" else current) or current
         out[bot] = {key: machine[key] for key in ("runner_id", "problem", "state")}
     return out
 

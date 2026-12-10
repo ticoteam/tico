@@ -1379,7 +1379,7 @@ class Manager:
                 (key,),
             )
         code = CM.mint(
-            c, key, self.execution.auth.owner_id(c) if key == CM.SHARED or current["burst_managed"] else None
+            c, key, self.execution.auth.owner_id(c) if CM.shared_key(key) or current["burst_managed"] else None
         )
         CM.save(c, key, start_asked_at=None, create_asked_at=at)
         return code
