@@ -858,12 +858,23 @@ impl Runner {
             readiness_doc["relationship_lanes"] = json!(true);
         }
         if full {
-            // A low workspace volume starts the safe clean-up in the background; its last run is reported.
-            let keep = vec![
+            // A low workspace volume starts the safe clean-up in the background; its last run is reported. It never
+            // touches the runner's state (browser profiles included), configuration or any subscription profile.
+            let mut keep = vec![
                 self.state.directory.clone(),
                 self.config.state_dir(),
                 self.config.path.clone(),
+                self.config
+                    .path
+                    .parent()
+                    .unwrap_or(std::path::Path::new("."))
+                    .join("profiles"),
             ];
+            keep.extend(
+                crate::profiles::configured(&config.data)
+                    .into_iter()
+                    .map(|p| p.directory),
+            );
             self.disk_clean.check(
                 &self.config.projects_dir(),
                 keep,

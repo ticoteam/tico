@@ -9,19 +9,26 @@
 //!    person and not in use, and never one Git tracks or a checkout holding anything unsaved;
 //! 3. on Linux, top-level entries of the temp folder untouched for a day that no process holds open and that hold
 //!    no Git checkout;
-//! 4. `git worktree prune` in Tico's base clones, one at a time under the lock fetches take. Never `git gc`: a
+//! 4. on Linux, package caches in the home folder named in HOME_CACHES (pip, uv, npm, Cargo's registry, Go, Gradle,
+//!    Maven and the like) that no process holds anything under: the next build downloads what it needs again;
+//! 5. `git worktree prune` in Tico's base clones, one at a time under the lock fetches take. Never `git gc`: a
 //!    repack of a large clone outlives the runner's Git time limit, leaves partial packs when stopped, and holds
 //!    the clone's lock while other bots' worktree steps wait;
-//! 5. session worktrees (`sessions/bot-<slug>/<task>`) of open tasks whose bot has had no turn in them for a day and
+//! 6. session worktrees (`sessions/bot-<slug>/<task>`) of open tasks whose bot has had no turn in them for a day and
 //!    that hold nothing unsaved, other bots' tasks first (sessions.rs `evict_idle_sessions`): the next turn on the
 //!    task checks one out again.
 //!
-//! Never touched: an open task's folder under `tasks/`, a folder the server lists nothing for, package caches in the home folder,
-//! a git checkout itself, bot repositories, the runner's state and configuration, credentials, Docker, and
-//! anything on another volume or under a mount point. Nothing is followed through a symlink, and every path is
-//! checked again just before it goes. Each removal is logged with its class and size, and the last run rides on
-//! the readiness report (`disk_cleanup`). What is left is for the machine's disk to grow (cloud machines do it on
-//! their own) or for a person.
+//! Between the low mark and 35% free, step 4 alone runs at most once a day (`sweep_mark`), so the caches do not grow
+//! until the volume is low.
+//!
+//! Never touched: an open task's folder under `tasks/`, a folder the server lists nothing for, a home-folder cache
+//! outside HOME_CACHES, a git checkout itself, bot repositories, Docker, and anything on another volume or under a
+//! mount point. Before any removal, a path that is, holds or sits inside the runner's state, configuration or
+//! subscription profiles, or a sign-in, credential or browser profile in the home folder (HOME_DENY) is refused, and
+//! so is a tree with a file named like a credential or browser database in it, or a symlink into one of those
+//! (`tripwire`). Nothing is followed through a symlink, and every path is checked again just before it goes. Each
+//! removal is logged with its class and size, and the last run rides on the readiness report (`disk_cleanup`). What
+//! is left is for the machine's disk to grow (cloud machines do it on their own) or for a person.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::unix::ffi::OsStringExt;
@@ -50,6 +57,71 @@ const PASS_WAIT: Duration = Duration::from_secs(10 * 60);
 /// and writes nothing large.
 pub const MAINTENANCE: &[&str] = &["worktree", "prune"];
 
+/// At most one preventive sweep of the home folder's package caches this often.
+pub const SWEEP_EVERY: Duration = Duration::from_secs(24 * 3600);
+/// More entries than this in one tree and the tripwire cannot vouch for it: it is kept.
+const TRIPWIRE_MAX_ENTRIES: u64 = 2_000_000;
+
+/// Package caches in the home folder, relative to it, that the clean-up may remove whole: each is only ever filled
+/// again by its tool. Never Cargo's `credentials*`, `bin` or `config*`, Docker's data, or Playwright's browsers.
+pub const HOME_CACHES: &[&str] = &[
+    ".cache/pip",
+    ".cache/uv",
+    ".cache/pypoetry/cache",
+    ".cache/pre-commit",
+    ".npm/_cacache",
+    ".cache/yarn",
+    ".yarn/berry/cache",
+    ".local/share/pnpm/store",
+    ".cache/node-gyp",
+    ".cargo/registry/cache",
+    ".cargo/registry/src",
+    ".cargo/git/checkouts",
+    ".cache/go-build",
+    "go/pkg/mod/cache/download",
+    ".gradle/caches",
+    ".m2/repository",
+    ".cache/bazel",
+    ".cache/sccache",
+    ".cache/ccache",
+];
+
+/// Home-relative sign-ins, credentials and browser profiles: no removal is one, holds one or sits inside one. A
+/// trailing `*` matches the rest of that last name.
+pub const HOME_DENY: &[&str] = &[
+    ".claude",
+    ".claude.json",
+    ".codex",
+    ".gemini",
+    ".config/claude*",
+    ".local/share/claude*",
+    ".antigravity*",
+    ".pi",
+    ".config/gh",
+    ".git-credentials",
+    ".gitconfig",
+    ".ssh",
+    ".gnupg",
+    ".netrc",
+    ".npmrc",
+    ".yarnrc*",
+    ".pypirc",
+    ".docker",
+    ".aws",
+    ".azure",
+    ".config/gcloud",
+    ".kube",
+    ".config/tico",
+    ".local/share/keyrings",
+    ".password-store",
+    ".config/google-chrome",
+    ".config/chromium",
+    ".mozilla",
+    ".cache/google-chrome",
+    ".cache/chromium",
+    ".cache/ms-playwright",
+];
+
 /// Free bytes under which the clean-up runs: 15% of the volume or 10 GB, whichever is larger, but never above a
 /// quarter of a small volume or 40 GB of a large one.
 pub fn low_mark(total: u64) -> u64 {
@@ -57,10 +129,16 @@ pub fn low_mark(total: u64) -> u64 {
     (total / 100 * 15).max(10 * gb).min(total / 4).min(40 * gb)
 }
 
+/// Free bytes under which the daily sweep of the home folder's package caches runs: 35% of the volume.
+pub fn sweep_mark(total: u64) -> u64 {
+    total / 100 * 35
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Class {
     Tmp,
     FinishedTaskCache,
+    HomeCache,
     Git,
     IdleSession,
 }
@@ -70,6 +148,7 @@ impl Class {
         match self {
             Class::Tmp => "tmp",
             Class::FinishedTaskCache => "finished_task_cache",
+            Class::HomeCache => "home_cache",
             Class::Git => "git",
             Class::IdleSession => "idle_session_worktree",
         }
@@ -242,8 +321,10 @@ pub struct Scope {
     /// Paths a process holds open (files, working folders, mapped files); None where they cannot be read, and then
     /// the temp folder is left alone.
     pub held: Option<HashSet<PathBuf>>,
-    /// Folders never removed nor removed from: the runner's state and configuration.
+    /// Folders never removed nor removed from: the runner's state, configuration and subscription profiles.
     pub keep: Vec<PathBuf>,
+    /// The home folder: its HOME_CACHES may go (only while `held` is known) and its HOME_DENY never do.
+    pub home: Option<PathBuf>,
     pub now: f64,
 }
 
@@ -371,6 +452,155 @@ fn held_under(path: &Path, held: &HashSet<PathBuf>) -> bool {
     held.iter().any(|h| h.starts_with(path))
 }
 
+/// Lowercased, so a case-insensitive volume's `~/.SSH` is still `~/.ssh`; `.` and `..` undone by their text.
+fn folded(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str().to_string_lossy().to_lowercase()),
+        }
+    }
+    out
+}
+
+/// `path` as written and, when it resolves, as resolved, both folded.
+fn forms(path: &Path) -> Vec<PathBuf> {
+    let mut out = vec![folded(path)];
+    if let Ok(real) = path.canonicalize() {
+        out.push(folded(&real));
+    }
+    out
+}
+
+/// What no removal may be, hold or sit inside: the runner's state, configuration and profiles (`Scope::keep`) and the
+/// home folder's HOME_DENY.
+#[derive(Debug, Clone, Default)]
+pub struct Deny {
+    keep: Vec<PathBuf>,
+    homes: Vec<PathBuf>,
+}
+
+impl Deny {
+    pub fn of(scope: &Scope) -> Deny {
+        Deny {
+            keep: scope.keep.iter().flat_map(|k| forms(k)).collect(),
+            homes: scope.home.iter().flat_map(|h| forms(h)).collect(),
+        }
+    }
+
+    /// Whether `path`, as written or resolved, is, holds or sits inside anything denied.
+    pub fn refuses(&self, path: &Path) -> bool {
+        forms(path).iter().any(|p| {
+            self.keep
+                .iter()
+                .any(|k| k.starts_with(p) || p.starts_with(k))
+                || self
+                    .homes
+                    .iter()
+                    .any(|h| HOME_DENY.iter().any(|d| home_denied(p, h, d)))
+        })
+    }
+}
+
+/// Whether folded `path` is, holds or sits inside the home-relative `entry` (a trailing `*` matches the rest of its
+/// last name). A folder that could hold a match counts as holding one.
+fn home_denied(path: &Path, home: &Path, entry: &str) -> bool {
+    let entry = Path::new(entry);
+    let (Some(last), parent) = (entry.file_name(), entry.parent()) else {
+        return true;
+    };
+    let folder = home.join(parent.unwrap_or(Path::new("")));
+    if folder.starts_with(path) {
+        return true;
+    }
+    let Some(Component::Normal(name)) = path
+        .strip_prefix(&folder)
+        .ok()
+        .and_then(|rest| rest.components().next())
+    else {
+        return false;
+    };
+    let (name, last) = (name.to_string_lossy(), last.to_string_lossy());
+    match last.strip_suffix('*') {
+        Some(prefix) => name.starts_with(prefix),
+        None => name == last,
+    }
+}
+
+/// A name a sign-in, credential, key or browser profile file goes by.
+fn secret_name(name: &str) -> bool {
+    let n = name.to_lowercase();
+    [
+        "cookies",
+        "login data",
+        "local state",
+        ".credentials.json",
+        "auth.json",
+        "hosts.yml",
+    ]
+    .contains(&n.as_str())
+        || n.starts_with("credentials")
+        || n.starts_with("id_")
+        || n.contains("token")
+        || n.ends_with(".pem")
+        || n.ends_with(".key")
+}
+
+/// Whether `root`'s tree may hold a sign-in or credential, so nothing of it goes: an entry named like one
+/// (`secret_name`), a symlink that points at something `deny` refuses, a folder that could not be read, or more than
+/// TRIPWIRE_MAX_ENTRIES entries. Symlinks are read, never followed.
+fn tripwire(root: &Path, deny: &Deny) -> bool {
+    let mut stack = vec![root.to_path_buf()];
+    let mut seen = 0u64;
+    while let Some(path) = stack.pop() {
+        seen += 1;
+        if seen > TRIPWIRE_MAX_ENTRIES
+            || path
+                .file_name()
+                .is_some_and(|n| secret_name(&n.to_string_lossy()))
+        {
+            return true;
+        }
+        let Ok(meta) = path.symlink_metadata() else {
+            return true;
+        };
+        let kind = meta.file_type();
+        if kind.is_symlink() {
+            let Ok(to) = std::fs::read_link(&path) else {
+                return true;
+            };
+            let to = path.parent().map_or(to.clone(), |p| p.join(&to));
+            if deny.refuses(&to) {
+                return true;
+            }
+        } else if kind.is_dir() {
+            let Ok(entries) = std::fs::read_dir(&path) else {
+                return true;
+            };
+            for entry in entries {
+                match entry {
+                    Ok(e) => stack.push(e.path()),
+                    Err(_) => return true,
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Each HOME_CACHES folder under `home` that is there, reached through no symlink, on volume `dev`.
+fn home_caches(home: &Path, dev: u64) -> Vec<PathBuf> {
+    HOME_CACHES
+        .iter()
+        .filter_map(|rel| under(home, rel))
+        .filter(|p| device(p) == Some(dev))
+        .collect()
+}
+
 /// The workspace folder and its volume.
 fn workspace_device(scope: &Scope) -> Option<(PathBuf, u64)> {
     let ws = real_root(&scope.workspace)?;
@@ -398,6 +628,7 @@ pub fn plan(scope: &Scope) -> Vec<Candidate> {
     let Some((ws, dev)) = workspace_device(scope) else {
         return out;
     };
+    let deny = Deny::of(scope);
     if let (Some(folders), Some(tasks)) = (&scope.folders, under(&ws, "tasks")) {
         let mut finished = vec![];
         if let Ok(entries) = std::fs::read_dir(&tasks) {
@@ -420,7 +651,11 @@ pub fn plan(scope: &Scope) -> Vec<Candidate> {
                 worktrees::scratch(&folder, 1, &mut caches, &mut checkouts);
                 for dir in caches {
                     let tree = walk(&dir, dev);
-                    if !tree.plain() || scope.held.as_ref().is_some_and(|h| held_under(&dir, h)) {
+                    if !tree.plain()
+                        || scope.held.as_ref().is_some_and(|h| held_under(&dir, h))
+                        || deny.refuses(&dir)
+                        || tripwire(&dir, &deny)
+                    {
                         continue;
                     }
                     let checkout = checkout_of(&dir, &folder);
@@ -463,7 +698,12 @@ pub fn plan(scope: &Scope) -> Vec<Candidate> {
                     continue;
                 }
                 let tree = walk(&path, dev);
-                if !tree.plain() || tree.foreign || tree.newest >= cutoff {
+                if !tree.plain()
+                    || tree.foreign
+                    || tree.newest >= cutoff
+                    || deny.refuses(&path)
+                    || tripwire(&path, &deny)
+                {
                     continue;
                 }
                 found.push(Candidate {
@@ -478,6 +718,29 @@ pub fn plan(scope: &Scope) -> Vec<Candidate> {
             found.sort_by(|a, b| a.newest.total_cmp(&b.newest));
             out.extend(found);
         }
+    }
+    // Home caches only where what processes hold is known: a build reading one now keeps it.
+    if let (Some(held), Some(home)) = (&scope.held, scope.home.as_deref().and_then(real_root)) {
+        let mut found = vec![];
+        for dir in home_caches(&home, dev) {
+            if kept(&dir, &scope.keep) || held_under(&dir, held) || deny.refuses(&dir) {
+                continue;
+            }
+            let tree = walk(&dir, dev);
+            if !tree.plain() || tree.foreign || tree.bytes == 0 || tripwire(&dir, &deny) {
+                continue;
+            }
+            found.push(Candidate {
+                class: Class::HomeCache,
+                path: dir,
+                bytes: tree.bytes,
+                newest: tree.newest,
+                folder: None,
+                checkout: None,
+            });
+        }
+        found.sort_by_key(|a| std::cmp::Reverse(a.bytes));
+        out.extend(found);
     }
     out
 }
@@ -568,20 +831,40 @@ pub fn remove(c: &Candidate, scope: &Scope) -> u64 {
     let Some((_, dev)) = workspace_device(scope) else {
         return 0;
     };
-    let roots = roots(scope, dev);
-    // Still where it was planned: not a symlink, nothing on the way resolved elsewhere, inside a root.
+    // Still where it was planned: not a symlink, nothing on the way resolved elsewhere, inside a root (a home cache:
+    // one of HOME_CACHES itself, and only while what processes hold is known).
+    let inside = match c.class {
+        Class::HomeCache => {
+            scope.held.is_some()
+                && scope
+                    .home
+                    .as_deref()
+                    .and_then(real_root)
+                    .is_some_and(|h| home_caches(&h, dev).contains(&c.path))
+        }
+        _ => roots(scope, dev)
+            .iter()
+            .any(|r| c.path.starts_with(r) && c.path != *r),
+    };
     if is_symlink(&c.path)
         || c.path.canonicalize().ok().as_deref() != Some(c.path.as_path())
-        || !roots.iter().any(|r| c.path.starts_with(r) && c.path != *r)
+        || !inside
     {
         return 0;
     }
-    if kept(&c.path, &scope.keep) || scope.held.as_ref().is_some_and(|h| held_under(&c.path, h)) {
+    let deny = Deny::of(scope);
+    if kept(&c.path, &scope.keep)
+        || deny.refuses(&c.path)
+        || scope.held.as_ref().is_some_and(|h| held_under(&c.path, h))
+    {
         return 0;
     }
-    // Nothing in it became a checkout, a live file or a mount point since it was planned.
+    // Nothing in it became a checkout, a live file, a mount point or a credential since it was planned.
     let tree = walk(&c.path, dev);
-    if !tree.plain() || (c.class == Class::Tmp && tree.foreign) {
+    if !tree.plain()
+        || (matches!(c.class, Class::Tmp | Class::HomeCache) && tree.foreign)
+        || tripwire(&c.path, &deny)
+    {
         return 0;
     }
     let meta = match c.path.symlink_metadata() {
@@ -664,7 +947,8 @@ impl Tally {
 fn label(path: &Path, scope: &Scope) -> String {
     let named = [("workspace", &scope.workspace)]
         .into_iter()
-        .chain(scope.temps.iter().map(|t| ("tmp", t)));
+        .chain(scope.temps.iter().map(|t| ("tmp", t)))
+        .chain(scope.home.iter().map(|h| ("home", h)));
     for (name, root) in named {
         if let Some(rest) = root
             .canonicalize()
@@ -683,11 +967,22 @@ fn free(workspace: &Path) -> u64 {
         .unwrap_or(u64::MAX)
 }
 
-/// Runs the clean-up when the workspace volume is low, at most once per CLEAN_EVERY, one at a time, and keeps the
-/// last run's report for readiness.
+/// Which clean-up is due (`DiskClean::due`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sweep {
+    /// Below the low mark: every step, at most once per CLEAN_EVERY.
+    Full,
+    /// Below `sweep_mark` but above the low mark: the home folder's package caches alone, at most once per SWEEP_EVERY.
+    HomeCaches,
+}
+
+/// Runs the clean-up when the workspace volume is low, at most once per CLEAN_EVERY, and the home caches' sweep when
+/// it is below `sweep_mark`, at most once per SWEEP_EVERY, one at a time, and keeps the last run's report for
+/// readiness.
 #[derive(Default)]
 pub struct DiskClean {
     last: Mutex<Option<Instant>>,
+    last_sweep: Mutex<Option<Instant>>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     report: Mutex<Option<Value>>,
 }
@@ -702,7 +997,26 @@ impl DiskClean {
         self.report.lock().unwrap().clone()
     }
 
-    /// Start a clean-up when the workspace volume is below its low mark and none ran within CLEAN_EVERY.
+    /// The clean-up due at `now` for a volume of `total` bytes with `free` free, its time taken when one is.
+    pub fn due(&self, total: u64, free: u64, now: Instant) -> Option<Sweep> {
+        let take = |last: &Mutex<Option<Instant>>, every: Duration| {
+            let mut last = last.lock().unwrap();
+            if last.is_some_and(|at| now.saturating_duration_since(at) < every) {
+                return false;
+            }
+            *last = Some(now);
+            true
+        };
+        if free < low_mark(total) {
+            take(&self.last, CLEAN_EVERY).then_some(Sweep::Full)
+        } else if free < sweep_mark(total) {
+            take(&self.last_sweep, SWEEP_EVERY).then_some(Sweep::HomeCaches)
+        } else {
+            None
+        }
+    }
+
+    /// Start the clean-up that is due (`due`), unless one is still running.
     pub fn check(
         self: &Arc<Self>,
         workspace: &Path,
@@ -715,30 +1029,117 @@ impl DiskClean {
         let Some((total, free_now)) = crate::readiness::disk_usage(workspace) else {
             return;
         };
-        let low = low_mark(total);
-        if free_now >= low {
-            return;
-        }
         let mut task = self.task.lock().unwrap();
-        if task.as_ref().is_some_and(|t| !t.is_finished())
-            || self
-                .last
-                .lock()
-                .unwrap()
-                .is_some_and(|at| at.elapsed() < CLEAN_EVERY)
-        {
+        if task.as_ref().is_some_and(|t| !t.is_finished()) {
             return;
         }
-        *self.last.lock().unwrap() = Some(Instant::now());
+        let Some(sweep) = self.due(total, free_now, Instant::now()) else {
+            return;
+        };
+        let low = low_mark(total);
         let (me, workspace, client) = (self.clone(), workspace.to_path_buf(), client.clone());
         *task = Some(tokio::spawn(async move {
-            let report = run(
-                &workspace, keep, &client, host, trees, sessions, low, free_now,
-            )
-            .await;
-            *me.report.lock().unwrap() = Some(report);
+            let report = match sweep {
+                Sweep::Full => Some(
+                    run(
+                        &workspace, keep, &client, host, trees, sessions, low, free_now,
+                    )
+                    .await,
+                ),
+                Sweep::HomeCaches => {
+                    sweep_home_caches(&workspace, keep, low, sweep_mark(total), free_now).await
+                }
+            };
+            if let Some(report) = report {
+                *me.report.lock().unwrap() = Some(report);
+            }
         }));
     }
+}
+
+/// The home folder from HOME, when it is an absolute path.
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|h| h.is_absolute())
+}
+
+/// The runner's own folders, absolute and resolved where they can be.
+fn resolved(keep: Vec<PathBuf>) -> Vec<PathBuf> {
+    keep.into_iter()
+        .filter(|k| k.is_absolute())
+        .map(|k| k.canonicalize().unwrap_or(k))
+        .collect()
+}
+
+/// What the preventive sweep may look at: the home folder's caches alone, never a task folder or the temp folder.
+pub fn home_scope(
+    workspace: &Path,
+    keep: Vec<PathBuf>,
+    home: Option<PathBuf>,
+    held: Option<HashSet<PathBuf>>,
+) -> Scope {
+    Scope {
+        workspace: workspace.to_path_buf(),
+        folders: None,
+        temps: vec![],
+        held,
+        keep,
+        home,
+        now: crate::util::epoch_s(),
+    }
+}
+
+/// Remove the home caches `scope` plans, largest first, until `enough`; each logged and counted.
+fn clean_home_caches(scope: &Scope, enough: &dyn Fn() -> bool) -> Tally {
+    let mut tally = Tally::default();
+    for c in plan(scope) {
+        if enough() {
+            break;
+        }
+        if c.class != Class::HomeCache {
+            continue;
+        }
+        let freed = remove(&c, scope);
+        if freed > 0 {
+            log(&format!(
+                "Tico runner: disk clean-up removed {} {} ({:.1} MB)",
+                c.class.name(),
+                label(&c.path, scope),
+                freed as f64 / 1e6
+            ));
+            tally.add(c.class, freed);
+        }
+    }
+    tally
+}
+
+/// The daily sweep of the home folder's package caches while the volume is below `mark`; its report when it freed
+/// anything (an empty one would hide the last real clean-up).
+async fn sweep_home_caches(
+    workspace: &Path,
+    keep: Vec<PathBuf>,
+    low: u64,
+    mark: u64,
+    before: u64,
+) -> Option<Value> {
+    let held = tokio::task::spawn_blocking(held_paths).await.ok().flatten();
+    let scope = home_scope(workspace, resolved(keep), home_dir(), held);
+    let ws = workspace.to_path_buf();
+    let tally =
+        tokio::task::spawn_blocking(move || clean_home_caches(&scope, &|| free(&ws) >= mark))
+            .await
+            .unwrap_or_default();
+    if tally.classes.is_empty() {
+        return None;
+    }
+    let after = free(workspace);
+    crate::util::diagnostic(&format!(
+        "Tico runner: disk below 35% free; clearing home package caches freed {:.1} GB ({:.1} GB free now)",
+        tally.classes.values().map(|v| v.1).sum::<u64>() as f64 / GB,
+        after as f64 / GB,
+    ));
+    Some(report(&tally, before, after, low, crate::util::epoch_s()))
 }
 
 /// Every lock that keeps a turn or worktree step out of a task folder while something in it goes: each owner's
@@ -830,17 +1231,14 @@ async fn run(
     // A root inside the Tico install is never cleaned.
     temps.retain(|r| crate::repo_safety::outside_installation(r).is_ok());
     let workspace_ok = crate::repo_safety::outside_installation(workspace).is_ok();
-    let keep: Vec<PathBuf> = keep
-        .into_iter()
-        .filter(|k| k.is_absolute())
-        .map(|k| k.canonicalize().unwrap_or(k))
-        .collect();
+    let keep = resolved(keep);
     let scope = Scope {
         workspace: workspace.to_path_buf(),
         folders: folders.filter(|_| workspace_ok),
         temps,
         held: tokio::task::spawn_blocking(held_paths).await.ok().flatten(),
         keep,
+        home: home_dir(),
         now: crate::util::epoch_s(),
     };
     let planned = {
@@ -1110,8 +1508,35 @@ mod tests {
             temps: vec![root.join("tmp")],
             held: Some(HashSet::new()),
             keep: vec![root.join("state-r1")],
+            home: Some(root.join("home")),
             now: crate::util::epoch_s(),
         }
+    }
+
+    fn forged(class: Class, path: &Path) -> Candidate {
+        Candidate {
+            class,
+            path: path.to_path_buf(),
+            bytes: 1,
+            newest: 0.0,
+            folder: None,
+            checkout: None,
+        }
+    }
+
+    /// The three allowlisted caches the home-cache tests fill, smallest first.
+    fn home_caches_filled(home: &Path) -> Vec<PathBuf> {
+        file(&home.join(".cache/pip/http/a/b/c1"), 4096);
+        file(&home.join(".npm/_cacache/content-v2/sha512/ab/cd"), 8192);
+        file(
+            &home.join(".cargo/registry/cache/index.crates.io-1/serde-1.0.crate"),
+            16384,
+        );
+        vec![
+            home.join(".cache/pip"),
+            home.join(".npm/_cacache"),
+            home.join(".cargo/registry/cache"),
+        ]
     }
 
     fn cargo_target(dir: &Path) {
@@ -1742,6 +2167,307 @@ mod tests {
         } else {
             assert_eq!(size, 0);
         }
+    }
+
+    #[test]
+    fn home_caches_on_the_allowlist_go_when_unheld_and_stay_when_held() {
+        let (_g, root) = temp("home");
+        let mut s = scope(&root);
+        let home = root.join("home");
+        let caches = home_caches_filled(&home);
+        // Beside them, what is not on the allowlist: Cargo's own tools and sign-in, Playwright's browsers, another cache.
+        for keep in [
+            ".cargo/bin/cargo-tool",
+            ".cargo/config.toml",
+            ".cache/ms-playwright/chromium-1/chrome",
+            ".cache/other-tool/blob",
+            ".docker/buildx/blob",
+        ] {
+            file(&home.join(keep), 4096);
+        }
+        // Largest first, and nothing but the allowlist.
+        let got = planned(&s);
+        let homes: Vec<_> = got.iter().filter(|c| c.0 == Class::HomeCache).collect();
+        assert_eq!(
+            homes.iter().map(|c| c.1.clone()).collect::<Vec<_>>(),
+            caches.iter().rev().cloned().collect::<Vec<_>>()
+        );
+        assert!(got
+            .iter()
+            .all(|(_, p)| !p.starts_with(&home) || caches.contains(p)));
+        // One a process holds anything under is not planned, and one held after it was planned is not removed.
+        s.held = Some(HashSet::from([caches[0].join("http/a/b/c1")]));
+        assert!(plan(&s).iter().all(|c| c.path != caches[0]));
+        let late = plan(&s).into_iter().find(|c| c.path == caches[1]).unwrap();
+        s.held = Some(HashSet::from([caches[1].join("content-v2")]));
+        assert_eq!(remove(&late, &s), 0);
+        assert!(caches[1].join("content-v2/sha512/ab/cd").exists());
+        // Where held paths cannot be read (not Linux), no home cache is planned or removed.
+        s.held = None;
+        assert!(plan(&s).iter().all(|c| c.class != Class::HomeCache));
+        assert_eq!(remove(&forged(Class::HomeCache, &caches[2]), &s), 0);
+        // Unheld: each goes, and only it.
+        s.held = Some(HashSet::new());
+        for c in plan(&s).into_iter().filter(|c| c.class == Class::HomeCache) {
+            assert!(remove(&c, &s) > 0, "{}", c.path.display());
+        }
+        assert!(caches.iter().all(|c| !c.exists()));
+        for kept in [
+            ".cargo/bin/cargo-tool",
+            ".cargo/config.toml",
+            ".cache/ms-playwright/chromium-1/chrome",
+            ".cache/other-tool/blob",
+            ".docker/buildx/blob",
+        ] {
+            assert!(home.join(kept).exists(), "{kept}");
+        }
+        // A home cache reached through a symlink, or a home folder that is one, is never planned.
+        let (_o, outside) = temp("outside-cache");
+        file(&outside.join("pip/http/x"), 4096);
+        std::fs::create_dir_all(home.join(".cache")).unwrap();
+        std::os::unix::fs::symlink(outside.join("pip"), home.join(".cache/pip")).unwrap();
+        assert!(plan(&s).iter().all(|c| c.class != Class::HomeCache));
+        assert_eq!(
+            remove(&forged(Class::HomeCache, &home.join(".cache/pip")), &s),
+            0
+        );
+        std::os::unix::fs::symlink(&outside, root.join("linked-home")).unwrap();
+        s.home = Some(root.join("linked-home"));
+        assert!(plan(&s).iter().all(|c| c.class != Class::HomeCache));
+        assert!(outside.join("pip/http/x").exists());
+    }
+
+    #[test]
+    fn the_daily_sweep_fires_once_a_day_between_the_low_mark_and_35_percent() {
+        let gb = GB as u64;
+        let total = 100 * gb;
+        let (low, mark) = (low_mark(total), sweep_mark(total));
+        assert_eq!((low, mark), (15 * gb, 35 * gb));
+        let d = DiskClean::new();
+        let t0 = Instant::now();
+        // Above 35% free: nothing, and no day is taken.
+        assert_eq!(d.due(total, 50 * gb, t0), None);
+        assert_eq!(d.due(total, 20 * gb, t0), Some(Sweep::HomeCaches));
+        for later in [60, 3600, 23 * 3600] {
+            assert_eq!(d.due(total, 20 * gb, t0 + Duration::from_secs(later)), None);
+        }
+        let next_day = t0 + SWEEP_EVERY + Duration::from_secs(1);
+        assert_eq!(d.due(total, 20 * gb, next_day), Some(Sweep::HomeCaches));
+        // Below the low mark the full clean-up keeps its own 30 minutes, whatever the sweep did.
+        assert_eq!(d.due(total, 10 * gb, t0), Some(Sweep::Full));
+        assert_eq!(d.due(total, 10 * gb, t0 + Duration::from_secs(60)), None);
+        assert_eq!(
+            d.due(total, 10 * gb, t0 + CLEAN_EVERY + Duration::from_secs(1)),
+            Some(Sweep::Full)
+        );
+        assert_eq!(
+            d.due(total, 20 * gb, next_day + Duration::from_secs(60)),
+            None
+        );
+    }
+
+    #[test]
+    fn the_daily_sweep_takes_home_caches_alone() {
+        let (_g, root) = temp("sweep");
+        let s = scope(&root);
+        let home = root.join("home");
+        let caches = home_caches_filled(&home);
+        // What a full clean-up would take: a finished task's cache and an old temp entry.
+        let finished = root.join("ws/tasks/done1/acme__app/target");
+        cargo_target(&finished);
+        let old = root.join("tmp/old-build");
+        file(&old.join("big"), 4096);
+        age_tree(&old, 2.0 * 86400.0);
+        assert!(planned(&s)
+            .iter()
+            .any(|(c, _)| *c == Class::FinishedTaskCache));
+        assert!(planned(&s).iter().any(|(c, _)| *c == Class::Tmp));
+        let sweep = home_scope(
+            &s.workspace,
+            s.keep.clone(),
+            s.home.clone(),
+            Some(HashSet::new()),
+        );
+        assert!(plan(&sweep).iter().all(|c| c.class == Class::HomeCache));
+        // Enough free already: nothing goes.
+        assert!(clean_home_caches(&sweep, &|| true).classes.is_empty());
+        assert!(caches.iter().all(|c| c.exists()));
+        let tally = clean_home_caches(&sweep, &|| false);
+        assert_eq!(
+            tally.classes.keys().collect::<Vec<_>>(),
+            vec![&Class::HomeCache]
+        );
+        assert_eq!(tally.classes[&Class::HomeCache].0, 3);
+        assert_eq!(
+            report(&tally, 1, 2, 3, 0.0)["classes"][0]["kind"],
+            "home_cache"
+        );
+        assert!(caches.iter().all(|c| !c.exists()));
+        assert!(finished.join("debug/big").exists() && old.join("big").exists());
+    }
+
+    /// Every folder the hard denylist covers, under `home` and the runner's own folders.
+    fn denied_folders(root: &Path, home: &Path) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = HOME_DENY
+            .iter()
+            .map(|d| home.join(d.replace('*', "-x")))
+            .collect();
+        out.extend([
+            root.join("state-r1"),
+            root.join("state-r1/browsers/default"),
+            root.join("config/profiles/acme"),
+            root.join("profile-dirs/acme"),
+            home.join(".SSH"),
+            home.join(".config/Google-Chrome/Default"),
+        ]);
+        out
+    }
+
+    fn deny_scope(root: &Path) -> Scope {
+        let mut s = scope(root);
+        s.keep = vec![
+            root.join("state-r1"),
+            root.join("config/runner.json"),
+            root.join("config/profiles"),
+            root.join("profile-dirs/acme"),
+        ];
+        s
+    }
+
+    #[test]
+    fn the_denylist_refuses_every_sign_in_credential_browser_and_runner_folder() {
+        let (_g, root) = temp("deny");
+        let s = deny_scope(&root);
+        let home = root.join("home");
+        let deny = Deny::of(&s);
+        for d in denied_folders(&root, &home) {
+            // The folder itself, anything inside it, and any folder holding it.
+            assert!(deny.refuses(&d), "{}", d.display());
+            assert!(deny.refuses(&d.join("inner/file")), "{}", d.display());
+            assert!(deny.refuses(d.parent().unwrap()), "{}", d.display());
+        }
+        for f in ["config/runner.json", "config"] {
+            assert!(deny.refuses(&root.join(f)), "{f}");
+        }
+        assert!(deny.refuses(&home) && deny.refuses(&home.join(".cache")));
+        assert!(deny.refuses(&home.join(".cache/pip/../../.ssh/id")));
+        // The allowlisted caches themselves are not denied.
+        for c in HOME_CACHES {
+            assert!(!deny.refuses(&home.join(c)), "{c}");
+        }
+        assert!(!deny.refuses(&root.join("ws/tasks/done1/acme__app/target")));
+        // A denied folder as the temp folder (TMPDIR pointed into it): nothing in it is planned or removed.
+        for d in denied_folders(&root, &home) {
+            let entry = d.join("old-leftover");
+            file(&entry.join("blob"), 4096);
+            age_tree(&entry, 2.0 * 86400.0);
+            let mut t = s.clone();
+            t.temps = vec![d.clone()];
+            assert!(
+                plan(&t).iter().all(|c| !c.path.starts_with(&d)),
+                "{}",
+                d.display()
+            );
+            assert_eq!(
+                remove(&forged(Class::Tmp, &entry), &t),
+                0,
+                "{}",
+                d.display()
+            );
+            assert!(entry.join("blob").exists());
+        }
+        // A home folder inside the temp folder: the temp entry holding it is never planned.
+        let mut t = s.clone();
+        let tmp_home = root.join("tmp/home-in-tmp");
+        file(&tmp_home.join(".ssh/id_x"), 10);
+        file(&tmp_home.join("plain"), 10);
+        age_tree(&tmp_home, 2.0 * 86400.0);
+        t.home = Some(tmp_home.clone());
+        assert!(plan(&t).iter().all(|c| c.path != tmp_home));
+        assert_eq!(remove(&forged(Class::Tmp, &tmp_home), &t), 0);
+        // A profile kept inside an allowlisted cache keeps that cache.
+        let mut t = s.clone();
+        home_caches_filled(&home);
+        t.keep.push(home.join(".cache/pip/http/profile"));
+        assert!(plan(&t).iter().all(|c| c.path != home.join(".cache/pip")));
+        assert_eq!(
+            remove(&forged(Class::HomeCache, &home.join(".cache/pip")), &t),
+            0
+        );
+        assert!(home.join(".cache/pip/http/a/b/c1").exists());
+    }
+
+    #[test]
+    fn a_tree_holding_a_credential_name_or_a_link_into_a_denied_folder_is_never_planned_or_removed()
+    {
+        let (_g, root) = temp("tripwire");
+        let s = deny_scope(&root);
+        let home = root.join("home");
+        let pip = home.join(".cache/pip");
+        let names = [
+            "Cookies",
+            "Login Data",
+            "Local State",
+            ".credentials.json",
+            "auth.json",
+            "hosts.yml",
+            "credentials",
+            "credentials.toml",
+            "refresh_token",
+            "GH_TOKEN.txt",
+            "id_ed25519",
+            "server.pem",
+            "tls.KEY",
+        ];
+        for name in names {
+            home_caches_filled(&home);
+            file(&pip.join("http/deep").join(name), 10);
+            assert!(
+                plan(&s).iter().all(|c| c.path != pip),
+                "{name} did not keep the cache"
+            );
+            assert_eq!(remove(&forged(Class::HomeCache, &pip), &s), 0, "{name}");
+            assert!(pip.join("http/deep").join(name).exists());
+            std::fs::remove_file(pip.join("http/deep").join(name)).unwrap();
+        }
+        // The other caches, holding nothing of the kind, still go.
+        assert!(plan(&s)
+            .iter()
+            .any(|c| c.path == home.join(".npm/_cacache")));
+        // The same names keep a finished task's rebuildable folder and an old temp entry.
+        let modules = root.join("ws/tasks/done1/acme__app/node_modules");
+        file(&modules.join("pkg/index.js"), 4096);
+        file(&modules.join("pkg/auth.json"), 10);
+        let old = root.join("tmp/old-session");
+        file(&old.join("Default/Cookies"), 4096);
+        age_tree(&old, 2.0 * 86400.0);
+        let got = planned(&s);
+        assert!(got.iter().all(|(_, p)| *p != modules && *p != old));
+        assert_eq!(remove(&forged(Class::FinishedTaskCache, &modules), &s), 0);
+        assert_eq!(remove(&forged(Class::Tmp, &old), &s), 0);
+        assert!(modules.join("pkg/index.js").exists() && old.join("Default/Cookies").exists());
+        // A symlink in an allowlisted cache that points at a denied folder (absolute, relative, or at the runner's
+        // state) keeps the cache, and what it points at is never touched.
+        file(&home.join(".ssh/config"), 10);
+        file(&root.join("state-r1/browsers/default/prefs"), 10);
+        let uv = home.join(".cache/uv");
+        for (name, to) in [
+            ("abs", home.join(".ssh")),
+            ("rel", PathBuf::from("../../../../.ssh")),
+            ("state", root.join("state-r1/browsers")),
+            ("chrome", home.join(".config/google-chrome")),
+        ] {
+            file(&uv.join("archive-v0/x/blob"), 4096);
+            std::os::unix::fs::symlink(&to, uv.join("archive-v0/x").join(name)).unwrap();
+            assert!(plan(&s).iter().all(|c| c.path != uv), "{name}");
+            assert_eq!(remove(&forged(Class::HomeCache, &uv), &s), 0, "{name}");
+            std::fs::remove_file(uv.join("archive-v0/x").join(name)).unwrap();
+        }
+        assert!(home.join(".ssh/config").exists());
+        assert!(root.join("state-r1/browsers/default/prefs").exists());
+        // With nothing of the kind left, the cache goes.
+        let c = plan(&s).into_iter().find(|c| c.path == uv).unwrap();
+        assert!(remove(&c, &s) > 0);
     }
 
     #[test]
