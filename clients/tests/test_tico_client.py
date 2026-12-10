@@ -325,3 +325,22 @@ def test_cli_tool_for_marks_the_actual_tool_for_task_show_and_bot_repos():
         ("/api/v2/bots/builder/repositories", None),
         ("/api/v2/bots/builder/repositories", "cli:tico_bot_repos_set"),
     ]
+
+
+def test_tico_file_hosting_redirect_downloads_bytes_without_the_turn_token():
+    contents = b"image bytes"
+    target = "https://files.acme.example/blobs/f1?e=123&k=k&s=s"
+    calls = []
+
+    class Redirecting:
+        def open(self, req, timeout=None):
+            calls.append((req.full_url, req.has_header("Authorization")))
+            if len(calls) == 1:
+                headers = {"Location": target, "X-Content-SHA256": hashlib.sha256(contents).hexdigest()}
+                raise urllib.error.HTTPError(req.full_url, 302, "Found", headers, io.BytesIO())
+            return io.BytesIO(contents)
+
+    client = Client("https://hub.acme.example", "turn-token", retries=0)
+    client.opener = Redirecting()
+    assert client.download("f1") == contents
+    assert calls == [("https://hub.acme.example/api/v2/files/f1", True), (target, False)]

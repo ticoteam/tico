@@ -195,6 +195,7 @@ AUDIENCE = {
     "tico_rules_make": PEOPLE + ("bot", "agent"),
     # An agent may unsnooze a task it owns or requested; customer waits stay person-only on the server.
     "tico_task_unsnooze": PEOPLE + ("bot", "agent"),
+    "tico_slack_readable_channels": PEOPLE,
     **{
         name: PEOPLE
         for name in (
@@ -294,6 +295,13 @@ ASSISTANT_TOOLS = frozenset(
         "tico_task_reassign",
         "tico_task_answer",
         "tico_task_ask",
+        "tico_task_update",
+        "tico_task_snooze",
+        "tico_task_unsnooze",
+        "tico_task_attach",
+        "tico_task_label",
+        "tico_task_link",
+        "tico_task_child_create",
         "tico_needs_you_show",
         "tico_inbox_show",
         "tico_inbox_mark",
@@ -324,6 +332,22 @@ ASSISTANT_TOOLS = frozenset(
         "tico_history_list",
         "tico_doc_search",
         "tico_doc_read",
+        "tico_doc_write",
+        "tico_sql",
+        # Slack channel messages mirrored into Tico use the person's thread access.
+        "tico_slack_readable_channels",
+        "tico_thread_show",
+        "tico_thread_search",
+        # Calendar reads and scheduling use the calendar routes' existing checks.
+        "tico_calendar_list",
+        "tico_calendar_schedule",
+        "tico_calendar_status",
+        "tico_calendar_events",
+        "tico_calendar_free",
+        "tico_calendar_add",
+        "tico_calendar_move",
+        "tico_calendar_cancel",
+        "tico_calendar_search",
         "tico_file_search",
         "tico_file_read",
         "tico_meeting_search",

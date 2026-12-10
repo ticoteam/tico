@@ -579,7 +579,7 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("POST", rf"settings/history/{_S}/undo", agent_ops="do"),
     _p("PUT", r"settings/tool-listing", assistant="person"),
     _p(None, r"push/subscriptions", assistant="person"),
-    _p(None, r"sql", assistant="person"),
+    _p(None, r"sql"),
     # A send, a spend, a stop or a wider audience: never on an Assistant turn's own say-so. The Assistant has no card
     # to propose for any of them (not proposable, not in the settings catalogue), so the person does them themselves.
     _p("POST", rf"cloud-agents/{_S}/add", assistant="person"),

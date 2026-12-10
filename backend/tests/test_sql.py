@@ -1414,8 +1414,6 @@ def test_a_granted_bot_reads_outcome_totals_but_no_proposal_row_and_cannot_write
 
 
 def test_outcome_grants_require_owner_sign_in_and_delegation_does_not_lend_owner_reads(api):
-    import sqlite3
-    from backend import sql as S
     from backend.tests.helpers.assistant import assistant_turn
 
     # Mint a real personal token, so authentication sets via_token rather than a test identity shortcut.
@@ -1433,20 +1431,10 @@ def test_outcome_grants_require_owner_sign_in_and_delegation_does_not_lend_owner
         api.put("/api/v2/outcome-stats/readers/assistant", json={"read": True}, headers=headers(delegated)).status_code
         == 403
     )
-    # The HTTP Assistant policy refuses SQL first; also exercise the database boundary itself.
+    # The owner-only views are absent from the Assistant's SQL connection.
     for view in ("assistant_action_weekly", "mcp_call_weekly"):
-        assert query(api, "SELECT * FROM " + view, delegated, expected=403)["error"]["code"] == "person_only"
-    auth, store = api.app.state.auth, api.app.state.store
-    who = auth.authenticate({"authorization": "Bearer " + delegated}, "/api/v2/sql", "POST")
-    assert who.role == "owner" and who.via == "assistant" and who.task_actor
-    with store.read() as c:
-        conn = S.connect(store.settings.db_path, c, auth, who)
-        try:
-            for view in ("assistant_action_weekly", "mcp_call_weekly"):
-                with pytest.raises(sqlite3.DatabaseError, match="no such table"):
-                    conn.execute("SELECT * FROM " + view).fetchall()
-        finally:
-            conn.close()
+        error = query(api, "SELECT * FROM " + view, delegated, expected=422)["error"]
+        assert error["code"] == "sql" and f"no such table: {view}" in error["detail"]
     assert api.get("/api/v2/live/stats", headers=headers(delegated)).status_code == 403
 
 

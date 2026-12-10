@@ -856,6 +856,8 @@ class _Guard:
             # A routine turn's write is one of its few mail routes (backend/routine_principal.py), already
             # checked against its person's own mailbox; it cites no chat message, having none.
             and not (who.via == routine_principal.VIA and routine_principal.allowed(request.method, request.url.path))
+            # SQL is a read carried as POST. Its route scopes rows and columns to the signed-in person.
+            and not (who.via == "assistant" and request.method == "POST" and request.url.path == "/api/v2/sql")
             and not await asyncio.to_thread(
                 lambda: self.assistant_writes(
                     request.method,
