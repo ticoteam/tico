@@ -129,40 +129,6 @@ SCHEMAS.update(
                 },
             }
         ),
-        "PipelineTasks": obj(
-            {
-                "tasks": items(
-                    obj(
-                        {
-                            "id": "s",
-                            "number": {"type": ["integer", "null"]},
-                            "title": "s",
-                            "owner_id": "n",
-                            "assignee_id": "n",
-                            "status": "s",
-                            "stage_id": "n",
-                            "created_at": "n",
-                            "updated_at": "n",
-                            "done_at": "n",
-                            "closed_at": "n",
-                            "links": items({"type": "string"}),
-                            "roles": {
-                                "type": "object",
-                                "additionalProperties": items({"type": "string"}),
-                            },
-                        }
-                    )
-                ),
-                "next_after": {
-                    "type": ["string", "null"],
-                    "description": "The next page's `after` while there is more; null on the last page",
-                },
-                "cursor": {
-                    "type": ["string", "null"],
-                    "description": "Where this page ended",
-                },
-            }
-        ),
         "CompanyFloor": obj(
             {
                 "pipelines": items(
