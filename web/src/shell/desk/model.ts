@@ -24,6 +24,8 @@ export interface SectionPage {
   label: string;
   to: string;
   count?: 'improve';
+  /** Other addresses this tab stands for: an old page that now lives inside it (/limits is Access & Limits). */
+  also?: readonly string[];
 }
 /** A section of the rail (and a phone's ≡): its row opens `to`, and its strip of pages heads each of them. A section
     with one page or none (Calendar) draws no strip. */
@@ -46,9 +48,8 @@ export const SECTIONS: readonly Section[] = [
     pages: [
       { id: 'alignment', label: 'Goals & Plans', to: '/alignment' },
       { id: 'rules', label: 'Rules', to: '/rules' },
-      { id: 'permissions', label: 'Permissions', to: '/permissions' },
-      { id: 'limits', label: 'Limits', to: '/limits' },
-      { id: 'improve', label: 'Improve', to: '/improve', count: 'improve' },
+      { id: 'permissions', label: 'Access & Limits', to: '/permissions', also: ['/limits'] },
+      { id: 'improve', label: 'Suggestions', to: '/improve', count: 'improve' },
     ],
   },
   {
@@ -91,6 +92,7 @@ export const SECTIONS: readonly Section[] = [
 
 const bare = (path: string) => path.replace(/^\/next(?=\/|$)/, '').replace(/(.)\/$/, '$1') || '/';
 const under = (base: string, path: string) => path === base || path.startsWith(`${base}/`);
+const addresses = (p: SectionPage) => [p.to, ...(p.also ?? [])];
 
 /** The section an address is in: the one whose page (or own address) is the longest start of it, so
     /company/routines is Automations' and /company/risk/disputes Company's; none outside every section. */
@@ -98,19 +100,21 @@ export function sectionOf(path: string): Section | undefined {
   const at = bare(path);
   let best: { section: Section; length: number } | undefined;
   for (const section of SECTIONS)
-    for (const to of [section.to, ...section.pages.map((p) => p.to)])
+    for (const to of [section.to, ...section.pages.flatMap(addresses)])
       if (under(to, at) && (!best || to.length > best.length)) best = { section, length: to.length };
   return best?.section;
 }
 
 /** The page of its section an address shows: the tab its strip marks. The section's first page is exact (/company is
-    Overview alone); the others hold what is under them. */
+    Overview alone); the others hold what is under them, and what is under their `also` addresses. */
 export function sectionPageOf(path: string): SectionPage | undefined {
   const at = bare(path);
   const pages = sectionOf(at)?.pages ?? [];
-  let best: SectionPage | undefined;
-  for (const p of pages) if ((p.to === at || (p !== pages[0] && under(p.to, at))) && (!best || p.to.length > best.to.length)) best = p;
-  return best;
+  let best: { page: SectionPage; length: number } | undefined;
+  for (const p of pages)
+    for (const to of addresses(p))
+      if ((to === at || (p !== pages[0] && under(to, at))) && (!best || to.length > best.length)) best = { page: p, length: to.length };
+  return best?.page;
 }
 
 /** A teammate a chat address names (`agent:`/`bot:`, `person:`/`human:`), as their view's address (`/team/<who>`);

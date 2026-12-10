@@ -12,7 +12,8 @@ import { MenuItem } from '@/kit/Menu';
 import { Row } from '@/kit/Row';
 import { Select } from '@/kit/Select';
 import { LinksEntry } from '@/features/company/exports';
-import { List, PageMore, Section } from '@/pagekinds';
+import { CompanyDefaults } from '@/features/permissions/exports';
+import { List, PageMore, Section, SidePanel } from '@/pagekinds';
 import { hasWho, RULES, type RuleActionFilter, type RuleScope, type RuleTab } from './actions';
 import { Find, PartyPick, press, pressOut, RuleRow, useConfirmRemove } from './parts';
 import {
@@ -31,7 +32,8 @@ import './routines.css';
 
 /* Rules: ONE zero-tab flat table of every Rule across the workspace, backed by GET /api/v2/monitors?scope=…
    Scope filter pills (All, Internal, External, Pipelines, Agents, System), search box, All actions dropdown,
-   + Add rule panel, and a direct link to /limits (zero per-rule limit chips). */
+   + Add rule panel, Defaults (the company's access defaults, `?panel=defaults`), and a link to Caps & Budgets. Suggested
+   rules wait folded in one line over the table on All; filtering by scope or action leaves the table alone. */
 
 export interface RulesSearch {
   scope?: Exclude<RuleScope, 'all'>;
@@ -40,7 +42,7 @@ export interface RulesSearch {
   /** Optional party filter preserved from legacy bookmarks (`group:<id>`, `bot:<id>`, `human:<id>`). */
   who?: string;
   q?: string;
-  /** Shown when arriving via legacy `?tab=suggested` or toggling suggestions. */
+  /** The suggested rules open over the table: `?suggested=1`, or a legacy `?tab=suggested`. */
   suggested?: true;
   /** Legacy `?tab=` accepted only long enough for the route to redirect `due`/`on-tasks` to Routines. */
   tab?: Exclude<RuleTab, ''>;
@@ -106,7 +108,7 @@ export function RulesPage({ search }: { search: RulesSearch }) {
   const action: RuleActionFilter = search.action ?? '';
   const q = search.q ?? '';
   const who = search.who ?? '';
-  const [hideSuggested, setHideSuggested] = useState(false);
+  const [reviewing, setReviewing] = useState(false);
   const [reading, setReading] = useState(false);
   const [making, setMaking] = useState(false);
   const [whoFor, setWhoFor] = useState<OrgRule | null>(null);
@@ -129,15 +131,13 @@ export function RulesPage({ search }: { search: RulesSearch }) {
   const orgSugg = useQuery(orgRulesQuery('suggested'));
   const stageSugg = useQuery(stageRulesQuery('suggested'));
   const pendingSuggestions = (orgSugg.data?.length ?? 0) + (stageSugg.data?.items.length ?? 0);
-  const showSuggestions = !hideSuggested && (!!search.suggested || pendingSuggestions > 0);
-
-  const limitsParams = new URLSearchParams();
-  if (scope !== 'all') limitsParams.set('scope', scope);
-  if (action) limitsParams.set('action', action);
-  const limitsHref = limitsParams.size ? `/limits?${limitsParams.toString()}` : '/limits';
+  // A filter by scope or action is a look at the table: suggestions stay out of its way unless the address asks for them.
+  const filtering = scope !== 'all' || !!action;
+  const forced = !!search.suggested;
+  const showSuggestBar = forced || (!filtering && pendingSuggestions > 0);
+  const suggestionsOpen = forced || (reviewing && !filtering);
 
   const setList = (next: { scope?: RuleScope; action?: RuleActionFilter; q?: string; suggested?: boolean }) => {
-    if (next.suggested === true) setHideSuggested(false);
     void press('rules.list', {
       scope: next.scope ?? scope,
       action: next.action ?? action,
@@ -199,6 +199,25 @@ export function RulesPage({ search }: { search: RulesSearch }) {
     });
   };
 
+  const toggleSuggestions = () => {
+    if (!suggestionsOpen) return setReviewing(true);
+    setReviewing(false);
+    if (forced) setList({ suggested: false });
+  };
+
+  const openDefaults = () =>
+    void navigate({
+      to: RULES as never,
+      search: {
+        ...(search.scope ? { scope: search.scope } : {}),
+        ...(search.action ? { action: search.action } : {}),
+        ...(search.q ? { q: search.q } : {}),
+        ...(search.who ? { who: search.who } : {}),
+        ...(search.suggested ? { suggested: true } : {}),
+        panel: 'defaults',
+      } as never,
+    });
+
   const add = (
     <Button variant="primary" onClick={() => void press('rules.new', { kind: scope === 'all' ? 'internal' : scope })}>
       Add rule
@@ -212,6 +231,9 @@ export function RulesPage({ search }: { search: RulesSearch }) {
       className="rr"
       actions={
         <>
+          <Button icon="sliders" aria-pressed={search.panel === 'defaults'} onClick={openDefaults}>
+            Defaults
+          </Button>
           {add}
           {remove.node}
           {whoFor && <AcceptWho rule={whoFor} onClose={() => setWhoFor(null)} />}
@@ -224,6 +246,7 @@ export function RulesPage({ search }: { search: RulesSearch }) {
           <MenuItem label="Add due date" icon="calendar" onSelect={() => void press('rules.newDue', {})} />
           <MenuItem label="Add document" icon="file" onSelect={() => setReading(true)} />
           <MenuItem label="Make this a rule" icon="edit" onSelect={() => setMaking(true)} />
+          <MenuItem label="Company defaults" icon="sliders" onSelect={openDefaults} />
           <LinksEntry />
         </PageMore>
       }
@@ -233,13 +256,9 @@ export function RulesPage({ search }: { search: RulesSearch }) {
           <Constitution />
           <div className="rr-bar" role="region" aria-label="Rule filters">
             <Find label="Search rules" value={q} onFind={(words) => setList({ q: words })} />
-            <Select
-              label="Action"
-              labelHidden
-              options={ACTION_OPTIONS}
-              value={action}
-              onValueChange={(v) => setList({ action: v })}
-            />
+            <div className="rr-action">
+              <Select label="Action" labelHidden options={ACTION_OPTIONS} value={action} onValueChange={(v) => setList({ action: v })} />
+            </div>
             <div className="rr-pills" role="group" aria-label="Scope">
               {SCOPE_PILLS.map((p) => {
                 const count = counts[p.value] ?? 0;
@@ -260,7 +279,7 @@ export function RulesPage({ search }: { search: RulesSearch }) {
               })}
             </div>
             <span className="grow" />
-            <Link className="rr-limits" href={limitsHref}>
+            <Link className="rr-limits" href="/permissions?tab=caps">
               <Icon name="sliders" />
               <span>Limits</span>
             </Link>
@@ -275,17 +294,20 @@ export function RulesPage({ search }: { search: RulesSearch }) {
             </div>
           )}
 
-          {showSuggestions && (
-            <SuggestedBanner
-              q={q}
-              forced={!!search.suggested}
-              onAcceptWho={setWhoFor}
-              onDismissBanner={() => {
-                setHideSuggested(true);
-                if (search.suggested) setList({ suggested: false });
-              }}
-            />
+          {showSuggestBar && (
+            <div className="rr-sugg-bar" data-target="section:suggested-bar">
+              <span className="rr-sugg-dot" aria-hidden="true" />
+              <span className="rr-sugg-text">
+                {pendingSuggestions
+                  ? `${pendingSuggestions} suggested ${pendingSuggestions === 1 ? 'rule' : 'rules'} waiting`
+                  : 'No suggested rules waiting'}
+              </span>
+              <Button variant="quiet" aria-expanded={suggestionsOpen} aria-controls="rr-suggested" onClick={toggleSuggestions}>
+                {suggestionsOpen ? 'Hide' : 'Review'}
+              </Button>
+            </div>
           )}
+          {showSuggestBar && suggestionsOpen && <SuggestedBanner q={q} forced={forced} onAcceptWho={setWhoFor} />}
 
           <section className="rr-table-wrap" aria-label="All rules">
             {items.length === 0 ? (
@@ -357,23 +379,21 @@ export function RulesPage({ search }: { search: RulesSearch }) {
           </section>
         </>
       }
-      panel={search.panel && <RulePanel key={search.panel} panel={search.panel} scope={scope} onClose={close} />}
+      panel={
+        search.panel === 'defaults' ? (
+          <SidePanel className="rr" title="Company defaults" target="panel:rules-defaults" onClose={close}>
+            <CompanyDefaults />
+          </SidePanel>
+        ) : (
+          search.panel && <RulePanel key={search.panel} panel={search.panel} scope={scope} onClose={close} />
+        )
+      }
     />
   );
 }
 
-/** Suggested rules inline banner (no Suggested tab): lets reviewers accept or set aside suggestions in place. */
-function SuggestedBanner({
-  q,
-  forced,
-  onAcceptWho,
-  onDismissBanner,
-}: {
-  q: string;
-  forced: boolean;
-  onAcceptWho: (rule: OrgRule) => void;
-  onDismissBanner?: () => void;
-}) {
+/** The suggested rules, opened from the one-line bar over the table: accept or set aside each in place. */
+function SuggestedBanner({ q, forced, onAcceptWho }: { q: string; forced: boolean; onAcceptWho: (rule: OrgRule) => void }) {
   const orgSugg = useQuery(orgRulesQuery('suggested'));
   const stageSugg = useQuery(stageRulesQuery('suggested'));
   const live = useQuery(stageRulesQuery('active')).data?.items ?? [];
@@ -388,18 +408,8 @@ function SuggestedBanner({
   if (!n && !forced) return null;
   const cols = { who: true, at: true };
   return (
-    <Section
-      name="Suggested"
-      count={n}
-      target="section:suggested"
-      actions={
-        onDismissBanner && (
-          <Button variant="quiet" onClick={onDismissBanner}>
-            Hide
-          </Button>
-        )
-      }
-    >
+    <div id="rr-suggested" className="rr-sugg">
+    <Section name="Suggested" count={n} target="section:suggested">
       {n === 0 ? (
         <p className="rr-none row-sub">No suggestions</p>
       ) : (
@@ -448,6 +458,7 @@ function SuggestedBanner({
         </>
       )}
     </Section>
+    </div>
   );
 }
 

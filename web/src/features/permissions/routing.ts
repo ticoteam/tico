@@ -1,19 +1,31 @@
 import type { QueryClient } from '@tanstack/react-query';
+import { limitsCatalogQuery, type LimitsSearch } from '@/features/limits/routing';
 import {
   permissionsMeQuery,
   permissionsRequestsQuery,
   permissionsResourceQuery,
-  permissionsRulesQuery,
   type PermissionResourceKind,
 } from './queries';
 
-export type PermissionsTab = 'people' | 'resources' | 'rules' | 'requests';
+/** Access & Limits' three views: who may do what, how much and how often, and what was asked and changed. `rules` is an
+    old address only: the route sends it to Rules › Company defaults. */
+export type PermissionsTab = 'access' | 'caps' | 'requests';
 
-const TABS = new Set<PermissionsTab>(['people', 'resources', 'rules', 'requests']);
+/* Old views by their old names: People & agents and Resources are both Access now, and Requests & log kept its place. */
+const TABS: Readonly<Record<string, PermissionsTab | 'rules'>> = {
+  access: 'access',
+  people: 'access',
+  resources: 'access',
+  caps: 'caps',
+  limits: 'caps',
+  requests: 'requests',
+  log: 'requests',
+  rules: 'rules',
+};
 const KINDS = new Set<PermissionResourceKind>(['bot', 'task', 'thread', 'page', 'credential', 'repo', 'tool', 'group', 'meeting']);
 
-export interface PermissionsSearch {
-  tab?: PermissionsTab;
+export interface PermissionsSearch extends LimitsSearch {
+  tab?: PermissionsTab | 'rules';
   actor?: string;
   kind?: PermissionResourceKind;
   id?: string;
@@ -24,7 +36,8 @@ const text = (v: unknown, max = 200) => (typeof v === 'string' && v.trim() ? v.t
 
 export function permissionsSearch(s: Record<string, unknown>): PermissionsSearch {
   const out: PermissionsSearch = {};
-  if (typeof s.tab === 'string' && TABS.has(s.tab as PermissionsTab)) out.tab = s.tab as PermissionsTab;
+  const tab = typeof s.tab === 'string' ? TABS[s.tab] : undefined;
+  if (tab) out.tab = tab;
   const actor = text(s.actor);
   if (actor) out.actor = actor;
   if (typeof s.kind === 'string' && KINDS.has(s.kind as PermissionResourceKind)) out.kind = s.kind as PermissionResourceKind;
@@ -32,17 +45,33 @@ export function permissionsSearch(s: Record<string, unknown>): PermissionsSearch
   if (id) out.id = id;
   const q = text(s.q, 120);
   if (q) out.q = q;
+  for (const key of ['scope', 'action', 'period', 'edit'] as const) {
+    const v = text(s[key]);
+    if (v) out[key] = v;
+  }
   return out;
 }
 
-/** Prefetch only what the active tab needs so unrelated tabs never block on `/permissions/me`. */
+/** The view an address shows: Access unless it names another. */
+export const viewOf = (search: PermissionsSearch): PermissionsTab => (search.tab === 'caps' || search.tab === 'requests' ? search.tab : 'access');
+
+/** Where an old `/limits` address lands: Caps & Budgets, its scope, period and editor kept. */
+export function capsSearch(limits: LimitsSearch): PermissionsSearch {
+  return {
+    tab: 'caps',
+    ...(limits.scope ? { scope: limits.scope } : {}),
+    ...(limits.action ? { action: limits.action } : {}),
+    ...(limits.period ? { period: limits.period } : {}),
+    ...(limits.edit ? { edit: limits.edit } : {}),
+  };
+}
+
+/** Prefetch only what the open view needs so the others never block on `/permissions/me`. */
 export function loadPermissions(qc: QueryClient, search?: PermissionsSearch) {
-  const tab = search?.tab ?? 'people';
-  if (tab === 'rules') return qc.prefetchQuery(permissionsRulesQuery);
-  if (tab === 'requests') return qc.prefetchQuery(permissionsRequestsQuery);
-  if (tab === 'resources') {
-    if (search?.kind && search?.id) return qc.prefetchQuery(permissionsResourceQuery(search.kind, search.id));
-    return Promise.resolve();
-  }
-  return qc.prefetchQuery(permissionsMeQuery);
+  const view = viewOf(search ?? {});
+  if (view === 'caps') return qc.prefetchQuery(limitsCatalogQuery(search?.scope));
+  if (view === 'requests') return qc.prefetchQuery(permissionsRequestsQuery);
+  const me = qc.prefetchQuery(permissionsMeQuery);
+  if (search?.kind && search?.id) return Promise.all([me, qc.prefetchQuery(permissionsResourceQuery(search.kind, search.id))]);
+  return me;
 }

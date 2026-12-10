@@ -1,19 +1,43 @@
+/* Caps & Budgets, inside Access & Limits: a section's name on --page-x and its card's edge under it (permissions.css
+   keeps the same grammar). */
 .lim-stack {
   display: flex;
   flex-direction: column;
-  gap: var(--s-6);
+  gap: var(--s-4);
   max-width: 980px;
   container-type: inline-size;
 }
 
-:where(html:not([data-layout="cards"])) .lim-stack {
+.lim-bar,
+.lim-sub,
+.lim-card,
+.lim-elsewhere {
   margin-left: var(--page-x);
 }
 
-.lim-sub {
-  margin: 0;
+:where(html:not([data-layout="cards"])) :is(.lim-card, .lim-elsewhere) {
+  margin-right: var(--s-5);
+}
+
+.lim-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
   font-size: var(--t-sm);
   color: var(--muted);
+}
+
+.lim-sub {
+  margin-top: 0;
+  margin-bottom: 0;
+  font-size: var(--t-sm);
+  color: var(--muted);
+}
+
+.lim-safety-acts {
+  display: flex;
+  flex: none;
+  gap: var(--s-2);
 }
 
 .lim-card {

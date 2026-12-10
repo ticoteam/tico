@@ -87,11 +87,11 @@ function mapped(path: string): PageAt {
     case 'updates':
       return page('goals', 'Alignment');
     case 'limits':
-      return page('limits', 'Limits');
+      return page('limits', 'Access & Limits');
     case 'rules':
       return page('rules', 'Rules');
     case 'permissions':
-      return page('settings', 'Permissions');
+      return page('settings', 'Access & Limits');
     case 'company': {
       // Strategy's old addresses pass on to Alignment
       if (a === 'strategy' || a === 'growth') return page('goals', 'Alignment');
@@ -112,7 +112,7 @@ function mapped(path: string): PageAt {
     case 'calendar':
       return tico('calendar', 'Calendar');
     case 'improve':
-      return tico('improve', 'Improve');
+      return tico('improve', 'Suggestions');
     case 'learned':
       return tico('learned', 'Learned');
     case 'threads':

@@ -78,3 +78,18 @@ const OPS: Record<ImproveItem['op'], string> = { add: 'Add', update: 'Change', r
 
 /** "Retire · Company rule": what the item does, in a person's words. */
 export const itemLabel = (i: Pick<ImproveItem, 'object' | 'op'>) => `${OPS[i.op]} · ${WORDS[i.object]}`;
+
+/** The queue's filter: what waits on a person (the default), what was applied, or everything. */
+export type QueueShow = 'pending' | 'applied' | 'all';
+
+/** The queue under a filter: waiting first, then the newest decided, in the server's order otherwise. */
+export function queueOf(items: readonly ImproveItem[], show: QueueShow): ImproveItem[] {
+  const kept = show === 'all' ? [...items] : items.filter((i) => i.status === show);
+  const rank = (i: ImproveItem) => (i.status === 'pending' ? 0 : 1);
+  return kept.sort((a, b) => rank(a) - rank(b));
+}
+
+const STATUS: Record<ImproveItem['status'], string> = { pending: 'Waiting', applied: 'Applied', dismissed: 'Dismissed', undone: 'Undone' };
+
+/** An item's state in a person's words. */
+export const statusWord = (s: ImproveItem['status']) => STATUS[s] ?? s;

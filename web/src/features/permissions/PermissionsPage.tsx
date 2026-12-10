@@ -1,7 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, type LinkProps } from '@tanstack/react-router';
 import { useMemo, useState } from 'react';
-import { ApiError } from '@/api/client';
 import { useDirectoryShape } from '@/data';
 import { Ago } from '@/kit/Ago';
 import { Avatar } from '@/kit/Avatar';
@@ -11,9 +10,9 @@ import { Field, SettledSearch } from '@/kit/Field';
 import { Pill } from '@/kit/Pill';
 import { Segmented } from '@/kit/Segmented';
 import { Select } from '@/kit/Select';
-import { Switch } from '@/kit/Switch';
 import { toast } from '@/kit/Toast';
-import { List, Section, SidePanel, type PageTab } from '@/pagekinds';
+import { LimitsBody, type LimitsSearch } from '@/features/limits/exports';
+import { List, Section, SidePanel } from '@/pagekinds';
 import {
   decidePermissionRequest,
   permissionsAuditQuery,
@@ -22,14 +21,13 @@ import {
   permissionsMeQuery,
   permissionsRequestsQuery,
   permissionsResourceQuery,
-  permissionsRulesQuery,
   permissionsSubjectQuery,
-  savePermissionRule,
   type PermissionAction,
   type PermissionResourceKind,
   type PermissionsSubjectView,
 } from './queries';
-import type { PermissionsSearch, PermissionsTab } from './routing';
+import { errorText, isNotFound } from './errors';
+import { viewOf, type PermissionsSearch, type PermissionsTab } from './routing';
 import './permissions.css';
 
 const RESOURCE_KINDS: readonly { value: PermissionResourceKind; label: string }[] = [
@@ -51,110 +49,90 @@ const ACTIONS: readonly { value: PermissionAction; label: string }[] = [
   { value: 'manage', label: 'Manage' },
 ];
 
-const RULE_LABELS: readonly { key: string; label: string; detail: string }[] = [
-  { key: 'agent_ops_manages_bots', label: 'Agent Ops manages agents', detail: 'Allow Agent Ops runs to manage non-built-in agents' },
-  { key: 'managers_manage_reports', label: 'Managers manage reports', detail: 'Allow manager agents to update their direct reports' },
-  { key: 'members_add_bots_and_keys', label: 'Members add agents and keys', detail: 'Allow members to add agents and store keys for agents they manage' },
-  {
-    key: 'personal_token_approvals',
-    label: 'Personal API approvals',
-    detail: 'Allow people to use their own API credentials to approve outbound actions and give OKs',
-  },
-  { key: 'support_access', label: 'Tico support access', detail: 'Allow owners or admins to grant time-limited support sessions' },
-  { key: 'delegated_bots_direct', label: 'Direct delegated writes', detail: 'Allow Tico, Agent Ops and the Tools Owner to make safe changes without confirmation cards' },
-  { key: 'org_rule_checks', label: 'Org rule checks', detail: 'Check outputs against company rules' },
-  { key: 'topic_fresh', label: 'Fresh topic chats', detail: 'Start direct chats fresh when the topic changes' },
-];
-
 const PERMISSION_AUDIT_RE = /(:access$|^access\.|^rule|^group:|^bot:|^human:|^tool:|^credential:|^repo:|^page:)/;
 
 const toPath = (p: string) => p as LinkProps['to'];
-
-function isNotFound(err: unknown): boolean {
-  return err instanceof ApiError && err.status === 404;
-}
-
-function errorText(err: unknown, fallback: string): string {
-  if (err instanceof ApiError && err.message) return err.message;
-  return fallback;
-}
 
 function levelsText(entry: { see: boolean; read: boolean; write: boolean; manage: boolean }): string {
   const names = (['see', 'read', 'write', 'manage'] as const).filter((k) => entry[k]);
   return names.length ? names.join(', ') : 'none';
 }
 
+const VIEW_LEDE: Record<PermissionsTab, string> = {
+  access: 'Who can see, read, write and manage each teammate and resource.',
+  caps: 'How much and how often: spend caps, pace limits, the runaway guard and the holds on now.',
+  requests: 'Access people and agents asked for, and each change to who may do what.',
+};
+
 export function PermissionsPage({ search }: { search: PermissionsSearch }) {
   const navigate = useNavigate();
-  const tab: PermissionsTab = search.tab ?? 'people';
+  const view = viewOf(search);
   const requests = useQuery(permissionsRequestsQuery);
+  const open = requests.isError ? 0 : (requests.data?.open_count ?? 0);
 
   const go = (next: Partial<PermissionsSearch>) => {
+    const keep = (key: 'actor' | 'kind' | 'id' | 'q') =>
+      next[key] !== undefined ? (next[key] ? { [key]: next[key] } : {}) : search[key] ? { [key]: search[key] } : {};
     void navigate({
       to: '/permissions',
-      search: {
-        ...(next.tab ?? tab ? { tab: next.tab ?? tab } : {}),
-        ...(next.actor !== undefined ? (next.actor ? { actor: next.actor } : {}) : search.actor ? { actor: search.actor } : {}),
-        ...(next.kind !== undefined ? (next.kind ? { kind: next.kind } : {}) : search.kind ? { kind: search.kind } : {}),
-        ...(next.id !== undefined ? (next.id ? { id: next.id } : {}) : search.id ? { id: search.id } : {}),
-        ...(next.q !== undefined ? (next.q ? { q: next.q } : {}) : search.q ? { q: search.q } : {}),
-      },
+      search: { tab: 'access' as const, ...keep('actor'), ...keep('kind'), ...keep('id'), ...keep('q') },
       replace: true,
     });
   };
+  const show = (next: PermissionsTab) => void navigate({ to: '/permissions', search: { tab: next } });
+  const caps = (next: LimitsSearch) => void navigate({ to: '/permissions', search: { tab: 'caps' as const, ...next } });
 
-  const tabs: PageTab[] = [
-    { label: 'People & agents', to: '/permissions', search: { tab: 'people' }, on: tab === 'people' },
-    { label: 'Resources', to: '/permissions', search: { tab: 'resources' }, on: tab === 'resources' },
-    { label: 'Rules & defaults', to: '/permissions', search: { tab: 'rules' }, on: tab === 'rules' },
-    {
-      label: 'Requests & log',
-      to: '/permissions',
-      search: { tab: 'requests' },
-      count: requests.data?.open_count || undefined,
-      on: tab === 'requests',
-    },
+  const views = [
+    { value: 'access' as const, label: 'Access' },
+    { value: 'caps' as const, label: 'Caps & Budgets' },
+    { value: 'requests' as const, label: open ? `Requests & Log (${open})` : 'Requests & Log' },
   ];
 
-  const openActor = tab === 'people' ? search.actor : undefined;
+  const openActor = view === 'access' ? search.actor : undefined;
 
   return (
     <List
       className="perm"
-      title="Permissions"
+      title="Access & Limits"
       path="/permissions"
-      tabs={tabs}
+      after={<Segmented label="View" className="perm-views" options={views} value={view} onValueChange={show} />}
       search={
-        tab === 'people' ? (
+        view === 'access' ? (
           <SettledSearch label="Search people and agents" placeholder="Filter people and agents" value={search.q ?? ''} onSettle={(q) => go({ q })} />
         ) : undefined
       }
       actions={
-        tab === 'people' ? (
-          <Button
-            variant={search.actor === 'me' ? 'primary' : undefined}
-            data-phone
-            onClick={() => go({ tab: 'people', actor: 'me' })}
-          >
+        view === 'access' ? (
+          <Button variant={search.actor === 'me' ? 'primary' : undefined} data-phone onClick={() => go({ actor: 'me' })}>
             My access
           </Button>
         ) : undefined
       }
       sections={
-        tab === 'people' ? (
-          <PeopleTab query={search.q ?? ''} selected={search.actor} onSelect={(actor) => go({ tab: 'people', actor })} />
-        ) : tab === 'resources' ? (
-          <ResourcesTab
-            key={`${search.kind ?? 'bot'}:${search.id ?? ''}`}
-            kind={search.kind ?? 'bot'}
-            id={search.id ?? ''}
-            onInspect={(kind, id) => go({ tab: 'resources', kind, id })}
-          />
-        ) : tab === 'rules' ? (
-          <RulesTab />
-        ) : (
-          <RequestsTab />
-        )
+        <>
+          <p className="perm-lede" data-target={`permissions-view:${view}`}>
+            {VIEW_LEDE[view]}
+          </p>
+          {view === 'access' ? (
+            <div className="perm-stack is-wide">
+              <div className="perm-grid">
+                <PeopleCard query={search.q ?? ''} selected={search.actor} onSelect={(actor) => go({ actor })} />
+                <ResourceCards
+                  key={`${search.kind ?? 'bot'}:${search.id ?? ''}`}
+                  kind={search.kind ?? 'bot'}
+                  id={search.id ?? ''}
+                  onInspect={(kind, id) => go({ kind, id })}
+                />
+              </div>
+            </div>
+          ) : view === 'caps' ? (
+            <LimitsBody search={{ scope: search.scope, action: search.action, period: search.period, edit: search.edit }} onSearch={caps} />
+          ) : (
+            <div className="perm-stack">
+              <RequestsView />
+            </div>
+          )}
+        </>
       }
       panel={
         openActor ? (
@@ -162,7 +140,7 @@ export function PermissionsPage({ search }: { search: PermissionsSearch }) {
             key={openActor}
             actor={openActor}
             onClose={() => go({ actor: '' })}
-            onOpenResource={(kind, id) => go({ tab: 'resources', kind, id, actor: '' })}
+            onOpenResource={(kind, id) => go({ kind, id, actor: '' })}
           />
         ) : null
       }
@@ -170,7 +148,9 @@ export function PermissionsPage({ search }: { search: PermissionsSearch }) {
   );
 }
 
-function PeopleTab({
+type Actor = NonNullable<ReturnType<typeof useDirectoryShape>>['actors'][number];
+
+function PeopleCard({
   query,
   selected,
   onSelect,
@@ -214,9 +194,33 @@ function PeopleTab({
   const people = actors.filter((a) => a.kind === 'person');
   const agents = actors.filter((a) => a.kind === 'agent');
 
+  const row = (a: Actor) => {
+    const inner = (
+      <>
+        <Avatar decorative kind={a.kind === 'agent' ? 'agent' : 'person'} name={a.name} hue={a.hue} size={22} />
+        <span className="perm-row-main">
+          <span className="perm-row-name">{a.name}</span>
+          <span className="perm-row-sub">{a.team || (a.kind === 'agent' ? a.slug : undefined) || a.id}</span>
+        </span>
+      </>
+    );
+    return canInspect(a.id) ? (
+      <button key={a.id} type="button" className={selected === a.id ? 'perm-row is-selected' : 'perm-row'} onClick={() => onSelect(a.id)}>
+        {inner}
+        <Pill>Inspect</Pill>
+      </button>
+    ) : (
+      <div key={a.id} className="perm-row is-static">
+        {inner}
+      </div>
+    );
+  };
+
   return (
-    <>
-      <div className="perm-bar">
+    <Section
+      name="People & agents"
+      count={actors.length}
+      actions={
         <Segmented
           label="Show"
           options={[
@@ -227,100 +231,38 @@ function PeopleTab({
           value={scope}
           onValueChange={(v) => setScope(v as 'all' | 'people' | 'agents')}
         />
+      }
+    >
+      <div className="perm-card">
         {!me.isError && me.data && (
-          <button
-            type="button"
-            className="perm-chip"
-            onClick={() => onSelect('me')}
-          >
-            {`Signed in as ${me.data.subject.name} (${me.data.subject.role})`}
-          </button>
+          <div className="perm-card-top">
+            <button type="button" className="perm-chip" onClick={() => onSelect('me')}>
+              {`Signed in as ${me.data.subject.name} (${me.data.subject.role})`}
+            </button>
+          </div>
+        )}
+        {me.isError && !isNotFound(me.error) && (
+          <div role="alert" className="perm-card-top perm-alert">
+            <p className="perm-note">{errorText(me.error, "Couldn't load your access summary")}</p>
+            <Button variant="quiet" onClick={() => void me.refetch()}>
+              Retry
+            </Button>
+          </div>
+        )}
+        {scope !== 'agents' && (
+          <div className="perm-group" role="group" aria-label={`People (${people.length})`}>
+            <h3 className="perm-group-head">{`People (${people.length})`}</h3>
+            {people.length ? people.map(row) : <p className="perm-card-none">No matching people</p>}
+          </div>
+        )}
+        {scope !== 'people' && (
+          <div className="perm-group" role="group" aria-label={`Agents (${agents.length})`}>
+            <h3 className="perm-group-head">{`Agents (${agents.length})`}</h3>
+            {agents.length ? agents.map(row) : <p className="perm-card-none">No matching agents</p>}
+          </div>
         )}
       </div>
-
-      {me.isError && !isNotFound(me.error) && (
-        <div role="alert" className="perm-result">
-          <p className="perm-note">{errorText(me.error, "Couldn't load your access summary")}</p>
-          <Button variant="quiet" onClick={() => void me.refetch()}>
-            Retry
-          </Button>
-        </div>
-      )}
-
-      {scope !== 'agents' && (
-        <Section name="People" count={people.length}>
-          {people.length ? (
-            <div className="perm-list">
-              {people.map((a) => {
-                const ok = canInspect(a.id);
-                return ok ? (
-                  <button
-                    key={a.id}
-                    type="button"
-                    className={selected === a.id ? 'perm-row is-selected' : 'perm-row'}
-                    onClick={() => onSelect(a.id)}
-                  >
-                    <Avatar decorative kind="person" name={a.name} hue={a.hue} size={22} />
-                    <span className="perm-row-main">
-                      <span className="perm-row-name">{a.name}</span>
-                      <span className="perm-row-sub">{a.team || a.id}</span>
-                    </span>
-                    <Pill>Inspect</Pill>
-                  </button>
-                ) : (
-                  <div key={a.id} className="perm-row">
-                    <Avatar decorative kind="person" name={a.name} hue={a.hue} size={22} />
-                    <span className="perm-row-main">
-                      <span className="perm-row-name">{a.name}</span>
-                      <span className="perm-row-sub">{a.team || a.id}</span>
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <Empty title="No matching people" />
-          )}
-        </Section>
-      )}
-
-      {scope !== 'people' && (
-        <Section name="Agents" count={agents.length}>
-          {agents.length ? (
-            <div className="perm-list">
-              {agents.map((a) => {
-                const ok = canInspect(a.id);
-                return ok ? (
-                  <button
-                    key={a.id}
-                    type="button"
-                    className={selected === a.id ? 'perm-row is-selected' : 'perm-row'}
-                    onClick={() => onSelect(a.id)}
-                  >
-                    <Avatar decorative kind="agent" name={a.name} hue={a.hue} size={22} />
-                    <span className="perm-row-main">
-                      <span className="perm-row-name">{a.name}</span>
-                      <span className="perm-row-sub">{a.team || a.slug || a.id}</span>
-                    </span>
-                    <Pill>Inspect</Pill>
-                  </button>
-                ) : (
-                  <div key={a.id} className="perm-row">
-                    <Avatar decorative kind="agent" name={a.name} hue={a.hue} size={22} />
-                    <span className="perm-row-main">
-                      <span className="perm-row-name">{a.name}</span>
-                      <span className="perm-row-sub">{a.team || a.slug || a.id}</span>
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <Empty title="No matching agents" />
-          )}
-        </Section>
-      )}
-    </>
+    </Section>
   );
 }
 
@@ -586,7 +528,7 @@ function SubjectDrawer({
   );
 }
 
-function ResourcesTab({
+function ResourceCards({
   kind,
   id,
   onInspect,
@@ -609,199 +551,106 @@ function ResourcesTab({
 
   const quickAgents = useMemo(() => (shape?.actors ?? []).filter((a) => a.kind === 'agent').slice(0, 8), [shape]);
   const quickGroups = useMemo(() => (shape?.teams ?? []).slice(0, 8), [shape]);
+  const pick = (k: PermissionResourceKind, v: string) => {
+    setDraftKind(k);
+    setDraftId(v);
+    onInspect(k, v);
+  };
 
   return (
-    <>
+    <div className="perm-col">
       <Section name="Inspect a resource">
-        <div className="perm-form">
-          <Select
-            label="Kind"
-            options={RESOURCE_KINDS}
-            value={draftKind}
-            onValueChange={(v) => setDraftKind(v as PermissionResourceKind)}
-          />
-          <div className="perm-field">
-            <Field
-              label="Resource id"
-              value={draftId}
-              onValueChange={setDraftId}
-              placeholder="agent slug, tool id, page id, group id, or owner/repo"
-              autoComplete="off"
-            />
-          </div>
-          <Button
-            variant="primary"
-            disabled={!draftId.trim()}
-            onClick={() => onInspect(draftKind, draftId.trim())}
+        <div className="perm-card">
+          <form
+            className="perm-card-body perm-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (draftId.trim()) onInspect(draftKind, draftId.trim());
+            }}
           >
-            Inspect
-          </Button>
-        </div>
-
-        {(quickAgents.length > 0 || quickGroups.length > 0) && (
-          <div className="perm-chips">
-            {quickAgents.map((a) => {
-              const slug = a.slug || a.id.replace(/^bot:/, '');
-              return (
-                <button
-                  key={a.id}
-                  type="button"
-                  className="perm-chip"
-                  onClick={() => {
-                    setDraftKind('bot');
-                    setDraftId(slug);
-                    onInspect('bot', slug);
-                  }}
-                >
+            <div className="perm-kind">
+              <Select label="Kind" options={RESOURCE_KINDS} value={draftKind} onValueChange={(v) => setDraftKind(v as PermissionResourceKind)} />
+            </div>
+            <div className="perm-field">
+              <Field
+                label="Resource id"
+                value={draftId}
+                onValueChange={setDraftId}
+                placeholder="agent slug, tool id, page id, group id, or owner/repo"
+                autoComplete="off"
+              />
+            </div>
+            <Button variant="primary" type="submit" disabled={!draftId.trim()}>
+              Inspect
+            </Button>
+          </form>
+          {(quickAgents.length > 0 || quickGroups.length > 0) && (
+            <div className="perm-card-foot perm-chips" role="group" aria-label="Quick picks">
+              {quickAgents.map((a) => (
+                <button key={a.id} type="button" className="perm-chip" onClick={() => pick('bot', a.slug || a.id.replace(/^bot:/, ''))}>
                   {a.name}
                 </button>
-              );
-            })}
-            {quickGroups.map((g) => (
-              <button
-                key={g.id}
-                type="button"
-                className="perm-chip"
-                onClick={() => {
-                  setDraftKind('group');
-                  setDraftId(g.id);
-                  onInspect('group', g.id);
-                }}
-              >
-                {g.name}
-              </button>
-            ))}
-          </div>
-        )}
+              ))}
+              {quickGroups.map((g) => (
+                <button key={g.id} type="button" className="perm-chip" onClick={() => pick('group', g.id)}>
+                  {g.name}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       </Section>
 
       {id && (
         <Section name={data ? data.title : `${kind} ${id}`} count={data?.entries.length}>
-          {q.isPending && <p className="perm-note">Loading resource access...</p>}
-          {q.isError && (
-            isNotFound(q.error) ? (
-              <Empty title="Resource not found or not readable" />
-            ) : (
-              <div role="alert" className="perm-result">
-                <p className="perm-note">{errorText(q.error, "Couldn't load resource access")}</p>
-                <Button variant="quiet" onClick={() => void q.refetch()}>
-                  Retry
-                </Button>
-              </div>
-            )
-          )}
-          {data && (
-            <div className="perm-block">
-              <div className="perm-pills">
-                <Pill>{data.audience_mode}</Pill>
-                <span className="perm-note">{data.summary}</span>
-                {data.truncated && <Pill flag>Showing first 200</Pill>}
-                {data.deep_link && (
-                  <Link className="perm-link" to={toPath(data.deep_link)}>
-                    Open resource
-                  </Link>
-                )}
-              </div>
-              {data.entries.length ? (
-                data.entries.map((e) => (
-                  <div key={e.actor} className="perm-kv">
-                    <span>{e.name}</span>
-                    <span className="perm-pills">
-                      <Pill>{levelsText(e)}</Pill>
-                      <Pill flag={e.chain_browser_only}>
-                        {e.chain_browser_only ? 'Org chart (direct access)' : e.source}
-                      </Pill>
-                    </span>
-                  </div>
-                ))
+          <div className="perm-card">
+            {q.isPending && <p className="perm-card-none">Loading resource access...</p>}
+            {q.isError &&
+              (isNotFound(q.error) ? (
+                <Empty title="Resource not found or not readable" />
               ) : (
-                <Empty title="No visible actors have access" />
-              )}
-            </div>
-          )}
+                <div role="alert" className="perm-card-top perm-alert">
+                  <p className="perm-note">{errorText(q.error, "Couldn't load resource access")}</p>
+                  <Button variant="quiet" onClick={() => void q.refetch()}>
+                    Retry
+                  </Button>
+                </div>
+              ))}
+            {data && (
+              <>
+                <div className="perm-card-top perm-pills">
+                  <Pill>{data.audience_mode}</Pill>
+                  <span className="perm-note">{data.summary}</span>
+                  {data.truncated && <Pill flag>Showing first 200</Pill>}
+                  {data.deep_link && (
+                    <Link className="perm-link" to={toPath(data.deep_link)}>
+                      Open resource
+                    </Link>
+                  )}
+                </div>
+                {data.entries.length ? (
+                  data.entries.map((e) => (
+                    <div key={e.actor} className="perm-line">
+                      <span className="perm-row-name">{e.name}</span>
+                      <span className="perm-pills">
+                        <Pill>{levelsText(e)}</Pill>
+                        <Pill flag={e.chain_browser_only}>{e.chain_browser_only ? 'Org chart (direct access)' : e.source}</Pill>
+                      </span>
+                    </div>
+                  ))
+                ) : (
+                  <p className="perm-card-none">No visible actors have access</p>
+                )}
+              </>
+            )}
+          </div>
         </Section>
       )}
-    </>
+    </div>
   );
 }
 
-function RulesTab() {
-  const qc = useQueryClient();
-  const q = useQuery(permissionsRulesQuery);
-  const [busy, setBusy] = useState<string | null>(null);
-
-  const toggle = async (key: string, next: boolean) => {
-    setBusy(key);
-    try {
-      await savePermissionRule(key, next);
-      await qc.invalidateQueries({ queryKey: permissionsKeys.rules() });
-      toast({ text: 'Rule updated', kind: 'done' });
-    } catch (err) {
-      toast({ text: errorText(err, "Couldn't update rule") });
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  if (q.isPending) return <p className="perm-note">Loading company rules...</p>;
-  if (q.isError) {
-    return (
-      <div role="alert" className="perm-result">
-        <p className="perm-note">{errorText(q.error, "Couldn't load company rules")}</p>
-        <Button variant="quiet" onClick={() => void q.refetch()}>
-          Retry
-        </Button>
-      </div>
-    );
-  }
-  if (!q.data) return <Empty title="Company rules unavailable" />;
-
-  const adminSet = new Set(q.data.admin_rules);
-
-  return (
-    <>
-      <Section name="Company defaults">
-        <div className="perm-kv">
-          <span>Your role</span>
-          <Pill>{q.data.you}</Pill>
-        </div>
-        <div className="perm-kv">
-          <span>Agent limit per member</span>
-          <Pill>{String(q.data.member_bot_limit)}</Pill>
-        </div>
-        <div className="perm-kv">
-          <span>Sign-in allowlist and roles</span>
-          <Link className="perm-link" to="/settings/$section" params={{ section: 'people' }}>
-            Open settings
-          </Link>
-        </div>
-      </Section>
-
-      <Section name="Company rules">
-        {RULE_LABELS.filter((r) => typeof q.data.rules[r.key] === 'boolean').map((item) => {
-          const canEdit = q.data.can_edit_all || (q.data.can_edit_admin_rules && adminSet.has(item.key));
-          return (
-            <div key={item.key} className="perm-kv">
-              <div className="perm-row-main">
-                <span className="perm-row-name">{item.label}</span>
-                <span className="perm-row-sub">{item.detail}</span>
-              </div>
-              <Switch
-                label={item.label}
-                labelHidden
-                checked={Boolean(q.data.rules[item.key])}
-                disabled={!canEdit || busy === item.key}
-                onCheckedChange={(next) => void toggle(item.key, next)}
-              />
-            </div>
-          );
-        })}
-      </Section>
-    </>
-  );
-}
-
-function RequestsTab() {
+function RequestsView() {
   const qc = useQueryClient();
   const reqs = useQuery(permissionsRequestsQuery);
   const audit = useQuery(permissionsAuditQuery);
@@ -836,95 +685,99 @@ function RequestsTab() {
   return (
     <>
       <Section name="Access requests" count={reqs.isError ? undefined : reqs.data?.requests.length}>
-        {reqs.isPending ? (
-          <p className="perm-note">Loading access requests...</p>
-        ) : reqs.isError ? (
-          <div role="alert" className="perm-result">
-            <p className="perm-note">{errorText(reqs.error, "Couldn't load access requests")}</p>
-            <Button variant="quiet" onClick={() => void reqs.refetch()}>
-              Retry
-            </Button>
-          </div>
-        ) : reqs.data?.requests.length ? (
-          reqs.data.requests.map((r) => (
-            <div key={r.id} className="perm-req-row">
-              <div className="perm-row-main">
-                <span className="perm-row-name">{`${r.subject_name} requested ${r.level} on ${r.resource_name}`}</span>
-                <span className="perm-row-sub">{r.reason || `${r.resource_type} request`}</span>
-              </div>
-              <div className="perm-req-actions">
-                <Pill flag={r.state === 'open'}>{r.state}</Pill>
-                {r.can_decide && (
-                  <>
-                    <Button
-                      variant="primary"
-                      aria-label={`Grant ${r.subject_name} access to ${r.resource_name}`}
-                      disabled={busyId === r.id}
-                      onClick={() => void act(r.id, 'grant')}
-                    >
-                      Grant
-                    </Button>
-                    {r.can_grant_read_only && (
+        <div className="perm-card">
+          {reqs.isPending ? (
+            <p className="perm-card-none">Loading access requests...</p>
+          ) : reqs.isError ? (
+            <div role="alert" className="perm-card-top perm-alert">
+              <p className="perm-note">{errorText(reqs.error, "Couldn't load access requests")}</p>
+              <Button variant="quiet" onClick={() => void reqs.refetch()}>
+                Retry
+              </Button>
+            </div>
+          ) : reqs.data?.requests.length ? (
+            reqs.data.requests.map((r) => (
+              <div key={r.id} className="perm-line perm-req-row">
+                <div className="perm-row-main">
+                  <span className="perm-row-name">{`${r.subject_name} requested ${r.level} on ${r.resource_name}`}</span>
+                  <span className="perm-row-sub">{r.reason || `${r.resource_type} request`}</span>
+                </div>
+                <div className="perm-req-actions">
+                  <Pill flag={r.state === 'open'}>{r.state}</Pill>
+                  {r.can_decide && (
+                    <>
+                      <Button
+                        variant="primary"
+                        aria-label={`Grant ${r.subject_name} access to ${r.resource_name}`}
+                        disabled={busyId === r.id}
+                        onClick={() => void act(r.id, 'grant')}
+                      >
+                        Grant
+                      </Button>
+                      {r.can_grant_read_only && (
+                        <Button
+                          variant="quiet"
+                          aria-label={`Grant ${r.subject_name} read access to ${r.resource_name}`}
+                          disabled={busyId === r.id}
+                          onClick={() => void act(r.id, 'grant', 'read')}
+                        >
+                          Read only
+                        </Button>
+                      )}
                       <Button
                         variant="quiet"
-                        aria-label={`Grant ${r.subject_name} read access to ${r.resource_name}`}
+                        aria-label={`Decline ${r.subject_name} request for ${r.resource_name}`}
                         disabled={busyId === r.id}
-                        onClick={() => void act(r.id, 'grant', 'read')}
+                        onClick={() => void act(r.id, 'decline')}
                       >
-                        Read only
+                        Decline
                       </Button>
-                    )}
+                    </>
+                  )}
+                  {r.can_take_back && (
                     <Button
                       variant="quiet"
-                      aria-label={`Decline ${r.subject_name} request for ${r.resource_name}`}
+                      aria-label={`Take back ${r.subject_name} access to ${r.resource_name}`}
                       disabled={busyId === r.id}
-                      onClick={() => void act(r.id, 'decline')}
+                      onClick={() => void act(r.id, 'take-back')}
                     >
-                      Decline
+                      Take back
                     </Button>
-                  </>
-                )}
-                {r.can_take_back && (
-                  <Button
-                    variant="quiet"
-                    aria-label={`Take back ${r.subject_name} access to ${r.resource_name}`}
-                    disabled={busyId === r.id}
-                    onClick={() => void act(r.id, 'take-back')}
-                  >
-                    Take back
-                  </Button>
-                )}
+                  )}
+                </div>
               </div>
-            </div>
-          ))
-        ) : (
-          <Empty title="No access requests" />
-        )}
+            ))
+          ) : (
+            <p className="perm-card-none">No access requests</p>
+          )}
+        </div>
       </Section>
 
-      <Section name="Permission audit log" count={audit.isError ? undefined : permAuditRows.length}>
-        {audit.isPending ? (
-          <p className="perm-note">Loading audit log...</p>
-        ) : audit.isError ? (
-          <div role="alert" className="perm-result">
-            <p className="perm-note">{errorText(audit.error, "Couldn't load audit log")}</p>
-            <Button variant="quiet" onClick={() => void audit.refetch()}>
-              Retry
-            </Button>
-          </div>
-        ) : permAuditRows.length ? (
-          permAuditRows.map((row) => (
-            <div key={row.id} className="perm-kv">
-              <div className="perm-row-main">
-                <span className="perm-row-name">{row.object}</span>
-                <span className="perm-row-sub">{row.via ? `${row.actor} via ${row.via}` : row.actor}</span>
-              </div>
-              <Ago at={row.created_at} className="row-age" />
+      <Section name="Access log" count={audit.isError ? undefined : permAuditRows.length}>
+        <div className="perm-card">
+          {audit.isPending ? (
+            <p className="perm-card-none">Loading the log...</p>
+          ) : audit.isError ? (
+            <div role="alert" className="perm-card-top perm-alert">
+              <p className="perm-note">{errorText(audit.error, "Couldn't load the log")}</p>
+              <Button variant="quiet" onClick={() => void audit.refetch()}>
+                Retry
+              </Button>
             </div>
-          ))
-        ) : (
-          <Empty title="No audit events yet" />
-        )}
+          ) : permAuditRows.length ? (
+            permAuditRows.map((row) => (
+              <div key={row.id} className="perm-line">
+                <div className="perm-row-main">
+                  <span className="perm-row-name">{row.object}</span>
+                  <span className="perm-row-sub">{row.via ? `${row.actor} via ${row.via}` : row.actor}</span>
+                </div>
+                <Ago at={row.created_at} className="row-age" />
+              </div>
+            ))
+          ) : (
+            <p className="perm-card-none">No access changes yet</p>
+          )}
+        </div>
       </Section>
     </>
   );

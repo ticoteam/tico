@@ -1,12 +1,16 @@
-import { createFileRoute } from '@tanstack/react-router';
+import { createFileRoute, redirect } from '@tanstack/react-router';
 import { PermissionsPage } from '@/features/permissions/exports';
 import { loadPermissions, permissionsSearch } from '@/features/permissions/routing';
 import { pageSearch } from '@/lib';
 
-/** Permissions: who can see, read, write, and manage teammates, resources, rules, and requests. */
+/** Access & Limits: who can see, read, write and manage (`?tab=access`), caps and budgets (`?tab=caps`), and access
+    requests with their log (`?tab=requests`). The old Rules & defaults view (`?tab=rules`) moved to Rules. */
 export const Route = createFileRoute('/permissions')({
   validateSearch: permissionsSearch,
-  loaderDeps: ({ search }) => ({ tab: search.tab, kind: search.kind, id: search.id }),
+  beforeLoad: ({ search }) => {
+    if (search.tab === 'rules') throw redirect({ to: '/rules', search: { panel: 'defaults' }, replace: true });
+  },
+  loaderDeps: ({ search }) => ({ tab: search.tab, kind: search.kind, id: search.id, scope: search.scope }),
   loader: ({ context: { queryClient }, deps }) => loadPermissions(queryClient, deps),
   component: PermissionsRoute,
 });

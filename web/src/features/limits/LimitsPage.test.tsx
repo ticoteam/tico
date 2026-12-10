@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot } from '@/actions';
 import { queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
-import { LimitsPage } from './LimitsPage';
+import { LimitsBody } from './LimitsPage';
 import type { LimitsCatalog } from './queries';
 
 vi.mock('@/search', () => ({ SearchDialog: () => null }));
@@ -182,7 +182,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('LimitsPage', () => {
+describe('LimitsBody (Access & Limits › Caps & Budgets)', () => {
   it('renders Right now, Money, Pace, Safety net, and releases a runaway hold via /api/v2/limits/release', async () => {
     let served = catalogFixture();
     const quiet = catalogFixture({ active: [] });
@@ -206,7 +206,7 @@ describe('LimitsPage', () => {
       return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
     });
 
-    show(<LimitsPage search={{}} />);
+    show(<LimitsBody search={{}} onSearch={() => {}} />);
     expect(await screen.findByText('Ada stopped — 300 runs in the last hour')).toBeTruthy();
     expect(screen.getByText('Ops paused by a Finance budget')).toBeTruthy();
     expect(screen.getByText('AI runs, each agent by default')).toBeTruthy();
@@ -233,7 +233,7 @@ describe('LimitsPage', () => {
       return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
     });
 
-    show(<LimitsPage search={{}} />);
+    show(<LimitsBody search={{}} onSearch={() => {}} />);
     expect(await screen.findByText('AI runs, each agent by default')).toBeTruthy();
     expect(screen.queryByText('Right now')).toBeNull();
 
@@ -305,7 +305,7 @@ describe('LimitsPage', () => {
       return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
     });
 
-    show(<LimitsPage search={{ scope: 'bot:ada', period: 'daily' }} />);
+    show(<LimitsBody search={{ scope: 'bot:ada', period: 'daily' }} onSearch={() => {}} />);
     // Deep link ?period=daily automatically opens the drawer on the Day window.
     expect(await screen.findByLabelText('Dollars per day')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
@@ -330,7 +330,7 @@ describe('LimitsPage', () => {
       return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
     });
 
-    show(<LimitsPage search={{}} />);
+    show(<LimitsBody search={{}} onSearch={() => {}} />);
     expect(await screen.findByText('Automatic task runs')).toBeTruthy();
     // Second Change button is Automatic task runs (first is AI runs default).
     fireEvent.click(screen.getAllByRole('button', { name: 'Change' })[1]!);

@@ -1,6 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider, useSearch } from '@tanstack/react-router';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot } from '@/actions';
@@ -149,7 +149,7 @@ const seedFlat = (items: MonitorInventoryRow[], rules: OrgRule[] = [], over: Par
 };
 
 describe('Rules: zero-tab flat table, pills, action filter, /limits link', () => {
-  it('renders ONE zero-tab flat table with 7 columns, 6 scope pills, action dropdown, search, and /limits link', async () => {
+  it('renders ONE zero-tab flat table with 7 columns, 6 scope pills, action dropdown, search, and Limits link', async () => {
     const items = [
       row({ id: 'o1', name: 'Task creation rule', where: 'Company', when: 'Before filing a task', only_if: 'FYI or own work', do: 'block', action: 'block', cost: 'decision_model', scope: 'internal' }),
       row({ id: 'o2', name: 'No ship dates', where: 'External', when: 'Before sending', only_if: 'Promises a date', do: 'escalate', action: 'hold', cost: 'decision_model', scope: 'external', edit_target: { kind: 'org_rule', id: 'o2' } }),
@@ -173,8 +173,8 @@ describe('Rules: zero-tab flat table, pills, action filter, /limits link', () =>
     for (const label of ['All', 'Internal', 'External', 'Pipelines', 'Agents', 'System']) {
       expect(within(pills).getByRole('button', { name: new RegExp(`^${label}`) })).toBeTruthy();
     }
-    // Direct /limits link (zero per-rule limit chips)
-    expect(screen.getByRole('link', { name: 'Limits' }).getAttribute('href')).toBe('/limits');
+    // Direct link to Access & Limits › Caps & Budgets (zero per-rule limit chips)
+    expect(screen.getByRole('link', { name: 'Limits' }).getAttribute('href')).toBe('/permissions?tab=caps');
     // Rows rendered with Cost and Always runs
     expect(within(table).getByText('Task creation rule')).toBeTruthy();
     expect(within(table).getByText('Support SLA')).toBeTruthy();
@@ -285,8 +285,10 @@ describe('Rules: zero-tab flat table, pills, action filter, /limits link', () =>
     // OrgView fetches /api/v2/rules/o999 when not in the first 100 cached rules
     expect(await screen.findByText('Fetched by id rule')).toBeTruthy();
 
-    // Suggested Hide button actually collapses the banner
-    const sugg = screen.getByRole('region', { name: /Suggested/ });
+    // Review opens the suggestions in place, and Hide folds them back to the one-line bar
+    fireEvent.click(screen.getByRole('button', { name: 'Review' }));
+    expect(await screen.findByRole('region', { name: /Suggested/ })).toBeTruthy();
+    const sugg = document.querySelector('[data-target="section:suggested-bar"]') as HTMLElement;
     fireEvent.click(within(sugg).getByRole('button', { name: 'Hide' }));
     await waitFor(() => expect(screen.queryByRole('region', { name: /Suggested/ })).toBeNull());
 
@@ -294,6 +296,47 @@ describe('Rules: zero-tab flat table, pills, action filter, /limits link', () =>
     fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
     expect(await screen.findByText('Second page rule')).toBeTruthy();
     expect(sent.reads.some((u) => u.includes('offset=1'))).toBe(true);
+  });
+
+  it('keeps suggestions to one folded line on All, opens them on Review, and hides them under a scope or action filter', async () => {
+    record();
+    seedFlat([row()]);
+    queryClient.setQueryData(orgRulesQuery('suggested').queryKey, [org({ id: 'os1', status: 'suggested', text: 'Log all refunds' })]);
+    const router = show('/rules');
+    expect(await screen.findByText('1 suggested rule waiting')).toBeTruthy();
+    expect(screen.queryByRole('region', { name: /Suggested/ })).toBeNull();
+    expect(screen.queryByText('Log all refunds')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Review' }));
+    const sec = await screen.findByRole('region', { name: /Suggested/ });
+    expect(within(sec).getByText('Log all refunds')).toBeTruthy();
+
+    fireEvent.click(within(await screen.findByRole('group', { name: 'Scope' })).getByRole('button', { name: /Internal/ }));
+    await waitFor(() => expect((router.state.location.search as { scope?: string }).scope).toBe('internal'));
+    expect(screen.queryByText('1 suggested rule waiting')).toBeNull();
+    expect(screen.queryByRole('region', { name: /Suggested/ })).toBeNull();
+
+    cleanup();
+    show('/rules?action=hold');
+    await screen.findByRole('group', { name: 'Scope' });
+    expect(screen.queryByText('1 suggested rule waiting')).toBeNull();
+  });
+
+  it('opens Company defaults from the Defaults button and saves a company rule there', async () => {
+    const sent = record((url, method) => {
+      if (method === 'GET' && url.endsWith('/api/v2/permissions/rules'))
+        return ok({ you: 'owner', can_edit_all: true, can_edit_admin_rules: true, admin_rules: [], rules: { support_access: true }, member_bot_limit: 25 });
+      if (method === 'PUT' && url.endsWith('/api/v2/access/rules')) return ok({});
+      return nothing();
+    });
+    seedFlat([]);
+    const router = show('/rules');
+    fireEvent.click(await screen.findByRole('button', { name: 'Defaults' }));
+    const panel = await screen.findByRole('complementary', { name: 'Company defaults' });
+    expect((router.state.location.search as { panel?: string }).panel).toBe('defaults');
+    expect(await within(panel).findByText('Agent limit per member')).toBeTruthy();
+    fireEvent.click(await within(panel).findByRole('switch', { name: 'Tico support access' }));
+    await waitFor(() => expect(sent).toContainEqual(expect.objectContaining({ url: expect.stringContaining('/api/v2/access/rules'), method: 'PUT', body: { support_access: false } })));
   });
 
   it('normalizes legacy ?tab= URLs while preserving panel, q, and who', () => {
@@ -307,6 +350,7 @@ describe('Rules: zero-tab flat table, pills, action filter, /limits link', () =>
     expect(validateRulesSearch({ tab: 'wakes' })).toEqual({ scope: 'agents' });
     expect(validateRulesSearch({ tab: 'built-in' })).toEqual({ scope: 'system' });
     expect(validateRulesSearch({ tab: 'suggested', q: 'new' })).toEqual({ suggested: true, q: 'new' });
+    expect(validateRulesSearch({ panel: 'defaults' })).toEqual({ panel: 'defaults' });
     expect(validateRulesSearch({ tab: 'due', panel: 'due:d1', q: 'tax' })).toEqual({ tab: 'due', panel: 'due:d1', q: 'tax' });
   });
 
