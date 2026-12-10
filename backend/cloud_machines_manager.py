@@ -96,10 +96,23 @@ class Manager:
                 return
             keys = [r["bot"] for r in c.execute("SELECT bot FROM cloud_machines ORDER BY bot")]
             unshared = CM.SHARED not in keys and bool(CM.members(c))
-        if unshared:  # a member whose row came another way than adopt
+            configured = CM.base_keys(CM.bases(c))
+            several = len(configured) > 1 or any(CM.shared_key(k) and k not in configured for k in keys)
+        if unshared or any(k not in keys for k in configured[1:]):  # a member whose row came another way than adopt
             with self.store.transaction() as c:
                 CM.ensure_shared(c)
-            keys.append(CM.SHARED)
+                CM.ensure_bases(c)
+        if several and self.execution is not None:
+            from . import cloud_machines_bases
+
+            try:
+                with self.store.transaction() as c:
+                    cloud_machines_bases.balance(c, self.execution, at)
+            except Exception:  # the machines' own looks still run
+                CM.log.exception("Balancing the shared Bases failed")
+        if unshared or several:
+            with self.store.read() as c:
+                keys = [r["bot"] for r in c.execute("SELECT bot FROM cloud_machines ORDER BY bot")]
         for key in keys:
             try:
                 self.step(hq, key, at)
@@ -109,22 +122,21 @@ class Manager:
         self.scale_burst(hq, CM.now())
 
     def burst_base(self, c: Any):
-        CM = _CM()
-        return c.execute(
-            "SELECT r.* FROM cloud_machines m JOIN runners_with_state r ON r.id=m.runner_id "
-            "WHERE m.bot=? AND r.revoked_at IS NULL",
-            (CM.SHARED,),
-        ).fetchone()
+        """The first shared Base's computer (Base 1 when it has one): the company's, for its owner and the readiness a
+        pool computer boots like. Each queued turn waits on its own bot's Base (`burst_base_slot`)."""
+        found = _CM().compute_pool.bases(c)
+        return found[0] if found else None
 
     @staticmethod
     def base_slot(c: Any, execution: Any, base: Any, job: Any, at: Any) -> bool:
-        """Whether Base can take queued `job` now or shortly: it is starting, waking or parking, or running with a free
-        place for it. False means a pool computer may take the job's bot. A Base being deleted or out of credit has no
-        slot."""
+        """Whether shared Base computer `base` can take queued `job` now or shortly: it is starting, waking or parking,
+        or running with a free place for it. False means a pool computer may take the job's bot. A Base being deleted
+        or out of credit has no slot."""
         CM = _CM()
         from .models import Claim
 
-        current = CM.row(c, CM.SHARED)
+        key = CM.base_of(c, base["id"])
+        current = CM.row(c, key) if key else None
         if current is None:
             return False
         if current["deleting"] or CM.cloud_access.frozen(c) or current["problem"] == "out_of_credit":
@@ -150,7 +162,8 @@ class Manager:
         )
 
     def burst_base_slot(self, c: Any, base: Any, job: Any, at: Any):
-        return self.base_slot(c, self.execution, base, job, at)
+        """`base_slot` of the Base `job`'s bot is on (`base` when it is on none)."""
+        return self.base_slot(c, self.execution, _CM().compute_pool.job_base(c, job) or base, job, at)
 
     def burst_demand(self, c: Any, workers: Any):
         CM = _CM()
@@ -977,7 +990,7 @@ class Manager:
                     if live and live["machine_id"] == current["machine_id"] and live["drain_started_at"] is None:
                         self.drain_expiring_burst(c, live, at)
             return None
-        if key != CM.SHARED:
+        if not CM.shared_key(key):
             with self.store.read() as c:
                 # `bind` lifts a drain for a move on every path but a turn still out ("busy"), so a row with one is
                 # bound again here, including one with nothing left to move to (its machine's computer is gone).
@@ -1080,7 +1093,7 @@ class Manager:
             on = CM.grows(current, None if key == CM.SHARED else CM.row(c, CM.SHARED))
             target, why, full = (
                 CM.grow_plan(
-                    current, disk, CM.sizes(c), CM.listed_caps(c), CM.others_cpu(c, key), at, shared=key == CM.SHARED
+                    current, disk, CM.sizes(c), CM.listed_caps(c), CM.others_cpu(c, key), at, shared=CM.shared_key(key)
                 )
                 if on
                 else (None, None, None)
@@ -1613,7 +1626,7 @@ class Manager:
             chooser = CM.H.human_actor(owner) if owner else ""
         if not chooser:
             return
-        name = "The shared cloud machine" if key == CM.SHARED else f"{CM.bot_name(c, key)}'s cloud machine"
+        name = f"The s{CM.base_label(key)[1:]}" if CM.shared_key(key) else f"{CM.bot_name(c, key)}'s cloud machine"
         CM.H.notice(
             c,
             CM.H.TICO_ACTOR,

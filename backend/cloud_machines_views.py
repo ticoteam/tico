@@ -275,7 +275,8 @@ def view(c: Any, bot: Any, settings: Any = None):
         return None
     assigned = bool(c.execute("SELECT 1 FROM assignments WHERE bot=?", (bot,)).fetchone())
     found = CM.visible_rows(c)
-    return CM.shown(bot, found.get(bot), assigned, found.get(CM.SHARED))
+    current = found.get(bot)
+    return CM.shown(bot, current, assigned, found.get((current or {}).get("base") or CM.SHARED))
 
 
 def shown_note(current: Any):
@@ -372,7 +373,7 @@ def change(
         raise CM.Problem("validation", "Choose shared or own", 422)
     if pause_minutes is not None:
         CM.checked_pause(pause_minutes)
-    c.execute(
+    made = c.execute(
         "INSERT OR IGNORE INTO cloud_machines(bot,mode,placement,changed_by,updated_at) VALUES(?,?,?,?,?)",
         (
             bot,
@@ -381,7 +382,7 @@ def change(
             who.actor,
             CM.H.now(),
         ),
-    )
+    ).rowcount
     before: dict[str, Any] | None = CM.row(c, bot)
     fields = {"changed_by": who.actor}
     # The same choice again is no change: a refusal it has (a start HQ said no to) and its wake guard stay, so a repost
@@ -400,7 +401,10 @@ def change(
     CM.save(c, bot, **fields)
     after = _got(CM.row(c, bot))
     if after["mode"] == "cloud" and after["placement"] == "shared":
-        CM.ensure_shared(c)
+        if made or "mode" in fields or "placement" in fields:
+            CM.to_base(c, bot)
+        else:
+            CM.ensure_shared(c, after["base"] or CM.SHARED)
     if after["mode"] == "cloud":
         chose = mode is not None or placement is not None
         # onto a machine that is there already; else when it is made. A person's choice of a machine hears a lasting refusal.
@@ -456,9 +460,10 @@ def size_fields(c: Any, before: Any, size: Any, grow_storage: Any):
 
 
 def shared_view(c: Any):
-    """The shared machine as Settings shows it, with the bots set to run there."""
+    """Base 1 as Settings shows it, with the bots set to run on any shared Base and how many Bases the company runs.
+    Base 1's settings are every Base's (`change_shared`)."""
     CM = _CM()
-    return {**CM.machine_view(CM.visible_rows(c).get(CM.SHARED)), "bots": CM.members(c)}
+    return {**CM.machine_view(CM.visible_rows(c).get(CM.SHARED)), "bots": CM.members(c), "bases": CM.bases(c)}
 
 
 def change_shared(
@@ -469,11 +474,12 @@ def change_shared(
     always_on: Any = None,
     pause_minutes: Any = None,
     grow_storage: Any = None,
+    bases: Any = None,
 ):
-    """The company's choice for the shared machine: its size (a running one restarts at it once its turns finish),
-    Always on, Pause after and Grow storage automatically, which is also every own machine's until its bot chooses.
-    Owners and admins only: it spends the company's credit for every bot on it. The route checks the company is on
-    Tico Cloud."""
+    """The company's choice for its shared Bases: their size (a running one restarts at it once its turns finish),
+    Always on, Pause after and Grow storage automatically, which is also every own machine's until its bot chooses, and
+    how many Bases it runs (`bases`, 1 to BASES_MOST). Owners and admins only: it spends the company's credit for every
+    bot on them. The route checks the company is on Tico Cloud."""
     CM = _CM()
     if not auth.bot_admin(who):
         raise CM.Problem("forbidden", "Only owners and admins change the shared cloud machine", 403)
@@ -482,26 +488,28 @@ def change_shared(
     if pause_minutes is not None:
         CM.checked_pause(pause_minutes)
     CM.ensure_shared(c)
-    before: dict[str, Any] | None = CM.row(c, CM.SHARED)
-    fields = {"changed_by": who.actor}
-    fields.update(CM.size_fields(c, before, size, grow_storage))
-    if always_on is not None:
-        fields["always_on"] = int(always_on)
-    if pause_minutes is not None:
-        fields["pause_minutes"] = pause_minutes
-    CM.save(c, CM.SHARED, **fields)
-    after = _got(CM.row(c, CM.SHARED))
-    CM.H.event(
-        c,
-        who.actor,
-        "cloud_machine.changed",
-        CM.SHARED,
-        {
-            key: after[key]
-            for key in ("size", "always_on", "pause_minutes", "grow_storage")
-            if after[key] != _got(before)[key]
-        },
-    )
+    was = CM.bases(c)
+    if bases is not None:
+        CM.set_bases(c, bases)
+    for key in CM.base_keys(CM.bases(c)):
+        before: dict[str, Any] | None = CM.row(c, key)
+        fields = {"changed_by": who.actor}
+        fields.update(CM.size_fields(c, before, size, grow_storage))
+        if always_on is not None:
+            fields["always_on"] = int(always_on)
+        if pause_minutes is not None:
+            fields["pause_minutes"] = pause_minutes
+        CM.save(c, key, **fields)
+        after = _got(CM.row(c, key))
+        changed = {
+            name: after[name]
+            for name in ("size", "always_on", "pause_minutes", "grow_storage")
+            if after[name] != _got(before)[name]
+        }
+        if key == CM.SHARED and CM.bases(c) != was:
+            changed["bases"] = CM.bases(c)
+        if key == CM.SHARED or changed:
+            CM.H.event(c, who.actor, "cloud_machine.changed", key, changed)
     return CM.shared_view(c)
 
 

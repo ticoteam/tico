@@ -51,7 +51,7 @@ def test_a_nearly_full_disk_plans_the_next_size_with_more_disk_up_to_the_largest
     large = machine_row(state="running", size="large", machine_size="large")
     assert CM.grow_plan(large, disk(5, 111), OFFERED, {}, 0) == (None, "Disk 95% full at Large. Free space on it", 95)
     assert CM.grow_plan(large, disk(5, 111), OFFERED, {}, 0, shared=True)[1] == (
-        "Disk 95% full at Large. Give its busiest bots their own Large machine"
+        "Disk 95% full at Large. Add another shared Base or move its busiest bots"
     )
     # A machine already above Large (a person's choice) still grows into a bigger listed size.
     bigger = [*OFFERED, {**OFFERED[-1], "name": "huge", "cpu": 32, "disk_gb": 501}]

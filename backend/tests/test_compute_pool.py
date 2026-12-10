@@ -1607,3 +1607,31 @@ def test_revoke_blocks_overflow_computer_with_active_guests_until_confirmed(api,
 
     confirmed = post(api, f"computers/{burst['runner_id']}/revoke", {"confirm_assigned": True}, "ana-test")
     assert confirmed["revoked"] is True
+
+
+def test_a_bot_on_base_2_spills_over_only_when_base_2_is_busy_and_comes_back_to_base_2(api, fleet, monkeypatch):
+    store, base, burst = fleet
+    base2 = machine(api, "_shared:2")
+    assign(api, base2, "ops", generation=1)
+    with store.read() as c:
+        assert cloud_machines.row(c, "ops")["base"] == "_shared:2"
+    asked = []
+
+    def busy(c, executor, on, job):
+        asked.append(on["id"])
+        return on["id"] == busy_base[0]
+
+    monkeypatch.setattr(compute_pool, "base_busy", busy)
+    busy_base = [base["runner_id"]]
+    queue_prepared(api, burst)
+    assert claim(api, burst, "ops") is None  # Base 1 is busy, but ops waits on Base 2
+    assert set(asked) == {base2["runner_id"]} and placement(store) == (base2["runner_id"], 2)
+    busy_base[0] = base2["runner_id"]
+    attempt = claim(api, burst, "ops")
+    assert attempt and placement(store) == (burst["runner_id"], 3)
+    with store.read() as c:
+        assert c.execute("SELECT base_runner FROM burst_guests WHERE bot='ops'").fetchone()[0] == base2["runner_id"]
+    put(api, SWITCH, {"enabled": False})
+    post(api, f"attempts/{attempt['id']}/started", {"thread_id": "thread"}, token=burst["token"])
+    post(api, f"attempts/{attempt['id']}/complete", {"outcome": "completed", "last_seq": 0}, burst["token"])
+    assert placement(store) == (base2["runner_id"], 4)

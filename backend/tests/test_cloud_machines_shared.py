@@ -1525,3 +1525,149 @@ def test_a_burst_return_never_lands_on_a_computer_that_is_gone_or_being_deleted(
         assert not compute_pool.return_guests(c, burst) and home(c) == burst
         c.execute("DELETE FROM cloud_machine_deletions")
         assert compute_pool.return_guests(c, burst) and home(c) == shared
+
+
+# ----------------------------------------------------------------------------- several shared Bases
+GB = 1024**3
+
+
+def base_computer(cloud, key, free_gb, published=()):
+    """Shared Base `key` running on an enrolled computer whose disk has `free_gb` of 100 GB free and on which these
+    bots' checkouts are published; returns the computer's enrollment answer."""
+    computer = runner(cloud.api, label=key)
+    reported(cloud, computer)
+    with cloud.store.transaction() as c:
+        CM.ensure_shared(c, key)
+        CM.save(c, key, runner_id=computer["runner_id"], machine_id="m-" + key, state="running")
+    disk(cloud, computer, free_gb, published)
+    return computer
+
+
+def disk(cloud, computer, free_gb, published=()):
+    with cloud.store.transaction() as c:
+        c.execute(
+            "UPDATE runner_states SET readiness=? WHERE runner_id=?",
+            (
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "disk": {"free_bytes": free_gb * GB, "total_bytes": 100 * GB},
+                        "bots": {bot: {"ready": True, "published": True} for bot in published},
+                    }
+                ),
+                computer["runner_id"],
+            ),
+        )
+
+
+def on_base(cloud, computer, *bots):
+    """These bots set to a shared machine and assigned to Base `computer`."""
+    for bot in bots:
+        adopt(cloud, bot, "shared")
+        with cloud.store.read() as c:
+            now = c.execute("SELECT generation FROM assignments WHERE bot=?", (bot,)).fetchone()
+        assign(cloud.api, computer, bot, generation=now[0] if now else 0)
+
+
+def balance(cloud):
+    from backend import cloud_machines_bases
+
+    with cloud.store.transaction() as c:
+        cloud_machines_bases.balance(c, cloud.execution, cloud.at[0])
+
+
+def bases_of(cloud, *bots):
+    return {bot: cloud.row(bot)["base"] or CM.SHARED for bot in bots}
+
+
+def test_more_bases_make_their_rows_and_a_new_shared_bot_goes_on_the_roomiest(cloud):
+    # One Base (every company until a person chooses more): nothing is written for it and no other row is made.
+    adopt(cloud, "ops", "shared")
+    assert cloud.row("ops")["base"] is None and cloud.row("_shared:2") is None
+    assert get(cloud.api, "cloud-machines")["shared"]["bases"] == 1
+    post(cloud.api, "cloud-machines/shared", {"bases": 9}, expected=422)
+
+    body = post(cloud.api, "cloud-machines/shared", {"bases": 2, "always_on": True})
+    assert body["shared"]["bases"] == 2
+    base2 = cloud.row("_shared:2")
+    assert (base2["placement"], base2["size"], base2["always_on"]) == ("shared", cloud.row(CM.SHARED)["size"], 1)
+    with cloud.store.transaction() as c:  # a row lost another way is made again at the next look
+        c.execute("DELETE FROM cloud_machines WHERE bot='_shared:2'")
+    cloud.tick()
+    assert cloud.row("_shared:2")["placement"] == "shared"
+
+    one = base_computer(cloud, CM.SHARED, 12)
+    base_computer(cloud, "_shared:2", 60)
+    adopt(cloud, "finance", "shared")
+    assert bases_of(cloud, "ops", "finance") == {"ops": CM.SHARED, "finance": "_shared:2"}  # ops stays where it was
+    disk(cloud, one, 70)
+    adopt(cloud, "cpo", "shared")
+    assert bases_of(cloud, "cpo") == {"cpo": CM.SHARED}
+    disk(cloud, one, 5)  # nearly full
+    with cloud.store.read() as c:
+        assert CM.roomiest_base(c, at=cloud.at[0]) == "_shared:2"
+
+
+def test_a_nearly_full_base_gives_one_idle_bot_an_hour_to_a_roomy_one(cloud):
+    post(cloud.api, "cloud-machines/shared", {"bases": 2})
+    one = base_computer(cloud, CM.SHARED, 50)
+    two = base_computer(cloud, "_shared:2", 90)
+    on_base(cloud, one, "ops", "finance", "cpo")
+    disk(cloud, one, 5, ("ops", "finance", "cpo"))  # 5 of 100 GB free
+    work(cloud, "cpo")  # a turn queued
+    with cloud.store.transaction() as c:  # a task worktree on Base 1's disk
+        task = H.task_create(c, "human:ana", "Work", "Keep a checkout", "bot:finance")
+        c.execute(
+            "INSERT INTO task_links(id,task_id,kind,url,created_at,state,added_by,computer_id) "
+            "VALUES(?,?,'worktree','',?,'present','bot:finance',?)",
+            (H.new_id(), task["id"], H.now(), one["runner_id"]),
+        )
+    balance(cloud)  # in id order: cpo and finance are passed over
+    assert bases_of(cloud, "ops", "finance", "cpo") == {"ops": "_shared:2", "finance": CM.SHARED, "cpo": CM.SHARED}
+    with cloud.store.read() as c:
+        assert c.execute("SELECT runner_id FROM assignments WHERE bot='ops'").fetchone()[0] == two["runner_id"]
+    assert [json.loads(e["detail"]) for e in events(cloud, "cloud_machine.base_moved")] == [
+        {"from": CM.SHARED, "to": "_shared:2", "reason": "low_disk"}
+    ]
+
+    idle(cloud)  # cpo is free to go now, but Base 1 gave a bot this hour
+    balance(cloud)
+    assert bases_of(cloud, "cpo") == {"cpo": CM.SHARED}
+    cloud.at[0] += 3600
+    disk(cloud, two, 20)  # 20% and under 25 GB free: no room to spare
+    balance(cloud)
+    assert bases_of(cloud, "cpo") == {"cpo": CM.SHARED}
+    disk(cloud, two, 30)
+    balance(cloud)
+    assert bases_of(cloud, "cpo", "finance") == {"cpo": "_shared:2", "finance": CM.SHARED}
+
+
+def test_fewer_bases_empty_the_highest_one_bot_a_look_then_delete_it(cloud):
+    post(cloud.api, "cloud-machines/shared", {"bases": 2})
+    one = base_computer(cloud, CM.SHARED, 50)
+    two = base_computer(cloud, "_shared:2", 50)
+    on_base(cloud, two, "ops", "finance")
+    disk(cloud, two, 50, ("ops", "finance"))
+    adopt(cloud, "cpo", "shared")  # set to Base 2, with no computer yet
+    with cloud.store.transaction() as c:
+        CM.save(c, "cpo", base="_shared:2")
+    work(cloud, "finance")
+
+    post(cloud.api, "cloud-machines/shared", {"bases": 1})
+    balance(cloud)
+    assert bases_of(cloud, "ops", "finance", "cpo") == {"ops": CM.SHARED, "finance": "_shared:2", "cpo": CM.SHARED}
+    with cloud.store.read() as c:
+        assert c.execute("SELECT runner_id FROM assignments WHERE bot='ops'").fetchone()[0] == one["runner_id"]
+    balance(cloud)  # finance has a turn queued: it waits on Base 2, and Base 2 is kept for it
+    assert cloud.row("_shared:2") and not cloud.row("_shared:2")["deleting"]
+    idle(cloud)
+    balance(cloud)
+    assert bases_of(cloud, "finance") == {"finance": CM.SHARED}
+    assert cloud.row("_shared:2")["deleting"]
+    cloud.manager.cleanup_deletions(cloud.hq, cloud.at[0])  # HQ confirms: it never knew this machine
+    assert cloud.row("_shared:2")["state"] == "deleted"
+    with cloud.store.read() as c:
+        assert c.execute("SELECT revoked_at FROM runners WHERE id=?", (two["runner_id"],)).fetchone()[0]
+    balance(cloud)
+    assert cloud.row("_shared:2") is None
+    assert len(events(cloud, "cloud_machine.base_removed")) == 1

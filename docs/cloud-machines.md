@@ -61,6 +61,17 @@ this.
   or `POST /api/v2/bots/{bot}/cloud-machine/replace` with an `Idempotency-Key`: it uses the same deletion, keeps size, Always on, Pause after and placement, and refuses while a turn is running (409).
   The next work makes a fresh machine; its first enrollment gets the company plan under the admin placement rule below.
   Explicit replacement of an own or shared machine resets its retry budget even while old ids still await deletion.
+- **Several Bases.** Owners and admins choose how many shared Bases the company runs, 1 to 8 (`bases` on
+  `POST /api/v2/cloud-machines/shared`, `tico cloud set --bases 2`; 1 until chosen). Base 1 is `_shared`; Base 2 and up are
+  `_shared:2` and so on, each its own HQ machine named "Shared cloud machine 2" and so on, made with its first bot's work.
+  A new Base starts with Base 1's size, Always on, Pause after and Grow storage, and a change to them changes every
+  Base. A bot newly set to a shared machine goes on the Base with the most free disk (a nearly full one, under 15% or 10 GB
+  free, last; the fewest bots on a tie), and stays there (`base` on its row; empty is Base 1). Once an hour at
+  most per Base, a Base that is nearly full gives one bot to the Base with the most room, if that one has over 25% or
+  25 GB free. Only a bot that loses nothing moves: no turn running or queued, no live call, no pin, its checkout
+  published, and no task worktree. Fewer Bases empties the highest ones the same way, one such bot a look, then deletes
+  each emptied Base's machine and, once HQ confirms, its row. Overflow works per Base: a bot spills over when its own
+  Base is busy and comes back to that Base.
 - **Wake now.** A stopped machine is woken once for a bot's newest queued work; if that wake runs nothing, it is not
   woken for the same work again, and the bot's chat and Health's Turns line say so ("its cloud machine was woken at
   21:40 UTC and ran nothing"). Those who manage the bot get **Wake now** in the chat, which is
@@ -136,8 +147,8 @@ It never grows past Large by itself (a person may still pick XLarge, and an XLar
 is listed), nor past the company's CPU cap at HQ. That count includes booting machines and unanswered create or start
 requests. An unanswered start counts at the size requested from HQ. Other machines count at the larger of their
 current and configured sizes. At Large it
-says what to do instead: "Disk 92% full at Large. Give its busiest bots their own Large machine." for the shared
-machine, "… Free space on it." for a bot's own. When it cannot grow (Large, the largest size, over the cap, a size HQ refused, or a disk that did not grow with its size:
+says what to do instead: "Disk 92% full at Large. Add another shared Base or move its busiest bots." for a shared
+Base, "… Free space on it." for a bot's own. When it cannot grow (Large, the largest size, over the cap, a size HQ refused, or a disk that did not grow with its size:
 "disk not resized"), the machine is marked **Disk nearly full** with the reason, on Health, until the disk has room
 again (`cloud_machine.grow_blocked`). A size HQ refuses at the start goes back to the size the machine runs at. HQ's
 CPU cap, or HQ starting it at another size, is tried again after an hour; any other refusal waits until a person
@@ -428,7 +439,7 @@ A company owner or admin turns overflow on with `tico settings burst-rehome on` 
 (both start off). Overflow computers are ordinary Large (8 vCPU) cloud machines keyed `_burst:<n>`, owned by the
 company like Base. A bot's cloud placement still names the shared machine; only its assignment moves.
 
-- **When a bot moves.** Only when Base has been unable to take its queued turn for 15 seconds in a row (it is busy at
+- **When a bot moves.** Only when its Base has been unable to take its queued turn for 15 seconds in a row (it is busy at
   its turn, live, memory or CPU limits). A free Base is never drained. Pinned bots, task turns, call and voice turns,
   bots with a live or unresolved turn or any task worktree, a routed personal plan, or a checkout GitHub lacks stay on
   Base.
