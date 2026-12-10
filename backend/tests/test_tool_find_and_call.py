@@ -516,8 +516,8 @@ def test_tico_find_and_call_over_http_mcp(api, agent_ops):
     assert not err and any(rt["path"] == "/api/v2/inbound/phone-requests" for rt in af["routes"]), af
     err, ac_read = call(api, "tico_call", {"method": "GET", "path": "me"}, token=asst_tok)
     assert not err and ac_read["actor"] == "human:ben"
-    err, ac_person = call(api, "tico_call", {"tool": "tico_sql", "arguments": {"sql": "SELECT 1"}}, token=asst_tok)
-    assert err and ac_person["error"] == "person_only"
+    err, ac_sql = call(api, "tico_call", {"tool": "tico_sql", "arguments": {"sql": "SELECT 1"}}, token=asst_tok)
+    assert not err and ac_sql["rows"] == [[1]], ac_sql
     err, ac_bot_only = call(
         api, "tico_call", {"tool": "tico_update_create", "arguments": {"body": "x"}}, token=asst_tok
     )
