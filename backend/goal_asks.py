@@ -192,11 +192,6 @@ def _short_reason(kpi):
     return rest.replace(": ", ", ", 1)
 
 
-def _still_needed(item):
-    """What a task that is asked again says is still needed."""
-    return item.get("reason") or "nothing has changed yet"
-
-
 def _ask(conn, item, manager=strategy_bot.NAME):
     """The task's title and body: the ask first, in plain words. `manager` is the bot's name
     (backend/strategy_bot.py)."""
@@ -438,7 +433,7 @@ def close_retired(conn):
     ).fetchall():
         task = H.task(conn, row["task_id"])
         with isolated(conn, "goal_ask_retire", row["task_id"], private=True):
-            if task and task["status"] in LIVE:
+            if task and task["status"] == "open":
                 H.attempt(conn, H.task_close, H.TICO_ACTOR, task["id"], RETIRED_NOTE, task.get("version"))
                 closed.append(task["id"])
             conn.execute(
@@ -467,7 +462,7 @@ def sync(conn, owner_id, at=None, reads=None):
         if key[0] == "vision" and key in want and task and _old_vision(task):
             # Filed as a to-do by an older release: closed, and asked as the Strategy Owner's question below.
             with isolated(conn, "goal_ask_reshape", row["task_id"], private=True):
-                if task["status"] in LIVE:
+                if task["status"] == "open":
                     note = VISION_REASKED.format(manager=strategy_bot.name(conn))
                     H.attempt(conn, H.task_close, G.AUTO_ACTOR, task["id"], note, task.get("version"))
                     closed.append(task["id"])
@@ -486,10 +481,8 @@ def sync(conn, owner_id, at=None, reads=None):
                 _reword(conn, task, want[key])
             continue
         with isolated(conn, "goal_ask_close", row["task_id"], private=True):
-            if task and task["status"] in LIVE:
-                if again:
-                    note = f"Still needed: {_still_needed(want[key])}. Asked again in a new task."
-                elif moved.get(key[:2]):
+            if task and task["status"] == "open":
+                if moved.get(key[:2]):
                     note = f"Now asked of {H.actor_name(conn, moved[key[:2]])}, who owns it now."
                 else:
                     note = _resolved(conn, row["kind"], row["ref"])

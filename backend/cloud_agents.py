@@ -222,16 +222,19 @@ def _first_task(c, who, text):
     closed with it."""
     if not text:
         return ""
+    duplicate = Problem(
+        "duplicate", "You already have an open task with this first line. Start the agent on a different one.", 409
+    )
     try:
-        return H.task_create(c, who.actor, _task_title(text), text, who.actor, same=lambda _conn, _task: True)["id"]
+        task = H.task_create(c, who.actor, _task_title(text), text, who.actor, same=lambda _conn, _task: True)
     except H.Refused as exc:
         if exc.rule == "duplicate":
-            raise Problem(
-                "duplicate",
-                "You already have an open task with this first line. Start the agent on a different one.",
-                409,
-            ) from None
+            raise duplicate from None
         raise Problem(exc.rule, exc.detail, 422) from None
+    if task.get("reused"):
+        # A seat can retire its first task when setup fails. It must own a new task before it takes that responsibility.
+        raise duplicate
+    return task["id"]
 
 
 def _retire_task(c, actor, task_id, note):

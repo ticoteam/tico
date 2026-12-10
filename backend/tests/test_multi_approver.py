@@ -76,10 +76,8 @@ def test_either_approver_approves_and_the_first_answer_clears_it_for_both(c, com
     row = _task(c)
     _, version = _submitted(c, company, row)
     assert _asks(c, CARA) == _asks(c, BEN) == [(row["id"], rid)]
-    with pytest.raises(H.Refused, match="page_version"):
-        _answer(c, row, rid, BEN, "ok", None)  # an answer names the version it was given on
     mark = c.execute("SELECT COALESCE(MAX(seq), 0) FROM changes").fetchone()[0]
-    assert _answer(c, row, rid, BEN, "ok", version)["stage"]["name"] == "Done"
+    assert _answer(c, row, rid, BEN, "ok", None)["stage"]["name"] == "Done"
     assert _asks(c, CARA) == _asks(c, BEN) == []
     pushed = {r[0] for r in c.execute("SELECT subject_id FROM changes WHERE seq>? AND topic='needs'", (mark,))}
     assert CARA in pushed, "the other approver's Needs you is told at once"

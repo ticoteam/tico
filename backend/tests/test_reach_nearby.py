@@ -996,9 +996,7 @@ def test_an_assignee_an_agent_filed_for_opens_nothing(api):
     assert detail.startswith("An agent named this task's assignee"), detail
 
 
-def test_an_actions_approval_keeps_the_plain_reach_and_an_ended_task_says_so_first(api):
-    """Only a question and a stage ask open the assignee: an OK for an action (POST /oks, a grant the bot then uses) is
-    refused as before. A stage ask on an ended task is refused for that, in one sentence, before reach is read."""
+def test_action_approval_and_asks_on_ended_tasks_keep_their_reach_checks(api):
     own = _humaned(api)
     with api.app.state.store.read() as c:
         version = H.task(c, own["id"])["version"]
@@ -1021,9 +1019,12 @@ def test_an_actions_approval_keeps_the_plain_reach_and_an_ended_task_says_so_fir
     )
     assert r.status_code == 200, r.text
     with api.app.state.store.transaction() as c:
-        with pytest.raises(H.Refused) as ended:
-            H.task_ask(c, "bot:ops", own["id"], "human:ben", "OK the launch note?", kind="ok", seen_version=None)
-    assert "The task has ended: a stage ask is for an open task." in str(ended.value), ended.value
+        with pytest.raises(reach.Refused) as refused:
+            H.task_ask(
+                c, "bot:ops", own["id"], "human:ben", "OK the launch note?", seen_version=r.json()["task"]["version"]
+            )
+        assert refused.value.code == "reach_closed"
+        assert H.task(c, own["id"])["status"] == "closed"
 
 
 def test_a_tasks_assignee_is_not_asked_once_it_ends_or_by_another_bot(api):

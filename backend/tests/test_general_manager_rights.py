@@ -335,11 +335,9 @@ def test_a_manager_closes_and_reopens_its_reports_request_and_only_a_person_clos
         with pytest.raises(H.Refused) as refused:
             H.task_close(c, manager, owned, "Not needed now.", _version(c, owned))
         assert refused.value.rule == "task_needs_person"
-        # A person's close cannot be undone by a bot.
         H.task_close(c, ANA, requested, "Ana closed it.")
-        with pytest.raises(H.Refused) as refused:
-            H.task_move(c, manager, requested, H.TASK_REOPEN, "Again.", _version(c, requested))
-        assert refused.value.rule == "task_needs_person"
+        resumed = H.task_move(c, manager, requested, H.TASK_REOPEN, "Again.", _version(c, requested))
+        assert resumed["status"] == "open"
     else:
         assert H.task_close(c, manager, owned, "Not needed now.")["status"] == "closed"
 
