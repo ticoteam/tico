@@ -237,6 +237,10 @@ UPDATE_AGAIN = ":again"  # ends the want of a stopped machine's one more start t
 UPDATE_SPREAD_S = 600  # update wakes spread over this long after a release (`update_due`): no start storm
 GROW_FREE_PCT = 15  # a disk under this much free (percent), or under GROW_FREE_GB, grows (`low_disk`)
 GROW_FREE_GB = 10
+BASES_KEY = "cloud-machine-bases"  # how many shared Bases the company runs (`bases`)
+BASES_MOST = 8
+ROOMY_PCT = 25  # a Base with this much free (percent), or ROOMY_GB, takes a bot off a nearly full one (`roomy`)
+ROOMY_GB = 25
 DRAIN_WARN = 30 * 60  # a resize still waiting for turns to finish this long is on Health; it never cuts them
 GROW_RETRY = 60 * 60  # a size refused for now (HQ's CPU cap, a stop that kept failing) is tried again after this
 STOP_TRIES = 3  # stops refused in a row before a resize gives up and lets the machine run at its size
@@ -551,6 +555,123 @@ def base_label(key):
     return "Shared cloud machine" if key == SHARED else f"Shared cloud machine {key.removeprefix(SHARED_PREFIX)}"
 
 
+def bases(c):
+    """How many shared Bases the company runs (BASES_KEY, 1 to BASES_MOST): 1 until a person chooses more."""
+    found = c.execute("SELECT value FROM registry_metadata WHERE key=?", (BASES_KEY,)).fetchone()
+    try:
+        count = json.loads(found[0]) if found else 1
+    except (ValueError, TypeError):
+        count = 1
+    return count if type(count) is int and 1 <= count <= BASES_MOST else 1
+
+
+def set_bases(c, count):
+    """A person's choice of how many shared Bases the company runs. More: each new Base's row is made now, and its
+    machine with its first bot's work. Fewer: the manager moves the highest Bases' bots onto the others, one idle bot
+    at a time, then deletes each emptied Base (cloud_machines_bases.drain)."""
+    if type(count) is not int or not 1 <= count <= BASES_MOST:
+        raise Problem("validation", f"Bases takes a whole number from 1 to {BASES_MOST}", 422)
+    c.execute(
+        "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (BASES_KEY, json.dumps(count)),
+    )
+    ensure_bases(c)
+
+
+def ensure_bases(c):
+    """The rows of the company's shared Bases from 2 up (`bases`), made once. A new one starts with Base 1's size,
+    Always on, Pause after and Grow storage: they are the company's (`change_shared`)."""
+    keys = base_keys(bases(c))[1:]
+    if keys:
+        ensure_shared(c)
+    for key in keys:
+        if row(c, key) is None:
+            ensure_shared(c, key)
+            c.execute(
+                "UPDATE cloud_machines SET (size,always_on,pause_minutes,grow_storage)=(SELECT size,always_on,"
+                "pause_minutes,grow_storage FROM cloud_machines WHERE bot=?) WHERE bot=?",
+                (SHARED, key),
+            )
+
+
+def base_disks(c, keys, at=None):
+    """{key: disk} of these shared Bases' computers ({free_bytes, total_bytes}): the newest one-minute reading since it
+    last started, else its readiness report's; None for a Base with no computer, one being deleted, or no reading."""
+    from . import performance
+    from .store import readiness_document
+
+    found = {key: row(c, key) for key in keys}
+    fresh = performance.latest_disks(
+        c, [r["runner_id"] for r in found.values() if r and r["runner_id"]], now() if at is None else at
+    )
+    out = {}
+    for key, current in found.items():
+        disk = None
+        if current and current["runner_id"] and not current["deleting"]:
+            disk = fresh_disk(current, fresh.get(current["runner_id"]))
+            if disk is None:
+                runner = c.execute(
+                    "SELECT readiness FROM runners_with_state WHERE id=?", (current["runner_id"],)
+                ).fetchone()
+                disk = readiness_document(runner["readiness"]).get("disk") if runner else None
+        out[key] = disk if isinstance(disk, dict) and disk.get("total_bytes") and "free_bytes" in disk else None
+    return out
+
+
+def roomy(disk):
+    """Whether a Base's disk reading has room to take another Base's bot: ROOMY_PCT percent or ROOMY_GB free."""
+    if not disk:
+        return False
+    free, total = disk["free_bytes"], disk["total_bytes"]
+    return free * 100 > ROOMY_PCT * total or free >= ROOMY_GB * 1024**3
+
+
+def base_open(current):
+    """Whether shared Base row `current` can take another bot: it is not being deleted, and one with no computer yet is
+    not stuck making it (it never enrolled, or the company is out of credit)."""
+    return (
+        bool(current)
+        and not current["deleting"]
+        and (current["runner_id"] is not None or current["problem"] not in ("no_enroll", "out_of_credit"))
+    )
+
+
+def roomiest_base(c, keys=None, at=None):
+    """Which of shared Bases `keys` (the company's, by default) a bot goes on: one that can take it (`base_open`) before
+    one being deleted or stuck, then one with room before one nearly full (`low_disk`), then the most free disk (a Base
+    with no reading yet, such as one not made, counts as a fresh disk), then the fewest bots, then the lowest number."""
+    keys = list(keys or base_keys(bases(c)))
+    if len(keys) == 1:
+        return keys[0]
+    disks = base_disks(c, keys, at)
+    found = {key: row(c, key) for key in keys}
+
+    def rank(key):
+        disk = disks[key]
+        return (
+            not base_open(found[key]),
+            low_disk(disk),
+            -disk["free_bytes"] if disk else -float("inf"),
+            len(members(c, key)),
+            keys.index(key),
+        )
+
+    return min(keys, key=rank)
+
+
+def to_base(c, bot):
+    """A bot newly set to run on a shared machine keeps the Base it is on while the company still runs it, else goes on
+    the roomiest (`roomiest_base`). Its Base's row is made. Writes only a change."""
+    current = row(c, bot)
+    key = current.get("base")
+    if key not in base_keys(bases(c))[1:]:  # no Base chosen (Base 1, NULL), or one the company no longer runs
+        key = roomiest_base(c)
+    if (current.get("base") or SHARED) != key:
+        save(c, bot, base=None if key == SHARED else key)
+    ensure_shared(c, key)
+    return key
+
+
 def row(c, bot):
     # Kept for the read snapshot (read_cache: a write starts it again); `prime_rows` reads many bots' together.
     from . import read_cache
@@ -819,12 +940,13 @@ def adopt(c, bot, actor=H.TICO_ACTOR):
     current = row(c, bot)
     if current is None:
         placement = default_placement(c, bot)
+        base = roomiest_base(c) if placement == "shared" else SHARED
         c.execute(
-            "INSERT OR IGNORE INTO cloud_machines(bot,placement,changed_by,updated_at) VALUES(?,?,?,?)",
-            (bot, placement, actor, H.now()),
+            "INSERT OR IGNORE INTO cloud_machines(bot,placement,base,changed_by,updated_at) VALUES(?,?,?,?,?)",
+            (bot, placement, None if base == SHARED else base, actor, H.now()),
         )
         if placement == "shared":
-            ensure_shared(c)
+            ensure_shared(c, base)
         current = row(c, bot)
     return current["mode"] == "cloud"
 
@@ -1174,11 +1296,7 @@ def grow_plan(current, disk, offered, caps, others_cpu, at=0, shared=False):
         return None, f"Disk {full}% full: disk not resized to {cloud_size_name(here)}", full
     target = bigger(offered, here)
     if target is not None and not recommended(offered, target) and recommended(offered, here):
-        instead = (
-            f"Give its busiest bots their own {cloud_size_name(RECOMMENDED_TOP)} machine"
-            if shared
-            else "Free space on it"
-        )
+        instead = "Add another shared Base or move its busiest bots" if shared else "Free space on it"
         return None, f"Disk {full}% full at {cloud_size_name(here)}. {instead}", full
     if target is None:
         return None, f"Disk {full}% full: {cloud_size_name(here)} is the largest size", full
@@ -2183,6 +2301,7 @@ class SharedChange(BaseModel):
     always_on: bool | None = None
     pause_minutes: int | None = None
     grow_storage: bool | None = None
+    bases: int | None = Field(None, ge=1, le=BASES_MOST)
 
 
 class Empty(BaseModel):
@@ -2410,9 +2529,9 @@ def cloud_machine_sizes(request: Request, deps: Injected):
 
 @router.post("/api/v2/cloud-machines/shared")
 def cloud_machine_shared_set(request: Request, body: SharedChange, deps: Injected):
-    """The shared cloud machine's `size` (a running one restarts at it once its turns finish), `always_on`,
-    `pause_minutes` (5 to 1440) and `grow_storage` (the company's: also each own machine's until its bot chooses).
-    Owners and admins only."""
+    """The shared cloud machines' `size` (a running one restarts at it once its turns finish), `always_on`,
+    `pause_minutes` (5 to 1440), `grow_storage` (the company's: also each own machine's until its bot chooses) and
+    `bases`, how many shared Bases the company runs (1 to 8). Owners and admins only."""
     auth, mutate, settings = deps.auth, deps.mutate, deps.settings
     who = request.state.identity
     auth.domain(who)
@@ -2421,7 +2540,9 @@ def cloud_machine_shared_set(request: Request, body: SharedChange, deps: Injecte
         if not offered(c, settings):
             raise Problem("not_cloud", "Cloud machines are for Tico Cloud companies", 409)
         return {
-            "shared": change_shared(c, auth, who, body.size, body.always_on, body.pause_minutes, body.grow_storage),
+            "shared": change_shared(
+                c, auth, who, body.size, body.always_on, body.pause_minutes, body.grow_storage, body.bases
+            ),
             **note_field(c, body.size),
         }
 

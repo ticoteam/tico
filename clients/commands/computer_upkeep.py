@@ -218,11 +218,13 @@ def cloud_show(api, args):
 
 @tool(
     "tico_cloud_set",
-    "Change the shared cloud machine (the Owner or an admin; it spends the company's credit): its `size` (a running "
+    "Change the shared cloud machines (the Owner or an admin; it spends the company's credit): their `size` (a running "
     "machine restarts at it once its turns finish), `always_on`, `pause_minutes` (5 to 1440 idle minutes before it "
-    "pauses) and `grow_storage`. Left out: unchanged. Large is the size Tico recommends: XLarge costs about as much as "
-    "three Large machines, so for more room give busy bots their own Large machine; setting XLarge works and the answer's "
-    "`note` says why it is not recommended. Example: tico cloud set --size large --pause-minutes 60",
+    "pauses), `grow_storage`, and `bases`, how many shared Bases the company runs (1 to 8: a new bot goes on the one "
+    "with the most free disk; fewer moves idle bots off the highest and deletes it once empty). Left out: unchanged. "
+    "Large is the size Tico recommends: XLarge costs about as much as three Large machines, so for more room add a "
+    "Base or give busy bots their own Large machine; setting XLarge works and the answer's `note` says why it is not "
+    "recommended. Example: tico cloud set --size large --pause-minutes 60",
     {
         "size": _s("small, default, large (recommended at most) or xlarge (tico cloud show lists them)"),
         "always_on": {"type": "boolean", "description": "Keep it running when idle"},
@@ -233,14 +235,17 @@ def cloud_show(api, args):
             "description": "Idle minutes before it pauses, 5-1440",
         },
         "grow_storage": {"type": "boolean", "description": "Move to the next size with more disk when nearly full"},
+        "bases": {"type": "integer", "minimum": 1, "maximum": 8, "description": "How many shared Bases, 1-8"},
     },
     writes=True,
 )
 def cloud_set(api, args):
-    body = {k: args[k] for k in ("size", "always_on", "pause_minutes", "grow_storage") if args.get(k) is not None}
+    body = {
+        k: args[k] for k in ("size", "always_on", "pause_minutes", "grow_storage", "bases") if args.get(k) is not None
+    }
     if not body:
         raise ValueError(
-            "Name something to change: --size, --always-on/--no-always-on, --pause-minutes or --grow-storage"
+            "Name something to change: --size, --always-on/--no-always-on, --pause-minutes, --grow-storage or --bases"
         )
     return _as_person(api).post("cloud-machines/shared", body, key=_key(args))
 
@@ -378,9 +383,10 @@ UPKEEP = (
     Command("cloud show", "the shared cloud machine, the sizes on offer and the caps", example="tico cloud show"),
     Command(
         "cloud set",
-        "change the shared machine's size, Always on, Pause after or Grow storage (the Owner or an admin)",
+        "change the shared machines' size, Always on, Pause after, Grow storage or how many Bases (the Owner or an admin)",
         args=(
             Arg("pause_minutes", metavar="N"),
+            Arg("bases", metavar="N"),
             Arg("always_on", action=argparse.BooleanOptionalAction, default=None),
             Arg("grow_storage", action=argparse.BooleanOptionalAction, default=None),
         ),

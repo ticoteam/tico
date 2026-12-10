@@ -232,6 +232,48 @@ def base_busy(c: Connection, executor: "Execution", base: Any, job: Row) -> bool
     return at >= since + machines.BURST_WAIT
 
 
+def stays_put() -> str:
+    """SQL true for assignment `a`'s bot when nothing ties it to the computer it is on: no pin, no stay on an overflow
+    computer, no live call's voice turn, no turn out or of uncertain effect, and no task worktree on a computer still
+    there. Only such a bot goes to an overflow computer or moves to another shared Base (cloud_machines_bases)."""
+    from .worktrees import WORKTREE_OWNER
+
+    return f"""NOT EXISTS (SELECT 1 FROM assignment_pins x WHERE x.bot=a.bot)
+          AND NOT EXISTS (SELECT 1 FROM burst_guests g WHERE g.bot=a.bot)
+          AND NOT EXISTS (SELECT 1 FROM live_meeting_bots x JOIN jobs voice ON voice.id=x.voice_job
+                          WHERE x.bot=a.bot AND voice.state IN ('queued','leased','running','input','uncertain'))
+          AND NOT EXISTS (SELECT 1 FROM attempts x WHERE x.bot_id=a.bot AND x.state IN ('leased','running'))
+          AND NOT EXISTS (SELECT 1 FROM jobs x WHERE x.bot_id=a.bot AND x.state='uncertain')
+          AND NOT EXISTS (SELECT 1 FROM task_links l JOIN tasks t ON t.id=l.task_id
+                          JOIN runners r ON r.id=l.computer_id AND r.revoked_at IS NULL
+                          WHERE l.kind='worktree' AND coalesce(l.state,'unknown')<>'removed'
+                          AND {WORKTREE_OWNER}='bot:'||a.bot)"""
+
+
+# Machine row `m` is a shared Base's: `_shared`, or `_shared:<n>` for a whole n of 2 and up (cloud_machines.shared_key).
+BASE_ROW = (
+    "(m.bot='_shared' OR (m.bot GLOB '_shared:[1-9]*' AND m.bot<>'_shared:1' AND substr(m.bot,9) NOT GLOB '*[^0-9]*'))"
+)
+
+
+def bases(c: Connection) -> list[Row]:
+    """Each shared Base's computer that has enrolled and is not revoked, Base 1 first (`cloud_machines.base_keys`)."""
+    return c.execute(
+        "SELECT r.* FROM cloud_machines m JOIN runners_with_state r ON r.id=m.runner_id AND r.revoked_at IS NULL "
+        f"WHERE {BASE_ROW} ORDER BY length(m.bot),m.bot"
+    ).fetchall()
+
+
+def job_base(c: Connection, job: Row) -> Row | None:
+    """The shared Base computer queued `job`'s bot is assigned to, or None when it is on no Base's."""
+    return c.execute(
+        "SELECT r.* FROM assignments a JOIN cloud_machines m ON m.runner_id=a.runner_id "
+        "JOIN runners_with_state r ON r.id=a.runner_id AND r.revoked_at IS NULL "
+        f"WHERE a.bot=? AND {BASE_ROW} LIMIT 1",
+        (job["bot_id"],),
+    ).fetchone()
+
+
 def candidate(
     c: Connection,
     executor: "Execution",
@@ -245,20 +287,47 @@ def candidate(
     company_paid: bool = False,
     check_mismatch: bool = False,
 ) -> Row | None:
-    from . import cloud_machines, relationship_runs
-    from .models import Claim
-    from .worktrees import WORKTREE_OWNER
-
-    base = c.execute(
-        "SELECT r.* FROM cloud_machines m JOIN runners_with_state r ON r.id=m.runner_id "
-        "WHERE m.bot=? AND r.revoked_at IS NULL",
-        (cloud_machines.SHARED,),
-    ).fetchone()
-    if not base:
-        return None
+    """The queued turn pool computer `runner` would take off a busy Base, or None: each Base's bots in turn, Base 1
+    first, each waiting on its own Base (`base_busy`)."""
     auth: Any = executor.auth  # pyright: ignore[reportUnknownMemberType] - Execution receives the server's auth service
     if runner["owner_id"] != auth.owner_id(c):
         return None
+    for base in bases(c):
+        found = _candidate_on(
+            c,
+            executor,
+            runner,
+            base,
+            only=only,
+            job=job,
+            skip=skip,
+            prepare=prepare,
+            demand=demand,
+            company_paid=company_paid,
+            check_mismatch=check_mismatch,
+        )
+        if found:
+            return found
+    return None
+
+
+def _candidate_on(
+    c: Connection,
+    executor: "Execution",
+    runner: Any,
+    base: Row,
+    *,
+    only: str | None,
+    job: Row | None,
+    skip: Iterable[str],
+    prepare: bool,
+    demand: bool,
+    company_paid: bool,
+    check_mismatch: bool,
+) -> Row | None:
+    from . import relationship_runs
+    from .models import Claim
+
     bots: Row = {
         row["bot"]: row
         for row in c.execute(
@@ -268,16 +337,7 @@ def candidate(
         JOIN bots b ON b.id=a.bot AND b.state='active'
         JOIN bot_config bc ON bc.bot=a.bot {BS.JOIN}
         WHERE a.runner_id=? AND a.bot<>? AND (? IS NULL OR a.bot=?)
-          AND NOT EXISTS (SELECT 1 FROM assignment_pins x WHERE x.bot=a.bot)
-          AND NOT EXISTS (SELECT 1 FROM burst_guests g WHERE g.bot=a.bot)
-          AND NOT EXISTS (SELECT 1 FROM live_meeting_bots x JOIN jobs voice ON voice.id=x.voice_job
-                          WHERE x.bot=a.bot AND voice.state IN ('queued','leased','running','input','uncertain'))
-          AND NOT EXISTS (SELECT 1 FROM attempts x WHERE x.bot_id=a.bot AND x.state IN ('leased','running'))
-          AND NOT EXISTS (SELECT 1 FROM jobs x WHERE x.bot_id=a.bot AND x.state='uncertain')
-          AND NOT EXISTS (SELECT 1 FROM task_links l JOIN tasks t ON t.id=l.task_id
-                          JOIN runners r ON r.id=l.computer_id AND r.revoked_at IS NULL
-                          WHERE l.kind='worktree' AND coalesce(l.state,'unknown')<>'removed'
-                          AND {WORKTREE_OWNER}='bot:'||a.bot)""",
+          AND {stays_put()}""",
             (base["id"], relationship_runs.BOT, job["bot_id"] if job else None, job["bot_id"] if job else None),
         )
     }
@@ -700,13 +760,13 @@ def may_host(c: Connection, bot: str, runner_id: str) -> bool:
 
 
 def homed_on(c: Connection, runner_id: str) -> list[str]:
-    """The guests on pool computers whose way back leads to `runner_id`: the computer they left, or the shared
-    machine's (`return_guests`). A rule about which bots a computer may host counts them as its own."""
+    """The guests on pool computers whose way back leads to `runner_id`: the computer they left, or their shared Base's
+    (`return_guests`). A rule about which bots a computer may host counts them as its own."""
     return [
         str(row[0])
         for row in c.execute(
-            "SELECT g.bot FROM burst_guests g WHERE g.base_runner=? OR EXISTS "
-            "(SELECT 1 FROM cloud_machines m WHERE m.bot='_shared' AND m.runner_id=?) ORDER BY g.bot",
+            "SELECT g.bot FROM burst_guests g LEFT JOIN cloud_machines p ON p.bot=g.bot WHERE g.base_runner=? OR EXISTS "
+            "(SELECT 1 FROM cloud_machines m WHERE m.bot=coalesce(p.base,'_shared') AND m.runner_id=?) ORDER BY g.bot",
             (runner_id, runner_id),
         )
     ]
@@ -764,9 +824,10 @@ def _stall_max() -> int:
 def return_guests(c: Connection, runner: str) -> bool:
     guests = c.execute(
         """SELECT g.bot,coalesce(shared.id,base.id,own.id),g.return_pending,g.generation FROM burst_guests g
-        -- A shared machine being deleted is no home (an HQ refusal can leave the intent with its computer still
-        -- enrolled): treat it as no shared machine, so the fallbacks below apply.
-        LEFT JOIN cloud_machines m ON m.bot='_shared'
+        -- Its shared Base (`base`, NULL for Base 1). One being deleted is no home (an HQ refusal can leave the intent
+        -- with its computer still enrolled): treat it as no shared machine, so the fallbacks below apply.
+        LEFT JOIN cloud_machines p ON p.bot=g.bot
+        LEFT JOIN cloud_machines m ON m.bot=coalesce(p.base,'_shared')
                                   AND NOT EXISTS (SELECT 1 FROM cloud_machine_deletions d WHERE d.machine_id=m.machine_id)
         LEFT JOIN runners shared ON shared.id=m.runner_id AND m.state NOT IN ('deleted','failed')
                                 AND shared.revoked_at IS NULL AND shared.id<>g.runner_id
