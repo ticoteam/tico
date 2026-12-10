@@ -2,31 +2,39 @@ import * as z from 'zod/mini';
 import { defineAction } from '@/actions';
 import { newId } from '@/lib';
 import { SUPPORT_CHAT } from './address';
+import { setSupportOpen, supportOpen } from './open';
 import { deleteHistory, markTicketRead, sendToSupport } from './queries';
 
 export { SUPPORT_CHAT } from './address';
 
-/* Tico support: the second chat (`?chat=support`) and what can be said in it. Tico may open it and write in it for the
-   person; attaching diagnostics (data about this install) and deleting the history are the person's own presses. */
-
+/* Tico support: its popover over any page (open.ts) and what can be said in it. Tico may open it and write in it for
+   the person; attaching diagnostics (data about this install) and deleting the history are the person's own presses. */
 
 const here = () => ({ kind: 'chat', id: SUPPORT_CHAT });
 const message = z.string().check(z.minLength(1), z.maxLength(4000), z.describe('the message'));
 const key = z.optional(z.string().check(z.minLength(1), z.maxLength(200)));
 // A ticket id, or 'new' for a new conversation; left out, the newest open one (or a new one when none is open).
 const ticket = z.optional(z.string().check(z.minLength(1), z.maxLength(64), z.describe('a ticket id or new')));
-const openChat = (router: { navigate: (o: never) => unknown }) =>
-  router.navigate({ to: '.', search: (prev: Record<string, unknown>) => ({ ...prev, chat: SUPPORT_CHAT }) } as never);
 
 export const open = defineAction({
   id: 'support.open',
   title: 'Open Tico support',
   kind: 'view',
   input: z.strictObject({}),
-  run: ({ router }) => openChat(router),
-  show: ({ router }) => openChat(router),
+  run: () => setSupportOpen(true),
+  show: () => setSupportOpen(true),
   did: () => 'Opened Tico support',
   target: here,
+});
+
+export const close = defineAction({
+  id: 'support.close',
+  title: 'Close Tico support',
+  kind: 'view',
+  input: z.strictObject({}),
+  can: () => supportOpen(),
+  run: () => setSupportOpen(false),
+  did: () => 'Closed Tico support',
 });
 
 export const send = defineAction({

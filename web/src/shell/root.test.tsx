@@ -10,7 +10,7 @@ import { Route as root } from '@/routes/__root';
 import { Route as landingRoute } from '@/routes/index';
 import { resetDesktopReports, type TicoDesktop } from '@/desktop';
 import { run } from '@/actions/run';
-import { reportError } from '@/features/support/routing';
+import { reportError, setSupportOpen } from '@/features/support/routing';
 import type * as TasksRouting from '@/features/tasks/routing';
 import { forgetPlaces, holdRow } from '@/lib';
 import { router as appRouter } from '@/router';
@@ -18,7 +18,8 @@ import { showPageName } from '@/tico/pageName';
 import { PageFault } from './PageFault';
 import { useTabTitle } from './title';
 
-/* The root as the app draws it, with the features around the shell stood in: the second chat for Tico support, the
+/* The root as the app draws it, with the features around the shell stood in: Tico support's chat (with a dialog of its
+   own, as Delete chat history is), the
    desktop app's small call window, and what the page tells the desktop app. */
 
 const { gate, q, catchUpRead, lists, pages, ranked, rankFails, listFails, owners, asks, hops, needsRead, shellDraws } = vi.hoisted(() => ({
@@ -225,8 +226,28 @@ vi.mock('@/features/inbox/routing', () => ({
   inboxCountQuery: q('inbox-count', { main: 0, hidden: 0, snoozed: 0, capped: false, lanes: { tasks: 0, threads: 0, mail: 0 }, mail_status: 'unconfigured' }),
   countText: (n: number) => String(n),
 }));
-vi.mock('@/features/support/exports', () => ({ SupportChat: () => <p>support chat</p> }));
-vi.mock('@/features/support/routing', () => ({ SUPPORT_CHAT: 'support', supportUnreadQuery: q('support-unread', 2), reportError: vi.fn() }));
+vi.mock('@/features/support/exports', async () => {
+  const { useState } = await import('react');
+  const { Dialog } = await import('@/kit/Dialog');
+  return {
+    SupportChat: function SupportChat() {
+      const [asking, setAsking] = useState(false);
+      return (
+        <>
+          <p>support chat</p>
+          <button type="button" onClick={() => setAsking(true)}>Delete chat history</button>
+          <Dialog open={asking} onOpenChange={setAsking} title="Delete chat history?" />
+        </>
+      );
+    },
+  };
+});
+vi.mock('@/features/support/routing', async () => ({
+  ...(await vi.importActual<object>('@/features/support/open')),
+  SUPPORT_CHAT: 'support',
+  supportUnreadQuery: q('support-unread', 2),
+  reportError: vi.fn(),
+}));
 vi.mock('@/pagekinds', async (orig) => ({
   ...(await orig<object>()),
    PanelHost: () => null, usePagePanelOpen: () => false }));
@@ -363,6 +384,7 @@ beforeEach(() => {
   risk.fails = 0;
   liveNow.status = 'live';
   resetDesktopReports();
+  setSupportOpen(false);
 });
 afterEach(() => {
   delete (window as { tico?: TicoDesktop }).tico;
@@ -399,14 +421,54 @@ describe('the root', () => {
     expect(catchUpRead).not.toHaveBeenCalled();
   });
 
-  it('draws Tico support across the stage for ?chat=support, the Assistant hidden, and the rail’s Help shows its unread count', async () => {
-    show('/?chat=support');
-    const sheet = await screen.findByRole('complementary', { name: 'Tico support' });
-    expect(await within(sheet).findByText('support chat')).toBeTruthy();
-    expect(sheet.closest('.desk-ws')).toBeTruthy();
-    expect(document.querySelector('.desk-tico')?.hasAttribute('hidden')).toBe(true);
-    expect(document.querySelector('.shell-frame')?.getAttribute('data-arrangement')).toBe('chat');
-    expect(await screen.findByRole('button', { name: 'Tico support, 2 unread' })).toBeTruthy();
+  it('an old ?chat=support link pops Tico support open over the page, which stays, and leaves the address', async () => {
+    const router = show('/tasks/eng?chat=support');
+    const pop = await screen.findByRole('complementary', { name: 'Tico support' });
+    expect(within(pop).getByText('support chat')).toBeTruthy();
+    expect(pop.closest('.shell-frame')).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Board' }).closest('.desk-ws')).toBeTruthy();
+    expect(document.querySelector('.shell-frame')?.getAttribute('data-arrangement')).toBe('page');
+    await waitFor(() => expect(router.state.location.search).toEqual({}));
+    expect(screen.getByRole('complementary', { name: 'Tico support' })).toBe(pop);
+  });
+
+  it('the rail’s Help pops Tico support open and closed, the Assistant and the arrangement as they were', async () => {
+    show('/');
+    const help = await screen.findByRole('button', { name: 'Tico support, 2 unread' });
+    const arrangement = document.querySelector('.shell-frame')?.getAttribute('data-arrangement');
+    expect(help.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(help);
+    const pop = await screen.findByRole('complementary', { name: 'Tico support' });
+    expect(help.getAttribute('aria-expanded')).toBe('true');
+    expect(help.classList.contains('is-on')).toBe(true);
+    expect(document.activeElement).toBe(pop);
+    expect(document.querySelector('.desk-tico')?.hasAttribute('hidden')).toBe(false);
+    expect(document.querySelector('.shell-frame')?.getAttribute('data-arrangement')).toBe(arrangement);
+    fireEvent.click(help);
+    await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Tico support' })).toBeNull());
+    expect(help.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('Tico support opens over a teammate’s view; Esc closes a dialog of its own first, then it, then the view', async () => {
+    people(MAYA, QA);
+    const router = show('/tasks/eng');
+    await screen.findByRole('heading', { name: 'Board' });
+    await act(() => router.navigate({ href: '/team/qa' }));
+    await screen.findByRole('dialog', { name: 'Teammate' });
+    // the rail is inert behind the view, so Tico (or a link) opens it there
+    await act(() => run('support.open', {}, { via: 'click' }));
+    const pop = await screen.findByRole('complementary', { name: 'Tico support' });
+    fireEvent.click(within(pop).getByRole('button', { name: 'Delete chat history' }));
+    await screen.findByRole('dialog', { name: 'Delete chat history?' });
+    fireEvent.keyDown(document.activeElement ?? document, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Delete chat history?' })).toBeNull());
+    expect(screen.getByRole('complementary', { name: 'Tico support' })).toBe(pop);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Tico support' })).toBeNull());
+    expect(router.state.location.pathname).toBe('/team/qa');
+    expect(screen.getByRole('dialog', { name: 'Teammate' })).toBeTruthy();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(router.state.location.pathname).toBe('/tasks/eng'));
   });
 
   it("draws the desktop's small call window as the call page alone: no Tico, menu or call bar", async () => {
@@ -550,10 +612,13 @@ describe('the root', () => {
     expect(screen.getByRole('navigation', { name: 'Company pages' }).closest('.desk-wspage')).toBe(page.closest('.desk-wspage'));
   });
 
-  it('a page opened from a chat (via=thread) takes the Workspace, the chat a step back', async () => {
-    show('/tasks/eng?chat=support&via=thread');
+  it('a page opened from a chat (via=thread) takes the Workspace, the chat a step back; Tico support leaves that chat', async () => {
+    const router = show('/tasks/eng?chat=thread:t1&via=thread');
     expect((await screen.findByRole('heading', { name: 'Board' })).closest('.desk-ws')).toBeTruthy();
-    expect(document.querySelector('.desk-ws')?.textContent).not.toContain('support chat');
+    expect(document.querySelector('.desk-ws [aria-label^="Chat with"]')).toBeNull();
+    await act(() => run('support.open', {}, { via: 'click' }));
+    await screen.findByRole('complementary', { name: 'Tico support' });
+    expect(router.state.location.search).toEqual({ chat: 'thread:t1', via: 'thread' });
   });
 
   it('a teammate’s view is a modal over the stage; Esc goes back to the page before it, past the view’s own tabs', async () => {

@@ -25,6 +25,8 @@ export interface DeskRailProps {
   can?: (page: string) => boolean;
   counts?: { support?: number };
   onHelp?: () => void;
+  /** Tico support's popover is open: Help shows it pressed, and a press closes it */
+  helpOpen?: boolean;
   /** over Help: the offline bar, or the newer desktop app */
   note?: ReactNode;
   /** under the modes: the Team section (RailTeam), which takes the room left above Help */
@@ -32,7 +34,7 @@ export interface DeskRailProps {
 }
 
 /** The rail's lower half: Tasks and Company, each a full-width page of its own, the Team section, and Help at the foot. */
-export function DeskRail({ can = () => true, counts: c = {}, onHelp, note, team }: DeskRailProps) {
+export function DeskRail({ can = () => true, counts: c = {}, onHelp, helpOpen = false, note, team }: DeskRailProps) {
   const path = useLocation({ select: (l) => at(l.pathname) });
   return (
     <>
@@ -51,7 +53,13 @@ export function DeskRail({ can = () => true, counts: c = {}, onHelp, note, team 
       <span className="grow" />
       {note}
       {onHelp && (
-        <button type="button" className="desk-mode" aria-label={c.support ? `Tico support, ${c.support} unread` : 'Tico support'} onClick={onHelp}>
+        <button
+          type="button"
+          className={helpOpen ? 'desk-mode is-on' : 'desk-mode'}
+          aria-label={c.support ? `Tico support, ${c.support} unread` : 'Tico support'}
+          aria-expanded={helpOpen}
+          onClick={onHelp}
+        >
           <Icon name="help" />
           <span className="desk-mode-l">Help</span>
           {c.support ? <span className="desk-n is-quiet">{c.support}</span> : null}

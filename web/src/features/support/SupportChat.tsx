@@ -80,8 +80,8 @@ function linesOf(list: SupportList): Item[] {
   return out;
 }
 
-/** The second chat with Tico support (pages/8-settings more.js support): its head, the facts support needs, the
-    conversation and the box. The root puts it in the shell's chat sheet when the address says `?chat=support`. */
+/** The chat with Tico support (pages/8-settings more.js support): its head, the facts support needs, the conversation
+    and the box. The root draws it in its popover over any page while it is open (open.ts). */
 export function SupportChat() {
   const list = useQuery(ticketsQuery);
   const on = list.data?.enabled === true;
@@ -142,7 +142,7 @@ export function SupportChat() {
           ) : null}
         </Menu>
       )}
-      <IconButton icon="close" label="Close" quiet onClick={() => press('shell.closeChat')} />
+      <IconButton icon="close" label="Close" quiet onClick={() => press('support.close')} />
     </header>
   );
 
