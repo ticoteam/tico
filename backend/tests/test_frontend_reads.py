@@ -190,6 +190,86 @@ def test_a_pipelines_visits_refuse_what_they_do_not_take(api):
     assert api.get("/api/v2/pipelines/nope/visits", headers=headers()).status_code == 404
 
 
+def pipeline_events(api, query="", token="ana-test", expected=200):
+    got = api.get(f"/api/v2/pipelines/product/events?{query}", headers=headers(token))
+    assert got.status_code == expected, got.text
+    return got.json()
+
+
+def test_a_pipelines_events_page_filter_tail_and_omit_non_move_text(api):
+    product(api)
+    one, two = task(api, "Saved carts"), task(api, "Guest checkout")
+    post(api, f"tasks/{one['id']}/move", {"to": "build", "why": "The spec is in the PR"})
+    post(api, f"tasks/{one['id']}/links", {"url": "https://github.com/acme/app/pull/42", "title": "PR 42"})
+    whole = pipeline_events(api)
+    schema_check(api, "listPipelineEvents", whole)
+    rows = whole["events"]
+    assert rows and whole["next_after"] is None
+    assert [(e["at"], e["id"]) for e in rows] == sorted((e["at"], e["id"]) for e in rows)
+    moves = [e for e in rows if e["kind"] == "move"]
+    assert any(
+        e["task_id"] == one["id"] and e["old"] == "spec" and e["new"] == "build" and e["actor_id"] == "human:ana"
+        for e in moves
+    )
+    non_moves = [e for e in rows if e["kind"] not in ("move", "step")]
+    assert non_moves, "expected at least one non-move event (e.g. link/create)"
+    assert all(e["old"] is None and e["new"] is None for e in non_moves)
+    # Filtering by kind=move and stage=build works generically for any pipeline/stage.
+    only_moves = pipeline_events(api, "kind=move")["events"]
+    assert only_moves == moves
+    entered_build = pipeline_events(api, "stage=build")["events"]
+    assert [(e["task_id"], e["new"]) for e in entered_build] == [(one["id"], "build")]
+    # Combining stage with a non-move kind never probes `new` on non-move rows.
+    assert pipeline_events(api, "kind=link&stage=https://github.com/acme/app/pull/42")["events"] == []
+    # Keyset paging one at a time reproduces the exact feed, and tailing after cursor gets only new events.
+    seen, after = [], None
+    while True:
+        page = pipeline_events(api, "limit=1" + (f"&after={after}" if after else ""))
+        seen += page["events"]
+        if page["next_after"] is None:
+            break
+        after = page["next_after"]
+    assert seen == rows
+    post(api, f"tasks/{two['id']}/move", {"to": "build", "why": "Spec agreed"})
+    later = pipeline_events(api, f"after={whole['cursor']}")
+    assert any(e["task_id"] == two["id"] and e["kind"] == "move" and e["new"] == "build" for e in later["events"])
+    assert pipeline_events(api, f"after={later['cursor']}") == {
+        "events": [],
+        "next_after": None,
+        "cursor": later["cursor"],
+    }
+    # since and until bound created_at.
+    cutoff = later["events"][0]["at"]
+    assert pipeline_events(api, "until=" + quote(cutoff))["events"] == rows
+    assert pipeline_events(api, "since=" + quote(cutoff))["events"] == later["events"]
+
+
+def test_a_pipelines_events_respect_task_privacy_and_hidden_teammates(api):
+    product(api)
+    hidden = task(api, "Quiet pricing", private=True)
+    shown = task(api, "Saved carts")
+    post(api, f"tasks/{hidden['id']}/move", {"to": "build", "why": "Secret"})
+    post(api, f"tasks/{shown['id']}/move", {"to": "build", "why": "Public"})
+    assert {e["task_id"] for e in pipeline_events(api, "stage=build")["events"]} == {hidden["id"], shown["id"]}
+    assert [e["task_id"] for e in pipeline_events(api, "stage=build", token="cara-test")["events"]] == [shown["id"]]
+
+
+def test_a_pipelines_events_refuse_invalid_params(api):
+    product(api)
+    for query, code in (
+        ("after=not-a-cursor", "after"),
+        ("after=WyJhIl0", "after"),
+        ("limit=0", "limit"),
+        ("limit=2001", "limit"),
+        ("since=yesterday", "since"),
+        ("until=tomorrow", "until"),
+        ("kind=,", "kind"),
+        ("stage=,", "stage"),
+    ):
+        assert pipeline_events(api, query, expected=422)["error"]["code"] == code
+    assert api.get("/api/v2/pipelines/nope/events", headers=headers()).status_code == 404
+
+
 def tasks_linking(api, url, token="ana-test", extra=""):
     return [t["id"] for t in get(api, f"tasks?link_url={quote(url, safe='')}{extra}", token=token)["tasks"]]
 

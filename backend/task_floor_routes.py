@@ -26,6 +26,11 @@ H: Any = _H
 LOG_LIMIT = 100
 VISITS_MAX = 500
 VISIT_FIELDS = ("id", "task_id", "number", "stage_id", "entered_at", "entered_how", "left_at", "how", "by_id")
+EVENTS_MAX = 2000
+EVENT_FIELDS = ("id", "task_id", "number", "at", "actor_id", "kind", "old", "new")
+EVENT_KINDS_MAX = 20
+EVENT_STAGES_MAX = 50
+MOVE_KINDS = ("move", "step")
 
 
 def _and(words: list[str]) -> str:
@@ -159,6 +164,96 @@ def visits(
     return {"visits": page, "next_after": cursor if len(rows) > limit else None, "cursor": cursor}
 
 
+def _csv_filter(raw: str | None, name: str, cap: int) -> list[str]:
+    if raw is None:
+        return []
+    parts = [part.strip() for part in raw.split(",")]
+    if not parts or any(not part or len(part) > 128 for part in parts) or len(parts) > cap:
+        raise Problem(name, f"{name} is a comma-separated list of 1 to {cap} values", 422)
+    return list(dict.fromkeys(parts))
+
+
+def events(
+    c: Any,
+    auth: Any,
+    who: Any,
+    pipeline_id: str,
+    visible_sql: str,
+    after: list[str] | None,
+    since: str | None,
+    until: str | None,
+    kinds: list[str],
+    stages: list[str],
+    limit: int,
+) -> dict[str, Any]:
+    """A page of task history events for this pipeline, oldest first by (created_at, id), of the tasks the reader may
+    read. `old` and `new` carry stage ids for stage moves (`move`, `step`) only; other kinds omit payload text so
+    structured flow analytics never leak prose. Hidden teammates on `actor_id` are masked identically to task reads."""
+    from . import teammate_access
+
+    where: list[str] = [
+        "e.subject_type='task'",
+        "t.pipeline_id=?",
+        f"t.id IN (SELECT id FROM tasks WHERE {visible_sql})",
+    ]
+    args: list[Any] = [pipeline_id]
+    if kinds:
+        marks = ",".join("?" * len(kinds))
+        where.append(f"e.kind IN ({marks})")
+        args.extend(kinds)
+    if stages:
+        # Always gate stage filtering to move/step rows so `stage` can never probe `new` on prose/other kinds.
+        where.append("e.kind IN ('move', 'step')")
+        marks = ",".join("?" * len(stages))
+        where.append(f"e.new IN ({marks})")
+        args.extend(stages)
+    if after is not None:
+        where.append("(e.created_at, e.id) > (?, ?)")
+        args.extend(after)
+    if since is not None:
+        where.append("e.created_at >= ?")
+        args.append(since)
+    if until is not None:
+        where.append("e.created_at < ?")
+        args.append(until)
+    rows = c.execute(
+        "SELECT e.id, e.subject_id, t.number, e.created_at, e.actor_id, e.kind, "
+        "CASE WHEN e.kind IN ('move', 'step') THEN e.old END, "
+        "CASE WHEN e.kind IN ('move', 'step') THEN e.new END, "
+        "t.owner_id, t.requester_id, t.assignee_id, t.conversation_id "
+        "FROM history_events e JOIN tasks t ON t.id=e.subject_id "
+        f"WHERE {' AND '.join(where)} ORDER BY e.created_at, e.id LIMIT ?",
+        (*args, limit + 1),
+    ).fetchall()
+    known: Any = teammate_access.Known(c, who, auth)
+    hidden_people: set[str] = known.people
+    me = str(getattr(who, "actor", "") or "")
+    me_human = H.is_human(me)
+    page: list[dict[str, Any]] = []
+    for row in rows[:limit]:
+        actor_id = row[4]
+        if hidden_people and actor_id in hidden_people:
+            owner_id, requester_id, assignee_id, conversation_id = row[8], row[9], row[10], row[11]
+            party_assignee = assignee_id if me_human else None
+            if me not in (owner_id, requester_id, party_assignee) and not known.member(conversation_id):
+                actor_id = ""
+        page.append(
+            {
+                "id": str(row[0]),
+                "task_id": str(row[1]),
+                "number": row[2],
+                "at": str(row[3] or ""),
+                "actor_id": actor_id,
+                "kind": str(row[5] or ""),
+                "old": row[6],
+                "new": row[7],
+            }
+        )
+    last = [page[-1]["at"], page[-1]["id"]] if page else after
+    cursor = _visits_token(last) if last is not None else None
+    return {"events": page, "next_after": cursor if len(rows) > limit else None, "cursor": cursor}
+
+
 router = api_routing.router()
 
 
@@ -250,3 +345,62 @@ def pipeline_visits(
         if not c.execute("SELECT 1 FROM pipelines WHERE id=?", (pipeline_id,)).fetchone():
             raise Problem("not_found", "No such pipeline", 404)
         return visits(c, pipeline_id, auth.task_sql(c, who), start, at, limit)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task_sql
+
+
+@router.get(
+    "/api/v2/pipelines/{pipeline_id}/events",
+    **api_v2(
+        "Pipelines",
+        "listPipelineEvents",
+        "Task history events on this pipeline (stage moves with from/to stage ids, plus other task event kinds without "
+        "prose payloads), oldest first, of the tasks the caller may read; kind=<csv> narrows to event kinds (such as "
+        "move), stage=<csv> narrows to moves entering those stages, since=<ISO time or 7d> and until=<ISO time or 7d> "
+        "bound created_at, after=<next_after|cursor> pages or tails, limit 1-2000 (500)",
+        "PipelineEvents",
+        parameters={
+            "kind": "Optional comma-separated event kinds (e.g. move,link)",
+            "stage": "Optional comma-separated destination stage ids (filters to moves entering those stages)",
+            "since": "An ISO date/time or a duration such as 7d: only events at or after this time",
+            "until": "An ISO date/time or a duration such as 7d: only events before this time",
+            "after": "A page's next_after or cursor: the events after it",
+            "limit": "At most this many events, 1 to 2000",
+        },
+        responses={"404": error("not_found: no such pipeline")},
+    ),
+)
+def pipeline_events(
+    request: Request,
+    pipeline_id: str,
+    deps: Injected,
+    kind: str | None = None,
+    stage: str | None = None,
+    since: str | None = None,
+    until: str | None = None,
+    after: str | None = None,
+    limit: int = 500,
+):
+    """A pipeline's task history events as a keyset-paged feed (`events`), for any flow or stage-transition query."""
+    from .views import since_time
+
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.domain
+    if limit < 1 or limit > EVENTS_MAX:
+        raise Problem("limit", f"limit is between 1 and {EVENTS_MAX}", 422)
+    start = _visits_start(after) if after is not None else None
+    kinds = _csv_filter(kind, "kind", EVENT_KINDS_MAX)
+    stages = _csv_filter(stage, "stage", EVENT_STAGES_MAX)
+    try:
+        since_at = since_time(since) if since else None
+    except (Problem, OverflowError, ValueError):
+        raise Problem("since", "since is an ISO date/time or a duration such as 7d", 422) from None
+    try:
+        until_at = since_time(until) if until else None
+    except (Problem, OverflowError, ValueError):
+        raise Problem("until", "until is an ISO date/time or a duration such as 7d", 422) from None
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
+        if not c.execute("SELECT 1 FROM pipelines WHERE id=?", (pipeline_id,)).fetchone():
+            raise Problem("not_found", "No such pipeline", 404)
+        visible_sql: str = auth.task_sql(c, who)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task_sql
+        return events(c, auth, who, pipeline_id, visible_sql, start, since_at, until_at, kinds, stages, limit)
