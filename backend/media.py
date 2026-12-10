@@ -19,6 +19,7 @@ from fastapi import FastAPI, Query, Request, Response
 from pydantic import Field, ValidationError
 
 from . import api_routing
+from . import file_library
 from .channel_hooks import calls
 from . import models as M
 from . import task_text_keys
@@ -684,6 +685,7 @@ def finish_delivery(c, auth, who, rid):
         calls().grant_audience(c, actual["id"], participants, who.actor)
     for item in linked:
         c.execute("INSERT INTO task_assets VALUES(?,?)", (task["id"], item["id"]))
+    file_library.adopt_attachments(c, auth.settings, task_id=task["id"])  # found by name at once
     c.execute(
         "UPDATE meeting_deliveries SET status='delivered',task_id=?,delivered_at=?,error=NULL WHERE meeting_id=?",
         (task["id"], H.now(), rid),
@@ -929,6 +931,7 @@ async def task_upload(request: Request, deps: Injected):
         result = task_create(c, who, body.model_copy(update={"body": details.strip() or None}))
         for item in items:
             c.execute("INSERT INTO task_assets VALUES(?,?)", (result["task"]["id"], item["id"]))
+        file_library.adopt_attachments(c, store.settings, task_id=result["task"]["id"])  # found by name at once
         result["task"]["attachments"] = items
         return result
 

@@ -4,12 +4,15 @@ bot names in its messages resolve to links (docs/files.md)."""
 import base64
 import threading
 
+import pytest
+
 from backend import file_library
 from backend.tests.helpers.api import headers, post
 from backend.tests.helpers.automation_api import as_bot
 from backend.tests.helpers.files import publish, turn
 from backend.tests.helpers.office_files import PKG, R, W, bomb, docx, locked_pdf, pack, text_pdf
 
+DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 SEPT = 1757000000  # 2025-09-04T15:33:20Z, an old commit's time
 
 
@@ -153,6 +156,12 @@ def found(api, q, who="ben-test"):
     return {hit["id"]: hit["excerpt"] for hit in r.json()["results"]}
 
 
+def found_hits(api, q, who="ben-test"):
+    r = api.get("/api/v2/files/search?q=" + q, headers=headers(who))
+    assert r.status_code == 200, r.text
+    return r.json()["results"]
+
+
 def background(api):
     """The background pass, run until it has nothing left (the server runs it every minute), in a bounded number of
     calls: a pass that never empties its queue fails here instead of hanging."""
@@ -248,13 +257,16 @@ def test_a_file_that_cannot_be_read_is_found_by_its_name_and_the_pass_goes_on(ap
 
 def test_pdf_and_word_files_indexed_before_the_release_are_read_once(api):
     _, attempt = turn(api)
-    old = [office(api, attempt, f"contract-{n}.pdf", text_pdf(f"Harbour Logistics clause {n}")) for n in range(3)]
+    old = [office(api, attempt, f"contract-{n}.pdf", text_pdf(f"Harbour Logistics clause {n}")) for n in range(6)]
     old.append(office(api, attempt, "letter.docx", docx([(None, "Harbour Logistics letter")])))
     store = api.app.state.store
     with store.transaction() as c:  # what main left: each held at its version with no text
         for fid in old:
             file_library.index(c, fid, 1, c.execute("SELECT title FROM bot_files WHERE id=?", (fid,)).fetchone()[0], "")
     assert found(api, "harbour") == {}
+    fresh = office(api, attempt, "invoice.pdf", text_pdf("Seaway Freight"))
+    file_library.backfill(store, api.app.state.blobs)
+    assert set(found(api, "seaway")) == {fresh}, "a new upload is read before the older files the sweep put in line"
     background(api)
     assert set(found(api, "harbour")) == set(old)
     with store.transaction() as c:  # a later empty row (a scan read after the release) is never swept again
@@ -282,10 +294,55 @@ def test_a_task_attachment_is_found_by_name_at_once_and_a_replacement_drops_the_
     assert set(found(api, "seaway")) == {cert}
 
 
-def test_slow_documents_do_not_hold_a_newer_upload_past_five_minutes(api, monkeypatch):
-    """Review: up to five reads of up to 120 s each ran before any was saved, so a small PDF behind three slow uploads
-    stayed unfound past five minutes. Each read is now saved at once, gets READ_SECONDS, and a pass starts none after
-    PASS_SECONDS. Virtual time: a slow file takes the whole READ_SECONDS, the small one a second."""
+def test_a_task_made_with_pdf_and_word_files_finds_them_by_name_at_once(api):
+    """Second QA: the upload that makes a task with its files wrote only the task's assets, so the files waited for
+    the background pass to adopt them before their names were found."""
+    made = api.post(
+        "/api/v2/uploads/tasks",
+        data={"owner": "ops", "title": "Renew the cover", "body": "Papers attached."},
+        files=[
+            ("files", ("certificate.pdf", text_pdf("Harbour Logistics"), "application/pdf")),
+            ("files", ("agreement.docx", docx([(None, "Harbour Logistics letter")]), DOCX)),
+        ],
+        headers=headers("ben-test"),
+    )
+    assert made.status_code == 200, made.text
+    assert {h["title"] for h in found_hits(api, "certificate")} == {"certificate.pdf"}, "found by its name at once"
+    assert {h["title"] for h in found_hits(api, "agreement")} == {"agreement.docx"}
+    assert found(api, "harbour") == {}, "its words wait for the pass"
+    background(api)
+    assert {h["title"] for h in found_hits(api, "harbour")} == {"certificate.pdf", "agreement.docx"}
+
+
+def test_a_meeting_sent_to_a_bot_with_a_pdf_finds_it_by_name_at_once(api):
+    """Second QA, the same route for a meeting: sending it makes a task whose files were only the task's assets."""
+    from backend.tests.helpers.media import import_meeting
+
+    rid = import_meeting(api, "ben-test", title="Cover review", private=False, transcript="Ben: renew it.")["id"]
+    added = api.post(
+        f"/api/meetings/{rid}/attachments",
+        files={"files": ("certificate.pdf", text_pdf("Harbour Logistics"), "application/pdf")},
+        headers=headers("ben-test"),
+    )
+    assert added.status_code == 200, added.text
+    sent = api.post(f"/api/meetings/{rid}/send", json={"bot_id": "ops"}, headers=headers("ben-test"))
+    assert sent.status_code == 200, sent.text
+    assert [h["title"] for h in found_hits(api, "certificate")] == ["certificate.pdf"], "found by its name at once"
+    background(api)
+    assert [h["title"] for h in found_hits(api, "harbour")] == ["certificate.pdf"]
+
+
+@pytest.mark.parametrize(
+    ("small_first", "slow_count"),
+    [(True, 6), (False, 6), (True, 10)],
+    ids=["six-newer-slow", "six-older-slow", "ten-newer-slow"],
+)
+def test_slow_documents_do_not_hold_an_upload_past_five_minutes(api, monkeypatch, small_first, slow_count):
+    """Review and second QA: reads waited a minute between passes and newer uploads went first, so a small PDF behind
+    six readable PDFs of 29 s each was found at about 355 s. Uploads are now read oldest first, and the loop rests
+    SOON, not a minute, while PDF or Word files still wait. Virtual time, through the server's own loop: the first
+    pass starts a full rest after the uploads (the worst case), then each rest is the one the loop takes. Ten slow
+    files take longer than five minutes to read at all; the older small upload still comes first."""
     from backend import docs_import_run
 
     now = [0.0]
@@ -293,21 +350,27 @@ def test_slow_documents_do_not_hold_a_newer_upload_past_five_minutes(api, monkey
 
     def timed(name, data, **kw):
         text = real(name, data, **kw)
-        now[0] += kw.get("time_limit", docs_import_run.TIME_LIMIT) if "Slow" in text else 1
+        now[0] += 29 if "Slow" in text else 1
         return text
 
     monkeypatch.setattr(file_library, "clock", lambda: now[0], raising=False)
     monkeypatch.setattr(docs_import_run, "to_text", timed)
     _, attempt = turn(api)
-    small = office(api, attempt, "certificate.pdf", text_pdf("Harbour Logistics"))
-    slow = [office(api, attempt, f"scan-{n}.pdf", text_pdf(f"Slow{n} survey")) for n in range(3)]  # newer: first
+    small = lambda: office(api, attempt, "certificate.pdf", text_pdf("Harbour Logistics"))  # noqa: E731
+    first = small() if small_first else None
+    slow = {f"slow{n}": office(api, attempt, f"scan-{n}.pdf", text_pdf(f"Slow{n} survey")) for n in range(slow_count)}
+    files = {**slow, "harbour": first or small()}
     passes = file_library.Passes(api.app.state.store, api.app.state.blobs, threading.Event())
-    passes.one_pass()
-    assert now[0] <= 45 + 30, "no read starts past the pass's 45 seconds; each gets 30"
-    done = {fid for n, fid in enumerate(slow) if found(api, f"slow{n}")}
-    assert done and found(api, "harbour") == {}, "each slow file read in the pass is searchable already"
-    while not found(api, "harbour"):
-        now[0] += 60  # the server rests a minute between passes
+    now[0] = passes.rest()
+    seen = {}
+    for _ in range(30):
         passes.one_pass()
-        assert now[0] <= 300, "found within five minutes of the upload"
-    assert set(found(api, "harbour")) == {small}
+        seen.update({w: now[0] for w, fid in files.items() if w not in seen and set(found(api, w)) == {fid}})
+        if len(seen) == len(files):
+            break
+        now[0] += passes.rest()
+    assert len(seen) == len(files), "every file is read"
+    assert seen["harbour"] <= 300, f"the small upload is found within five minutes: {seen}"
+    if slow_count == 6:
+        assert max(seen.values()) <= 300, f"each found within five minutes of its upload: {seen}"
+    assert passes.rest() == 60, "with nothing left to read, the loop rests its minute again"
