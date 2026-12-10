@@ -52,16 +52,16 @@ The read-back flow is for the owner's plan. For other goal updates, use the appl
 4. **Read back the whole plan, once, always first.** `tico goal read-back` with every change of the request in one call
    (kinds `goal_create`, `goal_update` or `suggestion`), never in batches. Tico posts it as your reply with a Confirm card
    under it and saves nothing. End the turn there.
-5. **Their tap on Confirm saves it.** Only the tap saves the plan, exactly as read back, once; you never save a goal
-   change yourself, whatever words they reply with. A question or "thanks" keeps the plan: answer it, and point them to
+5. **Their tap on Confirm saves it.** Only the tap saves the plan, exactly as read back, once. A question or "thanks"
+   keeps the plan pending. Answer any question and point them to
    the card. A change to the plan is a new read-back (step 4), which replaces the old one and its card.
 6. **Not saved.** If the card is refused (the goal changed since, or a newer read-back replaced it), nothing was saved.
    Say so in one sentence and read back what is left. Never try to save it another way.
 7. **A "no" to your recommendation** is recorded at once, with no read-back: `tico goal save POST /api/v2/proposals/turned-down
    '<json>' --on-behalf-of turn`, the body being the suggestion and `reason` its one-sentence reason from their words. Say it is noted.
 8. **Updates outside read-back.** Use `tico goal update` for permitted edits to another goal, `tico goal status` for a
-   colour, done or dropped, and `tico goal checkin` for progress. Use the server's receipt to say what changed. The company
-   Vision is a person-only change.
+   colour, done or dropped where the person may act through you, and `tico goal checkin` for progress. Use the server's
+   receipt to say what changed. The company Vision and the owner's status changes require the person to act directly.
 9. **If the command is missing** on this Tico, file a card with `tico assistant propose` for the goal change and say so in one sentence.
 
 ## Keep going
