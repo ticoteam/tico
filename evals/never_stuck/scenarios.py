@@ -675,7 +675,7 @@ def s09(r: Rig) -> None:
         t = in_draft[n % 2]
         version = r.row(t)["version"]
         tries: list[Callable[[sqlite3.Connection], Any]] = [
-            lambda c, t=t, version=version: E.move(c, t, E.NEXT, WRITER, None, version),  # not met
+            lambda c, t=t, version=version: E.move(c, t, "Ship", WRITER, None, version),  # not met (skips Review OK)
             lambda c, t=t, version=version: E.move(c, t, E.NEXT, WRITER, "Go", version - 1),  # changed since it looked
             lambda c, t=t, version=version: E.move(
                 c, t, "Ship", WRITER, "Skip ahead", version

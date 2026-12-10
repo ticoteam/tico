@@ -832,3 +832,59 @@ def test_direct_owner_and_admin_can_push_past_a_fixed_gate_and_leave_an_audit_tr
     assert move["field"] == "move"
     assert move["actor"] == by and move["note"] == reason
     assert json.loads(move["data"])["pushed_past"] == [{"id": requirement_id, "name": "PR merged"}]
+
+
+def test_owner_moving_own_task_forward_satisfies_current_owner_done(c, general):
+    row = X.new_task(c, ANA, "Finish quarterly checklist", assignee="bot:builder")
+    # Non-owner still cannot move forward without a reason
+    with _refused("task_not_met"):
+        E.move(c, row["id"], E.NEXT, ANA)
+    # Owner moving their own task forward counts as saying done (met, not pushed_past)
+    done = E.move(c, row["id"], E.NEXT, "bot:builder", seen_version=row["version"])
+    assert done["status"] == "done"
+    left = H._one(c, "SELECT how, by_id FROM visits WHERE id=?", (row["visit"]["id"],))
+    assert (left["how"], left["by_id"]) == ("met", "bot:builder")
+    ans = H._one(c, "SELECT by_id, answer FROM answers WHERE visit_id=?", (row["visit"]["id"],))
+    assert (ans["by_id"], ans["answer"]) == ("bot:builder", "done")
+    move = H.task_history(c, row["id"], provenance=True)[-1]
+    assert json.loads(move["data"])["reasons"] == ["Owner says done"]
+
+    # Immediate Undo of that Done restores the visit and takes the auto-recorded owner_done back
+    undone = E.move(c, row["id"], E.REOPEN, "bot:builder", seen_version=done["version"], undo_close=True)
+    assert undone["status"] == "open" and undone["visit"]["id"] == row["visit"]["id"]
+    assert H._one(c, "SELECT undone_at FROM answers WHERE visit_id=?", (row["visit"]["id"],))["undone_at"] is not None
+
+    # Another unmet gate still holds the owner's move without writing an owner_done answer
+    gated = X.new_task(c, ANA, "Publish pricing", assignee="bot:builder")
+    E.add_requirement(c, gated["id"], ANA, "ok", ANA, "OK pricing")
+    with _refused("task_not_met"):
+        E.move(c, gated["id"], E.NEXT, "bot:builder", seen_version=gated["version"])
+    assert c.execute("SELECT COUNT(*) FROM answers WHERE visit_id=?", (gated["visit"]["id"],)).fetchone()[0] == 0
+
+
+def test_pipeline_and_stage_lookup_accept_slug_separators_when_unique(c, general):
+    X.pipeline(
+        c,
+        "dev_rev",
+        "Development Review",
+        (
+            {"name": "In Progress", "owner": "bot:builder", "requirements": [{"kind": "owner_done"}]},
+            {"name": "Code Review", "owner": "bot:reviewer", "requirements": [{"kind": "owner_done"}]},
+        ),
+        manager="bot:manager",
+    )
+    found = E.pipeline_named(c, ANA, "development-review")
+    assert found["id"] == "dev_rev"
+    row = X.new_task(c, ANA, "Audit slug lookup", "dev_rev")
+    moved = E.move(c, row["id"], "code-review", "bot:builder", seen_version=row["version"])
+    assert moved["stage"]["name"] == "Code Review"
+    refiled = E.refile(c, row["id"], "development-review", "in_progress", ANA, "Back to progress")
+    assert refiled["stage"]["name"] == "In Progress"
+
+    # Ambiguous separator-normalized names and separator-only strings still refuse instead of guessing
+    X.pipeline(c, "p1", "QA-Review", ({"name": "Work"},), manager="bot:manager")
+    X.pipeline(c, "p2", "QA Review", ({"name": "Work"},), manager="bot:manager")
+    with _refused("task_no_such_stage"):
+        E.pipeline_named(c, ANA, "qa_review")
+    with _refused("task_no_such_stage"):
+        E.pipeline_named(c, ANA, "---")

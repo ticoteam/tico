@@ -587,7 +587,9 @@ def task_answer(
     from . import task_engine as E
 
     leaving: str | None = (
-        str(cast_row(cast_row(E.task(conn, task_id)).get("visit")).get("id") or "") or None if value == "done" else None
+        str(cast_row(cast_row(E.task(conn, task_id)).get("visit")).get("id") or "") or None
+        if A.normalize_for_requirement(conn, requirement_id, value) == A.DONE
+        else None
     )
     with task_effects.because(actor):
         answered = A.answer(

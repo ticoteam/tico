@@ -640,7 +640,11 @@ SHARED_NOT_HELD = "A page several people approve takes its answer now, never sen
 def refuses_ok_by(conn: "sqlite3.Connection", who: object, requirement_id: str, value: object) -> str | None:
     """Guard personal OKs before the answer engine. Either answer on a shared page needs the approver's own
     authority, since the first answer settles it for everyone. A single approver's send back keeps its usual path."""
-    said = str(value or "").strip().casefold()
+    from . import answers
+
+    found = conn.execute("SELECT kind FROM requirements WHERE id=?", (requirement_id,)).fetchone()
+    kind = str(found[0] or "") if found else ""
+    said = answers.normalize_value(kind, value).casefold() if kind else str(value or "").strip().casefold()
     if said not in ("ok", "no"):
         return None
     via = str(getattr(who, "via", "") or "")
@@ -661,8 +665,7 @@ def refuses_ok_by(conn: "sqlite3.Connection", who: object, requirement_id: str, 
         words = OWN_IN_TICO
     if shared_page(conn, requirement_id):
         return SHARED_OWN
-    found = conn.execute("SELECT kind FROM requirements WHERE id=?", (requirement_id,)).fetchone()
-    return words if found and found[0] in ("ok", "page") and said == "ok" else None
+    return words if kind in ("ok", "page") and said == "ok" else None
 
 
 def shared_page(conn: "sqlite3.Connection", requirement_id: str) -> bool:
