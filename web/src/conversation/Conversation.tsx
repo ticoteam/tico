@@ -587,8 +587,6 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
   // box it was pressed for: another chat shown here (another agent's page) never takes them.
   const [filling, setFill] = useState<{ text: string; blank?: boolean; box: string } | null>(null);
   const fill = filling?.box === boxId ? filling : null;
-  // a file goes as a thread message, which carries no session (the task's comment route has no upload yet)
-  const attach = !task?.to;
   // only the thread's own messages count: lines drawn among them (a finished task's ✓) leave the starters
   const empty = !!starters?.length && !!data && !own.some((m) => !m.hidden) && !answering.length;
 
@@ -1009,7 +1007,7 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
           {readOnly}
         </p>
       )}
-      {myId && canPost && <Composer key={boxId} id={boxId} me={myId} to={name} label={compose} fill={fill} canSend={canSend && !!data} attach={attach} mentions={mentions && !toDm && variant !== 'tico'} mentionFirst={mentionFirst} mentionOnly={mentionOnly} chip={hide ? undefined : commentChip} onText={aiming ? onText : undefined} hidden={!hide && !!changesBox} onSend={(text, files) => send(text, files)} />}
+      {myId && canPost && <Composer key={boxId} id={boxId} me={myId} to={name} label={compose} fill={fill} canSend={canSend && !!data} mentions={mentions && !toDm && variant !== 'tico'} mentionFirst={mentionFirst} mentionOnly={mentionOnly} chip={hide ? undefined : commentChip} onText={aiming ? onText : undefined} hidden={!hide && !!changesBox} onSend={(text, files) => send(text, files)} />}
       {/* Request changes' note: a box and a draft of its own per approval and version, over the comment's (kept, with its
           files, for after); words only */}
       {!hide && myId && canPost && changes && changesBox && <Composer key={changesBox} id={changesBox} me={myId} to={name} label={changes.label} canSend={canSend} attach={false} needsText mentions={false} chip={changesChip} onSend={(text) => sendNote(text)} />}

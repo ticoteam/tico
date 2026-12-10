@@ -1,6 +1,7 @@
 import { notifyManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '@/api/client';
 import type { InboxItem } from './queries';
 import { ReplyBar } from './ReplyBar';
 import { forgetReplies } from './replies';
@@ -11,8 +12,8 @@ import type * as Replies from './replies';
    no task to write on (a request alone); a reply still going is not sent twice from a box
    drawn again for its card; a failed one keeps its words and a Retry under the same request identity; a held one is
    said apart from a failure. Fictional people only. */
-const sent = vi.hoisted(() => ({ settled: [] as string[], message: vi.fn(), failed: vi.fn(() => false), mail: vi.fn(), toast: vi.fn(), answer: vi.fn(), comment: vi.fn() }));
-vi.mock('@/conversation', async (real) => ({ ...(await real<Record<string, unknown>>()), sendMessage: sent.message, sendFailed: sent.failed }));
+const sent = vi.hoisted(() => ({ settled: [] as string[], message: vi.fn(), failed: vi.fn<() => string | undefined>(), mail: vi.fn(), toast: vi.fn(), answer: vi.fn(), comment: vi.fn() }));
+vi.mock('@/conversation', async (real) => ({ ...(await real<Record<string, unknown>>()), sendMessage: sent.message, sendFailure: sent.failed }));
 vi.mock('@/data', async (real) => ({ ...(await real<Record<string, unknown>>()), meQuery: { queryKey: ['me', 'test'], queryFn: async () => ({ id: 'human:dana' }) } }));
 vi.mock('@/data/directory', () => ({ useActorIdentity: (id: string | null | undefined) => (id ? { id, name: id === 'bot:rm' ? 'Release Manager' : 'Builder' } : undefined) }));
 vi.mock('@/features/threads/routing', () => ({ replyMail: sent.mail, senderName: ({ from_header }: { from_header?: string | null }) => from_header?.split(' <')[0] ?? '' }));
@@ -65,7 +66,7 @@ afterEach(() => {
   cleanup();
   for (const k of Object.keys(tasks)) delete tasks[k];
   vi.clearAllMocks();
-  sent.failed.mockReturnValue(false);
+  sent.failed.mockReturnValue(undefined);
   forgetReplies();
   localStorage.clear();
 });
@@ -150,10 +151,10 @@ describe('the Inbox’s reply box', () => {
 
   it('a task: the words are a comment on it, under the reply’s identity; a refused one is not told as sent', async () => {
     const onSent = vi.fn();
-    sent.comment.mockRejectedValueOnce(new Error('down'));
+    sent.comment.mockRejectedValueOnce(new ApiError(403, 'delivery', 'This task has moved to another team.'));
     draw(task, onSent);
     await reply('Release Manager', 'On it tomorrow');
-    await waitFor(() => expect(sent.toast).toHaveBeenCalledWith({ text: 'Not sent. Try again.', kind: 'failed' }));
+    await waitFor(() => expect(sent.toast).toHaveBeenCalledWith({ text: 'Not sent. Try again.', name: 'This task has moved to another team.', kind: 'failed' }));
     expect(onSent).not.toHaveBeenCalled();
     sent.comment.mockResolvedValueOnce({});
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
@@ -188,10 +189,10 @@ describe('the Inbox’s reply box', () => {
 
   it('a thread send that failed (sendMessage’s null, its row kept) keeps the words, and Retry sends the same request', async () => {
     sent.message.mockResolvedValueOnce(null);
-    sent.failed.mockReturnValueOnce(true);
+    sent.failed.mockReturnValueOnce('This thread was archived.');;
     draw(thread(1));
     await reply('Builder', 'Thursday works');
-    await waitFor(() => expect(sent.toast).toHaveBeenCalledWith({ text: 'Not sent. Try again.', kind: 'failed' }));
+    await waitFor(() => expect(sent.toast).toHaveBeenCalledWith({ text: 'This thread was archived.', kind: 'failed' }));
     expect(((await box('Builder')) as HTMLTextAreaElement).value).toBe('Thursday works');
     expect(screen.getByRole('status').textContent).toContain('Not sent');
     sent.message.mockResolvedValueOnce({ id: 'm1' });
@@ -223,7 +224,7 @@ describe('the Inbox’s reply box', () => {
 
   it('a failure keeps the same box: its words, and the focus where it was', async () => {
     sent.message.mockResolvedValueOnce(null);
-    sent.failed.mockReturnValueOnce(true);
+    sent.failed.mockReturnValueOnce('This thread was archived.');;
     draw(thread(1));
     const before = await box('Builder');
     await reply('Builder', 'Thursday works');

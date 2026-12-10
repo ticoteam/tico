@@ -1,5 +1,6 @@
 // Archive and bring back, as the dock, the head's menu and ⌘⇧S do it: the thread stays where it is, busy, until the
 // server answers; then it leaves with a toast whose Undo brings it back.
+import { refusalFor } from '@/actions';
 import { useSyncExternalStore } from 'react';
 import { toast } from '@/kit/Toast';
 import type { AsstThread } from './model';
@@ -37,8 +38,8 @@ export async function archive(t: AsstThread): Promise<void> {
     await archiveThread(t, true);
     if (openNow() === t.id) setOpenNow(null);
     toast({ text: 'Archived', name: short(t.title), action: { label: 'Undo', run: () => void restore(t) } });
-  } catch {
-    toast({ text: "Couldn't archive", name: short(t.title), kind: 'failed' });
+  } catch (e) {
+    toast({ name: short(t.title), ...refusalFor(e, "Couldn't archive") });
   } finally {
     mark(t.id, false);
   }
@@ -52,8 +53,8 @@ export async function restore(t: AsstThread): Promise<boolean> {
     await archiveThread(t, false);
     setOpenNow(t.id);
     return true;
-  } catch {
-    toast({ text: "Couldn't bring back", name: short(t.title), kind: 'failed' });
+  } catch (e) {
+    toast({ name: short(t.title), ...refusalFor(e, "Couldn't bring back") });
     return false;
   } finally {
     mark(t.id, false);

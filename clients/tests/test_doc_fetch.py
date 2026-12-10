@@ -197,20 +197,30 @@ def test_a_redirect_to_an_internal_address_is_refused_and_never_connected_to():
         assert net.connected == [(PUBLIC, 443, True, "docs.example.com")]  # only the first hop was ever made
 
 
-def test_at_most_five_redirects_are_followed():
-    net = Net({"docs.example.com": [PUBLIC]}, *([reply(301, location="/next")] * 6))
+def test_at_most_ten_redirects_are_followed():
+    net = Net({"docs.example.com": [PUBLIC]}, *([reply(301, location="/next")] * 11))
     with pytest.raises(F.FetchError) as refused:
         net.fetch("https://docs.example.com/a")
-    assert refused.value.code == "redirects" and len(net.connected) == 6
-    ok = Net({"docs.example.com": [PUBLIC]}, *([reply(301, location="/next")] * 5), reply(body=b"<p>done</p>"))
+    assert refused.value.code == "redirects" and len(net.connected) == 11
+    ok = Net({"docs.example.com": [PUBLIC]}, *([reply(301, location="/next")] * 10), reply(body=b"<p>done</p>"))
     assert ok.fetch("https://docs.example.com/a")["text"] == "done"
 
 
-def test_a_page_over_five_megabytes_is_cut_and_says_so():
-    big = b"x" * (F.MAX_BYTES + 5000)
-    net = Net({"docs.example.com": [PUBLIC]}, reply(ctype="text/plain", body=big))
-    result = net.fetch("https://docs.example.com/big.txt", max_chars=1_000_000)
-    assert result["truncated"] and len(result["text"]) <= F.MAX_BYTES
+def test_a_large_page_can_take_over_twenty_seconds_and_keeps_its_end():
+    body = b"<!--" + b"x" * (6 * 1024 * 1024) + b"--><p>Contract terms</p>"
+    net = Net({"docs.example.com": [PUBLIC]}, reply(body=body))
+    net.reply_after = 45
+    result = net.fetch("https://docs.example.com/terms", clock=lambda: 0)
+    assert result["text"] == "Contract terms"
+    assert not result["truncated"]
+
+
+def test_a_page_over_twenty_five_megabytes_is_cut_and_says_so():
+    big = b"<!--" + b"x" * (25 * 1024 * 1024) + b"--><p>Past the limit</p>"
+    net = Net({"docs.example.com": [PUBLIC]}, reply(body=big))
+    result = net.fetch("https://docs.example.com/too-big")
+    assert result["truncated"]
+    assert "Past the limit" not in result["text"]
 
 
 def test_pdfs_use_the_larger_limit(monkeypatch):

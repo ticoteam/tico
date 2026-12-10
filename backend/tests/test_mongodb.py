@@ -71,6 +71,34 @@ def test_write_and_javascript_operators_are_refused_at_any_depth(call, operator)
     assert caught.value.code == "read_only" and operator in caught.value.detail
 
 
+def test_read_only_aggregation_can_spill_to_disk_and_keeps_its_bounds(monkeypatch):
+    import pymongo
+
+    calls = []
+
+    class Collection:
+        def aggregate(self, pipeline, **options):
+            calls.append((pipeline, options))
+            return iter([{"total": 42}])
+
+    class Client:
+        def __init__(self, url, **options):
+            pass
+
+        def __getitem__(self, name):
+            return {"orders": Collection()}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(pymongo, "MongoClient", Client)
+    db = D.Database("atlas", "mongodb", SRV, max_rows=10, timeout=5)
+    sorted_by_total = {"$sort": {"total": -1}}
+    out = M.execute(db, {"op": "aggregate", "collection": "orders", "pipeline": [sorted_by_total]})
+    assert out["documents"] == [{"total": 42}]
+    assert calls == [([sorted_by_total, {"$limit": 11}], {"maxTimeMS": 5000, "allowDiskUse": True})]
+
+
 def test_only_the_read_verbs_run_and_the_shapes_are_checked():
     for verb in ("insert", "update", "delete", "drop", "runCommand", "eval", "mapReduce"):
         with pytest.raises(D.Refusal, match="is not a MongoDB operation"):

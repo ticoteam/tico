@@ -177,7 +177,7 @@ class Client:
         binary=False,
         raw=None,
         delegate=False,
-        limit=20_000_000,
+        limit=50_000_000,
     ):
         if not path.startswith("/api/v2/"):
             raise ValueError("Use a versioned Tico API path")
@@ -271,7 +271,7 @@ class Client:
                         download = urllib.request.Request(
                             target, headers={"User-Agent": "Tico-Client/" + CLIENT_VERSION}
                         )
-                        with self.opener.open(download, timeout=self.timeout) as response:
+                        with self.opener.open(download, timeout=timeout) as response:
                             data = response.read(limit + 1)
                             if len(data) > limit or hashlib.sha256(data).hexdigest() != digest:
                                 raise APIError(

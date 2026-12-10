@@ -1,3 +1,4 @@
+import { refusalFor } from '@/actions';
 import { useState } from 'react';
 import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
@@ -130,8 +131,8 @@ export function RulesSheet({
       onOpenChange(false);
       if (onSaved) onSaved(kind);
       else toast({ text: kind === 'reverted' ? 'Previous rules back' : 'Rules saved' });
-    } catch {
-      toast({ text: "Couldn't save your rules", kind: 'failed' });
+    } catch (e) {
+      toast(refusalFor(e, "Couldn't save your rules"));
     } finally {
       setBusy(false);
     }

@@ -1209,6 +1209,29 @@ def send_anyway(api, hold_id, expected=200):
     return r.json()
 
 
+def test_a_session_upload_held_for_its_file_replays_with_the_attachment(ruled):
+    api, _ = ruled
+    rule(
+        api, {"kind": "internal", "text": COLOR, "who": {"everyone": True}, "if_broken": "escalate", "reviewer": "ben"}
+    )
+    tid = task_for_ops(api)["id"]
+    contents = b"Our favorite color is red."
+    response = api.post(
+        f"/api/v2/uploads/tasks/{tid}/comments",
+        data={"to": "bot:ops"},
+        files=[("files", ("note.txt", contents, "text/plain"))],
+        headers=headers(key="held-session-upload"),
+    )
+    assert response.status_code == 200, response.text
+    hold = response.json()["held"]
+    assert not get(api, f"tasks/{tid}/comments?session=bot:ops")["comments"]
+
+    assert send_anyway(api, hold["id"])["hold"]["state"] == "sent"
+    [comment] = get(api, f"tasks/{tid}/comments?session=bot:ops")["comments"]
+    [attachment] = comment["refs"]["attachments"]
+    assert api.get(attachment["url"], headers=headers("ops-test")).content == contents
+
+
 def test_send_anyway_runs_the_route_as_the_run_which_may_carry_private_work(ruled):
     api, _ = ruled
     color_rule(api, if_broken="escalate", reviewer="ben")

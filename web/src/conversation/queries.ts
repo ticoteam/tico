@@ -289,7 +289,7 @@ export interface TaskSend {
   to?: string;
 }
 
-type Sent = ChatMessage | { message?: ChatMessage } | { comment?: ChatMessage } | { hold?: unknown };
+type Sent = ChatMessage | { message?: ChatMessage } | { comment?: ChatMessage } | { hold?: unknown } | { held: unknown };
 
 /** `/threads/dm/messages`: the sender's DM with `to_dm`, found or made by the server as it writes (thread_api DM_ADDRESS). */
 const DM_ADDRESS = 'dm';
@@ -323,6 +323,13 @@ function post(s: Send, idempotencyKey: string): Promise<Sent> {
   const reply = s.replyTo ? { in_reply_to: s.replyTo } : {};
   // a session message goes to its agent; a reply goes to whom it answers, never both (the server refuses both)
   const to = s.task?.to && !s.replyTo ? s.task.to : undefined;
+  if (s.task && !s.under && to && files.length) {
+    const form = new FormData();
+    form.set('to', to);
+    form.set('text', s.text);
+    for (const file of files) form.append('files', file);
+    return operation('POST /api/v2/uploads/tasks/{tid}/comments', { path: { tid: s.task.id }, body: form }, opts);
+  }
   if (s.task && !s.under && !files.length) {
     const body = { text: s.text, ...(to && { to }), ...reply };
     return api.post<Sent>(`/api/v2/tasks/${enc(s.task.id)}/comments`, body, opts);
@@ -422,7 +429,7 @@ const markRow = (tmp: string, state: Pick<ChatMessage, 'pending' | 'sendError'>)
 
 const failedSend = (error: unknown) => ({
   pending: 'failed' as const,
-  ...(error instanceof ApiError && (error.status === 422 || error.status === 413) && { sendError: error.message }),
+  sendError: error instanceof ApiError && error.status >= 400 ? error.message : undefined,
 });
 
 /**
@@ -516,19 +523,18 @@ export function withUnsent(rows: ChatMessage[], failed: ChatMessage[]): ChatMess
 const pendingRow = (key: readonly unknown[], id: string): ChatMessage | undefined =>
   unsent.get(hashKey(key))?.get(id) ?? queryClient.getQueryData<Timeline>(key)?.pages.flatMap((p) => p.messages).find((m) => m.id === id);
 
-/** Whether the send `tmp` (its `retry` id) to the timeline `id` failed and waits for Retry: sendMessage resolves null
-    both for that and for a send a company rule held. */
-export const sendFailed = (id: string, tmp: string, view?: TimelineView | null): boolean => unsent.get(hashKey(timelineKey(id, view)))?.get(tmp)?.pending === 'failed';
+/** Why a send waits for Retry, if it failed. sendMessage also resolves null for a send a company rule held. */
+export function sendFailure(id: string, tmp: string, view?: TimelineView | null): string | undefined {
+  const row = unsent.get(hashKey(timelineKey(id, view)))?.get(tmp);
+  return row?.pending === 'failed' ? row.sendError || 'Not sent. Try again.' : undefined;
+}
 
 export async function sendMessage(given: Send): Promise<ChatMessage | null> {
-  // a file goes as a thread message, which carries no `to` (the task's comment route has no upload yet): a message to
-  // an agent's session takes none, whatever its box held
-  const bare = !!given.task?.to && !given.replyTo;
   // Retry sends the row's own request (kept on the row, so it goes when the row does) under its kept key: one that
   // reached the server before its answer was lost is written once, whatever the box aims at by then
   const kept = given.retry ? pendingRow(timelineKey(given.id, given.view), given.retry)?.resend : undefined;
   const { onMoved, onFailed } = given;
-  const request: Resend['request'] = kept ? kept.request : (({ onMoved: _m, onFailed: _f, retry: _r, ...rest }) => rest)({ ...given, from: pageFor(given), ...(bare && { files: [] }) });
+  const request: Resend['request'] = kept ? kept.request : (({ onMoved: _m, onFailed: _f, retry: _r, ...rest }) => rest)({ ...given, from: pageFor(given) });
   const s: Send = { ...request, onMoved, onFailed, ...(given.retry && { retry: given.retry }) };
   const tmp = s.retry ?? `tmp:${newId()}`;
   const idempotencyKey = sendKeys.get(tmp) ?? newId();

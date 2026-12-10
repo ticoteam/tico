@@ -15,8 +15,9 @@ changes. It is for the pages where a change is news: pricing, changelog, careers
 - A change alone is not a market fact: it may be layout or wording. It reaches the entity only when the Librarian applies
   the insight ([Strategy](strategy.md#the-fit-check)); a rejected insight changes nothing.
 - Lines that are only numbers, dates or a copyright notice are ignored, so a changing year files nothing.
-- Pages are read on the server through the same guard as `tico doc fetch`: public addresses only, every redirect checked,
-  5 MB and 20 seconds. A page that cannot be read is marked `error` or `blocked` on its watch; the others still run.
+- The server uses the same limits as `tico doc fetch`. It checks every hop for a public address, follows up to 10 redirects,
+  reads up to 25 MiB for web pages or 50 MiB for PDFs, and gives each fetch 60 seconds. A failed read is marked `error` or
+  `blocked` on its watch. The other watches still run.
 - With the [Tico AI Gateway](ai-gateway.md) connected, Tico's Signals read the pages instead: each watch is registered there
   once, the page is read daily there, and each check files the changes it found, the same way. A stopped watch is ended
   there. A watch Signals does not hold yet is read on the server as above.

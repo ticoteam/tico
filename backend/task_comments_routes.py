@@ -1,5 +1,7 @@
 """Task comment and reader routes: comment writes, tree, links, readers."""
 
+import asyncio
+
 from .store import H
 from . import models as M
 from .store import Problem, reject_probe
@@ -8,6 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from fastapi import Request
+from pydantic import Field
 from . import api_routing
 from . import bot_to_bot
 from . import counsel
@@ -22,6 +25,8 @@ from .api_contract import ASK_REFUSED, api_v2
 from .api_answers.tasks import CommentResult, HeldWrite, TaskComments
 from .deps import Deps, Injected
 from .hubdb_task_access import COMPANY_READERS_NOTE
+from .media import THREAD_MESSAGE_UPLOAD, message_rule_text, upload_contract, write_upload
+from .blobs import register
 
 
 # What a bot is told when it comments on its own task during its turn (decision (c): a bot talks one way).
@@ -70,10 +75,10 @@ def wire(
     auth = app.state.deps.auth
 
     def rule_comment_replay_audience(c, bot, replay):
-        return _comment_audience(auth, rule_comment_audience, c, bot, replay["task"], _held(replay["body"]))
+        return _comment_audience(auth, rule_comment_audience, c, bot, replay["task"], _replay_body(replay))
 
     def rule_comment_replay_prepare(store, bot, replay):
-        held_body = _held(replay["body"])
+        held_body = _replay_body(replay)
         return visuals.prepare(
             store,
             bot,
@@ -92,15 +97,28 @@ def wire(
             c,
             bot,
             replay["task"],
-            _held(replay["body"]),
+            _replay_body(replay),
             org_rule_check.decided(gate),
+            uploads=replay.get("uploads"),
             prepared=prepared if isinstance(prepared, visuals.PreparedVisuals) else None,
         )
 
 
-def _held(body):
-    """A held comment's body as the model reads it now: one held before questions became @mentions still carries
-    `ask` and `no_answer`, which no comment has any more."""
+class TaskSessionUpload(M.Contract):
+    """A message to an agent's task session, with files and optional text."""
+
+    to: M.ID
+    text: str = Field("", max_length=200_000)
+
+    def comment(self) -> M.TaskComment:
+        return M.TaskComment.model_construct(text=self.text, to=self.to)
+
+
+def _replay_body(replay):
+    body = replay["body"]
+    if replay.get("uploads"):
+        return TaskSessionUpload.model_validate(body).comment()
+    # Comments held before questions became @mentions can still carry ask and no_answer.
     return M.TaskComment.model_validate({k: v for k, v in body.items() if k not in ("ask", "no_answer")})
 
 
@@ -206,7 +224,7 @@ def _addressed_bot(c, who, row, text, replied):
     return next((a for a, _ in found if H.is_bot(a) and H.task_private_readable(c, a, row)), None)
 
 
-def _comment_write(app, auth, s, c, who, tid, body, rc=None, reader=None, prepared=None):
+def _comment_write(app, auth, s, c, who, tid, body, rc=None, reader=None, prepared=None, *, uploads=None, judged=None):
     """One task comment, as `POST /api/v2/tasks/{tid}/comments` writes it and Send anyway replays it."""
     reader = reader or who
     mark = H.jobs_mark(c)
@@ -221,12 +239,16 @@ def _comment_write(app, auth, s, c, who, tid, body, rc=None, reader=None, prepar
     # The org rule check (backend/org_rule_check.py), applied before anything is written: held, nothing is.
     also = _recipients(c, who, row, body, session, replied)
     audience = s.rule_comment_audience(c, who, row, body.text, *also) if rc is not None else None
+    replay = {"task": task_id, "body": body.model_dump(mode="json", by_alias=True)}
+    if uploads:
+        replay.update(body={"text": body.text, "to": body.to}, uploads=uploads)
     rule = org_rule_check.apply(
         c,
         rc,
         body.text,
-        {"task": task_id, "body": body.model_dump(mode="json", by_alias=True)},
+        replay,
         audience_now=audience,
+        judged=judged,
     )
     if rule and rule.get("moved"):
         raise Problem("moved", "Who this goes to changed while it was checked; send it again", 409, retryable=True)
@@ -308,6 +330,7 @@ def _comment_write(app, auth, s, c, who, tid, body, rc=None, reader=None, prepar
         to=wake_owner if wake_owner and directs and way != "defer" else None,
         in_reply_to=replied and replied["id"],
         session=session,
+        attachments=uploads,
     )
     rule_breaks.link(c, rule, message=msg["id"], task=task_id)
     due = None
@@ -448,13 +471,7 @@ def task_comment(request: Request, tid: str, body: M.TaskComment, deps: Injected
         raise Problem("delivery", wrong, 422)
     if body.delivery == "goal" and (body.attachments or body.public):
         raise Problem("delivery", "A goal is the comment's text: send it without files or as a public comment", 422)
-    rc = s.rule_check(
-        who,
-        "comment",
-        body.text,
-        lambda c: _comment_audience(auth, s.rule_comment_audience, c, who, tid, body),
-        place=org_rule_check.bot_asks(who, s.task_place(who, tid), lambda c: _asks_person(auth, c, who, tid, body)),
-    )
+    rc = _check_comment(auth, s, who, tid, body)
     with visuals.preparing(
         store,
         who,
@@ -474,6 +491,83 @@ def task_comment(request: Request, tid: str, body: M.TaskComment, deps: Injected
         )
     if body.attachments:
         request.app.state.file_metadata.wake.set()  # a chat file shared here is a new task copy: preview it now
+    return result
+
+
+def _check_comment(auth, s, who, tid, body, judged=None):
+    return s.rule_check(
+        who,
+        "comment",
+        judged or body.text,
+        lambda c: _comment_audience(auth, s.rule_comment_audience, c, who, tid, body),
+        place=org_rule_check.bot_asks(who, s.task_place(who, tid), lambda c: _asks_person(auth, c, who, tid, body)),
+    )
+
+
+def _session_upload_contract():
+    contract = upload_contract(TaskSessionUpload)
+    content = contract["requestBody"]["content"]
+    del content["application/json"]
+    schema = content["multipart/form-data"]["schema"]
+    schema["required"].append("files")
+    schema["properties"]["files"]["minItems"] = 1
+    return contract
+
+
+@router.post(
+    "/api/v2/uploads/tasks/{tid}/comments",
+    **api_v2(
+        "Tasks",
+        "uploadTaskSessionComment",
+        "Send files and optional text to an agent's session on a task",
+        CommentResult | HeldWrite,
+        openapi_extra=_session_upload_contract(),
+        responses={"422": ASK_REFUSED},
+    ),
+)
+@api_routing.guarded(body_limit=THREAD_MESSAGE_UPLOAD)
+async def upload_task_session_comment(request: Request, tid: str, deps: Injected):
+    from .task_reads import comment_rights
+
+    app, who, s = request.app, request.state.identity, _services(request)
+    if who.role not in ("owner", "human", "bot"):
+        raise Problem("identity", "A person or a bot posts files on a task", 403)
+    if delegated_unconfirmed(who):
+        raise Problem("forbidden", "Attach files to a session message using your own access", 403)
+    store, auth = deps.store, deps.auth
+    checked = {}
+
+    def admit(body, files):
+        if not files:
+            raise Problem("empty", "Attach a file, or send a text comment", 422)
+        if body.text:
+            reject_probe(who, body.text)
+        counsel.no_attachments(who, files)
+        with store.read() as c:
+            task_id = auth.resolve_task(c, who, tid)
+            comment_rights(c, auth, who, task_id)
+            _session_target(auth, c, who, auth.task(c, who, task_id), body.comment())
+        judged = checked["judged"] = message_rule_text(body.text, files)
+        checked["rule"] = _check_comment(auth, s, who, tid, body.comment(), judged)
+
+    body, uploads = await app.state.uploads.form(request, TaskSessionUpload, admit)
+
+    def work(c):
+        return _comment_write(
+            app,
+            auth,
+            s,
+            c,
+            who,
+            tid,
+            body.comment(),
+            checked["rule"],
+            uploads=[register(c, who, **upload) for upload in uploads],
+            judged=checked["judged"],
+        )
+
+    result = await asyncio.to_thread(write_upload, store, request, body, uploads, work)
+    app.state.file_metadata.wake.set()
     return result
 
 
