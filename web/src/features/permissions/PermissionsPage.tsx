@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, type LinkProps } from '@tanstack/react-router';
 import { useMemo, useState, type ReactNode } from 'react';
-import { useActor, useDirectory, useDirectoryShape, type Actor, type Directory } from '@/data';
+import { useDirectory, useDirectoryShape, type Actor, type Directory } from '@/data';
 import { Ago } from '@/kit/Ago';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
@@ -287,7 +287,8 @@ function AccessDialog({
   // Never draw cached data when a refetch failed or answered 404 (access taken away).
   const data = subject.isError ? undefined : subject.data;
   const resData = res.isError ? undefined : res.data;
-  const face = useActor(data?.subject.actor);
+  const shape = useDirectoryShape();
+  const face = data?.subject.actor ? shape?.actors.find((a) => a.id === data.subject.actor) : undefined;
   const nameOf = useNameOf();
 
   let title: string;
@@ -338,7 +339,7 @@ function AccessDialog({
       description = [roleWords(data.subject.kind === 'bot' ? 'agent' : data.subject.role), face?.title, team].filter(Boolean).join(', ');
       lead = (
         <div className="perm-dialog-face">
-          <Avatar decorative kind={data.subject.kind === 'bot' ? 'agent' : 'person'} name={data.subject.name} hue={face?.hue} size={40} />
+          <Avatar decorative kind={data.subject.kind === 'bot' ? 'agent' : 'person'} name={data.subject.name} hue={face?.hue} size={36} />
         </div>
       );
     }
