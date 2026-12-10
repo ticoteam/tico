@@ -218,7 +218,8 @@ def test_task_completion_replay_requires_current_runner_ownership_and_private_ac
         task = post(
             api, f"tasks/{task['id']}/move", {"version": task["version"], "to": "reopen", "why": "Finance takes it"}
         )
-        post(api, f"tasks/{task['id']}/owner", {"version": task["version"], "owner": "finance"})
+        task = post(api, f"tasks/{task['id']}/owner", {"version": task["version"], "owner": "finance"})
+        assert "bot:ops" in task["readers"]
         readers = post(api, f"tasks/{task['id']}/readers", {"remove": ["bot:ops"]})
         assert "bot:ops" not in readers["readers"]
     else:
