@@ -767,17 +767,26 @@ def test_moves_record_automatic_met_push_past_and_requests_move_on_reasons(c, ge
     assert all("Acme Payroll" not in reason for reason in bound_move.get("reasons", []))
 
 
-def test_a_delegated_teammate_and_an_unrelated_bot_cannot_edit_or_move_a_company_task(c, general):
+def test_a_delegated_teammate_cannot_edit_or_move_and_unrelated_bot_cannot_move_a_company_task(c, general):
     row = H.task_create(c, ANA, "Book the offsite", "Pick a place.", "bot:builder", private=False, lint=False)
     via = H.VIA.set("assistant")
     try:
-        for actor in ("human:cara", "bot:reviewer"):
-            with _refused("identity"):
-                H.task_update(c, actor, row["id"], title="Book the spring offsite", seen_version=row["version"])
-            with _refused("identity"):
-                H.task_update(c, actor, row["id"], labels=["planning"], seen_version=row["version"])
-            with _refused("identity"):
-                H.task_move(c, actor, row["id"], E.NEXT, "The venue is booked.", row["version"])
+        # A delegated human teammate still cannot edit or move a company task.
+        with _refused("identity"):
+            H.task_update(c, "human:cara", row["id"], title="Book the spring offsite", seen_version=row["version"])
+        with _refused("identity"):
+            H.task_update(c, "human:cara", row["id"], labels=["planning"], seen_version=row["version"])
+        with _refused("identity"):
+            H.task_move(c, "human:cara", row["id"], E.NEXT, "The venue is booked.", row["version"])
+        # An active workspace bot can edit normal fields and plain labels on a non-private company task,
+        # but still cannot move it or change structural fields.
+        edited = H.task_update(
+            c, "bot:reviewer", row["id"], title="Book the spring offsite", seen_version=row["version"]
+        )
+        labeled = H.task_update(c, "bot:reviewer", row["id"], labels=["planning"], seen_version=edited["version"])
+        assert labeled["title"] == "Book the spring offsite" and "planning" in H.task_labels(labeled)
+        with _refused("identity"):
+            H.task_move(c, "bot:reviewer", row["id"], E.NEXT, "The venue is booked.", labeled["version"])
     finally:
         H.VIA.reset(via)
 

@@ -397,6 +397,41 @@ def test_an_edit_changes_fields_raises_the_version_once_and_never_the_status(c):
         H.task_update(c, ANA, row["id"], status="doing")
 
 
+def test_metadata_edits_merge_with_stale_version_and_links_normalize_bare_domains(c):
+    row = _new(c)
+    v0 = _version(c, row["id"])
+    # Bump version with one metadata edit, then apply another scalar metadata edit with stale seen_version.
+    H.task_update(c, BUILDER, row["id"], note="First note", seen_version=v0)
+    merged = H.task_update(c, BUILDER, row["id"], due="2026-12-15", rank=2.0, seen_version=v0)
+    assert merged["note"] == "First note" and merged["due_at"] == "2026-12-15" and merged["rank"] == 2.0
+    # Structural, label, note, and stateful edits still enforce seen_version.
+    for stale_kwargs in (
+        {"title": "Stale title"},
+        {"labels": ["triage"]},
+        {"note": "Stale note"},
+        {"status": "done", "note": "Done"},
+    ):
+        with _refused("task_changed"):
+            H.task_update(c, BUILDER, row["id"], seen_version=v0, **stale_kwargs)
+    # Bare domain links auto-prepend https:// and keep PR kind inference; unsafe schemes and bare filenames stay refused.
+    pr = H.task_link(c, BUILDER, row["id"], "github.com/acme/app/pull/42")
+    assert pr["url"] == "https://github.com/acme/app/pull/42" and pr["kind"] == "pr"
+    plain = H.task_link(c, BUILDER, row["id"], "c.tidy.com/clients/123")
+    assert plain["url"] == "https://c.tidy.com/clients/123" and plain["kind"] == "url"
+    sub = H.task_link(c, BUILDER, row["id"], "c.tidy.com")
+    assert sub["url"] == "https://c.tidy.com" and sub["kind"] == "url"
+    for bad in ("javascript:alert(1)", "ftp://example.com/a", "not a url", "localhost", "README.md", "app.py"):
+        with _refused("kind"):
+            H.task_link(c, BUILDER, row["id"], bad)
+    # Links and notes succeed on ended (Done) tasks.
+    done = H.task_done(c, BUILDER, row["id"], "Shipped", _version(c, row["id"]))
+    assert done["status"] == "done"
+    post_link = H.task_link(c, BUILDER, row["id"], "c.tidy.com/homekeepers/99")
+    assert post_link["url"] == "https://c.tidy.com/homekeepers/99"
+    noted = H.task_update(c, HELPER, row["id"], note="Post-ship verification note")
+    assert noted["note"] == "Post-ship verification note"
+
+
 def test_the_old_way_of_saying_done_closed_reopen_and_a_new_owner_goes_through_the_engine(c):
     row = _new(c, by=HELPER)
     assert H.task_update(c, ANA, row["id"], owner=HELPER, note="Helper has it.")["owner_id"] == HELPER

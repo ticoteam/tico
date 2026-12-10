@@ -720,11 +720,11 @@ def test_a_task_update_keeps_its_private_task_guard(conn):
     ana = H.human_actor("ana")
     row = H.task_create(conn, ana, "Acme renewal terms", "", ana, private=True)
     with pytest.raises(H.Refused) as got:
-        H.task_update(conn, ana, row["id"], due="2026-12-01", seen_version=99)
+        H.task_update(conn, ana, row["id"], title="Stale private title", seen_version=99)
     assert (got.value.rule, got.value.private) == ("task_changed", True)
     public = H.task_create(conn, ana, "Acme pricing page", "", ana)
     with pytest.raises(H.Refused) as got:
-        H.task_update(conn, ana, public["id"], due="2026-12-01", seen_version=99)
+        H.task_update(conn, ana, public["id"], title="Stale public title", seen_version=99)
     assert (got.value.rule, bool(got.value.private)) == ("task_changed", False)
 
 

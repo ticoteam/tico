@@ -279,7 +279,9 @@ def task_relation(request: Request, tid: str, body: M.TaskRelation, deps: Inject
         )
         # The stored direction in words, from both ends (Dev 256): a reversed write shows in the reply.
         return {
-            "readback": TR.readback(c, task_id, other_id, body.kind, remove=body.remove, changed=changed),
+            "readback": TR.readback(
+                c, task_id, other_id, body.kind, remove=body.remove, changed=changed, until=body.until
+            ),
             "task": task_view(H.task(c, task_id), c, visible_sql=auth.task_sql(c, who), who=who),
         }
 

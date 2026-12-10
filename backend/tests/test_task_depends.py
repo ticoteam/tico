@@ -160,9 +160,25 @@ def test_a_loop_a_dependency_on_an_ended_task_and_on_itself_are_refused(c):
         TR.relate(c, X.ANA, a, a, "depends_on")
     done = task(c, "Done already")
     ended(c, done)
+    # Depending on an already-done task is an already-met no-op, not a refusal.
+    assert TR.relate(c, X.ANA, a, done, "depends_on") is False
+    assert not any(w.requirement_id.endswith(done) for w in W.waiting_on(c, a))
+    assert "already done" in TR.readback(c, a, done, "depends_on", changed=False)[0]
+    # Private done tasks omit their title from the no-edge readback so cached idempotency replays cannot leak it.
+    priv_done = H.task_create(c, X.ANA, "Secret payroll cut", "x", B, private=True, lint=False)["id"]
+    ended(c, priv_done)
+    assert TR.relate(c, X.ANA, a, priv_done, "depends_on") is False
+    priv_line = TR.readback(c, a, priv_done, "depends_on", changed=False)[0]
+    assert "already done" in priv_line and "Secret payroll" not in priv_line
+    # Depending on a closed (dropped) task or from an ended task is still refused.
+    closed = task(c, "Dropped task")
+    E.move(c, closed, E.CLOSED, X.ANA, "Dropped", E.task(c, closed)["version"])
     with pytest.raises(H.Refused) as gone:
-        TR.relate(c, X.ANA, a, done, "depends_on")
+        TR.relate(c, X.ANA, a, closed, "depends_on")
     assert gone.value.rule == "task_ended"
+    with pytest.raises(H.Refused) as ended_later:
+        TR.relate(c, X.ANA, done, b, "depends_on")
+    assert ended_later.value.rule == "task_ended"
     # Taking it off: the task is no longer blocked by it.
     assert TR.relate(c, X.ANA, a, b, "depends_on", remove=True)
     assert not any(D.is_wait(w.requirement_id) for w in W.waiting_on(c, a))
@@ -545,14 +561,17 @@ def test_a_validate_task_may_depend_on_a_done_task_until_released_but_not_on_one
     merged_pr(c, work, 7, "m7")
     D.on_release(c, "1.1.0", APP)
     ended(c, work)
-    with pytest.raises(H.Refused, match="has ended"):
-        TR.relate(c, X.ANA, check, work, "depends_on")
+    # Plain depends_on an already-done task is an already-met no-op.
+    assert TR.relate(c, X.ANA, check, work, "depends_on") is False
+    assert not D.blocked(c, check)
     assert TR.relate(c, X.ANA, check, work, "depends_on", until="released")
     assert D.blocked(c, check)
     published(c, "v1.2.0", "m7")
     assert D.on_release(c, "1.2.0", APP) == [check]
-    with pytest.raises(H.Refused, match="in production already"):
-        TR.relate(c, X.ANA, late, work, "depends_on", until="released")
+    # Once already in production, until="released" is also an already-met no-op.
+    assert TR.relate(c, X.ANA, late, work, "depends_on", until="released") is False
+    assert not D.blocked(c, late)
+    assert "already in production" in TR.readback(c, late, work, "depends_on", changed=False, until="released")[0]
 
 
 def test_until_released_on_another_products_task_is_refused_with_why(c):
