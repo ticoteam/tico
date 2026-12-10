@@ -381,6 +381,14 @@ impl Vault {
                 crate::gateway_relay::DIR_ENV.into(),
                 user.dir.join("pi").display().to_string(),
             );
+        } else if own {
+            // pi's agent directory (hosts::pi::write_agent_dir) is this lease's own too: a folder in the shared
+            // workspace made by one leased user cannot be written by the next. Not `pi`, so a fallback hop off the
+            // Gateway on this lease reads no Gateway models.json.
+            env.insert(
+                crate::gateway_relay::DIR_ENV.into(),
+                user.dir.join("pi-agent").display().to_string(),
+            );
         }
         Ok(own.then_some(user.identity()))
     }

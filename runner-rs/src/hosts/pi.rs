@@ -242,16 +242,12 @@ fn with_compaction(mut settings: Value, window: Option<i64>, compact_at: &Value)
     settings
 }
 
-/// How long a bot's shared agent directory for a configuration no turn has written since is kept (`write_agent_dir`).
-/// Every turn rewrites its own, so only one no turn of the bot has started with for this long goes.
-const PI_AGENT_DIR_KEEP: Duration = Duration::from_secs(7 * 24 * 3600);
-
 /// Writes `files` (name -> JSON) and the turn's `mcp.json` into the turn's agent directory; the directory's path, or None.
 /// Without a directory of the turn's own (GATEWAY_DIR_ENV), it is the bot's folder for exactly these files,
 /// `<workspace>/runtime/pi-agent/<bot>/<digest of the files>`: two of the bot's turns starting together with different
 /// servers (a person's chat with the hub's `tico`, a notice wake with HUB_MCP off) each read their own `mcp.json`, never
-/// the other's, and turns with the same configuration share one folder, so a kept process's fingerprint holds. The
-/// bot's other such folders that no turn wrote for PI_AGENT_DIR_KEEP are removed.
+/// the other's, and turns with the same configuration share one folder, so a kept process's fingerprint holds. A bot has
+/// one such folder per configuration it ran with: a few small files each, so none is removed.
 fn write_agent_dir(settings: &Settings, env: &Env, mut files: Value) -> Option<PathBuf> {
     let root = env
         .get("HUB_WORKSPACE")
@@ -270,16 +266,13 @@ fn write_agent_dir(settings: &Settings, env: &Env, mut files: Value) -> Option<P
         settings.slug.as_str()
     };
     files["mcp.json"] = mcp_json(settings, env);
-    // `shared` is the bot's folder that `dir` is one of, whose stale siblings go; none for a turn's own directory.
-    let (dir, shared) = match env.get(GATEWAY_DIR_ENV).filter(|d| !d.is_empty()) {
-        Some(own) => (PathBuf::from(own), None),
-        None => {
-            let shared = PathBuf::from(root)
-                .join("runtime")
-                .join("pi-agent")
-                .join(bot);
-            (shared.join(agent_dir_name(&files)), Some(shared))
-        }
+    let dir = match env.get(GATEWAY_DIR_ENV).filter(|d| !d.is_empty()) {
+        Some(own) => PathBuf::from(own),
+        None => PathBuf::from(root)
+            .join("runtime")
+            .join("pi-agent")
+            .join(bot)
+            .join(agent_dir_name(&files)),
     };
     // The agent directory can be changed by the turn. Prepare it as that unprivileged user;
     // no privileged open or write may follow a link planted by a harness or a sibling. Isolated (-I): with no HOME,
@@ -289,9 +282,8 @@ fn write_agent_dir(settings: &Settings, env: &Env, mut files: Value) -> Option<P
         .args([
             "-I",
             "-c",
-            r#"import json,os,re,shutil,sys,secrets,time
-root,parent,keep=sys.argv[1],sys.argv[2],int(sys.argv[3])
-if parent: os.makedirs(parent,mode=0o700,exist_ok=True)
+            r#"import json,os,sys,secrets
+root=sys.argv[1]
 os.makedirs(root,mode=0o700,exist_ok=True)
 body=json.load(sys.stdin)
 for name,value in body.items():
@@ -300,19 +292,8 @@ for name,value in body.items():
  fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
  with os.fdopen(fd,'w') as out: json.dump(value,out)
  os.replace(tmp,final)
-if parent:
- for entry in os.scandir(parent):
-  try:
-   if re.fullmatch('[0-9a-f]{16}',entry.name) and entry.name!=os.path.basename(root) and entry.is_dir(follow_symlinks=False) and time.time()-entry.stat(follow_symlinks=False).st_mtime>keep:
-    shutil.rmtree(entry.path)
-  except OSError: pass
 "#,
             &dir.display().to_string(),
-            &shared
-                .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default(),
-            &PI_AGENT_DIR_KEEP.as_secs().to_string(),
         ])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
@@ -2552,23 +2533,6 @@ mod tests {
             fingerprint(&argv, &again, &chat),
             fingerprint(&argv, &chat_env, &chat)
         );
-        // A folder no turn has written for longer than PI_AGENT_DIR_KEEP goes when the bot next writes one; a newer
-        // one, and anything not named like one, stays.
-        let shared = dir.join("runtime/pi-agent/assistant");
-        let stale = shared.join("0123456789abcdef");
-        let other = shared.join("notes");
-        for folder in [&stale, &other] {
-            std::fs::create_dir_all(folder).unwrap();
-            std::fs::File::open(folder)
-                .unwrap()
-                .set_modified(
-                    std::time::SystemTime::now() - PI_AGENT_DIR_KEEP - Duration::from_secs(60),
-                )
-                .unwrap();
-        }
-        Pi::env(&chat);
-        assert!(!stale.exists());
-        assert!(other.exists());
         assert!(PathBuf::from(&wake_env["PI_CODING_AGENT_DIR"])
             .join("mcp.json")
             .exists());
