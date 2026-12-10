@@ -599,3 +599,18 @@ def test_monitor_v1_1_digest_surfaces_models_names_and_recovered_bash(api):
         )
         == ""
     )
+    # Null-exit Bash rejections stay actionable even when output_tail does not match a fixed marker string.
+    assert (
+        debug_monitor._is_actionable_tool_failure(
+            {"tool": "Bash", "exit_code": None, "output_tail": "The tool use was rejected."},
+            replied=True,
+        )
+        is True
+    )
+    assert (
+        debug_monitor._is_actionable_tool_failure(
+            {"tool": "Bash", "exit_code": 1, "output_tail": "AssertionError"},
+            replied=True,
+        )
+        is False
+    )

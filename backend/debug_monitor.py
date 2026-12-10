@@ -235,6 +235,8 @@ def _is_actionable_tool_failure(ft: dict[str, Any], *, replied: bool) -> bool:
     name = str(ft.get("tool") or ft.get("name") or "").strip().lower()
     if name not in _SHELL_TOOLS:
         return True
+    if ft.get("exit_code") is None:
+        return True
     tail = str(ft.get("output_tail") or "")
     return any(marker in tail for marker in _BASH_BLOCK_MARKERS)
 
@@ -860,7 +862,16 @@ def _build_records(snap: dict[str, Any]) -> list[dict[str, Any]]:
             job_state = str((job or {}).get("state") or "")
             delivery_state = str((delivery or {}).get("state") or "")
             delivery_mode = str((delivery or {}).get("mode") or "")
-            replied_clean = bool(reply_row and att_state == "completed" and att_exit not in FAILED_EXITS)
+            attempt_replied = bool(
+                (aid and aid in replies_by_run)
+                or (
+                    reply_row
+                    and attempt
+                    and str(reply_row.get("created_at") or "")
+                    >= str(attempt.get("started_at") or attempt.get("created_at") or "")
+                )
+            )
+            replied_clean = bool(attempt_replied and att_state == "completed" and att_exit not in FAILED_EXITS)
             actionable_tools = [ft for ft in failed_tools if _is_actionable_tool_failure(ft, replied=replied_clean)]
 
             status: MonitorStatus = "ok"
