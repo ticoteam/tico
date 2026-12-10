@@ -17,6 +17,7 @@ import { Pill } from '@/kit/Pill';
 import { toast } from '@/kit/Toast';
 import { fmtMoney } from '@/lib';
 import { PageMore, Record as RecordPage, Section } from '@/pagekinds';
+import { nodePlanQuery, PlanChip } from '@/features/alignment/exports';
 import { questionLine } from '@/features/task/exports';
 import { flowQuery, pipelinesQuery, useNeedsYou, type FlowItem } from '@/features/tasks/routing';
 import type { Tab } from './actions';
@@ -168,6 +169,8 @@ function AgentHead({
   const canCopy = useCanMakeCopy(slug);
   const { data: stop } = useQuery(lastStopQuery(slug));
   const { data: pipelines } = useQuery(pipelinesQuery);
+  const planTarget = row?.id ? `bot:${row.id}` : actor.id;
+  const { data: plan } = useQuery(nodePlanQuery(planTarget));
   const owned = ownedThings(pipelines ?? [], actor.id, slug);
   const head: Head = {
     title: actor.name,
@@ -183,6 +186,7 @@ function AgentHead({
           <CopyPick slug={slug} botId={row?.id ?? bareId(actor.id)} making={copying} onMaking={setCopying} />
           {paused && <Pill flag>Paused</Pill>}
           <LastRun slug={slug} actor={actor} manage={row?.can_manage !== false} open={stopOpen} onOpenChange={setStopOpen} />
+          <PlanChip target={planTarget} plan={plan} />
         </span>
         {sub && <p className="col-sub">{sub}</p>}
         <OwnsRow things={owned} />

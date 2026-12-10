@@ -836,6 +836,29 @@ class Pages:
                 "created": result["created"],
             }
 
+    def _require_plan_editor(self, c, who, selected):
+        """Who may set or clear a node's plan link: owner/admin for Company, the bot or a bot writer for a bot,
+        and the person, an admin/owner, or a manager above them on the org chart for a person."""
+        kind, _, ident = selected.partition(":")
+        if kind == "company":
+            if who.role == "owner" or (who.role == "human" and self.auth.company_role(who) in ("owner", "admin")):
+                return
+            raise Problem("forbidden", "Only the owner or an admin may change the company plan", 403)
+        if kind == "bot":
+            if who.actor == selected or who.role == "owner" or self.auth.bot_access(c, who, ident)["write"]:
+                return
+            raise Problem("forbidden", "You do not have write access to change this bot's plan", 403)
+        if kind == "human":
+            if who.actor == selected or who.role == "owner":
+                return
+            if who.role == "human" and self.auth.company_role(who) in ("owner", "admin"):
+                return
+            from . import goal_routes
+
+            if goal_routes.stands_above(c, who, selected):
+                return
+            raise Problem("forbidden", "Only this person, their manager, or an admin may change their plan", 403)
+
     def change_link(self, request, fid, target, role, *, remove=False):
         who = request.state.identity
 
@@ -867,13 +890,13 @@ class Pages:
                     raise Problem("not_found", "No such link on this page", 404)
                 if not remove and chosen_role == "memory":
                     self.shared_memory(c, row)
+            elif kind == "bot" and (not remove or chosen_role == "plan"):
+                bot = H.resolve_bot(c, ident)
+                if not bot or not self.auth.bot_access(c, who, bot["id"])["see"]:
+                    raise Problem("not_found", "Bot not found", 404)
+                selected = "bot:" + bot["id"]
             elif not remove:
-                if kind == "bot":
-                    bot = H.resolve_bot(c, ident)
-                    if not bot or not self.auth.bot_access(c, who, bot["id"])["see"]:
-                        raise Problem("not_found", "Bot not found", 404)
-                    selected = "bot:" + bot["id"]
-                elif kind == "human":
+                if kind == "human":
                     if not c.execute("SELECT 1 FROM humans WHERE id=?", (ident,)).fetchone():
                         raise Problem("not_found", "Person not found", 404)
                 elif kind == "goal":
@@ -883,6 +906,9 @@ class Pages:
                     other = self.rows(c, [ident]).get(ident)
                     if not other or not self.files.visible(c, who, other, {}):
                         raise Problem("not_found", "Page not found", 404)
+            if chosen_role == "plan" and kind != "task":
+                page_links._target(selected, chosen_role)
+                self._require_plan_editor(c, who, selected)
             if remove and kind == "entity":
                 changed = True  # taken off above
             elif remove:
