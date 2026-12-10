@@ -441,5 +441,5 @@ def test_a_private_task_goes_into_a_first_stage_that_asks_ben_only_with_ben_unde
     r = api.post("/api/v2/tasks", json=task, headers=headers())
     assert r.status_code in (409, 422) and "task_not_shared" in r.text, r.text
     made = post(api, "tasks", {**task, "readers": ["ben"]})
-    assert made["stage_id"] == "ok" and made["readers"] == ["human:ben"]
+    assert made["stage_id"] == "ok" and set(made["readers"]) == {"human:ben", "bot:ops"}
     assert get(api, "tasks/" + made["id"], token="ben-test")["task"]["id"] == made["id"]
