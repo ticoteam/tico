@@ -400,9 +400,15 @@ const HUB_MCP_ENV: &[&str] = &[
     "HUB_DIR",
 ];
 
-/// The hub as a stdio MCP server for one turn (`hub_mcp_server`), or None outside a turn.
+/// `off` in a turn's environment when its caller is listed no hub tools (crate::env::hub_mcp_switch): no Tico MCP
+/// server starts for it.
+pub const HUB_MCP: &str = "HUB_MCP";
+
+/// The hub as a stdio MCP server for one turn (`hub_mcp_server`), or None outside a turn or for a turn whose caller is
+/// listed no hub tools (`HUB_MCP` off).
 pub fn hub_mcp_server(env: &Env) -> Option<Value> {
-    if env.get("HUB_API_URL").is_none_or(|v| v.is_empty())
+    if env.get(HUB_MCP).is_some_and(|v| v == "off")
+        || env.get("HUB_API_URL").is_none_or(|v| v.is_empty())
         || env.get("HUB_TOKEN").is_none_or(|v| v.is_empty())
     {
         return None;

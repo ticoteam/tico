@@ -185,13 +185,14 @@ def test_a_second_approver_answers_through_the_task_api(api):
     assert ok.json()["task"]["stage"]["name"] == "Spec", "Ben's ordinary OK still waits"
 
 
-def test_a_stage_takes_a_list_of_approvers_for_a_document_approval_only(c, company):
+def test_a_stage_takes_a_list_of_approvers_for_any_page_approval_only(c, company):
     _pipeline(c, person=ANA)
     record = S.read(c, "product")
     record["stages"][0]["requirements"][0]["person_ids"] = [BEN, ANA]
-    with pytest.raises(Problem, match="Only a document approval names a list") as refused:
-        S.save(c, ANA, record)  # a plain page
-    assert refused.value.status == 422
+    saved = S.save(c, ANA, record)  # an unnamed page approval accepts multiple approvers too
+    req = saved["stages"][0]["requirements"][0]
+    assert (req["person_id"], req["person_ids"]) == (BEN, [BEN, ANA])
+    record = S.read(c, "product")
     record["stages"][0]["requirements"][0]["settings"] = {"document": "Spec", "rubric": "States the goal."}
     S.save(c, ANA, record)
     record = S.read(c, "product")
@@ -212,8 +213,9 @@ def test_a_stage_takes_a_list_of_approvers_for_a_document_approval_only(c, compa
     assert {ANA, CARA} <= told, "a stage's approvers edited move their Needs you"
     record = S.read(c, "product")
     record["stages"][0]["requirements"].append({"kind": "ok", "person_ids": [ANA, BEN]})
-    with pytest.raises(Problem, match="Only a document approval names a list"):
+    with pytest.raises(Problem, match="Only a page approval names a list") as refused:
         S.save(c, ANA, record)
+    assert refused.value.status == 422
     record = S.read(c, "product")
     record["stages"][0]["requirements"][0]["person_ids"] = ["bot:writer"]
     with pytest.raises(Problem, match="bot:writer is not"):

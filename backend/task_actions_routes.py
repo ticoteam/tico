@@ -1032,11 +1032,12 @@ def core(
                 task_id,
                 {"on_behalf_of": who.actor, "message_id": body.on_behalf_of},
             )
-        # A bot's edit carries the version it was shown, refused as the engine refuses a stale one (task_changed, with
-        # the version the task has now); a person may leave it out. H.task_update checks a given one again.
+        # Scalar metadata edits merge cleanly without requiring a seen_version match; structural, label, note,
+        # and stateful edits still require the task version the bot saw.
         from . import task_engine
 
-        task_engine.check_version(c, who.actor, row, body.version)
+        if not H.is_scalar_metadata_update(body.model_fields_set - {"version", "on_behalf_of"}):
+            task_engine.check_version(c, who.actor, row, body.version)
         if body.due and (not (parsed := H.parse_ts(body.due)) or parsed.tzinfo is None):
             raise Problem("date", "due must be an ISO-8601 date/time with a timezone", 422)
         if body.goal_id and not G.goal(c, body.goal_id):

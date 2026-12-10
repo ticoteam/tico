@@ -322,37 +322,34 @@ def _is_production_acceptance_run(title):
     return bool(PRODUCTION_ACCEPTANCE_TITLE.search(title) and PRODUCTION_ACCEPTANCE_RUN_TITLE.match(title))
 
 
-def refusal(c, name, config, actor, title=None, parent=None, routine=False, *, owner=None, labels=None, task=None):
-    """(rule, why): the refusal rule and the words saying what to do instead, when the bot's profile means it takes no
-    such task; None when it does. A Responder is refused like a synced bot (`external-bot`).
-    A task its watcher (Tico's own actor) opens or a routine runs is its own work; a Responder takes no task at
-    all. `parent` is the id of the ticket the task is filed under; `labels` a new task's labels, `task` the id of one
-    being given to the bot."""
+def prefers_task(c, config, title=None, parent=None, routine=False, *, owner=None, labels=None, task=None) -> bool:
+    """Whether a bot's profile prefers taking this task during automatic assignment (UI/routing defaults).
+    Explicit assignment is only blocked when `takes == "none"` (`refusal`)."""
     spec = spec_of(config)
     if spec is None or spec["takes"] == "all":
-        return None
+        return True
     takes = spec["takes"]
     if takes == "none":
-        return (
-            "external-bot",
-            f"{name} answers people in chat and takes no tasks (its profile is Responder), so it never "
-            "sees tasks. Write to it in its chat, or give this task to a bot that works tasks.",
-        )
-    if actor == H.TICO_ACTOR or routine:
-        return None
+        return False
+    if routine:
+        return True
     if takes == "review":
-        if is_review_task(c, {"id": task, "title": title, "owner_id": owner}, parent_id=parent, labels=labels):
-            return None
-        return (
-            "profile",
-            f"{name} is a reviewer: it takes review and QA requests only: a task labelled {REVIEW_LABEL}, explicit "
-            "release QA, or review, QA and acceptance subtasks under the ticket they check. File this that way, or give the task to a "
-            f"bot that does the work. If {name} should do ordinary tasks, change its profile.",
-        )
+        return is_review_task(c, {"id": task, "title": title, "owner_id": owner}, parent_id=parent, labels=labels)
+    return False
+
+
+def refusal(name, config):
+    """(rule, why): the refusal rule and the words saying what to do instead, when the bot's profile means it never
+    sees tasks (Responder / `takes == "none"`, refused as `external-bot`); None otherwise. Other profiles (`reviewer`,
+    `monitor`, `custom`) are descriptive defaults for UI, pulling, automatic routing and Health rather than hard
+    assignment blockers."""
+    spec = spec_of(config)
+    if spec is None or spec["takes"] != "none":
+        return None
     return (
-        "profile",
-        f"{name}'s custom profile only takes tasks filed by Tico. Give this task to another bot, "
-        f"or change {name}'s profile settings.",
+        "external-bot",
+        f"{name} answers people in chat and takes no tasks (its profile is Responder), so it never "
+        "sees tasks. Write to it in its chat, or give this task to a bot that works tasks.",
     )
 
 

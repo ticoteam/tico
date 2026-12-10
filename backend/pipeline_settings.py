@@ -675,8 +675,8 @@ def _people_in(item: Row, stage_name: str, problems: list[str]) -> Row:
 # The start of the problem a `person_ids` entry that is not a person's id makes: a malformed request (422), not a
 # pipeline that can't be saved as it is.
 BAD_PEOPLE = "Each person who approves a page is a person here, human:<id>"
-# Only a stage's document approval (task_requirements.document_of) takes a list of approvers: also a 422.
-DOCUMENT_ONLY = "Only a document approval names a list of people who approve it"
+# Only a stage's page approval takes a list of approvers: also a 422.
+PAGE_PEOPLE_ONLY = "Only a page approval names a list of people who approve it"
 # A decision model check asks its rubric of the task: one with none, or only spaces, is a 422.
 CHECK_NEEDS_RUBRIC = "A decision model check needs its question: write what the decision model checks"
 # A stage has one decision model check, its Move on when… text: a second is a 422 (the migration
@@ -863,8 +863,8 @@ def _check_requirement(conn: "sqlite3.Connection", stage: Row, req: Row, problem
         problems.append(f"Who OKs is only for an OK or a page, not {name} (on {label}).")
     person = req["person_id"]
     people: list[str] | None = req.get("person_ids")
-    if people is not None and not R.document_of(req):
-        problems.append(f"{DOCUMENT_ONLY}, not {name} (on {label}).")
+    if people is not None and kind != "page":
+        problems.append(f"{PAGE_PEOPLE_ONLY}, not {name} (on {label}).")
     for found in people or []:
         if not is_human(found) or not R.active_person(conn, found):
             problems.append(f"{BAD_PEOPLE}: {found} is not (on {label}).")
@@ -1651,7 +1651,7 @@ def save(
         (
             p
             for p in problems
-            if p.startswith((BAD_PEOPLE, DOCUMENT_ONLY, CHECK_NEEDS_RUBRIC, SKIP_CONFLICT, ONE_CHECK))
+            if p.startswith((BAD_PEOPLE, PAGE_PEOPLE_ONLY, CHECK_NEEDS_RUBRIC, SKIP_CONFLICT, ONE_CHECK))
         ),
         None,
     )

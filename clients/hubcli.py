@@ -902,8 +902,8 @@ def _parser(off):
         "--doc",
         metavar="NAME",
         help="an .html file as the task's document NAME: a page linked to the task with that role, the same as "
-        "tico page publish FILE --task ID --as NAME. Spec, QA report, Release report and Invoice are the names a "
-        "stage approves; say what changed in a comment (no --note)",
+        "tico page publish FILE --task ID --as NAME. Use any clear label (such as Spec, QA report, or Ad launch); "
+        "say what changed in a comment (no --note)",
     )
     s.add_argument("--req", help='the page requirement it is for, e.g. "Code review"')
     s.add_argument("--version", type=int, help=version_help)

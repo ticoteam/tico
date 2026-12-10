@@ -171,7 +171,8 @@ through the `tico` CLI (`scripts/hub`) or Tico's MCP tools (`tico_*`, the same n
 underscores: `tico task create` is `tico_task_create`), and downloads attachments with
 `clients/files.py`. The tool schema is `clients/hubtools.py` and is the contract; the two are
 one implementation behind two transports. Codex and Claude runs get the MCP server for free
-(the runner spawns `clients/hubmcp.py` with the run's credential); anything that speaks MCP
+(the runner spawns `clients/hubmcp.py` with the run's credential), except an agent Tico runs, which is listed no MCP
+tools and works through the CLI: its claim says `hub_mcp: false` and no server starts; anything that speaks MCP
 over HTTP can also `POST /api/v2/mcp` with a bearer token. Either way every call goes through
 the same routes and `backend/hubdb.py` rules; there is no privileged path.
 
@@ -638,7 +639,7 @@ grants no right.
 | Profile | Wakes at once for | Everything else | Takes |
 |---|---|---|---|
 | **Doer** (the default) | people, hand-offs, asks, awaited results, news about a task on its turn | a note for its next run | any task; pulls its open tasks by itself |
-| **Reviewer** | its review or QA request, a result it waits for, people | a note | review and QA requests only (a task labelled `review`, which a subtask filed with a title starting Review, Review 1, Review 2, QA or Security gets when it is created; a live-acceptance check, a task that runs production acceptance, top-level or as a subtask, such as "Run waitlist production acceptance" or "Production acceptance run: waitlist", or a top-level "Release QA:" / "Post-release QA:" task); any other task is refused with the reason |
+| **Reviewer** | its review or QA request, a result it waits for, people | a note | pulls review and QA requests by default (a task labelled `review`, which a subtask filed with a title starting Review, Review 1, Review 2, QA or Security gets when it is created; a live-acceptance check, a task that runs production acceptance, top-level or as a subtask, such as "Run waitlist production acceptance" or "Production acceptance run: waitlist", or a top-level "Release QA:" / "Post-release QA:" task); automatic template routing skips it for ordinary work, while explicit assignment is allowed and flagged in Health |
 | **Lead** | people, escalations, a task it asked for finishing or closing, a blocker, OKs | one digest a day (09:00 team time by default) | any task, started only when a person or a bot asks |
 | **Manager** | people, a task given to it, its own clock | a note for its next run, its sub-tasks' results included | any task, started only when a person or a bot asks |
 | **Responder** | people | a note | no task: refused like a bot synced from another platform |

@@ -222,6 +222,16 @@ def _depends_on(conn: "sqlite3.Connection", task_id: str) -> list[str]:
     ]
 
 
+def already_met(conn: "sqlite3.Connection", later: Row, blocker: Row, until: str | None = None) -> bool:
+    """True when `later` is open and `blocker` is already Done (and already in production when `until == 'released'`).
+    Adding `depends_on` in this state is a harmless already-met no-op rather than a `task_ended` refusal."""
+    if later.get("status") != "open" or blocker.get("status") != "done":
+        return False
+    if until == UNTIL:
+        return bool(in_production(conn, str(blocker["id"])))
+    return True
+
+
 def check(conn: "sqlite3.Connection", actor: str, later: Row, blocker: Row, until: str | None = None) -> None:
     """Refuse a dependency that cannot hold: of a task that has ended, on one that has ended, or a loop (#304 already
     depends on #307, however far round). Until released, a Done task may be depended on while production does not run

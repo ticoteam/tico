@@ -804,3 +804,70 @@ def test_unnamed_page_gate_auto_submits_under_whatever_label_the_agent_publishes
     )
     assert ok.status_code == 200, ok.text
     assert get(api, "tasks/" + row["id"])["task"]["stage_id"] == "ads-running"
+
+
+def test_unnamed_page_gate_accepts_plain_publish_guards_clobber_and_supports_linking(api):
+    """On an unnamed page gate: publishing without --as submits it, a second helper page never clobbers an active
+    submission unless the first was sent back, and linking/unlinking an existing page submits/retires it."""
+    stages = (
+        {
+            "name": "Building",
+            "owner": OPS,
+            "requirements": [
+                {"kind": "page", "line": "Go-live", "settings": {"rubric": "Shows the ad."}, "who_oks": "people_only"}
+            ],
+        },
+        {"name": "Running", "owner": OPS},
+    )
+    with api.app.state.store.transaction() as c:
+        X.pipeline(c, "ads2", "Ads 2", stages)
+        row = X.new_task(c, ANA, "Retarget /rentals", "ads2", assignee=OPS)
+        row2 = X.new_task(c, ANA, "Linked page test", "ads2", assignee=OPS)
+    _, attempt = turn(api)
+
+    # 1. Publishing a page to --task without --as (`related`) submits to the unnamed page gate.
+    first = post(
+        api,
+        "pages",
+        {
+            "name": "ad.html",
+            "title": "Retargeting ad",
+            "text": "<h1>Retarget</h1><p>$30/day</p>",
+            "task": row["id"],
+        },
+        attempt["token"],
+    )["page"]
+    assert _entry(api, row["id"])["page"]["file_id"] == first["file_id"]
+
+    # 2. A second supporting page on the same task does NOT clobber the active submission.
+    helper = _write(api, row["id"], "<h1>Spend audit</h1><p>Notes.</p>", attempt["token"], "Spend audit")
+    assert not helper.get("submitted")
+    assert _entry(api, row["id"])["page"]["file_id"] == first["file_id"]
+
+    # 3. Once sent back by Jev (`not_met`), publishing a replacement page DOES replace it.
+    _verdict(api, row["id"], "not_met")
+    replacement = _write(api, row["id"], "<h1>Retarget v2</h1><p>Fixed.</p>", attempt["token"], "Ad launch")
+    assert replacement["submitted"]["version"] == 1
+    assert _entry(api, row["id"])["page"]["file_id"] == replacement["file_id"]
+
+    # 4. Linking an already-published page to a task submits it; unlinking retires it.
+    existing = post(
+        api,
+        "pages",
+        {"name": "standalone.html", "title": "Standalone ad", "text": "<h1>Ad</h1><p>Ready.</p>"},
+        attempt["token"],
+    )["page"]
+    post(
+        api,
+        f"pages/{existing['file_id']}/links",
+        {"target": f"task:{row2['id']}", "role": "Ad launch"},
+        attempt["token"],
+    )
+    assert _entry(api, row2["id"])["page"]["file_id"] == existing["file_id"]
+    removed = api.delete(
+        f"/api/v2/pages/{existing['file_id']}/links",
+        params={"target": f"task:{row2['id']}", "role": "Ad launch"},
+        headers=headers(attempt["token"]),
+    )
+    assert removed.status_code == 200, removed.text
+    assert _entry(api, row2["id"]).get("page") is None
