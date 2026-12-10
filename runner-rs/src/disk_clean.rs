@@ -27,9 +27,10 @@
 //! subscription profiles, or a sign-in, credential or browser profile in the home folder (HOME_DENY) is refused, and
 //! so is a tree with a file named like a credential or browser database in it (one named like a token or key, too,
 //! unless it is a package's own file, as `tokenize.js` or certifi's `cacert.pem` are), or a symlink into one of those
-//! (`tripwire`). Nothing is followed through a symlink, and every path is checked again just before it goes. Each
-//! removal is logged with its class and size, and the last run rides on the readiness report (`disk_cleanup`). What
-//! is left is for the machine's disk to grow (cloud machines do it on their own) or for a person.
+//! (`Guard`, checked in the same walk that sizes it). Nothing is followed through a symlink, and every path is
+//! checked again just before it goes. Each removal is logged with its class and size, and the last run rides on the
+//! readiness report (`disk_cleanup`). What is left is for the machine's disk to grow (cloud machines do it on their
+//! own) or for a person.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::unix::ffi::OsStringExt;
@@ -60,16 +61,16 @@ pub const MAINTENANCE: &[&str] = &["worktree", "prune"];
 
 /// At most one preventive sweep of the home folder's package caches this often.
 pub const SWEEP_EVERY: Duration = Duration::from_secs(24 * 3600);
-/// More entries than this in one tree and the tripwire cannot vouch for it: it is kept.
-const TRIPWIRE_MAX_ENTRIES: u64 = 2_000_000;
+/// More entries than this in one tree and a walk cannot vouch for it: it is kept, and the walk stops there.
+const WALK_MAX_ENTRIES: u64 = 2_000_000;
 
 /// Package caches in the home folder, relative to it, that the clean-up may remove whole: each is only ever filled
-/// again by its tool. Never Cargo's `credentials*`, `bin` or `config*`, Docker's data, or Playwright's browsers.
+/// again by its tool. Never Cargo's `credentials*`, `bin` or `config*`, Docker's data, Playwright's browsers, or
+/// pre-commit's cache, whose hook repositories are git checkouts (a `.git` keeps any tree).
 pub const HOME_CACHES: &[&str] = &[
     ".cache/pip",
     ".cache/uv",
     ".cache/pypoetry/cache",
-    ".cache/pre-commit",
     ".npm/_cacache",
     ".cache/yarn",
     ".yarn/berry/cache",
@@ -273,8 +274,8 @@ fn size_with_mounts(path: &Path, workspace: &Path, table: Option<&str>) -> u64 {
             if mount_points(table).any(|m| m.starts_with(&real)) {
                 return 0;
             }
-            let tree = walk(path, w);
-            if tree.mount || tree.special || tree.unread {
+            let tree = walk(path, w, None);
+            if tree.mount || tree.special || tree.unread || tree.capped {
                 0
             } else {
                 tree.bytes
@@ -358,13 +359,26 @@ struct Tree {
     git: bool,
     /// A folder or entry in it could not be read: what it holds is unknown.
     unread: bool,
+    /// It has more than WALK_MAX_ENTRIES entries: the walk stopped, and what it holds is unknown.
+    capped: bool,
+    /// A sign-in or credential may be in it (`Guard`): an entry named like one, or a symlink into a denied folder.
+    secret: bool,
 }
 
 impl Tree {
-    /// Nothing in it rules the removal out (`foreign` only matters for the temp folder).
+    /// Nothing in it rules the removal out (`foreign` only matters for the temp folder and home caches).
     fn plain(&self) -> bool {
-        !self.special && !self.mount && !self.git
+        !self.special && !self.mount && !self.git && !self.unread && !self.capped && !self.secret
     }
+}
+
+/// What a walk ahead of a removal also looks for (`Tree::secret`): entries named like a sign-in or credential
+/// (`secret_name` everywhere; `loose_secret_name` everywhere when `strict`, else outside a package's own files) and
+/// symlinks whose target `deny` refuses.
+#[derive(Clone, Copy)]
+struct Guard<'a> {
+    deny: &'a Deny,
+    strict: bool,
 }
 
 fn mtime(meta: &std::fs::Metadata) -> f64 {
@@ -377,19 +391,37 @@ fn device(path: &Path) -> Option<u64> {
 }
 
 /// Size and age of everything under `root` on volume `dev`, symlinks never followed (a symlink counts as itself
-/// only) and folders on another volume never entered.
-fn walk(root: &Path, dev: u64) -> Tree {
+/// only), folders on another volume never entered, at most WALK_MAX_ENTRIES entries; with a `guard`, whether it may
+/// hold a sign-in or credential too.
+fn walk(root: &Path, dev: u64, guard: Option<Guard>) -> Tree {
+    walk_capped(root, dev, guard, WALK_MAX_ENTRIES)
+}
+
+fn walk_capped(root: &Path, dev: u64, guard: Option<Guard>, cap: u64) -> Tree {
     let mut tree = Tree::default();
     let uid = unsafe { libc::geteuid() };
     let Ok(meta) = root.symlink_metadata() else {
         return tree;
     };
     let mut stack = vec![(root.to_path_buf(), meta)];
+    let mut seen = 0u64;
     while let Some((path, meta)) = stack.pop() {
+        seen += 1;
+        if seen > cap {
+            tree.capped = true;
+            break;
+        }
         let kind = meta.file_type();
         tree.newest = tree.newest.max(mtime(&meta));
         tree.foreign |= meta.uid() != uid;
         tree.git |= path != root && path.file_name().is_some_and(|n| n == ".git");
+        if let Some(g) = guard {
+            if secret_in(root, &path, &kind, g) {
+                // Kept whatever else is in it: the rest of the walk would not change that.
+                tree.secret = true;
+                break;
+            }
+        }
         if meta.dev() != dev {
             tree.mount = true;
             continue;
@@ -442,11 +474,6 @@ fn under(root: &Path, relative: &str) -> Option<PathBuf> {
         }
     }
     path.is_dir().then_some(path)
-}
-
-fn kept(path: &Path, keep: &[PathBuf]) -> bool {
-    keep.iter()
-        .any(|k| k.starts_with(path) || path.starts_with(k))
 }
 
 fn held_under(path: &Path, held: &HashSet<PathBuf>) -> bool {
@@ -550,10 +577,20 @@ fn secret_name(name: &str) -> bool {
             .any(|k| n.starts_with(k))
 }
 
+/// A package archive or build output, named after its package (`tiktoken-0.7.0.whl`, `jsonwebtoken-9.3.0.crate`,
+/// `libjsonwebtoken-1a2b.rlib`), never a token itself.
+const PACKAGE_FILES: &[&str] = &[
+    ".whl", ".crate", ".tgz", ".tar.gz", ".zip", ".rlib", ".rmeta", ".d",
+];
+
 /// A file name a token or key may go by, and also many a package's source (`tokenize.js`, certifi's `cacert.pem`).
 fn loose_secret_name(name: &str) -> bool {
     let n = name.to_lowercase();
-    n.contains("token") || n.starts_with("id_") || n.ends_with(".pem") || n.ends_with(".key")
+    !PACKAGE_FILES.iter().any(|ext| n.ends_with(ext))
+        && (n.contains("token")
+            || n.starts_with("id_")
+            || n.ends_with(".pem")
+            || n.ends_with(".key"))
 }
 
 /// Whether the file at `path` sits inside a published package's own files under `root`: below `site-packages` or
@@ -583,48 +620,24 @@ fn in_package(root: &Path, path: &Path) -> bool {
     })
 }
 
-/// Whether `root`'s tree may hold a sign-in or credential, so nothing of it goes: an entry named like one
-/// (`secret_name`), a file named like a token or key (`loose_secret_name`) anywhere when `strict`, else outside a
-/// package's own files (`in_package`), a symlink that points at something `deny` refuses, a folder that could not be
-/// read, or more than TRIPWIRE_MAX_ENTRIES entries. Symlinks are read, never followed.
-fn tripwire(root: &Path, deny: &Deny, strict: bool) -> bool {
-    let mut stack = vec![root.to_path_buf()];
-    let mut seen = 0u64;
-    while let Some(path) = stack.pop() {
-        seen += 1;
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        if seen > TRIPWIRE_MAX_ENTRIES || secret_name(&name) {
-            return true;
-        }
-        let Ok(meta) = path.symlink_metadata() else {
+/// Whether the entry at `path` under `root` may be or lead to a sign-in or credential (`Guard`). A symlink that
+/// cannot be read counts as one.
+fn secret_in(root: &Path, path: &Path, kind: &std::fs::FileType, g: Guard) -> bool {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if secret_name(&name)
+        || (!kind.is_dir() && loose_secret_name(&name) && (g.strict || !in_package(root, path)))
+    {
+        return true;
+    }
+    if kind.is_symlink() {
+        let Ok(to) = std::fs::read_link(path) else {
             return true;
         };
-        let kind = meta.file_type();
-        if !kind.is_dir() && loose_secret_name(&name) && (strict || !in_package(root, &path)) {
-            return true;
-        }
-        if kind.is_symlink() {
-            let Ok(to) = std::fs::read_link(&path) else {
-                return true;
-            };
-            let to = path.parent().map_or(to.clone(), |p| p.join(&to));
-            if deny.refuses(&to) {
-                return true;
-            }
-        } else if kind.is_dir() {
-            let Ok(entries) = std::fs::read_dir(&path) else {
-                return true;
-            };
-            for entry in entries {
-                match entry {
-                    Ok(e) => stack.push(e.path()),
-                    Err(_) => return true,
-                }
-            }
-        }
+        let to = path.parent().map_or(to.clone(), |p| p.join(&to));
+        return g.deny.refuses(&to);
     }
     false
 }
@@ -675,7 +688,7 @@ pub fn plan(scope: &Scope) -> Vec<Candidate> {
                 if name.starts_with('.')
                     || is_symlink(&folder)
                     || !folder.is_dir()
-                    || kept(&folder, &scope.keep)
+                    || deny.refuses(&folder)
                     || device(&folder) != Some(dev)
                 {
                     continue;
@@ -687,12 +700,20 @@ pub fn plan(scope: &Scope) -> Vec<Candidate> {
                 let (mut caches, mut checkouts) = (vec![], vec![]);
                 worktrees::scratch(&folder, 1, &mut caches, &mut checkouts);
                 for dir in caches {
-                    let tree = walk(&dir, dev);
-                    if !tree.plain()
-                        || scope.held.as_ref().is_some_and(|h| held_under(&dir, h))
+                    if scope.held.as_ref().is_some_and(|h| held_under(&dir, h))
                         || deny.refuses(&dir)
-                        || tripwire(&dir, &deny, false)
                     {
+                        continue;
+                    }
+                    let tree = walk(
+                        &dir,
+                        dev,
+                        Some(Guard {
+                            deny: &deny,
+                            strict: false,
+                        }),
+                    );
+                    if !tree.plain() {
                         continue;
                     }
                     let checkout = checkout_of(&dir, &folder);
@@ -729,18 +750,20 @@ pub fn plan(scope: &Scope) -> Vec<Candidate> {
                 if name.starts_with("tico")
                     || name.starts_with('.')
                     || is_symlink(&path)
-                    || kept(&path, &scope.keep)
+                    || deny.refuses(&path)
                     || held_under(&path, held)
                 {
                     continue;
                 }
-                let tree = walk(&path, dev);
-                if !tree.plain()
-                    || tree.foreign
-                    || tree.newest >= cutoff
-                    || deny.refuses(&path)
-                    || tripwire(&path, &deny, true)
-                {
+                let tree = walk(
+                    &path,
+                    dev,
+                    Some(Guard {
+                        deny: &deny,
+                        strict: true,
+                    }),
+                );
+                if !tree.plain() || tree.foreign || tree.newest >= cutoff {
                     continue;
                 }
                 found.push(Candidate {
@@ -760,11 +783,18 @@ pub fn plan(scope: &Scope) -> Vec<Candidate> {
     if let (Some(held), Some(home)) = (&scope.held, scope.home.as_deref().and_then(real_root)) {
         let mut found = vec![];
         for dir in home_caches(&home, dev) {
-            if kept(&dir, &scope.keep) || held_under(&dir, held) || deny.refuses(&dir) {
+            if held_under(&dir, held) || deny.refuses(&dir) {
                 continue;
             }
-            let tree = walk(&dir, dev);
-            if !tree.plain() || tree.foreign || tree.bytes == 0 || tripwire(&dir, &deny, false) {
+            let tree = walk(
+                &dir,
+                dev,
+                Some(Guard {
+                    deny: &deny,
+                    strict: false,
+                }),
+            );
+            if !tree.plain() || tree.foreign || tree.bytes == 0 {
                 continue;
             }
             found.push(Candidate {
@@ -890,18 +920,16 @@ pub fn remove(c: &Candidate, scope: &Scope) -> u64 {
         return 0;
     }
     let deny = Deny::of(scope);
-    if kept(&c.path, &scope.keep)
-        || deny.refuses(&c.path)
-        || scope.held.as_ref().is_some_and(|h| held_under(&c.path, h))
-    {
+    if deny.refuses(&c.path) || scope.held.as_ref().is_some_and(|h| held_under(&c.path, h)) {
         return 0;
     }
     // Nothing in it became a checkout, a live file, a mount point or a credential since it was planned.
-    let tree = walk(&c.path, dev);
-    if !tree.plain()
-        || (matches!(c.class, Class::Tmp | Class::HomeCache) && tree.foreign)
-        || tripwire(&c.path, &deny, c.class == Class::Tmp)
-    {
+    let guard = Guard {
+        deny: &deny,
+        strict: c.class == Class::Tmp,
+    };
+    let tree = walk(&c.path, dev, Some(guard));
+    if !tree.plain() || (matches!(c.class, Class::Tmp | Class::HomeCache) && tree.foreign) {
         return 0;
     }
     let meta = match c.path.symlink_metadata() {
@@ -917,7 +945,7 @@ pub fn remove(c: &Candidate, scope: &Scope) -> u64 {
     match gone {
         Ok(()) => tree.bytes,
         // Partly removed: what is left is measured.
-        Err(_) => tree.bytes.saturating_sub(walk(&c.path, dev).bytes),
+        Err(_) => tree.bytes.saturating_sub(walk(&c.path, dev, None).bytes),
     }
 }
 
@@ -1101,11 +1129,21 @@ fn home_dir() -> Option<PathBuf> {
         .filter(|h| h.is_absolute())
 }
 
-/// The runner's own folders, absolute and resolved where they can be.
+/// The runner's own folders, resolved where they can be and absolute (a relative one taken from the working folder,
+/// as the runner itself reads it), so none is dropped; an empty one names nothing.
 fn resolved(keep: Vec<PathBuf>) -> Vec<PathBuf> {
     keep.into_iter()
+        .filter(|k| !k.as_os_str().is_empty())
+        .filter_map(|k| {
+            k.canonicalize().ok().or_else(|| {
+                if k.is_absolute() {
+                    Some(k.clone())
+                } else {
+                    std::env::current_dir().ok().map(|cwd| cwd.join(&k))
+                }
+            })
+        })
         .filter(|k| k.is_absolute())
-        .map(|k| k.canonicalize().unwrap_or(k))
         .collect()
 }
 
@@ -1127,8 +1165,13 @@ pub fn home_scope(
     }
 }
 
-/// Remove the home caches `scope` plans, largest first, until `enough`; each logged and counted.
-fn clean_home_caches(scope: &Scope, enough: &dyn Fn() -> bool) -> Tally {
+/// Remove the home caches `scope` plans, largest first, until `enough`; each logged and counted. What processes hold
+/// is read again (`held`) just before each one goes, and none goes when it cannot be.
+fn clean_home_caches(
+    scope: &Scope,
+    enough: &dyn Fn() -> bool,
+    held: &dyn Fn() -> Option<HashSet<PathBuf>>,
+) -> Tally {
     let mut tally = Tally::default();
     for c in plan(scope) {
         if enough() {
@@ -1137,7 +1180,14 @@ fn clean_home_caches(scope: &Scope, enough: &dyn Fn() -> bool) -> Tally {
         if c.class != Class::HomeCache {
             continue;
         }
-        let freed = remove(&c, scope);
+        let Some(now_held) = held() else {
+            continue;
+        };
+        let fresh = Scope {
+            held: Some(now_held),
+            ..scope.clone()
+        };
+        let freed = remove(&c, &fresh);
         if freed > 0 {
             log(&format!(
                 "Tico runner: disk clean-up removed {} {} ({:.1} MB)",
@@ -1163,10 +1213,11 @@ async fn sweep_home_caches(
     let held = tokio::task::spawn_blocking(held_paths).await.ok().flatten();
     let scope = home_scope(workspace, resolved(keep), home_dir(), held);
     let ws = workspace.to_path_buf();
-    let tally =
-        tokio::task::spawn_blocking(move || clean_home_caches(&scope, &|| free(&ws) >= mark))
-            .await
-            .unwrap_or_default();
+    let tally = tokio::task::spawn_blocking(move || {
+        clean_home_caches(&scope, &|| free(&ws) >= mark, &held_paths)
+    })
+    .await
+    .unwrap_or_default();
     if tally.classes.is_empty() {
         return None;
     }
@@ -1303,15 +1354,22 @@ async fn run(
             None => None,
         };
         let freed = if git_clear(&c, &env).await {
-            let (s, cand, h) = (scope.clone(), c.clone(), host.clone());
+            let (mut s, cand, h) = (scope.clone(), c.clone(), host.clone());
             let owners = folder.map(|f| f.owners.clone()).unwrap_or_default();
             // Git took a while: a turn that started meanwhile (a claim already on its way) keeps the folder.
             tokio::task::spawn_blocking(move || {
-                if owners_free(&owners, h.as_ref()) {
-                    remove(&cand, &s)
-                } else {
-                    0
+                if !owners_free(&owners, h.as_ref()) {
+                    return 0;
                 }
+                // A temp entry or home cache goes only if no process holds anything under it now, not only at
+                // planning: a build may have opened it since.
+                if matches!(cand.class, Class::Tmp | Class::HomeCache) {
+                    match held_paths() {
+                        Some(now) => s.held = Some(now),
+                        None => return 0,
+                    }
+                }
+                remove(&cand, &s)
             })
             .await
             .unwrap_or(0)
@@ -1882,7 +1940,7 @@ mod tests {
         let s = scope(&root);
         let dev = device(&root.join("ws")).unwrap();
         // A walk marks anything on another volume and does not enter it.
-        let other = walk(&root.join("tmp"), dev + 1);
+        let other = walk(&root.join("tmp"), dev + 1, None);
         assert!(other.mount && other.bytes == 0);
         // A temp root on another volume (tmpfs /dev/shm, when the test folder is elsewhere) is never planned.
         let shm = Path::new("/dev/shm");
@@ -1910,7 +1968,7 @@ mod tests {
         // The workspace's own entries count only blocks no other hard link keeps.
         file(&root.join("tmp/linked/a.bin"), 8192);
         std::fs::hard_link(root.join("tmp/linked/a.bin"), root.join("ws/a-link.bin")).unwrap();
-        assert_eq!(walk(&root.join("tmp/linked"), dev).bytes, 0);
+        assert_eq!(walk(&root.join("tmp/linked"), dev, None).bytes, 0);
     }
 
     #[test]
@@ -2326,10 +2384,24 @@ mod tests {
             Some(HashSet::new()),
         );
         assert!(plan(&sweep).iter().all(|c| c.class == Class::HomeCache));
+        let unheld = || Some(HashSet::new());
         // Enough free already: nothing goes.
-        assert!(clean_home_caches(&sweep, &|| true).classes.is_empty());
+        assert!(clean_home_caches(&sweep, &|| true, &unheld)
+            .classes
+            .is_empty());
         assert!(caches.iter().all(|c| c.exists()));
-        let tally = clean_home_caches(&sweep, &|| false);
+        // What processes hold is read again before each removal: unreadable then, nothing goes; a cache a build
+        // opened after planning stays while the others go.
+        assert!(clean_home_caches(&sweep, &|| false, &|| None)
+            .classes
+            .is_empty());
+        assert!(caches.iter().all(|c| c.exists()));
+        let opened = caches[2].join("index.crates.io-1/serde-1.0.crate");
+        let late = clean_home_caches(&sweep, &|| false, &|| Some(HashSet::from([opened.clone()])));
+        assert_eq!(late.classes[&Class::HomeCache].0, 2);
+        assert!(opened.exists() && !caches[0].exists() && !caches[1].exists());
+        home_caches_filled(&home);
+        let tally = clean_home_caches(&sweep, &|| false, &unheld);
         assert_eq!(
             tally.classes.keys().collect::<Vec<_>>(),
             vec![&Class::HomeCache]
@@ -2596,6 +2668,107 @@ mod tests {
         assert!(plan(&s).iter().all(|c| c.path != old));
         assert_eq!(remove(&forged(Class::Tmp, &old), &s), 0);
         assert!(old.join("lib/site-packages/certifi/cacert.pem").exists());
+    }
+
+    #[test]
+    fn a_walk_past_its_entry_cap_or_with_an_unread_folder_keeps_the_tree() {
+        let (_g, root) = temp("cap");
+        let tree = root.join("tmp/many");
+        for i in 0..10 {
+            file(&tree.join(format!("f{i}")), 10);
+        }
+        let dev = device(&root).unwrap();
+        let full = walk_capped(&tree, dev, None, 100);
+        assert!(full.plain() && !full.capped);
+        let capped = walk_capped(&tree, dev, None, 5);
+        assert!(capped.capped && !capped.plain());
+        let unread = Tree {
+            unread: true,
+            ..Default::default()
+        };
+        assert!(!unread.plain());
+    }
+
+    #[test]
+    fn a_relative_keep_path_is_resolved_and_still_protected() {
+        let cwd = std::env::current_dir().unwrap();
+        let got = resolved(vec![
+            PathBuf::from("src"),
+            PathBuf::from("not-there-keep/state"),
+            PathBuf::new(),
+        ]);
+        assert_eq!(
+            got,
+            vec![
+                cwd.join("src").canonicalize().unwrap(),
+                cwd.join("not-there-keep/state")
+            ]
+        );
+        let s = Scope {
+            keep: got,
+            ..Default::default()
+        };
+        let deny = Deny::of(&s);
+        assert!(deny.refuses(&cwd.join("src/disk_clean.rs")));
+        assert!(deny.refuses(&cwd.join("not-there-keep/state/browsers")));
+        assert!(deny.refuses(&cwd));
+        assert!(!deny.refuses(&cwd.join("target")));
+    }
+
+    #[test]
+    fn package_archives_named_for_tokens_go_but_exact_secrets_beside_them_stay() {
+        let (_g, root) = temp("archives");
+        let s = deny_scope(&root);
+        let home = root.join("home");
+        let pip = home.join(".cache/pip");
+        let crates = home.join(".cargo/registry/cache");
+        let target = root.join("ws/tasks/done1/acme__app/target");
+        let fill = || {
+            file(
+                &pip.join("wheels/ab/tiktoken-0.7.0-cp312-manylinux.whl"),
+                4096,
+            );
+            file(&pip.join("wheels/cd/tokenizers-0.19.1.tar.gz"), 10);
+            file(
+                &crates.join("index.crates.io-1/jsonwebtoken-9.3.0.crate"),
+                4096,
+            );
+            cargo_target(&target);
+            file(&target.join("debug/deps/libjsonwebtoken-1a2b.rlib"), 4096);
+            file(&target.join("debug/deps/libjsonwebtoken-1a2b.rmeta"), 10);
+            file(&target.join("debug/deps/jsonwebtoken-1a2b.d"), 10);
+        };
+        fill();
+        let got = plan(&s);
+        for want in [&pip, &crates, &target] {
+            let c = got.iter().find(|c| c.path == *want);
+            assert!(c.is_some(), "{} not planned", want.display());
+            assert!(remove(c.unwrap(), &s) > 0, "{}", want.display());
+        }
+        // An exact sign-in name beside them, or a loose one that is no package file, still keeps the tree.
+        for (tree, rel) in [
+            (&pip, "wheels/ab/auth.json"),
+            (&pip, "wheels/ab/credentials.zip"),
+            (&crates, "index.crates.io-1/id_rsa"),
+            (&target, "debug/token.json"),
+        ] {
+            fill();
+            file(&tree.join(rel), 10);
+            assert!(plan(&s).iter().all(|c| c.path != *tree), "{rel}");
+            let class = if tree.starts_with(&home) {
+                Class::HomeCache
+            } else {
+                Class::FinishedTaskCache
+            };
+            assert_eq!(remove(&forged(class, tree), &s), 0, "{rel}");
+            assert!(tree.join(rel).exists());
+            std::fs::remove_file(tree.join(rel)).unwrap();
+        }
+        // pre-commit's cache is not on the allowlist: its hook repositories are checkouts.
+        file(&home.join(".cache/pre-commit/repo1/.git/HEAD"), 10);
+        assert!(plan(&s)
+            .iter()
+            .all(|c| !c.path.starts_with(home.join(".cache/pre-commit"))));
     }
 
     #[test]

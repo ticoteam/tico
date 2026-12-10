@@ -93,10 +93,11 @@ anyone. It removes only what nothing can still need, in this order, and stops on
 3. On Linux: top-level entries of the temp folder untouched for 24 hours that no process holds open and that hold no
    git checkout (never the runner's own `tico*` files, sockets or another user's files).
 4. On Linux: package caches in the home folder that no process holds anything under, largest first, each removed
-   whole: `.cache/pip`, `.cache/uv`, `.cache/pypoetry/cache`, `.cache/pre-commit`, `.npm/_cacache`, `.cache/yarn`,
+   whole: `.cache/pip`, `.cache/uv`, `.cache/pypoetry/cache`, `.npm/_cacache`, `.cache/yarn`,
    `.yarn/berry/cache`, `.local/share/pnpm/store`, `.cache/node-gyp`, Cargo's `registry/cache`, `registry/src` and
    `git/checkouts`, `.cache/go-build`, `go/pkg/mod/cache/download`, `.gradle/caches`, `.m2/repository`, `.cache/bazel`,
-   `.cache/sccache` and `.cache/ccache`, only on the workspace volume and never reached through a symlink. The next
+   `.cache/sccache` and `.cache/ccache`, only on the workspace volume and never reached through a symlink. Which
+   paths processes hold is read again just before each one goes (and before each temp entry goes). The next
    build downloads what it needs again. Between that mark and 35% free, this step alone runs at most once a day, so
    the caches do not grow until the disk is low.
 5. `git worktree prune` in Tico's own base clones under `repos/`, one at a time and only while no fetch holds that
@@ -120,7 +121,9 @@ named like a credential, key or browser database (`Cookies`, `Login Data`, `Loca
 `credentials*`, `id_rsa` and the other SSH key names) or a symlink into one of those folders. A file named like a
 token or key (`*token*`, `id_*`, `*.pem`, `*.key`) keeps the tree too, except where it is a package's own file (in
 `site-packages`, a package under `node_modules`, a crate under Cargo's `registry/src` or uv's unpacked archives, as
-`tokenize.js` and certifi's `cacert.pem` are); in the temp folder it always does. It never follows a symlink, never
+`tokenize.js` and certifi's `cacert.pem` are) or a package archive or build output (`.whl`, `.crate`, `.tgz`,
+`.tar.gz`, `.zip`, `.rlib`, `.rmeta`, `.d`); in the temp folder it always does. A tree with a folder it cannot read,
+or with more than two million entries, is kept. It never follows a symlink, never
 removes anything on another volume or under a mount point, and never cleans a folder inside the Tico install. Each
 removal is logged with its kind and size; only space freed on the workspace volume is counted. The computer's
 readiness report carries the last clean-up (`disk_cleanup`: when, free space before and after, count and bytes per
