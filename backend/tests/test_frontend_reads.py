@@ -270,6 +270,79 @@ def test_a_pipelines_events_refuse_invalid_params(api):
     assert api.get("/api/v2/pipelines/nope/events", headers=headers()).status_code == 404
 
 
+def pipeline_tasks_feed(api, query="", token="ana-test", expected=200, etag=None):
+    hdrs = headers(token)
+    if etag:
+        hdrs["If-None-Match"] = etag
+    got = api.get(f"/api/v2/pipelines/product/tasks?{query}", headers=hdrs)
+    assert got.status_code == expected, got.text
+    return got
+
+
+def test_a_pipelines_tasks_feed_pages_filters_links_roles_and_etag(api):
+    product(api)
+    one = task(api, "Saved carts")
+    two = task(api, "Guest checkout")
+    hidden = task(api, "Quiet pricing", private=True)
+    post(api, f"tasks/{one['id']}/move", {"to": "build", "why": "Ready"})
+    post(api, f"tasks/{one['id']}/links", {"url": "https://github.com/acme/app/pull/42", "title": "PR 42"})
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO task_roles(task_id, role, actor, added_by, created_at) VALUES(?,?,?,?,?)",
+            (one["id"], "reviewer", "human:cara", "human:ana", "2026-12-10T00:00:00Z"),
+        )
+    resp = pipeline_tasks_feed(api)
+    whole = resp.json()
+    schema_check(api, "listPipelineTasks", whole)
+    assert resp.headers.get("etag")
+    # Matching ETag returns 304 Not Modified.
+    pipeline_tasks_feed(api, expected=304, etag=resp.headers["etag"])
+    by_id = {t["id"]: t for t in whole["tasks"]}
+    assert set(by_id) == {one["id"], two["id"], hidden["id"]}
+    assert by_id[one["id"]]["stage_id"] == "build"
+    assert by_id[one["id"]]["links"] == ["https://github.com/acme/app/pull/42"]
+    assert by_id[one["id"]]["roles"] == {"reviewer": ["human:cara"]}
+    # Keyset paging one at a time matches the full feed.
+    seen, after = [], None
+    while True:
+        page = pipeline_tasks_feed(api, "limit=1" + (f"&after={after}" if after else "")).json()
+        seen += page["tasks"]
+        if page["next_after"] is None:
+            break
+        after = page["next_after"]
+    assert [t["id"] for t in seen] == [t["id"] for t in whole["tasks"]]
+    # Filters: stage, status, owner, assignee, updated_since.
+    assert [t["id"] for t in pipeline_tasks_feed(api, "stage=build").json()["tasks"]] == [one["id"]]
+    assert [t["id"] for t in pipeline_tasks_feed(api, "status=open").json()["tasks"]] == [
+        t["id"] for t in whole["tasks"]
+    ]
+    assert pipeline_tasks_feed(api, "status=done").json()["tasks"] == []
+    assert set(t["id"] for t in pipeline_tasks_feed(api, "owner=me").json()["tasks"]) == {
+        one["id"],
+        two["id"],
+        hidden["id"],
+    }
+    assert pipeline_tasks_feed(api, "assignee=human:cara").json()["tasks"] == []
+    assert pipeline_tasks_feed(api, "updated_since=2099-01-01T00:00:00Z").json()["tasks"] == []
+    # Privacy: cara does not see the private task.
+    cara_ids = {t["id"] for t in pipeline_tasks_feed(api, token="cara-test").json()["tasks"]}
+    assert cara_ids == {one["id"], two["id"]}
+
+
+def test_a_pipelines_tasks_feed_refuses_invalid_params(api):
+    product(api)
+    for query, code in (
+        ("after=not-a-cursor", "after"),
+        ("limit=0", "limit"),
+        ("limit=2001", "limit"),
+        ("status=bogus", "status"),
+        ("stage=,", "stage"),
+        ("updated_since=yesterday", "updated_since"),
+    ):
+        assert pipeline_tasks_feed(api, query, expected=422).json()["error"]["code"] == code
+    assert api.get("/api/v2/pipelines/nope/tasks", headers=headers()).status_code == 404
+
+
 def tasks_linking(api, url, token="ana-test", extra=""):
     return [t["id"] for t in get(api, f"tasks?link_url={quote(url, safe='')}{extra}", token=token)["tasks"]]
 

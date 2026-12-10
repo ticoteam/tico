@@ -11,11 +11,11 @@ import sqlite3
 from contextlib import AbstractContextManager
 from typing import Any, cast
 
-from fastapi import Request
+from fastapi import Request, Response
 
 from . import api_routing
 from . import company_floor as _floor
-from . import pipeline_changes
+from . import pipeline_changes, task_reads
 from .store import H as _H
 from .store import Problem
 from .api_contract import api_v2, error
@@ -31,6 +31,8 @@ EVENT_FIELDS = ("id", "task_id", "number", "at", "actor_id", "kind", "old", "new
 EVENT_KINDS_MAX = 20
 EVENT_STAGES_MAX = 50
 MOVE_KINDS = ("move", "step")
+TASKS_MAX = 2000
+TASK_STATUSES = frozenset({"open", "done", "closed"})
 
 
 def _and(words: list[str]) -> str:
@@ -194,8 +196,9 @@ def events(
     where: list[str] = [
         "e.subject_type='task'",
         "t.pipeline_id=?",
-        f"t.id IN (SELECT id FROM tasks WHERE {visible_sql})",
     ]
+    if visible_sql != "1":
+        where.append(f"t.id IN (SELECT id FROM tasks WHERE {visible_sql})")
     args: list[Any] = [pipeline_id]
     if kinds:
         marks = ",".join("?" * len(kinds))
@@ -252,6 +255,129 @@ def events(
     last = [page[-1]["at"], page[-1]["id"]] if page else after
     cursor = _visits_token(last) if last is not None else None
     return {"events": page, "next_after": cursor if len(rows) > limit else None, "cursor": cursor}
+
+
+def _resolve_actor_filter(c: Any, who: Any, raw: str | None) -> str | None:
+    if raw is None:
+        return None
+    val = raw.strip()
+    if not val:
+        return None
+    if val.lower() == "me":
+        return str(getattr(who, "actor", "") or "")
+    resolved = H.resolve_actor(c, val)
+    return str(resolved) if resolved else val
+
+
+def tasks_feed(
+    c: Any,
+    auth: Any,
+    who: Any,
+    pipeline_id: str,
+    visible_sql: str,
+    after: list[str] | None,
+    statuses: list[str],
+    stages: list[str],
+    owner: str | None,
+    assignee: str | None,
+    updated_since: str | None,
+    limit: int,
+) -> dict[str, Any]:
+    """A fast, lean page of tasks in this pipeline for flow/analytics clients: only core task metadata, link URLs,
+    and task roles (3 indexed queries per page, up to 2000 rows), respecting task privacy and teammate visibility."""
+    from . import teammate_access
+
+    where: list[str] = ["pipeline_id=?"]
+    if visible_sql != "1":
+        where.append(f"({visible_sql})")
+    args: list[Any] = [pipeline_id]
+    if statuses:
+        marks = ",".join("?" * len(statuses))
+        where.append(f"status IN ({marks})")
+        args.extend(statuses)
+    if stages:
+        marks = ",".join("?" * len(stages))
+        where.append(f"stage_id IN ({marks})")
+        args.extend(stages)
+    if owner:
+        where.append("owner_id=?")
+        args.append(owner)
+    if assignee:
+        where.append("(assignee_id=? OR (assignee_id IS NULL AND human_id=?))")
+        args.extend((assignee, assignee))
+    if updated_since is not None:
+        where.append("COALESCE(updated_at, created_at, '') >= ?")
+        args.append(updated_since)
+    if after is not None:
+        where.append("(COALESCE(created_at, ''), id) > (?, ?)")
+        args.extend(after)
+    rows = c.execute(
+        "SELECT id, number, title, owner_id, assignee_id, human_id, status, stage_id, "
+        "created_at, updated_at, done_at, closed_at, requester_id, conversation_id "
+        f"FROM tasks WHERE {' AND '.join(where)} ORDER BY COALESCE(created_at, ''), id LIMIT ?",
+        (*args, limit + 1),
+    ).fetchall()
+    kept = rows[:limit]
+    ids = [str(row[0]) for row in kept]
+    links_by_task: dict[str, list[str]] = {tid: [] for tid in ids}
+    roles_by_task: dict[str, dict[str, list[str]]] = {tid: {} for tid in ids}
+    if ids:
+        # SQLite SQLITE_MAX_VARIABLE_NUMBER is 32766 on modern builds, chunk at 500 to stay conservative.
+        for i in range(0, len(ids), 500):
+            chunk = ids[i : i + 500]
+            marks = ",".join("?" * len(chunk))
+            for tid, url in c.execute(
+                f"SELECT task_id, url FROM task_links WHERE task_id IN ({marks}) ORDER BY created_at",
+                chunk,
+            ):
+                if url:
+                    links_by_task[str(tid)].append(str(url))
+            for tid, role, actor in c.execute(
+                f"SELECT task_id, role, actor FROM task_roles WHERE task_id IN ({marks})",
+                chunk,
+            ):
+                roles_by_task[str(tid)].setdefault(str(role), []).append(str(actor))
+    known: Any = teammate_access.Known(c, who, auth)
+    hidden_people: set[str] = known.people
+    me = str(getattr(who, "actor", "") or "")
+    me_human = H.is_human(me)
+    page: list[dict[str, Any]] = []
+    for row in kept:
+        tid = str(row[0])
+        owner_id = row[3]
+        assignee_id = row[4] or row[5]
+        task_roles = roles_by_task[tid]
+        if hidden_people:
+            requester_id, conversation_id = row[12], row[13]
+            party_assignee = assignee_id if me_human else None
+            if me not in (owner_id, requester_id, party_assignee) and not known.member(conversation_id):
+                if owner_id in hidden_people:
+                    owner_id = ""
+                if assignee_id in hidden_people:
+                    assignee_id = ""
+                if task_roles:
+                    task_roles = {r: [a for a in actors if a not in hidden_people] for r, actors in task_roles.items()}
+                    task_roles = {r: actors for r, actors in task_roles.items() if actors}
+        page.append(
+            {
+                "id": tid,
+                "number": row[1],
+                "title": str(row[2] or ""),
+                "owner_id": owner_id,
+                "assignee_id": assignee_id,
+                "status": str(row[6] or ""),
+                "stage_id": row[7],
+                "created_at": row[8],
+                "updated_at": row[9],
+                "done_at": row[10],
+                "closed_at": row[11],
+                "links": links_by_task[tid],
+                "roles": task_roles,
+            }
+        )
+    last = [str(page[-1]["created_at"] or ""), page[-1]["id"]] if page else after
+    cursor = _visits_token(last) if last is not None else None
+    return {"tasks": page, "next_after": cursor if len(rows) > limit else None, "cursor": cursor}
 
 
 router = api_routing.router()
@@ -404,3 +530,71 @@ def pipeline_events(
             raise Problem("not_found", "No such pipeline", 404)
         visible_sql: str = auth.task_sql(c, who)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task_sql
         return events(c, auth, who, pipeline_id, visible_sql, start, since_at, until_at, kinds, stages, limit)
+
+
+@router.get(
+    "/api/v2/pipelines/{pipeline_id}/tasks",
+    **api_v2(
+        "Pipelines",
+        "listPipelineTasks",
+        "Lean, fast feed of tasks in this pipeline (core metadata, link URLs, and roles), oldest first, of the tasks "
+        "the caller may read; supports status/stage/owner/assignee/updated_since filters, keyset paging (limit 1-2000), "
+        "and ETag/304",
+        "PipelineTasks",
+        parameters={
+            "status": "Optional comma-separated statuses: open, done, closed (omit for all)",
+            "stage": "Optional comma-separated stage ids",
+            "owner": "Optional current holder actor id or 'me'",
+            "assignee": "Optional assignee actor id or 'me'",
+            "updated_since": "An ISO date/time or duration such as 7d: only tasks updated then or later",
+            "after": "A page's next_after: the tasks after it",
+            "limit": "At most this many tasks, 1 to 2000",
+        },
+        responses={"404": error("not_found: no such pipeline")},
+    ),
+)
+def pipeline_tasks(
+    request: Request,
+    response: Response,
+    pipeline_id: str,
+    deps: Injected,
+    status: str | None = None,
+    stage: str | None = None,
+    owner: str | None = None,
+    assignee: str | None = None,
+    updated_since: str | None = None,
+    after: str | None = None,
+    limit: int = 500,
+):
+    """Lean task feed for a pipeline (flow/analytics/reporting), avoiding heavy board-UI enrichment."""
+    from .views import since_time
+
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.domain
+    if limit < 1 or limit > TASKS_MAX:
+        raise Problem("limit", f"limit is between 1 and {TASKS_MAX}", 422)
+    start = _visits_start(after) if after is not None else None
+    statuses = _csv_filter(status, "status", len(TASK_STATUSES))
+    if any(s not in TASK_STATUSES for s in statuses):
+        raise Problem("status", "status values must be open, done, or closed", 422)
+    stages = _csv_filter(stage, "stage", EVENT_STAGES_MAX)
+    try:
+        updated_at = since_time(updated_since) if updated_since else None
+    except (Problem, OverflowError, ValueError):
+        raise Problem("updated_since", "updated_since is an ISO date/time or a duration such as 7d", 422) from None
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
+        if not c.execute("SELECT 1 FROM pipelines WHERE id=?", (pipeline_id,)).fetchone():
+            raise Problem("not_found", "No such pipeline", 404)
+        visible_sql: str = auth.task_sql(c, who)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task_sql
+        owner_id = _resolve_actor_filter(c, who, owner)
+        assignee_id = _resolve_actor_filter(c, who, assignee)
+        answer = tasks_feed(
+            c, auth, who, pipeline_id, visible_sql, start, statuses, stages, owner_id, assignee_id, updated_at, limit
+        )
+    tag = task_reads.etag(f"pipeline-tasks:{pipeline_id}", who.actor, answer)
+    if task_reads.fresh(request, tag):
+        return task_reads.not_modified(tag)
+    response.headers["ETag"] = tag
+    return answer
