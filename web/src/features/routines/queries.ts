@@ -548,6 +548,13 @@ export const constitutionQuery = queryOptions({
   ...quiet,
 });
 
+/** The constitution's text, read in place over Rules (the Library's own key, so either page's read serves the other). */
+export const constitutionDocQuery = (id: string) =>
+  queryOptions({
+    queryKey: ['docs', 'detail', id],
+    queryFn: ({ signal }) => operation('GET /api/v2/docs/{doc_id}', { path: { doc_id: id } }, { signal }).then((r) => r.doc),
+  });
+
 /** What makes a task a clerk's (backend/org_rules.py MAKE_LABEL). */
 export const MAKE_LABEL = 'make-rule';
 

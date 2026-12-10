@@ -509,7 +509,7 @@ link nothing is stopped: `would` marks an outcome that did not happen.
   ticket and a feedback answer sent by a person's Assistant or Agent Ops are checked too. The check never runs while the
   support send lock is held. A retry before the ticket is kept may be
   judged again (log-only).
-- **Rules › Links** (`/rules/links`, from the Rules page's "⋯"; the owner and Admins in person) lists each link
+- **Rules › Links** (`/rules/links`, by its address: the Rules page links to no other page; the owner and Admins in person) lists each link
   with its 30-day counts, unchecked apart (a tool's from when it was made), then the Not covered paths: tools whose keys go to computers, website tools, and calls a computer makes straight out. A tool is
   listed only to a reader who may see it.
 
