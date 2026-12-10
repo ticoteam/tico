@@ -1242,6 +1242,8 @@ struct Inner {
     done_turns: HashSet<String>,
     replay_fallback_logged: bool,
     reader: Option<tokio::task::JoinHandle<()>>,
+    /// The process that started the active turn, watched during the cold sign-in hold.
+    started_process: Option<watch::Receiver<Option<i32>>>,
     /// The status file of the reaping parent the last launched Claude runs under (crate::reap).
     reaping: Option<std::path::PathBuf>,
     /// What the session the last launched Claude starts from had spent (Pipe::cost).
@@ -1740,6 +1742,22 @@ impl ClaudeHost {
             .map(|(_, u)| u)
     }
 
+    /// Release the shared sign-in hold when the process that was to renew it exits.
+    pub(crate) async fn wait_for_process_exit(&self, turn: &str) {
+        let exited = {
+            let inner = self.inner();
+            inner.started_process.clone().filter(|_| {
+                inner
+                    .turn
+                    .as_ref()
+                    .is_some_and(|(_, active)| active == turn)
+            })
+        };
+        if let Some(exited) = exited {
+            super::exit(exited).await;
+        }
+    }
+
     pub fn start_thread(&self, settings: &Settings) -> String {
         self.new_thread(settings, None)
     }
@@ -2134,6 +2152,11 @@ impl ClaudeHost {
         // A turn that may end on its background wait runs under a reaping parent, which learns its shells' exit codes.
         let reaping =
             (cfg!(target_os = "linux") && t.settings.background_wait.is_some()).then(|| {
+                #[cfg(test)]
+                if let Some(path) = crate::reap::tests::STATUS_PATH.with(|p| p.borrow_mut().take())
+                {
+                    return path;
+                }
                 std::env::temp_dir().join(format!(
                     "tico-claude-reap-{}",
                     uuid::Uuid::new_v4().simple()
@@ -2170,6 +2193,8 @@ impl ClaudeHost {
                 "reap::tests::as_parent",
                 "--exact",
                 "--test-threads=1",
+                // The reaper calls process::exit, so libtest would discard its captured stderr.
+                "--nocapture",
                 "-q",
             ]);
         }
@@ -2278,6 +2303,7 @@ impl ClaudeHost {
             inner.reaping = live.reaping.clone();
             inner.mark = Some(live.mark.clone());
             inner.turn = Some((thread_id.into(), turn.clone()));
+            inner.started_process = Some(live.exited.clone());
             inner.reply.insert(turn.clone(), String::new());
             inner.tools.clear();
             inner.context.remove(thread_id);
@@ -3545,6 +3571,7 @@ impl ClaudeHost {
             let mut inner = self.inner();
             if inner.turn.as_ref().is_some_and(|(_, t)| t == turn) {
                 inner.turn = None;
+                inner.started_process = None;
                 inner.pipe = None;
             }
             let reply = inner.reply.remove(turn).unwrap_or_default();
@@ -3639,6 +3666,9 @@ impl ClaudeHost {
                 .unwrap_or_default();
             let error = needs_update(&error, &installed).unwrap_or(error);
             let mut fields = class.fields();
+            if process_exit && error.starts_with(crate::reap::STATUS_OPEN_ERROR) {
+                fields["process_exit_detail"] = json!(&error);
+            }
             fields["error"] = json!(error);
             fields["limit"] = json!(
                 (limited.is_some() || class.is_limit() || is_limit(&error))
@@ -4213,6 +4243,15 @@ pub fn error_text(result: Option<&Value>, rc: i32, stderr: &str) -> String {
             return text_of(&r["subtype"]);
         }
     }
+    // A reaper that cannot open its status file exits before starting Claude.
+    if result.is_none() && rc == 2 {
+        if let Some(reason) = stderr
+            .lines()
+            .find(|line| line.starts_with(crate::reap::STATUS_OPEN_ERROR))
+        {
+            return reason.to_string();
+        }
+    }
     if !stderr.is_empty() {
         return crate::run_diagnostics::process_reason(rc, stderr);
     }
@@ -4776,6 +4815,23 @@ mod tests {
         assert!(!managed_argv.contains(&"--mcp-config".to_string()));
         MANAGED.with(|m| *m.borrow_mut() = None);
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reaper_disk_quota_error_is_a_local_process_failure() {
+        let quota = std::io::Error::from_raw_os_error(libc::EDQUOT);
+        let reason = format!(
+            "{prefix}/tmp/reap-status: {quota}",
+            prefix = crate::reap::STATUS_OPEN_ERROR
+        );
+        let error = error_text(None, 2, &reason);
+        assert!(error.contains("/tmp/reap-status"), "{error}");
+        assert!(
+            error.contains("Disk quota exceeded (os error 122)"),
+            "{error}"
+        );
+        assert!(!super::super::is_limit(&error), "{error}");
     }
 
     #[test]

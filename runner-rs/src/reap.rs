@@ -11,6 +11,7 @@ use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 pub const FLAG: &str = "--reap";
+pub const STATUS_OPEN_ERROR: &str = "tico-runner --reap: could not open status file ";
 /// The runner's ask to end Claude and keep its shells.
 pub const KEEP: i32 = libc::SIGUSR1;
 
@@ -70,7 +71,7 @@ pub fn main(args: &[String]) -> i32 {
     {
         Ok(f) => f,
         Err(e) => {
-            eprintln!("tico-runner {FLAG}: {path}: {e}");
+            eprintln!("{STATUS_OPEN_ERROR}{path}: {e}");
             return 2;
         }
     };
@@ -197,6 +198,10 @@ pub mod tests {
     use super::*;
 
     pub const ARGS: &str = "TICO_REAP_TEST_ARGS";
+
+    thread_local! {
+        pub static STATUS_PATH: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+    }
 
     #[test]
     fn as_parent() {

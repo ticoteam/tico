@@ -1927,6 +1927,56 @@ async fn a_turn_whose_harness_never_took_its_prompt_reports_no_notes_given() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn cold_claude_turn_releases_the_hold_and_reports_an_early_reaper_exit() {
+    let _home = PrivateHome::claude(false);
+    let _controls = RunControls;
+    let (url, seen, server) = recording_server().await;
+    let (runner, dir) = runner_at(&url, "cold-reaper-exit");
+    std::fs::create_dir_all(dir.join("projects/bot-ops")).unwrap();
+    HOST_COMMANDS.with(|commands| {
+        commands
+            .borrow_mut()
+            .insert("claude".into(), vec!["/bin/true".into()]);
+    });
+    runner.runtime_rows.lock().unwrap().insert(
+        "claude".into(),
+        json!({"installed": true, "authenticated": "ready"}),
+    );
+    let path = dir.join("absent/reap-status");
+    crate::reap::tests::STATUS_PATH.with(|p| *p.borrow_mut() = Some(path.clone()));
+    let attempt = json!({
+        "id": "cold-reap", "job_id": "j1", "bot": "ops", "token": "synthetic-turn",
+        "start_reservation_seconds": 180, "lease_seconds": 120,
+        "conversation": {"id": "c1", "kind": "chat"},
+        "message": {"id": "m1", "from_actor": "human:ana", "body": "Next", "refs": {}},
+        "history": [], "config": {"runtime": "claude", "harness": "claude", "model": "synthetic"}
+    });
+    tokio::time::timeout(Duration::from_secs(10), runner.execute(attempt))
+        .await
+        .expect("an early reaper exit must settle before the 45-second sign-in hold")
+        .unwrap();
+    assert_eq!(completion(&seen, "cold-reap")["outcome"], "failed");
+    let requests = seen.lock().unwrap();
+    let error = requests
+        .iter()
+        .filter(|(_, path, _)| path.ends_with("/cold-reap/events"))
+        .flat_map(|(_, _, body)| body["events"].as_array().into_iter().flatten())
+        .find(|event| event["kind"] == "error" && event["payload"]["process_exit"] == true)
+        .expect("the process exit is reported");
+    let reason = error["payload"]["error"].as_str().unwrap();
+    assert!(
+        reason.starts_with(crate::reap::STATUS_OPEN_ERROR),
+        "{error}"
+    );
+    assert!(reason.contains("absent/reap-status"), "{error}");
+    assert!(reason.contains("No such file or directory"), "{error}");
+    drop(requests);
+    server.abort();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 async fn lazy_claude_fallback(start_reserved: bool) {
     let _home = PrivateHome::claude(true);
     let _controls = RunControls;
