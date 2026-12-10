@@ -299,7 +299,10 @@ def test_lapsed_provider_quota_hold_leaves_right_now_while_a_current_one_stays(a
     store = api.app.state.store
     now = H.now()
     with store.transaction() as c:
-        for login, until in (("runner-a:prof:claude", H.shift(now, days=-30)), ("runner-b:prof:codex", H.shift(now, hours=2))):
+        for login, until in (
+            ("runner-a:prof:claude", H.shift(now, days=-30)),
+            ("runner-b:prof:codex", H.shift(now, hours=2)),
+        ):
             holds.put(c, holds.LOGIN_LIMIT, "login", login, actor=H.TICO_ACTOR, reason=f"{login} quota", until_at=until)
         lapsed_id, current_id = (
             str(c.execute("SELECT id FROM holds WHERE holdable_id=?", (login,)).fetchone()["id"])
