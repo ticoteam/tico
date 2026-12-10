@@ -157,8 +157,6 @@ def main():
                     "subtype": "success",
                     "is_error": True,
                     "result": limit,
-                    "terminal_reason": "api_error",
-                    "api_error_status": 429,
                     "session_id": session,
                     "usage": (
                         {"input_tokens": 7, "output_tokens": 2}

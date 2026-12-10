@@ -3096,8 +3096,10 @@ fn error_text(err: &Value) -> Option<String> {
 
 fn codex_http_status(err: &Value) -> Option<u64> {
     let info = &err["codexErrorInfo"];
-    if info == "unauthorized" {
-        return Some(401);
+    match info.as_str() {
+        Some("unauthorized") => return Some(401),
+        Some("usageLimitExceeded" | "rateLimitExceeded") => return Some(429),
+        _ => {}
     }
     info.as_object()
         .and_then(|o| o.values().next())
@@ -4569,6 +4571,7 @@ for line in sys.stdin:
                    "error": {"message": text, "codexErrorInfo": "rateLimitExceeded"}}})).await;
             let failed = sent(&mut rx, "turn_failed");
             assert_eq!(failed.len(), 1, "{failed:?}");
+            assert_eq!(failed[0]["code"], "api_error_429");
             let error = failed[0]["error"].as_str().unwrap();
             assert!(
                 failed[0]["limit"] == true && !crate::hosts::is_capacity(error),

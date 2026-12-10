@@ -1218,6 +1218,12 @@ fn writes_updates_as_thinking(model: &str) -> bool {
     major > 5 || (major == 5 && number(2).unwrap_or_default() >= 1)
 }
 
+#[derive(PartialEq, Eq)]
+enum LimitSource {
+    Notice,
+    Rejected,
+}
+
 #[derive(Default)]
 struct Inner {
     up: bool,
@@ -1228,7 +1234,7 @@ struct Inner {
     last_message: HashMap<String, (Value, String)>,
     /// Each turn's last thinking block of the bot's own messages (Claude 5.1+ writes its progress lines as thinking).
     thinking: HashMap<String, Thinking>,
-    limited: HashSet<String>,
+    limited: HashMap<String, LimitSource>,
     /// Turns an assistant message of which said `error: "authentication_failed"`: Claude's sign-in is gone.
     auth_failed: HashSet<String>,
     usage: HashMap<String, Usage>,
@@ -3126,7 +3132,10 @@ impl ClaudeHost {
                     inner.reply.remove(turn);
                 }
                 if limit {
-                    inner.limited.insert(turn.into());
+                    inner
+                        .limited
+                        .entry(turn.into())
+                        .or_insert(LimitSource::Notice);
                 }
                 if let Some(p) = inner.pipe.as_mut() {
                     if limit {
@@ -3613,6 +3622,7 @@ impl ClaudeHost {
             let class = super::failure::claude(
                 result.as_ref(),
                 auth_failed,
+                limited == Some(LimitSource::Rejected),
                 &error,
                 crate::util::epoch_s(),
             );
@@ -3628,7 +3638,8 @@ impl ClaudeHost {
             let mut fields = class.fields();
             fields["error"] = json!(error);
             fields["limit"] = json!(
-                (limited || class.is_limit() || is_limit(&error)) && class.retryable != Some(false)
+                (limited.is_some() || class.is_limit() || is_limit(&error))
+                    && class.retryable != Some(false)
             );
             fields["auth_retry"] = json!(
                 is_auth_retryable(&error) && class.retryable != Some(false) && !class.sign_in
@@ -3863,7 +3874,7 @@ impl ClaudeHost {
         }
         if limit_rejected(info) {
             let mut inner = self.inner();
-            inner.limited.insert(turn.into());
+            inner.limited.insert(turn.into(), LimitSource::Rejected);
             if let Some(p) = inner.pipe.as_mut() {
                 p.limit_at.get_or_insert(Instant::now() + LIMIT_SETTLE);
                 p.limit_text
@@ -6914,6 +6925,7 @@ case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; 
         let blocked = r#"{"type": "assistant", "message": {"id": "m", "model": "<synthetic>", "role": "assistant", "content": [{"type": "text", "text": "API Error: Request rejected (429)"}]}, "parent_tool_use_id": null, "error": "rate_limit", "api_error": "usage_limit_reached", "api_error_params": {"rate_limit_info": {"status": "rejected", "rateLimitType": "seven_day", "resetsAt": 4102444800, "overageStatus": "rejected", "isUsingOverage": false}}}"#;
         let (got, _) = limit_turn(&format!("{blocked}\n"), "", false).await;
         let failed = got.iter().find(|e| e["kind"] == "turn_failed").unwrap();
+        assert_eq!(failed["code"], "api_error_429", "{got:?}");
         assert_eq!(failed["limit"], true, "{got:?}");
         let window = got.iter().find(|e| e["kind"] == "rate_limits").unwrap();
         assert_eq!(

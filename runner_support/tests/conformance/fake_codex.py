@@ -290,7 +290,7 @@ def main():
                                 "status": "failed",
                                 "error": {
                                     "message": "You've hit your usage limit. Try again later.",
-                                    "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": 429}},
+                                    "codexErrorInfo": "usageLimitExceeded",
                                 },
                             },
                         },
