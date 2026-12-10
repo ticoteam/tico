@@ -170,8 +170,9 @@ fn gateway_limit(limits: &Value, key: &str, fallback: i64) -> i64 {
 }
 
 /// The agent directory a pi turn reads its configuration from: the turn's own (GATEWAY_DIR_ENV, removed with its relay),
-/// else `<workspace>/runtime/pi-agent/<bot>`. Every turn's holds its `mcp.json` (`mcp_json`); a Gateway turn's holds
-/// `models.json` and `settings.json` too (`gateway_models_json_for`, the turn's own pi settings).
+/// else `<workspace>/runtime/pi-agent/<bot>/<what it holds>` (`write_agent_dir`). Every turn's holds its `mcp.json`
+/// (`mcp_json`); a Gateway turn's holds `models.json` and `settings.json` too (`gateway_models_json_for`, the turn's own
+/// pi settings).
 pub(crate) fn gateway_agent_dir(settings: &Settings, env: &Env) -> Option<PathBuf> {
     let models = gateway_models_json_for(
         env.get(GATEWAY_URL_ENV)
@@ -209,6 +210,15 @@ fn agent_dir(settings: &Settings, env: &Env) -> Option<PathBuf> {
     )
 }
 
+/// The name of a bot's shared agent directory for exactly `files`: 16 hex digits of their digest.
+fn agent_dir_name(files: &Value) -> String {
+    let text = files.to_string();
+    ring::digest::digest(&ring::digest::SHA256, text.as_bytes()).as_ref()[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// The context window of an OpenRouter model, where Tico knows it. None for every model for now (nothing in the runner
 /// or the catalog states one): such a turn keeps pi's own compaction.reserveTokens.
 fn openrouter_context_window(_model: &str) -> Option<i64> {
@@ -232,7 +242,16 @@ fn with_compaction(mut settings: Value, window: Option<i64>, compact_at: &Value)
     settings
 }
 
+/// How long a bot's shared agent directory for a configuration no turn has written since is kept (`write_agent_dir`).
+/// Every turn rewrites its own, so only one no turn of the bot has started with for this long goes.
+const PI_AGENT_DIR_KEEP: Duration = Duration::from_secs(7 * 24 * 3600);
+
 /// Writes `files` (name -> JSON) and the turn's `mcp.json` into the turn's agent directory; the directory's path, or None.
+/// Without a directory of the turn's own (GATEWAY_DIR_ENV), it is the bot's folder for exactly these files,
+/// `<workspace>/runtime/pi-agent/<bot>/<digest of the files>`: two of the bot's turns starting together with different
+/// servers (a person's chat with the hub's `tico`, a notice wake with HUB_MCP off) each read their own `mcp.json`, never
+/// the other's, and turns with the same configuration share one folder, so a kept process's fingerprint holds. The
+/// bot's other such folders that no turn wrote for PI_AGENT_DIR_KEEP are removed.
 fn write_agent_dir(settings: &Settings, env: &Env, mut files: Value) -> Option<PathBuf> {
     let root = env
         .get("HUB_WORKSPACE")
@@ -250,17 +269,18 @@ fn write_agent_dir(settings: &Settings, env: &Env, mut files: Value) -> Option<P
     } else {
         settings.slug.as_str()
     };
-    let dir = env
-        .get(GATEWAY_DIR_ENV)
-        .filter(|d| !d.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(root)
+    files["mcp.json"] = mcp_json(settings, env);
+    // `shared` is the bot's folder that `dir` is one of, whose stale siblings go; none for a turn's own directory.
+    let (dir, shared) = match env.get(GATEWAY_DIR_ENV).filter(|d| !d.is_empty()) {
+        Some(own) => (PathBuf::from(own), None),
+        None => {
+            let shared = PathBuf::from(root)
                 .join("runtime")
                 .join("pi-agent")
-                .join(bot)
-        });
-    files["mcp.json"] = mcp_json(settings, env);
+                .join(bot);
+            (shared.join(agent_dir_name(&files)), Some(shared))
+        }
+    };
     // The agent directory can be changed by the turn. Prepare it as that unprivileged user;
     // no privileged open or write may follow a link planted by a harness or a sibling. Isolated (-I): with no HOME,
     // Python finds the passwd home, the shared one, and would run a sibling's user site as the turn user.
@@ -269,8 +289,9 @@ fn write_agent_dir(settings: &Settings, env: &Env, mut files: Value) -> Option<P
         .args([
             "-I",
             "-c",
-            r#"import json,os,sys,secrets
-root=sys.argv[1]
+            r#"import json,os,re,shutil,sys,secrets,time
+root,parent,keep=sys.argv[1],sys.argv[2],int(sys.argv[3])
+if parent: os.makedirs(parent,mode=0o700,exist_ok=True)
 os.makedirs(root,mode=0o700,exist_ok=True)
 body=json.load(sys.stdin)
 for name,value in body.items():
@@ -279,8 +300,19 @@ for name,value in body.items():
  fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
  with os.fdopen(fd,'w') as out: json.dump(value,out)
  os.replace(tmp,final)
+if parent:
+ for entry in os.scandir(parent):
+  try:
+   if re.fullmatch('[0-9a-f]{16}',entry.name) and entry.name!=os.path.basename(root) and entry.is_dir(follow_symlinks=False) and time.time()-entry.stat(follow_symlinks=False).st_mtime>keep:
+    shutil.rmtree(entry.path)
+  except OSError: pass
 "#,
             &dir.display().to_string(),
+            &shared
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
+            &PI_AGENT_DIR_KEEP.as_secs().to_string(),
         ])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
@@ -2337,8 +2369,8 @@ mod tests {
             "{args}"
         );
         // pi's models.json names the Gateway and the key's variable, never the key; pi itself never retries.
-        let written =
-            std::fs::read_to_string(dir.join("runtime/pi-agent/acme/models.json")).unwrap();
+        let agent = only_agent_dir(&dir);
+        let written = std::fs::read_to_string(agent.join("models.json")).unwrap();
         assert!(!written.contains("tgw-synthetic-fixture"));
         let models: Value = serde_json::from_str(&written).unwrap();
         assert_eq!(
@@ -2347,10 +2379,9 @@ mod tests {
         );
         assert_eq!(models["providers"]["tico"]["apiKey"], "$TICOAI_GATEWAY_KEY");
         assert_eq!(models["providers"]["tico"]["api"], "openai-completions");
-        let settings: Value = serde_json::from_str(
-            &std::fs::read_to_string(dir.join("runtime/pi-agent/acme/settings.json")).unwrap(),
-        )
-        .unwrap();
+        let settings: Value =
+            serde_json::from_str(&std::fs::read_to_string(agent.join("settings.json")).unwrap())
+                .unwrap();
         assert_eq!(settings["retry"]["enabled"], false);
         // Every bash command pi runs starts without the key in its environment.
         assert_eq!(settings["shellCommandPrefix"], "unset TICOAI_GATEWAY_KEY");
@@ -2409,7 +2440,7 @@ mod tests {
         ];
         let env = Pi::env(&s);
         let agent = PathBuf::from(&env["PI_CODING_AGENT_DIR"]);
-        assert_eq!(agent, dir.join("runtime/pi-agent/acme"));
+        assert_eq!(agent.parent().unwrap(), dir.join("runtime/pi-agent/acme"));
         let written = std::fs::read_to_string(agent.join("mcp.json")).unwrap();
         // Secrets stay `${VAR}` in the file: no granted value is written into it.
         for secret in ["hub-token-synthetic", "linear-synthetic", "or-synthetic"] {
@@ -2457,6 +2488,90 @@ mod tests {
         // the turn names `tool_search` and no `mcp__` entry, so every server's tools are found by search, none up front.
         assert!(TOOLS.split(',').any(|t| t == "tool_search"));
         assert!(!TOOLS.split(',').any(|t| t.starts_with("mcp__")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The one agent directory a turn of `acme` wrote under the workspace `dir`.
+    fn only_agent_dir(dir: &std::path::Path) -> PathBuf {
+        let found: Vec<PathBuf> = std::fs::read_dir(dir.join("runtime/pi-agent/acme"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(found.len(), 1, "{found:?}");
+        found[0].clone()
+    }
+
+    #[test]
+    fn two_turns_of_one_bot_with_different_servers_each_read_their_own_mcp_json() {
+        let dir =
+            std::env::temp_dir().join(format!("pi-mcp-turns-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ws = dir.display().to_string();
+        let mut chat = Settings {
+            cwd: ws.clone(),
+            model: Some("kimi-k3".into()),
+            slug: "assistant".into(),
+            ..Default::default()
+        };
+        for (k, v) in [
+            ("PATH", "/usr/bin:/bin"),
+            ("HUB_WORKSPACE", ws.as_str()),
+            ("HUB_API_URL", "http://hub.invalid"),
+            ("HUB_TOKEN", "hub-token-synthetic"),
+            ("HUB_BOT", "assistant"),
+            ("OPENROUTER_API_KEY", "or-synthetic"),
+        ] {
+            chat.env.insert(k.into(), v.into());
+        }
+        // A notice wake of the same bot: the server lists it no hub tools (crate::env hub_mcp_switch).
+        let mut wake = chat.clone();
+        wake.env.insert(crate::hosts::HUB_MCP.into(), "off".into());
+        let servers = |env: &Env| -> Value {
+            let agent = PathBuf::from(&env["PI_CODING_AGENT_DIR"]);
+            serde_json::from_str::<Value>(&std::fs::read_to_string(agent.join("mcp.json")).unwrap())
+                .unwrap()["mcpServers"]
+                .clone()
+        };
+        // Both start together: the wake's file is written after the chat's, and the chat still reads its own.
+        let chat_env = Pi::env(&chat);
+        let wake_env = Pi::env(&wake);
+        assert_ne!(
+            chat_env["PI_CODING_AGENT_DIR"],
+            wake_env["PI_CODING_AGENT_DIR"]
+        );
+        assert!(servers(&chat_env).get("tico").is_some());
+        assert!(servers(&wake_env).get("tico").is_none());
+        // The same configuration again is the same folder, so a kept process started for it is still taken.
+        let again = Pi::env(&chat);
+        assert_eq!(
+            again["PI_CODING_AGENT_DIR"],
+            chat_env["PI_CODING_AGENT_DIR"]
+        );
+        let argv = vec!["pi".to_string()];
+        assert_eq!(
+            fingerprint(&argv, &again, &chat),
+            fingerprint(&argv, &chat_env, &chat)
+        );
+        // A folder no turn has written for longer than PI_AGENT_DIR_KEEP goes when the bot next writes one; a newer
+        // one, and anything not named like one, stays.
+        let shared = dir.join("runtime/pi-agent/assistant");
+        let stale = shared.join("0123456789abcdef");
+        let other = shared.join("notes");
+        for folder in [&stale, &other] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::File::open(folder)
+                .unwrap()
+                .set_modified(
+                    std::time::SystemTime::now() - PI_AGENT_DIR_KEEP - Duration::from_secs(60),
+                )
+                .unwrap();
+        }
+        Pi::env(&chat);
+        assert!(!stale.exists());
+        assert!(other.exists());
+        assert!(PathBuf::from(&wake_env["PI_CODING_AGENT_DIR"])
+            .join("mcp.json")
+            .exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

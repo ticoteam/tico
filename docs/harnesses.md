@@ -38,8 +38,10 @@ takes an API key. Candidates:
   (read the repo, call Tico, run tests, commit) does not fit.
 
 A pi turn gets the same MCP servers as a Claude Code or Codex turn (the hub, the bot's bot.yaml servers and the
-repository's `.mcp.json`), in the turn's `mcp.json` under its agent folder (`PI_CODING_AGENT_DIR`: `runtime/pi-agent/<bot>`,
-or the turn's own folder for a Tico model). The file is written atomically per turn. pi takes streamable HTTP only, so an
+repository's `.mcp.json`), in the turn's `mcp.json` under its agent folder (`PI_CODING_AGENT_DIR`: `runtime/pi-agent/<bot>/`
+and a digest of what the folder holds, one per configuration so two turns with different servers never read each other's,
+or the turn's own folder for a Tico model). The file is written atomically per turn; a configuration no turn used for a
+week has its folder removed. pi takes streamable HTTP only, so an
 SSE server is named as not passed. Every server is `exposure: deferred` and the turn's `--tools` names `tool_search`
 and no `mcp__` entry: pi 1.5 declares an MCP tool only when `--tools` names it, and naming every hub tool would add about
 95k tokens to each request. So no MCP tool is declared before the model searches; `tool_search` loads the matches for the
