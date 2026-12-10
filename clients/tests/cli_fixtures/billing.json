@@ -17,7 +17,7 @@
   "tools": [],
   "http": [],
   "stdout": "",
-  "stderr": "tico billing: error: argument sub: invalid choice: 'nope' (choose from show) Did you mean: tico billing show?",
+  "stderr": "tico billing: error: argument sub: invalid choice: 'nope' (choose from show) Did you mean: tico billing show? To find a command, run: tico find \"<what you want to do>\"",
   "exit": 64
  },
  {

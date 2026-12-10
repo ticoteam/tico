@@ -56,7 +56,7 @@ All of these before the job is done:
    disable every routine. If the server refuses a change for their rights, say so with who can make it
    (`playbooks/refusals.md`), and do not route around it. If verification fails, leave the bot paused and report
    one specific blocker.
-6. **Take it live.** `tico bot go-live <slug>` (`tico_bot_go_live` over MCP; it takes no routine list, because
+6. **Take it live.** `tico bot go-live <slug>` (it takes no routine list, because
    step 5 already set them): it puts the bot on a computer (the only one, or the
    least busy), turns it on and starts its setup with them, even while a credential is still missing. Going live never turns on a routine a person turned off (step 5), so a no-schedule request stays off. A bot you just built goes on your computer first,
    because its history is only in your workspace until that computer publishes it to GitHub; once GitHub has

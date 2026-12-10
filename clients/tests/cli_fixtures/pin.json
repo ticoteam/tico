@@ -17,7 +17,7 @@
   "tools": [],
   "http": [],
   "stdout": "",
-  "stderr": "tico pin: error: argument sub: invalid choice: 'nope' (choose from list, add, update, remove) Did you mean: tico pin update, tico pin remove?",
+  "stderr": "tico pin: error: argument sub: invalid choice: 'nope' (choose from list, add, update, remove) Did you mean: tico pin update, tico pin remove? To find a command, run: tico find \"<what you want to do>\"",
   "exit": 64
  },
  {

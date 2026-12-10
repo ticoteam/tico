@@ -458,7 +458,7 @@
   "tools": [],
   "http": [],
   "stdout": "",
-  "stderr": "tico goal: error: argument sub: invalid choice: 'strategy-bot' (choose from read-back, save, list, show, create, status, update, refresh, checkin, checkin-list, needs-you, company) Did you mean: tico goal status, tico goal create?",
+  "stderr": "tico goal: error: argument sub: invalid choice: 'strategy-bot' (choose from read-back, save, list, show, create, status, update, refresh, checkin, checkin-list, needs-you, company) Did you mean: tico goal status, tico goal create? To find a command, run: tico find \"<what you want to do>\"",
   "exit": 64
  },
  {

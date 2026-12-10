@@ -17,7 +17,7 @@
   "tools": [],
   "http": [],
   "stdout": "",
-  "stderr": "tico tag: error: argument sub: invalid choice: 'nope' (choose from list, show, create, update) Did you mean: tico tag update, tico tag show?",
+  "stderr": "tico tag: error: argument sub: invalid choice: 'nope' (choose from list, show, create, update) Did you mean: tico tag update, tico tag show? To find a command, run: tico find \"<what you want to do>\"",
   "exit": 64
  },
  {

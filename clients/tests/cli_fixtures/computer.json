@@ -17,7 +17,7 @@
   "tools": [],
   "http": [],
   "stdout": "",
-  "stderr": "tico computer: error: argument sub: invalid choice: 'nope' (choose from list, performance, turns-at-once, browser-exit, restart, versions) Did you mean: tico computer list, tico computer restart?",
+  "stderr": "tico computer: error: argument sub: invalid choice: 'nope' (choose from list, performance, turns-at-once, browser-exit, restart, versions) Did you mean: tico computer list, tico computer restart? To find a command, run: tico find \"<what you want to do>\"",
   "exit": 64
  },
  {
