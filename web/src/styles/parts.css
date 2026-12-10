@@ -649,6 +649,8 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
 .modal>h2:first-child,.modal-row{position:sticky;z-index:1;margin-inline:calc(var(--pad-x) * -1);padding-inline:var(--pad-x);background:var(--raised)}
 /* stuck, the title keeps a little room under it, so what scrolls up goes out of sight there, not under its words */
 .modal>h2:first-child{top:calc(var(--pad-t) * -1);margin-block:calc(var(--pad-t) * -1) calc(var(--s-2) * -1);padding-block:var(--pad-t) var(--s-2)}
+/* a dialog that holds a form or a document of its own (a rule's editor, company defaults): roomier than a question */
+.modal-wide{width:640px}
 .modal h2{font-family:var(--font-text);font-size:var(--t-md);font-weight:var(--w-title);line-height:var(--lh-meta);text-wrap:balance}
 .modal h2+p{margin-top:calc(var(--s-2)*-1);color:var(--muted);overflow-wrap:anywhere}
 .modal .field{width:100%}

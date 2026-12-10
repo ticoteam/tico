@@ -121,6 +121,16 @@ describe('words and the address', () => {
 });
 
 describe('Routines', () => {
+  it('starts a new due date from More, where due dates live', async () => {
+    record();
+    queryClient.setQueryData(routinesQuery.queryKey, []);
+    const router = show('/company/routines');
+    fireEvent.click(await screen.findByRole('button', { name: 'More' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Add due date' }));
+    await waitFor(() => expect((router.state.location.search as { panel?: string }).panel).toBe('due:new'));
+    expect(router.state.location.pathname).toBe('/company/routines');
+  });
+
   it('lists each routine under what starts it, opening it in the panel @s509', async () => {
     record();
     queryClient.setQueryData(routinesQuery.queryKey, [routine()]);

@@ -364,6 +364,27 @@ export const BROKEN = [
   { value: 'warn', label: 'Ask: block or not' },
 ] as const;
 
+const DO_WORDS: Record<string, string> = {
+  wake: 'Wake',
+  wake_owner: 'Wake owner',
+  tell_manager: 'Wake manager',
+  wake_manager: 'Wake manager',
+  leave_alone: 'Leave alone',
+  block: 'Block',
+  escalate: 'Escalate',
+  hold: 'Hold',
+  ask: 'Leave for you',
+  warn: 'Ask: block or not',
+  note: 'Note',
+  ignore: 'Archive',
+  move_forward: 'Move forward',
+  create_task: 'Create task',
+  file: 'Create task',
+};
+
+/** What a rule in the Rules table does, from its `do` (or its `action` when `do` has no words). */
+export const doWords = (d: string, action?: string) => DO_WORDS[d] ?? (action ? DO_WORDS[action] : undefined) ?? d;
+
 function stageWhen(r: Pick<StageRule, 'event' | 'timer'>, where: string): string {
   if (r.event === 'timer' && r.timer?.hours) {
     const kind = r.timer.kind ?? 'in_stage';

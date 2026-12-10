@@ -270,20 +270,15 @@
 .rr .rr-break p{margin:0}
 
 /* ---------- flat zero-tab Rules toolbar and table ---------- */
-/* one line: search, the action pick at its own width, the scope pills, then the link at the right edge */
+/* one line: search, then the scope pills */
 .rr .rr-bar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-2) var(--s-3);padding:var(--s-2) var(--s-8) var(--s-3)}
 .rr .rr-bar>.search{flex:0 1 auto;min-width:0}
-.rr .rr-action{flex:none;min-width:130px;max-width:180px}
-.rr .rr-action>.field.is-wide{width:auto;min-width:130px;max-width:180px}
 .rr .rr-pills{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1)}
 .rr .rr-pill{height:var(--ctl-sm);display:inline-flex;align-items:center;gap:var(--s-1);padding:0 var(--s-2h);border:0;border-radius:var(--r-ctl);background:none;box-shadow:inset 0 0 0 1px var(--line);color:var(--muted);font:inherit;font-size:var(--t-sm);white-space:nowrap;cursor:pointer}
 .rr .rr-pill:hover{color:var(--ink)}
 .rr .rr-pill.is-on{background:var(--selected);box-shadow:none;color:var(--ink);font-weight:var(--w-strong)}
 .rr .rr-pill:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
 .rr .rr-pill-n{font-size:var(--t-xs);color:var(--faint);font-variant-numeric:tabular-nums}
-.rr .rr-limits{display:inline-flex;align-items:center;gap:var(--s-1);color:var(--muted);font-size:var(--t-sm);text-decoration:underline;text-decoration-color:var(--line-strong);text-underline-offset:3px;white-space:nowrap}
-.rr .rr-limits:hover{color:var(--ink)}
-.rr .rr-limits .ico{width:var(--ico-sm);height:var(--ico-sm)}
 /* suggested rules waiting: one amber line over the table, Review opens them in place */
 .rr .rr-sugg-bar{display:flex;align-items:center;gap:var(--s-2);min-height:var(--ctl);margin:0 var(--s-8) var(--s-2);padding:0 var(--s-1) 0 var(--s-3);border-radius:var(--r-ctl);background:var(--well);box-shadow:inset 3px 0 0 var(--goal-yellow);font-size:var(--t-sm);color:var(--ink-2)}
 .rr .rr-sugg-dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--goal-yellow)}
@@ -292,23 +287,47 @@
 .rr .rr-who-bar{display:flex;align-items:center;gap:var(--s-2);padding:0 var(--s-8) var(--s-2);color:var(--muted);font-size:var(--t-sm)}
 .rr .rr-table-wrap{padding:0 var(--s-8) var(--s-4)}
 .rr .rr-table{display:grid;grid-template-columns:minmax(0,1fr)}
-.rr .rr-tr{display:grid;grid-template-columns:minmax(120px,1.1fr) minmax(110px,.9fr) minmax(120px,1fr) minmax(160px,1.6fr) minmax(110px,.85fr) minmax(90px,.7fr) minmax(80px,.65fr);gap:0 var(--s-3);align-items:center;min-height:var(--row);padding:var(--s-1h) var(--s-2);border-top:1px solid var(--line);font-size:var(--t-sm)}
+.rr .rr-tr{display:grid;grid-template-columns:minmax(0,2.4fr) minmax(120px,1fr) minmax(110px,.8fr);gap:0 var(--s-3);align-items:center;min-height:var(--row);padding:var(--s-1h) var(--s-2);border-top:1px solid var(--line);font-size:var(--t-sm)}
 .rr .rr-tr.is-head{min-height:var(--ctl-sm);border-top:0;font-size:var(--t-xs);color:var(--faint)}
 .rr .rr-tr:not(.is-head){border-radius:var(--r-row);cursor:pointer}
 .rr .rr-tr:not(.is-head):hover{background:var(--hover)}
 .rr .rr-tr.is-selected{background:var(--selected)}
 .rr .rr-tr.is-off{opacity:.55}
+.rr .rr-c-rule{display:grid;row-gap:calc(var(--s-0) / 2)}
+.rr .rr-c-line{display:flex;align-items:center;gap:var(--s-2);min-width:0}
+.rr .rr-c-text{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-weight:var(--w-strong);color:var(--ink)}
+.rr .rr-c-sub{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--muted)}
+.rr .rr-off{flex:none;padding:0 var(--s-1h);border-radius:var(--r-chip);background:var(--well-2);color:var(--muted);font-size:var(--t-xs)}
+.rr .rr-c-where{color:var(--ink-2)}
+.rr .rr-c-do{color:var(--ink-2)}
 .rr .rr-tr>span{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.rr .rr-c-name,.rr .rr-c-where{font-weight:var(--w-strong);color:var(--ink)}
-.rr .rr-c-when,.rr .rr-c-last{color:var(--muted)}
-.rr .rr-c-if,.rr .rr-c-do{color:var(--ink-2)}
-.rr .rr-c-cost{color:var(--muted)}
-.rr .rr-c-if.is-free,.rr .rr-c-cost.is-free{color:var(--faint)}
 :where(html[data-layout="cards"]){
   .rr .rr-bar,.rr .rr-who-bar,.rr .rr-table-wrap{padding-inline:var(--s-2)}
   .rr .rr-sugg-bar{margin-inline:var(--s-2)}
   .rr .rr-bar>.search{flex:1 1 100%}
   .rr .rr-tr.is-head{display:none}
   .rr .rr-tr{grid-template-columns:minmax(0,1fr) auto;gap:var(--s-0) var(--s-2);padding:var(--s-2)}
-  .rr .rr-tr>.rr-c-when,.rr .rr-tr>.rr-c-if,.rr .rr-tr>.rr-c-do,.rr .rr-tr>.rr-c-cost{grid-column:1/-1;white-space:normal}
+  .rr .rr-tr>.rr-c-rule{grid-column:1/-1}
+  .rr .rr-c-text,.rr .rr-c-sub{white-space:normal}
+}
+
+/* ---------- Rules dialogs: a rule, Add rule, Defaults and the constitution open over the table ---------- */
+.rr.modal-wide .rail-sec{padding:0;border-bottom:0}
+.rr.modal-wide .rr-dlg-body{display:grid;gap:var(--s-4);min-width:0}
+.rr.modal-wide .rr-dlg-tools{display:flex;align-items:center;gap:var(--s-1)}
+.rr.modal-wide .rr-aside{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1) var(--s-3);margin-right:auto}
+.rr.modal-wide .rr-dlg-tools+.rr-aside{margin-left:var(--s-2)}
+.rr.modal-wide .rr-dlg-tools:not(:has(+.rr-aside)){margin-right:auto}
+.rr.modal-wide .rr-aside .verb{margin:0;color:var(--muted);font-weight:var(--w-text)}
+.rr.modal-wide .rr-aside .verb:hover{color:var(--ink)}
+/* the editors' feet are written Add rule then Cancel (a panel's order); a dialog reads plain then filled */
+.rr.modal-wide .rr-dlg-foot{display:flex;flex-direction:row-reverse;gap:var(--s-2)}
+.rr-aside{display:flex;flex-wrap:wrap;gap:var(--s-1) var(--s-3)}
+.rr.rr-law .rr-law-text{min-width:0;color:var(--ink-2)}
+.rr.rr-law .rr-law-edit{display:block;width:100%;min-height:280px;padding:var(--s-3);border:1px solid var(--line);border-radius:var(--r-md);background:var(--well);color:var(--ink);font-family:inherit;font-size:var(--t-body);line-height:1.55;resize:vertical}
+.rr.rr-law .rr-law-edit:focus{outline:none;border-color:var(--line-2)}
+:where(html[data-layout="cards"]){
+  .rr.modal-wide .modal-row{flex-wrap:wrap}
+  .rr.modal-wide .rr-aside{flex:1 1 100%}
+  .rr.modal-wide .rr-dlg-foot{flex:1}
 }

@@ -127,6 +127,7 @@ function RoutinesTab({ panel, q, state }: { panel?: string; q?: string; state?: 
       }
       more={
         <PageMore>
+          <MenuItem label="Add due date" icon="calendar" onSelect={() => void press('rules.newDue', {})} />
           <MenuItem label="New inbox" icon="mail" onSelect={() => setInbox(true)} />
         </PageMore>
       }
