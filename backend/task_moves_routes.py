@@ -1258,11 +1258,13 @@ def _answer_first(
     """An OK, or any answer on a page several people approve, is the person's own click: refused before the rule
     check could hold it as a write to send later. A page several people approve is settled by its first answer,
     in this write: an approver's own click is a direct human action, which no rule gates (True: the write skips
-    the rule gate), and Send anyway never replays a person's answer to one."""
+    the rule gate). Send anyway cannot replay a bound OK or a person's answer on a shared page."""
     asked = _requirement_on(c, task_id, params["requirement_id"])
     refused = task_asks.refuses_ok_by(c, who, asked, body.value)
     if refused:
         raise Problem("ok_not_yours", refused, 403)
+    if replaying and body.value == "ok" and task_asks.bound(c, asked):
+        raise Problem("ok_not_yours", "A bound OK needs your direct answer", 403)
     if not task_asks.shared_page(c, asked):
         return False
     if replaying and str(getattr(who, "actor", "")).startswith("human:"):
@@ -1282,6 +1284,15 @@ def _answer_call(m: _Moves, c: Any, who: Any, task_id: str, body: Any, gate: Any
     # A warned answer carries the line in its own notes, with or without a note of its own: answering never needs
     # the right to edit the task.
     note = task_rule_gate.warn_on(gate, body.note) if body.note else org_rule_check.warn_line(gate) or body.note
+    own_click = task_asks.own_click(who, c)
+    if body.value == "ok" and own_click and task_asks.bound(c, asked):
+        ctx = task_asks.Context(auth, auth.settings, who, m.app)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.settings
+        answer_id = task_asks.give_ok(
+            c, who.actor, asked, body.shown_hash, own_click=own_click, ctx=ctx, note=note, seen_version=body.version
+        )
+        H.durable_commit(c)
+        c.after_commit.extend(ctx.after)
+        return {"answer_id": answer_id}
     done = H.task_answer(
         c,
         who.actor,
@@ -1290,7 +1301,7 @@ def _answer_call(m: _Moves, c: Any, who: Any, task_id: str, body: Any, gate: Any
         body.value,
         note,
         body.version,
-        own_click=task_asks.own_click(who, c),
+        own_click=own_click,
         page_version=body.page_version,
         visit_id=body.visit_id,
         keyed=True,

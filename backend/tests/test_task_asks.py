@@ -1,5 +1,5 @@
-"""An OK bound to exactly what was shown, used once (backend/task_asks.py): asked of a person, given from its preview by
-their own click, used by whoever asked for exactly that content, once. A push past, an undo, a send back, a change of
+"""An OK bound to exact content (backend/task_asks.py): asked of a person, given directly by them, used by whoever
+asked for exactly that content, once. A push past, an undo, a send back, a change of
 content and an Assistant acting for the person are never an OK."""
 
 import pytest
@@ -61,22 +61,16 @@ def test_an_ok_is_asked_of_a_person_never_a_bot(c):
         _ask(c, person=OTHER)
 
 
-def test_the_ok_is_given_only_by_the_named_person_from_the_preview_they_were_shown(c):
+def test_the_named_person_can_give_an_ok_without_a_preview_with_a_matching_hash(c):
     asked = _ask(c)
     rid = asked["requirement_id"]
     digest = K.content_hash(EMAIL)
     with _refused("task_requirement"):
-        K.give_ok(c, ANA, rid, digest, own_click=True)  # never shown: knowing the hash is not seeing it
-    K.show(c, BEN, rid, EMAIL, own_click=True)
-    with _refused("task_requirement"):
-        K.give_ok(c, BEN, rid, digest, own_click=True)  # Ben saw it, but it is asked of Ana
-    shown = K.show(c, ANA, rid, {**EMAIL, "subject": "Something else"}, own_click=True)
+        K.give_ok(c, BEN, rid, digest, own_click=True)
     with _refused("task_changed"):
-        K.give_ok(c, ANA, rid, shown, own_click=True)  # what she saw is not what was asked
-    assert K.show(c, ANA, rid, EMAIL, own_click=False) == digest  # an Assistant's read records no showing
-    with _refused("task_requirement"):
-        K.give_ok(c, ANA, rid, digest, own_click=True)
-    _ok(c, asked)
+        K.give_ok(c, ANA, rid, K.content_hash({**EMAIL, "subject": "Something else"}), own_click=True)
+    assert K.standing(c, rid) == K.WAITING
+    K.give_ok(c, ANA, rid, digest, own_click=True)
     assert K.standing(c, rid) == K.OK
     answer = H.task_view(c, asked["task_id"], ANA)["to_leave"][-1]["answer"]
     assert (answer["value"], answer["by"]) == ("ok", ANA)

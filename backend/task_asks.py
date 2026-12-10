@@ -1,5 +1,5 @@
 # pyright: strict
-"""An OK bound to exactly what was shown, used once (docs/dev/pipelines-v3-cutover.md, "Approvals and questions").
+"""An OK bound to exact content, used once (docs/dev/pipelines-v3-cutover.md, "Approvals and questions").
 
 Anything that leaves the company or spends (send this email, mail this letter, spend this, raise
 this cap, send this report) waits on an OK from a named person. The OK is a requirement on the task the work belongs to
@@ -20,16 +20,15 @@ this cap, send this report) waits on an OK from a named person. The OK is a requ
 What an OK has to be, every check the old approval objects made (hubdb.approval_* before the cut-over):
 - asked of a person by name, never "anyone", and given by that person (the one it was given to, after a give);
 - given directly by the person in their own session or with a personal credential allowed by the company;
-- for exactly the content they were shown: the preview they opened (`show`, recorded by the server) has the hash of
-  the content asked about, and that is the hash they send back;
+- for the content stored on the grant. If they send a hash from a preview, it must match;
 - used only by whoever asked, for the same subject and exactly the same content, once. A push past is never an OK, a
   content change after the OK needs a new OK, and an OK that was taken back (undo), sent back, withdrawn, or whose task
   was moved back or closed is not one either.
 Who may still OK it under the subject's own rules (an inbox's approvers, a bot's managers) is checked by the module
-that owns the subject, when it asks, when the OK is given (its preview route) and again before it acts.
+that owns the subject, when it asks, when the OK is given and again before it acts.
 
-A plain `task_answer` of `ok` on a requirement with a grant is refused by the engine (`refuses_plain_ok`): "OK this from
-its preview." Even if one got through, `use` would not pass it: only `give_ok` marks a grant OK'd.
+Both the answer and preview routes give bound OKs through `give_ok`. The engine refuses an answer that would
+bypass it: only `give_ok` marks the grant OK'd and runs the subject's own step.
 
 There is no OK that expires: Late handles one nobody gives.
 """
@@ -58,7 +57,6 @@ STANDINGS = (WAITING, OK, SENT_BACK, WITHDRAWN, USED)
 # How a visit ends that takes its asks with it: the task moved back, through a side stage, to another pipeline, or was
 # closed or reopened.
 ENDS_ASKS = ("back", "side", "closed", "reopened", "moved")
-FROM_PREVIEW = "OK this from its preview in Tico."
 
 # Each module's step is imported by name inside a small function: lazily, so task_asks imports none of them at load
 # (they import task_asks), and by name, so the test selector (scripts/pr_checks.py) can see what depends on what.
@@ -572,7 +570,7 @@ def _state(conn: "sqlite3.Connection", row: Row) -> tuple[str, Row | None, Row |
 
 
 def standing(conn: "sqlite3.Connection", requirement_id: str) -> str:
-    """How an OK stands: waiting (on its person), ok (given from its preview, not used yet), sent_back, withdrawn (it
+    """How an OK stands: waiting (on its person), ok (given, not used yet), sent_back, withdrawn (it
     is not asked any more: withdrawn, replaced, its task diverted, moved back, closed, deleted or pushed past it),
     or used."""
     row = grant(conn, requirement_id)
@@ -628,7 +626,7 @@ def refuses_plain_ok(conn: "sqlite3.Connection", requirement_id: str, value: obj
     it is not give_ok answering it, else None. A send back and an undo stay plain answers."""
     if value != "ok" or _GIVING.get() == requirement_id:
         return None
-    return FROM_PREVIEW if bound(conn, requirement_id) else None
+    return "A bound OK must be recorded with its grant" if bound(conn, requirement_id) else None
 
 
 # The bots that act for a person (backend/assistant.py, backend/agent_ops_act.py): they never give an OK of any kind.
@@ -651,7 +649,12 @@ def refuses_ok_by(conn: "sqlite3.Connection", who: object, requirement_id: str, 
         words = NOT_YOURS
     elif own_click(who, conn):
         return None
-    elif not via and getattr(who, "role", "") == "bot" and hubdb_core.is_bot(getattr(who, "actor", "")):
+    elif (
+        not via
+        and getattr(who, "role", "") == "bot"
+        and hubdb_core.is_bot(getattr(who, "actor", ""))
+        and not bound(conn, requirement_id)
+    ):
         # Pipeline checks can name a bot. The engine decides which checks that bot may answer.
         return None
     else:
@@ -949,16 +952,18 @@ def give_ok(
     conn: "sqlite3.Connection",
     person: str,
     requirement_id: str,
-    shown_hash: str,
+    shown_hash: str | None,
     *,
     own_click: bool,
     ctx: Context | None = None,
+    note: str | None = None,
+    seen_version: int | str | None = None,
 ) -> str | None:
-    """The only way a bound OK is given. Passes when `person` is the one it waits on now, clicked it themselves in
-    their own session, and was shown exactly the content asked about (`shown_hash` is the hash of the preview they
-    were shown). Then it answers the requirement `ok` and marks the grant, and the subject's own step runs (ON_OK) in
-    the same transaction. Returns the answer's id, which takes it back (POST /api/v2/answers/{id}/undo); an OK already
-    given returns its own. Otherwise H.Refused, with nothing written."""
+    """The only way a bound OK is given. The person it waits on approves the grant's current content directly.
+    If they supply a preview hash, it must match. This answers the requirement `ok` and marks the grant, and the
+    subject's own step runs (ON_OK) in the same transaction. Returns the answer's id, which takes it back
+    (POST /api/v2/answers/{id}/undo). A valid retry by the recorded approver returns the existing answer.
+    Otherwise H.Refused, with nothing written."""
     from . import task_requirements as R
 
     H = _h()
@@ -977,32 +982,29 @@ def give_ok(
     if state == USED:
         _refuse(conn, person, "consumed", "This OK was already used", task_id)
     if state == OK:
-        return row.get("answer_id")
-    # A waiting OK whose module is off here, or whose step it needs is not registered, is refused and stays waiting.
-    if isinstance(found, Off) or found is None and kind_of(row["subject"]) in STEP_REQUIRED:
-        _refuse(conn, person, "task_requirement", "The module this OK is for is not running here: nothing is given")
-    if row.get("revoked_at"):
-        _refuse(conn, person, "task_requirement", "This was sent back or taken back: it needs a new ask", task_id)
-    if state == WITHDRAWN or not requirement or not visit or visit.get("left_at"):
-        _refuse(conn, person, "task_requirement", "This is not asked any more", task_id)
-    asked_of = R.person_of(conn, requirement, visit["id"])
+        asked_of = row["ok_by_id"]
+    else:
+        # A waiting OK whose module is off here, or whose step it needs is not registered, is refused and stays waiting.
+        if isinstance(found, Off) or found is None and kind_of(row["subject"]) in STEP_REQUIRED:
+            _refuse(conn, person, "task_requirement", "The module this OK is for is not running here: nothing is given")
+        if row.get("revoked_at"):
+            _refuse(conn, person, "task_requirement", "This was sent back or taken back: it needs a new ask", task_id)
+        if state == WITHDRAWN or not requirement or not visit or visit.get("left_at"):
+            _refuse(conn, person, "task_requirement", "This is not asked any more", task_id)
+        asked_of = R.person_of(conn, requirement, visit["id"])
     if asked_of != person:
         name = H.actor_name(conn, asked_of) if asked_of else "someone who is here: give it to them"
         _refuse(conn, person, "task_requirement", f"This is asked of {name}", task_id)
-    if str(shown_hash or "") != row["content_hash"]:
+    if shown_hash is not None and shown_hash != row["content_hash"]:
         _refuse(conn, person, "task_changed", "What you saw is not what is asked now. Open it again.", task_id)
-    seen = conn.execute(
-        "SELECT 1 FROM ok_shown WHERE requirement_id=? AND person_id=? AND content_hash=?",
-        (requirement_id, person, row["content_hash"]),
-    ).fetchone()
-    if not seen:
-        _refuse(conn, person, "task_requirement", "Open its preview in Tico first", task_id)
+    if state == OK:
+        return row.get("answer_id")
     refused = _authority(conn, person, row)
     if refused:
         _refuse(conn, person, "task_requirement", refused, task_id)
     token = _GIVING.set(requirement_id)
     try:
-        answered: Row = H.task_answer(conn, person, task_id, requirement_id, "ok", own_click=True)
+        answered: Row = H.task_answer(conn, person, task_id, requirement_id, "ok", note, seen_version, own_click=True)
     finally:
         _GIVING.reset(token)
     conn.execute(

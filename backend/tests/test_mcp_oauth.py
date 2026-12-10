@@ -159,17 +159,18 @@ def test_agent_credentials_cannot_act_as_a_person_directly(api, source):
     get(api, f"tasks/{private['id']}", token=personal)
 
     rid = asked["requirement_id"]
-    path = f"tasks/{asked['task_id']}/asks/{rid}/ok"
+    path = f"tasks/{asked['task_id']}/asks/{rid}"
     for enabled in (True, False):
         if not enabled:
             put(api, "access/rules", {team_rules.PERSONAL_TOKEN_APPROVALS: False})
         shown = get(api, f"oks/{rid}", token=credential)
         with store.read() as c:
             assert not c.execute("SELECT 1 FROM ok_shown WHERE requirement_id=?", (rid,)).fetchone()
-        refused = post(api, path, {"shown_hash": shown["shown_hash"]}, token=credential, expected=403)
+        refused = post(api, f"{path}/ok", {"shown_hash": shown["shown_hash"]}, token=credential, expected=403)
         assert refused["error"]["code"] == "identity"
-    shown = get(api, f"oks/{rid}")
-    post(api, path, {"shown_hash": shown["shown_hash"]})
+        refused = post(api, f"{path}/answer", {"value": "ok"}, token=credential, expected=403)
+        assert refused["error"]["code"] == "ok_not_yours"
+    post(api, f"{path}/answer", {"value": "ok"})
 
 
 def test_a_code_works_once_and_a_second_use_ends_the_first(api):

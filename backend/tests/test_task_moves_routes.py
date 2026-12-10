@@ -12,7 +12,7 @@ import pytest
 
 from backend import hubdb
 from backend import store as store_module
-from backend import task_depends
+from backend import task_asks, task_depends
 from backend import task_engine as E
 from backend import task_requirements as R
 from backend.auth import Identity
@@ -325,9 +325,7 @@ def test_a_bot_asks_for_an_ok_only_with_a_version_and_only_for_a_generic_subject
     assert item["requirement_id"] == rid and item["task_id"] == made["id"]
 
 
-def test_an_ok_is_only_the_asked_persons_own_click_on_exactly_what_they_were_shown(api):
-    from backend.auth import Identity
-
+def test_an_ok_checks_the_approver_and_any_supplied_preview_hash(api):
     bot = as_bot(api)
     api.app.state.auth.settings.test_identities["ben-token"] = Identity(
         "human:ben", "human", "ben@acme.example", via_token=True
@@ -336,12 +334,13 @@ def test_an_ok_is_only_the_asked_persons_own_click_on_exactly_what_they_were_sho
     content = {"text": "We ship on Friday."}
     rid = ask_ok(api, bot, made["id"], content)
     give = f"tasks/{made['id']}/asks/{rid}/ok"
+    answer = f"tasks/{made['id']}/asks/{rid}/answer"
     use = {"subject": FORUM, "content": content, "note": "Posted."}
 
     shown = get(api, f"oks/{rid}", token="ben-test")
     assert shown["content"] == content and shown["standing"] == "waiting" and shown["task_id"] == made["id"]
     right = shown["shown_hash"]
-    # Nothing is used before an OK, and a plain "ok" answer is not one.
+    # Nothing is used before an OK.
     assert no(api, f"oks/{rid}/use", use, bot, 409)["code"] == "task_ok_missing"
     # A bot never gives an OK, not even its own ask's with the right hash.
     assert no(api, give, {"shown_hash": right}, bot, 403)["code"] == "identity"
@@ -352,13 +351,16 @@ def test_an_ok_is_only_the_asked_persons_own_click_on_exactly_what_they_were_sho
     assert api.get(f"/api/v2/oks/{rid}", headers=headers("cara-test")).status_code == 404
     assert "Ben" in no(api, give, {"shown_hash": right}, "cara-test", 409)["detail"]
     # A hash that is not what was asked about is refused.
-    wrong = no(api, give, {"shown_hash": "0" * 64}, "ben-test", 409)
+    wrong = no(api, answer, {"value": "ok", "shown_hash": "0" * 64}, "ben-test", 409)
     assert wrong["code"] == "task_changed"
+    stale = no(api, answer, {"value": "ok", "version": made["version"] + 1}, "ben-test", 409)
+    assert stale["code"] == "task_changed"
     assert get(api, f"oks/{rid}", token="ben-test")["standing"] == "waiting"
 
     key = "ok-" + rid
-    first = api.post("/api/v2/" + give, json={"shown_hash": right}, headers=headers("ben-test", key))
-    again = api.post("/api/v2/" + give, json={"shown_hash": right}, headers=headers("ben-test", key))
+    body = {"value": "ok", "shown_hash": right}
+    first = api.post("/api/v2/" + answer, json=body, headers=headers("ben-test", key))
+    again = api.post("/api/v2/" + answer, json=body, headers=headers("ben-test", key))
     assert first.status_code == again.status_code == 200, again.text
     assert again.json() == first.json()
     assert get(api, f"oks/{rid}", token="ben-test")["standing"] == "ok"
@@ -372,6 +374,22 @@ def test_an_ok_is_only_the_asked_persons_own_click_on_exactly_what_they_were_sho
     assert no(api, f"oks/{rid}/use", use, bot, 422)["code"] == "consumed"
     assert get(api, f"oks/{rid}", token="ben-test")["standing"] == "used"
     assert api.get("/api/v2/oks/nope", headers=headers("ben-test")).status_code == 404
+
+
+def test_send_anyway_cannot_replay_a_bound_approval(ruled):
+    api, _ = ruled
+    bot = as_bot(api)
+    made = task(api, owner="ops")
+    rid = ask_ok(api, bot, made["id"], {"text": "Release notes."})
+    color_rule(api, who={"everyone": True})
+    path = f"tasks/{made['id']}/asks/{rid}/answer"
+    held = post(api, path, {"value": "ok", "note": "The favorite color is gold."}, token="ben-test")["held"]
+    hold = get(api, f"rule-holds/{held['id']}")
+    refused = post(api, f"rule-holds/{held['id']}/send", {"nonce": hold["nonce"]}, expected=403)
+    assert refused["error"]["code"] == "ok_not_yours"
+    with api.app.state.store.read() as c:
+        assert task_asks.standing(c, rid) == task_asks.WAITING
+    post(api, path, {"value": "ok"}, token="ben-test")
 
 
 def test_an_unrelated_reader_cannot_finish_or_hand_over_through_the_owners_done(api):
