@@ -517,9 +517,11 @@ def relay_assistant_reply(conn: "sqlite3.Connection", reply: Row, room: Row) -> 
     refs = reply.get("refs") or {}
     actor = reply["sender_id"]
     via = refs.get("via")
+    # A delegated comment can still be the teammate's reply. Automated writes and Assistant output cannot.
+    person_reply = H.is_human(actor) and via in ("assistant", "agent", "botops")
     if (
         actor == H.assistant_actor(conn)
-        or via not in (None, "", "token")
+        or (via not in (None, "", "token") and not person_reply)
         or refs.get("live")
         or refs.get("request")
         or room.get("room_key") == "assistant"
@@ -613,13 +615,14 @@ def _deliver_reply(conn: "sqlite3.Connection", person: str, thread: str, reply: 
     channel: Any = threads
     token = channel.POSTING.set(None)
     try:
-        assistant_line(conn, person, said, refs, key, thread=thread, exact=True, wake=wake)
+        delivered = assistant_line(conn, person, said, refs, key, thread=thread, exact=True, wake=wake)
     finally:
         channel.POSTING.reset(token)
-    conn.executemany(
-        "UPDATE messages SET refs=json_set(refs,'$.watch_answered',?) WHERE id=?",
-        [(reply["id"], watch_id) for watch_id in watched],
-    )
+    if delivered:
+        conn.executemany(
+            "UPDATE messages SET refs=json_set(refs,'$.watch_answered',?) WHERE id=?",
+            [(reply["id"], watch_id) for watch_id in watched],
+        )
 
 
 def fallback_follow_up(conn: "sqlite3.Connection", source: Row, conv: Row | None) -> None:
@@ -664,13 +667,14 @@ def assistant_line(
     *,
     wake: bool = False,
     exact: bool = False,
-) -> None:
+) -> bool:
     """One message in the person's Assistant chat: either a quiet fallback report line from the Assistant (`wake=False`)
     or a hidden Tico -> Assistant follow-up wake (`wake=True`, which queues an Assistant run in that thread). It goes to
     `thread`, the Assistant thread the task was made from, while that is still the person's own, open and not archived;
     else to their Main thread (assistant.ensure_room). With `exact`, use only the named room, even if archived.
     The room is opened if missing, a paused Assistant too, and a
-    deleted one gives up its place first. `key` goes on the message as its wake key: the caller's dedupe record."""
+    deleted one gives up its place first. `key` goes on the message as its wake key: the caller's dedupe record.
+    Returns whether a message was written."""
     H = _h()
     from . import assistant, rooms
 
@@ -687,7 +691,7 @@ def assistant_line(
         and not (room.get("closed_at") or room.get("deleted_at"))
     )
     if exact and not valid:
-        return
+        return False
     # A deleted Assistant room still holds the person's one open place (one_active_personal_room): it gives it up.
     conn.execute(
         "UPDATE conversations SET closed_at=? WHERE scope='personal' AND owner_id=? AND room_key=? "
@@ -703,6 +707,7 @@ def assistant_line(
             conn, "bot:" + slug, person, body, room, "say", refs, None, None, delivered_at=H.now()
         )
     conn.execute("UPDATE messages SET wake_key=? WHERE id=?", (key, message["id"]))
+    return True
 
 
 def moved(

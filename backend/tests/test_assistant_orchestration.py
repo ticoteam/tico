@@ -604,10 +604,17 @@ def test_late_specialist_reply_returns_once_to_the_exact_assistant_thread(api):
     answer = "The release starts on Monday."
     _finish_reply(api, machine, claim(api, machine, "ops"), answer)
 
-    with api.app.state.store.transaction() as c:
+    with api.app.state.store.read() as c:
         reply_id = c.execute(
             "SELECT id FROM messages WHERE in_reply_to=? AND sender_id='bot:ops'", (sent["id"],)
         ).fetchone()[0]
+        assert (
+            c.execute(
+                "SELECT conversation_id FROM messages WHERE wake_key=?", (f"report_back:reply:{reply_id}:{side}",)
+            ).fetchone()[0]
+            == side
+        )
+    with api.app.state.store.transaction() as c:
         task_effects.relay_assistant_reply(c, H.message(c, reply_id), H.conversation(c, sent["conversation_id"]))
     assert all(answer not in m["body"] for m in get(api, "assistant", "ben-test")["messages"])
     callbacks = [m for m in get(api, f"assistant?thread={side}", "ben-test")["messages"] if answer in m["body"]]
@@ -615,8 +622,6 @@ def test_late_specialist_reply_returns_once_to_the_exact_assistant_thread(api):
 
 
 def test_watched_task_comment_wakes_the_origin_once_and_falls_back_if_the_run_is_empty(api):
-    from backend import task_effects
-
     made = post(api, "tasks", {"owner": "ben", "title": "Decide a launch date"}, token="ben-test")
     side, machine, assistant = _side_turn(api, "Ask for an update and tell me when someone replies")
     path = f"tasks/{made['id']}/comments"
@@ -624,12 +629,22 @@ def test_watched_task_comment_wakes_the_origin_once_and_falls_back_if_the_run_is
     assert sent["comment"]["refs"]["assistant_thread"] == side
     _finish_reply(api, machine, assistant, "I'll let you know when there's a reply.")
     answer = "We can start on Tuesday."
-    with api.app.state.store.transaction() as c:
-        reply = H.task_comment(c, "human:ana", made["id"], answer)
-        task_effects.relay_assistant_reply(c, reply, H.conversation(c, reply["conversation_id"]))
-        H.task_comment(c, "human:ana", made["id"], "The week after also works.")
+    post(api, "assistant/messages", {"text": f"Reply to Ben: {answer}"}, token="ana-test")
+    teammate_turn = claim(api, machine, "assistant")
+    reply = post(
+        api,
+        path,
+        {"text": answer, "in_reply_to": sent["comment"]["id"]},
+        token=teammate_turn["token"],
+    )["comment"]
+    assert reply["sender_id"] == "human:ana"
+    assert reply["refs"]["via"] == "assistant"
+    _finish_reply(api, machine, teammate_turn, "I replied to Ben.")
+    post(api, path, {"text": "The week after also works."}, token="ana-test")
+    with api.app.state.store.read() as c:
         wakes = c.execute("SELECT conversation_id FROM messages WHERE wake_key LIKE 'report_back:reply:%'").fetchall()
         assert [row[0] for row in wakes] == [side]
+        assert H.message(c, sent["comment"]["id"])["refs"]["watch_answered"] == reply["id"]
     wake = claim(api, machine, "assistant")
     assert wake and wake["lane"] == "main" and not wake.get("task_id")
     with api.app.state.store.read() as c:
@@ -656,3 +671,20 @@ def test_chat_watch_routes_only_the_reply_to_the_watched_send(api):
     assert any(
         m["body"] == "Ops found the release date." for m in get(api, f"assistant?thread={side}", "ben-test")["messages"]
     )
+
+
+def test_watch_stays_open_if_its_exact_assistant_thread_is_closed(api):
+    task = post(api, "tasks", {"owner": "ben", "title": "Decide launch date"}, token="ben-test")
+    side, machine, assistant = _side_turn(api, "Tell me when someone replies")
+    path = f"tasks/{task['id']}/comments"
+    watched = post(api, path, {"text": "Any news?", "watch": True}, token=assistant["token"])["comment"]
+    _finish_reply(api, machine, assistant, "I'll watch for a reply.")
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE conversations SET closed_at=? WHERE id=?", (H.now(), side))
+
+    answer = "Launch is on Friday."
+    post(api, path, {"text": answer, "in_reply_to": watched["id"]}, token="ana-test")
+    with api.app.state.store.read() as c:
+        assert "watch_answered" not in H.message(c, watched["id"])["refs"]
+        assert not c.execute("SELECT 1 FROM messages WHERE wake_key LIKE 'report_back:reply:%'").fetchone()
+    assert all(answer not in m["body"] for m in get(api, "assistant", "ben-test")["messages"])
