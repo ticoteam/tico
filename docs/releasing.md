@@ -901,6 +901,6 @@ use the latest-release installer and `latest` demo image by default, with versio
 on Mac. Keep the local install command visible on the home page and continue through model sign-in and a first bot result.
 
 Validate the published copy against this release: server Decision calls and HQ suggestion disclosures, 25 active member bots by default,
-and the complete KPI colour example in
-[Goals and KPIs](goals-and-kpis.md#the-colours). Run `npm run screenshots` when local dependencies and browsers are available and publish
+and the goal colour rules in
+[Goals](goals-and-kpis.md#the-colours). Run `npm run screenshots` when local dependencies and browsers are available and publish
 images from the same release as the UI. Preserve inbound links when moving pages; the transcript and old docs-sync pages link to their successors.

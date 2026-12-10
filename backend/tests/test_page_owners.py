@@ -105,7 +105,6 @@ def test_every_page_the_app_reaches_has_an_owner_in_a_new_company(api):
         'strategy',
         'goals',
         'finance',
-        'growth',
         'automations',
         'listening',
         'rules',
@@ -115,7 +114,6 @@ def test_every_page_the_app_reaches_has_an_owner_in_a_new_company(api):
         'tools',
         'usage',
         'settings',
-        'roadmap',
         'risk',
         'messaging',
     }
@@ -133,6 +131,8 @@ def test_every_page_the_app_reaches_has_an_owner_in_a_new_company(api):
         'computers',
         'changelog',
         'updates',
+        'roadmap',
+        'growth',
     ):
         assert gone not in pages, gone
     put(api, 'page-owners/calendar', {'bot': 'general-manager'}, expected=404)

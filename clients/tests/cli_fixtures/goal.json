@@ -40,7 +40,7 @@
     null
    ]
   ],
-  "stdout": "{\n  \"goals\": [\n    {\n      \"id\": \"g1\",\n      \"title\": \"Launch\",\n      \"status\": \"green\",\n      \"owner\": \"bot:ana\",\n      \"kpis\": []\n    }\n  ]\n}\n",
+  "stdout": "{\n  \"goals\": [\n    {\n      \"id\": \"g1\",\n      \"title\": \"Launch\",\n      \"status\": \"green\",\n      \"owner\": \"bot:ana\"\n    }\n  ]\n}\n",
   "stderr": "",
   "exit": 0
  },
@@ -72,7 +72,7 @@
     null
    ]
   ],
-  "stdout": "[\n  {\n    \"id\": \"g1\",\n    \"title\": \"Launch\",\n    \"status\": \"green\",\n    \"owner\": \"bot:ana\",\n    \"kpis\": []\n  }\n]\n",
+  "stdout": "[\n  {\n    \"id\": \"g1\",\n    \"title\": \"Launch\",\n    \"status\": \"green\",\n    \"owner\": \"bot:ana\"\n  }\n]\n",
   "stderr": "",
   "exit": 0
  },
@@ -98,7 +98,7 @@
     null
    ]
   ],
-  "stdout": "{\n  \"id\": \"g1\",\n  \"title\": \"Launch\",\n  \"status\": \"green\",\n  \"owner\": \"bot:ana\",\n  \"kpis\": []\n}\n",
+  "stdout": "{\n  \"id\": \"g1\",\n  \"title\": \"Launch\",\n  \"status\": \"green\",\n  \"owner\": \"bot:ana\"\n}\n",
   "stderr": "",
   "exit": 0
  },
@@ -141,7 +141,7 @@
     }
    ]
   ],
-  "stdout": "{\n  \"id\": \"g1\",\n  \"title\": \"Launch\",\n  \"status\": \"green\",\n  \"owner\": \"bot:ana\",\n  \"kpis\": []\n}\n",
+  "stdout": "{\n  \"id\": \"g1\",\n  \"title\": \"Launch\",\n  \"status\": \"green\",\n  \"owner\": \"bot:ana\"\n}\n",
   "stderr": "",
   "exit": 0
  },
@@ -173,7 +173,7 @@
     }
    ]
   ],
-  "stdout": "{\n  \"id\": \"g1\",\n  \"title\": \"Launch\",\n  \"status\": \"green\",\n  \"owner\": \"bot:ana\",\n  \"kpis\": []\n}\n",
+  "stdout": "{\n  \"id\": \"g1\",\n  \"title\": \"Launch\",\n  \"status\": \"green\",\n  \"owner\": \"bot:ana\"\n}\n",
   "stderr": "",
   "exit": 0
  },
@@ -206,7 +206,7 @@
     }
    ]
   ],
-  "stdout": "{\n  \"id\": \"g1\",\n  \"title\": \"Launch\",\n  \"status\": \"green\",\n  \"owner\": \"bot:ana\",\n  \"kpis\": []\n}\n",
+  "stdout": "{\n  \"id\": \"g1\",\n  \"title\": \"Launch\",\n  \"status\": \"green\",\n  \"owner\": \"bot:ana\"\n}\n",
   "stderr": "",
   "exit": 0
  },
@@ -241,7 +241,7 @@
     }
    ]
   ],
-  "stdout": "{\n  \"id\": \"g1\",\n  \"title\": \"Launch\",\n  \"status\": \"green\",\n  \"owner\": \"bot:ana\",\n  \"kpis\": []\n}\n",
+  "stdout": "{\n  \"id\": \"g1\",\n  \"title\": \"Launch\",\n  \"status\": \"green\",\n  \"owner\": \"bot:ana\"\n}\n",
   "stderr": "",
   "exit": 0
  },
@@ -332,7 +332,6 @@
     {
      "body": "Hello all",
      "signal": null,
-     "kpi_id": null,
      "from_actor": null
     }
    ]
@@ -350,9 +349,7 @@
    "--signal",
    "on_track",
    "--from",
-   "from-actor-1",
-   "--kpi",
-   "kpi-id-1"
+   "from-actor-1"
   ],
   "tools": [
    [
@@ -361,7 +358,6 @@
      "body": "Hello all",
      "from_actor": "from-actor-1",
      "id": "id-1",
-     "kpi_id": "kpi-id-1",
      "operation_id": null,
      "signal": "on_track"
     }
@@ -374,7 +370,6 @@
     {
      "body": "Hello all",
      "signal": "on_track",
-     "kpi_id": "kpi-id-1",
      "from_actor": "from-actor-1"
     }
    ]
@@ -530,7 +525,7 @@
     null
    ]
   ],
-  "stdout": "[\n  {\n    \"id\": \"g1\",\n    \"title\": \"Launch\",\n    \"status\": \"green\",\n    \"owner\": \"bot:ana\",\n    \"kpis\": []\n  }\n]\n",
+  "stdout": "[\n  {\n    \"id\": \"g1\",\n    \"title\": \"Launch\",\n    \"status\": \"green\",\n    \"owner\": \"bot:ana\"\n  }\n]\n",
   "stderr": "",
   "exit": 0
  },
@@ -558,7 +553,7 @@
     null
    ]
   ],
-  "stdout": "{\n  \"goals\": [\n    {\n      \"id\": \"g1\",\n      \"title\": \"Launch\",\n      \"status\": \"green\",\n      \"owner\": \"bot:ana\",\n      \"kpis\": []\n    }\n  ]\n}\n",
+  "stdout": "{\n  \"goals\": [\n    {\n      \"id\": \"g1\",\n      \"title\": \"Launch\",\n      \"status\": \"green\",\n      \"owner\": \"bot:ana\"\n    }\n  ]\n}\n",
   "stderr": "",
   "exit": 0
  }

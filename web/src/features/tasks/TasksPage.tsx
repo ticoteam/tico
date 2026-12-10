@@ -51,7 +51,6 @@ import {
   type TaskItem,
 } from './queries';
 import { stripTitleTags } from '@/lib/titleTags';
-import { roadmapPipeline } from './roadmap';
 import { ALL_TASKS, filtersOf, LAST_PREF, NEW_TITLE, VIEW_PREF, type TasksSearch, type View } from './search';
 import { StepSwipe, tomorrowMorning } from './swipe';
 import { Chips, TaskFind } from './TaskFind';
@@ -369,12 +368,11 @@ function ArchivedPage({ pipeline, p, pipes, search, head }: PageProps) {
 
 /* ---------------------------------------------------------------- the head */
 
-/** The head's pick: All tasks, every pipeline, then the Roadmap where the company has one. `current` is the open
-    pipeline's id, or All tasks' and the Roadmap's own word. */
+/** The head's pick: All tasks, then every pipeline. `current` is the open pipeline's id, or All tasks' own word. */
 export function PipelinePick({ pipelines, current }: { pipelines: readonly Pipeline[]; current: string }) {
   const open = useAction('tasks.open');
   const navigate = useNavigate();
-  const name = current === ALL_TASKS ? 'All tasks' : current === 'roadmap' ? 'Roadmap' : (pipelines.find((x) => x.id === current)?.name ?? 'Tasks');
+  const name = current === ALL_TASKS ? 'All tasks' : (pipelines.find((x) => x.id === current)?.name ?? 'Tasks');
   return (
     <Menu
       align="start"
@@ -389,12 +387,6 @@ export function PipelinePick({ pipelines, current }: { pipelines: readonly Pipel
       {pipelines.map((x) => (
         <MenuItem key={x.id} label={x.name} on={x.id === current} onSelect={() => void open.run({ pipeline: x.id })} />
       ))}
-      {roadmapPipeline(pipelines) && (
-        <>
-          <MenuRule />
-          <MenuItem label="Roadmap" on={current === 'roadmap'} onSelect={() => void navigate({ to: '/roadmap' })} />
-        </>
-      )}
     </Menu>
   );
 }

@@ -9,8 +9,6 @@ never by value.
 - The Tico AI Gateway key and the install's secret, sealed in the `registry_metadata` record `gateway-connection`,
   become the service rows `gateway-key` and `gateway-install-secret`; the record keeps a reference (`vault:<tag>`).
 - The Tico company server key, sealed in the record `company-server`, becomes the service row `company-server-key`.
-- A Growth file source's signing secret in `growth_source_secrets` (sealed under `growth_sources:<id>`, or plaintext from
-  before it was sealed) becomes the service row `growth-source-<id>`, and its old row is deleted.
 
 Running a move again changes nothing: a moved value is no longer where it looks. The vault's key is loaded before the
 store's writer is taken, so KMS is never called while it is held.
@@ -40,10 +38,6 @@ RECORDS = {
 SEALED_SUBSCRIPTIONS = (
     "SELECT id,sealed,added_by,created_at FROM model_subscriptions WHERE credential_id IS NULL AND sealed<>''"
 )
-GROWTH_ROW = "growth-source-"
-GROWTH_NAME = "Growth file source signing secret"
-GROWTH_CONTEXT = "growth_sources:"
-GROWTH_LEFT = "SELECT source_id,signing_secret FROM growth_source_secrets"
 log = logging.getLogger("tico.vault_leftovers")
 
 
@@ -121,37 +115,6 @@ def move(conn, cipher):
     return moved
 
 
-def growth_left(conn):
-    """Whether a Growth file source's signing secret is still kept outside the vault."""
-    return conn.execute(GROWTH_LEFT + " LIMIT 1").fetchone() is not None
-
-
-def growth_move(conn, cipher):
-    """Move every Growth signing secret still kept outside the vault, each on its own. Returns how many moved."""
-    moved = 0
-    for sid, stored in conn.execute(GROWTH_LEFT).fetchall():
-        try:
-            # A plaintext row opens without the vault's key, but keeping it needs the key: both stay in the try.
-            value = cipher.unseal(conn, GROWTH_CONTEXT + sid, stored)
-            keep_service(conn, cipher, GROWTH_ROW + sid, GROWTH_NAME, value, "tico", "growth", reference=False)
-            if not conn.execute(
-                "SELECT 1 FROM credentials WHERE id=? AND kind='service'", (GROWTH_ROW + sid,)
-            ).fetchone():
-                # keep_service writes nothing over a row of another kind: the only copy stays where it is.
-                raise Problem("conflict", "another vault entry holds this id", 409)
-        except Problem as exc:
-            log.warning(
-                "secret not moved into the vault: category=%s id=growth_source_secrets:%s detail=%s",
-                exc.code,
-                sid,
-                exc.detail,
-            )
-            continue
-        conn.execute("DELETE FROM growth_source_secrets WHERE source_id=?", (sid,))
-        moved += 1
-    return moved
-
-
 def _ready(store, cipher):
     """Whether the vault's key is in memory, loaded outside the store's writer (`CredentialCipher.prepare`), so a move
     under the writer calls KMS for no row. None when it is; otherwise why not."""
@@ -168,7 +131,7 @@ def settle(store, cipher):
     """At each start, after the vault's key is warm: move what an earlier start could not, each kind on its own. A read
     when nothing is left. A key out of reach leaves everything for a later start. Returns how many moved."""
     moved, why = 0, False
-    for name, is_left, move_all in (("secrets", left, move), ("Growth signing secrets", growth_left, growth_move)):
+    for name, is_left, move_all in (("secrets", left, move),):
         try:
             with store.read() as c:
                 if not is_left(c):

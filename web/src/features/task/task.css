@@ -419,3 +419,9 @@ html[data-layout="cards"] .tv .pk-head .ib{margin-top:calc((var(--t-fig) * var(-
 .tr-row-cost{font-size:var(--t-xs);color:var(--faint)}
 .tr-edit-link{font-size:var(--t-xs);color:var(--muted);text-decoration:underline;text-decoration-color:var(--line-strong);text-underline-offset:3px}
 .tr-edit-link:hover{color:var(--ink)}
+
+/* Requesters: who asked for a task */
+.rq{grid-template-columns:var(--av-sm) minmax(0,1fr) auto var(--ctl-sm);column-gap:var(--s-2h)}
+.rq-list{display:grid;max-height:calc(var(--row) * 8);overflow:auto;scrollbar-width:thin}
+.rq-line{margin:0;font-size:var(--t-sm);color:var(--muted)}
+.rq-form{display:grid;gap:var(--s-3)}

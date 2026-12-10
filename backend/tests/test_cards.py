@@ -135,8 +135,7 @@ def test_card_settings_are_checked_and_never_a_query(api):
     post(api, "cards", {"template": "done_per_week", "settings": {"query": "SELECT 1"}}, expected=422)
     post(api, "cards", {"template": "done_per_week", "settings": {"weeks": 99}}, expected=422)
     post(api, "cards", {"template": "tasks_by_status", "settings": {"team": "nowhere"}}, expected=422)
-    post(api, "cards", {"template": "kpi", "settings": {"kpi": "missing"}}, expected=404)
-    for retired in ("floor", "growth_funnel", "growth_board"):
+    for retired in ("floor", "growth_funnel", "growth_board", "kpi"):
         post(api, "cards", {"template": retired, "place": "bot:ops"}, expected=422)
     made = card_on(api, "done_per_week", settings={"weeks": 12}, size="large")
     assert made["settings"] == {"team": "", "weeks": 12}

@@ -3381,7 +3381,6 @@ PAST_ONE_OFFS = (6, 10, 14, 18, 22, 26, 30)
 PAST_DAILY = (
     ("librarian", "Curate the market"),
     ("librarian", "Refresh the map of the docs"),
-    ("strategy-owner", "KPI pass"),
     ("finance-owner", "Post yesterday's orders to the ledger"),
 )
 # (bot, title): finished work, handed out in order and round again, so a title comes back a month or more later.
@@ -3978,8 +3977,7 @@ MARKET_CONTEXT = {
     "channels": "Holiday light forums and online marketplaces",
 }
 
-# key, title, owner, parent key, colour a person set (None: the Strategy Owner's colour from the KPIs), why,
-# [(kpi name, unit, target, readings oldest first, days until the target is due)]
+# key, title, owner, parent key, colour a person set (None: the Strategy Owner's colour), why
 GOALS = [
     (
         "season",
@@ -3988,7 +3986,6 @@ GOALS = [
         None,
         None,
         "",
-        [("Units shipped this season", "units", 6000, [3100, 3900, 4450], 58)],
     ),
     (
         "installs",
@@ -3997,7 +3994,6 @@ GOALS = [
         "season",
         None,
         "",
-        [("Business installs booked or done", "sites", 40, [9, 16, 22], 58)],
     ),
     (
         "calibration",
@@ -4006,7 +4002,6 @@ GOALS = [
         "season",
         "red",
         "Off track: 84 percent first-try, and the lens-mount fix only reaches ring 3 next week.",
-        [("First-try calibration", "%", 95, [88, 87, 84], 30)],
     ),
     (
         "orders",
@@ -4015,7 +4010,6 @@ GOALS = [
         "season",
         None,
         "",
-        [("Orders shipped within two days", "%", 95, [91, 92, 94], 30)],
     ),
     (
         "home-pro",
@@ -4024,7 +4018,6 @@ GOALS = [
         "season",
         "yellow",
         "Behind: 38 percent, and the December price is still open.",
-        [("Home Pro share of home sales", "%", 45, [33, 35, 38], 30)],
     ),
     (
         "tickets",
@@ -4033,7 +4026,6 @@ GOALS = [
         "season",
         None,
         "",
-        [("Tickets answered the same day", "%", 95, [84, 86, 88], 30)],
     ),
     (
         "guides",
@@ -4042,7 +4034,6 @@ GOALS = [
         "home-pro",
         None,
         "",
-        [("Guides published this month", "guides", 2, [0, 1, 1], 20)],
     ),
     (
         "books",
@@ -4051,7 +4042,6 @@ GOALS = [
         "season",
         None,
         "",
-        [("Bank lines matched within a day", "%", 98, [93, 95, 97], 30)],
     ),
     (
         "contracts",
@@ -4060,7 +4050,6 @@ GOALS = [
         "season",
         None,
         "",
-        [("Contracts reviewed within two days", "%", 100, [80, 90, 92], 30)],
     ),
     (
         "crew",
@@ -4069,7 +4058,6 @@ GOALS = [
         "season",
         None,
         "",
-        [("Crew leads hired", "people", 2, [0, 0, 1], 60)],
     ),
     # Operations, under Ben's orders goal
     (
@@ -4079,7 +4067,6 @@ GOALS = [
         "orders",
         None,
         "",
-        [("Days of lens stock on hand", "days", 21, [12, 15, 18], 30)],
     ),
     (
         "stock-match",
@@ -4088,7 +4075,6 @@ GOALS = [
         "orders",
         None,
         "",
-        [("Orders with stock on hand", "%", 99, [94, 96, 98], 30)],
     ),
     (
         "port-release",
@@ -4097,7 +4083,6 @@ GOALS = [
         "orders",
         "yellow",
         "Behind: 120 of 300 released; the broker still has the customs form.",
-        [("Held units released", "units", 300, [0, 0, 120], 14)],
     ),
     (
         "lens-pass",
@@ -4106,7 +4091,6 @@ GOALS = [
         "orders",
         None,
         "",
-        [("Lens units passing first inspection", "%", 97, [93, 96, 97], 30)],
     ),
     (
         "filings",
@@ -4115,7 +4099,6 @@ GOALS = [
         "orders",
         None,
         "",
-        [("Filings made on time", "%", 100, [83, 90, 92], 30)],
     ),
     (
         "restock",
@@ -4124,7 +4107,6 @@ GOALS = [
         "orders",
         None,
         "",
-        [("Returns restocked within three days", "%", 95, [82, 88, 91], 30)],
     ),
     # Engineering, under Eli's calibration goal
     (
@@ -4134,7 +4116,6 @@ GOALS = [
         "calibration",
         None,
         "",
-        [("Pull requests reviewed within a day", "%", 95, [84, 89, 92], 30)],
     ),
     (
         "render-queue",
@@ -4143,7 +4124,6 @@ GOALS = [
         "calibration",
         None,
         "",
-        [("Renders starting within five minutes", "%", 98, [90, 93, 96], 30)],
     ),
     (
         "ring-notes",
@@ -4152,7 +4132,6 @@ GOALS = [
         "calibration",
         None,
         "",
-        [("Rings with notes on their ship day", "%", 100, [60, 75, 83], 30)],
     ),
     (
         "fw-clean",
@@ -4161,7 +4140,6 @@ GOALS = [
         "calibration",
         None,
         "",
-        [("Devices on 2.4 with no crash", "%", 99, [96, 98, 99], 30)],
     ),
     (
         "app-finish",
@@ -4170,7 +4148,6 @@ GOALS = [
         "calibration",
         None,
         "",
-        [("Beta owners who finish calibration", "%", 90, [71, 80, 86], 30)],
     ),
     (
         "cloud-up",
@@ -4179,7 +4156,6 @@ GOALS = [
         "calibration",
         None,
         "",
-        [("Render cloud uptime", "%", 99, [98, 99, 99], 30)],
     ),
     (
         "cause-known",
@@ -4188,7 +4164,6 @@ GOALS = [
         "calibration",
         None,
         "",
-        [("Failed calibrations with a known cause", "%", 90, [48, 62, 69], 30)],
     ),
     # Marketing, under Cara's Home Pro goal
     (
@@ -4198,7 +4173,6 @@ GOALS = [
         "home-pro",
         None,
         "",
-        [("Scene packs shipped", "packs", 3, [1, 1, 2], 30)],
     ),
     (
         "ad-cuts",
@@ -4207,7 +4181,6 @@ GOALS = [
         "home-pro",
         None,
         "",
-        [("Video cuts approved for ads", "cuts", 3, [0, 1, 2], 20)],
     ),
     (
         "ad-orders",
@@ -4216,7 +4189,6 @@ GOALS = [
         "home-pro",
         "yellow",
         "Behind: 345 a week against 400; the forum ads are at 80 percent of budget.",
-        [("Holiday ad orders a week", "orders", 400, [260, 310, 345], 30)],
     ),
     (
         "mail-open",
@@ -4225,7 +4197,6 @@ GOALS = [
         "home-pro",
         None,
         "",
-        [("Owners who open the holiday email", "%", 35, [27, 31, 33], 30)],
     ),
     (
         "search-page-one",
@@ -4234,7 +4205,6 @@ GOALS = [
         "home-pro",
         None,
         "",
-        [("Holiday terms on page one", "terms", 20, [9, 12, 14], 30)],
     ),
     # Customer care, under Ben's tickets goal
     (
@@ -4244,7 +4214,6 @@ GOALS = [
         "tickets",
         None,
         "",
-        [("New tickets with a draft ready", "%", 90, [71, 78, 84], 30)],
     ),
     (
         "callbacks",
@@ -4253,7 +4222,6 @@ GOALS = [
         "tickets",
         None,
         "",
-        [("Repeat calibration owners called back in a day", "%", 100, [60, 75, 88], 30)],
     ),
     # Sales, under Cara's installs goal
     (
@@ -4263,7 +4231,6 @@ GOALS = [
         "installs",
         None,
         "",
-        [("Shop demos booked", "demos", 12, [2, 5, 7], 45)],
     ),
     (
         "shop-scores",
@@ -4272,7 +4239,6 @@ GOALS = [
         "installs",
         None,
         "",
-        [("Downtown shops scored", "shops", 60, [24, 42, 49], 30)],
     ),
     (
         "renewals",
@@ -4281,7 +4247,6 @@ GOALS = [
         "installs",
         None,
         "",
-        [("Hotel licenses renewed on time", "%", 100, [75, 88, 92], 45)],
     ),
     (
         "sites-live",
@@ -4290,7 +4255,6 @@ GOALS = [
         "installs",
         None,
         "",
-        [("Installed sites playing last night", "%", 98, [93, 95, 96], 30)],
     ),
     (
         "larkford-survey",
@@ -4299,7 +4263,6 @@ GOALS = [
         "installs",
         None,
         "",
-        [("Larkford mounts surveyed", "mounts", 4, [1, 2, 3], 14)],
     ),
     (
         "quote-reply",
@@ -4308,7 +4271,6 @@ GOALS = [
         "installs",
         None,
         "",
-        [("Quotes answered within two days", "%", 95, [70, 81, 86], 30)],
     ),
     (
         "bids-sent",
@@ -4317,7 +4279,6 @@ GOALS = [
         "installs",
         None,
         "",
-        [("Public bids sent", "bids", 3, [0, 1, 2], 58)],
     ),
     # Finance, under Ana's books goal
     (
@@ -4327,7 +4288,6 @@ GOALS = [
         "books",
         None,
         "",
-        [("Bills with a receipt before close", "%", 95, [88, 92, 94], 30)],
     ),
     (
         "shop-collect",
@@ -4336,7 +4296,6 @@ GOALS = [
         "books",
         None,
         "",
-        [("Shop invoices paid within 30 days", "%", 90, [78, 83, 86], 30)],
     ),
     (
         "tax-filed",
@@ -4345,7 +4304,6 @@ GOALS = [
         "books",
         None,
         "",
-        [("State sales tax filings on time", "%", 100, [75, 88, 92], 30)],
     ),
     (
         "rival-checks",
@@ -4354,7 +4312,6 @@ GOALS = [
         "books",
         None,
         "",
-        [("Rival price checks this month", "checks", 3, [1, 2, 3], 30)],
     ),
     (
         "spend-plan",
@@ -4363,7 +4320,6 @@ GOALS = [
         "books",
         None,
         "",
-        [("Months within 5 percent of plan", "%", 100, [67, 67, 100], 30)],
     ),
 ]
 

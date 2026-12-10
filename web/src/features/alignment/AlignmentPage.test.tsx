@@ -34,7 +34,6 @@ const goal = (id: string, owner: string, title: string, more: Record<string, unk
   rank: null,
   status: null,
   created_at: '2026-11-01T00:00:00Z',
-  kpis: [],
   open_tasks: 0,
   may_edit: true,
   ...more,
@@ -50,7 +49,6 @@ const TREE = {
   ],
   owners: {},
   unaligned: {},
-  other_kpis: [],
   proposals: [],
 };
 const U1 = { id: 'u1', bot: 'ops', kind: 'daily', created_at: '2026-12-02T09:00:00Z', headline: 'Invoices sent', body: 'Invoices sent\n\nAll twelve went out.', archived: false, slides: { done: 'Twelve invoices', focus: 'Reminders', blockers: '' } };
@@ -103,8 +101,8 @@ async function show(at = '/alignment') {
   await queryClient.prefetchQuery(goalsTreeQuery);
   const root = createRootRoute({ component: Outlet });
   const page = createRoute({ getParentRoute: () => root, path: '/alignment', validateSearch: alignmentSearch, component: () => <AlignmentPage search={page.useSearch()} /> });
-  const growth = createRoute({ getParentRoute: () => root, path: '/company/strategy', component: () => <p>Growth</p> });
-  const router = createRouter({ routeTree: root.addChildren([page, growth]), history: createMemoryHistory({ initialEntries: [at] }) });
+  const strategy = createRoute({ getParentRoute: () => root, path: '/company/strategy', component: () => <p>Strategy</p> });
+  const router = createRouter({ routeTree: root.addChildren([page, strategy]), history: createMemoryHistory({ initialEntries: [at] }) });
   render(
     <QueryClientProvider client={queryClient}>
       <RouterProvider router={router} />
@@ -373,7 +371,7 @@ describe('Alignment', () => {
 
 describe('Alignment proposals', () => {
   it('an update opened beside the chart takes the proposals’ place; Escape on it closes the update first', async () => {
-    needs = [{ id: 'n1', kind: 'kpi_stale', title: 'KPIs to read', kpis: [{ kpi_id: 'k1', kpi_name: 'Weekly signups' }] }];
+    needs = [{ id: 'n1', kind: 'why', title: 'Goals without a why', goals: [{ goal_id: 'g2', goal_title: 'Close the books by the 5th' }] }];
     const router = await show('/alignment?panel=proposals&open=u1');
     const update = await screen.findByRole('complementary', { name: 'Invoices sent' });
     act(() => void fireEvent.keyDown(update, { key: 'Escape' }));
@@ -383,12 +381,12 @@ describe('Alignment proposals', () => {
     await waitFor(() => expect(router.state.location.search).toEqual({ open: 'u1' }));
   });
 
-  it('opens what waits beside the chart, a stale KPI linking to its Growth panel', async () => {
-    needs = [{ id: 'n1', kind: 'kpi_stale', title: 'KPIs to read', kpis: [{ kpi_id: 'k1', kpi_name: 'Weekly signups', reason: 'No reading in 14 days' }] }];
+  it('opens what waits beside the chart, a goal without a why linking to its row', async () => {
+    needs = [{ id: 'n1', kind: 'why', title: 'Goals without a why', goals: [{ goal_id: 'g2', goal_title: 'Close the books by the 5th' }] }];
     const router = await show();
     fireEvent.click(await screen.findByRole('button', { name: /Proposals/ }));
     await waitFor(() => expect(router.state.location.search).toEqual({ panel: 'proposals' }));
     const panel = await screen.findByRole('complementary', { name: /Proposals/ });
-    expect(within(panel).getByText('Weekly signups').closest('a')?.getAttribute('href')).toBe('/company/strategy?panel=kpi%3Ak1');
+    expect(within(panel).getAllByText('Close the books by the 5th').at(-1)?.closest('a')?.getAttribute('href')).toBe('/alignment?goal=g2');
   });
 });

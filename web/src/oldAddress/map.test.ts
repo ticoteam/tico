@@ -95,7 +95,7 @@ const CASES: [old: string, now: string | null][] = [
   ['#/overview/company-page', '/company'],
   ['#/team/engineering', '/team/engineering'],
   ['#/welcome', '/'],
-  ['#/roadmap', '/roadmap'],
+  ['#/roadmap', '/tasks'],
   ['#/tags', '/tags'],
   ['#/tag/bug', '/tags/bug'],
   ['#/task/412', '/task/412'],

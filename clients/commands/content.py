@@ -193,7 +193,6 @@ CARD_TEMPLATES = (
     "done_per_week",
     "needs_you",
     "spend",
-    "kpi",
     "automation_runs",
     "latest_pages",
     "needs_attention",
@@ -216,7 +215,6 @@ CARD_SETTINGS = {
     },
     "pipeline": _s("Tasks by stage (open, not snoozed): the pipeline, by id or name"),
     "agent": _s("Tasks by stage: only this agent's tasks (its slug); empty for everyone's"),
-    "kpi": _s("KPI: the KPI id"),
 }
 
 
@@ -652,7 +650,7 @@ def _page_fields(args):
         "path": _s("The .html file's path in this checkout"),
         "spec": {"type": "boolean", "description": "A visual spec for the Product roadmap card in task"},
         "app": _s(
-            "Make this version an app that reads Tico as its viewer through window.tico: reads=tasks,files,pages,kpis,"
+            "Make this version an app that reads Tico as its viewer through window.tico: reads=tasks,files,pages,"
             "contacts,store (what it needs). Add writes=comment,task,move,tag,meta for tico.act (each one the viewer "
             "confirms) and store:<collection> for rows viewers write without a confirm. Each version declares its own; "
             "leave it out and the version is no app"

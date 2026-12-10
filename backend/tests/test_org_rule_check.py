@@ -15,7 +15,6 @@ import pytest
 from backend import bot_settings as BS
 from backend import decision_slots as CS
 from backend import org_rule_check as K
-from backend import roadmaps
 from backend import threads, updates
 from backend.auth import Identity
 from backend.names import SUPPORT_ACTOR, SUPPORT_NAME

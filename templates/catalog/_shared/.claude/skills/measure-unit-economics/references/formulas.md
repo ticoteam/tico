@@ -23,7 +23,7 @@ Blended CAC = all acquisition cost in the month / all new customers in the month
 Paid CAC    = paid cost in the month / new customers the attribution rule gives to paid channels
 ```
 
-Show each as money only and, where people and bots are a real share of the cost, with effort. Tico Growth computes
+Show each as money only and, where people and bots are a real share of the cost, with effort. Compute
 CAC as (spend plus bot cost) divided by new customers, and adds hours when read with effort.
 
 Illustration: cost $18,000, of which $14,000 paid, $1,000 other money, $3,000 people and bots. New customers 240, of
@@ -90,7 +90,7 @@ revenue in month m+k = revenue in month m x decay^k
 Projected LTV = (observed cumulative revenue + projected revenue through month 60) x gross margin %
 ```
 
-Use the average of the last three month-to-month ratios when the last one is noisy. Stop at 60 months, as Tico Growth
+Use the average of the last three month-to-month ratios when the last one is noisy. Stop at 60 months, as
 does. In the illustration, decay = 60.00 / 62.40 = 0.9615. Projected revenue for months 7 to 60 is about $1,319.58,
 so projected LTV = (464.40 + 1,319.58) x 0.35 = about $624. Three quarters of that has not happened yet, which is why
 observed leads and projected is context.
@@ -102,7 +102,7 @@ early to project".
 is the same every month, which is false for almost every business: early churn is higher. If simple and cohort LTV
 differ by more than a quarter, trust the cohort figure and say why they differ.
 
-Tico Growth's own observed LTV at 90, 180 and 365 days is net revenue. Multiply by gross margin before it is called
+Observed LTV at 90, 180 and 365 days is net revenue. Multiply by gross margin before it is called
 LTV or held against CAC.
 
 ## Payback in months

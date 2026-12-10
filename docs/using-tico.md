@@ -131,7 +131,7 @@ the Flow tab) steps through them. See [Asks and OKs](tasks.md#asks-and-oks).
 
 **Marked a task Done by mistake?**
 Choose **Undo** in the toast, or open the finished task under **Done** (the archive button) and choose **Reopen**.
-The earlier completion stays in its history, while Goals and KPIs count it as active again.
+The earlier completion stays in its history, while Goals count it as active again.
 
 An update takes no replies: to talk about one, open its bot's chat. An acknowledgement such as "Thanks" needs only a
 short answer; it does not need a new task.

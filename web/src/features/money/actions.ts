@@ -1,10 +1,9 @@
 import type { AnyRouter } from '@tanstack/react-router';
 import * as z from 'zod/mini';
 import { defineAction } from '@/actions';
-import { chatAddress } from '@/lib';
 import { ApiError } from '@/api/client';
-import { directoryQuery, meQuery, queryClient } from '@/data';
-import { budgetDay, lastFullMonth, monthName } from './model';
+import { directoryQuery, queryClient } from '@/data';
+import { budgetDay } from './model';
 import {
   addBudget,
   addStripeHook,
@@ -16,10 +15,6 @@ import {
   connectSource,
   decide,
   disconnectBooks,
-  findGrowthManager,
-  askGrowthManager,
-  growthReadQuery,
-  segmentsQuery,
   KEY_SOURCES,
   removeBudget,
   cachedBudget,
@@ -27,26 +22,17 @@ import {
   setBillsAddress,
   setBudgetAmount,
   accessQuery,
-  addReading,
-  archiveKpi,
-  placeKpi,
-  createKpi,
-  updateKpi,
   type Decided,
 } from './queries';
 import { FINANCE_TAB_IDS } from './search';
 import { capsOf, tabShown, type AccessList } from './caps';
 import { asOfDay, balanceCsv, balanced, billPayload, compareDay, download, entryPayload, invoicePayload, paidPayload, toCents } from './ledger';
 import { TX_STATUSES, validateFinanceSearch } from './search';
-import { toast } from '@/kit/Toast';
 
-/* Every view and change on Finance and Growth. Tabs, ranges and the open panel live in the address, so Back undoes a
-   view; a budget change is shown first and taken back if the server refuses it. Growth is read here: its changes go
-   through the Growth Manager's chat, as in the old app. */
+/* Every view and change on Finance. Tabs, ranges and the open panel live in the address, so Back undoes a view; a
+   budget change is shown first and taken back if the server refuses it. */
 
 const FIN = '/company/finance';
-// Growth's numbers are on Strategy's page
-const GROWTH = '/company/strategy';
 const id = z.string().check(z.minLength(1), z.maxLength(200));
 const ym = z.string().check(z.regex(/^\d{4}-(0[1-9]|1[0-2])$/), z.describe('a month, 2026-11'));
 const dollars = z.number().check(z.minimum(0), z.maximum(1_000_000_000));
@@ -495,106 +481,6 @@ export const setBudgetPeriod = defineAction({
   target: () => ({ kind: 'range', id: 'budgets' }),
 });
 
-// ---------------------------------------------------------------- Growth views
-
-export const setSegment = defineAction({
-  id: 'growth.setSegment',
-  title: 'Show Growth for all customers or one segment',
-  kind: 'view',
-  input: z.strictObject({ segment: z.optional(z.string().check(z.minLength(1), z.maxLength(80), z.regex(/^[\w-]+$/), z.describe('a segment slug'))) }),
-  run: ({ router }, { segment }) => go(router, GROWTH, { segment, panel: undefined }),
-  did: () => 'Showed the segment',
-  target: () => ({ kind: 'range', id: 'segment' }),
-});
-
-export const setMonth = defineAction({
-  id: 'growth.setMonth',
-  title: 'Show Growth for a month',
-  kind: 'view',
-  input: z.strictObject({ month: ym }),
-  run: ({ router }, { month }) => go(router, GROWTH, { month }),
-  did: () => 'Showed the month',
-  target: () => ({ kind: 'range', id: 'growth' }),
-});
-
-export const openChannel = defineAction({
-  id: 'growth.openChannel',
-  title: 'Open a channel: where its number comes from',
-  kind: 'view',
-  input: z.strictObject({ channel: id }),
-  run: ({ router }, { channel }) => go(router, GROWTH, { panel: `channel:${channel}` }),
-  did: () => 'Opened the channel',
-  target: ({ channel }) => ({ kind: 'channel', id: channel }),
-});
-
-/** What the page shows, in words, ahead of a question: "Rental, October 2026". */
-function growthScopeWords(router: AnyRouter, qc: typeof queryClient) {
-  const loc = router.state.location;
-  if (loc.pathname !== GROWTH) return '';
-  const search = loc.search as { segment?: string; month?: string };
-  const read = qc.getQueryData(growthReadQuery(search.segment, search.month).queryKey);
-  // the segment as the board names it (its read), else the list's name, else the address's own word: never "All"
-  // for a segment whose names have not loaded
-  const seg = search.segment && qc.getQueryData(segmentsQuery.queryKey)?.segments.find((x) => x.slug === search.segment);
-  const name = search.segment ? (read?.segment?.name ?? (seg ? seg.name : search.segment)) : 'All';
-  return `${name}, ${monthName(read?.period ?? search.month ?? lastFullMonth())}`;
-}
-
-/** Growth changes (channels, customers, sources) are asked of the Growth Manager: its chat opens beside the page. With
-    words, they are sent first, led by the scope and month on screen. Ordinary messaging, so Tico may ask too. */
-/** What `growth.askManager` answers when the org rules held the words: nothing was sent and nothing opens. */
-const HELD = 'held';
-
-export const askManager = defineAction({
-  id: 'growth.askManager',
-  title: 'Ask the Growth Manager',
-  kind: 'change',
-  input: z.strictObject({ text: z.optional(z.string().check(z.minLength(1), z.maxLength(4000))) }),
-  run: async ({ router, queryClient: qc }, { text }): Promise<string> => {
-    // where it was asked from (the page, its month, segment and open panel), before anything is awaited: the chat
-    // opens beside only if the person is still there
-    const here = () => {
-      const q = new URLSearchParams(router.state.location.searchStr);
-      q.delete('chat');
-      q.sort();
-      return `${router.state.location.pathname}?${q.toString()}`;
-    };
-    const at = here();
-    // what the words are about, read now too: the segment and month on screen, and the channel open in its panel
-    const lead = growthScopeWords(router, qc);
-    const panel = (router.state.location.search as { panel?: string }).panel ?? '';
-    const channel = panel.startsWith('channel:') ? panel.slice('channel:'.length) : '';
-    const who = await findGrowthManager(qc);
-    if (!who) throw new Error('No Growth Manager');
-    const words = text?.trim();
-    let chat = chatAddress(who, 'agent');
-    if (words) {
-      const sent = await askGrowthManager(who, lead ? `${lead}: ${words}` : words, channel ? { kind: 'channel', id: channel } : undefined);
-      // held by the org rules: the words are in the hold, and no chat opens
-      if (!sent) {
-        toast({ text: 'Held for a check' });
-        return HELD;
-      }
-      // the thread it went to, as the server answered it, opens beside the page
-      const thread = sent.conversation_id || sent.thread_id;
-      if (thread) chat = `thread:${thread}`;
-    }
-    if (here() === at) await router.navigate({ to: '.', search: (prev: Record<string, unknown>) => ({ ...prev, chat }) });
-    return chat;
-  },
-  did: ({ text }, out) => (out === HELD ? 'Held for a check' : text?.trim() ? 'Asked the Growth Manager' : 'Opened the chat'),
-  target: (_i, chat) => (chat && chat !== HELD ? { kind: 'chat', id: chat } : null),
-});
-
-export const closeGrowthPanel = defineAction({
-  id: 'growth.closePanel',
-  title: 'Close the Growth panel',
-  kind: 'view',
-  input: z.strictObject({}),
-  run: ({ router }) => closeHere(router),
-  did: () => 'Closed the panel',
-});
-
 // ---------------------------------------------------------------- bills, invoices, cards, entries, the balance sheet (s405-s411, s449, s475)
 
 /* A bill or an invoice is entered as a draft and decided from its panel, each decision tried first by its dialog (s449).
@@ -953,137 +839,4 @@ export const setLine = defineAction({
   },
   did: (_i, out) => waits(out, 'Saved'),
   target: ({ tx }) => ({ kind: 'tx', id: tx }),
-});
-
-// ---------------------------------------------------------------- KPIs, opened from Growth's tiles
-
-const kpi = z.string().check(z.minLength(1), z.maxLength(200), z.describe('a KPI id'));
-const goalId = z.string().check(z.minLength(1), z.maxLength(200), z.describe('a goal id'));
-const toKpi = (router: AnyRouter, panel: string) => go(router, GROWTH, { panel });
-
-export const openKpi = defineAction({
-  id: 'kpis.open',
-  title: 'Open a KPI',
-  kind: 'view',
-  input: z.strictObject({ kpi }),
-  run: ({ router }, { kpi }) => toKpi(router, `kpi:${kpi}`),
-  did: () => 'Opened the KPI',
-  target: ({ kpi }) => ({ kind: 'kpi', id: kpi }),
-});
-
-export const openKpiForm = defineAction({
-  id: 'kpis.openForm',
-  title: 'Edit a KPI',
-  kind: 'view',
-  input: z.strictObject({ kpi }),
-  run: ({ router }, { kpi }) => toKpi(router, `kpi-edit:${kpi}`),
-  did: () => 'Opened the KPI form',
-  target: () => ({ kind: 'panel', id: 'kpi-form' }),
-});
-
-export const openKpiPlace = defineAction({
-  id: 'kpis.openPlace',
-  title: 'Place a KPI: what it feeds and its role',
-  kind: 'view',
-  input: z.strictObject({ kpi }),
-  run: ({ router }, { kpi }) => toKpi(router, `kpi-place:${kpi}`),
-  did: () => 'Opened the KPI’s place',
-  target: () => ({ kind: 'panel', id: 'kpi-place' }),
-});
-
-export const kpiUpdate = defineAction({
-  id: 'kpis.update',
-  title: 'Change a KPI: its name, unit, direction and who reads it, and with a goal, its target and by-when',
-  kind: 'change',
-  input: z.strictObject({
-    kpi,
-    goal: z.nullable(goalId),
-    name: z.string().check(z.minLength(1), z.maxLength(200)),
-    unit: z.string().check(z.maxLength(20)),
-    direction: z.enum(['up', 'down'] as const),
-    target: z.nullable(z.number()),
-    deadline: z.nullable(day),
-    owner: z.nullable(mate),
-  }),
-  // The form closes only once every change is taken: a refusal leaves it open, saying so.
-  run: async ({ router }, { kpi, goal, ...f }) => {
-    const out = await updateKpi(kpi, goal, f);
-    await toKpi(router, `kpi:${kpi}`);
-    return out;
-  },
-  did: () => 'Changed the KPI',
-  target: ({ kpi }) => ({ kind: 'kpi', id: kpi }),
-});
-
-export const openKpiNew = defineAction({
-  id: 'kpis.openNew',
-  title: 'Add a KPI, on a goal or on its own',
-  kind: 'view',
-  input: z.strictObject({ goal: z.optional(goalId) }),
-  run: ({ router }, { goal }) => toKpi(router, goal ? `kpi-new:${goal}` : 'kpi-new'),
-  did: () => 'Opened the new KPI form',
-  target: () => ({ kind: 'panel', id: 'kpi-form' }),
-});
-
-export const kpiCreate = defineAction({
-  id: 'kpis.create',
-  title: 'Add a KPI: its name, unit, direction and who reads it, and with a goal, its target and by-when',
-  kind: 'change',
-  input: z.strictObject({
-    goal: z.nullable(goalId),
-    name: z.string().check(z.minLength(1), z.maxLength(200)),
-    unit: z.string().check(z.maxLength(20)),
-    direction: z.enum(['up', 'down'] as const),
-    target: z.nullable(z.number()),
-    deadline: z.nullable(day),
-    owner: z.nullable(mate),
-  }),
-  // The form closes onto the new KPI once it is made.
-  run: async ({ router }, { goal, ...f }) => {
-    const out = await createKpi(goal, f);
-    await toKpi(router, `kpi:${out.kpi.id}`);
-    return out;
-  },
-  did: ({ name }) => `Added “${name}”`,
-  target: (_input, out) => (out ? { kind: 'kpi', id: out.kpi.id } : null),
-});
-
-export const kpiArchive = defineAction({
-  id: 'kpis.archive',
-  title: 'Archive a KPI',
-  kind: 'change',
-  input: z.strictObject({ kpi }),
-  run: async ({ router }, { kpi }) => {
-    const out = await archiveKpi(kpi);
-    await closeHere(router);
-    return out;
-  },
-  did: () => 'Archived the KPI',
-});
-
-export const kpiAddReading = defineAction({
-  id: 'kpis.addReading',
-  title: 'Add a KPI reading',
-  kind: 'change',
-  input: z.strictObject({ kpi, value: z.number() }),
-  run: ({ queryClient: qc }, { kpi, value }) => addReading(kpi, value, qc.getQueryData(meQuery.queryKey)?.id ?? null),
-  did: ({ value }) => `Added a reading of ${value}`,
-  target: ({ kpi }) => ({ kind: 'kpi', id: kpi }),
-});
-
-const kpiRole = z.enum(['north_star', 'input', 'guardrail', 'check_signups', 'check_new_customers', 'check_cost'] as const);
-
-/** What a KPI feeds and its role in the KPI tree. */
-export const kpiPlace = defineAction({
-  id: 'kpis.place',
-  title: 'Place a KPI in the KPI tree',
-  kind: 'change',
-  input: z.strictObject({ kpi, feeds: z.nullable(kpi), role: z.nullable(kpiRole) }),
-  run: async ({ router }, { kpi, feeds, role }) => {
-    const out = await placeKpi(kpi, feeds, role);
-    await toKpi(router, `kpi:${kpi}`);
-    return out;
-  },
-  did: () => 'Placed the KPI',
-  target: ({ kpi }) => ({ kind: 'kpi', id: kpi }),
 });

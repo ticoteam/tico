@@ -1,13 +1,13 @@
 // Company, Strategy (and Brand), Market, Products and Risk. The only file other code imports from this feature.
 
 export { CompanyPage, type CompanySearch } from './CompanyPage';
-export { BrandPage, STRATEGY_TABS, strategyHead, StrategyRead, strategyTabs, useNoStrategy, type StrategySearch, type StrategyTab } from './StrategyPage';
+export { BrandPage, STRATEGY_TABS, strategyHead, StrategyPage, StrategyRead, strategyTabs, type StrategySearch, type StrategyTab } from './StrategyPage';
 export { MarketPage } from './MarketPage';
 export { ProductsPage, type ProductsSearch } from './ProductsPage';
 export { matterWhen, RiskPage, type RiskSearch, type RiskView } from './RiskPage';
 export { LinksEntry, RuleLinks } from './RuleLinks';
 export { floorQuery, goalNeedsQuery, goalsTreeQuery, productsQuery, risksQuery, riskQuery, strategyQuery, type GoalColour, type GoalNeed, type TreeGoal } from './queries';
-export { amount, Face, NameOf } from './parts';
+export { Face, NameOf } from './parts';
 export {
   loadCompany,
   loadDisputes,

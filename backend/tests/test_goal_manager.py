@@ -1,6 +1,6 @@
 """The Strategy Owner (templates/catalog/strategy-owner, docs/goals-and-kpis.md) is built in like the Librarian:
 a required bootstrap card, routines that start paused, a company from before it gets it on update, nobody
-archives it, only the owner edits it, and its daily pass starts once the first KPI exists."""
+archives it, and only the owner edits it."""
 
 import yaml
 from fastapi.testclient import TestClient
@@ -44,13 +44,12 @@ def built(environment):
     return api, record
 
 
-def test_it_is_built_for_every_company_with_its_two_pass_routines_paused(environment):
+def test_it_is_built_for_every_company_with_its_weekly_review_paused(environment):
     api, record = built(environment)
     assert sorted(row["slug"] for row in record["bots"]) == ["agent-ops", "assistant", "strategy-owner"]
     assert all(row["setup_task_id"] is None for row in record["bots"])  # the runner sets it up, not Agent Ops
     assert states(api)["strategy-owner"] == "active"
     assert {k: v["enabled"] for k, v in routines(api).items()} == {
-        "strategy-owner:kpi-pass": 0,
         "strategy-owner:goals-review": 0,
         "strategy-owner:market-briefing": 1,
     }

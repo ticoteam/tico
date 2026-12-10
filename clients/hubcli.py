@@ -936,8 +936,7 @@ def _parser(off):
     )
     s.set_defaults(fn="task attach")
 
-    cli_spec.add(sub, goal_commands.GOAL)  # tico goal, kpi and proposal: clients/commands/goals.py
-    cli_spec.add(sub, goal_commands.KPI)
+    cli_spec.add(sub, goal_commands.GOAL)  # tico goal and proposal: clients/commands/goals.py
     cli_spec.add(sub, goal_commands.PROPOSAL)
 
     cli_spec.add(sub, rule_commands.CLI)  # tico rules: clients/commands/rules.py
@@ -947,7 +946,6 @@ def _parser(off):
     cli_spec.add(sub, browser_commands.CLI)  # tico browser: clients/commands/browser.py
     cli_spec.add(sub, logins.CLI)  # tico login: clients/commands/logins.py
     cli_spec.add(sub, tools_commands.ACCESS)  # tico access: clients/commands/tools.py
-    cli_spec.add(sub, strategy_commands.CLI)  # tico growth: clients/commands/strategy.py
 
     cli_spec.add(sub, market_commands.CLI)  # tico market: clients/commands/market.py
 
@@ -1400,15 +1398,6 @@ def _parser(off):
     s.set_defaults(fn="contacts attribute add")
     cli_spec.add(sub, task_work_commands.GENERAL_MANAGER)  # tico general-manager: clients/commands/task_work.py
     cli_spec.add(sub, computers.MAINTENANCE)  # tico maintenance: clients/commands/computers.py
-    roadmap = sub.add_parser(
-        "roadmap", help="the Roadmap: the Product pipeline's tasks ranked by who asked for them"
-    ).add_subparsers(dest="sub")
-    s = roadmap.add_parser("tasks", help="roadmap tasks ranked by requests, organization or size")
-    s.add_argument("--sort", choices=["requester_count", "external_requesters", "important", "organization", "size"])
-    s.add_argument("--direction", choices=["asc", "desc"])
-    s.add_argument("--limit", type=int)
-    s.add_argument("--offset", type=int)
-    s.set_defaults(fn="roadmap tasks")
     keys = sub.add_parser(
         "service-key", help="keys another system uses to file tasks, or to update this install (owner and admins)"
     ).add_subparsers(dest="sub")
@@ -1487,8 +1476,6 @@ RENAMED = [
     (("goal", "auto"), ("goal", "status"), (), _goal_auto),
     (("goal", "checkins"), ("goal", "checkin-list"), (), None),
     (("goal", "checkin", "list"), ("goal", "checkin-list"), (), None),
-    (("kpi", "add"), ("kpi", "create"), (), None),
-    (("kpi", "readings"), ("kpi", "show"), (), None),
     (("context", "search"), ("doc", "search"), (), _context_search),
     (("context", "show"), ("doc", "read"), (), None),
     (("docs", "links"), ("doc", "link-list"), (), None),
@@ -1526,7 +1513,6 @@ RENAMED = [
     (("judge",), ("decision", "ask"), (), None),
     (("gtm", "show"), ("strategy", "show", "--section", "how"), (), _gtm_how),
     (("gtm", "summary"), ("strategy", "show", "--section", "how"), (), _gtm_how),
-    (("gtm", "sources"), ("growth", "source", "list"), (), None),
 ]
 RENAMED.sort(key=lambda rule: -len(rule[0]))
 
@@ -1571,10 +1557,6 @@ REMOVED = [
     (("task", "thumbs"), "asks no longer take a thumbs up or down; answer the ask: tico task answer"),
     (("task", "type"), PIPELINE_INSTEAD),
     (("task", "types"), PIPELINE_INSTEAD),
-    (
-        ("growth", "idea"),
-        'a growth idea is a task: tico task create --owner <bot> --title "..." --label channel:<slug>',
-    ),
 ]
 REMOVED.sort(key=lambda rule: -len(rule[0]))
 NOTICE_COMMANDS = ("list",)  # the subcommands `tico notice` has now

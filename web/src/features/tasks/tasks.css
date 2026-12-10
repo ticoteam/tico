@@ -229,25 +229,8 @@ html[data-layout="cards"] .sp-pp-facts>:is(.sp-s2,.sp-s3,.sp-s4){grid-column:spa
 html[data-layout="cards"] .sf-row{grid-template-columns:minmax(0,1fr)}
 html[data-layout="cards"] .sf-verdicts{justify-content:flex-start}
 
-/* Roadmap (more.css): the track is how far a task is through its pipeline; the last column is its date */
+/* a row's second line sits in the row's own grid */
 .row-sub{display:contents}
-.task.rm{grid-template-columns:24px minmax(0,1fr) auto 86px var(--av-sm) 52px}
-.rm .track{width:72px;margin:0}
-.rm .row-pills{align-items:center}
-.rm-lock{display:grid;color:var(--muted)}
-.rm-lock .ico{width:14px;height:14px;stroke-width:1.8}
-/* Shipped: a section drawn shut; a phone draws one line in its place (RoadmapPage) */
-html[data-layout="cards"] .task .row-sub{grid-area:pills;display:flex;align-items:center;gap:var(--s-2)}
-html[data-layout="cards"] .task .row-sub .row-pills:empty{display:none}
-html[data-layout="cards"] .task.rm{grid-template-columns:20px minmax(0,1fr) var(--av-sm) 46px}
-html[data-layout="cards"] .task.rm .track{order:-1}
-html[data-layout="cards"] .stage-fold a{min-height:var(--ctl);display:inline-flex;align-items:center}
-
-/* Requesters: who asked for a roadmap task */
-.rq{grid-template-columns:var(--av-sm) minmax(0,1fr) auto var(--ctl-sm);column-gap:var(--s-2h)}
-.rq-list{display:grid;max-height:calc(var(--row) * 8);overflow:auto;scrollbar-width:thin}
-.rq-line{margin:0;font-size:var(--t-sm);color:var(--muted)}
-.rq-form{display:grid;gap:var(--s-3)}
 
 /* a shelf's own state line (Archived), set in from the page's edge */
 .flow-shelf-state{padding-inline-start:var(--page-x);color:var(--muted)}

@@ -18,9 +18,7 @@ from backend.tests.helpers.api import get, post, put
 from backend.tests.helpers.api_tools import key, tool
 from backend.tests.helpers.chat_goals import setup
 from backend.tests.helpers.goal_asks import asks, goal_manager
-from backend.tests.helpers.goal_cards import filed_earlier
 from backend.tests.helpers.inbox_snooze import snooze, snoozed, unsnooze
-from backend.tests.helpers.kpis import goal_with_kpi, log
 from backend.tests.helpers.openapi_v2 import conforms
 from backend.tests.helpers.usage_limits import finish, fleet, start
 from backend.tests.helpers.usage_limits import put as put_limit
@@ -42,19 +40,16 @@ def count(api, token):
 
 
 def ben_proposal(api):
-    """A target proposal on Ben's goal, filed by the Strategy Owner as a task asking Ben: (proposal, its task)."""
+    """A wording proposal on Ben's goal, filed by the Strategy Owner as a task asking Ben: (proposal, its task)."""
     goal_manager(api)
-    goal, kpi = goal_with_kpi(api, token="ben-test", owner="ben")
-    log(api, kpi["id"], 45, token="ben-test", period_end=H.now())
+    goal = post(api, "goals", {"title": "Raise activation", "owner": "ben"}, token="ben-test")["goal"]
     body = {
-        "kind": "kpi_target",
+        "kind": "goal_wording",
         "goal_id": goal["id"],
-        "kpi_id": kpi["id"],
-        "reason": "The deadline cannot be met at this pace",
-        "payload": {"kind": "improve", "baseline": 40, "target": 60, "deadline": "2099-12-31"},
+        "reason": "The title says what is measured",
+        "payload": {"title": "Raise activation to 60%"},
     }
-    with filed_earlier():  # a kind goals no longer take, still decided while one waits
-        proposal = post(api, "proposals", body, token="ben-test")["proposal"]
+    proposal = post(api, "proposals", body, token="ben-test")["proposal"]
     [task] = [a for a in asks(api) if a["kind"] == "proposal"]
     return proposal, task
 

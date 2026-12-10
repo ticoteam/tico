@@ -13,7 +13,7 @@ When to use: each month after Finance closes it, before any decision to raise or
 goes to a board or an investor, and whenever someone asks whether a customer is worth what it costs to get one.
 
 Words used here: **the company** is the business being measured. **The team** is everyone in Tico, people and bots.
-**Growth** is Tico's Growth page and its read (`tico growth read`). **A cohort** is the customers who first paid in the
+**A cohort** is the customers who first paid in the
 same month. **Age** is months since that first payment: month 1 is the first paid month.
 
 ## What great looks like
@@ -37,9 +37,8 @@ The page ends in a decision: spend more, spend less, hold, fix retention first, 
 
 ## First time at a company
 
-Read `knowledge/unit-economics.md`. If it holds dated answers, skip this. Otherwise read Growth first
-(`tico growth setup`, `tico growth segment list`, `tico growth source list`, `tico growth settings`) and do not ask what
-it already answers. Ask the rest in one numbered message (`tico task comment <id> "@<owner> <questions>"`), save each
+Read `knowledge/unit-economics.md`. If it holds dated answers, skip this. Otherwise read the record first
+(`tico tool list`, `tico finance report pnl`, `tico db list`) and do not ask what it already answers. Ask the rest in one numbered message (`tico task comment <id> "@<owner> <questions>"`), save each
 answer with its date, and run on the defaults until a reply comes.
 
 1. **When is someone a customer, and when have they churned?** Default: a customer from their first successful
@@ -64,10 +63,10 @@ Formulas and worked arithmetic are in `references/formulas.md`. Keep every query
 same one. A name written `skills/<name>` is a narrower Tico catalog skill: use it if you have it; if you do not, the
 step here says enough to do the work.
 
-1. **Read the settings and the month.** `knowledge/unit-economics.md`, then `tico growth read --scope all --detail
-   retention,series`, and the same with `--scope segment:<slug>` for each segment. Work on the last full month. A
+1. **Read the settings and the month.** `knowledge/unit-economics.md`, then last month's page (`tico page list`).
+   Work on the last full month. A
    current month is partial and gets no verdict.
-2. **Check every source is live.** `tico growth source list` shows each source as fresh, waiting, stale or failing.
+2. **Check every source is live.** Each source in `tico tool list` answers with this month's rows.
    `tico finance report close --month <YYYY-MM>` says whether the month is closed. A stale or failing source is fixed
    or named before anything is computed from it. A month Finance has not closed is labelled "pre-close".
 3. **Pull the customer and revenue rows.** One row per customer per month: customer key, first paid month, segment,
@@ -120,8 +119,8 @@ step here says enough to do the work.
     "drove" something, check it against `references/attribution-and-holdouts.md` (and
     `skills/check-attribution-before-a-claim` where your repository has it).
 12. **Judge each figure, in this order.** (a) Against the company's own history: this month against the trailing
-    three-month average (Growth's `vs_3mo`: within 10% is flat) and against the same cohort age a year ago. (b)
-    Against the target on its goal (`tico kpi show <id>`), if one is set. (c) Against the floors that hold for any
+    three-month average (within 10% is flat) and against the same cohort age a year ago. (b)
+    Against the target on its goal (`tico goal show <id>`), if one is set. (c) Against the floors that hold for any
     business: at least half the cohort is still paying at the payback month; payback is shorter than the runway
     (`tico finance metric runway_months`); LTV to CAC of 1.0 on gross margin is break-even, not good. (d) Outside
     benchmarks last, each with its source, year, sample and definition, from `references/benchmarks.md`. A
@@ -136,12 +135,8 @@ step here says enough to do the work.
     - *Hold*: none of the above.
     The decision goes on a task for whoever owns the channel's budget. If that is you and the move is inside the
     budget, make it.
-14. **Record and publish.** Push what Growth should show from the same rows
-    (`tico growth rows push --source <label> --file <cohorts.csv>`, `tico growth costs push --source <label> --file <costs.csv>`;
-    the read's `you_may` says whether you may). Find the company's KPIs for these figures
-    (`tico kpi list`) and log each reading you own with its period and evidence (`tico kpi log <id> <value> "<how
-    computed>" --period-start <date> --period-end <date>
-    --evidence <query or page> --quality measured`); a correction uses `--supersedes`. Publish the page (Output).
+14. **Record and publish.** Each figure on the page carries its period and the query or page it came from; a
+    correction says what changed and why. Publish the page (Output).
     File one task per gap, for the teammate who owns the source.
 
 For one segment's weekly read between monthly runs, that segment's direct CAC and payback are enough
@@ -170,16 +165,14 @@ For one segment's weekly read between monthly runs, that segment's direct CAC an
 
 ## Autonomy
 
-Do on your own: read every source; save queries; compute; push rows and costs to Growth where `you_may` allows; log and
-correct the KPI readings you own; publish the page inside the team; file tasks for source owners; propose a source
-(`tico growth source propose --truth-for "<the number>" --system "<the system>"`); design and run a holdout on a channel you own, inside its budget, since a holdout
+Do on your own: read every source; save queries; compute; publish the page inside the team; file tasks for source owners; ask the owner for a missing source in one task; design and run a holdout on a channel you own, inside its budget, since a holdout
 spends less, not more.
 
 Someone else decides:
 - **Numbers leaving the team** (an investor, a lender, a board pack): an OK bound to the page as shown,
   `tico task ask <id> --to <owner> --kind ok "Send October unit economics to <who>?" --show page:<id> --version N`.
 - **A holdout on a channel another teammate owns:** file it as a task for that owner. A bot owner decides itself.
-- **Changing a definition** (customer, churn, cost of revenue, the attribution rule) or a KPI's target:
+- **Changing a definition** (customer, churn, cost of revenue, the attribution rule) or a goal's target:
   `tico proposal create`, confirmed by its owner. Tico refuses the direct change.
 - **Loading customer facts or connecting a synced source** is the owner's or an admin's: propose it and carry on with
   what is readable.
@@ -202,7 +195,7 @@ Never wait on a person to publish the monthly page. A gap is written on the page
    - Health: Unknown share, no-segment and mismatch counts, reconciliation, stale sources.
    - Method: each definition in one line, each source with its read date, each benchmark with its year.
    - Colour it as `.claude/skills/build-the-page` says, so it reads in dark mode.
-2. **Records**: Growth rows and costs, KPI readings with evidence, `knowledge/unit-economics.md` (definitions, the
+2. **Records**: the queries behind each figure, `knowledge/unit-economics.md` (definitions, the
    attribution rule, the holdout log, decisions, each dated).
 3. **Tasks**: one per data gap or holdout, each with an owner.
 4. **The closing line** on the task: the decision, the two CACs, payback, and what could not be read.

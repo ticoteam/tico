@@ -1,7 +1,6 @@
 """Every run stands on its goals (backend/learned.py `ambient`, backend/run_header.py `goal_line`): the goals a bot
 serves and the org rules it follows reach each turn's standing context with no colour, time or count in it, a hidden
-goal is never named, a sub-task serves its parent's goal, and a goal is coloured by its latest check-in while KPIs stay
-Growth's."""
+goal is never named, a sub-task serves its parent's goal, and a goal is coloured by its latest check-in."""
 
 import json
 
@@ -13,7 +12,6 @@ from backend import strategy as S
 from backend.auth import Identity
 from backend.tests.helpers.api import assign, get, post, ready, runner
 from backend.tests.helpers.engine import new_task
-from backend.tests.helpers.kpis import goal_with_kpi, log
 
 
 def ambient(api, bot="ops", auth=True):
@@ -206,48 +204,18 @@ def test_a_newer_check_in_recolours_a_goal_a_person_coloured(company):
     assert row["status_note"].startswith("Check-in ") and row["status_note"].endswith(": on track")
 
 
-def test_new_goal_kpi_target_and_why_proposals_are_refused(api):
+def test_a_new_why_proposal_is_refused(api):
     goal = post(api, "goals", {"title": "Ship v2", "owner": "ana"})["goal"]
-    kpi = post(api, "kpis", {"name": "Signups", "owner": "me"})["kpi"]
-    for kind, payload, extra in (
-        ("goal_kpi", {"kpi_id": kpi["id"]}, {}),
-        ("kpi_target", {"kind": "maintain", "min": 1}, {"kpi_id": kpi["id"]}),
-        ("goal_why", {"why": "It is the vision."}, {}),
-    ):
-        body = {"kind": kind, "goal_id": goal["id"], "payload": payload, "reason": "r", **extra}
-        refused = post(api, "proposals", body, expected=422)["error"]
-        assert refused["detail"] == G.NO_LONGER_PROPOSED[kind]
+    body = {"kind": "goal_why", "goal_id": goal["id"], "payload": {"why": "It is the vision."}, "reason": "r"}
+    refused = post(api, "proposals", body, expected=422)["error"]
+    assert refused["detail"] == G.NO_LONGER_PROPOSED["goal_why"]
 
 
-def test_growth_keeps_a_kpis_target_guardrail_and_deadline_on_its_goal_link(api):
-    from backend.modules.growth import growth_brief
-
-    goal, kpi = goal_with_kpi(api)
-    guard = post(
-        api,
-        "kpis",
-        {"name": "Refunds", "cadence": "daily", "goal_id": goal["id"], "kind": "maintain", "max": 3},
-    )["kpi"]
-    log(api, kpi["id"], 10)
-    log(api, guard["id"], 9)
-    assert post(api, "goals/refresh", {})["checked"] >= 1
-    assert get(api, f"goals/{goal['id']}")["goal"]["status"] in (None, "gray")  # never coloured by a KPI
-    with api.app.state.store.read() as c:
-        assert growth_brief._link(c, guard["id"])["max"] == 3
-        target, deadline = c.execute(
-            "SELECT target, deadline FROM goal_kpis WHERE kpi_id=? AND goal_id=?", (kpi["id"], goal["id"])
-        ).fetchone()
-    assert (target, deadline[:10]) == (70, "2099-12-31")
-
-
-def test_a_code_bot_may_list_its_goals_and_check_in_and_the_assistant_links_no_kpis():
+def test_a_code_bot_may_list_its_goals_and_check_in():
     from clients import hubtools
 
     listed = hubtools.listing(kind="bot")
     assert {"tico_goal_list", "tico_goal_checkin"} <= {t["name"] for t in listed}
-    asst_listed = {t["name"] for t in hubtools.listing(kind="assistant")}
-    for name in ("tico_kpi_link", "tico_kpi_target", "tico_kpi_unlink"):
-        assert name not in asst_listed
 
 
 def test_a_bot_filing_a_task_that_serves_no_goal_is_told_its_goal_ids_and_the_whole_command(monkeypatch, capsys):
@@ -403,45 +371,6 @@ def test_a_company_goal_is_coloured_by_the_company_owners_check_in_only(company)
         assert G.goal(c, goal["id"])["status"] == "green"
 
 
-def test_a_kpi_reading_never_rescores_a_linked_goal(api):
-    goal, kpi = goal_with_kpi(api)
-    post(api, f"goals/{goal['id']}/checkins", {"body": "On plan.", "signal": "on_track"})
-    assert get(api, f"goals/{goal['id']}")["goal"]["status"] == "green"
-    with api.app.state.store.transaction() as c:  # the check-in is older than any it still colours by
-        c.execute("UPDATE goal_checkins SET created_at=? WHERE goal_id=?", (H.shift(H.now(), days=-40), goal["id"]))
-    log(api, kpi["id"], 52, period_end=H.now())
-    post(api, f"kpis/{kpi['id']}", {"name": "Activation rate"})
-    post(api, f"kpis/{kpi['id']}/archive", {})
-    row = get(api, f"goals/{goal['id']}")["goal"]
-    assert (row["status"], row["status_source"]) == ("green", "auto")
-
-
-def test_the_assistant_never_links_retargets_or_unlinks_a_kpi_and_growth_still_does(api):
-    from backend.tests.helpers.assistant import asked, assistant_turn
-
-    goal, kpi = goal_with_kpi(api)
-    other = post(api, "kpis", {"name": "Signups", "owner": "me"})["kpi"]
-    _, attempt = assistant_turn(api, "ana-test", "Link signups to my activation goal")
-    token = attempt["token"]
-    for path, body in (
-        (f"goals/{goal['id']}/kpis", {"kpi_id": other["id"]}),
-        (f"goals/{goal['id']}/kpis", {"name": "Churn"}),
-        (f"goals/{goal['id']}/kpis/{kpi['id']}", {"kind": "maintain", "min": 1}),
-        (f"goals/{goal['id']}/kpis/{kpi['id']}/unlink", {}),
-        ("kpis", {"name": "Churn", "goal_id": goal["id"]}),
-    ):
-        refused = asked(api, path, body, token, "turn", expected=403)["error"]
-        assert refused["code"] == "forbidden", path
-    with api.app.state.store.read() as c:
-        linked = [r[0] for r in c.execute("SELECT kpi_id FROM goal_kpis WHERE goal_id=?", (goal["id"],))]
-        assert linked == [kpi["id"]] and not c.execute("SELECT 1 FROM kpis WHERE name='Churn'").fetchone()
-    # Growth's own routes, the owner's: a KPI with no goal, a reading, a read; and a link made by the owner.
-    made = post(api, "kpis", {"name": "Churn", "owner": "me"})["kpi"]
-    log(api, made["id"], 3)
-    assert get(api, f"kpis/{made['id']}")["kpi"]["id"] == made["id"]
-    post(api, f"goals/{goal['id']}/kpis", {"kpi_id": other["id"]})
-
-
 def test_the_goal_save_helper_sends_only_a_turned_down_suggestion():
     from clients.commands import goals as commands
 
@@ -449,7 +378,7 @@ def test_the_goal_save_helper_sends_only_a_turned_down_suggestion():
         def post(self, *a, **k):
             raise AssertionError("sent")
 
-    for path in ("/api/v2/goals/g1/kpis", "/api/v2/goals/g1/kpis/k1", "/api/v2/goals/g1/kpis/k1/unlink"):
+    for path in ("/api/v2/goals/g1", "/api/v2/goals/g1/checkins", "/api/v2/proposals"):
         args = {"method": "POST", "path": path, "body": "{}", "on_behalf_of": "turn"}
         try:
             commands.goal_save(Api(), args)

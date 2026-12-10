@@ -61,9 +61,9 @@ numbered message, save the answers there with the date, and work on the defaults
 ### A. Decide whether there is a role
 
 1. **Prove the work exists.** Read the last 30 days of the record, not the request: tasks (`tico task list`, or
-   `tico sql` for counts), meetings (`tico meeting search --since <date>`), team docs (`tico doc search`) and KPIs
-   (`tico kpi list`, `tico goal list`). Look for tasks with no owner or that sat still, asks that waited on a person,
-   the same request arriving more than once, and KPIs with no owner. Write down each instance with its task id or
+   `tico sql` for counts), meetings (`tico meeting search --since <date>`), team docs (`tico doc search`) and goals
+   (`tico goal list`). Look for tasks with no owner or that sat still, asks that waited on a person,
+   the same request arriving more than once, and goals with no owner. Write down each instance with its task id or
    link, how often it recurs, and what broke when it was late. If you cannot find five real instances or one outcome
    with a number behind it, there is no role yet. Say so in the task and stop.
 2. **Write the role scorecard.** Use `references/role-scorecard.md`. Mission in one sentence, three to five outcomes
@@ -100,12 +100,11 @@ numbered message, save the answers there with the date, and work on the defaults
    check in two minutes; read the first three runs end to end; when a run is wrong, fix the bot's instructions, not
    the task; after three clean runs add one routine for the work it does on a schedule. Sending outside the team stays off
    or on "Ask first" until the day-7 check passes.
-8. **Wire the outcomes to numbers.** Each scorecard outcome becomes a KPI with an owner and a source
-   (`tico kpi create`, then `tico kpi link` to the goal it serves). Tico also keeps five numbers for every bot
-   automatically, named `auto:<bot>:<metric>`: `tasks_done_7d`, `first_response_min`, `approval_rate_30d`,
-   `failed_runs_7d` and `cost_7d`. Read them with `tico kpi show`.
+8. **Wire the outcomes to numbers.** Each scorecard outcome gets an owner, a source and a goal it serves
+   (`tico goal create ... --owner <slug>`). Count the bot's own work from the record: tasks done, first reply time,
+   failed runs and cost over the last 7 days (`tico task list`, `tico sql`).
 9. **Judge it at day 7 and day 30.** Build the review page in `references/first-30-days.md`: each outcome against its
-   target from the KPI readings, the five automatic numbers, cost against the ceiling, and three runs you read in
+   target from its source, the bot's own counts, cost against the ceiling, and three runs you read in
    full. Give one verdict:
    - **Keep.** Every outcome is at target, or inside the tolerance on the scorecard and moving the right way.
    - **Fix.** An outcome missed and the cause is in the instructions, a Tool, the reasoning effort or the model. Change
@@ -161,7 +160,7 @@ numbered message, save the answers there with the date, and work on the defaults
 
 Do on your own: read the record, write the scorecard, propose dropping work, write routines, add a skill or a wider
 "Owns" to a bot you manage, ask Agent Ops for a new direct report inside the weekly limit and the cost ceiling, run the
-first week, create and link KPIs, change a report's model or reasoning effort, publish the day-7 and day-30 pages, give
+first week, create goals for the outcomes, change a report's model or reasoning effort, publish the day-7 and day-30 pages, give
 a Keep, Fix or Narrow verdict, and ask Agent Ops to archive a bot you manage when a successor is named. On the human
 path, do all the preparation: drafts, evidence summaries, kits, scheduling, chasing scorecards, the debrief pack.
 
@@ -191,7 +190,7 @@ Ask for an OK, once, with the page attached:
 - Step 3 was really tried: the page says which cheaper answers were considered and why each was not enough.
 - Every "person" line names one accepted reason and its evidence.
 - The bot's first task was narrow, and you read three runs in full before adding a routine.
-- Each outcome is a KPI with an owner, and none is marked green from a missing reading.
+- Each outcome has an owner and a source, and none is marked green from a missing number.
 - The verdict is one of Keep, Fix, Narrow, Replace, and the next review date is on the task.
 - On the human path: pay range shown; same questions and scale for every candidate; no score, rank or recommendation
   written by you; every dated legal fact was re-read at its source this month.

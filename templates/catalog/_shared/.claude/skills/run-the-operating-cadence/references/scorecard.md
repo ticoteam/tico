@@ -10,13 +10,13 @@ on time and orders shipped are what cause it.
 
 | Kind | What it is | Default rows |
 |------|------------|--------------|
-| North Star | The one KPI the strategy names as the measure of value delivered (`growth_role: north_star`) | 1 |
-| Inputs | KPIs that drive the North Star and that a teammate can move this week (`input`) | 3 to 6 |
-| Guardrails | Numbers that must not get worse while the others improve (`guardrail`): refunds, complaints, cost per order | 1 to 3 |
+| North Star | The one number the strategy names as the measure of value delivered | 1 |
+| Inputs | Numbers that drive the North Star and that a teammate can move this week | 3 to 6 |
+| Guardrails | Numbers that must not get worse while the others improve: refunds, complaints, cost per order | 1 to 3 |
 | Money | Cash and runway in months | 2 |
 | Team health | Tasks done, failed runs, asks waiting on a person more than two days | 3 |
 
-Find them with `tico kpi list`. If the team has no North Star yet, say so on the page and file a proposal to the
+If the team has no North Star yet, say so on the page and file a proposal to the
 Strategy Owner; run on money and team health until it exists.
 
 ## One row, fully written
@@ -40,14 +40,13 @@ Each row in the knowledge file carries all of these. A row missing any of them i
 2. **Show the period.** A number for a different week is labelled with its own week and shown gray.
 3. **Not read is gray.** Write why in a few words ("sign-in expired", "report not ready") and file one task to the
    teammate who can fix the source. Do not copy last week's value.
-4. **Estimates are labelled.** A reading logged with quality `estimate` or `partial` shows that word next to the
-   value and is gray until the measured value replaces it.
-5. **Do not log into another teammate's KPI.** The KPI's owner posts its readings. You read them.
-6. **Corrections supersede.** A wrong reading is replaced with `tico kpi log ... --supersedes <reading>`, and the next
-   page shows both values once with the word "restated".
-7. **Show the trend.** Beside each value, the last eight weeks as a small line or eight small bars. Direction tells
+4. **Estimates are labelled.** An estimate or a partial week shows that word next to the value and is gray until the
+   measured value replaces it.
+5. **Corrections are restated.** A wrong number is corrected on the next page, which shows both values once with the
+   word "restated".
+6. **Show the trend.** Beside each value, the last eight weeks as a small line or eight small bars. Direction tells
    more than one week's colour.
-8. **Tie money to the books.** Cash and runway come from `tico finance metric`. If that figure and the bank Tool
+7. **Tie money to the books.** Cash and runway come from `tico finance metric`. If that figure and the bank Tool
    disagree, show the finance figure and file the difference to the Finance Owner.
 
 ## Colour

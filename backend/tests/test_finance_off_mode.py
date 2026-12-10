@@ -4,7 +4,6 @@
 - Finance's hooks answer as a company without Finance (backend/area_hooks.py `FinanceOff`), never a LookupError: a
   run's hold and the CI day's dollar budget do nothing, while the ticket's VM-minutes cap (Core) still refuses;
 - the Directory's read rule denies what a reader would have seen through Finance's book (backend/entities/visible.py);
-- Growth's Finance ad spend source answers `unavailable` and keeps the spend it last wrote;
 - Finance's workers do not start, its rows stay as they were, its custody (a key its source reads, its schema step at
   start, a dev copy's scrub) still runs;
 - the MCP list, the CLI and the config's features hide Finance; Mail and the Demo reach Finance through its hook.
@@ -44,7 +43,6 @@ from backend.modules.finance.finance.core import feeds as F
 from backend.modules.finance.finance import lifespan as finance_lifespan
 from backend.modules.finance.finance.custody import CUSTODY
 from backend.modules.finance.finance.store import ads as SA
-from backend.modules.growth import growth_finance as GF
 from backend.store import H, Store
 from backend.store_hooks import OFF, StoreHooks
 from backend.tests.helpers.api import api_settings, get, headers, post
@@ -103,22 +101,15 @@ def finance_routes():
     return {r.path for router in made for r in router.routes}
 
 
-def spend(client, month):
-    rows = get(client, f"growth/cohorts?channel=search-ads&month={month}")["cohorts"]
-    return rows[0]["spend"] if rows else None
-
-
 @pytest.fixture(scope="module")
 def company_base(tmp_path_factory, api_database):
-    """The fictional company with Finance set up, one Meta Ads account's spend, a Growth Finance ad spend source synced
-    from it, a contact seen only through Finance's book, and a bank key a Finance source reads, started On once; then
+    """The fictional company with Finance set up, one Meta Ads account's spend, a contact seen only through Finance's book, and a bank key a Finance source reads, started On once; then
     its Finance turned off. What the On start saw is kept beside its settings. Built once per module: each test gets
     its own copy (`company`)."""
     settings = api_settings(tmp_path_factory.mktemp("finance-off-base"))
     with closing(sqlite3.connect(api_database.as_uri() + "?mode=ro", uri=True)) as source:
         with closing(sqlite3.connect(settings.db_path)) as target:
             source.backup(target)
-    month = AT[:7]
     with started(settings) as on:
         store = on.app.state.store
         with store.transaction() as c:
@@ -139,18 +130,6 @@ def company_base(tmp_path_factory, api_database):
                 "VALUES ('src-secret', ?, 'finance_book', 'book-1', 'restricted', ?)",
                 (ENTITY, AT),
             )
-        post(on, "growth/channels", {"slug": "search-ads", "name": "Search Ads"})
-        src = post(
-            on,
-            "growth/sources",
-            {
-                "truth_for": "spend",
-                "system": "Finance ad spend",
-                "sync_kind": GF.KIND,
-                "sync_map": {"campaigns": {"meta_ads:111:brand": "search-ads"}},
-            },
-        )
-        assert post(on, f"growth/sources/{src['id']}/sync", {})["ok"]
         tid, _rw, ro = bank(on, None)
         finance_source(on, ro, "Acme checking")
         with store.read() as c:
@@ -158,11 +137,10 @@ def company_base(tmp_path_factory, api_database):
         was = SimpleNamespace(
             paths=served_paths(on),
             features=get(on, "config")["features"],
-            spend=spend(on, month),
             sees=sees,
         )
         turn_off(store)
-    return SimpleNamespace(settings=settings, on=was, source=src["id"], month=month, tool=tid, key=ro)
+    return SimpleNamespace(settings=settings, on=was, tool=tid, key=ro)
 
 
 @pytest.fixture
@@ -239,14 +217,6 @@ def test_the_directory_denies_what_a_reader_saw_through_finance_where_it_is_off(
         with off.app.state.store.read() as c:
             assert visible.reader(c, "human:ana").grants["finance_book"] == ()
             assert visible.visible(c, "human:ana", ENTITY) is False
-
-
-def test_growth_keeps_its_last_finance_spend_and_says_finance_is_unavailable_where_it_is_off(company):
-    assert company.on.spend == 10.0
-    with started(company.settings) as off:
-        ran = post(off, f"growth/sources/{company.source}/sync", {})
-        assert (ran["ok"], ran.get("unavailable"), ran["error"]) == (False, True, GF.OFF_TEXT)
-        assert spend(off, company.month) == 10.0  # the last good figure, never zeroed for want of a feed
 
 
 def test_finances_workers_do_not_start_and_its_custody_still_runs_where_it_is_off(company, monkeypatch, tmp_path):

@@ -34,7 +34,7 @@ import { StartScreen, useSetupOwed, useStartGate } from '@/features/start/routin
 import { SUPPORT_CHAT, setSupportOpen, supportUnreadQuery, useSupportOpen } from '@/features/support/routing';
 import { improvePendingQuery } from '@/features/improve/routing';
 import { TaskModal } from '@/features/task/exports';
-import { flowCountQuery, flowQuery, pipelinesQuery, roadmapPipeline, useFlowCountRefresh, useFlowListLive } from '@/features/tasks/routing';
+import { flowCountQuery, flowQuery, pipelinesQuery, useFlowCountRefresh, useFlowListLive } from '@/features/tasks/routing';
 import { teammateAccessQuery, validateTeamSearch, whoHref } from '@/features/team/routing';
 import { ChatSheet, MessagePick } from '@/features/threads/exports';
 import { isDm, othersOf, threadListQuery } from '@/features/threads/routing';
@@ -286,8 +286,6 @@ function App() {
     chat: useLocation({ select: (l) => word((l.search as Record<string, unknown>).chat) }),
     // a watch open over Market is Listening's page (shell/pageOwner): the address parses a numeric id as a number
     watch: useLocation({ select: (l) => watchOf((l.search as Record<string, unknown>).watch) }),
-    // a channel or a KPI open beside Strategy's numbers is Growth's (shell/pageOwner)
-    panel: useLocation({ select: (l) => word((l.search as Record<string, unknown>).panel) }),
   };
   const [, top, a] = at.path.split('/');
   // A teammate's own page is the `agent` arrangement; a team's old address and your own page are plain pages. Only that
@@ -387,7 +385,7 @@ function App() {
   // On a phone: whose face the Agent icon shows (the page owner's comes with the bar)
   const chatWho = arrangement === 'agent' ? who : second ? bare(second) : callChat ? bare(callChat) : undefined;
   // Every company page's owner, in the Agent bar beside it (master plan P5): the viewer's own DM with them.
-  const place = pageAt(at.path, `?watch=${encodeURIComponent(at.watch ?? '')}&panel=${encodeURIComponent(at.panel ?? '')}`);
+  const place = pageAt(at.path, `?watch=${encodeURIComponent(at.watch ?? '')}`);
   // the phone's card is set again on any change of the page's address (path and search; a task opened over it is not
   // the page's); the fold stays per page
   const address = useLocation({ select: (l) => `${l.pathname}${JSON.stringify(pageSearch(l.search as Record<string, unknown>))}` });
@@ -661,11 +659,7 @@ function AppMenu({ note }: { note: ReactNode }) {
             org={org ?? []}
             reveal={reveal}
             teamMenu={(t) => <TeamRows team={t} onAccess={() => setAccess(t)} />}
-            pipelines={pipelines && [
-              ...pipelines.map((p) => ({ id: p.id, name: p.name, to: `/tasks/${encodeURIComponent(p.id)}` })),
-              // the Features pipeline read as horizons: only a company that has one gets the line
-              ...(roadmapPipeline(pipelines) ? [{ id: 'roadmap', name: 'Roadmap', to: '/roadmap' }] : []),
-            ]}
+            pipelines={pipelines?.map((p) => ({ id: p.id, name: p.name, to: `/tasks/${encodeURIComponent(p.id)}` }))}
             counts={{ inbox, support: some(support), improve: some(improving) }}
             // a module the company runs off has no page in the menu (Company › Finance)
             can={pageShown(modulesOff(config))}
@@ -927,8 +921,7 @@ function useOwnerBar(place: PageAt, me: string | undefined, address: string): Ow
   const company = place.owner === 'page';
   const { data: owners } = useQuery({ ...pageOwnersQuery, enabled: company && !!me });
   const { data: pipelines } = useQuery({ ...pipelinesQuery, enabled: company && !!me });
-  const pipeline =
-    place.item?.kind === 'pipeline' ? pipelines?.find((p) => p.id === place.item!.id) : place.page === 'roadmap' && pipelines ? roadmapPipeline(pipelines) : null;
+  const pipeline = place.item?.kind === 'pipeline' ? pipelines?.find((p) => p.id === place.item!.id) : null;
   // the pipeline's first agent that is set up and on the team (never a planned or archived one), else the page's
   const live = (a: Actor | undefined) => a?.kind === 'agent' && a.lifecycle !== 'planned' && a.lifecycle !== 'archived';
   const mine = useDirectory((d) => (pipeline ? [pipeline.manager, pipeline.owner].find((a) => !!a?.startsWith('bot:') && live(d.byId[a])) : undefined));

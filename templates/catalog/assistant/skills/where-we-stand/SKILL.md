@@ -24,11 +24,11 @@ Read only. Change nothing, and ask no one.
 2. **Strategy.** `tico strategy show`. `current` is null: nothing is saved, so no goal serves a live bet; for the
    owner, writing it on `[Strategy](#/strategy)` is item 1. `health_by_bet` is each bet's colour. Ignore
    `may_edit` and a missing draft: through you it is always false and hidden, even for the owner.
-3. **Each goal that is red, yellow or has no colour:** `tico goal show <id>`. Read its `kpis` (`latest.value`, the
-   `target_label`, `freshness`), its `checkins` and its open `tasks`. A goal needs its owner when it:
+3. **Each goal that is red, yellow or has no colour:** `tico goal show <id>`. Read its `checkins` and its open
+   `tasks`. A goal needs its owner when it:
    - is owned by the Team (`owner_id` `company`) and no open task names it: nobody is on it;
    - has no `bet_id` while there is a strategy;
-   - has no KPI, or only `stale` ones: say "no fresh number", never guess one.
+   - has no check-in in three weeks: say "no recent word", never guess one.
 4. **Turned down.** `tico proposal list --status rejected`. Never suggest one of these again, in any words.
 5. **Marketing.** `tico task list --label idea:live` and `tico task list --label growth:running`. A test with no update for 14 days is stalled. It is its
    bot's to move, never the person's: in a chat say it is stalled, with its link; the morning run comments for the bot.

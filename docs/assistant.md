@@ -66,7 +66,7 @@ Everyone, the owner included, has one DM: their Assistant. Three built-in helper
 them directly:
 
 - **Agent Ops** creates, changes, debugs, tests, deploys and maintains bots.
-- **The [Strategy Owner](strategy-bot.md)** gives strategy advice and proposes goal changes (goal and KPI colours and reasons, the
+- **The [Strategy Owner](strategy-bot.md)** gives strategy advice and proposes goal changes (goal colours and reasons, the
   vision).
 - **The [Librarian](librarian.md)** does research and sets up Market, Docs and the library.
 
@@ -101,13 +101,13 @@ a day expires; ask again for a new read-back.
 
 Colour, done or dropped and archive are not read back. They stay your click on the Goals page. If a read-back would
 include one, Tico refuses the whole read-back and saves nothing, and the Assistant says why in one sentence and leaves
-that change for your click. A KPI reading, the company Vision, and strategy drafts and bets stay clicks too, and are
+that change for your click. The company Vision, and strategy drafts and bets stay clicks too, and are
 refused the same way.
 
 A suggestion the Strategy Owner made that you confirm from a read-back leaves **Needs you**, as it does when you confirm
 its card. When you tell your Assistant no to a waiting Strategy Owner suggestion, it turns that suggestion down at once,
-with your words as the reason: only a card of the same kind, on the same goal, for the same KPI or measure. It needs no
-read-back. If two waiting cards of the same kind are about the same measure on the same goal, nothing is turned down,
+with your words as the reason: only a card of the same kind, on the same goal. It needs no
+read-back. If two waiting cards of the same kind are on the same goal, nothing is turned down,
 and the Assistant asks which one you mean. With no waiting card, the no is still stored as a turned-down suggestion. A
 "no" to a Why line stays a click on its card. Only the owner's Assistant reads goal changes back and turns suggestions
 down in chat.

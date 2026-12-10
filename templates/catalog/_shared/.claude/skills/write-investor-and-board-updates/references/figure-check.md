@@ -34,9 +34,8 @@ One row per figure:
    | Net burn | Change in cash over the period, with financing taken out, from `tico finance report cash_flow` | Opening cash minus closing cash, plus money raised or borrowed in the period |
    | Runway | `tico finance metric runway_months` | Cash divided by the burn the metric says it uses. State which burn: last month, or a three-month average |
    | Revenue | `tico finance report pnl` | The billing Tool's invoiced or recognised total for the period |
-   | Recurring revenue | The billing Tool or the KPI | Count of paying customers times average price, within reason; and last period plus new, minus lost |
-   | Customers | `tico growth numbers` or the KPI | A count from the billing Tool |
-   | A KPI | `tico kpi show <kpi>` | The evidence link on the reading |
+   | Recurring revenue | The billing Tool | Count of paying customers times average price, within reason; and last period plus new, minus lost |
+   | Customers | The billing Tool | A count from `tico sql` or the CRM Tool |
 
    A tie does not have to be to the cent for operating numbers. Cash does. Write the difference either way.
 3. **Same definition as last period.** Read the definition on last period's figure sheet. If the way of counting

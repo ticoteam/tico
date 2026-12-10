@@ -60,7 +60,7 @@ action items work identically whatever the source.
 Imported meetings wait in the importing person's **Pending** queue by default. Only the person
 they are filed for can open that queue or review a meeting, including through their own Agent Ops
 acting with their rights. The Team owner, participants, other people and bots cannot see pending
-or dismissed meetings. They do not appear in search, SQL exports, routines, Updates or KPIs.
+or dismissed meetings. They do not appear in search, SQL exports, routines or Updates.
 Pending is quiet: it does not add to **Needs you**. Existing meetings stay live after upgrade.
 In Meetings, **Shared** keeps the existing live list; **Pending** and **Dismissed** show only
 meetings filed for you. The page opens on Pending while it has meetings. Open a pending meeting to read it

@@ -1,7 +1,7 @@
 import type { QueryClient } from '@tanstack/react-query';
 import { budgetDay, monthSpan, pnlRange } from './model';
-import { accessQuery, budgetsQuery, growthReadQuery, pnlQuery, segmentsQuery, sourcesQuery } from './queries';
-import type { FinanceSearch, GrowthSearch } from './search';
+import { accessQuery, budgetsQuery, pnlQuery, sourcesQuery } from './queries';
+import type { FinanceSearch } from './search';
 
 /* What each page reads first, before it draws. Finance's pages draw their own states (a refusal there keeps the
    view-as Stop), so its reads are only warmed. */
@@ -25,10 +25,4 @@ export function loadFinance(qc: QueryClient, search: FinanceSearch): Promise<unk
     reads.push(qc.ensureQueryData(pnlQuery({ start: r.start, end: r.end, period, basis: search.basis ?? 'accrual' }, as)));
   }
   return Promise.all(reads).catch(() => undefined);
-}
-
-/** Growth's read, awaited: a failure is the route's fault, a refusal its no-access state. The scope tabs come as they come. */
-export function loadGrowth(qc: QueryClient, search: GrowthSearch): Promise<unknown> {
-  void qc.prefetchQuery(segmentsQuery);
-  return qc.ensureQueryData(growthReadQuery(search.segment, search.month));
 }

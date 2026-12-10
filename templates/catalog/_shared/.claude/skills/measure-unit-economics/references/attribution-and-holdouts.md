@@ -15,7 +15,7 @@ One rule for every customer and every month. The default, used until the owner c
    (`skills/ask-how-they-heard` where your repository has it).
 4. **Unknown.** None of these. Unknown is a real row. It has customers and no CAC.
 
-Tico Growth records which of these named each customer (`utm`, `code`, `asked`, `unknown`). Keep that column on every
+Record which of these named each customer (`utm`, `code`, `asked`, `unknown`). Keep that column on every
 channel table: a channel whose customers are mostly "asked" is less certain than one whose customers are mostly tagged.
 
 For sales cycles over 30 days, use a 90-day window and keep the first touch in a second column. First touch says what

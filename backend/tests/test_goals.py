@@ -1,5 +1,4 @@
-"""Goals: every node on the org chart says what it is for; colours, not percentages; KPIs anyone
-may log."""
+"""Goals: every node on the org chart says what it is for; colours, not percentages."""
 
 from backend.tests.helpers.api import get, post  # noqa: F401
 
@@ -247,10 +246,10 @@ def test_the_all_tasks_done_note_reads_right_for_one_two_and_many_tasks(company)
     assert (stored["status"], stored["status_note"]) == ("gray", "No check-in yet: 1 task done")
 
 
-def test_finished_tasks_never_make_a_goal_green_only_a_measure_or_a_check_in_does(company):
+def test_finished_tasks_never_make_a_goal_green_only_a_check_in_does(company):
     """Done tasks show effort, not that a goal is being met: a goal with only finished work shows "No check-in yet",
-    stored so the page, the CLI and the API all say it. Only an on-track check-in makes it green: a KPI on target, never."""
-    from backend import goals as GL, kpis as K
+    stored so the page, the CLI and the API all say it. Only an on-track check-in makes it green."""
+    from backend import goals as GL
     from backend.store import H
     from backend.tests.helpers import engine as X
 
@@ -269,18 +268,12 @@ def test_finished_tasks_never_make_a_goal_green_only_a_measure_or_a_check_in_doe
         setup_only = goal_with("Make Finance useful", 1)
         half = goal_with("Make Growth useful", 2, open_=2)
         checked_in = goal_with("Make Threads useful", 1)
-        measured = goal_with("Make Company useful", 1)
         by_hand = goal_with("Make Automations useful", 1)
 
         c.execute(
             "INSERT INTO goal_checkins(id, goal_id, created_at, author, sender_id, body, signal) VALUES(?,?,?,?,?,?,?)",
             (H.new_id(), checked_in["id"], H.now(), "human:ana", "human:ana", "Customers use it daily.", "on_track"),
         )
-        kpi = K.create(c, "human:ana", "human:ana", {"name": "Weekly teams", "unit": "teams", "cadence": "weekly"})
-        target, error = K.validate_target(kpi, {"kind": "maintain", "min": 10, "max": 100})
-        assert error is None
-        K.set_link(c, "human:ana", measured["id"], kpi["id"], target)
-        K.add_reading(c, "human:ana", kpi, 40)
         GL.set_status(c, "human:ana", by_hand["id"], "green", "I know it is fine.")
         # A goal coloured green from its tasks before this change: the next pass takes the green away, quietly.
         c.execute(
@@ -291,7 +284,7 @@ def test_finished_tasks_never_make_a_goal_green_only_a_measure_or_a_check_in_doe
         tasks_before = c.execute("SELECT count(*) FROM tasks").fetchone()[0]
         messages_before = c.execute("SELECT count(*) FROM messages").fetchone()[0]
         GL.refresh(c)
-        rows = {g["title"]: GL.goal(c, g["id"]) for g in (setup_only, half, checked_in, measured, by_hand)}
+        rows = {g["title"]: GL.goal(c, g["id"]) for g in (setup_only, half, checked_in, by_hand)}
         events = [e for e in GL.history(c, setup_only["id"]) if e["field"] == "status"]
         tasks_after = c.execute("SELECT count(*) FROM tasks").fetchone()[0]
         messages_after = c.execute("SELECT count(*) FROM messages").fetchone()[0]
@@ -303,7 +296,6 @@ def test_finished_tasks_never_make_a_goal_green_only_a_measure_or_a_check_in_doe
     assert seen("Make Finance useful") == ("gray", "No check-in yet: 1 task done", "auto")
     assert seen("Make Growth useful") == ("gray", "No check-in yet: 2 of 4 tasks done, latest today", "auto")
     assert seen("Make Threads useful") == ("green", "Check-in today: on track", "auto")
-    assert seen("Make Company useful") == ("gray", "No check-in yet: 1 task done", "auto")
     assert seen("Make Automations useful")[0::2] == ("green", "person")
     assert rows["Make Automations useful"]["suggest_status"] is None
     assert [e["new"] for e in events][-1] == "gray" and len([e for e in events if e["new"] == "gray"]) == 1
@@ -315,7 +307,7 @@ def test_stalled_tasks_still_warn(company):
     """Tasks can still warn: nothing done in two weeks is yellow, nothing moved in thirty days is red."""
     from datetime import timedelta
 
-    from backend import goals as GL, kpis as K
+    from backend import goals as GL
     from backend.store import H
     from backend.tests.helpers import engine as X
 
@@ -323,14 +315,14 @@ def test_stalled_tasks_still_warn(company):
         X.bot(c, "ops")
         stalled = GL.create(c, "human:ana", "Open a second city", "human:ana")
         H.task_create(c, "human:ana", "Scout Denver", "Work it.", "bot:ops", goal_id=stalled["id"], lint=False)
-        now = K.now()
+        now = H.parse_ts(H.now())
         later = {d: GL.score(c, GL.goal(c, stalled["id"]), now + timedelta(days=d)) for d in (20, 40)}
     assert later[20]["status"] == "yellow" and later[40]["status"] == "red", later
 
 
-def test_goal_and_kpi_writes_go_through_the_services_the_handler_was_given(api):
+def test_goal_writes_go_through_the_services_the_handler_was_given(api):
     """A goals write uses the request's injected services end to end, not a second read of the app's own: an override
-    of them (a test's recording writer) sees the write, archive and restore included."""
+    of them (a test's recording writer) sees the write."""
     import dataclasses
 
     from backend import deps as D
@@ -349,9 +341,5 @@ def test_goal_and_kpi_writes_go_through_the_services_the_handler_was_given(api):
     try:
         company_goal(api)
         assert len(writes) == 1
-        kid = post(api, "kpis", {"name": "Weekly teams", "unit": "teams", "cadence": "weekly"})["kpi"]["id"]
-        post(api, f"kpis/{kid}/archive", {})
-        post(api, f"kpis/{kid}/restore", {})
-        assert len(writes) == 4
     finally:
         api.app.dependency_overrides.pop(D.get_deps, None)

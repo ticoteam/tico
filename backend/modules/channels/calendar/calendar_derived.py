@@ -445,9 +445,8 @@ def _day_pills(
 def due(
     c: sqlite3.Connection, owners: list[tuple[str, str]], start_utc: datetime, end_utc: datetime
 ) -> list[dict[str, object]]:
-    """All-day pills for open tasks due on a day of the window, owned by one of `owners` (("human"|"bot", id) pairs),
-    and for goal KPIs whose deadline falls there when the KPI's owner is one of them. A KPI with no owner is not shown:
-    company KPIs have no calendar. Closed tasks, and KPIs of a done or dropped goal, are left out."""
+    """All-day pills for open tasks due on a day of the window, owned by one of `owners` (("human"|"bot", id) pairs).
+    Closed tasks are left out."""
     actors = sorted({f"{kind}:{ident}" for kind, ident in owners if kind in ("human", "bot") and ident})
     lo, hi = _utc(start_utc), _utc(end_utc)
     if not actors or lo >= hi:
@@ -483,28 +482,6 @@ def due(
                 all_day=True,
                 visibility="private" if row["private"] == 1 else "public",
                 links={"task": task_id},
-            )
-        )
-    for row in _rows(
-        c,
-        f"SELECT gk.id, gk.deadline, k.name, k.owner_id FROM goal_kpis gk JOIN kpis k ON k.id = gk.kpi_id "
-        "LEFT JOIN goals g ON g.id = gk.goal_id "
-        f"WHERE k.owner_id IN ({_marks(actors)}) AND k.archived_at IS NULL AND gk.deadline IS NOT NULL "
-        "AND substr(gk.deadline,1,10) BETWEEN ? AND ? AND COALESCE(g.status,'') NOT IN ('done','dropped')",
-        (*actors, first, last),
-    ):
-        day = _day(row["deadline"])
-        if day is None or not _day_overlaps(day, lo, hi):
-            continue
-        out.append(
-            _occurrence(
-                f"due:kpi:{row['id']}",
-                "due",
-                calendar_for(str(row["owner_id"])),
-                start=day.isoformat(),
-                end=(day + timedelta(days=1)).isoformat(),
-                title=" ".join(str(row["name"] or "").split()) or "KPI",
-                all_day=True,
             )
         )
     return sorted(out, key=lambda occ: (str(occ["start"]), str(occ["occurrence_id"])))

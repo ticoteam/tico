@@ -55,8 +55,8 @@ bot's next run. Model, name and description you may change yourself (`tico bot m
 After three clean runs in a row:
 
 - add one routine for the work it does on a schedule (`tico automation guide` shows the format);
-- create a KPI for each scorecard outcome (`tico kpi create`) and link it to its goal (`tico kpi link`);
-- log the baseline reading with its source and date.
+- give each scorecard outcome a goal (`tico goal create`) and a named source;
+- record the baseline with its source and date on the review page.
 
 ## Day 7 check
 

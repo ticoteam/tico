@@ -44,7 +44,7 @@ LIST_MAX = 100
 IDS_MAX = 50
 PAGE_SCAN = 200  # newest pages read to find the ones a reader may see
 
-# template -> its name and settings: "team" ("" is the company), "kpi", or (low, high, default) for a number.
+# template -> its name and settings: "team" ("" is the company), or (low, high, default) for a number.
 TEMPLATES = {
     "tasks_by_status": {"name": "Tasks by status", "fields": {"team": "team"}},
     # A pipeline's open, not snoozed tasks by stage: `agent` (a bot; empty is everyone's) keeps the ones it has,
@@ -56,7 +56,6 @@ TEMPLATES = {
     "done_per_week": {"name": "Done per week", "fields": {"team": "team", "weeks": (4, 26, 8)}},
     "needs_you": {"name": "Needs you", "fields": {"team": "team"}},
     "spend": {"name": "Spend", "fields": {"team": "team"}},
-    "kpi": {"name": "KPI", "fields": {"kpi": "kpi"}},
     "automation_runs": {"name": "Automation runs", "fields": {"team": "team"}},
     "latest_pages": {"name": "Latest pages", "fields": {"team": "team", "count": (1, 10, 5)}},
     # The reader's own Needs you list, its first five (the team card is needs_you).
@@ -195,12 +194,6 @@ def clean_settings(ctx, template, given, kept=frozenset()):
             value = str(value or "").strip()
             if value and value not in ctx.groups:
                 raise missing("team", value)
-        elif kind == "kpi":
-            value = str(value or "").strip()
-            if not value:
-                raise bad("Pick a KPI")
-            if not kpi_record(ctx, value):
-                raise Problem("not_found", "Unknown KPI", 404)
         elif kind == "pipeline":
             value = str(value or "").strip()
             # Its id, then its name, then its name in any case.
@@ -226,15 +219,6 @@ def clean_settings(ctx, template, given, kept=frozenset()):
                 raise bad(f"{key.capitalize()} is a number from {low} to {high}")
         out[key] = value
     return out
-
-
-def kpi_record(ctx, kid):
-    from . import goal_routes, kpis as K
-
-    record = K.kpi(ctx.c, kid)
-    if not record or record.get("owner_id") in goal_routes._hidden_owners(ctx.c, ctx.auth, ctx.who):
-        return None
-    return record
 
 
 # ---- what a card shows its reader
@@ -495,26 +479,6 @@ def spend(ctx, s):
     return {"spent": round(spent, 2), "budget": budget, "month": start[:7]}
 
 
-def kpi(ctx, s):
-    from . import kpis as K
-
-    record = kpi_record(ctx, s["kpi"])
-    if not record:
-        return None
-    view = K.view(record, K.readings(ctx.c, record["id"], effective=True))
-    latest = view.get("latest") or {}
-    return {
-        "kpi": record["id"],
-        "name": view["name"],
-        "unit": view.get("unit") or "",
-        "value": latest.get("value"),
-        "at": latest.get("period_end"),
-        "spark": view.get("spark") or [],
-        "status": view.get("status"),
-        "freshness": view.get("freshness"),
-    }
-
-
 def automation_runs(ctx, s):
     from . import automations as AU
 
@@ -638,7 +602,6 @@ DATA = {
     "done_per_week": done_per_week,
     "needs_you": needs_you,
     "spend": spend,
-    "kpi": kpi,
     "automation_runs": automation_runs,
     "latest_pages": latest_pages,
     "needs_attention": needs_attention,
@@ -1107,20 +1070,13 @@ def remove_card(ctx, cid):
 
 
 def choices(ctx, team=""):
-    """What the card and pin forms offer the reader: templates, teams, and the KPIs, pages, pipelines and agents they
-    may pick."""
-    from . import goal_routes, teammate_access
+    """What the card and pin forms offer the reader: templates, teams, and the pages, pipelines and agents they may
+    pick."""
+    from . import teammate_access
 
-    hidden = goal_routes._hidden_owners(ctx.c, ctx.auth, ctx.who)
-    kpis = [
-        {"id": r["id"], "name": r["name"]}
-        for r in ctx.c.execute("SELECT id, name, owner_id FROM kpis WHERE archived_at IS NULL ORDER BY name LIMIT 500")
-        if r["owner_id"] not in hidden
-    ]
     return {
         "templates": [{"id": k, "name": v["name"], "fields": list(v["fields"])} for k, v in TEMPLATES.items()],
         "teams": teammate_access.group_rows(ctx.c, ctx.who, ctx.groups, ctx.auth),
-        "kpis": kpis,
         "pages": pages_for(ctx, team if team in ctx.groups else "", LIST_MAX),
         # Tasks by stage: its pipelines, and the agents its reader may see.
         "pipelines": [
@@ -1281,11 +1237,11 @@ def cards_list(request: Request, deps: Injected, ids: str = "", limit: int = 50,
     **api_v2(
         "Cards and pins",
         "getCardChoices",
-        "Card templates and their settings, the teams, and the KPIs, pages, pipelines and agents the caller may pick",
+        "Card templates and their settings, the teams, and the pages, pipelines and agents the caller may pick",
     ),
 )
 def cards_choices(request: Request, deps: Injected, team: str = ""):
-    """The card templates and their settings, the teams, and the KPIs and pages the caller may pick."""
+    """The card templates and their settings, the teams, and the pages the caller may pick."""
     with deps.store.read_transaction() as c:
         return choices(_context(c, request), team)
 

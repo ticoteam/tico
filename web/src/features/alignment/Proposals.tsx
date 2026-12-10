@@ -7,7 +7,7 @@ import { Face, goalNeedsQuery, NameOf, type GoalNeed } from '@/features/company/
 import { usePress } from './parts';
 
 /* What waits on the reader about goals, beside the chart (`?panel=proposals`): suggestions are answered in place; a
-   KPI to read opens on Growth, a goal without a why on its row here. */
+   goal without a why opens on its row here. */
 
 /** What a need says on its own: the server's line, or for a suggestion, what it suggests. */
 export function needSays(n: GoalNeed): string {
@@ -17,9 +17,6 @@ export function needSays(n: GoalNeed): string {
   if (p.kind === 'strategy_draft') return bets.length === 1 && !bets[0]?.id ? 'A new bet for the strategy' : 'A change to the strategy';
   if (p.kind === 'strategy_realign') return 'Goals moved to new bets';
   if (p.kind === 'brand_draft') return 'A change to the brand book';
-  if (p.kind === 'goal_kpi') return `A KPI for ${n.goal_title || 'a goal'}`;
-  if (p.kind === 'kpi_target') return `A target for ${n.kpi_name || 'a KPI'}`;
-  if (p.kind === 'kpi_definition') return `A change to ${n.kpi_name || 'a KPI'}`;
   return n.title;
 }
 
@@ -38,7 +35,6 @@ export function Proposals() {
 }
 
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
-const growthKpi = (kpi: string) => ({ to: '/company/strategy', search: { panel: `kpi:${kpi}` } }) as const;
 
 function NeedItem({ n }: { n: GoalNeed }) {
   const press = usePress();
@@ -82,28 +78,15 @@ function NeedItem({ n }: { n: GoalNeed }) {
         <span className="row-title">{n.title}</span>
       </Link>
     );
-  if (n.kind === 'why') {
-    const goals = (n.goals ?? []) as { goal_id: string; goal_title: string }[];
-    return (
-      <section className="al-sec" aria-label={n.title}>
-        <h3>{n.title}</h3>
-        {goals.map((g) => (
-          <Link key={g.goal_id} to="/alignment" search={{ goal: g.goal_id }} className="row need-row">
-            <span className="row-title">{g.goal_title}</span>
-          </Link>
-        ))}
-      </section>
-    );
-  }
-  const kpis = n.kind === 'kpi_stale' ? ((n.kpis ?? []) as { kpi_id: string; kpi_name: string; reason?: string }[]) : n.kpi_id ? [{ kpi_id: n.kpi_id, kpi_name: n.kpi_name ?? '', reason: n.reason }] : [];
+  const goals = (n.goals ?? []) as { goal_id: string; goal_title: string }[];
   return (
-    <>
-      {kpis.map((k) => (
-        <Link key={k.kpi_id} {...growthKpi(k.kpi_id)} className="row need-row" data-target={`kpi:${k.kpi_id}`}>
-          <span className="row-title">{k.kpi_name}</span>
-          {k.reason && <span className="row-age">{k.reason}</span>}
+    <section className="al-sec" aria-label={n.title}>
+      <h3>{n.title}</h3>
+      {goals.map((g) => (
+        <Link key={g.goal_id} to="/alignment" search={{ goal: g.goal_id }} className="row need-row">
+          <span className="row-title">{g.goal_title}</span>
         </Link>
       ))}
-    </>
+    </section>
   );
 }

@@ -51,7 +51,7 @@ for (const root of ['company', 'goals', 'strategy', 'brand', 'market', 'products
 const enc = encodeURIComponent;
 /* Typed by operation (src/api/client.ts) wherever the route is in the v2 contract. Outside it, so on `api`: Market's
    reads and writes (spend, briefings, value chain, entities and sizes), Listening's stats, Access, the brand and its
-   drafts, Growth's placed KPIs and the contact search (no api_v2 mark on their routes). */
+   drafts and the contact search (no api_v2 mark on their routes). */
 const tmpId = () => `tmp:${Math.random().toString(36).slice(2, 10)}`;
 
 // ---------------------------------------------------------------- Company: the Floor and its figures
@@ -449,7 +449,7 @@ export function publishBrand(note: string) {
   });
 }
 
-// ---------------------------------------------------------------- Goals and KPIs
+// ---------------------------------------------------------------- Goals
 
 export type TreeGoal = GoalTree['goals'][number];
 
@@ -466,11 +466,11 @@ export const goalQuery = (gid: string) =>
 
 const treeKey = goalsTreeQuery.queryKey;
 
-/** A proposal on a goal or a KPI, as the tree sends it: what its card says, and whether this reader decides it. */
+/** A proposal on a goal, as the tree sends it: what its card says, and whether this reader decides it. */
 export type Proposal = GoalProposalView;
 
-/** The owner's yes or no on a proposal: the card goes once the server has taken it. A yes changes the goal or
-    its KPIs, so both are read again. */
+/** The owner's yes or no on a proposal: the card goes once the server has taken it. A yes changes the goal, so it is
+    read again. */
 export function decideProposal(id: string, decision: 'confirm' | 'reject') {
   return write<{ proposal: Proposal }>({
     key: treeKey,
@@ -478,7 +478,6 @@ export function decideProposal(id: string, decision: 'confirm' | 'reject') {
     optimistic: (t: GoalTree | undefined) => t && { ...t, proposals: t.proposals.filter((p) => p.id !== id) },
     send: async (idempotencyKey) => {
       const out = await operation('POST /api/v2/proposals/{pid}/decide', { path: { pid: id }, body: { decision } }, { idempotencyKey });
-      void queryClient.invalidateQueries({ queryKey: ['kpis'] });
       void queryClient.invalidateQueries({ queryKey: ['goals', 'detail'] });
       return out;
     },
@@ -505,14 +504,13 @@ export function createGoal(input: GoalCreate) {
     created_at: now,
     created_by_id: '',
     updated_at: now,
-    kpis: [],
     open_tasks: 0,
   };
   return write<GoalResult>({
     key: treeKey,
     optimistic: (t: GoalTree | undefined) => t && { ...t, goals: [...t.goals, shown] },
     send: (idempotencyKey) => operation('POST /api/v2/goals', { body: input }, { idempotencyKey }),
-    settle: (t: GoalTree | undefined, r) => mapGoals(t, (g) => (g.id === id ? { ...g, ...r.goal, kpis: r.goal.kpis } : g)),
+    settle: (t: GoalTree | undefined, r) => mapGoals(t, (g) => (g.id === id ? { ...g, ...r.goal } : g)),
     revert: (t: GoalTree | undefined) => mapGoals(t, (g) => (g.id === id ? null : g)),
   });
 }
@@ -544,7 +542,7 @@ export function setGoalColour(gid: string, status: GoalColour) {
     key: treeKey,
     optimistic: (t: GoalTree | undefined) => mapGoals(t, (g) => (g.id === gid ? { ...g, status, status_source: 'person' } : g)),
     send: (idempotencyKey) => operation('POST /api/v2/goals/{gid}/status', { path: { gid }, body: { status, note: '' } }, { idempotencyKey }),
-    settle: (t: GoalTree | undefined, r) => mapGoals(t, (g) => (g.id === gid ? { ...g, ...r.goal, kpis: g.kpis } : g)),
+    settle: (t: GoalTree | undefined, r) => mapGoals(t, (g) => (g.id === gid ? { ...g, ...r.goal } : g)),
   });
 }
 
@@ -554,7 +552,7 @@ export function handBackGoalColour(gid: string) {
     key: treeKey,
     optimistic: (t: GoalTree | undefined) => t,
     send: (idempotencyKey) => operation('POST /api/v2/goals/{gid}/status/auto', { path: { gid }, body: {} }, { idempotencyKey }),
-    settle: (t: GoalTree | undefined, r) => mapGoals(t, (g) => (g.id === gid ? { ...g, ...r.goal, kpis: g.kpis } : g)),
+    settle: (t: GoalTree | undefined, r) => mapGoals(t, (g) => (g.id === gid ? { ...g, ...r.goal } : g)),
   });
 }
 
@@ -680,7 +678,7 @@ export const goalNeedsQuery = queryOptions({
 });
 
 /** Yes or no on a suggestion that waits on you: it leaves the list once the server has taken it. A yes may change
-    goals, KPIs, the strategy or the brand draft, so those are read again. */
+    goals, the strategy or the brand draft, so those are read again. */
 export function decideNeed(proposal: string, decision: 'confirm' | 'reject') {
   return write<{ proposal: Proposal }>({
     key: goalNeedsQuery.queryKey,
@@ -688,7 +686,7 @@ export function decideNeed(proposal: string, decision: 'confirm' | 'reject') {
     optimistic: (items: GoalNeed[] | undefined) => items?.filter((i) => (i.proposal as { id?: string } | undefined)?.id !== proposal),
     send: async (idempotencyKey) => {
       const out = await operation('POST /api/v2/proposals/{pid}/decide', { path: { pid: proposal }, body: { decision } }, { idempotencyKey });
-      for (const root of ['strategy', 'brand', 'kpis']) void queryClient.invalidateQueries({ queryKey: [root] });
+      for (const root of ['strategy', 'brand']) void queryClient.invalidateQueries({ queryKey: [root] });
       void queryClient.invalidateQueries({ queryKey: treeKey });
       return out;
     },

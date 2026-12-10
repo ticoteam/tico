@@ -319,7 +319,6 @@ const VIEW_ICONS: Record<string, IconName> = {
   task: 'tasks',
   tasks: 'tasks',
   'needs-you': 'tasks',
-  roadmap: 'tasks',
   updates: 'updates',
   threads: 'threads',
   library: 'file',

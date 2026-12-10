@@ -238,14 +238,6 @@ export function CardSection({ card }: { card: Card }) {
           </Facts>
         </Section>
       );
-    case 'kpi':
-      return (
-        <Section name={name}>
-          <Facts label={name}>
-            <LabelValue label={d.name ?? 'Value'}>{d.value == null ? 'None yet' : `${d.value}${d.unit ? ` ${d.unit}` : ''}`}</LabelValue>
-          </Facts>
-        </Section>
-      );
     case 'automation_runs':
       // the server counts the last 24 hours (backend/cards.py automation_runs), its failed runs first
       return (

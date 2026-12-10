@@ -1,37 +1,33 @@
 """What the Goals page needs from a person (docs/goals-and-kpis.md, "Needs you"), and the asks the Strategy Owner files
 for the decisions among it.
 
-The Goals page lists what waits on a person (`wanted`, `for_person`): the measures they keep whose reading is out of
-date (stale or missing), the Why lines the Strategy Owner proposed for their goals, a proposal to confirm or reject, and
-the company's vision while it is empty. Only the decisions are filed (`FILED`): a proposal is one task, requested by the
+The Goals page lists what waits on a person (`wanted`, `for_person`): the Why lines the Strategy Owner proposed for
+their goals, a proposal to confirm or reject, and the company's vision while it is empty. Only the decisions are filed (`FILED`): a proposal is one task, requested by the
 Strategy Owner and owned by the person who must act, so it shows in Tasks and Decide like any other ask; the vision is
 one question to the environment owner, asked by the Strategy Owner on a task it holds (the Strategy Owner saves the
 vision they reply with, strategy.save_asked_vision). One per proposal, kind and person (`goal_asks`), never two. `sync`
 files what is new and closes what is resolved: a proposal decided, or the thing now someone else's. A task the person
-closed while the cause stands is left alone, and asked again only once the cause has cleared and come back. An
-out-of-date measure or a proposed Why line is shown on the Goals page and never filed: an ask of a kind nothing files
-any more closes (`RETIRED`). A bot marking its proposal task done leaves the proposal waiting on the same person.
+closed while the cause stands is left alone, and asked again only once the cause has cleared and come back. A proposed
+Why line is shown on the Goals page and never filed: an ask of a kind nothing files any more closes (`RETIRED`). A bot marking its proposal task done leaves the proposal waiting on the same person.
 
-A company goal or KPI is the environment owner's to act on; a proposal about a bot's goal or KPI goes to the nearest
-person above the bot on the org chart, as only a person decides one."""
+A company goal is the environment owner's to act on; a proposal about a bot's goal goes to the nearest person above the
+bot on the org chart, as only a person decides one."""
 
 import logging
 
 from .batch_work import isolated
 from . import needs_shape, person_asks, strategy_bot
 from . import goals as G
-from . import kpis as K
 from . import strategy as S
 from . import views
 from .store import H
 
 log = logging.getLogger("tico.goal_asks")
 
-KINDS = ("vision", "why", "proposal", "kpi_stale")
+KINDS = ("vision", "why", "proposal")
 ORDER = {kind: n for n, kind in enumerate(KINDS)}  # the vision first, then the rest
 FILED = ("vision", "proposal")  # the kinds `sync` files an ask for; the rest are shown on the Goals page only
 WHY_REF = "goals"  # one Why item per person
-KPIS_REF = "kpis"  # one item per person for the measures whose reading is out of date
 
 
 def _org(conn):
@@ -52,51 +48,25 @@ def _person(conn, actor, owner_id, org):
     return H.human_actor(owner_id) if owner_id else None
 
 
-def _acts_for(actor, owner_id):
-    """Who acts on a red or stale KPI: the owner, or the environment owner for a company one."""
-    if actor == G.COMPANY:
-        return H.human_actor(owner_id) if owner_id else None
-    return actor
-
-
 def readers(conn, auth):
-    """`reads` for wanted and sync: whether a person may Read a bot's activity, its KPIs among it (backend/auth.py)."""
+    """`reads` for wanted and sync: whether a person may Read a bot's activity, its goals among it (backend/auth.py)."""
     return lambda person, owner: auth.person_can(conn, person, H.actor_id(owner), "read")
 
 
 def _may_read(reads, person, owner):
-    """A person's and the company's measures are the team's; a bot's only for a person who may Read the bot."""
+    """A person's and the company's goals are the team's; a bot's only for a person who may Read the bot."""
     return not H.is_bot(owner) or bool(reads and reads(person, owner))
 
 
 def wanted(conn, owner_id, at=None, reads=None):
     """Everything that waits on someone now: [{kind, ref, owner, ...the item the Goals page shows}]. `owner` is
-    the actor who must act (a bot only for its own red or stale KPI). `owner_id` is the environment owner's
-    roster id. `reads` (readers) says whose measures a person may read; without it no bot's measure is named."""
+    the person who must act. `owner_id` is the environment owner's roster id. `reads` (readers) says whose goals a
+    person may read; without it no bot's goal is named."""
     org = None
     items = []
     # The vision is the strategy's, and the owner is asked about their own draft (backend/strategy.py).
     if owner_id and not S.vision(conn, editor=True):
         items.append({"kind": "vision", "ref": "company", "owner": H.human_actor(owner_id)})
-    owned = [dict(r) for r in conn.execute("SELECT * FROM kpis WHERE archived_at IS NULL ORDER BY created_at")]
-    data = K.effective_many(conn, [r["id"] for r in owned])
-    stale = {}  # each person's measures whose reading is out of date, in the order they were made
-    for record in owned:
-        who = _acts_for(record["owner_id"], owner_id)
-        if K.auto(record["id"]):
-            continue
-        state = K.assess(record, None, data.get(record["id"], []), at)
-        if who and state["freshness"] != "fresh":
-            stale.setdefault(who, []).append(
-                {
-                    "kpi_id": record["id"],
-                    "kpi_name": record["name"],
-                    "freshness": state["freshness"],
-                    "reason": state["reason"],
-                }
-            )
-    for who, kpis in stale.items():
-        items.append({"kind": "kpi_stale", "ref": KPIS_REF, "owner": who, "kpis": kpis})
     whys = {}
     for p in G.proposals(conn, "pending"):
         if p["kind"] == "goal_why":
@@ -115,17 +85,13 @@ def wanted(conn, owner_id, at=None, reads=None):
                     }
             continue
         goal = G.goal(conn, p["goal_id"]) if p["goal_id"] else None
-        record = K.kpi(conn, p["kpi_id"]) if p["kpi_id"] else None
-        if p["kind"] == "kpi_definition":
-            decides = record and record["owner_id"]
-        else:
-            decides = (goal and goal["owner_id"]) or (record and record["owner_id"])
+        decides = goal and goal["owner_id"]
         org = org or _org(conn)
         who = _person(conn, decides, owner_id, org)
         if who:
             # A private task still exposes its title and body to its owner. Do not file a proposal
-            # naming a bot-owned goal or KPI for a person who cannot read that bot.
-            if any(H.is_bot(r["owner_id"]) and not _may_read(reads, who, r["owner_id"]) for r in (goal, record) if r):
+            # naming a bot-owned goal for a person who cannot read that bot.
+            if goal and H.is_bot(goal["owner_id"]) and not _may_read(reads, who, goal["owner_id"]):
                 continue
             item = {
                 "kind": "proposal",
@@ -133,15 +99,9 @@ def wanted(conn, owner_id, at=None, reads=None):
                 "owner": who,
                 "proposal": p,
                 "goal_title": goal and goal["title"],
-                "kpi_name": record and record["name"],
             }
-            used = K.kpi(conn, (p.get("payload") or {}).get("kpi_id")) if p["kind"] == "goal_kpi" else None
-            if used and not _may_read(reads, who, used["owner_id"]):
-                continue  # they may not add a measure they may not read (proposals decide)
-            if used:
-                item["measure_name"] = used["name"]  # an Add a KPI that reuses a measure names it
-            # A bot's goal or measure named in the ask is its activity: the ask is the person's and the Strategy Owner's.
-            if p["kind"] in GOAL_KINDS and any(H.is_bot(r["owner_id"]) for r in (goal, record, used) if r):
+            # A bot's goal named in the ask is its activity: the ask is the person's and the Strategy Owner's.
+            if p["kind"] in GOAL_KINDS and goal and H.is_bot(goal["owner_id"]):
                 item["private"] = True
             items.append(item)
     for who, goals in whys.items():
@@ -156,7 +116,7 @@ def wanted(conn, owner_id, at=None, reads=None):
     return out
 
 
-def _change(p, kpi_name):
+def _change(p):
     """The proposed change in a few words."""
     payload = p.get("payload") or {}
     if p["kind"] == "goal_wording":
@@ -165,13 +125,6 @@ def _change(p, kpi_name):
             "a new description" if payload.get("body") else "",
         ]
         return "new " + " and ".join(x for x in parts if x)
-    if p["kind"] == "kpi_definition":
-        return "change " + ", ".join(f"{k.replace('_', ' ')} to {v!r}" for k, v in K.clean(payload).items())
-    if p["kind"] == "kpi_target":
-        return "target " + (K.target_label({"unit": ""}, payload) or payload.get("kind") or "none")
-    if p["kind"] == "goal_kpi":
-        target = K.target_label({"unit": (payload.get("kpi") or {}).get("unit") or ""}, payload.get("target"))
-        return f"measure it by {kpi_name}" + (f", target {target}" if target else ", no target yet")
     if p["kind"] == "flag":
         return f"flagged as {payload.get('issue')}"
     if p["kind"] == "strategy_draft":
@@ -184,18 +137,9 @@ def _change(p, kpi_name):
     return p["kind"]
 
 
-def _short_reason(kpi):
-    """A measure's reason without its name in front, which the list line already gives: "has no reading yet",
-    "is stale, last read 3 weeks ago (weekly)"."""
-    reason, name = kpi["reason"], kpi["kpi_name"]
-    rest = reason[len(name) :].lstrip() if reason.startswith(name) else reason
-    return rest.replace(": ", ", ", 1)
-
-
 def _ask(conn, item, manager=strategy_bot.NAME):
     """The task's title and body: the ask first, in plain words. `manager` is the bot's name
     (backend/strategy_bot.py)."""
-    name = item.get("kpi_name") or ""
     closes = "This closes by itself once "
     if item["kind"] == "vision":
         body = (
@@ -212,18 +156,6 @@ def _ask(conn, item, manager=strategy_bot.NAME):
         body = (
             f"{title}, one line tying each to the company's vision. The {manager} proposed these:\n{lines}\n"
             f"Accept or edit each on its goal on the Goals page, or write your own."
-        )
-        return title, body
-    if item["kind"] == "kpi_stale":
-        kpis = item["kpis"]
-        count = len(kpis)
-        title = f"Add a number for {kpis[0]['kpi_name']}" if count == 1 else f"Add numbers for {count} measures"
-        lines = "\n".join(f"- {k['kpi_name']}: {_short_reason(k)}" for k in kpis)
-        one = count == 1
-        body = (
-            f"{title}: the goals' measures need a current number so Tico can tell whether goals are on track.\n"
-            f"{lines}\n"
-            f"Add the latest {'number' if one else 'numbers'} on the Goals page."
         )
         return title, body
     p = item["proposal"]
@@ -253,13 +185,13 @@ def _ask(conn, item, manager=strategy_bot.NAME):
             f"{title}. {H.actor_name(conn, p['proposed_by'])} proposed it"
             + (" from this week's market briefing" if (p.get("payload") or {}).get("source") == "briefing" else "")
             + (f" because {p['reason'].rstrip('.')}" if p.get("reason") else "")
-            + f": {_change(p, name)}. Add to strategy makes it live on the Strategy page (#/strategy). No, leave it "
+            + f": {_change(p)}. Add to strategy makes it live on the Strategy page (#/strategy). No, leave it "
             f"changes nothing. Decide it under Needs you on the Goals page. {closes}it is decided."
         )
         return title, body
     said = f" because {p['reason'].rstrip('.')}" if p.get("reason") else ""
     body = (
-        f"{title}. {H.actor_name(conn, p['proposed_by'])} proposed it{said}: {_change(p, name)}. Confirm or reject it "
+        f"{title}. {H.actor_name(conn, p['proposed_by'])} proposed it{said}: {_change(p)}. Confirm or reject it "
         f"under Needs you on the Goals page. {closes}it is decided."
     )
     return title, body
@@ -293,7 +225,7 @@ def _vision_question(conn, item, title, body):
 
 
 # Why each ask matters to the person, said under its question.
-WHYS = {"proposal": "It changes a goal or a measure you decide."}
+WHYS = {"proposal": "It changes a goal you decide."}
 WHY_DEFAULT = "It keeps the team's goals current."
 
 
@@ -302,24 +234,20 @@ def _old_vision(task):
     return bool(task) and task["owner_id"] != G.AUTO_ACTOR
 
 
-# The goal suggestions whose asks use their card's words (ui/goals-kpis.ts goalPropHtml), never "Confirm or reject".
-GOAL_KINDS = ("goal_kpi", "kpi_target", "kpi_definition", "goal_wording", "flag")
+# The goal suggestions whose asks use their card's words, never "Confirm or reject".
+GOAL_KINDS = ("goal_wording", "flag")
 OLD_WORDS = "Confirm or reject "
 
 
 def _goal_ask(conn, item, manager):
-    p, payload = item["proposal"], item["proposal"].get("payload") or {}
-    name, goal = item.get("kpi_name") or "", item.get("goal_title") or ""
-    measure = (payload.get("kpi") or {}).get("name") or item.get("measure_name")
+    p = item["proposal"]
+    goal = item.get("goal_title") or ""
     title = {
-        "goal_kpi": f"Add the measure {measure} to {goal}?" if measure else f"Add a measure to {goal}?",
-        "kpi_target": f"Use a new {name} target on {goal}?",
-        "kpi_definition": f"Use a new definition for {name}?",
         "goal_wording": f"Use new wording for {goal}?",
         "flag": f"The {manager} noticed something on {goal}",
     }[p["kind"]]
     said = f" because {p['reason'].rstrip('.')}" if p.get("reason") else ""
-    change = _change(p, measure or "a measure")
+    change = _change(p)
     body = (
         f"{title.rstrip('?')}. {H.actor_name(conn, p['proposed_by'])} proposed it{said}: {change}. "
         f"Decide it under Needs you on the Goals page."
@@ -418,8 +346,8 @@ def manager_ready(conn):
     return bool(row) and row.get("state") not in ("archived", "quarantined")
 
 
-# Kinds nothing files any more: a recovery and an off-track measure (the Strategy Owner's levels are gone), and an
-# out-of-date measure and a proposed Why line (shown on the Goals page; Health and the Goals page watch measures now).
+# Kinds nothing files any more: a recovery, an off-track or out-of-date measure, and a proposed Why line (shown on the
+# Goals page).
 RETIRED = ("recovery", "kpi_red", "kpi_stale", "why")
 RETIRED_NOTE = "Resolved: nothing is waiting on you here any more."
 
@@ -554,7 +482,7 @@ def for_person(conn, actor, items):
             )
         ):
             continue
-        view = {k: v for k, v in item.items() if k not in ("owner", "measure_name", "private")}
+        view = {k: v for k, v in item.items() if k not in ("owner", "private")}
         if task:
             view["task"] = {"id": task["id"], "title": task["title"], "status": task["status"]}
         title, body = _ask(conn, item, strategy_bot.name(conn))

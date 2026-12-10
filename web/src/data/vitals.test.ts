@@ -71,7 +71,7 @@ describe('createVitals', () => {
     v.screen('/calendar');
     v.interaction(90_000, 2);
     at(10_000);
-    v.screen('/roadmap');
+    v.screen('/tags');
     v.interaction(50, 10_001);
     at(20_000);
     v.screen('/calendar');
@@ -79,11 +79,11 @@ describe('createVitals', () => {
     expect(sent).toEqual([]);
     expect(v.pending()).toBe(1);
     at(61_000);
-    v.screen('/roadmap');
-    expect(sent).toEqual([[{ metric: 'inp', route: '/calendar', ms: 60_000 }, { metric: 'inp', route: '/roadmap', ms: 50 }]]);
+    v.screen('/tags');
+    expect(sent).toEqual([[{ metric: 'inp', route: '/calendar', ms: 60_000 }, { metric: 'inp', route: '/tags', ms: 50 }]]);
     for (let i = 0; i < 22; i++) {
       at(70_000 + i * 10);
-      v.screen(i % 2 ? '/calendar' : '/roadmap');
+      v.screen(i % 2 ? '/calendar' : '/tags');
       v.interaction(40 + i, 70_000 + i * 10 + 1);
     }
     expect(sent.slice(1).map((b) => b.length)).toEqual([20]);

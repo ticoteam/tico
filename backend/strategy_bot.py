@@ -1,7 +1,7 @@
 """The Strategy Owner: every install has one, at the top of its org chart (docs/strategy-bot.md; spec: Head of Product,
 Strategy Owner v3).
 
-Its slug stays `strategy-owner` (actor `bot:strategy-owner`), so its KPI readings, goal events and old messages stay
+Its slug stays `strategy-owner` (actor `bot:strategy-owner`), so its goal events and old messages stay
 attached. It is named "Strategy Owner" unless the owner renames it (`name`); the names it had before are read only by
 `migrate`.
 

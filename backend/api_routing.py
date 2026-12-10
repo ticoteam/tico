@@ -248,13 +248,12 @@ def _stable_keys(route: Any) -> list[Any]:
 def register_modules() -> None:
     """Each module under backend/modules/ fills Core's hooks for it (backend/modules/support/registration.py,
     backend/modules/channels/registration.py, backend/modules/finance/registration.py,
-    backend/modules/market/registration.py, backend/modules/growth/registration.py), once a
-    process: create_app does it first, `manage.py` before every Core command, and the test session at its start. A
-    second call changes nothing. Core never imports a module itself; this file and backend/app.py are where it does."""
+    backend/modules/market/registration.py), once a process: create_app does it first, `manage.py` before every Core
+    command, and the test session at its start. A second call changes nothing. Core never imports a module itself; this
+    file and backend/app.py are where it does."""
 
     from .modules.channels import registration as channels
     from .modules.finance import registration as finance
-    from .modules.growth import registration as growth
     from .modules.market import registration as market
     from .modules.support import registration as support
 
@@ -263,7 +262,6 @@ def register_modules() -> None:
 
     channels.register()  # Slack, Calendar and Mail, as Core reads them (backend/channel_hooks.py)
     support.register()
-    growth.register()
 
 
 def boot_store(store: Any) -> None:

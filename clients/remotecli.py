@@ -16,7 +16,7 @@ if __package__ in (None, ""):  # imported by a script run from anywhere
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from clients import cli_spec, hubcli_pipelines
 from clients.commands.calls import calendar_names, calendar_notes, calendar_text
-from clients.renderers import contacts_text as contacts_text, growth_text as growth_text
+from clients.renderers import contacts_text as contacts_text
 from clients.tico import APIError, Client, tool_mark
 
 
@@ -319,8 +319,6 @@ def run(args, who=None):
             return hubtools.BY_NAME["tico_run_export"]["fn"](client, {"run": args.run})
         found = hubtools.run_export_full(client, args.run)
         return {"written": hubtools.write_fixture(found, Path(args.out or "."))}
-    if fn == "roadmap tasks":
-        return via_tool(client, args)
     if args.cmd == "chat":
         return via_tool(client, args)
     if fn == "audit":

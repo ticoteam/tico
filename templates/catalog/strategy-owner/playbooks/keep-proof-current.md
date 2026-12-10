@@ -22,25 +22,20 @@ Run this when:
 
 Read each source. Keep only facts that say whether customers want the product.
 
-1. **Growth numbers.** `tico growth numbers`: new customers by month, and the share kept at 30, 90 and 180 days. Use the
-   newest full month. Blank is not zero: a blank share is "not known yet", never 0%. Then `tico kpi list` for usage
-   KPIs (active users, repeat use), with each reading's period.
-2. **Support work.** `tico team show` names the bots that talk to customers (Support, Customer success, Sales). For
+1. **Support work.** `tico team show` names the bots that talk to customers (Support, Customer success, Sales). For
    each, `tico task list --owner <slug> --updated-since <30 days ago, as 2026-10-03T00:00:00Z> --brief`, then
    `tico task show <id>` for the few that quote a customer: what they asked for, what they praised, why they left.
-3. **Meetings.** `tico meeting search "<the product's name>" --since <30 days ago, as 2026-10-03>`, then
+2. **Meetings.** `tico meeting search "<the product's name>" --since <30 days ago, as 2026-10-03>`, then
    `tico meeting read <id>` for customer calls. Team meetings only; you never see private ones.
-4. **Listening.** `tico market briefing latest` and `tico market delta`: what people said in public about the product
+3. **Listening.** `tico market briefing latest` and `tico market delta`: what people said in public about the product
    or the problem, with links.
-5. **Learnings.** Ask the customer-facing bots once: `tico message send <slug> "What did customers say about <product>
+4. **Learnings.** Ask the customer-facing bots once: `tico message send <slug> "What did customers say about <product>
    in the last 30 days? Quote them, with the task or message each came from." --needs-action` Use only answers that name a source.
 
 ## 3. Write it
 
 Three to six short lines, newest evidence first. Each line is one fact and its source in brackets:
 
-    - 38 new customers in October; 61% of July's customers still customers at 90 days. (Growth, October 2026)
-    - Weekly bookings per home: 1.0, flat since August. (KPI weekly-bookings, readings to 2026-10-31)
     - A property manager: "We dropped our spreadsheet after the first week." (Support task 412, 2026-10-14)
     - Two of five lost customers said the price was fine but scheduling was slow. (Meeting "October churn calls")
 
@@ -48,8 +43,8 @@ Rules:
 - **Never invent a number.** A count, a share or a rate appears only when a source above states it, with its period.
 - **Quote, don't paraphrase,** when you write what a customer said. Name them by role and kind of company, never by
   name or email.
-- **Say what is missing.** If a source has nothing, write one line: "No retention numbers yet: Growth has no cohort
-  older than 30 days." That line is evidence too.
+- **Say what is missing.** If a source has nothing, write one line: "No retention numbers yet: no source counts
+  customers older than 30 days." That line is evidence too.
 - **Bad news stays in.** Churn, complaints and a flat number belong here as much as praise.
 
 ## 4. Propose it

@@ -67,23 +67,6 @@ def add_task(c, tid, owner, due, *, title="Write the brief", private=0, status="
         c.execute("UPDATE task_move_guards SET open=0, task_id=NULL WHERE id=1")
 
 
-def add_kpi(c, link, kpi, owner, deadline, *, goal_status=None, archived=None):
-    goal = f"goal-{link}"
-    c.execute(
-        "INSERT INTO goals(id,title,owner_id,status,created_at,created_by_id,updated_at) VALUES(?,?,?,?,?,?,?)",
-        (goal, "Grow the business", "human:ana", goal_status, stamp(NOW), "human:ana", stamp(NOW)),
-    )
-    c.execute(
-        "INSERT INTO kpis(id,name,created_at,created_by_id,owner_id,archived_at) VALUES(?,?,?,?,?,?)",
-        (kpi, f"KPI {kpi}", stamp(NOW), "human:ana", owner, archived),
-    )
-    c.execute(
-        "INSERT INTO goal_kpis(id,goal_id,kpi_id,kind,deadline,created_at,created_by_id,updated_at,updated_by_id) "
-        "VALUES(?,?,?,'improve',?,?,'human:ana',?,'human:ana')",
-        (link, goal, kpi, deadline, stamp(NOW), stamp(NOW)),
-    )
-
-
 def at(day, hour=0, minute=0):
     return datetime(2026, 11, day, hour, minute, tzinfo=UTC)
 
@@ -226,7 +209,7 @@ def test_a_planned_run_is_as_long_as_the_median_of_the_last_ten_finished_runs(co
     assert short_run[0]["end"] == "2026-11-11T10:15:00Z", "a run of 3 minutes is planned at the 15-minute minimum"
 
 
-def test_due_lists_open_tasks_and_kpi_deadlines_of_the_owner_only(company):
+def test_due_lists_open_tasks_of_the_owner_only(company):
     with company.transaction() as c:
         add_task(c, "open-ana", "human:ana", "2026-11-12T17:00:00.000Z")
         add_task(c, "closed-ana", "human:ana", "2026-11-12", status="closed")
@@ -234,20 +217,15 @@ def test_due_lists_open_tasks_and_kpi_deadlines_of_the_owner_only(company):
         add_task(c, "ben", "human:ben", "2026-11-12")
         add_task(c, "late", "human:ana", "2026-11-20")
         add_task(c, "ops-open", "bot:ops", "2026-11-13", private=1)
-        add_kpi(c, "gk-ana", "kpi-ana", "human:ana", "2026-11-15")
-        add_kpi(c, "gk-done-goal", "kpi-done", "human:ana", "2026-11-15", goal_status="done")
-        add_kpi(c, "gk-ben", "kpi-ben", "human:ben", "2026-11-15")
-        add_kpi(c, "gk-archived", "kpi-archived", "human:ana", "2026-11-15", archived=stamp(NOW))
     with company.read_transaction() as c:
         found = D.due(c, [("human", "ana")], at(11), at(16))
         bot_found = D.due(c, [("bot", "ops")], at(11), at(16))
-    assert [occ["occurrence_id"] for occ in found] == ["due:task:open-ana", "due:kpi:gk-ana"]
-    task, kpi = found
+    assert [occ["occurrence_id"] for occ in found] == ["due:task:open-ana"]
+    [task] = found
     assert task["kind"] == "due" and task["all_day"] is True
     assert (task["start"], task["end"]) == ("2026-11-12", "2026-11-13")
     assert task["links"]["task"] == "open-ana" and task["visibility"] == "public"
     assert task["calendar"]["ref"] == "human:ana"
-    assert (kpi["start"], kpi["end"], kpi["title"]) == ("2026-11-15", "2026-11-16", "KPI kpi-ana")
     assert [occ["occurrence_id"] for occ in bot_found] == ["due:task:ops-open"]
     assert bot_found[0]["visibility"] == "private" and bot_found[0]["calendar"]["ref"] == "bot:ops"
 

@@ -173,7 +173,6 @@ def test_filters_open_and_contacts_hold_to_both_readers(api, monkeypatch):
     long = "x" * 300
     call(api, fid, version, key, "query", kind="contacts", cursor=long)
     assert asked["after"] == long
-    assert call(api, fid, version, key, "query", kind="kpis").json()["error"]["code"] == "not_declared"
 
 
 def test_open_takes_a_page_as_a_page_and_never_an_archived_one(api, monkeypatch):

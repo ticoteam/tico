@@ -1,8 +1,7 @@
 import { fmtMoney } from '@/lib';
-import type { Budget, GrowthRead, Pnl, PnlCol, PnlRow, SourceGroup } from './queries';
+import type { Budget, Pnl, PnlCol, PnlRow, SourceGroup } from './queries';
 
-/* The pure parts of Finance and Growth: dates and ranges, the statement, budgets by section. Finance
-   money is cents; Growth's is dollars. */
+/* The pure parts of Finance: dates and ranges, the statement, budgets by section. Money is cents. */
 
 // ---------------------------------------------------------------- money and numbers
 
@@ -262,62 +261,3 @@ export function centsOf(text: string): number | null {
   if (!/^\d+(\.\d{1,2})?$/.test(t)) return null;
   return Math.round(Number(t) * 100);
 }
-
-// ---------------------------------------------------------------- Growth
-
-/** The read's day, never after the viewer's today: the server dates a read by its own (UTC) day, which in the evening
-    west of UTC is tomorrow here. */
-export const readDay = (asOf: string, now = new Date()) => {
-  const day = asOf.slice(0, 10);
-  const today = dayOf(now);
-  return day > today ? today : day;
-};
-
-/** The month the page opens on: the last full one. */
-export const lastFullMonth = (now = new Date()) => addMonths(ymOf(now), -1);
-
-/** The current (partial) month, then twelve full months back, newest first, plus the month picked. */
-export function growthMonths(picked: string | undefined, now = new Date()) {
-  const list = Array.from({ length: 13 }, (_, k) => addMonths(ymOf(now), -k));
-  return [...new Set([...(picked ? [picked] : []), ...list])].sort().reverse();
-}
-
-/** Revenue or retention: a segment says; on All the read gives a retention headline (`value`) only when every segment
-    is a retention one. */
-export const valueKind = (r: Pick<GrowthRead, 'segment' | 'headline'>): 'revenue' | 'retention' =>
-  r.segment?.value_kind ?? (r.headline.value ? 'retention' : 'revenue');
-
-/** When a cohort's kept share at a window can first be read: once its whole month is old enough ("Nov 30"). */
-export function firstRead(cohort: string, days: number, now = new Date()) {
-  const [y, m] = parts(cohort);
-  const d = new Date(y, m, 0);
-  d.setDate(d.getDate() + days);
-  // A day already gone means the cohort is old enough and its count was never pushed: not a date to wait for.
-  if (d < now) return '';
-  return `${MON[d.getMonth()]} ${d.getDate()}`;
-}
-
-const FIGURE_WORD = { signups: 'Sign-ups', new_customers: 'New customers', cost: 'Cost' } as const;
-
-/** The trust lines worth saying out loud: a big unknown share, a check that disagrees, stale sources. */
-export function loudHealth(h: GrowthRead['health'] | undefined): string[] {
-  if (!h) return [];
-  const out: string[] = [];
-  if (h.unknown_share != null && h.unknown_share >= 0.2)
-    out.push(`${pct(h.unknown_share)} of ${h.basis === 'signups' ? 'sign-ups' : 'new customers'} have no known channel`);
-  for (const c of h.checks ?? []) {
-    if (c.agrees !== false) continue;
-    out.push(`${FIGURE_WORD[c.figure]} is off from ${c.kpi}: ${count(c.growth)} here, ${count(c.outside)} there`);
-  }
-  if (h.stale_sources.length) {
-    const name = (s: string) => h.sources?.find((x) => x.source === s)?.name ?? s;
-    out.push(`Stale: ${h.stale_sources.map(name).join(', ')}`);
-  }
-  return out;
-}
-
-/** "too few", "not supplied": why a figure is missing, in a muted word. */
-export const statusWord = (s: string | undefined) =>
-  ({ too_few: 'too few', not_supplied: 'not supplied', no_spend: 'no spend', not_yet: 'not yet', nobody: 'nobody', no_customers: 'no customers', not_split: 'not split', partial: 'partial', estimate: 'estimate' })[
-    s ?? ''
-  ] ?? '';

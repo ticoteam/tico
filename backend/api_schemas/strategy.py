@@ -91,7 +91,7 @@ SCHEMAS.update(
                 "health_by_bet": {
                     "type": "object",
                     "additionalProperties": {"type": "string"},
-                    "description": "{bet id: the worst KPI-judged colour of its live goals, gray when none}",
+                    "description": "{bet id: the worst colour of its live goals, gray when none}",
                 },
             },
             required=["current", "bets", "label", "may_edit", "goals_by_bet", "health_by_bet"],

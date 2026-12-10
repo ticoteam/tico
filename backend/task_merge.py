@@ -429,12 +429,12 @@ def merge(
     asked = H.task_request_text(conn, a["id"]).strip()
     if added_labels:
         H.task_update(conn, actor, b["id"], labels=labels, mover=mover)
-    from . import roadmaps as _roadmaps
+    from . import task_publication as _task_publication
 
-    roadmaps: Any = _roadmaps
+    task_publication: Any = _task_publication
     for req in requesters:
         values = {k: req.get(k) or "" for k in ("name", "email", "phone", "other", "organization", "note")}
-        roadmaps.add_requester(
+        task_publication.add_requester(
             conn,
             b["id"],
             {**values, "source": req.get("source") or "manual", "important": int(bool(req.get("important")))},

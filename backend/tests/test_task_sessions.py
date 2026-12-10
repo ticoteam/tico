@@ -679,11 +679,13 @@ def test_a_persons_mention_in_a_thread_post_needs_write_too(api):
 
 
 def test_a_denied_mention_is_told_on_a_public_comment_an_edit_and_never_doubles_a_reply(api, monkeypatch):
-    from backend import roadmaps
+    from backend import task_publication
 
     row = _cara_on_a_ticket(api, write=False)
     finance = "You can see finance but not send it requests. Ask the person who runs it for Write access."
-    monkeypatch.setattr(roadmaps, "check_public_comment", lambda *_, **__: None)  # its approval is not what is tested
+    monkeypatch.setattr(
+        task_publication, "check_public_comment", lambda *_, **__: None
+    )  # its approval is not what is tested
     with api.app.state.store.transaction() as c:  # a public comment is reloaded for its flag: its warnings stay
         public = H.task_comment(c, "human:cara", row["id"], "@finance the totals are public now.", public=True)
     assert [w["detail"] for w in public.get("warnings") or []] == [finance]

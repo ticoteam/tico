@@ -6,7 +6,7 @@ model subscriptions and sends the results back. The in-app Help page (**?** in t
 
 ![How Tico works](images/how-it-works-map.png)
 
-- **Tico server**: tasks, goals and KPIs, docs, updates, messages and Credentials. It runs no bots
+- **Tico server**: tasks, goals, docs, updates, messages and Credentials. It runs no bots
   ([Architecture](architecture.md)).
 - **Computers**: your Macs or Linux and Docker machines, with the runner. Each bot is a Git repository with its
   Instructions and memory, on one computer.
@@ -31,7 +31,7 @@ model subscriptions and sends the results back. The in-app Help page (**?** in t
 | Assistant (built-in) | Your own helper: finds things, makes tasks, drafts the rest for your click | Sidebar, or ⌘K | “What needs me today?” |
 | Agent Ops (built-in) | Sets up and fixes bots, computers, Tools and Credentials | Sidebar | “Add a bot that answers #support” |
 | Librarian (built-in) | Answers from your docs and the Tico manual, with sources | Ask the Librarian on Docs and on Strategy's Market tab | “What is our refund limit?” |
-| Strategy Owner (built-in) | Keeps KPIs and goal colours current | Top of Goals; ask your Assistant | “Why is this goal yellow?” |
+| Strategy Owner (built-in) | Keeps the strategy and goal colours current | Top of Goals; ask your Assistant | “Why is this goal yellow?” |
 | General Manager (built-in) | Manages General: a General task that is stuck, Late or unassigned | The General tasks handed to it; its bot page → Settings | `tico general-manager status` |
 | Your bots | Do the team's work from their Instructions | Team in the sidebar: its Home or a task | “Draft replies to the open tickets” |
 | Message bots (Beta) | Work a human's email or a Slack channel | Message bots in the sidebar | “Sort today's email” |
@@ -72,16 +72,11 @@ Words are defined in the [Glossary](glossary.md).
   (a playbook file) or inline `instructions`, `labels`. Each occurrence becomes a task.
 - **Goal** — what a human or a bot is for: a title, an owner (`company`, a human or a bot), the goal it
   supports (`parent_id`, optional) and a colour with a one-line note. The colour is set automatically
-  from the goal's KPIs (or its owner's check-ins and tasks) by the built-in **Strategy Owner**; a human
+  from its owner's check-ins and tasks by the built-in **Strategy Owner**; a human
   may override it, and it stays theirs until they hand it back. `done` or `dropped` when it ends. A task
   may name the goal it serves. Bots read theirs with `tico goal list`; nothing is pushed into a run.
-- **KPI** — a measure that stands on its own: a name, definition, unit, direction, cadence and one owner.
-  A goal links to zero or more KPIs and the target lives on the link (an improvement by a deadline, or a
-  range to stay inside). Readings are facts with a period, evidence and a quality; they are never edited,
-  and a correction is a new reading. A KPI with no fresh data is gray, never zero. Every bot also has
-  automatic KPIs computed from Tico's own data. See [Goals and KPIs](goals-and-kpis.md).
 
-The rules for all six live in the backend's write layer, not in prompts: a bot acts only as
+The rules for all five live in the backend's write layer, not in prompts: a bot acts only as
 itself; it may message only active bots and humans; at most 200 bot-to-bot messages per
 thread per hour and 10 unsolicited messages per human per bot per day
 (`TICO_UNSOLICITED_PER_DAY`); a bot has one open ask of its own per task; a bot can't close a person's request it does not own; an OK

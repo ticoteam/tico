@@ -1205,7 +1205,7 @@ def readers(auth):
         )
         value["relations"] = TR.grouped(c, [row["id"]], rule)[row["id"]]
         value["roles"] = TRo.roles_of(c, row["id"])
-        from .roadmaps import stats, EMPTY_STATS
+        from .task_publication import stats, EMPTY_STATS
 
         value.update({**EMPTY_STATS, **stats(c, [row["id"]]).get(row["id"], {})})
         routine = c.execute("SELECT schedule_id FROM schedule_occurrences WHERE task_id=?", (row["id"],)).fetchone()
@@ -1300,7 +1300,7 @@ def readers(auth):
         H.hydrate_task_tags(c, [row for row in rows if "tags" not in row])  # H.tasks' rows have theirs
         ids = [row["id"] for row in rows]
         from . import task_engine
-        from .roadmaps import stats, EMPTY_STATS
+        from .task_publication import stats, EMPTY_STATS
 
         task_engine.prime_places(c, rows)  # each row's stage and pipeline, read together for the waits below
 

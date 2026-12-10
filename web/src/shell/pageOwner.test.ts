@@ -43,7 +43,8 @@ const ROUTES: Record<string, [path: string, page: string, owner: 'page' | 'tico'
   'library.tools.tsx': ['/library/tools', 'tools', 'page'],
   'needs-you.tsx': ['/needs-you', 'inbox', 'tico'],
   'permissions.tsx': ['/permissions', 'settings', 'page'],
-  'roadmap.tsx': ['/roadmap', 'roadmap', 'page'],
+  // Roadmap's old address: it only passes on to Tasks
+  'roadmap.tsx': ['/roadmap', 'tasks', 'page'],
   'rules.tsx': ['/rules', 'rules', 'page'],
   'rules_.links.tsx': ['/rules/links', 'rules', 'page'],
   'settings.$section.tsx': ['/settings/agents', 'settings', 'page'],
@@ -112,18 +113,10 @@ describe('the page map', () => {
     expect(pageAt('/company/strategy', '?watch=w1').page).toBe('strategy');
   });
 
-  it('names a channel or a KPI open beside Strategy’s numbers Growth’s, so the Growth Manager answers there', () => {
-    expect(pageAt('/company/strategy', '?month=2026-10&panel=channel%3Asearch')).toEqual({ page: 'growth', label: 'Growth', owner: 'page', item: { kind: 'channel', id: 'search' } });
-    expect(pageAt('/next/company/strategy', '?panel=kpi%3Ak1').item).toEqual({ kind: 'kpi', id: 'k1' });
-    expect(pageAt('/company/strategy', '?panel=kpi-edit%3Ak1').item).toEqual({ kind: 'kpi', id: 'k1' });
-    expect(pageAt('/company/strategy', '?panel=kpi-new%3Ag1')).toEqual({ page: 'growth', label: 'Growth', owner: 'page' });
-    // the strategy alone, Brand, and a word that is no Growth panel are the Strategy Owner's
+  it('names Strategy, a past version and Brand the Strategy Owner’s, whatever panel the address names', () => {
     expect(pageAt('/company/strategy', '?v=2').page).toBe('strategy');
+    expect(pageAt('/company/strategy', '?panel=kpi%3Ak1')).toEqual({ page: 'strategy', label: 'Strategy', owner: 'page' });
     expect(pageAt('/company/strategy/brand', '?panel=channel%3Asearch').page).toBe('strategy');
-    expect(pageAt('/company/strategy', '?panel=channelx').page).toBe('strategy');
-    // the panels Strategy's address keeps, and no others: Add KPI on no goal is Growth's, a spaced id is dropped there
-    expect(pageAt('/company/strategy', '?panel=kpi-new%3A').page).toBe('growth');
-    expect(pageAt('/company/strategy', '?panel=channel%3Aa%20b').page).toBe('strategy');
   });
 
   it('carries the open item as a pointer, with no words, in from_page', () => {

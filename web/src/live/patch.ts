@@ -16,7 +16,7 @@ import type { Topic, LiveEvent } from './stream';
 // - `onTopic`, patching rows in place by id and version, only where waiting for a read would show: a chat's messages
 //   as they are posted, edited and deleted (patchMessages), a task's status line (patchTasks), an agent's status line
 //   (patchDirectory), an email send's state (patchSends), and a row the reader lost, taken out at once;
-// - an area with no topic (goals, KPIs, budgets, finance, records): `quietRoot` in data/optimistic.ts.
+// - an area with no topic (goals, budgets, finance, records): `quietRoot` in data/optimistic.ts.
 // The person's own writes invalidate directly (data/optimistic.ts), so they never wait on a gap here.
 
 /** A handler's channel: a topic, or `reset` (the stream could not replay: everything was marked stale). */

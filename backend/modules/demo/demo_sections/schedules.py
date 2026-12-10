@@ -36,11 +36,6 @@ SETTLE = timedelta(hours=1)
 
 # Routines whose summaries are not in D.ROUTINES: the Strategy, Librarian, Tools Owner and Agent Ops bots.
 EXTRA_SUMMARIES = {
-    "strategy-owner:kpi-pass": (
-        "Checked forty goals; the Q4 bookings goal moved to amber.",
-        "All forty goal colours unchanged.",
-        "Checked forty goals; two need an update from their owner.",
-    ),
     "librarian:curate-the-market": (
         "Curated four market items; one went to the weekly delta.",
         "No new market items; yesterday's list stands.",

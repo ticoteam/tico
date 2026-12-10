@@ -37,17 +37,15 @@ Three activities make one loop:
 | Craft the market | the Librarian | the market graph and pages under the Market tab |
 | Keep it honest | the Strategy Owner | a proposal to decide when a bet is no longer right |
 
-Results close the loop: a goal links to a bet, and the bet's health is the colour of its KPI-backed goals and nothing
+Results close the loop: a goal links to a bet, and the bet's health is the colour of its goals and nothing
 else. A goal opens to the reason it exists: "bet 2, which cites this market entity and is wrong if churn passes 4%".
 
 This page is the shape, who may do what, setup, versions, the fit check, what bots see, and the API.
 
 ## The page
 
-Strategy (`/company/strategy`) has two tabs, Strategy and Brand. The Strategy tab is one board with Growth's numbers:
-the ask line to the Growth Manager and the month's tiles on top, then the strategy as written (who published it and its
-version, the summary, the **Bets**, then the sections), then Growth's channels, trends, retention and KPIs
-([Growth](growth.md)). Where we play is on Market. The team chart is on Alignment (`/company/strategy/org` opens it).
+Strategy (`/company/strategy`) has two tabs, Strategy and Brand. The Strategy tab is the strategy as written (who
+published it and its version, the summary, the **Bets**, then the sections). Where we play is on Market. The team chart is on Alignment (`/company/strategy/org` opens it).
 
 - **Brand.** The Brand strip (name, positioning, colours, voice, never-say) opens the brand book at `#/strategy/brand`.
   The book holds the brand name (when it differs from the company's), the positioning line, voice traits (each with a do
@@ -55,9 +53,6 @@ version, the summary, the **Bets**, then the sections), then Growth's channels, 
   Library Files) and examples. It is versioned on its own and published by the owner; growth-facing bots get it in their
   run context. `tico brand check` runs the cheap checks on a draft (avoided words, naming, `claims.never` phrases) and runs
   no model, so a bot checks claims missing from the allowed list itself.
-- **Growth.** On the Strategy tab, under the strategy (`/company/strategy`; `/company/growth` and `#/growth` open it):
-  each channel's spend, customers and retention by month and the economics. Marketing tasks are on the Tasks page, type
-  Marketing. See [Growth](growth.md).
 - **Summary.** At most 400 characters, drafted from the bets and edited by the owner. It is the one line on top and the
   text every bot gets in its run context.
 - **Vision.** Stored, not shown on the page. The Goals page reads it from here and, when it is empty, reads the
@@ -72,8 +67,8 @@ version, the summary, the **Bets**, then the sections), then Growth's channels, 
   - `rules_out`: what it refuses. Optional, not shown on the page;
   - `wrong_if`: the observation that would retire it, with a check-by date. Optional, not shown on the page; see
     [the fit check](#the-fit-check). It is
-    one of a KPI with a threshold ("monthly churn above 4%"), a market entity or page the bet rests on (the bet is
-    wrong if it changes), or a sentence. A sentence-only wrong-if shows as **not yet measurable**;
+    one of a market entity or page the bet rests on (the bet is wrong if it changes), or a sentence ("monthly churn
+    above 4%"). A sentence-only wrong-if shows as **not yet measurable**;
   - `cites`: the market entities or pages the bet rests on (optional);
   - `status`: `proposed`, `active` or `retired`. A retired bet keeps its goals.
 - **Where we play.** The market's segments by spend ([Librarian](librarian.md#market-spend)), a sized segment inside
@@ -122,7 +117,7 @@ Acme is a fictional cleaning team. Its page, in short:
 - **Where we play:** Home cleaning is Us, Office cleaning is Next.
 - **Competitors:** CleanCo, MaidPro.
 - **Who we serve:** property managers, who use a local cleaner today.
-- **How we know they want it:** 38 new property managers in October; 61% of July's still book at 90 days. (Growth,
+- **How we know they want it:** 38 new property managers in October; 61% of July's still book at 90 days. (Billing,
   October)
 - **Why now:** bots can now do the booking, scheduling and billing a cleaning office does.
 - **What we know that others don't:** the office work (booking, scheduling, billing), not the cleaning, is what makes
@@ -131,9 +126,8 @@ Acme is a fictional cleaning team. Its page, in short:
 
 ### Health
 
-A bet's health (`health_by_bet`) is worked out from its **KPI-backed** goals only: the colour of their KPI
-arithmetic, never a goal's lifecycle status. A bet whose goals have no KPI shows **gray**, because a green "ship the
-pricing page" says nothing about whether a pricing bet is right. Linking a goal to a bet is optional; the page offers
+A bet's health (`health_by_bet`) is the worst colour of its live goals, never a goal's lifecycle status. A bet whose
+goals have no colour shows **gray**. Linking a goal to a bet is optional; the page offers
 "not tied to a bet" as a filter, never as a nag.
 
 ## Guides
@@ -173,20 +167,19 @@ Strategy is the Strategy Owner's first job ([Your Strategy Owner](strategy-bot.m
 (`templates/catalog/strategy-owner/playbooks/`):
 
 - **Draft the strategy** (`draft-the-strategy.md`): a task "Draft the strategy", or the owner asking in chat. It reads
-  the market pages, the setup answers, the goals and KPIs, and turns the default guide's questions into **claims to
+  the market pages, the setup answers, the goals, and turns the default guide's questions into **claims to
   confirm or strike**, not open questions: "Your site implies you compete on price; that rules out white-glove
   service. Keep, edit or strike." At most eight claims a run. It proposes three to five bets, each with a statement,
-  why, rules out and wrong if (a KPI with a threshold if it can, else a market id, else a sentence with a check-by
-  date), fills the sections, and files one `strategy_draft` proposal. It never invents a number: a figure or a
+  why, rules out and wrong if (a market id if it can, else a sentence with a check-by date), fills the sections, and files one `strategy_draft` proposal. It never invents a number: a figure or a
   threshold appears only when a source or the owner states it. It ends by asking the owner to confirm.
 - **Keep proof current** (`keep-proof-current.md`): fills *How we know they want it* from the evidence Tico already
-  holds: Growth numbers and KPIs, customer-facing bots' tasks, team meetings, Listening, and what those bots learned.
+  holds: customer-facing bots' tasks, team meetings, Listening, and what those bots learned.
   Each line names its source and period; it never invents a number, and bad news stays in. It files one
   `strategy_draft` proposal. The Monday note adds one line when the section is empty or `proof_since` is more than 30
   days old.
 - **Goals from the bets**: when the owner asks for goals, or after the bets change, it suggests one or two per
-  active bet, each with `bet_id` set and a KPI that could serve as the bet's wrong-if. The Monday note names each
-  active bet with no KPI-backed goal and each bet whose health is gray.
+  active bet, each with `bet_id` set. The Monday note names each active bet with no goal and each bet whose
+  health is gray.
 
 The Librarian reads the strategy too: "Set up the market map" takes the team's website from `tico strategy show` when
 its task has none, and when an insight contradicts an active bet the daily curate routine says so in its report and
@@ -264,7 +257,7 @@ A draft an older release left waiting for a Publish click is live at the next st
 ## The fit check
 
 A bet's wrong-if is what the owner and the Strategy Owner read the bet against. Nothing trips a bet by itself: the
-server files no task when a KPI reading crosses a threshold, a cited market entity changes or a check-by date passes.
+server files no task when a cited market entity changes or a check-by date passes.
 The wrong-if is stored with the bet, shown in `tico strategy show` and carried in every run's strategy summary, and a
 trip recorded by an earlier release stays in the strategy's history.
 
@@ -291,8 +284,7 @@ tico strategy draft [--summary S] [--vision V] [--section KEY=TEXT ...] [--extra
                                         owner only, live at once; KEY is serve, sell, proof, now, know, how or not; "" clears a key
 tico strategy versions                   n, note, who saved it, when
 tico strategy diff <from> <to>           fields changed; bets added, retired, changed
-tico strategy bet add --statement S [--why W] [--rules-out R] [--wrong-if-kpi ID --wrong-if-direction above|below
-    --wrong-if-threshold N | --wrong-if-thesis MARKET_ID | --wrong-if-text TEXT] [--check-by DATE] [--cite MARKET_ID ...]
+tico strategy bet add --statement S [--why W] [--rules-out R] [--wrong-if JSON | --wrong-if-thesis MARKET_ID | --wrong-if-text TEXT] [--check-by DATE] [--cite MARKET_ID ...]
     [--status proposed|active] [--rank N]
 tico strategy bet update <id> [the same flags]      tico strategy bet retire <id>      (owner only)
 tico goal create ... --bet <id>          tico goal update <id> --bet <id>
@@ -303,7 +295,7 @@ Every command has an MCP tool of the same name and arguments (`tico_strategy_sho
 
 | Route | Who | What it does |
 |---|---|---|
-| `GET /strategy` | any reader | `{draft, current, bets, label, label_one, may_edit, goals_by_bet, live_by_bet, health_by_bet, proof_since}`; `draft` only when `may_edit`; `proof_since` is when the live *How we know they want it* last changed (null when it is empty or there is no version); `goals_by_bet` lists only goals the caller may read, at most 20 per bet; `live_by_bet` counts every one of those not done or dropped; `health_by_bet` is a colour from KPI-backed goals, `gray` otherwise; each section at most 4,000 characters |
+| `GET /strategy` | any reader | `{draft, current, bets, label, label_one, may_edit, goals_by_bet, live_by_bet, health_by_bet, proof_since}`; `draft` only when `may_edit`; `proof_since` is when the live *How we know they want it* last changed (null when it is empty or there is no version); `goals_by_bet` lists only goals the caller may read, at most 20 per bet; `live_by_bet` counts every one of those not done or dropped; `health_by_bet` is the worst colour of its goals, `gray` when none has one; each section at most 4,000 characters |
 | `PUT /strategy/draft` | the owner only | partial merge of `{summary?, vision?, sections?}`, live at once; `""` clears a key; needs `revision`, answers `409` on a mismatch; summary and vision at most 400 characters |
 | `POST /strategy/publish` | the owner only | kept for older clients: every save is live already, so it answers the live version |
 | `GET /strategy/versions`, `/strategy/versions/{n}` | any reader | the list, newest first; one version |
@@ -318,11 +310,11 @@ Every command has an MCP tool of the same name and arguments (`tico_strategy_sho
 | `POST /strategy/draft-from`, `GET /strategy/draft-from/{job}` | the owner | setup research from `{url?, text?}`: fills the empty sections the pages support, marked unconfirmed, and proposes bets; gives up, reporting what it found, if the owner wrote the draft meanwhile. States are in [Setup](#setup); 422 for a missing or internal address |
 | `GET /strategy/guides` | any reader | deprecated: the Default guide only |
 
-A bet's `wrong_if` is `{kind: kpi|thesis|text, kpi_id?, direction?, threshold?, market_id?, text?, check_by}`. The
+A bet's `wrong_if` is `{kind: thesis|text, market_id?, text?, check_by}`. The
 `strategy_draft` proposal's payload is partial `{summary?, vision?, sections?, bets?: [{id?, statement, why?,
 rules_out?, wrong_if?, cites?, status?}], source?}` (`source`: `bet_tripped` or `briefing`). Goals take `bet_id` on `POST /goals` and `POST /goals/{id}` and return
-it in `GET /goals` and `/goals/tree` ([Goals and KPIs](goals-and-kpis.md#hub-and-the-api)); goal proposals carry it
+it in `GET /goals` and `/goals/tree` ([Goals](goals-and-kpis.md#tico-and-the-api)); goal proposals carry it
 too. Every change is a `history_events` row (`subject_type` `strategy`), as the market's are.
 
-Related: [Growth](growth.md), [Goals and KPIs](goals-and-kpis.md), [Your Strategy Owner](strategy-bot.md), [Librarian](librarian.md),
+Related: [Goals](goals-and-kpis.md), [Your Strategy Owner](strategy-bot.md), [Librarian](librarian.md),
 [Routines](routines.md), [Agent context](agent-context.md).

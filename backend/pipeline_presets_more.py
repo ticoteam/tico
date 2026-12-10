@@ -122,7 +122,7 @@ RESULTS_RUBRIC = (
     "did not work, or, when it worked, result:watching (what was kept needs watching) or result:worked-once (nothing "
     "to watch). On result:watching it names the Monitoring task filed as this task's follow-up."
 )
-# Growth's Running names the idea:live label, which Growth's numbers read. Success Experiments keeps its own text.
+# Growth's Running names the idea:live label. Success Experiments keeps its own text.
 GROWTH_RUNNING = (
     "Put it live as approved: one approval covers the total spend, audience, allowed edits and "
     "end date. Add the idea:live label and the live URL to the task note, then snooze this task to its end date. When "

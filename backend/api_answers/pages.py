@@ -34,7 +34,7 @@ class PageWriter(TypedDict):
 
 @answer
 class PageAppAccess(TypedDict):
-    reads: list[Literal["tasks", "files", "pages", "kpis", "contacts", "store"]]
+    reads: list[Literal["tasks", "files", "pages", "contacts", "store"]]
     writes: NotRequired[list[str]]
     """Declared writes: comment, task, move, tag, meta (each confirmed by the viewer), and store:<collection> (a
     collection of the page's data its viewers write)"""

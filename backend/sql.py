@@ -613,9 +613,6 @@ _TABLE_DEPS: dict[str, tuple[str, ...]] = {
     "attempt_conversations": ("attempts",),
     "attempt_notes": ("attempts",),
     "bot_transition_checkpoints": ("conversations",),
-    "kpi_readings": ("kpis",),
-    "kpi_definitions": ("kpis",),
-    "goal_kpis": ("goals",),
     "goal_checkins": ("goals",),
     "goal_proposals": ("goals",),
     "history_events": ("tasks", "goals", "entities", "entity_links"),
@@ -684,10 +681,6 @@ GUARDED_TABLES = frozenset(
         "humans",
         "seats",
         "goals",
-        "kpis",
-        "kpi_readings",
-        "kpi_definitions",
-        "goal_kpis",
         "goal_checkins",
         "goal_proposals",
         "goal_asks",
@@ -770,7 +763,6 @@ _BOT_VISIBILITY_TABLES = frozenset(
         "jobs",
         "attempts",
         "goals",
-        "kpis",
         "bot_files",
     }
 )
@@ -1226,7 +1218,6 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
 
     meetings_view_sql = visibility.meeting_sql(visibility.viewer_for(c, auth, who), inner=inner)
     goals = f"owner_id NOT IN {qlist(['bot:' + slug for slug in hidden])}" if hidden else "id IS NOT NULL"
-    kpis = goals  # a KPI is owned like a goal: a bot's own are read by whoever may read the bot
     admin = who.role == "owner" or auth.bot_admin(who)
     # What happened is for whoever it involved: their own actions and what they may read. The rest is the
     # company's audit trail, which the owner reads whole.
@@ -1367,10 +1358,6 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
         # Goals are the company's, except a bot's own: a caller reads those of bots they may read. Never a
         # bare "1" (the same reason as listening_items below).
         "goals": goals,
-        "kpis": kpis,
-        "kpi_readings": "kpi_id IN (SELECT id FROM kpis)",
-        "kpi_definitions": "kpi_id IN (SELECT id FROM kpis)",
-        "goal_kpis": "goal_id IN (SELECT id FROM goals)",
         "goal_checkins": "goal_id IN (SELECT id FROM goals)",
         # A strategy proposal carries the unpublished draft or every affected goal's title (goal_routes.strategy_visible):
         # the owner's, and the bot's that proposed it.

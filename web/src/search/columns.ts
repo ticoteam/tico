@@ -1,6 +1,6 @@
 import { pages as menuPages } from '@/actions/copy';
 import { configQuery, directoryQuery, modulesOff, pageShown, queryClient, recentViewsNow, RECENT_VIEWS, type Actor } from '@/data';
-import { pipelinesQuery, roadmapPipeline } from '@/features/tasks/routing';
+import { pipelinesQuery } from '@/features/tasks/routing';
 import type { IconName } from '@/kit/Icon';
 import * as copy from './copy';
 import type { SearchHit } from './define';
@@ -41,7 +41,7 @@ export interface ColumnsInput {
   recent: Group[];
   /** The menu's pages: [path, name]. */
   pages: ReadonlyArray<readonly [string, string]>;
-  /** The boards under Tasks, as the menu lists them (Roadmap at its own address). */
+  /** The boards under Tasks, as the menu lists them. */
   pipelines: readonly { id: string; name: string; to?: string }[];
   /** Whether the menu shows a page ('company/finance'). */
   shown: (page: string) => boolean;
@@ -119,10 +119,7 @@ export function columnsNow(): Group[] {
   const config = queryClient.getQueryData(configQuery.queryKey);
   const pipelines = queryClient.getQueryData(pipelinesQuery.queryKey) ?? [];
   const directory = queryClient.getQueryData(directoryQuery.queryKey);
-  const boards = [
-    ...pipelines.map((p) => ({ id: p.id, name: p.name })),
-    ...(roadmapPipeline(pipelines) ? [{ id: 'roadmap', name: 'Roadmap', to: '/roadmap' }] : []),
-  ];
+  const boards = pipelines.map((p) => ({ id: p.id, name: p.name }));
   return columnsOf({
     recent: empty(recentViewsNow(), readRecent()),
     pages: menuPages,

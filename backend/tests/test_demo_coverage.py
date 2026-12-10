@@ -4,7 +4,7 @@ section, or a demo section that stops filling its page, fails here); the build d
 its moment, and every rule of the task engine holds; the services (inboxes, the phone line, letters, the Gateway,
 computers, GitHub, Slack, Billing) read as configured and never call out; the Strategy section; the Home threads, the
 org rules, Ben's suggestion and the one draft a rule held for Ben; the org chart, goals and budgets; Finance's books and
-Recruit; Growth's numbers and the automations' runs; and the demo keeps its edits, profiles, hosts and network. A build
+Recruit; the automations' runs; and the demo keeps its edits, profiles, hosts and network. A build
 and an app start are most of this file's time, so there is one of each: the checks that write (a market question, the
 saved demo reopened with an edit) run last."""
 
@@ -27,7 +27,6 @@ from backend import usage_limits as U
 from backend.modules.demo import demo, demo_billing
 from backend.modules.demo import demo_content as D
 from backend.modules.demo.demo_sections import budgets as B
-from backend.modules.demo.demo_sections import growth as growth_demo
 from backend.modules.demo.demo_sections.finance import CONTENT as FINANCE
 from backend.modules.demo.demo_sections.services import CONTENT as SERVICES
 from backend.modules.demo.demo_sections.threads_rules import CONTENT
@@ -107,10 +106,6 @@ PAGES = {
     "strategy": page("strategy", "bets"),
     # Company › Products (ui/app/products.ts): what Acme Lights sells (backend/modules/demo/demo_sections/products.py).
     "products": page("products", "products"),
-    # The Growth page is one read (backend/modules/growth/growth_core.py): its channels, and its retention grid from
-    # the demo's customers (backend/modules/demo/demo_sections/growth.py).
-    "growth": page("growth/read", "channels"),
-    "growth-retention": page("growth/read", "retention", detail="retention"),
     "finance": page("finance/transactions", "rows"),
     # Company › Risk (ui/app/risk.ts): its risks, and the open disputes under them (backend/modules/demo/demo_sections/risk.py).
     "risk": page("risks", "risks"),
@@ -1039,48 +1034,6 @@ RECRUIT_STORY = (
 )
 
 
-GROWTH_CHANNELS = ["creator-videos", "online-store", "marketplace", "retail-partners", "paid-ads", "unknown"]
-
-
-def _growth_numbers_tell_one_seasons_story(api, settings):
-    """The numbers page tells one season's story from one model: the five channels and unknown with their stages, units
-    ramping into the holiday, and the inputs and guardrails named."""
-    numbers = api.get("/api/v2/growth/numbers").json()
-    assert [channel["slug"] for channel in numbers["channels"]] == GROWTH_CHANNELS
-    assert numbers["months"] == ["2026-07", "2026-08", "2026-09"]
-    assert {channel["slug"]: channel["stage"] for channel in numbers["channels"]} == {
-        "creator-videos": "scaling",
-        "online-store": "scaling",
-        "marketplace": "scaling",
-        "retail-partners": "testing",
-        "paid-ads": "paused",
-        "unknown": None,
-    }
-    north = numbers["kpis"]["north_star"]
-    series = [point["value"] for point in north["series"]]
-    assert north["name"] == "Units sold" and len(series) == 8 and series[-1] > series[0]
-    assert {kpi["name"] for kpi in numbers["kpis"]["guardrails"]} == {"First-try calibration rate", "Returns"}
-
-
-def _retention_is_computed_from_the_loaded_customers_and_no_typed_actual_differs(api, settings):
-    """The store's customer export, loaded when the demo is built, makes the Retention card compute its cohorts, and
-    they agree with the typed rows: no owner is asked to choose between them."""
-    by_channel = api.get("/api/v2/growth/computed", params={"by": "channel", "month": "2026-07"}).json()
-    assert by_channel["computed_from"] > 0 and by_channel["loads"][0]["source"] == "upload"
-    creators = {row["value"]: row for row in by_channel["cohorts"]}["creator-videos"]["kept_d30"]
-    assert creators["status"] == "ok" and creators["origin"] == "computed" and 80 <= creators["value"] < 90
-    cohorts = api.get("/api/v2/growth/cohorts", params={"limit": 100}).json()["cohorts"]
-    differs = [
-        (row["channel"], row["month"], field)
-        for row in cohorts
-        for field, origin in (row.get("origins") or {}).items()
-        if (origin or {}).get("differs")
-    ]
-    assert differs == []
-    with sqlite3.connect(settings.db_path) as db:
-        assert db.execute("SELECT count(*) FROM growth_computed_choices").fetchone()[0] == 0
-
-
 def automation_ids(api):
     return {row["name"]: row["id"] for row in api.get("/api/v2/automations?limit=100").json()["automations"]}
 
@@ -1133,9 +1086,7 @@ def _every_seeded_schedule_ran_at_its_times_this_week_and_is_next_in_the_future(
         assert {run["status"] for run in this_week} == {"ok"}, row["name"]
 
 
-GROWTH_AND_AUTOMATIONS_STORY = (
-    _growth_numbers_tell_one_seasons_story,
-    _retention_is_computed_from_the_loaded_customers_and_no_typed_actual_differs,
+AUTOMATIONS_STORY = (
     _each_automation_shows_its_runs_and_drops_and_the_run_guard_held_a_loop,
     _every_seeded_schedule_ran_at_its_times_this_week_and_is_next_in_the_future,
 )
@@ -1254,7 +1205,7 @@ def test_the_built_demo_tells_its_whole_story(built, subtests):
                 + THREADS_AND_RULES_STORY
                 + COMPANY_STORY
                 + RECRUIT_STORY
-                + GROWTH_AND_AUTOMATIONS_STORY
+                + AUTOMATIONS_STORY
             )
             for check in stories:
                 with subtests.test(check.__name__):
@@ -1299,55 +1250,3 @@ def test_a_demo_built_long_after_its_dates_keeps_its_message_bodies():
         with time_machine.travel(NOW + timedelta(days=200), tick=False), demo_seed.fixed(demo_seed.Clock(NOW)):
             assert inbound.Inbound.expire(SimpleNamespace(), c) == 0
         assert c.execute("SELECT body, retention_removed FROM inbound_messages").fetchone() == ("kept", 0)
-
-
-def loaded(people, now):
-    """The rows the demo's load step sends when the demo is built at `now`."""
-
-    class Build:
-        def __init__(self):
-            self.now, self.sent = now, []
-
-        def call(self, method, path, body):
-            self.sent.append((method, path, body))
-
-    build = Build()
-    growth_demo.load_customers(build, people)
-    ((method, path, body),) = build.sent
-    assert (method, path) == ("POST", "growth/customers")
-    return body["rows"]
-
-
-@pytest.mark.parametrize(
-    "day",
-    [
-        datetime(2026, 1, 1, 18, 30, tzinfo=timezone.utc),  # the year's first day
-        datetime(
-            2026, 3, 9, 2, 0, tzinfo=timezone.utc
-        ),  # Sunday evening in Pacific, Monday in UTC, after spring-forward
-        datetime(2026, 3, 9, 13, 59, tzinfo=timezone.utc),  # Monday, a minute before the 07:00 Pacific run
-        datetime(2026, 3, 9, 14, 1, tzinfo=timezone.utc),  # Monday, a minute after it
-        datetime(2026, 8, 30, 18, 30, tzinfo=timezone.utc),  # the day July's last customers reach day 30
-        NOW,
-        datetime(2026, 12, 31, 18, 30, tzinfo=timezone.utc),  # the year's last day
-    ],
-)
-def test_a_month_whose_day_30_has_filled_sends_every_stop_on_any_build_day(day):
-    """The demo is built on the real clock, so on any build day the export sends each lost customer's stop day once
-    their month's day 30 has filled, and the computed share is the typed one (day 30 filling between the last Monday
-    and the build day once left those customers kept, and asked an owner to choose)."""
-    start, runs = growth_demo.window(day)
-    people = growth_demo.customers(growth_demo.model(start, runs))
-    today = day.astimezone(growth_demo.ZONE).date()
-    sent = {row["customer key"]: row["churned"] for row in loaded(people, day)}
-    months = {}
-    for person in people:
-        months.setdefault((person["channel"], f"{person['day']:%Y-%m}"), []).append(person)
-    filled = 0
-    for group in months.values():
-        if max(p["day"] for p in group) + timedelta(days=30) > today:
-            continue  # not yet: Growth shows when day 30 fills
-        kept = sum(1 for p in group if sent[p["key"]] is None)
-        assert round(kept * 100 / len(group), 1) == growth_demo.kept_share(group), group[0]["channel"]
-        filled += 1
-    assert filled

@@ -672,7 +672,7 @@ describe('phone: the frame', () => {
   });
 
   it('a page with a second chat in its address still opens on the chat (A1)', async () => {
-    onPhone(PhoneShell, '/roadmap?chat=agent:builder');
+    onPhone(PhoneShell, '/tags?chat=agent:builder');
     expect(await screen.findByRole('dialog', { name: 'Agent' })).toBeTruthy();
   });
 

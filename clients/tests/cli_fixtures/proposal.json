@@ -22,7 +22,6 @@
     {
      "kind": "goal_wording",
      "goal_id": null,
-     "kpi_id": null,
      "payload": {},
      "reason": ""
     }
@@ -64,16 +63,13 @@
    "--status",
    "pending",
    "--goal",
-   "goal-id-1",
-   "--kpi",
-   "kpi-id-1"
+   "goal-id-1"
   ],
   "tools": [
    [
     "tico_proposal_list",
     {
      "goal_id": "goal-id-1",
-     "kpi_id": "kpi-id-1",
      "operation_id": null,
      "status": "pending"
     }
@@ -82,7 +78,7 @@
   "http": [
    [
     "GET",
-    "proposals?status=pending&goal_id=goal-id-1&kpi_id=kpi-id-1",
+    "proposals?status=pending&goal_id=goal-id-1",
     null
    ]
   ],
@@ -155,7 +151,6 @@
     {
      "kind": "goal_wording",
      "goal_id": "g1",
-     "kpi_id": null,
      "payload": {
       "title": "Ship 0.6"
      },

@@ -58,8 +58,8 @@ thresholds change: anything more than 90 days old should be opened again before 
 - `templates/catalog/marketing-operations-manager/skills/plan-a-test-before-it-starts` (rules repeated here; the
   skill stays): do not test when every result leads to the same change; fix or test; a counter-metric; launch to a
   small share and check the split for two days; tests past 30 days with no end date are retired.
-- `templates/catalog/email-owner/knowledge/email-practice.md` and `channel-playbook.md`; `docs/growth.md` (Growth
-  Experiments, result labels, channel records).
+- `templates/catalog/email-owner/knowledge/email-practice.md` and `channel-playbook.md`; `docs/dev/pipelines-v3.md` (Growth
+  Experiments, result labels).
 
 ## Written new for this skill
 

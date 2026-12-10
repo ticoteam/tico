@@ -1,6 +1,6 @@
 import { isYm, type Period } from './model';
 
-/* What the Finance and Growth addresses hold. Defaults are left out, so a plain /company/finance is the overview. */
+/* What the Finance address holds. Defaults are left out, so a plain /company/finance is the overview. */
 
 export const FINANCE_TABS = [
   ['overview', 'Overview'],
@@ -67,21 +67,12 @@ export const BOOKS_REASONS = [
 ] as const;
 export type BooksReason = (typeof BOOKS_REASONS)[number];
 
-export interface GrowthSearch {
-  segment?: string;
-  /** YYYY-MM; the last full month when left out. */
-  month?: string;
-  /** `channel:<slug>`, or a KPI: `kpi:<id>`, `kpi-edit:<id>`, `kpi-place:<id>`. */
-  panel?: string;
-}
-
 const text = (v: unknown, max = 200) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined);
 const PANEL = /^(line|budget|channel):\S+$/;
 /** A bill, an invoice, a card or a transaction open beside its list. */
 const BOOK_PANEL = /^(bill|invoice|card|tx):\S+$/;
 /** A source on Sources, a teammate on Access (`mate:human:<id>`). */
 const ADMIN_PANEL = /^(source|mate):\S+$/;
-const GROWTH_PANEL = /^(channel|kpi|kpi-edit|kpi-place):\S+$|^kpi-new(:\S+)?$/;
 
 /** `?tab=pnl&period=quarter&basis=cash&from=2026-07&panel=line:<account>&as=human:<id>`; anything else is dropped. */
 export function validateFinanceSearch(raw: Record<string, unknown>): FinanceSearch {
@@ -106,18 +97,6 @@ export function validateFinanceSearch(raw: Record<string, unknown>): FinanceSear
   // Anyone can write these into an address: only known words pass, and anything present is kept so the page cleans it.
   if (raw.books !== undefined) out.books = raw.books === 'connected' || raw.books === 'error' ? raw.books : 'other';
   if (raw.reason !== undefined) out.reason = BOOKS_REASONS.find((r) => r === raw.reason) ?? 'unknown';
-  return out;
-}
-
-/** `?segment=<slug>&month=2026-10&panel=channel:<slug>` (or `kpi:<id>`, or `kpi-new` and `kpi-new:<goal>` for a new KPI). The Sources tab is gone: its old addresses land on the board. */
-export function validateGrowthSearch(raw: Record<string, unknown>): GrowthSearch {
-  const out: GrowthSearch = {};
-  const segment = text(raw.segment, 80);
-  if (segment && /^[\w-]+$/.test(segment)) out.segment = segment;
-  if (isYm(raw.month)) out.month = raw.month;
-  // Add KPI on no goal, as an old Goals address writes it, is plain Add KPI
-  const panel = text(raw.panel)?.replace(/^kpi-new:$/, 'kpi-new');
-  if (panel && GROWTH_PANEL.test(panel)) out.panel = panel;
   return out;
 }
 

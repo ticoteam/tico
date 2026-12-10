@@ -17,7 +17,7 @@ interface Mode {
 /* The rail's modes after the Assistant's threads (tico/threads Dock draws the Inbox and the Assistant above); Team is a
    section of its own under them (Team.tsx RailTeam). */
 const MODES: Mode[] = [
-  { id: 'tasks', label: 'Tasks', icon: 'tasks', to: '/tasks', on: (p) => ['/tasks', '/roadmap', '/tags', '/needs-you'].some((b) => under(b)(p)) },
+  { id: 'tasks', label: 'Tasks', icon: 'tasks', to: '/tasks', on: (p) => ['/tasks', '/tags', '/needs-you'].some((b) => under(b)(p)) },
   { id: 'company', label: 'Company', icon: 'company', to: '/company', on: isCompany },
 ];
 

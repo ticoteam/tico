@@ -1,4 +1,4 @@
-/* Finance and Growth: what pages/3-company/finance.css has that the kit and parts.css do not yet. Scoped to .money, the
+/* Finance: what pages/3-company/finance.css has that the kit and parts.css do not yet. Scoped to .money, the
    class on the page sheet and on its panel. The font shorthand became longhands (R13). */
 
 /* the date range after the title, with its steps */
@@ -86,7 +86,7 @@ html[data-layout="cards"] .money .pnl-head-menu{display:inline-grid}
 /* a chart under its section name */
 .money .chart-sec{padding:0 var(--s-3) var(--s-3h)}
 
-/* two statements side by side (the balance sheet, a funnel per segment) */
+/* two statements side by side (the balance sheet) */
 .money .two-col{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:var(--s-2);align-items:start}
 .money .two-col>*+*{box-shadow:-1px 0 0 var(--line)}
 .money .two-col>.stage+.stage{margin-top:0;padding-top:0;border-top:0}
@@ -180,43 +180,6 @@ html[data-layout="cards"] .money .pnl-head-menu{display:inline-grid}
 .money .fr-group{height:var(--s-10);display:flex;align-items:flex-end;gap:var(--s-2);padding:0 var(--s-2) var(--s-1h);font-family:var(--font-text);font-size:var(--t-sec);font-weight:var(--w-title);line-height:var(--lh-tight);color:var(--ink);border-bottom:1px solid var(--line)}
 .money .fr-group .count{font-size:var(--t-sm)}
 
-/* Growth: the Growth Manager's face kept in a phone's head (GrowthPanels.tsx ManagerFace) */
-.money .gm-ask{display:contents}
-/* Growth's top (Growth.tsx): the ask line, loud trust lines (greys: weight and a mark carry them), five or six tiles */
-.money .gr-top{display:grid;gap:var(--s-3);padding-top:var(--s-2)}
-.money .gr-ask{display:flex;align-items:center;gap:var(--s-2);padding:0 var(--page-x)}
-.money .gr-ask .f{flex:1;min-width:0}
-.money .gr-loud{display:grid;gap:var(--s-1);padding:0 var(--page-x)}
-.money .gr-loud p{display:flex;align-items:center;gap:var(--s-2);margin:0;font-weight:var(--w-strong);color:var(--ink)}
-.money .gr-verdict{margin-left:var(--s-1);font-size:var(--t-sm);color:var(--muted)}
-.money .gr-why{color:var(--faint);font-weight:var(--w-text)}
-.money .gr-partial{margin-left:var(--s-2);font-size:var(--t-xs);color:var(--muted)}
-.money .month-pick{display:inline-flex;align-items:center}
-.money .gr-chan{display:flex;align-items:center;gap:var(--s-2);min-width:0}
-.money .gr-chan .t-link{min-width:0;overflow:hidden;text-overflow:ellipsis}
-.money .gr-noface{flex:none;width:var(--s-6)}
-.money .gr-over{display:block;font-size:var(--t-xs);color:var(--ink);font-weight:var(--w-strong)}
-.money .gr-n,.money .gr-est{margin-left:var(--s-1h);font-size:var(--t-xs);color:var(--faint);font-weight:var(--w-text)}
-.money .gr-health{display:grid;gap:var(--s-1);padding:var(--s-3) var(--page-x);font-size:var(--t-sm);color:var(--muted)}
-.money .gr-health p{margin:0}
-.money .gr-health .gr-match{display:inline-flex;align-items:center;gap:var(--s-1h)}
-/* The sparkline yields to the figure in a narrow tile. */
-.money .gr-tiles .widget-main{flex-shrink:0;max-width:100%}
-.money .gr-tiles .spark{flex-shrink:1;min-width:0}
-/* Retention: the month column shares the room with the day columns (fixed day widths left it 0 wide on a phone); a
-   cohort not old enough yet says so on two lines inside its cell */
-.money .gr-ret col.t-col{width:auto}
-.money .gr-ret td .zero{white-space:normal}
-@container page (min-width:481px){
-  .money .gr-tiles .widgets{grid-template-columns:repeat(var(--gr-n,4),minmax(0,1fr))}
-}
-/* five or six tiles in a narrow page (beside a chat or a panel) go three to a row, so no figure is cut */
-@container page (min-width:481px) and (max-width:760px){
-  .money .gr-tiles.is-many .widgets{grid-template-columns:repeat(3,minmax(0,1fr));row-gap:var(--s-4)}
-  .money .gr-tiles.is-many .widget:nth-child(3n+1){padding-left:0;border-left:0}
-  .money .gr-tiles.is-many .widget:nth-child(3n){padding-right:0}
-}
-
 :where(html[data-layout="cards"]){
   .money col.t-sees{width:34%}
   .money col.t-approves{width:var(--s-18)}
@@ -230,31 +193,3 @@ html[data-layout="cards"] .money .pnl-head-menu{display:inline-grid}
   .money .fold{height:var(--tap);padding:0 var(--s-2)}
 }
 
-/* a KPI opened beside Growth: its figure, chart, facts, readings and form (company.css's goal panel rules, kept here
-   since the KPI moved to Growth) */
-.kpi-pnl .rail-sec h3{display:flex;align-items:center;justify-content:space-between}
-.kpi-pnl .rail-sec h3 .ib{margin:calc(-1 * var(--s-2)) calc(-1 * var(--s-1h)) calc(-1 * var(--s-2)) 0}
-.kpi-pnl .fact{min-height:30px;height:auto;padding:var(--s-0) 0}
-.kpi-pnl .fact-clip{display:inline-flex;align-items:center;gap:calc(var(--s-1h) + 1px);min-width:0;white-space:nowrap}
-.kpi-pnl .pt-none{color:var(--muted)}
-.kpi-pnl .went{min-height:30px;display:flex;align-items:center;justify-content:space-between;gap:var(--s-3)}
-.kpi-pnl .went>span:first-child{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--ink-2)}
-.kpi-pnl .row-fig{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
-.kpi-pnl .pnl-chart{padding:var(--s-1h) 0 var(--s-2h)}
-.kpi-pnl .pnl-fig{display:flex;align-items:baseline;gap:var(--s-2);margin:var(--s-0) 0 var(--s-3)}
-.kpi-pnl .pnl-fig b{font-family:var(--font-display);font-size:var(--t-fig);font-weight:var(--w-title);line-height:var(--lh-display);letter-spacing:var(--track-fig);font-variant-numeric:tabular-nums}
-.kpi-pnl .pnl-fig>span:not(.pill){color:var(--muted)}
-.kpi-pnl .pnl-fig .pill{margin-left:auto;align-self:center}
-.kpi-pnl .kr-src{display:flex;flex:1;align-items:center;gap:var(--s-1h);min-width:0;font-size:var(--t-sm);line-height:18px;color:var(--muted);white-space:nowrap}
-.kpi-pnl .kr-src>span:not(.src-tool){min-width:0;overflow:hidden;text-overflow:ellipsis}
-.kpi-pnl .kr-src i{font-style:normal;font-variant-numeric:tabular-nums}
-.kpi-pnl .kr-src i::before{content:"\00B7";margin-right:var(--s-1h);color:var(--faint)}
-.kpi-pnl .src-tool{width:16px;height:16px;flex:none;display:inline-grid;place-items:center;border-radius:var(--r-key);background:var(--well-2);color:var(--ink-2)}
-.kpi-pnl .src-tool .ico{width:11px;height:11px;stroke-width:2}
-.kpi-pnl .kf{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--s-2) var(--s-3h);align-items:center}
-.kpi-pnl .kf-l{color:var(--muted)}
-.kpi-pnl .kf-c{display:flex;gap:var(--s-2);min-width:0}
-.kpi-pnl .kf-c>*{min-width:0;flex:1}
-.kpi-pnl .kf-c>.kf-num{width:92px;flex:none}
-.kpi-pnl .kf-err{margin:0 auto 0 0;color:var(--ink);font-size:var(--t-sm)}
-.kpi-pnl .kf-c .kf-num input{text-align:right;font-variant-numeric:tabular-nums}

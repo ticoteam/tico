@@ -1,5 +1,5 @@
 # pyright: strict
-"""The answers of the Roadmaps routes (backend/roadmaps.py): the signed-in Roadmap and a task's requesters."""
+"""The answers of the Requesters routes (backend/task_publication.py): a task's requesters."""
 
 from typing import Literal, NotRequired, TypedDict
 
@@ -7,7 +7,7 @@ from ._base import answer
 
 
 class _Tallies(TypedDict):
-    """A task's requester tallies (roadmaps.STATS_COLUMNS): the same on a task's requester list and on a ranked row."""
+    """A task's requester tallies (task_publication.STATS_COLUMNS)."""
 
     requester_count: int
     external_requesters: int
@@ -17,31 +17,6 @@ class _Tallies(TypedDict):
     important_requesters: int
     organization: str | None
     """The first organization a requester gave, alphabetically; null when none gave one"""
-
-
-@answer
-class RoadmapTask(_Tallies):
-    """One row of the Roadmap: a Product pipeline task with its requester tallies."""
-
-    id: str
-    number: int | None
-    title: str
-    status: Literal["open", "done", "closed"]
-    visibility: Literal["public", "private"]
-    public_title: str
-    """The task's public title; empty until written"""
-    size: float | None
-    version: int
-    pipeline_id: str
-    stage_id: str | None
-    stage_name: str | None
-
-
-@answer
-class RoadmapTaskList(TypedDict):
-    tasks: list[RoadmapTask]
-    next_offset: int | None
-    """Pass back as offset; null on the last page"""
 
 
 @answer

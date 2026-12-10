@@ -6,7 +6,7 @@ import type { StrategySearch } from './StrategyPage';
 // first load imports this file, and a page comes through exports.ts with its route.
 
 /** Strategy's tabs; each is its own address under /company/strategy. Goals and the team chart (Org) moved to
-    /alignment, Market to /company/market; Growth's numbers share the Strategy tab. */
+    /alignment, Market to /company/market. */
 export const STRATEGY_TABS = ['strategy', 'brand'] as const;
 export type StrategyTab = (typeof STRATEGY_TABS)[number];
 

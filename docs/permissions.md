@@ -591,8 +591,8 @@ A bot's message or task uses only that bot's rights, including its Credential gr
 or its own wider access. The one exception is a person's own request the bot hands on: a bot filing an Agent Ops task may cite
 the person's message (`tico task create --owner botops --request-id turn`, or the message id). When that person wrote it
 to the bot themselves, in their 1:1 chat with it (the app or a Slack DM) or as a comment on an open task they asked it for,
-in the conversation the bot's run is working on and within the last week, Agent Ops' run on the task files and updates tasks, docs,
-goals and KPIs with the person's rights while the task is open and has never been finished (`agent_ops_act.CARRIED`, an
+in the conversation the bot's run is working on and within the last week, Agent Ops' run on the task files and updates tasks, docs
+and goals with the person's rights while the task is open and has never been finished (`agent_ops_act.CARRIED`, an
 allow-list). Everything else, access, settings, undo, bots and spending included, never uses rights a hand-off lent:
 Agent Ops tries it with the bot's rights, and a refusal is the Confirm card below. A citation that lends nothing (no message cited, the Assistant's words, a channel, another conversation,
 older than a week) still names the person: a change Agent Ops can't make with the bot's rights comes back as `needs_confirm`,

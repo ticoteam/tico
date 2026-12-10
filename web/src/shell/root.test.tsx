@@ -182,7 +182,6 @@ vi.mock('@/features/tasks/routing', async () => {
     staleTime: Infinity,
   },
   pipelinesQuery: q('pipelines', []),
-  roadmapPipeline: () => null,
   firstPipeline: (p: { id: string }[]) => p[0]?.id ?? null,
   };
 });

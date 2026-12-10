@@ -14,7 +14,6 @@ SCHEMAS['Card'] = obj(
                 'done_per_week',
                 'needs_you',
                 'spend',
-                'kpi',
                 'automation_runs',
                 'latest_pages',
                 'needs_attention',

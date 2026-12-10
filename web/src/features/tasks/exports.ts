@@ -1,12 +1,10 @@
 // Tasks and Needs you: the only file other code imports from this feature.
 export { pipelinesQuery, pipelineTasksQuery, shelfQuery, flowQuery, tagsQuery, tagQuery } from './queries';
 export type { Pipeline, Stage, TaskItem, Filters, FlowItem, FlowRequest } from './queries';
-export { validateTasksSearch, validateRoadmapSearch, filtersOf, LAST_PREF, VIEW_PREF } from './search';
-export type { TasksSearch, RoadmapSearch, View } from './search';
+export { validateTasksSearch, filtersOf, LAST_PREF, VIEW_PREF } from './search';
+export type { TasksSearch, View } from './search';
 export { TasksPage } from './TasksPage';
 export { TasksPending } from './Pending';
 export { AllTasksPage } from './AllTasks';
 export { TagsPage, TagPage } from './TagsPages';
 export { firstPipeline } from './home';
-export { RoadmapPage } from './RoadmapPage';
-export { roadmapPipeline } from './roadmap';

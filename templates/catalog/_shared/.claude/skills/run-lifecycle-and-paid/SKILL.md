@@ -50,8 +50,8 @@ numbered message, save the answers there with the date, and start on the default
    its numbers and your payback target. If not, I compute the gross margin an average customer brings in their first
    12 months from the billing records. That is the break-even cost. The target is one third of it, a placeholder
    and not a benchmark, until you set another. I show you both numbers.
-2. What is the monthly budget for each paid channel? Default: the budget on each channel's record
-   (`tico growth channel show <slug>`). With no budget on record I spend nothing: I prepare the plan and ask once.
+2. What is the monthly budget for each paid channel? Default: the budget in Finance
+   (`tico finance report budget_vs_actual`). With no budget on record I spend nothing: I prepare the plan and ask once.
 3. Who may we email, and how did we get their addresses? Default: only people who gave their address to the company
    directly. US rules apply (marketing mail is allowed until the person opts out). For addresses in the EU, UK or
    Canada I send marketing mail only with recorded consent. Bought, rented or scraped lists are never used.
@@ -129,7 +129,7 @@ numbered message, save the answers there with the date, and start on the default
 
 ### Every month
 
-13. **Report and re-plan.** Publish the page in Output. Log the KPIs (`tico kpi log`; `--help` shows the form). Move
+13. **Report and re-plan.** Publish the page in Output. Move
     next month's budget toward what paid back, and file the next three changes as tasks labelled with their
     `channel:<slug>`.
 

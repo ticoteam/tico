@@ -101,7 +101,7 @@ KIT_TAGS = {
     "tico-badge": ("tone",),
 }
 KIT_VALUES = {("tico-chart", "kind"): ("bars", "line"), ("tico-badge", "tone"): ("warn", "strong")}
-LIVE_TAGS = ("tico-tasks", "tico-task", "tico-files", "tico-kpi")
+LIVE_TAGS = ("tico-tasks", "tico-task", "tico-files")
 ANY_ATTR = re.compile(r"^(id|class|style|title|hidden|lang|dir|role|slot|data-[\w-]+|aria-[\w-]+)$")
 KIT_TAG = re.compile(r"<(tico-[\w-]+)\b((?:[^>\"']|\"[^\"]*\"|'[^']*')*)>", re.I)
 TAG_ATTR = re.compile(r"""([\w:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?""")
