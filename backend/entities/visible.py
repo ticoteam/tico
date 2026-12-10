@@ -6,12 +6,11 @@ of the entity tables goes through it (backend/entities/store.py), and a lint tes
 An entity shows to a reader when the reader can see at least one thing it is known from:
 
 - an entity with no source rows shows to everyone (an organization typed in by hand, and self);
-- a source with visibility company shows to everyone (a sync, a mail sender at company level);
-- a restricted source shows when its type's checker says the reader can read it (CHECKERS below): a mailbox the reader
-  holds a level on (backend/modules/channels/mail/mailbox_access.py) and that feeds the Directory, a Finance book contact the reader sees a name
-  for (Finance's `reader`, backend/area_hooks.py; backend/modules/finance/finance/visible.py named_all_time), or the reader's own
-  `me` note. A mailbox switched off stops counting, so what came only from it hides from everyone, its owner included,
-  until it is switched back on.
+- a source with visibility company shows to everyone (a sync, a meeting, a Directory-feeding mailbox sender);
+- a restricted source shows when its type's checker says the reader can read it (CHECKERS below): a Finance book contact
+  the reader sees a name for (Finance's `reader`, backend/area_hooks.py; backend/modules/finance/finance/visible.py
+  named_all_time), or the reader's own `me` note. Email messages and threads stay private to mailbox readers; Directory
+  contacts synced from mailboxes are company-visible.
 
 Sensitive attributes (tax, payment) show to Finance's owner and to the system only. A note with audience `me` shows to its
 author only. The system (jobs that run without a reader) sees everything; no other reader does.
@@ -66,18 +65,6 @@ def _finance(c: sqlite3.Connection, actor: str) -> area_hooks.FinanceReader | No
     return area_hooks.finance().reader(c, actor)
 
 
-def _feeds(c: sqlite3.Connection, mailbox_id: str) -> bool:
-    mail = channel_hooks.mail()
-    return mail.feeds_directory(c, mail.row_by_id(c, mailbox_id))
-
-
-def _mailboxes(c: sqlite3.Connection, r: Reader, fin: object, ids: Sequence[str] | None) -> tuple[str, ...]:
-    if ids is not None:
-        return tuple(channel_hooks.mail().directory_mailboxes(c, r.actor, ids)) if ids else ()
-    feeding = [str(m["id"]) for m in _mailbox_rows(c, r.actor) if m.get("id") and _feeds(c, str(m["id"]))]
-    return tuple(sorted(feeding))
-
-
 def _finance_book(
     c: sqlite3.Connection, r: Reader, fin: area_hooks.FinanceReader | None, ids: Sequence[str] | None
 ) -> tuple[str, ...] | None:
@@ -102,7 +89,6 @@ def _note_me(c: sqlite3.Connection, r: Reader, fin: object, ids: Sequence[str] |
 
 # A restricted source type, and who may read it. A type added here needs a checker and a clause the lint test expects.
 CHECKERS: dict[str, Callable[..., tuple[str, ...] | None]] = {
-    "mailbox": _mailboxes,
     "finance_book": _finance_book,
     "note_me": _note_me,
 }

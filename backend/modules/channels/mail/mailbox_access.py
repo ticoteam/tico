@@ -23,7 +23,6 @@ grant or revoke on it. A computer is nobody here: the server reads and acts on m
 
 import json
 import sqlite3
-from collections.abc import Iterable
 from dataclasses import dataclass
 
 from backend import channel_hooks
@@ -363,17 +362,6 @@ def mailboxes_for(c, who, min_level="read"):
     return out
 
 
-def directory_mailboxes(c: sqlite3.Connection, who: str, ids: Iterable[str]) -> list[str]:
-    """Which requested mailbox IDs feed Contacts and are readable by this actor."""
-    p, facts = principal(c, who), _Facts(c)
-    out: list[str] = []
-    for mailbox_id in ids:
-        row = row_by_id(c, mailbox_id)
-        if row and feeds_directory(c, row) and _level(facts, p, row["address"], row) != "none":
-            out.append(mailbox_id)
-    return out
-
-
 def bot_mailboxes(c):
     """{bot id: [address]}: the addresses `mailboxes_for(c, "bot:<id>")` lists, for every bot at once (a page that
     shows each bot's mailboxes asked it once a bot, five statements each). The same rules in the same order: a bot's
@@ -636,7 +624,7 @@ def stop(c, actor, mailbox_id):
 
 def set_feeds_directory(c, actor, mailbox_id, on):
     """Turn a mailbox's feed into the Directory on or off. Its person (or an admin, for a shared inbox) decides. Turning it
-    off stops new ingest; what it alone made stops showing (visible.py counts only feeding mailboxes)."""
+    off stops new ingest from that mailbox while keeping existing company-visible contacts."""
     row = _require_row(c, mailbox_id)
     _manager(c, actor, row, "switch its feed into Contacts")
     if bool(row.get("feeds_directory", 1)) == bool(on):

@@ -1025,8 +1025,8 @@ def core(
                 task_id,
                 {"on_behalf_of": who.actor, "message_id": body.on_behalf_of},
             )
-        # Scalar metadata edits merge cleanly without requiring a seen_version match; structural, label, note,
-        # and stateful edits still require the task version the bot saw.
+        # Low-risk metadata edits (including labels, which are last-writer-wins) skip seen_version checks while still
+        # running full label/privacy/rule-gate checks; structural, title, note, and stateful edits require seen_version.
         from . import task_engine
 
         if not H.is_scalar_metadata_update(body.model_fields_set - {"version", "on_behalf_of"}):

@@ -487,3 +487,26 @@ def test_supports_reply_time_rules_are_made_on_each_of_its_stages_once(c):
     assert (urgent["stages"], urgent["builtin"]) == ([open_], SR.URGENT_SUPPORT)
     SR.retire(c, ANA, urgent["id"])
     assert SR.ensure_defaults(c) == []
+
+
+def test_retire_stall_rules_migration_retires_stall_and_stuck_checks_only(c):
+    from pathlib import Path
+
+    sql = (Path(__file__).resolve().parents[1] / "migrations" / "20261210225501_retire_stall_rules.sql").read_text(
+        encoding="utf-8"
+    )
+    X.pipeline(c, "eng", "Engineering", stages=({"name": "Build", "owner": "bot:builder"},))
+    c.execute(
+        "INSERT INTO stage_rules (id, name, pipeline_id, stages, event, timer, cond, jev, then_do, then_params, "
+        "status, suggests, created_by, created_at, updated_at, revision) VALUES "
+        "('sr_stall_eng-build', 'Stall', 'eng', '[\"eng-build\"]', 'timer', '{\"kind\":\"quiet\",\"hours\":4}', '{}', '', 'wake', '{}', 'active', '', 'keeper', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 1),"
+        "('sr_stuck_check', 'Stuck', '', '[]', 'timer', '{\"kind\":\"quiet\",\"hours\":4}', '{}', '', 'wake', '{}', 'active', '', 'keeper', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 1),"
+        "('sr_sug_stall', 'Suggested', 'eng', '[\"eng-build\"]', 'timer', '{\"kind\":\"quiet\",\"hours\":6}', '{}', '', 'wake', '{}', 'suggested', 'sr_stall_eng-build', 'bot:builder', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 1),"
+        "('sr_support_waits_on_open', 'Support waits', 'eng', '[\"eng-build\"]', 'timer', '{\"kind\":\"quiet\",\"hours\":24}', '{}', '', 'wake', '{}', 'active', '', 'keeper', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 1)"
+    )
+    c.executescript(sql)
+    rows = {r[0]: r[1] for r in c.execute("SELECT id, retired_at FROM stage_rules").fetchall()}
+    assert rows["sr_stall_eng-build"] is not None
+    assert rows["sr_stuck_check"] is not None
+    assert rows["sr_sug_stall"] is not None
+    assert rows["sr_support_waits_on_open"] is None

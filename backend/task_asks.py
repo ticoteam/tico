@@ -1005,6 +1005,12 @@ def give_ok(
     refused = _authority(conn, person, row)
     if refused:
         _refuse(conn, person, "task_requirement", refused, task_id)
+    if seen_version is not None and task_id:
+        from . import task_engine as E
+
+        task_row = E.task(conn, task_id)
+        if task_row:
+            E.check_version(conn, person, task_row, seen_version)
     token = _GIVING.set(requirement_id)
     try:
         answered: Row = H.task_answer(conn, person, task_id, requirement_id, "ok", note, seen_version, own_click=True)

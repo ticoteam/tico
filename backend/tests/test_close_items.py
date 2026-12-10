@@ -121,8 +121,7 @@ def _record(api, tool, name, *, restricted=False):
         actor = "human:ana"
         entity = ES.upsert(c, actor, "organization", match={"domain": f"{name.lower()}.example"}, name=name)["id"]
         if restricted:
-            box = MA.ensure_mailbox(c, "ana@acme.example", person_id="ana", created_by=actor)
-            ES.add_source(c, actor, entity, "mailbox", box["id"], visibility="restricted")
+            ES.add_source(c, actor, entity, "note_me", actor, visibility="restricted")
     post(
         api,
         "entities/external-refs",

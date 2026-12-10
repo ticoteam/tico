@@ -87,9 +87,8 @@ def test_an_ambiguous_name_links_nothing_and_a_unique_name_links(api):
 
 def test_an_entity_its_readers_cannot_see_is_never_linked(api):
     with tx(api) as c:
-        ben_box = MA.ensure_mailbox(c, "ben@acme.example", person_id="ben", created_by=ANA)
         hidden = org(c, "private.example", "Private Co")
-        ES.add_source(c, ANA, hidden, "mailbox", ben_box["id"], visibility="restricted")
+        ES.add_source(c, ANA, hidden, "note_me", "human:ben", visibility="restricted")
         acme = org(c, "acme.example", "Acme Lights")
         ES.record_lookup(c, "turn_hidden", hidden)
         LK.link_output(
@@ -109,10 +108,9 @@ def test_an_entity_its_readers_cannot_see_is_never_linked(api):
 
 def test_a_hidden_entity_still_makes_a_shared_name_ambiguous(api):
     with tx(api) as c:
-        ben_box = MA.ensure_mailbox(c, "ben@acme.example", person_id="ben", created_by=ANA)
         org(c, "acme.example", "Acme Lights")
         shadow = org(c, "shadow.example", "Acme Lights")
-        ES.add_source(c, ANA, shadow, "mailbox", ben_box["id"], visibility="restricted")
+        ES.add_source(c, ANA, shadow, "note_me", "human:ben", visibility="restricted")
         acme = c.execute("SELECT id FROM entities WHERE primary_domain = 'acme.example'").fetchone()["id"]
         LK.link_output(c, "message", "msg_shadow", "rev1", "Acme Lights shipped to acme.example.")
         rows = ES.mentions(c, ANA, "message", "msg_shadow")

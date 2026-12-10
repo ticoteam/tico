@@ -568,8 +568,6 @@ def test_snooze_a_bot_says_why_and_one_past_the_tasks_snooze_limit_is_refused(c,
 
     row = X.new_task(c, ANA, "Chase the vendor", assignee="bot:builder")
     seen = row["version"]  # a snooze is not a move: the version stays
-    with _refused("task_changed"):
-        E.snooze(c, row["id"], "bot:builder", "Vendor replies later", "2026-11-14T00:00:00.000000Z")
     with _refused("task_why"):
         E.snooze(c, row["id"], "bot:builder", until="2026-11-14T00:00:00.000000Z", seen_version=seen)
     for n in range(limits.CEILINGS[E.SNOOZE_LIMIT]["day"]):
@@ -643,8 +641,6 @@ def test_a_requirement_added_to_one_task_holds_it_until_answered_withdrawn_or_th
     row = E.task(c, row["id"])
     seen = row["version"]
     plan = X.shown(c)  # what the bot's OK shows
-    with _refused("task_changed"):
-        E.add_requirement(c, row["id"], "bot:builder", "ok", ANA, "OK the retry plan", shows=plan)
     with _refused("task_requirement"):
         E.add_requirement(c, row["id"], "bot:builder", "owner_done", ANA, "Is it done?", seen_version=seen)
     first = E.add_requirement(c, row["id"], "bot:builder", "ok", ANA, "OK 3 retries", shows=plan, seen_version=seen)
@@ -854,12 +850,49 @@ def test_owner_moving_own_task_forward_satisfies_current_owner_done(c, general):
     assert undone["status"] == "open" and undone["visit"]["id"] == row["visit"]["id"]
     assert H._one(c, "SELECT undone_at FROM answers WHERE visit_id=?", (row["visit"]["id"],))["undone_at"] is not None
 
-    # Another unmet gate still holds the owner's move without writing an owner_done answer
+    # Another unmet gate still holds the owner's move without writing an owner_done answer,
+    # and points the owner at `tico task done` first.
     gated = X.new_task(c, ANA, "Publish pricing", assignee="bot:builder")
     E.add_requirement(c, gated["id"], ANA, "ok", ANA, "OK pricing")
-    with _refused("task_not_met"):
+    with _refused("task_not_met") as multi_ref:
         E.move(c, gated["id"], E.NEXT, "bot:builder", seen_version=gated["version"])
+    assert "Say done first" in multi_ref.value.detail and "OK pricing" in multi_ref.value.detail
+    assert any("tico task done" in cmd for cmd in (multi_ref.value.extra.get("next") or ()))
     assert c.execute("SELECT COUNT(*) FROM answers WHERE visit_id=?", (gated["visit"]["id"],)).fetchone()[0] == 0
+
+    # A bound OK on a company task with unmet owner_done never leaks its confidential line in refusal detail or record
+    from backend import task_asks as K
+
+    secret_task = X.new_task(c, ANA, "Process vendor batch", assignee="bot:builder")
+    email = {"to": ["vendor@acme.example"], "subject": "Wire", "body_sha256": "d" * 64}
+    K.ask_ok(
+        c,
+        "bot:manager",
+        ANA,
+        "Pay secret wire INV-9911-ACME 5000 USD",
+        shows=["email:e9"],
+        subject="hq_reply:TK-99",
+        content=email,
+        task_id=secret_task["id"],
+    )
+    with _refused("task_not_met") as bound_ref:
+        E.move(c, secret_task["id"], E.NEXT, "bot:builder", seen_version=E.task(c, secret_task["id"])["version"])
+    assert "INV-9911-ACME" not in bound_ref.value.detail
+    recorded = c.execute(
+        "SELECT detail FROM refusals WHERE rule='task_not_met' ORDER BY rowid DESC LIMIT 1"
+    ).fetchone()[0]
+    assert "INV-9911-ACME" not in recorded
+
+    # Stale or omitted seen_version on snooze/ask still refuses if the task ended (never reopens a closed task blindly)
+    closed = X.new_task(c, ANA, "Old task", assignee="bot:builder")
+    v_open = closed["version"]
+    E.move(c, closed["id"], E.CLOSED, ANA, "No longer needed")
+    for sv in (v_open, None):
+        with _refused("task_changed"):
+            E.snooze(c, closed["id"], "bot:builder", "Wait", "2026-12-20T00:00:00Z", seen_version=sv)
+        with _refused("task_changed"):
+            E.add_requirement(c, closed["id"], "bot:builder", "ok", ANA, "OK?", seen_version=sv)
+    assert E.task(c, closed["id"])["status"] == "closed"
 
 
 def test_pipeline_and_stage_lookup_accept_slug_separators_when_unique(c, general):

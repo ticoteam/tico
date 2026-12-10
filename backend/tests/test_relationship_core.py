@@ -112,8 +112,7 @@ def test_whats_next_is_one_list_of_my_accounts_by_due_date_that_hides_what_the_r
         org(api, "g.example", "Gamma"),
     )
     with api.app.state.store.transaction() as c:
-        box = MA.ensure_mailbox(c, "ana@acme.example", person_id="ana", created_by=ANA)
-        ES.add_source(c, ANA, beta, "mailbox", box["id"], visibility="restricted")  # only ana sees Beta
+        ES.add_source(c, ANA, beta, "note_me", ANA, visibility="restricted")  # only ana sees Beta
     for ref, due in ((acme, "2026-12-09"), (beta, "2026-12-01")):
         cli("contacts", "owner", ref, "me")
         cli("contacts", "status", ref, "0", "--next-step", "Call them", "--due", due)
@@ -292,8 +291,7 @@ def test_a_changes_read_by_entity_needs_its_visible_id_and_stops_when_access_goe
     assert get(api, f"tasks?entity={acme}&changed_after={cursor}", token="ben-test")["tasks"] is not None
     assert get(api, f"tasks?entity=&changed_after={cursor}", token="ben-test", expected=422)
     with api.app.state.store.transaction() as c:
-        box = MA.ensure_mailbox(c, "ana@acme.example", person_id="ana", created_by=ANA)
-        ES.add_source(c, ANA, acme, "mailbox", box["id"], visibility="restricted")  # ben no longer sees Acme
+        ES.add_source(c, ANA, acme, "note_me", ANA, visibility="restricted")  # ben no longer sees Acme
     lost = get(api, f"tasks?entity={acme}&changed_after={cursor}", token="ben-test", expected=422)
     assert lost["error"]["code"] == "entity"
 
@@ -305,8 +303,7 @@ def test_an_assistant_acting_for_a_person_writes_status_and_owner_with_that_pers
     caras, anas, acme = org(api, "c.example", "Caras"), org(api, "a.example", "Anas"), org(api, "acme.example", "Acme")
     with api.app.state.store.transaction() as c:
         for person, entity in (("cara", caras), ("ana", anas)):
-            box = MA.ensure_mailbox(c, f"{person}@acme.example", person_id=person, created_by=f"human:{person}")
-            ES.add_source(c, f"human:{person}", entity, "mailbox", box["id"], visibility="restricted")
+            ES.add_source(c, f"human:{person}", entity, "note_me", f"human:{person}", visibility="restricted")
     access = get(api, "bots/ops/access")
     only_ana = {"people": ["ana"]}
     put(api, "bots/ops/access", {"see": only_ana, "read": only_ana, "write": only_ana, "revision": access["revision"]})
@@ -332,8 +329,7 @@ def test_an_assistants_contacts_reads_and_me_are_the_persons_own(api):
     caras, anas = org(api, "c.example", "Caras"), org(api, "a.example", "Anas")
     with api.app.state.store.transaction() as c:
         for person, entity in (("cara", caras), ("ana", anas)):
-            box = MA.ensure_mailbox(c, f"{person}@acme.example", person_id=person, created_by=f"human:{person}")
-            ES.add_source(c, f"human:{person}", entity, "mailbox", box["id"], visibility="restricted")
+            ES.add_source(c, f"human:{person}", entity, "note_me", f"human:{person}", visibility="restricted")
     post(api, "entities/owner", {"ref": anas, "owner": "human:cara"})
     post(api, "entities/status", {"ref": anas, "version": 0, "next_step": "Secret", "next_step_due": "2026-12-01"})
     _r, attempt = assistant_turn(api, "cara-test", text="What's next on my accounts?")

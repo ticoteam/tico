@@ -20,15 +20,14 @@ def _seed(c):
     ES.link(c, ANA, shown, "customer_of", me)
     hidden = ES.upsert(c, ANA, "organization", match={"domain": "quiet.example"}, name="Quiet Co")["id"]
     ES.link(c, ANA, hidden, "customer_of", me)
-    ben_box = MA.ensure_mailbox(c, "ben@acme.example", person_id="ben", created_by=ANA)
     jane = ES.upsert(c, ANA, "person", match={"email": "jane@bright.example"}, name="Jane Ortiz")["id"]
     ES.link(c, ANA, jane, "works_at", shown)
     ES.add_source(c, ANA, jane, "market", "seed")
-    ES.add_source(c, ANA, jane, "mailbox", ben_box["id"], visibility="restricted")
+    ES.add_source(c, ANA, jane, "note_me", BEN, visibility="restricted")
     omar = ES.upsert(c, ANA, "person", match={"email": "omar@quiet.example"}, name="Omar Quiet")["id"]
     ES.link(c, ANA, omar, "works_at", hidden)
-    # Last: once only Ben's inbox knows Quiet Co, no one else (not even Ana) can write against it.
-    ES.add_source(c, ANA, hidden, "mailbox", ben_box["id"], visibility="restricted")
+    # Last: once only Ben's private note knows Quiet Co, no one else (not even Ana) can write against it.
+    ES.add_source(c, ANA, hidden, "note_me", BEN, visibility="restricted")
     return jane, omar
 
 
@@ -46,7 +45,7 @@ def test_the_list_columns_show_only_what_the_reader_can_see(api):
         assert (page["organization"]["name"], page["sources"]) == ("Bright Homes", ["market"])
         assert {row["id"]: row for row in ES.find(c, BEN, "person", detail=True)["rows"]}[jane]["sources"] == [
             "market",
-            "mailbox",
+            "note_me",
         ]
 
 

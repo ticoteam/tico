@@ -172,10 +172,6 @@ class Mail(Protocol):
         """Whether this mailbox row's mail feeds the Directory."""
         ...
 
-    def directory_mailboxes(self, c: Any, who: str, ids: Iterable[str]) -> list[str]:
-        """Which of the requested mailbox ids feed Contacts and are readable by `who`."""
-        ...
-
     def bot_mailboxes(self, c: Any) -> dict[str, list[str]]:
         """{bot id: [address]}: the addresses `mailboxes_for` lists for every bot at once."""
         ...

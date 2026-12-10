@@ -169,21 +169,20 @@ def test_an_unmerge_keeps_the_last_activity_of_a_mention_a_later_merge_brought(a
         assert c.execute("SELECT last_activity_at FROM entities WHERE id = ?", (keep,)).fetchone()[0] == held
 
 
-def test_a_mailbox_source_shows_only_to_the_person_who_holds_that_mailbox(api):
+def test_a_mailbox_source_is_company_visible_while_note_me_remains_restricted(api):
     with tx(api) as c:
         _setup_types(c)
         ana_box = MA.ensure_mailbox(c, "ana@acme.example", person_id="ana", created_by=ANA)
-        ben_box = MA.ensure_mailbox(c, "ben@acme.example", person_id="ben", created_by=ANA)
-        mine = ES.upsert(c, ANA, "organization", match={"domain": "quiet.example"}, name="Quiet Co")["id"]
-        ES.add_source(c, ANA, mine, "mailbox", ana_box["id"], visibility="restricted")
+        shared = ES.upsert(c, ANA, "organization", match={"domain": "quiet.example"}, name="Quiet Co")["id"]
+        ES.add_source(c, ANA, shared, "mailbox", ana_box["id"], visibility="company")
         theirs = ES.upsert(c, ANA, "organization", match={"domain": "other.example"}, name="Other Co")["id"]
-        ES.add_source(c, ANA, theirs, "mailbox", ben_box["id"], visibility="restricted")
+        ES.add_source(c, ANA, theirs, "note_me", BEN, visibility="restricted")
 
-        assert [e["id"] for e in ES.get(c, ANA, "quiet.example")] == [mine]
-        assert [e["id"] for e in ES.get(c, CARA, "quiet.example")] == []
-        # The owner of the workspace has no bypass: Ben's mailbox does not show to Ana.
+        assert [e["id"] for e in ES.get(c, CARA, "quiet.example")] == [shared]
+        assert ES.card(c, CARA, shared)["name"] == "Quiet Co"
+        # A restricted note_me source still hides its entity from everyone else (including the workspace owner).
         assert [e["id"] for e in ES.get(c, ANA, "other.example")] == []
-        assert ES.card(c, CARA, mine) is None
+        assert ES.card(c, CARA, theirs) is None
         listed = ES.find(c, CARA, "organization", name="other")
         assert listed["rows"] == [] and listed["count"] == 0
 

@@ -400,14 +400,18 @@ def test_an_edit_changes_fields_raises_the_version_once_and_never_the_status(c):
 def test_metadata_edits_merge_with_stale_version_and_links_normalize_bare_domains(c):
     row = _new(c)
     v0 = _version(c, row["id"])
-    # Bump version with one metadata edit, then apply another scalar metadata edit with stale seen_version.
+    # Bump version with one metadata edit, then apply scalar metadata + labels edits with stale seen_version.
     H.task_update(c, BUILDER, row["id"], note="First note", seen_version=v0)
-    merged = H.task_update(c, BUILDER, row["id"], due="2026-12-15", rank=2.0, seen_version=v0)
-    assert merged["note"] == "First note" and merged["due_at"] == "2026-12-15" and merged["rank"] == 2.0
-    # Structural, label, note, and stateful edits still enforce seen_version.
+    merged = H.task_update(c, BUILDER, row["id"], due="2026-12-15", rank=2.0, labels=["triage"], seen_version=v0)
+    assert (
+        merged["note"] == "First note"
+        and merged["due_at"] == "2026-12-15"
+        and merged["rank"] == 2.0
+        and "triage" in H.task_labels(merged)
+    )
+    # Structural, note, and stateful edits still enforce seen_version.
     for stale_kwargs in (
         {"title": "Stale title"},
-        {"labels": ["triage"]},
         {"note": "Stale note"},
         {"status": "done", "note": "Done"},
     ):
