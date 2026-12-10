@@ -48,11 +48,8 @@ Not commands, so never run them: --json on task or goal commands, proposal show,
 - `tico meeting search "<words>" [--since <YYYY-MM-DD>]`, then `tico meeting read <id>`: team meetings, never private ones.
 - `tico task list --owner <bot> --updated-since <ISO time> --brief`, then `tico task show <id>`: a customer-facing bot's work.
 
-## Market, team and health
-- `tico market briefing latest`: the Librarian's latest weekly briefing: the bets it touched and its items.
-- `tico market show <entity-id>`: one market entity: its events and links. `company/self` is the team's own entry.
-- `tico market delta`: what changed in the market recently, with sources.
-- `tico doc search --market "<topic>"`: searches the market pages.
+## Docs, team and health
+- `tico doc search "<topic>"`: searches the team's docs.
 - `tico team show`: the team chart. `tico group list`: the groups.
 - `tico group update <id> ...` and `tico org reports-to <who> <manager>`: an org change the owner asked for, where the server
   lets you (`playbooks/owner-chat.md`).

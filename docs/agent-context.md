@@ -18,15 +18,14 @@ The `tico` CLI and MCP expose the same read-only functions, and one that files a
 | --- | --- | --- |
 | `tico strategy show` | `tico_strategy_show` | The live strategy version, with its bets, the goals under each and each bet's health. |
 | `tico strategy summary` | `tico_strategy_summary` | The short text every bot gets in context. |
-| `tico doc search --market "pricing"` | `tico_doc_search` | Search full team document text and market entities/evidence. |
+| `tico doc search "pricing"` | `tico_doc_search` | Search full team document text. |
 | `tico doc read <document-id>` | `tico_doc_read` | Read a complete document found by search. |
 | `tico meeting search "pricing"` | `tico_meeting_search` | Search meeting titles, notes, and transcripts; omit the query for recent history. |
 | `tico meeting read <meeting-id>` | `tico_meeting_read` | Read the full transcript in bounded pages. |
 | `tico meeting import call.vtt --source zoom` | `tico_meeting_import` | File a transcript from another tool as a meeting of yours (humans only; [Meetings](meetings.md)). |
 
-Doc search accepts `--market` (also the market's notes, entities and evidence), `--manual` (only the Tico manual) and `--limit` (1–50). Results
-include source IDs, links, and matching excerpts. Use the existing `tico market show`
-to inspect a market entity. Search is keyword-based, not a generated answer.
+Doc search accepts `--manual` (only the Tico manual) and `--limit` (1–50). Results
+include source IDs, links, and matching excerpts. Search is keyword-based, not a generated answer.
 
 Meeting search accepts `--person`, `--since YYYY-MM-DD`, `--until YYYY-MM-DD`,
 `--limit` (1–50), and `--offset`. Dates are inclusive and use the meeting start
@@ -35,8 +34,7 @@ speaker passages with timestamps when the source provides them. Follow `next_off
 for additional results. Transcript reads accept `--offset` and `--limit` in characters
 (default 20,000, maximum 50,000); follow `next_offset` until it is null.
 
-Every teammate (owner, human or bot) can list and read internal and linked team Docs ([Docs](docs.md)). Market knowledge follows the
-existing market access rules. Bots may read explicitly non-private Team meetings and filed meetings
+Every teammate (owner, human or bot) can list and read internal and linked team Docs ([Docs](docs.md)). Bots may read explicitly non-private Team meetings and filed meetings
 they were attached to, including Participants only, regardless of who added them.
 They do not inherit their owner's access to other private meetings or personal notes.
 Human access follows the existing owner/attendee rules. Deleted meetings are excluded.

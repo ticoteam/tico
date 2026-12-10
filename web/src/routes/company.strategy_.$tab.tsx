@@ -1,12 +1,12 @@
 import { createFileRoute, notFound, redirect } from '@tanstack/react-router';
 import { fromGoals } from '@/features/alignment/routing';
 import { BrandPage } from '@/features/company/exports';
-import { loadStrategy, marketSearch, strategySearch } from '@/features/company/routing';
+import { loadStrategy, strategySearch } from '@/features/company/routing';
 import { pageSearch } from '@/lib';
 
 /* Strategy's other tab: Brand. Strategy itself is /company/strategy. Old tabs pass on with the shell's words (a
-   thread's chat beside it, an open task): Goals to Alignment, with the goal it had open; Market to
-   Market, with its panel; Org to Alignment, where the team chart is. */
+   thread's chat beside it, an open task): Goals to Alignment, with the goal it had open; Market
+   (gone) to Listening; Org to Alignment, where the team chart is. */
 export const Route = createFileRoute('/company/strategy_/$tab')({
   validateSearch: strategySearch,
   beforeLoad: ({ params, search }) => {
@@ -16,7 +16,7 @@ export const Route = createFileRoute('/company/strategy_/$tab')({
       const to = fromGoals(search.panel);
       throw redirect({ to: to.to, search: { ...shell, ...to.search } as never, replace: true });
     }
-    if (params.tab === 'market') throw redirect({ to: '/company/market', search: { ...shell, ...marketSearch(search) } as never, replace: true });
+    if (params.tab === 'market') throw redirect({ to: '/company/listening', search: shell as never, replace: true });
     if (params.tab === 'org') throw redirect({ to: '/alignment', search: shell as never, replace: true });
     if (params.tab !== 'brand') throw notFound();
   },

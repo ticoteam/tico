@@ -690,15 +690,7 @@ GUARDED_TABLES = frozenset(
         "lens_runs",
         "entities",
         "entity_links",
-        "market_evidence",
-        "market_citations",
-        "market_insights",
-        "entity_watches",
-        "market_briefings",
         "history_events",
-        "market_sizes",
-        "market_figures",
-        "market_sources",
         "listening_sources",
         "listening_items",
         "registry_metadata",
@@ -713,8 +705,6 @@ GUARDED_TABLES = frozenset(
         "meeting_brain",
         "meeting_comments",
         "import_refs",
-        "market_pages",
-        "market_docs",
         "docs",
         "doc_versions",
         "linked_docs",
@@ -1376,30 +1366,17 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
         # Directory entities and links follow backend/entities/visible.py (one read rule across Directory, threads, SQL).
         "entities": _entities_sql(c, who, inner) if want("entities") else "0",
         "entity_links": "from_entity_id IN (SELECT id FROM entities) AND to_entity_id IN (SELECT id FROM entities)",
-        "market_evidence": "1",
-        "market_citations": "1",
-        "market_insights": "1",
-        # Page monitors and the weekly briefings (backend/modules/market/market_watch.py, backend/modules/market/market_briefing.py): public pages the
-        # team watches and what the Librarian wrote about them, the market's to read.
-        "entity_watches": "1",
-        "market_briefings": "1",
         # One history table (backend/migrations/baseline.sql), each row read as its subject is: a task's
-        # with the task (and its words through the content gate), a goal's with the goal, the company's and the
-        # market's by everyone, the strategy's by the owner (its draft's words may be unpublished).
+        # with the task (and its words through the content gate), a goal's with the goal, the company's by everyone,
+        # the strategy's by the owner (its draft's words may be unpublished).
         "history_events": (
             "CASE subject_type WHEN 'task' THEN subject_id IN (SELECT id FROM tasks) AND "
             + content_gate(("old", "new", "note", "data"))
             + " WHEN 'goal' THEN subject_id IN (SELECT id FROM goals)"
             + " WHEN 'strategy' THEN "
             + ("1" if owner else "0")
-            + " WHEN 'company' THEN 1"
-            + " WHEN 'market_entity' THEN subject_id IN (SELECT id FROM entities)"
-            + " WHEN 'market_edge' THEN subject_id IN (SELECT id FROM entity_links)"
-            + " ELSE subject_type IN ('market_evidence','market_document') END"
+            + " WHEN 'company' THEN 1 ELSE 0 END"
         ),
-        "market_sizes": "1",
-        "market_figures": "1",
-        "market_sources": "1",
         # A listening's sources and saved posts (backend/listening.py) carry third parties' names and handles, and a
         # push source's token hash: the owner's and the admins'. Never a bare "1" or "0": SQLite would answer
         # count(*) from the base table, which the authorizer rightly refuses.
@@ -1431,8 +1408,6 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
         "meeting_brain": by_meeting,
         "meeting_comments": by_meeting,
         "import_refs": by_meeting,
-        "market_pages": "1",
-        "market_docs": "1",
         "docs": "id IS NOT NULL",
         "doc_versions": "doc_id IN (SELECT id FROM docs)",
         "linked_docs": "id IS NOT NULL",
@@ -1487,7 +1462,7 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
             + " t WHERE (t.owner_id='bot:'||bot OR t.requester_id='bot:'||bot) "
             "AND (t.private IS NULL OR t.private<>0) AND NOT " + function("task") + "(t.id))"
         )
-    for table in ("docs", "doc_versions", "linked_docs", "market_pages"):
+    for table in ("docs", "doc_versions", "linked_docs"):
         if not want(table):
             continue
         cols = (
@@ -2350,19 +2325,6 @@ def connect(
             if trusted[0] and table in source_tables:
                 return sqlite3.SQLITE_OK
             if table in OPEN or table in TABLE_FUNCTIONS:
-                return sqlite3.SQLITE_OK
-            # These are visible in full (predicate 1). SQLite answers count(*) by reading
-            # the base table with no view context; that read is the same rows as the view.
-            if table in {
-                "market_evidence",
-                "market_citations",
-                "market_insights",
-                "entity_watches",
-                "market_briefings",
-                "market_sizes",
-                "market_figures",
-                "market_sources",
-            }:
                 return sqlite3.SQLITE_OK
             # A base table is read only by its own inner view, whose name is this connection's secret.
             if table in inner_base and context == prefix + table:

@@ -57,14 +57,13 @@ CSV_ROWS = 50
 BACKFILL_BATCH = 100
 PURGE_ATTEMPTS = 10
 # What holds a blob apart from a message or a file (`release_message_files`): a task's attachment, one in the trash, a
-# meeting's media, a scanned letter, a piece of market evidence, a requirement's attached evidence.
+# meeting's media, a scanned letter, a requirement's attached evidence.
 BLOB_HOLDERS = (
     ("message_assets", "blob_id"),
     ("task_assets", "blob_id"),
     ("task_trash_assets", "blob_id"),
     ("media_assets", "blob_id"),
     ("mail_items", "blob_id"),
-    ("market_evidence", "blob_id"),
     ("letters", "source_blob_id"),
     ("letters", "original_blob_id"),
     ("letter_proofs", "blob_id"),

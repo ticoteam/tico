@@ -1,5 +1,5 @@
 # pyright: strict
-"""Finance plugs into Core here: its hooks, its registries and its routes (Market registers itself). Core imports none of Finance
+"""Finance plugs into Core here: its hooks, its registries and its routes. Core imports none of Finance
 (scripts/landmines.py `core-imports-module`): Core names what it needs in backend/area_hooks.py and the registries below,
 and `register` fills them. backend/api_routing.py `register_modules` calls it once a process; calling it again changes
 nothing. backend/app.py adds Finance's routes with `mount`.

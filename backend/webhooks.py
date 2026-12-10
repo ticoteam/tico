@@ -177,8 +177,8 @@ def links_for(type_, subject, data):
         api = f"/api/v2/threads/{subject}/timeline"
     elif group == "message" and data.get("thread_id"):
         api = f"/api/v2/threads/{data['thread_id']}/timeline"
-    elif group in ("meeting", "strategy", "market", "health"):
-        app = {"meeting": "#/meetings", "strategy": "#/strategy", "market": "#/market", "health": "#/health"}[group]
+    elif group in ("meeting", "strategy", "health"):
+        app = {"meeting": "#/meetings", "strategy": "#/strategy", "health": "#/health"}[group]
     out = {}
     if app:
         out["app"] = f"{base}/{app}" if base else app

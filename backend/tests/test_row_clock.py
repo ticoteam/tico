@@ -14,7 +14,7 @@ from backend.store import H, Store
 @pytest.fixture
 def store(tmp_path):
     s = Store(Settings(db_path=tmp_path / "hub.sqlite"))
-    s.initialize(seed_market=False)
+    s.initialize()
     with s.transaction() as c:
         c.execute(
             "INSERT INTO tasks(id,title,requester_id,owner_id,status,private,created_at,updated_at) "

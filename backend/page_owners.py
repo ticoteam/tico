@@ -49,7 +49,7 @@ KEY = "page_owners"
 PAGES: dict[str, dict[str, str]] = {
     "tasks": {"name": "Tasks", "default": "general-manager"},  # a pipeline's own manager answers while one is shown
     "company": {"name": "Company", "default": "general-manager"},  # Company's dashboards, its teams', the Company page
-    "strategy": {"name": "Strategy", "default": "strategy-owner"},  # Strategy's other tabs: Market, Org, Brand
+    "strategy": {"name": "Strategy", "default": "strategy-owner"},  # Strategy's other tabs: Org, Brand
     # /alignment: goals and updates by the org chart (and old /updates)
     "goals": {"name": "Alignment", "default": "strategy-owner"},
     "limits": {"name": "Limits", "default": "botops"},

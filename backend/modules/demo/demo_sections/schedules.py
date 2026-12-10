@@ -36,11 +36,6 @@ SETTLE = timedelta(hours=1)
 
 # Routines whose summaries are not in D.ROUTINES: the Strategy, Librarian, Tools Owner and Agent Ops bots.
 EXTRA_SUMMARIES = {
-    "librarian:curate-the-market": (
-        "Curated four market items; one went to the weekly delta.",
-        "No new market items; yesterday's list stands.",
-        "Curated six items for the weekly delta; two were duplicates.",
-    ),
     "librarian:refresh-the-map": (
         "Refreshed the docs map: 214 pages, three moved.",
         "Docs map unchanged; no pages moved.",
@@ -157,17 +152,12 @@ def _set_next_due(c, rows, after):
 
 def _pass(c, store, due, ids):
     """The scheduler's schedule loop at `due` for the schedules due then (automations.tick, without its built-ins)."""
-    settings = getattr(store, "settings", None)
     stamp = _stamp(due)
     for aid in ids:
         row = c.execute("SELECT * FROM automations WHERE id=? AND deleted_at IS NULL AND enabled=1", (aid,)).fetchone()
         trigger = automations.flow_of(row)["trigger"]
         zone = trigger.get("tz") or "UTC"
-        if why := (
-            cloud_access.routines_paused(c)
-            or automations._bot_away(c, row)
-            or automations._no_input(c, row, settings, due, zone)
-        ):
+        if why := (cloud_access.routines_paused(c) or automations._bot_away(c, row)):
             automations._count(c, aid, "dropped")
             H.event(c, H.TICO_ACTOR, "automation.skipped", aid, {"at": stamp, "reason": why})
         else:

@@ -44,7 +44,7 @@ For example, Repositories says **Ask Ana Rivera to connect GitHub** when Ana own
 | See the team chart | Alignment (`/alignment`; `#/strategy/org` and `/company/strategy/org` open it) |
 | Open a page full size | Tap its card, or `#/page/<id>` ([Pages](pages.md)) |
 | Read or write the team's strategy | Company → Strategy (`#/strategy`); the owner writes it, each save live, the Strategy Owner proposes ([Strategy](strategy.md)) |
-| See the market, its watches, or ask the Librarian about it | Company → Market (`/company/market`; `#/market`, `#/strategy/market` and `/company/listening` redirect there) |
+| See what Listening heard, or its watches | Company → Listening (`/company/listening`; `/company/market`, `#/market` and `#/strategy/market` redirect there) ([Listening](listening.md)) |
 | See marketing tasks | The Tasks page, type Marketing (`#/growth` and `/company/growth` open Strategy) |
 | Review goals | Goals; a goal's **Bet** picker links it to a strategy bet |
 | Message Tico support | **?** beside Search (phone: More drawer, beside Search), or any `#/support` link |
@@ -52,7 +52,7 @@ For example, Repositories says **Ask Ana Rivera to connect GitHub** when Ana own
 All four system bots appear as **Built-in** in Settings > Bots. Neither Assistant nor Agent Ops has a rail entry: **Tico Assistant**
 (the sidebar's bottom row, ⌘J; **Assistant**, the phone's middle tab) opens your Assistant over any page except the Assistant page and setup, even while the signed-out banner shows, `#/assistant`
 opens it full page, and the Assistant hands Agent Ops what needs Agent Ops;
-the Strategy Owner is on Goals and proposes Strategy, and Ask the Librarian is on Docs and on Strategy's Market tab. The Strategy Owner is at the top of the team chart; the other three stay out of it.
+the Strategy Owner is on Goals and proposes Strategy, and Ask the Librarian is on Docs. The Strategy Owner is at the top of the team chart; the other three stay out of it.
 Repeating message work appears under **Message bots**.
 An older app may show Instructions under the bot's Docs tab; the action is still **Edit Instructions**.
 Removing a Computer revokes its registration and leaves its local files and bots in place.

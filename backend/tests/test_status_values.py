@@ -15,7 +15,7 @@ def _fresh_store(tmp_path):
     registry.mkdir()
     (registry / "hub-access.yaml").write_text("owner: ana@acme.example\n")
     settings = Settings(db_path=tmp_path / "hub.db", registry_dir=registry, test_identities={})
-    Store(settings).initialize(seed_market=False)
+    Store(settings).initialize()
     return settings.db_path
 
 

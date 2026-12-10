@@ -87,7 +87,6 @@ The jobs that must happen within seconds (due times, recovery and outside polls)
 | **Books check** | Reads the [Finance Owner](bookkeeper.md)'s Finance work queue in plain code and opens one "Books check" task for it only when something is new. Nothing new is a quiet run: no task, no model call. Opens nothing while the Finance Owner is paused. | Hourly | a Finance Owner bot |
 | **Books watch** | Reads runway, unusual spend, duplicate charges, price increases and unused subscriptions in plain code and opens one "Watch" task for the [Finance Owner](bookkeeper.md) only when something new is found. Not a switch: the Finance Owner's pause stops it. | Daily | a Finance Owner bot |
 | **Rules digest** | Once a week, opens the Finance Owner's "Rules digest" task for the posting rules made in the last seven days. No new rules is a quiet run. Not a switch. | Weekly | a Finance Owner bot |
-| **Page monitors** | Reads each competitor page the Librarian or owner watches (at most 50 a day, the longest unchecked first) and files a market insight only when one changed. See [Market watch](market-watch.md). | Daily | a watched page |
 | **Goal colours** | Works out every goal's colour again as its data ages. | Hourly |  |
 | **Gateway key check** | Asks the Tico AI Gateway whether this server's key still works and how much of the month's cap is used. | Hourly | a Gateway key |
 | **Billing check** | Reads HQ's nightly billing check for the owner's Health page. | Hourly | HQ's staff key (Tico's own server) |

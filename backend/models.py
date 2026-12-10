@@ -101,25 +101,12 @@ from .models_goals import (
     GoalProposalReason as GoalProposalReason,
     GoalReadBack as GoalReadBack,
     GoalWhy as GoalWhy,
-    MarketReport as MarketReport,
-    MarketAsk as MarketAsk,
     StrategyDraft as StrategyDraft,
     StrategyVision as StrategyVision,
     StrategyPublish as StrategyPublish,
     StrategyDraftFrom as StrategyDraftFrom,
     StrategyBetCreate as StrategyBetCreate,
     StrategyBetUpdate as StrategyBetUpdate,
-    MarketEvidenceCreate as MarketEvidenceCreate,
-    MarketEntityCreate as MarketEntityCreate,
-    MarketEntityWrite as MarketEntityWrite,
-    MarketEdgeCreate as MarketEdgeCreate,
-    MarketResolve as MarketResolve,
-    MarketApply as MarketApply,
-    MarketImport as MarketImport,
-    MarketUnverified as MarketUnverified,
-    MarketSweep as MarketSweep,
-    MarketRefresh as MarketRefresh,
-    MarketPage as MarketPage,
 )
 from .models_team import (
     BotOwners as BotOwners,
@@ -274,10 +261,6 @@ class GettingStartedState(Contract):
     tour: bool | None = None
     checklist: bool | None = None
     skip: str | None = Field(default=None, max_length=32)
-
-
-class GettingStartedMarket(Contract):
-    text: str = Field(min_length=1, max_length=8000)
 
 
 # The company at the top of Goals (backend/company.py): only the fields sent change.
@@ -1167,7 +1150,7 @@ class OnboardingNames(Contract):
     owner_name: str = Field(default="", max_length=100)
     # The team's email domain, for a team whose owner uses public mail: members may add coworkers at it.
     team_domain: str = Field(default="", max_length=100)
-    # The team's website, from setup's first step: the research job reads it and the Librarian's market task names it.
+    # The team's website, from setup's first step: the research job reads it.
     website: str = Field(default="", max_length=300)
 
 
@@ -1740,7 +1723,7 @@ class AssistantUpload(Contract):
 class LibrarianResearch(Contract):
     """A person asks the Librarian to research and add to one page (docs/librarian.md#research)."""
 
-    target: Annotated[str, Field(min_length=1, max_length=300)]  # a doc id, market/<page> or a market entity id
+    target: Annotated[str, Field(min_length=1, max_length=300)]  # a doc id or path
     section: Annotated[str, Field(max_length=300)] = ""  # a heading on it; empty is the whole page
     instructions: Text
 

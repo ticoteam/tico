@@ -22,7 +22,7 @@ NOW = 1_700_000_040
 @pytest.fixture
 def store(tmp_path):
     s = Store(Settings(db_path=tmp_path / "hub.db", registry_dir=tmp_path), flight.Recorder())
-    s.initialize(seed_market=False)
+    s.initialize()
     flight._READY.clear()
     return s
 

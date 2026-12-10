@@ -30,7 +30,7 @@ export const INTROS: Readonly<Record<string, Intro>> = {
   strategy: { line: 'The strategy is the top of everything. Change it and the work changes.', beats: [AGENT_BAR] },
   products: { line: 'What you sell, watched by an agent.', beats: [AGENT_BAR] },
   risk: { line: 'What could stop you winning, found before it bites.', beats: [AGENT_BAR] },
-  market: { line: 'Your market, and what buyers say about it everywhere.', beats: [AGENT_BAR] },
+  listening: { line: 'What customers say everywhere, sorted into themes.', beats: [AGENT_BAR] },
   contacts: { line: 'Every customer and relationship gets its own agent that remembers everything.', beats: [AGENT_BAR] },
   finance: {
     line: 'Bring in your books. Get a P&L, and give agents budgets.',
@@ -72,7 +72,7 @@ export const INTROS: Readonly<Record<string, Intro>> = {
   settings: { line: 'Company settings: people, agents, plans, billing. Your own settings are under your name.' },
 };
 
-const COMPANY = new Set(['strategy', 'products', 'risk', 'market', 'finance', 'rules', 'routines', 'usage']);
+const COMPANY = new Set(['strategy', 'products', 'risk', 'listening', 'finance', 'rules', 'routines', 'usage']);
 const LIBRARY = new Set(['contacts', 'tools', 'skills', 'files', 'docs', 'pages']);
 const THREAD_TABS = new Set(['catch-up', 'mail', 'messaging']);
 const SINGLE = new Set(['calendar', 'improve', 'inbox', 'learned']);

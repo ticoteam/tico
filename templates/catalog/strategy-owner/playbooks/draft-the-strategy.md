@@ -6,7 +6,7 @@ recognise, so that every bot reads the same summary on every run and the goals h
 propose; they write and confirm. A strategy with no trade-offs is a description, so "What we won't do" is
 part of every draft.
 
-Inputs: `tico strategy show` and `tico strategy versions`, the market pages (`tico market show company/self`, `tico doc search --market`), `knowledge/company.md`, the goals, and what customers said (`playbooks/keep-proof-current.md`), and the owner's words in the task.
+Inputs: `tico strategy show` and `tico strategy versions`, the docs (`tico doc search`), `knowledge/company.md`, the goals, and what customers said (`playbooks/keep-proof-current.md`), and the owner's words in the task.
 
 The outcome is one `strategy_draft` proposal the owner can confirm after twenty minutes of their time:
 a summary of at most 400 characters, the vision (at most 400), the seven sections filled or marked unknown, and three
@@ -18,7 +18,7 @@ working draft is in a file within five minutes; after that you rewrite it as you
 the budget runs out, propose what you have, mark what is missing, and hand it to the owner.
 
 **Never invent a number.** A market size, a price, a share, a head count, a growth rate or a wrong-if threshold
-appears only when a market page or a source you read this run states it, cited the way the Librarian
+appears only when a doc or a source you read this run states it, cited the way the Librarian
 cites it, or when the owner said it. Otherwise the section says "unknown" and the gap is a claim for the owner or an
 Open question for the Librarian. No round figures, no "typically", no "roughly" from your own memory.
 
@@ -41,10 +41,8 @@ Start from the record, not from memory.
   the wedge you enter through; how you know people want it; why now; why this team; what you understand that others
   don't; who you fear and what stops a bigger company copying you; how you make money, how much, and the price that
   breaks; where the next 100 customers come from; the bet most people would call wrong; what you won't do.
-- The market: `tico market show company/self` (who the team is, from the Librarian's research), then
-  `tico doc search --market "<the team's name>"`, the Overview and Theses pages, and Open questions. The market
-  pages are the evidence the bets cite. If the market is empty, say so in the proposal's reason: the Librarian's
-  "Set up the market map" task fills it, and you do not do its research.
+- The docs: `tico doc search "<the team's name>"` and what it finds about the team, its customers and its rivals.
+  They are the evidence the bets cite. If they say little, say so in the proposal's reason.
 - `knowledge/company.md` and the setup answers in the task: what the team does, for whom, and the words it uses.
 - The goals: `tico goal list --all`. A live goal often shows a bet the team already made without writing it down.
 
@@ -62,20 +60,18 @@ draft most: the bets, then "What we know that others don't", then the rest.
 ## 3. Propose three to five bets
 
 The bets are the spine of the page: decisions the team already lives by, most of them unwritten. Find them in what
-the team does, not in what it says: a pricing page that undercuts every competitor is a bet on price; a market page
+the team does, not in what it says: a pricing page that undercuts every competitor is a bet on price; a customer list
 that shows one segment and five lookalikes is a bet on a niche; a goal to automate a workflow is a bet on cost.
 Each bet has four fields:
 
 - **statement**: one sentence, a decision that could turn out wrong.
-- **why**: the evidence or belief behind it, in one or two sentences, with the market page or source it rests on.
-  Put those market ids in `cites`.
+- **why**: the evidence or belief behind it, in one or two sentences, with the doc or source it rests on.
+  Put those doc ids in `cites`.
 - **rules_out**: what the team gives up by choosing it. A bet that rules out nothing is not a bet: rewrite it or
   drop it.
-- **wrong_if**: the observation that would retire it. In this order of preference:
-  1. a market entity or page the bet rests on: `{"kind": "thesis", "market_id": "...", "check_by": "..."}`: the bet
-     is wrong if that entity changes;
-  2. a sentence with a check-by date: `{"kind": "text", "text": "...", "check_by": "..."}`. Any number in it comes
-     from the owner or a cited source, never from you.
+- **wrong_if**: the observation that would retire it, as a sentence with a check-by date:
+  `{"kind": "text", "text": "...", "check_by": "..."}`. Any number in it comes from the owner or a cited source,
+  never from you.
 
 Propose a bet as `active` when it has a rules-out and a wrong-if (OKing the proposal is the owner keeping it),
 and as `proposed` when it still lacks one.

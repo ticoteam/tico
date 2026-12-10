@@ -616,7 +616,7 @@ def test_core_imports_module_lets_registration_and_the_modules_themselves_import
 
 
 def test_no_module_but_finance_imports_finance_eagerly_or_inside_a_function():
-    """Finance can be off for a company (task 5713): Market, Mail and the Demo reach it through backend/area_hooks.py,
+    """Finance can be off for a company (task 5713): Mail and the Demo reach it through backend/area_hooks.py,
     and each import of its package from another module counts, one hit per statement."""
     text = (
         "from backend.modules.finance.finance.context import load\n"
@@ -626,7 +626,7 @@ def test_no_module_but_finance_imports_finance_eagerly_or_inside_a_function():
         "    from backend.modules.finance.finance import ad_import\n"
     )
     for path in (
-        "backend/modules/market/market_finance.py",
+        "backend/modules/support/support_finance.py",
         "backend/modules/channels/mail/email_sending.py",
         "backend/modules/demo/demo_sections/finance.py",
     ):
@@ -634,7 +634,7 @@ def test_no_module_but_finance_imports_finance_eagerly_or_inside_a_function():
     for path in ("backend/modules/finance/registration.py", "backend/tests/test_finance_off_mode.py", "backend/app.py"):
         assert "module-imports-finance" not in hits(path, text), path
     relative = "from ..finance.finance.context import load\ndef wire():\n    from ..finance.finance import ad_import\n"
-    assert hits("backend/modules/market/market_finance.py", relative) == {"module-imports-finance": 2}
+    assert hits("backend/modules/support/support_finance.py", relative) == {"module-imports-finance": 2}
     assert hits("backend/modules/channels/mail/email_sending.py", "from ...finance import delivery\n") == {
         "module-imports-finance": 1
     }
@@ -671,7 +671,6 @@ def test_core_imports_module_is_a_ban_on_every_package_under_backend_modules():
         "backend.modules.support",
         "backend.modules.demo",
         "backend.modules.channels.mail",
-        "backend.modules.market",
     } <= set(packages)
     for package in packages:
         text = f"from {package} import x\n"
@@ -735,24 +734,12 @@ def test_finance_under_backend_modules_is_a_module_and_its_old_names_stay_non_co
         assert not landmines.core_backend(path), path
 
 
-def test_market_under_backend_modules_is_a_module_and_its_old_names_stay_non_core():
-    """M-2 moved the rest of Market (market.py, market_spend.py, market_watch.py, market_briefing.py and the spend
-    catalog) into backend/modules/market/. A Core import of it is core-imports-module, a ban, except in the registrars;
-    a new market*.py at the top of backend/ is still Non-Core, so a Core import of one counts, and the file is not Core."""
+def test_market_is_gone_and_its_old_names_stay_non_core():
+    """Market is removed: no package under backend/modules/market/ and no market*.py at the top of backend/. A new
+    market*.py there would still be Non-Core, so a Core import of one counts, and the file is not Core."""
     root = Path(__file__).resolve().parents[2]
-    for name in ("market.py", "market_spend.py", "market_watch.py", "market_briefing.py", "registration.py"):
-        assert (root / "backend/modules/market" / name).exists(), name
-        assert not landmines.core_backend("backend/modules/market/" + name), name
-    assert (root / "backend/modules/market/market_sources/catalog.yaml").exists()
+    assert not (root / "backend/modules/market").exists()
     assert sorted(p.name for p in (root / "backend").glob("market*")) == []
-    moved = (
-        "from .modules.market import registration\n"
-        "from backend.modules.market.market import find\n"
-        "from .modules.market import market_spend, market_watch\n"
-    )
-    assert hits(CORE, moved) == {"core-imports-module": 3}  # one hit per import statement
-    for path in ("backend/app.py", "backend/api_routing.py", "backend/demo/__main__.py"):
-        assert hits(path, moved) == {}, path
     assert hits(CORE, "from . import market_extra, market_watch\n") == {"core-imports-app": 2}
     assert not landmines.core_backend("backend/market_extra.py")
 
@@ -1205,26 +1192,20 @@ def test_no_hubdb_at_the_base_means_nothing_is_new(tmp_path):
     assert landmines.new_hubdb_defs(tmp_path, "base") == []
 
 
-def test_the_scheduler_automation_steps_and_vault_rotation_import_no_finance_or_market():
-    """They reach Finance, the Finance Owner and Market through backend/area_hooks.py (C-5b), and vault_rotate reaches
+def test_the_scheduler_automation_steps_and_vault_rotation_import_no_finance():
+    """They reach Finance and the Finance Owner through backend/area_hooks.py (C-5b), and vault_rotate reaches
     Growth's sealed secret through Growth's registration: none imports anything core-imports-app counts."""
     root = Path(__file__).resolve().parents[2]
     for path in ("backend/scheduler.py", "backend/automation_actions.py", "backend/vault_rotate.py"):
         assert landmines.core_imports_app(path, (root / path).read_text(encoding="utf-8")) == [], path
 
 
-def test_listening_librarian_and_inbound_import_no_finance_or_market():
-    """They reach Market and the bills address through backend/area_hooks.py, and the Market code they held (the
-    Strategy page's market cards) lives in Market's package, backend/modules/market/, so none of them counts on
-    core-imports-app (C-5d)."""
+def test_listening_librarian_and_inbound_import_no_finance():
+    """They reach the bills address through backend/area_hooks.py, so none of them counts on core-imports-app (C-5d)."""
     root = Path(__file__).resolve().parents[2]
     for path in ("backend/listening.py", "backend/librarian.py", "backend/inbound.py"):
         assert landmines.core_imports_app(path, (root / path).read_text(encoding="utf-8")) == [], path
     assert not (root / "backend/strategy_market.py").exists()
-    for name in ("market_strategy.py",):
-        assert (root / "backend/modules/market" / name).exists(), name
-        assert not (root / "backend" / name).exists(), name
-        assert not landmines.core_backend("backend/modules/market/" + name)
 
 
 def test_only_the_composition_root_imports_an_app_area():

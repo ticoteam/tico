@@ -25,7 +25,6 @@ from fastapi.testclient import TestClient
 
 from . import demo_content as D
 from backend import docs, goals as G, hubdb, loops, onboarding, person_asks, providers, routines, task_engine, updates
-from backend.modules.market import market
 from backend.modules.channels.slack import slack_app
 from backend.auth import Identity
 from backend.scheduler import next_due, stamp
@@ -231,11 +230,9 @@ class Builder:
             self.computers()
             self.goals()
             self.docs()
-            self.market()
             self.routines()
             self.tasks_and_chats()
             self.meetings()
-            self.routine_tasks()
             self.updates()
             self.history()
             self.past_weeks()
@@ -246,7 +243,6 @@ class Builder:
             from . import demo_sections  # here, not at the top: the sections import this module
 
             demo_sections.seed_all(self)
-            self.routine_tasks(D.BRIEFING_DONE)
             self.finish()
 
     def write(self, work):
@@ -440,101 +436,6 @@ class Builder:
                 )
             for url, title, note in D.LINKS:
                 docs.add_link(c, "human:ana", docs.LinkCreate(url=url, title=title, description=note))
-
-        self.write(work)
-
-    @staticmethod
-    def edge(row):
-        """A company's line to Acme Lights: a competitor points at us; a partner is one we point at."""
-        competitor = row["rel"] == "competes_with"
-        src, dst = (row["id"], "company/self") if competitor else ("company/self", row["id"])
-        return {
-            "id": "edge-" + row["rel"].replace("_", "-") + "-" + row["id"].split("/")[1],
-            "src": src,
-            "rel": row["rel"],
-            "dst": dst,
-            "confidence": "medium",
-            "evidence_id": D.WATCH_EVIDENCE["id"],
-        }
-
-    def market(self):
-        self.at(days=6.2)
-        document = {
-            "watch_evidence": D.WATCH_EVIDENCE,
-            "companies": [
-                {
-                    "id": row["id"],
-                    "name": row["name"],
-                    "type": "organization",
-                    "tier": row["tier"],
-                    "aliases": row["aliases"],
-                    "external_ids": row["external_ids"],
-                    "summary": row["summary"],
-                }
-                for row in D.COMPANIES
-            ],
-            "segments": D.SEGMENTS,
-            "channels": D.CHANNELS,
-            "edges": [self.edge(row) for row in D.COMPANIES if row.get("rel")],
-        }
-
-        def work(c):
-            market.seed(c, document=document)
-            market.ensure_curator(c)
-            for index, (key, kind, url, quote, read) in enumerate(D.EVIDENCE):
-                self.at(days=4 - index)
-                market.create_evidence(
-                    c,
-                    market.CURATOR,
-                    evidence_key="ev-" + key,
-                    source_url=url,
-                    source_kind=kind,
-                    captured_at=H.now(),
-                    quote=quote,
-                    our_read=read,
-                )
-            for entity, summary, evidence, days in D.ENTITY_UPDATES:
-                self.at(days=days)
-                market.update_entity(
-                    c,
-                    market.CURATOR,
-                    entity,
-                    summary=summary,
-                    evidence_ids=["ev-" + evidence],
-                    last_verified_at=self.ago(days=days).date().isoformat(),
-                )
-            for index, (actor, kind, about, claim, url, quote, confidence) in enumerate(D.INSIGHTS):
-                self.at(days=1.4 - index * 0.3)
-                market.report(
-                    c, actor, kind=kind, about=about, claim=claim, source_url=url, quote=quote, confidence=confidence
-                )
-            self.at(days=0.2)
-            market.seed_pages(c)
-            for doc_id, title, category, body in D.MARKET_PAGES:
-                market.write_page(c, market.CURATOR, doc_id, title, body, category, replace=True)
-            market.write_page(
-                c,
-                market.CURATOR,
-                "market/weekly-delta",
-                "Weekly delta",
-                market.delta_body(c, self.now.date()),
-                "Market / Delta",
-                replace=True,
-                record=False,
-            )
-            c.execute(
-                "INSERT OR REPLACE INTO registry_metadata VALUES('market-context',?)",
-                (
-                    encode(
-                        {
-                            "sells": D.ANSWERS["what_we_do"],
-                            **D.MARKET_CONTEXT,
-                            "updated_at": H.now(),
-                            "updated_by": "human:ana",
-                        }
-                    ),
-                ),
-            )
 
         self.write(work)
 
@@ -1061,22 +962,6 @@ class Builder:
         for row in [rows[tid] for tid in sorted(rows)]:
             if row["title"] not in D.KEEP_UNREAD:
                 self.call("POST", f"threads/{row['id']}/read", {"seq": row["last_seq"]})
-
-    def routine_tasks(self, done=D.ROUTINE_DONE):
-        """A routine's task is read and closed a couple of hours on: the Librarian's task for each live meeting (before the
-        sections), or the strategy-owner's bet review of the market briefing (after them, once the scheduler has made it)."""
-
-        def work(c):
-            rows = c.execute(
-                "SELECT id, created_at FROM tasks WHERE owner_id=? AND title=? AND status='open'",
-                (done["owner"], done["title"]),
-            ).fetchall()
-            for row in rows:
-                made = datetime.fromisoformat(row["created_at"].rstrip("Z")).replace(tzinfo=timezone.utc)
-                self.clock.at = made + timedelta(hours=2)
-                say_done(c, done["owner"], row["id"], done["note"])
-
-        self.write(work)
 
     def drain_media(self):
         """Settle every pending scan here, as the app's worker would in the background: no row is left pending."""

@@ -8,7 +8,6 @@ import sqlite3
 import pytest
 
 from backend import groups, observability, risk, shared_bots, task_documents, tool_services
-from backend.modules.market import market
 from backend.entities import store as entities
 from backend.slugs import slugify
 
@@ -28,9 +27,6 @@ CASES = [
     (lambda x: slugify(str(x).casefold(), limit=80, fallback="untitled"), "🙂", "untitled"),
     (lambda x: slugify(str(x).casefold(), limit=80, fallback="untitled"), None, "none"),
     (lambda x: slugify(str(x).casefold(), limit=80, fallback="untitled"), "x" * 79 + " y", "x" * 79),
-    (market.slug, "AT&T Wireless", "at-and-t-wireless"),
-    (market.slug, "  Café & Co.  ", "caf-and-co"),
-    (market.slug, None, "untitled"),
     (risk.slug, "risk:Customer Theft Claims", "customer-theft-claims"),
     (risk.slug, "RISK: data loss", "data-loss"),
     (risk.slug, "", ""),

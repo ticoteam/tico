@@ -36,7 +36,6 @@ __all__ = [
     "_letters_for_thread",
     "TRIGGERS",
     "OWN_TRIGGERS",
-    "_MARKET_TASK",
     "_setup",
     "SETUP_TRIGGERS",
     "NEEDS",
@@ -824,8 +823,7 @@ OWN_TRIGGERS: tuple[Trigger, ...] = tuple(TRIGGERS)
 
 # Setup gaps (backend/setup_gaps.py): a write that may open or close one rings `setup` with the area, and a page that
 # shows setup marks reads GET /api/v2/setup/gaps again. Each fires only when the gap can move (the first or the last
-# row of its kind), so building a market of hundreds of entities rings once.
-_MARKET_TASK = "NEW.owner_id='bot:librarian' AND NEW.title LIKE 'Set up the market map%'"
+# row of its kind).
 
 
 def _setup(area: str) -> str:
@@ -833,42 +831,6 @@ def _setup(area: str) -> str:
 
 
 SETUP_TRIGGERS: list[Trigger] = [
-    (
-        "changes_setup_entities_insert",
-        "INSERT",
-        "entities",
-        "NEW.status='active' AND NOT EXISTS (SELECT 1 FROM entities WHERE status='active' AND id<>NEW.id)",
-        _setup("market"),
-    ),
-    (
-        "changes_setup_entities_update",
-        "UPDATE",
-        "entities",
-        "OLD.status IS NOT NEW.status AND 'active' IN (OLD.status, NEW.status)",
-        _setup("market"),
-    ),
-    ("changes_setup_entities_delete", "DELETE", "entities", "OLD.status='active'", _setup("market")),
-    ("changes_setup_market_pages_insert", "INSERT", "market_pages", "NEW.seeded=0", _setup("market")),
-    ("changes_setup_market_pages_update", "UPDATE", "market_pages", "OLD.seeded IS NOT NEW.seeded", _setup("market")),
-    ("changes_setup_market_pages_delete", "DELETE", "market_pages", "OLD.seeded=0", _setup("market")),
-    ("changes_setup_market_docs_insert", "INSERT", "market_docs", "NEW.seeded=0", _setup("market")),
-    ("changes_setup_market_docs_update", "UPDATE", "market_docs", "OLD.seeded IS NOT NEW.seeded", _setup("market")),
-    ("changes_setup_market_docs_delete", "DELETE", "market_docs", "OLD.seeded=0", _setup("market")),
-    (
-        "changes_setup_market_docs_archive",
-        "UPDATE",
-        "docs",
-        "OLD.archived IS NOT NEW.archived AND NEW.id IN (SELECT doc_id FROM market_docs)",
-        _setup("market"),
-    ),
-    ("changes_setup_market_task_insert", "INSERT", "tasks", _MARKET_TASK, _setup("market")),
-    (
-        "changes_setup_market_task_update",
-        "UPDATE",
-        "tasks",
-        "OLD.status IS NOT NEW.status AND " + _MARKET_TASK,
-        _setup("market"),
-    ),
     ("changes_setup_strategy_insert", "INSERT", "strategy_versions", None, _setup("strategy")),
     (
         "changes_setup_strategy_update",
@@ -913,7 +875,6 @@ SETUP_TRIGGERS: list[Trigger] = [
 # Tables (and `table.column`s) a trigger's body reads besides its own: without them it is skipped,
 # so a write never fails on a table this install does not have.
 NEEDS: dict[str, tuple[str, ...]] = {
-    "changes_setup_market_docs_archive": ("market_docs",),
     "changes_tags_update": ("task_tags",),
     "changes_rule_due_dates_insert": ("rule_due_dates.task_id",),
     "changes_rule_due_dates_update": ("rule_due_dates.task_id",),

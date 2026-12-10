@@ -335,8 +335,6 @@ def test_a_retry_asks_only_for_the_post_and_never_the_cleanup_again(api):
 
 
 def test_a_legacy_double_post_day_reads_the_row_written_last_everywhere(api):
-    from backend import automation_actions
-
     day = updates.today()
     older, newer = H.shift(H.now(), minutes=-20), H.shift(H.now(), minutes=-10)
     with api.app.state.store.transaction() as c:
@@ -348,7 +346,6 @@ def test_a_legacy_double_post_day_reads_the_row_written_last_everywhere(api):
                 "INSERT INTO updates(id,bot,kind,day,headline,body,created_at,updated_at) VALUES(?,'ops',?,?,'x',?,?,?)",
                 (uid, kind, day, body, at, at),
             )
-        assert "Synthetic weekly" in automation_actions._pointer(c, "ops", "Synthetic briefing")
         assert "What you posted then:\n- Synthetic weekly" in updates.request_text(c, "ops", day, redo=True)
         assert updates.post(c, "ops", "- Synthetic new words", day=day)["id"] == "w1"
         assert updates.day_update(c, "ops", day, "id")["id"] == "w1"

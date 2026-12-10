@@ -2,12 +2,11 @@
 """The Directory's store (track 3): every write to the entity tables, and the reads, which all go through the one read rule
 (backend/entities/visible.py).
 
-Each function takes the caller's connection, as Market's do (backend/modules/market/market.py). A write runs inside the writer gate the
-caller holds (store.transaction()), and the caller commits. A write names its actor, and hubdb's writer checks it first:
+Each function takes the caller's connection. A write runs inside the writer gate the caller holds (store.transaction()), and the caller commits. A write names its actor, and hubdb's writer checks it first:
 someone off the roster, or a quarantined bot, is refused with the rule that held it. A read names its reader (an actor
 string, or visible.SYSTEM) and returns only what that reader may see. A read that finds nothing returns None or [].
 
-Ids are text. An entity keeps the id it has (Market's ids, company/self included); a new entity is type/slug, with a number
+Ids are text. An entity keeps the id it has (company/self included); a new entity is type/slug, with a number
 on the end when that is taken. Other rows get a prefixed random id.
 """
 
@@ -30,7 +29,7 @@ from backend.access import PUBLIC_MAIL
 from backend.entities import visible as V
 from backend.slugs import slugify
 
-SELF_ID = "company/self"  # Market's id for our company (OWN_COMPANY_ID in backend/modules/market/market.py); the self row keeps it
+SELF_ID = "company/self"  # our company's id; the self row keeps it
 VALUE_TYPES = (
     "text",
     "number",
@@ -257,7 +256,7 @@ def _refresh_self_keys(c: sqlite3.Connection, entity_id: str | None) -> None:
 
 # ----------------------------------------------------------------------------------------------------------- self
 def self_id(c: sqlite3.Connection) -> str | None:
-    """Our company's id. Market makes company/self at setup; the first read that finds it unflagged flags it self."""
+    """Our company's id. The first read that finds it unflagged flags it self."""
     row = c.execute("SELECT id FROM entities WHERE self = 1").fetchone()
     if row:
         return row[0]
@@ -301,7 +300,7 @@ def _set_kind(c: sqlite3.Connection, entity_id: str, kind: str, source_type: str
 
 
 def ensure_self(c: sqlite3.Connection, *, company_name: str | None, domain: str = "") -> str:
-    """Our company: the one organization flagged self (a partial unique index). A row Market already holds under
+    """Our company: the one organization flagged self (a partial unique index). A row already held under
     company/self is flagged, not replaced. Its name is set only when the row is new; its domain only when it has none."""
     domain = _domain(domain)
     current = self_id(c)
@@ -346,7 +345,7 @@ def ensure_self(c: sqlite3.Connection, *, company_name: str | None, domain: str 
 
 
 def backfill_kinds(c: sqlite3.Connection) -> None:
-    """Organizations Market wrote before they had a kind are companies. Idempotent: a row with a kind is left alone."""
+    """Organizations written before they had a kind are companies. Idempotent: a row with a kind is left alone."""
     c.execute(
         "INSERT INTO entity_values (id, entity_id, entity_attribute_id, single_value, option_key, source_type, source_id, "
         "confidence, updated_at) SELECT 'val_' || e.id, e.id, 'attr_organization_kind', 1, 'company', "
@@ -357,9 +356,8 @@ def backfill_kinds(c: sqlite3.Connection) -> None:
 
 
 def boot(c: sqlite3.Connection) -> None:
-    """The Directory's boot step (called from Store.initialize after Market's seed). Idempotent. It makes no company: Market
-    makes company/self at setup, and this flags it as self once it exists and no other row is self. The kind of each
-    organization Market wrote without one is backfilled."""
+    """The Directory's boot step (called from Store.initialize). Idempotent. It makes no company: it flags company/self
+    as self once it exists and no other row is self. The kind of each organization written without one is backfilled."""
     # A database the Directory's migration has not reached has no Directory tables yet (a test replays migrations from
     # an old baseline); there is nothing to flag or backfill until the migration has made them.
     if c.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'entity_values'").fetchone() is None:
@@ -486,7 +484,6 @@ def _set_value(
     *,
     source_type: str,
     source_id: str,
-    evidence_id: str | None,
     confidence: float,
 ) -> str:
     """Write one value. A single-value field keeps its current row (the new value replaces it) and its old value goes to
@@ -514,9 +511,9 @@ def _set_value(
         row_id = _id("val")
         c.execute(
             "INSERT INTO entity_values (id, entity_id, entity_attribute_id, single_value, text_value, number_value, "
-            "currency, date_value, timestamp_value, option_key, source_type, source_id, evidence_id, confidence, updated_at) "
-            "VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (row_id, entity_id, attr["id"], *_cols(cols), source_type, source_id, evidence_id, confidence, now),
+            "currency, date_value, timestamp_value, option_key, source_type, source_id, confidence, updated_at) "
+            "VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (row_id, entity_id, attr["id"], *_cols(cols), source_type, source_id, confidence, now),
         )
         return row_id
     current = _one(
@@ -526,8 +523,8 @@ def _set_value(
     )
     if current and _value_of(current, vt) == canonical:
         c.execute(
-            "UPDATE entity_values SET source_type = ?, source_id = ?, evidence_id = ?, confidence = ? WHERE id = ?",
-            (source_type, source_id, evidence_id, confidence, current["id"]),
+            "UPDATE entity_values SET source_type = ?, source_id = ?, confidence = ? WHERE id = ?",
+            (source_type, source_id, confidence, current["id"]),
         )
         return current["id"]
     if current:
@@ -550,24 +547,21 @@ def _set_value(
     row_id = current["id"] if current else _id("val")
     c.execute(
         "INSERT INTO entity_values (id, entity_id, entity_attribute_id, single_value, text_value, number_value, currency, "
-        "date_value, timestamp_value, option_key, source_type, source_id, evidence_id, confidence, updated_at) "
-        "VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "date_value, timestamp_value, option_key, source_type, source_id, confidence, updated_at) "
+        "VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
         "ON CONFLICT (entity_id, entity_attribute_id) WHERE single_value = 1 DO UPDATE SET "
         "text_value = excluded.text_value, number_value = excluded.number_value, currency = excluded.currency, "
         "date_value = excluded.date_value, timestamp_value = excluded.timestamp_value, "
         "option_key = excluded.option_key, source_type = excluded.source_type, source_id = excluded.source_id, "
-        "evidence_id = excluded.evidence_id, confidence = excluded.confidence, updated_at = excluded.updated_at",
-        (row_id, entity_id, attr["id"], *_cols(cols), source_type, source_id, evidence_id, confidence, now),
+        "confidence = excluded.confidence, updated_at = excluded.updated_at",
+        (row_id, entity_id, attr["id"], *_cols(cols), source_type, source_id, confidence, now),
     )
     return row_id
 
 
-def _check_evidence(c: sqlite3.Connection, actor: str, evidence_id: str | None) -> None:
-    if evidence_id and not c.execute("SELECT 1 FROM market_evidence WHERE id = ?", (evidence_id,)).fetchone():
-        _refuse(c, actor, "evidence", f"no evidence {evidence_id}; cite a row that exists")
-
-
 # ------------------------------------------------------------------------------------------------------- writes
+
+
 def _match(c: sqlite3.Connection, type_key: str, match: Mapping[str, object]) -> list[str]:
     """The live entities of one type a match names: by email, domain or name (an identifier), or by id."""
     if match.get("id"):
@@ -614,7 +608,6 @@ def upsert(
     match: Mapping[str, object],
     values: Mapping[str, object] | None = None,
     name: object = None,
-    evidence_id: str | None = None,
     source_type: str = "",
     source_id: str = "",
     confidence: float = 0.6,
@@ -623,7 +616,6 @@ def upsert(
     are refused as ambiguous, never guessed. A new entity needs a name (given, or the match value)."""
     _writer(c, actor)
     _type(c, actor, type_key)
-    _check_evidence(c, actor, evidence_id)
     match = {k: v for k, v in dict(match or {}).items() if v}
     values = dict(values or {})
     if "name" in values:
@@ -701,7 +693,6 @@ def upsert(
             raw,
             source_type=source_type,
             source_id=source_id,
-            evidence_id=evidence_id,
             confidence=confidence,
         )
         changed.append(key)
@@ -720,7 +711,6 @@ def link(
     confidence: float = 0.6,
     source_type: str = "",
     source_id: str = "",
-    evidence_id: str | None = None,
     properties: Mapping[str, object] | None = None,
 ) -> str:
     """A typed, dated link between two entities. The link type says which ends it may join. A symmetric link is stored
@@ -729,7 +719,6 @@ def link(
     lt = _one(c, "SELECT * FROM link_types WHERE key = ? AND archived_at IS NULL", (link_key,))
     if lt is None:
         _refuse(c, actor, "kind", f"{link_key} is not a link type; see tico contacts link-type add")
-    _check_evidence(c, actor, evidence_id)
     a, b = _live(c, actor, from_id), _live(c, actor, to_id)
     if a["id"] == b["id"]:
         _refuse(c, actor, "kind", "an entity cannot link to itself")
@@ -752,8 +741,8 @@ def link(
     link_id = _id("lnk")
     c.execute(
         "INSERT INTO entity_links (id, from_entity_id, link_key, to_entity_id, valid_from_on, valid_until_on, confidence, "
-        "source_type, source_id, evidence_id, properties, created_by, created_by_type, created_by_id, created_at, updated_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "source_type, source_id, properties, created_by, created_by_type, created_by_id, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             link_id,
             start,
@@ -764,7 +753,6 @@ def link(
             confidence,
             source_type,
             source_id,
-            evidence_id,
             json.dumps(properties or {}, sort_keys=True),
             actor,
             _actor_kind(actor) or "",
@@ -800,7 +788,6 @@ def note(
     body: object,
     *,
     audience: str = "company",
-    evidence_id: str | None = None,
 ) -> str:
     """A note on an entity. A `me` note is visible to its author only. It never changes who sees the entity: the entity
     exists before the note, and adding a restricted source to one with none would hide it from everyone else."""
@@ -809,15 +796,14 @@ def note(
     if audience not in ("me", "company"):
         _refuse(c, actor, "kind", "a note's audience is me or company")
     _live(c, actor, entity_id)
-    _check_evidence(c, actor, evidence_id)
     key = V.actor_key(c, actor) or str(actor)
     author_type, _, author_id = key.partition(":")
     now = H.now()
     note_id = _id("note")
     c.execute(
-        "INSERT INTO entity_notes (id, entity_id, author_type, author_id, body, audience, pinned_at, evidence_id, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)",
-        (note_id, entity_id, author_type, author_id, text, audience, evidence_id, now),
+        "INSERT INTO entity_notes (id, entity_id, author_type, author_id, body, audience, pinned_at, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, NULL, ?)",
+        (note_id, entity_id, author_type, author_id, text, audience, now),
     )
     return note_id
 
@@ -1538,7 +1524,7 @@ def unmerge(c: sqlite3.Connection, actor: str, drop_id: str) -> str:
 SALT_KEY = "directory_suppression_salt"  # the company's salt, in registry_metadata: a hash key, never an identifier
 # The identifiers that name one person. A domain or a name is shared by many entities, so it is never suppressed.
 SUPPRESSED_KINDS = ("email", "phone", "url", "external")
-# Every table that names an entity by entity_id, and the Market tables that name one by subject. Each statement takes the
+# Every table that names an entity by entity_id or by link. Each statement takes the
 # erased entity ids (:ids) or the erased link ids (:links) as one JSON array.
 ERASE_STATEMENTS: tuple[tuple[str, str], ...] = (
     ("entity_values", "DELETE FROM entity_values WHERE entity_id IN (SELECT value FROM json_each(:ids))"),
@@ -1551,7 +1537,6 @@ ERASE_STATEMENTS: tuple[tuple[str, str], ...] = (
     ("entity_connections", "DELETE FROM entity_connections WHERE entity_id IN (SELECT value FROM json_each(:ids))"),
     ("entity_external_refs", "DELETE FROM entity_external_refs WHERE entity_id IN (SELECT value FROM json_each(:ids))"),
     ("entity_sources", "DELETE FROM entity_sources WHERE entity_id IN (SELECT value FROM json_each(:ids))"),
-    ("entity_watches", "DELETE FROM entity_watches WHERE entity_id IN (SELECT value FROM json_each(:ids))"),
     # A task stays; it only stops naming the erased entity, and the entity's page links go (the pages stay).
     ("tasks", "UPDATE tasks SET entity_id = '' WHERE entity_id IN (SELECT value FROM json_each(:ids))"),
     (
@@ -1559,7 +1544,6 @@ ERASE_STATEMENTS: tuple[tuple[str, str], ...] = (
         "UPDATE conversations SET entity_id = NULL WHERE entity_id IN (SELECT value FROM json_each(:ids))",
     ),
     ("page_links", "DELETE FROM page_links WHERE target IN (SELECT 'entity:' || value FROM json_each(:ids))"),
-    ("market_figures", "DELETE FROM market_figures WHERE entity_id IN (SELECT value FROM json_each(:ids))"),
     # A matter (backend/risk.py) stays with its task; it only stops naming the erased party, place or product.
     (
         "matters",
@@ -1581,21 +1565,6 @@ ERASE_STATEMENTS: tuple[tuple[str, str], ...] = (
         "OR to_entity_id IN (SELECT value FROM json_each(:ids))",
     ),
     (
-        "market_citations",
-        "DELETE FROM market_citations WHERE (claim_kind = 'entity' AND claim_id IN (SELECT value FROM json_each(:ids))) "
-        "OR (claim_kind = 'edge' AND claim_id IN (SELECT value FROM json_each(:links)))",
-    ),
-    (
-        "market_events",
-        "DELETE FROM market_events WHERE (subject_kind = 'entity' AND subject_id IN (SELECT value FROM json_each(:ids))) "
-        "OR (subject_kind = 'edge' AND subject_id IN (SELECT value FROM json_each(:links)))",
-    ),
-    (
-        "market_turn_sources",
-        "DELETE FROM market_turn_sources WHERE (subject_kind = 'entity' AND subject_id IN (SELECT value FROM json_each(:ids))) "
-        "OR (subject_kind = 'edge' AND subject_id IN (SELECT value FROM json_each(:links)))",
-    ),
-    (
         "entity_merges",
         "DELETE FROM entity_merges WHERE entity_id IN (SELECT value FROM json_each(:ids)) "
         "OR into_entity_id IN (SELECT value FROM json_each(:ids))",
@@ -1608,21 +1577,6 @@ TASK_HISTORY_OF_ERASED = (
     "new = CASE WHEN new IN (SELECT value FROM json_each(:ids)) THEN NULL ELSE new END "
     "WHERE subject_type = 'task' AND kind = 'entity_id' "
     "AND (old IN (SELECT value FROM json_each(:ids)) OR new IN (SELECT value FROM json_each(:ids)))"
-)
-# The history of the erased entities and of their links. Run after those rows are deleted (see erase_rows).
-HISTORY_OF_ERASED = (
-    "DELETE FROM history_events WHERE (subject_type = 'market_entity' AND subject_id IN (SELECT value FROM json_each(:ids))) "
-    "OR (subject_type = 'market_edge' AND subject_id IN (SELECT value FROM json_each(:links)))"
-)
-# The evidence the erased rows rest on (a value, a note, a link, a citation of the entity or of its links).
-EVIDENCE_OF = (
-    "SELECT evidence_id FROM entity_values WHERE entity_id IN (SELECT value FROM json_each(:ids)) AND evidence_id IS NOT NULL "
-    "UNION SELECT evidence_id FROM entity_value_history WHERE entity_id IN (SELECT value FROM json_each(:ids)) "
-    "AND evidence_id IS NOT NULL "
-    "UNION SELECT evidence_id FROM entity_notes WHERE entity_id IN (SELECT value FROM json_each(:ids)) AND evidence_id IS NOT NULL "
-    "UNION SELECT evidence_id FROM entity_links WHERE id IN (SELECT value FROM json_each(:links)) AND evidence_id IS NOT NULL "
-    "UNION SELECT evidence_id FROM market_citations WHERE (claim_kind = 'entity' AND claim_id IN (SELECT value FROM json_each(:ids))) "
-    "OR (claim_kind = 'edge' AND claim_id IN (SELECT value FROM json_each(:links)))"
 )
 
 
@@ -1757,26 +1711,10 @@ def _suppress_identifiers(c: sqlite3.Connection, ids: list[str], reason: str) ->
     return new
 
 
-def _evidence_cited(c: sqlite3.Connection, evidence_id: str) -> bool:
-    return (
-        _one(
-            c,
-            "SELECT 1 AS hit WHERE EXISTS (SELECT 1 FROM entity_values WHERE evidence_id = :ev) "
-            "OR EXISTS (SELECT 1 FROM entity_value_history WHERE evidence_id = :ev) "
-            "OR EXISTS (SELECT 1 FROM entity_links WHERE evidence_id = :ev) "
-            "OR EXISTS (SELECT 1 FROM entity_notes WHERE evidence_id = :ev) "
-            "OR EXISTS (SELECT 1 FROM market_citations WHERE evidence_id = :ev)",
-            {"ev": evidence_id},
-        )
-        is not None
-    )
-
-
 def erase_rows(c: sqlite3.Connection, actor: str, entity_id: str, reason: str) -> dict[str, Any]:
     """Erases one entity, the entities merged into it, and every row that names them, in the caller's transaction (spec
     "Deleting a person"). Their identifiers (email, phone, url) and external refs are suppressed first, as salted hashes,
-    so sync and ingest cannot create them again. Then each table that names them loses those rows, the evidence nothing
-    else cites goes, and the full-text row goes with its entity. Returns the entity's type and the rows removed per table:
+    so sync and ingest cannot create them again. Then each table that names them loses those rows. Returns the entity's type and the rows removed per table:
     never a name, an id or an identifier. The caller decides who may erase (backend/entities/erase.py)."""
     _writer(c, actor)
     root = _one(c, "SELECT * FROM entities WHERE id = ?", (entity_id,))
@@ -1809,13 +1747,7 @@ def erase_rows(c: sqlite3.Connection, actor: str, entity_id: str, reason: str) -
     params = {"ids": ids_json, "links": json.dumps(link_ids)}
     tables = {row[0] for row in c.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     suppressed = _suppress_identifiers(c, ids, reason)
-    evidence = [row[0] for row in c.execute(EVIDENCE_OF, params)]
     removed: dict[str, int] = {}
-    # The full-text index keys an entity on its seq, so its row goes by that rowid.
-    c.execute(
-        "DELETE FROM market_fts WHERE rowid IN (SELECT seq FROM entities WHERE id IN (SELECT value FROM json_each(:ids)))",
-        params,
-    )
     for table, sql in ERASE_STATEMENTS:
         if table in tables:
             count = c.execute(sql, params).rowcount
@@ -1824,20 +1756,10 @@ def erase_rows(c: sqlite3.Connection, actor: str, entity_id: str, reason: str) -
     removed["entities"] = c.execute(
         "DELETE FROM entities WHERE id IN (SELECT value FROM json_each(:ids))", params
     ).rowcount
-    # After the entities and links are gone: the history trigger (migration 20261108045025) allows a row of a subject that
-    # no longer exists, and only those, so the history of live entities stays append-only.
     if "history_events" in tables:
         scrubbed = c.execute(TASK_HISTORY_OF_ERASED, params).rowcount
         if scrubbed:
             removed["task_history"] = scrubbed
-        count = c.execute(HISTORY_OF_ERASED, params).rowcount
-        if count:
-            removed["history_events"] = count
-    for evidence_id in evidence:
-        if not _evidence_cited(c, evidence_id):
-            count = c.execute("DELETE FROM market_evidence WHERE id = ?", (evidence_id,)).rowcount
-            if count:
-                removed["market_evidence"] = removed.get("market_evidence", 0) + count
     return {"type": root["type"], "removed": removed, "suppressed": suppressed}
 
 

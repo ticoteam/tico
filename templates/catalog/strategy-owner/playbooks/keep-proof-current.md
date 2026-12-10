@@ -27,8 +27,8 @@ Read each source. Keep only facts that say whether customers want the product.
    `tico task show <id>` for the few that quote a customer: what they asked for, what they praised, why they left.
 2. **Meetings.** `tico meeting search "<the product's name>" --since <30 days ago, as 2026-10-03>`, then
    `tico meeting read <id>` for customer calls. Team meetings only; you never see private ones.
-3. **Listening.** `tico market briefing latest` and `tico market delta`: what people said in public about the product
-   or the problem, with links.
+3. **Listening.** `tico update list`: the Listening updates, what people said in public about the product or the
+   problem, with links.
 4. **Learnings.** Ask the customer-facing bots once: `tico message send <slug> "What did customers say about <product>
    in the last 30 days? Quote them, with the task or message each came from." --needs-action` Use only answers that name a source.
 

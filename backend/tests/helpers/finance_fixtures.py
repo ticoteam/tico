@@ -95,7 +95,7 @@ def finance_template(tmp_path_factory: pytest.TempPathFactory, api_database: Pat
     if api_database is not None:
         restore_new(api_database, settings.db_path)
     else:
-        store.initialize(seed_market=False)
+        store.initialize()
     with store.transaction() as c:
         _seed(c)
     store.close()

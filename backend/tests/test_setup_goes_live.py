@@ -95,7 +95,7 @@ def test_the_apps_first_run_starts_no_seat_and_waits_for_a_plan_before_it_asks_t
     machine(api)  # a computer first, so the Assistant runs from the finish
     done = first_run_finished(api)
     assert not rows(api, "SELECT 1 FROM seats")
-    assert not rows(api, "SELECT 1 FROM tasks WHERE title LIKE 'Set up %' AND title NOT LIKE 'Set up the market%'")
+    assert not rows(api, "SELECT 1 FROM tasks WHERE title LIKE 'Set up %'")
     assert rows(api, "SELECT state FROM bots WHERE slug='assistant'") == [{"state": "active"}]
     assert done["hand_off_owed"] is True and not hand_offs(api)
     connect_a_plan(api)

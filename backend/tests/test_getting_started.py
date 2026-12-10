@@ -72,26 +72,6 @@ def test_write_your_strategy_is_ticked_by_the_first_save(environment):
     assert step["done"] is True and step["why"] == ""
 
 
-def test_the_market_box_is_a_task_for_the_librarian(environment):
-    api = environment()
-    ask = {"text": "https://northwind.example\nOffice cleaning for property managers."}
-    # The Librarian must be running: a task for a bot that is not would wait for nothing.
-    refused = api.post("/api/v2/setup/getting-started/market", json=ask, headers=signed_in())
-    assert refused.status_code == 409
-    add_bot(api, "librarian")
-    made = api.post("/api/v2/setup/getting-started/market", json=ask, headers=signed_in())
-    assert made.status_code == 200, made.text
-    assert made.json()["bot"] == "librarian"
-    task = api.get("/api/v2/tasks", params={"owner": "librarian"}, headers=signed_in()).json()["tasks"][0]
-    with api.app.state.store.read() as c:  # what the owner asked the Librarian (a task has no description)
-        said = H.task_words(c, task["id"])
-    assert task["id"] == made.json()["task_id"] and "https://northwind.example" in said
-    # Only the owner asks, and the box may not be empty.
-    assert (
-        api.post("/api/v2/setup/getting-started/market", json=ask, headers=as_person(api, "quinn")).status_code == 403
-    )
-
-
 def plan_step(api):
     return items(api, bearer(OWNER))[1]["subscription"]
 

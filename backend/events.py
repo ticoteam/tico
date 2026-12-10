@@ -102,7 +102,6 @@ from .events_triggers import (
     _letters_for_thread as _letters_for_thread,
     TRIGGERS as TRIGGERS,
     OWN_TRIGGERS as OWN_TRIGGERS,
-    _MARKET_TASK as _MARKET_TASK,
     _setup as _setup,
     SETUP_TRIGGERS as SETUP_TRIGGERS,
     NEEDS as NEEDS,
@@ -2810,7 +2809,7 @@ EVENTS_DESCRIPTION = (
     "- `calendar`: `calendar` (the calendar row id, `human:<id>` for time away, `google:<id>` for a Google write, "
     "the task's owner for a matter's dates), `id` and `kind` (event, away, google, due); refetch the calendar window "
     "on screen.\n"
-    "- `setup`: `area` (market, strategy, goals, org, tools or budget) when a write may have opened or closed that "
+    "- `setup`: `area` (strategy, goals, org, tools or budget) when a write may have opened or closed that "
     "setup gap; read `GET /api/v2/setup/gaps` again.\n"
     "- `letters`: `id` and `letter` (as `GET /api/v2/letters/{id}` shows it), only to readers of that record. Patch this row without rereading the list.\n"
     "- `screen`: `id`, `action`, `input` and `done`, an action from contracts/screen-actions.json the person's "

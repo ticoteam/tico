@@ -17,7 +17,7 @@ import { STRATEGY_TABS, type StrategyTab } from './routing';
 import './company.css';
 
 /* Strategy and Brand, each its own address under /company/strategy, so Back and a shared link restore it. Both keep
-   versions: a past one opens at `?v=`. Market is its own page; the team chart is on Alignment. */
+   versions: a past one opens at `?v=`. The team chart is on Alignment. */
 
 export { STRATEGY_TABS, type StrategyTab };
 export type StrategySearch = { panel?: string; v?: number; edit?: boolean };

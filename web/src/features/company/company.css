@@ -162,9 +162,6 @@
 .co .ver-pick.is-inline{display:inline-flex;align-items:center;height:22px;margin:0 calc(-1 * var(--s-1));padding:0 var(--s-1);border:0;border-radius:var(--r-row);background:none;color:inherit;font:inherit;transition:background var(--dur-fast) var(--ease)}
 .co .ver-pick.is-inline:hover{background:var(--hover);color:var(--ink)}
 .co .ver-pick.is-inline .ico{width:12px;height:12px}
-/* Market's sections run the page's width, one under the other (company.js marketBody) */
-.co-market .pk-widgets{grid-template-columns:minmax(0,1fr)}
-.co-market .pk-figs{padding-top:calc(var(--s-4) + var(--s-0))}
 .co .chg-by{display:flex;align-items:center;gap:var(--s-1h);margin-top:var(--s-1h);color:var(--muted);font-size:var(--t-xs);line-height:var(--lh-meta)}
 .co .chg-by time{font-variant-numeric:tabular-nums}
 
@@ -175,55 +172,9 @@
 .co .be-row.c2{grid-template-columns:minmax(0,1fr) minmax(0,2fr) auto}
 .co .be-row.c3{grid-template-columns:minmax(0,1fr) minmax(0,2fr) minmax(0,2fr) auto}
 
-/* ---------- Market ---------- */
-/* the frame the bar chart measures; the svg inside keeps no padding */
-.co div.chart{padding:0 var(--s-2) var(--s-1h)}
-.co .chg2{grid-template-columns:minmax(0,1fr) 44px;column-gap:var(--s-2h)}
-.co .sec-note{font-size:var(--t-xs);color:var(--muted)}
-.co .legend{display:flex;align-items:center;gap:var(--s-3h);font-size:var(--t-xs);color:var(--muted)}
-.co .legend i{display:inline-block;width:8px;height:8px;border-radius:var(--r-key);margin-right:var(--s-1h)}
-.co .legend .c1{background:var(--ink-2)}
-.co .legend .c2{background:var(--muted)}
-.co .legend .c3{background:var(--line-strong)}
 /* a block the server has nothing for yet: its quiet line, so the page keeps its shape */
 .co .none{color:var(--muted)}
-.co .table .dim,.co .table td.dim{color:var(--muted)}
-.co .table tr.is-us td:first-child{font-weight:var(--w-strong)}
-/* how it reaches buyers: each layer's name, then its organizations as rows, in order */
-.co .mkt-chain{list-style:none;margin:0;padding:0}
-.co .mkt-layer{margin:var(--s-2h) 0 var(--s-0);padding:0 var(--s-2);font-size:var(--t-sm);font-weight:var(--w-text);color:var(--muted)}
-.co .mkt-chain>li:first-child .mkt-layer{margin-top:0}
-.co .mkt-node{grid-template-columns:minmax(0,1fr) auto;column-gap:var(--s-2h)}
-.co .mkt-node.is-us .row-title{font-weight:var(--w-strong)}
-/* these rows hang no mark, so on the sheets their words start on the section name's edge (8 + 24, parts.css
-   .stage-head); a phone's name and rows already share one edge */
-:where(html:not([data-layout="cards"])) .co :is(.mkt-layer,.mkt-node,.chg2){padding-left:var(--s-8)}
 .co .row-fig{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--ink-2)}
-/* the four set-up questions, one at a time */
-.co .mkt-setup{grid-template-columns:minmax(0,1fr) auto;column-gap:var(--s-2h)}
-.co .mkt-ask{display:flex;flex-direction:column;gap:var(--s-2);max-width:var(--measure);padding:var(--s-1) var(--s-2) var(--s-2)}
-.co .mkt-hint{font-size:var(--t-sm);color:var(--muted)}
-.co .mkt-acts{display:flex;gap:var(--s-2)}
-/* Market's panels: a segment, the definition, the briefing, an organization's note */
-.pnl .mkt-pills{display:flex;flex-wrap:wrap;gap:var(--s-1h);margin-bottom:var(--s-2)}
-.pnl .mkt-p{margin:0 0 var(--s-2);color:var(--ink-2);line-height:var(--lh-meta);text-wrap:pretty}
-.pnl .mkt-kick{margin-bottom:var(--s-1);font-size:var(--t-sm);color:var(--muted)}
-.pnl .mkt-list{margin:0;padding-left:var(--s-3h);color:var(--ink-2);line-height:var(--lh-meta)}
-.pnl .mkt-est{padding:var(--s-1h) 0;border-top:1px solid var(--line)}
-.pnl .mkt-est:first-of-type{border-top:0}
-.pnl .mkt-est-h{display:flex;align-items:center;gap:var(--s-2);min-height:30px}
-.pnl .mkt-est-h .row-fig{margin-left:auto}
-.pnl .mkt-arith,.pnl .mkt-ev{margin-top:var(--s-0);font-size:var(--t-sm);color:var(--ink-2);line-height:var(--lh-meta);overflow-wrap:anywhere}
-.pnl .mkt-ev q{display:block;color:var(--muted)}
-.pnl .mkt-param{display:flex;align-items:center;flex-wrap:wrap;gap:var(--s-2);min-height:30px;font-size:var(--t-sm)}
-.pnl .mkt-param-f{display:flex;align-items:center;gap:var(--s-1h)}
-.pnl .mkt-param-f input{width:96px;text-align:right;font-variant-numeric:tabular-nums}
-.pnl .mkt-src{color:var(--muted)}
-.pnl .mkt-who{display:flex;flex-direction:column;padding:var(--s-1) 0;line-height:20px}
-.pnl .mkt-fig{font-size:var(--t-sm);color:var(--muted)}
-.pnl .mkt-quote{margin:0 0 var(--s-2);padding-left:var(--s-2h);border-left:2px solid var(--line-strong);color:var(--ink-2);line-height:var(--lh-meta)}
-.pnl .mkt-quote p+p{margin-top:var(--s-1);color:var(--muted)}
-.pnl .mkt-read{line-height:var(--lh-read);color:var(--ink-2)}
 
 .pnl .pnl-title{font-size:var(--t-md);font-weight:var(--w-title);line-height:var(--lh-tight);margin:var(--s-0) 0 var(--s-2h);text-wrap:balance}
 .pnl .pnl-title .pill{display:inline-block;margin-left:var(--s-2);vertical-align:1px;font-weight:var(--w-text)}

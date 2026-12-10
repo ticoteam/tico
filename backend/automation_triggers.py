@@ -9,7 +9,6 @@ import hashlib
 import json
 from datetime import timedelta
 from datetime import timezone
-from zoneinfo import ZoneInfo
 from typing import Any, cast
 
 
@@ -30,7 +29,6 @@ __all__ = [
     "_unhold",
     "_absorbed",
     "_bot_away",
-    "_no_input",
     "_stored_ref",
     "queue",
     "queue_sweep",
@@ -338,36 +336,6 @@ def _bot_away(c: Any, row: Any):
     return f"its bot is {found.get('state')}" if found and found.get("state") != "active" else None
 
 
-def _no_input(c: Any, row: Any, settings: Any, at: Any, zone: Any):
-    """Why a converted routine's scheduled run would have nothing to work on (backend/routines.py `no_input`:
-    the Librarian's curate run with nothing new), or None."""
-    AU = _AU()
-    flow = AU.flow_of(row)
-    source = flow.get("source")
-    if not isinstance(source, dict) or cast("dict[Any, Any]", source).get("kind") != "routine" or settings is None:
-        return None
-    sid = str(cast("dict[Any, Any]", source).get("id") or "")
-    bot, _, key = sid.partition(":")
-    # A routine the cutover moved keeps its old row; one made as an automation is named by its id, `<bot>:<key>`.
-    schedule = c.execute("SELECT * FROM schedules WHERE id=?", (sid,)).fetchone() or {
-        "id": sid,
-        "bot": bot,
-        "routine_key": key,
-    }
-    # Its words are the automation's now: a team that rewrote them (or added steps) gave it other work.
-    steps = flow.get("steps") or cast("list[Any]", [])
-    words = steps[0].get("prompt") if len(steps) == 1 and steps[0].get("type") == "bot_turn" else None
-    from . import routines
-
-    try:
-        return cast(Any, routines).no_input(
-            c, settings, {**dict(schedule), "playbook": words}, at.astimezone(ZoneInfo(zone))
-        )
-    except Exception:  # a check that fails lets the run go ahead
-        AU.log.exception("no_input check failed for %s", row["id"])
-        return None
-
-
 def _stored_ref(ref: Any):
     """A run's trigger ref as the table keeps it, for both the insert and the dedupe lookup. A ref over 200 characters
     (a long mailbox leaves no room for its message id) keeps its first 183 and the first 16 hex of its sha256, so two
@@ -576,7 +544,7 @@ def for_attempt(c: Any, attempt: Any):
 
 
 def turn_source(c: Any) -> Any:
-    """The automation run behind the bot turn this write comes from (`H.RUN`), as a market change names it:
+    """The automation run behind the bot turn this write comes from (`H.RUN`):
     {turn: {attempt, bot, task}, automation, run}. None for a write no automation's turn made."""
     AU = _AU()
     attempt = AU.H.RUN.get()
@@ -643,8 +611,6 @@ def fire(
                 continue
             trigger = flow["trigger"]
             if match and not match(trigger):
-                continue
-            if row["builtin"] and AU._stands_down(c, row["id"], trigger):
                 continue
             if (access and not access(row)) or not AU.F.all_hold(
                 trigger.get("filters") or cast("list[Any]", []), payload

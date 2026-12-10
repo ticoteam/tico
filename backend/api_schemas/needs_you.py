@@ -261,7 +261,7 @@ SCHEMAS.update(
                         {
                             "area": {
                                 "type": "string",
-                                "enum": ["market", "strategy", "goals", "org", "tools", "budget"],
+                                "enum": ["strategy", "goals", "org", "tools", "budget"],
                             },
                             "needs": "b",
                             "bot": {"oneOf": [obj({"id": "s", "slug": "s", "name": "s"}), {"type": "null"}]},

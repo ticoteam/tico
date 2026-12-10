@@ -154,8 +154,7 @@ or `{"action": "drop"}`. Whoever may change the automation may do either.
 
 `tico event-types` (`tico_event_types`, `GET /api/v2/event-types`) lists every event name with its description and an
 example payload; `--group` narrows it. Some that bots use: `meeting.ready` (a team meeting with a transcript is imported;
-see [Meetings](meetings.md)), `release.published`, `market.insight.urgent`, `strategy.published` and `market.briefing`
-(see [Market briefing](market-briefing.md)). An event fires an automation only once something emits it.
+see [Meetings](meetings.md)), `release.published` and `strategy.published`. An event fires an automation only once something emits it.
 
 ## Webhooks
 

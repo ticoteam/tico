@@ -185,10 +185,6 @@ ACTIONS = {
         ("access", "requests", "grant", "tools", "repositories"),
     ),
     "read_billing": ("read HQ's nightly billing check", ("billing",)),
-    "check_pages": (
-        "read the watched competitor pages and file an insight for each that changed",
-        ("market", "pages", "competitors", "librarian"),
-    ),
     "send_heartbeat": ("tell app.tico.dev this server's version", ("company", "version", "portal")),
     "check_update": (
         "update a hosted server to the release Tico support scheduled, once no bot turn runs",
@@ -323,10 +319,6 @@ def _tools_checked(c, settings):
 
 def _keys_ending(c, settings):
     return _row_exists(c, "SELECT 1 FROM credentials WHERE tool_id IS NOT NULL AND expires_on IS NOT NULL LIMIT 1")
-
-
-def _pages_watched(c, settings):
-    return _row_exists(c, "SELECT 1 FROM entity_watches WHERE active=1 LIMIT 1")
 
 
 def _release_manager(c, settings):
@@ -564,16 +556,6 @@ JOBS = [
         60,
         then=("check_update",),
         applies=_hosted,
-    ),
-    Job(
-        "market_watch",
-        "Page monitors",
-        "Reads each watched competitor page once a day and files an insight for the Librarian when one changed.",
-        CHECKS,
-        "Daily",
-        86400,
-        then=("check_pages",),
-        applies=_pages_watched,
     ),
     Job(
         "release_check",

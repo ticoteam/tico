@@ -25,8 +25,7 @@ over its ceiling is a 429 that says when to try again. And a spend cap for the t
 (`TICO_DECISIONS_MONTHLY_USD`, $50 by default), summed from each call's `cost_usd` in the audit: at the cap every
 server-side caller (this route, listening, learnings, live meetings, the Slack gateway) carries on as if Decide were
 off. Each of them gets its model from `server_engine`, and shares the same provider order. The Slack gateway's routing
-counts against the sender's `decide.call`, and the market ask (`market.ask` events) has its own `market:<actor>` scope
-under `decide.call`.
+counts against the sender's `decide.call`.
 
 Each answer carries `ref`, its `judge.call` event's id. The caller that then acts on the answer writes what it did with
 `POST /api/v2/decisions/outcome` ({ref, verdict, action}, `tico decision outcome`, `tico_decision_outcome`): one

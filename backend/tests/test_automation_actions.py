@@ -6,7 +6,7 @@ import json
 from backend import automation_actions as A
 from backend.store import H
 from backend.tests.helpers.api import post  # noqa: F401
-from backend.tests.helpers.market import _librarian
+from backend.tests.helpers.librarian import _librarian
 
 MAIL = {"message": {"source": "mail", "mailbox": "ana@acme.example", "id": "m1", "subject": "Invoice"}}
 NEWS = {"message": {**MAIL["message"], "from": "news@example.org"}}  # a sender the hub knows nothing about
@@ -82,72 +82,11 @@ def test_post_update_posts_the_one_update_kind_on_a_friday(api, monkeypatch):
     assert sql(api, "SELECT kind FROM updates WHERE bot='ops'") == [{"kind": "update"}]
 
 
-BRIEF = {
-    "brief": {
-        "ref": "task_9",
-        "turn": {"bot": "librarian", "task": "task_9"},
-        "text": "# Acme market, Tuesday\n\n- Northwind cut its price.\n- No bet is touched.",
-    }
-}
-
-
-def test_post_update_to_market_and_updates_posts_the_turns_briefing(api):
-    """With no text it posts what the turn before wrote: the week's briefing on Market, one line on the Librarian's
-    update pointing at it. Both name the run; a second run the same day keeps one line."""
+def test_post_update_posts_to_updates_only(api):
     _librarian(api)
-    with api.app.state.store.transaction() as c:
-        from backend import updates
-
-        updates.post(c, "librarian", "- Mapped three new competitors.")
-    for _ in range(2):
-        done = act(api, "post_update", {"to": ["market", "updates"]}, BRIEF, owner="bot:librarian")
-        assert done["ok"] and done["briefing"] and done["update"], done
-    source = {"automation": "auto_t", "run": "run_1", "task": "task_9"}
-    latest = api.get("/api/v2/market/briefings/latest", headers={"Authorization": "Bearer ana-test"}).json()["briefing"]
-    assert (latest["title"], latest["body"], latest["source"]) == (
-        "Acme market, Tuesday",
-        "- Northwind cut its price.\n- No bet is touched.",
-        source,
-    )
-    row = sql(api, "SELECT body, source FROM updates WHERE bot='librarian' AND kind='update'")
-    assert len(row) == 1 and json.loads(row[0]["source"]) == source
-    assert row[0]["body"] == (
-        "- Mapped three new competitors.\n- Market briefing: Acme market, Tuesday ([read](#/strategy/market/briefing))"
-    )
-    listed = api.get("/api/v2/updates", headers={"Authorization": "Bearer ana-test"}).json()["updates"]
-    assert [u["source"] for u in listed if u["bot"] == "librarian"] == [source]
-
-
-def test_a_briefing_pointer_on_an_update_near_its_bound_still_posts_both(api):
-    """Given the Librarian's update for today is a few characters under updates.MAX_CHARS, when an automation posts a
-    briefing to Market and Updates, then both land: the pointer line has its room, the update's oldest words give way
-    (cut with an ellipsis), and the whole stays within the bound, so the briefing is never rolled back."""
-    from backend import updates
-
-    _librarian(api)
-    phrase = "Mapped the competitors in the north region "
-    old = "- " + phrase * (updates.MAX_CHARS // len(phrase) + 1)
-    old = old[: updates.MAX_CHARS - 20].rstrip()
-    with api.app.state.store.transaction() as c:
-        updates.post(c, "librarian", old)
-    done = act(api, "post_update", {"to": ["market", "updates"]}, BRIEF, owner="bot:librarian")
-    assert done["ok"] and done["briefing"] and done["update"], done
-    body = sql(api, "SELECT body FROM updates WHERE bot='librarian' AND kind='update'")[0]["body"]
-    first, line = body.split("\n")
-    assert len(body) <= updates.MAX_CHARS and first.endswith("…") and old.startswith(first[:-1])
-    assert line == "- Market briefing: Acme market, Tuesday ([read](#/strategy/market/briefing))"
-
-
-def test_post_update_to_market_is_the_librarians_or_the_top_of_the_orgs(api):
-    _librarian(api)
-    assert act(api, "post_update", {"to": ["market"], "text": "Acme week"}, owner="bot:ops") == {
-        "ok": False,
-        "detail": "only the Librarian and the top of the org post to Market",
-    }
-    assert act(api, "post_update", {"to": ["market"], "text": "Acme week"}, owner="person:ana")["ok"]
     assert act(api, "post_update", {"to": ["slack"], "text": "x"}) == {
         "ok": False,
-        "detail": "to lists where to post: updates, market",
+        "detail": "to lists where to post: updates",
     }
     # A post by hand clears the run's mark.
     assert act(api, "post_update", {"text": "- Curated the map."}, owner="bot:librarian")["ok"]

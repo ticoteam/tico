@@ -17,9 +17,7 @@ def _wrong_if(args):
     """The wrong-if the flags describe, {} to clear it when every flag is empty strings, None when none is sent."""
     if args.get("wrong_if") is not None:
         return args["wrong_if"]
-    if args.get("wrong_if_thesis"):
-        out = {"kind": "thesis", "market_id": args["wrong_if_thesis"]}
-    elif args.get("wrong_if_text"):
+    if args.get("wrong_if_text"):
         out = {"kind": "text", "text": args["wrong_if_text"]}
     else:
         return None
@@ -51,13 +49,12 @@ BET_PROPS = {
     "rules_out": _s("What the bet refuses; an active bet needs one"),
     "wrong_if": {
         "type": "object",
-        "description": "What would show it is wrong: {kind: thesis, market_id} or {kind: text, text, check_by}; "
-        "check_by (YYYY-MM-DD) on either. An active bet needs one; {} clears it",
+        "description": "What would show it is wrong: {kind: text, text, check_by (YYYY-MM-DD)}. "
+        "An active bet needs one; {} clears it",
     },
-    "wrong_if_thesis": _s("Instead of wrong_if: the market id it watches"),
     "wrong_if_text": _s("Instead of wrong_if: the observation, in words (needs check_by)"),
     "check_by": _s("YYYY-MM-DD: the day to look again"),
-    "cites": {"type": "array", "items": {"type": "string"}, "description": "Market entity or page ids it rests on"},
+    "cites": {"type": "array", "items": {"type": "string"}, "description": "Doc or entity ids it rests on"},
     "status": {"type": "string", "enum": ["proposed", "active", "retired"], "description": "Proposed by default"},
     "rank": {"type": "integer", "description": "Its place in the list"},
     "task": _s("The Strategy Owner's: its task the owner wrote these words on"),
@@ -335,10 +332,9 @@ def _read_draft(fields):
 
 _WHOLE = Arg("wrong_if", type=json.loads, metavar="JSON")
 _BET = (
-    Arg("wrong_if_thesis", metavar="MARKET_ID"),
     Arg("wrong_if_text", metavar="TEXT"),
     Arg("check_by", metavar="DATE"),
-    Arg("cites", "--cite", metavar="MARKET_ID"),
+    Arg("cites", "--cite", metavar="ID"),
     _WHOLE,
 )
 

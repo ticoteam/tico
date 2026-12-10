@@ -51,7 +51,6 @@ from clients.commands.tasks import (
     task_text,
 )
 from clients.commands.goals import goal_read_back, goal_save
-from clients.commands.market import market_day, market_define, market_size_add, market_size_decide
 from clients.commands.tools import query_search, repo_list, repo_review, repo_update
 from clients.commands._requester import (
     COUNSEL,
@@ -151,10 +150,6 @@ __all__ = [
     "image_type",
     "kind_of",
     "listing",
-    "market_day",
-    "market_define",
-    "market_size_add",
-    "market_size_decide",
     "meetings_import_file",
     "needs_you_show",
     "offered_to",

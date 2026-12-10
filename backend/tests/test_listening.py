@@ -525,7 +525,7 @@ def test_a_kept_post_unsent_for_a_week_expires_and_maintenance_deletes_old_rows(
     assert statuses(api, aid) == {}
 
 
-def test_a_new_company_has_one_market_listening_and_deleting_it_keeps_it_gone(api):
+def test_a_new_company_has_one_listening_and_deleting_it_keeps_it_gone(api):
     def named():
         rows = get(api, "automations?trigger=listening")["automations"]
         return [r for r in rows if r["name"] == automations.LISTENING_NAME]
@@ -538,6 +538,36 @@ def test_a_new_company_has_one_market_listening_and_deleting_it_keeps_it_gone(ap
     with api.app.state.store.transaction() as c:
         automations.ensure_builtins(c)
     assert named() == []
+
+
+# ---------------------------------------------------------------------------------------------- watched pages
+def test_a_page_keeps_its_words_and_counts_a_change_only_when_it_is_big_enough():
+    kept = L.page_text("  Pricing   plans \n\n2026\nMarch 3, 2026\n© 2026 Acme\nTeam  $49 a month\n")
+    assert kept == "Pricing plans\nTeam $49 a month"
+    assert L.page_change(kept, kept) is None
+    assert L.page_change(kept, kept.replace("$49", "$59")) is None  # too small to count
+    bigger = kept + "\nEnterprise plan with single sign-on and audit logs, priced on request"
+    first, excerpt = L.page_change(kept, bigger)
+    assert first == "Enterprise plan with single sign-on and audit logs, priced on request"
+    assert excerpt == "+ " + first
+
+
+def test_a_watched_page_saves_one_item_when_it_changes_and_none_on_its_first_read(api, monkeypatch):
+    page = {"id": "p1", "kind": "page", "site": "", "target": "https://acme.example/pricing"}
+    with time_machine.travel(START, tick=False):
+        aid = listening(api, sources=[page])["id"]
+    texts = iter(
+        ["Pricing\nTeam $49 a month", "Pricing\nTeam $49 a month\nNew: an Enterprise plan with SSO and audit logs"]
+    )
+    monkeypatch.setattr(L, "READER", lambda url: {"status": "ok", "text": next(texts)})
+    store = api.app.state.store
+    L.read_pages(store, aid, L._iso(at(hours=1)))
+    assert statuses(api, aid) == {}  # the first read is what later ones are compared with
+    L.read_pages(store, aid, L._iso(at(days=2)))
+    [row] = sql(api, "SELECT title, text, url FROM listening_items WHERE automation_id=?", (aid,))
+    assert row["title"] == "New: an Enterprise plan with SSO and audit logs"
+    assert row["text"] == "+ New: an Enterprise plan with SSO and audit logs"
+    assert row["url"] == "https://acme.example/pricing"
 
 
 # ---------------------------------------------------------------------------------------------- the old model is gone

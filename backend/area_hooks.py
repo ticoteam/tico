@@ -1,9 +1,8 @@
 # pyright: strict
-"""How Core reaches Finance and Market, Non-Core areas, without importing them (scripts/landmines.py
-`core-imports-app`, and `core-imports-module` for Finance and Market under backend/modules/). Each area registers here
-what Core calls of it (backend/modules/finance/registration.py for Finance, backend/modules/market/registration.py for
-Market, each called by backend/api_routing.py register_modules), and Core reads it with `finance()` or `market()`. Only
-backend/app.py, which builds and starts the app, imports Finance's and Market's routes, as a registrar.
+"""How Core reaches Finance, a Non-Core area, without importing it (scripts/landmines.py `core-imports-app`, and
+`core-imports-module` for Finance under backend/modules/). Finance registers here what Core calls of it
+(backend/modules/finance/registration.py, called by backend/api_routing.py register_modules), and Core reads it with
+`finance()`. Only backend/app.py, which builds and starts the app, imports Finance's routes, as a registrar.
 
 - Finance (backend/modules/finance/finance/ and the Finance Owner, backend/modules/finance/bookkeeper.py): Finance upkeep's reads and the Finance
   Owner's checks, an automation's routine filed in the Finance pipeline,
@@ -17,13 +16,6 @@ backend/app.py, which builds and starts the app, imports Finance's and Market's 
   changes, which Finance's view grants follow (backend/org_hooks.py, spec 7.5).
   Also Finance's setup at each start (backend/app.py). Its jobs and upkeep run in its own lifespan
   (backend/module_lifespans.py), so no Core file imports Finance's actions any more.
-- Market (backend/modules/market/: market.py, market_briefing.py, market_watch.py and the rest): who may post the week's
-  briefing from an automation, the post itself, the page monitors' daily read, the company file's market part
-  (company import), a watched page's read and change (listening's Page sources), and the market pages and writers a
-  research request names (the Librarian); the market notes (context search, `/api/company-docs`), the Librarian's
-  market history (learnings), a market claim readable in a task (Librarian setup) and when the daily curate routine has
-  nothing to read (routines). Also the Librarian's market routines and the market snapshot a store's start seeds
-  (backend/store.py), reached only after that start's own register_modules.
 
 Every process that serves Core registers first: create_app, `manage.py` commands and the test session. A process that
 did not gets a LookupError naming the missing step, never a silent default, so an area that is not there cannot look
@@ -259,93 +251,8 @@ class Finance(Protocol):
         ...
 
 
-class Market(Protocol):
-    """What Core needs of Market."""
-
-    def writers(self) -> tuple[str, ...]:
-        """The actors who may write to Market besides the top of the org."""
-        ...
-
-    def post_briefing(self, c: Any, author: str, title: str, body: str, source: dict[str, Any]) -> str:
-        """Post this week's briefing as `author`; the week it was posted for."""
-        ...
-
-    def watch_tick(self, store: Any, at: Any) -> None:
-        """The page monitors' pass: once a day the watched pages are read on their own thread."""
-        ...
-
-    def read_page(self, url: str) -> dict[str, Any]:
-        """Read one web page as the market watch does: {status, text, error}."""
-        ...
-
-    def page_text(self, text: str) -> str:
-        """A page's text as the market watch keeps it to compare with the next read."""
-        ...
-
-    def page_change(self, old: str, new: str) -> tuple[str, str] | None:
-        """What changed between two kept page texts, when the market watch counts it as a change, as (the first
-        changed line, an excerpt of what was removed and added); else None."""
-        ...
-
-    def pages(self) -> tuple[tuple[str, ...], ...]:
-        """The market pages: (name, title, ...) each."""
-        ...
-
-    def require_writer(self, who: Any) -> None:
-        """Refuse (403) anyone but the owner and the market's writers."""
-        ...
-
-    def page_doc_ids(self, c: Any) -> frozenset[str]:
-        """The Core doc ids that are market pages."""
-        ...
-
-    def notes(self, c: Any) -> list[dict[str, Any]]:
-        """Every market note (the market pages) as the Market page lists it, its content included."""
-        ...
-
-    def note(self, c: Any, doc_id: str) -> dict[str, Any] | None:
-        """One market note by its doc id, or None."""
-        ...
-
-    def find(self, c: Any, text: str, limit: int) -> dict[str, list[dict[str, Any]]]:
-        """The market entities and evidence matching `text`: {entities, evidence}."""
-        ...
-
-    def event_columns(self) -> str:
-        """The SELECT columns that read a market history event from history_events."""
-        ...
-
-    def entity(self, c: Any, entity_id: str) -> dict[str, Any] | None:
-        """One market entity, or None."""
-        ...
-
-    def edge(self, c: Any, edge_id: str) -> dict[str, Any] | None:
-        """One market edge (src, dst, ...), or None."""
-        ...
-
-    def for_task(self, text: str) -> str:
-        """A claim or a look-for, readable in a task, without the spellings that refuse the write."""
-        ...
-
-    def routine_skip(self, c: Any, settings: Any, schedule: Any, local: Any) -> str | None:
-        """Why a run of this routine has nothing to read when it is Market's daily curate as shipped, else None."""
-        ...
-
-    def ensure_curator(self, c: Any) -> Any:
-        """At a start that read a goals file or seeds the market, and at a roster import that read a goals file: the
-        Librarian's market routines, once each, and the old Market Analyst retired. Idempotent; the Librarian's bot
-        row, or None while there is none."""
-        ...
-
-    def seed_snapshot(self, c: Any, registry_dir: Any) -> list[str]:
-        """At a start that seeds the market: the registry's market snapshot (`market.yaml`), each row once by id;
-        the ids it added."""
-        ...
-
-
 _finance: Finance | None = None
 _finance_stores: StoreHooks[Finance] = StoreHooks()
-_market: Market | None = None
 
 FINANCE = "finance"
 NOT_REGISTERED = "Finance is not registered: call backend.api_routing.register_modules() first"
@@ -619,20 +526,9 @@ class FinanceOff:
 OFF_WORDS = "Finance is off for this company"
 
 
-def register_market(area: Market) -> None:
-    global _market
-    _market = area
-
-
 def finance() -> Finance:
     """Finance as Core reaches it, per store (finance_of). A LookupError only while no Finance is registered at all:
     a store that registered its own (Finance Off) reaches it even when the process registered none."""
     if _finance is None and not _finance_stores.any():
         raise LookupError(NOT_REGISTERED)
     return _STORE_FINANCE
-
-
-def market() -> Market:
-    if _market is None:
-        raise LookupError("Market is not registered: call backend.api_routing.register_modules() first")
-    return _market

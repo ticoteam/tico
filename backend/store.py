@@ -1029,7 +1029,7 @@ class Store:
         Migrations.preflight(self.settings.db_path)
         H.connect(self.settings.db_path).close()
 
-    def initialize(self, *, seed_market=True):
+    def initialize(self):
         self.settings.db_path.parent.mkdir(parents=True, exist_ok=True)
         # Refuses a database this code must not open, before anything writes to it (backend/migrations).
         from . import migrations as Migrations
@@ -1095,19 +1095,12 @@ class Store:
 
                 plan_exits.initialize(c)
                 # Every module fills Core's hooks first (backend/api_routing.py `register_modules`: no database work), so
-                # the steps below reach Market through its hook (backend/area_hooks.py) in the order they always ran.
-                # Every process that initializes registers here, a standalone backup restore or `manage.py init`
-                # included.
-                from . import area_hooks
+                # the steps below reach them through their hooks. Every process that initializes registers here, a
+                # standalone backup restore or `manage.py init` included.
                 from .api_routing import register_modules
 
                 register_modules()
-                # Market's curator step (the Librarian's market routines, the old Market Analyst retired) right after a
-                # goals file is read, before temporary assignments retire below: an assignment from a retired Market
-                # Analyst keeps its open tasks. A restore with no goals file (backend/backup.py, seed_market=False) never
-                # reaches it and leaves the restored bots as they were.
-                if self.seed_goals(c) is not None:
-                    area_hooks.market().ensure_curator(c)
+                self.seed_goals(c)
                 # Notes a completed run carried are settled (hubdb.notes_settle): one pass settles the ones from before the
                 # column, in one UPDATE. Unversioned and idempotent; it reads only the small unsettled-carried index.
                 H.notes_settle_catch_up(c, None)
@@ -1151,11 +1144,8 @@ class Store:
                 custody_hooks.on_init(c)
                 channels_started(c)
                 retire_health_rows(c)
-                if seed_market and not self.settings.test_identities:
-                    area_hooks.market().ensure_curator(c)
-                    area_hooks.market().seed_snapshot(c, self.settings.registry_dir)
-                # The Directory's boot step: flags Market's company/self as self, and the kind of each organization Market
-                # wrote without one (backend/entities/store.py boot). Idempotent.
+                # The Directory's boot step: flags our company/self as self, and the kind of each organization written
+                # without one (backend/entities/store.py boot). Idempotent.
                 from .entities import store as Directory
 
                 Directory.boot(c)
@@ -1651,12 +1641,7 @@ class Store:
                 from . import turn_budgets
 
                 turn_budgets.seed_declared(c, slug, declared)
-            # A Librarian the roster brings gets its market routines now, not at the next start, when a goals file was
-            # read, as before M-1 (initialize registered Market before any import).
-            if self.seed_goals(c) is not None:
-                from . import area_hooks
-
-                area_hooks.market().ensure_curator(c)
+            self.seed_goals(c)
             from . import groups as Groups
 
             Groups.migrate(c, self.settings)

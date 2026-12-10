@@ -21,8 +21,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "backend" / "migrations" / "baseline.sql"
 # Tables whose rows are part of the schema: what the old numbered steps, cloud steps and migration files put in a new
-# database, which nothing at startup writes again. Rows written at startup (presets, markers, secrets, the market
-# seed) are left out: the startup code writes them on each new file, and a secret must never be shared between
+# database, which nothing at startup writes again. Rows written at startup (presets, markers, secrets) are
+# left out: the startup code writes them on each new file, and a secret must never be shared between
 # installs.
 SEEDS = (
     # A new file has no messages, so the message links' backfill has nothing to do.

@@ -68,12 +68,12 @@ import { browserZone } from './words';
 export { ROUTINE_STATES, RULE_ACTIONS, RULE_SCOPES, RULE_TABS, RUNS_RANGE, type RoutineState, type RuleActionFilter, type RuleScope, type RuleTab } from './addresses';
 
 /* Every change and every move a person makes on Routines, Rules and Listening. A tab is `?tab=` and one routine, rule
-   or webhook opens in `?panel=`, so Back closes it; one watch is `/company/market?watch=<id>`. Removing asks first in the page (the confirm is the control's, not the
+   or webhook opens in `?panel=`, so Back closes it; one watch is `/company/listening?watch=<id>`. Removing asks first in the page (the confirm is the control's, not the
    action's). Anything that makes or rotates a webhook's secret is the person's own press: `tico: false`. */
 
 export const ROUTINES = '/company/routines';
 export const RULES = '/rules';
-export const LISTENING = '/company/market';
+export const LISTENING = '/company/listening';
 
 export const BUILTINS = ['maintenance', 'heartbeat', 'system'] as const;
 export type Builtin = (typeof BUILTINS)[number];

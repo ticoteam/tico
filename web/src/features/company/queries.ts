@@ -10,7 +10,6 @@ import type {
   GoalTree,
   GoalUpdate,
   Group,
-  LibrarianMarketSetup,
   MatterList,
   MatterRow,
   Product,
@@ -44,14 +43,14 @@ import type {
 
 /* Company, Strategy, Products and Risk. None of these has a live topic: each root is read again after the person's
    own writes, on reconnect and on open when older than 60 s. Two figures on Company read other areas' endpoints
-   under those areas' roots (finance, usage) and Market reads Listening's stats under `listening`. */
+   under those areas' roots (finance, usage); Listening's
+   reads (features/routines) are quiet under `listening`. */
 
-for (const root of ['company', 'goals', 'strategy', 'brand', 'market', 'products', 'risks', 'groups', 'finance', 'usage', 'needs', 'listening']) quietRoot(root);
+for (const root of ['company', 'goals', 'strategy', 'brand', 'products', 'risks', 'groups', 'finance', 'usage', 'needs', 'listening']) quietRoot(root);
 
 const enc = encodeURIComponent;
-/* Typed by operation (src/api/client.ts) wherever the route is in the v2 contract. Outside it, so on `api`: Market's
-   reads and writes (spend, briefings, value chain, entities and sizes), Listening's stats, Access, the brand and its
-   drafts and the contact search (no api_v2 mark on their routes). */
+/* Typed by operation (src/api/client.ts) wherever the route is in the v2 contract. Outside it, so on `api`: Access, the brand and
+   its drafts and the contact search (no api_v2 mark on their routes). */
 const tmpId = () => `tmp:${Math.random().toString(36).slice(2, 10)}`;
 
 // ---------------------------------------------------------------- Company: the Floor and its figures
@@ -146,189 +145,6 @@ export const strategyVersionQuery = (n: number) =>
     queryFn: ({ signal }) => operation('GET /api/v2/strategy/versions/{n}', { path: { n } }, { signal }),
     staleTime: Infinity,
   });
-// Market: the latest briefing, the market's spend and players, its value chain, and Listening's posts a day. None of
-// the market reads is in the schema; these are their shapes as backend/modules/market/market_spend.py, market.py and
-// market_briefing.py send them (the fields the pages read).
-export interface MarketItem {
-  text: string;
-  kind?: string;
-  entity_ids?: string[];
-}
-export interface MarketFigure {
-  metric?: string;
-  value?: number | string | null;
-  text?: string | null;
-  kind?: string | null;
-  as_of?: string | null;
-  source_url?: string | null;
-}
-export interface MarketPlayer {
-  entity_id?: string;
-  name: string;
-  figures?: MarketFigure[] | null;
-}
-interface MarketRange {
-  spend_usd?: number | null;
-  low_usd?: number | null;
-  high_usd?: number | null;
-}
-/** A shared parameter of an estimate: a bare value, or the value with whether it is a judgement and its source. */
-export type MarketParam = number | string | null | { value?: unknown; judgement?: boolean; source?: string | null };
-export interface MarketEstimate extends MarketRange {
-  id: string;
-  method: string;
-  status?: string | null;
-  error?: string | null;
-  arithmetic?: string | null;
-  formula?: string | null;
-  params?: Record<string, MarketParam> | null;
-  evidence?: { source_url?: string | null; source_kind?: string | null; quote?: string | null }[] | null;
-  overlaps?: string | null;
-  spread?: string | null;
-}
-export interface MarketSegment {
-  id: string;
-  name: string;
-  parent?: string | null;
-  depth?: number;
-  summary?: string | null;
-  size?: (MarketRange & { id?: string; growth_pct?: number | null; confidence?: 'high' | 'medium' | 'low' | null; accepted?: boolean; error?: string | null; overlaps?: string | null; spread?: string | null }) | null;
-  rolled_usd?: { spend_usd?: number | null } | null;
-  estimates?: MarketEstimate[] | null;
-  disagree?: boolean;
-  players?: MarketPlayer[] | null;
-  self?: boolean;
-}
-export interface MarketDefinition {
-  description?: string | null;
-  year?: string | number | null;
-  geography?: string | null;
-  currency?: string | null;
-  includes?: string[] | null;
-  excludes?: string[] | null;
-  counting_rules?: string[] | null;
-  params?: Record<string, MarketParam> | null;
-}
-/** The open "Size the market" task: whose turn it is, and the reader's question when it waits on them. */
-export interface MarketSizing {
-  id: string;
-  turn?: string | null;
-  ask?: { line?: string | null } | null;
-}
-export interface MarketSpend {
-  name?: string | null;
-  definition?: MarketDefinition | null;
-  year?: string | number | null;
-  total?: MarketRange | null;
-  segments?: MarketSegment[] | null;
-  sizing?: MarketSizing | null;
-}
-export interface MarketBriefing {
-  briefing?: { week?: string; title: string; body?: string; created_at?: string; items?: MarketItem[]; touched?: { id: string; n?: number; statement: string }[] } | null;
-}
-/** GET /api/v2/market/value-chain: who supplies, sells and buys around the company, layer by layer. */
-export interface ValueChain {
-  layers?: { key: string; title: string; nodes?: { id: string; name: string; type?: string; self?: boolean }[] | null }[] | null;
-}
-/** GET /api/v2/market/entities/{id}?names=true: one organization's note, its relations named. */
-export interface MarketNote {
-  entity: { id: string; name: string; type?: string | null; tier?: string | null; summary?: string | null; aliases?: string[] | null };
-  edges?: Record<string, { out?: { src: string; dst: string }[]; in?: { src: string; dst: string }[] }>;
-  evidence?: { our_read?: string | null; quote?: string | null }[];
-  neighbors?: { id: string; name: string }[];
-}
-/** GET /api/v2/listening/stats (backend/listening.py stats; the schema leaves it untyped): posts sent on each day by
-    site, and the newest posts sent on, each one's text clipped. */
-export interface ListeningStats {
-  daily?: { day: string; sources?: Record<string, number> }[];
-  recent?: { item_id: string; source: string; text: string; url?: string | null; at?: string | null }[];
-}
-
-export const marketSpendQuery = queryOptions({
-  queryKey: ['market', 'spend'],
-  queryFn: ({ signal }) => api.get<MarketSpend>('/api/v2/market/spend?dimension=offering', { signal }),
-});
-export const marketBriefingQuery = queryOptions({
-  queryKey: ['market', 'briefing'],
-  queryFn: ({ signal }) => api.get<MarketBriefing>('/api/v2/market/briefings/latest', { signal }),
-});
-export const valueChainQuery = queryOptions({
-  queryKey: ['market', 'chain'],
-  queryFn: ({ signal }) => api.get<ValueChain>('/api/v2/market/value-chain', { signal }),
-});
-/** How many organizations the market holds: none means it was never set up. */
-export const marketCountQuery = queryOptions({
-  queryKey: ['market', 'count'],
-  queryFn: async ({ signal }) => (await api.get<{ total?: number | null; entities?: unknown[] }>('/api/v2/market/entities?status=active&limit=1', { signal })).total ?? 0,
-});
-export const marketNoteQuery = (id: string) =>
-  queryOptions({
-    queryKey: ['market', 'note', id],
-    queryFn: ({ signal }) => api.get<MarketNote>(`/api/v2/market/entities/${enc(id)}?names=true`, { signal }),
-  });
-/** The owner's answers to Market's four set-up questions so far, and the research task they filed. */
-export const marketSetupQuery = queryOptions({
-  queryKey: ['market', 'setup'],
-  queryFn: async ({ signal }) => (await operation('GET /api/v2/librarian/setup', {}, { signal })).market,
-});
-export type MarketSetupState = LibrarianMarketSetup;
-export type MarketAnswer = keyof LibrarianMarketSetup['answers'];
-
-/** Keep the answers (`save`, `skip`), or `finish`: file the research to the Librarian. Owner only. */
-export function setUpMarket(answers: LibrarianMarketSetup['answers'], step: number, action: 'save' | 'skip' | 'finish') {
-  return write<LibrarianMarketSetup>({
-    key: marketSetupQuery.queryKey,
-    optimistic: (m: LibrarianMarketSetup | undefined) => m && { ...m, answers, step, skipped: action === 'skip' },
-    send: (idempotencyKey) => operation('POST /api/v2/librarian/setup/market', { body: { answers, step, action } }, { idempotencyKey }),
-    settle: (_m: LibrarianMarketSetup | undefined, r) => r,
-  });
-}
-
-/** The owner asks the Librarian to define and size the market from a sentence. */
-export function sizeMarket(description: string) {
-  return write<{ task_id?: string; sizing?: MarketSizing | null }>({
-    key: marketSpendQuery.queryKey,
-    optimistic: (m: MarketSpend | undefined) => m && { ...m, definition: { ...m.definition, description } },
-    send: (idempotencyKey) => api.post<{ task_id?: string; sizing?: MarketSizing | null }>('/api/v2/market/spend/research', { description }, { idempotencyKey }),
-    settle: (m: MarketSpend | undefined, r) => m && { ...m, sizing: r.sizing ?? m.sizing },
-  });
-}
-
-const mapEstimates = (m: MarketSpend | undefined, f: (e: MarketEstimate, s: MarketSegment) => MarketEstimate) =>
-  m && { ...m, segments: m.segments?.map((s) => ({ ...s, estimates: s.estimates?.map((e) => f(e, s)) })) };
-
-/** An estimate becomes its segment's size. */
-export function acceptSize(size: string) {
-  return write<unknown>({
-    key: marketSpendQuery.queryKey,
-    optimistic: (m: MarketSpend | undefined) => mapEstimates(m, (e) => (e.id === size ? { ...e, status: 'accepted' } : e)),
-    send: (idempotencyKey) => api.post<unknown>(`/api/v2/market/sizes/${enc(size)}/accept`, {}, { idempotencyKey }),
-  });
-}
-
-/** One parameter of an estimate, changed by the owner: the server works the estimate out again. */
-export function setSizeParam(size: string, name: string, value: number) {
-  const put = (p: MarketParam | undefined): MarketParam => (p && typeof p === 'object' ? { ...p, value } : value);
-  return write<unknown>({
-    key: marketSpendQuery.queryKey,
-    optimistic: (m: MarketSpend | undefined) => mapEstimates(m, (e) => (e.id === size ? { ...e, params: { ...e.params, [name]: put(e.params?.[name]) } } : e)),
-    send: (idempotencyKey) => api.post<unknown>(`/api/v2/market/sizes/${enc(size)}/params`, { params: { [name]: value } }, { idempotencyKey }),
-  });
-}
-
-export const listeningStatsQuery = queryOptions({
-  queryKey: ['listening', 'stats', { days: 14 }],
-  queryFn: async ({ signal }) => {
-    try {
-      const since = new Date(Date.now() - 14 * 86_400_000).toISOString();
-      return await api.get<ListeningStats>(`/api/v2/listening/stats?since=${enc(since)}`, { signal });
-    } catch (err) {
-      if (isExpectedMissing(err)) return null;
-      throw err;
-    }
-  },
-});
-
 // ---------------------------------------------------------------- Org: who may change it
 
 /** The reader's company role ('owner', 'admin') and the company owner's person id, as Access gives them; nulls for a

@@ -136,7 +136,7 @@ def spec_paths():
 
 
 # Spec'd commands whose tools neither write nor run on this computer, but spend: from the company's Gateway cap, or
-# (`market ask`, `feedback rule-draft`) a model call on the server's key.
+# (`feedback rule-draft`) a model call on the server's key.
 PAID = (
     "gateway search",
     "gateway fetch",
@@ -151,7 +151,6 @@ PAID = (
     "gateway reviews",
     "gateway places",
     "gateway email-check",
-    "market ask",
     "feedback rule-draft",
 )
 # Spec'd reads the runner did not run without asking before they became specs, so the hand list left them out. They stay

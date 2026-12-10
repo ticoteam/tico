@@ -263,8 +263,6 @@
    "why-1",
    "--rules-out",
    "rules-out-1",
-   "--wrong-if-thesis",
-   "wrong-if-thesis-1",
    "--wrong-if-text",
    "wrong-if-text-1",
    "--check-by",
@@ -293,8 +291,7 @@
      "statement": "statement-1",
      "status": "proposed",
      "why": "why-1",
-     "wrong_if_text": "wrong-if-text-1",
-     "wrong_if_thesis": "wrong-if-thesis-1"
+     "wrong_if_text": "wrong-if-text-1"
     }
    ]
   ],
@@ -318,8 +315,8 @@
      "status": "proposed",
      "rank": 5,
      "wrong_if": {
-      "kind": "thesis",
-      "market_id": "wrong-if-thesis-1",
+      "kind": "text",
+      "text": "wrong-if-text-1",
       "check_by": "check-by-1"
      }
     }
@@ -373,8 +370,6 @@
    "why-1",
    "--rules-out",
    "rules-out-1",
-   "--wrong-if-thesis",
-   "wrong-if-thesis-1",
    "--wrong-if-text",
    "wrong-if-text-1",
    "--check-by",
@@ -404,8 +399,7 @@
      "statement": "statement-1",
      "status": "proposed",
      "why": "why-1",
-     "wrong_if_text": "wrong-if-text-1",
-     "wrong_if_thesis": "wrong-if-thesis-1"
+     "wrong_if_text": "wrong-if-text-1"
     }
    ]
   ],
@@ -429,8 +423,8 @@
      "status": "proposed",
      "rank": 5,
      "wrong_if": {
-      "kind": "thesis",
-      "market_id": "wrong-if-thesis-1",
+      "kind": "text",
+      "text": "wrong-if-text-1",
       "check_by": "check-by-1"
      }
     }

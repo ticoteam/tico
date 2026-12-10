@@ -465,7 +465,6 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("POST", r"proposals", agent_ops="do"),
     _p("POST", rf"proposals/{_S}/decide", agent_ops="confirm", proposable=("botops",)),
     _p("POST", r"seats/batch", proposable=("assistant", "botops")),
-    _p("POST", r"market/spend/research", assistant="card"),
     _p(
         "PUT",
         r"letters/settings",

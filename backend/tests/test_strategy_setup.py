@@ -1,7 +1,7 @@
 """Setup starts with strategy (backend/strategy_setup.py, docs/strategy.md#setup): the research job reads the team's
 website through the fetch guard and drafts with one model call, never over the owner's own writing; setup keeps the
-website and the one line, the org builder links groups to the bets they serve, and finishing setup hands the Librarian
-its market task. No network and no model: names resolve through a table, sockets are scripted and the writer is a
+website and the one line, the org builder links groups to the bets they serve, and finishing setup files the Librarian
+no task. No network and no model: names resolve through a table, sockets are scripted and the writer is a
 fake. Examples use Acme."""
 
 import io
@@ -320,7 +320,7 @@ def test_a_run_cut_off_or_left_with_nothing_to_read_stops_and_never_writes(envir
     assert api.get("/api/v2/strategy", headers=signed_in()).json()["bets"] == []
 
 
-def test_finishing_setup_with_a_website_files_the_librarians_market_task_once(environment):
+def test_finishing_setup_with_a_website_files_the_librarian_no_task(environment):
     api = environment(
         seed={}, cards=[(ASSISTANT_CARD, ASSISTANT_AGENT), (AGENT_OPS_CARD, ""), (LIBRARIAN_CARD, "# L\n")]
     )
@@ -333,22 +333,6 @@ def test_finishing_setup_with_a_website_files_the_librarians_market_task_once(en
             "selected": {},
         },
     )
-    for _ in range(2):
-        assert api.post("/api/v2/setup/complete", json={}, headers=signed_in()).status_code == 200
-    with api.app.state.store.read() as c:
-        tasks = [dict(r) for r in c.execute("SELECT id, title FROM tasks WHERE owner_id='bot:librarian'")]
-        said = H.task_words(c, tasks[0]["id"]) if tasks else ""
-    assert [t["title"] for t in tasks] == ["Set up the market map"]
-    assert "https://acme.example" in said and "Bots that run small rentals." in said
-    market = api.get("/api/v2/librarian/setup", headers=signed_in()).json()["market"]
-    assert market["task"]["id"] and market["answers"]["sell"].startswith("https://acme.example")
-
-
-def test_finishing_setup_without_a_website_files_no_market_task(environment):
-    api = environment(
-        seed={}, cards=[(ASSISTANT_CARD, ASSISTANT_AGENT), (AGENT_OPS_CARD, ""), (LIBRARIAN_CARD, "# L\n")]
-    )
-    api.put("/api/v2/setup", headers=signed_in(), json={"answers": {"building": "A new idea"}, "selected": {}})
     assert api.post("/api/v2/setup/complete", json={}, headers=signed_in()).status_code == 200
     with api.app.state.store.read() as c:
         assert not c.execute("SELECT 1 FROM tasks WHERE owner_id='bot:librarian'").fetchone()

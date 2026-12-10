@@ -22,7 +22,7 @@ def booted(tmp_path_factory):
     """One new hub per worker, booted with its people, bot and runner; every test starts from its own copy."""
     path = tmp_path_factory.mktemp("message-links") / "hub.sqlite"
     s = Store(Settings(db_path=path))
-    s.initialize(seed_market=False)
+    s.initialize()
     with s.transaction() as c:
         c.execute("INSERT OR IGNORE INTO humans(id,name) VALUES('ana','Ana'),('ben','Ben')")
         c.execute("INSERT OR IGNORE INTO bots(id,slug,state) VALUES('ops','ops','active')")
@@ -38,7 +38,7 @@ def store(tmp_path, booted):
     with closing(sqlite3.connect(booted)) as source, closing(sqlite3.connect(path)) as target:
         source.backup(target)
     s = Store(Settings(db_path=path))
-    s.initialize(seed_market=False)
+    s.initialize()
     return s
 
 

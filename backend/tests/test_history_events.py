@@ -13,7 +13,7 @@ FIXTURES = Path(__file__).parent / "fixtures"
 
 
 def boot(path):
-    Store(Settings(db_path=path, registry_dir=FIXTURES / "registry")).initialize(seed_market=False)
+    Store(Settings(db_path=path, registry_dir=FIXTURES / "registry")).initialize()
 
 
 def test_only_a_tasks_rows_can_be_changed_or_removed(tmp_path):

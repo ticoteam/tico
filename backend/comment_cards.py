@@ -147,9 +147,9 @@ def task_action(c: Any, row: Row, path: str, body: Row, below: list[Row]) -> tup
 # An ask's answer: an OK is only ever the person's own click (task_asks.NOT_YOURS), so its card's tap is exactly that.
 ANSWER = re.compile(r"/api/v2/tasks/[^/]+/asks/[^/]+/answer")
 # What only the person does themselves that a comment may still ask for: an OK (a bot's letter or outside send waits on
-# one), a send of a letter or a spend on market research. Its card is the commenter's alone, and its tap is their own
+# one) or a send of a letter. Its card is the commenter's alone, and its tap is their own
 # click: the route sees them as if they had clicked it there (backend/auth.py), so its own checks all apply.
-OWN = re.compile(ANSWER.pattern + r"|/api/v2/letters/[^/]+/send|/api/v2/market/spend/research")
+OWN = re.compile(ANSWER.pattern + r"|/api/v2/letters/[^/]+/send")
 # An OK bound to exactly what was asked: given only after the person opens it (task_asks.preview), so never on a Confirm
 # card. Its card opens the ask itself (`ok_note`).
 BOUND = re.compile(r"/api/v2/tasks/[^/]+/asks/[^/]+/ok")
@@ -162,14 +162,14 @@ FILE_ROW = (
     "SELECT id, bot_id, scope, identity, title, kind, mime, locator, url, provider, current_version, state, task_id, "
     "conversation_id, first_activity_at, last_activity_at, archived, parent_id FROM bot_files WHERE id=?"
 )
-LISTED = ("Closes too", "File", "To", "Research")  # the diff fields a card lists for its owner alone
+LISTED = ("Closes too", "File", "To")  # the diff fields a card lists for its owner alone
 
 
 def other_action(
     c: Any, auth: Any, owner: Any, method: str, path: str, body: Row, said: str
 ) -> tuple[str, list[dict[str, str]]]:
     """What a call outside the task's own state does, in words (the server's own line for it, assistant.describe), and
-    what it acts on by name, for the card's owner only (`listed`): the file, the letter's recipient, the research. A
+    what it acts on by name, for the card's owner only (`listed`): the file, the letter's recipient. A
     file or a letter is named only when `owner` may read it themselves, through that item's own read check."""
     if method == "POST" and ANSWER.fullmatch(path):
         said = "Answer OK" if str(body.get("value") or "").strip().lower() == "ok" else "Answer the ask"
@@ -191,9 +191,6 @@ def other_action(
         to: Row = json.loads(sent["recipient"]) if sent.get("recipient") else {}
         named_to = ", ".join(str(to[k]) for k in ("name", "city") if to.get(k))
         detail = [{"field": "To", "new": named_to}] if named_to else []
-    elif path.rstrip("/").endswith("/market/spend/research"):
-        said = "Spend on market research"
-        detail = [{"field": "Research", "new": str(body.get("description") or "")}]
     return said[:1].lower() + said[1:], detail
 
 

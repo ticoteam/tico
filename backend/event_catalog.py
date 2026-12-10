@@ -236,18 +236,6 @@ def _build():
         {"version": 2, "note": "Warmer voice for Acme's home visits.", "published_by": "human:ana"},
     )
     add(
-        "market.insight.urgent",
-        "An urgent market insight was reported.",
-        "Urgent insight",
-        {"id": "i1", "about": "Rival Co", "reported_by": "bot:market-analyst"},
-    )
-    add(
-        "market.briefing",
-        "The weekly market briefing is ready.",
-        "Market briefing",
-        {"week": "2026-W10", "bets": ["Renewals", "Self-serve onboarding"]},
-    )
-    add(
         "inbound.received",
         "New mail arrived for a person's inbox bot.",
         "Mail received",

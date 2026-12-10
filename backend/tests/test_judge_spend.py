@@ -476,7 +476,7 @@ def test_listening_leaves_a_post_unscored_when_jev_is_down_and_waits_at_the_cap(
 def test_the_month_total_is_a_running_sum_that_stays_exact_per_database_and_month(tmp_path):
     def open_store(name):
         s = Store(Settings(db_path=tmp_path / name))
-        s.initialize(seed_market=False)
+        s.initialize()
         return s
 
     def record(s, usd, ts):

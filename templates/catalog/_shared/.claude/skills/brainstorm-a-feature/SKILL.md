@@ -58,7 +58,7 @@ Read first. Ask a teammate only for what the record does not hold. For each sour
 Then three quick reads:
 
 - **Already tried.** `tico task list --q "<two or three key words>" --status open --status done --status closed`. An open task for the same problem gets your evidence as a comment; you do not start a second one.
-- **Market.** `tico market delta` and `tico market find "<competitor>"`. What others built is an input. It is never a reason.
+- **Rivals.** `tico contacts find organization` and `tico doc search "<competitor>"`. What others built is an input. It is never a reason.
 - **Ask two area owners.** Send the owners of the two areas this touches most one question each: `tico message send <bot> "For <frame>: what would you do, and what would you remove?" --needs-action`. Carry on without waiting. A reply that comes later is added to the task.
 
 If there is no customer synthesis from the last 30 days for this area, run `learn-from-customers` on a narrow window first, or go on and cap every candidate's evidence at "thin".

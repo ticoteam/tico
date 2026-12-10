@@ -288,7 +288,7 @@ describe('Tabs', () => {
     show(<BrandPage />, '/company/strategy/brand');
     await screen.findByRole('navigation', { name: 'Strategy pages' });
     const strategy = tabHrefs('Strategy');
-    // Goals and the team chart are on Alignment, Market is its own page, the agents' limits are in Limits
+    // Goals and the team chart are on Alignment, the agents' limits are in Limits
     expect(strategy).toEqual(['/company/strategy', '/company/strategy/brand']);
     for (const h of [...strategy, '/company/risk', '/company/risk/disputes']) expect(addresses.some((re) => re.test(h.split('?')[0] ?? h)), h).toBe(true);
     cleanup();

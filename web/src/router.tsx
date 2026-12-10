@@ -38,10 +38,10 @@ export function appHref(href: string): string {
 const start = startAddress(location.pathname, location.search, location.hash);
 if (start !== null) history.replaceState(history.state, '', start);
 
-/** A page's place in the scroll cache: its path, and for Market's address one watch open in the market's place has its
-    own (`?watch=`), so a watch opened from far down Market starts at its top. */
+/** A page's place in the scroll cache: its path, and on Listening one watch open has its own (`?watch=`), so a watch
+    opened from far down the list starts at its top. */
 export function scrollKey(l: { pathname: string; search: unknown }): string {
-  if (l.pathname !== '/company/market') return l.pathname;
+  if (l.pathname !== '/company/listening') return l.pathname;
   const { watch } = validateListeningSearch((l.search ?? {}) as Record<string, unknown>);
   return watch ? `${l.pathname}?watch=${watch}` : l.pathname;
 }

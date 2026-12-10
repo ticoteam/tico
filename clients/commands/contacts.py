@@ -158,7 +158,6 @@ def contacts_rules(api, args):
         "match": CONTACTS_MATCH,
         "values": {"type": "object", "description": "Attribute key to value"},
         "name": _s("The entity's name (required to create one unless the match gives it)"),
-        "evidence_id": _s("A market evidence id that supports the values"),
         "confidence": {"type": "number", "minimum": 0, "maximum": 1},
     },
     required=("type", "match"),
@@ -171,7 +170,6 @@ def contacts_upsert(api, args):
             "match": args["match"],
             "values": args.get("values") or {},
             "name": args.get("name"),
-            "evidence_id": args.get("evidence_id"),
             "confidence": args.get("confidence"),
         }
     )
@@ -188,7 +186,6 @@ def contacts_upsert(api, args):
         "valid_from_on": _s("YYYY-MM-DD the link starts"),
         "valid_until_on": _s("YYYY-MM-DD the link ends"),
         "confidence": {"type": "number", "minimum": 0, "maximum": 1},
-        "evidence_id": _s("A market evidence id that supports the link"),
     },
     required=("from_ref", "link_key", "to_ref"),
     writes=True,
@@ -202,7 +199,6 @@ def contacts_link(api, args):
             "valid_from_on": args.get("valid_from_on"),
             "valid_until_on": args.get("valid_until_on"),
             "confidence": args.get("confidence"),
-            "evidence_id": args.get("evidence_id"),
         }
     )
     return api.post("entities/links", body, key=_key(args))
@@ -327,7 +323,6 @@ def contacts_activity(api, args):
         "ref": CONTACTS_REF,
         "body": _s("The note"),
         "audience": {"type": "string", "enum": ["me", "company"]},
-        "evidence_id": _s("A market evidence id the note cites"),
     },
     required=("ref", "body"),
     writes=True,
@@ -338,7 +333,6 @@ def contacts_note(api, args):
             "ref": args["ref"],
             "body": args["body"],
             "audience": args.get("audience") or "company",
-            "evidence_id": args.get("evidence_id"),
         }
     )
     return api.post("entities/notes", body, key=_key(args))
@@ -549,7 +543,6 @@ CONTACTS = (
         args=(
             Arg("match", flag="--match", type=cli_spec.pair, required=True, metavar="KEY=VALUE"),
             Arg("values", flag="--set", type=cli_spec.pair, action="append", metavar="KEY=VALUE"),
-            Arg("evidence_id", flag="--evidence", metavar="EVIDENCE_ID"),
         ),
         convert=_upsert_fields,
         example="tico contacts upsert company --match domain=acme.com --set status=customer --name Acme",
@@ -563,7 +556,6 @@ CONTACTS = (
             Arg("to_ref", metavar="b"),
             Arg("valid_from_on", flag="--from", metavar="DATE"),
             Arg("valid_until_on", flag="--until", metavar="DATE"),
-            Arg("evidence_id", flag="--evidence", metavar="EVIDENCE_ID"),
         ),
         example="tico contacts link ana works_at acme --from 2026-01-01",
     ),
@@ -614,7 +606,7 @@ CONTACTS = (
     Command(
         "contacts note",
         "a note on an entity; --audience me keeps it to you",
-        args=(Arg("ref", metavar=_ID), Arg("evidence_id", flag="--evidence", metavar="EVIDENCE_ID")),
+        args=(Arg("ref", metavar=_ID),),
         example="tico contacts note acme.com 'Renewal in March' --audience me",
     ),
     Command(

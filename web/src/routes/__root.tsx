@@ -284,7 +284,7 @@ function App() {
   const at = {
     path: useLocation({ select: (l) => l.pathname }),
     chat: useLocation({ select: (l) => word((l.search as Record<string, unknown>).chat) }),
-    // a watch open over Market is Listening's page (shell/pageOwner): the address parses a numeric id as a number
+    // a watch open on Listening is named on its page (shell/pageOwner): the address parses a numeric id as a number
     watch: useLocation({ select: (l) => watchOf((l.search as Record<string, unknown>).watch) }),
   };
   const [, top, a] = at.path.split('/');

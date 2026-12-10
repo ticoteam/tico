@@ -9,13 +9,13 @@
   The draft carries a `revision`: a write against an older one answers 409, so two editors never overwrite each other
   silently.
 - Bets (`strategy_bets`) are the spine: a statement that could turn out wrong, why, what it rules out, what would show
-  it is wrong (`wrong_if`: a market thesis changing, or a sentence with a check date), the
-  market ids it rests on (`cites`), and a status (proposed, active, retired). `rules_out` and `wrong_if` are optional,
+  it is wrong (`wrong_if`: a sentence with a check date), the
+  ids it rests on (`cites`), and a status (proposed, active, retired). `rules_out` and `wrong_if` are optional,
   and at most 7 are active. A `wrong_if` is what the owner and the Strategy Owner read the bet against: nothing trips
   it by itself. Goals and groups link to a bet (`goals.bet_id`, a group's `bet_id`); a retired
   bet keeps its goals.
 - The default guide (`strategy_guides/default.yaml`) is the questions the Strategy Owner drafts a first strategy with.
-- Every change is a `history_events` row (subject_type `strategy`, its values in `data`), like the market's changes.
+- Every change is a `history_events` row (subject_type `strategy`, its values in `data`), like a goal's changes.
 - Each new version emits `strategy.published`, is in every run's context (`/strategy/summary`) from the next run
   (backend/learned.py `for_turn`, runner-rs/src/prompt.rs), and files one Decide card for the owner when a bet with
   goals was retired or rewritten (`strategy_realign`, decided through the goal proposals).
@@ -66,7 +66,7 @@ NOT_SHOWN = 600  # the "We won't" line every run carries: room for a few real ex
 VERSIONS_PAGE = 100
 DEFAULT_GUIDE = "default"
 BET_STATUSES = ("proposed", "active", "retired")
-WRONG_KINDS = ("thesis", "text")
+WRONG_KINDS = ("text",)
 FIXED = (
     ("serve", "Who we serve"),
     ("sell", "What we sell, and for how much"),
@@ -88,8 +88,7 @@ SNAPSHOT = ("id", "statement", "why", "rules_out", "wrong_if", "cites", "status"
 EVENT = "strategy.published"
 REALIGN = "strategy_realign"
 TRIPPED = "bet_tripped"
-BRIEFING = "briefing"
-SOURCES = (TRIPPED, BRIEFING)  # what may prompt a strategy_draft proposal
+SOURCES = (TRIPPED,)  # what may prompt a strategy_draft proposal
 GUIDES_DIR = Path(__file__).resolve().parent / "strategy_guides"
 
 
@@ -369,12 +368,10 @@ def view(c, auth, who):
 
 # ----------------------------------------------------------------------------- the words
 def wrong_if_text(c, wrong):
-    """A wrong-if in one line: "the market changes on m1 by 2027-03-31"."""
+    """A wrong-if in one line: "fewer than 10 renewals by 2027-03-31"."""
     if not wrong:
         return ""
     by = f" by {wrong['check_by']}" if wrong.get("check_by") else ""
-    if wrong["kind"] == "thesis":
-        return f"the market changes on {wrong['market_id']}{by}"
     return _one_line(wrong.get("text")) + by
 
 
@@ -565,12 +562,11 @@ def sync_vision(c):
 
 # ----------------------------------------------------------------------------- bets
 def _wrong_if(c, actor, value):
-    """A wrong-if, checked and in its stored shape, or None for none. {kind: thesis, market_id} or {kind: text, text,
-    check_by}; `check_by` (YYYY-MM-DD) on either kind."""
+    """A wrong-if, checked and in its stored shape, or None for none: {kind: text, text, check_by (YYYY-MM-DD)}."""
     if not value:
         return None
     if not isinstance(value, dict):
-        H.refuse(c, actor, "kind", "wrong_if is {kind: thesis|text, ...}")
+        H.refuse(c, actor, "kind", "wrong_if is {kind: text, text, check_by}")
     kind = value.get("kind")
     if kind not in WRONG_KINDS:
         H.refuse(c, actor, "kind", f"a wrong-if is kind {'|'.join(WRONG_KINDS)}, not {kind}")
@@ -581,18 +577,12 @@ def _wrong_if(c, actor, value):
             out["check_by"] = date.fromisoformat(check_by[:10]).isoformat()
         except ValueError:
             H.refuse(c, actor, "date", "check_by is a date (YYYY-MM-DD)")
-    if kind == "thesis":
-        market_id = " ".join(str(value.get("market_id") or "").split())
-        if not market_id or len(market_id) > 200:
-            H.refuse(c, actor, "lint", "a thesis wrong-if names the market entity or page it watches: market_id")
-        out["market_id"] = market_id
-    else:
-        text = _clean(c, actor, value.get("text"), WRONG_TEXT_MAX, "wrong-if", one_line=True)
-        if not text:
-            H.refuse(c, actor, "lint", "say what would show the bet is wrong: text")
-        if not out.get("check_by"):
-            H.refuse(c, actor, "lint", "a wrong-if in words needs a check_by date: the day to look again")
-        out["text"] = text
+    text = _clean(c, actor, value.get("text"), WRONG_TEXT_MAX, "wrong-if", one_line=True)
+    if not text:
+        H.refuse(c, actor, "lint", "say what would show the bet is wrong: text")
+    if not out.get("check_by"):
+        H.refuse(c, actor, "lint", "a wrong-if in words needs a check_by date: the day to look again")
+    out["text"] = text
     return out
 
 
@@ -600,14 +590,14 @@ def _cites(c, actor, value):
     if value is None:
         return None
     if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
-        H.refuse(c, actor, "kind", "cites is a list of market entity or page ids")
+        H.refuse(c, actor, "kind", "cites is a list of doc or entity ids")
     out = []
     for item in value:
         item = " ".join(item.split())[:200]
         if item and item not in out:
             out.append(item)
     if len(out) > CITES_MAX:
-        H.refuse(c, actor, "lint", f"a bet cites at most {CITES_MAX} market ids")
+        H.refuse(c, actor, "lint", f"a bet cites at most {CITES_MAX} ids")
     return out
 
 
@@ -759,8 +749,7 @@ def proposal_error(c, payload):
     """What is wrong with a `strategy_draft` goal proposal (backend/goals.py), in a sentence, or None. The payload is
     partial: {summary?, vision?, sections?, bets?: [{id?, statement, why?, rules_out?, wrong_if?, cites?, status?}],
     source?}. A bet with an id is a partial change to it, so a retire is {id, status: retired}; a bet without one is
-    new and needs its statement. `source` says what prompted it (bet_tripped: a wrong-if tripped; briefing: the week's
-    market briefing touched the bet)."""
+    new and needs its statement. `source` says what prompted it (bet_tripped: a wrong-if tripped)."""
     if not isinstance(payload, dict) or not any(
         payload.get(k) not in (None, "", [], {}) for k in ("summary", "vision", "sections", "bets")
     ):

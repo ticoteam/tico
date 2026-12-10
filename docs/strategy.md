@@ -1,51 +1,26 @@
 # Strategy
 
 **Strategy** (`#/strategy`) is where a team writes down the few bets it is making, keeps them honest against the
-market and the numbers, and makes the org chart and the goals follow from them. The page has one fixed shape: a
-summary every bot reads on every run, three to five **bets**, where the team plays in its market, its competitors,
-related news, and its sections. The owner writes it, and
-each save is live; the [Strategy Owner](strategy-bot.md) proposes; the [Librarian](librarian.md) keeps the evidence under it current.
-**Market** is its own page under Company (`/company/market`; `#/market`, `#/strategy/market` and
-`/company/strategy/market` redirect there), and Listening's watches are its last section.
+numbers, and makes the org chart and the goals follow from them. The page has one fixed shape: a
+summary every bot reads on every run, three to five **bets**, and its sections. The owner writes it, and
+each save is live; the [Strategy Owner](strategy-bot.md) proposes.
 
-**The Market page.** Market is one page that reads top to bottom. Under the market's name are three tiles:
-yearly spend (with its growth, and **Sure** or **Estimated**), the fastest-growing segment, and our share of the
-spend. Then five questions, each with a one-line answer the Librarian writes with the briefing
-([Market briefing](market-briefing.md)), and each left out when there is nothing to show:
-
-- **What changed?** The latest briefing's items, with their kind and the bets they touch. **Read** opens the briefing.
-- **Where is the money going?** The treemap of spend by offering or by buyer, beside size against growth. A box or a dot
-  opens its arithmetic. Before anything is sized, the owner describes the market in a sentence here and the Librarian
-  sizes it.
-- **Who are we up against?** The players in the segments with what they sell, their revenue and share where known, and
-  the briefing's last word on each. A row opens the player's note.
-- **How does it reach buyers?** The value chain, with spend or revenue on each node where known.
-- **What are buyers saying?** The items Listening sent: how many a day, and the newest.
-- **Watches.** Listening's watches, with **+** to add one. A watch opens in Market's place (`/company/market?watch=<id>`);
-  its sources, rules and rate limits are set there ([Listening](listening.md)).
-
-**Open map** opens the graph and its notes (`#/strategy/market/map`); a note link opens the map at that note. The old
-view addresses (`#/strategy/market/briefing`, `/spend`, `/buyers`, `/growth`, `/value-chain`, `/listening`) open the page
-at their question (`#/strategy/market/listening` opens Market; its watches are the last section), and `/players` opens the map. How the market is defined, cut into segments and sized is in
-[Librarian](librarian.md#market-spend).
-
-Three activities make one loop:
+Two activities make one loop:
 
 | Activity | Who | What it produces |
 |---|---|---|
 | Craft the strategy | the owner, with the Strategy Owner proposing | the Strategy page: summary, bets, sections |
-| Craft the market | the Librarian | the market graph and pages under the Market tab |
 | Keep it honest | the Strategy Owner | a proposal to decide when a bet is no longer right |
 
 Results close the loop: a goal links to a bet, and the bet's health is the colour of its goals and nothing
-else. A goal opens to the reason it exists: "bet 2, which cites this market entity and is wrong if churn passes 4%".
+else. A goal opens to the reason it exists: "bet 2, which is wrong if churn passes 4%".
 
 This page is the shape, who may do what, setup, versions, the fit check, what bots see, and the API.
 
 ## The page
 
 Strategy (`/company/strategy`) has two tabs, Strategy and Brand. The Strategy tab is the strategy as written (who
-published it and its version, the summary, the **Bets**, then the sections). Where we play is on Market. The team chart is on Alignment (`/company/strategy/org` opens it).
+published it and its version, the summary, the **Bets**, then the sections). The team chart is on Alignment (`/company/strategy/org` opens it).
 
 - **Brand.** The Brand strip (name, positioning, colours, voice, never-say) opens the brand book at `#/strategy/brand`.
   The book holds the brand name (when it differs from the company's), the positioning line, voice traits (each with a do
@@ -67,24 +42,9 @@ published it and its version, the summary, the **Bets**, then the sections). Whe
   - `rules_out`: what it refuses. Optional, not shown on the page;
   - `wrong_if`: the observation that would retire it, with a check-by date. Optional, not shown on the page; see
     [the fit check](#the-fit-check). It is
-    one of a market entity or page the bet rests on (the bet is wrong if it changes), or a sentence ("monthly churn
-    above 4%"). A sentence-only wrong-if shows as **not yet measurable**;
-  - `cites`: the market entities or pages the bet rests on (optional);
+    a sentence ("monthly churn above 4%") and shows as **not yet measurable**;
+  - `cites`: the docs the bet rests on (optional);
   - `status`: `proposed`, `active` or `retired`. A retired bet keeps its goals.
-- **Where we play.** The market's segments by spend ([Librarian](librarian.md#market-spend)), a sized segment inside
-  its sized parent, unsized ones as plain tiles. A segment the team plays in is **Us** (filled) and one it means to
-  enter next is **Next** (outlined); a click on a segment makes it Us, then Next, then neither, and several segments
-  may be each. × removes a segment (its sub-segments move up to its parent) and **Add a segment** adds one by name
-  (defining the market first, as "<company> market", when there is none). These are the market graph's own rows: Us is
-  `company/self` `operates_in` the segment, Next is `next: true` on the segment. They are also the buyers the company sells to: Us are the segments it sells to now, and Next are the ones it
-  enters after. Several segments may be Us and several Next. Only a person marks Us or Next here; a removed segment loses its Next, so adding it again does not
-  bring it back.
-- **Competitors.** Every company or product with a current `competes_with` edge to `company/self`, as chips that link
-  to their sites. × ends those edges (the company stays in the graph); **Add a competitor or its site** finds the
-  company the graph has by that name or domain, or makes it, and adds the edge.
-- **Related news.** What Listening found: the newest items it sent, and the posts
-  setup filed as market insights (`about` "Listening: hot" and so on; the owner's only), hot first, then the newest,
-  eight at most, each linking out.
 - **Seven sections**, markdown, in this order, in the owner's words:
   1. **Who we serve** (`serve`): the customer, how badly they need it, what they use today, the one you turned down.
   2. **What we sell, and for how much** (`sell`): the product and the pricing model, and the price that would break if
@@ -167,10 +127,10 @@ Strategy is the Strategy Owner's first job ([Your Strategy Owner](strategy-bot.m
 (`templates/catalog/strategy-owner/playbooks/`):
 
 - **Draft the strategy** (`draft-the-strategy.md`): a task "Draft the strategy", or the owner asking in chat. It reads
-  the market pages, the setup answers, the goals, and turns the default guide's questions into **claims to
+  the setup answers, the goals, and turns the default guide's questions into **claims to
   confirm or strike**, not open questions: "Your site implies you compete on price; that rules out white-glove
   service. Keep, edit or strike." At most eight claims a run. It proposes three to five bets, each with a statement,
-  why, rules out and wrong if (a market id if it can, else a sentence with a check-by date), fills the sections, and files one `strategy_draft` proposal. It never invents a number: a figure or a
+  why, rules out and wrong if (a sentence with a check-by date), fills the sections, and files one `strategy_draft` proposal. It never invents a number: a figure or a
   threshold appears only when a source or the owner states it. It ends by asking the owner to confirm.
 - **Keep proof current** (`keep-proof-current.md`): fills *How we know they want it* from the evidence Tico already
   holds: customer-facing bots' tasks, team meetings, Listening, and what those bots learned.
@@ -181,10 +141,7 @@ Strategy is the Strategy Owner's first job ([Your Strategy Owner](strategy-bot.m
   active bet, each with `bet_id` set. The Monday note names each active bet with no goal and each bet whose
   health is gray.
 
-The Librarian reads the strategy too: "Set up the market map" takes the team's website from `tico strategy show` when
-its task has none, and when an insight contradicts an active bet the daily curate routine says so in its report and
-sends the Strategy Owner a note, so it can propose the entity as one of the bet's `cites`. The Librarian never writes the
-strategy ([Librarian](librarian.md#setting-up-the-market)). The optional Strategy Analyst template reads the bets from
+The optional Strategy Analyst template reads the bets from
 `tico strategy show` and plans each quarter against them; it keeps no strategy notes of its own.
 
 ## Setup
@@ -202,7 +159,7 @@ Setup starts with **What are you building** and **Your bets** ([Onboarding](onbo
    model provider, or when the research failed, it is the same fields as a plain form; when the research gave up it
    lists what it found, each with **Add**. Each save is live.
 3. Computer, agent and review as before. Getting started's `strategy` step, **Write your strategy** (a link here), is ticked
-   once there is a version; that is when the Strategy Owner suggests goals per bet. With a website, Create files the Librarian's market task.
+   once there is a version; that is when the Strategy Owner suggests goals per bet. 
 
 The wizard saves the website as `names.website` and the one line as `answers.building`
 ([Onboarding](onboarding.md#the-answers)), and `POST /api/v2/strategy/draft-from {url?, text?}` (owner only) starts
@@ -231,12 +188,10 @@ The summary and sections are written only where empty, each section starting
 `_Unconfirmed: drafted from acme.example._`; bets are added `proposed` with the suggested wrong-if as a text test
 due in 90 days. It is live at once as one version. There is no `tico` or MCP verb for it: it is a browser setup step.
 
-Finishing setup links each group it makes to the bet it clearly serves (`bet_id`), and with a website files the
-Librarian's market task ([Onboarding](onboarding.md#what-create-does)).
+Finishing setup links each group it makes to the bet it clearly serves (`bet_id`).
 
 An install set up before these steps starts the Strategy page from what the Goals page held: one with a Vision or a Description and no
-strategy gets a draft with that vision and the description as *What we sell*, for the owner to take from there. The
-Market tab's own first run (the Librarian's four questions) is unchanged ([Librarian](librarian.md#first-run-setup)).
+strategy gets a draft with that vision and the description as *What we sell*, for the owner to take from there.
 
 ## Versions
 
@@ -257,14 +212,9 @@ A draft an older release left waiting for a Publish click is live at the next st
 ## The fit check
 
 A bet's wrong-if is what the owner and the Strategy Owner read the bet against. Nothing trips a bet by itself: the
-server files no task when a cited market entity changes or a check-by date passes.
+server files no task when a check-by date passes.
 The wrong-if is stored with the bet, shown in `tico strategy show` and carried in every run's strategy summary, and a
 trip recorded by an earlier release stays in the strategy's history.
-
-The Librarian's [weekly briefing](market-briefing.md) is where the market meets the bets: when it touches an active bet,
-the Strategy Owner weighs that bet and, only when it is no longer right, files one proposal marked as from the briefing:
-a `strategy_draft` that retires the bet, rewrites it, or keeps it with a new wrong-if. It never edits goals. The
-[page monitors](market-watch.md) turn a competitor's changed pricing page into an insight for the Librarian to apply.
 
 ## What bots see
 
@@ -284,7 +234,7 @@ tico strategy draft [--summary S] [--vision V] [--section KEY=TEXT ...] [--extra
                                         owner only, live at once; KEY is serve, sell, proof, now, know, how or not; "" clears a key
 tico strategy versions                   n, note, who saved it, when
 tico strategy diff <from> <to>           fields changed; bets added, retired, changed
-tico strategy bet add --statement S [--why W] [--rules-out R] [--wrong-if JSON | --wrong-if-thesis MARKET_ID | --wrong-if-text TEXT] [--check-by DATE] [--cite MARKET_ID ...]
+tico strategy bet add --statement S [--why W] [--rules-out R] [--wrong-if JSON | --wrong-if-text TEXT] [--check-by DATE] [--cite ID ...]
     [--status proposed|active] [--rank N]
 tico strategy bet update <id> [the same flags]      tico strategy bet retire <id>      (owner only)
 tico goal create ... --bet <id>          tico goal update <id> --bet <id>
@@ -301,20 +251,15 @@ Every command has an MCP tool of the same name and arguments (`tico_strategy_sho
 | `GET /strategy/versions`, `/strategy/versions/{n}` | any reader | the list, newest first; one version |
 | `GET /strategy/diff?from=&to=` | any reader | `{fields: [{key, from, to}], bets: {added, retired, changed}}`, keyed by bet id and status |
 | `POST /strategy/bets`, `/strategy/bets/{id}` | the owner only | create; partial update including `rank` and `status`; live at once; at most seven active, at most 30 not retired; `rules_out` and `wrong_if` optional |
-| `POST /market/segments/target` | the owner (a bot, the Librarian too, gets 403) | `{id, target: ours\|next\|none}`: the segment becomes Us, Next or neither, other segments unchanged; answers `{id, ours, next}` |
-| `POST /market/segments/remove` | the owner or the Librarian | `{id}`: retires the segment (its Next cleared) and moves its sub-segments up to its parent; not the root |
-| `GET /market/competitors` | any reader | `{competitors: [{id, name, url}]}`, by name |
-| `POST /market/competitors` | the owner or the Librarian | `{name}`: a name or a site; answers `{competitor}` |
-| `POST /market/competitors/remove` | the owner or the Librarian | `{id}`: ends its `competes_with` edges; 404 if it is not one |
 | `GET /strategy/summary` | any bot or human | plain text: the summary, one line per active bet with its wrong-if, "version N" |
 | `POST /strategy/draft-from`, `GET /strategy/draft-from/{job}` | the owner | setup research from `{url?, text?}`: fills the empty sections the pages support, marked unconfirmed, and proposes bets; gives up, reporting what it found, if the owner wrote the draft meanwhile. States are in [Setup](#setup); 422 for a missing or internal address |
 | `GET /strategy/guides` | any reader | deprecated: the Default guide only |
 
-A bet's `wrong_if` is `{kind: thesis|text, market_id?, text?, check_by}`. The
+A bet's `wrong_if` is `{kind: text, text, check_by}`. The
 `strategy_draft` proposal's payload is partial `{summary?, vision?, sections?, bets?: [{id?, statement, why?,
-rules_out?, wrong_if?, cites?, status?}], source?}` (`source`: `bet_tripped` or `briefing`). Goals take `bet_id` on `POST /goals` and `POST /goals/{id}` and return
+rules_out?, wrong_if?, cites?, status?}], source?}` (`source`: `bet_tripped`). Goals take `bet_id` on `POST /goals` and `POST /goals/{id}` and return
 it in `GET /goals` and `/goals/tree` ([Goals](goals-and-kpis.md#tico-and-the-api)); goal proposals carry it
-too. Every change is a `history_events` row (`subject_type` `strategy`), as the market's are.
+too. Every change is a `history_events` row (`subject_type` `strategy`).
 
 Related: [Goals](goals-and-kpis.md), [Your Strategy Owner](strategy-bot.md), [Librarian](librarian.md),
 [Routines](routines.md), [Agent context](agent-context.md).

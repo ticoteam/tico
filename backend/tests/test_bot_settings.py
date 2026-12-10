@@ -50,7 +50,7 @@ ODD = {
 
 def boot(path):
     store = Store(Settings(db_path=path, registry_dir=FIXTURES / "registry"))
-    store.initialize(seed_market=False)
+    store.initialize()
     return store
 
 

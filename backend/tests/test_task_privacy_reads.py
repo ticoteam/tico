@@ -86,10 +86,6 @@ def test_participant_permission_is_never_reused_for_another_tasks_content(api, m
                 (tid, 'probe/' + tid, encode(payload), H.now()),
             )
             c.execute(
-                "INSERT INTO market_pages(id,title,category,body,updated_at) VALUES(?,'Probe','probe',?,?)",
-                (tid, encode(payload), H.now()),
-            )
-            c.execute(
                 "INSERT INTO history_events(id,subject_type,subject_id,kind,new,created_at) VALUES(?,'task',?,'probe',?,?)",
                 (tid, allowed, encode(payload), H.now()),
             )
@@ -129,7 +125,6 @@ def test_participant_permission_is_never_reused_for_another_tasks_content(api, m
             ('linked_docs', 'id'),
             ('docs', 'id'),
             ('doc_versions', 'doc_id'),
-            ('market_pages', 'id'),
             ('history_events', 'id'),
         ):
             assert sql(api, f"SELECT {key} FROM {table} WHERE {key} IN ('{allowed}','{denied}')", 'ben-test') == [

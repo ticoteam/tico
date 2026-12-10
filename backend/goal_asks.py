@@ -183,7 +183,6 @@ def _ask(conn, item, manager=strategy_bot.NAME):
     if p["kind"] == "strategy_draft":
         body = (
             f"{title}. {H.actor_name(conn, p['proposed_by'])} proposed it"
-            + (" from this week's market briefing" if (p.get("payload") or {}).get("source") == "briefing" else "")
             + (f" because {p['reason'].rstrip('.')}" if p.get("reason") else "")
             + f": {_change(p)}. Add to strategy makes it live on the Strategy page (#/strategy). No, leave it "
             f"changes nothing. Decide it under Needs you on the Goals page. {closes}it is decided."

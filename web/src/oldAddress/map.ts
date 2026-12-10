@@ -201,7 +201,7 @@ export const ROWS: readonly Row[] = [
   /* redesignRoute (ui/app/redesign.ts), asked before the router's own list */
   // Goals are on Alignment; one goal is marked on its row. Same for #/strategy/goals below.
   { page: 'Goals (old address)', path: /^#\/goals(?:\/([^/]+))?$/, to: ([id]) => at('/alignment', { goal: id ? dec(id) : null }) },
-  { page: 'Listening (old Settings tab and Market view)', path: /^#\/(?:settings\/listening|strategy\/market\/listening)$/, to: () => '/company/market' },
+  { page: 'Listening (old Settings tab and Market view)', path: /^#\/(?:settings\/listening|strategy\/market\/listening)$/, to: () => '/company/listening' },
   { page: 'Library', path: /^#\/library$/, to: () => '/library/docs' },
   { page: 'Growth (old Strategy tab)', path: new RegExp(`^#/strategy/growth${tail}$`), to: () => '/company/strategy' },
   { page: 'Go-to-market sources', path: new RegExp(`^#/strategy/gtm/sources${tail}$`), to: () => '/company/strategy' },
@@ -220,7 +220,7 @@ export const ROWS: readonly Row[] = [
     },
   },
   // Listening; one listening automation is its watch (the same id).
-  { page: 'Listening', path: /^#\/listening(?:\/([^/]+)(?:\/.*)?)?$/, to: ([id]) => at('/company/market', { watch: id && id !== 'bot' ? dec(id) : null }) },
+  { page: 'Listening', path: /^#\/listening(?:\/([^/]+)(?:\/.*)?)?$/, to: ([id]) => at('/company/listening', { watch: id && id !== 'bot' ? dec(id) : null }) },
 
   /* toolsRoute (ui/app/pages-shell.ts): Tools and every old address of what it holds */
   { page: 'Library › Tools (old address)', path: new RegExp(`^#/library/tools${tail}$`), to: ([rest], q) => (rest?.startsWith('credentials/') ? '/library/tools' : toolsAddress(rest ?? '', q)) },
@@ -384,12 +384,11 @@ export const ROWS: readonly Row[] = [
   },
   { page: 'Messaging', path: /^#\/messaging$/, to: () => '/threads/messaging' },
   { page: 'Changelog', path: /^#\/changelog$/, to: () => '/settings/changelog' },
-  { page: 'Market (old address)', path: new RegExp(`^#/market${tail}$`), to: () => '/company/market' },
-  { page: 'Strategy › Market', path: new RegExp(`^#/strategy/market${tail}$`), to: () => '/company/market' },
-  // Lenses is not a tab in the new design: Market holds what it read.
-  { page: 'Strategy › Lenses', path: new RegExp(`^#/strategy/lenses${tail}$`), to: () => '/company/market' },
+  { page: 'Market (old address)', path: new RegExp(`^#/market${tail}$`), to: () => '/company/listening' },
+  { page: 'Strategy › Market', path: new RegExp(`^#/strategy/market${tail}$`), to: () => '/company/listening' },
+  // Lenses and Market are gone: Listening holds what they heard.
+  { page: 'Strategy › Lenses', path: new RegExp(`^#/strategy/lenses${tail}$`), to: () => '/company/listening' },
   { page: 'Strategy', path: /^#\/strategy$/, to: () => '/company/strategy' },
-  { page: 'Docs, market collection', path: /^#\/docs(?:\/[^/]+)?$/, when: (q) => q.get('collection') === 'market', to: () => '/company/market' },
   { page: 'Docs', path: /^#\/docs(?:\/([^/]+))?$/, to: ([id], q) => (id ? `/library/${seg(id)}` : at('/library/docs', { q: q.get('q') })) },
   { page: 'Runs', path: /^#\/runs$/, to: () => '/settings/history' },
   // The nightly learning runs: what Tico learned is the nearest page.

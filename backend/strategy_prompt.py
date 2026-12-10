@@ -4,8 +4,7 @@ this file) write the same fields from the same words.
 
 The user message is JSON: `{"owner_words": ..., "website": ..., "pages": [{"url", "title", "text"}]}` (HQ adds the
 company's `name`). The answer is one object: `summary`, the seven sections `serve`, `sell`, `proof`, `now`, `know`,
-`how` and `not`, and `bets`, each `{statement, why, rules_out, wrong_if}`. Market sizes are not asked for here: they come only from a
-sizing call with its arithmetic and search evidence.
+`how` and `not`, and `bets`, each `{statement, why, rules_out, wrong_if}`.
 """
 
 INSTRUCTIONS = (

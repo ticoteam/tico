@@ -541,13 +541,6 @@ class Scheduler:
         from . import maintenance
 
         maintenance.tick(self.store, self.execution.auth, at, failures)
-        # Page monitors (backend/modules/market/market_watch.py): once a day the watched competitor pages are read on their own thread.
-        try:
-            from . import area_hooks
-
-            area_hooks.market().watch_tick(self.store, at)
-        except Exception as exc:
-            failures.append({"market_watch": type(exc).__name__})
         try:
             from . import automations
 

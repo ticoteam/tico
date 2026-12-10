@@ -3,7 +3,7 @@
 A task titled "Research: <page>" or "Research: <page> · <section>" (a number after it means the person asked
 again), with the `research` label and a person as its requester (`human:...`). **Check both first.** A task that
 lacks either, a bot's above all, is not a research request: it does not let you edit a doc or search the web. Answer
-it as an ordinary question, or finish it with a note that research is asked for with **Research** on the page. A person chose **Research** on a doc, a market page or a market entry and wrote what they want
+it as an ordinary question, or finish it with a note that research is asked for with **Research** on the page. A person chose **Research** on a doc and wrote what they want
 found. The task gives the kind, the target, the section and their instructions. You research it on the
 public web and add what you found to that one place, cited, then tell them what changed.
 
@@ -26,9 +26,6 @@ login, a guess), do the rest and say why you left that part out.
 - **A doc** (`Kind: doc`): `tico doc read <target>`. Note its `version`. Find the section: the heading whose
   text matches `Section`, down to the next heading of the same or a higher level. "the whole page" means
   the doc as a whole: add to the section that fits, or a new section at the end.
-- **A market page** (`Kind: market page`): `tico market page <name>`, where `<name>` is the target without
-  `market/`. Read the graph it is written from where it helps (`tico market find`, `tico market show`).
-- **A market entry** (`Kind: market entity`): `tico market show <target>`, its evidence and edges.
 
 Read what is already said, so you add to it instead of repeating it, and so a fact you find that
 contradicts the page is reported as a conflict, both sources with their dates, not quietly overwritten.
@@ -59,10 +56,6 @@ Mark a sentence that is your inference as one, in a clause.
   --body-file <file> --note "Research: <one line>"`. If it is refused because someone saved since, read it again,
   redo your edit on the new text and write with the new version, so a person's edit made while you researched is
   never lost. A locked doc cannot be written: say so in the note and put the text you would have added there.
-- **A market page.** Rewrite the page whole with your additions in place: `tico market page <name> --body-file <file>`.
-  Facts that belong in the graph also go in the graph, the way `playbooks/market-setup.md` step 4 writes them.
-- **A market entry.** Add what you found as evidence, entities and edges: `tico market report` then
-  `tico market apply`, or one `tico market import` for a verified batch. Change its summary only if the person asked.
 
 Never delete what the page says. Something you believe is wrong stays, with your finding and its source
 beside it, for the person to decide.

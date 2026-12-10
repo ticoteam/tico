@@ -25,7 +25,7 @@ OLD = "2020-01-01T00:00:00.000000Z"
 def booted(tmp_path_factory) -> Path:
     """One initialized hub for the module: Store.initialize is the slow part, so each test copies this file."""
     path = tmp_path_factory.mktemp("devcopy") / "booted.sqlite"
-    Store(Settings(db_path=path)).initialize(seed_market=False)
+    Store(Settings(db_path=path)).initialize()
     return path
 
 

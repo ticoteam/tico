@@ -1,36 +1,13 @@
-import { createFileRoute } from '@tanstack/react-router';
-import { MarketPage } from '@/features/company/exports';
-import { loadMarket, marketSearch } from '@/features/company/routing';
-import { ListeningPage, WatchesSection, type ListeningSearch } from '@/features/routines/exports';
-import { loadListening, validateListeningSearch, watchesQuery } from '@/features/routines/routing';
-import { pageSearch } from '@/lib';
+import { createFileRoute, redirect } from '@tanstack/react-router';
+import { validateListeningSearch } from '@/features/routines/routing';
 
-/* Market, with Listening's watches as its last section. `?panel=` opens a segment, an organization, the definition or
-   the briefing; `?watch=<id>` opens one watch in the market's place (`&tab=sources` its sources, `&match=<id>` one
-   match), and `?q=` searches the watches. Company and Routines meet only here: Routines imports Company, so Company
-   takes the watches as a slot and never imports Routines. */
+/** Market's old address: Market is gone and its watches are Listening's again. A watch, its sources, a match and a
+    search come along, so links in notifications and runs still open the same match; so do the shell's own words (a
+    thread's chat beside it, `via=thread`, an open task). */
 export const Route = createFileRoute('/company/market')({
-  // The router lays what this returns over the address's own values, so a word it refuses is cleared by name: a
-  // `?watch=true` or `?panel=42` the address parsed as JSON never reaches the page.
-  validateSearch: (s: Record<string, unknown>): { panel?: string } & ListeningSearch => ({
-    panel: undefined,
-    watch: undefined,
-    tab: undefined,
-    match: undefined,
-    q: undefined,
-    ...marketSearch(s),
-    ...validateListeningSearch(s),
-  }),
-  loaderDeps: ({ search: { watch, tab } }) => ({ watch, tab }),
-  loader: ({ context: { queryClient }, deps }) => {
-    if (deps.watch) return loadListening(queryClient, deps);
-    void queryClient.prefetchQuery(watchesQuery);
-    loadMarket(queryClient);
+  beforeLoad: ({ search }) => {
+    const { watch: _w, tab: _t, match: _m, q: _q, panel: _p, ...shell } = search as Record<string, unknown>;
+    throw redirect({ to: '/company/listening', search: { ...shell, ...validateListeningSearch(search as Record<string, unknown>) } as never, replace: true });
   },
-  component: Page,
+  component: () => null,
 });
-
-function Page() {
-  const search = Route.useSearch({ select: (s) => pageSearch(s), structuralSharing: true });
-  return search.watch ? <ListeningPage search={search} /> : <MarketPage search={search} watches={<WatchesSection q={search.q} />} />;
-}

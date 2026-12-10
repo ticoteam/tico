@@ -10,7 +10,7 @@ ROW = b"x" * 4000  # one row is about one 4 KB page of its own
 
 def store(path):
     s = Store(Settings(db_path=path))
-    s.initialize(seed_market=False)
+    s.initialize()
     return s
 
 

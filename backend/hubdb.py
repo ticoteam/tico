@@ -108,7 +108,6 @@ from .hubdb_text import (
 # are unchanged; a new helper goes in its domain module, not here (landmines no-new-hubdb-def).
 from .hubdb_history import (
     HISTORY_SUBJECTS as HISTORY_SUBJECTS,
-    MARKET_SUBJECTS_SQL as MARKET_SUBJECTS_SQL,
     TASK_EVENT_COLUMNS as TASK_EVENT_COLUMNS,
     history_event as history_event,
     _task_event as _task_event,
@@ -1031,7 +1030,6 @@ PRODUCT_BOT_SLUGS = frozenset(
         "doc-updater",
         "support-owner",
         "assistant",
-        "market-analyst",
         "social-media-manager",
         "cpo",
         "updates-owner",

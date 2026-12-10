@@ -1,7 +1,7 @@
 // Routines, Rules and Listening: the only file other code imports from this feature.
 export { RoutinesPage, type RoutinesSearch } from './RoutinesPage';
 export { RulesPage, type RulesSearch } from './RulesPage';
-export { ListeningPage, WatchesSection, type ListeningSearch } from './ListeningPage';
+export { ListeningPage, type ListeningSearch } from './ListeningPage';
 export { stageParts, wireWords } from './words';
 export { StageEditor as StageRuleEditor, type StageEvent, type StageRuleConfirm, type StageRulePreset } from './RulePanel';
 export { useConfirmRemove } from './parts';

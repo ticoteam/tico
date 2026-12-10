@@ -68,7 +68,7 @@ them directly:
 - **Agent Ops** creates, changes, debugs, tests, deploys and maintains bots.
 - **The [Strategy Owner](strategy-bot.md)** gives strategy advice and proposes goal changes (goal colours and reasons, the
   vision).
-- **The [Librarian](librarian.md)** does research and sets up Market, Docs and the library.
+- **The [Librarian](librarian.md)** does research and sets up Docs and the library.
 
 The Assistant files a helper a task with `--request-id turn`. The same citation check holds for each: a message you
 wrote in your own Assistant DM, and the owner's rule "Assistant acts without asking" on.

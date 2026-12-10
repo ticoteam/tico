@@ -1,10 +1,9 @@
 """Routines are automations (backend/automations.py). What is left here:
 
-- `create`, `row`, `update` and `remove` for the routines Tico seeds (a template's first routines, the Librarian's
-  market routines, the Strategy Owner's passes): each is an automation whose flow names the routine as its source
+- `create`, `row`, `update` and `remove` for the routines Tico seeds (a template's first routines, the Strategy
+  Owner's passes): each is an automation whose flow names the routine as its source
   (`{"kind": "routine", "id": "<bot>:<key>"}`), made, read, switched and deleted as that automation. `had` says whether
   a bot ever had a keyed routine, so a seed never brings back one a person deleted.
-- `no_input`: why a built-in routine's occurrence has nothing to work on; the routine's automation skips it.
 - The message bots' mailboxes (`message_bot_mailboxes` and friends), which mail and the converter read."""
 
 import json
@@ -12,7 +11,6 @@ import re
 
 from clients.manifest import tools_of
 from clients.routines import DEFAULT_ZONE, validate_schedules
-from . import area_hooks
 from . import people as P
 from .store import H, Problem
 from . import bot_settings as BS
@@ -129,9 +127,8 @@ def create(c, actor, bot, fields, *, key=None, at=None):
     """A new routine for `bot`: an automation of its own, one turn of the bot on the routine's time, event or webhook,
     whose flow names the routine as its source. With `key`, a routine the bot has ever had under that key is never made
     again, so one a person deleted or changed stays so: its `row` is returned. `at` (a demo build's clock) is the time
-    its first run is due after. A message bot's routine starts off (the bot retires with its inbox), text past an
-    automation's limit is cut to fit and starts off for its owner to finish, and the Librarian's briefing becomes the
-    hub's Market briefing built-in, so the two never both run."""
+    its first run is due after. A message bot's routine starts off (the bot retires with its inbox) and text past an
+    automation's limit is cut to fit and starts off for its owner to finish."""
     bot = (H.resolve_bot(c, bot) or {}).get("id", H.actor_id(bot))  # a routine names its bot by id
     entry = validate(fields)
     from . import automation_flow as F, automations, person_only
@@ -152,29 +149,15 @@ def create(c, actor, bot, fields, *, key=None, at=None):
         text, enabled = text[: F.MAX_PROMPT], False
     trigger = _trigger(entry)
     source = {"kind": "routine", "id": sid}
-    briefing = {"bot": bot, "title": entry["title"], "routine_key": key, "event_name": entry["on"] or None}
-    if trigger["type"] == "schedule" and automations.is_briefing_routine(briefing):
-        aid = "auto_builtin_" + automations.BRIEFING_KEY
-        found = c.execute("SELECT * FROM automations WHERE id=?", (aid,)).fetchone()
-        if found and found["deleted_at"]:
-            c.execute("UPDATE automations SET deleted_at=NULL WHERE id=?", (aid,))
-        flow = {
-            **automations.briefing_flow(trigger["cron"], trigger["tz"], text),
-            "builtin": True,
-            "enabled": enabled,
-            "source": source,
-        }
-        before = automations.flow_of(found) if found else None
-    else:
-        aid, before = "auto_" + H.new_id(), None
-        flow = {
-            "name": entry["title"][:120],
-            "owner": "bot:" + bot,
-            "enabled": enabled,
-            "trigger": trigger,
-            "steps": [{"id": "turn", "type": "bot_turn", "bot": "bot:" + bot, "prompt": text}],
-            "source": source,
-        }
+    aid, before = "auto_" + H.new_id(), None
+    flow = {
+        "name": entry["title"][:120],
+        "owner": "bot:" + bot,
+        "enabled": enabled,
+        "trigger": trigger,
+        "steps": [{"id": "turn", "type": "bot_turn", "bot": "bot:" + bot, "prompt": text}],
+        "source": source,
+    }
     automations._save(c, actor, aid, automations._checked(c, flow, wake_steps=False), before, via="routine")
     if at is not None and trigger["type"] == "schedule":
         due = automations._iso(automations._due(trigger, at))
@@ -285,12 +268,6 @@ def of_bot(c, bot):
             ("bot:" + bot, SHOWN),
         )
     ]
-
-
-def no_input(c, settings, schedule, local):
-    """Why a built-in routine's run would have nothing to work on, or None: such a run is skipped rather than
-    opening a task its bot can only close."""
-    return area_hooks.market().routine_skip(c, settings, schedule, local)  # Market's daily curate, as shipped
 
 
 def _roster(c):

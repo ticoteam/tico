@@ -237,7 +237,7 @@ def test_an_admin_switches_it_off_the_off_sticks_and_only_the_owner_switches_it_
     # The off is recorded as a choice, so running the migrations again, or the default changing, doesn't undo it.
     with api.app_state.store.read() as c:
         assert metadata(c, PRODUCT_GRANTS)["cmo"]["product"] is False
-    api.app_state.store.initialize(seed_market=False)
+    api.app_state.store.initialize()
     assert api.get(ACCESS, headers=auth()).json()["create_product_repositories"] is False
     assert product_repo_request(api, BODY, actor="bot-test", key="after-migrations").status_code == 403
     assert not creates(gh)

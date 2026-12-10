@@ -471,7 +471,7 @@ def restore_snapshot(source, destination):
     from .store import H, Store
 
     store = Store(Settings(db_path=Path(destination)))
-    store.initialize(seed_market=False)
+    store.initialize()
     with store.transaction() as c:
         now = H.now()
         active = c.execute("SELECT count(*) FROM attempts WHERE state IN ('leased','running')").fetchone()[0]

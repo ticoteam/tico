@@ -82,7 +82,7 @@ def seed(b):
                 for d in c.execute(
                     "SELECT id, version, title, body FROM docs WHERE archived=0 AND locked=0 ORDER BY updated_at DESC"
                 )
-                if d["id"] != docs.constitution_id(c) and not any(m(c, d["id"]) for m in docs.MANAGERS)
+                if d["id"] != docs.constitution_id(c)
             ),
             None,
         )

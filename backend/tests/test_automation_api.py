@@ -236,41 +236,6 @@ def test_the_answers_match_the_published_contract(api):
     check("deleteAutomationPost", post(api, f"automations/{aid}/delete", {}))
 
 
-def test_the_librarian_gets_the_market_briefing_which_stands_down_for_the_teams_own(api):
-    """Market briefing (daily 07:00 team time, posting to Market and Updates): the top pauses it, nobody deletes it,
-    and the team's own Librarian automation for the same work runs instead of it, never beside it."""
-    from backend import automations
-    from backend.tests.helpers.market import _librarian
-
-    _librarian(api)
-    automations.tick(api.app.state.store)
-    automations.tick(api.app.state.store)  # made once
-    brief = get(api, "automations/auto_builtin_market_briefing")
-    assert (brief["builtin"], brief["enabled"], brief["owner_id"], brief["trigger"]) == (
-        True,
-        True,
-        "bot:librarian",
-        {"type": "schedule", "cron": "0 7 * * *", "tz": "America/Los_Angeles"},
-    )
-    assert [s["type"] for s in brief["steps"]] == ["bot_turn", "action"]
-    assert brief["steps"][1]["args"] == {"to": ["market", "updates"]}
-    assert api.delete("/api/v2/automations/auto_builtin_market_briefing", headers=headers()).status_code == 409
-    patch(api, "auto_builtin_market_briefing", {"enabled": False}, "ben-test", expected=403)
-    assert patch(api, "auto_builtin_market_briefing", {"enabled": False})["warning"]
-
-    # The briefing stands down while the Librarian's own automation posts to Market.
-    patch(api, "auto_builtin_market_briefing", {"enabled": True})
-    make(
-        api,
-        owner="bot:librarian",
-        steps=[{"id": "post", "type": "action", "do": "post_update", "args": {"to": ["market"], "text": "Acme week"}}],
-    )
-    with api.app.state.store.transaction() as c:
-        assert (
-            automations.fire(c, "schedule", {"schedule": {}}, "schedule:x", only="auto_builtin_market_briefing") == []
-        )
-
-
 def test_a_bot_may_not_make_an_automation_it_may_not_change(api):
     """A bot's own call to make an automation it may not change is refused (only Agent Ops, acting for it, saves a draft:
     test_agent_ops_automations). One it may make (its own) is saved as asked."""
