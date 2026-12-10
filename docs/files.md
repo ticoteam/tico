@@ -264,9 +264,11 @@ excerpt. Every hit passes the same visibility check as a list row.
 Tico indexes a version when it is published. A PDF or Word file is found by its title at once and by its words within
 a few minutes: a background pass reads it with the same worker, limits and safety checks as a [Docs
 import](docs.md) (500 pages, no password-protected PDFs, Word files with XML entities or that unpack too large are
-refused), five files at a time and never while people's imports need every worker. A file it cannot read stays
-findable by its title and the uploader sees no error. The first 200,000 characters are kept. A new version replaces
-the old words at once. PDF and Word files indexed before their words were read are put back in line once, in the
+refused), newest first, each file saved as soon as it is read, 30 seconds a file at most, and no new read more than 45
+seconds into a pass, never while people's imports need every worker. A file it cannot read in time, or at all, stays
+findable by its title and the uploader sees no error. The search hit shows the words it was found by, in Library ›
+Files and in ⌘K. The first 200,000 characters are kept. A new version replaces
+the old words at once, whether it was published or attached to a task. PDF and Word files indexed before their words were read are put back in line once, in the
 background. A file from before this release is indexed in the background, a few hundred at a time; until then only
 its title is found.
 

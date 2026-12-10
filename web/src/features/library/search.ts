@@ -183,6 +183,7 @@ export const filesFind = defineSearch({
         key: `file:${f.id}`,
         title: f.title,
         meta: (f.updated_at && fmtDate(f.updated_at)) || undefined,
+        excerpt: f.excerpt || undefined,
         lead: { icon: 'file' as const },
         run: { id: 'files.open', input: { file: f.id } },
       }));

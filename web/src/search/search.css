@@ -30,7 +30,7 @@
 /* the right column is short (an age, a stage); a thread's name beside a message found in it is cut, not the words */
 .sr em{max-width:clamp(96px,30vw,220px);overflow:hidden;text-overflow:ellipsis;font-style:normal;font-size:var(--t-sm);color:var(--muted);white-space:nowrap}
 /* a task's number or kept tag only when searched for, a pipeline only when two rows share a title: muted beside it */
-.pal-num,.pal-aside,.pal-mark{color:var(--muted)}
+.pal-num,.pal-aside,.pal-mark,.pal-excerpt{color:var(--muted)}
 /* done and closed tasks, after the open ones under a thin divider: muted, done with its ✓ */
 .pal-rule{height:1px;margin:var(--s-1) var(--s-2);background:var(--line-strong)}
 .sr:is(.is-done,.is-closed),.sr:is(.is-done,.is-closed) mark{color:var(--muted)}

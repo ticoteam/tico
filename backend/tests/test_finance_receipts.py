@@ -480,3 +480,19 @@ def test_a_reading_a_bot_entered_stays_when_the_pdfs_text_arrives(books):  # noq
         row = _receipt(c, "file-pdf")
         keys = ("read_amount", "read_date", "read_vendor_name", "read_by")
         assert [row[k] for k in keys] == [1500, "2026-10-13", "Canva Pty", BOT]
+
+
+def test_older_unread_scans_do_not_hold_back_a_pdf_the_library_has_read(books):  # noqa: F811
+    """Review: the pass read the first 200 unread receipts by age, so 200 older scans kept a readable PDF unread."""
+    with books.transaction() as c:
+        charge = _canva_charge(c)
+        for n in range(RCP.CHUNK):
+            _library_file(c, f"file-scan-{n:03}", None)  # a scan: the Library holds no words for it
+            _upload(c, f"file-scan-{n:03}")
+        c.execute("UPDATE fin_receipts SET created_at='2026-10-01T09:00:00.000000Z'")  # filed two weeks earlier
+    _library_reads(books, _pdf_receipt(books, "file-pdf", text_pdf(*CANVA_PDF)))
+    with books.transaction() as c:
+        RCP.sweep(load(c, AT))
+        row = _receipt(c, "file-pdf")
+        assert (row["status"], row["match_feed_id"]) == ("suggested", charge)
+        assert _receipt(c, "file-scan-000")["status"] == "unread", "a scan still waits for someone to read it"
