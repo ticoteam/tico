@@ -573,6 +573,7 @@ KEEP = frozenset(
         "task_documents",
         "task_file_reviews",
         "task_links",
+        "task_notify_done",  # who opted in to a task's Done notification (backend/task_followers.py): kept with its task
         "task_relations",
         "task_roles",
         "task_run_models",
