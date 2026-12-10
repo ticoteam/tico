@@ -1885,20 +1885,24 @@ def task_create(
     elif not occurrence and (deduplicate if actor == H.TICO_ACTOR else same is not None):
         dup = H._same_title(
             conn,
-            scope + " ORDER BY created_at,id",
-            (requester, target, parent_id or "", *H.ACTIVE_STATUSES),
+            scope + " ORDER BY title<>?,created_at,id",
+            (requester, target, parent_id or "", *H.ACTIVE_STATUSES, title),
             title,
             keep=same,
         )
     else:
         dup = None
-    if dup and H.task_private_readable(conn, H.running_as(conn, actor), H.task(conn, dup["id"])):
-        detail = (
-            "An existing task already asks for this work"
-            if H.VIA.get() and H.task_private(conn, H.task(conn, dup["id"]))
-            else f"{dup['id']} already asks {H.actor_name(conn, target)} for this"
-        )
-        H.refuse(conn, actor, "duplicate", detail + ": add to that task instead of opening another")
+    if dup:
+        existing = H.task(conn, dup["id"])
+        if H.task_private_readable(conn, H.running_as(conn, actor), existing):
+            if not turn and dup["title"] == title:
+                return {**existing, "reused": True}
+            detail = (
+                "An existing task already asks for this work"
+                if H.VIA.get() and H.task_private(conn, existing)
+                else f"{dup['id']} already asks {H.actor_name(conn, target)} for this"
+            )
+            H.refuse(conn, actor, "duplicate", detail + ": add to that task instead of opening another")
     if H.is_human(target):
         from . import run_asks
 
@@ -2461,27 +2465,6 @@ def task_update(
             f"{task_id} is changed by its owner, whoever asked for it, their managers, delegates or task movers. "
             "Comment on it, or file a new task.",
         )
-    # A close is a decision: a bot's late note over the close note must not change it. A requester bot may, on what
-    # no person closed.
-    closer = row.get("closed_by_id") or row["requester_id"]
-    if (
-        row["status"] == "closed"
-        and H.is_bot(actor)
-        and note is not None
-        and note != row.get("note")
-        and (
-            not H.task_represents(conn, actor, row["requester_id"])
-            or H.is_human(closer)
-            and not H.task_represents(conn, actor, closer)
-        )
-    ):
-        H.refuse(
-            conn,
-            actor,
-            "close",
-            f"{H.actor_name(conn, closer)} closed this task, so it stays closed. Add anything new as a comment "
-            "(tico task comment).",
-        )
     if number is not None and number == row.get("number"):
         number = None  # sent back unchanged
     wanted = [k for k, v in (("lane", lane), ("number", number)) if v is not None]
@@ -2558,6 +2541,18 @@ def task_update(
     )
     after = row
     if edited:
+        # Rules and automations write bookkeeping notes. Collaborators can edit without authority to restart work.
+        if (
+            row["status"] != "open"
+            and status is None
+            and "note" in args
+            and actor != H.TICO_ACTOR
+            and not (H.VIA.get() or "").startswith("automation:")
+            and task_calls.can_work(conn, actor, row, mover)
+        ):
+            from . import task_engine
+
+            task_engine.reopen_for_write(conn, row, actor)
         # A bot's result rewritten: that run's outcome.
         if title is not None:
             H.RT.turn_result(conn, actor, row, "edited", H.event)

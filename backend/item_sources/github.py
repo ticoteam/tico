@@ -325,12 +325,12 @@ def required_refused(metadata: Row) -> bool:
     )
 
 
-def missing_required(checks: list[Row], required: object) -> list[str]:
+def missing_required(checks: list[Row], required: object, *, allow_skipped: bool = False) -> list[str]:
     """The names in `required` (the base branch's required checks) whose newest check run or commit status on the head
     (by GitHub id) is missing or skipped: a skipped required check never ran (PR 6228: a late run with a draft payload
     skipped `checks` at a ready head), even when an older suite's run of it passed. Tico's own check runs never stand
-    in for one. Tico's `tico/merge-ok` is never missing: a ruleset may require it, and it is the Merge stage's gate,
-    posted only once the stage queues the head (`answer_merge_group`)."""
+    in for one. With `allow_skipped`, only absent names are missing. Tico's `tico/merge-ok` is never missing: a ruleset
+    may require it, and it is the Merge stage's gate, posted only once the stage queues the head (`answer_merge_group`)."""
     newest: dict[str, Row] = {}
     for check in checks:
         name = str(check.get("name") or "")
@@ -342,7 +342,8 @@ def missing_required(checks: list[Row], required: object) -> list[str]:
     return [
         str(name)
         for name in names
-        if str(name) != MERGE_OK and (str(name) not in newest or newest[str(name)].get("state") == "skipped")
+        if str(name) != MERGE_OK
+        and (str(name) not in newest or (not allow_skipped and newest[str(name)].get("state") == "skipped"))
     ]
 
 
@@ -2635,17 +2636,22 @@ def _checks_one(conn: "sqlite3.Connection", task: Row, requirement: Row, link: R
         )
     if state == "cancelled":
         return Standing(requirement, NOT_MET, task.get("owner_id"), f"Checks on {ref} {cancelled_line(metadata)}")
-    if state == "skipped":
-        return Standing(requirement, NOT_MET, task.get("owner_id"), f"No checks ran on {ref}: every check was skipped")
     if state == "approval":
         return Standing(requirement, NOT_MET, task.get("owner_id"), approval_line(metadata, ref))
     checks, required = list(metadata.get("checks") or []), required_for(metadata)
-    missing = missing_required(checks, required) if required is not None else []
+    all_skipped = state == "skipped"
+    if all_skipped and metadata.get("draft"):
+        return Standing(requirement, NOT_MET, task.get("owner_id"), f"Mark {ref} ready to run checks")
+    missing = missing_required(checks, required, allow_skipped=all_skipped)
+    if all_skipped and required is not None and not missing:
+        return Standing(requirement, MET, line="All checks skipped")
     # Every check on the head finished (or a ready head has none), but the base branch's rules are unread or name a
     # check that never ran: the workflow that runs it did not start. Nothing is running, so it is the owner's after 15
     # minutes, as no checks at all would be (PR 6218, PR 6228).
-    unproven = (state == "pending" and _checks_state(checks) == "success") or (
-        state == "none" and not metadata.get("draft")
+    unproven = (
+        all_skipped
+        or (state == "pending" and _checks_state(checks) == "success")
+        or (state == "none" and not metadata.get("draft"))
     )
     if unproven and (required is None or missing):
         seen = _seconds_since(metadata.get("head_seen_at"))

@@ -61,6 +61,15 @@ def test_a_bot_can_ask_for_an_ok_without_a_page_or_file(ruled, show):
     assert r.status_code == 200, r.text
 
 
+def test_a_new_ok_ask_reopens_a_closed_task(ruled):
+    api, _ = ruled
+    task = task_for_ops(api)
+    closed = post(api, f"tasks/{task['id']}/move", {"to": "closed"})
+    r = ask(api, closed, OK)
+    assert r.status_code == 200 and r.json()["requirement_id"], r.text
+    assert r.json()["task"]["status"] == "open"
+
+
 def test_the_shape_is_a_bots_ask_of_a_person_only(ruled):
     """A person asking anyone keeps asking as before: words a bot's ask could not use are a person's to choose."""
     api, _ = ruled
@@ -88,9 +97,27 @@ def test_an_ok_with_an_internal_link_is_refused_before_any_rule_call(ruled):
 def test_an_ok_the_rule_check_passes_is_asked_whatever_its_shape(ruled):
     api, _ = ruled
     task = task_for_ops(api)
-    r = ask(api, task, {"line": "See above: OK to send?", "kind": "ok"})
+    line = (
+        "Can we sign off on the wording in this thread so the editing team can finish the launch note "
+        "and the support team can use the same wording when they follow up on this task?"
+    )
+    assert len(line) > 140
+    r = ask(api, task, {"line": line, "kind": "ok"})
     assert r.status_code == 200, r.text
     assert refusals(api) == []
+
+
+def test_a_bot_can_ask_a_second_question_before_the_first_is_answered(ruled):
+    api, _ = ruled
+    task = task_for_ops(api)
+    with api.app.state.store.transaction() as c:
+        from backend import person_asks
+
+        first = person_asks.mention(c, "bot:ops", task["id"], "human:ana", "Which date works?")
+        second = person_asks.mention(c, "bot:ops", task["id"], "human:ana", "Which room should I book?")
+        assert first["id"] != second["id"]
+        assert person_asks.open_mention(c, first["id"])
+        assert person_asks.open_mention(c, second["id"])
 
 
 def test_an_older_clients_question_on_the_asks_route_is_refused_with_how_to_ask_it(ruled):

@@ -325,7 +325,7 @@ def attach(
     """Attach a page to a page requirement of the task's open visit. `requirement` is its id or its name (`name_of`),
     `ref` a `parse_ref` page. Who may: the task's owner, whoever holds it now, or any person. Refuses
     `task_requirement` (no such page requirement on this visit, not a page, no such version, a PR not read yet),
-    `task_changed` (a bot's stale or missing `seen_version`), `task_ended`, and `lint` (a version that is not HTML,
+    `task_changed` (a bot's stale or missing `seen_version`), and `lint` (a version that is not HTML,
     `NOT_HTML`: a page for an OK is drawn as HTML; `changed` or `answered` over their limits, or a note or line that
     quotes the person's last send back to them: page_rounds). `note`, `changed` and `answered` are what the bot says
     with this version (page_rounds.said), kept on the `page_attached` event. The route checks the caller may open the
@@ -346,13 +346,16 @@ def attach(
     row = E.task(conn, task_id)
     if not row:
         _refuse(conn, by, "not-found", "No such task")
-    if row["status"] != "open":
-        _refuse(conn, by, "task_ended", f"The task is {row['stage']['name']}. Reopen it first.", task_id)
     E.check_version(conn, by, row, seen_version)
     if by not in (row.get("owner_id"), W.holder(conn, row)) and not core.is_human(by):
         _refuse(
             conn, by, "identity", "Only the task's owner, whoever has it now, or a person attaches its page", task_id
         )
+    if row["status"] != "open":
+        from . import task_calls
+
+        task_calls._may_work(conn, by, row)
+        row = E.reopen_for_write(conn, row, by)
     found = requirement_of(conn, row, requirement)
     if found is None:
         _refuse(conn, by, "task_requirement", f'This stage has no page requirement "{requirement}"', task_id)

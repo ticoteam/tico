@@ -141,6 +141,8 @@ def ask(
     owner = owner_bot(conn, bot) or target
     create.setdefault("lint", False)
     made: Row = H.task_create(conn, by, title, body, owner, **create)
+    if made.get("reused"):
+        return made
     writer = asker if _here(conn, asker) else author(conn, owner if is_bot(owner) else None, by)
     if not writer:
         log.warning("No bot here to ask %s about task %s; it stays in their Tasks", target, made["id"])

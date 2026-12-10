@@ -615,11 +615,10 @@ def test_many_move_in_one_write_and_what_cannot_move_is_listed_with_why(api):
         seq = c.execute("SELECT MAX(seq) FROM changes").fetchone()[0]
     ids = [t["id"] for t in (*mine, hidden, busy)]
     out = post(api, "tasks/move", {"ids": ids, "to_pipeline": "Backlog", "to": "On ice"}, token="ben-test")
-    assert out["moved"] == [t["id"] for t in mine] and out["batch_id"]
+    assert out["moved"] == [t["id"] for t in (*mine, busy)] and out["batch_id"]
     # One the mover may not read is counted, never named.
     assert [(s.get("id"), s["code"]) for s in out["skipped"]] == [
         (None, "not_found"),
-        (busy["id"], "task_turn_running"),
     ]
     for t in mine:
         assert get(api, "tasks/" + t["id"])["task"]["stage"]["id"] == "on-ice"
@@ -842,16 +841,36 @@ def test_snooze_all_sets_each_aside_and_a_bad_date_changes_none(api):
     assert {(get(api, "tasks/" + i)["task"].get("snooze") or {}).get("until", "")[:4] for i in ids} == {"2999"}
 
 
-def test_a_bot_alone_reassigns_or_snoozes_one_task_at_a_time(api):
+def test_a_personal_api_token_can_try_again(api):
+    from backend.tests.helpers.people_access import person_headers
+
+    made = task(api, owner="ops")
+    r = api.post(
+        f"/api/v2/tasks/{made['id']}/try-again",
+        json={"why": "The input is ready."},
+        headers=person_headers(api, "ana"),
+    )
+    assert r.status_code == 200, r.text
+    with api.app.state.store.read() as c:
+        retry = c.execute(
+            "SELECT actor_id FROM history_events WHERE subject_id=? AND kind='try_again'", (made["id"],)
+        ).fetchone()
+    assert retry[0] == "human:ana"
+
+
+def test_a_bot_bulk_snoozes_and_reassigns_its_tasks(api):
     boards(api)
     bot = as_bot(api)
-    made = idea(api, "The bot's", owner="ops", token=bot)
-    before = get(api, "tasks/" + made["id"])["task"]["owner_id"]
-    for route, body in (("tasks/owner", {"owner": "human:cara"}), ("tasks/snooze", {})):
-        r = api.post(f"/api/v2/{route}", json={"ids": [made["id"]], "why": "All of them", **body}, headers=headers(bot))
-        assert r.status_code == 403, (route, r.text)
-        task = get(api, "tasks/" + made["id"])["task"]
-        assert (task["owner_id"], task.get("snooze")) == (before, None), route
+    ids = [idea(api, f"Ops idea {n}", owner="ops", token=bot)["id"] for n in range(2)]
+    post(api, f"tasks/{ids[0]}/move", {"to": "closed"})
+    snoozed = post(api, "tasks/snooze", {"ids": ids, "why": "Waiting for feedback"}, token=bot)
+    assert snoozed["changed"] == ids and snoozed["skipped"] == []
+    for tid in ids:
+        row = show(api, tid)
+        assert row["status"] == "open" and row["snooze"]["until"]
+    reassigned = post(api, "tasks/owner", {"ids": ids, "owner": "ana", "why": "Ana has the context"}, token=bot)
+    assert reassigned["changed"] == ids and reassigned["skipped"] == []
+    assert {show(api, tid)["owner_id"] for tid in ids} == {"human:ana"}
 
 
 ANA, BEN = X.ANA, "human:ben"
@@ -1031,7 +1050,7 @@ def test_an_undo_of_a_done_a_later_write_consumed_is_refused(c):
 
 def test_an_undo_of_a_done_at_the_version_of_a_later_edit_or_with_no_receipt_is_refused(c):
     row, done = _done(c)
-    H.task_update(c, ANA, row["id"], note="Sent to the printer")
+    H.task_update(c, ANA, row["id"], title="Sent to the printer")
     edited = E.task(c, row["id"])["version"]
     assert edited > done["version"]
     with _refused("task_no_undo"):

@@ -528,15 +528,13 @@ def test_another_bot_cannot_close_a_task_held_by_a_person_while_the_filer_can_wi
     )
 
 
-def test_reopen_needs_a_note_and_goes_back_to_the_stage_the_task_left(c, build):
+def test_next_on_an_ended_task_resumes_the_stage_it_left(c, build):
     row = X.new_task(c, ANA, "Build the importer", "eng")
     E.fill_open_slots(c)
     closed = E.move(c, row["id"], E.CLOSED, ANA)
-    with _refused("task_ended"):
-        E.move(c, row["id"], E.NEXT, ANA)
     with _refused("task_why"):
         E.move(c, row["id"], E.REOPEN, ANA)
-    again = E.move(c, row["id"], E.REOPEN, ANA, "The customer asked again")
+    again = E.move(c, row["id"], E.NEXT, ANA)
     assert (again["stage"]["name"], again["status"], again["owner_id"]) == ("Build", "open", "bot:builder")
     assert again["visit"]["entered_how"] == "reopened" and again["closed_at"] is None
     assert again["version"] == closed["version"] + 1

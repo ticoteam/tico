@@ -20,8 +20,7 @@ def related(task, kind, direction=None):
 # ----------------------------------------------------------------------------- rank
 
 
-def test_done_and_closed_tasks_stay_as_their_requester_left_them(api):
-    """Done records the stage's work finished; a bot cannot reopen what a person closed; a person reopens with a why."""
+def test_done_records_its_timestamp_and_a_bot_can_resume_a_closed_task(api):
     from backend.tests.helpers.task_moves_routes import as_bot
 
     bot = as_bot(api, "ops")
@@ -37,10 +36,8 @@ def test_done_and_closed_tasks_stay_as_their_requester_left_them(api):
         headers=headers(bot),
         json={"to": "reopen", "why": "Archived 40, final.", "version": closed["version"]},
     )
-    assert late.status_code == 409 and late.json()["error"] == "task_needs_person", late.text
-    # What the bot has to add still lands, as a comment, and the person can still reopen it.
-    post(api, f"tasks/{task['id']}/comments", {"text": "Archived 40, final."}, token=bot)
-    reopened = post(api, "tasks/" + task["id"] + "/move", {"to": "reopen", "why": "One more pass"})
+    assert late.status_code == 200, late.text
+    reopened = late.json()["task"]
     assert reopened["status"] == "open" and reopened["closed_at"] is None
 
 

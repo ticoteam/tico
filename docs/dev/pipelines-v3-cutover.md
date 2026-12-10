@@ -65,7 +65,7 @@ H.task_done(conn, actor, task_id, note="", ver)
     # Otherwise (the stage does not ask for it, or it is met): a forward move with no reason, which is refused with
     # what is missing while anything is. To go on anyway is task_move(NEXT, why=...), said as such.
 H.task_move(conn, actor, task_id, to, why=None, ver)
-    # `to` is a stage id or name, or task_engine.NEXT, DONE, CLOSED, REOPEN. A bot does not reopen what a person closed.
+    # `to` is a stage id or name, or task_engine.NEXT, DONE, CLOSED, REOPEN.
 H.task_close(conn, actor, task_id, note="", ver)                  # task_move(CLOSED, why=note)
 H.task_reassign(conn, actor, task_id, owner, why=None, ver)
 H.task_update(conn, actor, task_id, *, title, body, due, labels, rank, private, goal, note, ..., ver)
@@ -146,7 +146,7 @@ not ready (`worktree_waits`, for that task only). Each stops the tries and shows
 | `POST /api/v2/tasks/{id}/owner` | `owner, why?, version` | reassign |
 | `POST /api/v2/tasks/{id}/snooze` | `until?, why?, version` | |
 | `POST /api/v2/tasks/{id}/unsnooze` | `why?` | |
-| `POST /api/v2/tasks/{id}/try-again` | `why?` | a person hands a task back to its owner, in their own session: the Assistant, Agent Ops and tokens get `task_needs_person` |
+| `POST /api/v2/tasks/{id}/try-again` | `why?` | a person or Agent Ops acting for them hands a task back to its owner |
 | `POST /api/v2/tasks/{id}/asks` | `to, line, kind?, show?, version` | ask a person (C19) |
 | `DELETE /api/v2/tasks/{id}/asks/{requirement_id}` | `why?` | withdraw |
 | `POST /api/v2/tasks/{id}/asks/{requirement_id}/answer` | `value, note?, version` | OK or send back (`no` with a note) |

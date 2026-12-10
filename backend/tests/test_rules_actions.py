@@ -122,6 +122,17 @@ def test_an_ask_with_no_task_and_no_operator_files_it_for_the_rules_maker(c):
     assert (found.outcome, found.rule) == (R.WAKE, R.FAIL_OPEN)
 
 
+def test_a_completion_rule_can_tag_a_done_task_without_reopening_it(c):
+    row = task(c)
+    H.tag_create(c, ANA, "shipped", mover=True)
+    done = H.task_done(c, ANA, row["id"], "Shipped")
+    carry(c, done, R.ACTION, {"action": "add_tag", "tag": ["shipped"], "note": "Recorded the release"})
+    updated = H.task(c, row["id"])
+    assert H.task_labels(updated) == ["shipped"]
+    assert "Recorded the release" in updated["note"]
+    assert (updated["status"], updated["done_at"]) == ("done", done["done_at"])
+
+
 def test_a_move_gives_the_rules_reason_for_a_reopen_a_close_or_a_move_back_and_none_forward(c):
     from backend.tests.helpers import engine as X
 

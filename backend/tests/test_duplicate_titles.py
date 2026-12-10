@@ -1,4 +1,4 @@
-"""Task creation allows repeated titles. Renaming retains the title comparison in hubdb.title_key."""
+"""Task creation can reuse an open task when title deduplication applies."""
 
 import pytest
 
@@ -34,3 +34,13 @@ def test_renaming_to_another_open_tasks_title_is_refused(conn):
         assert refused.value.rule == "duplicate"
     H.task_update(conn, ANA, other["id"], title="mend  SIGNUP")
     assert H.task(conn, other["id"])["title"] == "mend  SIGNUP"
+
+
+def test_an_exact_duplicate_returns_the_existing_open_task_without_writing(conn):
+    first = H.task_create(conn, H.TICO_ACTOR, "Check the login form", "Check the labels.", OPS)
+    second = H.task_create(conn, H.TICO_ACTOR, first["title"], "Check the colours.", OPS)
+    assert second["id"] == first["id"]
+    assert H.task_words(conn, first["id"]) == "Check the labels."
+    H.task_close(conn, H.TICO_ACTOR, first["id"], "Reviewed")
+    again = H.task_create(conn, H.TICO_ACTOR, first["title"], "Check the layout.", OPS)
+    assert again["id"] != first["id"]

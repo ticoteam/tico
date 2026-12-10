@@ -132,7 +132,7 @@ def test_a_key_from_another_visit_is_refused(api):
     assert _approve(api, row["id"], other, 1).status_code == 409
 
 
-def test_an_approval_without_its_version_is_refused(api):
+def test_an_approval_without_its_version_uses_the_current_submission(api):
     _, row = _flow(api)
     _, attempt = turn(api)
     _write(api, row["id"], SPEC, attempt["token"])
@@ -143,7 +143,13 @@ def test_an_approval_without_its_version_is_refused(api):
         json={"value": "ok"},
         headers=headers(),
     )
-    assert r.status_code >= 400 and get(api, "tasks/" + row["id"])["task"]["stage_id"] == "approvals-spec"
+    assert r.status_code == 200, r.text
+    assert r.json()["task"]["stage_id"] != "approvals-spec"
+    with api.app.state.store.read() as c:
+        approved = c.execute(
+            "SELECT page_version FROM answers WHERE requirement_id=? AND answer='ok'", (entry["requirement_id"],)
+        ).fetchone()
+    assert approved[0] == entry["approval"]["version"]
 
 
 def test_a_first_fail_goes_back_to_the_bot_silently_and_a_second_reaches_the_person(api):

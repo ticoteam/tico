@@ -1300,9 +1300,9 @@ def move_target(conn: "sqlite3.Connection", by: str, row: Row, to: str) -> tuple
     work = main_work(order)
     here = row["stage"]
     ended = here["kind"] != "work"
+    if to == NEXT and ended:
+        to = REOPEN
     if to == NEXT:
-        if ended:
-            _refuse(conn, by, "task_ended", f"The task is {here['name']}. Reopen it first.", row["id"])
         if here.get("side"):
             position = (here["position"], here["id"])
             target = next((s for s in work if (s["position"], s["id"]) > position), None)
@@ -1329,9 +1329,7 @@ def move_target(conn: "sqlite3.Connection", by: str, row: Row, to: str) -> tuple
         _refuse(conn, by, "task_no_such_stage", "No such stage in this pipeline", row["id"])
     if target["id"] == here["id"]:
         return None, None
-    if ended:
-        if target["kind"] != "work":
-            _refuse(conn, by, "task_ended", f"The task is {here['name']}. Reopen it first.", row["id"])
+    if ended and target["kind"] == "work":
         return target, "reopen"
     if target["kind"] == "closed":
         return target, "closed"
@@ -1645,6 +1643,8 @@ def move(
         )
     check_version(conn, by, row, seen_version, cascade)
     target, kind = move_target(conn, by, row, to)
+    if row["status"] != "open" and kind in ("done", "closed"):
+        row = reopen_for_write(conn, row, by)
     if not target or kind is None:
         return row
     if kind == "done" and is_bot(by) and (reason_is_probe or is_probe_text(why)):
@@ -1753,7 +1753,11 @@ def move(
     if forward or leaves_detour:
         pushed = _push_past(conn, by, row, why, missing, ts)
     elif kind == "reopen" and not restored:
-        _need_why(conn, by, why, "reopen it", task_id, everyone=True)
+        # Issue sync sends a stage without a reason. Keep its reopen pending until the sync owner confirms it.
+        if to == REOPEN or H.actor_kind(by) == "integration":
+            _need_why(conn, by, why, "reopen it", task_id, everyone=True)
+        else:
+            why = why or "Work resumed"
     elif kind in ("back", "closed"):
         _need_why(conn, by, why, "close it" if kind == "closed" else "move it back", task_id)
     give_back = list(_last_move(conn, task_id).get("closed_with") or ()) if restored else []
@@ -1957,20 +1961,26 @@ def pipeline_named(conn: "sqlite3.Connection", by: str, name: str, task_id: str 
     return found
 
 
+def reopen_for_write(conn: "sqlite3.Connection", row: Row, by: str) -> Row:
+    """Start a new work visit after the caller has checked its permission and the version it saw."""
+    if row["status"] == "open":
+        return row
+    return move(conn, row["id"], REOPEN, by, "Work resumed", row["version"])
+
+
 def _refile_target(conn: "sqlite3.Connection", by: str, row: Row, pipe: Row, to: str | None) -> Row:
-    """Where a task moved into `pipe` lands: an open task in the work stage `to` names (its id or name; none is the
-    first), a Done or Closed task in that pipeline's Done or Closed: a move never reopens or ends a task."""
+    """Find the named stage, defaulting to the same terminal kind or the first work stage."""
     order = stages(conn, str(pipe["id"]))
     here = row["stage"]["kind"]
-    if here != "work":
+    wanted = str(to or "").strip().lower()
+    if wanted:
+        candidates = [s for s in order if s["kind"] in ("work", here)]
+        found = next((s for s in candidates if s["id"].lower() == wanted), None)
+        found = found or next((s for s in candidates if s["name"].lower() == wanted), None)
+    elif here != "work":
         found = next((s for s in order if s["kind"] == here), None)
-    elif not str(to or "").strip():
-        found = next((s for s in order if is_main_work(s)), None)
     else:
-        wanted = str(to).strip()
-        work = [s for s in order if s["kind"] == "work"]
-        found = next((s for s in work if s["id"] == wanted), None)
-        found = found or next((s for s in work if s["name"].lower() == wanted.lower()), None)
+        found = next((s for s in order if is_main_work(s)), None)
     if not found:
         _refuse(conn, by, "task_no_such_stage", f"No stage {to} in {pipe['name']}", row["id"])
     return found
@@ -2005,16 +2015,17 @@ def refile(
     *,
     batch: str | None = None,
     turn_check: bool = True,
+    mover: bool | None = None,
 ) -> Row:
     """Move a task to a stage of another pipeline (docs/pipelines-v3.md, "Move to another pipeline"): the same task,
     with its number, label, history, comments, files and links. It is a re-file, not a forward move: the old stage's
     unmet requirements do not hold it, and it pushes past nothing. Entering the new stage is a normal entry: its owner
     rule, stage rules, room and wake apply. The old visit ends `moved` (its asks withdrawn), a snooze ends, and what the
     old stage did on entering is undone as a back move undoes it, except that sub-tasks stay open where they are. An
-    open task lands in the work stage `to` names (none: the first), a Done or Closed one in the new pipeline's Done or
-    Closed. A bot says why. Refused while a bot's turn on the task runs (`task_turn_running`). `batch` is the bulk
-    move it is part of, on its event."""
-    from . import private_pipelines
+    ended task keeps its status unless the caller names a work stage and can reopen it. A bot says why.
+    Another bot's running turn holds a bot's move
+    (`task_turn_running`). `batch` is the bulk move it is part of, on its event."""
+    from . import private_pipelines, task_calls
 
     H = _h()
     row = task(conn, task_id)
@@ -2023,8 +2034,12 @@ def refile(
     check_version(conn, by, row, seen_version)
     pipe = pipeline_named(conn, by, to_pipeline, task_id)
     target = _refile_target(conn, by, row, pipe, to)
+    reopening = row["status"] != "open" and target["kind"] == "work"
+    if reopening:
+        task_calls._may_work(conn, by, row, mover)
+        target = short_of_queue(stages(conn, str(pipe["id"])), target) or target
     _need_why(conn, by, why, "move it to another pipeline", task_id)
-    running = turn_running(conn, task_id, by) if turn_check else None
+    running = turn_running(conn, task_id, by) if turn_check and is_bot(by) else None
     if running:
         _refuse(
             conn,
@@ -2092,6 +2107,12 @@ def refile(
         extra["prefix"] = _part(row, "pipeline").get("prefix") or ""
     if _stage_assignment(target, owner, extra):
         add_assignment_reader(conn, _assigner(row, by), row, owner)
+    if reopening:
+        extra.update(status="open", done_at=None, closed_at=None, closed_by_id=None)
+        if row["status"] == "closed":
+            from . import health_monitor
+
+            health_monitor.on_task_reopened(conn, task_id)
     _write(
         conn,
         task_id,
@@ -2576,8 +2597,7 @@ def reassign(
     if not row:
         _refuse(conn, by, "not-found", "No such task")
     check_version(conn, by, row, seen_version)
-    if row["status"] != "open":
-        _refuse(conn, by, "task_ended", f"The task is {row['stage']['name']}. Reopen it first.", task_id)
+    row = reopen_for_write(conn, row, by)
     from . import paid_renders
 
     held_by = paid_renders.holder(conn, task_id)  # who its paid shots wait on, compared once the change is marked
@@ -2708,9 +2728,7 @@ def person_spoke(conn: "sqlite3.Connection", task_id: str, by: str) -> None:
 
 
 def try_again(conn: "sqlite3.Connection", task_id: str, by: str, why: str | None = None) -> Row:
-    """Try again: wake whoever has the turn on the task once more, as a change. Only a person tries again, in their own
-    session (H.by_own_hand): a bot, or the Assistant or Agent Ops acting for a person, that could could keep a task
-    going round for ever."""
+    """Wake whoever has the turn once more, as a change. A person or Agent Ops acting for them can try again."""
     H = _h()
     row = task(conn, task_id)
     if not row:
@@ -2723,12 +2741,12 @@ def try_again(conn: "sqlite3.Connection", task_id: str, by: str, why: str | None
             "Try again needs a person. You can reassign it, ask a person, snooze it or close it.",
             task_id,
         )
-    if not H.by_own_hand(by):
+    if H.VIA.get() not in (None, "", "botops"):
         _refuse(
             conn,
             by,
             "task_needs_person",
-            "Try again is the person's own, in Tico: the Assistant, Agent Ops and tokens can't. Ask them to press it.",
+            "Try again needs a person or Agent Ops acting for them.",
             task_id,
         )
     if row["status"] != "open":
@@ -3014,8 +3032,7 @@ def snooze(
     if not row:
         _refuse(conn, by, "not-found", "No such task")
     check_version(conn, by, row, seen_version)
-    if row["status"] != "open":
-        _refuse(conn, by, "task_ended", f"The task is {row['stage']['name']}. Reopen it first.", task_id)
+    row = reopen_for_write(conn, row, by)
     if customer_wait:
         why = why or "Waiting for a customer reply"
     _need_why(conn, by, why, "snooze it", task_id)
@@ -3297,8 +3314,7 @@ def add_requirement(
     if not row:
         _refuse(conn, by, "not-found", "No such task")
     check_version(conn, by, row, seen_version)
-    if row["status"] != "open":
-        _refuse(conn, by, "task_ended", f"The task is {row['stage']['name']}. Reopen it first.", task_id)
+    row = reopen_for_write(conn, row, by)
     if kind == "answer":
         # A question is a comment that @mentions the person, not an ask the task waits on.
         _refuse(conn, by, "task_requirement", QUESTION_INSTEAD, task_id)

@@ -644,6 +644,8 @@ def core(
                 asks=owner if asks_person and holder != owner else None,
                 entity_id=entity_id,
             )
+        if row.get("reused"):
+            return {"task": task_view(row, c, visible_sql=auth.task_sql(c, who), who=who)}
         if routed and not (H.task(c, row["id"]) or {}).get("owner_id"):
             # A stage rule held its person out: routed work always has a named owner, so nothing is filed.
             raise Problem("route", "The stage's rules held it; routed work needs a named owner", 422)

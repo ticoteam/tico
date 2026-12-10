@@ -238,6 +238,10 @@ def task_done(
         _refuse(conn, actor, "not-found", "No such task")
     if row["status"] == "done":
         return row
+    if row["status"] == "closed":
+        E.check_version(conn, actor, row, seen_version)
+        row = E.reopen_for_write(conn, row, actor)
+        seen_version = row["version"]
     if row["status"] == "open":
         if row["stage"].get("side"):
             _refuse(
@@ -288,7 +292,7 @@ def task_move(
     reason_is_probe: bool = False,
 ) -> Row:
     """Move a task: forward, push past, back, done, close or reopen. `to` is a stage id or name, or NEXT, DONE, CLOSED
-    or REOPEN. A bot does not reopen a task a person closed. `undo_close` on a reopen: the Undo of the caller's own
+    or REOPEN. `undo_close` on a reopen: the Undo of the caller's own
     close a moment ago (task_engine.move)."""
     from . import task_engine as E
 
@@ -301,15 +305,6 @@ def task_move(
         current = E.task(conn, task_id)
         if current is None or E.move_target(conn, actor, current, to)[1] in (DONE, CLOSED):
             _may_work(conn, actor, row, mover)
-    closer = row.get("closed_by_id")
-    if row.get("status") == "closed" and is_bot(actor) and is_human(closer) and str(to) not in (CLOSED,):
-        _refuse(
-            conn,
-            actor,
-            "task_needs_person",
-            f"{H.actor_name(conn, closer)} closed this task, so it stays closed. Add anything new as a comment.",
-            task_id,
-        )
     with task_effects.because(actor):
         return E.move(
             conn, task_id, str(to), actor, why, seen_version, undo_close=undo_close, reason_is_probe=reason_is_probe
@@ -330,9 +325,9 @@ def task_move_to(
     batch: str | None = None,
     reason_is_probe: bool = False,
 ) -> Row:
-    """Move a task to a stage of another pipeline (`task_engine.refile`): `to` names the stage (none: the first), and a
-    Done or Closed task lands in that pipeline's Done or Closed. Anyone who reads the task may (docs/pipelines-v3.md,
-    "Who may move"): anyone may add tasks to any pipeline, a private one too. A bot says why. `to_pipeline` naming the
+    """Move a task to another pipeline (`task_engine.refile`). For a Done or Closed task, leaving `to` out keeps
+    its status. Naming a work stage reopens it with the same authority as an explicit reopen. See docs/pipelines-v3.md
+    ("Who may move"): anyone may add tasks to any pipeline, a private one too. A bot says why. `to_pipeline` naming the
     task's own pipeline is a move inside it (`task_move`)."""
     from . import task_engine as E
 
@@ -351,7 +346,7 @@ def task_move_to(
             reason_is_probe=reason_is_probe,
         )
     with task_effects.because(actor):
-        return E.refile(conn, task_id, str(pipe["id"]), to, actor, why, seen_version, batch=batch)
+        return E.refile(conn, task_id, str(pipe["id"]), to, actor, why, seen_version, batch=batch, mover=mover)
 
 
 @_task_write()
@@ -512,11 +507,8 @@ def task_ask(
     target = H._reach(conn, actor, person)
     if is_bot(actor):
         # An ask writes to the one it names, so a bot's ask keeps to its reach as its messages do (reach.check: the
-        # person who handed it the task is always in it). Refused before anything is written. An ended task is
-        # refused first, so its refusal is never reach's advice. A stage ask also reaches the task's person
+        # person who handed it the task is always in it). A stage ask also reaches the task's person
         # assignee (reach.assignee_of); an action's approval (`for_action`, a budget raise) keeps the plain reach.
-        if row["status"] != "open":
-            _refuse(conn, actor, "task_ended", "The task has ended: a stage ask is for an open task.")
         from types import SimpleNamespace
 
         from . import reach as reach_module

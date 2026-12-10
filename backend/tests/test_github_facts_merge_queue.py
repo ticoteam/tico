@@ -145,7 +145,7 @@ def read(c, gh, number=1):
 
 FAILED = (R.NOT_MET, B, "Checks failed on acme/app#1: checks")
 PASSED = (R.MET, None, "Checks pass")
-SKIPPED = (R.NOT_MET, B, "No checks ran on acme/app#1: every check was skipped")
+SKIPPED = (R.MET, None, "All checks skipped")
 
 
 @pytest.mark.parametrize("first", ["success", "failure"])
@@ -190,14 +190,33 @@ def test_a_re_run_in_the_same_suite_is_the_same_check_and_its_newest_run_counts(
         (("skipped", "pending"), (R.WAITING, "github", "Checks running")),
     ],
 )
-def test_a_skipped_check_fails_nothing_but_alone_it_is_not_passing(c, states, want):
-    """ticoteam/pipeline-sandbox PR #11: GitHub counts a skipped check as passing; Tico wants one that ran and passed."""
+def test_skipped_checks_meet_the_task_gate_but_a_failed_check_still_blocks(c, states, want):
     engineering(c)
     task_id = new(c, 1)
     gh = FakeGitHub()
     gh.set_checks(REPO, gh.open_pr(REPO, 1), *states)
     read(c, gh)
     assert line(c, task_id, "checks_pass") == want
+
+
+def test_all_skipped_needs_required_contexts_on_a_ready_head(c):
+    engineering(c)
+    task_id = new(c, 1)
+    gh = FakeGitHub()
+    gh.required[REPO] = ["checks"]
+    head = gh.open_pr(REPO, 1, draft=True)
+    gh.prs[(REPO, 1)]["base_ref"] = "main"
+    gh.run(REPO, head, "advisory", "skipped")
+    read(c, gh)
+    assert line(c, task_id, "checks_pass")[0] == R.NOT_MET
+
+    gh.prs[(REPO, 1)]["draft"] = False
+    read(c, gh)
+    assert line(c, task_id, "checks_pass") == (R.WAITING, "github", "Waiting for the required check checks")
+
+    gh.run(REPO, head, "checks", "skipped")
+    read(c, gh)
+    assert line(c, task_id, "checks_pass") == SKIPPED
 
 
 def test_neutral_and_skipped_runs_read_as_skipped_and_a_tico_run_does_not_rescue_them(c):
