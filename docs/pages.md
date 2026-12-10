@@ -67,8 +67,9 @@ Anyone who may write a page publishes its versions: a person, or a bot as itself
     tico page link file-1 --task T1 --as Spec
     tico page unlink file-1 --task T1 --as Spec
 
-The target is one of `--task`, `--bot`, `--person SLUG`, `--goal`, `--page` or `--entity REF`. `--as` is the role, `related` when left
-out. Unlink takes the same target and role that linked the page. `tico page show ID` includes links and writers in its JSON
+The target is one of `--task`, `--bot`, `--person SLUG`, `--goal`, `--page`, `--entity REF` or `--company`. `--as` is
+the role, `related` when left out (`--as plan` marks the node's one active plan on Goals & Plans). Unlink takes the
+same target and role that linked the page. `tico page show ID` includes links and writers in its JSON
 read. `tico page list` narrows by `--linked TARGET` (any role), `--role ROLE` and
 `--writer ACTOR`; the filters combine.
 
