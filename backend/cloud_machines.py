@@ -542,8 +542,8 @@ def shared_key(key):
 
 
 def base_keys(count):
-    """The keys of a company's first `count` shared Bases, Base 1 (SHARED) first."""
-    return [SHARED] + [f"{SHARED_PREFIX}{n}" for n in range(2, count + 1)]
+    """The keys of a company's first `count` shared Bases, Base 1 (SHARED) first; none for a count below 1."""
+    return [SHARED] + [f"{SHARED_PREFIX}{n}" for n in range(2, count + 1)] if count >= 1 else []
 
 
 def base_label(key):
@@ -744,7 +744,7 @@ def checked_in(c, runner_id):
 
 # What a task's status line reads of a machine (task_reads.waking, task_wakes.cannot_run): a change to one of them sends
 # the tasks of the bots that wait on it again, so a start that fails before any lease shows on their cards at once.
-SHOWN = ("state", "problem", "start_asked_at", "runner_id", "mode", "placement")
+SHOWN = ("state", "problem", "start_asked_at", "runner_id", "mode", "placement", "base")
 
 
 def _save_burst_launch(c, key, **fields):
@@ -789,9 +789,9 @@ def _status_moved(c, key):
         [
             r[0]
             for r in c.execute(
-                "SELECT bot FROM cloud_machines WHERE bot<>? AND bot NOT GLOB ? AND mode='cloud' "
+                "SELECT bot FROM cloud_machines WHERE bot NOT GLOB '_*' AND mode='cloud' "
                 "AND ((placement='shared' AND COALESCE(base,?)=?) OR (? AND runner_id IS NULL))",
-                (SHARED, SHARED_PREFIX + "*", SHARED, key, key == SHARED),
+                (SHARED, key, key == SHARED),
             )
         ]
         if shared_key(key)
@@ -843,13 +843,14 @@ def ensure_shared(c, key=SHARED):
 
 def members(c, key=None):
     """The bots set to run on a shared Base, in id order: every Base's when `key` is None, else Base `key`'s (a NULL
-    `base` is Base 1, SHARED). A shared Base's own row is never one of them."""
+    `base` is Base 1, SHARED). A machine's own row (a shared Base, an overflow computer: keys start with `_`, which
+    no bot id has) is never one of them."""
     return [
         r["bot"]
         for r in c.execute(
-            "SELECT bot FROM cloud_machines WHERE bot<>? AND bot NOT GLOB ? AND mode='cloud' AND placement='shared' "
+            "SELECT bot FROM cloud_machines WHERE bot NOT GLOB '_*' AND mode='cloud' AND placement='shared' "
             "AND (? IS NULL OR COALESCE(base,?)=?) ORDER BY bot",
-            (SHARED, SHARED_PREFIX + "*", key, SHARED, key),
+            (key, SHARED, key),
         )
     ]
 
@@ -1509,10 +1510,10 @@ def check_host(c, bot, runner_id):
 
 
 def placed(c, bot, runner_id, actor):
-    """Execution.assign put the bot on a computer: its own machine's keeps cloud mode on its own, the shared one's on
-    shared Base's on that Base (`base`, NULL for Base 1), and any other is the person's choice of computer; a machine
-    left without its bot stops at the next look. A bot with no row yet that is put on a shared Base's computer gets one
-    there. Any move lifts the bot's drain for a move (`moving`): it has moved."""
+    """Execution.assign put the bot on a computer: its own machine's keeps cloud mode on its own, a shared Base's on
+    that Base (`base`, NULL for Base 1), and any other is the person's choice of computer; a machine left without its
+    bot stops at the next look. A bot with no row yet that is put on a shared Base's computer gets one there. Any move
+    lifts the bot's drain for a move (`moving`): it has moved."""
     moving(c, bot, False)
     current = row(c, bot)
     if not current:

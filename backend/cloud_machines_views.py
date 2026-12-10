@@ -256,7 +256,7 @@ def homes(c: Any):
     found = CM.rows(c)
     out: dict[str, Any] = {}
     for bot, current in found.items():
-        if CM.shared_key(bot) or current["mode"] != "cloud":
+        if CM.shared_key(bot) or CM.burst_key(bot) or current["mode"] != "cloud":
             continue
         base = found.get(current.get("base") or CM.SHARED)
         machine = (base if current["placement"] == "shared" else current) or current
