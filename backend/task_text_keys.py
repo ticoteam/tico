@@ -49,7 +49,7 @@ METHODS = ("POST", "PATCH", "PUT")
 # A task made from a message carries its title here (the message's own text is checked by the route,
 # thread_tasks.message_task, which copies it: `refuse_text`). A many-task change (task_bulk_routes) and a file's note sent as a streamed form (media.task_attach) are checked by their routes,
 # which know the tasks: `refuse_text`.
-TASK_WRITES = re.compile(r"/api/v2/(?:tasks(?:/.*)?|uploads/tasks|threads/messages/[^/]+/task)")
+TASK_WRITES = re.compile(r"/api/v2/(?:tasks(?:/.*)?|uploads/tasks(?:/[^/]+/comments)?|threads/messages/[^/]+/task)")
 # A file's or a page's own bytes are not task text; what the bot says with it (`NOTE_FIELDS`) is.
 NOT_TEXT = re.compile(r"/api/v2/tasks/[^/]+/(?:files|pages)(?:/.*)?")
 NOTE_FIELDS = ("note", "changed", "answered")
@@ -61,7 +61,7 @@ MESSAGE_EDITS = re.compile(r"/api/v2/messages/([^/]+)")
 # A message sent by its recipient: task text when its body names a task's conversation, a message there it answers,
 # or a task in its refs (`_send_target`).
 MESSAGE_SENDS = re.compile(r"/api/v2/messages")
-TASK_ID = re.compile(r"/api/v2/tasks/([^/]+)")
+TASK_ID = re.compile(r"/api/v2/(?:uploads/)?tasks/([^/]+)")
 
 
 def found(text: str) -> list[dict[str, Any]]:

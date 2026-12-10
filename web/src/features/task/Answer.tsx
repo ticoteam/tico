@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
-import { run, useAction } from '@/actions';
+import { refusalFor, run, useAction } from '@/actions';
 import type { TaskRequirement } from '@/api/schema';
 import { clock, useAimBox } from '@/conversation';
 import { meQuery } from '@/data';
@@ -18,7 +18,7 @@ import { HeldDecision, isRuleReview } from './Held';
 import { StoppedDecision } from './Stopped';
 import { followSend } from './sending';
 import { snoozeChoices } from './Head';
-import { addressesOf, answerKey, decisionShownQuery, snoozeAsk, emailSendQuery, sendStateQuery, type AnswerKey, type BoundAction, type BoundRule, type TaskData } from './queries';
+import { addressesOf, answerKey, decisionShownQuery, snoozeAsk, emailSendQuery, sendStateQuery, type AnswerKey, type BoundAction, type BoundRule, type ShownPage, type TaskData } from './queries';
 import { Facts, LabelValue } from '@/kit/LabelValue';
 import { ReadFault } from '@/pagekinds';
 
@@ -41,12 +41,13 @@ export interface DecisionProps {
   slim?: boolean;
   /** Away from the task (the Inbox), where no tab shows what it decides: an email it sends is shown in the box. */
   preview?: boolean;
+  shownPage?: ShownPage;
 }
 
 /** The decision while something waits on the person, or "Changes asked" once they asked for changes. An answer is shown
     first, which takes the request away; the box is held through the send, and after a refusal until the task's truth
     is back, so it can still say why. */
-export function Decision({ t, dock = false, onAsking, email, requirement, slim = false, preview = false }: DecisionProps) {
+export function Decision({ t, dock = false, onAsking, email, requirement, slim = false, preview = false, shownPage }: DecisionProps) {
   const me = useQuery(meQuery).data?.id;
   const [held, setHeld] = useState<{ r: TaskRequirement; sending: boolean } | null>(null);
   const live = requirement && !email ? askOf(t, requirement) : decisionOf(t, email);
@@ -63,7 +64,7 @@ export function Decision({ t, dock = false, onAsking, email, requirement, slim =
     return t.stopped_agent && t.status === 'open' ? <StoppedDecision t={t} dock={dock} /> : null;
   }
   const box = r ? (
-    <Answer key={`${t.id}:${r.requirement_id}`} t={t} r={r} onAsking={onAsking} slim={slim} preview={preview} hold={(x, sending = false) => setHeld(x && { r: x, sending })} />
+    <Answer key={`${t.id}:${r.requirement_id}`} t={t} r={r} onAsking={onAsking} slim={slim} preview={preview} shownPage={shownPage} hold={(x, sending = false) => setHeld(x && { r: x, sending })} />
   ) : (
     <Asked t={t} r={asked as TaskRequirement} />
   );
@@ -121,10 +122,6 @@ function ReviewPill({ t }: { t: TaskData }) {
 /** The face of who asks: the agent that asked, else whoever has the task. */
 const askerOf = (t: TaskData, r: TaskRequirement) => r.asked_by ?? t.owner_id;
 
-/** The version key of a stage's own OK, which has no hash: the page version it is asked on. */
-const pageKey = (r: TaskRequirement) =>
-  r.approval?.page_version ?? r.page?.page_version ?? `${r.approval?.file_id ?? r.page?.file_id ?? ''}@${r.approval?.version ?? r.page?.version ?? ''}`;
-
 interface AnswerProps {
   t: TaskData;
   r: TaskRequirement;
@@ -135,6 +132,7 @@ interface AnswerProps {
   slim?: boolean;
   /** The email it sends, shown in the box (DecisionProps.preview). */
   preview?: boolean;
+  shownPage?: ShownPage;
 }
 
 /** Snooze's choices as the toast says them: a day for the first two, a stretch for the others. */
@@ -142,7 +140,7 @@ const SNOOZED: Record<string, string> = { Tomorrow: 'until tomorrow', 'Next week
 
 /** The decision itself: the thing's name, who asks, what Approve does, then Snooze, Close, Request changes and Approve.
     Slim: the row alone, Snooze and Close as icons at its start, saying only Changed. */
-export function Answer({ t, r, onAsking, hold, slim = false, preview: showMail = false }: AnswerProps) {
+export function Answer({ t, r, onAsking, hold, slim = false, preview: showMail = false, shownPage }: AnswerProps) {
   const approve = useAction('task.approve');
   const request = useAction('task.requestChanges');
   const closing = useAction('task.move');
@@ -172,8 +170,9 @@ export function Answer({ t, r, onAsking, hold, slim = false, preview: showMail =
 
   // What Approve binds to, and what the person first saw: when it moves while the box is open, it says Changed.
   const preview = shown.data;
-  const ready = preview?.complete === true && !shown.isPlaceholderData;
-  const key = ready ? (preview.hash ?? pageKey(r)) : null;
+  const drawn = answerKey(r, t.visit_id, shownPage);
+  const ready = preview?.complete === true && !shown.isPlaceholderData && (r.kind !== 'page' || !!drawn);
+  const key = ready ? (preview.hash ?? drawn?.page_version ?? '') : null;
   const [seen, setSeen] = useState<string | null>(null);
   if (key !== null && seen === null) setSeen(key);
   const changed = key !== null && seen !== null && key !== seen;
@@ -193,7 +192,6 @@ export function Answer({ t, r, onAsking, hold, slim = false, preview: showMail =
     start(t.id, r.requirement_id);
     setSeen(key);
     hold?.(r, true);
-    const drawn = answerKey(r, t.visit_id); // the version and visit this card shows, never newer ones read since
     const res = await approve.run({ task: t.id, requirement: r.requirement_id, shown: preview?.hash ?? null, ...(drawn && { key: drawn }) });
     hold?.(res.ok ? null : r);
     if (!res.ok) {
@@ -269,9 +267,10 @@ export function Answer({ t, r, onAsking, hold, slim = false, preview: showMail =
     setSnoozing(true);
     try {
       await snoozeAsk(t.id, r.requirement_id, t.visit_id ?? '', at.toISOString());
-    } catch {
+    } catch (e) {
       setSnoozing(false);
-      return refused({ error: 'Couldn’t snooze it. Try again.' });
+      const failure = refusalFor(e, 'Couldn’t snooze it. Try again.');
+      return refused({ error: `snooze_failed: ${failure.name ?? failure.text}` });
     }
     setSnoozing(false);
     toast({ text: `Snoozed ${SNOOZED[label] ?? ''}`.trim(), name });

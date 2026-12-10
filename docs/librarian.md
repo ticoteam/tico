@@ -91,8 +91,8 @@ which does not offer it. It returns `{url, final_url, title, text, links, trunca
 - It resolves the name itself and refuses every private, loopback, link-local (including the cloud metadata address
   169.254.169.254), shared, multicast and reserved address, and their IPv6 equivalents, on every hop, and then connects to the
   address it checked, so a name cannot be re-pointed in between.
-- At most 5 redirects (each one checked as a new request), 5 MB, 20 seconds in all, and only text, markdown, HTML, JSON, XML
-  (a sitemap) and PDF. A PDF needs `pypdf` on that computer.
+- At most 10 redirects (each one checked as a new request) and 60 seconds per fetch. The size limit is 25 MiB for text,
+  markdown, HTML, JSON and XML (including sitemaps) and 50 MiB for PDF. A PDF needs `pypdf` on that computer.
 - Credentials never travel to a host that does not own them. The GitHub token (`GH_TOKEN` or `GITHUB_TOKEN`) is sent only to
   `api.github.com`; a Google access token (`GOOGLE_ACCESS_TOKEN`, if the bot has one) only to `googleapis.com` and
   `docs.google.com`. Without them it reads what a stranger can. It does not use the team's Google key.

@@ -7,6 +7,7 @@ import pytest
 
 from backend.store import H
 from backend.tests.helpers.api import assign, claim, get, headers, post, runner  # noqa: F401
+from backend.tests.helpers.member_bots import agent_ops, turn  # noqa: F401
 from backend.tests.helpers.mcp import call
 from clients import hubcli
 
@@ -214,6 +215,43 @@ def test_only_someone_on_the_task_may_wake_its_bot(api, way):
     # Her plain comment is in the log and wakes nobody.
     held = post(api, f"tasks/{tid}/comments", {"text": "When you can."}, token="cara-test")
     assert held["woke"] is False and "sent_as" not in held
+
+
+def test_session_comment_upload_delivers_the_file_once_and_checks_who_can_direct(api):
+    _, tid = world(api)
+    path = f"/api/v2/uploads/tasks/{tid}/comments"
+    empty = api.post(path, headers=headers(key="empty"), json={"to": OPS})
+    assert empty.status_code == 422, empty.text
+    payload = {"data": {"to": OPS}, "files": [("files", ("ledger.csv", b"year,total", "text/csv"))]}
+    blocked = api.post(path, headers={**headers("cara-test"), "Idempotency-Key": "blocked"}, **payload)
+    assert blocked.status_code == 403, blocked.text
+
+    auth = {**headers(), "Idempotency-Key": "session-upload"}
+    sent = api.post(path, headers=auth, **payload)
+    assert sent.status_code == 200, sent.text
+    comment = sent.json()["comment"]
+    file = comment["refs"]["attachments"][0]
+    assert file["name"] == "ledger.csv"
+    assert job_state(api, comment["id"]) == "queued"
+    session = get(api, f"tasks/{tid}/comments?session={OPS}")["comments"]
+    assert any(m["id"] == comment["id"] for m in session)
+    assert api.get(file["url"], headers=headers()).content == b"year,total"
+    assert api.post(path, headers=auth, **payload).json()["comment"]["id"] == comment["id"]
+
+
+def test_agent_ops_session_comment_upload_uses_its_own_access(api, agent_ops):
+    attempt = turn(api, agent_ops, person="ana-test", text="Send a file to the task session")
+    _, tid = world(api)
+    path = f"/api/v2/uploads/tasks/{tid}/comments"
+    payload = {"data": {"to": OPS}, "files": {"files": ("ledger.csv", b"year,total", "text/csv")}}
+    delegated = api.post(
+        path, headers={**headers(attempt["token"], key="delegated"), "X-Tico-On-Behalf-Of": "turn"}, **payload
+    )
+    assert delegated.status_code == 403, delegated.text
+    assert "your own access" in delegated.json()["error"]["detail"]
+    sent = api.post(path, headers=headers(attempt["token"], key="own"), **payload)
+    assert sent.status_code == 200, sent.text
+    assert sent.json()["comment"]["sender_id"] == "bot:botops"
 
 
 def test_only_someone_on_the_task_may_set_its_goal(api):

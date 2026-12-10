@@ -164,6 +164,15 @@ def test_unknown_leaves_and_methods_fail_closed():
         assert route_policy.support_allowed("app", method, path)[0] is False, f"Should fail closed: {method} {path}"
 
 
+def test_task_session_upload_policy():
+    path = "/api/v2/uploads/tasks/t1/comments"
+    assert assistant.allowed("POST", path) == "run"
+    assert not agent_ops_act.default_delegable("POST", path)
+    assert not assistant.valid_operation("POST", path, proposer="botops")
+    assert route_policy.support_allowed("app", "POST", path)[0] is False
+    assert route_policy.support_allowed("full", "POST", path)[0] is True
+
+
 def test_settings_catalog_zero_drift_with_route_policy():
     """Every non-browser, non-upload Settings catalog entry names a live route and aligns with Confirm-card gates."""
     templates = [(line.split(" ", 1)[0], _template_regex(line.split(" ", 1)[1])) for line in _inventory()]

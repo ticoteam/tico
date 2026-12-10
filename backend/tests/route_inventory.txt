@@ -700,6 +700,7 @@ POST /api/v2/updates/redo
 POST /api/v2/uploads/assistant/messages
 POST /api/v2/uploads/chat/{bot}
 POST /api/v2/uploads/tasks
+POST /api/v2/uploads/tasks/{tid}/comments
 POST /api/v2/uploads/threads/{thread_id}/messages
 POST /api/v2/usage/queues/purge
 POST /api/v2/wakes/{wake_id}/retry

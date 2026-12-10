@@ -400,6 +400,8 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("POST", r"tasks/dry-run", agent_ops="do", carried=True),
     _p("POST", rf"tasks/{_S}", agent_ops="do", proposable=("assistant", "botops"), carried=True),
     _p("POST", rf"tasks/{_S}/(?:comments|links)", agent_ops="do", proposable=("assistant", "botops"), carried=True),
+    # Agent Ops uploads with its own rights. Confirm cards cannot carry this route's required multipart files.
+    _p("POST", rf"uploads/tasks/{_S}/comments", agent_ops=None, assistant="run", support_cap="full"),
     _p("POST", rf"tasks/{_S}/(?:run-now|done|move|owner|snooze)", agent_ops="do", proposable=("assistant", "botops")),
     _p("POST", rf"tasks/{_S}/try-again", agent_ops="do"),
     _p("POST", rf"tasks/{_S}/unsnooze", proposable=("assistant", "botops")),

@@ -968,12 +968,14 @@ def task_comment(
     in_reply_to: Any = None,
     session: Any = None,
     turn_post: bool = False,
+    attachments: Any = None,
 ):
     """A comment on a task: one message in the task's thread, tagged with the task, from whoever wrote it. It goes as
     any post there does (threads.post): to whom it addresses (its @mentions, the author it replies to), each by its way
     (threads.plan); a plain comment reaches nobody. `in_reply_to`: the message on the task it answers (a Reply).
     `session`: the agent it is written to as a message in that agent's session (stamped, `session_of`), checked by the
-    caller: it may read the task. `way` (steer, queue, or defer until `defer_for`)
+    caller: it may read the task. `attachments` are uploaded blobs linked by the thread post.
+    `way` (steer, queue, or defer until `defer_for`)
     defaults to Steer when `wake` (D13), else to Defer never: each following bot takes it on its next turn here, and
     nobody following is notified. A bot's comment flagged needs-action steers whatever `wake` says (bot_to_bot).
     `people_notified`: a Defer never that binds the bots only (a reader who may not wake them: people are notified as
@@ -992,12 +994,12 @@ def task_comment(
     if checked:
         H._task_private_writer(conn, actor, row)
     text = str(text or "").strip()
-    if not text:
+    if not text and not attachments:
         H.refuse(conn, actor, "lint", "write the comment")
     if public:
         from .task_publication import check_public_comment  # pyright: ignore[reportUnknownVariableType]
 
-        if extra_refs:
+        if extra_refs or attachments:
             H.refuse(conn, actor, 'kind', 'A public comment is plain text without attachments')
         check_public_comment(conn, actor, row, text, approval_id)
     refs: dict[str, Any] = {"task": task_id, "comment": True, **(extra_refs or {})}
@@ -1041,6 +1043,7 @@ def task_comment(
             refs=refs,
             to_actor=to,
             in_reply_to=in_reply_to,
+            attachments=attachments,
             turn_post=turn_post or reach is not None,
         )
     from . import wake_rules

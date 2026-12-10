@@ -515,7 +515,9 @@ agent holding the task. A question is answered by a Reply to its own comment. A 
   reply to a bot waits for that bot's next turn unless what it answers asked for an answer (needs-action, or a wait).
 - **A session message** (`to: <agent>`, `--to <agent>`): a message in that agent's session, which wakes it. Only
   someone who may direct the task sends one (`can_direct` on the task read); `to` must be an active agent you may see
-  that can read the task, and goes without `public`, `goal` or `in_reply_to`.
+  that can read the task, and goes without `public`, `goal` or `in_reply_to`. The app’s session composer can attach
+  files with or without text. API clients can send the same message as multipart to
+  `POST /api/v2/uploads/tasks/{id}/comments` with `to`, `files`, and optional `text`.
 
 Each agent on a task has its own **session view**: its messages in the task's one thread (its runs' replies, its stage
 wakes and the messages written to it, stamped `session_agent_id`) and those that @mention it. The task read lists them

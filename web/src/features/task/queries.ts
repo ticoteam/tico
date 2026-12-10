@@ -329,11 +329,19 @@ export function answerAsk(id: string, rid: string, value: 'ok' | 'no', note?: st
     submission's key for several pages) and the visit it is asked on (a document approval's, else the task's `visit`).
     Undefined for a requirement with no page. */
 export type AnswerKey = { page_version: string; visit_id?: string };
-export function answerKey(req: TaskRequirement | undefined, visit?: string | null): AnswerKey | undefined {
-  const one = req?.approval?.file_id ?? req?.page?.file_id;
-  const page = req?.approval?.page_version ?? req?.page?.page_version ?? (one ? `${one}@${req?.approval?.version ?? req?.page?.version}` : undefined);
+export type ShownPage = { file: string; version: number };
+export function answerKey(req: TaskRequirement | undefined, visit?: string | null, shown?: ShownPage): AnswerKey | undefined {
+  const submitted = req?.approval?.pages ?? req?.page?.pages;
+  const file = req?.approval?.file_id ?? req?.page?.file_id;
+  const version = req?.approval?.version ?? req?.page?.version;
+  const key = req?.approval?.page_version ?? req?.page?.page_version ??
+    (submitted?.length ? submitted.map((p) => `${p.file_id}@${p.version}`).sort().join(',') : file && version ? `${file}@${version}` : undefined);
   const on = req?.approval?.visit_id ?? visit;
-  return page ? { page_version: page, ...(on && { visit_id: on }) } : undefined;
+  if (!key) return undefined;
+  // The version picker can show a different revision of one page in the submission. Carry that revision so the
+  // server rejects a stale approval even when the task detail in this tab is already current.
+  const page_version = shown ? key.split(',').map((ref) => ref.startsWith(`${shown.file}@`) ? `${shown.file}@${shown.version}` : ref).join(',') : key;
+  return { page_version, ...(on && { visit_id: on }) };
 }
 
 /** The key an answer on `rid` is given with, read from the task as loaded (the page version shown, its visit). */
@@ -345,7 +353,7 @@ export const askKey = (t: TaskData, rid: string): AnswerKey | undefined =>
  * when its form opened). */
 function sendAnswer(id: string, rid: string, value: 'ok' | 'no', note: string | undefined, idem: string, key?: AnswerKey): Promise<TaskResult> {
   const held = queryClient.getQueryData<TaskData>(keys.tasks.detail(id));
-  const on = key ?? answerKey(held?.to_leave?.find((r) => r.requirement_id === rid), held?.visit_id);
+  const on = key ?? (value === 'no' ? answerKey(held?.to_leave?.find((r) => r.requirement_id === rid), held?.visit_id) : undefined);
   return operation(
     'POST /api/v2/tasks/{tid}/asks/{requirement_id}/answer',
     { path: { tid: id, requirement_id: rid }, body: { value, ...(note && { note }), ...on } },

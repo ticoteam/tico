@@ -432,12 +432,15 @@ function TaskView({ t, tab, file, bare = false, fresh, full, onFull }: TaskViewP
   }, [seek, asks, preview, t, navigate, ask, named, files.data, tabs, stillOpen, footFor]);
   // On a computer the crumb names a page or a file and its version, so its decision under it is one row of buttons. An
   // email's keeps its head: whom it goes to and when it sends are said there, not by the crumb's "Email".
+  const shownFile = current?.doc?.file_id ?? current?.file?.id ?? current?.other;
+  const shownVersion = versions?.shown ?? search.v ?? current?.version ?? current?.file?.current_version ?? current?.file?.versions.at(-1)?.n;
+  const shownPage = shownFile && shownVersion ? { file: shownFile, version: shownVersion } : undefined;
   const foot = !current ? null : current.wait ? (
     <Decision t={current.wait} />
   ) : current.email ? (
     <Decision key={current.email} t={t} email={current.email} />
   ) : footFor ? (
-    <Decision key={footFor} t={t} email={null} requirement={footFor} slim={!cards} />
+    <Decision key={footFor} t={t} email={null} requirement={footFor} slim={!cards} shownPage={shownPage} />
   ) : null;
   const tools = current && (
     <>
@@ -474,14 +477,7 @@ function TaskView({ t, tab, file, bare = false, fresh, full, onFull }: TaskViewP
       </div>
     </Viewer>
   );
-  // the version shown, where no version picker says it: a page's one version, the one an ask pinned, a file's current
-  const shownVersion = versions
-    ? versions.list.length < 2
-      ? versions.shown
-      : null
-    : current
-      ? (search.v ?? current.version ?? current.file?.current_version ?? current.file?.versions.at(-1)?.n ?? null)
-      : null;
+  const crumbVersion = versions && versions.list.length >= 2 ? null : shownVersion;
   const label = current?.label ?? 'Preview';
   const pane = showing && !cards && (
     <section
@@ -505,7 +501,7 @@ function TaskView({ t, tab, file, bare = false, fresh, full, onFull }: TaskViewP
           {current?.mark === 'ask' && <FlowMark size={8} />}
           <Icon name={current?.email ? 'mail' : current?.doc ? 'file' : 'attach'} />
           <span className="tv-crumb-name">{label}</span>
-          {shownVersion ? <Pill>v{shownVersion}</Pill> : null}
+          {crumbVersion ? <Pill>v{crumbVersion}</Pill> : null}
         </span>
         <span className="grow" />
         {tools}
