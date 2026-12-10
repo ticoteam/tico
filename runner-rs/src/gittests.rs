@@ -1068,6 +1068,58 @@ async fn the_session_worktree_cap_evicts_the_oldest_idle_checkout_and_restores_i
 }
 
 #[tokio::test]
+async fn opening_or_closing_a_session_keeps_an_unowned_eviction_directory() {
+    let tmp = Tmp::new();
+    let (projects, main) = bot_checkout(&tmp.0);
+    let env = turn_env(&tmp.0, &[]);
+    let task = "unowned";
+    let path = sessions::path_for(&projects, "ops", task);
+    let unrelated = path.with_file_name(".evicted-unowned");
+    std::fs::create_dir_all(&unrelated).unwrap();
+    let draft = unrelated.join("draft");
+    std::fs::write(&draft, "someone else's work").unwrap();
+
+    let open = || sessions::ensure(&main, &path, task, &env);
+    assert_eq!(open().await.unwrap().1, "");
+    assert_eq!(open().await.unwrap().1, "");
+    assert_eq!(
+        std::fs::read_to_string(&draft).unwrap(),
+        "someone else's work"
+    );
+    sh(&main, &["worktree", "remove", path.to_str().unwrap()]);
+    assert!(sessions::remove(&main, &path, task, &env).await);
+    assert_eq!(
+        std::fs::read_to_string(&draft).unwrap(),
+        "someone else's work"
+    );
+}
+
+#[tokio::test]
+async fn cleanup_keeps_a_replacement_at_the_recorded_parking_path() {
+    let tmp = Tmp::new();
+    let (projects, main) = bot_checkout(&tmp.0);
+    let env = turn_env(&tmp.0, &[]);
+    let task = "replacement";
+    let path = sessions::path_for(&projects, "ops", task);
+    let open = || sessions::ensure(&main, &path, task, &env);
+    assert_eq!(open().await.unwrap().1, "");
+    let parked = sessions::park_session(&main, &path).unwrap();
+    let original = parked.with_extension("original");
+    std::fs::rename(&parked, &original).unwrap();
+    std::fs::create_dir(&parked).unwrap();
+    let draft = parked.join("draft");
+    std::fs::write(&draft, "someone else's work").unwrap();
+
+    // The old record only applies to the actual moved checkout.
+    assert!(sessions::remove(&main, &path, task, &env).await);
+    assert_eq!(
+        std::fs::read_to_string(&draft).unwrap(),
+        "someone else's work"
+    );
+    assert!(original.join(".git").is_file());
+}
+
+#[tokio::test]
 async fn an_interrupted_eviction_keeps_the_original_or_restores_from_its_durable_backup() {
     use std::os::unix::fs::PermissionsExt;
 
@@ -1106,8 +1158,8 @@ async fn an_interrupted_eviction_keeps_the_original_or_restores_from_its_durable
 
     // Interrupted after the move and after cleanup already removed a draft.
     backup().await.unwrap();
-    let parked = path.with_file_name(".evicted-interrupted");
-    std::fs::rename(&path, &parked).unwrap();
+    let parked = sessions::park_session(&main, &path).unwrap();
+    std::fs::remove_file(parked.join(".git")).unwrap();
     std::fs::remove_file(parked.join("draft")).unwrap();
     let locked = parked.join("build");
     std::fs::create_dir(&locked).unwrap();

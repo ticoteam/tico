@@ -7,6 +7,8 @@
 //! Meeting turns use the normal checkout and the server gives them their own conversation session.
 
 use std::collections::{HashMap, HashSet};
+use std::io::{self, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -704,11 +706,62 @@ fn recovery_ref(task: &str) -> String {
 // this ref was never moved, so applying its own snapshot would duplicate its changes.
 const EVICTING: &str = "refs/worktree/tico-evicting";
 
-fn parked_session(path: &Path) -> PathBuf {
-    path.with_file_name(format!(
-        ".evicted-{}",
+fn parking_record(main: &Path, path: &Path) -> PathBuf {
+    main.join(".git").join(format!(
+        "tico-parked-{}",
         path.file_name().unwrap_or_default().to_string_lossy()
     ))
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ParkedSession {
+    nonce: String,
+    device: u64,
+    inode: u64,
+}
+
+impl ParkedSession {
+    fn path(&self, original: &Path) -> Option<PathBuf> {
+        let nonce = uuid::Uuid::parse_str(&self.nonce).ok()?.simple();
+        let task = original.file_name()?.to_string_lossy();
+        Some(original.with_file_name(format!(".evicted-{task}-{nonce}")))
+    }
+
+    fn matches(&self, metadata: &std::fs::Metadata) -> bool {
+        metadata.is_dir() && metadata.dev() == self.device && metadata.ino() == self.inode
+    }
+}
+
+/// Publish the record before moving the checkout. Cleanup can then verify the directory's
+/// identity even after a partial deletion has removed its .git file.
+pub(super) fn park_session(main: &Path, path: &Path) -> io::Result<PathBuf> {
+    let source = path.symlink_metadata()?;
+    if !source.is_dir() {
+        return Err(io::Error::other("session checkout is not a directory"));
+    }
+    let parked = ParkedSession {
+        nonce: uuid::Uuid::new_v4().simple().to_string(),
+        device: source.dev(),
+        inode: source.ino(),
+    };
+    let destination = parked
+        .path(path)
+        .ok_or_else(|| io::Error::other("invalid parked session path"))?;
+    let record = parking_record(main, path);
+    let temporary = record.with_extension(&parked.nonce);
+    let mut file = std::fs::File::create_new(&temporary)?;
+    let published = (|| {
+        file.write_all(&serde_json::to_vec(&parked)?)?;
+        file.sync_all()?;
+        std::fs::hard_link(&temporary, &record)
+    })();
+    let _ = std::fs::remove_file(temporary);
+    published?;
+    if let Err(error) = std::fs::rename(path, &destination) {
+        let _ = std::fs::remove_file(record);
+        return Err(error);
+    }
+    Ok(destination)
 }
 
 async fn checked_git(path: &Path, env: &Env, args: &[&str], timeout: u64) -> Result<Out, Fault> {
@@ -872,13 +925,33 @@ pub(super) async fn save_session_wip(
     Ok(())
 }
 
-/// The moved tree is disposable once the snapshot is pinned. Removing its old registration by
-/// the original, absent path leaves the parked files alone. A partial deletion can only affect the
-/// parked copy, and a later open can retry its cleanup while rebuilding from the snapshot.
+/// A parked checkout is disposable once the snapshot is pinned and its directory identity agrees
+/// with the record. A later open can retry a partial deletion while rebuilding from the snapshot.
 async fn clean_parked(main: &Path, path: &Path, env: &Env) {
-    let parked = parked_session(path);
-    if !parked.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+    if !main
+        .join(".git")
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_dir())
+    {
         return;
+    }
+    let record = parking_record(main, path);
+    let Ok(data) = crate::regular_file::read(&record, crate::regular_file::SMALL) else {
+        return;
+    };
+    let Ok(parking) = serde_json::from_slice::<ParkedSession>(&data) else {
+        return;
+    };
+    let Some(parked) = parking.path(path) else {
+        return;
+    };
+    match parked.symlink_metadata() {
+        Ok(metadata) if parking.matches(&metadata) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let _ = std::fs::remove_file(record);
+            return;
+        }
+        _ => return,
     }
     if !path.exists() {
         let _ = g(
@@ -889,7 +962,14 @@ async fn clean_parked(main: &Path, path: &Path, env: &Env) {
         )
         .await;
     }
-    let cleanup = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(parked)).await;
+    let cleanup = tokio::task::spawn_blocking(move || -> io::Result<()> {
+        if !parking.matches(&parked.symlink_metadata()?) {
+            return Err(io::Error::other("parked session identity changed"));
+        }
+        std::fs::remove_dir_all(parked)?;
+        std::fs::remove_file(record)
+    })
+    .await;
     if !cleanup.is_ok_and(|result| result.is_ok()) {
         log(&format!(
             "Tico runner: could not fully clean the parked session for {}",
@@ -930,7 +1010,7 @@ async fn remove_at_cap(main: &Path, path: &Path, task: &str, env: &Env) -> Resul
         ]
         .iter()
         .any(|name| admin.join(name).exists())
-        || parked_session(path).symlink_metadata().is_ok()
+        || parking_record(main, path).symlink_metadata().is_ok()
     {
         return Ok(false);
     }
@@ -955,7 +1035,7 @@ async fn remove_at_cap(main: &Path, path: &Path, task: &str, env: &Env) -> Resul
         return Ok(false); // A superproject snapshot cannot preserve a submodule's working tree.
     }
     save_session_wip(path, &admin, task, env).await?;
-    if let Err(e) = std::fs::rename(path, parked_session(path)) {
+    if let Err(e) = park_session(main, path) {
         restore_evicted(path, task, env).await?;
         return Err(Fault::Io(e.to_string()));
     }
