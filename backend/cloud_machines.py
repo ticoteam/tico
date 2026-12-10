@@ -626,18 +626,35 @@ def roomy(disk):
     return free * 100 > ROOMY_PCT * total or free >= ROOMY_GB * 1024**3
 
 
+def base_open(current):
+    """Whether shared Base row `current` can take another bot: it is not being deleted, and one with no computer yet is
+    not stuck making it (it never enrolled, or the company is out of credit)."""
+    return (
+        bool(current)
+        and not current["deleting"]
+        and (current["runner_id"] is not None or current["problem"] not in ("no_enroll", "out_of_credit"))
+    )
+
+
 def roomiest_base(c, keys=None, at=None):
-    """Which of shared Bases `keys` (the company's, by default) a bot goes on: one with room before one nearly full
-    (`low_disk`), then the most free disk (a Base with no reading yet, such as one not made, counts as a fresh disk),
-    then the fewest bots, then the lowest number."""
+    """Which of shared Bases `keys` (the company's, by default) a bot goes on: one that can take it (`base_open`) before
+    one being deleted or stuck, then one with room before one nearly full (`low_disk`), then the most free disk (a Base
+    with no reading yet, such as one not made, counts as a fresh disk), then the fewest bots, then the lowest number."""
     keys = list(keys or base_keys(bases(c)))
     if len(keys) == 1:
         return keys[0]
     disks = base_disks(c, keys, at)
+    found = {key: row(c, key) for key in keys}
 
     def rank(key):
         disk = disks[key]
-        return (low_disk(disk), -disk["free_bytes"] if disk else -float("inf"), len(members(c, key)), keys.index(key))
+        return (
+            not base_open(found[key]),
+            low_disk(disk),
+            -disk["free_bytes"] if disk else -float("inf"),
+            len(members(c, key)),
+            keys.index(key),
+        )
 
     return min(keys, key=rank)
 

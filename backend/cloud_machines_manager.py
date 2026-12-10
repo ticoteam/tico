@@ -75,6 +75,8 @@ class Manager:
 
     def _tick(self):
         CM = _CM()
+        from . import cloud_machines_bases
+
         at = CM.now()
         with self.store.read() as c:
             if not CM.cloud_company(c, self.settings):
@@ -97,20 +99,24 @@ class Manager:
             keys = [r["bot"] for r in c.execute("SELECT bot FROM cloud_machines ORDER BY bot")]
             unshared = CM.SHARED not in keys and bool(CM.members(c))
             configured = CM.base_keys(CM.bases(c))
-            several = len(configured) > 1 or any(CM.shared_key(k) and k not in configured for k in keys)
-        if unshared or any(k not in keys for k in configured[1:]):  # a member whose row came another way than adopt
+            missing = unshared or any(k not in keys for k in configured[1:])
+            # Only a Base due to give a bot, or one past the company's count, opens a write: else a look writes nothing.
+            balancing = (
+                self.execution is not None
+                and (len(configured) > 1 or any(CM.shared_key(k) and k not in configured for k in keys))
+                and bool(cloud_machines_bases.due(c, at) or cloud_machines_bases.extra(c))
+            )
+        if missing:  # a member whose row came another way than adopt, or a Base the company runs without one
             with self.store.transaction() as c:
                 CM.ensure_shared(c)
                 CM.ensure_bases(c)
-        if several and self.execution is not None:
-            from . import cloud_machines_bases
-
+        if balancing:
             try:
                 with self.store.transaction() as c:
                     cloud_machines_bases.balance(c, self.execution, at)
             except Exception:  # the machines' own looks still run
                 CM.log.exception("Balancing the shared Bases failed")
-        if unshared or several:
+        if missing or balancing:
             with self.store.read() as c:
                 keys = [r["bot"] for r in c.execute("SELECT bot FROM cloud_machines ORDER BY bot")]
         for key in keys:

@@ -43,13 +43,17 @@ def movable(c: Any, key: Any):
 
 
 def move(c: Any, execution: Any, bot: Any, key: Any, reason: Any):
-    """Put `bot` on shared Base `key` and its computer. False, with nothing changed, when that computer cannot take it
-    now (`bind`)."""
+    """Put `bot` on shared Base `key` and its computer. A Base with no computer yet takes it at once: the bot's move is
+    then that Base's want, so its machine is made (`bot_want`), and its computer takes the bot when it enrolls. False,
+    with nothing changed, for a Base being deleted, or when its computer cannot take the bot now (`bind`)."""
     CM = _CM()
+    target = CM.row(c, key)
+    if not target or target["deleting"]:
+        return False
     was = CM.row(c, bot)["base"] or CM.SHARED
     c.execute("SAVEPOINT base_move")
     CM.save(c, bot, base=None if key == CM.SHARED else key)
-    if not CM.bind(c, execution, bot):
+    if target["runner_id"] and not CM.bind(c, execution, bot):
         c.execute("ROLLBACK TO base_move")
         c.execute("RELEASE base_move")
         return False
@@ -58,19 +62,43 @@ def move(c: Any, execution: Any, bot: Any, key: Any, reason: Any):
     return True
 
 
+def due(c: Any, at: Any):
+    """The company's Bases that may give a bot now (`rebalance`): nearly out of disk, and none given this past hour."""
+    CM = _CM()
+    keys = CM.base_keys(CM.bases(c))
+    disks = CM.base_disks(c, keys, at) if len(keys) > 1 else {}
+    found = []
+    for key in keys:
+        if not CM.low_disk(disks.get(key)):
+            continue
+        last = c.execute("SELECT value FROM registry_metadata WHERE key=?", (MOVED_KEY + key,)).fetchone()
+        if not last or at - float(last[0]) >= BASE_MOVE_GAP:
+            found.append(key)
+    return found
+
+
+def extra(c: Any):
+    """The shared Bases' rows past the company's count (`bases`): emptied and deleted by `drain`."""
+    CM = _CM()
+    kept = CM.base_keys(CM.bases(c))
+    return [
+        r["bot"]
+        for r in c.execute("SELECT bot FROM cloud_machines WHERE bot GLOB '_shared:*'")
+        if CM.shared_key(r["bot"]) and r["bot"] not in kept
+    ]
+
+
 def rebalance(c: Any, execution: Any, at: Any):
-    """A Base nearly out of disk (`low_disk`) gives one movable bot to the roomiest other Base that has room to spare
-    (`roomy`), at most once an hour per Base: a checkout moves by GitHub, so the next look sees the new disks first."""
+    """A Base nearly out of disk (`low_disk`) gives one movable bot to another Base, at most once an hour per Base: a
+    checkout moves by GitHub, so the next look sees the new disks first. A Base not made yet comes first (its disk is
+    fresh: taking the bot makes it), then the one with the most free of those with room to spare (`roomy`)."""
     CM = _CM()
     keys = CM.base_keys(CM.bases(c))
     disks = CM.base_disks(c, keys, at)
-    for key in keys:
-        if not CM.low_disk(disks[key]):
-            continue
-        last = c.execute("SELECT value FROM registry_metadata WHERE key=?", (MOVED_KEY + key,)).fetchone()
-        if last and at - float(last[0]) < BASE_MOVE_GAP:
-            continue
-        targets = sorted((k for k in keys if k != key and CM.roomy(disks[k])), key=lambda k: -disks[k]["free_bytes"])
+    for key in due(c, at):
+        unmade = [k for k in keys if k != key and (r := CM.row(c, k)) and not r["runner_id"] and CM.base_open(r)]
+        roomy = sorted((k for k in keys if k != key and CM.roomy(disks[k])), key=lambda k: -disks[k]["free_bytes"])
+        targets = unmade + roomy
         if not targets:
             continue
         for bot in movable(c, key):
@@ -89,20 +117,32 @@ def drain(c: Any, execution: Any, at: Any):
     and its row once HQ confirms."""
     CM = _CM()
     kept = CM.base_keys(CM.bases(c))
-    extra = [
-        r["bot"]
-        for r in c.execute("SELECT bot FROM cloud_machines WHERE bot GLOB '_shared:*'")
-        if CM.shared_key(r["bot"]) and r["bot"] not in kept
-    ]
-    for key in sorted(extra, key=lambda k: -int(k.removeprefix(CM.SHARED_PREFIX))):
+    for key in sorted(extra(c), key=lambda k: -int(k.removeprefix(CM.SHARED_PREFIX))):
         current = CM.row(c, key)
+        here = current["runner_id"]
         for bot in CM.members(c, key):
-            if not c.execute("SELECT 1 FROM assignments WHERE bot=?", (bot,)).fetchone():
+            # Not on this Base's computer, nor out on an overflow computer due back to it: nothing of it is here to move.
+            if not c.execute(
+                "SELECT 1 FROM assignments a WHERE a.bot=? AND (a.runner_id=? OR EXISTS "
+                "(SELECT 1 FROM burst_guests g WHERE g.bot=a.bot AND g.base_runner=?))",
+                (bot, here, here),
+            ).fetchone():
                 CM.save(c, bot, base=None if (to := CM.roomiest_base(c, kept, at)) == CM.SHARED else to)
         for bot in movable(c, key):
             if move(c, execution, bot, CM.roomiest_base(c, kept, at), "base_removed"):
                 break
-        if CM.members(c, key) or current["deleting"]:
+        if CM.members(c, key) or current["deleting"] or current["create_asked_at"] is not None:
+            continue
+        # A bot still on its computer (put there by hand), a turn still out there or a guest due back to it waits.
+        if (
+            here
+            and c.execute(
+                "SELECT 1 FROM assignments WHERE runner_id=? UNION ALL "
+                "SELECT 1 FROM attempts WHERE runner_id=? AND state IN ('leased','running') UNION ALL "
+                "SELECT 1 FROM burst_guests WHERE base_runner=? LIMIT 1",
+                (here, here, here),
+            ).fetchone()
+        ):
             continue
         if current["machine_id"] and current["state"] != "deleted":
             CM.intend_delete(c, current, "base_removed")

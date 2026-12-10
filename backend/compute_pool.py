@@ -250,32 +250,28 @@ def stays_put() -> str:
                           AND {WORKTREE_OWNER}='bot:'||a.bot)"""
 
 
+# Machine row `m` is a shared Base's: `_shared`, or `_shared:<n>` for a whole n of 2 and up (cloud_machines.shared_key).
+BASE_ROW = (
+    "(m.bot='_shared' OR (m.bot GLOB '_shared:[1-9]*' AND m.bot<>'_shared:1' AND substr(m.bot,9) NOT GLOB '*[^0-9]*'))"
+)
+
+
 def bases(c: Connection) -> list[Row]:
     """Each shared Base's computer that has enrolled and is not revoked, Base 1 first (`cloud_machines.base_keys`)."""
-    from . import cloud_machines
-
-    machines: Any = cloud_machines
-    keys = [
-        (str(row[0]), str(row[1]))
-        for row in c.execute(
-            "SELECT bot,runner_id FROM cloud_machines WHERE runner_id IS NOT NULL AND bot GLOB '_shared*'"
-        )
-        if machines.shared_key(row[0])
-    ]
-    found: list[Row] = []
-    for _, runner_id in sorted(keys, key=lambda pair: (len(pair[0]), pair[0])):
-        runner = c.execute(
-            "SELECT * FROM runners_with_state WHERE id=? AND revoked_at IS NULL", (runner_id,)
-        ).fetchone()
-        if runner:
-            found.append(runner)
-    return found
+    return c.execute(
+        "SELECT r.* FROM cloud_machines m JOIN runners_with_state r ON r.id=m.runner_id AND r.revoked_at IS NULL "
+        f"WHERE {BASE_ROW} ORDER BY length(m.bot),m.bot"
+    ).fetchall()
 
 
 def job_base(c: Connection, job: Row) -> Row | None:
     """The shared Base computer queued `job`'s bot is assigned to, or None when it is on no Base's."""
-    assigned = c.execute("SELECT runner_id FROM assignments WHERE bot=?", (job["bot_id"],)).fetchone()
-    return next((base for base in bases(c) if assigned and base["id"] == assigned[0]), None)
+    return c.execute(
+        "SELECT r.* FROM assignments a JOIN cloud_machines m ON m.runner_id=a.runner_id "
+        "JOIN runners_with_state r ON r.id=a.runner_id AND r.revoked_at IS NULL "
+        f"WHERE a.bot=? AND {BASE_ROW} LIMIT 1",
+        (job["bot_id"],),
+    ).fetchone()
 
 
 def candidate(

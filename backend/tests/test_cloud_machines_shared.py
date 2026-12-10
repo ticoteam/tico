@@ -1531,14 +1531,19 @@ def test_a_burst_return_never_lands_on_a_computer_that_is_gone_or_being_deleted(
 GB = 1024**3
 
 
-def base_computer(cloud, key, free_gb, published=()):
+def base_computer(cloud, key, free_gb, published=(), hq=False):
     """Shared Base `key` running on an enrolled computer whose disk has `free_gb` of 100 GB free and on which these
-    bots' checkouts are published; returns the computer's enrollment answer."""
+    bots' checkouts are published; returns the computer's enrollment answer. `hq`: HQ lists its machine too."""
     computer = runner(cloud.api, label=key)
     reported(cloud, computer)
     with cloud.store.transaction() as c:
         CM.ensure_shared(c, key)
         CM.save(c, key, runner_id=computer["runner_id"], machine_id="m-" + key, state="running")
+    if hq:
+        cloud.hq.machines["m-" + key] = {
+            **{"cost_month_usd": 0.0, "starts_month": 1, "last_error": "", "pending": None, "stopped_at": None},
+            **{"id": "m-" + key, "key": key, "size": "large", "state": "running", "started_at": H.now()},
+        }
     disk(cloud, computer, free_gb, published)
     return computer
 
@@ -1671,3 +1676,57 @@ def test_fewer_bases_empty_the_highest_one_bot_a_look_then_delete_it(cloud):
     balance(cloud)
     assert cloud.row("_shared:2") is None
     assert len(events(cloud, "cloud_machine.base_removed")) == 1
+
+
+def test_a_nearly_full_base_gives_a_bot_to_a_base_not_made_yet_which_its_move_makes(cloud):
+    one = base_computer(cloud, CM.SHARED, 50, hq=True)
+    on_base(cloud, one, "ops", "finance")
+    disk(cloud, one, 5, ("ops", "finance"))
+    post(cloud.api, "cloud-machines/shared", {"bases": 2})  # Base 2 has a row and no machine yet
+    balance(cloud)
+    assert bases_of(cloud, "ops", "finance") == {"finance": "_shared:2", "ops": CM.SHARED}
+    with cloud.store.read() as c:  # it stays on Base 1's computer until Base 2's enrolls
+        assert c.execute("SELECT runner_id FROM assignments WHERE bot='finance'").fetchone()[0] == one["runner_id"]
+    assert len(events(cloud, "cloud_machine.base_moved")) == 1
+    cloud.hq.calls.clear()
+    cloud.tick()
+    (made,) = [call for call in cloud.hq.calls if call[0] == "create"]
+    assert made[1] == "_shared:2"
+    two = post(cloud.api, "runners/enroll", {"code": made[3], "label": "boat-vm", "platform": "linux"})
+    with cloud.store.read() as c:
+        assert c.execute("SELECT runner_id FROM assignments WHERE bot='finance'").fetchone()[0] == two["runner_id"]
+
+
+def test_a_removed_base_rehomes_bots_off_its_computer_and_waits_for_anything_still_on_it(cloud):
+    post(cloud.api, "cloud-machines/shared", {"bases": 2})
+    one = base_computer(cloud, CM.SHARED, 50)
+    two = base_computer(cloud, "_shared:2", 50)
+    on_base(cloud, one, "ops")
+    on_base(cloud, two, "finance")
+    with cloud.store.transaction() as c:
+        CM.save(c, "ops", base="_shared:2")  # set to Base 2 while Base 1's computer runs it
+        CM.save(c, "finance", base=None)  # set to Base 1 while still on Base 2's computer
+    post(cloud.api, "cloud-machines/shared", {"bases": 1})
+    balance(cloud)
+    assert bases_of(cloud, "ops", "finance") == {"ops": CM.SHARED, "finance": CM.SHARED}
+    assert not cloud.row("_shared:2")["deleting"]  # finance is still on its computer
+    with cloud.store.transaction() as c:
+        c.execute("UPDATE assignments SET runner_id=? WHERE bot='finance'", (one["runner_id"],))
+        CM.save(c, "_shared:2", create_asked_at=cloud.at[0])  # a create still unanswered
+    balance(cloud)
+    assert not cloud.row("_shared:2")["deleting"]
+    with cloud.store.transaction() as c:
+        CM.save(c, "_shared:2", create_asked_at=None)
+    balance(cloud)
+    assert cloud.row("_shared:2")["deleting"]
+
+
+def test_a_new_bot_never_goes_on_a_base_being_deleted_or_stuck_unmade(cloud):
+    post(cloud.api, "cloud-machines/shared", {"bases": 3})
+    base_computer(cloud, CM.SHARED, 50)
+    base_computer(cloud, "_shared:2", 90)
+    with cloud.store.transaction() as c:
+        CM.save(c, "_shared:3", problem="no_enroll")
+        assert CM.roomiest_base(c, at=cloud.at[0]) == "_shared:2"
+        CM.intend_delete(c, CM.row(c, "_shared:2"))
+        assert CM.roomiest_base(c, at=cloud.at[0]) == CM.SHARED

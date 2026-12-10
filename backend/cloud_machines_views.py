@@ -746,8 +746,8 @@ def _remove(service: Any, who: Any, auth: Any, key: Any, request: Any, mutate: A
 
 def machine_name(c: Any, key: Any):
     CM = _CM()
-    if key == CM.SHARED:
-        return "Shared cloud machine"
+    if CM.shared_key(key):
+        return CM.base_label(key)
     found: dict[str, Any] = CM.H.bot(c, key) or {}
     return f"{found.get('slug') or key}'s cloud machine"
 
@@ -843,7 +843,7 @@ def health(c: Any, settings: Any = None, skip: Any = frozenset()):
         failed = (
             CM.update_failed(c, current["runner_id"]) if current["runner_id"] and current["mode"] == "cloud" else None
         )
-        if failed and (key == CM.SHARED or key in active):
+        if failed and (CM.shared_key(key) or key in active):
             why = str(failed["update_error"] or "").strip()[:120]
             lines.append(
                 f"{CM.machine_name(c, key)}: still on Tico {failed['release']}; its update to {failed['update_target']} "
