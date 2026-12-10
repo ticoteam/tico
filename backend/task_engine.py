@@ -1968,15 +1968,18 @@ def reopen_for_write(conn: "sqlite3.Connection", row: Row, by: str) -> Row:
 
 
 def _refile_target(conn: "sqlite3.Connection", by: str, row: Row, pipe: Row, to: str | None) -> Row:
-    """The destination's named work stage or its first work stage."""
+    """Find the named stage, defaulting to the same terminal kind or the first work stage."""
     order = stages(conn, str(pipe["id"]))
-    if not str(to or "").strip():
-        found = next((s for s in order if is_main_work(s)), None)
+    here = row["stage"]["kind"]
+    wanted = str(to or "").strip().lower()
+    if wanted:
+        candidates = [s for s in order if s["kind"] in ("work", here)]
+        found = next((s for s in candidates if s["id"].lower() == wanted), None)
+        found = found or next((s for s in candidates if s["name"].lower() == wanted), None)
+    elif here != "work":
+        found = next((s for s in order if s["kind"] == here), None)
     else:
-        wanted = str(to).strip()
-        work = [s for s in order if s["kind"] == "work"]
-        found = next((s for s in work if s["id"] == wanted), None)
-        found = found or next((s for s in work if s["name"].lower() == wanted.lower()), None)
+        found = next((s for s in order if is_main_work(s)), None)
     if not found:
         _refuse(conn, by, "task_no_such_stage", f"No stage {to} in {pipe['name']}", row["id"])
     return found
@@ -2011,15 +2014,17 @@ def refile(
     *,
     batch: str | None = None,
     turn_check: bool = True,
+    mover: bool | None = None,
 ) -> Row:
     """Move a task to a stage of another pipeline (docs/pipelines-v3.md, "Move to another pipeline"): the same task,
     with its number, label, history, comments, files and links. It is a re-file, not a forward move: the old stage's
     unmet requirements do not hold it, and it pushes past nothing. Entering the new stage is a normal entry: its owner
     rule, stage rules, room and wake apply. The old visit ends `moved` (its asks withdrawn), a snooze ends, and what the
     old stage did on entering is undone as a back move undoes it, except that sub-tasks stay open where they are. An
-    ended task reopens in the destination work stage. A bot says why. Another bot's running turn holds a bot's move
+    ended task keeps its status unless the caller names a work stage and can reopen it. A bot says why.
+    Another bot's running turn holds a bot's move
     (`task_turn_running`). `batch` is the bulk move it is part of, on its event."""
-    from . import private_pipelines
+    from . import private_pipelines, task_calls
 
     H = _h()
     row = task(conn, task_id)
@@ -2028,7 +2033,9 @@ def refile(
     check_version(conn, by, row, seen_version)
     pipe = pipeline_named(conn, by, to_pipeline, task_id)
     target = _refile_target(conn, by, row, pipe, to)
-    if row["status"] != "open":
+    reopening = row["status"] != "open" and target["kind"] == "work"
+    if reopening:
+        task_calls._may_work(conn, by, row, mover)
         target = short_of_queue(stages(conn, str(pipe["id"])), target) or target
     _need_why(conn, by, why, "move it to another pipeline", task_id)
     running = turn_running(conn, task_id, by) if turn_check and is_bot(by) else None
@@ -2099,7 +2106,7 @@ def refile(
         extra["prefix"] = _part(row, "pipeline").get("prefix") or ""
     if _stage_assignment(target, owner, extra):
         add_assignment_reader(conn, _assigner(row, by), row, owner)
-    if row["status"] != "open":
+    if reopening:
         extra.update(status="open", done_at=None, closed_at=None, closed_by_id=None)
         if row["status"] == "closed":
             from . import health_monitor
@@ -2120,7 +2127,8 @@ def refile(
     entered_visit = _open_visit(conn, task_id, target["id"], MOVED, ts)
     if picked:
         _picked(conn, task_id, entered_visit, target, picked[0])
-    stage_read(conn, task_id, target)
+    if target["kind"] == "work":
+        stage_read(conn, task_id, target)
     # The history line reads "Steven moved it from Dev › Ideas to Backlog › On ice — why" (both stages are named).
     revision = _event(
         conn,
@@ -2148,7 +2156,10 @@ def refile(
         stage_rules.record(conn, task_id, ruled, unable, SYSTEM, data={"owner": wanted or ""})
     _owned(conn, row, _task(conn, task_id), by)
     moved = _task(conn, task_id)
-    _wake_turn(conn, moved, stage_effects.enter(conn, moved, by))
+    if target["kind"] == "work":
+        _wake_turn(conn, moved, stage_effects.enter(conn, moved, by))
+    else:
+        _sync_wait(conn, task_id)
     task_effects.moved(conn, row, moved, MOVED, by, why, revision, batch=batch)
     return _task(conn, task_id)
 

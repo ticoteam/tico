@@ -325,9 +325,9 @@ def task_move_to(
     batch: str | None = None,
     reason_is_probe: bool = False,
 ) -> Row:
-    """Move a task to a stage of another pipeline (`task_engine.refile`): `to` names the stage (none: the first), and a
-    Done or Closed task reopens in the destination work stage. Anyone who reads the task may (docs/pipelines-v3.md,
-    "Who may move"): anyone may add tasks to any pipeline, a private one too. A bot says why. `to_pipeline` naming the
+    """Move a task to another pipeline (`task_engine.refile`). For a Done or Closed task, leaving `to` out keeps
+    its status. Naming a work stage reopens it with the same authority as an explicit reopen. See docs/pipelines-v3.md
+    ("Who may move"): anyone may add tasks to any pipeline, a private one too. A bot says why. `to_pipeline` naming the
     task's own pipeline is a move inside it (`task_move`)."""
     from . import task_engine as E
 
@@ -346,7 +346,7 @@ def task_move_to(
             reason_is_probe=reason_is_probe,
         )
     with task_effects.because(actor):
-        return E.refile(conn, task_id, str(pipe["id"]), to, actor, why, seen_version, batch=batch)
+        return E.refile(conn, task_id, str(pipe["id"]), to, actor, why, seen_version, batch=batch, mover=mover)
 
 
 @_task_write()

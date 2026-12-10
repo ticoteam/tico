@@ -24,7 +24,7 @@ from backend.item_sources import github as F
 from backend.blobs import Blobs
 from backend.store import H
 from backend.tests.helpers import engine as X
-from backend.tests.helpers.api import headers
+from backend.tests.helpers.api import headers, unrelated_task_managers
 from backend.tests.helpers.page_requirement import _page, _pipeline, _say, _stages, _task, _v
 
 ANA, BEN = X.ANA, "human:ben"
@@ -127,6 +127,11 @@ def test_attach_refuses_what_it_cannot_take(c, store):
         _attach(c, row, "page:" + fid, by=REVIEWER)
     assert _attach(c, row, "page:" + fid, by=BEN)["attached_by_id"] == BEN  # any person may
     E.move(c, row["id"], "product-closed", ANA, "Not now")
+    unrelated_task_managers(c, "writer")
+    c.execute("UPDATE humans SET teams=? WHERE id='cara'", ('["sales"]',))
+    with _refused("identity"):
+        _attach(c, row, "page:" + fid, by="human:cara")
+    assert E.task(c, row["id"])["status"] == "closed"
     made = P.attach(c, row["id"], "Spec page", "page:" + fid, ANA)
     reopened = E.task(c, row["id"])
     assert reopened["status"] == "open" and reopened["closed_at"] is None

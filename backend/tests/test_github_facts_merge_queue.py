@@ -199,6 +199,26 @@ def test_skipped_checks_meet_the_task_gate_but_a_failed_check_still_blocks(c, st
     assert line(c, task_id, "checks_pass") == want
 
 
+def test_all_skipped_needs_required_contexts_on_a_ready_head(c):
+    engineering(c)
+    task_id = new(c, 1)
+    gh = FakeGitHub()
+    gh.required[REPO] = ["checks"]
+    head = gh.open_pr(REPO, 1, draft=True)
+    gh.prs[(REPO, 1)]["base_ref"] = "main"
+    gh.run(REPO, head, "advisory", "skipped")
+    read(c, gh)
+    assert line(c, task_id, "checks_pass")[0] == R.NOT_MET
+
+    gh.prs[(REPO, 1)]["draft"] = False
+    read(c, gh)
+    assert line(c, task_id, "checks_pass") == (R.WAITING, "github", "Waiting for the required check checks")
+
+    gh.run(REPO, head, "checks", "skipped")
+    read(c, gh)
+    assert line(c, task_id, "checks_pass") == SKIPPED
+
+
 def test_neutral_and_skipped_runs_read_as_skipped_and_a_tico_run_does_not_rescue_them(c):
     assert [F.check_state("completed", r) for r in ("success", "neutral", "skipped")] == [
         "success",

@@ -122,9 +122,9 @@ def enter(conn, task_id, pipeline_id, by, *, assignee=None, parent=None, link="s
 def move(conn, task_id, to, by, why=None, seen_version=None, *, cascade=False) -> dict
     # Forward, push past, back, done, close, reopen. `to` is a stage id or a stage name, or NEXT, DONE, CLOSED, REOPEN.
     # `cascade` is the engine closing a task with the one that filed it.
-def refile(conn, task_id, to_pipeline, to, by, why=None, seen_version=None, *, batch=None, turn_check=True) -> dict
-    # Move to another pipeline: the same task (number, label, history) into the work stage `to` names there (None: the
-    # first), reopening ended tasks there. The old visit ends `moved`; the new visit follows normal entry rules.
+def refile(conn, task_id, to_pipeline, to, by, why=None, seen_version=None, *, batch=None, turn_check=True, mover=None) -> dict
+    # Move the same task to another pipeline. An ended task keeps its status unless `to` names a work stage and the
+    # caller can reopen it. The old visit ends `moved`; the new visit follows normal entry rules.
     # A bot gets task_turn_running while another bot's turn on the task runs.
 def advance(conn, task_id) -> dict | None
     # Forward, by the engine: moves the task on if everything is met and there is room. None when it stays.

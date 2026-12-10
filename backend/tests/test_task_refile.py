@@ -128,16 +128,24 @@ def test_a_running_turn_holds_another_bot_but_allows_a_person_to_move(c, boards)
     assert E.turn_running(c, row["id"]) == "builder"
 
 
-def test_done_and_closed_tasks_reopen_in_the_new_pipelines_work_stage(c, boards):
+def test_refiling_ended_tasks_keeps_status_unless_work_is_requested(c, boards):
     done = X.new_task(c, ANA, "Shipped the export", "dev", assignee=ANA)
-    E.move(c, done["id"], E.DONE, ANA, "shipped")
+    finished = E.move(c, done["id"], E.DONE, ANA, "shipped")
     closed = X.new_task(c, ANA, "Never mind", "dev", assignee=ANA)
-    E.move(c, closed["id"], E.CLOSED, ANA, "dropped")
-    a = E.refile(c, done["id"], "backlog", "Next up", ANA)
-    b = E.refile(c, closed["id"], "backlog", None, ANA)
-    assert (a["status"], a["stage_id"], a["done_at"]) == ("open", "backlog-next-up", None)
-    assert (b["status"], b["stage_id"], b["closed_at"]) == ("open", "backlog-on-ice", None)
+    dropped = E.move(c, closed["id"], E.CLOSED, ANA, "dropped")
+    a = E.refile(c, done["id"], "backlog", None, ANA)
+    b = E.refile(c, closed["id"], "backlog", "Closed", ANA)
+    assert (a["status"], a["stage_id"], a["done_at"]) == ("done", "backlog-done", finished["done_at"])
+    assert (b["status"], b["stage_id"], b["closed_at"]) == ("closed", "backlog-closed", dropped["closed_at"])
+    assert X.wakes(c, done["id"]) == X.wakes(c, closed["id"]) == []
+
+    with pytest.raises(H.Refused, match="identity"):
+        E.refile(c, done["id"], "dev", "Build", "bot:helper", "Resume", seen_version=a["version"])
+    reopened = E.refile(c, done["id"], "dev", "Build", ANA)
+    assert (reopened["status"], reopened["stage_id"], reopened["done_at"]) == ("open", "dev-build", None)
     assert len(X.wakes(c, done["id"], "bot:builder")) == 1
+    restored = E.refile(c, closed["id"], "dev", "Ideas", ANA)
+    assert (restored["status"], restored["stage_id"], restored["closed_at"]) == ("open", "dev-ideas", None)
 
 
 def test_open_asks_end_with_the_old_visit_and_sub_tasks_stay_open(c, boards):

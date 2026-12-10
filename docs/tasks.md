@@ -121,7 +121,8 @@ caller's rights; a task that can't change stays, and the board says how many and
   oldest first, each with one history line ("Numbered when General got the prefix G"); a number never changes.
 - The old stage's open asks are withdrawn, a snooze ends, and what the old stage did on entering is undone as a back
   move undoes it. Sub-tasks stay in their own pipelines, linked as they were.
-- A Done or Closed task reopens in the destination work stage.
+- A Done or Closed task keeps its status by default. To reopen it, name a destination work stage and use an account
+  with permission to reopen the task.
 - A bot's move of a task another bot is working returns `task_turn_running`. A person can move the task while the turn runs.
   There is no undo: move it back the same way.
 - Anyone who can read the task may move it, into any pipeline. A bot never lands a task past a person's OK, and only a

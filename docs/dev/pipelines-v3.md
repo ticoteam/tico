@@ -373,7 +373,8 @@ The life of a task, in a line: First stage → Stage → Last stage → Done.
   (`task_engine.refile`). A re-file, not a forward move: the old stage's requirements don't hold it, and entering the
   new stage is a normal entry (owner rule, stage rules, room, wake). The old visit ends `moved`, its asks withdrawn; a
   snooze ends; the old stage's on-enter action is undone as by Back, but sub-tasks stay open where they are. A Done or
-  Closed task reopens in the destination work stage. Anyone who reads the task may move it. A bot gives a reason,
+  Closed task keeps its status unless the mover names a work stage and can reopen the task. Anyone who reads the task
+  may refile it without reopening it. A bot gives a reason,
   respects people-only OKs, and waits while another bot's turn is running (`task_turn_running`).
 
 Every move records who, when and why, and raises the task's version. A move made against an old version is refused with

@@ -173,6 +173,8 @@ def test_a_test_run_s_sample_message_queues_its_archive_and_a_mailbox_the_owner_
 
 def test_task_actions_act_as_the_owner_with_the_automation_as_via(api):
     made = post(api, "tasks", {"owner": "ops", "title": "Check the deploy", "body": "Please."})
+    with api.app.state.store.transaction() as c:
+        done = H.task_done(c, "human:ana", made["id"], "Deploy checked")
     aid = post(
         api,
         "automations",
@@ -185,6 +187,8 @@ def test_task_actions_act_as_the_owner_with_the_automation_as_via(api):
             "SELECT actor_id AS actor, via FROM history_events WHERE subject_type='task' AND subject_id=? AND note='Seen by the automation'",
             (made["id"],),
         ).fetchone()
+        after = H.task(c, made["id"])
+    assert (after["status"], after["done_at"]) == ("done", done["done_at"])
     assert dict(row) == {"actor": "human:ana", "via": f"automation:{aid}"}
 
 

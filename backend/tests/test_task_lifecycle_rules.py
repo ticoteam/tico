@@ -4,6 +4,7 @@ import pytest
 
 from backend.store import H
 from backend.tests.helpers import engine as X
+from backend.tests.helpers.api import unrelated_task_managers
 
 ANA, BEN, CARA = H.human_actor("ana"), H.human_actor("ben"), H.human_actor("cara")
 CMO, SEO, LEGAL = H.bot_actor("cmo"), H.bot_actor("seo"), H.bot_actor("legal")
@@ -157,3 +158,13 @@ def test_a_note_on_a_done_task_resumes_work(c):
     done = H.task_done(c, CMO, t["id"], "Drafted.", _version(c, t["id"]))
     out = H.task_update(c, ANA, t["id"], note="The launch date changed.", seen_version=done["version"])
     assert (out["status"], out["done_at"], out["note"]) == ("open", None, "The launch date changed.")
+
+
+def test_a_collaborator_can_edit_a_note_without_reopening_a_done_task(c):
+    unrelated_task_managers(c, "cmo")
+    task = _make(c, ANA, "Draft the launch post", CMO, lane="company")
+    done = H.task_done(c, CMO, task["id"], "Drafted.", _version(c, task["id"]))
+    with _refused("This task is worked by"):
+        H.task_move(c, CARA, task["id"], H.TASK_REOPEN, "Follow up")
+    updated = H.task_update(c, CARA, task["id"], note="Archived copy", seen_version=done["version"])
+    assert (updated["status"], updated["done_at"], updated["note"]) == ("done", done["done_at"], "Archived copy")

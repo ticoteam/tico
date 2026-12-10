@@ -351,7 +351,11 @@ def attach(
         _refuse(
             conn, by, "identity", "Only the task's owner, whoever has it now, or a person attaches its page", task_id
         )
-    row = E.reopen_for_write(conn, row, by)
+    if row["status"] != "open":
+        from . import task_calls
+
+        task_calls._may_work(conn, by, row)
+        row = E.reopen_for_write(conn, row, by)
     found = requirement_of(conn, row, requirement)
     if found is None:
         _refuse(conn, by, "task_requirement", f'This stage has no page requirement "{requirement}"', task_id)

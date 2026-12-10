@@ -2541,7 +2541,15 @@ def task_update(
     )
     after = row
     if edited:
-        if status is None and note is not None and note != row.get("note"):
+        # Rules and automations write bookkeeping notes. Collaborators can edit without authority to restart work.
+        if (
+            row["status"] != "open"
+            and status is None
+            and "note" in args
+            and actor != H.TICO_ACTOR
+            and not (H.VIA.get() or "").startswith("automation:")
+            and task_calls.can_work(conn, actor, row, mover)
+        ):
             from . import task_engine
 
             task_engine.reopen_for_write(conn, row, actor)

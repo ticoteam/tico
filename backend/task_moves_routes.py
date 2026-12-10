@@ -531,7 +531,7 @@ _says("task_move", M.TaskMove, lambda body: [("Why", body.why)], _move_call)
     **api_v2(
         "Tasks",
         "moveTask",
-        "Move a task: to is next (with a why, past what is not met), done, closed, reopen, or a stage's id or name. With to_pipeline (another pipeline's id or name) it moves there, to the stage to names (its first when left out), keeping its number, label and history; a Done or Closed task reopens in the destination stage. A move that changed the task answers moved true with its new version; a company rule's hold answers held and changes nothing. A refusal is 409 with error, detail, missing, next and version (task_turn_running for a bot moving another bot's active task)",
+        "Move a task: to is next (with a why, past what is not met), done, closed, reopen, or a stage's id or name. With to_pipeline (another pipeline's id or name) it moves there, keeping its number, label and history. A Done or Closed task keeps its status unless the caller names a work stage and can reopen it. A move that changed the task answers moved true with its new version; a company rule's hold answers held and changes nothing. A refusal is 409 with error, detail, missing, next and version (task_turn_running for a bot moving another bot's active task)",
         TaskMoved,
         description="Within a pipeline, moves between a side stage and another work stage or Done need no why and count no requirements as skipped. Next from a side stage goes to the next main stage, or to Done when there is none.",
     ),
