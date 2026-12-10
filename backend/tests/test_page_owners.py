@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 from backend import page_owners, settings_catalog
-from backend.tests.helpers.api import claim, get, headers, post, put
+from backend.tests.helpers.api import assign, claim, get, headers, post, put, ready, runner
 from backend.tests.helpers.assistant import room
 from backend.tests.helpers.chat_goals import setup
 
@@ -253,10 +253,16 @@ def _refs(api, message_id):
 def test_a_message_to_the_assistant_carries_the_page_it_was_written_on(api):
     # One shape everywhere (#4857): the web sends from_page to the Assistant too, checked like a thread post's.
     room(api)
-    goals = {'page': 'goals', 'label': 'Goals'}
+    machine = runner(api)
+    assign(api, machine, 'assistant')
+    ready(api, machine, ['assistant'])
+    goals = {'page': 'goals', 'label': 'Goals', 'item': {'kind': 'goal', 'id': 'g1'}}
     sent = post(api, 'assistant/messages', {'text': 'Add these goals', 'from_page': goals})['message']
     refs = _refs(api, sent['id'])
     assert refs['from_page'] == goals and refs['assistant'] is True and 'page' not in refs
+    attempt = claim(api, machine, 'assistant')
+    assert attempt['message']['id'] == sent['id']
+    assert attempt['message']['refs']['from_page'] == goals
     # Beside the old app's page, from_page wins; the old page alone is still kept.
     both = {'text': 'Hi', 'from_page': goals, 'page': {'path': '#/goals', 'title': 'Goals'}}
     assert 'page' not in _refs(api, post(api, 'assistant/messages', both)['message']['id'])
