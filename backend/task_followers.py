@@ -1,10 +1,9 @@
-"""A task's own thread. Nobody follows a task: its comments are a log, and a comment reaches only whom it addresses
-(its @mentions, the author a Reply answers, the agent a session message is written to; threads.plan). The thread's
-`thread_followers` rows stay as read marks only.
+"""A task's own thread and its per-person "Notify me when done" opt-in.
 
-Until the upgrade floor passes the release that stopped following, the old follower API answers as if nobody
-follows: `follow` on create is accepted and ignored, GET .../followers lists nobody, and follow or unfollow answers and
-does nothing (backend/task_followers_routes.py).
+Task comments remain a log: nobody follows a task's comments (a comment reaches only whom it addresses;
+threads.plan), and `thread_followers` rows on a task thread stay read marks only. The task followers API
+(`GET/PUT /api/v2/tasks/{tid}/followers` and `tico task follow`) stores whether a person opted into
+receiving the task's closing "Done:" notice in Inbox (`task_notify_done`).
 """
 
 from . import hubdb as H
@@ -16,3 +15,43 @@ def thread_id(conn, row):
         return None
     conv = H.conversation(conn, row["conversation_id"])
     return conv["id"] if conv and conv.get("task_id") == row["id"] else None
+
+
+def notify_done_actors(conn, task_id: str) -> list[str]:
+    """Human actors who opted into being notified when `task_id` ends, oldest first."""
+    if not task_id:
+        return []
+    return [
+        str(r[0])
+        for r in conn.execute(
+            "SELECT actor FROM task_notify_done WHERE task_id=? ORDER BY created_at, actor",
+            (task_id,),
+        )
+    ]
+
+
+def is_notify_done(conn, task_id: str, actor: str | None) -> bool:
+    """Whether `actor` opted into being notified when `task_id` ends."""
+    if not task_id or not actor or not H.is_human(actor):
+        return False
+    return (
+        conn.execute(
+            "SELECT 1 FROM task_notify_done WHERE task_id=? AND actor=? LIMIT 1",
+            (task_id, actor),
+        ).fetchone()
+        is not None
+    )
+
+
+def set_notify_done(conn, task_id: str, actor: str, enabled: bool) -> bool:
+    """Turn 'Notify me when done' on or off for a human `actor` on `task_id`."""
+    if not task_id or not H.is_human(actor):
+        return False
+    if enabled:
+        conn.execute(
+            "INSERT OR IGNORE INTO task_notify_done (task_id, actor, created_at) VALUES (?, ?, ?)",
+            (task_id, actor, H.now()),
+        )
+        return True
+    conn.execute("DELETE FROM task_notify_done WHERE task_id=? AND actor=?", (task_id, actor))
+    return False

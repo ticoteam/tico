@@ -14,7 +14,7 @@ from backend import thread_rail as R
 from backend import threads
 from backend.auth import Identity
 from backend.tests.slug_ids import bot_ids_are_their_slugs  # noqa: F401  (each bot's id is its slug)
-from backend.tests.helpers.api import get, put, setup_attempt, unrelated_task_managers
+from backend.tests.helpers.api import get, post, put, setup_attempt, unrelated_task_managers
 from backend.tests.helpers.thread_seed import members_thread, say
 
 
@@ -306,9 +306,10 @@ def test_a_mention_of_a_dotted_id_names_only_that_person_and_a_trailing_full_sto
         assert threads.names(c, "human:ana", "cc @ana.lee") is False
 
 
-def test_finished_task_threads_are_always_excluded_from_inbox(api):
-    """Completed, closed, or cancelled task threads never appear in Inbox (even with an open @mention), while open task
-    threads stay visible."""
+def test_finished_pipeline_tasks_stay_quiet_while_opt_in_plain_and_closed_surface_in_inbox(api):
+    """Pipeline and routine tasks ending Done write a quiet Done line in the thread and stay out of Inbox (even with
+    an old @mention or follow), while (a) opted-in readers (including non-requesters), (b) plain direct tasks, and
+    (c) tasks Closed by a bot surface their completion line in Inbox and clear once marked read."""
     setup_attempt(api, "finance")
     now = H.now()
 
@@ -319,36 +320,129 @@ def test_finished_task_threads_are_always_excluded_from_inbox(api):
             (f"f-{root}", root, "human:ana", now, now),
         )
 
-    with api.app.state.store.transaction() as c:
-        done_task = H.task_create(c, "human:ana", "Finished feature", "Details.", "bot:finance", lint=False)
-        done_root = done_task["conversation_id"]
-        follow(c, done_root)
-        H.task_done(c, "bot:finance", done_task["id"], "Shipped.", seen_version=done_task["version"])
+    # Create a board pipeline ("ship") with one work stage owned by bot:finance.
+    post(
+        api,
+        "pipelines/ship",
+        {
+            "name": "Ship",
+            "prefix": "S",
+            "stages": [
+                {"id": "build", "name": "Build", "owner": "bot:finance", "requirements": [{"kind": "owner_done"}]}
+            ],
+        },
+        token="ana-test",
+    )
 
+    with api.app.state.store.transaction() as c:
+        # AC-1 & AC-7: Pipeline task ends Done -> Done line written quietly, excluded from Inbox even with follow/mention.
+        pipe_done = H.task_create(
+            c, "human:ana", "Pipeline shipped", "Details.", "bot:finance", pipeline="ship", lint=False
+        )
+        pipe_done_root = pipe_done["conversation_id"]
+        follow(c, pipe_done_root)
+        H.task_done(c, "bot:finance", pipe_done["id"], "Merged PR #1.", seen_version=pipe_done["version"])
+        threads.post(c, "bot:finance", pipe_done_root, "@ana quick follow-up after done.")
+
+        # AC-2 & non-requester reader: Pipeline task with Ben (non-requester) opted in, Ana (requester) not opted in.
+        pipe_optin = H.task_create(
+            c, "human:ana", "Pipeline opted in", "Details.", "bot:finance", pipeline="ship", lint=False
+        )
+        pipe_optin_root = pipe_optin["conversation_id"]
+        # Opt Ben in via task_followers before completion.
+        from backend import task_followers
+
+        task_followers.set_notify_done(c, pipe_optin["id"], "human:ben", True)
+        H.task_done(c, "bot:finance", pipe_optin["id"], "PR #2 live.", seen_version=pipe_optin["version"])
+
+        # AC-3: Plain (general, non-routine) task ends Done -> requester Ana hears it in Inbox.
+        plain_done = H.task_create(c, "human:ana", "Research CRMs", "Count CRMs.", "bot:finance", lint=False)
+        plain_done_root = plain_done["conversation_id"]
+        H.task_done(c, "bot:finance", plain_done["id"], "HubSpot 14, Salesforce 6.", seen_version=plain_done["version"])
+
+        # AC-4: Pipeline task Closed by a bot -> requester Ana hears it; self-closed by Ana stays quiet.
+        bot_closed = H.task_create(
+            c, "human:ana", "Migrate Slack links", "Old links.", "bot:finance", pipeline="ship", lint=False
+        )
+        bot_closed_root = bot_closed["conversation_id"]
+        H.task_close(
+            c, "bot:finance", bot_closed["id"], "Blocked on missing token.", seen_version=bot_closed["version"]
+        )
+
+        self_closed = H.task_create(
+            c, "human:ana", "Self closed", "Details.", "bot:finance", pipeline="ship", lint=False
+        )
+        self_closed_root = self_closed["conversation_id"]
+        follow(c, self_closed_root)
+        H.task_close(c, "human:ana", self_closed["id"], "No longer needed.", seen_version=self_closed["version"])
+
+        # AC-5: Housekeeping routine task (tasks.routine=1) ends Done -> stays quiet even on general pipeline;
+        # a person's own scheduled task with occurrence but routine=0 still notifies the requester.
+        routine_done = H.task_create(
+            c,
+            H.TICO_ACTOR,
+            "Nightly sweep",
+            "Sweep.",
+            "bot:finance",
+            requester_actor="human:ana",
+            housekeeping=True,
+            routine=True,
+            lint=False,
+        )
+        routine_done_root = routine_done["conversation_id"]
+        H.task_done(c, "bot:finance", routine_done["id"], "Swept.", seen_version=routine_done["version"])
+
+        person_occ_done = H.task_create(
+            c,
+            "human:ana",
+            "Morning brief",
+            "Summarize today.",
+            "bot:finance",
+            occurrence="auto-1:2026-12-10",
+            lint=False,
+        )
+        person_occ_root = person_occ_done["conversation_id"]
+        H.task_done(
+            c, "bot:finance", person_occ_done["id"], "Three items today.", seen_version=person_occ_done["version"]
+        )
+
+        # Open task stays visible.
         open_task = H.task_create(c, "human:ana", "Open feature", "Details.", "bot:finance", lint=False)
         open_root = open_task["conversation_id"]
         follow(c, open_root)
-
-        mentioned_done = H.task_create(c, "human:ana", "Mentioned then done", "Details.", "bot:finance", lint=False)
-        mention_root = mentioned_done["conversation_id"]
-        follow(c, mention_root)
-        H.task_done(c, "bot:finance", mentioned_done["id"], "Done.", seen_version=mentioned_done["version"])
-
-        closed_task = H.task_create(c, "human:ana", "Closed feature", "Details.", "bot:finance", lint=False)
-        closed_root = closed_task["conversation_id"]
-        follow(c, closed_root)
-        H.task_close(c, "human:ana", closed_task["id"], "No longer needed.", seen_version=closed_task["version"])
-
-        threads.post(c, "human:ben", done_root, "Finished shipping.")
         threads.post(c, "human:ben", open_root, "Still working on it.")
-        threads.post(c, "bot:finance", mention_root, "@ana quick question after done.")
-        threads.post(c, "bot:finance", closed_root, "@ana quick question after close.")
 
-    listed, _ = lane(api)
-    assert done_root not in listed, "done task thread is excluded"
-    assert mention_root not in listed, "done task thread with @mention is excluded"
-    assert closed_root not in listed, "closed task thread with @mention is excluded"
-    assert open_root in listed, "open task stays visible"
+        # Quiet Done line is still stored in the pipeline task's thread with zero deliveries.
+        [quiet_line] = c.execute(
+            "SELECT id, body, refs FROM messages WHERE wake_key LIKE ?", (f"{pipe_done['id']}:%:told",)
+        ).fetchall()
+        assert quiet_line["body"] == "Done: Merged PR #1."
+        assert c.execute("SELECT 1 FROM message_deliveries WHERE message_id=?", (quiet_line["id"],)).fetchall() == []
+
+    ana_listed, _ = lane(api, "ana-test")
+    assert pipe_done_root not in ana_listed, "pipeline Done stays out of requester's Inbox"
+    assert pipe_optin_root not in ana_listed, "pipeline Done stays out of non-opted-in requester's Inbox"
+    assert self_closed_root not in ana_listed, "self-closed task stays out of Inbox"
+    assert routine_done_root not in ana_listed, "housekeeping routine Done stays out of Inbox"
+    assert person_occ_root in ana_listed, "person's own scheduled task (routine=0) still notifies requester"
+    assert plain_done_root in ana_listed, "plain direct task Done surfaces in requester's Inbox"
+    assert bot_closed_root in ana_listed, "bot-closed pipeline task surfaces in requester's Inbox"
+    assert open_root in ana_listed, "open task stays visible"
+
+    ben_listed, _ = lane(api, "ben-test")
+    assert pipe_optin_root in ben_listed, "opted-in non-requester reader gets Done notice in Inbox"
+    assert pipe_done_root not in ben_listed
+
+    # Marking the delivered Done item read removes it cleanly from Ben's Inbox.
+    ver = int(ben_listed[pipe_optin_root]["item_version"])
+    put(
+        api,
+        "inbox/marks",
+        {"item_ref": f"thread:{pipe_optin_root}", "read_marks": [{"thread_id": pipe_optin_root, "seq": ver}]},
+        token="ben-test",
+    )
+    ben_after, _ = lane(api, "ben-test")
+    assert pipe_optin_root not in ben_after, "marking Done notice read clears it from Inbox"
 
 
 def test_slack_channels_respect_mentions_all_and_off_while_native_threads_always_appear(api):

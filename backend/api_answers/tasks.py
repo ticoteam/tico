@@ -221,6 +221,22 @@ class TaskFields(TypedDict):
     matter: NotRequired[Matter]
     email_send: NotRequired[TaskEmailSend]
     """The newest email send that belongs to this task or whose OK sits on it, while it is open or for a day after it ended; absent when none. Its state changes reach open pages as this task's `tasks` events (kind `email_send`) on GET /api/v2/events"""
+    notify_done: NotRequired[bool]
+    """On the task's own read: whether the caller opted into receiving this task's Done notice in Inbox."""
+
+
+@answer
+class TaskFollowerEntry(TypedDict):
+    actor: str
+    notify: Literal["done"]
+
+
+@answer
+class TaskFollowers(TypedDict):
+    task_id: str
+    following: bool
+    notify: Literal["done"] | None
+    followers: list[TaskFollowerEntry]
 
 
 @answer
