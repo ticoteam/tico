@@ -737,7 +737,7 @@ def asked_to_decide(standing: Standing, by: object) -> bool:
 
 
 # What a bot does to get a page a person OKs looked at again, instead of an ask of its own (task_engine.people_page).
-PAGE_OK_HINT = "Attach the new version; Tico asks the person."
+PAGE_OK_HINT = "Publish a new version of the page (or attach it); Tico asks the person."
 DOCUMENT_OK_HINT = "Write the new version of the {document}; it is submitted for approval."
 
 

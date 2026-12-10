@@ -634,8 +634,8 @@ REPLACES_ALONE = "replaces is for a file: a document or a page requirement conti
     "(changed: up to 15 bullets of 500 characters each) and what you did with each point (answered: up to 12 entries of 1000 characters each). "
     "With document instead, the HTML in text or the .html file at path is that document: a page linked to the task "
     "with that name as its role, the same as tico page publish --task --as. Say what changed in a comment; a document "
-    "takes no note. Spec, QA report (the proof), Release report, Invoice, Proposal, Results and Checked in production "
-    "are the names a stage approves; name any other document as you like.",
+    "takes no note. Use any clear 1-40 character label (such as Spec, QA report, Release report, or Launch plan) "
+    "matching the stage's instructions.",
     {
         "id": _s("Task id"),
         "document": {

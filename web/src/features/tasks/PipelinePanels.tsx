@@ -1675,7 +1675,7 @@ function StageEditorPanel({
                             const nextSettings = { ...settingsOf(q) };
                             if (nextDoc.trim()) nextSettings.document = nextDoc;
                             else delete nextSettings.document;
-                            return { ...q, settings: nextSettings, ...(!nextDoc.trim() ? { person_ids: null } : {}) };
+                            return { ...q, settings: nextSettings };
                           });
                         }}
                       />

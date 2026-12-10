@@ -70,7 +70,7 @@ def spec(company):
 
 def test_a_bots_ok_naming_the_page_a_person_oks_is_refused_while_a_question_is_allowed(spec):
     c, row, fid = spec
-    with pytest.raises(H.Refused, match="Attach the new version; Tico asks the person"):
+    with pytest.raises(H.Refused, match="Publish a new version of the page"):
         E.add_requirement(
             c, row["id"], WRITER, "ok", BEN, "Is this spec OK?", shows=[f"page:{fid}@1"], seen_version=_v(c, row)
         )
