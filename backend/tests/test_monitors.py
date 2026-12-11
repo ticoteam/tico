@@ -1491,3 +1491,11 @@ def test_flat_inventory_resolves_bot_uuid_department_names_and_legacy_pipeline_t
     assert by_id["wr_dept_1"]["edit_target"] == {"kind": "wake_rule", "id": "wr_dept_1"}
     assert by_id["wr_pipe_1"]["edit_target"] == {"kind": "wake_rule", "id": "wr_pipe_1"}
     assert by_id["sr_legacy_pipe"]["edit_target"] == {"kind": "stage_rule", "id": "sr_legacy_pipe"}
+
+
+def test_block_rule_events_read_as_words_not_wire_tokens():
+    from backend import monitors_api
+
+    assert monitors_api._event_words(["enters"]) == "Task enters"
+    assert monitors_api._event_words(["enters", "owner_changes"]) == "Task enters or owner changes"
+    assert monitors_api._event_words(["owner_changes", "bot_snoozes"]) == "Owner changes or agent snoozes"

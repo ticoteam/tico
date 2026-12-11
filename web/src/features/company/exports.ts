@@ -3,7 +3,7 @@
 export { CompanyPage, type CompanySearch } from './CompanyPage';
 export { ProductsPage, type ProductsSearch } from './ProductsPage';
 export { matterWhen, RiskPage, type RiskSearch, type RiskView } from './RiskPage';
-export { LinksEntry, RuleLinks } from './RuleLinks';
+export { RuleLinks } from './RuleLinks';
 export { floorQuery, goalNeedsQuery, goalsTreeQuery, productsQuery, risksQuery, riskQuery, type GoalColour, type GoalNeed, type TreeGoal } from './queries';
 export { Face, NameOf } from './parts';
 export {

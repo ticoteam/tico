@@ -370,7 +370,7 @@ export function ToolsPage({ search }: { search: ToolsSearch }) {
               </header>
               <div className="conv-body tool-body" data-scroll>
                 {/* a phone has them atop the list */}
-                {cards ? null : requests.length ? <Requests items={requests} /> : <Empty title="No requests" />}
+                {cards ? null : requests.length ? <Requests items={requests} /> : <Empty title="Select a tool" />}
               </div>
             </section>
           )
