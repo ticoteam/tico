@@ -31,9 +31,11 @@ def capped(cloud, max_cpu=64):
     put(cloud, CM.SIZES_KEY, {**listed, "caps": {**listed.get("caps", {}), "max_cpu": max_cpu}})
 
 
-def ledger(cloud, *buckets):
-    """The pressure ledger, `buckets` as (hours ago, {field: n})."""
+def ledger(cloud, *buckets, kept=None):
+    """The pressure ledger, `buckets` as (hours ago, {field: n}), begun `kept` hours ago (its oldest bucket's by
+    default)."""
     hour = int(cloud.at[0] // HOUR)
+    put(cloud, P.SINCE_KEY, hour - (kept if kept is not None else max([0, *(ago for ago, _ in buckets)])))
     put(
         cloud,
         P.KEY,
@@ -127,6 +129,7 @@ def test_no_base_is_added_for_disk_while_another_base_has_room(cloud):
     balance(cloud)
     assert count(cloud) == 2
     disk(cloud, two, 20)  # now no Base has room: Base 1 has been nearly full for seven hours
+    disk(cloud, one, 5, ("ops",))  # and ops can move to a new one
     balance(cloud)
     assert count(cloud) == 3 and last_change(cloud)["reason"] == "disk"
 
@@ -165,9 +168,23 @@ def test_a_base_is_added_for_load_only_when_turns_wait_and_overflow_runs_daily(c
     assert count(cloud) == 3  # HQ's CPU cap
 
 
+def test_a_load_add_waits_for_a_bot_that_can_move_to_the_new_base(cloud):
+    capped(cloud)
+    one = base_computer(cloud, CM.SHARED, 50)
+    on_base(cloud, one, "ops", "finance")  # neither checkout published yet: neither can move
+    ledger(cloud, (0, {"sat": 60}), (1, {"sat": 60}), (2, {"sat": 60}), (3, {"ovf": 600}))
+    balance(cloud)
+    assert count(cloud) == 1 and cloud.row("_shared:2") is None
+    disk(cloud, one, 50, ("ops",))
+    balance(cloud)
+    assert count(cloud) == 2 and bases_of(cloud, "ops", "finance") == {"ops": "_shared:2", "finance": CM.SHARED}
+
+
 def test_a_fixed_count_or_a_closed_company_never_scales(cloud, monkeypatch):
     capped(cloud)
-    base_computer(cloud, CM.SHARED, 50)
+    one = base_computer(cloud, CM.SHARED, 50)
+    on_base(cloud, one, "ops")
+    disk(cloud, one, 50, ("ops",))
     ledger(cloud, (0, {"sat": 60}), (1, {"sat": 60}), (2, {"sat": 60}), (3, {"ovf": 600}))
     post(cloud.api, "cloud-machines/shared", {"bases": 1})
     cloud.at[0] += 6 * HOUR
@@ -230,6 +247,18 @@ def test_no_base_is_removed_unless_every_condition_holds(cloud, case):
         ledger(cloud, (96, {"peak": 1}), (30, {"peak": 3}))  # Base 1 alone takes 4 turns: 60% is 2.4
     balance(cloud)
     assert count(cloud) == 2
+
+
+def test_an_idle_ledger_kept_three_days_is_quiet_and_a_new_one_is_not(cloud):
+    one, two = quiet_pair(cloud)
+    on_base(cloud, two, "ops")
+    disk(cloud, two, 80, ("ops",))
+    ledger(cloud, kept=3 * 24 - 1)  # nothing ever pressed, but the ledger began under three days ago
+    balance(cloud)
+    assert count(cloud) == 2
+    cloud.at[0] += HOUR
+    balance(cloud)
+    assert count(cloud) == 1 and last_change(cloud)["reason"] == "quiet"
 
 
 def test_a_base_being_emptied_is_kept_when_an_add_is_due_again(cloud):

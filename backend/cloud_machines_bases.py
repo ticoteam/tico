@@ -31,13 +31,14 @@ def _CM() -> Any:
 
 
 def balance(c: Any, execution: Any, at: Any, looks: Any = LOOKS):
-    """One look over the company's shared Bases: room first (`rebalance`), then the Bases it no longer runs (`drain`),
-    then the count (cloud_machines_autoscale: `up` adds a Base, `down` removes one), then the gentle moves."""
+    """One look over the company's shared Bases: room first (`rebalance`), then the count (cloud_machines_autoscale:
+    `up` adds a Base, `down` removes one), then the Bases it no longer runs (`drain`), then the gentle moves."""
     from . import cloud_machines_autoscale as autoscale
 
     rebalance(c, execution, at)
-    drain(c, execution, at)
+    # Before `drain`: a Base past the count that an add keeps again is not deleted on this very look.
     autoscale.scale(c, execution, at, up="up" in looks, down="down" in looks)
+    drain(c, execution, at)
     if "gentle" in looks:
         gentle_rebalance(c, execution, at)
 
@@ -222,17 +223,25 @@ def turn_minutes(c: Any, bots: Any, at: Any):
     out = {}
     for start in range(0, len(bots), 200):
         part = bots[start : start + 200]
-        marks = ",".join("?" * len(part))
         for r in c.execute(
-            "SELECT bot_id,sum(max(0,(julianday(CASE WHEN finished_at IS NULL OR finished_at>?1 THEN ?1 "
-            "ELSE finished_at END)-julianday(max(started_at,?2)))*1440)) FROM attempts "
-            f"WHERE bot_id IN ({marks}) AND started_at IS NOT NULL AND started_at<=?1 AND (finished_at>=?2 "
-            "OR finished_at IS NULL AND state IN ('leased','running')) GROUP BY bot_id",
-            (now, since, *part),
+            TURN_MINUTES_SQL.format(marks=",".join(f"?{n}" for n in range(3, len(part) + 3))), (now, since, *part)
         ):
             if r[1]:
                 out[r[0]] = r[1]
     return out
+
+
+# Two branches, each a seek on attempts_bot_finished (bot_id, finished_at): an OR of them would scan every attempt.
+TURN_MINUTES_SQL = (
+    "SELECT bot_id,sum(minutes) FROM ("
+    "SELECT bot_id,(julianday(min(finished_at,?1))-julianday(max(started_at,?2)))*1440 AS minutes FROM attempts "
+    "WHERE bot_id IN ({marks}) AND finished_at>=?2 AND started_at IS NOT NULL AND started_at<=?1 "
+    "UNION ALL "
+    "SELECT bot_id,(julianday(?1)-julianday(max(started_at,?2)))*1440 FROM attempts "
+    "WHERE bot_id IN ({marks}) AND finished_at IS NULL AND state IN ('leased','running') "
+    "AND started_at IS NOT NULL AND started_at<=?1"
+    ") WHERE minutes>0 GROUP BY bot_id"
+)
 
 
 def base_load(c: Any, key: Any, at: Any):
@@ -315,7 +324,8 @@ def gentle_moves(c: Any, at: Any):
 
     read = [k for k in made if disks[k]]
     for source in sorted(read, key=lambda k: _pct(disks[k])):
-        if _pct(disks[source]) >= SPREAD_BELOW_PCT or _gapped(c, source, at):
+        # A nearly full Base is `rebalance`'s, at its own pace.
+        if _pct(disks[source]) >= SPREAD_BELOW_PCT or CM.low_disk(disks[source]) or _gapped(c, source, at):
             continue
         targets = sorted(
             (

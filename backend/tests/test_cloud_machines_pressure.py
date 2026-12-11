@@ -113,6 +113,19 @@ def test_a_quiet_minute_opens_no_write_and_a_quiet_hour_has_no_bucket(cloud_stor
     assert opened[0] == 0 and len(stored(store)) == 2
 
 
+def test_an_idle_companys_first_look_records_when_the_ledger_began_and_then_writes_nothing(cloud_store, monkeypatch):  # noqa: F811
+    store, manager = cloud_store.store, cloud_store.manager
+    with store.transaction() as c:  # a company whose ledger has not begun
+        c.execute("DELETE FROM registry_metadata WHERE key IN (?,?)", (P.KEY, P.SINCE_KEY))
+    at = 3600 * 500_000
+    opened = writes(store, monkeypatch)
+    for minute in range(0, 180):
+        manager.pressure(at + 60 * minute)
+    assert opened[0] == 1 and stored(store) is None
+    with store.read() as c:
+        assert P.since(c) == 500_000 and P.ledger(c, at) == []
+
+
 def test_the_ledger_keeps_one_week_and_reads_past_junk():
     at = 3600 * 500_000
     buckets = [{"h": 500_000 - n, **QUIET, "ovf": 1} for n in range(P.HOURS + 20, 0, -1)]

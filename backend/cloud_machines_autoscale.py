@@ -115,13 +115,14 @@ def up_reason(c: Any, at: Any, since: Any = None):
 
 def quiet(c: Any, at: Any):
     """Whether each of the last QUIET_DAYS days had no waiting turn and at most QUIET_OVF overflow VM-minutes, with the
-    ledger kept for all of them (a fresh ledger is not a quiet one)."""
+    ledger kept for all of them (`pressure.since`: a fresh ledger is not a quiet one, an empty old one is)."""
     from . import cloud_machines_pressure as pressure
 
-    buckets = pressure.ledger(c, at)
     hour = int(at // 3600)
-    if not buckets or buckets[0]["h"] > hour - 24 * QUIET_DAYS:
+    began = pressure.since(c)
+    if began is None or began > hour - 24 * QUIET_DAYS:
         return False
+    buckets = pressure.ledger(c, at)
     for day in range(QUIET_DAYS):
         found = [b for b in buckets if hour - 24 * (day + 1) < b["h"] <= hour - 24 * day]
         if sum(b["sat"] for b in found) or sum(b["ovf"] for b in found) > QUIET_OVF:
@@ -130,8 +131,8 @@ def quiet(c: Any, at: Any):
 
 
 def fits(c: Any, at: Any, keys: Any):
-    """Whether the work on Bases `keys` fits on all but the last: their used disk within FIT_USED of the rest's average
-    disk each, and the busiest hour of the last QUIET_DAYS within FIT_PEAK of the rest's turn places."""
+    """Whether the work on Bases `keys` fits on all but the last: their used disk within FIT_USED of the rest's disks,
+    and the busiest hour of the last QUIET_DAYS within FIT_PEAK of the rest's turn places."""
     from . import cloud_machines_pressure as pressure
 
     CM = _CM()
@@ -142,8 +143,7 @@ def fits(c: Any, at: Any, keys: Any):
     if not all(disks[k] for k in keys):
         return False
     used = sum(disks[k]["total_bytes"] - disks[k]["free_bytes"] for k in keys)
-    average = sum(disks[k]["total_bytes"] for k in keys) / len(keys)
-    if used > (len(keys) - 1) * average * FIT_USED:
+    if used > sum(disks[k]["total_bytes"] for k in keys[:-1]) * FIT_USED:
         return False
     hour = int(at // 3600)
     peak = max((b["peak"] for b in pressure.ledger(c, at) if b["h"] > hour - 24 * QUIET_DAYS), default=0)
@@ -152,7 +152,7 @@ def fits(c: Any, at: Any, keys: Any):
 
 def plan(c: Any, at: Any, up: bool = True, down: bool = True, since: Any = None):
     """(count, reason) when the count is due to change now, else None; read only."""
-    from .cloud_machines_bases import extra, making
+    from .cloud_machines_bases import extra, making, movable
 
     CM = _CM()
     policy = CM.bases_policy(c)
@@ -168,7 +168,9 @@ def plan(c: Any, at: Any, up: bool = True, down: bool = True, since: Any = None)
         return None
     if up and count < CM.max_bases(c) and after >= UP_COOLDOWN and not _unmade(c, keys) and not _closed(c):
         reason = up_reason(c, at, since)
-        if reason:
+        # A new Base is made with its first bot: with none that can move now (all mid-turn), the next look tries again
+        # rather than leave an empty Base waiting to be made.
+        if reason and ((gone == [back] and CM.members(c, back)) or any(movable(c, k) for k in keys)):
             return count + 1, reason
     added = change is not None and change["to"] > change["from"]
     if (

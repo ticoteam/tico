@@ -190,9 +190,10 @@ class Manager:
         saturated = CM.compute_pool.base_saturated(at) or bool(waiting and at - waiting[1] >= CM.BURST_WAIT)
         with self.store.read() as c:
             now = pressure.reading(c, saturated)
-            if pressure.merged(pressure.ledger(c, at), now, at) is None:
+            if pressure.merged(pressure.ledger(c, at), now, at) is None and pressure.since(c) is not None:
                 return
-        with self.store.transaction() as c:
+        with self.store.transaction() as c:  # the first reading also records when the ledger began
+            pressure.begin(c, at)
             pressure.record(c, now, at)
 
     def burst_base(self, c: Any):
