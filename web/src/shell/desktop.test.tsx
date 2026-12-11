@@ -121,6 +121,11 @@ describe('the Mac desktop window frame', () => {
     expect(CSS).toMatch(/\.phone:not\(\[data-split\]\)>\.pg\{[^}]*padding-top:\s*calc\(var\(--desktop-inset-top\)\)/);
   });
 
+  it('keeps full-screen Viewer below the Mac window buttons and title bar', () => {
+    expect(CSS).toMatch(/:root\[data-desktop="mac"\]:not\(\[data-layout="cards"\]\)\s+\.vw-viewport\{[^}]*padding-top:\s*calc\(max\(var\(--s-4\),\s*var\(--desktop-inset-top\)\s*\+\s*var\(--s-2\)\)\)/);
+    expect(CSS).toMatch(/:root\[data-desktop="mac"\]\[data-layout="cards"\]\s+\.vw\{[^}]*padding-top:\s*calc\(max\(env\(safe-area-inset-top\),\s*var\(--desktop-inset-top\)\)\)/);
+  });
+
   it('sets no region outside the Mac app', () => {
     document.body.innerHTML = DESK;
     expect(region($('.ibx-title'))).toBe('none');
