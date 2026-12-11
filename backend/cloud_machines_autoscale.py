@@ -16,6 +16,8 @@ writes nothing.
   waiting turn and at most QUIET_OVF overflow VM-minutes, the Bases left would still average FIT_USED of their disk
   used at most, and the busiest hour of those days used at most FIT_PEAK of their turn places. `drain` empties and
   deletes the highest Base.
+- Take back (`create_failed`), at once and whatever the cooldowns: the highest Base when Tico added it and HQ will not
+  make it (`cloud_machines.base_open`). `drain` sends its first bot back and deletes its row.
 
 The two never meet: adding needs every Base under 25% free or daily overflow, removing needs 45% free on average and
 three quiet days. A Base still being emptied when an add is due comes back: setting the count back keeps it and its
@@ -52,11 +54,7 @@ def _within(buckets: Any, at: Any, hours: int, field: str):
 
 def low_disk_since(c: Any):
     """{Base key: epoch seconds it has been nearly full since}, as last recorded."""
-    found = c.execute("SELECT value FROM registry_metadata WHERE key=?", (LOW_DISK_KEY,)).fetchone()
-    try:
-        value = json.loads(found[0]) if found else {}
-    except (TypeError, ValueError):
-        value = {}
+    value = _CM()._stored_json(c, LOW_DISK_KEY)
     if not isinstance(value, dict):
         return {}
     return {k: float(v) for k, v in value.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
@@ -150,6 +148,24 @@ def fits(c: Any, at: Any, keys: Any):
     return peak <= FIT_PEAK * sum(_slots(c, r["runner_id"]) for r in rows[:-1])
 
 
+def create_failed(c: Any, policy: Any, count: int, change: Any):
+    """Whether the highest Base is one Tico added that HQ will not make (`base_open`: it refused the create, it never
+    enrolled, or the company is out of credit). Its bot waits on a machine that is not coming, and every look after
+    sees a Base being made, so nothing scales again: it is taken back at once, whatever the cooldowns, and `drain`
+    sends its bot back and deletes its row. A person's Base stays, with its problem on Health."""
+    CM = _CM()
+    top = CM.row(c, CM.base_keys(count)[-1]) if count > max(1, policy["min"]) else None
+    return bool(
+        top
+        and not top["runner_id"]
+        and top["create_asked_at"] is None
+        and not CM.base_open(top)
+        and change
+        and change["by"] == CM.H.TICO_ACTOR
+        and change["from"] < change["to"] == count
+    )
+
+
 def plan(c: Any, at: Any, up: bool = True, down: bool = True, since: Any = None):
     """(count, reason) when the count is due to change now, else None; read only."""
     from .cloud_machines_bases import extra, making, movable
@@ -166,6 +182,8 @@ def plan(c: Any, at: Any, up: bool = True, down: bool = True, since: Any = None)
     gone, back = extra(c), CM.base_keys(count + 1)[-1]
     if gone and (gone != [back] or (CM.row(c, back) or {}).get("deleting")):
         return None
+    if create_failed(c, policy, count, change):
+        return count - 1, "create_failed"
     if up and count < CM.max_bases(c) and after >= UP_COOLDOWN and not _unmade(c, keys) and not _closed(c):
         reason = up_reason(c, at, since)
         # A new Base is made with its first bot: with none that can move now (all mid-turn), the next look tries again
@@ -206,10 +224,7 @@ def scale(c: Any, execution: Any, at: Any, up: bool = True, down: bool = True):
     if up:
         since = low_disk_now(c, at)
         if since != low_disk_since(c):
-            c.execute(
-                "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                (LOW_DISK_KEY, json.dumps(since, separators=(",", ":"))),
-            )
+            CM.put_meta(c, LOW_DISK_KEY, json.dumps(since, separators=(",", ":")))
     found = plan(c, at, up, down, since)
     if not found:
         return False

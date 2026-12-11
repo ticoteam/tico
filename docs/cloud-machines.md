@@ -70,8 +70,9 @@ this.
     (`bases` on `POST /api/v2/cloud-machines/shared`, `tico cloud set --bases 2`) or go back to auto with a floor
     (`bases_mode: "auto"` and `bases_min`, `tico cloud set --bases auto --min 2`; a count under the floor rises to it
     now). `GET /api/v2/cloud-machines` shows `bases`, `bases_mode`, `bases_min`, `bases_max` (the most auto adds: what
-    HQ's CPU cap leaves after the company's own machines and one overflow machine, 8 CPUs a Base) and `bases_change`, the
-    last change (`at`, `from`, `to`, `reason`: person, disk, load or quiet; `by`). Each change is a
+    HQ's CPU cap leaves after the company's own machines and one overflow machine, each Base at Base 1's size and at
+    least 8 CPUs) and `bases_change`, the last change (`at`, `from`, `to`, `reason`: person, disk, load, quiet or
+    create_failed; `by`). Each change is a
     `cloud_machine.bases_changed` event.
   - **What people see.** Settings > Computers heads the list with one row, "Cloud compute · Automatic" (or "Fixed N"):
     healthy or what needs a look, how many bots have a turn running, how many Bases and, only while some run, overflow
@@ -93,6 +94,9 @@ this.
     days had no waiting turn and at most an hour of overflow, the Bases left would average at least 45% free disk, and
     their turn places would have held those days' busiest hour at 60%. The highest Base is emptied as below. A Base
     still being emptied when an add is due is kept, with its remaining bots.
+  - **Auto takes back a Base HQ will not make** at once, whatever the cooldowns: when the Base it last added has no
+    computer and HQ refused its create, it never enrolled, or the company is out of credit, its bot goes back and its
+    row is deleted (`create_failed`). No bot is placed on such a Base meanwhile.
   - **Placement.** A bot newly set to a shared machine goes on the Base with the most free disk, in 10 GB steps (a
     nearly full one, under 15% or 10 GB free, last), then the least turn time this past week, then the fewest bots, and
     stays there (`base` on its row; empty is Base 1).
@@ -106,7 +110,10 @@ this.
     task worktree.
   - **Fewer Bases** empties the highest ones the same way, one such bot a look, except that a bot with idle task
     worktrees goes too: the Base's computer saves each one to GitHub and removes it, and the bot's new Base sets it up
-    again. Then it deletes each emptied Base's machine, never before those saves, and, once HQ confirms, its row.
+    again. Then it deletes each emptied Base's machine, never before those saves, and, once HQ confirms, its row. A
+    save the computer refused waits for its retry, and the machine may pause until then. A Base still being emptied
+    3 hours after the count went down, or whose computer has used up its quick retries of a save, shows "Waiting to
+    finish moving bots or saving worktrees" and the pool needs attention.
     Overflow works per Base: a bot spills over when its own Base is busy and comes back to that Base.
 - **Wake now.** A stopped machine is woken once for a bot's newest queued work; if that wake runs nothing, it is not
   woken for the same work again, and the bot's chat and Health's Turns line say so ("its cloud machine was woken at

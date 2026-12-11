@@ -169,6 +169,54 @@ def test_a_base_is_added_for_load_only_when_turns_wait_and_overflow_runs_daily(c
     assert count(cloud) == 3  # HQ's CPU cap
 
 
+def test_the_most_bases_counts_each_base_at_base_1s_size(cloud):
+    """Every Base is made at Base 1's size: at HQ's sizes (Large 8 CPUs, XLarge 16) a 64-CPU cap holds three XLarge
+    Bases and the overflow machine's 8, not seven."""
+    hq_sizes = [{"name": "large", "cpu": 8}, {"name": "xlarge", "cpu": 16}]
+    put(cloud, CM.SIZES_KEY, {"sizes": hq_sizes, "caps": {"max_cpu": 64}})
+    with cloud.store.transaction() as c:
+        CM.ensure_shared(c)
+        assert CM.max_bases(c) == 7
+        CM.save(c, CM.SHARED, size="xlarge")
+        assert CM.max_bases(c) == 3
+
+
+def test_an_added_base_hq_will_not_make_is_taken_back_and_its_bot_goes_home(cloud):
+    """HQ refusing the new Base's create leaves it with no computer and a problem: no bot is placed on it, and the add
+    is taken back at once (no week's wait after an add), so its bot returns to Base 1 and scaling is not stuck behind a
+    Base forever being made."""
+    capped(cloud)
+    one = base_computer(cloud, CM.SHARED, 50, hq=True)
+    on_base(cloud, one, "ops", "finance")
+    disk(cloud, one, 50, ("ops",))
+    ledger(cloud, (0, {"sat": 60}), (1, {"sat": 60}), (2, {"sat": 60}), (3, {"ovf": 600}))
+    balance(cloud)
+    assert count(cloud) == 2 and bases_of(cloud, "ops") == {"ops": "_shared:2"}
+    with cloud.store.transaction() as c:  # what the manager records when HQ refuses the create
+        CM.save(c, "_shared:2", problem="hq:cpu_cap", problem_at=H.now())
+        assert CM.roomiest_base(c, at=cloud.at[0]) == CM.SHARED
+        assert A.plan(c, cloud.at[0]) == (1, "create_failed")
+        assert B.wanted(c, cloud.at[0], looks=("up",))
+    balance(cloud)
+    assert count(cloud) == 1 and last_change(cloud)["reason"] == "create_failed"
+    assert bases_of(cloud, "ops") == {"ops": CM.SHARED} and cloud.row("_shared:2") is None
+    with cloud.store.read() as c:
+        assert c.execute("SELECT runner_id FROM assignments WHERE bot='ops'").fetchone()[0] == one["runner_id"]
+        assert A.plan(c, cloud.at[0]) is None
+
+
+def test_an_unreadable_move_mark_reads_as_none(cloud):
+    """A move mark that is not a number never stops the look: the Base reads as not having given a bot."""
+    put(cloud, CM.BASES_KEY, 2)
+    one = base_computer(cloud, CM.SHARED, 5)
+    base_computer(cloud, "_shared:2", 50)
+    on_base(cloud, one, "ops")
+    with cloud.store.transaction() as c:
+        CM.put_meta(c, B.MOVED_KEY + CM.SHARED, "not a time")
+        assert B.due(c, cloud.at[0]) == [CM.SHARED]
+        assert B.wanted(c, cloud.at[0])
+
+
 def test_a_load_add_waits_for_a_bot_that_can_move_to_the_new_base(cloud):
     capped(cloud)
     one = base_computer(cloud, CM.SHARED, 50)
