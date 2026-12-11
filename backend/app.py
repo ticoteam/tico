@@ -1624,7 +1624,6 @@ def _configure_features(
     from . import sql
 
     sql.wire(app, store=store)
-    api_routing.include(app, sql.router)
     from . import judge
 
     judge.wire(app)

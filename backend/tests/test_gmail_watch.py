@@ -462,11 +462,13 @@ def test_only_inbox_owner_ends_intake_hold_and_visibility_follows_mailbox(api, a
     audit = f"audit?object=automation:{aid}&limit=1"
     assert get(api, audit)["rows"][0]["after"][action] == 1
     query = {"sql": "SELECT detail FROM events WHERE target=? AND action LIKE 'automation.hold_%'", "params": [aid]}
-    assert len(post(api, "sql", query)["rows"]) == 1
+    from backend.tests.helpers.sql import query as sql_query
+
+    assert len(sql_query(api, query["sql"], params=query["params"])["rows"]) == 1
     with store.transaction() as c:
         MA.revoke(c, "human:ben", box["id"], grant["id"])
     assert get(api, audit) == {"rows": [], "next": None}
-    assert post(api, "sql", query)["rows"] == []
+    assert sql_query(api, query["sql"], params=query["params"])["rows"] == []
     assert get(api, audit, token="ben-test")["rows"][0]["after"][action] == 1
 
 
@@ -723,8 +725,10 @@ def test_entity_and_inbox_gate_threads_subthreads_and_history_before_paging(watc
     assert [row["id"] for row in answer["rows"]] == [root]
     page = api.get(url, params={**params, "after": answer["next"]}, headers=headers()).json()
     assert [row["id"] for row in page["rows"]] == ["visible-activity"]
+    from backend.tests.helpers.sql import query as sql_query
+
     for token, expected in (("ana-test", 1), ("ben-test", 0)):
-        result = post(api, "sql", {"sql": f"SELECT body FROM messages WHERE id='{parent}'"}, token)
+        result = sql_query(api, f"SELECT body FROM messages WHERE id='{parent}'", token=token)
         assert len(result["rows"]) == expected
     with store.transaction() as c:
         grant = MA.grant(c, "human:ana", mailbox, "person", "ben", "read")

@@ -238,8 +238,6 @@ def run(args, who=None):
         if browsing
         else 45
         if args.cmd in ("decision", "gateway")
-        else 30
-        if args.cmd == "sql"
         else 120
         if args.cmd == "listening"
         else 130
@@ -593,10 +591,6 @@ def run(args, who=None):
                 "operation_id": key,
             },
         )
-    if cmd == "sql":
-        return unwrap(
-            call_tool("tico_sql", {"sql": args.sql, "params": sql_params(args.param), "max_rows": args.max_rows})
-        )
     raise APIError("unsupported", "This command is not supported by the remote API")
 
 
@@ -908,22 +902,6 @@ def judge(client, args):
         raise APIError(exc.code, exc.detail, exc.status, exc.retryable) from exc
 
 
-def sql_params(pairs):
-    """`--param key=value` pairs as the named bindings the API takes; numbers bind as numbers."""
-    params = {}
-    for pair in pairs or []:
-        key, sep, value = pair.partition("=")
-        if not sep or not key:
-            raise APIError("usage", "--param takes key=value")
-        if re.fullmatch(r"-?\d+", value):
-            params[key] = int(value)
-        elif re.fullmatch(r"-?\d+\.\d+", value):
-            params[key] = float(value)
-        else:
-            params[key] = value
-    return params
-
-
 def sql_table(result, width=60):
     """A compact aligned table, one value per cell, with a trailing count line."""
     columns, rows = result["columns"], result["rows"]
@@ -972,8 +950,6 @@ def main(args, who=None, fields=None, after=None):
             print(json.dumps(profiles.pick(result, fields), indent=2, default=str))
         elif (spec := cli_spec.of(args)) is not None and spec.render and not args.json:
             print(spec.render(args, result))
-        elif args.cmd == "sql" and not args.json:
-            print(sql_csv(result) if args.csv else sql_table(result))
         elif args.cmd == "db" and not args.json:
             from clients import dbquery
 

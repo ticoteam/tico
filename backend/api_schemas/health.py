@@ -328,5 +328,12 @@ SCHEMAS.update(
                 }
             }
         ),
+        "WeeklyStats": obj(
+            {
+                "metric": "s",
+                "rows": items(_OPEN),
+                "truncated": "b",
+            }
+        ),
     }
 )

@@ -135,9 +135,9 @@ proposes anything with a side effect for their own click ([The Assistant](assist
 Assistant too: it hands research to the Librarian and bot work to Agent Ops. There is no shared
 Tico chat page and no Tico Live; humans can also act across Tico through their own external agent over Tico's
 MCP ([Connect an external agent](connect-an-agent.md)).
-The database itself is readable with plain SQL (`tico sql`, the SQL page, `POST /api/v2/sql`):
-one `SELECT` at a time, each caller seeing only what the JSON API would show it, credentials never
-([Querying Tico with SQL](hub-sql.md)).
+Structured reads go through typed REST endpoints (such as `GET /api/v2/tasks`, `GET /api/v2/pipelines/{id}/events`,
+`GET /api/v2/history`, and `GET /api/v2/stats/weekly`), each enforcing the caller's visibility and excluding
+credentials ([Internal guarded SQL views](hub-sql.md)).
 
 **Your Mac's runner** — the Rust runner `tico-runner` (`runner-rs/`), with Python helpers in `runner_support/` for the side
 jobs, registered once with **Add computer** in **Settings → Computers** (`scripts/setup-runner.sh`, credential in
@@ -259,8 +259,8 @@ all finished wakes the task's owner while the task is its turn (`pr_checks_done`
 work wakes (an assignment, a blocker, a routine, a due date, a snooze ending, a finished sub-task) and anything
 no rule names waits as a note (`default_note`). Teams, pipelines, departments, bots and
 single tasks can override these with rules of their own (the **What wakes** automations on the Automations page). Every message to a bot records the
-rule that decided it, and every run records the rule that woke it, so `rule_weekly` in `tico sql` shows runs, tokens and
-runs that did nothing per rule ([Querying Tico with SQL](hub-sql.md)).
+rule that decided it, and every run records the rule that woke it, so `tico stats weekly rules` shows runs, tokens and
+runs that did nothing per rule ([Guarded SQL views](hub-sql.md)).
 
 Urgent task news covered by an existing urgent rule can still reach the bot when the task waits on an open
 dependency: incident news, a party's blocker or action request, and direct review or sign-off requests keep their
@@ -687,7 +687,7 @@ not shown again and only its hash is kept. Then:
 ```
 export HUB_API_URL=https://hub.acme.example HUB_TOKEN=tico_pt_...
 tico whoami            # human:<you>
-tico sql "SELECT slug FROM bots"
+tico bot list
 curl -H "Authorization: Bearer $HUB_TOKEN" https://hub.acme.example/api/v2/bots
 ```
 

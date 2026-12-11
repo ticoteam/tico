@@ -53,9 +53,9 @@ def finance_token(api):
 
 
 def sql(api, query, token):
-    r = api.post('/api/v2/sql', json={'sql': query}, headers=headers(token))
-    assert r.status_code == 200, r.text
-    return r.json()['rows']
+    from backend.tests.helpers.sql import query as sql_query
+
+    return sql_query(api, query, token)['rows']
 
 
 def test_null_preserves_visibility_and_only_managers_see_the_audience(api):
@@ -540,8 +540,7 @@ def test_deleted_page_refs_stay_scrubbed_for_everyone_and_events_stay_denied(api
             assert_placeholder(shown, "A deleted page", fid)
             assert not files.page_event_readable(c, api.app.state.auth, who, tid, event["detail"])
         query = f"SELECT detail FROM events WHERE target='{tid}' AND action='message.visual'"
-        shown = api.post("/api/v2/sql", json={"sql": query}, headers=headers(person + "-test"))
-        assert shown.status_code == 200 and shown.json()["rows"] == [], (person, shown.text)
+        assert sql(api, query, person + "-test") == [], person
         assert_placeholder(get(api, "messages/" + comment["id"], token=person + "-test"), "A deleted page", fid)
 
 
@@ -718,8 +717,7 @@ def test_raw_task_attachments_and_blob_history_are_scrubbed_after_narrowing(api)
         )
         assert not files.page_event_readable(c, api.app.state.auth, who, tid, record["detail"])
     query = f"SELECT detail FROM events WHERE target='{tid}' AND action='task.file'"
-    shown = api.post("/api/v2/sql", json={"sql": query}, headers=headers("cara-test"))
-    assert shown.status_code == 200 and shown.json()["rows"] == [], shown.text
+    assert sql(api, query, "cara-test") == []
     with api.app.state.store.read() as c:
         for identity in (
             blob["id"],
@@ -733,7 +731,7 @@ def test_raw_task_attachments_and_blob_history_are_scrubbed_after_narrowing(api)
         ):
             assert files.page_references(identity, c) == {fid}
     query = "SELECT * FROM history_events WHERE subject_id='" + tid + "' AND kind='file'"
-    assert post(api, "sql", {"sql": query}, token="cara-test")["rows"] == []
+    assert sql(api, query, "cara-test") == []
 
 
 def test_encrypted_cursor_passes_five_thousand_hidden_rows(api):
@@ -1009,10 +1007,7 @@ def test_restricted_page_leak_matrix_across_stored_shapes_transports_and_deletio
                         failures.append((state + ":HEAD:" + token + ":" + suffix, ["HTTP " + str(result.status_code)]))
                     clean(state + ":HEAD:" + token + ":" + suffix, dict(result.headers))
             for query in sql_queries:
-                response(
-                    state + ":" + token + ":" + query,
-                    api.post("/api/v2/sql", json={"sql": query}, headers=headers(token)),
-                )
+                clean(state + ":" + token + ":" + query, sql(api, query, token))
             response(
                 state + ":claim rejected:" + token, api.post("/api/v2/jobs/claim", json={}, headers=headers(token))
             )
@@ -1196,15 +1191,7 @@ def test_blob_archive_history_keeps_the_page_id_for_old_filename(api):
         assert json.loads(row["data"])["page_files"] == [fid]
     for token in ("cara-test", "finance-test"):
         assert "weekly.html" not in json.dumps(get(api, "tasks/" + tid, token=token)["events"])
-        assert (
-            post(
-                api,
-                "sql",
-                {"sql": f"SELECT * FROM history_events WHERE subject_id='{tid}' AND kind='file'"},
-                token=token,
-            )["rows"]
-            == []
-        )
+        assert sql(api, f"SELECT * FROM history_events WHERE subject_id='{tid}' AND kind='file'", token) == []
 
 
 @pytest.mark.parametrize("ordinary", [False, True])
@@ -1366,7 +1353,7 @@ def test_counsel_copy_is_rechecked_when_group_membership_changes(api):
     with api.app.state.store.read() as c:
         assert not H.task_private_readable(c, "human:cara", H.task(c, task))
     assert api.get("/api/v2/tasks/" + task, headers=headers("cara-test")).status_code == 404
-    assert post(api, "sql", {"sql": f"SELECT body FROM tasks WHERE id='{task}'"}, token="cara-test")["rows"] == []
+    assert sql(api, f"SELECT body FROM tasks WHERE id='{task}'", "cara-test") == []
     send(api, "PATCH", "groups/" + legal, {"add": {"people": ["cara"]}})
     send(api, "PATCH", "groups/" + legal, {"remove": {"people": ["cara"]}})
     with api.app.state.store.read() as c:
@@ -1485,7 +1472,7 @@ def test_review_refs_are_denied_on_sql_timeline_and_undecorated_events(api):
         with api.app.state.store.read() as c:
             delivered, _, reset, _ = events.read(c, api.app.state.auth, who, before, topics=("messages",), visuals=None)
         assert not reset
-        raw = post(api, "sql", {"sql": f"SELECT refs FROM messages WHERE id='{mid}'"}, token=token)["rows"]
+        raw = sql(api, f"SELECT refs FROM messages WHERE id='{mid}'", token)
         assert raw == []
         assert api.get("/api/v2/messages/" + mid, headers=headers(token)).status_code == 404
         for value in (timeline, delivered):
@@ -1504,15 +1491,7 @@ def test_events_recheck_page_references_in_detail(api):
         H.event(c, "human:ben", "message.visual", tid, {"file": fid, "version": 1, "kind": "page"})
         for detail in ({"file": fid}, {"files": [{"file_id": fid}]}, {"page_id": fid}, {"item": "page:" + fid}):
             assert not files.page_event_readable(c, api.app.state.auth, who, tid, detail)
-    assert (
-        post(
-            api,
-            "sql",
-            {"sql": f"SELECT detail FROM events WHERE target='{tid}' AND action='message.visual'"},
-            token="cara-test",
-        )["rows"]
-        == []
-    )
+    assert sql(api, f"SELECT detail FROM events WHERE target='{tid}' AND action='message.visual'", "cara-test") == []
 
 
 def test_sql_ordinary_files_do_not_add_per_file_audience_queries(api):

@@ -59,7 +59,7 @@ People and groups have the same three levels, with the same audiences (Everyone,
 
 | Level | A person | A group |
 | --- | --- | --- |
-| **See** | Them in the team chart, the people lists, the @ picker, their page and photo, and `tico sql`. | It in the team chart, the group lists, team pages and `tico sql`. |
+| **See** | Them in the team chart, the people lists, the @ picker, their page and photo, and internal guarded views. | It in the team chart, the group lists, team pages and internal guarded views. |
 | **Read** | Their Home. | Its Home. |
 | **Write** | DMs to them, and adding them to a thread. | Posting to it, and adding it to a thread. |
 
@@ -101,7 +101,7 @@ Hidden means hidden (for Private bots and offboarded people): a Private bot you 
 (`/api/employees`, `/api/v2/bots`, a bot's detail and `/api/v2/org`: operator, owners, users, team, department and who
 they report to), messages and tasks in answers and the event stream (`from_actor`, `to_actor`, a conversation's
 participants, a task's `owner`, `requester`, `closed_by`, `origin_actor` and `from_person`, which read `""`), the
-stream's actors, and `tico sql`, and its page and access answer the same `404` as one that does not exist. Inside a
+stream's actors, and internal guarded views, and its page and access answer the same `404` as one that does not exist. Inside a
 conversation you are in, and on a task you own or asked for, everyone in it stays known to you. The owner, the admins
 and whoever manages a Private bot always see it.
 
@@ -212,8 +212,8 @@ of this with the rights of the person who asked (`tico pin`).
 
 ## History's Log
 
-Settings > History > Log reads through the reader's own SQL rights ([Hub SQL](hub-sql.md)): a row shows when that
-person or bot could select it from `POST /api/v2/sql`, and never otherwise. A member sees their own rows and those of
+Settings > History > Log reads through the reader's own guarded SQL views ([Guarded SQL views](hub-sql.md)): a row shows when that
+person or bot could select it from those views, and never otherwise. A member sees their own rows and those of
 the tasks, chats and bots they may read. Not even the owner sees a decision made in someone else's personal chat. Filtering by a bot needs Read on that bot. A credential's name shows
 only to someone who may see the credential. A blocked send names its automation only while the reader may see that
 automation; otherwise it shows “An automation”. Export CSV (`GET /api/v2/history.csv`) is the owner's and the Admins'.
@@ -944,11 +944,11 @@ file, the server logs one warning and the owner finds a note on Settings > Gener
 private/routing lists are no longer used; bots are now Open; set access in Settings > Bots". Set the
 access you meant there; saving any bot's access, or dismissing the note, clears it.
 
-## In SQL
+## In internal guarded views
 
-`POST /api/v2/sql` is the one place a bot the caller may only see or write to does not appear: the
+Internal guarded SQL views (`backend/sql.py`, backing `GET /api/v2/history` and `GET /api/v2/stats/weekly`) are the one place a bot the caller may only see or write to does not appear: the
 `bots`, `bot_status`, `schedules`, `bot_config`, `bot_settings`, `attempts`, `jobs` and related tables hold the bots the caller can read,
-and tasks follow the rule above ([Tico SQL](hub-sql.md)).
+and tasks follow the rule above ([Guarded SQL views](hub-sql.md)).
 
 ## Tags
 

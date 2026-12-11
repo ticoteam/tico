@@ -15,8 +15,7 @@ does and what it returns. For any other command, run `tico <group> --help` first
 - `tico doc link-list`: the linked docs, with address and description.
 - `tico doc fetch <url>`: a public link as text, and its links. It runs on this computer.
 - `tico file search "<words>"`: files you may read, by title and text. `tico file read <id>`: one file as text.
-- `tico sql "<one SELECT>"`: read-only SQL, for example
-  `SELECT id, path, title FROM docs WHERE path LIKE '_librarian/%'`.
+- `tico doc search "<words>"`: team docs you may read. `tico task list --pipeline <pipeline>` / `tico pipeline events <pipeline>`: pipeline tasks and stage transitions.
 
 ## Map and docs
 

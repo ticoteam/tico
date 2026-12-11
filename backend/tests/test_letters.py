@@ -1037,11 +1037,13 @@ def test_decline_and_cancel_close_unsent_letters_and_provider_refusal_passes_thr
 
 
 def test_sql_provenance_sources_do_not_expose_letter_or_agent_tables(api, hq):
+    from backend.tests.helpers.sql import query as sql_query
+
     quote(api)
     for table in ("letters", "letter_proofs", "letter_outbox_grants", "agents"):
-        result = post(api, "sql", {"sql": "SELECT * FROM " + table}, expected=422)
+        result = sql_query(api, "SELECT * FROM " + table, expected=422)
         assert result["error"]["code"] == "sql"
-        result = post(api, "sql", {"sql": "SELECT * FROM main." + table}, expected=422)
+        result = sql_query(api, "SELECT * FROM main." + table, expected=422)
         assert result["error"]["code"] == "sql"
 
 

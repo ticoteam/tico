@@ -69,9 +69,11 @@ def test_a_personal_layer_is_its_persons_alone(api):
         assert get(api, "assistant/learned", token)["personal"] == []
         call(api, "PATCH", f"assistant/learned/{ben['id']}", {"text": "Mine now"}, token, expected=404)
         call(api, "DELETE", f"assistant/learned/{ben['id']}", None, token, expected=404)
-    # Nor does SQL, for the owner either: the table is not one it reads.
-    r = api.post("/api/v2/sql", json={"sql": "SELECT text FROM learned_entries"}, headers=headers())
-    assert r.status_code == 422 and "prohibited" in r.text, r.text
+    from backend.tests.helpers.sql import query as sql_query
+
+    # Nor does guarded SQL, for the owner either: the table is not one it reads.
+    r = sql_query(api, "SELECT text FROM learned_entries", expected=422)
+    assert "prohibited" in str(r), r
     # Nor its audit trail: entries are named by id, never by their words.
     with api.app.state.store.read() as c:
         assert "customer mail" not in str(

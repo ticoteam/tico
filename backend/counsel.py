@@ -792,9 +792,6 @@ READ_SCOPE = (
 # agent. Such a token owns every read task, so it calls nothing but `me`.
 STANDING = ((GET, re.compile(r"^/api/v2/me$")),)
 STANDING_REFUSED = "The Rules Owner works only inside a run: outside one it reads and writes nothing."
-# SQL reads across the whole hub: never the Rules Owner's, in a run or not (outside the allowlist too; its own words).
-SQL_READS = re.compile(r"^/api/(v2/)?sql/?$")
-SQL_REFUSED = "The Rules Owner reads no SQL: it reads its own task and the document version it was asked to read."
 
 
 def read_refused(store, auth, who, method, path, query):
@@ -806,8 +803,6 @@ def read_refused(store, auth, who, method, path, query):
     by its current task. The Rules Owner outside a run (no attempt) calls only STANDING."""
     if not is_counsel(who):
         return None
-    if SQL_READS.match(path):
-        return SQL_REFUSED
     method = method.upper()
     if not who.attempt_id:
         return (

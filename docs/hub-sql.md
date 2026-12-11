@@ -1,34 +1,15 @@
-# Querying Tico with SQL
+# Internal Guarded SQL Views
 
-Read-only SQL over the Tico database (`/data/hub.sqlite` in the Docker install; other installs use their configured database path), for humans, bots and
-scripts alike. One `SELECT` per call; what it may see is decided in the database layer, not by
-the caller and not by prompt text. 
-
-## Three ways in
-
-- **The SQL page** (`#/sql`, under your email next to Credentials; the owner and admins, and the owner may limit it to
-  the owner in Settings > People). Type, press
-  ⌘↩, read the rows. The last query is remembered in the browser.
-- **`tico sql "<select>"`** from a bot run or from a computer. Prints an aligned table and a
-  trailing `N rows (M ms)` line; `--json` for the API response, `--csv` for CSV, `--max-rows N`
-  to ask for fewer rows, `--param key=value` to bind `:key` (numbers bind as numbers). Inside a
-  bot run it queries as the bot. In a person’s Assistant chat, the Assistant queries with that person’s read access.
-  Outside a run, `tico sql` alone falls back to the computer's runner credential
-  (`~/.config/tico/runner.json`) and queries as the human who registered the computer, so a
-  script or an agent on Ana's Mac needs no browser session. From any other computer, a
-  personal API token (Settings > Account > API tokens; any human, unless the owner limits it to admins) makes
-  `tico` you: `export HUB_API_URL=https://hub.acme.example HUB_TOKEN=tico_pt_...` and no
-  `HUB_BOT` ([How Tico works](how-it-works.md), "Calling the API from a script").
-- **`POST /api/v2/sql`** with `{"sql": "...", "params": [...] | {...}, "max_rows": N}` →
-  `{"columns": [...], "rows": [[...]], "row_count": N, "truncated": bool, "ms": N}`. Errors are
-  the usual `{"error": {"code", "detail"}}` with SQLite's own message (`no such column: x`,
-  `access to credentials.id is prohibited`). `BLOB` values come back base64-encoded and the
-  response says so in `note`.
-
-Limits: 5,000 rows per query and 30 seconds for members and bots (20 seconds for the owner). A query that
-hits the row cap returns `truncated: true`; one that hits the clock fails with `timeout`. Every
-call is written to `events` as `sql.query` with the statement, the row count, the time and any
-error, so the log answers "who looked at what".
+> **Note:** Arbitrary HTTP SQL (`POST /api/v2/sql`), `tico sql`, `tico_sql`, and the `#/sql` web page have been removed.
+> Clients should use typed, permission-checked REST endpoints instead:
+> - Tasks and links: `GET /api/v2/tasks` (`tico task list`)
+> - Pipeline stage transitions and task history events: `GET /api/v2/pipelines/{id}/events` (`tico pipeline events`)
+> - Audit and activity log: `GET /api/v2/history` and `GET /api/v2/history.csv`
+> - Weekly aggregate metrics: `GET /api/v2/stats/weekly` (`tico stats weekly`)
+> - External customer databases (Postgres, MySQL, SQLite): `tico db`
+>
+> `backend/sql.py` remains strictly as an internal read-only guarded-view layer used in-process by `GET /api/v2/history`
+> and `GET /api/v2/stats/weekly`. What each internal view exposes is documented below.
 
 ## What you may read
 
@@ -236,7 +217,7 @@ Every run records what woke it (`attempts.trigger_kind`), its tokens, and whethe
 - **`writes`**: the hub writes the run made with its own run token (a task change, comment, link, message,
   file, ask), plus one for a reply Tico posted for it (to a person, or a reply to a bot's question). Reads and
   bookkeeping are not
-  writes: `tico sql`, opening a thread, marking messages read, its own status line, refusals and lint.
+  writes: read-only API calls, opening a thread, marking messages read, its own status line, refusals and lint.
   A git push from a worktree of the run's own task counts one per push: its runner reports them with the run's
   result. A commit or pull request counts once Tico hears of it (`tico task link`, a task note, a push); a local
   commit Tico never sees cannot be counted.
@@ -377,7 +358,7 @@ SELECT created_at, actor, json_extract(detail, '$.rows') AS rows, json_extract(d
 FROM events WHERE action='sql.query' ORDER BY created_at DESC LIMIT 20
 ```
 
-From a bot: `tico sql "SELECT ..." --param me=bot:seo`. From Ana's Mac: `scripts/tico sql "SELECT ..."`.
+From a bot or terminal: `tico stats weekly runs --since 28d` or `tico stats weekly rules --bot seo`.
 
 For a task's Slack notification status (Owner only):
 

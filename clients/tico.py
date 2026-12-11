@@ -69,9 +69,9 @@ def gateway_data_timeout(method, path, default):
     return default
 
 
-# Leave time for the server to finish slow model calls and read-only SQL queries (up to 30 seconds).
+# Leave time for the server to finish slow model calls.
 SLOW_POSTS = frozenset(
-    {"/api/v2/decisions", "/api/v2/gateway/search", "/api/v2/gateway/fetch", "/api/v2/gateway/digest", "/api/v2/sql"}
+    {"/api/v2/decisions", "/api/v2/gateway/search", "/api/v2/gateway/fetch", "/api/v2/gateway/digest"}
 )
 SLOW_WAIT = 45
 # A file streamed from disk (a video up to the server's limit): the server stores the bytes after the last one is sent.

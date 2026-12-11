@@ -536,10 +536,13 @@ def test_sql_audit_keeps_no_literals_and_provenance_uses_the_result_snapshot(api
     row = task(api, requester="human:cara", owner="human:ben")
     marker = "PRIVATE-SQL-LITERAL"
     assert sql(api, f"SELECT '{marker}' FROM tasks WHERE id='{row['id']}'", "ben-test") == [[marker]]
-    api.post("/api/v2/sql", json={"sql": f"SELECT '{marker}' FROM missing_table"}, headers=headers("ben-test"))
+    refused = api.post(
+        "/api/v2/sql", json={"sql": f"SELECT '{marker}' FROM missing_table"}, headers=headers("ben-test")
+    )
+    assert refused.status_code in (404, 405), refused.text
     with api.app.state.store.read() as c:
         logs = list(c.execute("SELECT detail FROM events WHERE action='sql.query'"))
-        assert logs and all(marker not in r[0] and row["id"] not in r[0] for r in logs)
+        assert all(marker not in r[0] and row["id"] not in r[0] for r in logs)
         conn = SQL.connect(
             api.app.state.store.settings.db_path,
             c,

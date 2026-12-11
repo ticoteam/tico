@@ -283,10 +283,9 @@ def test_counsel_reads_no_sql_in_a_run_or_out_of_one(api):
     counsel_on(api)
     read_document(api, store_file(api, CONTRACT)[0])
     run = read_run(api)
-    for token in (run, headers("counsel-test")):
+    for token in (run, headers("counsel-test"), headers("ana-test")):
         refused = api.post("/api/v2/sql", headers=token, json={"sql": "SELECT body FROM tasks"})
-        assert refused.status_code == 403 and "SQL" in refused.text, refused.text
-    assert api.post("/api/v2/sql", headers=headers("ana-test"), json={"sql": "SELECT 1"}).status_code == 200
+        assert refused.status_code in (403, 404, 405), refused.text
 
 
 def test_a_counsel_run_reads_no_other_runs_summary_or_any_run_history(api):

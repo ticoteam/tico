@@ -420,7 +420,9 @@ def test_hidden_descendants_stay_hidden_in_details_lists_trees_sql_and_counts(ap
     detail = get(api, 'tasks/' + parent['id'], token=token)['task']
     assert detail['children_summary']['total'] == detail['parts']['total'] == 0
     assert child['id'] not in {t['id'] for t in get(api, 'tasks', token=token)['tasks']}
-    assert [child['id']] not in post(api, 'sql', {'sql': 'SELECT id FROM tasks'}, token=token)['rows']
+    from backend.tests.helpers.sql import query as sql_query
+
+    assert [child['id']] not in sql_query(api, 'SELECT id FROM tasks', token=token)['rows']
 
 
 def test_a_list_carries_a_links_set_columns_not_its_record_or_write_time(api):

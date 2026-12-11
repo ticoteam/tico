@@ -910,10 +910,10 @@ def test_sql_shows_a_watched_live_run_tool_steps_but_not_its_said_text(ruled):
     with api.app.state.store.transaction() as c:
         hubdb.delta_append(c, "bot:ops", aid, "favorite color is blue")
 
-    def read(sql):
-        res = api.post("/api/v2/sql", json={"sql": sql}, headers=headers())
-        assert res.status_code == 200, res.text
-        return json.dumps(res.json())
+    from backend.tests.helpers.sql import query as sql_query
+
+    def read(statement):
+        return json.dumps(sql_query(api, statement))
 
     events_sql = f"SELECT kind, payload FROM attempt_events WHERE attempt_id='{aid}'"
     assert "blue" not in read(events_sql) and '"tool"' in read(events_sql)
@@ -955,13 +955,12 @@ def test_a_late_result_a_block_rule_holds_is_filed_as_its_note_and_sql_masks_a_l
             ("favorite color is blue", json.dumps({"text": "favorite color is blue", "outcome": "completed"}), aid),
         )
         c.execute("UPDATE attempts SET summary='favorite color is blue' WHERE id=?", (aid,))
-    res = api.post(
-        "/api/v2/sql",
-        json={"sql": f"SELECT a.state, a.final_text, a.result, a.summary FROM attempts a WHERE a.id='{aid}'"},
-        headers=headers(),
+    from backend.tests.helpers.sql import query as sql_query
+
+    res = json.dumps(
+        sql_query(api, f"SELECT a.state, a.final_text, a.result, a.summary FROM attempts a WHERE a.id='{aid}'")
     )
-    assert res.status_code == 200, res.text
-    assert "blue" not in res.text and "expired" in res.text and "completed" in res.text
+    assert "blue" not in res and "expired" in res and "completed" in res
 
 
 def test_send_anyway_of_a_reply_rechecks_where_it_may_go(ruled):

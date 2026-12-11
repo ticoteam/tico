@@ -1,4 +1,4 @@
-"""POST /api/v2/sql: read-only SQL whose visibility rules live in the database layer.
+"""Internal guarded read-only SQL views (backend/sql.py), backing GET /api/v2/history and GET /api/v2/stats/weekly.
 
 The rules are the ones `backend/auth.py` applies to the JSON API, expressed once more as temp
 views and an authorizer; these tests hold the two to the same answers.
@@ -1718,37 +1718,6 @@ def test_lazy_views_serve_every_guarded_table_and_build_only_what_is_referenced(
                 conn.close()
         assert must_have <= views, (statement, views)
         assert not (must_skip & views), (statement, views)
-
-
-def test_sql_rate_limit_allows_burst_and_returns_429_with_retry_after(api, monkeypatch):
-    """Per-person token bucket tolerates a 72-query script burst, refuses past 120 with 429 and Retry-After without
-    writing an audit row, isolates other callers, and refills at 2/s."""
-    from backend import sql as S
-
-    clock = [1000.0]
-    monkeypatch.setattr(S, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-    api.app.state.sql_rate_limiter.buckets.clear()
-    # 72-query burst passes comfortably.
-    for _ in range(72):
-        assert query(api, "SELECT 1")["rows"] == [[1]]
-    # Remaining 48 tokens pass up to the 120-query burst cap.
-    for _ in range(48):
-        assert query(api, "SELECT 1")["rows"] == [[1]]
-    with api.app.state.store.read() as c:
-        audits_before = c.execute("SELECT count(*) FROM events WHERE action='sql.query'").fetchone()[0]
-    # 121st query is rate-limited with Retry-After and writes no audit row.
-    refused = api.post("/api/v2/sql", json={"sql": "SELECT 1"}, headers=headers("ana-test"))
-    assert refused.status_code == 429, refused.text
-    assert refused.json()["error"]["code"] == "rate_limited"
-    assert int(refused.headers["Retry-After"]) >= 1
-    with api.app.state.store.read() as c:
-        audits_after = c.execute("SELECT count(*) FROM events WHERE action='sql.query'").fetchone()[0]
-    assert audits_after == audits_before
-    # Another person has their own bucket and is unaffected.
-    assert query(api, "SELECT 1", "ben-test")["rows"] == [[1]]
-    # Advancing 0.5 s refills 1 token (2/s), so the caller can query again.
-    clock[0] += 0.5
-    assert query(api, "SELECT 1")["rows"] == [[1]]
 
 
 def test_an_answer_stops_at_its_byte_limit_and_says_so(monkeypatch):

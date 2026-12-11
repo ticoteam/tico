@@ -221,7 +221,7 @@ Bots are AI employees: an internal bot reads what a person in the same seat read
 - **A migrated Home** (the bot's open shared room, `audience='home'` stored): everything new (`legacy_audience`
   NULL, any sub-thread) follows Home Read. An old reader without Home Read still opens the Home's root
   (`threads.legacy_reader_only`) but sees only that history: the timeline lists only legacy messages, `last_seq`
-  and `last_message_at` are the history's, unread is 0, no sub-thread opens, and SSE, `tico sql` and the legacy
+  and `last_message_at` are the history's, unread is 0, no sub-thread opens, and SSE, internal guarded views and the legacy
   per-message check (`task_privacy.message_readable` → `threads.legacy_gate`) hide new messages from them.
 - A hidden message renders as a quiet "not shown" row in timelines and is skipped on SSE.
 - New posts can't widen anything (`H.path_mentioned` keeps running in the write door).
@@ -245,7 +245,7 @@ threads.AUDIENCES, threads.PRIVATE_AUDIENCES, threads.SAFE_REF_KEYS
 ```
 
 - **Python** rendering: `threads.readable` (and `Auth.conversation`, which now calls it).
-- **`tico sql`** rendering: `sql.guarded()` uses `readable_sql` for `conversations` and `message_sql` for `messages`.
+- **Internal guarded SQL views**: `sql.guarded()` uses `readable_sql` for `conversations` and `message_sql` for `messages`.
 - **SSE** rendering: `events._Viewer.conversation` uses `readable_ids` (one query per batch over the changed ids).
 - One fixture (`backend/tests/test_threads_privacy.py`) runs the privacy matrix through all three and asserts
   they agree.

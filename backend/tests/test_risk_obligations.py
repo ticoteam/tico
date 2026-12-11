@@ -286,10 +286,12 @@ def test_a_date_moved_onto_a_task_the_owner_cannot_read_keeps_that_task_out_of_i
     after = {r["after"]["due"]: r["after"] for r in rows if r["after"] and "satisfied" in r["after"]}
     assert after["due-open"]["proof"] == {"kind": "file", "ref": None, "name": None}
     assert [r["after"] for r in rows if r["after"] == {"due": "due-warrant"}]  # only which date it was
+    from backend.tests.helpers.sql import query as sql_query
+
     events = "SELECT detail FROM events WHERE action='org_rule.due_satisfied' ORDER BY created_at"
-    seen = [r[0] for r in post(api, "sql", {"sql": events})["rows"]]
+    seen = [r[0] for r in sql_query(api, events)["rows"]]
     assert len(seen) == 1 and "due-open" in seen[0]
-    assert len(post(api, "sql", {"sql": events}, token="priya-test")["rows"]) == 2
+    assert len(sql_query(api, events, token="priya-test")["rows"]) == 2
     # A date moved in place from an open task onto the warrant keeps its id: its audit row is read by the task each side
     # names, not by the first one seen.
     open_task = post(api, "tasks", {"owner": "ops", "title": "Paiva claim", "body": "x"})

@@ -65,8 +65,8 @@ run at the time in answer 1 that opens a task "Weekly review, week ending <date>
    the issues list (`tico task list --label issue`).
 2. **Pull every number live.** For each scorecard row use its named source, for the week that just ended:
    - money: `tico finance metric cash`, `burn`, `runway_months`, `revenue`;
-   - team health: `tico task list` and `tico sql` for counts of tasks done and failed runs;
-   - anything else: the Tool that holds it, or `tico sql` for a count from Tico's own records.
+   - team health: `tico task list --pipeline <pipeline>`, `tico pipeline events <pipeline>`, and `tico stats weekly runs` for counts of tasks done and failed runs;
+   - anything else: the Tool that holds it, or `tico task list --pipeline <pipeline>` / `tico pipeline events <pipeline>` for a count from Tico's own records.
    If a source is stale or missing, show "not read", and file one task to the teammate who owns it. Do not fill the
    gap. Rules for the table are in `references/scorecard.md`.
 3. **Mark each number.** Green: at or better than target. Yellow: inside the tolerance. Red: outside. Gray: not read,
@@ -185,7 +185,7 @@ Week ending Sunday 8 March, Chief of Staff bot at a small subscription business.
 | Number | Target | This week | Source | |
 |--------|--------|-----------|--------|-|
 | New paying customers | 40 | 31 | billing Tool | red (second week) |
-| First reply time, median | 30 min | 22 min | `tico sql` (support-owner's tasks) | green |
+| First reply time, median | 30 min | 22 min | `tico pipeline events` (support pipeline) | green |
 | Refund rate | under 3% | not read | billing Tool: sign-in expired | gray |
 | Runway | 12 months or more | 14.2 | `tico finance metric runway_months` | green |
 

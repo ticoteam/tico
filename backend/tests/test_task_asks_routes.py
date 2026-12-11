@@ -889,12 +889,14 @@ def test_the_audit_of_an_ok_reads_only_to_its_parties_whoever_reads_its_task(api
     assert use(api, rid, bot, subject="hq_reply:TK-9")[0] == 200
     with api.app.state.store.transaction() as c:
         K.not_done(c, rid, "HQ refused it")
-    query = {"sql": "SELECT action, detail FROM events WHERE target=? AND action LIKE 'ok.%'", "params": [rid]}
-    # The SQL route: the owner reads the company's whole audit, Ben his own OK, Cara nothing of it.
-    for token, seen in ((None, 4), ("ben-test", 1), ("cara-test", 0)):
-        r = api.post("/api/v2/sql", json=query, headers=headers(token) if token else headers())
-        assert r.status_code == 200, r.text
-        assert len(r.json()["rows"]) == seen, (token, r.text)
+    from backend.tests.helpers.sql import query as sql_query
+
+    # Guarded SQL views: the owner reads the company's whole audit, Ben his own OK, Cara nothing of it.
+    for token, seen in (("ana-test", 4), ("ben-test", 1), ("cara-test", 0)):
+        r = sql_query(
+            api, "SELECT action, detail FROM events WHERE target=? AND action LIKE 'ok.%'", token=token, params=[rid]
+        )
+        assert len(r["rows"]) == seen, (token, r)
     with api.app.state.store.read() as c:
         events = [dict(row) for row in c.execute("SELECT * FROM events WHERE target=? AND action LIKE 'ok.%'", (rid,))]
         assert {e["action"] for e in events} == {"ok.asked", "ok.given", "ok.used", "ok.not_done"}

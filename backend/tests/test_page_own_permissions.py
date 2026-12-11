@@ -19,9 +19,9 @@ from backend.tests.helpers.pages import HTML, page, read
 
 
 def sql(api, query, token):
-    r = api.post("/api/v2/sql", json={"sql": query}, headers=headers(token))
-    assert r.status_code == 200, r.text
-    return r.json()["rows"]
+    from backend.tests.helpers.sql import query as sql_query
+
+    return sql_query(api, query, token)["rows"]
 
 
 # --------------------------------------------------------------------------- 1. Pre-migration inherit + Convert

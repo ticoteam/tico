@@ -1,13 +1,49 @@
-"""Helpers that other tests share, moved out of test_sql.py so they import no test file."""
+"""Helpers that other tests share, moved out of test_sql.py so they import no test file.
+
+POST /api/v2/sql has been removed; `query()` exercises `backend.sql.connect` + `run` directly in-process so internal
+guarded-view privacy tests (protecting GET /api/v2/history and GET /api/v2/stats/weekly) stay covered without an HTTP
+arbitrary-SQL route.
+"""
 
 import pytest
-from backend.tests.helpers.api import assign, claim, headers, post, ready, runner
+from backend import sql as hub_sql
+from backend.store import Problem
+from backend.tests.helpers.api import assign, claim, post, ready, runner
 
 
 def query(api, sql, token="ana-test", expected=200, **body):
-    r = api.post("/api/v2/sql", json={"sql": sql, **body}, headers=headers(token))
-    assert r.status_code == expected, r.text
-    return r.json()
+    store = api.app.state.store
+    auth = api.app.state.auth
+    try:
+        who = auth.authenticate({"authorization": f"Bearer {token}"}, path="/api/v2/history", method="GET")
+        if not hub_sql.STATEMENT.match(sql):
+            raise Problem("sql", "Send one SELECT, WITH or EXPLAIN QUERY PLAN statement", 422)
+        with store.read() as c:
+            cap, seconds = hub_sql.LIMITS[who.role if who.role in hub_sql.LIMITS else "human"]
+            if body.get("max_rows"):
+                cap = min(cap, int(body["max_rows"]))
+            conn = hub_sql.connect(
+                store.settings.db_path,
+                c,
+                auth,
+                who,
+                seconds=seconds,
+                statement=sql,
+                pool=getattr(api.app.state, "sql_pool", None),
+                pool_age=store.pool_age,
+                assistant_bot=store.settings.assistant_bot,
+            )
+            try:
+                result = hub_sql.run(conn, sql, body.get("params") or {}, cap, seconds)
+            finally:
+                conn.close()
+        status = 200
+        payload = result
+    except Problem as exc:
+        status = exc.status
+        payload = {"error": {"code": exc.code, "detail": exc.detail}}
+    assert status == expected, payload
+    return payload
 
 
 def column(api, sql, token="ana-test"):

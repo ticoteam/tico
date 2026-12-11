@@ -665,24 +665,28 @@ def mention_search(api, args):
     )
 
 
-# ----------------------------------------------------------------------------- sql, integrations
+# ----------------------------------------------------------------------------- weekly stats, integrations
 @tool(
-    "tico_sql",
-    "Read-only SQL over what you may see (docs/hub-sql.md). One SELECT, WITH or "
-    "EXPLAIN QUERY PLAN; bind `:key` with `params`.",
+    "tico_weekly_stats",
+    "Typed weekly aggregate stats (runs, rules, human_decisions, first_text, repeat_asks, ask_answers, "
+    "assistant_actions, mcp_calls). assistant_actions and mcp_calls require owner or outcome-stats grant.",
     {
-        "sql": _s("The statement"),
-        "params": {"type": "object", "description": "Named bindings"},
-        "max_rows": {"type": "integer", "minimum": 1, "description": "At most this many rows"},
+        "metric": _s(
+            "One of: runs, rules, human_decisions, first_text, repeat_asks, ask_answers, assistant_actions, mcp_calls"
+        ),
+        "since": _s("Optional ISO date/time or duration such as 28d"),
+        "until": _s("Optional ISO date/time or duration (exclusive upper week bound)"),
+        "bot": _s("Optional bot slug filter (for runs, rules, mcp_calls)"),
+        "limit": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "At most this many rows"},
     },
-    required=("sql",),
-    pack='core',
+    required=("metric",),
 )
-def sql(api, args):
-    body = {"sql": args["sql"], "params": args.get("params") or {}}
-    if args.get("max_rows"):
-        body["max_rows"] = int(args["max_rows"])
-    return api.post("sql", body)
+def weekly_stats(api, args):
+    params = {"metric": args["metric"]}
+    for key in ("since", "until", "bot", "limit"):
+        if args.get(key) is not None:
+            params[key] = args[key]
+    return api.get("stats/weekly", **params)
 
 
 @tool(
@@ -910,5 +914,15 @@ TEAM_AFTER_ICON = (
         "team budget",
         "read or set the team's default runs per hour and per day for bots (owner and admins)",
         example="tico team budget --hour 20 --day 200",
+    ),
+)
+STATS = (
+    Group("stats", "weekly aggregate metrics"),
+    Command(
+        "stats weekly",
+        "typed weekly aggregate metrics (runs, rules, human_decisions, first_text, repeat_asks, ask_answers, "
+        "assistant_actions, mcp_calls)",
+        tool="tico_weekly_stats",
+        example="tico stats weekly runs --since 28d",
     ),
 )

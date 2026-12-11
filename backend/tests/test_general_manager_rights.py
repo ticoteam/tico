@@ -146,7 +146,9 @@ def test_manager_reads_both_private_parties_in_detail_list_sql_and_loses_access(
             get(api, 'tasks/' + task['id'], token=token, expected=404)
         ids = {t['id'] for t in get(api, 'tasks', token=token)['tasks']}
         assert {owned['id'], requested['id'], unrelated['id']}.isdisjoint(ids)
-        response = post(api, 'sql', {'sql': 'SELECT id,title FROM tasks'}, token=token)
+        from backend.tests.helpers.sql import query as sql_query
+
+        response = sql_query(api, 'SELECT id,title FROM tasks', token=token)
         assert owned['id'] not in str(response) and requested['id'] not in str(response)
         return
     # Guard S4: non-browser API token (`ben-test`, direct_human=False) never gets org-chain private task read.
@@ -162,7 +164,9 @@ def test_manager_reads_both_private_parties_in_detail_list_sql_and_loses_access(
     get(api, 'tasks/' + unrelated['id'], token='ben-browser', expected=404)
     ids = {t['id'] for t in get(api, 'tasks', token='ben-browser')['tasks']}
     assert {owned['id'], requested['id']} <= ids and unrelated['id'] not in ids
-    response = post(api, 'sql', {'sql': 'SELECT id,title FROM tasks'}, token='ben-browser')
+    from backend.tests.helpers.sql import query as sql_query
+
+    response = sql_query(api, 'SELECT id,title FROM tasks', token='ben-browser')
     assert owned['id'] in str(response) and unrelated['id'] not in str(response)
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE bot_config SET reports_to='human:priya' WHERE bot='ops'")

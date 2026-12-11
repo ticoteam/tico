@@ -83,5 +83,4 @@ version bump when it changes what a bot does with the answer.
 | `related-bots` | a task at a Related input stage (its pitch and spec page): how much it touches each candidate bot's area; one noul per bot, built from the `related` template; the top 1 to 2 at the stage's bar (0.8) are asked for one round of comments, and a failure asks nobody | the server's Heartbeat step `related_input` (`backend/related_input.py`) |
 
 Adding a set is a pull request here: the file, a line in this table, and the change in the
-caller that reads it. Read a month of one set's calls back with
-`tico sql "SELECT target, detail FROM events WHERE action='judge.call' AND target='mail-triage@1'"`.
+caller that reads it. Read recent calls back with `tico decision readout`.

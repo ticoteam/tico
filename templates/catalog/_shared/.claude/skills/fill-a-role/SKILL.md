@@ -60,8 +60,8 @@ numbered message, save the answers there with the date, and work on the defaults
 
 ### A. Decide whether there is a role
 
-1. **Prove the work exists.** Read the last 30 days of the record, not the request: tasks (`tico task list`, or
-   `tico sql` for counts), meetings (`tico meeting search --since <date>`), team docs (`tico doc search`) and goals
+1. **Prove the work exists.** Read the last 30 days of the record, not the request: tasks (`tico task list`,
+   `tico task list --pipeline <pipeline>`, `tico pipeline events <pipeline>`), meetings (`tico meeting search --since <date>`), team docs (`tico doc search`) and goals
    (`tico goal list`). Look for tasks with no owner or that sat still, asks that waited on a person,
    the same request arriving more than once, and goals with no owner. Write down each instance with its task id or
    link, how often it recurs, and what broke when it was late. If you cannot find five real instances or one outcome
@@ -102,7 +102,7 @@ numbered message, save the answers there with the date, and work on the defaults
    or on "Ask first" until the day-7 check passes.
 8. **Wire the outcomes to numbers.** Each scorecard outcome gets an owner, a source and a goal it serves
    (`tico goal create ... --owner <slug>`). Count the bot's own work from the record: tasks done, first reply time,
-   failed runs and cost over the last 7 days (`tico task list`, `tico sql`).
+   failed runs and cost over the last 7 days (`tico pipeline events`, `tico stats weekly`).
 9. **Judge it at day 7 and day 30.** Build the review page in `references/first-30-days.md`: each outcome against its
    target from its source, the bot's own counts, cost against the ceiling, and three runs you read in
    full. Give one verdict:
