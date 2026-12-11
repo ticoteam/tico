@@ -46,7 +46,7 @@ export const routinesHref = (search: RoutinesSearch) => {
 };
 
 export const routinesTabs: readonly PageTab[] = [
-  { label: 'Routines', to: ROUTINES, search: { tab: '' }, target: 'tab:routines' },
+  { label: 'All', to: ROUTINES, search: { tab: '' }, target: 'tab:routines' },
   { label: 'Runs', to: ROUTINES, search: { tab: 'runs' }, target: 'tab:runs' },
   { label: 'Webhooks', to: ROUTINES, search: { tab: 'webhooks' }, target: 'tab:webhooks' },
 ];

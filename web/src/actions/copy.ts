@@ -1,3 +1,5 @@
+import { SECTIONS } from '@/shell/desk/model';
+
 // Every string a person reads from the base actions: titles (search rows, the catalog) and did lines.
 export const goTo = 'Go to a page';
 export const recentViews = 'Recent views';
@@ -26,20 +28,24 @@ export const sheetName: Record<string, string> = {
   side: "the call's chat",
 };
 
-/** The menu's pages, for search rows and did lines: [path, name]. */
+// Each section's own row heads its pages in search's Go to column, so the page at the section's address (Goals & Plans,
+// Overview) is that row, named for the section.
+const sectionPages = SECTIONS.flatMap((s) => [
+  [s.to, s.label] as const,
+  ...s.pages.filter((p) => p.to !== s.to).map((p) => [p.to, `${s.label}, ${p.label}`] as const),
+]);
+
+/** The menu's pages, for search rows and did lines: [path, name]. The sections' pages come from the desk's SECTIONS so
+    the list cannot drift from the menu; every section is a row of its own.
+    Tasks, Calendar and Inbox lead: they are what Go to shows before anything is typed. */
 export const pages: ReadonlyArray<readonly [string, string]> = [
-  ['/tasks', 'Tasks'],
-  ['/calendar', 'Calendar'],
-  ['/inbox', 'Inbox'],
-  ['/alignment', 'Alignment'],
-  ['/rules', 'Alignment, Rules'],
-  ['/permissions', 'Alignment, Access & Budgets'],
-  ['/improve', 'Alignment, Suggestions'],
-  ['/company/routines', 'Automations, Routines'],
-  ['/company/listening', 'Automations, Listening'],
-  ['/company', 'Company'],
-  ...['Finance', 'Products', 'Risk', 'Usage'].map((k) => [`/company/${k.toLowerCase()}`, `Company, ${k}`] as const),
-  ['/library', 'Library'],
-  ...['Files', 'Tools', 'Skills', 'Contacts'].map((k) => [`/library/${k.toLowerCase()}`, `Library, ${k}`] as const),
-  ['/settings', 'Settings'],
+  ...new Map<string, string>([
+    ['/tasks', 'Tasks'],
+    ['/calendar', 'Calendar'],
+    ['/inbox', 'Inbox'],
+    ['/threads/mail', 'Mail'],
+    ['/threads/messaging', 'Messaging'],
+    ...sectionPages,
+    ['/settings', 'Settings'],
+  ]),
 ];

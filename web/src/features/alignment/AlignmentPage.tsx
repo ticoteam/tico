@@ -86,7 +86,7 @@ export function AlignmentPage({ search }: { search: AlignmentSearch }) {
   return (
     <List
       className="al"
-      title="Alignment"
+      title="Goals & Plans"
       path="/alignment"
       search={<SettledSearch label="Search" placeholder="Search" value={search.q ?? ''} onSettle={(q) => filter({ q })} />}
       sections={
