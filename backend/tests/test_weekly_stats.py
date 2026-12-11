@@ -152,60 +152,92 @@ def test_tico_sql_tool_and_cli_command_are_removed_and_stats_and_pipeline_cli_ex
     assert parsed.metric == "runs" and parsed.since == "28d" and parsed.until == "7d"
 
 
-def _refusal(api, actor, rule, at):
-    """A refusal as `store.refused` keeps it (backend/hubdb_audit.refuse), dated `at`."""
+def _refusal(api, actor, rule, at, task="t-elsewhere", private=False):
+    """A refusal as `store.refused` keeps it (backend/hubdb_audit.refuse), dated `at`; `private` as a private task's."""
     with api.app.state.store.transaction() as c:
+        token = H.PRIVATE_WRITE.set(private)
         try:
-            H.refuse(c, actor, rule, "Too far off: say what this waits on", task="t-hidden")
+            H.refuse(c, actor, rule, "Too far off: say what this waits on", task=task)
         except H.Refused:
             pass
+        finally:
+            H.PRIVATE_WRITE.reset(token)
         c.execute(
             "UPDATE refusals SET created_at=? WHERE id=(SELECT id FROM refusals ORDER BY rowid DESC LIMIT 1)", (at,)
         )
 
 
-def test_snooze_refusals_count_a_refused_bot_snooze_under_that_bot_and_tell_zero_from_missing(api):
+def _coverage_from(api, applied_at):
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "UPDATE schema_migrations SET applied_at=? WHERE version='20261203210802_retire_while_here'", (applied_at,)
+        )
+
+
+def test_snooze_refusals_count_a_refused_bot_snooze_under_that_bot_within_the_refusal_scope(api):
     """The Rules monitor counts refused snoozes per bot (task_snooze_limit, task_engine._refuse_over) over a range of
-    days, with no refusal text, only with the owner's outcome-stats grant, a hidden teammate counted with no name; and
-    `recorded_since` says from when a zero is a real zero."""
+    days, with no refusal text: only the refusals the reader may read one by one (the owner's all, a bot's its own),
+    so a hidden teammate's and another bot's refusals, private task or not, are not in a bot's count at all."""
     with api.app.state.store.transaction() as c:
         ops_id = str(H.resolve_bot(c, "ops")["id"])
         fin_id = str(H.resolve_bot(c, "finance")["id"])
         restrict(c, "finance", see={"people": ["ana"]}, read={"people": ["ana"]}, write={"people": ["ana"]})
         task = H.task_create(c, "human:ana", "Ops waits on a vendor", "", f"bot:{ops_id}", private=False, lint=False)
+        secret = H.task_create(c, "human:ana", "Payroll change", "", f"bot:{fin_id}", private=True, lint=False)
     _refusal(api, f"bot:{fin_id}", "task_snooze_limit", "2026-11-20T09:00:00Z")
+    _refusal(api, f"bot:{fin_id}", "task_snooze_limit", "2026-11-20T10:00:00Z", task=secret["id"], private=True)
     _refusal(api, f"bot:{ops_id}", "lint", "2026-11-19T09:00:00Z")  # another rule: recorded, never counted
 
     # A known refused snooze, through the real route: ops snoozes its task 31 days out.
     ops_tok = setup_attempt(api, "ops")[2]["token"]
-    until = H.shift(H.now(), days=31)
     refused = api.post(
-        f"/api/v2/tasks/{task['id']}/snooze", json={"why": "Vendor", "until": until}, headers=headers(ops_tok)
+        f"/api/v2/tasks/{task['id']}/snooze",
+        json={"why": "Vendor", "until": H.shift(H.now(), days=31)},
+        headers=headers(ops_tok),
     )
     assert refused.status_code == 409 and refused.json()["error"] == "task_snooze_limit", refused.text
     today = H.now()[:10]
 
     owner = get(api, "stats/weekly?metric=snooze_refusals&since=2026-11-01")
     _schema_check(api, "getWeeklyStats", owner)
-    assert owner["recorded_since"] == "2026-11-19"
     assert sorted((r["day"], r["bot"], r["refusals"]) for r in owner["rows"]) == [
-        ("2026-11-20", fin_id, 1),
+        ("2026-11-20", fin_id, 2),
         (today, ops_id, 1),
     ]
     assert all(set(r) == {"day", "bot", "refusals"} for r in owner["rows"])  # no refusal text, task or rule
     assert [r["bot"] for r in get(api, "stats/weekly?metric=snooze_refusals&bot=ops")["rows"]] == [ops_id]
-    # A range inside the record with none is a genuine zero; a range before it is missing data.
-    quiet = get(api, "stats/weekly?metric=snooze_refusals&since=2026-11-21&until=" + today)
-    assert quiet["rows"] == [] and quiet["recorded_since"] <= "2026-11-21"
-    before = get(api, "stats/weekly?metric=snooze_refusals&until=2026-11-01")
-    assert before["rows"] == [] and before["recorded_since"] > "2026-11-01"
 
-    # Only the owner and a granted bot; a granted bot sees a teammate hidden from it as a count with no bot.
-    assert api.get("/api/v2/stats/weekly?metric=snooze_refusals", headers=headers("cara-test")).status_code == 403
-    assert api.get("/api/v2/stats/weekly?metric=snooze_refusals", headers=headers(ops_tok)).status_code == 403
+    # A bot counts its own refused snoozes and nobody else's: no grant widens that, and nothing of a hidden teammate.
+    own = [(today, ops_id, 1)]
+    assert [
+        (r["day"], r["bot"], r["refusals"])
+        for r in get(api, "stats/weekly?metric=snooze_refusals", token=ops_tok)["rows"]
+    ] == own
     put(api, "outcome-stats/readers/ops", {"read": True})
-    granted = get(api, "stats/weekly?metric=snooze_refusals", token=ops_tok)
-    assert sorted((r["day"], r["bot"] or "", r["refusals"]) for r in granted["rows"]) == [
-        ("2026-11-20", "", 1),
-        (today, ops_id, 1),
-    ]
+    assert [
+        (r["day"], r["bot"], r["refusals"])
+        for r in get(api, "stats/weekly?metric=snooze_refusals", token=ops_tok)["rows"]
+    ] == own
+    assert get(api, "stats/weekly?metric=snooze_refusals&bot=finance", token=ops_tok)["rows"] == []
+    # A member reads only their own refusals: no bot's.
+    assert get(api, "stats/weekly?metric=snooze_refusals", token="cara-test")["rows"] == []
+
+
+def test_snooze_refusals_say_a_quiet_range_is_a_genuine_zero_only_when_the_record_covers_it(api):
+    """`covered` is proven, never guessed from refusals seen: the snooze limits' migration was applied at
+    `covered_since`, and every refused bot snooze from then on is on record. A range that starts before it, or with no
+    start, is not covered even when other refusals were recorded inside it; a database made with it is covered."""
+    _refusal(api, "bot:ops", "lint", "2026-11-05T09:00:00Z")  # an unrelated refusal proves nothing about coverage
+    _coverage_from(api, "2026-11-10T15:30:00Z")
+    quiet = get(api, "stats/weekly?metric=snooze_refusals&since=2026-11-11&until=2026-11-20")
+    _schema_check(api, "getWeeklyStats", quiet)
+    assert quiet["rows"] == [] and quiet["covered"] is True and quiet["covered_since"] == "2026-11-10T15:30:00Z"
+    for query in ("since=2026-11-10", "since=2026-11-01", "until=2026-11-20"):  # starts before it, or at no date
+        answer = get(api, "stats/weekly?metric=snooze_refusals&" + query)
+        assert answer["rows"] == [] and answer["covered"] is False, query
+    _coverage_from(api, "baseline")
+    made = get(api, "stats/weekly?metric=snooze_refusals")
+    assert made["covered"] is True and made["covered_since"] is None
+    with api.app.state.store.transaction() as c:
+        c.execute("DELETE FROM schema_migrations WHERE version='20261203210802_retire_while_here'")
+    assert get(api, "stats/weekly?metric=snooze_refusals&since=2026-11-11")["covered"] is False

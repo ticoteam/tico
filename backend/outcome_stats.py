@@ -3,7 +3,7 @@
 A bot that studies how the team's work holds up (accepted, canceled, failed) needs the totals, never the rows: an
 Assistant proposal belongs to the person it was made for and carries their words, and a tool call's event names who
 made it. The owner grants a bot these totals in `registry_metadata` (`outcome-stats-readers`), outside any editable
-bot definition, so no bot grants them to itself. A granted bot reads `assistant_actions`, `mcp_calls` and `snooze_refusals` via
+bot definition, so no bot grants them to itself. A granted bot reads `assistant_actions` and `mcp_calls` via
 `GET /api/v2/stats/weekly` and `GET /api/v2/live/stats` without `via`; it still reads no `assistant_actions` row and
 writes nothing. Revoking the grant takes all of that away on its next query.
 """
@@ -31,10 +31,14 @@ WEEKLY_METRICS = {
     "ask_answers": ("ask_answer_weekly", False, False),
     "assistant_actions": ("assistant_action_weekly", True, False),
     "mcp_calls": ("mcp_call_weekly", True, True),
-    "snooze_refusals": ("snooze_refusal_daily", True, True),
+    "snooze_refusals": ("snooze_refusal_daily", False, True),
 }
 # A metric counted per day, not per week: `since` and `until` bound its `day`.
 DAILY_METRICS = frozenset({"snooze_refusals"})
+# The migration that shipped with the snooze limits (task_engine.snooze_limit), whose refusals `store.refused` keeps in
+# `refusals`: from the time it was applied, every refused bot snooze is on record. A database made from the baseline
+# had it from its start (`applied_at` is `baseline`). Refusals are never deleted.
+SNOOZE_LIMITS_MIGRATION = "20261203210802_retire_while_here"
 WEEKLY_LIMIT_MAX = 1000
 
 
@@ -71,9 +75,10 @@ router = api_routing.router()
         "getWeeklyStats",
         "Typed weekly aggregate metrics (runs, rules, human_decisions, first_text, repeat_asks, ask_answers, "
         "assistant_actions, mcp_calls) and daily snooze_refusals (bots' snoozes refused past their limits, by day and "
-        "bot, with recorded_since: the first day refusals were recorded, so an empty range after it is a genuine zero), "
-        "scoped to what the caller may read (assistant_actions, mcp_calls and snooze_refusals require owner or an "
-        "explicit outcome-stats grant)",
+        "bot, of the refusals the caller may read: the owner's all, a bot's its own; covered says whether every refused "
+        "snooze in the range is on record, so no rows is a genuine zero, and covered_since from when, null when "
+        "since the database was made), scoped to what the caller may read (assistant_actions and mcp_calls require "
+        "owner or an explicit outcome-stats grant)",
         "WeeklyStats",
         parameters={
             "metric": "Metric name: runs, rules, human_decisions, first_text, repeat_asks, ask_answers, assistant_actions, mcp_calls, or snooze_refusals",
@@ -95,8 +100,9 @@ def weekly_stats(
 ):
     """Typed weekly aggregate metrics (`runs`, `rules`, `human_decisions`, `first_text`, `repeat_asks`,
     `ask_answers`, `assistant_actions`, `mcp_calls`) and daily `snooze_refusals`, replacing ad-hoc SQL queries over
-    derived views. `snooze_refusals` also says from which day refusals are on record (`recorded_since`): the Rules
-    monitor tells a quiet range from one with no record by it."""
+    derived views. `snooze_refusals` also says whether the whole range is on record (`covered`, `snooze_coverage`):
+    the Rules monitor tells a genuine zero from a range with no record by it."""
+    from . import sql as hub_sql
     from .views import since_time
 
     who = request.state.identity
@@ -144,36 +150,43 @@ def weekly_stats(
             params["bot"] = str(resolved["id"]) if resolved else bot
         clause = (" WHERE " + " AND ".join(where)) if where else ""
         statement = f"SELECT * FROM {view_name}{clause} ORDER BY {at} DESC LIMIT {limit + 1}"
-        res = _scoped(request, deps, c, who, statement, params, limit)
+        _, seconds = hub_sql.LIMITS[who.role if who.role in hub_sql.LIMITS else "human"]
+        conn = hub_sql.connect(
+            deps.store.settings.db_path,
+            c,
+            deps.auth,
+            who,
+            seconds=seconds,
+            statement=statement,
+            pool=getattr(request.app.state, "sql_pool", None),
+            pool_age=deps.store.pool_age,
+            assistant_bot=deps.store.settings.assistant_bot,
+        )
+        try:
+            res = hub_sql.run(conn, statement, params, limit, seconds)
+        finally:
+            conn.close()
         cols = res["columns"]
         rows = [dict(zip(cols, r, strict=True)) for r in res["rows"]]
         out = {"metric": metric, "rows": rows, "truncated": bool(res["truncated"])}
         if metric == "snooze_refusals":
-            first = _scoped(request, deps, c, who, "SELECT day FROM refusal_record_start", {}, 1)["rows"]
-            out["recorded_since"] = first[0][0] if first else None
+            out.update(snooze_coverage(c, since_week))
         return out
 
 
-def _scoped(request: Request, deps: Injected, c, who, statement: str, params: dict, limit: int):
-    """Run `statement` over the derived and granted views as `who` may read them (backend/sql.py), in their time limit."""
-    from . import sql as hub_sql
-
-    _, seconds = hub_sql.LIMITS[who.role if who.role in hub_sql.LIMITS else "human"]
-    conn = hub_sql.connect(
-        deps.store.settings.db_path,
-        c,
-        deps.auth,
-        who,
-        seconds=seconds,
-        statement=statement,
-        pool=getattr(request.app.state, "sql_pool", None),
-        pool_age=deps.store.pool_age,
-        assistant_bot=deps.store.settings.assistant_bot,
-    )
-    try:
-        return hub_sql.run(conn, statement, params, limit, seconds)
-    finally:
-        conn.close()
+def snooze_coverage(c, since_day: str | None) -> dict:
+    """Whether every refused bot snooze from `since_day` (None: all time) on is on record (`covered`), and from when
+    (`covered_since`: when SNOOZE_LIMITS_MIGRATION was applied, None for a database made with it). Not proven is not
+    covered: a range that starts before then, or a database with no record of the migration. The time is written once
+    and never changes, so it holds for any read of the counts after it."""
+    row = c.execute("SELECT applied_at FROM schema_migrations WHERE version=?", (SNOOZE_LIMITS_MIGRATION,)).fetchone()
+    if row is None:
+        return {"covered": False, "covered_since": None}
+    if row[0] == "baseline":
+        return {"covered": True, "covered_since": None}
+    covered_since = str(row[0])
+    covered = since_day is not None and f"{since_day}T00:00:00" >= covered_since[:19]
+    return {"covered": covered, "covered_since": covered_since}
 
 
 @router.get("/api/v2/outcome-stats/readers")
