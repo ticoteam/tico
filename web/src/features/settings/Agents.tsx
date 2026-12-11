@@ -15,6 +15,7 @@ import { toast } from '@/kit/Toast';
 import { Section } from '@/pagekinds';
 import { modelName, pickable } from '@/features/team/routing';
 import { AgentList } from './AgentList';
+import { CloudPoolSummary } from './CloudPoolSummary';
 import { ComputerList } from './ComputerList';
 import { installCommands, type Command, type ComputerKind, type RunnerConfig } from './install';
 import { Line, SwitchLine, Verb, Word, act, useAdmin } from './parts';
@@ -220,6 +221,7 @@ function Sleep() {
 export function Computers({ open }: { open?: string }) {
   return (
     <>
+      <CloudPoolSummary />
       <ComputerList open={open} />
       <Hosted />
       <Sleep />

@@ -162,6 +162,8 @@ from .cloud_machines_views import (
     change as change,
     size_fields as size_fields,
     shared_view as shared_view,
+    pool_view as pool_view,
+    change_summary as change_summary,
     change_shared as change_shared,
     manage as manage,
     removable as removable,
@@ -717,19 +719,22 @@ def base_disks(c, keys, at=None):
     from .store import readiness_document
 
     found = {key: row(c, key) for key in keys}
-    fresh = performance.latest_disks(
-        c, [r["runner_id"] for r in found.values() if r and r["runner_id"]], now() if at is None else at
-    )
+    live = {key: r for key, r in found.items() if r and r["runner_id"] and not r["deleting"]}
+    fresh = performance.latest_disks(c, [r["runner_id"] for r in live.values()], now() if at is None else at)
+    disks = {key: fresh_disk(r, fresh.get(r["runner_id"])) for key, r in live.items()}
+    # A Base with no fresh reading falls back to its readiness report's: one read for all of them.
+    stale = sorted({live[key]["runner_id"] for key, disk in disks.items() if disk is None})
+    reported = {
+        r["id"]: readiness_document(r["readiness"]).get("disk")
+        for r in c.execute(
+            f"SELECT id,readiness FROM runners_with_state WHERE id IN ({','.join('?' * len(stale))})", stale
+        )
+    }
     out = {}
-    for key, current in found.items():
-        disk = None
-        if current and current["runner_id"] and not current["deleting"]:
-            disk = fresh_disk(current, fresh.get(current["runner_id"]))
-            if disk is None:
-                runner = c.execute(
-                    "SELECT readiness FROM runners_with_state WHERE id=?", (current["runner_id"],)
-                ).fetchone()
-                disk = readiness_document(runner["readiness"]).get("disk") if runner else None
+    for key in found:
+        disk = disks.get(key)
+        if key in live and disk is None:
+            disk = reported.get(live[key]["runner_id"])
         out[key] = disk if isinstance(disk, dict) and disk.get("total_bytes") and "free_bytes" in disk else None
     return out
 

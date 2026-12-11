@@ -38,7 +38,7 @@ import type { LimitPeriod } from './routing';
    tokens, the roster's notice switches, Tico updates, page owners, billing, the settings history, a hand-written
    product update, plan sign-ins and their codes, a plan's usage refresh and try-now, the computers list, revoke,
    Gateway fallback and enrollment, the providers and the Gateway connection, an agent's restore, co-owners, mail
-   switch and stopped runs, hosted servers, settings search, contact types, Tico support access, the team icon (a file),
+   switch and stopped runs, hosted servers, the cloud machines' pool and its Bases, settings search, contact types, Tico support access, the team icon (a file),
    the ask rules and the setup record. */
 quietRoot('settings');
 quietRoot('usage');
@@ -639,6 +639,67 @@ export const sendSignInCode = (runner: string, id: string, code: string) =>
   api.post<SignIn>(`/api/v2/computers/${enc(runner)}/logins/${enc(id)}/code`, { code });
 
 export const cancelSignIn = (runner: string, id: string) => api.post<SignIn>(`/api/v2/computers/${enc(runner)}/logins/${enc(id)}/cancel`, {});
+
+/** One shared Base in the cloud pool's summary (backend/cloud_machines_views.py pool_view). */
+export interface CloudPoolBase {
+  key: string;
+  label: string;
+  /** HQ's word for its machine, `none` before it is made, `removing` while a lower count empties it. */
+  state: string;
+  runner_id: string | null;
+  bots: number;
+  disk_free_pct: number | null;
+  disk_free_gb: number | null;
+  low_disk: boolean;
+  problem: string;
+}
+
+/** The company's shared cloud compute as one summary: null until it has a shared Base. */
+export interface CloudPool {
+  mode: 'auto' | 'fixed';
+  min: number;
+  max: number;
+  count: number;
+  bases: CloudPoolBase[];
+  overflow_running: number;
+  overflow: { key: string; label: string; guests: number }[];
+  working_bots: number;
+  health: 'healthy' | 'attention';
+  problem: string;
+  last_change: { at: number; from: number; to: number; reason: string; by: string; summary: string } | null;
+}
+
+/** GET /api/v2/cloud-machines: `shared` is null off Tico Cloud (a self-hosted company). */
+export interface CloudMachines {
+  offered: boolean;
+  shared: { pool?: CloudPool | null } | null;
+}
+
+export const cloudMachinesQuery = queryOptions({
+  queryKey: ['settings', 'cloud-machines'],
+  queryFn: ({ signal }) => api.get<CloudMachines>('/api/v2/cloud-machines', { signal }),
+});
+
+/** How many shared Bases: Tico chooses, keeping at least `count`, or a fixed `count`. Owners and admins. */
+export type CloudBases = { mode: 'auto' | 'fixed'; count: number };
+
+export const setCloudBases = ({ mode, count }: CloudBases) =>
+  write({
+    key: cloudMachinesQuery.queryKey,
+    optimistic: (v: CloudMachines | undefined) => {
+      const pool = v?.shared?.pool;
+      if (!v?.shared || !pool) return v;
+      const shown = mode === 'auto' ? { mode, min: count, count: Math.max(pool.count, count) } : { mode, count };
+      return { ...v, shared: { ...v.shared, pool: { ...pool, ...shown } } };
+    },
+    send: (idempotencyKey) =>
+      api.post<{ shared: CloudMachines['shared'] }>(
+        '/api/v2/cloud-machines/shared',
+        mode === 'auto' ? { bases_mode: 'auto', bases_min: count } : { bases_mode: 'fixed', bases: count },
+        { idempotencyKey },
+      ),
+    settle: (v: CloudMachines | undefined, answer) => v && { ...v, shared: answer.shared },
+  });
 
 /** One computer as GET /api/v2/operations draws it (ui/app/settings.ts SettingsMachine). */
 export interface Computer {

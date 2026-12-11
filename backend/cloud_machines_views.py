@@ -8,6 +8,8 @@ Split out of cloud_machines.py, which re-exports every name here, so `cloud_mach
 
 from typing import Any, cast
 
+from .cloud_machines_autoscale import QUIET_DAYS
+
 
 # What cloud_machines re-exports: the private ones too, which cloud_machines itself and its callers use.
 __all__ = [
@@ -34,6 +36,9 @@ __all__ = [
     "change",
     "size_fields",
     "shared_view",
+    "POOL_REASONS",
+    "change_summary",
+    "pool_view",
     "change_shared",
     "manage",
     "removable",
@@ -473,6 +478,130 @@ def shared_view(c: Any):
         "bases_min": policy["min"],
         "bases_max": CM.max_bases(c),
         "bases_change": CM.bases_change(c),
+        "pool": CM.pool_view(c),
+    }
+
+
+# Why Tico changed the count of Bases (cloud_machines_autoscale), as the pool view's last change says it.
+POOL_REASONS = {
+    "disk": "every Base was nearly full",
+    "load": "overflow busy every day",
+    "quiet": f"{QUIET_DAYS} quiet days",
+}
+
+
+def change_summary(change: Any) -> str:
+    """The count's last change (`bases_change`) in words: "Added a Base: overflow busy every day", "Removed a Base: 3
+    quiet days", "Set to 2 Bases by a person"; '' for none."""
+    if not change:
+        return ""
+    was, to = change["from"], change["to"]
+    if change["reason"] == "person":
+        return f"Set to {to} {'Base' if to == 1 else 'Bases'} by a person"
+    step = abs(to - was)
+    said = f"{'Added' if to > was else 'Removed'} {'a Base' if step == 1 else f'{step} Bases'}"
+    why = POOL_REASONS.get(change["reason"])
+    return f"{said}: {why}" if why else said
+
+
+def _base_number(key: Any) -> int:
+    CM = _CM()
+    return 1 if key == CM.SHARED else int(key.removeprefix(CM.SHARED_PREFIX))
+
+
+def pool_view(c: Any):
+    """The company's shared cloud compute as one summary, None while it has no shared Base (off Tico Cloud, or before
+    its first bot runs on one): how the count is chosen (`mode`, `min`, `max`, `count`), each Base (at most BASES_MOST:
+    its computer's name, state, bots set to run there, free disk and a problem in words; one being emptied after a
+    lower count is `removing`), the overflow computers running now (online or hosting a guest, at most 8), how many bots
+    have a turn running on any of them (`working_bots`), whether anything needs a look (`health`, `problem`) and the
+    count's last change with its reason in words (`last_change`). A fixed number of reads, whatever the count."""
+    CM = _CM()
+    found = {key: r for key, r in CM.rows(c).items() if CM.shared_key(key)}
+    if CM.SHARED not in found:
+        return None
+    policy, count = CM.bases_policy(c), CM.bases(c)
+    counted = CM.base_keys(count)
+    keys = sorted(set(counted) | set(found), key=_base_number)[: CM.BASES_MOST]
+    shown = CM.visible_rows(c)
+    disks = CM.base_disks(c, keys)
+    bots = {
+        r["base"]: r["n"]
+        for r in c.execute(
+            "SELECT COALESCE(base,?) AS base,count(*) AS n FROM cloud_machines WHERE bot NOT GLOB '_*' "
+            "AND mode='cloud' AND placement='shared' GROUP BY 1",
+            (CM.SHARED,),
+        )
+    }
+    runner_ids = [r["runner_id"] for r in found.values() if r["runner_id"]]
+    labels = {
+        r["id"]: r["label"]
+        for r in c.execute(f"SELECT id,label FROM runners WHERE id IN ({','.join('?' * len(runner_ids))})", runner_ids)
+    }
+    bases, problems = [], []
+    for key in keys:
+        current = found.get(key)
+        runner_id = current["runner_id"] if current and not current["deleting"] else None
+        disk = disks.get(key)
+        label = labels.get(runner_id) or CM.base_label(key)
+        if key not in counted:
+            state = "removing"
+        elif current and current["machine_id"]:
+            state = shown[key]["state"]
+        else:
+            state = "none"
+        problem = problem_words(current["problem"]) if current else ""
+        low = CM.low_disk(disk)
+        if problem:
+            problems.append(f"{label}: {problem}")
+        elif low:
+            problems.append(f"{label} is nearly out of disk")
+        bases.append(
+            {
+                "key": key,
+                "label": label,
+                "state": state,
+                "runner_id": runner_id,
+                "bots": bots.get(key, 0),
+                "disk_free_pct": round(disk["free_bytes"] * 100 / disk["total_bytes"]) if disk else None,
+                "disk_free_gb": round(disk["free_bytes"] / 1024**3, 1) if disk else None,
+                "low_disk": low,
+                "problem": problem,
+            }
+        )
+    online = CM.runner_online.cutoff()
+    overflow = [
+        {"key": r["bot"], "label": r["label"] or "Overflow", "guests": r["guests"]}
+        for r in c.execute(
+            "SELECT m.bot,r.label,(SELECT count(*) FROM burst_guests g WHERE g.runner_id=m.runner_id) AS guests "
+            "FROM cloud_machines m LEFT JOIN runners_with_state r ON r.id=m.runner_id "
+            "WHERE m.bot GLOB '_burst:[0-9]*' AND m.runner_id IS NOT NULL AND m.state<>'deleted' "
+            "AND ((r.revoked_at IS NULL AND r.last_seen_at>?) "
+            "OR EXISTS (SELECT 1 FROM burst_guests g WHERE g.runner_id=m.runner_id)) "
+            "ORDER BY CAST(substr(m.bot,8) AS INTEGER) LIMIT 8",
+            (online,),
+        )
+        if CM.burst_key(r["bot"])
+    ]
+    working = c.execute(
+        "SELECT count(DISTINCT a.bot_id) FROM cloud_machines m JOIN attempts a ON a.runner_id=m.runner_id "
+        "AND a.state IN ('leased','running') WHERE m.runner_id IS NOT NULL "
+        "AND (m.bot=? OR m.bot GLOB '_shared:[0-9]*' OR m.bot GLOB '_burst:[0-9]*')",
+        (CM.SHARED,),
+    ).fetchone()[0]
+    change = CM.bases_change(c)
+    return {
+        "mode": policy["mode"],
+        "min": policy["min"],
+        "max": CM.max_bases(c),
+        "count": count,
+        "bases": bases,
+        "overflow_running": len(overflow),
+        "overflow": overflow,
+        "working_bots": working,
+        "health": "attention" if problems else "healthy",
+        "problem": problems[0] + (f" (and {len(problems) - 1} more)" if len(problems) > 1 else "") if problems else "",
+        "last_change": {**change, "summary": change_summary(change)} if change else None,
     }
 
 
