@@ -354,13 +354,6 @@ def settle(c: sqlite3.Connection, hold_id: str, amount: int, entry_id: str | Non
     ).rowcount
 
 
-def set_settled_amount(c: sqlite3.Connection, hold_id: str, amount: int) -> int:
-    """A settled hold's real amount (a card charge that settled for more or less than it was authorized for)."""
-    return c.execute(
-        "UPDATE fin_holds SET settled_amount=? WHERE id=? AND status='settled'", (amount, hold_id)
-    ).rowcount
-
-
 def void_settled(c: sqlite3.Connection, hold_id: str, at: str) -> int:
     """A settled charge the bank canceled or reversed: it no longer uses anything."""
     return c.execute(

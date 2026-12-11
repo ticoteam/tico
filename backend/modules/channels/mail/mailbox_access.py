@@ -394,16 +394,6 @@ def bot_mailboxes(c):
     return found
 
 
-def best_level(c, principals, mailbox_address):
-    """The most any of `principals` holds on one mailbox (a computer's turns asking for one token)."""
-    facts, row, best = _Facts(c), _row(c, mailbox_address), "none"
-    for who in principals:
-        p = principal(c, who)
-        if p.kind != "none":
-            best = _best(best, _level(facts, p, mailbox_address, row))
-    return best
-
-
 def levels_for(c, who, min_level="read"):
     """{address: level} for `mailboxes_for`."""
     return {box["address"]: box["level"] for box in mailboxes_for(c, who, min_level)}

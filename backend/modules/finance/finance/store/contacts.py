@@ -216,12 +216,6 @@ def create(
     return row_id
 
 
-def entity_of(c: sqlite3.Connection, contact_id: str) -> str:
-    """The entity a contact id is (its book row's), or ""."""
-    row = c.execute("SELECT entity_id FROM fin_book_entities WHERE id=?", (contact_id,)).fetchone()
-    return str(row[0]) if row is not None else ""
-
-
 def update(c: sqlite3.Connection, contact_id: str, fields: Mapping[str, object]) -> int:
     """Set `fields` on a contact's book row; a name goes on the entity too when the entity is this contact's own (its id
     is the contact id), never on one another book or the Directory made. How many rows changed."""
@@ -284,12 +278,4 @@ def alias_delete(c: sqlite3.Connection, book_id: str, name_key: str) -> None:
     c.execute(
         "DELETE FROM entity_identifiers WHERE scope_type=? AND scope_id=? AND kind='name' AND normalized_value=?",
         (ALIAS_SCOPE, book_id, name_key),
-    )
-
-
-def alias_drop_contact(c: sqlite3.Connection, contact_ids: Sequence[str]) -> None:
-    """Every book alias of these contacts (a test's or a reset's cleanup)."""
-    c.execute(
-        "DELETE FROM entity_identifiers WHERE scope_type=? AND kind='name' AND entity_id IN (SELECT value FROM json_each(?))",
-        (ALIAS_SCOPE, json.dumps(list(contact_ids))),
     )

@@ -9,7 +9,7 @@ given (`Table`) and the columns and states that describe a row's life.
   leaves flight. Release and settlement given that token change the row only while it is still in flight under it, so
   a worker that outlived the stale window cannot settle or release the claim that replaced its own.
 - **Schedule.** `Waits` gives the seconds to wait after each failed attempt; past the last one the row gives up, unless
-  `repeat_last` keeps the last wait for good. `Doubling` is an open-ended exponential wait (no give-up).
+  `repeat_last` keeps the last wait for good.
 - **Settling.** `settle_failure` records the attempt count and the error, then either returns the row to its due state
   at the next time or moves it to its give-up state. `finish` writes any other terminal state.
 - **Idempotency.** The row's id is the key the receiver sees, and it never changes across attempts. A row that has
@@ -82,19 +82,6 @@ class Waits:
         if wait is None:
             raise ValueError("this schedule gives up: it has no wait past its last attempt")
         return wait
-
-
-@dataclass(frozen=True)
-class Doubling:
-    """`first` seconds after the first failure, doubling for each one after it, never more than `cap`. The doubling
-    stops after `steps` doublings. It never gives up."""
-
-    first: float
-    cap: float
-    steps: int = 8
-
-    def after(self, failed: int, rng: Any = random) -> float:
-        return min(self.cap, self.first * 2 ** min(failed, self.steps))
 
 
 # -------------------------------------------------------------------------------------------------- claim and lease

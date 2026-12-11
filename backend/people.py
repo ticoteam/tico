@@ -645,20 +645,6 @@ def below(pid, roster):
     return out
 
 
-def mailboxes_below(pid, roster):
-    """Email addresses this person may process: their own, then everyone below them.
-
-    Empty addresses are dropped. Order is stable: self first, then roster order of reports.
-    """
-    seen, out = set(), []
-    for p in below(pid, roster):
-        email = _clean(p.get("email")).lower()
-        if email and "@" in email and email not in seen:
-            seen.add(email)
-            out.append(email)
-    return out
-
-
 def inbox_person(slug, roster):
     """The person whose `inbox_bot` is this employee's bot id, or None."""
     slug = _clean(slug)

@@ -27,12 +27,6 @@ export function NameOf({ id }: { id: string | null | undefined }) {
   return <>{a?.name ?? (id ? bare(id) : '')}</>;
 }
 
-/** Where a teammate's page is: `/team/<slug or id>`. */
-export const teamPath = (id: string) => {
-  const b = bare(id);
-  return `/team/${encodeURIComponent(b)}`;
-};
-
 /** A link to an address the route tree may not list yet (a tab, a page another builder owns). */
 export function Go({ to, search, className, title, children, ...rest }: { to: string; search?: Record<string, string | undefined>; className?: string; title?: string; children: ReactNode; 'aria-label'?: string; 'data-target'?: string }) {
   return (

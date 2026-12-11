@@ -289,15 +289,6 @@ export interface StageRule {
   not_acting?: string | null;
   suggests?: string | null;
 }
-export interface BuiltInRule {
-  name: string;
-  what?: string;
-}
-export interface RuleGroups {
-  wakes: { id: string; name: string; enabled: boolean }[];
-  automations: { id: string; name: string; enabled: boolean }[];
-  built_in: BuiltInRule[];
-}
 export interface DueDate {
   id: string;
   due_on: string;

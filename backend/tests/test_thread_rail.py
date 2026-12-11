@@ -862,10 +862,15 @@ def old_readable_sql(sql):
     )
 
 
+def root_open(c, v, within=None, args=None):
+    """An open root as the rail once asked for it: the open terms, then the finished-task check."""
+    return f"{thread_rail.OPEN_ROOT} AND {thread_rail.task_open(c, v, within, args)}"
+
+
 def old_rail_lists(c, v, marks):
     """The rail's two lists as they were: every open root, the finished-task check first."""
     kind, readable = thread_rail._RAIL_KIND, threads.readable_sql(c, v, "r")
-    base = [thread_rail.root_open(c, v, f"{kind} AND {readable}"), kind, readable]
+    base = [root_open(c, v, f"{kind} AND {readable}"), kind, readable]
     pinned = thread_rail.PINNED_SQL
     return (
         "conversations r",
@@ -878,7 +883,7 @@ def old_browse_where(c, v, marks):
     """Browse as it was: every root, the finished-task check over every company and team root first."""
     company = f"{thread_rail._audience()} IN ('company','team')"
     readable = threads.readable_sql(c, v, "r")
-    return "conversations r", [thread_rail.root_open(c, v, company), company, readable, f"NOT {thread_rail._in(marks)}"]
+    return "conversations r", [root_open(c, v, company), company, readable, f"NOT {thread_rail._in(marks)}"]
 
 
 def old_walk_where(c, v, rest, args):
@@ -886,7 +891,7 @@ def old_walk_where(c, v, rest, args):
     something new, no pass over finished tasks' roots on lists, and every root tested (rest[0], the roots that may hold
     something new, read by id, left out)."""
     old = [threads.readable_sql(c, v, "r"), rest[3], rest[1], rest[4]]
-    return [thread_rail.root_open(c, v, " AND ".join(old), args), *old], "1", {}
+    return [root_open(c, v, " AND ".join(old), args), *old], "1", {}
 
 
 def _root(c, task_id):

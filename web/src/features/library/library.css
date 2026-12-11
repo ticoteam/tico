@@ -204,7 +204,7 @@ html:not([data-layout="cards"]) .modal.sk-edit{width:var(--measure)}
 .modal.sk-edit .field.is-area textarea{max-height:50dvh;overflow-y:auto}
 .modal .connect-cmd{display:flex;align-items:center;gap:var(--s-2);padding:var(--s-1) var(--s-1) var(--s-1) var(--s-3);border-radius:var(--r-ctl);background:var(--well);min-width:0}
 .modal .connect-cmd code{flex:1;min-width:0;overflow-wrap:anywhere;font-size:var(--t-xs);color:var(--ink)}
-.modal .connect-cmd .ibtn,.modal .connect-cmd button{flex:none}
+.modal .connect-cmd button{flex:none}
 .modal .connect-dev{display:grid;gap:var(--s-2)}
 .modal .connect-dev .fact{height:28px}
 .modal.connect .field input{font-family:var(--font-code);font-size:var(--t-xs)}

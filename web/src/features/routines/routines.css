@@ -135,7 +135,6 @@
 .ps-moments .ph-head .ib:hover{color:var(--ink)}
 .ps-moments .rule{margin:0 calc(var(--s-1h) * -1) 0 calc(var(--s-2) * -1);padding:0 0 0 var(--s-2)}
 .ps-moments .rule-new{margin:var(--s-1) calc(var(--s-5) + var(--s-0)) var(--s-2) calc(var(--s-4) + var(--s-0))}
-.ps-moments .rule-new-foot{display:flex;gap:var(--s-2)}
 
 /* ---------- a stage's rules as one column, in the order a task meets them: skip, hard gates, ready to leave, test ---------- */
 .sf{display:grid;gap:0;margin-top:var(--s-2)}

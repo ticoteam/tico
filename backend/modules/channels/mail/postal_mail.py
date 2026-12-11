@@ -472,19 +472,6 @@ def classify(reading, decided, thresholds, checks=False):
     return "other" if hint == "junk" else hint
 
 
-def parent_now(c, task_id):
-    """A task's parent: its live link, or for a deleted task the one its trash copy would put back."""
-    live = c.execute("SELECT to_task FROM task_relations WHERE kind='parent' AND from_task=?", (task_id,)).fetchone()
-    if live:
-        return live[0]
-    kept = c.execute("SELECT rows FROM task_trash WHERE task_id=? AND purged_at IS NULL", (task_id,)).fetchone()
-    rows = json.loads(kept[0]).get("rows", {}) if kept else {}
-    for r in rows.get("task_relations", []):
-        if r.get("kind") == "parent" and r.get("from_task") == task_id:
-            return r["to_task"]
-    return (rows.get("tasks") or [{}])[0].get("parent_id")
-
-
 # ----------------------------------------------------------------------------- the service
 async def rest_until_kicked(kicked, stop, seconds, look):
     """Rest up to `seconds`, a look at a time (`look(stop, LOOK)`: whether the stop came), and end at the first look

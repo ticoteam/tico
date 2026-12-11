@@ -1028,12 +1028,6 @@ def _wake_turn(
     return out
 
 
-def wake_turn(conn: "sqlite3.Connection", row: Row) -> str | None:
-    """`_wake_turn` for the never-stuck check: the wake a turn starts with, written once per visit (its key), so a
-    sweep may call it on every pass. Returns the message id, or None when it was written already or nobody has a turn."""
-    return _wake_turn(conn, row)
-
-
 def _sync_wait(conn: "sqlite3.Connection", task_id: str) -> None:
     """After a move that ended the task, a snooze or its end, a pick that found everyone full: its wait span follows
     its headline (wait_spans.sync)."""
@@ -2087,12 +2081,6 @@ def turn_running(conn: "sqlite3.Connection", task_id: str, by: str | None = None
     ).fetchall()
     mine = _h().actor_id(by) if by and is_bot(by) else None
     return next((str(bot) for (bot,) in found if bot != mine), None)
-
-
-def where_line(conn: "sqlite3.Connection", stage_row: Row) -> str:
-    """ "Backlog › On ice": a stage with its pipeline's name, as a move to another pipeline says it."""
-    pipe = pipeline(conn, str(stage_row["pipeline_id"])) or {}
-    return f"{pipe.get('name') or stage_row['pipeline_id']} › {stage_row['name']}"
 
 
 def refile(

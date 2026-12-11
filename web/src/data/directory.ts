@@ -319,12 +319,6 @@ export function useActorIdentity(id: string | null | undefined): ActorIdentity |
   return useQuery({ ...directoryQuery, select: (d) => (id ? identitiesOf(d).byId[id] : undefined) }).data;
 }
 
-/** How many people and agents the directory holds. */
-export function useActorCount(): number {
-  return useQuery({ ...directoryQuery, select: actorCount }).data ?? 0;
-}
-const actorCount = (d: Directory) => d.actors.length;
-
 /** Everyone: people first, then agents. */
 export function useActors(): Actor[] {
   const { data } = useQuery({ ...directoryQuery, select: (d) => d.actors });

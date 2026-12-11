@@ -71,7 +71,7 @@ the pull request names that SHA. The 80% diff-coverage gate shows that lines ran
 ### Doubles
 
 - Use the real app and database: the `api` fixture (`conftest.py`), `live(api)` (`backend/tests/live.py`), and in the
-  browser `pageAs` on a real server (`web/e2e/hub/hub.ts`).
+  browser `open` on a real seeded server (`web/e2e/hub/fixture.ts`, `seeded.ts`).
 - Outside is what does not ship with the code under test: the network, a model, HQ, another company's API, a CLI such
   as `gh` or `op`. Use a fake that exists (listed in `references/examples.md`); when it lacks a failure, add the failure
   to the fake. A client package tests against a live hub, or a recording transport with its reason.

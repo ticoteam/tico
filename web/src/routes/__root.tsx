@@ -336,9 +336,9 @@ function App() {
   // a failed read that may pass is read again once the stream is back, rows on screen or not (live/fault.ts)
   useEffect(() => readAgainFailed(), []);
 
-  // Each page the person opens goes to their page history (dev pages do not), named as its head names it.
+  // Each page the person opens goes to their page history, named as its head names it.
   useEffect(() => {
-    if (!signedIn || at.path.startsWith('/_dev')) return;
+    if (!signedIn) return;
     const t = setTimeout(() => recordVisit(at.path, pageName() || undefined), 400);
     return () => clearTimeout(t);
   }, [signedIn, at.path]);
@@ -548,14 +548,13 @@ function useRecentHere(trail: readonly TrailPart[], me: string | undefined) {
   const named = trail.slice(1).map((p) => p.label);
   if (open.name) named.push(open.name);
   const text = named.join('\u0000');
-  const dev = /^\/_dev(?:\/|$)/.test(path);
   const faulted = useFaultedPage();
   useEffect(() => {
-    if (!who || !settled || dev || !text || (task && !open.name)) return;
+    if (!who || !settled || !text || (task && !open.name)) return;
     // the page's own effects ran first: one that has just shown its fault has said so
     if (faultedPage() === pageKey(path)) return;
     noteView({ key, to: href, trail: text.split('\u0000') }, who);
-  }, [who, settled, dev, key, href, text, task, open.name, path, faulted]);
+  }, [who, settled, key, href, text, task, open.name, path, faulted]);
 }
 
 /* ---------------------------------------------------------------- the menu, from the directory */
