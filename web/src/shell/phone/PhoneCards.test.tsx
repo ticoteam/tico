@@ -45,10 +45,17 @@ function onPhone(node: () => ReactNode, at: string) {
 }
 
 const cards = (more: Partial<PhoneCardsProps> = {}) => (
-  <PhoneCards page={<h1>Finance</h1>} tico={<p>Tico's chat</p>} menu={<a href="/next/tasks">Tasks</a>} labels={{ chat: 'Finance Owner' }} {...more} />
+  <PhoneCards
+    page={
+      <>
+        <h1>Finance</h1>
+        <RaiseChat />
+      </>
+    } tico={<p>Tico's chat</p>} menu={<a href="/next/tasks">Tasks</a>} labels={{ chat: 'Finance Owner' }} {...more} />
 );
 /** The page's own chat (its owner's): the key the frame gives only to it, which puts it at the top of ≡. */
 const OWNER = '/company/finance';
+const SPLIT = { name: 'Legal Owner', settings: false, onDetails: () => {}, onSettings: () => {} };
 const bar = () => screen.getByRole('navigation', { name: 'Bar' });
 const icons = () => within(bar()).getAllByRole('button').map((b) => b.getAttribute('aria-label'));
 const icon = (name: string) => within(bar()).getByRole('button', { name });
@@ -57,10 +64,16 @@ const up = () => document.querySelector('.phone')?.getAttribute('data-card');
 const phone = () => document.querySelector('.phone') as HTMLElement;
 const menuCard = () => screen.getByRole('dialog', { name: 'Menu' });
 /** The page owner's chat, from its row at the top of ≡. */
-const openOwner = (name = 'Finance Owner') => {
-  fireEvent.click(icon('Menu'));
-  fireEvent.click(within(menuCard()).getByRole('button', { name }));
-};
+/** What raises the page owner's chat on a phone now that ≡ has no row for it (the page's own Agent bar). */
+function RaiseChat() {
+  const phone = usePhoneCards();
+  return (
+    <button type="button" onClick={() => phone?.raise('chat')}>
+      Open chat
+    </button>
+  );
+}
+const openOwner = () => fireEvent.click(screen.getByRole('button', { name: 'Open chat' }));
 const BAR = ['Tico', 'Message Tico', 'Menu'];
 
 describe('the phone’s bar', () => {
@@ -102,6 +115,14 @@ describe('the phone’s bar', () => {
     expect(phone().hasAttribute('data-under')).toBe(false);
   });
 
+  it('on a teammate’s split view, ≡ opens the menu and ≡ again puts it back down', () => {
+    render(cards({ split: SPLIT }));
+    fireEvent.click(icon('Menu'));
+    expect(up()).toBe('menu');
+    fireEvent.click(icon('Menu'));
+    expect(up()).not.toBe('menu');
+  });
+
   it('an address naming Tico support leaves the page’s own chat tucked (its popover floats over the cards)', () => {
     window.history.replaceState(null, '', '/company?chat=support');
     render(cards({ chat: <p>Owner's chat</p>, chatKey: OWNER, tucked: true }));
@@ -114,8 +135,11 @@ describe('the phone’s bar', () => {
     render(cards({ chat: <p>Owner's chat</p>, chatKey: OWNER, tucked: true }));
     fireEvent.click(icon('Menu'));
     expect(within(menuCard()).queryByRole('button', { name: 'Page' })).toBeNull();
-    fireEvent.click(within(menuCard()).getByRole('button', { name: 'Finance Owner' }));
-    expect(up()).toBe('chat');
+    // the page owner's chat has no row of its own among ≡'s top rows
+    expect(within(menuCard()).queryByRole('button', { name: 'Finance Owner' })).toBeNull();
+    fireEvent.click(icon('Menu'));
+    fireEvent.click(icon('Message Tico'));
+    expect(up()).toBe('tico');
     fireEvent.click(icon('Menu'));
     fireEvent.click(within(menuCard()).getByRole('button', { name: 'Page' }));
     expect(up()).toBe('none');
@@ -265,7 +289,7 @@ describe('the phone’s bar', () => {
     const before = window.history.length;
     render(cards({ chat: <p>Owner's chat</p>, chatKey: OWNER, tucked: true }));
     for (const name of ['Message Tico', 'Menu', 'Menu', 'Tico', 'Tico', 'Menu']) fireEvent.click(icon(name));
-    fireEvent.click(within(menuCard()).getByRole('button', { name: 'Finance Owner' }));
+    openOwner();
     expect(window.history.length).toBe(before);
     expect(window.history.state).toBeNull();
   });
@@ -276,6 +300,7 @@ describe('the phone’s bar', () => {
         page: (
           <>
             <h1>Fix the export</h1>
+            <RaiseChat />
             <Dock>
               <button type="button">Approve</button>
             </Dock>
@@ -287,7 +312,7 @@ describe('the phone’s bar', () => {
         labels: {},
       }),
     );
-    openOwner('Agent');
+    openOwner();
     expect(screen.getByRole('dialog', { name: 'Agent' })).toBeTruthy();
     const approve = screen.getByRole('button', { name: 'Approve' });
     expect(approve.closest('.phone > .ph-dock')).toBeTruthy();
@@ -686,7 +711,7 @@ describe('phone: the frame', () => {
     expect(screen.queryByRole('navigation', { name: 'Breadcrumb' })).toBeNull();
   });
 
-  it('an agent’s own page opens on the page, its chat at the top of ≡', async () => {
+  it('an agent’s own page opens on the page, with no row for its chat among ≡’s top rows', async () => {
     onPhone(
       () => (
         <Frame
@@ -708,7 +733,7 @@ describe('phone: the frame', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(icons()).toEqual(BAR);
     fireEvent.click(icon('Menu'));
-    expect(within(menuCard()).getByRole('button', { name: 'Agent' })).toBeTruthy();
+    expect(within(menuCard()).queryByRole('button', { name: 'Agent' })).toBeNull();
   });
 
   it('an agent’s page opens on its chat', async () => {

@@ -806,16 +806,14 @@ describe('the Agent bar @4857', () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => at(1024));
 
-  it("on a phone is the Agent icon, with the page's fold: raising it and putting it down are kept @4857-S3", async () => {
+  it("on a phone keeps the page owner out of ≡ and keeps a put-down fold on Escape @4857-S3", async () => {
     at(390);
     people(MAYA, QA);
     owners.tasks = { bot: 'bot:qa' };
+    localStorage.setItem('tico-next:owner-bar.v1', JSON.stringify({ 'human:maya': { tasks: false } }));
     show('/tasks/eng');
-    const icon = await screen.findByRole('button', { name: 'QA Owner' });
-    expect(icon.getAttribute('aria-current')).toBeNull();
-    fireEvent.click(icon);
-    await waitFor(() => expect(JSON.parse(localStorage.getItem('tico-next:owner-bar.v1') ?? '{}')).toEqual({ 'human:maya': { tasks: false } }));
     expect(await screen.findByText('a teammate chat')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'QA Owner' })).toBeNull();
     fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
     await waitFor(() => expect(JSON.parse(localStorage.getItem('tico-next:owner-bar.v1') ?? '{}')).toEqual({ 'human:maya': { tasks: true } }));
   });
@@ -830,20 +828,16 @@ describe('the Agent bar @4857', () => {
     await act(async () => {});
   };
 
-  it('on a phone keeps the board up when an OK from the owner waits on you: the ask stays behind the Agent icon', async () => {
+  it('on a phone keeps the board up when an OK from the owner waits on you without adding a stray owner row to ≡', async () => {
     at(390);
     people(MAYA, QA);
     owners.tasks = { bot: 'bot:qa' };
     okOnTask();
     show('/tasks/eng');
     expect(await screen.findByRole('heading', { name: 'Board' })).toBeTruthy();
-    const icon = await screen.findByRole('button', { name: 'QA Owner' });
     await askRead();
     expect(document.querySelector('.phone')?.getAttribute('data-card')).toBe('none');
-    expect(icon.getAttribute('aria-current')).toBeNull();
-    // raised by hand, the chat shows: the OK is the amber dot in the head
-    fireEvent.click(icon);
-    expect(await screen.findByText('a teammate chat')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'QA Owner' })).toBeNull();
   });
 
   it("on a phone follows each page's own fold as you move between pages, both ways @4857-S3", async () => {
