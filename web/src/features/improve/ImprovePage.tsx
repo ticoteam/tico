@@ -120,12 +120,15 @@ export function ImprovePage({ search }: { search: ImproveSearch }) {
   );
 }
 
+/** A chart node's kind as a label: a bot is an Agent, a group needs none. */
+const kindWords = (kind: string) => (kind === 'group' ? '' : kind === 'bot' ? 'Agent' : kind.charAt(0).toUpperCase() + kind.slice(1).replace(/_/g, ' '));
+
 function Node({ r, open, items, canDecide, onOpen }: { r: ChartRow; open: boolean; items: ImproveItem[]; canDecide: boolean; onOpen: () => void }) {
   const cls = ['imp-row', r.pending ? 'is-pending' : '', r.quiet ? 'is-quiet' : '', open ? 'is-open' : ''].filter(Boolean).join(' ');
   return (
     <div className={cls} style={{ '--d': r.depth } as CSSProperties} data-target={`improve-node:${r.key}`}>
       <button type="button" className="imp-node" aria-expanded={open} onClick={onOpen}>
-        <span className="imp-kind">{r.node.kind === 'group' ? '' : r.node.kind}</span>
+        <span className="imp-kind">{kindWords(r.node.kind)}</span>
         <span className="imp-name">{r.node.name}</span>
         {r.pending > 0 && <span className="imp-pill">{r.pending} waiting</span>}
         {r.applied > 0 && <span className="imp-applied">{r.applied} applied</span>}

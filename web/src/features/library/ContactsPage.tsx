@@ -76,7 +76,7 @@ const SOURCES: Record<string, string> = {
   meeting: 'Meetings',
   finance_book: 'Finance',
   note_me: 'My note',
-  market: 'Market',
+  market: 'Listening',
   hub: 'Tico',
   system: 'Tico',
   counsel: 'Rules Owner',

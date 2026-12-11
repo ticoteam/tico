@@ -214,7 +214,7 @@ describe('Settings › Health @s1082', () => {
     expect(within(region).queryByText(/Spare/)).toBeNull();
   });
 
-  it('shows the plain Rules block above live checks with /limits link and revision-checked Only if edit', async () => {
+  it('shows the plain Rules block above live checks with an Access & Budgets link and revision-checked Only if edit', async () => {
     const health = { checks: [{ id: 'db', label: 'Database', status: 'ok', summary: 'Fine' }] };
     const healthMon = {
       on: 'system:health',
@@ -247,7 +247,7 @@ describe('Settings › Health @s1082', () => {
     const rulesSec = await screen.findByRole('region', { name: 'Rules' });
     expect(within(rulesSec).getByText('On a health warning → Create task for Agent Ops')).toBeTruthy();
     expect(await within(rulesSec).findByText('Is this a real issue?')).toBeTruthy();
-    expect(within(rulesSec).getByRole('link', { name: 'Limits' }).getAttribute('href')).toBe('/limits');
+    expect(within(rulesSec).getByRole('link', { name: 'Access & Budgets' }).getAttribute('href')).toBe('/permissions?tab=caps');
 
     fireEvent.click(within(rulesSec).getByRole('button', { name: 'Edit rule' }));
     fireEvent.change(within(rulesSec).getByRole('textbox', { name: 'Only if' }), { target: { value: 'Only page on real outages' } });

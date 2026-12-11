@@ -295,8 +295,8 @@ function SpendLimits({ phone, narrow }: { phone: boolean; narrow: boolean }) {
   const read = useQuery(limitsCatalogQuery());
   const state = readState(read);
   const change = (
-    <Link href="/limits" className="btn btn-sm btn-quiet">
-      Change in Limits
+    <Link href="/permissions?tab=caps" className="btn btn-sm btn-quiet">
+      Change in Access & Budgets
     </Link>
   );
   if (state === 'fault')

@@ -15,7 +15,7 @@ import { BUILTINS, ROUTINES, type Builtin, type RoutineState } from './actions';
 import { BuiltinPanel } from './BuiltinPanel';
 import { DuePanel } from './DuePanel';
 import { NewInbox } from './Templates';
-import { Face, Find, press, Rows, RuleRow, useName, Word } from './parts';
+import { Face, Find, press, Rows, RuleRow, useName, useWhoName, Word } from './parts';
 import { dueQuery, heartbeatQuery, hooksQuery, maintenanceQuery, routinesQuery, systemJobsQuery, type RunRange, type RunStatus } from './queries';
 import { RoutinePanel } from './RoutinePanel';
 import { RunsTab } from './RunsTab';
@@ -87,7 +87,8 @@ function RoutinesTab({ panel, q, state }: { panel?: string; q?: string; state?: 
   const built = panel?.startsWith('builtin:') ? (BUILTINS.find((b) => `builtin:${b}` === panel) ?? null) : null;
   const dueOpen = panel?.startsWith('due:') ? panel.slice(4) : null;
   const hookName = (id: string) => hooks.data?.find((h) => h.id === id)?.name;
-  const routines = all.filter((r) => (!state || stateOf(r) === state) && (!q || has(`${r.name ?? ''} ${triggerWords(r.trigger, { hook: hookName })}`, q)));
+  const whoName = useWhoName();
+  const routines = all.filter((r) => (!state || stateOf(r) === state) && (!q || has(`${r.name ?? ''} ${triggerWords(r.trigger, { hook: hookName, who: whoName })}`, q)));
   const dueList = !state ? due.filter((d) => !q || has(d.rule.text, q)) : [];
   const listed = (to: { q?: string; state?: RoutineState }) => void press('routines.list', to);
   const known = new Set(SECTIONS.map(([t]) => t));
@@ -148,7 +149,7 @@ function RoutinesTab({ panel, q, state }: { panel?: string; q?: string; state?: 
                         r={r}
                         href={routinesHref({ q, state, panel: `routine:${r.id}` })}
                         selected={r.id === open}
-                        when={triggerWords(r.trigger, { hook: hookName })}
+                        when={triggerWords(r.trigger, { hook: hookName, who: whoName })}
                       />
                     )}
                   />

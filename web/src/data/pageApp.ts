@@ -50,15 +50,25 @@ const watch = (w: () => void) => {
 };
 export const useActSheet = (): ActSheet | null => useSyncExternalStore(watch, () => shown);
 
-const go = (href: string, live: () => boolean) => {
-  // the router imports most of the app: loaded when an app first opens something; a frame gone meanwhile goes nowhere
-  void import('@/router').then(({ router }) => {
-    if (live()) return router.navigate({ href });
+/** Where an app's `open` takes the viewer. */
+export const openHref = (href: string, live: () => boolean) => {
+  // A file or page opens over the page, as every file link does: the app stays where it is.
+  void import('@/conversation/links').then(({ pointerOf }) => {
+    const p = pointerOf(href, location.origin);
+    if (p?.kind === 'file') {
+      return import('@/actions').then(({ run }) => {
+        if (live()) return run('files.view', p.version ? { file: p.file, version: p.version } : { file: p.file }, { via: 'click' });
+      });
+    }
+    // the router imports most of the app: loaded when an app first opens something; a frame gone meanwhile goes nowhere
+    return import('@/router').then(({ router }) => {
+      if (live()) return router.navigate({ href });
+    });
   });
 };
 
 /** Listens for `frame`'s handshake and serves its calls; returns the cleanup. `onOpen` takes the app to an address. */
-export function bridge(frame: HTMLIFrameElement, app: AppPage, onOpen: (href: string, live: () => boolean) => void = go): () => void {
+export function bridge(frame: HTMLIFrameElement, app: AppPage, onOpen: (href: string, live: () => boolean) => void = openHref): () => void {
   const base = `/api/v2/pages/${encodeURIComponent(app.page)}/app` as const;
   let port: MessagePort | null = null;
   let done = false;

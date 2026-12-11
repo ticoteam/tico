@@ -413,6 +413,23 @@ def _who_matches_org(scope: Any, party: str, party_groups: set[str], bot_ids: se
     return True
 
 
+_EVENT_WORDS = {
+    "pr_review": "PR reviewed",
+    "status_or_relation": "Task status changes",
+    "task_done": "Task completed",
+    "pr_checks_done": "PR checks finish",
+    "bot_mention": "Agent mentioned",
+    "needs_action": "Needs action",
+    "*": "Any event",
+}
+
+
+def _event_words(event: str) -> str:
+    """A wake rule's event as the Rules list reads it."""
+    words = _EVENT_WORDS.get(event) or event.replace("_", " ").strip()
+    return words[:1].upper() + words[1:]
+
+
 def _flat_inventory(
     c: Any,
     auth: Any,
@@ -456,6 +473,8 @@ def _flat_inventory(
         elif pkind == "group":
             party_groups = {pid}
 
+    # Agent and team names for "Applies to", read only when a rule names them.
+    party_names: dict[str, str] = {}
     # 1. Internal & external org_rules (active only).
     for raw in c.execute("SELECT * FROM org_rules WHERE status='active' ORDER BY updated_at DESC, id").fetchall():
         r = org_rules._row(raw)
@@ -473,7 +492,16 @@ def _flat_inventory(
             if who_obj.get("all_bots") or who_obj.get("everyone"):
                 where = "All agents → People"
             else:
-                named = [*(who_obj.get("bots") or ()), *(who_obj.get("groups") or ())]
+                if not party_names:
+                    from . import groups as _groups
+
+                    party_names.update(_groups.names(c))
+                    for bid, slug, name in c.execute("SELECT id, slug, display_name FROM bots").fetchall():
+                        party_names[str(bid)] = str(name or slug or bid)
+                named = [
+                    party_names.get(str(x), str(x))
+                    for x in (*(who_obj.get("bots") or ()), *(who_obj.get("groups") or ()))
+                ]
                 where = f"{', '.join(named)} → People" if named else "Agents → People"
             when = "Before a bot files a task for a person"
         elif org_rules.ASK in where_terms:
@@ -661,7 +689,7 @@ def _flat_inventory(
                 "id": str(r["id"]),
                 "name": str(r.get("note") or r["id"]),
                 "where": where,
-                "when": str(r.get("event") or "comment"),
+                "when": _event_words(str(r.get("event") or "comment")),
                 "only_if": ask_text,
                 "do": outcome,
                 "action": wake_act,

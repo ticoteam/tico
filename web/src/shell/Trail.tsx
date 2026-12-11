@@ -93,12 +93,15 @@ export function trailOf(path: string, n: TrailNames): TrailPart[] {
       add('Alignment', '/alignment');
       break;
     case 'improve':
+      add('Alignment', '/alignment');
       add('Suggestions', '/improve');
       break;
     case 'permissions':
+      add('Alignment', '/alignment');
       add('Access & Budgets', '/permissions');
       break;
     case 'rules':
+      add('Alignment', '/alignment');
       add('Rules', '/rules');
       if (a === 'links') add('Links', '/rules/links');
       break;
