@@ -1,5 +1,6 @@
 """`python3 -m setup cell`: the multi-company host, run with a fake System (no Docker, no network, no root)."""
 
+import contextlib
 import fcntl
 import io
 import json
@@ -591,18 +592,15 @@ def test_a_failed_update_puts_the_old_release_and_database_back(ready):
     (d / "data" / "hub.sqlite").write_text("db v1")
     ready.system.health["boatyard.tico.team"] = 503
 
-    real_run = ready.system.run
-
-    def migrating(argv, **kw):  # the new release migrates the database, then never gets healthy
+    def migrating(argv):  # the new release migrates the database, then never gets healthy
         if "up" in argv and "--project-name" in argv:
             env = envfile.parse((d / ".env").read_text())
             if env["TICO_TAG"] == "v2.0.0":
                 (d / "data" / "hub.sqlite").write_text("db v2")
             else:
                 ready.system.health.clear()
-        return real_run(argv, **kw)
 
-    ready.system.run = migrating
+    before_run(ready.system, migrating)
     answer = ready("update", "--company", "boatyard", "--version", "v2.0.0", "--timeout", "1")
     assert answer["ok"] is False and answer["error"] == "update_failed" and answer["version"] == "v1.2.3"
     assert (d / "data" / "hub.sqlite").read_text() == "db v1"
@@ -654,10 +652,6 @@ def test_updating_a_stopped_company_keeps_it_stopped(ready):
     assert answer["ok"] and answer["version"] == "v1.4.0" and answer["ready_ms"] == 0
     assert ready("status", "--company", "boatyard")["state"] == "stopped"
     assert ready("start", "--company", "boatyard")["version"] == "v1.4.0"
-
-
-def caddyfile(host):
-    return (host.root / "router" / "Caddyfile").read_text()
 
 
 def test_sleep_routes_to_the_wake_service_and_wake_routes_back(ready):
@@ -869,14 +863,13 @@ def held(root, name):
 
 def test_remove_frees_the_slot_only_after_the_router_dropped_the_route(ready):
     ready(*add_args(ready, "alpha"))
-    seen, real = [], ready.system.run
+    seen = []
 
-    def watch(argv, **kw):
+    def watch(argv):
         if "reload" in argv and "caddy" in argv:
             seen.append((held(ready.root, "cell"), (ready.root / "companies" / "alpha").exists()))
-        return real(argv, **kw)
 
-    ready.system.run = watch
+    before_run(ready.system, watch)
     assert ready("remove", "--company", "alpha")["removed"] is True
     assert seen == [(True, True)]  # reloaded under the cell lock, while alpha still held its port
 
@@ -945,18 +938,16 @@ def migrate_then_fail(host, bad="v2.0.0"):
     """`bad` migrates the database and never answers /healthz; any other release is healthy."""
     d = host.root / "companies" / "boatyard"
     host.system.health["boatyard.tico.team"] = 503
-    real = host.system.run
 
-    def run(argv, **kw):
+    def migrate(argv):
         if "up" in argv and "--project-name" in argv:
             if envfile.parse((d / ".env").read_text())["TICO_TAG"] == bad:
                 (d / "data" / "hub.sqlite").write_text("db v2")
                 host.system.health["boatyard.tico.team"] = 503
             else:
                 host.system.health.clear()
-        return real(argv, **kw)
 
-    host.system.run = run
+    before_run(host.system, migrate)
     return d
 
 
@@ -1010,9 +1001,8 @@ def test_a_rollback_never_replaces_the_database_under_a_running_server(ready, st
     d = ready.root / "companies" / "boatyard"
     (d / "data" / "hub.sqlite").write_text("db v1")
     migrate_then_fail(ready)
-    inner = ready.system.run
 
-    def run(argv, **kw):
+    def run(argv):
         new_up = (
             any(c[-3:] == ["up", "-d", "--remove-orphans"] for c in ready.system.calls[-30:])
             and envfile.parse((d / ".env").read_text())["TICO_TAG"] == "v2.0.0"
@@ -1020,9 +1010,8 @@ def test_a_rollback_never_replaces_the_database_under_a_running_server(ready, st
         if "stop" in argv and new_up:
             ready.system.calls.append(list(argv))
             return Result(1, "", "cannot stop") if stop == "fails" else Result(0)  # "ignored": still running
-        return inner(argv, **kw)
 
-    ready.system.run = run
+    before_run(ready.system, run)
     answer = ready("update", "--company", "boatyard", "--version", "v2.0.0", "--timeout", "1")
     assert answer["error"] == "rollback_failed" and "left as it is" in answer["detail"]
     assert answer["version"] == "v2.0.0"
@@ -1035,9 +1024,8 @@ def test_a_rollback_says_when_the_old_release_does_not_come_back(ready, old_up):
     d = ready.root / "companies" / "boatyard"
     (d / "data" / "hub.sqlite").write_text("db v1")
     ready.system.health["boatyard.tico.team"] = 503  # neither release answers
-    inner = ready.system.run
 
-    def run(argv, **kw):
+    def run(argv):
         if (
             old_up == "fails"
             and "up" in argv
@@ -1045,9 +1033,8 @@ def test_a_rollback_says_when_the_old_release_does_not_come_back(ready, old_up):
             and envfile.parse((d / ".env").read_text())["TICO_TAG"] == "v1.2.3"
         ):
             return Result(1, "", "no space left on device")
-        return inner(argv, **kw)
 
-    ready.system.run = run
+    before_run(ready.system, run)
     answer = ready("update", "--company", "boatyard", "--version", "v2.0.0", "--timeout", "1")
     assert answer["error"] == "rollback_failed" and answer["version"] == "v1.2.3"
     assert ("starting it failed: no space left" if old_up == "fails" else "does not answer") in answer["detail"]
@@ -1691,14 +1678,13 @@ def member(name, kind=tarfile.REGTYPE, linkname="", body=b""):
 def test_import_fills_a_new_companys_data_before_its_first_start(ready):
     archive, size = data_tar(ready.tmp, extra=[member("./registry/b.yaml", tarfile.LNKTYPE, "./registry/bots/a.yaml")])
     d = ready.root / "companies" / "ticoteam"
-    seen, real = [], ready.system.run
+    seen = []
 
-    def run(argv, **kw):
+    def run(argv):
         if "up" in argv and "--project-name" in argv:
             seen.append((d / "data" / "hub.sqlite").read_bytes())
-        return real(argv, **kw)
 
-    ready.system.run = run
+    before_run(ready.system, run)
     answer = ready(*move_args(ready, "--import-data", archive))
     assert answer["ok"] and answer["imported"] is True and answer["imported_bytes"] == size and answer["changed"]
     assert seen == [b"db"]  # in place before the server first started
@@ -1827,7 +1813,7 @@ def test_a_whole_move_is_idempotent(tunneled):
 
 from setup import cell_updater as U  # noqa: E402
 from setup.tests.helpers.cell import FakeSystem, ROOT, SECRET, add_args, host, ready, record, secret_file, utc_in
-from setup.tests.helpers.cell import KMS_ARN, KMS_KEY_ID, KMS_SECRET, kms_args
+from setup.tests.helpers.cell import KMS_ARN, KMS_KEY_ID, KMS_SECRET, before_run, caddyfile, env_of, kms_args
 
 UPDATER_SOURCE = ROOT / "docker" / "updater.py"
 
@@ -1987,14 +1973,13 @@ def test_an_older_release_is_refused_as_the_sidecar_refuses_it(ready):
 def test_a_second_request_while_one_runs_gets_409(ready):
     ready(*add_args(ready))
     svc = service(ready)
-    release, real = __import__("threading").Event(), ready.system.run
+    release = __import__("threading").Event()
 
-    def run(argv, **kw):
+    def run(argv):
         if argv[:2] == ["docker", "pull"]:
             release.wait(10)
-        return real(argv, **kw)
 
-    ready.system.run = run
+    before_run(ready.system, run)
     auth = "Bearer " + token(ready)
     assert svc.post("boatyard", 0, "/update", b'{"version": "v1.3.0"}')[0] == 202
     code, body = svc.post("boatyard", 0, "/update", b'{"version": "v1.4.0"}')
@@ -2120,15 +2105,14 @@ def test_an_update_while_a_sleep_stops_the_server_is_refused_until_it_is_done(re
 
     ready(*add_args(ready))
     svc = service(ready, lead=0)
-    stopping, go, real = threading.Event(), threading.Event(), ready.system.run
+    stopping, go = threading.Event(), threading.Event()
 
-    def run(argv, **kw):
+    def run(argv):
         if "--project-name" in argv and "stop" in argv:
             stopping.set()
             go.wait(10)
-        return real(argv, **kw)
 
-    ready.system.run = run
+    before_run(ready.system, run)
     assert svc.post("boatyard", 0, "/sleep", b'{"wake_at": null}')[0] == 202
     assert stopping.wait(10)  # committed: the server is stopping
     code, body = svc.post("boatyard", 0, "/update", b'{"version": "v1.3.0"}')
@@ -2167,43 +2151,43 @@ def test_a_sleep_that_fails_releases_its_reservation(ready):
     assert ask(svc)[0] == 202 and status(svc)["state"] == "healthy"
 
 
-def test_sleep_over_http_is_gated_and_sized_as_update_is(ready):
+@contextlib.contextmanager
+def listening(svc, host):
+    """boatyard's updater listener of `svc` on its loopback port. Yields `call(method, path, body, auth)`, which sends
+    one request (with the company's own token unless `auth` says otherwise) and answers its status and its JSON body."""
     import http.client
 
+    listener = U.Listener(svc, "boatyard", 0, svc.bind(0))
+
+    def call(method, path, body=None, auth=None):
+        c = http.client.HTTPConnection("127.0.0.1", listener.server_address[1], timeout=5)
+        c.request(method, path, body=body, headers={"Authorization": auth or "Bearer " + token(host)})
+        r = c.getresponse()
+        out = (r.status, json.loads(r.read()))
+        c.close()
+        return out
+
+    try:
+        yield call
+    finally:
+        listener.shutdown()
+        listener.server_close()
+
+
+def test_sleep_over_http_is_gated_and_sized_as_update_is(ready):
     ready(*add_args(ready))
     svc = service(ready, lead=0, bind=lambda index: ("127.0.0.1", 0), subnet=lambda index: "127.0.0.0/8")
-    listener = U.Listener(svc, "boatyard", 0, svc.bind(0))
-    try:
-        port = listener.server_address[1]
-
-        def call(body, auth="Bearer " + token(ready)):
-            c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-            c.request("POST", "/sleep", body=body, headers={"Authorization": auth})
-            r = c.getresponse()
-            out = (r.status, json.loads(r.read()))
-            c.close()
-            return out
-
-        assert call(b'{"wake_at": null}', auth="Bearer nope") == (401, {"error": "unauthorized"})
-        assert call(b"x" * (U.MAX_BODY + 1))[0] == 413
-        assert call(b'{"wake_at": "soon"}') == (422, {"error": "bad_wake_at"})
-        assert call(b'{"wake_at": null}') == (202, {"state": "sleeping", "wake_at": None})
+    with listening(svc, ready) as call:
+        assert call("POST", "/sleep", b'{"wake_at": null}', auth="Bearer nope") == (401, {"error": "unauthorized"})
+        assert call("POST", "/sleep", b"x" * (U.MAX_BODY + 1))[0] == 413
+        assert call("POST", "/sleep", b'{"wake_at": "soon"}') == (422, {"error": "bad_wake_at"})
+        assert call("POST", "/sleep", b'{"wake_at": null}') == (202, {"state": "sleeping", "wake_at": None})
         for worker in list(svc.workers):
             worker.join(10)
         assert record(ready)["state"] == "sleeping"
-    finally:
-        listener.shutdown()
-        listener.server_close()
     strict = service(ready, lead=0, bind=lambda index: ("127.0.0.1", 0))  # the real subnet: loopback is not boatyard
-    listener = U.Listener(strict, "boatyard", 0, strict.bind(0))
-    try:
-        c = http.client.HTTPConnection("127.0.0.1", listener.server_address[1], timeout=5)
-        c.request("POST", "/sleep", body=b'{"wake_at": null}', headers={"Authorization": "Bearer " + token(ready)})
-        assert c.getresponse().status == 403
-        c.close()
-    finally:
-        listener.shutdown()
-        listener.server_close()
+    with listening(strict, ready) as call:
+        assert call("POST", "/sleep", b'{"wake_at": null}')[0] == 403
 
 
 def test_get_sleep_answers_the_company_policy(ready):
@@ -2237,37 +2221,15 @@ def status_of(svc, path):
 
 
 def test_get_sleep_over_http_is_gated_as_status_is(ready):
-    import http.client
-
     ready(*add_args(ready))
     ready("set-sleep", "--company", "boatyard", "--minutes", "30")
     svc = service(ready, bind=lambda index: ("127.0.0.1", 0), subnet=lambda index: "127.0.0.0/8")
-    listener = U.Listener(svc, "boatyard", 0, svc.bind(0))
-    try:
-
-        def call(auth):
-            c = http.client.HTTPConnection("127.0.0.1", listener.server_address[1], timeout=5)
-            c.request("GET", "/sleep", headers={"Authorization": auth})
-            r = c.getresponse()
-            out = (r.status, json.loads(r.read()))
-            c.close()
-            return out
-
-        assert call("Bearer nope") == (401, {"error": "unauthorized"})
-        assert call("Bearer " + token(ready)) == (200, {"minutes": 30})
-    finally:
-        listener.shutdown()
-        listener.server_close()
+    with listening(svc, ready) as call:
+        assert call("GET", "/sleep", auth="Bearer nope") == (401, {"error": "unauthorized"})
+        assert call("GET", "/sleep") == (200, {"minutes": 30})
     strict = service(ready, bind=lambda index: ("127.0.0.1", 0))  # the real subnet: loopback is not boatyard
-    listener = U.Listener(strict, "boatyard", 0, strict.bind(0))
-    try:
-        c = http.client.HTTPConnection("127.0.0.1", listener.server_address[1], timeout=5)
-        c.request("GET", "/sleep", headers={"Authorization": "Bearer " + token(ready)})
-        assert c.getresponse().status == 403
-        c.close()
-    finally:
-        listener.shutdown()
-        listener.server_close()
+    with listening(strict, ready) as call:
+        assert call("GET", "/sleep")[0] == 403
 
 
 def load_sidecar(monkeypatch, tmp_path):
@@ -2421,22 +2383,9 @@ def test_init_runs_the_updater_from_its_own_core(host):
 
 
 def test_the_listener_speaks_http_with_a_size_cap(ready):
-    import http.client
-
     ready(*add_args(ready))
     svc = service(ready, bind=lambda index: ("127.0.0.1", 0), subnet=lambda index: "127.0.0.0/8")
-    listener = U.Listener(svc, "boatyard", 0, svc.bind(0))
-    try:
-        port = listener.server_address[1]
-
-        def call(method, path, body=None, auth="Bearer " + token(ready), headers=None):
-            c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-            c.request(method, path, body=body, headers={"Authorization": auth, **(headers or {})})
-            r = c.getresponse()
-            out = (r.status, json.loads(r.read()))
-            c.close()
-            return out
-
+    with listening(svc, ready) as call:
         assert call("GET", "/status") == (200, {"state": "idle", "from": "", "to": "", "message": ""})
         assert call("GET", "/status", auth="Bearer nope")[0] == 401
         assert call("POST", "/update", body=b"x" * (U.MAX_BODY + 1))[0] == 413
@@ -2445,19 +2394,9 @@ def test_the_listener_speaks_http_with_a_size_cap(ready):
         for worker in list(svc.workers):
             worker.join(10)
         assert call("GET", "/status")[1]["state"] == "healthy"
-    finally:
-        listener.shutdown()
-        listener.server_close()
     strict = service(ready, bind=lambda index: ("127.0.0.1", 0))  # the real subnet: loopback is not boatyard
-    listener = U.Listener(strict, "boatyard", 0, strict.bind(0))
-    try:
-        c = http.client.HTTPConnection("127.0.0.1", listener.server_address[1], timeout=5)
-        c.request("GET", "/status", headers={"Authorization": "Bearer " + token(ready)})
-        assert c.getresponse().status == 403
-        c.close()
-    finally:
-        listener.shutdown()
-        listener.server_close()
+    with listening(strict, ready) as call:
+        assert call("GET", "/status")[0] == 403
 
 
 def test_scan_gives_each_live_company_a_listener_and_drops_removed_ones(ready):
@@ -2824,10 +2763,6 @@ import yaml  # noqa: E402
 
 def services_of(host, slug="boatyard"):
     return yaml.safe_load((host.root / "companies" / slug / "compose.cell.yaml").read_text())["services"]
-
-
-def env_of(host, slug="boatyard"):
-    return envfile.parse((host.root / "companies" / slug / ".env").read_text())
 
 
 def test_a_company_has_no_slack_gateway_until_staff_turn_it_on(ready):

@@ -1,91 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CallWindowState } from '../bridge';
+import * as mocks from './__test__/fakes';
 import type { Company } from './companies';
 
-const mocks = vi.hoisted(() => {
-  class EventEmitter {
-    private readonly handlers = new Map<string, Array<(...args: unknown[]) => void>>();
-    on(event: string, fn: (...args: unknown[]) => void): this {
-      this.handlers.set(event, [...(this.handlers.get(event) ?? []), fn]);
-      return this;
-    }
-    once(event: string, fn: (...args: unknown[]) => void): this {
-      const wrapped = (...args: unknown[]) => {
-        this.handlers.set(event, (this.handlers.get(event) ?? []).filter((h) => h !== wrapped));
-        fn(...args);
-      };
-      return this.on(event, wrapped);
-    }
-    emit(event: string, ...args: unknown[]): boolean {
-      for (const fn of [...(this.handlers.get(event) ?? [])]) fn(...args);
-      return true;
-    }
-  }
-  let nextId = 1;
-  class FakeSession {
-    setUserAgent = vi.fn();
-    setPermissionRequestHandler = vi.fn();
-    setPermissionCheckHandler = vi.fn();
-    setDevicePermissionHandler = vi.fn();
-    setDisplayMediaRequestHandler = vi.fn();
-  }
-  class FakeWebContents extends EventEmitter {
-    readonly id = nextId++;
-    readonly session = new FakeSession();
-    url = '';
-    getURL = () => this.url;
-    setWindowOpenHandler = vi.fn();
-  }
-  const windows: FakeBrowserWindow[] = [];
-  class FakeBrowserWindow extends EventEmitter {
-    readonly webContents = new FakeWebContents();
-    /** Its page has a beforeunload that asks to stay (held.ts with writes waiting). */
-    holdsUnload = false;
-    private destroyed = false;
-    constructor() {
-      super();
-      windows.push(this);
-    }
-    isDestroyed = () => this.destroyed;
-    setAlwaysOnTop = vi.fn();
-    show = vi.fn();
-    focus = vi.fn();
-    loadURL = vi.fn(async (url: string) => {
-      this.webContents.url = url;
-    });
-    destroy(): void {
-      if (this.destroyed) return;
-      this.destroyed = true;
-      this.emit('closed');
-    }
-    close(): void {
-      if (this.destroyed) return;
-      // Electron runs the page's beforeunload first: one that asks to stay cancels the close unless
-      // 'will-prevent-unload' is prevented.
-      if (this.holdsUnload) {
-        let overridden = false;
-        this.webContents.emit('will-prevent-unload', { preventDefault: () => (overridden = true) });
-        if (!overridden) return;
-      }
-      let prevented = false;
-      this.emit('close', { preventDefault: () => (prevented = true) });
-      if (!prevented) this.destroy();
-    }
-  }
-  return { FakeBrowserWindow, windows, openExternal: vi.fn(async () => undefined) };
+vi.mock('electron', async () => {
+  const { electron } = await import('./__test__/fakes');
+  return { ...electron, dialog: { showMessageBox: vi.fn(async () => ({ response: 2 })) } };
 });
-
-vi.mock('electron', () => ({
-  BrowserWindow: mocks.FakeBrowserWindow,
-  BaseWindow: { getFocusedWindow: () => null },
-  dialog: { showMessageBox: vi.fn(async () => ({ response: 2 })) },
-  nativeTheme: { shouldUseDarkColors: false },
-  shell: { openExternal: mocks.openExternal },
-  clipboard: { writeText: vi.fn() },
-  desktopCapturer: { getSources: vi.fn(async () => []) },
-  Menu: { buildFromTemplate: vi.fn(() => ({ popup: vi.fn() })) },
-  systemPreferences: { askForMediaAccess: vi.fn(async () => true) },
-}));
 
 import { CallWindow, type CallHooks } from './callWindow';
 
@@ -109,10 +30,9 @@ function setup(over: Partial<CallHooks> = {}) {
   return { call: new CallWindow(hooks), told, quit: () => (quitting = true) };
 }
 
-
 beforeEach(() => {
   mocks.windows.length = 0;
-  mocks.openExternal.mockClear();
+  mocks.electron.shell.openExternal.mockClear();
 });
 
 describe('replacing the small call window', () => {
@@ -190,7 +110,7 @@ describe("the small call window's navigation guard", () => {
     const e = { url: 'https://files.acme.example/page/1', isMainFrame: true, preventDefault: vi.fn() };
     wc.emit('will-navigate', e);
     expect(e.preventDefault).toHaveBeenCalled();
-    expect(mocks.openExternal).not.toHaveBeenCalled();
+    expect(mocks.electron.shell.openExternal).not.toHaveBeenCalled();
   });
 
   it('tears down and clears live call state if the call renderer crashes', () => {

@@ -10,6 +10,7 @@ import email.policy
 import io
 import json
 import urllib.error
+import urllib.parse
 from collections import namedtuple
 
 from clients import remotecli, tico
@@ -145,6 +146,22 @@ class Wire:
 
     def writes(self):
         return [s for s in self.sent if s.method != "GET"]
+
+    def requests(self):
+        """Each request as (method, route, body): the route under /api/v2, with its query's fields decoded and sorted by
+        name so the order the client wrote them in does not matter. The caller's own `GET me`, which a command reads to
+        learn whether it runs as Agent Ops, is left out."""
+        return [(s.method, _route(s.path), s.body) for s in self.sent if s.path != "/api/v2/me"]
+
+    @staticmethod
+    def delegated(sent):
+        """Whether a request went as the person Agent Ops works for (the client's `delegate`)."""
+        return "x-tico-on-behalf-of" in sent.headers
+
+
+def _route(path):
+    route, _, query = path[len("/api/v2/") :].partition("?")
+    return route + ("?" + "&".join(sorted(map(urllib.parse.unquote_plus, query.split("&")))) if query else "")
 
 
 def cli_wire(monkeypatch, answers=None, default=None):

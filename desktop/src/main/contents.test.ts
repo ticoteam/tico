@@ -1,31 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as mocks from './__test__/fakes';
 
-const mocks = vi.hoisted(() => {
-  class FakeWebContents {
-    private readonly handlers = new Map<string, Array<(...args: unknown[]) => void>>();
-    url = '';
-    getURL = () => this.url;
-    setWindowOpenHandler = vi.fn();
-    on(event: string, fn: (...args: unknown[]) => void): this {
-      this.handlers.set(event, [...(this.handlers.get(event) ?? []), fn]);
-      return this;
-    }
-    emit(event: string, ...args: unknown[]): void {
-      for (const fn of this.handlers.get(event) ?? []) fn(...args);
-    }
-  }
-  return { FakeWebContents, askForMediaAccess: vi.fn(async () => true) };
-});
-
-vi.mock('electron', () => ({
-  BaseWindow: { getFocusedWindow: () => null },
-  dialog: { showMessageBox: vi.fn() },
-  shell: { openExternal: vi.fn(async () => undefined) },
-  clipboard: { writeText: vi.fn() },
-  desktopCapturer: { getSources: vi.fn(async () => []) },
-  Menu: { buildFromTemplate: vi.fn() },
-  systemPreferences: { askForMediaAccess: mocks.askForMediaAccess },
-}));
+vi.mock('electron', async () => (await import('./__test__/fakes')).electron);
 
 import type { Session, WebContents } from 'electron';
 import { guardNavigation, hardenSession } from './contents';
@@ -82,14 +58,8 @@ describe('the macOS camera and microphone prompt', () => {
 
   it('refuses the permission when the system prompt throws, instead of never answering', async () => {
     Object.defineProperty(process, 'platform', { value: 'darwin' });
-    mocks.askForMediaAccess.mockRejectedValueOnce(new Error('TCC unavailable'));
-    const ses = {
-      setUserAgent: vi.fn(),
-      setPermissionRequestHandler: vi.fn(),
-      setPermissionCheckHandler: vi.fn(),
-      setDevicePermissionHandler: vi.fn(),
-      setDisplayMediaRequestHandler: vi.fn(),
-    };
+    mocks.electron.systemPreferences.askForMediaAccess.mockRejectedValueOnce(new Error('TCC unavailable'));
+    const ses = new mocks.FakeSession('persist:acme');
     hardenSession(ses as unknown as Session, ORIGIN, 'TicoDesktop/3');
     const handler = ses.setPermissionRequestHandler.mock.calls[0]![0] as (...a: unknown[]) => void;
     const answered = new Promise<boolean>((resolve) =>
@@ -101,13 +71,7 @@ describe('the macOS camera and microphone prompt', () => {
 
 describe('permission check handler', () => {
   it('falls back to requestingOrigin when Electron passes an empty requestingUrl', () => {
-    const ses = {
-      setUserAgent: vi.fn(),
-      setPermissionRequestHandler: vi.fn(),
-      setPermissionCheckHandler: vi.fn(),
-      setDevicePermissionHandler: vi.fn(),
-      setDisplayMediaRequestHandler: vi.fn(),
-    };
+    const ses = new mocks.FakeSession('persist:acme');
     hardenSession(ses as unknown as Session, ORIGIN, 'TicoDesktop/3');
     const handler = ses.setPermissionCheckHandler.mock.calls[0]![0] as (
       wc: unknown,
