@@ -1301,7 +1301,7 @@ def _answer_call(m: _Moves, c: Any, who: Any, task_id: str, body: Any, gate: Any
         who.actor,
         task_id,
         asked,
-        body.value,
+        value,
         note,
         body.version,
         own_click=own_click,
