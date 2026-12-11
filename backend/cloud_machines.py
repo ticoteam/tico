@@ -230,6 +230,7 @@ SIGNIN_KEY = "cloud-signin-want"  # {since, seen}: when that person first asked,
 SIGNIN_ASK = 45  # the page asks every few seconds: a want not asked for again this long is over
 SIGNIN_START = 5 * 60  # a machine not up this long after the first ask is not coming: the page stops waiting
 UPDATE_WANT = "update:"  # a stopped machine's want to update, keyed "update:" and this server's release
+UNSAVED_WANT = "unsaved:"  # a Base's want while it still holds a moved bot's checkout to save, keyed by its computer
 DRAINED_WANT = "drained-job:"  # a drained bot's waiting turn (`bot_want`): wakes its machine, never runs there yet
 UPDATE_STALE = 15 * 60  # an update its runner reports with no progress this long has failed (runner-rs follow.rs)
 UPDATE_RETRY = 6 * 3600  # a runner tries a failed update again this long after it failed (runner-rs follow.rs)
@@ -1742,6 +1743,14 @@ def facts(c, settings, current, at):
         if asked:
             out["wants"].insert(0, SIGNIN_WANT + str(int(asked["since"])))
         if asked or (runner_id and signin_live(c, runner_id, at)):
+            out["active"], out["want_at"] = True, max(out["want_at"], at)
+    if runner_id and shared_key(key):
+        from .cloud_machines_bases import unsaved
+
+        # A bot moved off this Base left a task checkout only its disk holds: it runs, or wakes, until it has saved
+        # it for the bot's new computer (`worktrees.left_behind`); stopped first, nothing would ever save it.
+        if unsaved(c, runner_id):
+            out["wants"].append(UNSAVED_WANT + runner_id)
             out["active"], out["want_at"] = True, max(out["want_at"], at)
     out["want"] = out["wants"][0] if out["wants"] else None
     if (

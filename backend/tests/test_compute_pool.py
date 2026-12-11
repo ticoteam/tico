@@ -15,6 +15,7 @@ from backend import (
     plan_exits,
     providers,
     start_places,
+    worktree_waits,
 )
 from backend.scheduler import Scheduler
 from backend.store import H, digest, encode
@@ -239,7 +240,7 @@ def test_refused_reservation_rolls_back_the_entire_claim(api, fleet, monkeypatch
         assert c.execute("SELECT state FROM jobs WHERE bot_id='ops'").fetchone()[0] == "queued"
 
 
-@pytest.mark.parametrize("reason", ["pin", "voice", "live", "unresolved", "worktree", "task_turn", "own_machine"])
+@pytest.mark.parametrize("reason", ["pin", "voice", "live", "unresolved", "task_turn", "own_machine"])
 def test_excluded_work_stays_on_base(api, fleet, reason):
     store, base, burst = fleet
     queue_prepared(api, burst)
@@ -260,18 +261,11 @@ def test_excluded_work_stays_on_base(api, fleet, reason):
                 "WHERE id IN (SELECT message_id FROM jobs WHERE bot_id='ops')",
                 ('{"voice_call":"test"}',),
             )
-        if reason in ("worktree", "task_turn"):
-            task = H.task_create(c, "human:ana", "Work", "Keep a checkout", "bot:ops")
         if reason == "task_turn":
+            task = H.task_create(c, "human:ana", "Work", "Keep a checkout", "bot:ops")
             c.execute(
                 "UPDATE messages SET refs=json_set(refs,'$.task',?) WHERE id IN (SELECT message_id FROM jobs)",
                 (task["id"],),
-            )
-        if reason == "worktree":
-            c.execute(
-                "INSERT INTO task_links(id,task_id,kind,url,created_at,state,added_by,computer_id) "
-                "VALUES(?,?,'worktree','',?,'present','bot:ops',?)",
-                (H.new_id(), task["id"], H.now(), base["runner_id"]),
             )
         if reason == "own_machine":
             c.execute("UPDATE cloud_machines SET placement='own' WHERE bot='ops'")
@@ -493,6 +487,56 @@ def test_a_sticky_turn_it_cannot_run_there_sends_the_bot_home_without_canceling(
     with store.read() as c:
         assert not c.execute("SELECT 1 FROM burst_guests").fetchone()
         assert c.execute("SELECT state FROM jobs WHERE bot_id='ops' ORDER BY created_at DESC").fetchone()[0] == "queued"
+
+
+def test_a_bot_with_a_task_checkout_spills_a_chat_turn_and_its_task_turn_and_checkout_stay_on_base(api, fleet):
+    """A coding bot's checkout ties only its task turns to Base: a chat turn spills, the checkout stays on Base (not
+    left behind, still Base's to back up, and Base's for a new one), and a task turn sends the bot home to it."""
+    from backend import worktrees as W
+    from backend.auth import Identity
+
+    store, base, burst = fleet
+    with store.transaction() as c:
+        task = H.task_create(c, "human:ana", "Work", "Keep a checkout", "bot:ops")
+        c.execute("UPDATE jobs SET state='canceled'")  # its idle task waits on nothing
+        link = H.new_id()
+        c.execute(
+            "INSERT INTO task_links(id,task_id,kind,url,created_at,state,added_by,computer_id,repo,detail) "
+            "VALUES(?,?,'worktree','',?,'present','bot:ops',?,'acme/ops',?)",
+            (link, task["id"], H.now(), base["runner_id"], json.dumps({"owner": "bot:ops", "checkout_state": "ready"})),
+        )
+    _, attempt = make_sticky(api, store, burst)
+    assert placement(store)[0] == burst["runner_id"]
+    with store.transaction() as c:
+        assert W.home_computer(c, "ops") == base["runner_id"] == worktree_waits._computer(c, "ops")["id"]
+        own = Identity("runner:" + base["runner_id"], "runner", runner_id=base["runner_id"])
+        assert not [a for a in W.heartbeat(c, own, [], True) if a["link_id"] == link]
+        row = c.execute("SELECT computer_id,state,detail FROM task_links WHERE id=?", (link,)).fetchone()
+        assert (row["computer_id"], row["state"]) == (base["runner_id"], "present")
+        assert not {"left_behind", "cleanup_requested"} & json.loads(row["detail"]).keys()
+    queue(api, "Carry on with the task")
+    with store.transaction() as c:
+        c.execute(
+            "UPDATE messages SET refs=json_set(refs,'$.task',?) "
+            "WHERE id IN (SELECT message_id FROM jobs WHERE bot_id='ops' AND state='queued')",
+            (task["id"],),
+        )
+    assert claim(api, burst, "ops") is None  # held for its checkout's computer (worktree_home)
+    with store.transaction() as c:
+        compute_pool.send_home_base_only(c, api.app.state.store.settings)  # the manager's look
+    assert placement(store) == (base["runner_id"], attempt["generation"] + 1)
+    turn = claim(api, base, "ops")
+    with store.read() as c:
+        assert (
+            c.execute(
+                "SELECT json_extract(m.refs,'$.task') FROM jobs j JOIN messages m ON m.id=j.message_id WHERE j.id=?",
+                (turn["job_id"],),
+            ).fetchone()[0]
+            == task["id"]
+        )
+        row = c.execute("SELECT computer_id,state,detail FROM task_links WHERE id=?", (link,)).fetchone()
+        assert (row["computer_id"], row["state"]) == (base["runner_id"], "present")
+        assert json.loads(row["detail"]) == {"owner": "bot:ops", "checkout_state": "ready"}
 
 
 def test_a_sticky_guests_routed_plan_turn_sends_it_home_though_the_pool_computer_passes_it_over(api, fleet):
@@ -1631,6 +1675,7 @@ def test_a_bot_on_base_2_spills_over_only_when_base_2_is_busy_and_comes_back_to_
     assert attempt and placement(store) == (burst["runner_id"], 3)
     with store.read() as c:
         assert c.execute("SELECT base_runner FROM burst_guests WHERE bot='ops'").fetchone()[0] == base2["runner_id"]
+        assert worktree_waits._computer(c, "ops")["id"] == base2["runner_id"]  # a new task checkout is made at home
     put(api, SWITCH, {"enabled": False})
     post(api, f"attempts/{attempt['id']}/started", {"thread_id": "thread"}, token=burst["token"])
     post(api, f"attempts/{attempt['id']}/complete", {"outcome": "completed", "last_seq": 0}, burst["token"])

@@ -68,10 +68,12 @@ this.
   Base. A bot newly set to a shared machine goes on the Base with the most free disk (a nearly full one, under 15% or 10 GB
   free, last; the fewest bots on a tie), and stays there (`base` on its row; empty is Base 1). Once an hour at
   most per Base, a Base that is nearly full gives one bot to the Base with the most room, if that one has over 25% or
-  25 GB free. Only a bot that loses nothing moves: no turn running or queued, no live call, no pin, its checkout
-  published, and no task worktree. Fewer Bases empties the highest ones the same way, one such bot a look, then deletes
-  each emptied Base's machine and, once HQ confirms, its row. Overflow works per Base: a bot spills over when its own
-  Base is busy and comes back to that Base.
+  25 GB free. Only a bot that loses nothing moves: no turn running, none queued that could start now or must resume
+  there (a paused bot's or a held turn waits for it wherever it goes), no live call, no pin, its checkout published,
+  and no task worktree. Fewer Bases empties the highest ones the same way, one such bot a look, except that a bot with
+  idle task worktrees goes too: the Base's computer saves each one to GitHub and removes it, and the bot's new Base
+  sets it up again. Then it deletes each emptied Base's machine, never before those saves, and, once HQ confirms, its
+  row. Overflow works per Base: a bot spills over when its own Base is busy and comes back to that Base.
 - **Wake now.** A stopped machine is woken once for a bot's newest queued work; if that wake runs nothing, it is not
   woken for the same work again, and the bot's chat and Health's Turns line say so ("its cloud machine was woken at
   21:40 UTC and ran nothing"). Those who manage the bot get **Wake now** in the chat, which is
@@ -441,8 +443,9 @@ company like Base. A bot's cloud placement still names the shared machine; only 
 
 - **When a bot moves.** Only when its Base has been unable to take its queued turn for 15 seconds in a row (it is busy at
   its turn, live, memory or CPU limits). A free Base is never drained. Pinned bots, task turns, call and voice turns,
-  bots with a live or unresolved turn or any task worktree, a routed personal plan, or a checkout GitHub lacks stay on
-  Base.
+  bots with a live or unresolved turn, a routed personal plan, or a checkout GitHub lacks stay on Base. A bot with task
+  worktrees spills its other turns; the worktrees stay on Base, which keeps backing them up, and its task turns send
+  it home to them.
 - **Packing.** One overflow computer takes several bots, up to its own turn, live, memory, CPU and build limits and
   while it reports at least 15 GB of free disk. The busiest computer with room is filled first, so the last ones empty
   out.

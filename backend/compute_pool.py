@@ -232,18 +232,23 @@ def base_busy(c: Connection, executor: "Execution", base: Any, job: Row) -> bool
     return at >= since + machines.BURST_WAIT
 
 
-def stays_put() -> str:
+def stays_put(worktrees: bool = True) -> str:
     """SQL true for assignment `a`'s bot when nothing ties it to the computer it is on: no pin, no stay on an overflow
-    computer, no live call's voice turn, no turn out or of uncertain effect, and no task worktree on a computer still
-    there. Only such a bot goes to an overflow computer or moves to another shared Base (cloud_machines_bases)."""
+    computer, no live call's voice turn, no turn out or of uncertain effect, and, with `worktrees`, no task worktree on
+    a computer still there. A move to another shared Base asks it with `worktrees` (cloud_machines_bases); an overflow
+    computer asks it without, since it runs none of the bot's task turns (`base_only`) and its checkouts stay on the
+    computer it left (`worktrees.left_behind`)."""
     from .worktrees import WORKTREE_OWNER
 
-    return f"""NOT EXISTS (SELECT 1 FROM assignment_pins x WHERE x.bot=a.bot)
+    rule = """NOT EXISTS (SELECT 1 FROM assignment_pins x WHERE x.bot=a.bot)
           AND NOT EXISTS (SELECT 1 FROM burst_guests g WHERE g.bot=a.bot)
           AND NOT EXISTS (SELECT 1 FROM live_meeting_bots x JOIN jobs voice ON voice.id=x.voice_job
                           WHERE x.bot=a.bot AND voice.state IN ('queued','leased','running','input','uncertain'))
           AND NOT EXISTS (SELECT 1 FROM attempts x WHERE x.bot_id=a.bot AND x.state IN ('leased','running'))
-          AND NOT EXISTS (SELECT 1 FROM jobs x WHERE x.bot_id=a.bot AND x.state='uncertain')
+          AND NOT EXISTS (SELECT 1 FROM jobs x WHERE x.bot_id=a.bot AND x.state='uncertain')"""
+    if not worktrees:
+        return rule
+    return f"""{rule}
           AND NOT EXISTS (SELECT 1 FROM task_links l JOIN tasks t ON t.id=l.task_id
                           JOIN runners r ON r.id=l.computer_id AND r.revoked_at IS NULL
                           WHERE l.kind='worktree' AND coalesce(l.state,'unknown')<>'removed'
@@ -337,7 +342,7 @@ def _candidate_on(
         JOIN bots b ON b.id=a.bot AND b.state='active'
         JOIN bot_config bc ON bc.bot=a.bot {BS.JOIN}
         WHERE a.runner_id=? AND a.bot<>? AND (? IS NULL OR a.bot=?)
-          AND {stays_put()}""",
+          AND {stays_put(worktrees=False)}""",
             (base["id"], relationship_runs.BOT, job["bot_id"] if job else None, job["bot_id"] if job else None),
         )
     }

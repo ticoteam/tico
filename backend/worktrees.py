@@ -73,12 +73,27 @@ def left_behind(c, row, computer):
     owner = row.get('owner_id') or ''
     if not H.is_bot(owner):
         return None
-    now = c.execute(
-        'SELECT a.runner_id FROM assignments a JOIN runners r ON r.id=a.runner_id AND r.revoked_at IS NULL '
+    now = home_computer(c, H.actor_id(owner))
+    return now if now and now != computer else None
+
+
+def home_computer(c, bot):
+    """The live computer `bot`'s task checkouts belong on, or None: the one it is assigned to, or, while it is a guest
+    on an overflow computer (compute_pool), the one it goes back to: its own shared Base's computer, else the computer
+    it left. A guest runs no task turn there (`base_only`), so its checkouts wait for it at home and are not left
+    behind, and a new one is made there."""
+    found = c.execute(
+        'SELECT coalesce(shared.id,left_from.id,a.runner_id) FROM assignments a '
+        'JOIN runners r ON r.id=a.runner_id AND r.revoked_at IS NULL '
+        'LEFT JOIN burst_guests g ON g.bot=a.bot AND g.runner_id=a.runner_id '
+        "LEFT JOIN cloud_machines p ON g.bot IS NOT NULL AND p.bot=a.bot AND p.mode='cloud' AND p.placement='shared' "
+        "LEFT JOIN cloud_machines m ON p.bot IS NOT NULL AND m.bot=coalesce(p.base,'_shared') "
+        'LEFT JOIN runners shared ON shared.id=m.runner_id AND shared.revoked_at IS NULL AND shared.id<>a.runner_id '
+        'LEFT JOIN runners left_from ON left_from.id=g.base_runner AND left_from.revoked_at IS NULL '
         'WHERE a.bot=?',
-        (H.actor_id(owner),),
+        (bot,),
     ).fetchone()
-    return now[0] if now and now[0] != computer else None
+    return found[0] if found else None
 
 
 def worktree_task(c, bot, task_id, root):
@@ -703,12 +718,7 @@ def preparable(c, row, detail):
     if recovery:
         task = H.task(c, row['task_id'])
         owner = detail.get('owner')
-        if (
-            task['owner_id'] != owner
-            or not c.execute(
-                'SELECT 1 FROM assignments WHERE bot=? AND runner_id=?', (H.actor_id(owner), row['computer_id'])
-            ).fetchone()
-        ):
+        if task['owner_id'] != owner or home_computer(c, H.actor_id(owner)) != row['computer_id']:
             return False
         computer = c.execute(
             'SELECT readiness FROM runners_with_state WHERE id=? AND revoked_at IS NULL', (row['computer_id'],)
@@ -1818,9 +1828,7 @@ def token(request: Request, link_id: str, deps: Injected):
             raise Problem('not_found', 'No worktree on this computer', 404)
         if not link['repo']:
             raise Problem('worktree_repo', 'Repository not identified yet', 409)
-        assigned = c.execute(
-            'SELECT 1 FROM assignments WHERE bot=? AND runner_id=?', (H.actor_id(link['owner_id']), who.runner_id)
-        ).fetchone()
+        assigned = home_computer(c, H.actor_id(link['owner_id'])) == who.runner_id
         detail = json.loads(link['detail'] or '{}')
         closed = link['task_status'] in CLOSED or link['bot_state'] == 'archived' or detail.get('delete_requested')
         prs = [
