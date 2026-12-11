@@ -221,6 +221,35 @@ def pipeline_log(api, args):
 
 
 @tool(
+    "tico_pipeline_events",
+    "Task history events on a pipeline (stage moves with from/to stage ids, plus other task event kinds without prose), "
+    "oldest first, filtered by kind, destination stage, task ids, since, until, or cursor.",
+    {
+        "pipeline": PIPELINE,
+        "kind": _s("Optional comma-separated event kinds, e.g. move or move,link"),
+        "stage": _s("Optional comma-separated destination stage ids (filters to moves entering those stages)"),
+        "tasks": _s("Optional comma-separated task ids (up to 200)"),
+        "since": _s("Optional ISO date/time or duration such as 7d"),
+        "until": _s("Optional ISO date/time or duration"),
+        "after": _s("Optional cursor from a previous page's next_after or cursor"),
+        "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2000,
+            "description": "At most this many events (default 500)",
+        },
+    },
+    required=("pipeline",),
+)
+def pipeline_events(api, args):
+    row, _ = _pipeline(api, args["pipeline"])
+    params = {
+        k: args[k] for k in ("kind", "stage", "tasks", "since", "until", "after", "limit") if args.get(k) is not None
+    }
+    return {"pipeline": row.get("id"), **api.get(f"pipelines/{quote(str(row['id']), safe='')}/events", **params)}
+
+
+@tool(
     "tico_stage_show",
     "One stage, by its id: the pipeline it is in, who holds it, whether tasks leave it by hand, its task limit, what "
     "it takes to leave it, and the stages before and after it. Anyone on the team may read it. To list the tasks in "
@@ -1331,6 +1360,12 @@ CLI = (
         "pipeline log",
         "what happened in a pipeline lately, in the tasks you may read (the manager's Log)" + ANYONE,
         example="tico pipeline log engineering",
+    ),
+    Command(
+        "pipeline events",
+        "task history and stage-transition events on a pipeline, filterable by kind, stage, tasks, since, and until"
+        + ANYONE,
+        example="tico pipeline events development --kind move --since 7d",
     ),
     Command(
         "pipeline create",

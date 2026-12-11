@@ -55,6 +55,6 @@ def set_access(api, path, token="ana-test", expected=200, **levels_):
 
 
 def sql_column(api, sql, token):
-    r = api.post("/api/v2/sql", json={"sql": sql}, headers=headers(token))
-    assert r.status_code == 200, r.text
-    return sorted(row[0] for row in r.json()["rows"])
+    from backend.tests.helpers.sql import column
+
+    return column(api, sql, token)

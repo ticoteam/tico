@@ -333,7 +333,8 @@ ASSISTANT_TOOLS = frozenset(
         "tico_doc_search",
         "tico_doc_read",
         "tico_doc_write",
-        "tico_sql",
+        "tico_pipeline_events",
+        "tico_weekly_stats",
         # Slack channel messages mirrored into Tico use the person's thread access.
         "tico_slack_readable_channels",
         "tico_thread_show",

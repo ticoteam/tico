@@ -250,8 +250,8 @@ the preview is sent again with the same link as text.
 | `slack_requests` | bot's history read or file download waiting on the gateway; deleted once read, or after 10 minutes | `pending`, `running`, `done`, `failed` |
 | `slack_digests` | digest the old hourly pass wrote (read-only; nothing writes it) | |
 
-The owner can read safe columns of Slack outbound actions through `tico sql` for messages they can read. See
-[Hub SQL](hub-sql.md).
+The owner can read safe columns of Slack outbound actions through internal guarded views backing `GET /api/v2/history`. See
+[Guarded SQL views](hub-sql.md).
 
 ## Running it
 
@@ -294,7 +294,7 @@ interactivity on, the `app_mention`, `message.im`, `message.channels`, `message.
 
 ## Recovery
 
-Read the queue with `tico sql` or SQLite against the live database, read-only:
+Read the queue with SQLite against the live database, read-only:
 
 ```sql
 SELECT event_id, channel, thread_ts, state, reason, processed_at

@@ -602,7 +602,7 @@ def hidden_keys(c, who, admins, auth=None):
 
 
 def hidden_ids(c, who, admins, auth=None):
-    """The event targets `who` never reads (backend/sql.py `events`, so history and POST /api/v2/sql): each tool they
+    """The event targets `who` never reads (backend/sql.py `events`, backing history): each tool they
     may not see, its keys, and the keys deleted from it (`tool.key_deleted` on the tool names them)."""
     tools = [t["id"] for t in private_tools(c) if not visible(c, who, t, admins, auth)]
     if not tools:

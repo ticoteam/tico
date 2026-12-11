@@ -90,14 +90,10 @@ def test_a_server_runner_credential_does_not_read_as_its_operator(api):
     from backend.tests.helpers.api import headers, runner
 
     machine = runner(api)  # enrolled as "test", i.e. not a Mac
-    reply = api.post(
-        "/api/v2/sql", json={"sql": "SELECT count(*) FROM conversations"}, headers=headers(machine["token"])
-    )
+    reply = api.get("/api/v2/history", headers=headers(machine["token"]))
     assert reply.status_code == 403
     post(api, "runners/heartbeat", {"version": "test", "platform": "darwin", "readiness": {}}, token=machine["token"])
-    reply = api.post(
-        "/api/v2/sql", json={"sql": "SELECT count(*) FROM conversations"}, headers=headers(machine["token"])
-    )
+    reply = api.get("/api/v2/history", headers=headers(machine["token"]))
     assert reply.status_code == 403  # a heartbeat cannot claim to be a Mac
 
 

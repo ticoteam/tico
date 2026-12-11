@@ -386,14 +386,13 @@ def test_no_sql_reads_a_task_or_a_break_from_the_never_stuck_reading(api):
     import json
 
     from backend import health
+    from backend.tests.helpers.sql import query
 
     hidden = post(api, "tasks", {"title": "Quiet acquisition", "body": "x", "owner": "ops", "private": True})
     _wake_left_queued(api, hidden["id"])
     health.record_never_stuck(api.app.state.store)
     assert api.get("/api/v2/tasks/" + hidden["id"], headers=headers("ben-test")).status_code == 404
-    rows = post(
-        api, "sql", {"sql": "SELECT key, value FROM registry_metadata WHERE key LIKE 'health:%'"}, token="ben-test"
-    )
+    rows = query(api, "SELECT key, value FROM registry_metadata WHERE key LIKE 'health:%'", token="ben-test")
     said = json.dumps(rows)
     assert health.NEVER_STUCK_KEY in said
     assert hidden["id"] not in said and "wake" not in said and "queued" not in said, said

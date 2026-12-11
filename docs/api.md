@@ -275,7 +275,7 @@ Every entry in a task's `comments` carries `edited_at`, null until it is edited;
 listed or included in future bot context. The task's `updated_at` moves, and its `events` gain
 `{"field": "comment", "old": "<comment id>", "new": "<comment id>"}` for an edit and `"new": null` for a
 delete. The audit log keeps only change metadata. Deleted comments have their text cleared and are excluded
-from `POST /api/v2/sql` for every caller, including the owner. Cached write replies are refreshed when
+from internal guarded history views for every caller, including the owner. Cached write replies are refreshed when
 a comment changes; an edit or delete retry still checks the caller's current task read access.
 Only plain comments without attachments or structured review data can change. Prior delivery does
 not prevent an author from editing or deleting the current record. Queued outbound copies stop;

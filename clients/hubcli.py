@@ -1068,6 +1068,7 @@ def _parser(off):
     cli_spec.add(sub, admin_commands.TEAM_AFTER_ICON, parents={("team",): team})
     cli_spec.add(sub, admin_commands.FIND)  # tico find: clients/commands/admin.py
     cli_spec.add(sub, admin_commands.MENTION)  # tico mention: clients/commands/admin.py
+    cli_spec.add(sub, admin_commands.STATS)  # tico stats weekly: clients/commands/admin.py
     cli_spec.add(sub, admin_commands.SEAT)  # tico seat: clients/commands/admin.py
     cli_spec.add(sub, org_commands.ORG)  # tico org: clients/commands/org.py
     cli_spec.add(sub, computers.HEALTH)  # tico health: clients/commands/computers.py
@@ -1135,20 +1136,6 @@ def _parser(off):
     s.add_argument("--no-meet", action="store_true")
     s.set_defaults(fn="calendar schedule")
     cli_spec.add(sub, calls.CALENDAR_AFTER_SCHEDULE, parents={("calendar",): calendar})
-
-    s = sub.add_parser("sql", help="read-only SQL over what you may see (docs/hub-sql.md)")
-    s.add_argument("sql", help="one SELECT (or WITH, EXPLAIN QUERY PLAN)")
-    s.add_argument("--json", action="store_true", help="print the API response as JSON")
-    s.add_argument("--csv", action="store_true", help="print CSV")
-    s.add_argument("--max-rows", dest="max_rows", type=int, help="ask for at most N rows")
-    s.add_argument(
-        "--param",
-        action="append",
-        default=[],
-        metavar="KEY=VALUE",
-        help="bind :key in the SQL (numbers are bound as numbers)",
-    )
-    s.set_defaults(fn="sql")
 
     s = sub.add_parser("db", help="read-only SQL on a company database (docs/databases.md)")
     s.add_argument("target", help="a database name, or `list` or `doctor`")
@@ -1434,7 +1421,7 @@ WORKSPACE_COMMANDS = (
     "skill copy",
     "skill submit",
 )
-READ_OUTSIDE_A_TURN = ("sql", "tool list", "tool show", "tool query-search")
+READ_OUTSIDE_A_TURN = ("tool list", "tool show", "tool query-search")
 
 
 # ----------------------------------------------------------------------------- the last release's spellings

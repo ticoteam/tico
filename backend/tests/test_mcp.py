@@ -1048,12 +1048,12 @@ def test_live_stats_and_mcp_call_weekly_count_door_rows_without_skewing_perf_met
         "errors": 0,
     }
 
-    sql = post(
-        api,
-        "sql",
-        {"sql": "SELECT tool, calls, errors, error_pct, avg_ms, max_ms FROM mcp_call_weekly ORDER BY tool"},
+    weekly = get(api, "stats/weekly?metric=mcp_calls")["rows"]
+    rows = sorted(
+        ([r["tool"], r["calls"], r["errors"], r["error_pct"], r["avg_ms"], r["max_ms"]] for r in weekly),
+        key=lambda r: r[0],
     )
-    assert sql["rows"] == [
+    assert rows == [
         ["tico_task_show", 5, 1, 50.0, 200, 300],
         ["tico_whoami", 2, 0, 0.0, 0, 0],
     ]

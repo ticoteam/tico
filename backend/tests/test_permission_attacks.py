@@ -36,9 +36,9 @@ def held(api, machine, refs=None, participants=("human:cara", "bot:botops"), tex
 
 
 def sql(api, query, token):
-    r = api.post("/api/v2/sql", json={"sql": query}, headers=headers(token))
-    assert r.status_code == 200, r.text
-    return [row[0] for row in r.json()["rows"]]
+    from backend.tests.helpers.sql import query as sql_query
+
+    return [row[0] for row in sql_query(api, query, token)["rows"]]
 
 
 # ------------------------------------------------------------------ delegation through Agent Ops

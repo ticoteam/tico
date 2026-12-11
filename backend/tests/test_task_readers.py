@@ -65,11 +65,11 @@ def question(api, row, to, text):
 def sql_sees(api, token, words):
     """Whether `words` reach this person through SQL: a task's title, or its chat, where what it asks is the first
     message."""
+    from backend.tests.helpers.sql import query as sql_query
+
     seen = ""
-    for sql in ("SELECT id,title FROM tasks", "SELECT body FROM messages"):
-        r = api.post("/api/v2/sql", json={"sql": sql}, headers=headers(token))
-        assert r.status_code == 200, r.text
-        seen += r.text
+    for statement in ("SELECT id,title FROM tasks", "SELECT body FROM messages"):
+        seen += str(sql_query(api, statement, token=token)["rows"])
     return words in seen
 
 

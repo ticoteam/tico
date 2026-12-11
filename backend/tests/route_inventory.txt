@@ -579,7 +579,6 @@ POST /api/v2/slack/posts
 POST /api/v2/sleep
 POST /api/v2/social/connect
 POST /api/v2/social/media/presign
-POST /api/v2/sql
 POST /api/v2/stage-rules
 POST /api/v2/stage-rules/{rule_id}
 POST /api/v2/stage-rules/{rule_id}/accept

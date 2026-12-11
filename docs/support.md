@@ -79,7 +79,7 @@ error lines as it last reported them, scrubbed on the computer and again on the 
 `subscription.rejected` and `attempt.auth_rejected`. A computer's log file itself never leaves it: the server has only
 the last 50 error lines of its latest heartbeat (`runners[].log`).
 
-**Where to read them.** The owner reads the rows in the `events` table (`POST /api/v2/sql`). Support reads the last
+**Where to read them.** The owner reads recent history in `GET /api/v2/history` (Settings > History > Log). Support reads the last
 week's, at most 30, in the diagnostics bundle's `failures` list, on a ticket or through a support session
 (`GET /api/v2/support/diagnostics`), with people, bots and computers as labels.
 

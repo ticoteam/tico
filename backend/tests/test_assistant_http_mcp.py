@@ -67,7 +67,8 @@ def test_the_tool_listing_answers_on_every_switch(api, direct):
         "tico_task_label",
         "tico_task_link",
         "tico_task_child_create",
-        "tico_sql",
+        "tico_pipeline_events",
+        "tico_weekly_stats",
         "tico_doc_write",
         "tico_slack_readable_channels",
         "tico_thread_show",
@@ -121,18 +122,15 @@ def test_assistant_sql_reads_with_the_persons_rights_even_when_direct_actions_ar
     put(api, "access/rules", {"delegated_bots_direct": False})
     with api.app.state.store.transaction() as c:
         own = H.task_create(c, "human:ben", "Ben's private task", "", "human:ben", private=True)["id"]
-        other = H.task_create(c, "human:cara", "Cara's private task", "", "human:cara", private=True)["id"]
+        H.task_create(c, "human:cara", "Cara's private task", "", "human:cara", private=True)
     _, attempt = assistant_turn(api, "ben-test", "Look up my private task.")
     token = attempt["token"]
 
-    body = {"sql": "SELECT id FROM tasks WHERE id IN (:own, :other)", "params": {"own": own, "other": other}}
-    answer = api.post("/api/v2/sql", json=body, headers=headers(token))
-    assert answer.status_code == 200 and answer.json()["rows"] == [[own]], answer.text
-    err, result = call(api, "tico_sql", body, token=token)
-    assert not err and result["rows"] == [[own]], result
-
-    refused = api.post("/api/v2/sql", json={"sql": "UPDATE tasks SET title = 'Changed'"}, headers=headers(token))
-    assert refused.status_code == 422, refused.text
+    # Arbitrary HTTP SQL and tico_sql MCP tool are removed.
+    refused = api.post("/api/v2/sql", json={"sql": "SELECT 1"}, headers=headers(token))
+    assert refused.status_code in (403, 404, 405), refused.text
+    missing_tool = rpc(api, "tools/call", {"name": "tico_sql", "arguments": {"sql": "SELECT 1"}}, token=token)
+    assert "error" in missing_tool, missing_tool
     assert get(api, f"tasks/{own}", "ben-test")["task"]["title"] == "Ben's private task"
 
 

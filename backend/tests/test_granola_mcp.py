@@ -142,10 +142,11 @@ def test_agent_ops_mcp_uses_the_human_requester(api, agent_ops):
 
 
 def test_sql_cannot_read_connection_secrets(api):
+    from backend.tests.helpers.sql import query as sql_query
+
     Provider(api).connect()
-    response = api.post("/api/v2/sql", json={"sql": "SELECT * FROM granola_connections"}, headers=headers("ana-test"))
-    assert response.status_code in (403, 422)
-    assert "fake-access-sensitive" not in response.text
+    res = sql_query(api, "SELECT * FROM granola_connections", token="ana-test", expected=422)
+    assert "fake-access-sensitive" not in str(res)
 
 
 def test_transient_refresh_keeps_token_and_retries(api, caplog):

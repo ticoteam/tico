@@ -12,32 +12,22 @@ denied outright. Nothing here depends on prompt text.
 import base64
 from collections import OrderedDict
 from collections.abc import Callable
-from contextvars import copy_context
-from dataclasses import dataclass
-import hashlib
 import json
-import math
 from pathlib import Path
 import re
 import secrets
 import sqlite3
 import threading
 import time
-from typing import Any, cast
+from typing import Any
 import weakref
 
-from fastapi import Request
-from pydantic import Field
-
-from . import api_routing
 from . import outcome_stats
 from . import run_triggers as RT
 from . import task_privacy as privacy
 from . import teammate_access as TA
 from .privacy_index import ReadIndex
 from .bot_access import q, qlist
-from .deps import Injected
-from .models import Contract
 from .store import H, Problem
 
 # Rows and seconds per query; `max_rows` in the request may only lower the cap.
@@ -573,10 +563,7 @@ _SQL_TOKEN = re.compile(
     re.S | re.X,
 )
 
-# Per-person burst-tolerant rate limit for POST /api/v2/sql (120 burst, 2/s refill -> 72-query burst passes freely).
-SQL_RATE_BURST = 120.0
-SQL_RATE_REFILL = 2.0
-SQL_POOL_IDLE = 16  # read-only connections kept open between POST /api/v2/sql calls
+SQL_POOL_IDLE = 16  # read-only connections kept open between internal guarded-view reads
 
 # Guarded tables whose row predicates or masks read other guarded views (transitive closure built per query).
 _TABLE_DEPS: dict[str, tuple[str, ...]] = {
@@ -802,39 +789,6 @@ def _expand_tables(seeds: set[str], role: str) -> set[str]:
     return needed
 
 
-class TokenBucket:
-    """Per-actor burst-tolerant token bucket for POST /api/v2/sql."""
-
-    def __init__(self, burst: float = SQL_RATE_BURST, refill: float = SQL_RATE_REFILL):
-        self.burst = float(burst)
-        self.refill = float(refill)
-        self.lock = threading.Lock()
-        self.buckets: dict[str, tuple[float, float]] = {}
-
-    def take(self, actor: str) -> None:
-        if self.burst <= 0 or self.refill <= 0:
-            return
-        with self.lock:
-            now = time.monotonic()
-            tokens, last = self.buckets.get(actor, (self.burst, now))
-            tokens = min(self.burst, tokens + max(0.0, now - last) * self.refill)
-            if tokens < 1.0:
-                wait = max(1, math.ceil((1.0 - tokens) / self.refill))
-                self.buckets[actor] = (tokens, now)
-                raise Problem(
-                    "rate_limited",
-                    f"Too many SQL queries; retry in {wait} s.",
-                    429,
-                    retryable=True,
-                    extra={"retry_after": wait},
-                )
-            self.buckets[actor] = (tokens - 1.0, now)
-            if len(self.buckets) > 256:
-                full_after = self.burst / self.refill
-                for key in [k for k, (_, ts) in self.buckets.items() if now - ts >= full_after]:
-                    del self.buckets[key]
-
-
 _SCHEMAS = OrderedDict()
 _SCHEMA_LOCK = threading.Lock()
 
@@ -871,45 +825,6 @@ def schema_columns(conn, path):
     return Columns()
 
 
-class Audit:
-    """Share a commit among callers queued behind the current audit writer.
-
-    Each request waits for its own durable event. There is no background worker,
-    fire-and-forget audit or lock held during query evaluation.
-    """
-
-    def __init__(self, store):
-        self.store, self.pending = store, []
-        self.condition, self.writing = threading.Condition(), False
-
-    def record(self, actor, detail):
-        entry = {"actor": actor, "detail": detail, "context": copy_context(), "done": False, "error": None}
-        with self.condition:
-            self.pending.append(entry)
-            self.condition.notify_all()
-            while not entry["done"]:
-                if self.writing:
-                    self.condition.wait()
-                    continue
-                batch, self.pending, self.writing = self.pending, [], True
-                self.condition.release()
-                error = None
-                try:
-                    with self.store.transaction() as c:
-                        for item in batch:
-                            item["context"].run(H.event, c, item["actor"], "sql.query", "", item["detail"])
-                except BaseException as exc:
-                    error = exc
-                finally:
-                    self.condition.acquire()
-                    for item in batch:
-                        item.update(done=True, error=error)
-                    self.writing = False
-                    self.condition.notify_all()
-            if entry["error"] is not None:
-                raise entry["error"]
-
-
 class ReadConnection(sqlite3.Connection):
     # Empties the request's provenance caches (ReadIndex.release) when the connection closes or returns to its pool.
     release: Callable[[], None] | None = None
@@ -940,7 +855,7 @@ class ReadConnection(sqlite3.Connection):
 
 
 class SqlPool:
-    """Small pool of read-only SQLite connections for POST /api/v2/sql so repeated queries reuse the parsed schema."""
+    """Small pool of read-only SQLite connections for internal guarded-view reads so repeated queries reuse the parsed schema."""
 
     def __init__(self, max_idle: int = SQL_POOL_IDLE):
         self.max_idle = max_idle
@@ -1054,12 +969,6 @@ def _open_ro(path) -> ReadConnection:
     for fn in sorted(TABLE_FUNCTIONS):
         conn.execute(f"SELECT value FROM {fn}('[]')").fetchall()
     return conn
-
-
-class Query(Contract):
-    sql: str = Field(min_length=1, max_length=20_000)
-    params: list | dict = Field(default_factory=list)
-    max_rows: int | None = Field(default=None, ge=1, le=5000)
 
 
 def _entities_sql(c, who, inner):
@@ -2428,156 +2337,9 @@ def run(conn, sql, params, cap, seconds):
     return result
 
 
-@dataclass(frozen=True)
-class Services:
-    audit: Audit
-    pool: SqlPool
-    limiter: TokenBucket
-
-
 def wire(app, *, store) -> None:
-    """The app's audit, connection pool and rate limiter for `POST /api/v2/sql`, built once where the routes go in."""
-    audit = Audit(store)
+    """The app's read-only SQLite connection pool for internal derived reads (history log and weekly stats)."""
     pool = SqlPool()
-    limiter = TokenBucket()
     store._sql_pool = pool
     weakref.finalize(store, pool.close)
     app.state.sql_pool = pool
-    app.state.sql_rate_limiter = limiter
-    app.state.sql_services = Services(audit=audit, pool=pool, limiter=limiter)
-
-
-router = api_routing.router()
-
-
-@router.post("/api/v2/sql")
-def query(request: Request, body: Query, deps: Injected):
-    store = deps.store
-    auth = deps.auth
-    services: Services = request.app.state.sql_services
-    audit = services.audit
-    pool = services.pool
-    limiter = services.limiter
-    who = request.state.identity
-    if not STATEMENT.match(body.sql):
-        raise Problem("sql", "Send one SELECT, WITH or EXPLAIN QUERY PLAN statement", 422)
-    if who.role != "runner":
-        limiter.take(who.actor)
-    # Audit metadata cannot copy literals or SQL error excerpts from private work.
-    detail = {
-        "query_hash": hashlib.sha256(body.sql.encode()).hexdigest(),
-        "query_bytes": len(body.sql.encode()),
-        "rows": 0,
-        "ms": 0,
-        "error": None,
-    }
-    audited = True
-    try:
-        with store.read() as c:
-            principal = who
-            if who.role == "runner":
-                # Only a personal Mac reads SQL with its registering person's rights.
-                row = cast(
-                    sqlite3.Row,
-                    c.execute("SELECT owner_id,platform FROM runners WHERE id=?", (who.runner_id,)).fetchone(),
-                )
-                if not str(row["platform"] or "").startswith("darwin"):
-                    raise Problem(
-                        "forbidden",
-                        "Only a Mac's runner credential reads as its operator; use a personal API token",
-                        403,
-                    )
-                principal = auth.identity_for_actor(c, "human:" + row["owner_id"])
-                try:
-                    limiter.take(principal.actor)
-                except Problem:
-                    audited = False
-                    raise
-                detail["as"] = principal.actor
-            cap, seconds = LIMITS[principal.role]
-            if body.max_rows:
-                cap = min(cap, body.max_rows)
-            has_attempt = bool(getattr(who, "attempt_id", "") or getattr(principal, "attempt_id", ""))
-            tracker: dict[str, Any] = {
-                "track_granola": has_attempt,
-                "granola": False,
-                "tasks": set(),
-                "threads": set(),
-            }
-            conn = connect(
-                store.settings.db_path,
-                c,
-                auth,
-                principal,
-                seconds=seconds,
-                statement=body.sql,
-                pool=pool,
-                pool_age=store.pool_age,
-                assistant_bot=store.settings.assistant_bot,
-                tracker=tracker,
-            )
-            try:
-                result = run(conn, body.sql, body.params, cap, seconds)
-                detail.update(rows=result["row_count"], ms=result["ms"])
-            finally:
-                conn.close()
-            if result["row_count"] > 0:
-                if tracker["granola"] and has_attempt:
-                    from . import visibility
-
-                    turn_who = who if getattr(who, "attempt_id", "") else principal
-                    if visibility.is_assistant_turn(c, turn_who):
-                        # Non-interference check (CR #10): taint ONLY if excluding Granola rows changes the query result.
-                        ng_conn = connect(
-                            store.settings.db_path,
-                            c,
-                            auth,
-                            principal,
-                            seconds=seconds,
-                            statement=body.sql,
-                            pool=pool,
-                            pool_age=store.pool_age,
-                            assistant_bot=store.settings.assistant_bot,
-                            tracker={"exclude_granola": True, "granola": False, "tasks": set(), "threads": set()},
-                        )
-                        try:
-                            ng_result = run(ng_conn, body.sql, body.params, cap, seconds)
-                        finally:
-                            ng_conn.close()
-                        if ng_result["rows"] != result["rows"]:
-                            visibility.taint_assistant_turn(store, turn_who, source="granola")
-                if principal.direct_human and (tracker["tasks"] or tracker["threads"]):
-                    from dataclasses import replace as _replace
-                    from . import visibility
-
-                    # Non-interference check (CR #12): audit ONLY if org-chain / Owner / Admin access actually
-                    # changed the query output (prevents false-positive audits on e.g. `WHERE private = 0`).
-                    no_chain_principal = _replace(principal, direct_human=False)
-                    nc_conn = connect(
-                        store.settings.db_path,
-                        c,
-                        auth,
-                        no_chain_principal,
-                        seconds=seconds,
-                        statement=body.sql,
-                        pool=pool,
-                        pool_age=store.pool_age,
-                        assistant_bot=store.settings.assistant_bot,
-                    )
-                    try:
-                        nc_result = run(nc_conn, body.sql, body.params, cap, seconds)
-                    finally:
-                        nc_conn.close()
-                    if nc_result["rows"] != result["rows"]:
-                        entries = [
-                            *[("task:" + tid, owner) for tid, owner in tracker["tasks"]],
-                            *[("thread:" + cid, owner) for cid, owner in tracker["threads"]],
-                        ]
-                        visibility.record_chain_reads(store, c, visibility.viewer_for(c, auth, principal), entries)
-            return result
-    except Problem as exc:
-        detail["error"] = exc.code
-        raise
-    finally:
-        if audited:
-            audit.record(who.actor, detail)

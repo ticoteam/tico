@@ -1,4 +1,4 @@
-"""POST /api/v2/sql shows each caller exactly the rows the JSON API lets them read.
+"""Internal guarded SQL views show each caller exactly the rows the JSON API lets them read.
 
 backend/sql.py restates the visibility rules of backend/auth.py in SQL, so the two can drift, and a
 drift is a data leak through the door nobody watches. Every check here asks both doors the same
@@ -105,5 +105,5 @@ def test_sql_shows_each_caller_exactly_what_the_api_does_and_refuses_a_reassigne
     assign(api, other, "ops", generation=1)
     ready(api, other, ["ops"])
     refused = api.get("/api/v2/tasks/" + seeded["tasks"][0], headers=headers(token)).status_code
-    sql = api.post("/api/v2/sql", json={"sql": "SELECT id FROM tasks"}, headers=headers(token))
-    assert refused != 200 and sql.status_code == refused, (refused, sql.status_code, sql.text)
+    assert refused != 200
+    query(api, "SELECT id FROM tasks", token, expected=refused)

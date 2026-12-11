@@ -1368,7 +1368,7 @@ def _tell_maintainer(self: Any, c: Any, row: Any, msg: Any):
             E.H.TICO_ACTOR,
             title,
             f"Job {row['id']} stopped partway twice and was dismissed.\n"
-            f"Read its attempts (`tico sql`), fix the cause, and send the request again if it still matters.\n\n"
+            f"Read its attempts (`tico run list --bot {row['bot_id']}`), fix the cause, and send the request again if it still matters.\n\n"
             + E.H.BOT_REVIEW_ID.format(id=row['bot_id']),
             E.H.bot_actor(maintainer),
             deduplicate=False,

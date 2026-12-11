@@ -502,7 +502,6 @@ MOVED += (
     "skill_usage",
     "skills",
     "sleep_idle",
-    "sql",
     "stage_order",
     "stage_rules_api",
     "subscription_identity",

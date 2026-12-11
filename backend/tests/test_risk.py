@@ -140,8 +140,10 @@ def test_a_risk_whose_text_names_a_private_task_lists_only_to_its_readers_in_the
     post(api, "risks", {"label": "Named claims", "markdown": f"See [the claim](#/task/{secret['id']})."})
 
     def keys(token):
+        from backend.tests.helpers.sql import query as sql_query
+
         listed = [r["key"] for r in get(api, "risks", token=token)["risks"]]
-        rows = post(api, "sql", {"sql": "SELECT key FROM tags WHERE kind='risk' ORDER BY key"}, token=token)["rows"]
+        rows = sql_query(api, "SELECT key FROM tags WHERE kind='risk' ORDER BY key", token=token)["rows"]
         return listed, [r[0] for r in rows]
 
     named, open_ = "risk:named-claims", "risk:open-claims"

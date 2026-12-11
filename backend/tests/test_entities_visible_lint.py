@@ -43,31 +43,26 @@ def test_sql_hides_restricted_directory_entities_and_links(api):
             "('lnk-secret', 'ent-open', 'works_at', 'ent-secret', 'system', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
         )
 
-    # Ben cannot see Ana's restricted entity or link via SQL (nor bypass via count(*)).
-    r_ben = api.post("/api/v2/sql", json={"sql": "SELECT id FROM entities ORDER BY id"}, headers=headers("ben-test"))
-    assert r_ben.status_code == 200, r_ben.text
-    ben_ids = [row[0] for row in r_ben.json()["rows"]]
+    from backend.tests.helpers.sql import query as sql_query
+
+    # Ben cannot see Ana's restricted entity or link via guarded SQL views (nor bypass via count(*)).
+    r_ben = sql_query(api, "SELECT id FROM entities ORDER BY id", token="ben-test")
+    ben_ids = [row[0] for row in r_ben["rows"]]
     assert "ent-open" in ben_ids
     assert "ent-secret" not in ben_ids
 
-    r_ben_links = api.post("/api/v2/sql", json={"sql": "SELECT id FROM entity_links"}, headers=headers("ben-test"))
-    assert r_ben_links.status_code == 200, r_ben_links.text
-    assert [row[0] for row in r_ben_links.json()["rows"]] == []
+    r_ben_links = sql_query(api, "SELECT id FROM entity_links", token="ben-test")
+    assert [row[0] for row in r_ben_links["rows"]] == []
 
-    r_ben_cnt = api.post(
-        "/api/v2/sql", json={"sql": "SELECT count(*) FROM entities WHERE id='ent-secret'"}, headers=headers("ben-test")
-    )
-    assert r_ben_cnt.status_code == 200, r_ben_cnt.text
-    assert r_ben_cnt.json()["rows"] == [[0]]
+    r_ben_cnt = sql_query(api, "SELECT count(*) FROM entities WHERE id='ent-secret'", token="ben-test")
+    assert r_ben_cnt["rows"] == [[0]]
 
     # Ana (author of the note_me source) sees both the entity and the link.
-    r_ana = api.post("/api/v2/sql", json={"sql": "SELECT id FROM entities ORDER BY id"}, headers=headers("ana-test"))
-    assert r_ana.status_code == 200, r_ana.text
-    ana_ids = [row[0] for row in r_ana.json()["rows"]]
+    r_ana = sql_query(api, "SELECT id FROM entities ORDER BY id", token="ana-test")
+    ana_ids = [row[0] for row in r_ana["rows"]]
     assert "ent-open" in ana_ids and "ent-secret" in ana_ids
 
-    r_ana_links = api.post("/api/v2/sql", json={"sql": "SELECT id FROM entity_links"}, headers=headers("ana-test"))
-    assert r_ana_links.status_code == 200, r_ana_links.text
-    assert [row[0] for row in r_ana_links.json()["rows"]] == ["lnk-secret"]
+    r_ana_links = sql_query(api, "SELECT id FROM entity_links", token="ana-test")
+    assert [row[0] for row in r_ana_links["rows"]] == ["lnk-secret"]
 
     assert hub_sql is not None
