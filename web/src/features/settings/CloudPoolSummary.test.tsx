@@ -45,7 +45,7 @@ function serve(answer: (body: Record<string, unknown>) => CloudMachines) {
 }
 
 function show(view: CloudMachines | Record<string, never>) {
-  queryClient.setQueryData(cloudMachinesQuery.queryKey, view);
+  queryClient.setQueryData(cloudMachinesQuery.queryKey, view as CloudMachines);
   const root = createRootRoute({
     component: () => (
       <>
