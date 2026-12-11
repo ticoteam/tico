@@ -119,6 +119,27 @@ SCHEMAS.update(
                         }
                     )
                 ),
+                "tasks": {
+                    "type": "object",
+                    "description": "Lean task summaries keyed by task_id when `include=tasks` is requested",
+                    "additionalProperties": obj(
+                        {
+                            "id": "s",
+                            "number": {"type": ["integer", "null"]},
+                            "title": "s",
+                            "status": "s",
+                            "stage_id": "n",
+                            "owner_id": "n",
+                            "assignee_id": "n",
+                            "requester_id": "n",
+                            "created_at": "n",
+                            "note": "s",
+                            "links": items("o"),
+                            "roles": "o",
+                        },
+                        required=["id"],
+                    ),
+                },
                 "next_after": {
                     "type": ["string", "null"],
                     "description": "The next page's `after` while there is more; null on the last page",
@@ -127,7 +148,8 @@ SCHEMAS.update(
                     "type": ["string", "null"],
                     "description": "Where this page ended: pass it as `after` later to read only newer events",
                 },
-            }
+            },
+            required=["events", "next_after", "cursor"],
         ),
         "CompanyFloor": obj(
             {

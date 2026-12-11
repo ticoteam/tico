@@ -223,11 +223,25 @@ def pipeline_log(api, args):
 @tool(
     "tico_pipeline_events",
     "Task history events on a pipeline (stage moves with from/to stage ids, plus other task event kinds without prose), "
-    "oldest first, filtered by kind, destination stage, task ids, since, until, or cursor.",
+    "oldest first, filtered by kind, destination stage, entered/first_entry, task ids, since, until, or cursor. "
+    "Pass include=tasks (and optional task_fields) to embed lean task summaries for each page.",
     {
         "pipeline": PIPELINE,
         "kind": _s("Optional comma-separated event kinds, e.g. move or move,link"),
         "stage": _s("Optional comma-separated destination stage ids (filters to moves entering those stages)"),
+        "entered": {
+            "type": "boolean",
+            "description": "With stage: true keeps only moves entering the requested stage set from outside",
+        },
+        "first_entry": {
+            "type": "boolean",
+            "description": "With stage: true (implies entered) keeps only each task's first-ever entry into the stage set",
+        },
+        "include": _s("Optional comma-separated extras to embed alongside events (allowed: tasks)"),
+        "task_fields": _s(
+            "With include=tasks: comma-separated task fields (default: "
+            "id,number,title,status,stage_id,owner_id,assignee_id,created_at; also: requester_id,note,links,roles)"
+        ),
         "tasks": _s("Optional comma-separated task ids (up to 200)"),
         "since": _s("Optional ISO date/time or duration such as 7d"),
         "until": _s("Optional ISO date/time or duration"),
@@ -244,8 +258,13 @@ def pipeline_log(api, args):
 def pipeline_events(api, args):
     row, _ = _pipeline(api, args["pipeline"])
     params = {
-        k: args[k] for k in ("kind", "stage", "tasks", "since", "until", "after", "limit") if args.get(k) is not None
+        k: args[k]
+        for k in ("kind", "stage", "include", "task_fields", "tasks", "since", "until", "after", "limit")
+        if args.get(k) is not None
     }
+    for flag in ("entered", "first_entry"):
+        if args.get(flag):
+            params[flag] = "true"
     return {"pipeline": row.get("id"), **api.get(f"pipelines/{quote(str(row['id']), safe='')}/events", **params)}
 
 
@@ -1363,8 +1382,8 @@ CLI = (
     ),
     Command(
         "pipeline events",
-        "task history and stage-transition events on a pipeline, filterable by kind, stage, tasks, since, and until"
-        + ANYONE,
+        "task history and stage-transition events on a pipeline, filterable by kind, stage, entered/first-entry, "
+        "tasks, since, and until, with optional include=tasks projection" + ANYONE,
         example="tico pipeline events development --kind move --since 7d",
     ),
     Command(
