@@ -328,6 +328,51 @@ def test_a_pipelines_events_respect_task_privacy_and_hidden_teammates(acme):
     assert cara_events[caras["id"]]["actor_id"] == analyst_actor
 
 
+def test_a_pipelines_events_carry_the_stage_check_verdict_and_its_requirement(api):
+    """jev_verdict rows, existing history included, return the recorded verdict and requirement id and nothing more;
+    every other non-move kind stays metadata-only, and private tasks stay hidden (task 7420)."""
+    from backend.store import H
+
+    product(api)
+    shown, hidden = task(api, "Saved carts"), task(api, "Quiet pricing", private=True)
+    with api.app.state.store.transaction() as c:
+        for verdict, req in (("met", "req-met"), ("not_met", "req-not-met"), ("unsure", "req-unsure")):
+            H._task_event(
+                c,
+                shown["id"],
+                "system",
+                "jev_verdict",
+                None,
+                verdict,
+                "Reasons naming a hidden file",
+                data={"requirement": req, "file_id": "file-secret", "version": 3},
+            )
+        H._task_event(c, hidden["id"], "system", "jev_verdict", None, "met", "", data={"requirement": "req-private"})
+        # An unrelated kind that also carries a value and a requirement stays redacted.
+        H._task_event(c, shown["id"], "human:ana", "rename", "Old title", "New title", "", data={"requirement": "x"})
+    whole = pipeline_events(api, "kind=jev_verdict")
+    schema_check(api, "listPipelineEvents", whole)
+    got = [{k: e[k] for k in ("task_id", "kind", "old", "new", "requirement")} for e in whole["events"]]
+    assert got == [
+        {"task_id": shown["id"], "kind": "jev_verdict", "old": None, "new": "met", "requirement": "req-met"},
+        {"task_id": shown["id"], "kind": "jev_verdict", "old": None, "new": "not_met", "requirement": "req-not-met"},
+        {"task_id": shown["id"], "kind": "jev_verdict", "old": None, "new": "unsure", "requirement": "req-unsure"},
+        {"task_id": hidden["id"], "kind": "jev_verdict", "old": None, "new": "met", "requirement": "req-private"},
+    ]
+    # Only the verdict and requirement id: no reasons, file id or version reach the feed.
+    text = json.dumps(whole)
+    assert "file-secret" not in text and "Reasons" not in text and '"version"' not in text
+    # A reader who may not read the private task never sees its verdict.
+    cara = pipeline_events(api, "kind=jev_verdict", token="cara-test")["events"]
+    assert [(e["task_id"], e["new"], e["requirement"]) for e in cara] == [
+        (shown["id"], "met", "req-met"),
+        (shown["id"], "not_met", "req-not-met"),
+        (shown["id"], "unsure", "req-unsure"),
+    ]
+    renamed = pipeline_events(api, "kind=rename")["events"]
+    assert renamed and all(e["old"] is None and e["new"] is None and "requirement" not in e for e in renamed)
+
+
 def test_a_pipelines_events_refuse_invalid_params_and_enforce_timeout(api, monkeypatch):
     from backend import task_floor_routes as TFR
 

@@ -116,7 +116,12 @@ SCHEMAS.update(
                             "kind": "s",
                             "old": "n",
                             "new": "n",
-                        }
+                            "requirement": {
+                                "type": ["string", "null"],
+                                "description": "On kind=jev_verdict only: the requirement id the verdict judged",
+                            },
+                        },
+                        required=["id", "task_id", "number", "at", "actor_id", "kind", "old", "new"],
                     )
                 ),
                 "next_after": {

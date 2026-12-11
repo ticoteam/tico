@@ -35,6 +35,9 @@ EVENT_KINDS_MAX = 20
 EVENT_STAGES_MAX = 50
 EVENT_TASKS_MAX = 200
 EVENT_HIDDEN_KINDS = ("entity_id", "goal_id")
+# A stage check's verdict (page_verdicts._nudge writes it in `new`, its requirement id in data): the one non-move kind
+# whose value the feed returns, limited to these words and the requirement id.
+EVENT_VERDICTS = ("met", "not_met", "unsure", "failed")
 
 
 def _and(words: list[str]) -> str:
@@ -195,7 +198,8 @@ def events(
     read. Stage moves (`kind='move'`) are scoped to moves entering or leaving this pipeline's stages (so cross-pipeline
     task transfers preserve each pipeline's history) and carry `old`/`new` stage ids; other kinds scope to tasks
     currently in this pipeline and return `old: null, new: null` (metadata-only, omitting prose and hidden-entity
-    kinds). Hidden teammates on `actor_id` are masked identically to task reads."""
+    kinds), except a stage check (`kind='jev_verdict'`), whose `new` is its verdict and `requirement` its requirement
+    id. Hidden teammates on `actor_id` are masked identically to task reads."""
     from . import teammate_access
 
     stage_ids = [str(r[0]) for r in c.execute("SELECT id FROM stages WHERE pipeline_id=?", (pipeline_id,)).fetchall()]
@@ -260,17 +264,20 @@ def events(
         where.append("e.created_at < ?")
         args.append(until)
 
+    vmarks = ",".join("?" * len(EVENT_VERDICTS))
     deadline = time.monotonic() + EVENT_SECONDS
     c.set_progress_handler(lambda: int(time.monotonic() > deadline), EVENT_PROGRESS_STEPS)
     try:
         rows = c.execute(
             "SELECT e.id, e.subject_id, t.number, e.created_at, e.actor_id, e.kind, "
             "CASE WHEN e.kind='move' THEN e.old END, "
-            "CASE WHEN e.kind='move' THEN e.new END, "
-            "t.owner_id, t.requester_id, t.assignee_id, t.conversation_id "
+            f"CASE WHEN e.kind='move' THEN e.new WHEN e.kind='jev_verdict' AND e.new IN ({vmarks}) THEN e.new END, "
+            "t.owner_id, t.requester_id, t.assignee_id, t.conversation_id, "
+            "CASE WHEN e.kind='jev_verdict' AND json_valid(e.data) AND json_type(e.data, '$.requirement')='text' "
+            "THEN json_extract(e.data, '$.requirement') END "
             "FROM history_events e JOIN tasks t ON t.id=e.subject_id "
             f"WHERE {' AND '.join(where)} ORDER BY e.created_at, e.id LIMIT ?",
-            (*args, limit + 1),
+            (*EVENT_VERDICTS, *args, limit + 1),
         ).fetchall()
     except sqlite3.OperationalError as exc:
         if time.monotonic() > deadline or "interrupted" in str(exc):
@@ -308,6 +315,8 @@ def events(
             "old": row[6],
             "new": row[7],
         }
+        if item["kind"] == "jev_verdict":
+            item["requirement"] = row[12]
         size = len(json.dumps(item, separators=(",", ":")).encode()) + 1
         if page and used + size > EVENT_BYTES:
             more = True
@@ -420,7 +429,8 @@ def pipeline_visits(
         "Task history events on this pipeline, oldest first, of the tasks the caller may read (capped at 256 KB a page). "
         "Stage moves (kind=move) are scoped to moves entering or leaving this pipeline's stages and carry old/new stage "
         "ids; other event kinds scope to tasks currently in this pipeline and return metadata only (old: null, new: null, "
-        "omitting prose and hidden-entity kinds). kind=<csv> narrows to event kinds, stage=<csv> narrows to moves entering "
+        "omitting prose and hidden-entity kinds), except kind=jev_verdict, whose new is the stage check's verdict and "
+        "requirement its requirement id. kind=<csv> narrows to event kinds, stage=<csv> narrows to moves entering "
         "those stages, tasks=<csv> narrows to up to 200 task ids, since=<ISO time or 7d> and until=<ISO time or 7d> "
         "bound created_at, after=<next_after|cursor> pages or tails, limit 1-2000 (500)",
         "PipelineEvents",
