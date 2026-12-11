@@ -8,6 +8,7 @@ import { Switch } from '@/kit/Switch';
 import { toast } from '@/kit/Toast';
 import { errorText } from './errors';
 import { permissionsKeys, permissionsRulesQuery, savePermissionRule } from './queries';
+import { roleWords } from './words';
 import './permissions.css';
 
 const RULE_LABELS: readonly { key: string; label: string; detail: string }[] = [
@@ -66,7 +67,7 @@ export function CompanyDefaults() {
         <h3 className="perm-block-head">Defaults</h3>
         <div className="perm-kv">
           <span>Your role</span>
-          <Pill>{q.data.you}</Pill>
+          <Pill>{roleWords(q.data.you)}</Pill>
         </div>
         <div className="perm-kv">
           <span>Agent limit per member</span>

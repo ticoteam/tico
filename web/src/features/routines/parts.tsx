@@ -310,6 +310,12 @@ export function Find({ label, value, onFind }: { label: string; value: string | 
 const namesOf = (d: Directory) => Object.fromEntries(Object.entries(d.byId).map(([id, a]) => [id, a.name]));
 
 /** A party's name: Everyone, a team, or whoever the directory knows by that id or slug. */
+/** A person's or agent's name by any id form (`bot:qa`, `human:ana`), or undefined when nobody has it. */
+export function useWhoName(): (id: string) => string | undefined {
+  const names = useDirectory(namesOf);
+  return (id) => names?.[actorKey(id) ?? id];
+}
+
 export function useNamer() {
   const names = useDirectory(namesOf);
   const teams = useQuery(teamsQuery).data ?? [];

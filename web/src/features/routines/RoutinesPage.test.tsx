@@ -131,6 +131,15 @@ describe('Routines', () => {
     expect(router.state.location.pathname).toBe('/company/routines');
   });
 
+  it('names the teammate a task-received routine waits on, in the list and its panel', async () => {
+    record();
+    const QA = { id: 'bot:qa', kind: 'agent', name: 'QA Owner', slug: 'qa' };
+    queryClient.setQueryData(['directory'], { actors: [ME, QA], byId: { 'human:me': ME, 'bot:qa': QA } });
+    const panel = await openRoutine({ trigger: { type: 'task_received', to: 'bot:qa' } as Routine['trigger'] });
+    expect(within(panel).getByText('When QA Owner gets a task')).toBeTruthy();
+    expect(screen.queryByText(/bot:qa/)).toBeNull();
+  });
+
   it('lists each routine under what starts it, opening it in the panel @s509', async () => {
     record();
     queryClient.setQueryData(routinesQuery.queryKey, [routine()]);

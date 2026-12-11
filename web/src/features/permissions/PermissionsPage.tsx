@@ -1,12 +1,15 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, useNavigate, type LinkProps } from '@tanstack/react-router';
+import { useNavigate } from '@tanstack/react-router';
 import { useMemo, useState, type ReactNode } from 'react';
 import { useDirectory, useDirectoryShape, type Actor, type Directory } from '@/data';
 import { Ago } from '@/kit/Ago';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
+import { FileLink } from '@/conversation/FileLink';
+import { pointerOf } from '@/conversation/links';
 import { Empty } from '@/kit/Empty';
+import { Link } from '@/kit/Link';
 import { SettledSearch } from '@/kit/Field';
 import { Pill } from '@/kit/Pill';
 import { Segmented } from '@/kit/Segmented';
@@ -31,7 +34,12 @@ import './permissions.css';
 
 const PERMISSION_AUDIT_RE = /(:access$|^access\.|^rule|^group:|^bot:|^human:|^tool:|^credential:|^repo:|^page:)/;
 
-const toPath = (p: string) => p as LinkProps['to'];
+/** A resource's own page: a file or page opens over this one, anything else (`/library/tools?tool=…`) by its whole
+    address, search included. */
+function DeepLink({ href, ...rest }: { href: string; className?: string; children: ReactNode }) {
+  const p = pointerOf(href, location.origin);
+  return p?.kind === 'file' ? <FileLink {...rest} file={p.file} version={p.version} /> : <Link {...rest} href={href} />;
+}
 
 const VIEW_LEDE: Record<PermissionsTab, string> = {
   access: 'Who can see, use and manage each teammate, agent and tool.',
@@ -326,9 +334,9 @@ function AccessDialog({
         )}
         {resData.truncated && <p className="perm-note">Showing the first 200.</p>}
         {resData.deep_link && (
-          <Link className="perm-link" to={toPath(resData.deep_link)}>
+          <DeepLink className="perm-link" href={resData.deep_link}>
             {`Open ${resData.title}`}
-          </Link>
+          </DeepLink>
         )}
       </div>
     ) : null;

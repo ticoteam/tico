@@ -107,6 +107,7 @@ const AUDIT = {
 const writes: { method: string; path: string; body: unknown }[] = [];
 const reads: string[] = [];
 let resourceStatus = 200;
+let resourceLink = RESOURCE_BOT.deep_link;
 
 function serve() {
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
@@ -128,7 +129,7 @@ function serve() {
       path === '/permissions/me' || path.startsWith('/permissions/subject/')
         ? SUBJECT_ME
         : path.startsWith('/permissions/resource/')
-          ? RESOURCE_BOT
+          ? { ...RESOURCE_BOT, deep_link: resourceLink }
           : path === '/permissions/explain'
             ? {
                 actor: 'human:ana',
@@ -181,6 +182,7 @@ beforeEach(() => {
   writes.length = 0;
   reads.length = 0;
   resourceStatus = 200;
+  resourceLink = RESOURCE_BOT.deep_link;
   serve();
 });
 
@@ -276,6 +278,24 @@ describe('PermissionsPage', () => {
     show('/permissions?tab=resources&kind=bot&id=scout');
     expect(await screen.findByRole('alert')).toBeTruthy();
     expect(screen.queryByText('Agent (private)')).toBeNull();
+  });
+
+  it('keeps a resource link\'s search, and opens a page or file over the pop-up instead of leaving for Files', async () => {
+    resourceLink = '/library/tools?tool=stripe';
+    show('/permissions?tab=resources&kind=bot&id=scout');
+    let who = await screen.findByRole('dialog', { name: 'Who can use Scout' });
+    expect((await within(who).findByRole('link', { name: 'Open Scout' })).getAttribute('href')).toBe('/library/tools?tool=stripe');
+
+    cleanup();
+    queryClient.clear();
+    queryClient.setQueryData(keys.directory(), DIR);
+    resourceLink = '/library/pages?file=file-abc123';
+    show('/permissions?tab=resources&kind=bot&id=scout');
+    who = await screen.findByRole('dialog', { name: 'Who can use Scout' });
+    const open = await within(who).findByRole('link', { name: 'Open Scout' });
+    expect(open.getAttribute('href')).toBe('/library/files?file=file-abc123');
+    // a plain click is the file viewer's: the link's own navigation is cancelled
+    expect(fireEvent.click(open)).toBe(false);
   });
 
   it('shows and toggles the company rules in Company defaults', async () => {

@@ -12,7 +12,7 @@ import { toast } from '@/kit/Toast';
 import { CompanyDefaults } from '@/features/permissions/exports';
 import { List, Section } from '@/pagekinds';
 import { hasWho, RULES, type RuleActionFilter, type RuleScope, type RuleTab } from './actions';
-import { Find, PartyPick, press, pressOut, RuleRow } from './parts';
+import { Find, PartyPick, press, pressOut, RuleRow, useNamer } from './parts';
 import {
   constitutionDocQuery,
   constitutionQuery,
@@ -89,6 +89,7 @@ export function RulesPage({ search }: { search: RulesSearch }) {
   const action: RuleActionFilter = search.action ?? '';
   const q = search.q ?? '';
   const who = search.who ?? '';
+  const nameOf = useNamer();
   const [reviewing, setReviewing] = useState(false);
   const [reading, setReading] = useState(false);
   const [making, setMaking] = useState(false);
@@ -223,7 +224,7 @@ export function RulesPage({ search }: { search: RulesSearch }) {
 
           {search.who && (
             <div className="rr-who-bar" role="status">
-              <span>{`Filtered for ${search.who}`}</span>
+              <span>{`Filtered for ${nameOf(search.who)}`}</span>
               <button type="button" className="verb" onClick={() => void press('rules.pickScope', { who: '*' })}>
                 Clear
               </button>

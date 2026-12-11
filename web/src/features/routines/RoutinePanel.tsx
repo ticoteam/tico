@@ -15,8 +15,8 @@ import { fmtDate, fmtMoney } from '@/lib';
 import { ReadFault, SidePanel } from '@/pagekinds';
 import { BoardItemEditor, BoardView, type ItemRef } from './BoardEditor';
 import { routineBoard, takesTemplate } from './board';
-import { Ends, Face, HeadSwitch, PanelRead, press, pressOut, RemoveItem, useConfirmRemove, useName, Verb, Word } from './parts';
-import { reposQuery, routineQuery, routinesQuery, runsQuery, useEndRefresh, versionsQuery } from './queries';
+import { Ends, Face, HeadSwitch, PanelRead, press, pressOut, RemoveItem, useConfirmRemove, useName, useWhoName, Verb, Word } from './parts';
+import { hooksQuery, reposQuery, routineQuery, routinesQuery, runsQuery, useEndRefresh, versionsQuery } from './queries';
 import { ApplyTemplate } from './Templates';
 import type { OnlyIf, Routine, Trigger, Version } from './types';
 import {
@@ -53,6 +53,13 @@ export function RoutinePanel({ id, onClose }: { id: string; onClose: () => void 
 
 const stepOf = (r: Routine | undefined) => r?.steps?.find((s) => s.type === 'bot_turn');
 
+/** The names a trigger's words need: the webhook's caller and the teammate a task goes to. */
+function useTriggerNames(t: Trigger | undefined) {
+  const hooks = useQuery({ ...hooksQuery, enabled: t?.type === 'webhook' && !!t.id });
+  const who = useWhoName();
+  return { hook: (id: string) => hooks.data?.find((h) => h.id === id)?.name, who };
+}
+
 function RoutineView({ id, onClose }: { id: string; onClose: () => void }) {
   const listed = useQuery(routinesQuery).data?.find((r) => r.id === id);
   const one = useQuery({ ...routineQuery(id), enabled: !listed && !id.startsWith('tmp:') });
@@ -64,6 +71,7 @@ function RoutineView({ id, onClose }: { id: string; onClose: () => void }) {
   const [item, setItem] = useState<ItemRef | null>(null);
   const [applying, setApplying] = useState(false);
   const remove = useConfirmRemove();
+  const names = useTriggerNames(r?.trigger);
   useEndRefresh(r);
   if (!r) {
     return (
@@ -107,7 +115,7 @@ function RoutineView({ id, onClose }: { id: string; onClose: () => void }) {
     >
       <section className="rail-sec">
         <Facts label="About">
-          <LabelValue label="Trigger">{triggerWords(r.trigger)}</LabelValue>
+          <LabelValue label="Trigger">{triggerWords(r.trigger, names)}</LabelValue>
           {r.trigger.only_if && <OnlyIfFact value={r.trigger.only_if} />}
           {together && <LabelValue label="Batch">{`Once per run, for new ${String(together.source)} since the last run`}</LabelValue>}
           <LabelValue label="Does">
@@ -450,6 +458,7 @@ function RoutineEditor({ routine, onDone, onClose }: { routine?: Routine; onDone
   const agents = (useIdentities()?.actors ?? []).filter((a) => a.kind === 'agent');
   const step = stepOf(routine);
   const t = routine?.trigger;
+  const names = useTriggerNames(t);
   // A trigger the editor cannot draw (a webhook, a due date, a message) is kept as it is.
   const fixed = !!t && t.type !== 'schedule' && t.type !== 'event';
   const [name, setName] = useState(routine?.name ?? '');
@@ -508,7 +517,7 @@ function RoutineEditor({ routine, onDone, onClose }: { routine?: Routine; onDone
         <Select label="Agent" options={options} value={agent} onValueChange={setAgent} placeholder="Pick an agent" />
         {fixed && t ? (
           <Facts>
-            <LabelValue label="Trigger">{triggerWords(t)}</LabelValue>
+            <LabelValue label="Trigger">{triggerWords(t, names)}</LabelValue>
           </Facts>
         ) : (
           <>
