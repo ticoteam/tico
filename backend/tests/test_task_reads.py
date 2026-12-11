@@ -1017,3 +1017,10 @@ def statements_of(api, monkeypatch, path):
         with measuring(seen):
             assert api.get(path, headers=headers("ana-test")).status_code == 200
     return [" ".join(sql.split()) for sql in seen]
+
+
+def test_an_etag_is_of_the_values_never_their_key_order_and_takes_any_key_or_number():
+    assert task_reads.etag("tasks", {"b": 1, "a": [2]}) == task_reads.etag("tasks", {"a": [2], "b": 1})
+    assert task_reads.etag("tasks", {"a": 1}) != task_reads.etag("tasks", {"a": 2})
+    assert task_reads.etag({7: "int key", "s": 2**70}) != task_reads.etag({7: "int key", "s": 2**70 + 1})
+    assert task_reads.etag({"a": 1}).startswith('W/"')

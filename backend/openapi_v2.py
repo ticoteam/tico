@@ -3,7 +3,7 @@
 FastAPI would describe every route, runner and bot endpoint included. A frontend team needs the
 resources a person's app is built from, so this module keeps only those, named and grouped by resource where each route
 is declared (`**api_v2(...)` on its decorator, backend/api_contract.py), and describes the answers a person gets. A path
-lists its methods in the order the app registers them. Handlers return plain dictionaries, which orjson encodes; their
+lists its methods in the order the app registers them. Handlers return plain dictionaries, which backend/fast_json.py encodes; their
 shapes are TypedDicts in backend/api_answers/, one module per tag, whose schemas FastAPI writes. Tags not moved there yet
 keep hand-written JSON Schema in backend/api_schemas/. A test (backend/tests/test_openapi_v2.py) checks both against
 live responses. The document is generated, not committed:

@@ -27,7 +27,6 @@ import json
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
-import orjson
 from fastapi.responses import Response
 
 from . import events as E
@@ -70,13 +69,13 @@ def cursor(c, visible_sql):
 
 
 def etag(*parts):
-    """A weak validator of these parts: a hash of their JSON with sorted keys, encoded by orjson (a page of 500 tasks
-    is a few ms, not the 50 the json module takes), or by json for a value orjson refuses (an int past 64 bits)."""
+    """A weak validator of these parts: a hash of their JSON with sorted keys (a page of 500 tasks is about 1.5 ms, off
+    the event loop). A dict whose keys cannot be sorted together (an int beside a str) keeps its own order there."""
     try:
-        text = orjson.dumps(parts, default=str, option=orjson.OPT_SORT_KEYS | orjson.OPT_NON_STR_KEYS)
+        text = json.dumps(parts, default=str, sort_keys=True, separators=(",", ":"))
     except TypeError:
-        text = json.dumps(parts, default=str, sort_keys=True).encode()
-    return 'W/"' + hashlib.sha256(text).hexdigest()[:24] + '"'
+        text = json.dumps(parts, default=str, separators=(",", ":"))
+    return 'W/"' + hashlib.sha256(text.encode()).hexdigest()[:24] + '"'
 
 
 def fresh(request, tag):

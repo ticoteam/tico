@@ -13,7 +13,6 @@ from collections import deque
 from contextlib import ExitStack, contextmanager
 from typing import cast
 
-import orjson
 import yaml
 
 from . import bot_settings as BS
@@ -642,7 +641,7 @@ def readiness_document(value):
         value = value.model_dump()
     if isinstance(value, (str, bytes)):
         try:
-            value = orjson.loads(value)
+            value = json.loads(value)
         except (TypeError, ValueError):
             value = {}
     value = value if isinstance(value, dict) else {}

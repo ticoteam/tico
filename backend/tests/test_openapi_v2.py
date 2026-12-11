@@ -300,7 +300,7 @@ def test_the_contracts_spelling_never_narrows_or_breaks_a_schema():
 
 def test_a_typeddict_answer_never_touches_the_wire(api):
     """FastAPI reads a declared answer for the document only. The route has no response model, so what the handler
-    returns is what orjson encodes: never validated, filtered or reordered on the way out."""
+    returns is what backend/fast_json.py encodes: never validated, filtered or reordered on the way out."""
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
