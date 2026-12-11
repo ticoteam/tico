@@ -86,17 +86,24 @@ def test_the_never_list_stays_the_persons_own_tap(api):
     r, attempt = assistant_turn(api, "ana-test")
     token = attempt["token"]
     never = [
-        ("POST", "/api/v2/me/tokens", {"name": "Chat token"}),
         ("POST", "/api/v2/service-keys", {"name": "Key"}),
         ("POST", "/api/v2/enrollments", {}),
-        ("POST", "/api/v2/access/owner", {"person": "human:ben"}),
-        ("DELETE", "/api/v2/humans/ben", None),
-        ("DELETE", "/api/v2/company/server-connection", None),
     ]
     for method, path, body in never:
         res = api.request(method, path, json=body, headers=headers(token))
         assert res.status_code == 403, (method, path, res.text)
         assert res.json()["error"]["code"] == "person_only", (method, path)
+    # What only the person does signed in that may go on a card for their own tap: never run on the turn either.
+    tapped = [
+        ("POST", "/api/v2/me/tokens", {"label": "Chat token"}),
+        ("POST", "/api/v2/access/owner", {"person": "human:ben"}),
+        ("DELETE", "/api/v2/humans/ben", None),
+        ("DELETE", "/api/v2/company/server-connection", None),
+    ]
+    for method, path, body in tapped:
+        res = api.request(method, path, json=body, headers=headers(token))
+        assert res.status_code == 403, (method, path, res.text)
+        assert res.json()["error"]["code"] == "confirm_required", (method, path)
 
 
 def test_a_write_that_carries_a_secret_is_never_admitted_from_a_chat(api):
@@ -862,9 +869,11 @@ def test_assistant_runs_person_tools_over_mcp_and_enforces_server_gates(api):
         row = c.execute("SELECT by_id, until_at FROM snoozes WHERE task_id=?", (task_id,)).fetchone()
     assert row and row["by_id"] == "human:ana" and row["until_at"], row
 
+    # A new API token is never made on the turn: it is a card only the person's own tap runs (route_policy person_tap).
+    err, out = mcp_call(api, "tico_token_create", {"label": "from-assistant"}, ana_token)
+    assert err and out["error"] == "confirm_required", out
     # Person-only tools (secret-returning) are offered to the Assistant and refused at the server gate.
     for tool_name, arguments in (
-        ("tico_token_create", {"label": "from-assistant"}),
         ("tico_call_token", {"call_id": "call-1"}),
         ("tico_call_join", {"call_id": "call-1"}),
         ("tico_webhook_create", {"name": "Hook", "url": "https://hooks.acme.example/in", "events": ["custom.*"]}),

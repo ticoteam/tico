@@ -66,6 +66,9 @@ class RoutePolicy:
     owner_only: bool = False
     admin_only: bool = False
     person_only_reason: str = ""
+    # What only a person does, signed in, that their own Assistant may put on a card for their tap (the Security
+    # Owner's list, 8 Dec 2026): the card's warning line, what it does at once or can't undo. `person_tap_warning`.
+    person_tap: str = ""
 
 
 def _p(
@@ -86,6 +89,7 @@ def _p(
     owner_only: bool = False,
     admin_only: bool = False,
     person_only_reason: str = "",
+    person_tap: str = "",
 ) -> RoutePolicy:
     return RoutePolicy(
         method=method.upper() if method else None,
@@ -105,7 +109,20 @@ def _p(
         owner_only=owner_only,
         admin_only=admin_only,
         person_only_reason=person_only_reason,
+        person_tap=person_tap,
     )
+
+
+# The warning line on a person's tap card (`person_tap`): what happens at once, and what can't be undone.
+TAP_TOKEN = (
+    "The token works as you, everywhere, until it expires or you revoke it. "
+    "It is shown once, here, and never again, not even to your Assistant"
+)
+TAP_ROLE = "This takes effect at once"
+TAP_PERSON = "They lose access at once, and this can't be undone"
+TAP_TEAM = "The team is deleted at once, and this can't be undone"
+TAP_OWNER = "Ownership moves at once, and only the new owner can give it back"
+TAP_AT_ONCE = "This takes effect at once"
 
 
 # ---------------------------------------------------------------------------
@@ -128,6 +145,7 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
         assistant="person",
         proposable=("botops",),
         owner_only=True,
+        person_tap=TAP_OWNER,
     ),
     _p("PUT", r"access/rules", body_refiner="access_rules", agent_ops="do", proposable=("botops",)),
     _p(
@@ -148,6 +166,7 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
         body_refiner="access_humans",
         agent_ops="do",
         proposable=("assistant", "botops"),
+        person_tap=TAP_ROLE,
     ),
     _p(
         "POST",
@@ -160,8 +179,8 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("POST", r"setup/handoff(?:/off)?", assistant="person"),
     _p("POST", r"setup/brief", assistant="person"),
     _p("POST", rf"humans/{_S}", agent_ops="confirm", proposable=("assistant", "botops")),
-    _p("DELETE", rf"humans/{_S}", assistant="person", proposable=("botops",)),
-    _p("DELETE", rf"groups/{_S}", agent_ops="do", assistant="person"),
+    _p("DELETE", rf"humans/{_S}", assistant="person", proposable=("botops",), person_tap=TAP_PERSON),
+    _p("DELETE", rf"groups/{_S}", agent_ops="do", assistant="person", person_tap=TAP_TEAM),
     _p("POST", rf"(?:humans|groups)/{_S}/access", agent_ops="do"),
     _p("PUT", rf"(?:humans|groups)/{_S}/access", agent_ops="do"),
     _p("POST", r"groups", agent_ops="do"),
@@ -182,6 +201,7 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
         agent_ops="person_only",
         assistant="person",
         person_only_reason="A person makes their own personal API token in Settings",
+        person_tap=TAP_TOKEN,
     ),
     _p("POST", rf"me/tokens/{_S}/revoke", support_cap="none", proposable=("botops",)),
     _p("POST", r"service-keys", support_cap="none", assistant="person"),
@@ -571,9 +591,9 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("PUT", r"system/suggestions", body_refiner="system_suggestions"),
     _p("POST", r"system/usage-count/reset", proposable=("botops",)),
     _p("PUT", r"system/storage", assistant="person"),
-    _p("DELETE", r"system/storage", assistant="person", proposable=("botops",)),
+    _p("DELETE", r"system/storage", assistant="person", proposable=("botops",), person_tap=TAP_AT_ONCE),
     _p("POST", r"system/storage/move", assistant="person", proposable=("botops",)),
-    _p("DELETE", r"company/server-connection", assistant="person", proposable=("botops",)),
+    _p("DELETE", r"company/server-connection", assistant="person", proposable=("botops",), person_tap=TAP_AT_ONCE),
     _p("POST", r"sleep", agent_ops="do"),
     _p("POST", r"settings/turn-budgets", agent_ops="do"),
     _p("POST", r"settings/turn-levels", proposable=("botops",)),
@@ -926,6 +946,23 @@ def agent_ops_person_only(method: Any, path: Any, body: Any = None) -> str:
     return ""
 
 
+def person_tap_warning(method: Any, path: Any, body: Any = None) -> str:
+    """The warning line when this write is one a person's own Assistant may put on a card that only their own tap, in
+    their own signed-in session, runs (`person_tap`), or ''. A role change on a person is one only when it changes a
+    role (`refine_access_humans`); every other edit of a person is the Assistant's usual card or run."""
+    norm = normalize_path(path)
+    m = str(method or "").upper()
+    if not norm or m in ("GET", "HEAD", "OPTIONS"):
+        return ""
+    for h in _matches(ROUTE_POLICIES, m, norm):
+        if not h.person_tap:
+            continue
+        if h.body_refiner == "access_humans" and refine_access_humans(_parse_json_body(body)) != "person":
+            continue
+        return h.person_tap
+    return ""
+
+
 def agent_ops_owner_only(method: Any, path: Any, body: Any = None) -> bool:
     """Whether only the company owner may confirm/request this route."""
     norm = normalize_path(path)
@@ -986,6 +1023,8 @@ def assistant_verdict(method: Any, path: Any, body: Any = None, store: Any = Non
     parsed = _parse_json_body(body)
     fields = parsed if isinstance(parsed, dict) else {}
     hits = _matches(SURFACE_POLICIES, m, canon)
+    if person_tap_warning(m, canon, fields):
+        return "card"  # never run on the turn, even with "Assistant acts without asking" on: the person's own tap
     if any(h.assistant == "person" for h in hits):
         return "person"
     if any(h.body_refiner == "access_humans" for h in hits):
@@ -1044,6 +1083,8 @@ def is_proposable(method: Any, path: Any, settings: Any = None, proposer: str = 
     if str(proposer).startswith("page:") and m == "POST" and norm == API + "assistant/batch":
         return True
     if proposer == "assistant":
+        if any(h.person_tap for h in _matches(ROUTE_POLICIES, m, norm)):
+            return True
         if assistant_mod.catalogue_card(m, norm):
             return True
         if any(h.assistant == "card" for h in hits):
