@@ -24,7 +24,8 @@ so it never runs twice.
   asking the approver to approve it in their Inbox. Nothing is sent
 - rules: org rules every agent follows, added by the owner, active at once
 - limits: `ai_daily` the company's daily AI pool, `spend` a rule capping spend at `amount_usd` (0: ask first),
-  `approve` a rule making the approver the reviewer of that owner's agents' work; both escalate to the approver
+  `approve` a rule making the approver the reviewer of the work; both escalate to the approver and hold the owner's
+  agents when the limit names an owner (one with no agents is skipped, never widened to every agent)
 """
 
 import html
@@ -61,6 +62,12 @@ def held(c):
     except ValueError:
         return None
     return found if isinstance(found, dict) and isinstance(found.get("brief"), dict) else None
+
+
+def pending(c):
+    """A brief is held and not built yet: Tico's "Set up my company." waits for it (onboarding.hand_off)."""
+    found = held(c)
+    return bool(found and not found.get("applied_at"))
 
 
 def summary(c):
@@ -243,7 +250,7 @@ class _Build:
 
     def page(self, title, content, bot, target):
         """A page `bot` wrote, the plan of `target`; `content` is ([(line, why)], text)."""
-        from . import file_library, page_links
+        from . import file_library, page_access, page_links
         from .auth import Identity
         from .blobs import register
 
@@ -274,12 +281,26 @@ class _Build:
         file_library.index(
             self.c, row["id"], row["current_version"], row["title"], file_library.extract("text/html", data)
         )
+        # As backend/pages.py publishes a static page: its own permissions, read by who reads its writer's files.
+        audience = page_access.effective_container_audience(self.c, row, include_versions=True)
         self.c.execute(
-            "INSERT INTO pages(file_id,cadence,as_of,created_at,updated_at) VALUES(?,?,?,?,?)",
-            (row["id"], "none", None, H.now(), H.now()),
+            "INSERT INTO pages(file_id,cadence,as_of,audience,own_permissions,created_at,updated_at,live,live_version) "
+            "VALUES(?,?,?,?,1,?,?,0,?)",
+            (
+                row["id"],
+                "none",
+                None,
+                json.dumps(audience, sort_keys=True, separators=(",", ":")),
+                H.now(),
+                H.now(),
+                row["current_version"],
+            ),
         )
         page_links.link(self.c, row["id"], "bot:" + bot, "writer", self.actor)
-        page_links.link(self.c, row["id"], target, "plan", self.actor)
+        # One plan per node: a second plan on the same node (two owners falling back to the owner) is related to it,
+        # never replacing the first.
+        planned = self.c.execute("SELECT 1 FROM page_links WHERE target=? AND role='plan'", (target,)).fetchone()
+        page_links.link(self.c, row["id"], target, "related" if planned else "plan", self.actor)
         self.built["pages"] += 1
         return row["id"]
 
@@ -328,8 +349,6 @@ class _Build:
 
     def draft(self, draft, bot, approver, goal):
         """The draft as its agent's work, waiting on the approver's Approve in their Inbox (setup_drafts)."""
-        from . import task_engine
-
         actor = "bot:" + bot
         title = draft["title"] or "First draft"
         task = H.task_create(
@@ -350,7 +369,7 @@ class _Build:
         text = "\n\n".join(part for part in (title, draft["body"]) if part)
         H.task_comment(self.c, actor, task["id"], text, wake=False, checked=False, extra_refs={"no_mentions": True})
         setup_drafts.ask(self.c, actor, task["id"], approver, "Approve this draft? " + title, setup_drafts.ASK_WHY)
-        task_engine._drop_stale(self.c, task["id"])
+        # Its wake stays queued: setup_drafts.DRAFT_WAIT holds it until the approver's Approve.
         H._recount(self.c, actor)
         self.built["drafts"] += 1
         return task["id"]
@@ -368,6 +387,14 @@ class _Build:
 
         approver = self.humans[limit["approver"] or "you"]
         text = limit["text"]
+        at = limit["owner"]
+        scope = None  # the whole company; a limit on an owner holds only that owner's agents
+        if at is not None:
+            bots = (owners[at] or {}).get("bots") if at < len(owners) else None
+            if not bots:
+                # Never widened to every agent: an owner with no agents (or one that was not built) has none to hold.
+                raise Problem("limit", "Its owner has no agents to hold to it", 422)
+            scope = {"bots": ["bot:" + b for b in bots]}
         if limit["kind"] == "ai_daily":
             if not limit["amount_usd"]:
                 raise Problem("limit", "A daily AI limit needs an amount above $0", 422)
@@ -382,13 +409,11 @@ class _Build:
                     "if_broken": "escalate",
                     "reviewer": approver,
                     "exact_check": cap,
-                }
+                },
+                scope,
             )
         else:
-            at = limit["owner"]
-            bots = (owners[at] or {}).get("bots") if at is not None and at < len(owners) else None
-            who = {"bots": ["bot:" + b for b in bots]} if bots else None
-            self.rule({"text": text or "Approve this work first", "if_broken": "escalate", "reviewer": approver}, who)
+            self.rule({"text": text or "Approve this work first", "if_broken": "escalate", "reviewer": approver}, scope)
         self.built["limits"] += 1
 
 

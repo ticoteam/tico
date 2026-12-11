@@ -7,7 +7,7 @@ from clients.agent_skill import WHO_NEEDS_ME
 from fastapi import Request
 from fastapi.responses import RedirectResponse, Response
 from urllib.parse import urlparse
-from . import api_routing, models as M, personal_tokens
+from . import api_routing, models as M, personal_tokens, setup_brief
 from .auth import LOCAL_COOKIE, LOCAL_COOKIE_DAYS, LOCAL_SIGNIN_PATH, LOGOUT_PATH
 from .observability import browser_config, staff_display_name
 from .store import H, Problem, encode
@@ -77,6 +77,8 @@ def onboarding_tools(request: Request, body: M.SetupTools, deps: Injected):
 
 
 @router.post("/api/v2/setup/brief")
+# The brief's own cap (backend/setup_brief.py), with room for the {"brief": ...} around it.
+@api_routing.guarded(body_limit=api_routing.BodyLimit(setup_brief.MAX_BYTES + 64))
 def onboarding_brief(request: Request, body: M.SetupBrief, deps: Injected):
     """The onboarding brief this company is built from when setup completes (backend/setup_brief_apply.py): the owner
     only. The same brief again changes nothing; another replaces it until setup is complete."""

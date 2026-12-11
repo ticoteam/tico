@@ -38,8 +38,10 @@ General Manager is there (else at the next start or enrollment): the company goa
 active agent reporting to the General Manager (or the named person), its goal under the company's, its plan page and
 its agents, then its first draft held in the approver's Inbox (nothing is sent). A person with an email joins the
 roster; one without gets the owner a task "Invite <name>", and their items fall to the owner. Rules become company
-rules, limits become rules or the company's daily AI budget. An item that fails is logged and skipped. Tico then
-confirms what was built instead of building it again.
+rules, limits become rules or the company's daily AI budget (a limit naming an owner holds only that owner's agents;
+one whose owner has none is skipped). An item that fails is logged and skipped. On Tico Cloud the General Manager goes
+on a cloud machine before any computer enrolls. "Set up my company." waits until the brief is built; Tico then confirms
+what was built instead of building it again.
 
 The default model is in **Settings > Agents > Defaults**.
 

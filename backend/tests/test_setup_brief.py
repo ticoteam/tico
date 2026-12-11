@@ -88,6 +88,11 @@ def test_the_example_brief_is_valid_and_strings_are_trimmed_and_capped():
         (lambda b: b["plan"].update(bets=[]), "plan.bets"),
         (lambda b: b["people"].append(dict(b["people"][0])), "people[2].name"),
         (lambda b: b.update(ai="grok"), "ai"),
+        (lambda b: b.update(version=1.0), "version"),
+        (lambda b: b.update(company=[]), "company"),
+        (lambda b: b.update(plan=""), "plan"),
+        (lambda b: b["people"][0].update(name="you"), "people[0].name"),
+        (lambda b: b["people"][0].update(name="agent"), "people[0].name"),
     ],
 )
 def test_a_brief_out_of_shape_is_refused_where_it_is_wrong(change, where):
@@ -188,6 +193,10 @@ def test_finishing_setup_builds_the_whole_tree_once(environment):
         "human:morgan": "Custom orders plan",
         "bot:" + social["id"]: "Social plan",
     }
+    # Published as static pages are, with their own permissions: the Pages list shows them.
+    listed = api.get("/api/v2/pages?kind=static", headers=signed_in())
+    assert listed.status_code == 200, listed.text
+    assert set(plans.values()) <= {p["title"] for p in listed.json()["pages"]}
     # Each draft is its owner's agent's work, waiting for its approver; nothing was sent.
     drafts = {
         r["title"]: r
@@ -214,6 +223,7 @@ def test_finishing_setup_builds_the_whole_tree_once(environment):
         assert active[text]["if_broken"] == "warn"
     spend = active["Agents spend nothing without asking"]
     assert spend["if_broken"] == "escalate" and json.loads(spend["exact_check"])["max_usd"] == 0
+    assert json.loads(spend["who"])["all_bots"] is True  # it names no owner: the whole company
     approve = active["Priya approves Wholesale"]
     assert approve["reviewer"] == priya
     assert set(json.loads(approve["who"])["bots"]) == {
@@ -258,3 +268,78 @@ def test_it_waits_for_the_general_manager_and_one_refused_item_is_skipped(enviro
         skipped = setup_brief_apply.held(c)["skipped"]
     assert [s["part"] for s in skipped] == ["limit ai_daily"]
     assert "Wholesale" in bots(api) and rows(api, "SELECT 1 FROM org_rules WHERE text='Priya approves Wholesale'")
+
+
+def test_an_owners_limits_hold_only_its_agents_and_a_second_plan_on_one_node_is_related(environment):
+    """A spend limit naming an owner holds that owner's agents; an approval on an owner with no agents is skipped, never
+    widened to every agent. Two owners that fall to the same person keep both plans: the second is related."""
+    brief = copy.deepcopy(BRIEF)
+    brief["owners"][2].update(who="Luis", agents=[])
+    brief["limits"][0]["owner"] = 0
+    brief["limits"].append({"text": "You approve Social", "kind": "approve", "approver": "you", "owner": 2})
+    api = with_manager(environment(seed={}, cards=BASE))
+    give(api, brief)
+    finish(api)
+    made = bots(api)
+    with api.app.state.store.read() as c:
+        skipped = setup_brief_apply.held(c)["skipped"]
+    assert [s["part"] for s in skipped] == ["limit approve"]
+    texts = {r["text"]: r for r in rows(api, "SELECT text, who FROM org_rules WHERE status='active'")}
+    assert "You approve Social" not in texts
+    assert set(json.loads(texts["Agents spend nothing without asking"]["who"])["bots"]) == {
+        made[n]["id"] for n in ("Wholesale", "Café finder", "Pitch writer", "Follow-up keeper")
+    }
+    linked = rows(
+        api,
+        "SELECT l.role, f.title FROM page_links l JOIN bot_files f ON f.id=l.page_id WHERE l.target='human:morgan' "
+        "AND l.role IN ('plan','related') ORDER BY f.title",
+    )
+    assert linked == [{"role": "plan", "title": "Custom orders plan"}, {"role": "related", "title": "Social plan"}]
+
+
+def test_the_brief_body_is_capped_at_its_own_size(environment):
+    api = environment(cards=BASE)
+    big = {**BRIEF, "goal": "g" * (setup_brief.MAX_BYTES + 100)}
+    done = api.post("/api/v2/setup/brief", json={"brief": big}, headers=signed_in())
+    assert done.status_code == 413, done.text
+
+
+def test_on_tico_cloud_the_hand_off_waits_for_the_brief_which_is_built_before_any_computer(environment):
+    """Tico Cloud before a computer enrolls (the shared machine is made only once there is work): the finish puts the
+    General Manager on a cloud machine and builds the brief, and only then says "Set up my company."; while the brief
+    cannot be built yet, the hand-off waits for it."""
+    from backend import cloud_access, cloud_machines as CM
+    from backend.tests.helpers.cloud_access import signals
+    from backend.tests.helpers.cloud_machines import SIZES
+
+    api = environment(seed={}, cards=BASE)
+    store = api.app.state.store
+    cloud_access.apply(store, cloud_access.parse(signals("open")))
+    with store.transaction() as c:
+        c.execute(
+            "INSERT INTO registry_metadata VALUES(?,?)",
+            (CM.SIZES_KEY, json.dumps({"sizes": SIZES, "caps": {"machines": 10}, "at": H.now()})),
+        )
+        assert CM.offered(c, store.settings)
+    key = {"kind": "anthropic_key", "secret": "sk-ant-api03-" + "a" * 24, "name": "Company key"}
+    assert api.post("/api/v2/model-subscriptions", json=key, headers=signed_in()).status_code == 200
+    give(api)
+
+    def hand_offs():
+        return rows(api, "SELECT 1 FROM messages WHERE body='Set up my company.'")
+
+    # No General Manager in this catalog yet: the brief cannot be built, so the hand-off waits, owed.
+    record = finish(api)
+    assert record["brief"] == {"given": True, "applied": False} and record["hand_off_owed"] is True
+    assert rows(api, "SELECT state FROM bots WHERE id='assistant'") == [{"state": "active"}]
+    assert not hand_offs()
+    # With it (the next start), still no computer: it goes on a cloud machine, the brief is built, then the hand-off.
+    shutil.copytree(GM_TEMPLATE, Path(store.settings.catalog_dir) / "general-manager")
+    with store.transaction() as c:
+        api.app.state.onboarding.complete_company(c)
+    assert not rows(api, "SELECT 1 FROM runners")
+    assert rows(api, "SELECT state FROM bots WHERE id='general-manager'") == [{"state": "active"}]
+    assert rows(api, "SELECT mode FROM cloud_machines WHERE bot='general-manager'") == [{"mode": "cloud"}]
+    assert api.get("/api/v2/setup", headers=signed_in()).json()["brief"]["applied"] is True
+    assert bots(api)["Wholesale"]["reports_to"] == "general-manager"
+    assert len(hand_offs()) == 1

@@ -89,14 +89,19 @@ def _who(value, people, where, allowed):
     raise BriefError(where, "must be " + " or ".join(f'"{a}"' for a in allowed) + " or a name from people")
 
 
+def _or_empty(value):
+    return {} if value is None else value
+
+
 def validate(raw):
     """The brief in its canonical shape, or BriefError."""
     brief = _keys(raw, ("version", "company", "goal", "plan", "people", "owners", "rules", "limits", "tools", "ai"), "")
     version = brief.get("version")
-    if isinstance(version, bool) or version != VERSION:
+    if type(version) is not int or version != VERSION:
         raise BriefError("version", f"must be {VERSION}")
-    company = _keys(brief.get("company") or {}, ("name", "site", "about"), "company")
-    plan = _keys(brief.get("plan") or {}, ("source", "file", "text", "bets"), "plan")
+    # Left out (None) is empty; anything else must be an object (_keys refuses it).
+    company = _keys(_or_empty(brief.get("company")), ("name", "site", "about"), "company")
+    plan = _keys(_or_empty(brief.get("plan")), ("source", "file", "text", "bets"), "plan")
     bets = []
     for n, bet in enumerate(_list(plan.get("bets"), 5, "plan.bets", least=1)):
         bet = _keys(bet, ("name", "why"), f"plan.bets[{n}]")

@@ -377,15 +377,16 @@ def hand_off(c, settings, auth):
     completion, every start, an enrollment, a move onto cloud machines, a plan or key saved): it reads the setup record
     in this write and says it only while the app's first run owes it (`hand_off_owed`), the Assistant is active, and the
     company has a plan or key that can run it (model_subscriptions.plan_ready, never Gateway); otherwise it stays owed.
-    The record stops owing it in the same write, so it is said once. The app's own words: no rule check reads them."""
-    from . import assistant, model_subscriptions
+    The record stops owing it in the same write, so it is said once. The app's own words: no rule check reads them.
+    A company given a brief waits for it to be built first (setup_brief_apply.pending): Tico then confirms it."""
+    from . import assistant, model_subscriptions, setup_brief_apply
 
     record = load(c)
     bot = settings.assistant_bot
     owner = auth.owner_id(c)
     if not record["hand_off_owed"] or not owner or (H.bot(c, bot) or {}).get("state") != "active":
         return None
-    if not model_subscriptions.plan_ready(c):
+    if not model_subscriptions.plan_ready(c) or setup_brief_apply.pending(c):
         return None
     actor = "human:" + owner
     room = assistant.ensure_room(c, actor, bot)
@@ -1190,7 +1191,9 @@ class Onboarding:
     def ensure_general_manager(self, c):
         """The same for the General Manager (docs/general-manager.md): a company from before it was built in gets it once it can
         run it. Its team and lines are `ensure_general_team`'s."""
-        return self._ensure_builtin(c, "general-manager", "General Manager", "task_manager.turned_on")
+        # On Tico Cloud it is made before any computer enrolls (it goes on a cloud machine): a setup brief is built
+        # around it, and the shared machine is made only once there is work.
+        return self._ensure_builtin(c, "general-manager", "General Manager", "task_manager.turned_on", cloud=True)
 
     def ensure_bookkeeper(self, c):
         """The same for the Finance Owner (docs/bookkeeper.md), once Finance is set up (backend/modules/finance/bookkeeper.py `ensure`
@@ -1241,10 +1244,12 @@ class Onboarding:
         the bot to be active."""
         return self._turn_on(c, who, "general-manager", "general-manager", "General Manager", "task_manager.turned_on")
 
-    def _ensure_builtin(self, c, slug, name, event):
+    def _ensure_builtin(self, c, slug, name, event, cloud=False):
         if not load(c)["completed"] or not providers.configured(providers.load(c, self.settings)):
             return None
-        if not c.execute("SELECT 1 FROM runners WHERE revoked_at IS NULL").fetchone():
+        if not c.execute("SELECT 1 FROM runners WHERE revoked_at IS NULL").fetchone() and not (
+            cloud and self._cloud(c)
+        ):
             return None
         found = H.resolve_bot(c, slug)
         if found and found["id"] != slug:
@@ -1330,7 +1335,8 @@ class Onboarding:
                 if refusal:
                     raise refusal
         placed = bool(c.execute("SELECT 1 FROM assignments WHERE bot=?", (slug,)).fetchone())
-        if placed and H.bot(c, slug)["state"] != "active":
+        # No computer at all on Tico Cloud: turned on, it goes on a cloud machine (placement.auto_place).
+        if (placed or self._cloud(c)) and H.bot(c, slug)["state"] != "active":
             self.admin.update_bot(
                 c,
                 who,
@@ -1340,6 +1346,14 @@ class Onboarding:
         self._seed_routines(c, who, slug, template)
         H.event(c, who.actor, event, slug, {"restored": restored, "placed": placed})
         return {"bot": slug, "state": H.bot(c, slug)["state"], "restored": restored, "placed": placed}
+
+    def _cloud(self, c):
+        """Tico Cloud with HQ's sizes listed and no computer enrolled: bots go on cloud machines."""
+        from . import cloud_machines
+
+        if c.execute("SELECT 1 FROM runners WHERE revoked_at IS NULL").fetchone():
+            return False
+        return cloud_machines.offered(c, self.settings)
 
     @staticmethod
     def _recorded_repo(c, slug):
