@@ -76,8 +76,8 @@ choose **Add teammate** from that group's **⋯** menu. The menu also has **Rule
 **Recruiting** mark.
 
 A group has no page of its own. When a group shows as a row of its own, its arrow unfolds or folds it. On a computer,
-clicking the group's name opens the group's menu; on a phone, tapping the name unfolds or folds the group, and its **⋯**
-opens the menu. Clicking a teammate's name opens that teammate; when they have reports, the arrow beside it unfolds or
+clicking the group's name opens the group's menu; on a phone, tapping the name unfolds or folds the group, and a long
+press on it opens the menu. Clicking a teammate's name opens that teammate; when they have reports, the arrow beside it unfolds or
 folds them.
 
 A group is an id, a name, an optional parent group, and its teammates. A teammate is in one group at a time: putting a human or bot in a
