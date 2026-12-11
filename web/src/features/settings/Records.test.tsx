@@ -153,7 +153,7 @@ describe('Settings › Health @s1082', () => {
       }],
     };
     serve((url) => url === '/api/v2/health' ? ok(health) : undefined);
-    show(<SettingsPage section="health" />, '/settings/health');
+    show(<SettingsPage section="status" statusView="health" />, '/settings/status');
     const models = within(await screen.findByTitle('Models'));
     expect(models.getByRole('link', { name: 'Open Keys' }).getAttribute('href')).toBe('/library/tools');
     expect(models.getByRole('link', { name: 'Open Computer on Studio' }).getAttribute('href')).toBe('/team/alpha?tab=computer');
@@ -171,7 +171,7 @@ describe('Settings › Health @s1082', () => {
     };
     serve((url) => (url === '/api/v2/health' ? ok(HEALTH) : undefined));
     queryClient.setQueryData(healthQuery.queryKey, HEALTH as never);
-    show(<SettingsPage section="health" />, '/settings/health');
+    show(<SettingsPage section="status" statusView="health" />, '/settings/status');
     const bad = await screen.findByRole('region', { name: 'Needs a look' });
     const mail = within(bad).getByTitle('Mail');
     expect(mail.className).toContain('is-bad');
@@ -207,7 +207,7 @@ describe('Settings › Health @s1082', () => {
       ],
     };
     serve((url) => (url === '/api/v2/health' ? ok(health) : undefined));
-    show(<SettingsPage section="health" />, '/settings/health');
+    show(<SettingsPage section="status" statusView="health" />, '/settings/status');
     const region = await screen.findByRole('region', { name: 'Session worktrees' });
     expect(within(region).getByTitle('Acme QA on QA box').textContent).toContain('68 worktrees, 102.0 GB');
     expect(within(region).getByTitle('Dev on QA box').textContent).toContain('2 worktrees, 1.5 GB');
@@ -243,7 +243,7 @@ describe('Settings › Health @s1082', () => {
       if (method === 'POST' && url.includes('/api/v2/monitors/system%3Ahealth')) return ok({ ...healthMon.groups[0]!.monitors[0], revision: 4, ask: 'Only page on real outages' });
       return undefined;
     });
-    show(<SettingsPage section="health" />, '/settings/health');
+    show(<SettingsPage section="status" statusView="health" />, '/settings/status');
     const rulesSec = await screen.findByRole('region', { name: 'Rules' });
     expect(within(rulesSec).getByText('On a health warning → Create task for Agent Ops')).toBeTruthy();
     expect(await within(rulesSec).findByText('Is this a real issue?')).toBeTruthy();
@@ -288,7 +288,7 @@ describe('Settings › Health @s1082', () => {
       }
       return undefined;
     });
-    show(<SettingsPage section="health" />, '/settings/health');
+    show(<SettingsPage section="status" statusView="health" />, '/settings/status');
 
     // Queue waiting on purpose renders Paused and resting renders Fine/Paused (never is-bad)
     const queueRow = await screen.findByTitle('Queue');
@@ -382,7 +382,7 @@ describe('Settings › Health: wrapping on desktop and phone @s1082', () => {
   async function rows() {
     serve((url) => (url === '/api/v2/health' ? ok(HEALTH) : undefined));
     queryClient.setQueryData(healthQuery.queryKey, HEALTH as never);
-    show(<SettingsPage section="health" />, '/settings/health');
+    show(<SettingsPage section="status" statusView="health" />, '/settings/status');
     const bad = await screen.findByRole('region', { name: 'Needs a look' });
     return {
       turns: within(bad).getByTitle('Turns'),
@@ -462,7 +462,7 @@ describe('Settings › Health: wrapping on desktop and phone @s1082', () => {
     };
     serve((url) => (url === '/api/v2/health' ? ok(health) : undefined));
     queryClient.setQueryData(healthQuery.queryKey, health as never);
-    show(<SettingsPage section="health" />, '/settings/health');
+    show(<SettingsPage section="status" statusView="health" />, '/settings/status');
     const bad = await screen.findByRole('region', { name: 'Needs a look' });
     expect(within(within(bad).getByTitle('Slack')).getByText("Can't tell")).toBeTruthy();
     expect(screen.queryByRole('region', { name: 'Every part is fine' })).toBeNull();

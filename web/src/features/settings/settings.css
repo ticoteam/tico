@@ -7,6 +7,7 @@
 
 /* the thin line between groups of sections */
 .set-gap{height:1px;margin:calc(var(--s-2) - 1px) var(--s-2);background:var(--line)}
+.set-status-bar{padding:0 var(--s-2) var(--s-3)}
 
 /* settings.css .fact: one label column, 176px wide, on every section (132px on a phone) */
 .pk-settings .facts .fact:not(.set-sw),.usage-page .facts .fact:not(.set-sw){grid-template-columns:176px minmax(0,1fr)}

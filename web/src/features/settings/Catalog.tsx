@@ -5,7 +5,6 @@ import { Dialog } from '@/kit/Dialog';
 import { Empty } from '@/kit/Empty';
 import { Field } from '@/kit/Field';
 import { Icon } from '@/kit/Icon';
-import { Link as To } from '@/kit/Link';
 import { Select } from '@/kit/Select';
 import { Section } from '@/pagekinds';
 import { act } from './parts';
@@ -105,10 +104,12 @@ function Fields({ type, typeName }: { type: string; typeName: string }) {
   );
 }
 
-export function Contacts({ open }: { open?: string }) {
+export function ContactFields({ initial }: { initial?: string }) {
   const types = useQuery(contactTypesQuery);
+  const [selected, setSelected] = useState<string | undefined>(initial);
   const list = types.data ?? [];
   if (!types.data) return null;
+  const open = selected ?? list[0]?.key;
   const opened = list.find((t) => t.key === open);
   return (
     <>
@@ -122,17 +123,18 @@ export function Contacts({ open }: { open?: string }) {
               <span className="is-num">Contacts</span>
             </div>
             {list.map((t) => (
-              <To
+              <button
                 key={t.key}
-                href={t.key === open ? '/settings/contacts' : `/settings/contacts?open=${encodeURIComponent(t.key)}`}
+                type="button"
                 className="row g-ctype"
                 aria-current={t.key === open ? 'true' : undefined}
                 title={t.name}
                 data-target={`contact-type:${t.key}`}
+                onClick={() => setSelected(t.key)}
               >
                 <span className="row-title">{t.name}</span>
                 <span className="row-fig">{t.count.toLocaleString('en-US') + (t.approximate ? '+' : '')}</span>
-              </To>
+              </button>
             ))}
           </>
         )}

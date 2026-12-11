@@ -8,23 +8,29 @@ import { AddAgentButton } from '@/features/team/exports';
 import { Empty } from '@/kit/Empty';
 import { Search } from '@/kit/Field';
 import { Link as To } from '@/kit/Link';
+import { Segmented } from '@/kit/Segmented';
 import { isComposing } from '@/lib/keyboard';
 import { Section, Settings, SkRows, StateBody } from '@/pagekinds';
 import { Billing, Changelog, CheckNow, Health } from './Records';
 import { History, type HistoryWho } from './HistoryViews';
 import { Account, General, People, Security } from './Basics';
-import { Contacts } from './Catalog';
 import { AddPersonButton } from './People';
 import { AddComputer, Agents, Computers, Monitor, Providers, SocialSettings, mainQuery } from './main';
 import { NO_ACCESS, isForbidden } from './parts';
 import { accessQuery, settingsCatalogQuery, type MonitorSearch, type SettingHit } from './queries';
-import { NAV, sectionName, type SectionId } from './sections';
+import { NAV, sectionName, type SectionId, type StatusView } from './sections';
 import './settings.css';
 
 /* Settings (kind: Settings). The section list on the left, the open section on the right; every control saves as it
-   changes. The address holds the section, an opened row (?open=) and History's filter (?who=). */
+   changes. The address holds the section, an opened row (?open=), Status's sub-view (?view=), and History/Monitor filters. */
 
-const BODY: Record<SectionId, (p: { open?: string; who?: HistoryWho; monitor?: MonitorSearch }) => ReactNode> = {
+const STATUS_VIEWS = [
+  { value: 'health', label: 'Health' },
+  { value: 'monitor', label: 'Monitor' },
+  { value: 'history', label: 'History' },
+] as const;
+
+const BODY: Record<SectionId, (p: { open?: string; who?: HistoryWho; monitor?: MonitorSearch; statusView: StatusView }) => ReactNode> = {
   general: () => <General />,
   people: ({ open }) => <People open={open} />,
   agents: ({ open }) => <Agents open={open} />,
@@ -33,13 +39,11 @@ const BODY: Record<SectionId, (p: { open?: string; who?: HistoryWho; monitor?: M
   'issue-sync': ({ open }) => <IssueSyncSettings open={open} />,
   modules: () => <ModulesSettings />,
   social: () => <SocialSettings />,
-  contacts: ({ open }) => <Contacts open={open} />,
   account: () => <Account />,
   security: () => <Security />,
   billing: () => <Billing />,
-  history: ({ who }) => <History who={who} />,
-  monitor: ({ monitor }) => <Monitor search={monitor ?? {}} />,
-  health: () => <Health />,
+  status: ({ statusView, who, monitor }) =>
+    statusView === 'monitor' ? <Monitor search={monitor ?? {}} /> : statusView === 'history' ? <History who={who} /> : <Health />,
   changelog: () => <Changelog />,
 };
 
@@ -48,7 +52,6 @@ const HEAD: Partial<Record<SectionId, ReactNode>> = {
   people: <AddPersonButton />,
   agents: <AddAgentButton />,
   computers: <AddComputer />,
-  health: <CheckNow />,
 };
 
 function Nav({ current }: { current: SectionId }) {
@@ -75,21 +78,22 @@ function Nav({ current }: { current: SectionId }) {
 }
 
 // The catalog still names the old app's tabs: each one's place here, or none (Inboxes and Releases live elsewhere).
-const TAB: Record<string, SectionId> = {
-  general: 'general',
-  people: 'people',
-  bots: 'agents',
-  devices: 'computers',
-  computers: 'computers',
-  models: 'providers',
-  providers: 'providers',
-  social: 'social',
-  subscriptions: 'providers',
-  security: 'security',
-  billing: 'billing',
-  history: 'history',
-  monitor: 'monitor',
-  health: 'health',
+const TAB: Record<string, string> = {
+  general: '/settings/general',
+  people: '/settings/people',
+  bots: '/settings/agents',
+  devices: '/settings/computers',
+  computers: '/settings/computers',
+  models: '/settings/providers',
+  providers: '/settings/providers',
+  social: '/settings/social',
+  subscriptions: '/settings/providers',
+  security: '/settings/security',
+  billing: '/settings/billing',
+  history: '/settings/status?view=history',
+  monitor: '/settings/status?view=monitor',
+  health: '/settings/status',
+  status: '/settings/status',
 };
 
 /* Old cards ('#/settings/<tab>/<card>') that have a place here: the section, and the part a hit lands on. */
@@ -117,7 +121,7 @@ export function hitHref(card = ''): string | null {
   if (known) return `/settings/${known[0]}`;
   if (cardOf(card) === 'settings-limits' || hash === '#/limits' || hash.startsWith('#/limits?')) return '/limits';
   const tab = /^#\/settings\/([a-z-]+)/.exec(hash)?.[1];
-  if (tab) return TAB[tab] ? `/settings/${TAB[tab]}` : null;
+  if (tab) return TAB[tab] ?? null;
   if (/^#\/usage\b/.test(hash)) return '/company/usage';
   const bot = /^#\/bot\/([^/]+)/.exec(hash)?.[1];
   return bot ? `/team/${bot}?tab=settings` : null;
@@ -218,21 +222,42 @@ export function SettingsPage({
   open,
   who,
   monitor,
+  statusView = 'health',
   list = false,
 }: {
   section: SectionId;
   open?: string;
   who?: HistoryWho;
   monitor?: MonitorSearch;
+  statusView?: StatusView;
   list?: boolean;
 }) {
+  const navigate = useNavigate();
   // Settings keeps its header, search and section list mounted across switches: only the open section's body waits
   // on its main read (or shows its no-access / fault state) when not already cached.
-  const main = useQuery(mainQuery(section) as UseQueryOptions<unknown, Error, unknown, readonly unknown[]>);
+  const main = useQuery(mainQuery(section, statusView) as UseQueryOptions<unknown, Error, unknown, readonly unknown[]>);
   const forbidden = isForbidden(main.error);
   const failed = !forbidden && main.data === undefined && main.isError;
   const loading = !forbidden && main.data === undefined && main.isPending;
   const Body = BODY[section];
+  const headAction = section === 'status' ? (statusView === 'health' ? <CheckNow /> : undefined) : HEAD[section];
+  const switchStatus = (next: StatusView) =>
+    void navigate({
+      to: '/settings/$section',
+      params: { section: 'status' },
+      search: (prev: Record<string, unknown>) => ({
+        ...prev,
+        view: next === 'health' ? undefined : next,
+        open: undefined,
+      }),
+      replace: true,
+    });
+  const statusBar = section === 'status' && (
+    <div className="set-status-bar">
+      <Segmented label="Status view" options={STATUS_VIEWS} value={statusView} onValueChange={switchStatus} />
+    </div>
+  );
+  const bodyKey = section === 'status' ? `status:${statusView}` : section;
   const [q, setQ] = useState('');
   const [at, setAt] = useState(-1);
   const [previousOpen, setPreviousOpen] = useState(open);
@@ -273,7 +298,7 @@ export function SettingsPage({
       className="set-page"
       open={!list || searching}
       nav={<Nav current={section} />}
-      actions={!searching && !forbidden && !failed && !loading && HEAD[section] && <Suspense fallback={null}>{HEAD[section]}</Suspense>}
+      actions={!searching && !forbidden && !failed && !loading && headAction && <Suspense fallback={null}>{headAction}</Suspense>}
       search={
         <div onKeyDown={keys}>
           <Search
@@ -294,29 +319,34 @@ export function SettingsPage({
               <Results hits={hits} at={at} onPick={pick} />
             </div>
           ) : null
-        ) : forbidden ? (
-          // The kind's own no-access body, inside the section: the section list stays beside it.
-          <StateBody key={section} state="no-access" title={sectionName(section)} noAccess={NO_ACCESS} skeleton={null}>
-            {null}
-          </StateBody>
-        ) : failed ? (
-          <StateBody key={section} state="fault" title={sectionName(section)} onRetry={() => void main.refetch()} skeleton={null}>
-            {null}
-          </StateBody>
-        ) : loading ? (
-          <StateBody key={section} state="loading" title={sectionName(section)} skeleton={<SkRows rows={6} />}>
-            {null}
-          </StateBody>
         ) : (
-          <Suspense
-            fallback={
-              <StateBody key={section} state="loading" title={sectionName(section)} skeleton={<SkRows rows={6} />}>
+          <>
+            {statusBar}
+            {forbidden ? (
+              // The kind's own no-access body, inside the section: the section list stays beside it.
+              <StateBody key={bodyKey} state="no-access" title={sectionName(section)} noAccess={NO_ACCESS} skeleton={null}>
                 {null}
               </StateBody>
-            }
-          >
-            <Body open={open} who={who} monitor={monitor} />
-          </Suspense>
+            ) : failed ? (
+              <StateBody key={bodyKey} state="fault" title={sectionName(section)} onRetry={() => void main.refetch()} skeleton={null}>
+                {null}
+              </StateBody>
+            ) : loading ? (
+              <StateBody key={bodyKey} state="loading" title={sectionName(section)} skeleton={<SkRows rows={6} />}>
+                {null}
+              </StateBody>
+            ) : (
+              <Suspense
+                fallback={
+                  <StateBody key={bodyKey} state="loading" title={sectionName(section)} skeleton={<SkRows rows={6} />}>
+                    {null}
+                  </StateBody>
+                }
+              >
+                <Body open={open} who={who} monitor={monitor} statusView={statusView} />
+              </Suspense>
+            )}
+          </>
         )
       }
     />

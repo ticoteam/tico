@@ -3,7 +3,7 @@ import { usageQuery, type UsageRange } from './queries';
 
 // What the routes and the shell use before a page's code loads: the sections, the first reads and Tico support's
 // access line. No components here: the first load imports this file, and a page comes through exports.ts.
-export { SECTION_IDS, isSection, type SectionId } from './sections';
+export { SECTION_IDS, STATUS_VIEWS, isSection, isStatusView, type SectionId, type StatusView } from './sections';
 export { loadSection } from './main';
 export { providerReady } from './providerStatus';
 export { accessQuery, addSubscription, billingQuery, subscriptionsQuery, supportAccessQuery, type BillingView, type SignInKind, type SupportAccessView } from './queries';

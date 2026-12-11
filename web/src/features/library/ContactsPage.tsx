@@ -13,7 +13,8 @@ import { Menu, MenuItem } from '@/kit/Menu';
 import { Row } from '@/kit/Row';
 import { SkeletonRows } from '@/kit/Skeleton';
 import { VirtualList } from '@/kit/VirtualList';
-import { FilterRow, List, type PageState, type PageTab, ReadFault, RecordPanel, Section } from '@/pagekinds';
+import { ContactFields } from '@/features/settings/exports';
+import { FilterRow, List, PageMore, type PageState, type PageTab, ReadFault, RecordPanel, Section } from '@/pagekinds';
 import { ContactRules, PlaceFacts, PlaceSections, useUs } from './ContactPlace';
 import { Face, Find, Foot, press, useGo, Who } from './parts';
 import {
@@ -106,6 +107,7 @@ export function ContactsPage({ search }: { search: ContactsSearch }) {
 
   const listed = (to: { type?: string; q?: string; link?: string }) => void press('contacts.list', to);
   const [adding, setAdding] = useState(false);
+  const [fieldsOpen, setFieldsOpen] = useState(false);
   const add = (
     <Button variant="primary" onClick={() => setAdding(true)} data-target="contacts:add">
       Add
@@ -142,7 +144,15 @@ export function ContactsPage({ search }: { search: ContactsSearch }) {
           )}
           {state !== 'empty' && add}
           {adding && <AddContact type={type} kind={kind?.name ?? 'contact'} onClose={() => setAdding(false)} />}
+          <Dialog open={fieldsOpen} onOpenChange={setFieldsOpen} title="Contact fields">
+            <ContactFields initial={type} />
+          </Dialog>
         </>
+      }
+      more={
+        <PageMore>
+          <MenuItem label="Fields" icon="list" onSelect={() => setFieldsOpen(true)} />
+        </PageMore>
       }
       filter={search.link && <FilterRow filters={[{ label: relation(search.link), onClear: () => listed({ type: search.type, q: search.q }) }]} />}
       state={state}
