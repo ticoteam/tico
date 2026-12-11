@@ -42,4 +42,16 @@ describe('openFileLink', () => {
     expect(run).not.toHaveBeenCalled();
     expect(seen).toEqual([false, false, false, false]);
   });
+
+  it('leaves clicks inside Library › Files alone so list rows navigate with ?file= and Back works', () => {
+    window.history.pushState({}, '', '/library/files?kind=page');
+    try {
+      const { a, seen } = link('/library/files?kind=page&file=f_123');
+      fireEvent.click(a);
+      expect(run).not.toHaveBeenCalled();
+      expect(seen).toEqual([false]);
+    } finally {
+      window.history.pushState({}, '', '/');
+    }
+  });
 });
