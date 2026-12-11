@@ -10,6 +10,8 @@ even while a runner still checks in. Enrollment and subsequent heartbeats finish
 pending `starting` transition, so the next heartbeat repairs an old record too. A heartbeat does not cancel a stop
 already reserved by the scheduler.
 
+When HQ rate-limits a heartbeat (429), the scheduler asks again after its `Retry-After`, 15 seconds at most, rather
+than at the next minute's heartbeat: a missed renewal can stop a machine under live work.
 When HQ refuses a heartbeat because the machine is no longer running, the scheduler refreshes its machine list
 on the next look. If HQ lists the machine as stopped, work can resume the same machine and disk. An HQ report
 that the machine failed or was deleted allows a replacement.
@@ -246,15 +248,19 @@ Explicit **Replace machine** (or replacing the shared machine) clears the marker
 1. The server mints a one-time enrollment code for the machine (15 minutes, single use; only its digest is kept, in
    `enrollments` and `cloud_machine_codes`, with the machine's key: the bot, or `_shared`) and asks HQ for a machine.
 2. HQ runs the equivalent of `boat new --from <HQ_BOAT_BASE_SNAPSHOT>` (default `tico-runner-base`) with two
-   per-sandbox variables: `TICO_ENROLL_TOKEN` (that code) and `TICO_HUB_URL` (the server).
-3. At boot, `tico-cloud-machine.service` (`python -m runner_support.cloud_machine boot`) finds the two variables, enrolls the
-   moves the checkout to the server's release (the `release` its public `/healthz` names, through
+   per-sandbox variables: `TICO_ENROLL_TOKEN` (that code) and `TICO_HUB_URL` (the server). The create (and the start
+   of a machine whose runner never enrolled) also sends `runner_release`, the server's own `X.Y.Z` release, which HQ
+   passes on as `TICO_RUNNER_RELEASE`; a development or candidate server sends none.
+3. At boot, `tico-cloud-machine.service` (`python -m runner_support.cloud_machine boot`) finds the two variables and
+   moves the checkout to the server's release (`TICO_RUNNER_RELEASE` when it is newer than the release the image was
+   saved on, else the `release` the server's public `/healthz` names, through
    `python -m runner_support.release_update` with no runner yet: forward only, nothing restarted), so nothing below
    the server's release enrolls. Then it enrolls the runner once with `tico-runner enroll` and runs
    `scripts/tico-computer install`, which starts the runner and its helper jobs as systemd user units. A disk still
    restoring from the snapshot can show checkout files as changed for a few minutes, so a refused update is tried
    again every 30 seconds, 12 times (six minutes, inside the code's 15). A refusal that outlasts that, or any other
-   failure, is left to the runner, which follows the server by itself.
+   failure (a fetch that cannot reach GitHub, a timeout), is logged and the machine enrolls on its image's release;
+   the runner follows the server by itself from there.
 4. The server sees a cloud code. For a bot's own machine it names the computer "&lt;bot&gt; (cloud)", closes it to
    every other bot (`accepts_member_bots=0`, and placement never offers one bot's machine to another) and assigns
    the bot to it. For the shared machine it names it "Shared cloud machine", opens it to member bots and assigns
@@ -302,6 +308,11 @@ The first boot moves the checkout to the server's release before the runner star
 an older base does not enroll below the server's minimum runner version. That step is in bases built from a release
 that has it; a base built earlier still starts its runner on its own release, which then updates on its first
 heartbeat (docs/updates.md). Refreshing the base per release only saves that first update.
+
+A cloud machine whose runner reports a release below the oldest this server works with (`runner_versions.floor`) is
+marked `stale_image`: Health says "New cloud machines start an old runner; HQ has been told". Its runner still
+updates itself, and its first report at or past the floor clears the mark. An overflow computer that comes up stale
+counts as a failed launch, so launches back off 15 minutes instead of starting another stale one.
 
 A stopped machine whose runner is behind the server's release is started once to update. That wake waits a fixed
 0-10 minutes per runner and release after the server first ran the release (`update_due`: a hash of the runner id and

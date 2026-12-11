@@ -21,8 +21,9 @@ bot needs it installs itself with sudo, and that stays on the machine's disk acr
 member bot).
 
 `boot` is that service, at every boot. Without the marker it does nothing, so it can never act on another computer.
-Not enrolled and both variables found: it moves the checkout to the hub's release (`catch_up`: a saved image ships the
-release it was built on, which the hub may refuse), enrolls once to that hub and runs `scripts/tico-computer install` (the
+Not enrolled and both variables found: it moves the checkout to the server's release (`catch_up`: a saved image ships
+the release it was built on, which the hub may refuse; HQ passes the release as TICO_RUNNER_RELEASE, read from the same
+places, and without it the hub's /healthz says), enrolls once to that hub and runs `scripts/tico-computer install` (the
 systemd user units, which then start at every boot by themselves). Enrolled: it starts those units. Not enrolled and no code (the
 base sandbox itself): nothing. A failed enroll exits 1, and systemd tries again in 30 seconds; a retry with the same
 code gets the same runner back (the server derives the runner token from the code), so an answer lost on the way
@@ -54,6 +55,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN, HUB, FILE = "TICO_ENROLL_TOKEN", "TICO_HUB_URL", "TICO_BOOT_ENV_FILE"
+RELEASE = "TICO_RUNNER_RELEASE"  # the release the server asked HQ to start this machine on (backend/cloud_machines.py)
+RELEASE_RE = re.compile(r"^\d+\.\d+\.\d+$")
 MARKER = Path("/etc/tico/cloud-machine.json")
 SUDOERS = Path("/etc/sudoers.d/tico-runner")
 UNIT = "tico-cloud-machine.service"
@@ -134,6 +137,14 @@ def inputs(environ: dict[str, str], files: list[Path]) -> tuple[str, str, str]:
                 if name not in where:
                     where.append(name)
     return found[TOKEN], found[HUB], ", ".join(where)
+
+
+def boot_release(environ: dict[str, str], files: list[Path]) -> str:
+    """TICO_RUNNER_RELEASE from the first place that has it, the same places as the enroll code, when it is a plain
+    X.Y.Z release; "" otherwise (none given, or anything else, which is never passed on to a command)."""
+    places = [environ] + [parse(read(p)) for p in files]
+    value = next((v for v in ((place.get(RELEASE) or "").strip() for place in places) if v), "")
+    return value if RELEASE_RE.match(value) else ""
 
 
 def mask(text: str, secret: str) -> str:
@@ -315,20 +326,54 @@ def hub_release(hub: str, opener=None) -> str:
     return release if re.fullmatch(r"\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?", release) else ""
 
 
-def catch_up(m: Machine, hub: str, opener=None) -> None:
-    """Before the runner enrolls, move the image's checkout to the hub's release (#648): a saved image ships the release
-    it was built on, and a hub refuses runners older than its minimum, so nothing below it ever enrolls. The same updater
-    the runner uses does the move (`release_update --pid 0`: forward only, nothing restarted). A refusal (changed files
-    while a restored disk settles, a checkout that moved under it) is tried again every CATCH_UP_WAIT_S for
-    CATCH_UP_TRIES tries, well inside the enroll code's 15 minutes; after that the runner, which follows the hub by
-    itself, keeps trying."""
-    want = hub_release(hub, opener)
+def release_key(release: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in release.split(".")) if RELEASE_RE.match(release) else ()
+
+
+def baked_release(m: Machine) -> str:
+    """The release this image was saved on: the marker's (`base` writes it), else the tag its checkout is on, else ""."""
+    try:
+        data = json.loads(marker_path(m.etc).read_text())
+    except (OSError, ValueError):
+        data = {}
+    release = str(data.get("release") or "").lstrip("v") if isinstance(data, dict) else ""
+    return release if RELEASE_RE.match(release) else checkout_release(m.root, run=m.run)
+
+
+def catch_up(m: Machine, hub: str, opener=None, release: str = "") -> None:
+    """Before the runner enrolls, move the image's checkout to the server's release (#648): a saved image ships the
+    release it was built on, and a hub refuses runners older than its minimum, so nothing below it ever enrolls. That
+    release is `release` (TICO_RUNNER_RELEASE, which the server sends HQ with the machine), or the hub's own (its
+    /healthz) when none came; an image already on `release` or past it stays as it is. The same updater the runner uses
+    does the move (`release_update --pid 0`: fetch, check out the tag and build its Rust runner, forward only, nothing
+    restarted). A refusal (changed files while a restored disk settles, a checkout that moved under it) is tried again
+    every CATCH_UP_WAIT_S for CATCH_UP_TRIES tries, well inside the enroll code's 15 minutes; after that, or when the
+    update cannot run at all, it enrolls on the image's release and the runner, which follows the hub by itself, keeps
+    trying (a release the server no longer works with is paused, and says so, until it updates)."""
+    if release:
+        baked = baked_release(m)
+        if release_key(baked) >= release_key(release):
+            m.say(f"already on release {baked}, at or past {release}, the one asked for: nothing to move")
+            return
+        want, whose = release, "the one asked for"
+    else:
+        want, whose = hub_release(hub, opener), "the hub's"
     if not want:
         m.say("could not read the hub's release: the runner will update itself once it starts")
         return
+    try:
+        moved = _move_to(m, want, whose)
+    except (OSError, subprocess.SubprocessError) as exc:
+        moved = False
+        m.say(f"the update to release {want} could not run ({type(exc).__name__})")
+    if not moved:
+        m.say(f"could not move to release {want} now: the runner will keep trying once it starts")
+
+
+def _move_to(m: Machine, want: str, whose: str) -> bool:
     state = m.config.parent / "first-boot-update"
     m.as_user("mkdir", "-p", str(state), timeout=30)  # as the user, so ~/.config stays theirs
-    m.say(f"moving this computer to release {want}, the hub's, before it enrolls")
+    m.say(f"moving this computer to release {want}, {whose}, before it enrolls")
     command = (str(m.python), "-m", "runner_support.release_update", "--version", want, "--state-dir", str(state))
     for attempt in range(1, CATCH_UP_TRIES + 1):
         done = m.as_user(*command, timeout=600)
@@ -340,12 +385,12 @@ def catch_up(m: Machine, hub: str, opener=None) -> None:
         result = result if isinstance(result, dict) else {}
         if not done.returncode and result.get("state") == "healthy":
             m.say(f"on release {want}")
-            return
+            return True
         if result.get("state") != "blocked" or attempt == CATCH_UP_TRIES:
             break
         m.say(f"the update was refused (try {attempt} of {CATCH_UP_TRIES}); trying again shortly")
         m.sleep(CATCH_UP_WAIT_S)
-    m.say("could not move to the hub's release now: the runner will keep trying once it starts")
+    return False
 
 
 def installed(m: Machine) -> bool:
@@ -520,7 +565,7 @@ def boot(m: Machine | None, environ: dict[str, str], unit_dir: Path = UNIT_DIR) 
         if not CODE_RE.match(code) or not URL_RE.match(hub):
             m.say(f"the enroll code or hub URL from {where} is not well formed: nothing to do")
             return 0
-        catch_up(m, hub)
+        catch_up(m, hub, release=boot_release(environ, files))
         m.say(f"enrolling with {hub} (the code from {where})")
         if not enroll(m, code, hub):
             return 1

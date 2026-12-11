@@ -77,6 +77,7 @@ BURST_BOT_IDLE_S = 20 * 60  # a sticky guest idle this long, its checkout publis
 _BASE_WAITS: dict[str, tuple[float, float]] = {}
 _BASE_WAITS_LOCK = threading.Lock()
 BASE_WAIT_FORGET = 5 * 60  # longer than a pool computer's claim poll, so its looks add up to one wait
+BASE_WAIT_SEEN = 60  # a wait last looked at this recently is still under way (`base_saturated`)
 
 
 def enabled(c: Connection) -> bool:
@@ -230,6 +231,16 @@ def base_busy(c: Connection, executor: "Execution", base: Any, job: Row) -> bool
         since = _BASE_WAITS.get(key, (at, at))[0]
         _BASE_WAITS[key] = (since, at)
     return at >= since + machines.BURST_WAIT
+
+
+def base_saturated(at: float) -> bool:
+    """Whether, at its last look within BASE_WAIT_SEEN of `at`, some queued job had already waited BURST_WAIT on its
+    Base (`base_busy`): the pool pressure ledger's saturated minute (cloud_machines_pressure)."""
+    from . import cloud_machines
+
+    wait: float = cast(Any, cloud_machines).BURST_WAIT
+    with _BASE_WAITS_LOCK:
+        return any(seen >= at - BASE_WAIT_SEEN and seen - since >= wait for since, seen in _BASE_WAITS.values())
 
 
 def stays_put(worktrees: bool = True) -> str:

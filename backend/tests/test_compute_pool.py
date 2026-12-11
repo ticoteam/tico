@@ -1347,6 +1347,29 @@ def test_ready_worker_resets_launch_failures(api, fleet, scaler):
         assert cloud_machines.row(c, "_burst:1")["burst_launch_at"] is None
 
 
+@pytest.mark.parametrize("in_flight", [True, False])
+def test_a_stale_overflow_image_counts_as_a_failed_launch_and_backs_off(api, fleet, scaler, in_flight):
+    """A pool computer whose runner comes up below the floor runs nothing: its launch fails, whether or not it was
+    already counted ready, so the scaler waits BURST_FAILURE_WAIT instead of making another stale one every BURST_WAIT."""
+    store, _, burst = fleet
+    manager, hq, clock = scaler
+    enable_scaler(api, store)
+    with store.transaction() as c:
+        cloud_machines.save(c, "_burst:1", burst_launch_at=clock[0] if in_flight else None)
+    stale = {"version": "test", "platform": "linux", "release": "0.6.100"}
+    post(api, "runners/heartbeat", stale, token=burst["token"])
+    post(api, "runners/heartbeat", stale, token=burst["token"])  # counted once
+    with store.read() as c:
+        row = cloud_machines.row(c, "_burst:1")
+        assert row["problem"] == cloud_machines.STALE_IMAGE and row["burst_launch_at"] is None
+        assert cloud_machines.burst_failures(c) == 1
+        (wait,) = c.execute("SELECT value FROM registry_metadata WHERE key=?", (cloud_machines.BURST_NEXT,)).fetchone()
+        assert float(wait) == clock[0] + cloud_machines.BURST_FAILURE_WAIT
+    post(api, "runners/heartbeat", {**stale, "release": "0.6.900"}, token=burst["token"])
+    with store.read() as c:
+        assert cloud_machines.row(c, "_burst:1")["problem"] == ""
+
+
 def test_failed_parked_disk_is_replaced_without_adopting_a_pilot(api, fleet, scaler):
     store, base, _ = fleet
     manager, hq, clock = scaler

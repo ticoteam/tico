@@ -252,7 +252,7 @@ def heartbeat(self: Any, c: Any, who: Any, body: Any, *, live_tasks: Any = None)
         E.model_subscriptions.remember_turn_usage(c, who.runner_id, readiness.get("runtimes") or {})
     from . import cloud_machines
 
-    cast(Any, cloud_machines).checked_in(c, who.runner_id)
+    cast(Any, cloud_machines).checked_in(c, who.runner_id, body.release or "")
     if reported != stored:
         if not stored[1] and body.platform:
             c.execute(
@@ -270,6 +270,7 @@ def heartbeat(self: Any, c: Any, who: Any, body: Any, *, live_tasks: Any = None)
         self.readiness_reported(c, who.runner_id, readiness)
     if body.release:
         E.runner_versions.record(c, who.runner_id, body)
+        cast(Any, cloud_machines).release_reported(c, self, who.runner_id, body.release)
     else:
         E.runner_versions.forget_entry(c, who.runner_id)
         E.runner_versions.remember_kind(c, who.runner_id, body.kind)
