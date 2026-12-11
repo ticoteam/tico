@@ -11,7 +11,7 @@ from backend import cloud_machines_pressure as P
 from backend.store import H
 from backend.tests.helpers.api import get, post
 from backend.tests.helpers.cloud_machines import cloud, events  # noqa: F401
-from backend.tests.test_cloud_machines_shared import balance, base_computer, bases_of, disk, on_base
+from backend.tests.helpers.cloud_machines_shared import balance, base_computer, bases_of, disk, on_base
 
 HOUR, DAY = 3600, 86400
 
