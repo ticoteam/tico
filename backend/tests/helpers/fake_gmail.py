@@ -12,6 +12,7 @@ import base64
 import copy
 import json
 import re
+import time
 from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
@@ -158,7 +159,12 @@ class FakeGmail:
             return epoch > int(value)
         if key == "before" and value.isdigit():
             return epoch < int(value)
+        if key == "newer_than" and len(value) >= 2 and value[:-1].isdigit() and value[-1] in ("h", "d", "m", "y"):
+            units = {"h": 3600, "d": 86400, "m": 30 * 86400, "y": 365 * 86400}
+            return epoch >= int(time.time()) - int(value[:-1]) * units[value[-1]]
         if key == "from":
+            if value == "me":
+                return mailbox.lower() in _addresses(self._header(raw, "from")) or "SENT" in raw["labelIds"]
             return value in _addresses(self._header(raw, "from"))
         if key in ("to", "cc"):
             return value in _addresses(self._header(raw, key))

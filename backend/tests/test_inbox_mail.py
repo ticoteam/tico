@@ -38,7 +38,7 @@ def mailbox(api, address="ben@acme.example", person="ben", kind="personal", mid=
 
 
 class FakeGmail:
-    """Gmail's REST answers for a list of unread messages, keeping each URL asked."""
+    """Gmail's REST answers for a list of messages across threads, keeping each URL asked."""
 
     def __init__(self, messages):
         self.messages, self.urls = messages, []
@@ -47,9 +47,40 @@ class FakeGmail:
         self.urls.append(url)
         path = urllib.parse.urlparse(url).path
         if path.endswith("/messages"):
-            return 200, {"messages": [{"id": m["id"]} for m in self.messages], "resultSizeEstimate": len(self.messages)}
+            unread = [
+                m
+                for m in self.messages
+                if "INBOX" in m["labels"] and "UNREAD" in m["labels"] and "DRAFT" not in m["labels"]
+            ]
+            return 200, {
+                "messages": [{"id": m["id"], "threadId": m["thread"]} for m in unread],
+                "resultSizeEstimate": len(unread),
+            }
         if path.endswith("/labels"):
             return 200, {"labels": [{"id": "Label_9", "name": "hub/needs-owner", "type": "user"}]}
+        if "/threads/" in path:
+            tid = urllib.parse.unquote(path.rsplit("/", 1)[1])
+            thread_msgs = [m for m in self.messages if m["thread"] == tid]
+            if not thread_msgs:
+                return 404, {"error": {"message": "Not found"}}
+            return 200, {
+                "id": tid,
+                "messages": [
+                    {
+                        "id": m["id"],
+                        "threadId": m["thread"],
+                        "labelIds": m["labels"],
+                        "internalDate": m["at"],
+                        "payload": {
+                            "headers": [
+                                {"name": "From", "value": m["from"]},
+                                {"name": "Subject", "value": m["subject"]},
+                            ]
+                        },
+                    }
+                    for m in thread_msgs
+                ],
+            }
         mid = urllib.parse.unquote(path.rsplit("/", 1)[1])
         m = next(x for x in self.messages if x["id"] == mid)
         headers = [{"name": "From", "value": m["from"]}, {"name": "Subject", "value": m["subject"]}]
@@ -111,11 +142,15 @@ def test_mail_is_read_as_headers_alone_grouped_by_thread_and_kept(api, gmail):
     [lease, weekly] = shown["items"]
     assert (lease["item_ref"], lease["msg_ids"], lease["item_version"]) == ("mail:box-ben:t1", ["m2", "m1"], "m2")
     assert (lease["title"], lease["needs_owner"], weekly["needs_owner"]) == ("Re: Lease", True, False)
-    reads = [u for u in gmail.urls if "/messages/" in u]
+    reads = [u for u in gmail.urls if "/threads/" in u]
     assert reads and all("format=metadata" in u for u in reads)
     for url in reads:
         fields = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)["fields"][0]
         assert "snippet" not in fields and "body" not in fields and "parts" not in fields
+    list_urls = [u for u in gmail.urls if urllib.parse.urlparse(u).path.endswith("/messages")]
+    assert list_urls
+    q_param = urllib.parse.parse_qs(urllib.parse.urlparse(list_urls[0]).query)["q"][0]
+    assert "newer_than:45d" in q_param and "-in:sent" in q_param
     asked = len(gmail.urls)
     mail_items(api)
     assert len(gmail.urls) == asked, "kept: no second read"
@@ -335,3 +370,119 @@ def test_mail_waits_for_queued_automation_filters_and_invalidates_after_archive(
         )
     refs_after = [i["item_ref"] for i in mail_items(api)["items"]]
     assert "mail:box-ben:t4" in refs_after, "surfaced once gmail_watch checked past it"
+
+
+def test_mail_skips_self_sent_and_already_replied_threads_but_keeps_drafts_and_new_replies(api, gmail):
+    """Threads whose newest active message is SENT (self-sent or already replied to) stay out of Inbox; unsent DRAFTs,
+    trashed SENT messages, and threads with a newer external reply still appear."""
+    gmail.messages = [
+        # t-replied: Ana sent unread msg, Ben already replied (SENT newer) -> hidden
+        {
+            "id": "r1",
+            "thread": "t-replied",
+            "from": "Ana <ana@acme.example>",
+            "subject": "Re: Sojo",
+            "labels": ["INBOX", "UNREAD"],
+            "at": "1764900000000",
+        },
+        {
+            "id": "r2",
+            "thread": "t-replied",
+            "from": "Ben <ben@acme.example>",
+            "subject": "Re: Sojo",
+            "labels": ["SENT"],
+            "at": "1764900600000",
+        },
+        # t-self: Ben emailed himself -> hidden
+        {
+            "id": "s1",
+            "thread": "t-self",
+            "from": "Ben <ben@acme.example>",
+            "subject": "Note to self",
+            "labels": ["INBOX", "UNREAD", "SENT"],
+            "at": "1764901000000",
+        },
+        # t-draft: Ana sent unread msg, Ben only has an unsent DRAFT -> still shown
+        {
+            "id": "d1",
+            "thread": "t-draft",
+            "from": "Ana <ana@acme.example>",
+            "subject": "Partnership",
+            "labels": ["INBOX", "UNREAD"],
+            "at": "1764902000000",
+        },
+        {
+            "id": "d2",
+            "thread": "t-draft",
+            "from": "Ben <ben@acme.example>",
+            "subject": "Re: Partnership",
+            "labels": ["DRAFT"],
+            "at": "1764902600000",
+        },
+        # t-followup: Ben replied, then Ana replied again after Ben -> resurfaces
+        {
+            "id": "f1",
+            "thread": "t-followup",
+            "from": "Ana <ana@acme.example>",
+            "subject": "Contract",
+            "labels": ["INBOX", "UNREAD"],
+            "at": "1764903000000",
+        },
+        {
+            "id": "f2",
+            "thread": "t-followup",
+            "from": "Ben <ben@acme.example>",
+            "subject": "Re: Contract",
+            "labels": ["SENT"],
+            "at": "1764903300000",
+        },
+        {
+            "id": "f3",
+            "thread": "t-followup",
+            "from": "Ana <ana@acme.example>",
+            "subject": "Re: Contract",
+            "labels": ["INBOX", "UNREAD"],
+            "at": "1764903600000",
+        },
+        # t-trashed: Ben's SENT reply was trashed -> does not suppress Ana's unread message
+        {
+            "id": "x1",
+            "thread": "t-trashed",
+            "from": "Ana <ana@acme.example>",
+            "subject": "Question",
+            "labels": ["INBOX", "UNREAD"],
+            "at": "1764904000000",
+        },
+        {
+            "id": "x2",
+            "thread": "t-trashed",
+            "from": "Ben <ben@acme.example>",
+            "subject": "Re: Question",
+            "labels": ["SENT", "TRASH"],
+            "at": "1764904600000",
+        },
+    ]
+    M.clear()
+    shown = mail_items(api)["items"]
+    refs = {i["item_ref"] for i in shown}
+    assert refs == {"mail:box-ben:t-trashed", "mail:box-ben:t-followup", "mail:box-ben:t-draft"}
+    followup = next(i for i in shown if i["item_ref"] == "mail:box-ben:t-followup")
+    assert followup["msg_ids"] == ["f3", "f1"] and followup["item_version"] == "f3"
+
+    # A 404 on one deleted/purged thread skips only that thread without blanking the Mail lane.
+    orig_call = gmail.__call__
+
+    def call_with_missing_thread(url, **kw):
+        if "/threads/t-trashed" in url:
+            return 404, {"error": {"message": "Requested entity was not found."}}
+        return orig_call(url, **kw)
+
+    gmail_live_orig = gmail_live.gmail_call
+    gmail_live.gmail_call = call_with_missing_thread
+    try:
+        M.clear()
+        res = mail_items(api)
+    finally:
+        gmail_live.gmail_call = gmail_live_orig
+    assert res["mail_status"] == "ok"
+    assert {i["item_ref"] for i in res["items"]} == {"mail:box-ben:t-followup", "mail:box-ben:t-draft"}
