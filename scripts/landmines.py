@@ -1585,7 +1585,7 @@ RULES = [
         lambda path: path.startswith("backend/") and py_prod(path) and path != "backend/api_routing.py",
         [],
         "Build routes on api_routing.router() and add them with api_routing.include(app, router). A bare APIRouter's "
-        "routes skip TicoRoute (orjson, display names, run names, shared reads, compression), and app.include_router "
+        "routes skip TicoRoute (fast JSON answers, display names, run names, shared reads, compression), and app.include_router "
         "adds one lazy entry that hides its routes from app.routes.",
         "L42",
         find=bare_routers,

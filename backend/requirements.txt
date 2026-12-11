@@ -83,8 +83,6 @@ numpy==2.5.4
     # via livekit
 opentelemetry-api==1.45.2
     # via fastapi
-orjson==3.13.0
-    # via -r requirements.in
 pillow==13.0.0
     # via
     #   -r requirements.in

@@ -3,7 +3,7 @@
 
 `TicoRoute` is what `install_route_class` used to build per app as a closure (backend/names.py). Each route:
 
-- answers its handler's dicts and lists as orjson (backend/fast_json.py), while `route.endpoint` stays the handler;
+- answers its handler's dicts and lists as JSON off the event loop (backend/fast_json.py), while `route.endpoint` stays the handler;
 - adds display names to a stable v2 JSON answer (names.display_names) and renames `attempt_id` to `run_id`
   (names.run_names);
 - shares one person's identical reads (backend/shared_reads.py) and compresses the answer (backend/json_response.py);
@@ -121,7 +121,7 @@ def guarded(
 
 class TicoRoute(APIRoute):
     def __init__(self, path: str, endpoint: Callable[..., Any], **options: Any) -> None:
-        # FastAPI calls the handler it was given; the JSON it answers is encoded by orjson (backend/fast_json.py).
+        # FastAPI calls the handler it was given; the JSON it answers is encoded by backend/fast_json.py.
         # `endpoint` stays the handler itself, for the callers that read its dicts.
         plain = isinstance(options.get("response_class", DefaultPlaceholder(None)), DefaultPlaceholder)
         # What the route was declared with, unresolved: `include` declares it again on the app with these, so an
@@ -160,7 +160,7 @@ class TicoRoute(APIRoute):
 
 def router(**options: Any) -> APIRouter:
     """An APIRouter whose routes are TicoRoutes. A route class that is not one is refused: its routes would answer
-    without display names, run names, shared reads or orjson."""
+    without display names, run names, shared reads or fast_json."""
     route_class = options.pop("route_class", TicoRoute)
     if not (isinstance(route_class, type) and issubclass(route_class, TicoRoute)):
         raise TypeError(f"A Tico router's routes are TicoRoutes, not {route_class!r}")

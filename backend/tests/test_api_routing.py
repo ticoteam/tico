@@ -49,7 +49,7 @@ def test_a_router_makes_tico_routes_and_refuses_any_other_route_class():
 
 
 def test_a_router_route_answers_like_any_app_route_on_any_app():
-    """orjson, `route.endpoint` the handler itself, and storage's `attempt_id` named `run_id` on the wire."""
+    """Compact JSON (NaN as null), `route.endpoint` the handler itself, and storage's `attempt_id` named `run_id` on the wire."""
     from fastapi.testclient import TestClient
 
     made = api_routing.router()
