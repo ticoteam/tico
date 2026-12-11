@@ -1188,6 +1188,8 @@ def test_a_new_running_release_ends_a_bots_snooze_that_waits_for_production_to_r
             (H.new_id(), row["id"], filed["id"], row["visit"]["id"], "handoff", H.now()),
         )
         _link_pr(c, filed["id"], repo, number, "abc")
+        # Merged, but Tico has read no release for the merge yet: it cannot tell what is new, so a release ends it.
+        _push(c, repo, number, "abc", state="merged", merged_sha=f"m{number}")
         X.say_done(c, filed)
         E.advance(c, filed["id"])  # the work is done; production may not run it yet
         seen = E.task(c, row["id"])["version"]
@@ -1205,6 +1207,86 @@ def test_a_new_running_release_ends_a_bots_snooze_that_waits_for_production_to_r
     assert said.startswith("Production runs 1.2.0 now (it ran 1.1.0).")
     ended = c.execute("SELECT ended_by_id FROM snoozes WHERE task_id=? AND ended_at IS NOT NULL", (bots,))
     assert ended.fetchone()[0] == E.SYSTEM
+
+
+def _release(c, repo, tag, at, held):
+    """A saved release of `repo`, read for each commit in `held` (sha -> whether its history holds it)."""
+    rid = H.new_id()
+    c.execute(
+        "INSERT INTO github_releases (id, repo, tag, commit_sha, published_at, metadata_version, read_at, created_at) "
+        "VALUES (?,?,?,?,?,1,?,?)",
+        (rid, repo, tag, "x", at, at, at),
+    )
+    for sha, inside in held.items():
+        c.execute(
+            "INSERT INTO github_release_commits (release_id, commit_sha, included, checked_at) VALUES (?,?,?,?)",
+            (rid, sha, 1 if inside else 0, at),
+        )
+
+
+def _validate_wait(c, title, *, pr=None, merged=None):
+    """A Validate task a bot snoozed to a date, its work on an Engineering task it filed: PR `pr` in acme/app, merged as
+    `merged` (or still open). Returns the Validate task's id."""
+    row = X.new_task(c, ANA, title, "product", assignee=WRITER)
+    filed = X.new_task(c, ANA, "Build " + title, assignee=WRITER)
+    c.execute(
+        "INSERT INTO links (id, from_task_id, to_task_id, visit_id, kind, created_at) VALUES (?,?,?,?,?,?)",
+        (H.new_id(), row["id"], filed["id"], row["visit"]["id"], "handoff", H.now()),
+    )
+    if pr:
+        _link_pr(c, filed["id"], "acme/app", pr, "abc")
+        if merged:
+            _push(c, "acme/app", pr, "abc", state="merged", merged_sha=merged)
+    X.say_done(c, filed)
+    E.advance(c, filed["id"])  # the filed work is done: the turn is back on the Validate task
+    seen = E.task(c, row["id"])["version"]
+    E.snooze(c, row["id"], WRITER, "waiting for the first new company", H.shift(H.now(), days=25), seen_version=seen)
+    return row["id"]
+
+
+def _quiet(c, task_id):
+    """What a release that ends nothing must leave alone: the open snooze, the version and the wakes."""
+    return E.task(c, task_id)["snooze"]["id"], E.task(c, task_id)["version"], len(_bodies(c, E.task(c, task_id)))
+
+
+def test_a_release_ends_a_dated_validate_snooze_only_when_it_first_holds_a_merge_of_the_tasks_work(c, store):
+    """Tico Team, Dec 8: "What tools do you use?" was snoozed to 4 January, its change already in the release production
+    ran; six releases each ended the snooze and woke the Product Manager with nothing new to check. A release ends it
+    only when it is the first that production runs to hold a merge of the task's work (here on the Engineering task it
+    filed), and the wake names that release and PR; a later release with nothing new keeps the date."""
+    _pipeline(c, page_settings={"with_release": True})
+    task_id = _validate_wait(c, "Importer", pr=5, merged="m5")
+    _release(c, "acme/app", "v1.1.0", "2026-11-01T00:00:00Z", {"m5": False})
+    _release(c, "acme/app", "v1.2.0", "2026-11-05T00:00:00Z", {"m5": True})
+    X.settled(c)
+    assert E.end_release_snoozes(c, "1.1.0", "acme/app") == []
+    assert E.end_release_snoozes(c, "1.2.0", "acme/app") == [task_id], "1.2.0 is the first release with PR 5"
+    (said,) = [body for who, body in _bodies(c, E.task(c, task_id)) if who == WRITER and "Production runs" in body]
+    assert said.startswith(
+        "Production runs 1.2.0 now, the first release with PR 5. Your snooze ended: waiting for the first new company"
+    )
+
+    seen = E.task(c, task_id)["version"]
+    E.snooze(c, task_id, WRITER, "waiting for the first new company", H.shift(H.now(), days=25), seen_version=seen)
+    _release(c, "acme/app", "v1.3.0", "2026-11-09T00:00:00Z", {"m5": True})
+    X.settled(c)
+    before = _quiet(c, task_id)
+    assert E.end_release_snoozes(c, "1.3.0", "acme/app") == [], "1.3.0 brings nothing new for it"
+    assert _quiet(c, task_id) == before, "the snooze keeps its date, with no new row and no wake"
+
+
+def test_a_release_with_none_of_the_tasks_merges_keeps_its_dated_validate_snooze(c, store):
+    """Work still open, or merged but read as in no release production runs yet, is nothing new for a release: the
+    snooze keeps its date and nobody is woken."""
+    _pipeline(c, page_settings={"with_release": True})
+    unmerged = _validate_wait(c, "Exporter", pr=6)
+    unreleased = _validate_wait(c, "Docs", pr=7, merged="m7")
+    _release(c, "acme/app", "v1.2.0", "2026-11-05T00:00:00Z", {"m7": False})
+    X.settled(c)
+    before = [_quiet(c, unmerged), _quiet(c, unreleased)]
+    assert E.end_release_snoozes(c, "1.1.0", "acme/app") == []
+    assert E.end_release_snoozes(c, "1.2.0", "acme/app") == []
+    assert [_quiet(c, unmerged), _quiet(c, unreleased)] == before
 
 
 def test_any_page_on_a_task_with_prs_is_judged_with_their_newest_commits_and_an_unread_one_never_holds_it_up(c, store):

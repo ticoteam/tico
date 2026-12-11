@@ -3353,22 +3353,34 @@ _RELEASE_WAITS = (
 
 def end_release_snoozes(conn: "sqlite3.Connection", running: str, repo: str) -> list[str]:
     """This server runs another release (`running`, of `repo`, read at start-up): a bot's snooze ends in a stage that
-    checks the release production runs, on a task whose work is in `repo`, and whoever has the turn is woken once
-    with the release, instead of sleeping to the clock time it guessed. A person's snooze stays. The first start that
-    sees no earlier release only records it. Returns the tasks whose snooze ended."""
+    checks the release production runs, on a task whose work is in `repo`, when this release brings it something new
+    (`_release_news`: the first release production runs that holds a merge of its work), and whoever has the turn is
+    woken once with the release and those PRs, instead of sleeping to the clock time it guessed. When Tico cannot tell
+    yet which release holds a merge, it ends too, as it always did. A release with nothing new for the task leaves the
+    snooze to its date: no row, no wake (Dec 8: six releases in a day woke a task that waited for a sign-up). A
+    person's snooze stays. The first start that sees no earlier release only records it. Returns the tasks whose snooze
+    ended."""
     found = conn.execute("SELECT value FROM registry_metadata WHERE key=?", (RELEASE_SEEN,)).fetchone()
     conn.execute("INSERT OR REPLACE INTO registry_metadata VALUES(?,?)", (RELEASE_SEEN, running))
     if not found or found[0] == running or not repo:
         return []
     ended: list[str] = []
     for (task_id,) in conn.execute(_RELEASE_WAITS, (repo,)).fetchall():
+        news = _release_news(conn, str(task_id), running, str(found[0]), repo)
+        if news == []:
+            continue  # nothing of its work is new in this release: the snooze keeps its date
         snoozed: Row = (task(conn, task_id) or {}).get("snooze") or {}
         why = str(snoozed.get("why") or "")
         # The release's own wake below says why: the end itself wakes nobody.
         out = unsnooze(conn, task_id, SYSTEM, f"Production runs {running} now", consequence="release")
         target, _ = _turn_of(conn, out)
         if target:
-            lead = f"Production runs {running} now (it ran {found[0]}). Your snooze ended: {why}".rstrip(": ")
+            if news:
+                prs = f"PRs {', '.join(news[:-1])} and {news[-1]}" if len(news) > 1 else f"PR {news[0]}"
+                said = f"Production runs {running} now, the first release with {prs}."
+            else:
+                said = f"Production runs {running} now (it ran {found[0]})."
+            lead = f"{said} Your snooze ended: {why}".rstrip(": ")
             task_wakes.add(
                 conn,
                 out,
@@ -3379,6 +3391,40 @@ def end_release_snoozes(conn: "sqlite3.Connection", running: str, repo: str) -> 
             )
         ended.append(str(task_id))
     return ended
+
+
+def _release_news(conn: "sqlite3.Connection", task_id: str, running: str, before: str, repo: str) -> list[str] | None:
+    """What release `running` of `repo` brings a task that production did not run in `before`: the numbers of the
+    merged PRs of its work (its own, and those of the tasks it filed) whose first holding release (release_of,
+    pre-releases counted, as task_depends.in_production reads it) is newer than `before` and no newer than `running`.
+    [] when nothing is new: work still open, already in `before`, or read as in no release up to `running`. None when
+    Tico cannot tell: a merge in no saved release that `running`'s saved history was not read for, or a version that is
+    not a semantic one."""
+    from . import releases
+    from .item_sources import github as G
+
+    GS: Any = G
+    RL: Any = releases  # untyped module
+    have, had = RL.parse(running), RL.parse(before)
+    if not (have and had):
+        return None
+    listed = GS.releases(conn, repo, prereleases=True)
+    current = [r for r in listed if RL.parse(r["tag"]) == have]
+    filed = [str(r[0]) for r in conn.execute("SELECT to_task_id FROM links WHERE from_task_id=?", (task_id,))]
+    news: list[str] = []
+    for one in [task_id, *filed]:
+        for wait in GS.release_reads(conn, one):
+            if str(wait["repo"]).lower() != repo.lower():
+                continue  # another product's code: this server's release never holds it
+            held = GS.holds(conn, str(wait["sha"]))
+            release = GS.holding(listed, held)
+            tag = RL.parse(release["tag"]) if release else None
+            if tag and tag <= have:
+                if tag > had and str(wait["number"]) not in news:
+                    news.append(str(wait["number"]))
+            elif not current or held.get(str(current[0]["id"])) is None:
+                return None  # the release production runs is not read for this merge: it may hold it
+    return news
 
 
 # ----------------------------------------------------------------------------- a requirement on one task
