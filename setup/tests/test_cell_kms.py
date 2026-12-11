@@ -13,6 +13,7 @@ from setup.tests.helpers.cell import (  # noqa: F401  host and ready are fixture
     KMS_SECRET,
     FakeSystem,
     add_args,
+    env_of,
     host,
     kms_args,
     ready,
@@ -23,10 +24,6 @@ from setup.tests.helpers.cell import (  # noqa: F401  host and ready are fixture
 BUCKET = "tico-hosting-backups"
 BACKUP_KEY, BACKUP_SECRET = "AKIA" + "B" * 16, "bk/" + "x" * 37
 OTHER_ARN = "arn:aws:kms:eu-central-1:111122223333:key/abcd1234-12ab-34cd-56ef-1234567890ab"
-
-
-def env_of(host, slug="boatyard"):
-    return envfile.parse((host.root / "companies" / slug / ".env").read_text())
 
 
 def backup_args(host, slug="boatyard"):

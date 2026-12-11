@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MenuItemConstructorOptions } from 'electron';
+import { FakeBaseWindow, FakeBrowserWindow, FakeWebContents } from './__test__/fakes';
 
 const mocks = vi.hoisted(() => {
   let focusedWindow: unknown = null;
@@ -45,36 +46,6 @@ import { buildMenus } from './menu';
 import type { Shell } from './shell';
 import type { Updater } from './updater';
 
-function makeWc(zoom = 0) {
-  let level = zoom;
-  return {
-    reload: vi.fn(),
-    getZoomLevel: vi.fn(() => level),
-    setZoomLevel: vi.fn((n: number) => {
-      level = n;
-    }),
-    toggleDevTools: vi.fn(),
-    isDestroyed: () => false,
-  };
-}
-
-function makeWin(wc?: ReturnType<typeof makeWc>) {
-  let fullScreen = false;
-  return {
-    webContents: wc,
-    isDestroyed: () => false,
-    isFullScreen: vi.fn(() => fullScreen),
-    setFullScreen: vi.fn((flag: boolean) => {
-      fullScreen = flag;
-    }),
-    isMaximized: () => false,
-    maximize: vi.fn(),
-    unmaximize: vi.fn(),
-    minimize: vi.fn(),
-    close: vi.fn(),
-  };
-}
-
 function findMenuItem(menuLabel: string, itemLabel: string): MenuItemConstructorOptions {
   const menu = mocks.getAppMenuTemplate().find((item) => item.label === menuLabel);
   const submenu = (menu?.submenu ?? []) as MenuItemConstructorOptions[];
@@ -96,10 +67,11 @@ describe('View menu target resolution', () => {
   });
 
   it('targets a focused BrowserWindow (such as CallWindow) instead of the background company view', () => {
-    const companyWc = makeWc(0);
-    const callWc = makeWc(1);
-    const shellWin = makeWin();
-    const callWin = makeWin(callWc);
+    const companyWc = new FakeWebContents();
+    const shellWin = new FakeBaseWindow();
+    const callWin = new FakeBrowserWindow();
+    const callWc = callWin.webContents;
+    callWc.zoomLevel = 1;
     mocks.setFocusedWindow(callWin);
 
     const shell = {
@@ -140,9 +112,9 @@ describe('View menu target resolution', () => {
   });
 
   it('falls back to visible contents (including the local view) and shell.win when no BrowserWindow is focused', () => {
-    const companyWc = makeWc(0);
-    const localWc = makeWc(0);
-    const shellWin = makeWin();
+    const companyWc = new FakeWebContents();
+    const localWc = new FakeWebContents();
+    const shellWin = new FakeBaseWindow();
     mocks.setFocusedWindow(null);
 
     const shell = {
@@ -176,9 +148,10 @@ describe('View menu target resolution', () => {
   });
 
   it('builds an explicit Edit menu with standard edit roles and Find actions, and never targets the Find Bar for View actions', () => {
-    const companyWc = makeWc(0);
-    const findWc = makeWc(0);
-    const shellWin = makeWin();
+    const companyWc = new FakeWebContents();
+    const findWin = new FakeBrowserWindow();
+    const findWc = findWin.webContents;
+    const shellWin = new FakeBaseWindow();
     const find = {
       open: vi.fn(),
       step: vi.fn(),
@@ -221,7 +194,7 @@ describe('View menu target resolution', () => {
     expect(find.step).toHaveBeenNthCalledWith(2, false);
 
     // Separate BrowserWindow focused (e.g., CallWindow): Find actions do not open in background main window.
-    const callWin = makeWin(makeWc(0));
+    const callWin = new FakeBrowserWindow();
     mocks.setFocusedWindow(callWin);
     find.open.mockClear();
     find.step.mockClear();
@@ -231,7 +204,7 @@ describe('View menu target resolution', () => {
     expect(find.step).not.toHaveBeenCalled();
 
     // Even if a focused window ever reported the Find Bar webContents, Reload/Zoom/DevTools act on the active page.
-    mocks.setFocusedWindow(makeWin(findWc));
+    mocks.setFocusedWindow(findWin);
     invoke(findViewItem('Reload'));
     invoke(findViewItem('Zoom in'));
     invoke(findViewItem('Developer tools'));
@@ -244,9 +217,9 @@ describe('View menu target resolution', () => {
   });
 
   it('shows a Restart to update menu item when an update is ready', () => {
-    const companyWc = makeWc(0);
+    const companyWc = new FakeWebContents();
     const shell = {
-      win: makeWin(),
+      win: new FakeBaseWindow(),
       activeId: 'cacme',
       companies: [{ id: 'cacme', url: 'https://acme.example', name: 'Acme', email: '', partition: 'persist:company-cacme' }],
       contentsOf: vi.fn(() => companyWc),
@@ -275,12 +248,12 @@ describe('App menu update item and manual check feedback', () => {
 
   function makeShell() {
     return {
-      win: makeWin(),
+      win: new FakeBaseWindow(),
       showWindow: vi.fn(),
       activeId: 'cacme',
       companies: [{ id: 'cacme', url: 'https://acme.example', name: 'Acme', email: '', partition: 'persist:company-cacme' }],
-      contentsOf: vi.fn(() => makeWc()),
-      visibleContents: vi.fn(() => makeWc()),
+      contentsOf: vi.fn(() => new FakeWebContents()),
+      visibleContents: vi.fn(() => new FakeWebContents()),
     } as unknown as Shell;
   }
 

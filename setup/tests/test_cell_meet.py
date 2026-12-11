@@ -14,14 +14,10 @@ import yaml
 
 from setup import cell, contract, envfile
 from setup.cell import Result
-from setup.tests.helpers.cell import ROOT, add_args, host, ready, secret_file  # noqa: F401  (fixtures)
+from setup.tests.helpers.cell import ROOT, add_args, caddyfile, env_of, host, ready, secret_file  # noqa: F401  (fixtures)
 
 MEET = "meet-cell-1.tico.team"
 CERT = cell.MEET_CERT_PATH.format(d=MEET)
-
-
-def env_of(host, slug="boatyard"):
-    return envfile.parse((host.root / "companies" / slug / ".env").read_text())
 
 
 def keys_of(host):
@@ -30,10 +26,6 @@ def keys_of(host):
 
 def edge_of(host):
     return yaml.safe_load((host.root / "edge.yaml").read_text())
-
-
-def caddyfile(host):
-    return (host.root / "router" / "Caddyfile").read_text()
 
 
 @pytest.fixture

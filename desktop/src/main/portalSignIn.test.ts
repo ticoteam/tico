@@ -1,63 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as mocks from './__test__/fakes';
+import { deferred, type Deferred } from './__test__/fakes';
 
-const mocks = vi.hoisted(() => {
-  class EventEmitter {
-    private readonly handlers = new Map<string, Array<(...args: unknown[]) => void>>();
-    on(event: string, fn: (...args: unknown[]) => void): this {
-      this.handlers.set(event, [...(this.handlers.get(event) ?? []), fn]);
-      return this;
-    }
-    emit(event: string, ...args: unknown[]): void {
-      for (const fn of [...(this.handlers.get(event) ?? [])]) fn(...args);
-    }
-  }
-  class FakeSession {
-    clearStorageData = vi.fn(async () => undefined);
-    setUserAgent = vi.fn();
-    setPermissionRequestHandler = vi.fn();
-    setPermissionCheckHandler = vi.fn();
-  }
-  class FakeWebContents extends EventEmitter {
-    readonly session = new FakeSession();
-    url = '';
-    getURL = () => this.url;
-    setWindowOpenHandler = vi.fn();
-  }
-  const windows: FakeBrowserWindow[] = [];
-  class FakeBrowserWindow extends EventEmitter {
-    readonly webContents = new FakeWebContents();
-    private destroyed = false;
-    constructor() {
-      super();
-      windows.push(this);
-    }
-    isDestroyed = () => this.destroyed;
-    focus = vi.fn();
-    loadURL = vi.fn(async (url: string) => {
-      this.webContents.url = url;
-    });
-    close(): void {
-      if (this.destroyed) return;
-      this.destroyed = true;
-      this.emit('closed');
-    }
-  }
-  return { FakeBrowserWindow, windows, log: vi.fn() };
-});
-
-vi.mock('./log', () => ({ log: mocks.log }));
-
-vi.mock('electron', () => ({
-  BrowserWindow: mocks.FakeBrowserWindow,
-  BaseWindow: { getFocusedWindow: () => null },
-  nativeTheme: { shouldUseDarkColors: false },
-  dialog: { showMessageBox: vi.fn() },
-  shell: { openExternal: vi.fn(async () => undefined) },
-  clipboard: { writeText: vi.fn() },
-  desktopCapturer: { getSources: vi.fn(async () => []) },
-  Menu: { buildFromTemplate: vi.fn() },
-  systemPreferences: { askForMediaAccess: vi.fn() },
-}));
+const log = vi.hoisted(() => vi.fn());
+vi.mock('./log', () => ({ log }));
+vi.mock('electron', async () => (await import('./__test__/fakes.js')).electron);
 
 import type { BaseWindow, Session } from 'electron';
 import { openPortalSignIn } from './portalSignIn';
@@ -65,17 +12,6 @@ import { openPortalSignIn } from './portalSignIn';
 const PORTAL = 'https://portal.example';
 const DONE = `${PORTAL}/desktop/orgs/done?issuer=${encodeURIComponent('https://acme.example/')}&org=${encodeURIComponent('https://acme.example')}`;
 const flush = () => new Promise((r) => setImmediate(r));
-
-type Deferred = { promise: Promise<void>; resolve: () => void; reject: (e: unknown) => void };
-const deferred = (): Deferred => {
-  let resolve!: () => void;
-  let reject!: (e: unknown) => void;
-  const promise = new Promise<void>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-};
 
 /** The portal's own page asks for the done page: the sign-in is handed to `done`. */
 function pick(win: InstanceType<typeof mocks.FakeBrowserWindow>) {
@@ -130,7 +66,7 @@ describe('the Sign in to Tico window', () => {
   });
 
   it('logs a failed add and still closes and clears, with no unhandled rejection', async () => {
-    const warn = mocks.log;
+    const warn = log;
     warn.mockClear();
     const unhandled = vi.fn();
     process.on('unhandledRejection', unhandled);

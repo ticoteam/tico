@@ -256,3 +256,23 @@ def ready(host):
 
 def record(host, slug="boatyard"):
     return json.loads((host.root / "companies" / slug / "company.json").read_text())
+
+
+def env_of(host, slug="boatyard"):
+    return envfile.parse((host.root / "companies" / slug / ".env").read_text())
+
+
+def caddyfile(host):
+    return (host.root / "router" / "Caddyfile").read_text()
+
+
+def before_run(fake, hook):
+    """Puts `hook` in front of a fake's `run` (a FakeSystem's or a stats box's): it sees each command first and answers
+    it by returning a Result; when it returns None, the fake runs the command as it did before."""
+    real = fake.run
+
+    def run(argv, *args, **kw):
+        answer = hook(argv)
+        return real(argv, *args, **kw) if answer is None else answer
+
+    fake.run = run
