@@ -26,8 +26,8 @@ def movable(c: Any, key: Any, worktrees: bool = True):
     """The bots on shared Base `key`'s computer that can move to another Base now, in id order: nothing ties them to it
     (`compute_pool.stays_put`: no turn out, no live call, no pin, and with `worktrees` no task worktree), no turn queued
     that could start soon or must start there, and that computer says their checkout is published, so nothing only its
-    disk has is left behind. A queued turn of a paused bot, or one under a limit's hold (`held`), is claimed wherever
-    the bot is once it may run; a continuation (`attempt_id`) may have to resume on this computer
+    disk has is left behind. A queued turn of a bot no claim takes (paused, planned, archived: only active and
+    quarantined bots are claimed), or one under a limit's hold (`held`), is claimed wherever the bot is once it may run; a continuation (`attempt_id`) may have to resume on this computer
     (execution_claims `continuation_home`)."""
     CM = _CM()
     from .store import bot_readiness, readiness_document
@@ -41,7 +41,7 @@ def movable(c: Any, key: Any, worktrees: bool = True):
         "SELECT a.bot FROM assignments a JOIN cloud_machines p ON p.bot=a.bot AND p.mode='cloud' "
         "AND p.placement='shared' AND coalesce(p.base,?)=? WHERE a.runner_id=? "
         "AND NOT EXISTS (SELECT 1 FROM jobs q WHERE q.bot_id=a.bot AND q.state='queued' AND (q.attempt_id IS NOT NULL "
-        "OR (q.held=0 AND NOT EXISTS (SELECT 1 FROM bots b WHERE b.id=q.bot_id AND b.state='paused')))) "
+        "OR (q.held=0 AND EXISTS (SELECT 1 FROM bots b WHERE b.id=q.bot_id AND b.state IN ('active','quarantined'))))) "
         f"AND {CM.compute_pool.stays_put(worktrees)} ORDER BY a.bot",
         (CM.SHARED, key, current["runner_id"]),
     )
@@ -57,7 +57,7 @@ def unsaved(c: Any, computer: Any):
     return any(
         left_behind(c, dict(row), computer)
         for row in c.execute(
-            f"SELECT {WORKTREE_OWNER} AS owner_id FROM task_links l JOIN tasks t ON t.id=l.task_id "
+            f"SELECT DISTINCT {WORKTREE_OWNER} AS owner_id FROM task_links l JOIN tasks t ON t.id=l.task_id "
             "WHERE l.kind='worktree' AND l.computer_id=? AND coalesce(l.state,'unknown')<>'removed'",
             (computer,),
         )

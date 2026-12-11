@@ -86,8 +86,8 @@ def home_computer(c, bot):
         'SELECT coalesce(shared.id,left_from.id,a.runner_id) FROM assignments a '
         'JOIN runners r ON r.id=a.runner_id AND r.revoked_at IS NULL '
         'LEFT JOIN burst_guests g ON g.bot=a.bot AND g.runner_id=a.runner_id '
-        "LEFT JOIN cloud_machines p ON g.bot IS NOT NULL AND p.bot=a.bot AND p.placement='shared' "
-        "LEFT JOIN cloud_machines m ON m.bot=coalesce(p.base,'_shared') "
+        "LEFT JOIN cloud_machines p ON g.bot IS NOT NULL AND p.bot=a.bot AND p.mode='cloud' AND p.placement='shared' "
+        "LEFT JOIN cloud_machines m ON p.bot IS NOT NULL AND m.bot=coalesce(p.base,'_shared') "
         'LEFT JOIN runners shared ON shared.id=m.runner_id AND shared.revoked_at IS NULL AND shared.id<>a.runner_id '
         'LEFT JOIN runners left_from ON left_from.id=g.base_runner AND left_from.revoked_at IS NULL '
         'WHERE a.bot=?',
