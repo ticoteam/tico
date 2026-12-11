@@ -53,17 +53,16 @@ export const useActSheet = (): ActSheet | null => useSyncExternalStore(watch, ()
 /** Where an app's `open` takes the viewer. */
 export const openHref = (href: string, live: () => boolean) => {
   // A file or page opens over the page, as every file link does: the app stays where it is.
-  void import('@/conversation/links').then(({ pointerOf }) => {
+  void import('@/conversation/links').then(async ({ pointerOf }) => {
     const p = pointerOf(href, location.origin);
     if (p?.kind === 'file') {
-      return import('@/actions').then(({ run }) => {
-        if (live()) return run('files.view', p.version ? { file: p.file, version: p.version } : { file: p.file }, { via: 'click' });
-      });
+      const { run } = await import('@/actions');
+      if (live()) void run('files.view', p.version ? { file: p.file, version: p.version } : { file: p.file }, { via: 'click' });
+      return;
     }
     // the router imports most of the app: loaded when an app first opens something; a frame gone meanwhile goes nowhere
-    return import('@/router').then(({ router }) => {
-      if (live()) return router.navigate({ href });
-    });
+    const { router } = await import('@/router');
+    if (live()) void router.navigate({ href });
   });
 };
 

@@ -413,7 +413,7 @@ def _who_matches_org(scope: Any, party: str, party_groups: set[str], bot_ids: se
     return True
 
 
-_EVENT_WORDS = {
+_WAKE_EVENT_WORDS = {
     "pr_review": "PR reviewed",
     "status_or_relation": "Task status changes",
     "task_done": "Task completed",
@@ -424,9 +424,9 @@ _EVENT_WORDS = {
 }
 
 
-def _event_words(event: str) -> str:
+def _wake_event_words(event: str) -> str:
     """A wake rule's event as the Rules list reads it."""
-    words = _EVENT_WORDS.get(event) or event.replace("_", " ").strip()
+    words = _WAKE_EVENT_WORDS.get(event) or event.replace("_", " ").strip()
     return words[:1].upper() + words[1:]
 
 
@@ -689,7 +689,7 @@ def _flat_inventory(
                 "id": str(r["id"]),
                 "name": str(r.get("note") or r["id"]),
                 "where": where,
-                "when": _event_words(str(r.get("event") or "comment")),
+                "when": _wake_event_words(str(r.get("event") or "comment")),
                 "only_if": ask_text,
                 "do": outcome,
                 "action": wake_act,
