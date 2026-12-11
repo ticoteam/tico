@@ -415,7 +415,6 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
     );
   };
 
-  const ownChat = !!chat && chatKey !== undefined;
   const showSplit = !!split && !!chat;
   const onChat = card === 'chat' || under === 'chat';
   const onSettings = !onChat && !!split?.settings;
@@ -522,13 +521,6 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
                   <button type="button" className="nav-item" onClick={tuck}>
                     <Icon name="file" />
                     <span className="nav-label">Page</span>
-                  </button>
-                )}
-                {/* the page owner's chat (the Agent bar's): its face and name */}
-                {ownChat && (
-                  <button type="button" className="nav-item ph-owner" onClick={() => raise('chat')}>
-                    <span className="tab-face">{faces.chat ?? <Icon name="message" />}</span>
-                    <span className="nav-label">{labels.chat ?? 'Agent'}</span>
                   </button>
                 )}
               </div>

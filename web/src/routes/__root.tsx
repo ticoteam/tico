@@ -91,6 +91,7 @@ import {
   type OrgNode,
   type TrailPart,
 } from '@/shell';
+import { noteTeammate } from '@/shell/desk/Team';
 import { closedPanel } from '@/shell/panelSearch';
 import { usePhoneCards } from '@/shell/phone';
 import { PageIntro, TicoDock, TicoSheet, useTicoPower } from '@/tico';
@@ -297,6 +298,12 @@ function App() {
   // Tico support is never the second chat: it floats over the frame (SupportPop), so the frame's chat is any other
   const second = at.chat === SUPPORT_CHAT ? undefined : at.chat;
   const arrangement = arrangementFor(at.path, second ? { chat: second } : {}, isActor);
+  // a teammate opened, on a phone too, rises in the rail's Recent list and the phone's sheet of threads; the address is
+  // read as the desk reads it (Desk.tsx), so both note the same key
+  const matePath = arrangement === 'agent' ? at.path.replace(/^\/next(?=\/|$)/, '') || '/' : '';
+  useEffect(() => {
+    if (matePath) noteTeammate(matePath);
+  }, [matePath]);
   // An agent's page opens on its chat (paradigms P12), unless the address asks for a part of the page (`?tab=`).
   const isAgent = useDirectory((d) => (who ? d.byId[who]?.kind === 'agent' : false));
   const mateName = useDirectory((d) => (who ? (d.byId[who] ?? d.byId[`human:${who}`])?.name : undefined)) ?? who;
@@ -417,7 +424,13 @@ function App() {
         </Later>
         <Frame
           arrangement={callChat || barShown ? 'chat' : arrangement}
-          tico={<TicoSheet />}
+          tico={
+            <MateLive.Provider value={useWorking}>
+              <MateRecent value={useDmRecency}>
+                <TicoSheet />
+              </MateRecent>
+            </MateLive.Provider>
+          }
           menu={<AppMenu note={note} />}
           desk={{
             dock: <TicoDock />,
