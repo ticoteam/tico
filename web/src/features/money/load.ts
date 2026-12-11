@@ -12,8 +12,10 @@ export function loadFinance(qc: QueryClient, search: FinanceSearch): Promise<unk
   const as = search.as;
   const month = pnlQuery({ ...monthSpan(ym), period: 'month', basis: 'accrual' }, as);
   if (!search.tab) {
-    // Access picks the landing tab. A figure from the overview can arrive after that tab opens.
-    void qc.prefetchQuery(month);
+    // Access picks the landing tab; warm the default P&L range at the same time.
+    const period = search.period ?? 'month';
+    const r = pnlRange(period, search.from);
+    void qc.prefetchQuery(pnlQuery({ start: r.start, end: r.end, period, basis: search.basis ?? 'accrual' }, as));
     return;
   }
   const reads: Promise<unknown>[] = [];

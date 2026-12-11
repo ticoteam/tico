@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { LEAD, rowMarks, scrollFor, stepTab } from './tabFit';
+import { fitTabs, LEAD, rowMarks, scrollFor, stepTab } from './tabFit';
 
 // A Finance-like row: eleven tabs, 1100 of content in an 840 sheet.
 const row = (scrollLeft = 0) => ({ scrollLeft, clientWidth: 840, scrollWidth: 1100 });
@@ -64,5 +64,19 @@ describe('stepTab', () => {
     expect(stepTab(4, 11, 'Home')).toBe(0);
     expect(stepTab(4, 11, 'End')).toBe(10);
     expect(stepTab(4, 11, 'Enter')).toBeNull();
+  });
+});
+
+describe('fitTabs', () => {
+  it('keeps every tab when the row fits', () => {
+    expect(fitTabs([60, 80, 90], 16, 400, 64, 0)).toEqual([0, 1, 2]);
+  });
+
+  it('moves trailing tabs into More when wider than the row', () => {
+    expect(fitTabs([80, 80, 80, 80, 80], 16, 360, 64, 0)).toEqual([0, 1, 2]);
+  });
+
+  it('keeps the active tab visible even when it lies past the cut', () => {
+    expect(fitTabs([80, 80, 80, 80, 80], 16, 360, 64, 4)).toEqual([0, 1, 4]);
   });
 });

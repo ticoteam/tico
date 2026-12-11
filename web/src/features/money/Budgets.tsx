@@ -69,7 +69,7 @@ export function BudgetsPage({ search, mine = false }: { search: FinanceSearch; m
   const phone = usePhone();
   const per: Period = search.period ?? 'month';
   const now = budgetDay().slice(0, 7);
-  const head = useFinanceHead();
+  const head = useFinanceHead(mine ? 'mine' : 'budgets');
   const me = useQuery(meQuery).data?.id;
   const list = useQuery(budgetsQuery(budgetDay(), search.as));
   const span = per === 'month' ? null : spanOf(per);

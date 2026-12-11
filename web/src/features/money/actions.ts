@@ -53,7 +53,7 @@ export const setTab = defineAction({
   title: 'Open a Finance page',
   kind: 'view',
   input: z.strictObject({ tab: z.enum(FINANCE_TAB_IDS) }),
-  run: ({ router }, { tab }) => go(router, FIN, { tab: tab === 'overview' ? undefined : tab, panel: undefined }),
+  run: ({ router }, { tab }) => go(router, FIN, { tab: tab === 'pnl' ? undefined : tab, panel: undefined }),
   did: ({ tab }) => `Opened ${tab === 'pnl' ? 'P&L' : tab} in Finance`,
   target: ({ tab }) => ({ kind: 'tab', id: tab }),
 });

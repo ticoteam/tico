@@ -86,7 +86,7 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('Finance @s398 @s403 @s399', () => {
-  it('warms access and the overview P&L without waiting for either read', async () => {
+  it('warms access and the landing P&L range without waiting for either read', async () => {
     let finishPnl: (reply: Reply) => void = () => {};
     const pendingPnl = new Promise<Reply>((resolve) => (finishPnl = resolve));
     const reads = vi.fn((url: string) => (url.includes('/finance/pnl') ? pendingPnl : ok(OWNER)));
@@ -116,25 +116,48 @@ describe('Finance @s398 @s403 @s399', () => {
     expect(await screen.findByRole('complementary', { name: 'Software' })).toBeTruthy();
   });
 
-  it('shows the complete unpaid totals without asking for the unpaid rows', async () => {
+  it('lands directly on P&L without Overview or KPI cards, and redirects legacy ?tab=overview links', async () => {
     const reads = vi.fn((url: string) => {
       if (url.endsWith('/finance/access')) return ok(OWNER);
-      if (url.endsWith('/finance/sources')) return ok({ groups: [{ group: 'bank', count: 1, rows: [{ kind: 'stripe' }] }] });
-      if (url.startsWith('/api/v2/finance/bills?')) return ok({ open: { count: 25, remaining: 4200 } });
-      if (url.startsWith('/api/v2/finance/invoices?')) return ok({ open: { count: 32, remaining: 6100 } });
-      return { status: 404, body: {} };
+      if (url.includes('/finance/pnl')) {
+        return ok(PNL([COL('2026-11-01', 'current')], [ROW('acc_rev', 'Subscriptions', 'income', 'revenue', '4000', [250000])]));
+      }
+      if (url.includes('/finance/inbox')) {
+        return ok({
+          items: [
+            { kind: 'uncategorized', id: 't1', label: 'Stripe payout' },
+            { kind: 'bill_due', id: 'b1', label: 'AWS' },
+          ],
+        });
+      }
+      return ok({});
     });
     serve(reads);
-    show('/company/finance');
-    expect(await screen.findByText('$42')).toBeTruthy();
-    expect(screen.getByText('$61')).toBeTruthy();
-    expect(reads.mock.calls.map(([url]) => url).filter((url) => /\/finance\/(bills|invoices)\?/.test(url)).sort()).toEqual([
-      '/api/v2/finance/bills?status=unpaid&limit=1',
-      '/api/v2/finance/invoices?status=unpaid&limit=1',
-    ]);
+    show('/company/finance?tab=overview');
+    expect(await screen.findByRole('link', { name: 'Subscriptions' })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Overview' })).toBeNull();
+    expect(screen.getByRole('link', { name: 'P&L' }).getAttribute('aria-current')).toBe('page');
+    expect(document.querySelector('.widgets')).toBeNull();
+    // Wait counts badge the matching tabs.
+    await waitFor(() => {
+      expect(screen.getByRole('link', { name: /Transactions/ }).textContent).toContain('1');
+      expect(screen.getByRole('link', { name: /Payables/ }).textContent).toContain('1');
+    });
   });
 
-  it('shows the permitted overview when viewing as a teammate without sources, payables, or receivables access', async () => {
+  it('offers Connect source on P&L when no rows exist and no sources are connected', async () => {
+    serve((url) => {
+      if (url.endsWith('/finance/access')) return ok(OWNER);
+      if (url.includes('/finance/pnl')) return ok(PNL([COL('2026-11-01', 'current')], []));
+      if (url.endsWith('/finance/sources')) return ok({ groups: [] });
+      return ok({});
+    });
+    show('/company/finance');
+    expect(await screen.findByText('No source connected')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Add source' })).toBeTruthy();
+  });
+
+  it('shows the permitted P&L when viewing as a teammate without sources, payables, or receivables access', async () => {
     const scoped = {
       ...OWNER,
       can_view_as: true,
@@ -147,11 +170,14 @@ describe('Finance @s398 @s403 @s399', () => {
         deniedReads();
         return { status: 403, body: {} };
       }
-      if (url.includes('/finance/pnl')) return ok({ ...PNL([COL('2026-11-01', 'current')], []), net: [12300] });
+      if (url.includes('/finance/pnl')) {
+        return ok(PNL([COL('2026-11-01', 'current')], [ROW('acc_travel', 'Travel', 'expense', 'operating', '6200', [12300])]));
+      }
       return { status: 404, body: {} };
     });
     show('/company/finance?as=human:lee');
-    expect(await screen.findByText('$123')).toBeTruthy();
+    const travel = await screen.findByRole('link', { name: 'Travel' });
+    expect(within(travel.closest('tr')!).getByText('$123')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Add source' })).toBeNull();
     expect(deniedReads).not.toHaveBeenCalled();
   });
