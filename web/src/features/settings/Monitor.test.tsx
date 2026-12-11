@@ -11,7 +11,7 @@ const ok = (body: unknown): Reply => ({ status: 200, body });
 let routeReply: (url: string, init?: RequestInit) => Reply | undefined = () => undefined;
 const calls: Array<{ url: string; method: string; body?: unknown }> = [];
 
-function show(at = '/settings/monitor') {
+function show(at = '/settings/status?view=monitor') {
   const root = createRootRoute();
   const page = createRoute({
     getParentRoute: () => root,
@@ -21,7 +21,8 @@ function show(at = '/settings/monitor') {
       const search = page.useSearch() as Record<string, string | undefined>;
       return (
         <SettingsPage
-          section="monitor"
+          section="status"
+          statusView="monitor"
           open={search.open}
           monitor={{
             tab: search.tab as 'activity' | 'people' | 'refusals' | undefined,
@@ -129,7 +130,7 @@ describe('Settings › Monitor', () => {
       return ok({});
     };
 
-    show('/settings/monitor');
+    show('/settings/status?view=monitor');
 
     expect(await screen.findByText('Pull stalled deals from Close CRM')).toBeTruthy();
     const trace = await screen.findByTestId('monitor-trace');

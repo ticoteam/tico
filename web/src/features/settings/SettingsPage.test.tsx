@@ -1,5 +1,5 @@
 import { notifyManager, QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider, useSearch } from '@tanstack/react-router';
+import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from '@tanstack/react-router';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import type { DirectoryView } from '@/api/schema';
@@ -28,6 +28,7 @@ import {
   type AccessFull,
   type AccessView,
 } from './queries';
+import { ContactFields } from './Catalog';
 import { SettingsPage } from './SettingsPage';
 import { listedPlan, plansList } from './subscriptionFixture';
 
@@ -131,12 +132,6 @@ const FULL: AccessFull = {
 const serveFull = (reply: (url: string, method: string) => Reply | undefined = () => undefined) =>
   serve((url, method) => reply(url, method) ?? (url === '/api/v2/access' ? ok(FULL) : undefined));
 
-/** The page as its route draws it: the opened row comes from the address. */
-function Opened({ section }: { section: 'contacts' }) {
-  const { open } = useSearch({ strict: false }) as { open?: string };
-  return <SettingsPage section={section} open={open} />;
-}
-
 const unfold = async (name: string) => {
   const region = await screen.findByRole('region', { name });
   fireEvent.click(within(region).getAllByRole('button', { expanded: false })[0] as HTMLElement);
@@ -224,8 +219,8 @@ describe('Settings', () => {
         ? { status: 500, body: { error: { code: 'down', detail: 'down' } } }
         : ok({ items: [], names: {}, next: null });
     });
-    show(<SettingsPage section="history" />, '/settings/history', () => loadSection(queryClient, 'history'));
-    expect(await screen.findByText('History did not load')).toBeTruthy();
+    show(<SettingsPage section="status" statusView="history" />, '/settings/status?view=history', () => loadSection(queryClient, 'status', 'history'));
+    expect(await screen.findByText('Status did not load')).toBeTruthy();
     // The section list stays beside the fault so the person can still switch sections or retry.
     expect(screen.getByRole('link', { name: 'General' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
@@ -238,8 +233,8 @@ describe('Settings', () => {
       if (url.startsWith('/api/v2/history')) return new Promise<Reply>((resolve) => (finish = resolve));
       return undefined;
     });
-    expect(loadSection(queryClient, 'history')).toBeUndefined();
-    show(<SettingsPage section="history" />, '/settings/history', () => loadSection(queryClient, 'history'));
+    expect(loadSection(queryClient, 'status', 'history')).toBeUndefined();
+    show(<SettingsPage section="status" statusView="history" />, '/settings/status?view=history', () => loadSection(queryClient, 'status', 'history'));
     // The nav renders at once while only the section body waits on History.
     expect(await screen.findByRole('link', { name: 'General' })).toBeTruthy();
     expect(screen.getByRole('status', { name: 'Loading' })).toBeTruthy();
@@ -260,7 +255,7 @@ describe('Settings', () => {
       }
       return undefined;
     });
-    show(<SettingsPage section="health" />, '/settings/health');
+    show(<SettingsPage section="status" statusView="health" />, '/settings/status');
     expect(await screen.findByRole('link', { name: 'General' })).toBeTruthy();
     // Head action does not flash before Health finishes loading.
     expect(screen.queryByRole('button', { name: 'Check now' })).toBeNull();
@@ -634,17 +629,17 @@ describe('Settings › History @s1080', () => {
       ],
       names: { 'human:p2': 'Ben Sample', 'bot:builder': 'Builder' },
     });
-    const router = show(<SettingsPage section="history" who="people" />, '/settings/history?who=people');
+    const router = show(<SettingsPage section="status" statusView="history" who="people" />, '/settings/status?view=history&who=people');
     expect(await screen.findByTitle('Ben Sample, Plan the launch: Done')).toBeTruthy();
     expect(screen.queryByTitle('Builder, Built it')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Agents' }));
-    await waitFor(() => expect(router.state.location.search).toEqual({ who: 'agents' }));
+    await waitFor(() => expect(router.state.location.search).toEqual({ view: 'history', who: 'agents' }));
   });
 
   it('reads the next page by its cursor when the list reaches its end', async () => {
     serve((url) => (url.includes('before=c1') ? ok({ items: [{ id: 'h0', at: '2026-11-01T09:00:00Z', actor: 'human:p1', kind: 'task', subject: 'Older work' }], names: { 'human:p1': 'Ana Sample' }, next: null }) : undefined));
     queryClient.setQueryData(historyQuery.queryKey, { items: [{ id: 'h1', at: '2026-11-18T09:00:00Z', actor: 'human:p1', kind: 'task', subject: 'New work', result: '' }], names: { 'human:p1': 'Ana Sample' }, next: 'c1' } as never);
-    show(<SettingsPage section="history" />, '/settings/history');
+    show(<SettingsPage section="status" statusView="history" />, '/settings/status?view=history');
     fireEvent.click(await screen.findByRole('button', { name: 'End' }));
     expect(await screen.findByTitle('Ana Sample, Older work')).toBeTruthy();
     expect(screen.getByTitle('Ana Sample, New work')).toBeTruthy();
@@ -663,7 +658,7 @@ describe('Settings › History @s1080', () => {
       names: { 'bot:builder': 'Builder' },
       next: 'c1',
     });
-    show(<SettingsPage section="history" who="people" />, '/settings/history?who=people');
+    show(<SettingsPage section="status" statusView="history" who="people" />, '/settings/status?view=history&who=people');
     fireEvent.click(await screen.findByRole('button', { name: 'More' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
     expect(await screen.findByTitle('Ben Sample, Older work')).toBeTruthy();
@@ -814,10 +809,10 @@ describe('Settings › General @s1072', () => {
       component: function Page() {
         const { section } = page.useParams();
         const { open } = page.useSearch();
-        return <SettingsPage key={section} section={section as 'general' | 'health'} open={open} />;
+        return <SettingsPage key={section} section={section as 'general' | 'status'} open={open} />;
       },
     });
-    const router = createRouter({ routeTree: root.addChildren([page]), history: createMemoryHistory({ initialEntries: ['/settings/health'] }) });
+    const router = createRouter({ routeTree: root.addChildren([page]), history: createMemoryHistory({ initialEntries: ['/settings/status'] }) });
     render(
       <QueryClientProvider client={queryClient}>
         <RouterProvider router={router} />
@@ -836,10 +831,17 @@ describe('Settings › General @s1072', () => {
     expect(within(off).getAllByRole('button', { name: 'Add' })).toHaveLength(2);
     fireEvent.click(within(off).getAllByRole('button', { name: 'Add' })[1] as HTMLElement);
     await waitFor(() => expect(sent).toContainEqual({ url: '/api/v2/repositories/acme/web', method: 'PUT', body: { enabled: true } }));
-    await act(() => router.navigate({ to: '/settings/$section', params: { section: 'health' } }));
+    await act(() => router.navigate({ to: '/settings/$section', params: { section: 'status' } }));
     fireEvent.click(await screen.findByRole('button', { name: 'Check now' }));
     expect(await screen.findByText('Connected to Acme.')).toBeTruthy();
     expect(within(screen.getByTitle('GitHub')).getByText('Fine')).toBeTruthy();
+    // Nav combines Health/Monitor/History into Status, drops Contacts, and keeps Changelog.
+    expect(screen.getByRole('link', { name: 'Status' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Changelog' })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Contacts' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Monitor' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Health' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'History' })).toBeNull();
   });
 
   it('Tico may not change the icon or make a repository', async () => {
@@ -1001,10 +1003,9 @@ describe('Settings › Contacts @s1078', () => {
     queryClient.setQueryData(contactTypeQuery('organization').queryKey, {
       attributes: [{ key: 'domain', name: 'Domain', value_type: 'domain', owner: 'tico', required: false }],
     });
-    show(<Opened section="contacts" />, '/settings/contacts?open=organization');
-    const org = await screen.findByTitle('Person');
-    expect(within(org).getByText('3')).toBeTruthy();
-    expect(org.getAttribute('href')).toBe('/settings/contacts?open=person');
+    show(<ContactFields initial="organization" />, '/library/contacts');
+    const person = await screen.findByTitle('Person');
+    expect(within(person).getByText('3')).toBeTruthy();
     expect(within(screen.getByTitle('Organization')).getByText('1,200+')).toBeTruthy();
     const fields = await screen.findByRole('region', { name: /Organization fields/ });
     expect(within(fields).getByTitle('Domain')).toBeTruthy();
