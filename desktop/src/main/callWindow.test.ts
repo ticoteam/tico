@@ -4,7 +4,7 @@ import * as mocks from './__test__/fakes';
 import type { Company } from './companies';
 
 vi.mock('electron', async () => {
-  const { electron } = await import('./__test__/fakes');
+  const { electron } = await import('./__test__/fakes.js');
   return { ...electron, dialog: { showMessageBox: vi.fn(async () => ({ response: 2 })) } };
 });
 

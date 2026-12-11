@@ -4,7 +4,7 @@ import { deferred, type Deferred } from './__test__/fakes';
 
 const log = vi.hoisted(() => vi.fn());
 vi.mock('./log', () => ({ log }));
-vi.mock('electron', async () => (await import('./__test__/fakes')).electron);
+vi.mock('electron', async () => (await import('./__test__/fakes.js')).electron);
 
 import type { BaseWindow, Session } from 'electron';
 import { openPortalSignIn } from './portalSignIn';

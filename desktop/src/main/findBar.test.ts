@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BaseWindow, WebContents } from 'electron';
 import * as mocks from './__test__/fakes';
 
-vi.mock('electron', async () => (await import('./__test__/fakes')).electron);
+vi.mock('electron', async () => (await import('./__test__/fakes.js')).electron);
 
 import { FIND_BAR_HEIGHT, FIND_BAR_TOP, FIND_BAR_WIDTH, FindBar, findBarBounds } from './findBar';
 

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as mocks from './__test__/fakes';
 
-vi.mock('electron', async () => (await import('./__test__/fakes')).electron);
+vi.mock('electron', async () => (await import('./__test__/fakes.js')).electron);
 
 import type { Session, WebContents } from 'electron';
 import { guardNavigation, hardenSession } from './contents';

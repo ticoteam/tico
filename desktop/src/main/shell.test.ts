@@ -7,7 +7,7 @@ import * as mocks from './__test__/fakes';
 import { deferred } from './__test__/fakes';
 import * as C from './companies';
 
-vi.mock('electron', async () => (await import('./__test__/fakes')).electron);
+vi.mock('electron', async () => (await import('./__test__/fakes.js')).electron);
 
 import { nativeTheme, session } from 'electron';
 import { Shell } from './shell';
