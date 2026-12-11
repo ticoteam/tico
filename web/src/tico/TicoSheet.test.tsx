@@ -17,7 +17,8 @@ import { taskDetailQuery } from '@/features/task/exports';
 import { flowQuery } from '@/features/tasks/routing';
 import { ticoPowerQuery } from './queries';
 import { archive } from './threads/act';
-import { setOpenNow } from './threads/state';
+import { NEW } from './threads/model';
+import { newThreadTitleNow, setNewThreadTitle, setOpenNow } from './threads/state';
 import { TicoSheet } from './TicoSheet';
 import { NewThread } from './TicoChat';
 
@@ -699,5 +700,95 @@ describe("Tico's sheet when its read fails", () => {
     act(() => FakeEventSource.last.feed(opening(1)));
     expect(await screen.findByRole('button', { name: 'Turn on' })).toBeTruthy();
     expect(screen.queryByRole('img', { name: 'Tico has no chat yet' })).toBeNull();
+  });
+});
+
+describe('tapping an Assistant thread name renames it in place', () => {
+  it('renames an existing Assistant thread on Enter and cancels on Escape; Main stays fixed', async () => {
+    const patches: { url: string; body: unknown }[] = [];
+    let currentTitle = 'Invoice 42';
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      const path = new URL(String(url), location.origin).pathname;
+      if (init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body)) as { title: string };
+        patches.push({ url: path, body });
+        currentTitle = body.title;
+        return new Response(JSON.stringify({ id: 'th2', title: currentTitle }), { headers: { 'Content-Type': 'application/json' } });
+      }
+      if (path === '/api/v2/assistant/feed') {
+        return new Response(JSON.stringify({ tz: 'UTC', days: [], blockers: [] }), { headers: { 'Content-Type': 'application/json' } });
+      }
+      if (path === '/api/v2/assistant/threads') {
+        return new Response(JSON.stringify({ threads: [{ id: 'room1', title: 'Main', main: true }, { id: 'th2', title: currentTitle }] }), {
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ messages: [], has_more: false, tasks: [], items: [] }), { headers: { 'Content-Type': 'application/json' } });
+    });
+    setOpenNow('th2');
+    onTestFinished(() => {
+      setOpenNow(null);
+      queryClient.clear();
+      vi.unstubAllGlobals();
+    });
+    const page = await show(() => <TicoSheet />, false, 'room1', 'assistant', queryClient);
+    const btn = await waitFor(() => {
+      const el = page.querySelector<HTMLButtonElement>('button.th-title.is-editable');
+      expect(el?.textContent).toBe('Invoice 42');
+      return el!;
+    });
+    // Escape cancels without saving
+    fireEvent.click(btn);
+    const firstBox = screen.getByRole('textbox', { name: 'Thread name' }) as HTMLInputElement;
+    fireEvent.change(firstBox, { target: { value: 'Discarded' } });
+    fireEvent.keyDown(firstBox, { key: 'Escape' });
+    expect(patches).toHaveLength(0);
+    expect(page.querySelector('.th-title')?.textContent).toBe('Invoice 42');
+
+    // Enter saves the new title via PATCH /api/v2/threads/th2
+    fireEvent.click(page.querySelector('button.th-title.is-editable')!);
+    const box = screen.getByRole('textbox', { name: 'Thread name' }) as HTMLInputElement;
+    fireEvent.change(box, { target: { value: 'Q4 invoices' } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    await waitFor(() => expect(patches).toEqual([{ url: '/api/v2/threads/th2', body: { title: 'Q4 invoices' } }]));
+    await waitFor(() => expect(page.querySelector('.th-title')?.textContent).toBe('Q4 invoices'));
+
+    // Switching back to Main renders a non-editable span
+    act(() => setOpenNow(null));
+    await waitFor(() => expect(page.querySelector('span.th-title')?.textContent).toBe('Tico'));
+    expect(page.querySelector('button.th-title.is-editable')).toBeNull();
+  });
+
+  it('lets you name New thread in place before sending the first message', async () => {
+    vi.stubGlobal('fetch', async (url: string) => {
+      const path = new URL(String(url), location.origin).pathname;
+      if (path === '/api/v2/assistant/feed') {
+        return new Response(JSON.stringify({ tz: 'UTC', days: [], blockers: [] }), { headers: { 'Content-Type': 'application/json' } });
+      }
+      if (path === '/api/v2/assistant/threads') {
+        return new Response(JSON.stringify({ threads: [{ id: 'room1', title: 'Main', main: true }] }), { headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({ messages: [], has_more: false, tasks: [], items: [] }), { headers: { 'Content-Type': 'application/json' } });
+    });
+    setOpenNow(NEW);
+    setNewThreadTitle('');
+    onTestFinished(() => {
+      setOpenNow(null);
+      setNewThreadTitle('');
+      vi.unstubAllGlobals();
+    });
+    const page = await show(() => <TicoSheet />, false, 'room1');
+    const btn = await waitFor(() => {
+      const el = page.querySelector<HTMLButtonElement>('button.th-title.is-editable');
+      expect(el?.textContent).toBe('New thread');
+      return el!;
+    });
+    fireEvent.click(btn);
+    const box = screen.getByRole('textbox', { name: 'Thread name' }) as HTMLInputElement;
+    expect(box.placeholder).toBe('New thread');
+    fireEvent.change(box, { target: { value: 'Board prep' } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(newThreadTitleNow()).toBe('Board prep');
+    await waitFor(() => expect(page.querySelector('button.th-title.is-editable')?.textContent).toBe('Board prep'));
   });
 });

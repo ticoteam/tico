@@ -11,6 +11,8 @@ import { AssistantCall } from '@/features/calls/exports';
 import { useSetupOwed, useSetupTranscript, wentLive } from '@/features/start/routing';
 import { Button } from '@/kit/Button';
 import { Fault } from '@/kit/Fault';
+import { useKeyboardHold } from '@/kit/KeyboardHold';
+import { isComposing } from '@/lib/keyboard';
 import { passing, useReadFault } from '@/live';
 import { clearShownThread, publishShownThread } from '@/prefs';
 // the open/close state alone, not the dialog: Tico's sheet only opens it
@@ -20,7 +22,7 @@ import { Dot } from '@/tico/dot';
 import { useFeedLines } from './feed';
 import { useIntroLines } from './Intro';
 import { ticoPowerQuery, useTicoPower } from './power';
-import { asstThreadsQuery, iconOf, NEW, setThreadSheet, shownThread, ThreadMenu, ThreadSheet, ThreadTile, useIconPicks, useOpenThread, useThreadSheet } from './threads';
+import { asstThreadsQuery, iconOf, NEW, renameThread, setNewThreadTitle, setThreadSheet, shownThread, ThreadMenu, ThreadSheet, ThreadTile, useIconPicks, useNewThreadTitle, useOpenThread, useThreadSheet } from './threads';
 import { ThreadFaces } from './ThreadFaces';
 import { TicoOff } from './TicoOff';
 import type * as TicoChatModuleNS from './TicoChat';
@@ -120,6 +122,8 @@ export function TicoSheet() {
   const threads = useQuery({ ...asstThreadsQuery, enabled: chatting && shown });
   const [open, setOpen] = useOpenThread();
   const [picks] = useIconPicks();
+  const newTitle = useNewThreadTitle();
+  const [editingFor, setEditingFor] = useState<string | null>(null);
   const sheetUp = useThreadSheet();
   // the card put down takes the sheet of threads with it
   useEffect(() => {
@@ -133,7 +137,15 @@ export function TicoSheet() {
   const thread = pick && pick !== NEW ? list.find((t) => t.id === pick) : undefined;
   const chatId = pick === NEW ? null : (pick ?? room.data);
   const onMain = pick === null;
-  const title = pick === NEW ? 'New thread' : (thread?.title ?? 'Tico');
+  const title = pick === NEW ? newTitle || 'New thread' : (thread?.title ?? 'Tico');
+  const editKey = !phone && chatting ? (pick === NEW ? NEW : thread && !thread.main ? thread.id : null) : null;
+  const editing = !!editKey && editingFor === editKey;
+  const saveTitle = (next: string | null) => {
+    setEditingFor(null);
+    if (next === null) return;
+    if (pick === NEW) setNewThreadTitle(next);
+    else if (thread && next && next !== thread.title) void renameThread(thread.id, next);
+  };
   const titleEl =
     phone && chatting ? (
       <ThreadMenu t={thread}>
@@ -141,11 +153,13 @@ export function TicoSheet() {
           {title}
         </button>
       </ThreadMenu>
+    ) : editing ? (
+      <InlineThreadTitle key={editKey} value={pick === NEW ? newTitle : (thread?.title ?? '')} placeholder={pick === NEW ? 'New thread' : undefined} onSave={saveTitle} />
     ) : (
-      // on a computer the name opens the thread's menu (a right click too): its actions, by the keys as well
-      <ThreadMenu t={thread} click>
-        {thread ? (
-          <button type="button" className="th-title">
+      // on a computer tapping a thread's name renames it in place; right click still opens its menu (icon, archive)
+      <ThreadMenu t={thread}>
+        {editKey ? (
+          <button type="button" className="th-title is-editable" title="Click to rename" onClick={() => setEditingFor(editKey)}>
             {title}
           </button>
         ) : (
@@ -236,5 +250,42 @@ export function TicoSheet() {
       </div>
       {phone && chatting && <ThreadSheet up={sheetUp && shown} list={list} shown={pick} onOpen={setOpen} onPage={() => phone.tuck()} />}
     </Sheet>
+  );
+}
+
+/** Inline title editor for an Assistant thread (or New thread before its first message). */
+function InlineThreadTitle({ value, placeholder, onSave }: { value: string; placeholder?: string; onSave: (next: string | null) => void }) {
+  const [draft, setDraft] = useState(value);
+  const { hold, release } = useKeyboardHold();
+  const done = useRef(false);
+  const end = (next: string | null) => {
+    if (done.current) return;
+    done.current = true;
+    onSave(next);
+  };
+  return (
+    <input
+      className="th-title-edit"
+      aria-label="Thread name"
+      placeholder={placeholder}
+      maxLength={200}
+      value={draft}
+      onChange={(e) => setDraft(e.target.value)}
+      onFocus={(e) => {
+        release();
+        e.currentTarget.select();
+      }}
+      onBlur={() => hold(() => end(draft.trim())) || end(draft.trim())}
+      onKeyDown={(e) => {
+        if (isComposing(e)) return;
+        if (e.key === 'Enter') end(draft.trim());
+        else if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          end(null);
+        }
+      }}
+      autoFocus
+    />
   );
 }
