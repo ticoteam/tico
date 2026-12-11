@@ -2124,15 +2124,6 @@ def manifest(settings, name, administration, personal=False):
     return body
 
 
-def extra_repos(c, bot):
-    row = c.execute("SELECT value FROM registry_metadata WHERE key=?", (EXTRA_KEY,)).fetchone()
-    try:
-        value = json.loads(row[0]).get(bot, []) if row else []
-    except (ValueError, AttributeError):
-        value = []
-    return [r for r in value if isinstance(r, str)]
-
-
 def save_extra_repos(c, bot, repos):
     row = c.execute("SELECT value FROM registry_metadata WHERE key=?", (EXTRA_KEY,)).fetchone()
     every = json.loads(row[0]) if row else {}

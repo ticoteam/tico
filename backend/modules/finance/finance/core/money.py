@@ -52,19 +52,6 @@ def to_base(amount: int, cur: str, base: str, fx: Decimal) -> int:
     return minor(out)
 
 
-def from_major(value: object, cur: str = "USD") -> int:
-    """A major-unit amount from elsewhere in Tico (usage limits store dollars as REAL) as minor units. The number goes
-    through its shortest decimal text, so 12.3 is 1230 cents and never 1229."""
-    try:
-        number = Decimal(str(value))
-    except (InvalidOperation, ValueError):
-        raise invalid(f"{value!r} is not an amount") from None
-    if not number.is_finite():
-        raise invalid(f"{value!r} is not an amount")
-    scaled = number * (Decimal(10) ** EXPONENTS.get(cur, 2))
-    return minor(int(scaled.quantize(Decimal(1), rounding=ROUND_HALF_EVEN)))
-
-
 def prorate(amount: int, part: int, whole: int) -> int:
     """`part`/`whole` of `amount`, rounded half to even: a monthly budget's share of a day or a week."""
     if whole <= 0 or part >= whole:

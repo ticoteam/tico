@@ -1647,15 +1647,6 @@ class SettingsPlan(Contract):
     id: str | None = Field(default=None, max_length=200)
 
 
-class SettingsAsk(SettingsPlan):
-    """Ask a person who may change a settings catalogue entry to change it (backend/settings_asks.py): the value and
-    target as for a plan, `to` a person's id to ask (else an admin, or the owner for the owner's settings), and an
-    optional `note` from the asker shown on the request."""
-
-    to: str | None = Field(default=None, max_length=200)
-    note: str | None = None
-
-
 class LimitRetry(Contract):
     pass
 
@@ -2049,25 +2040,6 @@ class RuleCreate(Contract):
     on: bool | None = None
     position: int | None = Field(default=None, ge=0, le=100_000)
     note: str | None = None
-
-
-class RuleUpdate(Contract):
-    expected_revision: int = Field(ge=1)
-    event: str | None = Field(default=None, min_length=1, max_length=60)
-    then: Literal["ignore", "note", "batch", "wake", "ask", "action"] | None = None
-    when: dict | None = None
-    params: dict | None = None
-    on: bool | None = None
-    position: int | None = Field(default=None, ge=0, le=100_000)
-    note: str | None = None
-
-
-class RuleDelete(Contract):
-    expected_revision: int | None = Field(default=None, ge=1)
-
-
-class RuleSuggestionAct(Contract):
-    pass
 
 
 # Tools (backend/modules/channels/mail/mailboxes.py): connect a mailbox, and who can use it.

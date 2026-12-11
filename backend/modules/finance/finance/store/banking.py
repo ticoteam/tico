@@ -101,15 +101,6 @@ def connections(c: sqlite3.Connection, provider: str | None = None) -> list[Any]
     return c.execute(sql + " ORDER BY created_at, id", args).fetchall()
 
 
-def connections_due(c: sqlite3.Connection, at: str) -> list[Any]:
-    """Connections whose next sync is due."""
-    return c.execute(
-        "SELECT * FROM fin_connections WHERE status IN ('active','error') AND "
-        "(next_sync_at IS NULL OR next_sync_at<=?) ORDER BY next_sync_at",
-        (at,),
-    ).fetchall()
-
-
 def connection_busy(c: sqlite3.Connection, connection_id: str) -> tuple[int, int]:
     """Payments still in flight from this connection's accounts, and outbox calls not yet made or confirmed."""
     paying = c.execute(
@@ -306,12 +297,6 @@ def feed_by_entry(c: sqlite3.Connection, entry_ids: Sequence[str]) -> dict[str, 
     }
 
 
-def feed_by_request(c: sqlite3.Connection, request_id: str) -> Any:
-    return c.execute(
-        "SELECT * FROM fin_feed_txns WHERE request_id=? ORDER BY created_at LIMIT 1", (request_id,)
-    ).fetchone()
-
-
 MERGED_ACCOUNTS = 100  # feed_page reads up to this many money accounts one by one and merges them
 
 
@@ -392,15 +377,6 @@ def feed_page(
 
 def like(q: str) -> str:
     return "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-
-
-def feed_for_match(c: sqlite3.Connection, money_account_id: str, amount: int, start: str, end: str) -> list[Any]:
-    """Unposted rows on a money account with this amount in a date window: a transfer's other side."""
-    return c.execute(
-        "SELECT * FROM fin_feed_txns WHERE money_account_id=? AND amount=? AND txn_date BETWEEN ? AND ? "
-        "AND status='new' AND pending=0 ORDER BY txn_date, id",
-        (money_account_id, amount, start, end),
-    ).fetchall()
 
 
 def transfer_candidates(
@@ -862,17 +838,7 @@ def cards_saved_at(c: sqlite3.Connection, book_id: str, vendor_keys: Sequence[st
     return {str(r[0]) for r in rows}
 
 
-def cards_unsynced(c: sqlite3.Connection, most: int) -> list[Any]:
-    return c.execute(
-        "SELECT * FROM fin_cards WHERE sync_status='pending' ORDER BY updated_at LIMIT ?", (most,)
-    ).fetchall()
-
-
 # ------------------------------------------------------------------------------------------------ recipients, payments
-def recipient_current(c: sqlite3.Connection, recipient_id: str) -> Any:
-    return c.execute("SELECT * FROM fin_recipients WHERE id=?", (recipient_id,)).fetchone()
-
-
 def recipient_replacing(c: sqlite3.Connection, recipient_id: str) -> Any:
     """The newest version that replaced this recipient's (its details changed), if any."""
     return c.execute(
@@ -903,10 +869,6 @@ def last_payments(c: sqlite3.Connection, obligations: Sequence[str]) -> dict[str
     ):
         out[str(r["obligation"])] = r
     return out
-
-
-def payment_by_key(c: sqlite3.Connection, key: str) -> Any:
-    return c.execute("SELECT * FROM fin_payments WHERE idempotency_key=?", (key,)).fetchone()
 
 
 def outbox_by_key(c: sqlite3.Connection, key: str) -> Any:

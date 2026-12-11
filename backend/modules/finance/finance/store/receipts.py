@@ -175,14 +175,6 @@ def library_text(c: sqlite3.Connection, file_id: str) -> tuple[str, str] | None:
     return None if row is None else (str(row[0]), str(row[1]))
 
 
-def library_file_ok(c: sqlite3.Connection, file_id: str) -> bool:
-    """Whether the Library still holds this file (not deleted)."""
-    try:
-        return c.execute("SELECT 1 FROM bot_files WHERE id=? AND state<>'deleted'", (file_id,)).fetchone() is not None
-    except sqlite3.OperationalError:
-        return False
-
-
 def rejected(row: Row) -> list[str]:
     """The feed rows a receipt was refused for (a JSON list on the row)."""
     try:

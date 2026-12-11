@@ -1169,11 +1169,6 @@ export function useFlowCountRefresh(enabled: boolean) {
   }, [enabled, wakeAt, dataUpdatedAt]);
 }
 
-export const flowOriginQuery = (id: string) => queryOptions({
-  queryKey: ['flow', 'origin', id] as const,
-  queryFn: ({ signal }) => operation('GET /api/v2/origins/{ref}', { path: { ref: id } }, { signal }),
-});
-
 /** What waits on the person with no one task to open (Needs you `access`, `key`, `key_drop`, `paused`): an access
     request, a key card, a key-drop proposal, or an agent that cannot run, however many tasks it holds up. The Inbox
     draws each as one card, answered there. */

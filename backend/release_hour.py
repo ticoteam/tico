@@ -72,12 +72,6 @@ def next_wake(c: Any, at: datetime) -> datetime | None:
     return at if unfired(c, at) else following(RS.load(c), at)
 
 
-def due_slot(cfg: dict[str, Any], at: datetime) -> datetime | None:
-    """The due slot's instant (`due`), or None."""
-    found = due(cfg, at)
-    return found[1] if found else None
-
-
 def _slot_key(key: Any) -> str | None:
     """A fired slot's key as `due` writes it; one an older server wrote (an instant with its offset) keeps its wall
     date and time. None when it does not parse."""

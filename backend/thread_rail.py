@@ -93,16 +93,11 @@ OPEN_THREADS = f"{OPEN_ROOT} AND {DM_MATCH_AUDIENCES}"
 OPEN_THREADS_FROM = "conversations r INDEXED BY conversations_open_thread_titles"
 
 
-def root_open(c, v, within=None, args=None):
-    """The roots the rail, Browse and Catch up list for this reader: not archived or closed, and not hidden for a
-    finished task (T.task_open_sql, which a post the reader reads brings back). `within` (SQL over `r`, with `args`) is
-    the rest of the caller's filter, or a looser one: only the finished-task roots it admits have their posts checked
-    (T.revived_within), so a query that can return no task thread checks none. Without it, every finished task's."""
-    return f"{OPEN_ROOT} AND {task_open(c, v, within, args)}"
-
-
 def task_open(c, v, within=None, args=None, source="conversations r", per_row=False):
-    """root_open's task half alone (`within` and `args` as there; `source` the FROM its revival check reads), for a
+    """The task half of an open root: not hidden for a finished task (T.task_open_sql, which a post the reader reads
+    brings back). `within` (SQL over `r`, with `args`) is the rest of the caller's filter, or a looser one: only the
+    finished-task roots it admits have their posts checked (T.revived_within), so a query that can return no task
+    thread checks none; without it, every finished task's. `source` is the FROM its revival check reads. For a
     query that puts it after its cheaper terms: SQLite tests a WHERE's correlated subqueries in the order written.
     `per_row`: T.task_open_sql's, for a query that reaches the check for few rows."""
     revived = T.revived_roots(c, v) if within is None else T.revived_within(c, v, within, args, source=source)

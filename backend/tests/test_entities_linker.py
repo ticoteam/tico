@@ -32,11 +32,18 @@ def shape(rows):
     return sorted((r["entity_id"], r["role"], r["quote"], r["occurrence"], r["method"], r["status"]) for r in rows)
 
 
+def link_output(c, kind, mid, revision, text, run_id=None):
+    """Links one text as the pass does, replacing the linker's mentions for it."""
+    rows = LK.plan(c, [LK.Text(kind, mid, revision, text, run_id)])[0]
+    ES.replace_link_mentions(c, kind, mid, revision, rows)
+    return LK.tally(rows)
+
+
 def test_a_run_trace_links_the_entities_its_attempt_read(api):
     with tx(api) as c:
         acme = org(c, "acme.example", "Acme Lights")
         ES.record_lookup(c, "turn_run", acme)
-        tally = LK.link_output(c, "message", "msg_run", "rev1", "Quick update, nothing new.", run_id="turn_run")
+        tally = link_output(c, "message", "msg_run", "rev1", "Quick update, nothing new.", run_id="turn_run")
         assert tally == {"linked": 1, "suggested": 0}
         rows = ES.mentions(c, ANA, "message", "msg_run")
         assert [(r["entity_id"], r["role"], r["method"], r["confidence"], r["status"]) for r in rows] == [
@@ -63,7 +70,7 @@ def test_an_exact_email_and_domain_link_with_their_quote_and_occurrence(api):
         jane = person(c, "jane@example.test", "Jane Ortiz")
         acme = org(c, "acme.example", "Acme Lights")
         text = "Email jane@example.test today. Then Jane@example.test again, and the account is acme.example."
-        LK.link_output(c, "message", "msg_exact", "rev1", text)
+        link_output(c, "message", "msg_exact", "rev1", text)
         rows = ES.mentions(c, ANA, "message", "msg_exact")
         assert shape(rows) == sorted(
             [
@@ -80,7 +87,7 @@ def test_an_ambiguous_name_links_nothing_and_a_unique_name_links(api):
         org(c, "one.example", "Acme Lights")
         org(c, "two.example", "Acme Lights")
         quiet = org(c, "quiet.example", "Quiet Co")
-        LK.link_output(c, "message", "msg_amb", "rev1", "Acme Lights shipped. Quiet Co did not.")
+        link_output(c, "message", "msg_amb", "rev1", "Acme Lights shipped. Quiet Co did not.")
         rows = ES.mentions(c, ANA, "message", "msg_amb")
         assert shape(rows) == [(quiet, "mentioned", "Quiet Co", 0, "exact", "linked")]
 
@@ -91,7 +98,7 @@ def test_an_entity_its_readers_cannot_see_is_never_linked(api):
         ES.add_source(c, ANA, hidden, "note_me", "human:ben", visibility="restricted")
         acme = org(c, "acme.example", "Acme Lights")
         ES.record_lookup(c, "turn_hidden", hidden)
-        LK.link_output(
+        link_output(
             c,
             "message",
             "msg_hidden",
@@ -112,7 +119,7 @@ def test_a_hidden_entity_still_makes_a_shared_name_ambiguous(api):
         shadow = org(c, "shadow.example", "Acme Lights")
         ES.add_source(c, ANA, shadow, "note_me", "human:ben", visibility="restricted")
         acme = c.execute("SELECT id FROM entities WHERE primary_domain = 'acme.example'").fetchone()["id"]
-        LK.link_output(c, "message", "msg_shadow", "rev1", "Acme Lights shipped to acme.example.")
+        link_output(c, "message", "msg_shadow", "rev1", "Acme Lights shipped to acme.example.")
         rows = ES.mentions(c, ANA, "message", "msg_shadow")
         assert shape(rows) == [(acme, "mentioned", "acme.example", 0, "exact", "linked")]
 
@@ -121,7 +128,7 @@ def test_a_new_revision_replaces_the_linker_mentions_and_keeps_another_methods(a
     with tx(api) as c:
         jane = person(c, "jane@example.test", "Jane Ortiz")
         acme = org(c, "acme.example", "Acme Lights")
-        LK.link_output(c, "message", "msg_rev", "rev1", "Ask jane@example.test about it.")
+        link_output(c, "message", "msg_rev", "rev1", "Ask jane@example.test about it.")
         c.execute(
             "INSERT INTO entity_mentions (id, mentionable_type, mentionable_id, mentionable_revision, entity_id, role, "
             "quote, occurrence, confidence, method, status, created_at) "
@@ -129,7 +136,7 @@ def test_a_new_revision_replaces_the_linker_mentions_and_keeps_another_methods(a
             "'2026-11-07T10:00:00Z')",
             (acme,),
         )
-        LK.link_output(c, "message", "msg_rev", "rev2", "Now acme.example is the account.")
+        link_output(c, "message", "msg_rev", "rev2", "Now acme.example is the account.")
         rows = ES.mentions(c, ANA, "message", "msg_rev")
         assert shape(rows) == sorted(
             [
@@ -147,9 +154,9 @@ def test_a_rerun_on_the_same_text_writes_the_same_mentions(api):
         person(c, "jane@example.test", "Jane Ortiz")
         org(c, "acme.example", "Acme Lights")
         text = "Ask jane@example.test about Acme Lights and acme.example."
-        LK.link_output(c, "message", "msg_again", "rev1", text)
+        link_output(c, "message", "msg_again", "rev1", text)
         first = shape(ES.mentions(c, ANA, "message", "msg_again"))
-        LK.link_output(c, "message", "msg_again", "rev1", text)
+        link_output(c, "message", "msg_again", "rev1", text)
         again = shape(ES.mentions(c, ANA, "message", "msg_again"))
         assert again == first and len(first) == 3
 

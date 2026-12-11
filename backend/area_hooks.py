@@ -90,10 +90,6 @@ class AdSpend(Protocol):
         """Each campaign's spend per day over the days [start, end]."""
         ...
 
-    def sees_all(self, actor: str) -> bool:
-        """Whether `actor` sees every connected ad account (a finance admin, or a reader with everything in view)."""
-        ...
-
     def platform_label(self, platform: str) -> str:
         """A platform's name ("Google Ads", "Meta")."""
         ...

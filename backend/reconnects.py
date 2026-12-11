@@ -583,25 +583,6 @@ def pending(c, task_id):
     return None
 
 
-def tasks_for(c, person):
-    """The open tasks with a standing card `person` fixes, oldest card first."""
-    if not _present(c):
-        return []
-    H = _H()
-    live, args = _live()
-    found = sorted(
-        (r["created_at"], r["task_id"])
-        for r in c.execute(
-            f"SELECT r.task_id, min(r.created_at) AS created_at, r.person FROM task_reconnects r WHERE r.person=? AND {live} "
-            "GROUP BY r.task_id",
-            (person, *args),
-        ).fetchall()
-        if _reads(c, r)
-    )
-    rows = (H.task(c, task_id) for _, task_id in found)
-    return [t for t in rows if t and t["status"] == "open"]
-
-
 def hold(c, task_id):
     """The standing card as a Paused cause: {"why", "on", "what"} (what is missing, who fixes it, the fix), or
     None."""

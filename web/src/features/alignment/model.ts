@@ -6,7 +6,6 @@ import type { Update } from '@/features/threads/exports';
    update, and the filters (My team or All, Yellow & red, Search). */
 
 export type Colour = 'green' | 'yellow' | 'red';
-export const COLOURS: readonly Colour[] = ['green', 'yellow', 'red'];
 export const COLOUR_NAME: Record<Colour, string> = { green: 'Green', yellow: 'Yellow', red: 'Red' };
 /** A tap on the dot: green, yellow, red, and around; an uncoloured goal starts at green. */
 export const nextColour = (c: string | null | undefined): Colour => (c === 'green' ? 'yellow' : c === 'yellow' ? 'red' : 'green');

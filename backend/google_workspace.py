@@ -73,10 +73,8 @@ GOOGLE_SECONDS = 20
 JWT_SECONDS = 3000  # Google takes a JWT for at most an hour
 CACHE_MARGIN = 300  # a cached token is used until five minutes before it expires
 CACHE_SIZE = 512
-FAILING_SECONDS = 900  # token mints refused this long turn a connected key failing
 RECHECK_SECONDS = 900  # a pending or failing key is checked again this often ...
 RECHECK_WINDOW = 86400  # ... for this long
-AUDIT_SECONDS = 3600  # one mint audit row per (mailbox, service, computer) per hour
 ACTIVE = ("connected", "failing")
 PROBES = (
     ("gmail", "https://gmail.googleapis.com/gmail/v1/users/me/profile"),
@@ -90,7 +88,6 @@ KEY_FIELDS = ("client_email", "client_id", "private_key_id", "private_key")
 _VAULT = None
 _LOCK = threading.Lock()
 _CACHE = collections.OrderedDict()  # (row id, revision, mailbox, service, scopes) -> (answer, expiry in epoch seconds)
-_AUDITED = {}  # (mailbox, service, computer) -> epoch seconds of its last audit row
 
 
 def use_vault(vault):
@@ -441,7 +438,7 @@ def mint(c, mailbox, service, row=None, scopes=None):
     `row` is the key row to mint with; None means the active key. A refusal raises Problem 'not_connected' (403)
     with the kind in extra. Callers decide who may ask first (`authority`); this only signs. The answers are cached
     per key revision until five minutes before they expire, so a check that starts on a revision never reads
-    another revision's token. Reads only: the caller records the outcome in a write transaction (`record_mint`).
+    another revision's token. Reads only.
     `scopes` names them outright (a check proving what the key was authorized for); None is `minting_scopes`, and
     Meet's own scope for 'meet' (What Tico may do does not narrow it)."""
     if service not in WORKSPACE_SCOPES and service not in MEET_SCOPES:
@@ -898,53 +895,6 @@ def tick(store, now=None):
 
 
 # ----------------------------------------------------------------------------- what a computer's token leaves behind
-
-
-def record_mint(c, row, mailbox, service, runner, ok, kind=""):
-    """The outcome of a token a computer asked for (`mint`), recorded in a write transaction for the revision it was
-    minted with. A success clears a failure clock; a refusal about the key itself starts one, and FAILING_SECONDS of
-    them turn a connected key failing. One audit row per (mailbox, service, computer) per hour."""
-    box = _address(mailbox)
-    now = H.now()
-    current = c.execute(
-        "SELECT * FROM google_workspaces WHERE id=? AND revision=?", (row["id"], row["revision"])
-    ).fetchone()
-    if current is not None and current["status"] in ACTIVE:
-        if ok and (current["mint_failing_since"] is not None or current["status"] != "connected"):
-            c.execute(
-                "UPDATE google_workspaces SET status='connected',mint_failing_since=NULL,last_error=NULL,"
-                "updated_at=? WHERE id=? AND revision=?",
-                (now, row["id"], row["revision"]),
-            )
-        elif not ok and kind in KEY_KINDS:
-            since = current["mint_failing_since"] or now
-            failing = now >= H.shift(since, seconds=FAILING_SECONDS)
-            c.execute(
-                "UPDATE google_workspaces SET status=?,mint_failing_since=?,last_error=?,updated_at=? "
-                "WHERE id=? AND revision=?",
-                (
-                    "failing" if failing else current["status"],
-                    since,
-                    MESSAGES.get(kind, MESSAGES["other"]),
-                    now,
-                    row["id"],
-                    row["revision"],
-                ),
-            )
-    actor = "runner:" + runner if runner else "system:google"
-    stamp = time.time()
-    with _LOCK:
-        last = _AUDITED.get((box, service, runner or ""))
-        if last is not None and stamp - last < AUDIT_SECONDS:
-            return
-        _AUDITED[(box, service, runner or "")] = stamp
-    H.event(
-        c,
-        actor,
-        "google.workspace.mint",
-        box,
-        {"service": service, "runner": runner or "", "ok": bool(ok), "kind": kind or ""},
-    )
 
 
 # ----------------------------------------------------------------------------- the routes

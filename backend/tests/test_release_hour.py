@@ -104,13 +104,18 @@ def test_with_the_schedule_off_nothing_fires(api):
     assert release_tasks(api) == [] and fired(api) == {}
 
 
+def due_slot(cfg, at):
+    found = RH.due(cfg, at)
+    return found[1] if found else None
+
+
 def test_a_server_down_past_the_grace_skips_the_slot_and_the_next_one_fires():
     cfg = {"on": True, "times": ["10:00", "16:00"], "bot": "", "writer": ""}
-    assert RH.due_slot(cfg, zone_at(11, 59)) == zone_at(10)
-    assert RH.due_slot(cfg, zone_at(12, 1)) is None, "two hours late: skipped"
-    assert RH.due_slot(cfg, zone_at(16, 0)) == zone_at(16)
-    assert RH.due_slot(cfg, zone_at(1, 0, days=1)) is None
-    assert RH.due_slot({**cfg, "on": False}, zone_at(10, 0)) is None
+    assert due_slot(cfg, zone_at(11, 59)) == zone_at(10)
+    assert due_slot(cfg, zone_at(12, 1)) is None, "two hours late: skipped"
+    assert due_slot(cfg, zone_at(16, 0)) == zone_at(16)
+    assert due_slot(cfg, zone_at(1, 0, days=1)) is None
+    assert due_slot({**cfg, "on": False}, zone_at(10, 0)) is None
 
 
 def _schedule(api, times):

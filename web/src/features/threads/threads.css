@@ -40,14 +40,8 @@
 .tl-page-fault{padding:var(--s-2) var(--s-3);color:var(--muted);font-size:var(--t-sm);text-align:center}
 
 /* ---------- Catch up: what is new, thread by thread ---------- */
-.conv:has(.cu-list) .conv-col{max-width:none;padding-top:calc(var(--s-2) + var(--s-0))}
-.cu-msgs{max-width:704px}
 .cu{padding:var(--s-2) 0 var(--s-5);border-bottom:1px solid var(--line)}
 .cu:last-child{border-bottom:0}
-.cu-head{margin:0 calc(var(--s-3) * -1);color:var(--ink);height:auto;align-items:start;padding-top:calc(var(--s-1) + var(--s-0));padding-bottom:calc(var(--s-1) + var(--s-0))}
-.cu-head .row-title{font-weight:var(--w-title);font-size:var(--t-md);line-height:22px;white-space:normal;overflow:visible;text-wrap:balance}
-.cu-head .row-age,.cu-head .tl-slot{height:22px;line-height:22px}
-.cu-msgs>.msg:first-child{padding-top:var(--s-2)}
 
 /* ---------- New message: a line of people, then what is being typed ---------- */
 .to{min-height:44px;display:flex;align-items:center;flex-wrap:wrap;gap:calc(var(--s-1) + var(--s-0));padding:calc(var(--s-1) + var(--s-0)) var(--s-2) calc(var(--s-1) + var(--s-0)) calc(var(--s-3) + var(--s-0));border-radius:var(--r-card);background:var(--well);box-shadow:inset 0 0 0 1px var(--line)}
@@ -110,7 +104,6 @@
   .conv-about{display:none}
   .tl-row{padding:0 var(--s-2) 0 var(--s-3)}
   .conv-head .av{margin:0 var(--s-2) 0 var(--s-1)}
-  .cu-head{margin:0 calc(var(--s-2) * -1);min-height:44px;padding:calc(var(--s-3) - 1px) var(--s-2) calc(var(--s-3) - 1px) var(--s-3)}
   .to{min-height:48px}
   .to-chip{height:32px}
   .to-chip button::before{content:"";position:absolute;inset:-11px}

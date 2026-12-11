@@ -104,19 +104,6 @@ export function Prow({ name, sub, fig, plan }: { name: ReactNode; sub?: string; 
   );
 }
 
-/** Where a number comes from: its name, its source in words, the figure (finance.js `ptrace`). */
-export function Ptrace({ name, sub, fig }: { name: string; sub: string; fig: string }) {
-  return (
-    <div className="row ptrace">
-      <span className="ptrace-main">
-        <span className="row-title">{name}</span>
-        <span className="row-sub">{sub}</span>
-      </span>
-      <span className="row-fig">{fig}</span>
-    </div>
-  );
-}
-
 /** A teammate's face and name in a table cell (finance.js `who`). */
 export function Who({ id }: { id: string }) {
   const a = useActorIdentity(id);

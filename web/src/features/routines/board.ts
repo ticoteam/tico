@@ -90,8 +90,6 @@ export interface Board {
 
 export const Q_MIN = 0.75;
 const SORT_MIN = 0.5;
-/** A yes/no condition with no minimum holds at half (the engine's own default). */
-export const NOUL_MIN = 0.5;
 
 const copy = <T>(x: T): T => JSON.parse(JSON.stringify(x)) as T;
 const newId = () => `s_${Math.random().toString(36).slice(2, 10)}`;

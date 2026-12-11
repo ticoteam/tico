@@ -28,10 +28,10 @@
 /* The phone's cards (B/phone/phone.css): the shadow cast up from a card, and how far the page behind dims. Their tones
    are the desktop's layers (tokens.css, elevation: --surface-tico, --surface-nav, --surface-chat). */
 :root,[data-theme="light"]{
-  --phone-up:rgba(0,0,0,.16);--phone-dim:.21;
+  --phone-up:rgba(0,0,0,.16);
 }
 [data-theme="dark"]{
-  --phone-up:rgba(0,0,0,.6);--phone-dim:.64;
+  --phone-up:rgba(0,0,0,.6);
 }
 
 /* A menu row under the pointer: between the menu's sheet and the chosen row's --selected, so a row passed over never

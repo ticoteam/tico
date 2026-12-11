@@ -52,7 +52,11 @@ def test_the_published_spec_is_stored_with_its_styles_as_the_tasks_spec(api):
     item = described(api, "Exports stored")
     assert publish_spec(api, item["id"]).status_code == 200
     with api.app.state.store.read() as c:
-        spec = VS.spec_page(c, item["id"])
+        spec = c.execute(
+            "SELECT v.digest FROM pages p JOIN bot_files f ON f.id=p.file_id JOIN bot_file_versions v "
+            "ON v.file_id=f.id AND v.version=f.current_version WHERE p.spec=? AND f.task_id=?",
+            (VS.CARD, item["id"]),
+        ).fetchone()
     assert spec is not None
     assert b":root" in VS._files.blobs.get(spec["digest"])
 

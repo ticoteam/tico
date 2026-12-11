@@ -50,13 +50,6 @@ class Loads:
             self.setup_drafts = {r[0]: r[1] for r in c.execute("SELECT task_id,status FROM setup_drafts")}
         return self.setup_drafts.get(task_id)
 
-    def plain_record(self, c):
-        if self.plain is None:
-            from . import providers
-
-            self.plain = providers.load(c)
-        return self.plain
-
     def limit_of(self, c, bot):
         if bot in self.limits:
             return self.limits[bot]

@@ -229,17 +229,6 @@ def handler_started():
         cost[4]["before"] = (time.perf_counter() - cost[5]) * 1000
 
 
-def statements_now():
-    """How many statements this request has run so far, or None outside a recorded request."""
-    cost = _COST.get()
-    return cost[2] if cost is not None else None
-
-
-def route_now():
-    """`GET /api/v2/needs-you` on a request's threads, else None (a background job)."""
-    return _route_now()
-
-
 def _route_now():
     """`POST /api/v2/runners/performance` when called on a request's threads, else None (a background job)."""
     held = _ROUTE.get()

@@ -46,7 +46,6 @@ from .finance import reads as finance_reads
 from .finance import turn_off as finance_turn_off_mod
 from .finance import visible as finance_visible
 from .finance.core import errors as finance_errors
-from .finance.core import rights as finance_rights
 from .finance.store import ads as finance_ads
 
 _bookkeeper: Any = bookkeeper  # untyped or loosely typed modules, used with the types they have
@@ -61,7 +60,6 @@ _finance_directory: Any = finance_directory
 _finance_actions: Any = finance_actions
 _finance_ad_import: Any = finance_ad_import
 _finance_delivery: Any = finance_delivery_mod
-_finance_rights: Any = finance_rights
 _finance_ads: Any = finance_ads
 _finance_errors: Any = finance_errors
 _templating: Any = templating
@@ -102,10 +100,6 @@ class AdSpend:
 
     def campaign_days(self, start: str, end: str) -> list[Any]:
         return list(_finance_ads.campaign_days(self._c, start, end))
-
-    def sees_all(self, actor: str) -> bool:
-        ctx = self._ctx
-        return bool(_finance_rights.is_admin(ctx.org, actor, ctx.rights(actor)) or ctx.view(actor).everything)
 
     def platform_label(self, platform: str) -> str:
         return str(_finance_ads.LABEL.get(platform, platform))

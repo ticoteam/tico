@@ -428,7 +428,7 @@ def test_facts_are_read_only_for_demanded_prs_a_bounded_batch_a_pass(company, mo
     assert GF.refresh_facts(company, gh) == 4
     assert gh.asked == [("labels", 1), ("paths", 1), ("labels", 2), ("paths", 2)]
     assert wanted(company) == [(3, True, True)]
-    GF.unregister_demand("skips")
+    del GF._DEMANDS["skips"]
     assert GF.refresh_facts(object(), object()) == 0  # a GitHub without the calls (FakeGitHub) reads nothing
 
 

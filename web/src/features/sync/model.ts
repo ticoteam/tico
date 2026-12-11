@@ -3,7 +3,6 @@
    person, and the checks a status map passes before it is saved. Pure: no server, no React. */
 
 export type Provider = 'jira' | 'linear';
-export const PROVIDERS: readonly Provider[] = ['jira', 'linear'];
 
 /** How a tracker names its parts: Jira has projects and statuses it moves between by transitions; Linear has teams and
     workflow states. */

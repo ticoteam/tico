@@ -53,17 +53,6 @@ def inline_styles(data: bytes) -> bytes:
     return text.encode("utf-8")
 
 
-def spec_page(c: Any, task_id: str) -> Any:
-    """The live spec filed on this task, or None."""
-    return c.execute(
-        "SELECT f.id,f.title,v.digest FROM pages p JOIN bot_files f ON f.id=p.file_id JOIN bot_file_versions v "
-        "ON v.file_id=f.id AND v.version=f.current_version "
-        "WHERE p.spec=? AND f.task_id=? AND p.archived=0 AND f.archived=0 AND p.replaced_by_id IS NULL "
-        "AND f.state!='deleted' ORDER BY f.last_activity_at DESC LIMIT 1",
-        (CARD, task_id),
-    ).fetchone()
-
-
 def check_publish(c: Any, task_id: str) -> None:
     """A spec goes on the task it describes."""
     row = cast(dict[str, Any] | None, hub.task(c, task_id)) if task_id else None

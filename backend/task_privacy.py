@@ -1702,7 +1702,7 @@ def status(c, who, row, *, tasks=None):
 def job_count(c, who, bot, states=("queued",)):
     snapshot(c)
     marks = ",".join("?" * len(states))
-    # The rows are the messages as stored in this snapshot (as in job_counts), checked after one lookup for them all.
+    # The rows are the messages as stored in this snapshot, checked after one lookup for them all.
     rows = [
         dict(row)
         for row in c.execute(
@@ -1718,25 +1718,6 @@ def job_count(c, who, bot, states=("queued",)):
         message_readable(c, actor(who), row, current=True) and (not aid or attempt_readable(c, actor(who), aid))
         for aid, row in jobs
     )
-
-
-def job_counts(c, who, bots, states=("queued",)):
-    """`job_count` for many bots, reading their jobs in one query per 500 bots: {bot id: count}.
-    Each job is still checked on its own."""
-    snapshot(c)
-    out = dict.fromkeys(bots, 0)
-    marks = ",".join("?" * len(states))
-    for part in H.chunks(out):
-        for row in c.execute(
-            "SELECT m.*,j.attempt_id,j.bot_id AS job_bot FROM jobs j JOIN messages m ON m.id=j.message_id "
-            f"WHERE j.bot_id IN ({','.join('?' * len(part))}) AND j.state IN ({marks})",
-            (*part, *states),
-        ):
-            out[row["job_bot"]] += bool(
-                message_readable(c, actor(who), row, current=True)
-                and (not row["attempt_id"] or attempt_readable(c, actor(who), row["attempt_id"]))
-            )
-    return out
 
 
 BLOB_PARENTS_SQL = "SELECT blob_id FROM blob_media WHERE poster_blob_id=? OR thumb_blob_id=? OR preview_html_blob_id=?"

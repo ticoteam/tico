@@ -32,7 +32,6 @@ import type {
   Reach,
   ReachValues,
   Routine,
-  RuleGroups,
   RuleHistory,
   Repeats,
   RuleHold,
@@ -716,11 +715,6 @@ export async function retireMonitor(ruleId: string, revision?: number): Promise<
   void queryClient.invalidateQueries({ queryKey: ['monitors'] });
   void queryClient.invalidateQueries({ queryKey: ['rules', 'stage'] });
 }
-
-export const ruleGroupsQuery = queryOptions({
-  queryKey: ['rules', 'groups'],
-  queryFn: ({ signal }): Promise<RuleGroups> => operation('GET /api/v2/rule-groups', {}, { signal }),
-});
 
 export const dueQuery = queryOptions({
   queryKey: ['rules', 'due'],

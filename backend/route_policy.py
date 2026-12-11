@@ -665,15 +665,6 @@ def _matches(table: tuple[RoutePolicy, ...], method: str, path: str) -> list[Rou
     return [p for p in table if (p.method is None or p.method == method) and p.compiled.fullmatch(path)]
 
 
-def matching_policies(method: Any, path: Any) -> list[RoutePolicy]:
-    """All surface policies (`ROUTE_POLICIES` + `SECURITY_PREFIX_DENIALS`) matching `(method, path)`."""
-    m = str(method or "").upper()
-    norm = normalize_path(path)
-    if not norm:
-        return []
-    return _matches(SURFACE_POLICIES, m, norm)
-
-
 # ---------------------------------------------------------------------------
 # Body refiners for dynamic routes
 # ---------------------------------------------------------------------------
@@ -954,12 +945,6 @@ def agent_ops_always(method: Any, path: Any) -> bool:
     norm = normalize_path(path)
     m = str(method or "").upper()
     return bool(norm) and any(h.always_card for h in _matches(SURFACE_POLICIES, m, norm))
-
-
-def agent_ops_carried(method: Any, path: Any) -> bool:
-    norm = normalize_path(path)
-    m = str(method or "").upper()
-    return bool(norm) and any(h.carried for h in _matches(SURFACE_POLICIES, m, norm))
 
 
 def agent_ops_lifecycle(method: Any, path: Any) -> bool:

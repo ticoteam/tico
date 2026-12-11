@@ -987,15 +987,6 @@ class Pages:
             }
 
     @staticmethod
-    def memory_of(c, fid):
-        """Whether the page is an entity's memory page (page_links_memory)."""
-        return bool(
-            c.execute(
-                "SELECT 1 FROM page_links WHERE page_id=? AND role='memory' AND target LIKE 'entity:%'", (fid,)
-            ).fetchone()
-        )
-
-    @staticmethod
     def shared_memory(c, row):
         """An entity's one memory page is read by everyone who sees the entity: no narrowed audience, not a chat's file
         and not on a private task. A page that fewer may read would hold the entity's one memory slot unseen."""

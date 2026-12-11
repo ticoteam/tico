@@ -418,8 +418,6 @@ def test_confirm_card_batch_receipt_recovery_and_target_revision_guards(api, mon
 def test_route_policy_helper_edge_cases():
     from backend import route_policy
 
-    assert route_policy.matching_policies("POST", "/api/v2/../bad") == []
-    assert route_policy.matching_policies("POST", "/api/v2/bots/ops/archive")
     assert route_policy.agent_ops_classify("GET", "/api/v2/me/tokens") is None
     assert route_policy.agent_ops_classify("GET", "/api/v2/bots") == "do"
     assert route_policy.agent_ops_person_only("POST", "/api/v2/credentials/c1/reveal")
@@ -428,7 +426,6 @@ def test_route_policy_helper_edge_cases():
     assert route_policy.agent_ops_card_for_person("GET", "/api/v2/bots") is False
     assert route_policy.agent_ops_card_for_person("POST", "/api/v2/bots", force_confirm=True) is True
     assert route_policy.agent_ops_threads("POST", "/api/v2/threads") is True
-    assert route_policy.agent_ops_carried("POST", "/api/v2/tasks") is True
     assert route_policy.agent_ops_lifecycle("POST", "/api/v2/bots/ops/archive") is True
     assert route_policy.assistant_verdict("POST", "/api/v2/tasks", b"not-json") == "run"
     assert route_policy.assistant_verdict("GET", "/api/v2/tasks") == "person"

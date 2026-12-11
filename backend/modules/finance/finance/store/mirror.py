@@ -314,10 +314,6 @@ def entry_count(c: sqlite3.Connection, book_id: str) -> int:
     return int(c.execute("SELECT COUNT(*) FROM fin_entries WHERE book_id=?", (book_id,)).fetchone()[0])
 
 
-def contact_count(c: sqlite3.Connection, book_id: str) -> int:
-    return int(c.execute("SELECT COUNT(*) FROM fin_contacts WHERE book_id=?", (book_id,)).fetchone()[0])
-
-
 def export_entries(
     c: sqlite3.Connection, book_id: str, after: tuple[str, str] | None, until: str, most: int
 ) -> list[Any]:
