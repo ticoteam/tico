@@ -378,6 +378,15 @@ def listing(c: Any, actor: str, place: Row, auth: Any = None, who: Any = None) -
     }
 
 
+_EVENT_WORDS = {"enters": "Task enters", "owner_changes": "Owner changes", "bot_snoozes": "Agent snoozes"}
+
+
+def _event_words(events: list[str]) -> str:
+    """The Rules page's words for a block rule's events, as web/src/features/routines/words.ts says them."""
+    out = [_EVENT_WORDS.get(e, e.replace("_", " ").capitalize()) for e in events]
+    return " or ".join([out[0], *(w[0].lower() + w[1:] for w in out[1:])])
+
+
 def _timer_words(timer: Any, cond: Any) -> str:
     t = timer if isinstance(timer, dict) else {}
     kind = str(t.get("kind") or "quiet")
@@ -564,7 +573,7 @@ def _flat_inventory(
                 do = "move_forward"
                 act = "move_forward"
             elif rule.get("then") == "block":
-                when = ", ".join(rule.get("events") or ["enters"])
+                when = _event_words(rule.get("events") or ["enters"])
                 do = "block"
                 act = "block"
             else:

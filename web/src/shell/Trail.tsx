@@ -72,6 +72,12 @@ export function trailOf(path: string, n: TrailNames): TrailPart[] {
       add('Inbox', '/inbox');
       break;
     case 'company':
+      // routines and listening live in the Automations section of the desk
+      if (a === 'routines' || a === 'listening') {
+        add('Automations', '/company/routines');
+        add(words(a), at('company', a));
+        break;
+      }
       add('Company', '/company');
       if (a) add(words(a), at('company', a));
       // Risk's disputes is a page under it; other company pages' second part is a tab

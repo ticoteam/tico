@@ -121,7 +121,7 @@ describe('TeammateChat', () => {
       answerMe();
     });
     const chat = await screen.findByTestId('conversation');
-    expect(chat.getAttribute('data-starters')).toBe('Add a widget showing…|What did you make this week?');
+    expect(chat.getAttribute('data-starters')).toBe('Draft or update your plan|What did you make this week?');
   });
 
   it('offers no widget starter to an agent whose card leaves out the sidebar skill (Agent Ops)', async () => {
