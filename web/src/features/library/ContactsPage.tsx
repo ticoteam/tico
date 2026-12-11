@@ -144,7 +144,7 @@ export function ContactsPage({ search }: { search: ContactsSearch }) {
           )}
           {state !== 'empty' && add}
           {adding && <AddContact type={type} kind={kind?.name ?? 'contact'} onClose={() => setAdding(false)} />}
-          <Dialog open={fieldsOpen} onOpenChange={setFieldsOpen} title="Contact fields" wide>
+          <Dialog open={fieldsOpen} onOpenChange={setFieldsOpen} title="Contact fields">
             <ContactFields initial={type} />
           </Dialog>
         </>

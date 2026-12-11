@@ -58,8 +58,9 @@ export const Route = createFileRoute('/settings/$section')({
     }
     if (!isSection(params.section)) throw redirect({ to: '/settings' });
   },
-  loader: ({ params, search, context: { queryClient } }) => {
-    if (isSection(params.section)) loadSection(queryClient, params.section, search.view);
+  loaderDeps: ({ search }) => ({ view: search.view }),
+  loader: ({ params, deps, context: { queryClient } }) => {
+    if (isSection(params.section)) loadSection(queryClient, params.section, deps.view);
   },
   component: SettingsSectionRoute,
 });
