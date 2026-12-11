@@ -381,7 +381,7 @@ function ShownToken({ once }: { once: ShownOnce }) {
         <span>Your new API token{once.label ? ` “${once.label}”` : ''}</span>
       </div>
       <p className="ask-note">Copy it now: it is shown once, here, and never again.</p>
-      <code className="ask-secret">{token}</code>
+      <div className="ask-secret">{token}</div>
       <div className="ask-row">
         <Button variant="primary" onClick={() => copy(token)}>
           Copy
