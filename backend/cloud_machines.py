@@ -261,7 +261,7 @@ STALE = ("readiness_unknown", "not_ready", "isolation_unknown", "lane_held", "ma
 WAIT = 15
 ANSWER_CAP = 256 * 1024
 TRANSPORT = None  # tests' fake HQ (httpx transport), never the live one
-RELEASE_RE = re.compile(r"\d+\.\d+\.\d+")  # what HQ takes as `runner_release`
+RELEASE_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")  # what HQ takes as `runner_release`
 HEARTBEAT_RETRY_MAX = 15  # a heartbeat HQ rate-limited (429) is asked again this soon at most, never a HEARTBEAT later
 STALE_IMAGE = "stale_image"  # a cloud machine whose runner reported a release below this server's floor
 

@@ -56,7 +56,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN, HUB, FILE = "TICO_ENROLL_TOKEN", "TICO_HUB_URL", "TICO_BOOT_ENV_FILE"
 RELEASE = "TICO_RUNNER_RELEASE"  # the release the server asked HQ to start this machine on (backend/cloud_machines.py)
-RELEASE_RE = re.compile(r"^\d+\.\d+\.\d+$")
+RELEASE_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 MARKER = Path("/etc/tico/cloud-machine.json")
 SUDOERS = Path("/etc/sudoers.d/tico-runner")
 UNIT = "tico-cloud-machine.service"
@@ -144,7 +144,7 @@ def boot_release(environ: dict[str, str], files: list[Path]) -> str:
     X.Y.Z release; "" otherwise (none given, or anything else, which is never passed on to a command)."""
     places = [environ] + [parse(read(p)) for p in files]
     value = next((v for v in ((place.get(RELEASE) or "").strip() for place in places) if v), "")
-    return value if RELEASE_RE.match(value) else ""
+    return value if RELEASE_RE.fullmatch(value) else ""
 
 
 def mask(text: str, secret: str) -> str:
@@ -327,7 +327,7 @@ def hub_release(hub: str, opener=None) -> str:
 
 
 def release_key(release: str) -> tuple[int, ...]:
-    return tuple(int(part) for part in release.split(".")) if RELEASE_RE.match(release) else ()
+    return tuple(int(part) for part in release.split(".")) if RELEASE_RE.fullmatch(release) else ()
 
 
 def baked_release(m: Machine) -> str:
@@ -337,7 +337,7 @@ def baked_release(m: Machine) -> str:
     except (OSError, ValueError):
         data = {}
     release = str(data.get("release") or "").lstrip("v") if isinstance(data, dict) else ""
-    return release if RELEASE_RE.match(release) else checkout_release(m.root, run=m.run)
+    return release if RELEASE_RE.fullmatch(release) else checkout_release(m.root, run=m.run)
 
 
 def catch_up(m: Machine, hub: str, opener=None, release: str = "") -> None:
