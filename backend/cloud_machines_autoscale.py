@@ -1,0 +1,239 @@
+"""Auto-Base scaling: how many shared Bases a company on `auto` (cloud_machines.bases_policy, the default) runs, read
+from its Bases' disks and the pool pressure ledger (cloud_machines_pressure). The manager looks at most every UP_LOOK
+for a Base to add and every DOWN_LOOK for one to remove (cloud_machines_bases.balance), and a look that changes nothing
+writes nothing.
+
+- Add (`up`), one at a time, below `cloud_machines.max_bases`, with no Base being made or emptied, UP_COOLDOWN after the
+  last change, and the company open and under its turn stop, when either:
+  - disk: no made Base has room to spare (`roomy`) and one has been nearly full (`low_disk`) for LOW_DISK_FOR
+    unbroken, so the hourly room move (`rebalance`) has nowhere to send a bot;
+  - load: turns waited on a Base (`sat`) SAT_LEAST of the last SAT_HOURS hours' minutes, and overflow machines ran
+    OVF_LEAST VM-minutes in the last OVF_HOURS: the Bases are short every day and overflow covers for them.
+  The new Base is made at once with one movable bot from the fullest Base (disk), or the busiest bot of the busiest
+  Base (load).
+- Remove (`down`), down to the policy's floor and never below 1, nothing being made or emptied, DOWN_AFTER_ADD after an
+  add and DOWN_COOLDOWN after any change, when each of the last QUIET_DAYS days (with that much ledger kept) had no
+  waiting turn and at most QUIET_OVF overflow VM-minutes, the Bases left would still average FIT_USED of their disk
+  used at most, and the busiest hour of those days used at most FIT_PEAK of their turn places. `drain` empties and
+  deletes the highest Base.
+
+The two never meet: adding needs every Base under 25% free or daily overflow, removing needs 45% free on average and
+three quiet days. A Base still being emptied when an add is due comes back: setting the count back keeps it and its
+bots stay.
+"""
+
+import json
+from typing import Any
+
+UP_LOOK = 600  # seconds between two looks for a Base to add
+DOWN_LOOK = 3600  # seconds between two looks for a Base to remove
+UP_COOLDOWN = 6 * 3600  # no add this soon after any change of the count
+DOWN_AFTER_ADD = 7 * 86400  # no removal this soon after an add
+DOWN_COOLDOWN = 72 * 3600  # no removal this soon after any change
+LOW_DISK_KEY = "cloud-machine-bases-low-disk"  # {Base key: when it was first seen nearly full, unbroken since}
+LOW_DISK_FOR = 6 * 3600
+SAT_HOURS, SAT_LEAST = 3, 108  # 60% of three hours' minutes saturated
+OVF_HOURS, OVF_LEAST = 24, 360  # six overflow VM-hours a day
+QUIET_DAYS, QUIET_OVF = 3, 60  # days with no saturated minute and at most an overflow VM-hour each
+FIT_USED = 0.55  # the Bases left after a removal average at least 45% free
+FIT_PEAK = 0.6  # and their turn places would have held the week's busiest hour at 60%
+
+
+def _CM() -> Any:
+    from . import cloud_machines
+
+    return cloud_machines
+
+
+def _within(buckets: Any, at: Any, hours: int, field: str):
+    hour = int(at // 3600)
+    return sum(b[field] for b in buckets if hour - hours < b["h"] <= hour)
+
+
+def low_disk_since(c: Any):
+    """{Base key: epoch seconds it has been nearly full since}, as last recorded."""
+    found = c.execute("SELECT value FROM registry_metadata WHERE key=?", (LOW_DISK_KEY,)).fetchone()
+    try:
+        value = json.loads(found[0]) if found else {}
+    except (TypeError, ValueError):
+        value = {}
+    if not isinstance(value, dict):
+        return {}
+    return {k: float(v) for k, v in value.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
+
+
+def low_disk_now(c: Any, at: Any):
+    """What `low_disk_since` should say at `at`: each made Base nearly full now, since when it was first seen so; a Base
+    seen with room, or with no reading, starts again."""
+    CM = _CM()
+    keys = CM.base_keys(CM.bases(c))
+    disks = CM.base_disks(c, keys, at)
+    was = low_disk_since(c)
+    return {k: was.get(k, float(at)) for k in keys if CM.low_disk(disks[k])}
+
+
+def _unmade(c: Any, keys: Any):
+    CM = _CM()
+    return any((r := CM.row(c, k)) is None or not r["runner_id"] and not r["deleting"] for k in keys)
+
+
+def _closed(c: Any):
+    CM = _CM()
+    from . import org_turns
+
+    return bool(CM.cloud_access.locked(c) or CM.cloud_access.frozen(c) or org_turns.admission(c)["at_stop"])
+
+
+def _slots(c: Any, runner_id: Any):
+    from .start_places import turn_limit
+
+    runner = c.execute("SELECT capacity,turns_at_once FROM runners_with_state WHERE id=?", (runner_id,)).fetchone()
+    return turn_limit(runner) if runner else 0
+
+
+def up_reason(c: Any, at: Any, since: Any = None):
+    """`disk` or `load` when a Base is due to be added for that reason, else None (the triggers only; `plan` checks the
+    rest). `since` is `low_disk_since` as of now."""
+    from . import cloud_machines_pressure as pressure
+
+    CM = _CM()
+    keys = CM.base_keys(CM.bases(c))
+    made = [k for k in keys if (r := CM.row(c, k)) and r["runner_id"] and not r["deleting"]]
+    disks = CM.base_disks(c, made, at)
+    since = low_disk_since(c) if since is None else since
+    if (
+        made
+        and all(disks[k] and not CM.roomy(disks[k]) for k in made)
+        and any(CM.low_disk(disks[k]) and k in since and at - since[k] >= LOW_DISK_FOR for k in made)
+    ):
+        return "disk"
+    buckets = pressure.ledger(c, at)
+    if _within(buckets, at, SAT_HOURS, "sat") >= SAT_LEAST and _within(buckets, at, OVF_HOURS, "ovf") >= OVF_LEAST:
+        return "load"
+    return None
+
+
+def quiet(c: Any, at: Any):
+    """Whether each of the last QUIET_DAYS days had no waiting turn and at most QUIET_OVF overflow VM-minutes, with the
+    ledger kept for all of them (`pressure.since`: a fresh ledger is not a quiet one, an empty old one is)."""
+    from . import cloud_machines_pressure as pressure
+
+    hour = int(at // 3600)
+    began = pressure.since(c)
+    if began is None or began > hour - 24 * QUIET_DAYS:
+        return False
+    buckets = pressure.ledger(c, at)
+    for day in range(QUIET_DAYS):
+        found = [b for b in buckets if hour - 24 * (day + 1) < b["h"] <= hour - 24 * day]
+        if sum(b["sat"] for b in found) or sum(b["ovf"] for b in found) > QUIET_OVF:
+            return False
+    return True
+
+
+def fits(c: Any, at: Any, keys: Any):
+    """Whether the work on Bases `keys` fits on all but the last: their used disk within FIT_USED of the rest's disks,
+    and the busiest hour of the last QUIET_DAYS within FIT_PEAK of the rest's turn places."""
+    from . import cloud_machines_pressure as pressure
+
+    CM = _CM()
+    rows = [CM.row(c, k) for k in keys]
+    if not all(r and r["runner_id"] for r in rows):
+        return False
+    disks = CM.base_disks(c, keys, at)
+    if not all(disks[k] for k in keys):
+        return False
+    used = sum(disks[k]["total_bytes"] - disks[k]["free_bytes"] for k in keys)
+    if used > sum(disks[k]["total_bytes"] for k in keys[:-1]) * FIT_USED:
+        return False
+    hour = int(at // 3600)
+    peak = max((b["peak"] for b in pressure.ledger(c, at) if b["h"] > hour - 24 * QUIET_DAYS), default=0)
+    return peak <= FIT_PEAK * sum(_slots(c, r["runner_id"]) for r in rows[:-1])
+
+
+def plan(c: Any, at: Any, up: bool = True, down: bool = True, since: Any = None):
+    """(count, reason) when the count is due to change now, else None; read only."""
+    from .cloud_machines_bases import extra, making, movable
+
+    CM = _CM()
+    policy = CM.bases_policy(c)
+    if policy["mode"] != "auto":
+        return None
+    count = CM.bases(c)
+    keys = CM.base_keys(count)
+    change = CM.bases_change(c)
+    after = at - change["at"] if change else float("inf")
+    # Only the Base just past the count may be being emptied: adding it back keeps it and the bots still on it.
+    gone, back = extra(c), CM.base_keys(count + 1)[-1]
+    if gone and (gone != [back] or (CM.row(c, back) or {}).get("deleting")):
+        return None
+    if up and count < CM.max_bases(c) and after >= UP_COOLDOWN and not _unmade(c, keys) and not _closed(c):
+        reason = up_reason(c, at, since)
+        # A new Base is made with its first bot: with none that can move now (all mid-turn), the next look tries again
+        # rather than leave an empty Base waiting to be made.
+        if reason and ((gone == [back] and CM.members(c, back)) or any(movable(c, k) for k in keys)):
+            return count + 1, reason
+    added = change is not None and change["to"] > change["from"]
+    if (
+        down
+        and count > max(1, policy["min"])
+        and after >= DOWN_COOLDOWN
+        and not (added and after < DOWN_AFTER_ADD)
+        and not making(c, keys)
+        and quiet(c, at)
+        and fits(c, at, keys)
+    ):
+        return count - 1, "quiet"
+    return None
+
+
+def wanted(c: Any, at: Any, up: bool = True, down: bool = True):
+    """Whether `scale` has anything to write: the record of nearly full Bases moved (on an `up` look), or a change is
+    due. Read only."""
+    since = low_disk_now(c, at) if up else None
+    if up and since != low_disk_since(c):
+        return True
+    return plan(c, at, up, down, since) is not None
+
+
+def scale(c: Any, execution: Any, at: Any, up: bool = True, down: bool = True):
+    """Keep the record of nearly full Bases (on an `up` look) and change the count when `plan` says so. A new Base is
+    given one movable bot at once, from the fullest Base for disk or the busiest for load, so its machine is made now
+    (`cloud_machines_bases.move`). Whether the count changed."""
+    from . import cloud_machines_bases as B
+
+    CM = _CM()
+    since = None
+    if up:
+        since = low_disk_now(c, at)
+        if since != low_disk_since(c):
+            c.execute(
+                "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (LOW_DISK_KEY, json.dumps(since, separators=(",", ":"))),
+            )
+    found = plan(c, at, up, down, since)
+    if not found:
+        return False
+    count, reason = found
+    was = CM.base_keys(CM.bases(c))
+    CM.auto_set_bases(c, count, reason, at)
+    if count < len(was):
+        return True
+    new = CM.base_keys(count)[-1]
+    disks = CM.base_disks(c, was, at)
+
+    def fullest(key):
+        disk = disks.get(key)
+        return disk["free_bytes"] / disk["total_bytes"] if disk else float("inf")
+
+    if CM.members(c, new):  # a Base still being emptied, kept again with its bots
+        return True
+    for source in sorted(was, key=fullest if reason == "disk" else lambda k: -B.base_load(c, k, at)):
+        bots = B.movable(c, source)
+        if reason == "load":  # the busiest bot takes the most load with it
+            minutes = B.turn_minutes(c, bots, at)
+            bots.sort(key=lambda bot: -minutes.get(bot, 0))
+        for bot in bots:
+            if B.move(c, execution, bot, new, "base_added"):
+                B.settle(c, bot, at)
+                return True
+    return True

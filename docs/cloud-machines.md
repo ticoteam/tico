@@ -63,19 +63,40 @@ this.
   or `POST /api/v2/bots/{bot}/cloud-machine/replace` with an `Idempotency-Key`: it uses the same deletion, keeps size, Always on, Pause after and placement, and refuses while a turn is running (409).
   The next work makes a fresh machine; its first enrollment gets the company plan under the admin placement rule below.
   Explicit replacement of an own or shared machine resets its retry budget even while old ids still await deletion.
-- **Several Bases.** Owners and admins choose how many shared Bases the company runs, 1 to 8 (`bases` on
-  `POST /api/v2/cloud-machines/shared`, `tico cloud set --bases 2`; 1 until chosen). Base 1 is `_shared`; Base 2 and up are
-  `_shared:2` and so on, each its own HQ machine named "Shared cloud machine 2" and so on, made with its first bot's work.
-  A new Base starts with Base 1's size, Always on, Pause after and Grow storage, and a change to them changes every
-  Base. A bot newly set to a shared machine goes on the Base with the most free disk (a nearly full one, under 15% or 10 GB
-  free, last; the fewest bots on a tie), and stays there (`base` on its row; empty is Base 1). Once an hour at
-  most per Base, a Base that is nearly full gives one bot to the Base with the most room, if that one has over 25% or
-  25 GB free. Only a bot that loses nothing moves: no turn running, none queued that could start now or must resume
-  there (a paused bot's or a held turn waits for it wherever it goes), no live call, no pin, its checkout published,
-  and no task worktree. Fewer Bases empties the highest ones the same way, one such bot a look, except that a bot with
-  idle task worktrees goes too: the Base's computer saves each one to GitHub and removes it, and the bot's new Base
-  sets it up again. Then it deletes each emptied Base's machine, never before those saves, and, once HQ confirms, its
-  row. Overflow works per Base: a bot spills over when its own Base is busy and comes back to that Base.
+- **Several Bases.** A company runs 1 to 8 shared Bases. Base 1 is `_shared`; Base 2 and up are `_shared:2` and so
+  on, each its own HQ machine named "Shared cloud machine 2" and so on, made with its first bot's work. A new Base starts
+  with Base 1's size, Always on, Pause after and Grow storage, and a change to them changes every Base.
+  - **How many.** By default Tico chooses (`auto`, with a floor of 1 Base). Owners and admins may fix the count
+    (`bases` on `POST /api/v2/cloud-machines/shared`, `tico cloud set --bases 2`) or go back to auto with a floor
+    (`bases_mode: "auto"` and `bases_min`, `tico cloud set --bases auto --min 2`; a count under the floor rises to it
+    now). `GET /api/v2/cloud-machines` shows `bases`, `bases_mode`, `bases_min`, `bases_max` (the most auto adds: what
+    HQ's CPU cap leaves after the company's own machines and one overflow machine, 8 CPUs a Base) and `bases_change`, the
+    last change (`at`, `from`, `to`, `reason`: person, disk, load or quiet; `by`). Each change is a
+    `cloud_machine.bases_changed` event.
+  - **Auto adds a Base**, one at a time, when no Base is being made or emptied, 6 hours after the last change, and the
+    company is open: when no Base has over 25% or 25 GB free and one has been under 15% or 10 GB free for 6 hours
+    (disk), or when turns waited on a Base 60% of the last 3 hours and overflow machines ran 6 hours in the last day
+    (load, from the pool pressure ledger, `cloud-pool-pressure`). One idle bot from the fullest or busiest Base moves to it at once, so its
+    machine is made now.
+  - **Auto removes a Base** above the floor 7 days after an add and 72 hours after any change, when each of the last 3
+    days had no waiting turn and at most an hour of overflow, the Bases left would average at least 45% free disk, and
+    their turn places would have held those days' busiest hour at 60%. The highest Base is emptied as below. A Base
+    still being emptied when an add is due is kept, with its remaining bots.
+  - **Placement.** A bot newly set to a shared machine goes on the Base with the most free disk, in 10 GB steps (a
+    nearly full one, under 15% or 10 GB free, last), then the least turn time this past week, then the fewest bots, and
+    stays there (`base` on its row; empty is Base 1).
+  - **Moves.** Once an hour at most per Base, a Base that is nearly full gives one bot to the Base with the most room,
+    if that one has over 25% or 25 GB free. Gently, once every 6 hours at most per Base: a Base under 35% free gives a
+    bot to a roomy one with 30 points more free, and a Base with at least twice another's turn time this week, while
+    turns waited in the last day, gives it the bot that best evens them (never flipping which is busier). A bot moved
+    gently stays 7 days; nothing moves gently while a Base is being made or emptied, or 6 hours after the count changed.
+    Only a bot that loses nothing moves: no turn running, none queued that could start now or must resume there (a
+    paused bot's or a held turn waits for it wherever it goes), no live call, no pin, its checkout published, and no
+    task worktree.
+  - **Fewer Bases** empties the highest ones the same way, one such bot a look, except that a bot with idle task
+    worktrees goes too: the Base's computer saves each one to GitHub and removes it, and the bot's new Base sets it up
+    again. Then it deletes each emptied Base's machine, never before those saves, and, once HQ confirms, its row.
+    Overflow works per Base: a bot spills over when its own Base is busy and comes back to that Base.
 - **Wake now.** A stopped machine is woken once for a bot's newest queued work; if that wake runs nothing, it is not
   woken for the same work again, and the bot's chat and Health's Turns line say so ("its cloud machine was woken at
   21:40 UTC and ran nothing"). Those who manage the bot get **Wake now** in the chat, which is

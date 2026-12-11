@@ -14,12 +14,16 @@ The manager takes one reading a minute (`Manager.pressure`) and adds it to the h
 
 A quiet minute changes no bucket and writes nothing, and an hour with nothing in it has no bucket: an idle company's
 ledger never opens a write. A week of buckets is about 9 KB.
+
+`cloud-pool-pressure-since` is the hour the ledger began, written once: a ledger kept for days with nothing in it is a
+quiet one, and a new one is not (`since`).
 """
 
 import json
 from typing import Any
 
 KEY = "cloud-pool-pressure"
+SINCE_KEY = "cloud-pool-pressure-since"  # the epoch hour the ledger began (`since`)
 HOURS = 168  # a week of hourly buckets
 SAMPLE_S = 60  # one reading a minute
 FIELDS = ("sat", "ovf", "ovb", "peak")
@@ -59,6 +63,28 @@ def ledger(c: Any, at: float | None = None) -> list[dict[str, int]]:
     """The buckets of the last HOURS hours up to `at` (now), oldest first. An hour with no bucket had no pressure."""
     hour = int((_CM().now() if at is None else at) // 3600)
     return [b for b in _stored(c) if hour - HOURS < b["h"] <= hour]
+
+
+def since(c: Any) -> int | None:
+    """The epoch hour the ledger began keeping readings, or None before its first."""
+    found = c.execute("SELECT value FROM registry_metadata WHERE key=?", (SINCE_KEY,)).fetchone()
+    try:
+        hour = json.loads(found[0]) if found else None
+    except (TypeError, ValueError):
+        hour = None
+    return hour if type(hour) is int and hour >= 0 else None
+
+
+def begin(c: Any, at: float) -> None:
+    """Record when the ledger began, once: its oldest bucket's hour, else `at`'s. Called in a write transaction."""
+    if since(c) is not None:
+        return
+    buckets = _stored(c)
+    hour = min([int(at // 3600), *(b["h"] for b in buckets)])
+    c.execute(
+        "INSERT INTO registry_metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (SINCE_KEY, json.dumps(hour)),
+    )
 
 
 def reading(c: Any, saturated: bool) -> dict[str, int]:

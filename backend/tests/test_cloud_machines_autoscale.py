@@ -1,0 +1,365 @@
+"""Auto-Base scaling (backend/cloud_machines_autoscale.py) and the gentle moves between Bases
+(cloud_machines_bases.gentle_rebalance), on the fictional company with a fake HQ and a fake clock (`cloud.at[0]`).
+Disks are 100 GB: 5 GB free is nearly full, 20 not roomy, 30 and up roomy."""
+
+import json
+
+import pytest
+
+from backend import cloud_machines as CM, cloud_machines_autoscale as A, cloud_machines_bases as B
+from backend import cloud_machines_pressure as P
+from backend.store import H
+from backend.tests.helpers.api import get, post
+from backend.tests.helpers.cloud_machines import cloud, events  # noqa: F401
+from backend.tests.helpers.cloud_machines_shared import balance, base_computer, bases_of, disk, on_base
+
+HOUR, DAY = 3600, 86400
+
+
+def put(cloud, key, value):
+    with cloud.store.transaction() as c:
+        c.execute(
+            "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (key, json.dumps(value)),
+        )
+
+
+def capped(cloud, max_cpu=64):
+    """HQ's listed CPU cap: 64 leaves room for 7 Large Bases and one overflow machine."""
+    with cloud.store.read() as c:
+        listed = json.loads(c.execute("SELECT value FROM registry_metadata WHERE key=?", (CM.SIZES_KEY,)).fetchone()[0])
+    put(cloud, CM.SIZES_KEY, {**listed, "caps": {**listed.get("caps", {}), "max_cpu": max_cpu}})
+
+
+def ledger(cloud, *buckets, kept=None):
+    """The pressure ledger, `buckets` as (hours ago, {field: n}), begun `kept` hours ago (its oldest bucket's by
+    default)."""
+    hour = int(cloud.at[0] // HOUR)
+    put(cloud, P.SINCE_KEY, hour - (kept if kept is not None else max([0, *(ago for ago, _ in buckets)])))
+    put(
+        cloud,
+        P.KEY,
+        sorted(
+            ({"h": hour - ago, "sat": 0, "ovf": 0, "ovb": 0, "peak": 0, **fields} for ago, fields in buckets),
+            key=lambda b: b["h"],
+        ),
+    )
+
+
+def changed(cloud, ago, was, to):
+    put(cloud, CM.BASES_CHANGE_KEY, {"at": cloud.at[0] - ago, "from": was, "to": to, "reason": "load", "by": "tico"})
+
+
+def count(cloud):
+    with cloud.store.read() as c:
+        return CM.bases(c)
+
+
+def last_change(cloud):
+    with cloud.store.read() as c:
+        return CM.bases_change(c)
+
+
+def turns(cloud, bot, minutes, ago=HOUR):
+    """A finished turn of `bot` of `minutes`, ended `ago` seconds before now."""
+    end = cloud.at[0] - ago
+    with cloud.store.transaction() as c:
+        c.execute(
+            "INSERT INTO attempts(id,bot_id,state,created_at,started_at,finished_at) VALUES(?,?,'completed',?,?,?)",
+            (H.new_id(), bot, CM.stamp(end - 60 * minutes), CM.stamp(end - 60 * minutes), CM.stamp(end)),
+        )
+
+
+def test_the_default_is_auto_from_one_base_and_a_person_fixes_or_floors_the_count(cloud):
+    put(cloud, CM.BASES_KEY, 2)  # a count chosen before auto shipped
+    shared = get(cloud.api, "cloud-machines")["shared"]
+    assert (shared["bases"], shared["bases_mode"], shared["bases_min"], shared["bases_change"]) == (2, "auto", 1, None)
+    assert shared["bases_max"] == 1  # HQ has listed no CPU cap: auto adds nothing
+    capped(cloud, 64)
+    assert get(cloud.api, "cloud-machines")["shared"]["bases_max"] == 7
+    capped(cloud, 40)
+    assert get(cloud.api, "cloud-machines")["shared"]["bases_max"] == 4
+
+    body = post(cloud.api, "cloud-machines/shared", {"bases": 3})["shared"]  # a number alone fixes it
+    assert (body["bases"], body["bases_mode"], body["bases_min"]) == (3, "fixed", 1)
+    assert body["bases_change"]["from"] == 2 and body["bases_change"]["to"] == 3
+    assert body["bases_change"]["reason"] == "person" and body["bases_change"]["by"].startswith("human:")
+    body = post(cloud.api, "cloud-machines/shared", {"bases_mode": "auto", "bases_min": 4})["shared"]
+    assert (body["bases"], body["bases_mode"], body["bases_min"]) == (4, "auto", 4)  # raised to the floor now
+    body = post(cloud.api, "cloud-machines/shared", {"bases_mode": "fixed"})["shared"]
+    assert (body["bases"], body["bases_mode"], body["bases_min"]) == (4, "fixed", 4)
+    post(cloud.api, "cloud-machines/shared", {"bases_min": 9}, expected=422)
+    post(cloud.api, "cloud-machines/shared", {"bases_mode": "sometimes"}, expected=422)
+    assert [json.loads(e["detail"])["to"] for e in events(cloud, "cloud_machine.bases_changed")] == [3, 4]
+
+
+def test_a_base_is_added_after_six_hours_nearly_full_with_no_room_elsewhere(cloud):
+    capped(cloud)
+    one = base_computer(cloud, CM.SHARED, 5)
+    on_base(cloud, one, "ops", "finance")
+    disk(cloud, one, 5, ("ops", "finance"))
+    balance(cloud)
+    cloud.at[0] += 5 * HOUR
+    disk(cloud, one, 30, ("ops", "finance"))  # a clean-up freed room for a while: the six hours start again
+    balance(cloud)
+    disk(cloud, one, 5, ("ops", "finance"))
+    cloud.at[0] += 10
+    balance(cloud)
+    cloud.at[0] += 6 * HOUR - 10
+    balance(cloud)
+    assert count(cloud) == 1
+    cloud.at[0] += 10
+    balance(cloud)
+    assert count(cloud) == 2 and last_change(cloud)["reason"] == "disk" and last_change(cloud)["by"] == H.TICO_ACTOR
+    # The new Base gets a bot at once, so its machine is made now; the bot stays put for gentle moves.
+    assert bases_of(cloud, "ops", "finance") == {"finance": "_shared:2", "ops": CM.SHARED}
+    assert [json.loads(e["detail"])["reason"] for e in events(cloud, "cloud_machine.base_moved")] == ["base_added"]
+    with cloud.store.read() as c:
+        assert B.settled(c, "finance", cloud.at[0])
+
+
+def test_no_base_is_added_for_disk_while_another_base_has_room(cloud):
+    capped(cloud)
+    put(cloud, CM.BASES_KEY, 2)
+    one = base_computer(cloud, CM.SHARED, 5)
+    two = base_computer(cloud, "_shared:2", 30)
+    on_base(cloud, one, "ops")  # not published: nothing can move, so Base 1 stays full
+    balance(cloud)
+    cloud.at[0] += 7 * HOUR
+    balance(cloud)
+    assert count(cloud) == 2
+    disk(cloud, two, 20)  # now no Base has room: Base 1 has been nearly full for seven hours
+    disk(cloud, one, 5, ("ops",))  # and ops can move to a new one
+    balance(cloud)
+    assert count(cloud) == 3 and last_change(cloud)["reason"] == "disk"
+
+
+def test_a_base_is_added_for_load_only_when_turns_wait_and_overflow_runs_daily(cloud):
+    capped(cloud, 32)  # room for 3 Bases
+    one = base_computer(cloud, CM.SHARED, 50)
+    on_base(cloud, one, "ops", "finance")
+    disk(cloud, one, 50, ("ops", "finance"))
+    turns(cloud, "ops", 90)
+    turns(cloud, "finance", 10)
+    hot = [(0, {"sat": 36}), (1, {"sat": 36}), (2, {"sat": 36})]
+    ovf = [(5, {"ovf": 200}), (20, {"ovf": 160})]
+    for buckets in (hot, ovf, [(0, {"sat": 60}), *ovf]):  # waits alone, overflow alone, one hot hour
+        ledger(cloud, *buckets)
+        balance(cloud)
+        assert count(cloud) == 1
+    ledger(cloud, *hot, *ovf)
+    balance(cloud)
+    assert count(cloud) == 2 and last_change(cloud)["reason"] == "load"
+    assert bases_of(cloud, "finance", "ops") == {"finance": CM.SHARED, "ops": "_shared:2"}  # the busiest bot
+    balance(cloud)  # Base 2 is being made
+    assert count(cloud) == 2
+    base_computer(cloud, "_shared:2", 50)
+    cloud.at[0] += 6 * HOUR - 10
+    ledger(cloud, *hot, *ovf)
+    balance(cloud)
+    assert count(cloud) == 2  # six hours since the last add
+    cloud.at[0] += 10
+    balance(cloud)
+    assert count(cloud) == 3
+    base_computer(cloud, "_shared:3", 50)
+    cloud.at[0] += 6 * HOUR
+    ledger(cloud, *hot, *ovf)
+    balance(cloud)
+    assert count(cloud) == 3  # HQ's CPU cap
+
+
+def test_a_load_add_waits_for_a_bot_that_can_move_to_the_new_base(cloud):
+    capped(cloud)
+    one = base_computer(cloud, CM.SHARED, 50)
+    on_base(cloud, one, "ops", "finance")  # neither checkout published yet: neither can move
+    ledger(cloud, (0, {"sat": 60}), (1, {"sat": 60}), (2, {"sat": 60}), (3, {"ovf": 600}))
+    balance(cloud)
+    assert count(cloud) == 1 and cloud.row("_shared:2") is None
+    disk(cloud, one, 50, ("ops",))
+    balance(cloud)
+    assert count(cloud) == 2 and bases_of(cloud, "ops", "finance") == {"ops": "_shared:2", "finance": CM.SHARED}
+
+
+def test_a_fixed_count_or_a_closed_company_never_scales(cloud, monkeypatch):
+    capped(cloud)
+    one = base_computer(cloud, CM.SHARED, 50)
+    on_base(cloud, one, "ops")
+    disk(cloud, one, 50, ("ops",))
+    ledger(cloud, (0, {"sat": 60}), (1, {"sat": 60}), (2, {"sat": 60}), (3, {"ovf": 600}))
+    post(cloud.api, "cloud-machines/shared", {"bases": 1})
+    cloud.at[0] += 6 * HOUR
+    ledger(cloud, (0, {"sat": 60}), (1, {"sat": 60}), (2, {"sat": 60}), (3, {"ovf": 600}))
+    balance(cloud)
+    assert count(cloud) == 1
+    post(cloud.api, "cloud-machines/shared", {"bases_mode": "auto"})
+    cloud.at[0] += 6 * HOUR
+    ledger(cloud, (0, {"sat": 60}), (1, {"sat": 60}), (2, {"sat": 60}), (3, {"ovf": 600}))
+    with cloud.store.read() as c:
+        assert A.plan(c, cloud.at[0]) == (2, "load")
+    with monkeypatch.context() as m:
+        m.setattr(CM.cloud_access, "frozen", lambda c: True)
+        balance(cloud)
+        assert count(cloud) == 1
+    balance(cloud)
+    assert count(cloud) == 2
+
+
+def quiet_pair(cloud, free_gb=80):
+    """Two Bases on auto, each with `free_gb` free, an add 8 days ago, and three quiet days in a ledger kept four."""
+    capped(cloud)
+    put(cloud, CM.BASES_KEY, 2)
+    one = base_computer(cloud, CM.SHARED, free_gb)
+    two = base_computer(cloud, "_shared:2", free_gb)
+    changed(cloud, 8 * DAY, 1, 2)
+    ledger(cloud, (96, {"sat": 30, "ovf": 300, "peak": 3}), (50, {"ovf": 60, "peak": 2}), (10, {"peak": 1}))
+    return one, two
+
+
+def test_a_base_is_removed_after_three_quiet_days_when_the_rest_hold_the_work(cloud):
+    one, two = quiet_pair(cloud)
+    on_base(cloud, two, "ops")
+    disk(cloud, two, 80, ("ops",))
+    balance(cloud)
+    assert count(cloud) == 1 and last_change(cloud)["reason"] == "quiet"
+    balance(cloud)  # drain empties Base 2 and deletes it
+    assert bases_of(cloud, "ops") == {"ops": CM.SHARED} and cloud.row("_shared:2")["deleting"]
+
+
+@pytest.mark.parametrize(
+    "case", ["recent_add", "recent_change", "full_disk", "floor", "fresh_ledger", "waited", "overflow", "peak"]
+)
+def test_no_base_is_removed_unless_every_condition_holds(cloud, case):
+    quiet_pair(cloud, free_gb=60 if case == "full_disk" else 80)  # 80 GB used would leave Base 1 20% free
+    if case == "recent_add":
+        changed(cloud, 6 * DAY, 1, 2)
+    if case == "recent_change":
+        changed(cloud, 2 * DAY, 3, 2)
+    if case == "floor":
+        post(cloud.api, "cloud-machines/shared", {"bases_mode": "auto", "bases_min": 2})
+        changed(cloud, 8 * DAY, 1, 2)
+    if case == "fresh_ledger":
+        ledger(cloud, (60, {"peak": 1}))
+    if case == "waited":
+        ledger(cloud, (96, {"peak": 1}), (40, {"sat": 1}))
+    if case == "overflow":
+        ledger(cloud, (96, {"peak": 1}), (5, {"ovf": 61}))
+    if case == "peak":
+        ledger(cloud, (96, {"peak": 1}), (30, {"peak": 3}))  # Base 1 alone takes 4 turns: 60% is 2.4
+    balance(cloud)
+    assert count(cloud) == 2
+
+
+def test_an_idle_ledger_kept_three_days_is_quiet_and_a_new_one_is_not(cloud):
+    one, two = quiet_pair(cloud)
+    on_base(cloud, two, "ops")
+    disk(cloud, two, 80, ("ops",))
+    ledger(cloud, kept=3 * 24 - 1)  # nothing ever pressed, but the ledger began under three days ago
+    balance(cloud)
+    assert count(cloud) == 2
+    cloud.at[0] += HOUR
+    balance(cloud)
+    assert count(cloud) == 1 and last_change(cloud)["reason"] == "quiet"
+
+
+def test_a_base_being_emptied_is_kept_when_an_add_is_due_again(cloud):
+    one, two = quiet_pair(cloud)
+    on_base(cloud, two, "ops")  # not published: it stays on Base 2 while Base 2 is emptied
+    balance(cloud)
+    assert count(cloud) == 1
+    with cloud.store.read() as c:
+        assert B.extra(c) == ["_shared:2"]
+    hot = [(0, {"sat": 60}), (1, {"sat": 60}), (2, {"sat": 60}), (3, {"ovf": 600})]
+    ledger(cloud, *hot)
+    balance(cloud)
+    assert count(cloud) == 1  # six hours after the last change
+    cloud.at[0] += 6 * HOUR
+    ledger(cloud, *hot)
+    balance(cloud)
+    assert count(cloud) == 2 and last_change(cloud)["reason"] == "load"
+    assert bases_of(cloud, "ops") == {"ops": "_shared:2"} and not cloud.row("_shared:2")["deleting"]
+    assert not [e for e in events(cloud, "cloud_machine.base_moved")]
+
+
+def test_a_base_filling_up_gives_one_bot_every_six_hours_to_one_with_far_more_room(cloud):
+    post(cloud.api, "cloud-machines/shared", {"bases": 2})
+    one = base_computer(cloud, CM.SHARED, 20)
+    two = base_computer(cloud, "_shared:2", 60)
+    on_base(cloud, one, "cpo", "finance", "ops")
+    disk(cloud, one, 20, ("cpo", "finance", "ops"))
+    balance(cloud)
+    assert bases_of(cloud, "cpo") == {"cpo": CM.SHARED}  # the count changed under six hours ago
+    cloud.at[0] += 6 * HOUR
+    balance(cloud)
+    balance(cloud)
+    assert bases_of(cloud, "cpo", "finance") == {"cpo": "_shared:2", "finance": CM.SHARED}
+    assert json.loads(events(cloud, "cloud_machine.base_moved")[-1]["detail"])["reason"] == "disk_spread"
+    disk(cloud, two, 49)  # 29 points apart: not far enough
+    cloud.at[0] += 6 * HOUR
+    balance(cloud)
+    assert bases_of(cloud, "finance") == {"finance": CM.SHARED}
+    disk(cloud, two, 50)
+    balance(cloud)
+    assert bases_of(cloud, "finance") == {"finance": "_shared:2"}
+    # Base 2 fills up now: the bots it took are settled for a week, and only then go back.
+    disk(cloud, one, 60, ("ops",))
+    disk(cloud, two, 20, ("cpo", "finance"))
+    cloud.at[0] += 6 * HOUR
+    balance(cloud)
+    assert bases_of(cloud, "cpo", "finance") == {"cpo": "_shared:2", "finance": "_shared:2"}
+    cloud.at[0] += B.SETTLED_FOR
+    balance(cloud)
+    assert bases_of(cloud, "cpo") == {"cpo": CM.SHARED}
+
+
+def test_a_busy_base_gives_the_bot_that_best_evens_the_load_without_flipping_it(cloud):
+    post(cloud.api, "cloud-machines/shared", {"bases": 2})
+    one = base_computer(cloud, CM.SHARED, 60)
+    two = base_computer(cloud, "_shared:2", 60)
+    on_base(cloud, one, "cpo", "finance", "ops")
+    disk(cloud, one, 60, ("cpo", "finance", "ops"))
+    on_base(cloud, two, "inbox")
+    turns(cloud, "ops", 300)
+    turns(cloud, "finance", 100)
+    turns(cloud, "cpo", 40)
+    turns(cloud, "inbox", 20)
+    cloud.at[0] += 6 * HOUR
+    balance(cloud)
+    assert bases_of(cloud, "ops", "finance", "cpo") == {"ops": CM.SHARED, "finance": CM.SHARED, "cpo": CM.SHARED}
+    ledger(cloud, (3, {"sat": 5}))  # turns waited today: now the load moves
+    balance(cloud)
+    # 440 against 20: ops (300) would leave Base 2 the busier, finance (100) leaves 340 against 120.
+    assert bases_of(cloud, "ops", "finance", "cpo") == {"ops": CM.SHARED, "finance": "_shared:2", "cpo": CM.SHARED}
+    assert json.loads(events(cloud, "cloud_machine.base_moved")[-1]["detail"])["reason"] == "load_spread"
+    balance(cloud)
+    assert bases_of(cloud, "cpo") == {"cpo": CM.SHARED}  # one move per Base every six hours
+    cloud.at[0] += 6 * HOUR
+    ledger(cloud, (3, {"sat": 5}))
+    balance(cloud)
+    assert bases_of(cloud, "cpo") == {"cpo": "_shared:2"}  # 340 against 120 is still twice: cpo leaves 300 to 160
+    cloud.at[0] += 6 * HOUR
+    ledger(cloud, (3, {"sat": 5}))
+    balance(cloud)
+    assert bases_of(cloud, "ops") == {"ops": CM.SHARED}  # under twice now
+    disk(cloud, two, 61)  # a new bot goes on the less busy Base when the disks are in the same 10 GB
+    with cloud.store.read() as c:
+        assert CM.roomiest_base(c, at=cloud.at[0]) == "_shared:2"
+
+
+def test_an_idle_look_writes_nothing(cloud, monkeypatch):
+    capped(cloud)
+    put(cloud, CM.BASES_KEY, 2)
+    one = base_computer(cloud, CM.SHARED, 50)
+    two = base_computer(cloud, "_shared:2", 50)
+    on_base(cloud, one, "ops")
+    on_base(cloud, two, "finance")
+    cloud.tick()  # the first look takes every slow look
+    balanced = []
+    monkeypatch.setattr(B, "balance", lambda *args: balanced.append(args))
+    for _ in range(3):
+        cloud.tick(A.DOWN_LOOK)
+    assert balanced == []
+    with cloud.store.read() as c:
+        assert c.execute("SELECT value FROM registry_metadata WHERE key=?", (A.LOW_DISK_KEY,)).fetchone() is None
+    disk(cloud, one, 5)  # nearly full: due a move, and a record of since when
+    cloud.tick(A.UP_LOOK)
+    assert [args[3] for args in balanced] == [("up", "gentle")]

@@ -241,8 +241,15 @@ GROW_FREE_PCT = 15  # a disk under this much free (percent), or under GROW_FREE_
 GROW_FREE_GB = 10
 BASES_KEY = "cloud-machine-bases"  # how many shared Bases the company runs (`bases`)
 BASES_MOST = 8
+BASES_POLICY_KEY = (
+    "cloud-machine-bases-policy"  # {"mode": "auto"|"fixed", "min": n}: who sets the count (`bases_policy`)
+)
+BASES_CHANGE_KEY = "cloud-machine-bases-change"  # the count's last change: {at, from, to, reason, by} (`bases_change`)
+BASES_MODES = ("auto", "fixed")
+BASE_CPU = 8  # a Large Base's CPUs; `max_bases` also keeps this many free for one overflow machine
 ROOMY_PCT = 25  # a Base with this much free (percent), or ROOMY_GB, takes a bot off a nearly full one (`roomy`)
 ROOMY_GB = 25
+PLACE_DISK_STEP = 10 * 1024**3  # free disk this close counts as the same when placing a bot: load breaks the tie
 DRAIN_WARN = 30 * 60  # a resize still waiting for turns to finish this long is on Health; it never cuts them
 GROW_RETRY = 60 * 60  # a size refused for now (HQ's CPU cap, a stop that kept failing) is tried again after this
 STOP_TRIES = 3  # stops refused in a row before a resize gives up and lets the machine run at its size
@@ -580,7 +587,8 @@ def base_label(key):
 
 
 def bases(c):
-    """How many shared Bases the company runs (BASES_KEY, 1 to BASES_MOST): 1 until a person chooses more."""
+    """How many shared Bases the company runs (BASES_KEY, 1 to BASES_MOST): 1 until a person or the
+    autoscaler (cloud_machines_autoscale, on `auto`) chooses more."""
     found = c.execute("SELECT value FROM registry_metadata WHERE key=?", (BASES_KEY,)).fetchone()
     try:
         count = json.loads(found[0]) if found else 1
@@ -595,11 +603,95 @@ def set_bases(c, count):
     at a time, then deletes each emptied Base (cloud_machines_bases.drain)."""
     if type(count) is not int or not 1 <= count <= BASES_MOST:
         raise Problem("validation", f"Bases takes a whole number from 1 to {BASES_MOST}", 422)
+    _put(c, BASES_KEY, count)
+    ensure_bases(c)
+
+
+def _put(c, key, value):
     c.execute(
         "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        (BASES_KEY, json.dumps(count)),
+        (key, json.dumps(value, separators=(",", ":"))),
     )
+
+
+def _stored_json(c, key):
+    found = c.execute("SELECT value FROM registry_metadata WHERE key=?", (key,)).fetchone()
+    try:
+        return json.loads(found[0]) if found else None
+    except (ValueError, TypeError):
+        return None
+
+
+def bases_policy(c):
+    """How the count of shared Bases is chosen: `auto` (Tico adds a Base when the ones it has are full or busy every day
+    and removes one after a quiet week, never below `min`), or `fixed` (a person's count, `set_bases`). Absent or
+    unreadable reads as auto with a floor of 1, whatever count a person chose before."""
+    value = _stored_json(c, BASES_POLICY_KEY)
+    value = value if isinstance(value, dict) else {}
+    floor = value.get("min")
+    return {
+        "mode": value["mode"] if value.get("mode") in BASES_MODES else "auto",
+        "min": floor if type(floor) is int and 1 <= floor <= BASES_MOST else 1,
+    }
+
+
+def set_bases_policy(c, mode, floor):
+    if mode not in BASES_MODES:
+        raise Problem("validation", "Bases mode is auto or fixed", 422)
+    if type(floor) is not int or not 1 <= floor <= BASES_MOST:
+        raise Problem("validation", f"The least number of Bases is a whole number from 1 to {BASES_MOST}", 422)
+    _put(c, BASES_POLICY_KEY, {"mode": mode, "min": floor})
+
+
+def bases_change(c):
+    """The count's last change ({at, from, to, reason, by}), or None before any was recorded."""
+    value = _stored_json(c, BASES_CHANGE_KEY)
+    if not isinstance(value, dict) or not isinstance(value.get("at"), (int, float)) or isinstance(value["at"], bool):
+        return None
+    if not all(type(value.get(k)) is int for k in ("from", "to")):
+        return None
+    return {
+        "at": float(value["at"]),
+        "from": value["from"],
+        "to": value["to"],
+        "reason": str(value.get("reason") or ""),
+        "by": str(value.get("by") or ""),
+    }
+
+
+def record_bases_change(c, was, count, reason, by, at):
+    """Remember a change of the count, for the autoscaler's cooldowns and the reason Settings shows."""
+    _put(c, BASES_CHANGE_KEY, {"at": at, "from": was, "to": count, "reason": reason, "by": by})
+    H.event(c, by, "cloud_machine.bases_changed", SHARED, {"from": was, "to": count, "reason": reason})
+
+
+def auto_set_bases(c, count, reason, at):
+    """Tico's own change of how many shared Bases the company runs (cloud_machines_autoscale): no person's permission,
+    and the change is recorded with its `reason` (disk, load, quiet). Whether the count changed."""
+    was = bases(c)
+    if type(count) is not int or not 1 <= count <= BASES_MOST or count == was:
+        return False
+    _put(c, BASES_KEY, count)
+    record_bases_change(c, was, count, reason, H.TICO_ACTOR, at)
     ensure_bases(c)
+    return True
+
+
+def max_bases(c, caps=None):
+    """The most shared Bases Tico runs by itself: what HQ's CPU cap (`listed_caps`) leaves after the company's own
+    machines and one overflow machine, Large Bases each, at most BASES_MOST. 1 before HQ has listed a CPU cap."""
+    caps = listed_caps(c) if caps is None else caps
+    most = caps.get("max_cpu")
+    if type(most) is not int:
+        return 1
+    by = {s["name"]: s.get("cpu") or 0 for s in sizes(c)}
+    own = sum(
+        max(by.get(r["size"], 0), by.get(r["machine_size"], 0))
+        for r in c.execute(
+            "SELECT size,machine_size FROM cloud_machines WHERE mode='cloud' AND placement='own' AND bot NOT GLOB '_*'"
+        )
+    )
+    return min(BASES_MOST, max(1, (most - own - BASE_CPU) // BASE_CPU))
 
 
 def ensure_bases(c):
@@ -662,20 +754,27 @@ def base_open(current):
 
 def roomiest_base(c, keys=None, at=None):
     """Which of shared Bases `keys` (the company's, by default) a bot goes on: one that can take it (`base_open`) before
-    one being deleted or stuck, then one with room before one nearly full (`low_disk`), then the most free disk (a Base
-    with no reading yet, such as one not made, counts as a fresh disk), then the fewest bots, then the lowest number."""
+    one being deleted or stuck, then one with room before one nearly full (`low_disk`), then the most free disk in
+    PLACE_DISK_STEP steps (a Base with no reading yet, such as one not made, counts as a fresh disk), then the least
+    turn time this past week of the bots on it (`cloud_machines_bases.base_load`), then the fewest bots, then the lowest
+    number."""
+    from .cloud_machines_bases import base_load
+
     keys = list(keys or base_keys(bases(c)))
     if len(keys) == 1:
         return keys[0]
+    at = now() if at is None else at
     disks = base_disks(c, keys, at)
     found = {key: row(c, key) for key in keys}
+    busy = {key: base_load(c, key, at) for key in keys}
 
     def rank(key):
         disk = disks[key]
         return (
             not base_open(found[key]),
             low_disk(disk),
-            -disk["free_bytes"] if disk else -float("inf"),
+            -(disk["free_bytes"] // PLACE_DISK_STEP) if disk else -float("inf"),
+            busy[key],
             len(members(c, key)),
             keys.index(key),
         )
@@ -2386,6 +2485,8 @@ class SharedChange(BaseModel):
     pause_minutes: int | None = None
     grow_storage: bool | None = None
     bases: int | None = Field(None, ge=1, le=BASES_MOST)
+    bases_mode: Literal["auto", "fixed"] | None = None
+    bases_min: int | None = Field(None, ge=1, le=BASES_MOST)
 
 
 class Empty(BaseModel):
@@ -2614,8 +2715,9 @@ def cloud_machine_sizes(request: Request, deps: Injected):
 @router.post("/api/v2/cloud-machines/shared")
 def cloud_machine_shared_set(request: Request, body: SharedChange, deps: Injected):
     """The shared cloud machines' `size` (a running one restarts at it once its turns finish), `always_on`,
-    `pause_minutes` (5 to 1440), `grow_storage` (the company's: also each own machine's until its bot chooses) and
-    `bases`, how many shared Bases the company runs (1 to 8). Owners and admins only."""
+    `pause_minutes` (5 to 1440), `grow_storage` (the company's: also each own machine's until its bot chooses) and how
+    many shared Bases the company runs: `bases` (1 to 8) alone fixes the count; `bases_mode` auto lets Tico add and
+    remove Bases, never below `bases_min` (1 to 8), and fixed keeps today's count. Owners and admins only."""
     auth, mutate, settings = deps.auth, deps.mutate, deps.settings
     who = request.state.identity
     auth.domain(who)
@@ -2625,7 +2727,16 @@ def cloud_machine_shared_set(request: Request, body: SharedChange, deps: Injecte
             raise Problem("not_cloud", "Cloud machines are for Tico Cloud companies", 409)
         return {
             "shared": change_shared(
-                c, auth, who, body.size, body.always_on, body.pause_minutes, body.grow_storage, body.bases
+                c,
+                auth,
+                who,
+                body.size,
+                body.always_on,
+                body.pause_minutes,
+                body.grow_storage,
+                body.bases,
+                body.bases_mode,
+                body.bases_min,
             ),
             **note_field(c, body.size),
         }
