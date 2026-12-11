@@ -211,7 +211,7 @@ describe('the Inbox page', () => {
   it('says the rules are paused when Decide is off, and nothing about sorting', async () => {
     answer = page([item(1, 0.5)], { ranked_by: 'rules_off' });
     draw();
-    expect(await screen.findByText(/Your Rules are paused/)).toBeTruthy();
+    expect(await screen.findByText(/Your filters are paused/)).toBeTruthy();
     expect(screen.queryByText('Sorting by your rules')).toBeNull();
   });
 
@@ -386,7 +386,7 @@ describe('the Inbox page', () => {
     const head = document.querySelector('header.ibx-top')!;
     const kids = [...head.children];
     expect(kids[0]?.tagName).toBe('H1');
-    expect(kids[1]?.getAttribute('aria-label')).toBe('Inbox rules');
+    expect(kids[1]?.getAttribute('aria-label')).toBe('Inbox filters');
 
     vi.mocked(fetch).mockClear();
     act(() => sheetGot.props?.onSaved?.('saved'));

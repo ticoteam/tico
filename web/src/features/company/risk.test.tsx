@@ -493,5 +493,8 @@ describe('Risk as Disputes @n:re:disputes', () => {
     fireEvent.click(screen.getByRole('button', { name: /Closed/ }));
     expect(within(screen.getByRole('rowgroup', { name: 'Closed disputes' })).queryByText('Refund dispute C')).toBeNull();
     expect(within(screen.getByRole('group', { name: 'Show' })).getByRole('button', { name: 'Disputes' }).getAttribute('aria-pressed')).toBe('true');
+    // the head's button opens New matter here, so it says so; Add risk is the Risks view's
+    expect(screen.getByRole('button', { name: 'Add matter' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Add risk' })).toBeNull();
   });
 });

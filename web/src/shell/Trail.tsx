@@ -92,7 +92,8 @@ export function trailOf(path: string, n: TrailNames): TrailPart[] {
       if (a) add(n.who ?? '', at('team', a));
       break;
     case 'threads':
-      add('Threads', '/threads');
+      // /threads itself redirects to the Inbox, which lists every thread
+      add('Inbox', '/inbox');
       if (a && THREADS.has(a)) add(words(a), at('threads', a));
       break;
     case 'alignment':

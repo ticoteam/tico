@@ -288,7 +288,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
     <main className="pane page ibx" aria-labelledby="ibx-h" onPointerDownCapture={() => (by.current = 'pointer')}>
       <header className="ibx-top">
         <h1 id="ibx-h">Inbox</h1>
-        <IconButton icon="rules" label="Inbox rules" quiet onClick={() => setRulesOpen(true)} />
+        <IconButton icon="rules" label="Inbox filters" quiet onClick={() => setRulesOpen(true)} />
         {current && !everyThread && (
           <span className="ibx-pager">
             <IconButton icon="chevron" label="Back" size="sm" quiet className="ibx-back" disabled={index <= 0} onClick={() => step(-1)} />
@@ -325,7 +325,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
       )}
       {reorgPrompt && !everyThread && (
         <div className="ibx-reorg" role="status">
-          <span>{reorgPrompt === 'reverted' ? 'Rules reverted.' : 'Rules saved.'} Re-prioritize?</span>
+          <span>{reorgPrompt === 'reverted' ? 'Filters reverted.' : 'Filters saved.'} Re-prioritize?</span>
           <span className="ibx-reorg-acts">
             <Button busy={reprioritizing} onClick={reprioritize}>
               Re-prioritize
@@ -346,7 +346,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
       )}
       {first?.ranked_by === 'rules_off' && (
         <p className="ibx-status" role="status">
-          Your Rules are paused: Decide is off or at its monthly limit, so nothing is hidden.
+          Your filters are paused: Decide is off or at its monthly limit, so nothing is hidden.
         </p>
       )}
       <div className="ibx-main" ref={deck}>
