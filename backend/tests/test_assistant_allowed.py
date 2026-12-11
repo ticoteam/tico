@@ -65,20 +65,21 @@ def gate(tmp_path_factory, api_database):
         ("POST", "/api/v2/webhooks/w1/sends/s1/retry", {}, "card"),
         ("POST", "/api/v2/tasks", ["not", "an", "object"], "run"),
         ("POST", "/api/v2/tasks/t1", {"status": "done", "api_key": "x"}, "card"),
+        # What only the person does signed in, on a card only their own tap runs (backend/route_policy.py person_tap).
+        ("POST", "/api/v2/me/tokens", {"label": "Chat token"}, "card"),
+        ("POST", "/api/v2/access/owner", {"person": "human:ben"}, "card"),
+        ("DELETE", "/api/v2/humans/ben", None, "card"),
+        ("DELETE", "/api/v2/company/server-connection", None, "card"),
+        ("POST", "/api/v2/access/humans/ben", {"role": "owner"}, "card"),
+        ("POST", "/api/v2/access/humans/ben", {"bot_admin": True}, "card"),
         # Person: a secret read back, a sign-in, an enrollment, the company's owner, a deletion, an Admin, an OK.
         ("POST", "/api/v2/credentials/c1/reveal", {}, "person"),
-        ("POST", "/api/v2/me/tokens", {"name": "Chat token"}, "person"),
         ("POST", "/api/v2/service-keys", {"name": "Key"}, "person"),
         ("POST", "/api/v2/access/humans/ben/password", {}, "person"),
         ("POST", "/api/v2/google/oauth-client", {}, "person"),
         ("POST", "/api/v2/mail/google/connect", {}, "person"),
         ("POST", "/api/v2/enrollments", {}, "person"),
-        ("POST", "/api/v2/access/owner", {"person": "human:ben"}, "person"),
-        ("DELETE", "/api/v2/humans/ben", None, "person"),
-        ("DELETE", "/api/v2/company/server-connection", None, "person"),
         ("PUT", "/api/v2/postal/addresses/a1/grants/bot/assistant", {}, "person"),
-        ("POST", "/api/v2/access/humans/ben", {"role": "owner"}, "person"),
-        ("POST", "/api/v2/access/humans/ben", {"bot_admin": True}, "person"),
         ("PUT", "/api/v2/access/rules", {"assistant_direct": False}, "person"),
         ("PUT", "/api/v2/letters/settings", {"mode": "approve"}, "person"),
         ("PUT", "/api/v2/letters/outboxes/o1/grants/bot/ops", {}, "person"),
@@ -127,9 +128,7 @@ def test_a_key_the_person_gives_in_chat_is_stored_as_them_and_never_read_back(ap
 @pytest.mark.parametrize(
     ("method", "path", "body"),
     [
-        ("POST", "/api/v2/me/tokens", {"name": "Chat token"}),
-        ("POST", "/api/v2/access/owner", {"person": "human:ben"}),
-        ("DELETE", "/api/v2/humans/ben", None),
+        ("POST", "/api/v2/service-keys", {"name": "Key"}),
         ("POST", "/api/v2/enrollments", {}),
     ],
 )
@@ -207,8 +206,10 @@ def test_a_send_or_spend_is_what_the_assistant_may_put_on_a_card():
         "/api/v2/webhooks/w1/sends/s1/retry",
     ):
         assert assistant.valid_operation("POST", path, None, "assistant"), path
+    # A new API token is a card only their own tap runs (backend/route_policy.py person_tap); other secrets stay theirs.
+    assert assistant.valid_operation("POST", "/api/v2/me/tokens", None, "assistant")
     for path in (
-        "/api/v2/me/tokens",
+        "/api/v2/service-keys",
         "/api/v2/calls/c1/token",
         "/api/v2/calls/c1/join",
         "/api/v2/triggers",

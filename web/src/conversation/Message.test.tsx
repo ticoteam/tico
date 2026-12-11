@@ -748,3 +748,30 @@ describe('An Inbox Rules Confirm card', () => {
     expect(within(ask).getByText('Clear all your Inbox Rules')).toBeTruthy();
   });
 });
+
+describe('A new API token from a card (backend/route_policy.py person_tap)', () => {
+  it('shows the token once, after the tap, and never keeps it in the card or the query cache', async () => {
+    const TOKEN = 'tico_pat_synthetic_value_for_test_only';
+    let status = 'pending';
+    serve((url, method) => {
+      if (url.endsWith('/api/v2/assistant/actions/tok-1') && method === 'GET')
+        return { status: 200, body: { action: { id: 'tok-1', summary: 'Make it', description: 'Make a new API token “Zapier”', status } } };
+      if (url.endsWith('/api/v2/assistant/actions/tok-1/confirm') && method === 'POST') {
+        status = 'done';
+        return {
+          status: 200,
+          body: {
+            action: { id: 'tok-1', summary: 'Make it', description: 'Make a new API token “Zapier”', status },
+            shown_once: { token: TOKEN, id: 'k1', label: 'Zapier', expires_at: '2027-01-10T00:00:00Z' },
+          },
+        };
+      }
+      return undefined;
+    });
+    show([{ ...msg(1, 'bot:tico', 'Needs your OK: Make it'), refs: { assistant: true, action: 'tok-1' } }]);
+    fireEvent.click(await screen.findByRole('button', { name: 'Make it' }));
+    expect(await screen.findByText(TOKEN)).toBeTruthy();
+    expect(screen.getByText(/shown once/)).toBeTruthy();
+    expect(JSON.stringify(queryClient.getQueryCache().getAll().map((q) => q.state.data))).not.toContain(TOKEN);
+  });
+});

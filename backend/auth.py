@@ -1063,7 +1063,7 @@ class Auth:
                     if not raw_step.isdigit():
                         raise Problem("assistant_action", "That assistant action is not being confirmed", 403)
                     step_idx = int(raw_step)
-                from .assistant import covers, own_click
+                from .assistant import covers, own_click, person_tap, signed_in_person as tap_session
 
                 row = c.execute(
                     "SELECT method,path,body,confirm_hash,running_since,proposer,delegation_origin FROM assistant_actions "
@@ -1086,7 +1086,11 @@ class Auth:
                 if step_idx is None and own_click(dict(row), path):
                     # A comment's card for what only the person does themselves (backend/comment_cards.py OWN): the
                     # server made it from their own comment, it is theirs alone, and this is their own click on it in
-                    # their own session (checked above), so the route sees exactly that and checks it as such.
+                    # their own session (checked above), so the route sees exactly that and checks it as such. The
+                    # Assistant's card for what only they do signed in (assistant.person_tap) runs only from that
+                    # signed-in session: never a personal token.
+                    if person_tap(dict(row), path) and not tap_session(who):
+                        raise Problem("assistant_action", "That assistant action is not being confirmed", 403)
                     return replace(who, confirmed=True, action_id=aid, confirm_hash=secret_hash)
                 # Recorded via whoever proposed it (the Assistant, Agent Ops for what a person asked it for, or a page's
                 # owner bot for a page chat's card: backend/page_chat_cards.py).

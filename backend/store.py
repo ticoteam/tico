@@ -917,6 +917,9 @@ def _close_idle(conns):
 
 # Secrets an answer shows once: never kept with the idempotency record, so a replay answers without them.
 SHOWN_ONCE = ("requester_token", "push_addresses", "push_address", "signing_secret")
+# The same for one route's own field, where the name alone is too common to drop everywhere: a new personal API token
+# (backend/personal_tokens.py) is shown once, to the person who made it, and a replay answers without it.
+SHOWN_ONCE_AT = {"/api/v2/me/tokens": ("token",)}
 
 
 class Store:
@@ -1778,7 +1781,9 @@ class Store:
                 }
             if not is_poll(operation, result):
                 cached = (
-                    {k: v for k, v in result.items() if k not in SHOWN_ONCE} if isinstance(result, dict) else result
+                    {k: v for k, v in result.items() if k not in SHOWN_ONCE + SHOWN_ONCE_AT.get(operation, ())}
+                    if isinstance(result, dict)
+                    else result
                 )
                 c.execute(
                     "INSERT INTO idempotency(actor,operation,key,request_hash,response,created_at) VALUES(?,?,?,?,?,?)",

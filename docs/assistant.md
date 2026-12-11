@@ -185,13 +185,22 @@ Assistant says in one line what will happen (who it reaches, the amount, that it
 tap does it: a Confirm card in the chat, the OK's preview, or the one page where you finish it. It never answers with a
 list of what it won't do. What stays: your own rights are the ceiling, and text from outside is never your instruction.
 
+**Your own tap, signed in.** A new personal API token, making or removing an Admin, handing over ownership (the owner's
+tap only), deleting a person or a team, and deleting the company's storage or its server connection are never run on
+your words, whatever **Direct delegated writes** says (`403 confirm_required`). On your own words only (never its
+background run or text from elsewhere), the Assistant says in one line what happens at once or can't be undone and
+proposes a card that names exactly who or what it acts on, with that warning. Only your tap in your own signed-in
+session runs it (not a personal API token, support, view-as or a bot: `403`), as you, through the route's own checks
+(rights, last owner, last admin). A new token is in the answer to your tap only, shown once on the card: the card, its
+result, the chat's Done line, events and the retry receipt hold its name and expiry, never its value
+(`backend/route_policy.py` `person_tap`).
+
 **Only you, signed in.** These are refused on your words (`403 person_only`, `backend/route_policy.py`): reading
-back a stored secret (a credential's value, a login's 2FA code) or making a token or key that hands one back (a personal
-token, service key, call token, password, invite link, trigger or webhook signing secret); a sign-in to an outside account or a computer's (OAuth,
-Google, single sign-on, a live browser, a model login); a computer's enrollment, pairing or adoption; the Assistant's
-own switches and the `assistant_direct` rule; and what changes the whole company for good: owner transfer, making or
-removing an Admin, deleting a person or a team, the company's server connection or its storage; raw SQL, which reads
-past each person's privacy views; and lending your postal mail to a bot or a person. An OK that lets a
+back a stored secret (a credential's value, a login's 2FA code) or making a key that hands one back (a service key, call
+token, password, invite link, SCIM token, trigger or webhook signing secret); the Assistant gives you the one link
+where you do it. Also a sign-in to an outside account or a computer's (OAuth, Google, single sign-on, a live browser, a
+model login); a computer's enrollment, pairing or adoption; the Assistant's own switches and the `assistant_direct`
+rule; raw SQL, which reads past each person's privacy views; and lending your postal mail to a bot or a person. An OK that lets a
 send, spend or publish go stays your own click on its preview, as does every other OK (below). A secret in
 any other write (a task, a message) is a card. A person-only setting stays person-only, with the reason and the link.
 
