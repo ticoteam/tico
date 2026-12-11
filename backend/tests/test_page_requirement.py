@@ -1224,19 +1224,19 @@ def _release(c, repo, tag, at, held):
         )
 
 
-def _validate_wait(c, title, *, pr=None, merged=None):
+def _validate_wait(c, title, *, pr=None, merged=None, prs=()):
     """A Validate task a bot snoozed to a date, its work on an Engineering task it filed: PR `pr` in acme/app, merged as
-    `merged` (or still open). Returns the Validate task's id."""
+    `merged` (or still open), then each (number, merged) of `prs` in link order. Returns the Validate task's id."""
     row = X.new_task(c, ANA, title, "product", assignee=WRITER)
     filed = X.new_task(c, ANA, "Build " + title, assignee=WRITER)
     c.execute(
         "INSERT INTO links (id, from_task_id, to_task_id, visit_id, kind, created_at) VALUES (?,?,?,?,?,?)",
         (H.new_id(), row["id"], filed["id"], row["visit"]["id"], "handoff", H.now()),
     )
-    if pr:
-        _link_pr(c, filed["id"], "acme/app", pr, "abc")
-        if merged:
-            _push(c, "acme/app", pr, "abc", state="merged", merged_sha=merged)
+    for number, sha in [(pr, merged)] if pr else list(prs):
+        _link_pr(c, filed["id"], "acme/app", number, "abc")
+        if sha:
+            _push(c, "acme/app", number, "abc", state="merged", merged_sha=sha)
     X.say_done(c, filed)
     E.advance(c, filed["id"])  # the filed work is done: the turn is back on the Validate task
     seen = E.task(c, row["id"])["version"]
@@ -1287,6 +1287,58 @@ def test_a_release_with_none_of_the_tasks_merges_keeps_its_dated_validate_snooze
     assert E.end_release_snoozes(c, "1.1.0", "acme/app") == []
     assert E.end_release_snoozes(c, "1.2.0", "acme/app") == []
     assert [_quiet(c, unmerged), _quiet(c, unreleased)] == before
+
+
+def _release_wake(c, task_id):
+    (said,) = [body for who, body in _bodies(c, E.task(c, task_id)) if who == WRITER and "Production runs" in body]
+    return said.split("\n")[0]
+
+
+def test_a_release_that_production_skipped_to_still_ends_the_snooze_and_says_so(c, store):
+    """Production went from 1.1.0 straight to 1.3.0: 1.2.0, the first release holding the merge, never ran there, so
+    1.3.0 is the first release production runs with the task's work. The snooze ends, and the wake does not claim 1.3.0
+    is the first release with the PR."""
+    _pipeline(c, page_settings={"with_release": True})
+    task_id = _validate_wait(c, "Importer", pr=5, merged="m5")
+    _release(c, "acme/app", "v1.1.0", "2026-11-01T00:00:00Z", {"m5": False})
+    _release(c, "acme/app", "v1.2.0", "2026-11-05T00:00:00Z", {"m5": True})
+    _release(c, "acme/app", "v1.3.0", "2026-11-09T00:00:00Z", {"m5": True})
+    X.settled(c)
+    assert E.end_release_snoozes(c, "1.1.0", "acme/app") == []
+    assert E.end_release_snoozes(c, "1.3.0", "acme/app") == [task_id]
+    assert _release_wake(c, task_id) == (
+        "Production runs 1.3.0 now (it ran 1.1.0), the first it runs with PR 5. "
+        "Your snooze ended: waiting for the first new company"
+    )
+
+
+def test_a_release_names_the_prs_it_first_holds_even_beside_a_merge_tico_has_not_read(c, store):
+    """PR 5 is first held by the release production now runs; PR 6 merged but no release was read for it. The snooze
+    ends (the unread merge may be new too) and the wake still names PR 5, whichever PR was linked first."""
+    _pipeline(c, page_settings={"with_release": True})
+    first = _validate_wait(c, "Importer", prs=[(5, "m5"), (6, "m6")])
+    last = _validate_wait(c, "Exporter", prs=[(16, "m16"), (15, "m15")])
+    _release(c, "acme/app", "v1.1.0", "2026-11-01T00:00:00Z", {"m5": False, "m15": False})
+    _release(c, "acme/app", "v1.2.0", "2026-11-05T00:00:00Z", {"m5": True, "m15": True})
+    X.settled(c)
+    assert E.end_release_snoozes(c, "1.1.0", "acme/app") == []
+    assert sorted(E.end_release_snoozes(c, "1.2.0", "acme/app")) == sorted([first, last])
+    assert _release_wake(c, first).startswith("Production runs 1.2.0 now, the first release with PR 5. ")
+    assert _release_wake(c, last).startswith("Production runs 1.2.0 now, the first release with PR 15. ")
+
+
+def test_a_release_reads_saved_releases_whatever_the_case_of_the_configured_repository(c, store):
+    """The server's release repository is configured as Acme/App; Tico saved the releases as acme/app, the PR's own
+    name. The task's work shipped in 1.1.0, so 1.2.0 brings nothing new: the snooze keeps its date."""
+    _pipeline(c, page_settings={"with_release": True})
+    task_id = _validate_wait(c, "Importer", pr=5, merged="m5")
+    _release(c, "acme/app", "v1.1.0", "2026-11-01T00:00:00Z", {"m5": True})
+    _release(c, "acme/app", "v1.2.0", "2026-11-05T00:00:00Z", {"m5": True})
+    X.settled(c)
+    before = _quiet(c, task_id)
+    assert E.end_release_snoozes(c, "1.1.0", "Acme/App") == []
+    assert E.end_release_snoozes(c, "1.2.0", "Acme/App") == []
+    assert _quiet(c, task_id) == before
 
 
 def test_any_page_on_a_task_with_prs_is_judged_with_their_newest_commits_and_an_unread_one_never_holds_it_up(c, store):
