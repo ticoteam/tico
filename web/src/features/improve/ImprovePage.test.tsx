@@ -1,12 +1,12 @@
-import { QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from '@tanstack/react-router';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createRootRoute, createRoute, Outlet } from '@tanstack/react-router';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot } from '@/actions';
 import { queryClient } from '@/data';
 import { ImprovePage } from './ImprovePage';
 import { improveQuery, type ImproveGraph, type ImproveItem, type ImproveNode } from './queries';
 import { improveSearch } from './routing';
+import { json, renderRoute } from '@/test/harness';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => null, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 
@@ -59,17 +59,10 @@ function show(at = '/improve') {
       </>
     ),
   });
-  const router = createRouter({ routeTree: root.addChildren([page]), history: createMemoryHistory({ initialEntries: [at] }) });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
-  return router;
+  return renderRoute(root.addChildren([page]), at);
 }
 
 beforeEach(() => {
-  queryClient.clear();
   queryClient.setQueryData(improveQuery.queryKey, GRAPH);
   sent.length = 0;
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
@@ -79,15 +72,10 @@ beforeEach(() => {
       sent.push({ url: u, method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
       const id = u.split('/').pop()!;
       const was = GRAPH.items.find((i) => i.id === id)!;
-      return new Response(JSON.stringify({ item: { ...was, status: 'dismissed' } }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      return json({ item: { ...was, status: 'dismissed' } });
     }
-    return new Response(JSON.stringify(u.includes('/api/v2/improve') ? GRAPH : {}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    return json(u.includes('/api/v2/improve') ? GRAPH : {});
   });
-});
-
-afterEach(() => {
-  cleanup();
-  vi.unstubAllGlobals();
 });
 
 describe('Suggestions', () => {

@@ -1,11 +1,12 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
 import { headOrder, LIST_ROWS, moreText } from '@/conversation/headMarks';
 import { AskStrip, shownOf } from './AskStrip';
 import { followed, trackDots } from './tracker';
+import { json } from '@/test/harness';
 
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn(), follow: vi.fn(() => () => {}) }));
 const run = vi.hoisted(() => vi.fn(async () => ({ ok: true })));
@@ -63,7 +64,7 @@ beforeEach(() => {
         : u.pathname === '/api/v2/tasks'
           ? { tasks: u.searchParams.get('status') === 'open' ? tasks : [], next_after: null }
           : {};
-    return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    return json(body);
   });
   queryClient.setQueryData(['me'], { id: ANA, email: '', role: 'person', slug: null });
   const actors = [
@@ -73,11 +74,6 @@ beforeEach(() => {
     { id: 'bot:ops', kind: 'agent', name: 'Ops', slug: 'ops' },
   ];
   queryClient.setQueryData(['directory'], { actors, byId: Object.fromEntries(actors.map((a) => [a.id, a])) });
-});
-afterEach(() => {
-  cleanup();
-  queryClient.clear();
-  vi.unstubAllGlobals();
 });
 
 const wrap = (ui: ReactNode) => render(<QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>);

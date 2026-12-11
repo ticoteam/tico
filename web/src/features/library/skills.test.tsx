@@ -1,8 +1,7 @@
-import { QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider, useSearch } from '@tanstack/react-router';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { useSearch } from '@tanstack/react-router';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { useState, type ReactNode } from 'react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { run } from '@/actions';
 // eslint-disable-next-line no-restricted-imports -- the test lends its router to dispatch, as the shell's ActionsRoot does
 import { bind } from '@/actions/bind';
@@ -26,6 +25,7 @@ import {
 } from './queries';
 import { skillsSearch } from './search';
 import { diffLines, SkillsPage } from './SkillsPage';
+import { json, mockFetch, mountAt, writes } from '@/test/harness';
 
 /* Skills: the one list, a skill and its installs, a proposed change and who may decide it, proposing a new one, and
    connecting Claude Code. What a person sees and presses, what is sent, and what Tico may not run. Made-up skills,
@@ -43,48 +43,16 @@ vi.mock('@/kit/VirtualList', () => ({
 }));
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 
-beforeAll(() => queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } }));
 beforeEach(() => {
-  queryClient.clear();
   queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'person', slug: null });
   queryClient.setQueryData(['directory'], { actors: [], byId: {} });
 });
-afterEach(() => {
-  cleanup();
-  vi.unstubAllGlobals();
-});
 
-interface Sent {
-  url: string;
-  method: string;
-  body: unknown;
-}
-function serve(reply: (url: string, method: string) => unknown = () => ({})) {
-  const sent: Sent[] = [];
-  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
-    const method = init?.method ?? 'GET';
-    sent.push({ url: String(url), method, body: typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body });
-    return new Response(JSON.stringify(reply(String(url), method) ?? {}), { status: 200, headers: { 'Content-Type': 'application/json' } });
-  });
-  return sent;
-}
-const writes = (sent: Sent[]) => sent.filter((x) => x.method !== 'GET').map(({ url, method, body }) => ({ url, method, body }));
+const serve = (reply: (url: string, method: string) => unknown = () => ({})) => mockFetch((url, method) => json(reply(url, method) ?? {}));
 const tico = (id: string, input: unknown) => run(id, input, { via: 'tico' });
 const owner = () => queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'owner', slug: null });
 
-function at(path: string, node: ReactNode = null) {
-  const root = createRootRoute({ component: Outlet });
-  const page = createRoute({ getParentRoute: () => root, path: path.split('?')[0] ?? '/', component: () => node });
-  const any = createRoute({ getParentRoute: () => root, path: '$', component: () => null });
-  const router = createRouter({ routeTree: root.addChildren([page, any]), history: createMemoryHistory({ initialEntries: [path] }) });
-  bind({ router });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
-  return router;
-}
+const at = (path: string, node: ReactNode = null) => mountAt(path, node, { bind });
 /** The Skills page reading its search from the address, as its route does. */
 const Skills = () => <SkillsPage search={skillsSearch(useSearch({ strict: false }))} />;
 

@@ -622,7 +622,6 @@ describe("Tico's sheet when its read fails", () => {
     stopLive();
     queryClient.clear();
     vi.restoreAllMocks();
-    vi.unstubAllGlobals();
   });
 
   const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });

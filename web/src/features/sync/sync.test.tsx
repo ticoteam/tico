@@ -1,13 +1,14 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
 import { IssueSyncSettings, MapTable } from './IssueSyncSettings';
 import { LinkSync } from './LinkSync';
 import { wordsFor, type SyncPair, type SyncPreview } from './model';
 import { SyncBanners } from './SyncBanners';
+import { json } from '@/test/harness';
 
 /* The sync screens against a stubbed server (backend/issue_sync_routes.py): the consent dialog's dry run and consent,
    its refusals and title-only states, each banner's answers, and the status map's checks before a save. Made-up rows
@@ -62,7 +63,6 @@ function base(url: string): Reply {
   return { body: {} };
 }
 
-beforeAll(() => queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } }));
 beforeEach(() => {
   sent.length = 0;
   read.length = 0;
@@ -75,10 +75,9 @@ beforeEach(() => {
     if (method !== 'GET') sent.push({ url: String(url), method, body });
     else read.push(String(url));
     const r = (await reply(String(url), method, body)) ?? base(String(url));
-    return new Response(JSON.stringify(r.body), { status: r.status ?? 200, headers: { 'Content-Type': 'application/json' } });
+    return json(r.body, r.status ?? 200);
   });
 });
-afterEach(() => vi.unstubAllGlobals());
 
 const show = (node: ReactNode) =>
   render(

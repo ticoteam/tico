@@ -1,8 +1,8 @@
-import { notifyManager, QueryClientProvider } from '@tanstack/react-query';
+import { notifyManager } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { useState, type ReactNode } from 'react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { liveText, seedRun, stepRun } from '@/conversation/queries';
 import { keys, queryClient } from '@/data';
 import { CardsContext } from '@/kit/Popover';
@@ -10,6 +10,7 @@ import { CardsContext } from '@/kit/Popover';
 import { dispatch, installPatchers } from '@/live/patch';
 import { sessionRunQuery, type TaskData } from './queries';
 import { Sessions, SessionRun, snapshotRun, useTaskLive, useTaskReadMark, useThreadRead } from './sessions';
+import { json, withQuery } from '@/test/harness';
 
 /* The Sessions list on a task's Details, the read mark it counts new from, and an agent's run over its session box. */
 
@@ -45,11 +46,7 @@ let room: Record<string, unknown> | null = null;
 function show(node: ReactNode, at: string, cards = false) {
   const root = createRootRoute({ component: () => <CardsContext value={cards}>{node}</CardsContext> });
   const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: [at] }) });
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
+  return render(<RouterProvider router={router} />, { wrapper: withQuery });
 }
 
 beforeAll(() => {
@@ -73,10 +70,9 @@ beforeEach(() => {
     calls.push({ url, method: init?.method ?? 'GET', body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined });
     const thread = /^\/api\/v2\/threads\/([^/?]+)$/.exec(url)?.[1];
     const body = url.includes('/execution') ? { execution: run } : thread ? (room ?? { id: thread, task_id: 't1' }) : {};
-    return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    return json(body);
   });
 });
-afterEach(() => vi.unstubAllGlobals());
 
 describe('Sessions', () => {
   it('lists one pill per agent, each opening its session with the address’s other words kept, new past the mark the page opened with', async () => {
@@ -231,17 +227,16 @@ const Page = ({ t }: { t: TaskData }) => (
 );
 
 describe('whether a task’s chat is its own thread', () => {
-  const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
 
   it('takes the thread’s own read over the task read’s word once it lands: a task since moved into its own room', async () => {
     room = { id: 'c2', task_id: 't1' };
-    const { result } = renderHook(() => useThreadRead({ id: 't1', conversation_id: 'c2', own_thread: false, own_thread_of: 'c2' }), { wrapper });
+    const { result } = renderHook(() => useThreadRead({ id: 't1', conversation_id: 'c2', own_thread: false, own_thread_of: 'c2' }), { wrapper: withQuery });
     expect(result.current.own).toBe(false);
     await waitFor(() => expect(result.current.own).toBe(true));
   });
 
   it('holds no word from a task read said of another conversation: it waits for the thread', async () => {
-    const { result } = renderHook(() => useThreadRead({ id: 't1', conversation_id: 'c2', own_thread: false, own_thread_of: 'c1' }), { wrapper });
+    const { result } = renderHook(() => useThreadRead({ id: 't1', conversation_id: 'c2', own_thread: false, own_thread_of: 'c1' }), { wrapper: withQuery });
     expect(result.current.own).toBeUndefined();
     await waitFor(() => expect(result.current.own).toBe(true));
   });

@@ -1,5 +1,5 @@
-import { notifyManager, QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
+import { notifyManager } from '@tanstack/react-query';
+import { createRootRoute } from '@tanstack/react-router';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot, actionsCatalog, loadAllActions } from '@/actions';
@@ -11,6 +11,7 @@ import { setSupportOpen, supportOpen } from './open';
 import type * as Failures from './failures';
 import { sendToSupport, ticketsQuery, type SupportList } from './queries';
 import { SupportChat } from './SupportChat';
+import { mockFetch, renderRoute, type Reply, withQuery } from '@/test/harness';
 
 vi.mock('@/search', () => ({ SearchDialog: () => null }));
 // No browser failures unless a test notes one: they stay for the module's life, and with any the preview is a capture.
@@ -34,18 +35,16 @@ const OPEN: SupportList = {
 };
 const CLOSED: SupportList = { enabled: true, unread: 0, tickets: [{ ...OPEN.tickets[0]!, status: 'closed', unread: 0 }] };
 
-type Reply = { status: number; body: unknown };
 let calls: { url: string; method: string; body: unknown; key: string | null }[] = [];
 let list: SupportList = OPEN;
 let reply: (url: string, method: string) => Reply | undefined = () => undefined;
 const posts = () => calls.filter((c) => c.method !== 'GET' && !c.url.endsWith('/refresh'));
 
 function serve() {
-  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
-    const method = init?.method ?? 'GET';
+  mockFetch((url, method, _body, init) => {
     const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
     calls.push({ url, method, body, key: new Headers(init?.headers).get('Idempotency-Key') });
-    const r: Reply = reply(url, method) ??
+    return reply(url, method) ??
       (url === '/api/v2/support/tickets' || url.endsWith('/refresh')
         ? { status: 200, body: list }
         : url === '/api/v2/support/compose'
@@ -57,7 +56,6 @@ function serve() {
               : url.endsWith('/read')
                 ? { status: 200, body: { ...list.tickets[0], unread: 0 } }
                 : { status: 200, body: { id: 't2', status: 'open', message: body?.message ?? '', created_at: at(5), unread: 0, messages: [] } });
-    return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } });
   });
 }
 
@@ -70,12 +68,7 @@ function show() {
       </>
     ),
   });
-  const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/tasks'] }) });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
+  renderRoute(root, '/tasks');
 }
 
 const say = async (text: string) => {
@@ -106,8 +99,6 @@ beforeEach(() => {
   serve();
 });
 afterEach(() => {
-  queryClient.clear();
-  vi.unstubAllGlobals();
   vi.mocked(browserFailures).mockReset();
 });
 
@@ -309,11 +300,7 @@ describe('Tico support › Diagnostics @s1125', () => {
   const bundle = { id: 'd1', bytes: 100, text: JSON.stringify({ format: 1, computers: { a: 1 }, logs: ['x'] }, null, 2) };
   const open = () => {
     reply = (url) => (url.startsWith('/api/v2/support/diagnostics') ? { status: 200, body: bundle } : undefined);
-    render(
-      <QueryClientProvider client={queryClient}>
-        <Diagnostics open onOpenChange={() => {}} attached={null} onAttach={() => {}} />
-      </QueryClientProvider>,
-    );
+    render(<Diagnostics open onOpenChange={() => {}} attached={null} onAttach={() => {}} />, { wrapper: withQuery });
   };
 
   it('shows exactly what goes before it is attached, and the next message carries it', async () => {

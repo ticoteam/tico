@@ -1,8 +1,7 @@
-import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Profiler, useState, type ReactNode } from 'react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot } from '@/actions';
 import { queryClient, recordVisit } from '@/data';
 import { changeWords, forgetPlaces, openOf, openTasksOver } from '@/lib';
@@ -17,6 +16,7 @@ import { Inline } from './Fact';
 import { Viewer } from '@/kit/Viewer';
 import { run } from '@/actions';
 import { answering } from './answered';
+import { ok, renderAt, renderRouter, type Reply, withQuery } from '@/test/harness';
 
 /* The task open over a page (plan: the task modal): Comments | Details on a phone, an old tab link's preview sheet, what Esc closes first, the keyboard on a
    phone, what it lets go once closed, and the page under it left alone. */
@@ -25,8 +25,6 @@ vi.mock('@/live/follow', () => ({ useFollow: vi.fn() }));
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 vi.mock('@/data', async (orig) => ({ ...(await orig<object>()), recordVisit: vi.fn() }));
 
-type Reply = { status: number; body: unknown };
-const ok = (body: unknown): Reply => ({ status: 200, body });
 const task = (more: Partial<TaskData> = {}): TaskData =>
   ({
     id: 't1',
@@ -102,12 +100,7 @@ function show(at: string, page: ReactNode = null) {
   const tree = root.addChildren([createRoute({ getParentRoute: () => root, path: '/tasks' })]);
   const router = createRouter({ routeTree: tree, history: createMemoryHistory({ initialEntries: [at] }) });
   openTasksOver(router);
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
-  return router;
+  return renderRouter(router);
 }
 const modal = () => document.querySelector<HTMLElement>('.tmd');
 const open = (router: ReturnType<typeof show>) => openOf(router.state.location.search as Record<string, unknown>);
@@ -118,11 +111,7 @@ async function tabsShown() {
   return within(modal()!).findByRole('tablist', { name: 'Task' });
 }
 
-beforeAll(() => {
-  queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
-});
 beforeEach(() => {
-  queryClient.clear();
   queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'person', slug: null });
   queryClient.setQueryData(['directory'], { actors: [], byId: {} });
   shown = task();
@@ -134,7 +123,6 @@ beforeEach(() => {
   serve();
 });
 afterEach(() => {
-  vi.unstubAllGlobals();
   vi.mocked(recordVisit).mockClear();
   delete document.documentElement.dataset.layout;
   forgetPlaces();
@@ -534,13 +522,7 @@ describe('TaskHead task switching resets local state (T2)', () => {
       redraw = () => bump((n) => n + 1);
       return <TaskHead t={cur} view="comments" onView={() => {}} onClose={() => {}} tabs={false} />;
     };
-    const root = createRootRoute({ component: Host });
-    const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/'] }) });
-    render(
-      <QueryClientProvider client={queryClient}>
-        <RouterProvider router={router} />
-      </QueryClientProvider>,
-    );
+    renderAt(Host, '/');
     // Start renaming Task Alpha
     fireEvent.click(await screen.findByRole('heading', { name: 'Task Alpha' }));
     const titleInput = screen.getByRole('textbox', { name: 'Title' }) as HTMLInputElement;
@@ -614,11 +596,7 @@ describe('Notify me when done toggle on TaskHead', () => {
         component: () => <TaskHead t={t} view="comments" onView={() => {}} onClose={() => {}} tabs={false} />,
       });
       const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/'] }) });
-      return render(
-        <QueryClientProvider client={queryClient}>
-          <RouterProvider router={router} />
-        </QueryClientProvider>,
-      );
+      return render(<RouterProvider router={router} />, { wrapper: withQuery });
     };
 
     const pipe = renderHead(task({ id: 't-pipe', pipeline_id: 'engineering', status: 'open', notify_done: false }));

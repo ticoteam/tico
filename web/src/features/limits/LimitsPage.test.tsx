@@ -1,13 +1,13 @@
-import { QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { createRootRoute } from '@tanstack/react-router';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot } from '@/actions';
 import { queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
 import { LimitsBody } from './LimitsPage';
 import type { LimitsCatalog } from './queries';
+import { json, renderRoute } from '@/test/harness';
 
 vi.mock('@/search', () => ({ SearchDialog: () => null }));
 vi.mock('@/tico/dot', () => ({ Dot: () => null, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
@@ -164,22 +164,12 @@ function show(node: ReactNode, at = '/limits') {
       </>
     ),
   });
-  const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: [at] }) });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-      <Toasts />
-    </QueryClientProvider>,
-  );
+  renderRoute(root, at, { beside: <Toasts /> });
 }
 
 beforeEach(() => {
   sent = [];
   queryClient.clear();
-});
-
-afterEach(() => {
-  vi.unstubAllGlobals();
 });
 
 describe('LimitsBody (Access & Budgets › Budgets)', () => {
@@ -192,18 +182,12 @@ describe('LimitsBody (Access & Budgets › Budgets)', () => {
       if (method !== 'GET') sent.push({ url: String(url), method, body });
       if (String(url).includes('/api/v2/limits/release')) {
         served = quiet;
-        return new Response(JSON.stringify({ bot: 'ada', released: true, catalog: quiet }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
+        return json({ bot: 'ada', released: true, catalog: quiet });
       }
       if (String(url).includes('/api/v2/limits')) {
-        return new Response(JSON.stringify(served), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
+        return json(served);
       }
-      return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      return json({});
     });
 
     show(<LimitsBody search={{}} onSearch={() => {}} />);
@@ -226,12 +210,9 @@ describe('LimitsBody (Access & Budgets › Budgets)', () => {
       const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
       if (method !== 'GET') sent.push({ url: String(url), method, body });
       if (String(url).includes('/api/v2/limits')) {
-        return new Response(JSON.stringify(data), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
+        return json(data);
       }
-      return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      return json({});
     });
 
     show(<LimitsBody search={{}} onSearch={() => {}} />);
@@ -289,21 +270,12 @@ describe('LimitsBody (Access & Budgets › Budgets)', () => {
     });
     vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
       if (String(url).includes('/api/v2/limits/release') && init?.method === 'POST') {
-        return new Response(
-          JSON.stringify({ error: { code: 'forbidden', detail: 'Only an owner or an admin may release this hold' } }),
-          {
-            status: 403,
-            headers: { 'Content-Type': 'application/json' },
-          },
-        );
+        return json({ error: { code: 'forbidden', detail: 'Only an owner or an admin may release this hold' } }, 403);
       }
       if (String(url).includes('/api/v2/limits')) {
-        return new Response(JSON.stringify(data), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
+        return json(data);
       }
-      return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      return json({});
     });
 
     show(<LimitsBody search={{ scope: 'bot:ada', period: 'daily' }} onSearch={() => {}} />);
@@ -323,12 +295,9 @@ describe('LimitsBody (Access & Budgets › Budgets)', () => {
       const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
       if (method !== 'GET') sent.push({ url: String(url), method, body });
       if (String(url).includes('/api/v2/limits')) {
-        return new Response(JSON.stringify(data), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
+        return json(data);
       }
-      return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      return json({});
     });
 
     show(<LimitsBody search={{}} onSearch={() => {}} />);

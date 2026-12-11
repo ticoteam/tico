@@ -1,8 +1,7 @@
-import { QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider, useLocation } from '@tanstack/react-router';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, useLocation } from '@tanstack/react-router';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
 // eslint-disable-next-line no-restricted-imports -- the router's error component, as the app wires it
 import { PageFault } from '@/shell/PageFault';
@@ -12,6 +11,7 @@ import { ProductsPage } from './ProductsPage';
 import { floorQuery, productsQuery } from './queries';
 import { RiskPage } from './RiskPage';
 import { loadCompany } from './routing';
+import { json, ok, renderRouter, type Reply } from '@/test/harness';
 
 /* Company: the Floor, Risk's addresses, and Products. Sample data only. */
 
@@ -19,16 +19,12 @@ vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: 
 const toasts = vi.hoisted(() => vi.fn());
 vi.mock('@/kit/Toast', async (real) => ({ ...(await real<object>()), toast: toasts }));
 
-beforeAll(() => queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } }));
 beforeEach(() => {
-  queryClient.clear();
   toasts.mockClear();
   queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'person', slug: null });
   queryClient.setQueryData(['directory'], { actors: [], byId: {} });
 });
-afterEach(() => vi.unstubAllGlobals());
 
-type Reply = { status: number; body: unknown };
 type Sent = { url: string; method: string; body: unknown };
 /** Answers every read with `reply`, and keeps each write. */
 function serve(reply: (url: string, method: string) => Reply | Promise<Reply>): Sent[] {
@@ -37,12 +33,11 @@ function serve(reply: (url: string, method: string) => Reply | Promise<Reply>): 
     const method = init?.method ?? 'GET';
     if (method !== 'GET') sent.push({ url: String(url), method, body: init?.body ? JSON.parse(String(init.body)) : null });
     const r = await reply(String(url), method);
-    return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } });
+    return json(r.body, r.status);
   });
   return sent;
 }
 const nothing = (): Reply => ({ status: 404, body: { detail: 'not_found' } });
-const ok = (body: unknown = {}): Reply => ({ status: 200, body });
 
 /** The page under a route at its own address, so a link to "." resolves as it does in the app. Given as a function, the page gets the address's search, as its route hands it in. */
 function show(page: ReactNode | ((search: Record<string, unknown>) => ReactNode), at: string, basepath = '/') {
@@ -54,12 +49,7 @@ function show(page: ReactNode | ((search: Record<string, unknown>) => ReactNode)
   const route = createRoute({ getParentRoute: () => root, path: at.split('?')[0] ?? '/', component: Routed });
   const history = createMemoryHistory({ initialEntries: [basepath === '/' ? at : basepath + at] });
   const router = createRouter({ routeTree: root.addChildren([route]), basepath, history, defaultErrorComponent: PageFault });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
-  return router;
+  return renderRouter(router);
 }
 const href = (el: HTMLElement) => decodeURIComponent(el.closest('a')?.getAttribute('href') ?? '');
 

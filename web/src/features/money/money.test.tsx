@@ -1,7 +1,6 @@
-import { QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRouter, RouterProvider, useSearch } from '@tanstack/react-router';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useSearch } from '@tanstack/react-router';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { run } from '@/actions';
 import { queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
@@ -10,31 +9,19 @@ import { loadFinance } from './load';
 import { pnlRange } from './model';
 import { pnlQuery, type Pnl } from './queries';
 import { validateFinanceSearch } from './search';
+import { mockFetch, ok, renderAt, type Reply } from '@/test/harness';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 
 // Made-up figures and names only.
-type Reply = { status: number; body: unknown };
 function serve(reply: (url: string, method: string, body: Record<string, unknown>) => Reply | Promise<Reply>) {
-  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
-    const r = await reply(String(url), init?.method ?? 'GET', typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {});
-    return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } });
-  });
+  mockFetch(async (url, method, body, init) => await reply(url, method, typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {}));
 }
-const ok = (body: unknown): Reply => ({ status: 200, body });
 
 /** The page under a router whose address drives it, as the route does. */
 function show(at: string) {
   const Finance = () => <FinancePage search={validateFinanceSearch(useSearch({ strict: false }))} />;
-  const root = createRootRoute({ component: Finance });
-  const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: [at] }) });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-      <Toasts />
-    </QueryClientProvider>,
-  );
-  return router;
+  return renderAt(Finance, at, { beside: <Toasts /> });
 }
 const searchOf = (href: string | null) => Object.fromEntries(new URL(href ?? '', 'http://x').searchParams);
 /** Picks an option from a Select. */
@@ -75,15 +62,10 @@ const PNL = (columns: Pnl['columns'], rows: Pnl['rows']): Pnl => ({
   view_version: 1,
 });
 
-beforeAll(() => {
-  queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
-});
 beforeEach(() => {
-  queryClient.clear();
   queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'person', slug: null });
   queryClient.setQueryData(['directory'], { actors: [], byId: {} });
 });
-afterEach(() => vi.unstubAllGlobals());
 
 describe('Finance @s398 @s403 @s399', () => {
   it('warms access and the landing P&L range without waiting for either read', async () => {

@@ -1,6 +1,5 @@
-import { QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { createRootRoute } from '@tanstack/react-router';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { run } from '@/actions';
 import { bind } from '@/actions/bind';
@@ -12,6 +11,7 @@ import { Conversation } from './Conversation';
 import { connectsGoogle } from './Message';
 import { timelineKey } from './queries';
 import type { ChatMessage, Variant } from './types';
+import { mockFetch, renderRoute, type Reply } from '@/test/harness';
 
 vi.mock('@/live', async (actual) => ({ ...(await actual<typeof Live>()), useFollow: () => {}, onTopic: () => () => {} }));
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
@@ -32,7 +32,6 @@ beforeAll(() => {
   Object.defineProperty(Element.prototype, 'clientHeight', { configurable: true, get: () => 600 });
   // jsdom draws no layout: sending scrolls the chat to its end.
   Object.defineProperty(Element.prototype, 'scrollTo', { configurable: true, writable: true, value: () => {} });
-  queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
 });
 afterAll(() => {
   if (saved) Object.defineProperty(Element.prototype, 'clientHeight', saved);
@@ -40,7 +39,6 @@ afterAll(() => {
   else delete (Element.prototype as { scrollTo?: unknown }).scrollTo;
 });
 afterEach(() => {
-  vi.unstubAllGlobals();
   delete document.documentElement.dataset.layout;
 });
 
@@ -56,17 +54,15 @@ const msg = (seq: number, sender: string, body: string, more: Partial<ChatMessag
   ...more,
 });
 
-type Reply = { status: number; body: unknown };
 const calls: { url: string; method: string; body: unknown }[] = [];
 function serve(reply: (url: string, method: string) => Reply | Promise<Reply> | undefined = () => undefined) {
-  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
-    const method = init?.method ?? 'GET';
-    calls.push({ url: String(url), method, body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined });
-    const r = (await reply(String(url), method)) ?? { status: 200, body: { items: [], counts: [] } };
+  mockFetch(async (url, method, body, init) => {
+    calls.push({ url, method, body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined });
+    const r = (await reply(url, method)) ?? { status: 200, body: { items: [], counts: [] } };
     // a file's bytes, read by range as a card reads them (data/range.ts)
     if (typeof r.body === 'string' && new Headers(init?.headers).has('range'))
       return new Response(r.body, { status: 206, headers: { 'Content-Range': `bytes 0-${r.body.length - 1}/${r.body.length}` } });
-    return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } });
+    return r;
   });
 }
 
@@ -79,17 +75,10 @@ function show(messages: ChatMessage[], { role = 'person', variant = 'page' }: { 
     });
   queryClient.setQueryData(timelineKey(T), { pages: [{ messages, next_cursor: null, read_marks: {} }], pageParams: [null] });
   const root = createRootRoute({ component: () => <Conversation id={T} variant={variant} /> });
-  const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/threads/t1'] }) });
-  bind({ router });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
+  renderRoute(root, '/threads/t1', { bind });
 }
 
 beforeEach(() => {
-  queryClient.clear();
   calls.length = 0;
   vi.mocked(toast).mockClear();
 });

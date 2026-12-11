@@ -1,4 +1,3 @@
-import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter } from '@tanstack/react-router';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -10,6 +9,7 @@ import * as results from './results';
 import type { Group } from './results';
 import { SearchDialog } from './SearchDialog';
 import { closeSearch, openSearch } from './state';
+import { withQuery } from '@/test/harness';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 vi.mock('./results', async (importOriginal) => {
@@ -30,8 +30,6 @@ beforeEach(() => {
 afterEach(() => {
   act(() => closeSearch());
   bind({ router: null });
-  queryClient.clear();
-  vi.unstubAllGlobals();
 });
 
 describe('Search @s1209', () => {
@@ -230,11 +228,7 @@ describe('Search @s1209', () => {
     // a choice runs through the action layer (shell.goTo), which moves this router
     const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory({ initialEntries: ['/tasks'] }) });
     bind({ router });
-    render(
-      <QueryClientProvider client={queryClient}>
-        <SearchDialog />
-      </QueryClientProvider>,
-    );
+    render(<SearchDialog />, { wrapper: withQuery });
     act(() => openSearch());
     const field = await screen.findByRole('combobox', { name: 'Search' });
     fireEvent.change(field, { target: { value: 'QA' } });
@@ -260,11 +254,7 @@ describe('Search @s1209', () => {
     noteView({ key: 'task:12', to: '/tasks/product?task=12', trail: ['Tasks', 'Product', 'Fix the login bug'] });
     noteView({ key: 'page:/library/docs/d1', to: '/library/docs/d1', trail: ['Library', 'Docs', 'Release notes'] });
     setRecentHere(me, 'page:/library/docs/d1');
-    render(
-      <QueryClientProvider client={queryClient}>
-        <SearchDialog />
-      </QueryClientProvider>,
-    );
+    render(<SearchDialog />, { wrapper: withQuery });
     act(() => openSearch());
     const views = await screen.findByRole('group', { name: 'Recent views' });
     expect(within(views).getAllByRole('option').map((o) => o.textContent)).toEqual(['Tasks › Product › Fix the login bug', 'Tasks › Product']);

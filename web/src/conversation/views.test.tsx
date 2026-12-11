@@ -1,4 +1,4 @@
-import { notifyManager, QueryClientProvider } from '@tanstack/react-query';
+import { notifyManager } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
@@ -9,6 +9,7 @@ import { useAimBox, type Aim } from './aim';
 import { Conversation } from './Conversation';
 import { sendMessage, type TaskSend } from './queries';
 import type { ChatMessage, StreamAsk } from './types';
+import { json, withQuery } from '@/test/harness';
 
 /* A task's thread seen through its views (comments, one agent's session): the real stream patchers, a stand-in server. */
 
@@ -27,7 +28,6 @@ let reach: { actor: string }[];
 /** The thread's read mark the timeline reads with. */
 let mark: number;
 let calls: { url: string; method: string; body: unknown }[];
-const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
 
 function serve() {
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
@@ -57,7 +57,7 @@ const actors = [
 
 function show(view: TimelineView, task: TaskSend = { id: 't1' }) {
   return render(<Conversation id={T} variant="task" title="QA agent" view={view} task={task} {...('comments' in view && { compose: 'Add a comment' })} />, {
-    wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+    wrapper: withQuery,
   });
 }
 
@@ -119,8 +119,6 @@ beforeEach(() => {
   serve();
 });
 afterEach(() => {
-  queryClient.clear();
-  vi.unstubAllGlobals();
   // a failed send is kept until a sign-out (queries.ts unsent): none is left for the next test
   connectionChanged('signed-out');
   connectionChanged('connecting');
@@ -241,7 +239,7 @@ describe("a task's comments", () => {
       if (!url.includes('/comments')) return json({ messages: [], next_cursor: null });
       sent.push({ body: JSON.parse(String(init?.body)), key: new Headers(init?.headers).get('Idempotency-Key') });
       // the first one reached the server; its answer never came back
-      if (fail) return new Response(JSON.stringify({ error: { code: 'timeout', detail: 'Timed out' } }), { status: 504, headers: { 'Content-Type': 'application/json' } });
+      if (fail) return json({ error: { code: 'timeout', detail: 'Timed out' } }, 504);
       return json({ comment: msg(90, ME, 'Friday') });
     });
     queryClient.setQueryData(['thread', T, 'timeline'], { pages: [{ messages: [], next_cursor: null }], pageParams: [null] });
@@ -433,7 +431,7 @@ describe("an agent's session", () => {
 
   it('shows the box but sends nothing when the person may not message the agent', async () => {
     render(<Conversation id={T} variant="task" title="QA agent" view={{ session: 'bot:qa' }} task={{ id: 't1', to: 'bot:qa' }} canSend={false} />, {
-      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+      wrapper: withQuery,
     });
     const text = await screen.findByRole('textbox', { name: 'Message QA agent' });
     fireEvent.change(text, { target: { value: 'Hello' } });
@@ -446,7 +444,6 @@ describe("an agent's session", () => {
 describe("a task's Comments box: whom it writes to", () => {
   // where each box was aimed is kept with its draft: none from another test
   beforeEach(() => localStorage.clear());
-  const wrapper = ({ children }: { children: React.ReactNode }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
   const box = (aim: Aim | null, asks?: StreamAsk[]) => <Conversation id={T} variant="task" title="QA agent" task={{ id: 't1' }} compose="Add a comment" aim={aim} asks={asks} />;
   const posts = () => calls.filter((c) => c.method === 'POST' && c.url.endsWith('/comments')).map((c) => c.body);
   const write = async (words: string, label = 'Add a comment') => {
@@ -459,7 +456,7 @@ describe("a task's Comments box: whom it writes to", () => {
 
   it('sends a Reply to the comment its chip names; × leaves that draft a plain comment, and the chip comes back', async () => {
     const asked = pages.comments[0]!;
-    render(box({ key: 'reply:m1', who: 'human:ana', words: 'Ship it Friday?', replyTo: asked }), { wrapper });
+    render(box({ key: 'reply:m1', who: 'human:ana', words: 'Ship it Friday?', replyTo: asked }), { wrapper: withQuery });
     await screen.findByText('Build is green');
     expect(chip()).toBe('↩ Ana Lee: Ship it Friday?');
     await write('Yes');
@@ -474,7 +471,7 @@ describe("a task's Comments box: whom it writes to", () => {
   });
 
   it('↩ on a message aims the box at it as a Reply; its × goes back to the box’s own aim', async () => {
-    render(box(null), { wrapper });
+    render(box(null), { wrapper: withQuery });
     await screen.findByText('Build is green');
     expect(chip()).toBeNull();
     replyOn('m6');
@@ -491,7 +488,7 @@ describe("a task's Comments box: whom it writes to", () => {
   });
 
   it('puts an @ token’s name first, once, and leaves it out once ×’d', async () => {
-    render(box({ key: 'at:bot:build', who: 'bot:build', at: '@build' }), { wrapper });
+    render(box({ key: 'at:bot:build', who: 'bot:build', at: '@build' }), { wrapper: withQuery });
     await screen.findByText('Build is green');
     expect(chip()).toBe('@build');
     await write('Is it green?');
@@ -503,7 +500,7 @@ describe("a task's Comments box: whom it writes to", () => {
 
   it('keeps the Reply it began while the words are typed, though a newer aim takes the box meanwhile', async () => {
     const first: Aim = { key: 'reply:m1', who: 'human:ana', words: 'Ship it Friday?', replyTo: pages.comments[0]! };
-    const view = render(box(first), { wrapper });
+    const view = render(box(first), { wrapper: withQuery });
     await screen.findByText('Build is green');
     fireEvent.change(screen.getByRole('textbox', { name: 'Add a comment' }), { target: { value: 'Friday, after the' } });
     view.rerender(box({ key: 'at:bot:qa', who: 'bot:qa', at: '@qa' }));
@@ -531,7 +528,7 @@ describe("a task's Comments box: whom it writes to", () => {
   it('sends Request changes’ note from a box of its own as that answer, never as a comment, then goes back to its own aim', async () => {
     const notes: string[] = [];
     let take = false;
-    render(box({ key: 'at:bot:build', who: 'bot:build', at: '@build' }, [changesOn('r1', 'v1', async (note) => (notes.push(note), take))]), { wrapper });
+    render(box({ key: 'at:bot:build', who: 'bot:build', at: '@build' }, [changesOn('r1', 'v1', async (note) => (notes.push(note), take))]), { wrapper: withQuery });
     fireEvent.click(await screen.findByRole('button', { name: 'Request changes r1' }));
     expect(chip()).toBe('↩ QA agent: changes to r1');
     // the note takes no files, and the comment's box is out of sight meanwhile
@@ -549,7 +546,7 @@ describe("a task's Comments box: whom it writes to", () => {
   });
 
   it('keeps the comment’s words and staged files through Request changes, and a note draft per approval', async () => {
-    render(box(null, [changesOn('r1', 'v1', async () => true), changesOn('r2', 'v1', async () => true)]), { wrapper });
+    render(box(null, [changesOn('r1', 'v1', async () => true), changesOn('r2', 'v1', async () => true)]), { wrapper: withQuery });
     const comment = await screen.findByRole('textbox', { name: 'Add a comment' });
     fireEvent.change(comment, { target: { value: 'The logo is off' } });
     const picker = document.querySelector<HTMLInputElement>('.chat-foot input[type=file]')!;
@@ -571,12 +568,12 @@ describe("a task's Comments box: whom it writes to", () => {
   it('restores where a draft was aimed with it: the Reply it began, a plain draft, an open Request changes', async () => {
     const q1: Aim = { key: 'reply:m1', who: 'human:ana', words: 'Ship it Friday?', replyTo: pages.comments[0]! };
     const q2: Aim = { key: 'at:bot:qa', who: 'bot:qa', at: '@qa' };
-    let view = render(box(q1), { wrapper });
+    let view = render(box(q1), { wrapper: withQuery });
     await screen.findByText('Build is green');
     fireEvent.change(screen.getByRole('textbox', { name: 'Add a comment' }), { target: { value: 'Friday' } });
     view.unmount();
     // reloaded with a newer default: the draft is still the first Reply
-    view = render(box(q2), { wrapper });
+    view = render(box(q2), { wrapper: withQuery });
     await screen.findByText('Build is green');
     expect(chip()).toBe('↩ Ana Lee: Ship it Friday?');
     await write('Friday');
@@ -585,7 +582,7 @@ describe("a task's Comments box: whom it writes to", () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remove @qa' }));
     fireEvent.change(screen.getByRole('textbox', { name: 'Add a comment' }), { target: { value: 'Unrelated' } });
     view.unmount();
-    view = render(box(q2), { wrapper });
+    view = render(box(q2), { wrapper: withQuery });
     await screen.findByText('Build is green');
     expect(chip()).toBeNull();
     await write('Unrelated');
@@ -594,11 +591,11 @@ describe("a task's Comments box: whom it writes to", () => {
     // Request changes left open with its note: back with the same pin, sent as the page sends it (no card's send now)
     const asked: { requirement: string; pin: string; note: string }[] = [];
     const sendChanges = async (c: { requirement: string; pin: string }, note: string) => (asked.push({ requirement: c.requirement, pin: c.pin, note }), true);
-    view = render(box(q2, [changesOn('r1', 'v7')]), { wrapper });
+    view = render(box(q2, [changesOn('r1', 'v7')]), { wrapper: withQuery });
     fireEvent.click(await screen.findByRole('button', { name: 'Request changes r1' }));
     fireEvent.change(screen.getByRole('textbox', { name: 'What should change?' }), { target: { value: 'Shorter' } });
     view.unmount();
-    render(<Conversation id={T} variant="task" title="QA agent" task={{ id: 't1' }} compose="Add a comment" aim={q2} sendChanges={sendChanges} />, { wrapper });
+    render(<Conversation id={T} variant="task" title="QA agent" task={{ id: 't1' }} compose="Add a comment" aim={q2} sendChanges={sendChanges} />, { wrapper: withQuery });
     const note = await screen.findByRole('textbox', { name: 'What should change?' });
     expect(note).toHaveProperty('value', 'Shorter');
     fireEvent.keyDown(note, { key: 'Enter' });

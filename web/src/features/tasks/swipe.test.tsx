@@ -1,6 +1,6 @@
 import { QueryClientProvider, queryOptions, useQuery } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { keys, queryClient } from '@/data';
 import { Swipe } from '@/kit/Swipe';
 import { Toasts } from '@/kit/Toast';
@@ -51,7 +51,6 @@ const json = ({ status = 200, body }: Reply) => new Response(JSON.stringify(body
 const refuse = (code: string, detail: string, missing: string[] = []): Reply => ({ status: 409, body: { error: { code, detail, missing, version: 3 } } });
 const saved = (stage: string | null, version: number, status = 'open'): Reply => ({ body: { task: { ...task(stage ?? 's3', version), status }, moved: true, version } });
 
-beforeAll(() => queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } }));
 beforeEach(() => {
   posts = [];
   marks = [];
@@ -67,7 +66,6 @@ beforeEach(() => {
     return json(next ?? { body: {} });
   });
 });
-afterEach(() => vi.unstubAllGlobals());
 
 const answer = (route: string, ...r: Reply[]) => (replies[route] = [...(replies[route] ?? []), ...r]);
 const MOVE = 'POST /api/v2/tasks/t7/move';

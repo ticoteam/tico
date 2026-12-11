@@ -1,5 +1,6 @@
 import { cleanup, configure } from '@testing-library/react';
-import { afterAll, afterEach, beforeEach, vi } from 'vitest';
+import type { QueryClient } from '@tanstack/react-query';
+import { afterAll, afterEach, beforeAll, beforeEach, vi } from 'vitest';
 
 // findBy/waitFor wait up to 4s: a whole-suite run on a busy machine can take over the default 1s to draw a lazy page.
 // Nothing waits that long when the code is right; it only stops false failures under load. It stays under vitest's 5s
@@ -17,8 +18,20 @@ beforeEach(() => {
   Object.defineProperty(window, 'innerWidth', { value: 1440, configurable: true });
 });
 
+/* Each file reads with the app's shared client (data/query-client.ts), never trying a failed read or write again: a
+   test that serves a failure sees it at once. It is imported here, after the file's vi.mock calls, so a file that mocks
+   what the client imports still gets its mock. Each test then starts with nothing read and no stubbed globals. */
+let shared: QueryClient | undefined;
+beforeAll(async () => {
+  ({ queryClient: shared } = await import('@/data/query-client'));
+  const { queries, mutations } = shared.getDefaultOptions();
+  shared.setDefaultOptions({ queries: { ...queries, retry: false }, mutations: { ...mutations, retry: false } });
+});
+
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
+  shared?.clear();
   localStorage.clear();
 });
 

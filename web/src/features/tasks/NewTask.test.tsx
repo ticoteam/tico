@@ -1,16 +1,16 @@
 // New task, the Add sheet: busy until the server has the task, the draft kept when it refuses, one task per Add, the
 // description sent with the title, the chips' defaults, and "Added to" only when the list will not show it. Made-up rows only.
 import '@/actions';
-import { QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { createRootRoute } from '@tanstack/react-router';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { keys, queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
 import type { Actor } from '@/data';
 import { landsIn, NewTask } from './NewTask';
 import { listParams, pipelinesQuery, type Pipeline, type TaskItem, type TaskPage } from './queries';
+import { renderRoute } from '@/test/harness';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn() }));
@@ -68,14 +68,7 @@ const made = (stage = 'build', pipeline = 'eng'): TaskItem => ({
 });
 
 function show(node: ReactNode) {
-  const router = createRouter({ routeTree: createRootRoute({ component: () => node }), history: createMemoryHistory({ initialEntries: ['/tasks/eng'] }) });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-      <Toasts />
-    </QueryClientProvider>,
-  );
-  return router;
+  return renderRoute(createRootRoute({ component: () => node }), '/tasks/eng', { beside: <Toasts /> });
 }
 
 type More = { stage?: string; initialTitle?: string; tag?: { id: string; key: string }; owner?: string | null; shows?: (t: TaskItem) => boolean };
@@ -97,16 +90,11 @@ async function choose(chip: string, option: string) {
 
 const added = () => [...document.querySelectorAll('.toasts .toast')].find((t) => t.textContent?.startsWith('Added to'));
 
-beforeAll(() => {
-  queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
-});
 beforeEach(() => {
-  queryClient.clear();
   queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'person', slug: null });
   queryClient.setQueryData(['directory'], { actors: [GM], byId: { [GM.id]: GM } });
   queryClient.setQueryData(pipelinesQuery.queryKey, [ENG, GEN]);
 });
-afterEach(() => vi.unstubAllGlobals());
 
 describe('New task', () => {
   it('refused: stays open with the draft, Add there to press again', async () => {

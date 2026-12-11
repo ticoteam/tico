@@ -1,15 +1,15 @@
 // The app's boot order: every action registered before a page imports its feature's actions (a cycle otherwise).
 import '@/actions';
-import { QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { createRootRoute } from '@tanstack/react-router';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { directoryQuery, queryClient, type Actor } from '@/data';
 import { BrowserDialog } from './BrowserView';
 import { agentsQuery, computersQuery, groupsQuery, modelsQuery, type AgentRow, type Computer } from './queries';
 import { SignIns } from './SignIns';
 import { TeamWho } from './TeamWho';
+import { json, renderRoute } from '@/test/harness';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn() }));
@@ -63,10 +63,6 @@ class Socket extends EventTarget {
   }
 }
 
-beforeAll(() => {
-  queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
-});
-
 type Sent = { url: string; method: string; body: unknown };
 let sent: Sent[] = [];
 const TICKET = 'tk-made-up-1';
@@ -80,7 +76,6 @@ function serve(reply: (url: string, method: string, body: unknown) => Response |
     return reply(u, method, body) ?? json({});
   });
 }
-const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 const screenServer = (url: string, method: string, body: unknown) => {
   if (method === 'POST' && url.endsWith('/api/v2/computers/r1/screen/sessions'))
     return json({ session_id: 's1', ticket: TICKET, control: (body as { control: boolean }).control, ws_path: `/api/v2/runners/r1/screen/ws?ticket=${TICKET}`, width: 1440, height: 900 });
@@ -90,13 +85,7 @@ const screenServer = (url: string, method: string, body: unknown) => {
 
 function show(node: ReactNode, at: string) {
   const root = createRootRoute({ component: () => node });
-  const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: [at] }) });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
-  return router;
+  return renderRoute(root, at);
 }
 
 const ana: Actor = { id: 'bot:0190-ana', kind: 'agent', name: 'Ana', slug: 'ana' };
@@ -118,10 +107,6 @@ beforeEach(() => {
   queryClient.setQueryData(computersQuery.queryKey, [studio]);
   queryClient.setQueryData(groupsQuery.queryKey, []);
   queryClient.setQueryData(modelsQuery.queryKey, { models: [], harnesses: [], default: {}, enabled_providers: [] });
-});
-afterEach(() => {
-  cleanup();
-  vi.unstubAllGlobals();
 });
 
 describe("A computer's screen", () => {

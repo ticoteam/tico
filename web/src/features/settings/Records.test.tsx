@@ -1,29 +1,26 @@
-import { QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { createRootRoute } from '@tanstack/react-router';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot } from '@/actions';
 import { run } from '@/actions/run';
 import { queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
 import { accessQuery, billingQuery, changelogQuery, directorySyncQuery, healthQuery, humansQuery, type AccessView } from './queries';
 import { SettingsPage } from './SettingsPage';
+import { json, mockFetch, ok, renderRoute, type Reply } from '@/test/harness';
 
 vi.mock('@/search', () => ({ SearchDialog: () => null }));
 vi.mock('@/tico/dot', () => ({ Dot: () => null, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 
-type Reply = { status: number; body: unknown };
 let sent: { url: string; method: string; body: unknown }[] = [];
 let read: string[] = [];
 /** Anything `reply` leaves (undefined) answers 200 with {}. */
 function serve(reply: (url: string, method: string) => Reply | undefined = () => undefined) {
-  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
-    const method = init?.method ?? 'GET';
-    if (method === 'GET') read.push(String(url));
-    else sent.push({ url: String(url), method, body: typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body });
-    const r = reply(String(url), method) ?? ok({});
-    return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } });
+  mockFetch((url, method, body) => {
+    if (method === 'GET') read.push(url);
+    else sent.push({ url, method, body });
+    return reply(url, method) ?? ok({});
   });
 }
 
@@ -36,16 +33,8 @@ function show(node: ReactNode, at: string) {
       </>
     ),
   });
-  const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: [at] }) });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-      <Toasts />
-    </QueryClientProvider>,
-  );
-  return router;
+  return renderRoute(root, at, { beside: <Toasts /> });
 }
-const ok = (body: unknown): Reply => ({ status: 200, body });
 
 async function pick(box: HTMLElement, name: RegExp) {
   fireEvent.click(box);
@@ -56,9 +45,6 @@ async function pick(box: HTMLElement, name: RegExp) {
 
 const LIST = { can_add: false, can_review: false, current_version: '0.0.1', drafts: [], next_offset: null, unread_count: 0 };
 
-beforeAll(() => {
-  queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
-});
 beforeEach(() => {
   sent = [];
   read = [];
@@ -67,7 +53,6 @@ beforeEach(() => {
   queryClient.setQueryData(['directory'], { actors: [], byId: {} });
   queryClient.setQueryData(['config'], { company_name: 'Sample Co', owner_email: 'owner@example.test', version: '0.0.1', app_name: 'Tico', public_url: '' });
 });
-afterEach(() => vi.unstubAllGlobals());
 
 describe('Settings › Changelog @s1068', () => {
   const entry = (id: string, version: string, more: Record<string, unknown> = {}) => ({
@@ -475,7 +460,7 @@ describe('Settings › Account', () => {
     const asked: string[] = [];
     vi.stubGlobal('fetch', async (url: string) => {
       asked.push(String(url));
-      return new Response(JSON.stringify({ people: [{ id: 'p1', email_digest: true }] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      return json({ people: [{ id: 'p1', email_digest: true }] });
     });
     expect(await queryClient.fetchQuery(humansQuery)).toEqual([{ id: 'p1', email_digest: true }]);
     expect(asked).toEqual(['/api/humans']);

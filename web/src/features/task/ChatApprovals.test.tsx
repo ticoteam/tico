@@ -1,10 +1,10 @@
-import { QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
 import { plainTaskUrl } from '@/test/taskReads';
 import { ChatApprovals } from './ChatApprovals';
 import type { TaskData } from './queries';
+import { json, withQuery } from '@/test/harness';
 
 /* Pinned, dismissible approval dock above an agent chat's composer:
    - Never fetches /api/v2/email/sends/ until the user explicitly clicks Review & send.
@@ -111,10 +111,6 @@ function answer(url: string, method: string): Reply {
   return { status: 404, body: {} };
 }
 
-beforeAll(() => {
-  queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
-});
-
 beforeEach(() => {
   sessionStorage.clear();
   read.length = 0;
@@ -139,20 +135,12 @@ beforeEach(() => {
       });
     }
     const r = answer(url, method);
-    return new Response(JSON.stringify(r.body), { status: r.status ?? 200, headers: { 'Content-Type': 'application/json' } });
+    return json(r.body, r.status ?? 200);
   });
 });
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
-
 const show = (agent = 'bot:lo', chat = 'agent:lo') =>
-  render(
-    <QueryClientProvider client={queryClient}>
-      <ChatApprovals agent={agent} chat={chat} />
-    </QueryClientProvider>,
-  );
+  render(<ChatApprovals agent={agent} chat={chat} />, { wrapper: withQuery });
 
 describe('ChatApprovals', () => {
   it('pins waiting email approval collapsed without ever fetching /email/sends/ until Review & send is clicked', async () => {

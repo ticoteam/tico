@@ -1,6 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { queryClient } from '@/data';
 import { ApprovalLine } from './Message';
 import type { ChatMessage, MessageApproval } from './types';
 
@@ -24,9 +23,7 @@ function serve(status: number, body: unknown) {
 }
 
 afterEach(() => {
-  vi.unstubAllGlobals();
   calls.length = 0;
-  queryClient.clear();
 });
 
 describe('ApprovalLine', () => {

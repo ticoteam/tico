@@ -1,6 +1,6 @@
-import { QueryClientProvider, QueryObserver } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRouteWithContext, createRouter, RouterProvider } from '@tanstack/react-router';
-import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
+import { QueryObserver } from '@tanstack/react-query';
+import { createMemoryHistory, createRootRouteWithContext, createRouter } from '@tanstack/react-router';
+import { act, cleanup, fireEvent, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { useState, type ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ActionsRoot } from '@/actions';
@@ -21,6 +21,7 @@ import { TasksPage } from './TasksPage';
 import { AllTasksPage, byPipeline } from './AllTasks';
 import { tasksHome } from './home';
 import { ALL_TASKS, NEW_TITLE, type TasksSearch } from './search';
+import { mockFetch, renderRouter, type Reply, withQuery } from '@/test/harness';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 type VirtualLists = typeof VirtualListModule;
@@ -40,14 +41,11 @@ vi.mock('@/kit/VirtualList', async (orig) => {
   };
 });
 
-type Reply = { status: number; body: unknown };
 let posts: { url: string; body: unknown }[] = [];
 function serve(reply: (url: string, method: string) => Reply | Promise<Reply>) {
-  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
-    const method = init?.method ?? 'GET';
-    if (method === 'POST' || method === 'PUT') posts.push({ url: String(url), body: typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body });
-    const r = await reply(String(url), method);
-    return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } });
+  mockFetch(async (url, method, body) => {
+    if (method === 'POST' || method === 'PUT') posts.push({ url, body });
+    return await reply(url, method);
   });
 }
 
@@ -65,13 +63,7 @@ function show(node: ReactNode, at: string, state?: Record<string, unknown>) {
   });
   const router = createRouter({ routeTree, context: { queryClient }, history: createMemoryHistory({ initialEntries: [at] }) });
   if (state) router.history.replace(at, state as never);
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-      <Toasts />
-    </QueryClientProvider>,
-  );
-  return router;
+  return renderRouter(router, { beside: <Toasts /> });
 }
 
 const ME = 'human:me';
@@ -112,7 +104,6 @@ const seed = (tasks: TaskItem[]) => {
 const stageOf = (id: string) => queryClient.getQueryData<{ tasks: TaskItem[] }>(listKey)?.tasks.find((t) => t.id === id)?.stage_id;
 
 beforeAll(() => {
-  queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
   installPatchers();
 });
 beforeEach(() => {
@@ -128,7 +119,6 @@ beforeEach(() => {
   queryClient.setQueryData(['tags'], []);
   queryClient.setQueryData(flowCountQuery.queryKey, { count: 0, wakeAt: null });
 });
-afterEach(() => vi.unstubAllGlobals());
 
 it('finishes the route’s pipeline read when the shell unsubscribes', async () => {
   let respond!: (reply: Reply) => void;
@@ -302,7 +292,7 @@ describe('Tasks board and list @s0 @s9 @s10', () => {
     seed([]);
     queryClient.removeQueries({ queryKey: ['flow'], exact: true });
     queryClient.setQueryData(['flow', 'count'], { count: 2, wakeAt: null, taskIds: ['a1', 'a2'] });
-    const { result } = renderHook(() => useNeedsYou(), { wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider> });
+    const { result } = renderHook(() => useNeedsYou(), { wrapper: withQuery });
     await waitFor(() => expect(result.current && [...result.current]).toEqual(['a1', 'a2']));
     expect(queryClient.getQueryCache().find({ queryKey: ['flow'], exact: true })?.isActive() ?? false).toBe(false);
     act(() => void leaveNeedsYou('a1'));
@@ -1498,7 +1488,6 @@ describe('Snoozed, Done and Closed on the board', () => {
       return { status: 200, body: { tasks: rows, cursor: 'c', next_after: null, counts: { stage: {}, total: totals[shelf] } } };
     });
   });
-  afterEach(() => cleanup());
 
   it('no tabs: the stages, then Done with its count; Closed only when it holds one; Snoozed folds under its stage', async () => {
     open({ view: 'board' });

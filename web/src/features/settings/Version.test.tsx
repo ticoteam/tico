@@ -6,11 +6,11 @@ import { configQuery, meQuery, useInitialReleaseRefresh, type ReleaseOffer } fro
 import { UpdateNotice } from '@/features/notices/exports';
 import { fixHref } from './fixes';
 import { Version } from './Version';
+import { json } from '@/test/harness';
 
 const offer: ReleaseOffer = { current: '1.2.3', latest: '1.2.4', available: true, managed: false };
 const UPDATE = '/api/v2/system/update';
 const CONFIG = '/api/v2/config';
-const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 const tick = (ms = 10) =>
   act(async () => {
     await vi.advanceTimersByTimeAsync(ms);
@@ -61,9 +61,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   client.clear();
-  vi.unstubAllGlobals();
   vi.useRealTimers();
-  localStorage.clear();
 });
 
 describe('Company updates', () => {

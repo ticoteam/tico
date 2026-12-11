@@ -1,7 +1,7 @@
 // Accessibility invariants for core kit primitives using axe-core directly (single devDep across Vitest and Playwright).
-import { cleanup, render } from '@testing-library/react';
+import { render } from '@testing-library/react';
 import axe from 'axe-core';
-import { afterEach, expect, it } from 'vitest';
+import { expect, it } from 'vitest';
 import { Button } from './Button';
 import { Combobox } from './Combobox';
 import { Dialog } from './Dialog';
@@ -21,8 +21,6 @@ async function expectAccessible(root: HTMLElement) {
   });
   expect(result.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
 }
-
-afterEach(cleanup);
 
 // One page holding the primitives, checked in one axe run: each run walks the whole tree it is given.
 it('kit primitives have no axe violations', async () => {

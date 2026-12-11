@@ -32,10 +32,8 @@ afterEach(() => {
   delete (document as { visibilityState?: string }).visibilityState;
   visible = 'visible';
   stopLive();
-  queryClient.clear();
   vi.useRealTimers();
   vi.restoreAllMocks();
-  vi.unstubAllGlobals();
 });
 
 describe('a read that failed', () => {

@@ -1,8 +1,7 @@
-import { QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { createRootRoute } from '@tanstack/react-router';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/api/client';
 import type { Ctx } from '@/actions/types';
 import { clearHeld, heldCount, noteView, queryClient, recentViewsNow, setRecentHere } from '@/data';
@@ -10,6 +9,7 @@ import { hold } from '@/data/held';
 import { signOut } from './actions';
 import { GithubConnection } from './GithubConnection';
 import { landing } from './queries';
+import { renderRoute } from '@/test/harness';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 
@@ -27,13 +27,7 @@ const serve = (reply: (method: string, url: string) => unknown) => (otherwise = 
 
 function show(node: ReactNode, at: string) {
   const root = createRootRoute({ component: () => node });
-  const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: [at] }) });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
-  return router;
+  return renderRoute(root, at);
 }
 
 const SETUP = {
@@ -45,11 +39,7 @@ const NOT_CONNECTED: Answer = { body: { connected: false, app_name: 'Acme Tico' 
 
 let submit = vi.fn<(form: HTMLFormElement) => void>();
 
-beforeAll(() => {
-  queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
-});
 beforeEach(() => {
-  queryClient.clear();
   sessionStorage.clear();
   queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'owner', slug: null });
   calls = [];
@@ -70,7 +60,6 @@ beforeEach(() => {
   });
 });
 afterEach(() => {
-  vi.unstubAllGlobals();
   vi.restoreAllMocks();
   document.querySelectorAll('form[hidden]').forEach((f) => f.remove());
 });

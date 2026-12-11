@@ -1,10 +1,11 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ModuleBlocker, ModuleView } from '@/api/schema';
 import { queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
 import { ModulesSettings } from './ModulesSettings';
+import { json } from '@/test/harness';
 
 /* Settings > Modules against a stubbed server (backend/module_state.py, finance/turn_off_routes.py): the Finance card's
    pill for each phase, the turning-off banner and its Cancel, the turn-off sheet's live blockers and inline resolves,
@@ -46,7 +47,6 @@ let mod = finance();
 let freezes: Record<string, { status: string; reason: string }> = {};
 const sent: { url: string; body: Record<string, unknown> }[] = [];
 
-beforeAll(() => queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } }));
 beforeEach(() => {
   sent.length = 0;
   mod = finance();
@@ -68,10 +68,9 @@ beforeEach(() => {
     else if (method === 'POST' && path === '/api/v2/finance/turn-off/acknowledge') answer = mod.readiness;
     else throw new Error(`unexpected request: ${method} ${path}`);
     if (method !== 'GET') sent.push({ url: path, body });
-    return new Response(JSON.stringify(answer), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    return json(answer);
   });
 });
-afterEach(() => vi.unstubAllGlobals());
 
 const show = () =>
   render(

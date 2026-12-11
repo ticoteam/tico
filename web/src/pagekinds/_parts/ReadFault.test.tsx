@@ -1,7 +1,6 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/api/client';
-import { queryClient } from '@/data/query-client';
 import { FakeEventSource, opening } from '@/live/fake-stream';
 import { startLive, stopLive } from '@/live/stream';
 import { Button } from '@/kit/Button';
@@ -39,9 +38,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   stopLive();
-  queryClient.clear();
   vi.restoreAllMocks();
-  vi.unstubAllGlobals();
 });
 
 describe('a page whose read failed', () => {

@@ -9,6 +9,7 @@ import type { TaskData } from './queries';
 import { singleStage, stageSlot, stepsOf, titleTags, viewOf } from './shell';
 import { StageSheet } from './StageSheet';
 import type { Tab } from './tabs';
+import { json } from '@/test/harness';
 
 /* The task's shell (paradigms v3.2): what its address opens, the crumb's stage slot, the stage sheet's moves (Back,
    Next, Done, Close, Reopen with a reason, Unsnooze, a held move asking "Move anyway"), and Details' Pages and files. */
@@ -71,7 +72,7 @@ const sheet = () => screen.getByRole('dialog', { name: 'Dev' });
 beforeEach(() => {
   run.mockReset();
   run.mockResolvedValue({ ok: true });
-  vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ files: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+  vi.stubGlobal('fetch', async () => json({ files: [] }));
 });
 
 describe('what the address opens', () => {

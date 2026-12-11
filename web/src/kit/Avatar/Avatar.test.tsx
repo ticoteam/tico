@@ -1,8 +1,6 @@
-import { cleanup, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { render, screen } from '@testing-library/react';
+import { describe, expect, it } from 'vitest';
 import { Avatar } from './Avatar';
-
-afterEach(cleanup);
 
 describe('a face’s busy ring', () => {
   it('rings a face working now, and one with something waiting on you amber, which wins; each says so', () => {

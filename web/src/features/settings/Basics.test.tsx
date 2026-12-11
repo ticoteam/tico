@@ -1,27 +1,23 @@
-import { QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { createRootRoute } from '@tanstack/react-router';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot } from '@/actions';
 import { queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
 import { accessQuery, directorySyncQuery, type AccessView, type DirectoryView } from './queries';
 import { SettingsPage } from './SettingsPage';
+import { json, mockFetch, renderRoute, type Reply } from '@/test/harness';
 
 vi.mock('@/search', () => ({ SearchDialog: () => null }));
 vi.mock('@/tico/dot', () => ({ Dot: () => null, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 
-type Reply = { status: number; body: unknown };
 let sent: { url: string; method: string; body: unknown }[] = [];
 
 function serve(reply: (url: string, method: string, body: unknown) => Reply | undefined = () => undefined) {
-  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
-    const method = init?.method ?? 'GET';
-    const body = typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body;
-    if (method !== 'GET') sent.push({ url: String(url), method, body });
-    const r = reply(String(url), method, body) ?? { status: 200, body: {} };
-    return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } });
+  mockFetch((url, method, body) => {
+    if (method !== 'GET') sent.push({ url, method, body });
+    return reply(url, method, body) ?? { status: 200, body: {} };
   });
 }
 
@@ -34,13 +30,7 @@ function show(node: ReactNode, at: string) {
       </>
     ),
   });
-  const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: [at] }) });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-      <Toasts />
-    </QueryClientProvider>,
-  );
+  renderRoute(root, at, { beside: <Toasts /> });
 }
 
 async function pick(box: HTMLElement, name: RegExp) {
@@ -75,10 +65,6 @@ const baseSync = (over: Partial<DirectoryView> = {}): DirectoryView => ({
   ...over,
 });
 
-beforeAll(() => {
-  queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
-});
-
 beforeEach(() => {
   sent = [];
   queryClient.clear();
@@ -88,7 +74,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -285,18 +270,18 @@ describe('Settings › Account › Ask before acting', () => {
       const body = typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body;
       if (method !== 'GET') sent.push({ url: String(url), method, body });
       if (url === '/api/v2/me/assistant' && method === 'GET') {
-        return new Response(JSON.stringify({ ask_first: askFirst }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        return json({ ask_first: askFirst });
       }
       if (url === '/api/v2/me/assistant' && method === 'PUT') {
         const reply = await new Promise<Reply>((resolve) => {
           resolvePut = resolve;
         });
-        return new Response(JSON.stringify(reply.body), { status: reply.status, headers: { 'Content-Type': 'application/json' } });
+        return json(reply.body, reply.status);
       }
       if (url === '/api/v2/me/tokens') {
-        return new Response(JSON.stringify({ tokens: [], can_create: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        return json({ tokens: [], can_create: true });
       }
-      return new Response(JSON.stringify({ people: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      return json({ people: [] });
     });
 
     show(<SettingsPage section="account" />, '/settings/account');

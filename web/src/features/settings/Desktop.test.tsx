@@ -1,8 +1,7 @@
-import { QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { createRootRoute } from '@tanstack/react-router';
+import { act, fireEvent, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot } from '@/actions';
 import { run } from '@/actions/run';
 import { queryClient } from '@/data';
@@ -10,6 +9,7 @@ import { Toasts } from '@/kit/Toast';
 import { TicoSection } from './Desktop';
 import { GatewayLines } from './Gateway';
 import { gatewayQuery } from './queries';
+import { json, renderRoute } from '@/test/harness';
 
 vi.mock('@/search', () => ({ SearchDialog: () => null }));
 vi.mock('@/tico/dot', () => ({ Dot: () => null, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
@@ -23,13 +23,7 @@ function show(node: ReactNode) {
       </>
     ),
   });
-  const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/settings/general'] }) });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-      <Toasts />
-    </QueryClientProvider>,
-  );
+  renderRoute(root, '/settings/general', { beside: <Toasts /> });
 }
 
 const bridge = (restart: () => Promise<void>) => ({
@@ -45,13 +39,8 @@ const bridge = (restart: () => Promise<void>) => ({
   },
 });
 
-beforeAll(() => {
-  queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
-});
-beforeEach(() => queryClient.clear());
 afterEach(() => {
   delete (window as { tico?: unknown }).tico;
-  vi.unstubAllGlobals();
 });
 
 describe('Settings › the desktop app', () => {
@@ -153,7 +142,7 @@ describe('Settings › Tico Gateway @s710', () => {
         error: { code: 'destination_change', detail: 'Held', name: 'Tico Gateway', old: { address: 'https://old.example.test' }, new: { address: 'https://new.example.test' }, credentials: ['Gateway key'] },
       };
       const ok = { connected: true, url: 'https://new.example.test', default_url: 'https://default.example.test', editable: true, preview: 'abc…xyz', revision: 3 };
-      return new Response(JSON.stringify(body.credentials ? ok : held), { status: body.credentials ? 200 : 409, headers: { 'Content-Type': 'application/json' } });
+      return json(body.credentials ? ok : held, body.credentials ? 200 : 409);
     });
     queryClient.setQueryData(['me'], { id: 'human:p1', email: 'owner@example.test', role: 'owner', slug: null });
     queryClient.setQueryData(gatewayQuery.queryKey, { connected: true, url: '', default_url: 'https://default.example.test', editable: true, preview: 'abc…xyz', revision: 2 });

@@ -1,7 +1,6 @@
-import { QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider, useParams } from '@tanstack/react-router';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createRootRoute, createRoute, Outlet, useParams } from '@tanstack/react-router';
+import { act, cleanup, fireEvent, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Call } from '@/api/schema';
 import { queryClient } from '@/data';
 import type { CompanyRef, TicoDesktop } from '@/desktop';
@@ -9,6 +8,7 @@ import { CallSide } from './CallSide';
 import { callQuery, transcriptQuery } from './queries';
 import type * as Session from './session';
 import type { CallState } from './session';
+import { renderRoute } from '@/test/harness';
 
 // This window's own call, when a test sets it (left a moment ago); otherwise the real session's.
 const mine = vi.hoisted(() => ({ now: null as Partial<CallState> | null }));
@@ -38,13 +38,8 @@ vi.mock('@/conversation', async () => {
 const ROOM = 'r1';
 const me: CompanyRef = { id: 'c1', origin: location.origin, name: 'Acme', email: '', active: true, self: true, signedOut: false, needs: 0 };
 
-beforeAll(() => {
-  queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false, staleTime: Infinity } });
-});
-
 let t: TicoDesktop;
 beforeEach(() => {
-  queryClient.clear();
   queryClient.setQueryData(['directory'], { actors: [], byId: {} });
   queryClient.setQueryData(callQuery(ROOM).queryKey, { id: ROOM, thread_id: 'th1', participants: [], bots: [], state: 'live' } as unknown as Call);
   t = { companies: { list: vi.fn(async () => [me]), switchTo: vi.fn(async () => {}) } } as unknown as TicoDesktop;
@@ -61,13 +56,7 @@ function show(at: string, ticoBeside = false) {
   const At = () => <CallSide room={useParams({ strict: false }).room ?? ROOM} ticoBeside={ticoBeside} />;
   const page = createRoute({ getParentRoute: () => root, path: '/call/$room', component: At });
   const tasks = createRoute({ getParentRoute: () => root, path: '/tasks', component: () => <h1>Tasks</h1> });
-  const router = createRouter({ routeTree: root.addChildren([page, tasks]), history: createMemoryHistory({ initialEntries: [at] }) });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
-  return router;
+  return renderRoute(root.addChildren([page, tasks]), at);
 }
 
 describe('links in the small call window’s chat', () => {

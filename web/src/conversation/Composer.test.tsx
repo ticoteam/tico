@@ -7,6 +7,7 @@ import { setOfflineSlot, useOfflineSlot } from '@/kit/OfflineBar';
 import { closeKeyboard } from '@/lib/keyboard';
 import { Toasts } from '@/kit/Toast';
 import { Composer, readDraft } from './Composer';
+import { withQuery } from '@/test/harness';
 
 const ME = 'human:me';
 const actors: Actor[] = [
@@ -27,16 +28,11 @@ const type = (value: string) => fireEvent.change(box(), { target: { value } });
 
 function mount(props: Partial<Parameters<typeof Composer>[0]> = {}) {
   const onSend = vi.fn();
-  render(
-    <QueryClientProvider client={queryClient}>
-      <Composer id="c1" me={ME} to="Tico" onSend={onSend} {...props} />
-    </QueryClientProvider>,
-  );
+  render(<Composer id="c1" me={ME} to="Tico" onSend={onSend} {...props} />, { wrapper: withQuery });
   return onSend;
 }
 
 beforeEach(() => {
-  queryClient.clear();
   queryClient.setQueryData<Directory>(directoryQuery.queryKey, { actors, byId: {} });
 });
 
@@ -388,11 +384,7 @@ describe('files', () => {
 describe('the offline bar', () => {
   it('stands right above the box while it is typed in, and leaves with the focus or the box', () => {
     const slot = renderHook(() => useOfflineSlot());
-    const view = render(
-      <QueryClientProvider client={queryClient}>
-        <Composer id="c1" me={ME} to="Tico" onSend={vi.fn()} />
-      </QueryClientProvider>,
-    );
+    const view = render(<Composer id="c1" me={ME} to="Tico" onSend={vi.fn()} />, { wrapper: withQuery });
     expect(slot.result.current).toBeNull();
     act(() => box().focus());
     const at = slot.result.current;
@@ -434,11 +426,7 @@ describe('the draft', () => {
     });
     localStorage.clear();
     const onSend = vi.fn(() => new Promise<boolean>(() => {}));
-    render(
-      <QueryClientProvider client={queryClient}>
-        <Composer id="c1" me={ME} to="Tico" onSend={onSend} />
-      </QueryClientProvider>,
-    );
+    render(<Composer id="c1" me={ME} to="Tico" onSend={onSend} />, { wrapper: withQuery });
     type('h');
     type('hel');
     type('hello');
@@ -453,11 +441,7 @@ describe('the draft', () => {
     expect(JSON.parse(stored()!).text).toBe('hello there');
     cleanup();
     // typed and gone before the pause: still stored
-    render(
-      <QueryClientProvider client={queryClient}>
-        <Composer id="c1" me={ME} to="Tico" onSend={onSend} />
-      </QueryClientProvider>,
-    );
+    render(<Composer id="c1" me={ME} to="Tico" onSend={onSend} />, { wrapper: withQuery });
     expect(box().value).toBe('hello there');
     type('hello again');
     cleanup();

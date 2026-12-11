@@ -1,7 +1,6 @@
-import { QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from '@tanstack/react-router';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet } from '@tanstack/react-router';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot } from '@/actions';
 import { directoryQuery, meQuery, queryClient } from '@/data';
 import { Route as EditRoute } from '@/routes/tasks.$pipeline.edit';
@@ -9,6 +8,7 @@ import './actions';
 import { pipelinesQuery, pipelineSettingsQuery, pipelineTasksQuery, type Pipeline, type PipelineSettingsRecord } from './queries';
 import { TasksPage } from './TasksPage';
 import { validateTasksSearch } from './search';
+import { json, renderRouter } from '@/test/harness';
 
 const PIPE: Pipeline = {
   id: 'eng',
@@ -180,7 +180,7 @@ function serve(handler: (url: string, method: string, body: unknown) => { status
                   : url.startsWith('/api/v2/needs-you')
                     ? { status: 200, body: { count: 0, items: [] } }
                     : { status: 200, body: {} });
-    return new Response(JSON.stringify(out.body), { status: out.status, headers: { 'Content-Type': 'application/json' } });
+    return json(out.body, out.status);
   });
 }
 
@@ -210,12 +210,7 @@ async function showAt(initial: string) {
     routeTree: root.addChildren([pipeRoute]),
     history: createMemoryHistory({ initialEntries: [initial] }),
   });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
-  return router;
+  return renderRouter(router);
 }
 
 /** Open a block's "+" and pick `item` from its menu. */
@@ -235,10 +230,6 @@ async function choose(panel: HTMLElement, box: string, label: string) {
   await waitFor(() => expect(within(panel).getByRole('combobox', { name: box }).textContent).toBe(label));
 }
 
-beforeAll(() => {
-  queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
-});
-
 beforeEach(() => {
   sent = [];
   queryClient.clear();
@@ -249,12 +240,6 @@ beforeEach(() => {
     byId: Object.fromEntries(ACTORS.map((a) => [a.id, a])),
   });
   queryClient.setQueryData(['flow'], { count: 0, items: [], task_ids: [] });
-});
-
-afterEach(() => {
-  cleanup();
-  vi.unstubAllGlobals();
-  queryClient.clear();
 });
 
 describe('Inline Edit stage SidePanel', () => {
@@ -892,56 +877,53 @@ describe('Inline Edit stage SidePanel', () => {
       if (method !== 'GET') sent.push({ url, method, body });
       if (url.startsWith('/api/v2/monitors?on=stage')) {
         await monitorsGate;
-        return new Response(
-          JSON.stringify({
-            on: 'stage:review',
-            truncated: false,
-            groups: [
-              {
-                level: 'stage',
-                monitors: [
-                  {
-                    id: 'm_complex',
-                    name: 'Escalation',
-                    status: 'active',
-                    revision: 2,
-                    pipeline_id: 'eng',
-                    stages: ['review'],
-                    target_id: '',
-                    timer: { kind: 'quiet', hours: 6 },
-                    cond: { turn: 'bot', label: 'urgent', snooze_hours_over: 12 },
-                    then: 'monitor',
-                    ask: 'Still stuck?',
-                    do: 'file',
-                    reason: '',
-                    cost: 'decision_model',
-                    on_kind: 'stage',
-                    can_edit: true,
-                  },
-                  {
-                    id: 'm_ro',
-                    name: 'Locked org rule',
-                    status: 'active',
-                    revision: 1,
-                    pipeline_id: 'eng',
-                    stages: ['review'],
-                    target_id: '',
-                    timer: { kind: 'in_stage', hours: 24 },
-                    cond: { owner_kind: 'person' },
-                    then: 'monitor',
-                    ask: 'Check SLA',
-                    do: 'tell_manager',
-                    reason: '',
-                    cost: 'decision_model',
-                    on_kind: 'stage',
-                    can_edit: false,
-                  },
-                ],
-              },
-            ],
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
+        return json({
+          on: 'stage:review',
+          truncated: false,
+          groups: [
+            {
+              level: 'stage',
+              monitors: [
+                {
+                  id: 'm_complex',
+                  name: 'Escalation',
+                  status: 'active',
+                  revision: 2,
+                  pipeline_id: 'eng',
+                  stages: ['review'],
+                  target_id: '',
+                  timer: { kind: 'quiet', hours: 6 },
+                  cond: { turn: 'bot', label: 'urgent', snooze_hours_over: 12 },
+                  then: 'monitor',
+                  ask: 'Still stuck?',
+                  do: 'file',
+                  reason: '',
+                  cost: 'decision_model',
+                  on_kind: 'stage',
+                  can_edit: true,
+                },
+                {
+                  id: 'm_ro',
+                  name: 'Locked org rule',
+                  status: 'active',
+                  revision: 1,
+                  pipeline_id: 'eng',
+                  stages: ['review'],
+                  target_id: '',
+                  timer: { kind: 'in_stage', hours: 24 },
+                  cond: { owner_kind: 'person' },
+                  then: 'monitor',
+                  ask: 'Check SLA',
+                  do: 'tell_manager',
+                  reason: '',
+                  cost: 'decision_model',
+                  on_kind: 'stage',
+                  can_edit: false,
+                },
+              ],
+            },
+          ],
+        });
       }
       if (url === '/api/v2/pipelines/eng' && method === 'GET') return Response.json({ pipeline: REC });
       if (url === '/api/v2/pipelines/eng' && method === 'POST') return Response.json({ pipeline: { ...REC, settings_version: 6 } });

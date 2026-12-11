@@ -1,11 +1,11 @@
-import { QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
+import { createRootRoute } from '@tanstack/react-router';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
 import { changeBoardSearch, forgetPlaces, keepRows, NEEDS_YOU, nextInList } from '@/lib';
 import { TaskList, type TaskListProps } from './TaskLists';
+import { json, renderRoute } from '@/test/harness';
 
 /* The list beside a task open over a page (the task modal's left column): the list it was opened from, the task in it. */
 
@@ -19,9 +19,6 @@ const cur = (r: object) => r as TaskListProps['current'];
 
 let tasks: (params: URLSearchParams) => unknown;
 const calls: string[] = [];
-beforeAll(() => {
-  queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false, staleTime: Infinity } });
-});
 beforeEach(() => {
   calls.length = 0;
   queryClient.clear();
@@ -33,22 +30,16 @@ beforeEach(() => {
     calls.push(String(url));
     const u = new URL(String(url), 'http://x');
     const body = u.pathname === '/api/v2/tasks' ? tasks(u.searchParams) : {};
-    return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    return json(body);
   });
 });
 afterEach(() => {
-  vi.unstubAllGlobals();
   forgetPlaces();
 });
 
 function show(props: TaskListProps) {
   const root = createRootRoute({ component: () => <TaskList {...props} /> });
-  const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: [`/tasks?task=${props.open}`] }) });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
+  renderRoute(root, `/tasks?task=${props.open}`);
 }
 const titles = () => [...document.querySelectorAll('.li-title')].map((t) => t.textContent);
 const head = () => document.querySelector('.li-head') as HTMLElement;

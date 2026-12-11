@@ -8,6 +8,7 @@ import { dispatch, installPatchers, resetPatchState } from '@/live/patch';
 import { StatusDots, useDoneLines } from './StatusDots';
 import { LIST_ROWS } from './headMarks';
 import { openOf } from './taskDots';
+import { json } from '@/test/harness';
 
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn(), follow: vi.fn(() => () => {}) }));
 
@@ -42,10 +43,10 @@ beforeEach(() => {
       body = { tasks: lists[`${role}:${q.get('status')}`] ?? [], next_after: null };
     } else if (u.startsWith('/api/v2/needs-you')) {
       await needsHeld;
-      if (needsRefused) return new Response(JSON.stringify({ error: { code: 'forbidden', detail: 'No.' } }), { status: 403, headers: { 'Content-Type': 'application/json' } });
+      if (needsRefused) return json({ error: { code: 'forbidden', detail: 'No.' } }, 403);
       body = { items: needs, next: null };
     }
-    return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    return json(body);
   });
   queryClient.setQueryData(['me'], { id: ANA, email: '', role: 'person', slug: null });
   const actors = [
@@ -58,9 +59,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   resetPatchState();
-  queryClient.clear();
   vi.restoreAllMocks();
-  vi.unstubAllGlobals();
 });
 
 const wrap = (ui: ReactNode) => render(<QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>);

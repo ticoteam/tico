@@ -1,7 +1,6 @@
-import { QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRouter, RouterProvider, useSearch } from '@tanstack/react-router';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useSearch } from '@tanstack/react-router';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { run } from '@/actions';
 // eslint-disable-next-line no-restricted-imports -- the test lends its router to dispatch, as the shell's ActionsRoot does
 import { bind } from '@/actions/bind';
@@ -11,12 +10,11 @@ import { FinancePage } from './Finance';
 import { addMonths, budgetDay, monthSpan, pnlRange } from './model';
 import { budgetsKey, pnlQuery, type Budget, type Pnl } from './queries';
 import { validateFinanceSearch } from './search';
+import { ok, renderAt, type Reply } from '@/test/harness';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 
 /* Finance's tabs, budgets, sources and access. Made-up figures and names only. */
-type Reply = { status: number; body: unknown };
-const ok = (body: unknown): Reply => ({ status: 200, body });
 const gets: string[] = [];
 const posted: Record<string, unknown>[] = [];
 /** Answers each read from `reply`; every write is kept and answered by `write` (by default, committed). */
@@ -37,15 +35,7 @@ function serve(reply: (url: string) => Reply, write: (body: Record<string, unkno
 
 function show(at: string) {
   const Finance = () => <FinancePage search={validateFinanceSearch(useSearch({ strict: false }))} />;
-  const router = createRouter({ routeTree: createRootRoute({ component: Finance }), history: createMemoryHistory({ initialEntries: [at] }) });
-  bind({ router });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-      <Toasts />
-    </QueryClientProvider>,
-  );
-  return router;
+  return renderAt(Finance, at, { bind, beside: <Toasts /> });
 }
 async function pick(box: HTMLElement, name: RegExp) {
   fireEvent.click(box);
@@ -116,17 +106,12 @@ const OWNER = {
 };
 const only = (row: Record<string, unknown>) => ({ teammates: [{ teammate: 'human:me', kind: 'person', rights: [], ...row }] });
 
-beforeAll(() => {
-  queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
-});
 beforeEach(() => {
-  queryClient.clear();
   gets.length = 0;
   posted.length = 0;
   queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'person', slug: null });
   queryClient.setQueryData(['directory'], { actors: [], byId: {} });
 });
-afterEach(() => vi.unstubAllGlobals());
 
 describe('Finance tabs @s398 @s402', () => {
   it('shows only the tabs the viewer has; a hidden tab says no access @s398', async () => {

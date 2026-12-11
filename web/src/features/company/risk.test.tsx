@@ -1,7 +1,6 @@
-import { QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider, useLocation } from '@tanstack/react-router';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, useLocation } from '@tanstack/react-router';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { run } from '@/actions';
 // eslint-disable-next-line no-restricted-imports -- the test lends its router to dispatch, as the shell's ActionsRoot does
 import { bind } from '@/actions/bind';
@@ -11,6 +10,7 @@ import { PageFault } from '@/shell/PageFault';
 import type { MatterDate, MatterRow, ProductList, RiskDetail, RiskList } from '@/api/schema';
 import { matterDatesQuery, matterFilesQuery, mattersQuery, productsQuery, riskQuery, risksQuery, waitingTasksQuery } from './queries';
 import { dateLine, isLate, nextDate, RiskPage, typedWhen, type RiskView } from './RiskPage';
+import { json, ok, renderRoute, type Reply } from '@/test/harness';
 
 /* Risk: the risk list, one risk, one matter and Disputes. Sample rows only. */
 
@@ -18,16 +18,12 @@ vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: 
 const toasts = vi.hoisted(() => vi.fn());
 vi.mock('@/kit/Toast', async (real) => ({ ...(await real<object>()), toast: toasts }));
 
-beforeAll(() => queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } }));
 beforeEach(() => {
-  queryClient.clear();
   toasts.mockClear();
   queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'person', slug: null });
   queryClient.setQueryData(['directory'], { actors: [], byId: {} });
 });
-afterEach(() => vi.unstubAllGlobals());
 
-type Reply = { status: number; body: unknown };
 type Sent = { url: string; method: string; body: unknown };
 /** Answers every read with `reply`, and keeps each write (a file upload as 'form'). */
 function serve(reply: (url: string, method: string) => Reply): Sent[] {
@@ -36,12 +32,11 @@ function serve(reply: (url: string, method: string) => Reply): Sent[] {
     const method = init?.method ?? 'GET';
     if (method !== 'GET') sent.push({ url: String(url), method, body: init?.body instanceof FormData ? 'form' : init?.body ? JSON.parse(String(init.body)) : null });
     const r = reply(String(url), method);
-    return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } });
+    return json(r.body, r.status);
   });
   return sent;
 }
 const nothing = (): Reply => ({ status: 404, body: { detail: 'not_found' } });
-const ok = (body: unknown = {}): Reply => ({ status: 200, body });
 
 /** The Risk page at its own address, reading its search from it as the route does. */
 function show(at: string, view: RiskView = 'risks') {
@@ -51,13 +46,7 @@ function show(at: string, view: RiskView = 'risks') {
   }
   const root = createRootRoute({ component: Outlet });
   const route = createRoute({ getParentRoute: () => root, path: at.split('?')[0] ?? '/', component: Routed });
-  const router = createRouter({ routeTree: root.addChildren([route]), history: createMemoryHistory({ initialEntries: [at] }), defaultErrorComponent: PageFault });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
-  return router;
+  return renderRoute(root.addChildren([route]), at, { defaultErrorComponent: PageFault });
 }
 const href = (el: HTMLElement) => decodeURIComponent(el.closest('a')?.getAttribute('href') ?? '');
 const recent = new Date(Date.now() - 3_600_000).toISOString();

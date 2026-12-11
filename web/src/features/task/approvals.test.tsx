@@ -1,6 +1,6 @@
-import { QueryClientProvider, useQuery } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRouter, RouterProvider, useLocation } from '@tanstack/react-router';
-import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
+import { useQuery } from '@tanstack/react-query';
+import { createMemoryHistory, createRootRoute, createRouter, useLocation } from '@tanstack/react-router';
+import { act, cleanup, fireEvent, renderHook, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot } from '@/actions';
@@ -23,6 +23,7 @@ import { PageAnswers, useAnswering } from './AskCard';
 import { TaskChat, TaskPage } from './TaskPage';
 import { Answer } from './Answer';
 import { plainTaskUrl } from '@/test/taskReads';
+import { json, renderRouter } from '@/test/harness';
 
 /* The decision (plan/approvals.html): the thing asked about opens in the preview sheet from Review › in Comments, one
    box at its foot decides it, Approve is bound to what was shown, Request changes is a message to the agent. Made-up rows only; every answer is stubbed. */
@@ -97,7 +98,6 @@ function base(url: string): Reply {
   return { body: {} };
 }
 
-beforeAll(() => queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } }));
 beforeEach(() => {
   sent.length = 0;
   keysSent.length = 0;
@@ -115,11 +115,10 @@ beforeEach(() => {
     if (method !== 'GET') keysSent.push(new Headers(init?.headers).get('Idempotency-Key'));
     const r = await (reply(url, method, String(sentUrl)) ?? base(url));
     if (r.text !== undefined) return new Response(r.text, { status: r.status ?? 200 });
-    return new Response(JSON.stringify(r.body), { status: r.status ?? 200, headers: { 'Content-Type': 'application/json' } });
+    return json(r.body, r.status ?? 200);
   });
 });
 afterEach(() => {
-  vi.unstubAllGlobals();
   vi.mocked(sendMessage).mockClear();
 });
 
@@ -182,12 +181,7 @@ function show(node: ReactNode, at: string) {
   const note = (l: typeof router.state.location) => notePlace(l.pathname, l.searchStr, l.search as Record<string, unknown>, l.state);
   note(router.state.location);
   router.subscribe('onResolved', (e) => note(e.toLocation));
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
-  return router;
+  return renderRouter(router);
 }
 
 const decision = () => screen.findByRole('region', { name: 'The decision' });

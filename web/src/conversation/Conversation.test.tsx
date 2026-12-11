@@ -1,6 +1,5 @@
 import { notifyManager, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, cleanup } from '@testing-library/react';
-import type { ReactNode } from 'react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { keys, queryClient, type Actor } from '@/data';
 import { connectionChanged } from '@/data/held';
@@ -20,6 +19,7 @@ import { markRead, waitsQuery, type Timeline } from './queries';
 import { feedLines } from '@/tico/feed';
 import { doneLines } from './taskDots';
 import type { ChatMessage } from './types';
+import { json, mockFetch, withQuery } from '@/test/harness';
 
 /* The stream, stood in for: handlers register as they do in the app; `emit` applies one frame. A `messages` frame
    first does what live/patch.ts's built-in patcher does (upsert by id into the timeline), then the module's own. */
@@ -71,21 +71,20 @@ let posts: { url: string; body: unknown }[] = [];
 const keyOf = new WeakMap<object, string | null>();
 const sends = () => posts.filter((p) => p.url.endsWith('/messages'));
 function serve(reply: (url: string) => Reply) {
-  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+  mockFetch(async (url, method, body, init) => {
     if (init?.method === 'POST') {
-      const post = { url, body: typeof init.body === 'string' ? JSON.parse(init.body) : init.body };
+      const post = { url, body };
       keyOf.set(post, new Headers(init.headers).get('Idempotency-Key'));
       posts.push(post);
     }
-    const r = await reply(url);
-    return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } });
+    return await reply(url);
   });
 }
 
 const FROM = { page: 'tasks', label: 'Tasks', item: { kind: 'pipeline', id: 'engineering' } };
 const chat = (id: string) => <Conversation id={id} variant="side" title="Ana" actor="bot:qa" from={FROM} />;
 const show = () =>
-  render(chat(T), { wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider> });
+  render(chat(T), { wrapper: withQuery });
 
 const type = (text: string) => {
   const box = screen.getByRole('textbox', { name: 'Message Ana' });
@@ -143,8 +142,6 @@ afterEach(() => {
   stopLive();
   // sends left unsent go with the session, as at a sign-out
   connectionChanged('signed-out');
-  queryClient.clear();
-  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -153,7 +150,7 @@ describe('Conversation', () => {
     const detail = 'This attachment could not be accepted';
     serve(() => ({ status, body: { error: { code: status === 422 ? 'validation' : 'too_large', detail } } }));
     render(<Conversation id={T} variant="tico" />, {
-      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+      wrapper: withQuery,
     });
     const box = screen.getByRole('textbox', { name: 'Message Tico' });
     fireEvent.paste(box, {
@@ -192,7 +189,7 @@ describe('Conversation', () => {
     serve(() => ({ status: 200, body: { comment: real } }));
     const task = { id: 't1', to: 'bot:qa' };
     render(<Conversation id={T} variant="side" title="Ana" actor="bot:qa" task={task} />, {
-      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+      wrapper: withQuery,
     });
     type('Use the new label');
     await waitFor(() => expect(posts).toHaveLength(1));
@@ -299,7 +296,7 @@ describe('Conversation', () => {
   it('keeps a failed send where the thread went read-only, without Retry, and offers Retry once it may post again', async () => {
     serve(() => ({ status: 500, body: { error: { code: 'boom', detail: 'Broke' } } }));
     const at = (canPost: boolean) => <Conversation id={T} variant="side" title="Ana" actor="bot:qa" from={FROM} canPost={canPost} readOnly="Archived · read only" />;
-    const view = render(at(true), { wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider> });
+    const view = render(at(true), { wrapper: withQuery });
     type('Ship it');
     expect(await screen.findByText(/^Not sent/)).toBeTruthy();
     view.rerender(at(false));
@@ -326,7 +323,7 @@ describe('Conversation', () => {
   it("sends the Agent bar's words to the sender's DM with that agent, found by the server, not the thread id it holds @4857", async () => {
     serve(() => ({ status: 200, body: msg(3, ME, 'Ship it') }));
     render(<Conversation id={T} variant="side" title="Ana" actor="bot:qa" from={FROM} toDm="bot:qa" />, {
-      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+      wrapper: withQuery,
     });
     type('Ship it');
     await waitFor(() => expect(sends()).toHaveLength(1));
@@ -338,7 +335,7 @@ describe('Conversation', () => {
     serve(() => ({ status: 200, body: { ...msg(3, ME, 'Ship it'), conversation_id: 'dm-new', thread_id: 'dm-new' } }));
     const onMoved = vi.fn();
     render(<Conversation id={T} variant="side" title="Ana" actor="bot:qa" from={FROM} toDm="bot:qa" onMoved={onMoved} />, {
-      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+      wrapper: withQuery,
     });
     type('Ship it');
     await waitFor(() => expect(onMoved).toHaveBeenCalledWith('dm-new'));
@@ -351,7 +348,7 @@ describe('Conversation', () => {
     serve(() => reply);
     const onMoved = vi.fn();
     const bar = (id: string) => <Conversation id={id} variant="side" title="Ana" actor="bot:qa" from={FROM} toDm="bot:qa" onMoved={onMoved} />;
-    const view = render(bar(T), { wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider> });
+    const view = render(bar(T), { wrapper: withQuery });
     const box = () => screen.getByRole('textbox', { name: 'Message Ana' }) as HTMLTextAreaElement;
     type('Ship it');
     await waitFor(() => expect(onMoved).toHaveBeenCalledWith(''));
@@ -384,7 +381,7 @@ describe('Conversation', () => {
         {bar(T)}
         <Toasts />
       </>,
-      { wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider> },
+      { wrapper: withQuery },
     );
     const box = () => screen.getByRole('textbox', { name: 'Message Ana' }) as HTMLTextAreaElement;
     type('Ship it');
@@ -477,13 +474,13 @@ describe('Conversation', () => {
           p2Fetches += 1;
           return new Promise<Response>((res) => {
             releasePage = () =>
-              res(new Response(JSON.stringify({ messages: [msg(2, 'bot:qa', 'Older')], next_cursor: 'p3', read_marks: {} }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+              res(json({ messages: [msg(2, 'bot:qa', 'Older')], next_cursor: 'p3', read_marks: {} }));
           });
         }
         if (url.includes(`/threads/${T}/timeline`) && url.includes('cursor=p3')) {
           p3Fetches += 1;
         }
-        return Promise.resolve(new Response(JSON.stringify({ messages: [], next_cursor: null, read_marks: {} }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+        return Promise.resolve(json({ messages: [], next_cursor: null, read_marks: {} }));
       }),
     );
 
@@ -511,7 +508,7 @@ describe('Conversation', () => {
   });
 
   it("takes a DM the person reads out of the menu's Dots at once, before Catch up's count is read again", () => {
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } })));
+    vi.stubGlobal('fetch', vi.fn(async () => json({})));
     queryClient.setQueryData(keys.threads.catchUp(), { count: 2, ids: ['dm-read', 'd2'], mentions: [], dms: [{ id: 'dm-read', with: 'human:p2' }, { id: 'd2', with: 'human:p3' }] });
     markRead('dm-read', 9);
     expect(queryClient.getQueryData<{ dms: unknown[] }>(keys.threads.catchUp())?.dms).toEqual([{ id: 'd2', with: 'human:p3' }]);
@@ -536,7 +533,7 @@ describe('Conversation', () => {
   });
 
   it('resets in-memory read marks on signed-out and stopLive()', () => {
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    const fetchMock = vi.fn(async () => json({}));
     vi.stubGlobal('fetch', fetchMock);
 
     markRead('th-reset-marks', 10);
@@ -632,11 +629,7 @@ describe('Message', () => {
       const c = m.refs?.call as { id?: string } | undefined;
       return c?.id ? <div role="group" aria-label={`Card ${c.id}`} /> : null;
     };
-    render(
-      <QueryClientProvider client={queryClient}>
-        <Conversation id={T} variant="page" title="Ana" card={card} />
-      </QueryClientProvider>,
-    );
+    render(<Conversation id={T} variant="page" title="Ana" card={card} />, { wrapper: withQuery });
     expect(screen.getByRole('group', { name: 'Card c1' })).toBeTruthy();
     expect(screen.getByRole('group', { name: 'Card c2' })).toBeTruthy();
     expect(screen.queryByText('Call')).toBeNull();
@@ -645,11 +638,7 @@ describe('Message', () => {
 
   it('opens a file over the page on a plain click, and leaves a modified click to the browser', () => {
     const files = [{ id: 'f1', name: 'brief.pdf', content_type: 'application/pdf' }];
-    render(
-      <QueryClientProvider client={queryClient}>
-        <Message m={msg(1, 'bot:qa', 'See this', { refs: { attachments: files } })} variant="page" me={ME} />
-      </QueryClientProvider>,
-    );
+    render(<Message m={msg(1, 'bot:qa', 'See this', { refs: { attachments: files } })} variant="page" me={ME} />, { wrapper: withQuery });
     const link = screen.getByRole('link', { name: /brief\.pdf/ });
     expect(link.getAttribute('href')).toBe('/api/v2/files/f1');
     expect(fireEvent.click(link)).toBe(false);
@@ -664,11 +653,7 @@ describe('Message', () => {
   });
 
   it('opens a Library page linked in the words over the page, never in Library', async () => {
-    render(
-      <QueryClientProvider client={queryClient}>
-        <Message m={msg(1, 'bot:qa', 'Read [the plan](/library/pages?file=file-0123456789abcdef&v=2) first')} variant="page" me={ME} />
-      </QueryClientProvider>,
-    );
+    render(<Message m={msg(1, 'bot:qa', 'Read [the plan](/library/pages?file=file-0123456789abcdef&v=2) first')} variant="page" me={ME} />, { wrapper: withQuery });
     const link = await screen.findByRole('link', { name: /the plan/ });
     expect(fireEvent.click(link)).toBe(false);
     expect(ran).toHaveBeenCalledExactlyOnceWith('files.preview', { file: 'file-0123456789abcdef', version: 2 }, { via: 'click' });
@@ -677,7 +662,6 @@ describe('Message', () => {
 
 describe('Conversation loading @s157', () => {
   it('keeps an unsent draft editable when the chat fails to load and enables sending after retry', async () => {
-    queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
     queryClient.removeQueries({ queryKey: key });
     let fail = true;
     serve((url) =>
@@ -705,15 +689,14 @@ describe('Conversation loading @s157', () => {
 });
 
 describe('Composer', () => {
-  const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
   it('keeps a draft when the box is closed immediately, and clears it once sent', () => {
     const onSend = vi.fn();
     const box = () => screen.getByRole('textbox', { name: 'Message Tico' }) as HTMLTextAreaElement;
-    const first = render(<Composer id={T} me={ME} to="Tico" onSend={onSend} />, { wrapper });
+    const first = render(<Composer id={T} me={ME} to="Tico" onSend={onSend} />, { wrapper: withQuery });
     fireEvent.change(box(), { target: { value: 'Half a thought' } });
     first.unmount();
 
-    render(<Composer id={T} me={ME} to="Tico" onSend={onSend} />, { wrapper });
+    render(<Composer id={T} me={ME} to="Tico" onSend={onSend} />, { wrapper: withQuery });
     expect(box().value).toBe('Half a thought');
 
     fireEvent.keyDown(box(), { key: 'Enter', shiftKey: true });
@@ -731,7 +714,7 @@ describe('the page it sits beside', () => {
     window.history.pushState({}, '', '/library/d1');
     document.title = 'Records production - Tico';
     render(<Conversation id={T} variant="side" title="Ana" actor="bot:qa" />, {
-      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+      wrapper: withQuery,
     });
     act(() => showPageName('Records production'));
     expect(screen.queryByText('Records production')).toBeNull();
@@ -742,7 +725,7 @@ describe('the page it sits beside', () => {
     expect((sends()[0]?.body as { refs: unknown }).refs).toEqual({ from_page: { page: 'docs', label: 'Docs' } });
     cleanup();
     render(<Conversation id={T} variant="tico" />, {
-      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+      wrapper: withQuery,
     });
     act(() => showPageName('Records production'));
     const box = screen.getByRole('textbox', { name: 'Message Tico' });
@@ -764,7 +747,7 @@ describe('the page it sits beside', () => {
     const task = (id: string, title: string, min: number) => ({ id, title, status: 'done', updated_at: at(min), done_at: at(min) });
     const done = doneLines([[task('k1', 'Fix the login bug', 1), task('k2', 'Ship the report', 2), task('k3', 'Write the docs', 3), task('k4', 'Tag the photos', 6), task('k5', 'Sort the inbox', 7)]], 'bot:qa');
     render(<Conversation id={T} variant="page" title="Ana" actor="bot:qa" from={FROM} extra={done} foldDone />, {
-      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+      wrapper: withQuery,
     });
     const run = await screen.findByRole('button', { name: /3 tasks done · today/ });
     expect(run.getAttribute('aria-expanded')).toBe('false');
@@ -784,7 +767,7 @@ describe('the page it sits beside', () => {
     seed([msg(5, 'bot:qa', '', { refs: { did: ['Merged the branch', 'Closed the ticket', 'Told the team'], done: true } })]);
     serve(() => ({ status: 200, body: {} }));
     render(<Conversation id={T} variant="page" title="Ana" actor="bot:qa" from={FROM} foldDone />, {
-      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+      wrapper: withQuery,
     });
     expect(await screen.findByText('Merged the branch')).toBeTruthy();
     expect(screen.getByText('Told the team')).toBeTruthy();
@@ -804,7 +787,7 @@ describe('the page it sits beside', () => {
       blockers: [{ id: 'notice:usage_limit:ops', line: 'Ops hit its monthly limit', since: oldSince, until: at(60), from_id: 'bot:ops', bot: 'ops', period: 'monthly' }],
     });
     render(<Conversation id={T} variant="tico" extra={drawn.extra} feed={drawn.lines} />, {
-      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+      wrapper: withQuery,
     });
     const newest = await screen.findByText('Newest loaded message');
     const hold = document.querySelector<HTMLElement>('.feed-blocker');
@@ -821,7 +804,7 @@ describe('the page it sits beside', () => {
     ]);
     serve(() => ({ status: 200, body: {} }));
     render(<Conversation id={T} variant="tico" />, {
-      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+      wrapper: withQuery,
     });
     expect(await screen.findByText('Here is the summary')).toBeTruthy();
     expect(screen.getByText('And the hold')).toBeTruthy();
@@ -833,7 +816,7 @@ describe('the page it sits beside', () => {
     seed([]);
     serve(() => ({ status: 200, body: {} }));
     render(<Conversation id={T} variant="side" title="Ana" actor="bot:qa" from={FROM} starters={['Add a widget showing…', 'What did you make?']} />, {
-      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+      wrapper: withQuery,
     });
     const box = (await screen.findByRole('textbox', { name: 'Message Ana' })) as HTMLTextAreaElement;
     fireEvent.click(await screen.findByRole('button', { name: 'Add a widget showing…' }));
@@ -852,7 +835,7 @@ describe('the page it sits beside', () => {
     serve(() => ({ status: 200, body: {} }));
     const starters = ['Add a widget showing…'];
     const { rerender } = render(<Conversation id={T} variant="side" title="Ana" actor="bot:qa" from={FROM} starters={starters} />, {
-      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+      wrapper: withQuery,
     });
     fireEvent.click(await screen.findByRole('button', { name: 'Add a widget showing…' }));
     expect((screen.getByRole('textbox', { name: 'Message Ana' }) as HTMLTextAreaElement).value).toBe('Add a widget showing ');
@@ -925,7 +908,6 @@ describe('an agent answering', () => {
   });
   const waiting = (...bots: Record<string, unknown>[]) => emit('threads', [{ kind: 'bot_status', thread_id: T, root_id: T, bots }]);
   const live = () => document.querySelector('.msg.is-live')?.textContent ?? null;
-  const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
   const words = (text: string) => emit('runs', [{ run_id: 'r1', conversation_id: T, output: { kind: 'delta', payload: { text } } }]);
   const starts = (run = 'r1') => emit('runs', [{ run_id: run, conversation_id: T, bot_id: 'qa', state: 'running' }]);
   beforeEach(() => {
@@ -934,7 +916,7 @@ describe('an agent answering', () => {
   });
 
   it('keeps the Tico bar on the thread status stream when it opens', () => {
-    const bar = render(<TicoDot id={T} />, { wrapper });
+    const bar = render(<TicoDot id={T} />, { wrapper: withQuery });
     expect(followScope).toHaveBeenLastCalledWith({ thread: T });
 
     bar.rerender(<Conversation id={T} variant="tico" />);
@@ -956,7 +938,7 @@ describe('an agent answering', () => {
     const comments = ['thread', T, 'timeline', view];
     const ask = msg(3, ME, '@qa-owner can you see why this page looks bad?');
     queryClient.setQueryData(comments, { pages: [{ messages: [msg(1, 'bot:qa', 'QA report'), ask], next_cursor: null }], pageParams: [null] });
-    render(<Conversation id={T} variant="task" view={view} task={{ id: 'k1' }} />, { wrapper });
+    render(<Conversation id={T} variant="task" view={view} task={{ id: 'k1' }} />, { wrapper: withQuery });
     expect(live()).toBeNull();
 
     waiting(wait('up_next', ask.id));
@@ -1114,7 +1096,7 @@ describe('an agent answering', () => {
       return { status: 200, body: { bots: [] } };
     });
     queryClient.setQueryData(['me'], { id: ME, email: '', role: 'person', slug: null });
-    render(chat(SUB), { wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider> });
+    render(chat(SUB), { wrapper: withQuery });
     expect(await screen.findByText('In the sub-thread')).toBeTruthy();
     // the stream names the root
     emit('threads', [{ kind: 'bot_status', thread_id: T, root_id: T, bots: [wait('stopped', 'm5', { wake_id: 'w1', retryable: true, retry_id: 'run1' })] }]);
@@ -1270,7 +1252,7 @@ describe('an agent answering', () => {
     expect(vi.getTimerCount()).toBe(timersBefore);
     // Opening `other` immediately after still reads right away (was never throttled while unopened)
     queryClient.setQueryData(['thread', other, 'timeline'], { pages: [{ messages: [], next_cursor: null, read_marks: {} }], pageParams: [null] });
-    render(chat(other), { wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider> });
+    render(chat(other), { wrapper: withQuery });
     emit('threads', [{ kind: 'bot_status', thread_id: other }]);
     expect(reads).toBe(1);
   });
@@ -1290,7 +1272,7 @@ describe('an agent answering', () => {
     queryClient.setQueryData(['thread', T, 'waits'], { bots: [], version: 0 });
     const view = { session: 'bot:qa' } as const;
     queryClient.setQueryData(['thread', T, 'timeline', view], { pages: [{ messages: [], next_cursor: null }], pageParams: [null] });
-    render(<Conversation id={T} variant="task" view={view} task={{ id: 'k1' }} />, { wrapper });
+    render(<Conversation id={T} variant="task" view={view} task={{ id: 'k1' }} />, { wrapper: withQuery });
     expect(document.querySelectorAll('.msg.is-live')).toHaveLength(1);
     expect(live()).toContain('Fixing the header');
   });
@@ -1300,7 +1282,7 @@ describe('an agent answering', () => {
     queryClient.setQueryData(['thread', T, 'waits'], { bots: [], version: 0 });
     const view = { session: 'bot:qa' } as const;
     queryClient.setQueryData(['thread', T, 'timeline', view], { pages: [{ messages: [], next_cursor: null }], pageParams: [null] });
-    render(<Conversation id={T} variant="task" view={view} task={{ id: 'k1' }} />, { wrapper });
+    render(<Conversation id={T} variant="task" view={view} task={{ id: 'k1' }} />, { wrapper: withQuery });
     expect(live()).toContain('Fixing the header');
     const posted = msg(3, 'bot:qa', 'Fixed the header.', { refs: { by_run: 'r5', turn_id: 'r0' } });
     emit('messages', [{ id: posted.id, conversation_id: T, message: posted }]);
@@ -1311,7 +1293,7 @@ describe('an agent answering', () => {
     const view = { comments: true } as const;
     const ask = msg(3, ME, '@qa-owner can you check this?');
     queryClient.setQueryData(['thread', T, 'timeline', view], { pages: [{ messages: [ask], next_cursor: null }], pageParams: [null] });
-    render(<Conversation id={T} variant="task" view={view} task={{ id: 'k1' }} />, { wrapper });
+    render(<Conversation id={T} variant="task" view={view} task={{ id: 'k1' }} />, { wrapper: withQuery });
     starts();
     words('Filing the report');
     waiting(wait('working', 'm9', { run_id: 'r1', detail: 'Thinking' }), wait('up_next', ask.id, { detail: 'Busy with other work' }));
@@ -1332,9 +1314,8 @@ describe('an agent answering', () => {
 });
 
 describe("a task's Comments (R1 to R4)", () => {
-  const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
   const comments = (more: Partial<Parameters<typeof Conversation>[0]> = {}) =>
-    render(<Conversation id={T} variant="task" title="Builder" task={{ id: 'task1' }} pageReads {...more} />, { wrapper });
+    render(<Conversation id={T} variant="task" title="Builder" task={{ id: 'task1' }} pageReads {...more} />, { wrapper: withQuery });
   // read at `readAt` (a minute of today's noon hour, as `at` gives): the newest page's window reaches that time
   const seedMore = (messages: ChatMessage[], more: boolean, readAt = at(59)) =>
     queryClient.setQueryData(key, { pages: [{ messages, next_cursor: more ? 1 : null, read_marks: { [T]: 9 } }], pageParams: [null] }, { updatedAt: Date.parse(readAt) });
@@ -1428,7 +1409,7 @@ describe("a task's Comments (R1 to R4)", () => {
         <Toasts />
         <Conversation id={T} variant="task" title="Builder" task={{ id: 'task1' }} pageReads />
       </>,
-      { wrapper },
+      { wrapper: withQuery },
     );
     expect(await screen.findByText("Older messages didn't load")).toBeTruthy();
     // its read's own retries done, the page is not asked for again by itself
@@ -1448,7 +1429,7 @@ describe("a task's Comments (R1 to R4)", () => {
         <Toasts />
         <Conversation id={T} variant="task" title="Builder" task={{ id: 'task1' }} pageReads focus="m99" />
       </>,
-      { wrapper },
+      { wrapper: withQuery },
     );
     await waitFor(() => expect(answer).not.toBe(undefined));
     view.rerender(
@@ -1493,11 +1474,11 @@ describe("a task's Comments (R1 to R4)", () => {
     serve(() => ({ status: 200, body: {} }));
     const own = { thread_id: 'task-own', conversation_id: 'task-own' };
     queryClient.setQueryData(['thread', 'task-own', 'timeline'], { pages: [{ messages: [msg(1, 'bot:qa', 'Unread', own)], next_cursor: null, read_marks: { 'task-own': 0 } }], pageParams: [null] });
-    render(<Conversation id="task-own" variant="task" title="Builder" task={{ id: 'task1' }} pageReads />, { wrapper });
+    render(<Conversation id="task-own" variant="task" title="Builder" task={{ id: 'task1' }} pageReads />, { wrapper: withQuery });
     // another chat, not a task's own thread, drawn after it, marks what it shows read as it always did: once its read
     // is sent, Comments' would have been too
     queryClient.setQueryData(['thread', 'side-read', 'timeline'], { pages: [{ messages: [msg(1, 'bot:qa', 'Hello', { thread_id: 'side-read', conversation_id: 'side-read' })], next_cursor: null, read_marks: { 'side-read': 0 } }], pageParams: [null] });
-    render(<Conversation id="side-read" variant="side" title="Ana" actor="bot:qa" />, { wrapper });
+    render(<Conversation id="side-read" variant="side" title="Ana" actor="bot:qa" />, { wrapper: withQuery });
     await waitFor(() => expect(posts.filter((p) => p.url.endsWith('/read')).map((p) => p.url)).toEqual(['/api/v2/threads/side-read/read']));
   });
 });
@@ -1573,8 +1554,7 @@ describe('who may see a chat (Guard S3)', () => {
 });
 
 describe('a chat’s reads that were refused say why, with Try again', () => {
-  const refused = () => new Response(JSON.stringify({ error: { code: 'forbidden', detail: 'No.' } }), { status: 403, headers: { 'Content-Type': 'application/json' } });
-  const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
+  const refused = () => json({ error: { code: 'forbidden', detail: 'No.' } }, 403);
   beforeEach(() => vi.spyOn(console, 'warn').mockImplementation(() => undefined));
   afterEach(() => vi.restoreAllMocks());
 
@@ -1583,7 +1563,7 @@ describe('a chat’s reads that were refused say why, with Try again', () => {
     ['a zip', 'zip', 'photos.zip', 'application/zip'],
   ] as const)('%s opened full screen', async (_, kind, name, mime) => {
     vi.stubGlobal('fetch', async () => refused());
-    render(<FileCard kind={kind} url={`/api/v2/files/x/${name}`} name={name} mime={mime} size={4096} />, { wrapper });
+    render(<FileCard kind={kind} url={`/api/v2/files/x/${name}`} name={name} mime={mime} size={4096} />, { wrapper: withQuery });
     fireEvent.click(screen.getByRole('button', { name }));
     expect(await screen.findByRole('heading', { name: "This file didn't load · no access" })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
@@ -1601,7 +1581,7 @@ describe('a chat’s reads that were refused say why, with Try again', () => {
         ? { status: 200, body: { prompts: [{ id: 'm1', text: 'Check the ledger', created_at: at(1) }] } }
         : { status: 403, body: { error: { code: 'forbidden', detail: 'No.' } } };
     });
-    render(<Outline id="c1" open onOpenChange={() => {}} />, { wrapper });
+    render(<Outline id="c1" open onOpenChange={() => {}} />, { wrapper: withQuery });
     expect(await screen.findByRole('heading', { name: "The outline didn't load · no access" })).toBeTruthy();
     expect(screen.queryByText('No prompts yet')).toBeNull();
     // another part of the app reads through the same fetch while the refusal shows and while Try again runs

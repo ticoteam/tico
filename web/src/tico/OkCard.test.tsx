@@ -1,6 +1,5 @@
-import { QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRoute, createRouter, Link as RouterLink, Outlet, RouterProvider } from '@tanstack/react-router';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { createMemoryHistory, createRootRoute, createRoute, createRouter, Link as RouterLink, Outlet } from '@tanstack/react-router';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { useEffect, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AimContext, Message, type ChatMessage } from '@/conversation';
@@ -9,6 +8,7 @@ import { setLinkComponent, type LinkProps } from '@/kit/Link';
 import { flowQuery, type Flow, type FlowItem } from '@/features/tasks/routing';
 import { plainTaskUrl } from '@/test/taskReads';
 import { linkedOk, okCard } from './OkCard';
+import { json, renderRouter } from '@/test/harness';
 
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn() }));
 vi.mock('@/tico/dot', () => ({
@@ -151,10 +151,7 @@ beforeEach(() => {
             : method === 'GET'
               ? { body: {} }
               : (refuse ?? { body: { task: taskOf({ ...ASK, met: true, may: [] }) } });
-    return new Response(JSON.stringify(r.body), {
-      status: r.status ?? 200,
-      headers: { 'Content-Type': 'application/json' },
-    });
+    return json(r.body, r.status ?? 200);
   });
   queryClient.setQueryData(['me'], {
     id: ME,
@@ -165,8 +162,6 @@ beforeEach(() => {
   setLinkComponent(({ href, ...rest }: LinkProps) => <RouterLink {...rest} to={href as never} />);
 });
 afterEach(() => {
-  queryClient.clear();
-  vi.unstubAllGlobals();
   setLinkComponent((p: LinkProps) => <a {...p} />);
 });
 
@@ -214,12 +209,7 @@ async function show(m: ChatMessage, read = true, aim: ((a: unknown) => void) | n
     routeTree: root.addChildren([chat, page]),
     history: createMemoryHistory({ initialEntries: ['/'] }),
   });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
-  return router;
+  return renderRouter(router);
 }
 
 const approve = async () => {
