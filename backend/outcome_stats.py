@@ -31,7 +31,14 @@ WEEKLY_METRICS = {
     "ask_answers": ("ask_answer_weekly", False, False),
     "assistant_actions": ("assistant_action_weekly", True, False),
     "mcp_calls": ("mcp_call_weekly", True, True),
+    "snooze_refusals": ("snooze_refusal_daily", False, True),
 }
+# A metric counted per day, not per week: `since` and `until` bound its `day`.
+DAILY_METRICS = frozenset({"snooze_refusals"})
+# The migration that shipped with the snooze limits (task_engine.snooze_limit), whose refusals `store.refused` keeps in
+# `refusals`: from the time it was applied, every refused bot snooze is on record. A database made from the baseline
+# had it from its start (`applied_at` is `baseline`). Refusals are never deleted.
+SNOOZE_LIMITS_MIGRATION = "20261203210802_retire_while_here"
 WEEKLY_LIMIT_MAX = 1000
 
 
@@ -67,14 +74,17 @@ router = api_routing.router()
         "Health",
         "getWeeklyStats",
         "Typed weekly aggregate metrics (runs, rules, human_decisions, first_text, repeat_asks, ask_answers, "
-        "assistant_actions, mcp_calls), scoped to what the caller may read (assistant_actions and mcp_calls require "
+        "assistant_actions, mcp_calls) and daily snooze_refusals (bots' snoozes refused past their limits, by day and "
+        "bot, of the refusals the caller may read: the owner's all, a bot's its own; covered says whether every refused "
+        "snooze in the range is on record, so no rows is a genuine zero, and covered_since from when, null when "
+        "since the database was made), scoped to what the caller may read (assistant_actions and mcp_calls require "
         "owner or an explicit outcome-stats grant)",
         "WeeklyStats",
         parameters={
-            "metric": "Metric name: runs, rules, human_decisions, first_text, repeat_asks, ask_answers, assistant_actions, or mcp_calls",
-            "since": "Optional ISO date/time or duration such as 28d: only weeks on or after this date",
-            "until": "Optional ISO date/time or duration: only weeks before this date",
-            "bot": "Optional bot id or slug filter (supported for runs, rules, mcp_calls)",
+            "metric": "Metric name: runs, rules, human_decisions, first_text, repeat_asks, ask_answers, assistant_actions, mcp_calls, or snooze_refusals",
+            "since": "Optional ISO date/time or duration such as 28d: only weeks (days for snooze_refusals) on or after this date",
+            "until": "Optional ISO date/time or duration: only weeks (days for snooze_refusals) before this date",
+            "bot": "Optional bot id or slug filter (supported for runs, rules, mcp_calls, snooze_refusals)",
             "limit": "At most this many rows, 1 to 1000 (default 200)",
         },
     ),
@@ -89,7 +99,9 @@ def weekly_stats(
     limit: int = 200,
 ):
     """Typed weekly aggregate metrics (`runs`, `rules`, `human_decisions`, `first_text`, `repeat_asks`,
-    `ask_answers`, `assistant_actions`, `mcp_calls`), replacing ad-hoc SQL queries over derived views."""
+    `ask_answers`, `assistant_actions`, `mcp_calls`) and daily `snooze_refusals`, replacing ad-hoc SQL queries over
+    derived views. `snooze_refusals` also says whether the whole range is on record (`covered`, `snooze_coverage`):
+    the Rules monitor tells a genuine zero from a range with no record by it."""
     from . import sql as hub_sql
     from .views import since_time
 
@@ -114,6 +126,7 @@ def weekly_stats(
         except (Problem, OverflowError, ValueError):
             raise Problem("until", "until is an ISO date/time or a duration such as 7d", 422) from None
     view_name, needs_grant, has_bot = spec
+    at = "day" if metric in DAILY_METRICS else "week"
     if bot and not has_bot:
         raise Problem("bot", f"bot filter is not supported for metric {metric}", 422)
     with deps.store.read() as c:
@@ -126,17 +139,17 @@ def weekly_stats(
         where = []
         params = {}
         if since_week:
-            where.append("week >= :since_week")
+            where.append(f"{at} >= :since_week")
             params["since_week"] = since_week
         if until_week:
-            where.append("week < :until_week")
+            where.append(f"{at} < :until_week")
             params["until_week"] = until_week
         if bot:
             resolved = H.resolve_bot(c, bot)
             where.append("bot = :bot")
             params["bot"] = str(resolved["id"]) if resolved else bot
         clause = (" WHERE " + " AND ".join(where)) if where else ""
-        statement = f"SELECT * FROM {view_name}{clause} ORDER BY week DESC LIMIT {limit + 1}"
+        statement = f"SELECT * FROM {view_name}{clause} ORDER BY {at} DESC LIMIT {limit + 1}"
         _, seconds = hub_sql.LIMITS[who.role if who.role in hub_sql.LIMITS else "human"]
         conn = hub_sql.connect(
             deps.store.settings.db_path,
@@ -155,7 +168,25 @@ def weekly_stats(
             conn.close()
         cols = res["columns"]
         rows = [dict(zip(cols, r, strict=True)) for r in res["rows"]]
-        return {"metric": metric, "rows": rows, "truncated": bool(res["truncated"])}
+        out = {"metric": metric, "rows": rows, "truncated": bool(res["truncated"])}
+        if metric == "snooze_refusals":
+            out.update(snooze_coverage(c, since_week))
+        return out
+
+
+def snooze_coverage(c, since_day: str | None) -> dict:
+    """Whether every refused bot snooze from `since_day` (None: all time) on is on record (`covered`), and from when
+    (`covered_since`: when SNOOZE_LIMITS_MIGRATION was applied, None for a database made with it). Not proven is not
+    covered: a range that starts before then, or a database with no record of the migration. The time is written once
+    and never changes, so it holds for any read of the counts after it."""
+    row = c.execute("SELECT applied_at FROM schema_migrations WHERE version=?", (SNOOZE_LIMITS_MIGRATION,)).fetchone()
+    if row is None:
+        return {"covered": False, "covered_since": None}
+    if row[0] == "baseline":
+        return {"covered": True, "covered_since": None}
+    covered_since = str(row[0])
+    covered = since_day is not None and f"{since_day}T00:00:00" >= covered_since[:19]
+    return {"covered": covered, "covered_since": covered_since}
 
 
 @router.get("/api/v2/outcome-stats/readers")

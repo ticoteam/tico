@@ -669,7 +669,10 @@ def mention_search(api, args):
 @tool(
     "tico_weekly_stats",
     "Typed weekly aggregate stats (runs, rules, human_decisions, first_text, repeat_asks, ask_answers, "
-    "assistant_actions, mcp_calls). assistant_actions and mcp_calls require owner or outcome-stats grant.",
+    "assistant_actions, mcp_calls) and daily snooze_refusals (bots' snoozes refused past their limits, by day and bot, "
+    "of the refusals you may read: the owner's all, a bot's its own; covered=true means every refused snooze in the "
+    "range is on record, so no rows is a genuine zero). assistant_actions and mcp_calls require owner or "
+    "outcome-stats grant.",
     {
         "metric": {
             "type": "string",
@@ -682,12 +685,13 @@ def mention_search(api, args):
                 "ask_answers",
                 "assistant_actions",
                 "mcp_calls",
+                "snooze_refusals",
             ],
-            "description": "One of: runs, rules, human_decisions, first_text, repeat_asks, ask_answers, assistant_actions, mcp_calls",
+            "description": "One of: runs, rules, human_decisions, first_text, repeat_asks, ask_answers, assistant_actions, mcp_calls, snooze_refusals",
         },
         "since": _s("Optional ISO date/time or duration such as 28d"),
-        "until": _s("Optional ISO date/time or duration (exclusive upper week bound)"),
-        "bot": _s("Optional bot slug filter (for runs, rules, mcp_calls)"),
+        "until": _s("Optional ISO date/time or duration (exclusive upper week bound; day bound for snooze_refusals)"),
+        "bot": _s("Optional bot slug filter (for runs, rules, mcp_calls, snooze_refusals)"),
         "limit": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "At most this many rows"},
     },
     required=("metric",),
@@ -932,7 +936,7 @@ STATS = (
     Command(
         "stats weekly",
         "typed weekly aggregate metrics (runs, rules, human_decisions, first_text, repeat_asks, ask_answers, "
-        "assistant_actions, mcp_calls)",
+        "assistant_actions, mcp_calls) and daily snooze_refusals",
         tool="tico_weekly_stats",
         example="tico stats weekly runs --since 28d",
     ),

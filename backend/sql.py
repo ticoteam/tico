@@ -502,6 +502,17 @@ DERIVED = {
         "ON g.task_id = s.task_id AND g.requirement = s.requirement AND g.created_at < f.answered "
         "GROUP BY s.task_id, s.requirement))) GROUP BY week",
     ),
+    # Bots' refused snoozes per day (UTC) and bot: a snooze past a bot's limits, refused as `task_snooze_limit`
+    # (task_engine._refuse_over), which store.refused keeps in `refusals` after the write is undone, apart from the task's
+    # history. Only the refusals the reader may read one by one (the `refusals` rule: the owner's all, anyone else's
+    # their own, each through the event check), and a count only, never a refusal's words, task or scope.
+    "snooze_refusal_daily": (
+        ("refusals",),
+        """
+        SELECT date(created_at) AS day, substr(actor, 5) AS bot, count(*) AS refusals
+        FROM {refusals} WHERE rule = 'task_snooze_limit' AND actor >= 'bot:' AND actor < 'bot;'
+        GROUP BY 1, 2""",
+    ),
 }
 # Totals over rows the reader may not read one by one, built only for the owner and a bot the owner granted them
 # (backend/outcome_stats.py). Each groups by week and fixed names (status, proposer, bot, tool) and carries no text, no
