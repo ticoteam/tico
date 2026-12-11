@@ -81,7 +81,7 @@ def onboarding_tools(request: Request, body: M.SetupTools, deps: Injected):
 @api_routing.guarded(body_limit=api_routing.BodyLimit(setup_brief.MAX_BYTES + 64))
 def onboarding_brief(request: Request, body: M.SetupBrief, deps: Injected):
     """The onboarding brief this company is built from when setup completes (backend/setup_brief_apply.py): the owner
-    only. The same brief again changes nothing; another replaces it until setup is complete."""
+    only, once. The same brief again changes nothing; a different one, or any after setup is complete, is a 409."""
     mutate = deps.mutate
     onboarding: Onboarding = request.app.state.onboarding
     who = request.state.identity

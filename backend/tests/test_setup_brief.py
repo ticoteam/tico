@@ -120,11 +120,11 @@ def test_the_owner_gives_it_once_and_it_names_the_company_and_saves_the_tools(en
     assert rows(api, "SELECT value FROM registry_metadata WHERE key=?", (setup_brief_apply.KEY,)) == stamp
     give(api, headers=as_person(api, "riley"), expected=403)
     give(api, {**BRIEF, "extra": 1}, expected=422)
-    # Another replaces it until setup is complete, and is refused after; the same one still answers.
-    give(api, {**BRIEF, "goal": "Open a second shop"})
+    # A different one is refused, before the finish and after; the same one still answers.
+    give(api, {**BRIEF, "goal": "Open a second shop"}, expected=409)
     finish(api)
-    give(api, BRIEF, expected=409)
-    assert give(api, {**BRIEF, "goal": "Open a second shop"})["brief"]["given"]
+    give(api, {**BRIEF, "goal": "Open a second shop"}, expected=409)
+    assert give(api)["brief"]["given"]
 
 
 def test_the_brief_cell_add_staged_is_kept_at_the_first_start_and_its_file_removed(environment, tmp_path):
@@ -304,42 +304,112 @@ def test_the_brief_body_is_capped_at_its_own_size(environment):
     assert done.status_code == 413, done.text
 
 
-def test_on_tico_cloud_the_hand_off_waits_for_the_brief_which_is_built_before_any_computer(environment):
-    """Tico Cloud before a computer enrolls (the shared machine is made only once there is work): the finish puts the
-    General Manager on a cloud machine and builds the brief, and only then says "Set up my company."; while the brief
-    cannot be built yet, the hand-off waits for it."""
-    from backend import cloud_access, cloud_machines as CM
-    from backend.tests.helpers.cloud_access import signals
-    from backend.tests.helpers.cloud_machines import SIZES
+# --- Tico Cloud and the hand-off ------------------------------------------------------------------------------------
 
-    api = environment(seed={}, cards=BASE)
+
+def on_cloud(api, sizes=True):
+    """A Tico Cloud company, open; `sizes`: HQ has listed its machine sizes, so bots go on cloud machines."""
+    from backend import cloud_access
+    from backend.tests.helpers.cloud_access import signals
+
     store = api.app.state.store
     cloud_access.apply(store, cloud_access.parse(signals("open")))
+    if sizes:
+        list_sizes(api)
+    return api
+
+
+def list_sizes(api):
+    from backend import cloud_machines as CM
+    from backend.tests.helpers.cloud_machines import SIZES
+
+    store = api.app.state.store
     with store.transaction() as c:
         c.execute(
             "INSERT INTO registry_metadata VALUES(?,?)",
             (CM.SIZES_KEY, json.dumps({"sizes": SIZES, "caps": {"machines": 10}, "at": H.now()})),
         )
         assert CM.offered(c, store.settings)
+
+
+def save_a_key(api):
     key = {"kind": "anthropic_key", "secret": "sk-ant-api03-" + "a" * 24, "name": "Company key"}
-    assert api.post("/api/v2/model-subscriptions", json=key, headers=signed_in()).status_code == 200
+    done = api.post("/api/v2/model-subscriptions", json=key, headers=signed_in())
+    assert done.status_code == 200, done.text
+
+
+def hand_offs(api):
+    return rows(api, "SELECT 1 FROM messages WHERE body='Set up my company.'")
+
+
+def applied(api):
+    return api.get("/api/v2/setup", headers=signed_in()).json()["brief"]["applied"]
+
+
+def test_a_tico_cloud_company_with_no_brief_finishes_as_before_and_gets_no_general_manager_without_a_computer(
+    environment,
+):
+    """No brief: the finish is main's. The General Manager is turned on only once a computer enrolls
+    (`ensure_general_manager`), never for a Tico Cloud company on its own."""
+    api = on_cloud(environment(seed={}, cards=BASE))
+    save_a_key(api)
+    finish(api)
+    assert len(hand_offs(api)) == 1  # said as before: no brief to build
+    assert api.get("/api/v2/setup", headers=signed_in()).json()["brief"] == {"given": False, "applied": False}
+    shutil.copytree(GM_TEMPLATE, Path(api.app.state.store.settings.catalog_dir) / "general-manager")
+    with api.app.state.store.transaction() as c:
+        assert api.app.state.onboarding.ensure_general_manager(c) is None
+    assert not rows(api, "SELECT 1 FROM bots WHERE id='general-manager'")
+
+
+def test_a_key_saved_after_the_finish_builds_the_brief_then_says_the_hand_off_once(environment):
+    """Tico Cloud before any computer: no General Manager, so the owner takes its place. The hand-off is never held:
+    the key that lets it run builds the brief first, then says it, once."""
+    api = on_cloud(environment(seed={}, cards=BASE))
     give(api)
-
-    def hand_offs():
-        return rows(api, "SELECT 1 FROM messages WHERE body='Set up my company.'")
-
-    # No General Manager in this catalog yet: the brief cannot be built, so the hand-off waits, owed.
     record = finish(api)
     assert record["brief"] == {"given": True, "applied": False} and record["hand_off_owed"] is True
-    assert rows(api, "SELECT state FROM bots WHERE id='assistant'") == [{"state": "active"}]
-    assert not hand_offs()
-    # With it (the next start), still no computer: it goes on a cloud machine, the brief is built, then the hand-off.
-    shutil.copytree(GM_TEMPLATE, Path(store.settings.catalog_dir) / "general-manager")
-    with store.transaction() as c:
-        api.app.state.onboarding.complete_company(c)
-    assert not rows(api, "SELECT 1 FROM runners")
-    assert rows(api, "SELECT state FROM bots WHERE id='general-manager'") == [{"state": "active"}]
-    assert rows(api, "SELECT mode FROM cloud_machines WHERE bot='general-manager'") == [{"mode": "cloud"}]
-    assert api.get("/api/v2/setup", headers=signed_in()).json()["brief"]["applied"] is True
-    assert bots(api)["Wholesale"]["reports_to"] == "general-manager"
-    assert len(hand_offs()) == 1
+    assert not hand_offs(api)  # no plan or key yet: nothing could run it
+    save_a_key(api)
+    assert applied(api) is True and len(hand_offs(api)) == 1
+    made = bots(api)
+    assert "General Manager" not in made and not rows(api, "SELECT 1 FROM runners")
+    assert made["Wholesale"]["reports_to"] == "human:morgan" and made["Inbox watcher"]["reports_to"] == "human:morgan"
+    assert made["Café finder"]["reports_to"] == made["Wholesale"]["id"]
+    plans = {
+        r["target"]: r["title"]
+        for r in rows(
+            api, "SELECT l.target, f.title FROM page_links l JOIN bot_files f ON f.id=l.page_id WHERE l.role='plan'"
+        )
+    }
+    assert plans["company:company"] == "Company plan"  # written by the first agent built
+    assert rows(api, "SELECT 1 FROM setup_drafts")
+    save_a_key(api)
+    assert len(hand_offs(api)) == 1
+
+
+def test_a_finish_before_hq_lists_sizes_builds_the_brief_and_hands_off_when_it_does(environment):
+    api = on_cloud(environment(seed={}, cards=BASE), sizes=False)
+    save_a_key(api)
+    give(api)
+    finish(api)
+    assert applied(api) is False and not hand_offs(api)  # the Assistant has nowhere to run yet
+    list_sizes(api)
+    with api.app.state.store.transaction() as c:
+        api.app.state.onboarding.on_cloud_offered(c)
+    assert applied(api) is True and len(hand_offs(api)) == 1
+    assert "Wholesale" in bots(api)
+
+
+def test_a_daily_ai_limit_on_an_owner_is_skipped_and_the_company_pool_is_unchanged(environment):
+    brief = copy.deepcopy(BRIEF)
+    brief["limits"][1]["owner"] = 0
+    api = with_manager(environment(seed={}, cards=BASE))
+    with api.app.state.store.read() as c:
+        before = usage_limits.pool(c, usage_limits.COMPANY)
+    give(api, brief)
+    finish(api)
+    with api.app.state.store.read() as c:
+        assert usage_limits.pool(c, usage_limits.COMPANY) == before
+        skipped = setup_brief_apply.held(c)["skipped"]
+    assert skipped == [{"part": "limit ai_daily", "reason": "No per-owner AI pool in v1"}]

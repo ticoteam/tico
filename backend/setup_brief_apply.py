@@ -6,9 +6,9 @@ Given: `cell add --brief` stages the file in the company's data folder and the s
 the setup record that runners and bots read (people's emails are in it). Giving it also names the company and saves the
 tool names on the setup record, so the setup chat skips its tools question and the finish makes their Connect tasks.
 
-Applied (`apply`): a step of Onboarding.complete_company right after the General Manager's team is laid out, once the
-setup is complete and the General Manager exists. Until then it stays owed, and the next start, enrollment or finish
-tries again. It calls the domain functions as the owner, never a route. Each item is its own savepoint: one the app
+Applied (`apply`, through Onboarding.build_brief): first by the hand-off to Tico, which builds it before it says "Set up
+my company." whatever is there, and by Onboarding.complete_company right after the General Manager's team is laid out
+once the General Manager exists. Without the General Manager the owner takes its place. It calls the domain functions as the owner, never a route. Each item is its own savepoint: one the app
 refuses is left out, logged and named in `skipped`, and the rest goes on. Applying is marked done whatever was skipped,
 so it never runs twice.
 
@@ -18,12 +18,12 @@ so it never runs twice.
   "<title> plan", that owner's plan
 - people: a person with an email joins the roster, reporting to the owner; one without gets the owner a task "Invite
   <name>", and their items fall back to the owner
-- owners and agents: active custom agents. An owner agent reports to the General Manager; its agents report to it, or to
-  the General Manager when the owner is a person
+- owners and agents: active custom agents. An owner agent reports to the General Manager (else the owner); its agents
+  report to it, or to the General Manager (else the owner) when the owner is a person
 - drafts: a task of the owner's agent (a person owner's first agent, else the General Manager) held by setup_drafts,
   asking the approver to approve it in their Inbox. Nothing is sent
 - rules: org rules every agent follows, added by the owner, active at once
-- limits: `ai_daily` the company's daily AI pool, `spend` a rule capping spend at `amount_usd` (0: ask first),
+- limits: `ai_daily` the company's daily AI pool (one naming an owner is skipped: no per-owner pool in v1), `spend` a rule capping spend at `amount_usd` (0: ask first),
   `approve` a rule making the approver the reviewer of the work; both escalate to the approver and hold the owner's
   agents when the limit names an owner (one with no agents is skipped, never widened to every agent)
 """
@@ -84,8 +84,8 @@ def _write(c, value):
 
 
 def give(c, actor, raw):
-    """Keep a brief for this company's setup. The same brief again changes nothing; a different one replaces it until
-    setup is complete, and is refused after (409). Returns the summary."""
+    """Keep a brief for this company's setup, once. The same brief again changes nothing; a different one is refused
+    (409), as is any brief once setup is complete. Returns the summary."""
     try:
         brief = setup_brief.validate(raw)
     except setup_brief.BriefError as exc:
@@ -93,7 +93,9 @@ def give(c, actor, raw):
     found, record = held(c), O.load(c)
     if found and found["brief"] == brief:
         return summary(c)
-    if record["completed"] or (found and found.get("applied_at")):
+    if found:
+        raise Problem("conflict", "This company already has its brief", 409)
+    if record["completed"]:
         raise Problem("conflict", "Setup is done: its brief can't change now", 409)
     _write(c, {"brief": brief, "given_at": H.now(), "given_by": actor, "applied_at": None})
     O.Onboarding._store(c, _named(record, brief), actor)
@@ -141,16 +143,22 @@ def ingest(c, path):
     return taken
 
 
-def apply(onboarding, c):
-    """Build the company from its brief, once (see the module's docstring). None while it waits; else what was built."""
+def apply(onboarding, c, manager_first=False):
+    """Build the company from its brief, once (see the module's docstring), once setup is complete and it has an
+    owner. Without the General Manager (none yet, or archived) the owner takes its place: agents report to them, and a
+    page or draft no agent can write is skipped. `manager_first` (complete_company) waits for the General Manager
+    instead; the hand-off never does. None while it waits; else what was built."""
     found = held(c)
     if not found or found.get("applied_at"):
         return None
     owner = onboarding.auth.owner_id(c)
-    manager = H.bot(c, Groups.GENERAL_MANAGER)
-    if not O.load(c)["completed"] or not owner or not manager or manager["state"] == "archived":
+    if not O.load(c)["completed"] or not owner:
         return None
-    build = _Build(onboarding, c, found["brief"], manager["id"])
+    manager = H.bot(c, Groups.GENERAL_MANAGER)
+    manager = manager["id"] if manager and manager["state"] != "archived" else None
+    if manager_first and not manager:
+        return None
+    build = _Build(onboarding, c, found["brief"], manager)
     build.run()
     _write(c, {**found, "applied_at": H.now(), "built": build.built, "skipped": build.skipped})
     H.event(c, build.actor, "onboarding.brief_applied", "", {"built": build.built, "skipped": len(build.skipped)})
@@ -159,7 +167,9 @@ def apply(onboarding, c):
 
 class _Build:
     def __init__(self, onboarding, c, brief, manager):
+        # The General Manager writes the company's plan and leads; without it, the owner is the line agents report to.
         self.onboarding, self.c, self.brief, self.manager = onboarding, c, brief, manager
+        self.line = manager or "human:" + onboarding.auth.owner_id(c)
         self.auth = onboarding.auth
         self.who = self.auth.owner_identity(c)
         self.actor = self.who.actor
@@ -190,9 +200,11 @@ class _Build:
         self.humans = {name: ("human:" + pid if pid else home) for name, pid in people.items()}
         self.humans["you"] = home
         top = self.item("goal", lambda: self.goal(brief["goal"], G.COMPANY)) if brief["goal"] else None
-        plan = self.company_plan()
-        self.item("company plan", lambda: self.page("Company plan", plan, self.manager, "company:company"))
         made = [self.item(f"owner {n + 1}", lambda o=o: self.owner(o, top)) for n, o in enumerate(brief["owners"])]
+        # Written by the General Manager, else by the first agent built.
+        writer = self.manager or next((b for m in made if m for b in m["bots"]), None)
+        plan = self.company_plan()
+        self.item("company plan", lambda: self.page("Company plan", plan, writer, "company:company"))
         for text in brief["rules"]:
             if text and self.item("rule", lambda t=text: self.rule({"text": t, "if_broken": "warn"})):
                 self.built["rules"] += 1
@@ -249,7 +261,9 @@ class _Build:
         return [(bet["name"], bet["why"]) for bet in plan["bets"]], ""
 
     def page(self, title, content, bot, target):
-        """A page `bot` wrote, the plan of `target`; `content` is ([(line, why)], text)."""
+        """A page `bot` wrote, the plan of `target`; `content` is ([(line, why)], text). A page needs an agent to write it."""
+        if not bot:
+            raise Problem("page", "No agent to write it: the General Manager is not there and no agent was built", 422)
         from . import file_library, page_access, page_links
         from .auth import Identity
         from .blobs import register
@@ -328,20 +342,21 @@ class _Build:
         title = o["title"] or self.brief["plan"]["bets"][o["bet"]]["name"] or "Owner"
         lead = None
         if o["who"] == setup_brief.AGENT:
-            lead = self.item("agent " + title, lambda: self.agent(title, o["goal"], self.manager))
+            lead = self.item("agent " + title, lambda: self.agent(title, o["goal"], self.line))
             node = "bot:" + lead if lead else self.humans["you"]
         else:
             node = self.humans[o["who"]]
         goal = self.item("goal " + title, lambda: self.goal(o["goal"], node, top)) if o["goal"] else None
-        if o["plan"]:
-            steps = ([(step, "") for step in o["plan"] if step], "")
-            self.item(title + " plan", lambda: self.page(title + " plan", steps, lead or self.manager, node))
         agents = [
-            self.item("agent " + a["name"], lambda a=a: self.agent(a["name"], a["job"], lead or self.manager))
+            self.item("agent " + a["name"], lambda a=a: self.agent(a["name"], a["job"], lead or self.line))
             for a in o["agents"]
             if a["name"]
         ]
         agents = [a for a in agents if a]
+        if o["plan"]:
+            steps = ([(step, "") for step in o["plan"] if step], "")
+            writer = lead or self.manager or (agents[0] if agents else None)
+            self.item(title + " plan", lambda: self.page(title + " plan", steps, writer, node))
         if o["draft"] and (o["draft"]["title"] or o["draft"]["body"]):
             drafter = lead or (agents[0] if agents else self.manager)
             self.item("draft " + title, lambda: self.draft(o["draft"], drafter, self.humans[o["approver"]], goal))
@@ -349,6 +364,8 @@ class _Build:
 
     def draft(self, draft, bot, approver, goal):
         """The draft as its agent's work, waiting on the approver's Approve in their Inbox (setup_drafts)."""
+        if not bot:
+            raise Problem("draft", "No agent to draft it: the General Manager is not there and no agent was built", 422)
         actor = "bot:" + bot
         title = draft["title"] or "First draft"
         task = H.task_create(
@@ -388,8 +405,11 @@ class _Build:
         approver = self.humans[limit["approver"] or "you"]
         text = limit["text"]
         at = limit["owner"]
-        scope = None  # the whole company; a limit on an owner holds only that owner's agents
-        if at is not None:
+        scope = None  # the whole company; a spend or approve limit on an owner holds only that owner's agents
+        if limit["kind"] == "ai_daily":
+            if at is not None:
+                raise Problem("limit", "No per-owner AI pool in v1", 422)
+        elif at is not None:
             bots = (owners[at] or {}).get("bots") if at < len(owners) else None
             if not bots:
                 # Never widened to every agent: an owner with no agents (or one that was not built) has none to hold.

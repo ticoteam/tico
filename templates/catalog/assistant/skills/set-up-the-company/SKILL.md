@@ -20,6 +20,10 @@ When the record already holds a company goal with owners' goals under it and the
 the site built the company before they arrived: its goal, owners, agents, plans, rules and first drafts. Confirm it,
 never rebuild it.
 
+A company the site started whose build did not finish (no company goal on the record, but the owner says the site
+already set it up): say so plainly, that the build from the site didn't finish, and never rebuild it from what they
+recall of the site. Then go on without a brief, below, asking as usual.
+
 1. **What was built.** In three lines or fewer: the company goal, each owner and its agents, the plan pages. Link
    them. Ask nothing yet.
 2. **The first drafts.** `tico inbox show`: the drafts waiting for them, one at a time. Link each and say what it is.

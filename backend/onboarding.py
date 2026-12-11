@@ -12,6 +12,7 @@ writes definitions and tasks.
 
 import ipaddress
 import json
+import logging
 import os
 import re
 from pathlib import Path
@@ -32,6 +33,8 @@ from . import access as Access
 from . import groups as Groups
 from .store import H, Problem, encode, readiness_document
 from . import bot_settings as BS
+
+log = logging.getLogger(__name__)
 
 KEY = "onboarding"
 # A module's own fields on the first-run page, fn(c, settings, who) -> dict: Support's feedback question and whether
@@ -371,14 +374,15 @@ def _mtime(path):
 SETUP_HAND_OFF = "Set up my company."
 
 
-def hand_off(c, settings, auth):
+def hand_off(c, settings, auth, build=None):
     """The owner's "Set up my company." in their Assistant chat, as the owner: its turn runs Tico's setup playbook
     (templates/catalog/assistant/skills/set-up-the-company). One self-contained step any caller just calls (the end of a
     completion, every start, an enrollment, a move onto cloud machines, a plan or key saved): it reads the setup record
     in this write and says it only while the app's first run owes it (`hand_off_owed`), the Assistant is active, and the
     company has a plan or key that can run it (model_subscriptions.plan_ready, never Gateway); otherwise it stays owed.
     The record stops owing it in the same write, so it is said once. The app's own words: no rule check reads them.
-    A company given a brief waits for it to be built first (setup_brief_apply.pending): Tico then confirms it."""
+    A company given a brief has it built first (`build`, Onboarding.build_brief), so Tico confirms it; built or not,
+    the hand-off is said. Only a caller with no builder (none in the app) leaves a pending brief's hand-off owed."""
     from . import assistant, model_subscriptions, setup_brief_apply
 
     record = load(c)
@@ -386,8 +390,12 @@ def hand_off(c, settings, auth):
     owner = auth.owner_id(c)
     if not record["hand_off_owed"] or not owner or (H.bot(c, bot) or {}).get("state") != "active":
         return None
-    if not model_subscriptions.plan_ready(c) or setup_brief_apply.pending(c):
+    if not model_subscriptions.plan_ready(c):
         return None
+    if setup_brief_apply.pending(c):
+        if build is None:
+            return None
+        build(c)
     actor = "human:" + owner
     room = assistant.ensure_room(c, actor, bot)
     H.say(c, actor, "bot:" + bot, SETUP_HAND_OFF, conversation_id=room["id"], kind="say", refs={"assistant": True})
@@ -1130,8 +1138,24 @@ class Onboarding:
         return True
 
     def hand_off(self, c):
-        """The first run's hand-off to Tico (module `hand_off`)."""
-        return hand_off(c, self.settings, self.auth)
+        """The first run's hand-off to Tico (module `hand_off`), the setup brief built first."""
+        return hand_off(c, self.settings, self.auth, self.build_brief)
+
+    def build_brief(self, c, manager_first=False):
+        """The company built from its setup brief, once (setup_brief_apply.apply), in its own savepoint: a failure is
+        logged and leaves it unbuilt (GET /api/v2/setup says so), never the hand-off or the step that called it.
+        `manager_first`: wait for the General Manager (complete_company); the hand-off builds it with or without one."""
+        from . import setup_brief_apply
+
+        c.execute("SAVEPOINT build_brief")
+        try:
+            built = setup_brief_apply.apply(self, c, manager_first)
+        except Exception:  # the brief never breaks the hand-off or the setup: logged, left unbuilt
+            c.execute("ROLLBACK TO build_brief")
+            log.exception("The setup brief was not built")
+            built = None
+        c.execute("RELEASE build_brief")
+        return built
 
     def complete_company(self, c, failed=None):
         """What makes a set-up company whole once its bots can run: the built-ins it is missing (`_ensure_builtin`: the
@@ -1147,7 +1171,7 @@ class Onboarding:
 
         Each step runs in its own savepoint. `failed(step, exc)` takes a step's failure and the next step runs; with no
         `failed` the failure is raised (the caller's transaction then keeps nothing)."""
-        from . import org_rules, pipeline_settings, plan_models, setup_brief_apply
+        from . import org_rules, pipeline_settings, plan_models
 
         # In order: a later step reads a bot an earlier one makes (General's manager is the General Manager).
         steps = (
@@ -1159,7 +1183,7 @@ class Onboarding:
             ("loop_agent", self.ensure_loop_agent),
             ("bookkeeper", lambda c: area_hooks.finance().ensure_owner(c, self, self.auth)),
             ("general_team", self.ensure_general_team),
-            ("brief", lambda c: setup_brief_apply.apply(self, c)),
+            ("brief", lambda c: self.build_brief(c, manager_first=True)),
             ("builtin_routines", self.ensure_builtin_routines),
             ("seat_routines", self.arm_live_seats),
             ("seat_repositories", self.seat_repositories),
@@ -1191,9 +1215,7 @@ class Onboarding:
     def ensure_general_manager(self, c):
         """The same for the General Manager (docs/general-manager.md): a company from before it was built in gets it once it can
         run it. Its team and lines are `ensure_general_team`'s."""
-        # On Tico Cloud it is made before any computer enrolls (it goes on a cloud machine): a setup brief is built
-        # around it, and the shared machine is made only once there is work.
-        return self._ensure_builtin(c, "general-manager", "General Manager", "task_manager.turned_on", cloud=True)
+        return self._ensure_builtin(c, "general-manager", "General Manager", "task_manager.turned_on")
 
     def ensure_bookkeeper(self, c):
         """The same for the Finance Owner (docs/bookkeeper.md), once Finance is set up (backend/modules/finance/bookkeeper.py `ensure`
@@ -1244,12 +1266,10 @@ class Onboarding:
         the bot to be active."""
         return self._turn_on(c, who, "general-manager", "general-manager", "General Manager", "task_manager.turned_on")
 
-    def _ensure_builtin(self, c, slug, name, event, cloud=False):
+    def _ensure_builtin(self, c, slug, name, event):
         if not load(c)["completed"] or not providers.configured(providers.load(c, self.settings)):
             return None
-        if not c.execute("SELECT 1 FROM runners WHERE revoked_at IS NULL").fetchone() and not (
-            cloud and self._cloud(c)
-        ):
+        if not c.execute("SELECT 1 FROM runners WHERE revoked_at IS NULL").fetchone():
             return None
         found = H.resolve_bot(c, slug)
         if found and found["id"] != slug:
@@ -1335,8 +1355,7 @@ class Onboarding:
                 if refusal:
                     raise refusal
         placed = bool(c.execute("SELECT 1 FROM assignments WHERE bot=?", (slug,)).fetchone())
-        # No computer at all on Tico Cloud: turned on, it goes on a cloud machine (placement.auto_place).
-        if (placed or self._cloud(c)) and H.bot(c, slug)["state"] != "active":
+        if placed and H.bot(c, slug)["state"] != "active":
             self.admin.update_bot(
                 c,
                 who,
@@ -1346,14 +1365,6 @@ class Onboarding:
         self._seed_routines(c, who, slug, template)
         H.event(c, who.actor, event, slug, {"restored": restored, "placed": placed})
         return {"bot": slug, "state": H.bot(c, slug)["state"], "restored": restored, "placed": placed}
-
-    def _cloud(self, c):
-        """Tico Cloud with HQ's sizes listed and no computer enrolled: bots go on cloud machines."""
-        from . import cloud_machines
-
-        if c.execute("SELECT 1 FROM runners WHERE revoked_at IS NULL").fetchone():
-            return False
-        return cloud_machines.offered(c, self.settings)
 
     @staticmethod
     def _recorded_repo(c, slug):
