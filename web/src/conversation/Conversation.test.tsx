@@ -1591,8 +1591,10 @@ describe('a chat’s reads that were refused say why, with Try again', () => {
 
   it('shows an Outline refusal and loads the prompts after Try again', async () => {
     let outlineReads = 0;
+    let otherReads = 0;
     let canReadOutline = false;
     serve((url) => {
+      if (url === '/api/v2/elsewhere') return (otherReads++, { status: 200, body: {} });
       if (url !== '/api/v2/conversations/c1/outline') return { status: 404, body: { error: { code: 'not_found' } } };
       outlineReads++;
       return canReadOutline
@@ -1602,11 +1604,16 @@ describe('a chat’s reads that were refused say why, with Try again', () => {
     render(<Outline id="c1" open onOpenChange={() => {}} />, { wrapper });
     expect(await screen.findByRole('heading', { name: "The outline didn't load · no access" })).toBeTruthy();
     expect(screen.queryByText('No prompts yet')).toBeNull();
+    // another part of the app reads through the same fetch while the refusal shows and while Try again runs
+    await fetch('/api/v2/elsewhere');
     expect(outlineReads).toBe(1);
 
     canReadOutline = true;
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    const overlapping = fetch('/api/v2/elsewhere');
     expect(await screen.findByText('Check the ledger')).toBeTruthy();
+    await overlapping;
+    expect(otherReads).toBe(2);
     expect(outlineReads).toBe(2);
   });
 });
