@@ -1,5 +1,5 @@
 /* Alignment (features/alignment): the company's goals over the org chart. A teammate is one compact row: who on the
-   left, indented by depth, with their goals; their cadence and newest update on the right. */
+   left, indented by depth, with their goals wide; their plan and their updates (cadence and date) compact on the right. */
 
 .al .al-bar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-2);margin-bottom:var(--s-4)}
 /* the page margin: the bar, the company's goals and the chart start on the title's edge */
@@ -35,6 +35,14 @@
 .al .al-add-btn{padding:0;border:0;background:none;font-size:var(--t-sm);color:var(--muted);cursor:pointer}
 .al .al-add-btn:hover{color:var(--ink)}
 .al .al-add-btn:focus-visible{outline:var(--focus-ring);border-radius:var(--r-chip)}
+/* a chart row's quiet +: on its own line only while the list is empty; beside the last goal, shown on hover or focus */
+.al-add-quiet{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;border:0;border-radius:var(--r-chip);background:none;color:var(--muted);cursor:pointer}
+.al-add-quiet:hover{color:var(--ink);background:var(--hover)}
+.al-add-quiet:focus-visible{outline:var(--focus-ring)}
+.al .al-goals{position:relative}
+.al .al-add.is-tucked{position:absolute;right:0;bottom:3px;min-height:0;padding:0;opacity:0}
+.al .al-row:hover .al-add.is-tucked,.al .al-add.is-tucked:focus-within{opacity:1}
+.al .al-goal:has(+.al-add.is-tucked){padding-right:var(--s-6)}
 
 /* the company's goals and plan: the strip over the chart */
 .al .al-co{padding:var(--s-2) var(--s-3);margin-bottom:var(--s-4);border-radius:var(--r-card);background:var(--surface-card);box-shadow:inset 0 0 0 1px var(--line)}
@@ -50,6 +58,17 @@
 .al-plan-t{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .al-plan-col{display:flex;align-items:center;min-width:0;min-height:28px}
 .al-plan-add{height:26px;padding:0 var(--s-1)}
+/* a chart row's plan: the page icon and its date, its title in a peek */
+.al-plan.is-compact{position:relative;gap:var(--s-1);padding:0 var(--s-1);background:none;box-shadow:none;color:var(--muted)}
+.al-plan.is-compact:hover{color:var(--ink);background:var(--hover)}
+.al-plan.is-compact .row-age{font-size:var(--t-sm)}
+
+/* a peek: the whole title (and an update's first lines) floats over the chart on hover or focus, never in the way */
+.al-peek{position:absolute;top:calc(100% + var(--s-1));right:0;z-index:var(--z-pop);display:none;flex-direction:column;gap:var(--s-1);width:max-content;max-width:300px;padding:var(--s-2) var(--s-3);border-radius:var(--r-card);background:var(--raised);box-shadow:var(--lift-3);color:var(--ink);font-size:var(--t-sm);line-height:var(--lh-tight);text-align:left;white-space:normal;pointer-events:none}
+:is(.al-plan,.al-latest):is(:hover,:focus-visible)>.al-peek{display:flex}
+.al-peek-k{font-size:var(--t-xs);color:var(--muted)}
+.al-peek-t{font-weight:var(--w-strong);overflow-wrap:anywhere}
+.al-peek-b{display:-webkit-box;overflow:hidden;color:var(--muted);-webkit-line-clamp:2;-webkit-box-orient:vertical}
 
 /* + Plan: Tico drafts a new plan on top; under a hairline, a page already written is searched and attached */
 .al-plan-pop{--surface:var(--raised);display:flex;flex-direction:column;gap:var(--s-2);width:288px;max-width:calc(100vw - 2 * var(--s-4));padding:var(--s-3);border-radius:var(--r-card);background:var(--raised);box-shadow:var(--lift-3)}
@@ -68,37 +87,34 @@
 
 /* the chart: one row per teammate */
 .al .al-org{display:flex;flex-direction:column;container-type:inline-size}
-.al .al-row{display:grid;grid-template-columns:minmax(150px,210px) minmax(0,2.8fr) minmax(110px,1.1fr) minmax(0,2.1fr);align-items:start;gap:var(--s-3);padding:var(--s-1) 0;border-top:1px solid var(--line)}
+.al .al-row{display:grid;grid-template-columns:minmax(160px,210px) minmax(0,1fr) minmax(82px,102px) minmax(122px,148px);align-items:start;gap:var(--s-3);padding:var(--s-1) 0;border-top:1px solid var(--line)}
 .al .al-row.is-context{opacity:.6}
 /* the column names over the chart; a narrow page or a phone stacks the columns and drops them */
 .al .al-head{align-items:end;padding:0 0 var(--s-1);border-top:0;font-size:var(--t-xs);font-weight:var(--w-strong);color:var(--muted)}
 .al .al-head>span{min-width:0;padding-left:var(--s-1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .al .al-head>span:first-child{padding-left:0}
-.al .al-who{display:flex;align-items:center;gap:var(--s-2);min-width:0;min-height:28px;padding-left:calc(var(--d, 0) * var(--s-4))}
+.al .al-who{display:flex;align-items:center;gap:var(--s-2);min-width:0;min-height:28px;padding-left:calc(var(--d, 0) * var(--s-2))}
 .al .al-fold{flex:none;width:20px}
 .al .al-fold.is-folded svg{transform:rotate(-90deg)}
 .al .al-name{min-width:0;font-weight:var(--w-strong);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .al .al-up{display:flex;align-items:center;gap:var(--s-2);min-width:0;min-height:28px}
-.al .al-cad{flex:none;display:inline-flex;align-items:center;border:0;line-height:1;background:none;cursor:pointer}
-.al span.al-cad{cursor:default}
-.al .al-cad:focus-visible{outline:var(--focus-ring)}
-.al .al-latest{display:flex;align-items:center;gap:var(--s-2);flex:1;min-width:0;height:28px;padding:0 var(--s-1);border:0;border-radius:var(--r-row);background:none;color:var(--ink);text-align:left;cursor:pointer}
-.al .al-latest:hover{background:var(--hover)}
+.al .al-latest{position:relative;display:flex;align-items:center;gap:var(--s-1);flex:1;min-width:0;height:28px;padding:0 var(--s-1);border:0;border-radius:var(--r-row);background:none;color:var(--muted);font-size:var(--t-sm);white-space:nowrap;text-align:left;cursor:pointer}
+.al .al-latest:hover{background:var(--hover);color:var(--ink)}
 .al .al-latest.is-selected{background:var(--selected)}
 .al .al-latest:focus-visible{outline:var(--focus-ring)}
-.al .al-headline{flex:1;min-width:0;font-size:var(--t-sm);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.al .al-latest .row-age{font-size:var(--t-sm)}
+.al .al-latest .al-none{font-size:var(--t-sm)}
+.al .al-cad{flex:none;color:var(--ink)}
+.al .al-sep{flex:none}
+.al .al-late{color:var(--ink);font-weight:var(--w-strong)}
 .al .al-none{font-size:var(--t-sm);color:var(--muted);white-space:nowrap}
-/* no update out of the archive: the same quiet words, a press away from the past ones */
-.al .al-hist{height:28px;padding:0 var(--s-1);border:0;border-radius:var(--r-row);background:none;cursor:pointer}
-.al .al-hist:hover{background:var(--hover)}
-.al .al-hist:focus-visible{outline:var(--focus-ring)}
 
 /* a narrow page: who on top, then goals, then plan, then the update, as on a phone */
 @container (max-width: 640px){
   .al .al-row{grid-template-columns:minmax(0,1fr);gap:var(--s-1);padding:var(--s-2) 0}
   .al .al-head{display:none}
-  .al .al-row .al-goals,.al .al-row .al-plan-col,.al .al-row .al-up{padding-left:calc(var(--d, 0) * var(--s-3) + var(--s-6))}
-  .al .al-row .al-who{padding-left:calc(var(--d, 0) * var(--s-3))}
+  .al .al-row .al-goals,.al .al-row .al-plan-col,.al .al-row .al-up{padding-left:calc(var(--d, 0) * var(--s-2) + var(--s-6))}
+  .al .al-row .al-who{padding-left:calc(var(--d, 0) * var(--s-2))}
   .al .al-up.is-empty{display:none}
 }
 
@@ -111,6 +127,9 @@
 .al-drawer .al-by-who{display:flex;flex-direction:column;gap:var(--s-0);flex:1;min-width:0;font-size:var(--t-sm);line-height:var(--lh-tight);color:var(--muted)}
 .al-drawer .al-by-who b{color:var(--ink);font-weight:var(--w-strong);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .al-drawer .al-by .pill{flex:none}
+.al-drawer .al-freq{display:inline-flex;align-items:center;gap:var(--s-1);border:0;cursor:pointer}
+.al-drawer .al-freq:focus-visible{outline:var(--focus-ring)}
+.al-drawer .al-empty{margin:0;white-space:normal}
 .al-drawer .al-body{line-height:var(--lh-read);color:var(--ink)}
 .al-drawer .al-body p{margin:0 0 var(--s-3)}
 .al-drawer .al-body :is(ul,ol){margin:0 0 var(--s-3);padding-left:var(--s-5)}
@@ -139,8 +158,10 @@
 /* a phone: who on top, then goals, then plan, then the update, each full width */
 :root[data-layout="cards"] .al .al-head{display:none}
 :root[data-layout="cards"] .al .al-row{grid-template-columns:minmax(0,1fr);gap:var(--s-1);padding:var(--s-2) 0}
-:root[data-layout="cards"] .al .al-row .al-goals,:root[data-layout="cards"] .al .al-row .al-plan-col,:root[data-layout="cards"] .al .al-row .al-up{padding-left:calc(var(--d, 0) * var(--s-3) + var(--s-6))}
-:root[data-layout="cards"] .al .al-who{padding-left:calc(var(--d, 0) * var(--s-3))}
+:root[data-layout="cards"] .al .al-row .al-goals,:root[data-layout="cards"] .al .al-row .al-plan-col,:root[data-layout="cards"] .al .al-row .al-up{padding-left:calc(var(--d, 0) * var(--s-2) + var(--s-6))}
+:root[data-layout="cards"] .al .al-who{padding-left:calc(var(--d, 0) * var(--s-2))}
 :root[data-layout="cards"] .al .al-up.is-empty{display:none}
 :root[data-layout="cards"] .al .al-fold{width:32px;height:32px}
 :root[data-layout="cards"] .al .al-more{opacity:1}
+:root[data-layout="cards"] .al .al-add.is-tucked{position:static;opacity:1}
+:root[data-layout="cards"] .al-peek{display:none}

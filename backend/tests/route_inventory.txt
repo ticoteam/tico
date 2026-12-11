@@ -206,6 +206,7 @@ POST /api/v2/bots/{bot}/tools/{tool_id}/update
 POST /api/v2/bots/{bot}/transitions
 POST /api/v2/bots/{bot}/turns-at-once
 POST /api/v2/bots/{bot}/updates
+POST /api/v2/bots/{bot}/updates/request
 POST /api/v2/bots/{bot}/verbosity
 POST /api/v2/browser/commands
 POST /api/v2/browser/needs-you

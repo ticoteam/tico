@@ -379,6 +379,11 @@ export function setCadence(bot: string, every_hours: number) {
   });
 }
 
+/** Get update: ask a bot for its update now, whatever its cadence. */
+export async function requestUpdate(bot: string) {
+  return operation('POST /api/v2/bots/{bot}/updates/request', { path: { bot }, body: {} });
+}
+
 const TABS: UpdateTab[] = ['all', 'archive'];
 /** The same mark on a flat list of updates (Alignment's latest and an author's history). */
 const markFlat = (ids: string[], patch: Partial<Update>) => (list: Update[]) => list.map((u) => (ids.includes(u.id) ? { ...u, ...patch } : u));

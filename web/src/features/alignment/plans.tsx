@@ -7,6 +7,7 @@ import { queryClient } from '@/data';
 import { FileLink } from '@/conversation/FileLink';
 import { Ago } from '@/kit/Ago';
 import { Button } from '@/kit/Button';
+import { Icon } from '@/kit/Icon';
 import { Popover } from '@/kit/Popover';
 import { toast } from '@/kit/Toast';
 
@@ -84,6 +85,7 @@ export function PlanChip({
   label = 'Plan',
   className = 'al-plan',
   ownerName,
+  compact = false,
 }: {
   target: string;
   plan: PlanRef | null | undefined;
@@ -92,10 +94,27 @@ export function PlanChip({
   className?: string;
   /** Whose plan it is, in Tico's words: "the company", or the teammate's name. */
   ownerName?: string;
+  /** A chart row: a set plan is a page icon and its date, with its title in a peek; none is a quiet `+`. */
+  compact?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [words, setWords] = useState('');
   const pages = useQuery({ ...pickablePagesQuery, enabled: open && maySet && !plan });
+  if (plan && compact) {
+    return (
+      <FileLink file={plan.id} className={`${className} is-compact`} title={plan.title} aria-label={`Plan: ${plan.title || label}`} data-target={`plan:${target}`}>
+        <Icon name="file" />
+        {plan.updated_at && <Ago at={plan.updated_at} className="row-age" />}
+        <span className="al-peek" aria-hidden>
+          <b className="al-peek-t">{plan.title || label}</b>
+          <span className="al-peek-k">
+            Plan{plan.updated_at && ' · Updated '}
+            {plan.updated_at && <Ago at={plan.updated_at} />}
+          </span>
+        </span>
+      </FileLink>
+    );
+  }
   if (plan) {
     return (
       <FileLink file={plan.id} className={className} title={plan.title} data-target={`plan:${target}`}>
@@ -124,9 +143,15 @@ export function PlanChip({
       className="al-plan-pop"
       label={`Add a ${label.toLowerCase()}`}
       trigger={
-        <button type="button" className="al-add-btn al-plan-add" data-target={`plan-add:${target}`}>
-          + {label}
-        </button>
+        compact ? (
+          <button type="button" className="al-add-quiet" data-target={`plan-add:${target}`} aria-label={`Add plan for ${ownerName ?? 'this teammate'}`} title="Add plan">
+            <Icon name="plus" />
+          </button>
+        ) : (
+          <button type="button" className="al-add-btn al-plan-add" data-target={`plan-add:${target}`}>
+            + {label}
+          </button>
+        )
       }
     >
       <Button variant="primary" icon="plus" className="al-plan-new" onClick={() => void draft()}>

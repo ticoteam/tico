@@ -856,7 +856,9 @@ def shipped_release():
     return W.policy(wait=SHIPPED_WAIT, warm=True, deadline=W.RUN, session=W.FRESH)
 
 
-def send_request(c, row):
+def send_request(c, row, asked=False):
+    """Send this queued request to its bot. `asked`: a person pressed Get update, so it starts at once rather than
+    waiting for a warm session."""
     redo = bool(row["redo"]) if "redo" in row.keys() else False
     tries = row["tries"] if "tries" in row.keys() else 0
     from . import suggestions
@@ -871,7 +873,7 @@ def send_request(c, row):
         # A retry asks only for the post (request_text's `retry`); its try number keeps it from being dropped as a
         # duplicate wake.
         refs["try"] = row["tries"]
-    if not redo:
+    if not redo and not asked:
         # A shipped routine: it waits for a warm session up to a day, then runs cold, in a fresh session
         # (backend/wake_presets.py). A redo a person asked for starts at once.
         refs["release"] = shipped_release()
@@ -993,6 +995,28 @@ def requeue(c, author, day, rank, reason, redo=None):
         "INSERT INTO update_queue(id,bot,kind,day,rank,state,tries,redo,reason) VALUES(?,?,?,?,?,'queued',0,?,?)",
         (H.new_id(), author, KIND, day, rank, redo or 0, reason),
     )
+
+
+REQUESTED = "requested by a person"
+
+
+def request_now(c, bot):
+    """Get update: ask this bot for its update now, whatever its cadence (off included) and however fresh its last one.
+    It is today's request, written as a scheduled one (the usual request text, its asked time restarting the cadence
+    clock as any ask does), and sent at once with no wait for a warm session; a run in progress takes it next. A
+    request already out is left to finish."""
+    if bot == H.RULES_OWNER or (H.bot(c, bot) or {}).get("state") != "active":
+        raise Problem("updates_unavailable", "Only an active bot that publishes updates can be asked for one", 422)
+    day = today()
+    row = queue_row(c, bot, day)
+    if row and row["state"] == "sent":
+        return {"bot": bot, "state": "sent", "request": row["id"]}
+    last = c.execute("SELECT coalesce(max(rank), 0) FROM update_queue").fetchone()[0]
+    requeue(c, bot, day, last + 1, REQUESTED, redo=0)
+    row = queue_row(c, bot, day)
+    send_request(c, row, asked=True)
+    maintenance_limits.record(c, bot)
+    return {"bot": bot, "state": "sent", "request": row["id"]}
 
 
 def redo(c, day, bots=None, managers=False):
