@@ -60,7 +60,7 @@ const PASS_WAIT: Duration = Duration::from_secs(10 * 60);
 /// and writes nothing large.
 pub const MAINTENANCE: &[&str] = &["worktree", "prune"];
 
-/// At most one preventive sweep of the home folder's package caches this often.
+/// At most one preventive sweep of old temp entries and the home folder's package caches this often.
 pub const SWEEP_EVERY: Duration = Duration::from_secs(24 * 3600);
 /// More entries than this in one tree and a walk cannot vouch for it: it is kept, and the walk stops there.
 const WALK_MAX_ENTRIES: u64 = 2_000_000;
@@ -132,7 +132,8 @@ pub fn low_mark(total: u64) -> u64 {
     (total / 100 * 15).max(10 * gb).min(total / 4).min(40 * gb)
 }
 
-/// Free bytes under which the daily sweep of the home folder's package caches runs: 35% of the volume.
+/// Free bytes under which the daily sweep of old temp entries and the home folder's package caches runs: 35% of the
+/// volume.
 pub fn sweep_mark(total: u64) -> u64 {
     total / 100 * 35
 }
@@ -435,7 +436,7 @@ fn walk_capped(root: &Path, dev: u64, guard: Option<Guard>, cap: u64) -> Tree {
         tree.newest = tree.newest.max(mtime(&meta));
         tree.foreign |= meta.uid() != uid;
         tree.git |= path != root && path.file_name().is_some_and(|n| n == ".git");
-        tree.linked |= linked_elsewhere(root, &path);
+        tree.linked |= linked_elsewhere(root, &path, &kind);
         if let Some(g) = guard {
             if secret_in(root, &path, &kind, g) {
                 // Kept whatever else is in it: the rest of the walk would not change that.
@@ -469,13 +470,16 @@ fn walk_capped(root: &Path, dev: u64, guard: Option<Guard>, cap: u64) -> Tree {
     tree
 }
 
-/// Whether `path` is a clone's worktree registration (`.git/worktrees/<name>`) whose worktree is outside `root` and
-/// still there. One that cannot be read counts as one.
-fn linked_elsewhere(root: &Path, path: &Path) -> bool {
+/// Whether `path` (of type `kind`, never followed) is a clone's worktree registration (`.git/worktrees/<name>`) whose
+/// worktree is outside `root` and still there. One whose `gitdir` is missing, empty, a symlink or not a plain file,
+/// or names something there that cannot be resolved, counts as one. Both sides are resolved before they are
+/// compared, so a relative `gitdir` climbing out with `..` is outside.
+fn linked_elsewhere(root: &Path, path: &Path, kind: &std::fs::FileType) -> bool {
     let Some(registry) = path.parent() else {
         return false;
     };
-    if registry.file_name().is_none_or(|n| n != "worktrees")
+    if !kind.is_dir()
+        || registry.file_name().is_none_or(|n| n != "worktrees")
         || registry
             .parent()
             .and_then(Path::file_name)
@@ -483,12 +487,29 @@ fn linked_elsewhere(root: &Path, path: &Path) -> bool {
     {
         return false;
     }
-    let Ok(gitdir) = std::fs::read_to_string(path.join("gitdir")) else {
-        return path.is_dir();
+    let gitdir = path.join("gitdir");
+    if !gitdir
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_file())
+    {
+        return true;
+    }
+    let Ok(gitdir) = std::fs::read_to_string(&gitdir) else {
+        return true;
     };
-    let to = PathBuf::from(gitdir.trim());
+    let trimmed = gitdir.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let to = PathBuf::from(trimmed);
     let to = if to.is_absolute() { to } else { path.join(to) };
-    !to.starts_with(root) && to.symlink_metadata().is_ok()
+    // A worktree that is gone no longer needs the clone.
+    if to.symlink_metadata().is_err() {
+        return false;
+    }
+    let real_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    !to.canonicalize()
+        .is_ok_and(|real| real.starts_with(&real_root))
 }
 
 fn is_symlink(p: &Path) -> bool {
@@ -983,7 +1004,8 @@ pub fn remove(c: &Candidate, scope: &Scope) -> u64 {
     if deny.refuses(&c.path) || scope.held.as_ref().is_some_and(|h| held_under(&c.path, h)) {
         return 0;
     }
-    // Nothing in it became a checkout, a live file, a mount point or a credential since it was planned.
+    // Nothing in it became a checkout (a temp entry: one another worktree uses), a live file, a mount point or a
+    // credential since it was planned.
     let tmp = c.class == Class::Tmp;
     let guard = Guard {
         deny: &deny,
@@ -2594,7 +2616,33 @@ mod tests {
         age_tree(&clone, 2.0 * 86400.0);
         assert!(plan(&s).iter().all(|c| c.path != clone));
         assert_eq!(remove(&forged(Class::Tmp, &clone), &s), 0);
+        // Named relatively, climbing out of the entry with `..`, it is still outside.
+        std::fs::write(
+            registration.join("gitdir"),
+            "../../../../../../ws/elsewhere/.git\n",
+        )
+        .unwrap();
+        assert!(registration
+            .join("../../../../../../ws/elsewhere/.git")
+            .exists());
+        age_tree(&clone, 2.0 * 86400.0);
+        assert!(plan(&s).iter().all(|c| c.path != clone));
+        assert_eq!(remove(&forged(Class::Tmp, &clone), &s), 0);
+        // An empty or symlinked registration cannot vouch for anything.
+        std::fs::write(registration.join("gitdir"), "").unwrap();
+        assert_eq!(remove(&forged(Class::Tmp, &clone), &s), 0);
+        std::fs::remove_file(registration.join("gitdir")).unwrap();
+        std::os::unix::fs::symlink(clone.join("repo/src/token.ts"), registration.join("gitdir"))
+            .unwrap();
+        assert_eq!(remove(&forged(Class::Tmp, &clone), &s), 0);
+        std::fs::remove_file(registration.join("gitdir")).unwrap();
+        std::fs::write(
+            registration.join("gitdir"),
+            format!("{}\n", outside.join(".git").display()),
+        )
+        .unwrap();
         std::fs::remove_dir_all(&outside).unwrap();
+        age_tree(&clone, 2.0 * 86400.0);
         let c = plan(&s).into_iter().find(|c| c.path == clone).unwrap();
         assert!(remove(&c, &s) > 0);
         assert!(!clone.exists());
