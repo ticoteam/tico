@@ -67,9 +67,17 @@ def held(c):
 
 
 def pending(c):
-    """A brief is held and not built yet: Tico's "Set up my company." waits for it (onboarding.hand_off)."""
+    """A brief is held, not built yet and not failed: the hand-off builds it first (onboarding.hand_off)."""
     found = held(c)
-    return bool(found and not found.get("applied_at"))
+    return bool(found and not found.get("applied_at") and not found.get("failed_at"))
+
+
+def mark_failed(c):
+    """Its build failed and was rolled back (Onboarding.build_brief): it is never tried again, so a later start can't
+    build it onto a company already set up. The summary keeps `applied` false."""
+    found = held(c)
+    if found:
+        _write(c, {**found, "failed_at": H.now()})
 
 
 def summary(c):
@@ -150,10 +158,9 @@ def apply(onboarding, c, manager_first=False):
     owner. Without the General Manager (none yet, or archived) the owner takes its place: agents report to them, and a
     page or draft no agent can write is skipped. `manager_first` (complete_company) waits for the General Manager
     instead; the hand-off never does. None while it waits; else what was built."""
-    found = held(c)
-    if not found or found.get("applied_at"):
+    if not pending(c):
         return None
-    owner = onboarding.auth.owner_id(c)
+    found, owner = held(c), onboarding.auth.owner_id(c)
     if not O.load(c)["completed"] or not owner:
         return None
     manager = H.bot(c, Groups.GENERAL_MANAGER)

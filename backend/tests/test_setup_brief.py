@@ -388,6 +388,50 @@ def test_a_key_saved_after_the_finish_builds_the_brief_then_says_the_hand_off_on
     assert len(hand_offs(api)) == 1
 
 
+def test_the_names_the_build_saves_are_kept_by_the_hand_off(environment):
+    """The hand-off builds the brief, which names a company left blank, then stops owing itself: on the record as it is
+    after the build, never one read before it."""
+    from backend import onboarding as O
+
+    api = on_cloud(environment(seed={}, cards=BASE))
+    give(api)
+    with api.app.state.store.transaction() as c:  # the names cleared again before the finish
+        record = O.load(c)
+        O.Onboarding._store(
+            c, {**record, "names": {**record["names"], "company_name": "", "website": ""}}, "human:morgan"
+        )
+    assert not finish(api)["names"]["company_name"]
+    save_a_key(api)
+    record = api.get("/api/v2/setup", headers=signed_in()).json()
+    assert record["names"]["company_name"] == "Harbor Bakery"
+    assert record["names"]["website"] == "https://harbor-bakery.example"
+    assert record["brief"]["applied"] is True and record["hand_off_owed"] is False
+    assert len(hand_offs(api)) == 1
+
+
+def test_a_build_that_fails_is_never_tried_again_and_the_hand_off_is_said(environment, monkeypatch):
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("boom")
+
+    api = on_cloud(environment(seed={}, cards=BASE))
+    give(api)
+    finish(api)
+    monkeypatch.setattr(setup_brief_apply, "apply", broken)
+    save_a_key(api)
+    assert len(hand_offs(api)) == 1
+    assert api.get("/api/v2/setup", headers=signed_in()).json()["brief"] == {"given": True, "applied": False}
+    with api.app.state.store.transaction() as c:
+        assert not setup_brief_apply.pending(c)
+        assert setup_brief_apply.held(c)["failed_at"]
+    monkeypatch.undo()
+    shutil.copytree(GM_TEMPLATE, Path(api.app.state.store.settings.catalog_dir) / "general-manager")
+    machine(api)  # a computer and the General Manager now: a start still doesn't build the old brief
+    with api.app.state.store.transaction() as c:
+        api.app.state.onboarding.complete_company(c)
+        assert setup_brief_apply.apply(api.app.state.onboarding, c) is None
+    assert applied(api) is False and "Wholesale" not in bots(api)
+
+
 def test_a_finish_before_hq_lists_sizes_builds_the_brief_and_hands_off_when_it_does(environment):
     api = on_cloud(environment(seed={}, cards=BASE), sizes=False)
     save_a_key(api)

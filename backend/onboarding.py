@@ -399,7 +399,8 @@ def hand_off(c, settings, auth, build=None):
     actor = "human:" + owner
     room = assistant.ensure_room(c, actor, bot)
     H.say(c, actor, "bot:" + bot, SETUP_HAND_OFF, conversation_id=room["id"], kind="say", refs={"assistant": True})
-    Onboarding._store(c, {**record, "hand_off_owed": False}, actor)
+    # Read again: the build may have saved the brief's company name and site to the record.
+    Onboarding._store(c, {**load(c), "hand_off_owed": False}, actor)
     return True
 
 
@@ -1143,7 +1144,8 @@ class Onboarding:
 
     def build_brief(self, c, manager_first=False):
         """The company built from its setup brief, once (setup_brief_apply.apply), in its own savepoint: a failure is
-        logged and leaves it unbuilt (GET /api/v2/setup says so), never the hand-off or the step that called it.
+        logged, rolled back and marked failed for good (`failed_at`: never built later onto a company already set up; GET
+        /api/v2/setup says `applied: false`), never the hand-off or the step that called it.
         `manager_first`: wait for the General Manager (complete_company); the hand-off builds it with or without one."""
         from . import setup_brief_apply
 
@@ -1153,6 +1155,7 @@ class Onboarding:
         except Exception:  # the brief never breaks the hand-off or the setup: logged, left unbuilt
             c.execute("ROLLBACK TO build_brief")
             log.exception("The setup brief was not built")
+            setup_brief_apply.mark_failed(c)
             built = None
         c.execute("RELEASE build_brief")
         return built
