@@ -6,9 +6,11 @@ import { Avatar } from '@/kit/Avatar';
 import { useDrag, announce } from '@/kit/Drag';
 import { SettledSearch } from '@/kit/Field';
 import { IconButton } from '@/kit/IconButton';
+import { Link } from '@/kit/Link';
 import { Segmented } from '@/kit/Segmented';
 import { List } from '@/pagekinds';
 import { goalsTreeQuery, type TreeGoal } from '@/features/company/exports';
+import { whoHref } from '@/features/team/routing';
 import { latestUpdatesQuery, updateRest, updateTitle, type Cadence, type Update } from '@/features/threads/exports';
 import { GoalList } from './Goals';
 import { bareId, cadenceLabel, COMPANY, companyGoals, goalsByOwner, isOverdue, latestByAuthor, moveTargets, myTeam, orgRows, placeGoal, shownRows, type MoveTarget, type OrgRow, type Shown, updateAt } from './model';
@@ -186,8 +188,10 @@ function Teammate({ s, goals, plan, update, cadence, folded, onFold, drag, mayAd
         ) : (
           <span className="al-fold" aria-hidden />
         )}
-        <Avatar kind={actor.kind} name={actor.name} hue={actor.hue} live={actor.working} size={22} />
-        <span className="al-name">{actor.name}</span>
+        <Link className="al-who-link" href={whoHref(actor)} title={actor.name}>
+          <Avatar kind={actor.kind} name={actor.name} hue={actor.hue} live={actor.working} size={22} decorative />
+          <span className="al-name">{actor.name}</span>
+        </Link>
       </div>
       {!s.context && <GoalList owner={actor.id} goals={goals} drag={drag} mayAdd={mayAdd} selected={selected} targets={targets} quietAdd={actor.name} />}
       {!s.context && (

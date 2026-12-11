@@ -458,4 +458,14 @@ describe('Alignment', () => {
     // a person writes no update: a quiet dash, not an empty cell
     expect(within(row('Bo')).getByText('—')).toBeTruthy();
   });
+
+  it('links each teammate row to their teammate chat modal (/team/<who>)', async () => {
+    await show();
+    await screen.findByText('Ops', { selector: '.al-name' });
+    const opsLink = within(row('Ops')).getByRole('link', { name: 'Ops' });
+    expect(opsLink.getAttribute('href')).toBe('/team/ops');
+    expect(opsLink.getAttribute('title')).toBe('Ops');
+    const boLink = within(row('Bo')).getByRole('link', { name: 'Bo' });
+    expect(boLink.getAttribute('href')).toBe('/team/bo');
+  });
 });
