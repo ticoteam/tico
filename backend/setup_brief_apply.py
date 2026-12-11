@@ -8,8 +8,9 @@ tool names on the setup record, so the setup chat skips its tools question and t
 
 Applied (`apply`, through Onboarding.build_brief): first by the hand-off to Tico, which builds it before it says "Set up
 my company." whatever is there, and by Onboarding.complete_company right after the General Manager's team is laid out
-once the General Manager exists. Without the General Manager the owner takes its place. It calls the domain functions as the owner, never a route. Each item is its own savepoint: one the app
-refuses is left out, logged and named in `skipped`, and the rest goes on. Applying is marked done whatever was skipped,
+once the General Manager exists. Without the General Manager the owner takes its place. It calls the domain functions
+as the owner, never a route. Each item is its own savepoint: one the app refuses is left out, logged and named in
+`skipped`, and the rest goes on. Applying is marked done whatever was skipped,
 so it never runs twice.
 
 - company: the setup names when blank, `about` as the company description
@@ -23,9 +24,10 @@ so it never runs twice.
 - drafts: a task of the owner's agent (a person owner's first agent, else the General Manager) held by setup_drafts,
   asking the approver to approve it in their Inbox. Nothing is sent
 - rules: org rules every agent follows, added by the owner, active at once
-- limits: `ai_daily` the company's daily AI pool (one naming an owner is skipped: no per-owner pool in v1), `spend` a rule capping spend at `amount_usd` (0: ask first),
-  `approve` a rule making the approver the reviewer of the work; both escalate to the approver and hold the owner's
-  agents when the limit names an owner (one with no agents is skipped, never widened to every agent)
+- limits: `ai_daily` the company's daily AI pool (one naming an owner is skipped: no per-owner pool in v1), `spend` a
+  rule capping spend at `amount_usd` (0: ask first), `approve` a rule making the approver the reviewer of the work;
+  both escalate to the approver and hold the owner's agents when the limit names an owner (one with no agents is
+  skipped, never widened to every agent)
 """
 
 import html
@@ -261,7 +263,7 @@ class _Build:
         return [(bet["name"], bet["why"]) for bet in plan["bets"]], ""
 
     def page(self, title, content, bot, target):
-        """A page `bot` wrote, the plan of `target`; `content` is ([(line, why)], text). A page needs an agent to write it."""
+        """A page `bot` wrote, the plan of `target`; `content` is ([(line, why)], text). It needs an agent to write it."""
         if not bot:
             raise Problem("page", "No agent to write it: the General Manager is not there and no agent was built", 422)
         from . import file_library, page_access, page_links
