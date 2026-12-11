@@ -3253,7 +3253,7 @@ def test_a_workflow_change_runs_the_script_tests_that_name_it_slow_tests_include
 
 
 def test_a_large_deletion_runs_every_script_test_slow_tests_included(repo_map):
-    # Nov 19: d2f26f0d deleted ui/ (1,271 files); test_pr_checks.py's install test and test_replay_red_main.py's replay,
+    # Nov 19: d2f26f0d deleted ui/ (1,271 files); test_pr_checks.py's install test and the red-main replay test,
     # both slow, still expected ui/ and failed at release (#4679, 3035ce8b). Rule 12.
     every = checks.script_tests(ROOT)
     slow = checks.with_slow(every, ROOT, repo_map)
