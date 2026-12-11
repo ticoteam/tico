@@ -266,7 +266,7 @@ export function ToolsPage({ search }: { search: ToolsSearch }) {
   return (
     <>
       <ListAndItem
-        title="Tools"
+        title="Apps"
         path="/library/tools"
         className="lib tools"
         actions={

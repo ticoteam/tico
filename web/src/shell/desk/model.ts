@@ -69,10 +69,9 @@ export const SECTIONS: readonly Section[] = [
     icon: 'library',
     to: '/library',
     pages: [
+      { id: 'library/tools', label: 'Apps', to: '/library/tools' },
       { id: 'library/files', label: 'Files', to: '/library/files' },
-      { id: 'library/tools', label: 'Tools', to: '/library/tools' },
       { id: 'library/skills', label: 'Skills', to: '/library/skills' },
-      { id: 'library/contacts', label: 'Contacts', to: '/library/contacts' },
     ],
   },
   {
@@ -85,6 +84,7 @@ export const SECTIONS: readonly Section[] = [
       { id: 'company/finance', label: 'Finance', to: '/company/finance' },
       { id: 'company/products', label: 'Products', to: '/company/products' },
       { id: 'company/risk', label: 'Risk', to: '/company/risk' },
+      { id: 'library/contacts', label: 'Contacts', to: '/library/contacts' },
       { id: 'company/usage', label: 'Usage', to: '/company/usage' },
     ],
   },
@@ -109,11 +109,12 @@ export function sectionOf(path: string): Section | undefined {
     Overview alone); the others hold what is under them, and what is under their `also` addresses. */
 export function sectionPageOf(path: string): SectionPage | undefined {
   const at = bare(path);
-  const pages = sectionOf(at)?.pages ?? [];
+  const section = sectionOf(at);
+  const pages = section?.pages ?? [];
   let best: { page: SectionPage; length: number } | undefined;
   for (const p of pages)
     for (const to of addresses(p))
-      if ((to === at || (p !== pages[0] && under(to, at))) && (!best || to.length > best.length)) best = { page: p, length: to.length };
+      if ((to === at || (to !== section?.to && under(to, at))) && (!best || to.length > best.length)) best = { page: p, length: to.length };
   return best?.page;
 }
 

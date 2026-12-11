@@ -84,7 +84,16 @@ export function trailOf(path: string, n: TrailNames): TrailPart[] {
       if (a === 'risk' && b) add(words(b), at('company', a, b));
       break;
     case 'library':
+      if (a === 'contacts') {
+        add('Company', '/company');
+        add('Contacts', '/library/contacts');
+        break;
+      }
       add('Library', '/library');
+      if (a === 'tools') {
+        add('Apps', '/library/tools');
+        break;
+      }
       if (a) add(LIBRARY.has(a) ? words(a) : 'Docs', at('library', LIBRARY.has(a) ? a : 'docs'));
       break;
     case 'team':

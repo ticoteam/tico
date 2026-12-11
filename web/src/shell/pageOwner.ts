@@ -45,7 +45,7 @@ const LIBRARY: Record<string, [string, string]> = {
   pages: ['docs', 'Pages'],
   contacts: ['contacts', 'Contacts'],
   skills: ['skills', 'Skills'],
-  tools: ['tools', 'Tools'],
+  tools: ['tools', 'Apps'],
 };
 /** A map's own entry for an address part: never one the object inherits ('constructor', '__proto__'). */
 const own = (map: Record<string, [string, string]>, key: string | undefined) => (key !== undefined && Object.hasOwn(map, key) ? map[key] : undefined);
