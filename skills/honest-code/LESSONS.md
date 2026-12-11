@@ -122,6 +122,7 @@ Seeded 2026-11-18 from merged pull requests and commits on `origin/main` at `7e7
 | L58 | Drive the backstop clock while the stream is stopped, then open a fresh source before feeding its ready frame. | 2026-12-07 #6230, 901aeb40d6 (connection timeout and randomized backoff could leave only a closed source at the tick) | judgment | 1 | open | `web/src/live/fault.test.tsx` |
 | L59 | Wait for upload metadata to settle before recording attachment storage calls. | 2026-12-09 4bf8e6b70d (validation 48234346729: the media worker read the uploaded PNG while the test measured comment replay) | judgment | 1 | open | `backend/tests/test_visuals_write_lock.py` |
 | L60 | Drive the flight recorder directly when asserting records queued for the file writer. | 2026-12-09 0827496202 (validation 48308001013: the lifespan worker drained the queue before the test read it) | judgment | 1 | open | `backend/tests/test_flight.py` |
+| L61 | Track WriterGate admission on the thread doing the storage call. | 2026-12-11 71a78d3ecb (queue run 48688018912 saw a shared queue occupied during visual preparation outside the gate) | judgment | 1 | open | `backend/tests/test_visuals_write_lock.py` |
 
 ## Ids not used
 
