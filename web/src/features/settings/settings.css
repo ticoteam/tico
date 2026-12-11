@@ -221,7 +221,7 @@ html[data-layout="cards"] .g-fleet>.fl-more{display:inline-grid;justify-self:end
 .g-cpool{--g:minmax(0,auto) minmax(0,1fr) 14px}
 .g-cpool>.ico{width:14px;height:14px;color:var(--faint)}
 .cpool-sum{display:flex;align-items:center;gap:var(--s-2);min-width:0}
-.cpool-sum .word{flex:none}
+.cpool-sum .word{flex:0 1 auto;min-width:0}
 .cpool-body{display:grid;gap:var(--s-2);padding:0 0 var(--s-2)}
 .cpool-body .fact-v{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1) var(--s-2)}
 .cpool-adv{padding:0 var(--s-2)}

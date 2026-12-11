@@ -534,10 +534,16 @@ def pool_view(c: Any):
         )
     }
     runner_ids = [r["runner_id"] for r in found.values() if r["runner_id"]]
-    labels = {
-        r["id"]: r["label"]
-        for r in c.execute(f"SELECT id,label FROM runners WHERE id IN ({','.join('?' * len(runner_ids))})", runner_ids)
-    }
+    labels = (
+        {
+            r["id"]: r["label"]
+            for r in c.execute(
+                f"SELECT id,label FROM runners WHERE id IN ({','.join('?' * len(runner_ids))})", runner_ids
+            )
+        }
+        if runner_ids
+        else {}
+    )
     bases, problems = [], []
     for key in keys:
         current = found.get(key)

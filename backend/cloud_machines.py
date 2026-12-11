@@ -718,18 +718,23 @@ def base_disks(c, keys, at=None):
     from . import performance
     from .store import readiness_document
 
-    found = {key: row(c, key) for key in keys}
+    all_rows = rows(c)
+    found = {key: all_rows.get(key) for key in keys}
     live = {key: r for key, r in found.items() if r and r["runner_id"] and not r["deleting"]}
     fresh = performance.latest_disks(c, [r["runner_id"] for r in live.values()], now() if at is None else at)
     disks = {key: fresh_disk(r, fresh.get(r["runner_id"])) for key, r in live.items()}
     # A Base with no fresh reading falls back to its readiness report's: one read for all of them.
     stale = sorted({live[key]["runner_id"] for key, disk in disks.items() if disk is None})
-    reported = {
-        r["id"]: readiness_document(r["readiness"]).get("disk")
-        for r in c.execute(
-            f"SELECT id,readiness FROM runners_with_state WHERE id IN ({','.join('?' * len(stale))})", stale
-        )
-    }
+    reported = (
+        {
+            r["id"]: readiness_document(r["readiness"]).get("disk")
+            for r in c.execute(
+                f"SELECT id,readiness FROM runners_with_state WHERE id IN ({','.join('?' * len(stale))})", stale
+            )
+        }
+        if stale
+        else {}
+    )
     out = {}
     for key in found:
         disk = disks.get(key)
@@ -770,7 +775,8 @@ def roomiest_base(c, keys=None, at=None):
         return keys[0]
     at = now() if at is None else at
     disks = base_disks(c, keys, at)
-    found = {key: row(c, key) for key in keys}
+    all_rows = rows(c)
+    found = {key: all_rows.get(key) for key in keys}
     busy = {key: base_load(c, key, at) for key in keys}
 
     def rank(key):
