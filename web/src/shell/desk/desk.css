@@ -68,7 +68,13 @@
 /* A section's strip of pages over each of them (SectionStrip.tsx). On a computer the tabs that fit show and the rest
    go under More at the row's end: a tab past the cut stays drawn, out of sight, so the row can measure it. */
 .page-tabs.desk-kids,.desk-kids{flex:none;margin:0;padding:0 var(--s-1)}
-:where(html:not([data-layout="cards"])) .desk-kids .docs{position:relative;overflow:hidden}
+:where(html:not([data-layout="cards"])) .desk-kids{display:flex;align-items:center;gap:var(--s-2);min-height:var(--bar)}
+:where(html:not([data-layout="cards"])) .desk-kids>.docs{flex:1 1 0;min-width:0;position:relative;overflow:hidden}
+.desk-kids-end{flex:none;display:flex;align-items:center;gap:var(--s-2);min-width:0}
+.desk-kids-end:empty{display:none}
+.desk-kids-acts{display:flex;align-items:center;gap:var(--s-2);min-width:0}
+.desk-kids-acts .pk-acts{display:contents}
+.desk-kids-acts .search{width:184px;max-width:208px}
 .desk-kids .doc-tab.is-over,.desk-kids-more.is-over{position:absolute;top:0;visibility:hidden;pointer-events:none}
 .desk-kids-more{margin-left:auto;display:flex;flex:none}
 .desk-kids .doc-tab.is-more{border:0;background:none;font:inherit;cursor:pointer}

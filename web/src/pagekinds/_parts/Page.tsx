@@ -116,7 +116,7 @@ export function Page({ kind, className, tabs, tabsAfter, under, skeleton, over, 
   return (
     <Main className={cls} aria-label={head.title}>
       <FillContext value={headFills({ state, empty, reads, onRetry })}>
-        <PageHead {...head} search={cards ? undefined : search} />
+        <PageHead {...head} scopeClass={className} search={cards ? undefined : search} />
         {tabs && tabs.length > 0 && <PageTabs tabs={tabs} label={`${head.title} pages`} after={tabsAfter} />}
       </FillContext>
       {cards && search && <div className="pk-find">{search}</div>}

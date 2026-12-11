@@ -383,9 +383,9 @@ describe('the Inbox page', () => {
     draw();
     expect((await screen.findByTestId('card')).textContent).toBe('Thread 1');
     expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull();
-    const head = document.querySelector('header.ibx-top')!;
+    const head = document.querySelector('header.pk-head')!;
     const kids = [...head.children];
-    expect(kids[0]?.tagName).toBe('H1');
+    expect(kids[0]?.querySelector('h1')?.textContent).toBe('Inbox');
     expect(kids[1]?.getAttribute('aria-label')).toBe('Inbox filters');
 
     vi.mocked(fetch).mockClear();

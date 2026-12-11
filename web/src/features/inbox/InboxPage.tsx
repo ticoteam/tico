@@ -11,7 +11,7 @@ import { SkeletonRows } from '@/kit/Skeleton';
 import { toast } from '@/kit/Toast';
 import { hasOpenModal, OPEN_DIALOG_SELECTOR } from '@/lib/keyboard';
 import { motionLevel } from '@/motion';
-import { FrameButtons } from '@/pagekinds';
+import { PageHead } from '@/pagekinds';
 import { useCommits } from './commits';
 import { HiddenDrawer } from './HiddenDrawer';
 import { InboxDeck } from './InboxDeck';
@@ -285,36 +285,41 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   const status = first ? MAIL_STATUS[first.mail_status] : undefined;
   const view = everyThread ? 'All threads' : section === 'snoozed' ? 'Snoozed' : lane !== 'all' ? LANE_VIEW[lane] : null;
   return (
-    <main className="pane page ibx" aria-labelledby="ibx-h" onPointerDownCapture={() => (by.current = 'pointer')}>
-      <header className="ibx-top">
-        <h1 id="ibx-h">Inbox</h1>
-        <IconButton icon="rules" label="Inbox filters" quiet onClick={() => setRulesOpen(true)} />
-        {current && !everyThread && (
-          <span className="ibx-pager">
-            <IconButton icon="chevron" label="Back" size="sm" quiet className="ibx-back" disabled={index <= 0} onClick={() => step(-1)} />
-            <span aria-live="polite">
-              {index + 1} of {of}
-            </span>
-            <IconButton icon="chevron" label="Next" size="sm" quiet disabled={index >= items.length - 1} onClick={() => step(1)} />
-          </span>
-        )}
-        <span className="grow" />
-        {!everyThread && lane === 'all' && <Sources onChanged={restart} />}
-        <Drop trigger={<IconButton icon="more" label="More" quiet />} side="bottom" align="end">
-          <MenuItem label="Snoozed" icon="clock" on={section === 'snoozed'} onSelect={() => showSnoozed(section !== 'snoozed')} />
-          <MenuItem label="Hidden" icon="filter" meta={counts?.hidden ? countText(counts.hidden, !!counts.capped) : undefined} onSelect={() => setHiddenOpen(true)} />
-          <MenuItem
-            label="All threads"
-            icon="threads"
-            on={everyThread}
-            onSelect={() => {
-              setEveryThread(!everyThread);
-              restart();
-            }}
-          />
-        </Drop>
-        <FrameButtons />
-      </header>
+    <main className="pane page pk ibx" aria-label="Inbox" onPointerDownCapture={() => (by.current = 'pointer')}>
+      <PageHead
+        title="Inbox"
+        path="/inbox"
+        after={
+          <>
+            <IconButton icon="rules" label="Inbox filters" quiet onClick={() => setRulesOpen(true)} />
+            {current && !everyThread && (
+              <span className="ibx-pager">
+                <IconButton icon="chevron" label="Back" size="sm" quiet className="ibx-back" disabled={index <= 0} onClick={() => step(-1)} />
+                <span aria-live="polite">
+                  {index + 1} of {of}
+                </span>
+                <IconButton icon="chevron" label="Next" size="sm" quiet disabled={index >= items.length - 1} onClick={() => step(1)} />
+              </span>
+            )}
+          </>
+        }
+        actions={!everyThread && lane === 'all' ? <Sources onChanged={restart} /> : undefined}
+        more={
+          <Drop trigger={<IconButton icon="more" label="More" quiet />} side="bottom" align="end">
+            <MenuItem label="Snoozed" icon="clock" on={section === 'snoozed'} onSelect={() => showSnoozed(section !== 'snoozed')} />
+            <MenuItem label="Hidden" icon="filter" meta={counts?.hidden ? countText(counts.hidden, !!counts.capped) : undefined} onSelect={() => setHiddenOpen(true)} />
+            <MenuItem
+              label="All threads"
+              icon="threads"
+              on={everyThread}
+              onSelect={() => {
+                setEveryThread(!everyThread);
+                restart();
+              }}
+            />
+          </Drop>
+        }
+      />
       {view && (
         <p className="ibx-view" role="status">
           {view}
