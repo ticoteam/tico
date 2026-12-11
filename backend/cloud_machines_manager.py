@@ -81,6 +81,7 @@ class Manager:
         self.burst_hint = None
         self.inventory: dict[str, Any] = {}
         self.pressure_minute: int | None = None  # the last minute the pool pressure ledger took a reading
+        self.looked: dict[str, float] = {}  # when each of the shared Bases' slower looks was last taken (`base_looks`)
 
     @property
     def off(self):
@@ -131,12 +132,14 @@ class Manager:
             unshared = CM.SHARED not in keys and bool(CM.members(c))
             configured = CM.base_keys(CM.bases(c))
             missing = unshared or any(k not in keys for k in configured[1:])
-            # Only a Base due to give a bot, or one past the company's count, opens a write: else a look writes nothing.
-            balancing = (
-                self.execution is not None
-                and (len(configured) > 1 or any(CM.shared_key(k) and k not in configured for k in keys))
-                and bool(cloud_machines_bases.due(c, at) or cloud_machines_bases.extra(c))
-            )
+            # Only a Base due to give a bot, one past the company's count, a count due to change or a gentle move due
+            # opens a write: else a look writes nothing. The slower looks run at their own pace (`base_looks`).
+            looks = self.base_looks(at)
+            try:
+                balancing = self.execution is not None and cloud_machines_bases.wanted(c, at, looks)
+            except Exception:  # the machines' own looks still run
+                CM.log.exception("Looking over the shared Bases failed")
+                balancing = False
         if missing:  # a member whose row came another way than adopt, or a Base the company runs without one
             with self.store.transaction() as c:
                 CM.ensure_shared(c)
@@ -144,7 +147,7 @@ class Manager:
         if balancing:
             try:
                 with self.store.transaction() as c:
-                    cloud_machines_bases.balance(c, self.execution, at)
+                    cloud_machines_bases.balance(c, self.execution, at, looks)
             except Exception:  # the machines' own looks still run
                 CM.log.exception("Balancing the shared Bases failed")
         if missing or balancing:
@@ -161,6 +164,17 @@ class Manager:
             self.pressure(CM.now())
         except Exception:  # the ledger only observes: a failed reading never holds the machines
             CM.log.exception("Reading the cloud pool's pressure failed")
+
+    def base_looks(self, at: Any):
+        """The slower looks over the shared Bases due at `at` (cloud_machines_bases.LOOKS), each then taken: a look for
+        a Base to add or a gentle move every UP_LOOK, for one to remove every DOWN_LOOK. Kept in memory, so a look that
+        finds nothing writes nothing; a restart looks again at once."""
+        from . import cloud_machines_autoscale as autoscale
+
+        gaps = {"up": autoscale.UP_LOOK, "down": autoscale.DOWN_LOOK, "gentle": autoscale.UP_LOOK}
+        due = tuple(name for name, gap in gaps.items() if at - self.looked.get(name, float("-inf")) >= gap)
+        self.looked.update(dict.fromkeys(due, at))
+        return due
 
     def pressure(self, at: Any):
         """One reading a minute into the pool pressure ledger (cloud_machines_pressure), written only when it moved a

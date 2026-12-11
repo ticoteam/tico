@@ -1586,7 +1586,7 @@ def bases_of(cloud, *bots):
 
 
 def test_more_bases_make_their_rows_and_a_new_shared_bot_goes_on_the_roomiest(cloud):
-    # One Base (every company until a person chooses more): nothing is written for it and no other row is made.
+    # One Base (every company until a person or the autoscaler chooses more): nothing is written for it and no other row is made.
     adopt(cloud, "ops", "shared")
     assert cloud.row("ops")["base"] is None and cloud.row("_shared:2") is None
     assert get(cloud.api, "cloud-machines")["shared"]["bases"] == 1

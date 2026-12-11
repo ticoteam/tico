@@ -192,6 +192,13 @@ def test_cloud_show_names_bots_and_the_computer_and_set_sends_only_what_changed(
     assert api.calls[-1] == ("POST", "cloud-machines/shared", {"always_on": False, "pause_minutes": 60})
     with pytest.raises(ValueError, match="Name something to change"):
         tool("tico_cloud_set", api)
+    # An agent over MCP sends a number or the word auto: a number fixes the count, auto hands it to Tico.
+    tool("tico_cloud_set", api, bases=3)
+    assert api.calls[-1] == ("POST", "cloud-machines/shared", {"bases": 3})
+    tool("tico_cloud_set", api, bases="auto", min=2)
+    assert api.calls[-1] == ("POST", "cloud-machines/shared", {"bases_mode": "auto", "bases_min": 2})
+    with pytest.raises(ValueError, match="--bases takes auto or a number"):
+        tool("tico_cloud_set", api, bases="many")
 
     assert tool("tico_cloud_show", Api({("GET", "cloud-machines"): {"offered": False}}))["offered"] is False
 
