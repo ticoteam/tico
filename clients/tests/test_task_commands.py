@@ -195,7 +195,7 @@ COMMANDS = [
     (
         ["task", "label", "T1", "--add", "docs,launch", "--remove", "bug", "--version", "3"],
         ("tico_task_label", {"id": "T1", "add": ["docs", "launch"], "remove": ["bug"], "version": 3}),
-        ("POST", "tasks/T1", {"version": 3, "labels": ["docs", "launch"]}),
+        ("POST", "tasks/T1", {"version": 3, "labels_add": ["docs", "launch"], "labels_remove": ["bug"]}),
     ),
     (
         ["task", "file", "Sign the FCC filing", "--parent", "T1", "--pipeline", "general", "--owner", "ana"],
@@ -230,7 +230,7 @@ def test_each_command_and_its_tool_send_the_plans_request_with_the_version_given
     assert hubtools.argument_error(tool[1], hubtools.BY_NAME[tool[0]]["inputSchema"]) is None
     assert cli.writes() == mcp.writes() == [request_]
     reads = [path for method, path, _ in mcp.calls if method == "GET"]
-    assert "tasks/T1" not in reads or tool[0] == "tico_task_label", "no tool reads the task for a version"
+    assert "tasks/T1" not in reads, "no tool reads the task before writing"
 
 
 def test_the_tools_send_human_as_it_is_for_the_server_to_check():
@@ -349,23 +349,23 @@ def test_give_takes_the_person_as_to_or_as_a_third_word_and_needs_one(monkeypatc
     assert json.loads(capsys.readouterr().out)["detail"] == "Say who it goes to: --to <person>" and not cli.writes()
 
 
-def test_label_reads_the_labels_but_sends_the_version_the_bot_was_shown():
+def test_label_sends_server_side_deltas_without_reading_the_task_first():
     api = Recorder(task={"id": "T1", "version": 7, "labels": ["bug"]})
     hubtools.task_label(api, {"id": "T1", "add": ["docs"], "version": 3})
-    assert api.writes() == [("POST", "tasks/T1", {"version": 3, "labels": ["bug", "docs"]})]
+    assert api.writes() == [("POST", "tasks/T1", {"version": 3, "labels_add": ["docs"]})]
+    assert [p for m, p, _ in api.calls if m == "GET"] == []
 
 
-def test_label_as_taught_needs_no_version_and_guards_the_labels_with_the_version_it_read(monkeypatch):
-    # policies/handoffs.md teaches `tico task label <id> --add x` with no version: a label change only adds or takes
-    # off what it names, so it runs at the version it read, and a change made in between is refused (task_changed).
+def test_label_as_taught_needs_no_version_and_posts_deltas_directly(monkeypatch):
+    # policies/handoffs.md teaches `tico task label <id> --add x` with no version: deltas merge atomically on the server.
     api = Recorder(task={"id": "T1", "version": 7, "labels": ["bug"]})
     hubtools.task_label(api, {"id": "T1", "add": ["pricing-page"]})
-    assert api.writes() == [("POST", "tasks/T1", {"version": 7, "labels": ["bug", "pricing-page"]})]
+    assert api.writes() == [("POST", "tasks/T1", {"labels_add": ["pricing-page"]})]
     monkeypatch.setenv("HUB_API_URL", "https://tico.acme.example")
     cli = Recorder(task={"id": "T1", "version": 7, "labels": []})
     monkeypatch.setattr(remotecli, "Client", lambda *a, **kw: cli)
     assert remotecli.main(hubcli.parser().parse_args(["task", "label", "T1", "--add", "pricing-page"])) == 0
-    assert cli.writes() == [("POST", "tasks/T1", {"version": 7, "labels": ["pricing-page"]})]
+    assert cli.writes() == [("POST", "tasks/T1", {"labels_add": ["pricing-page"]})]
 
 
 @pytest.mark.parametrize(

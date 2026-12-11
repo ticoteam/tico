@@ -377,6 +377,7 @@ def connect_mailbox(request: Request, body: MailboxCreate, deps: Injected):
                 "shared_at=?, updated_at=? WHERE id=?",
                 (pid, kind, connection, shared_by, shared_at, stamp, mid),
             )
+            MA.sync_directory_visibility(c, mid)
         else:
             mid = H.new_id()
             c.execute(

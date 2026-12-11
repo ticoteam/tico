@@ -116,14 +116,14 @@ def test_a_teammate_links_to_self_and_self_keeps_no_source(api):
         assert ES.has_sources(c, ES.self_id(c)) is False
 
 
-def test_an_inbox_switched_off_makes_nothing_and_keeps_existing_contacts_visible(api):
+def test_an_inbox_switched_off_makes_nothing_and_hides_its_contacts(api):
     with tx(api) as c:
         box = _ana_inbox(c)
         person = ING.from_mail(c, box, JANE)["person"]
         assert V.visible(c, ANA, person)
 
         MA.set_feeds_directory(c, ANA, box, False)
-        assert V.visible(c, ANA, person)
+        assert not V.visible(c, ANA, person)
         assert ING.from_mail(c, box, {"from_addr": "lee@example.test", "from_header": "Lee"}) == {}
         assert ES.matching(c, "person", {"email": "lee@example.test"}) == []
 
@@ -147,8 +147,13 @@ def test_an_existing_entity_with_no_source_stays_company_visible_after_mail_inge
         box = _ana_inbox(c)
         known = ES.upsert(c, ANA, "person", match={"email": "lee@example.test"}, name="Lee Park")["id"]
         ING.from_mail(c, box, {"from_addr": "lee@example.test", "from_header": "Lee Park"})
+        assert not ES.has_sources(c, known)
+        MA.set_feeds_directory(c, ANA, box, False)
         assert V.visible(c, CARA, known)
         assert ES.upsert(c, CARA, "person", match={"email": "lee@example.test"}, name="Lee Park")["id"] == known
+        MA.set_feeds_directory(c, ANA, box, True)
+        MA.stop(c, ANA, box)
+        assert ING.from_mail(c, box, {"from_addr": "stopped@example.test", "from_header": "Stopped"}) == {}
 
 
 def test_a_team_meeting_makes_its_outside_attendees_and_a_private_one_makes_nothing(api):

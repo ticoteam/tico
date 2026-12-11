@@ -400,19 +400,33 @@ def test_an_edit_changes_fields_raises_the_version_once_and_never_the_status(c):
 def test_metadata_edits_merge_with_stale_version_and_links_normalize_bare_domains(c):
     row = _new(c)
     v0 = _version(c, row["id"])
-    # Bump version with one metadata edit, then apply scalar metadata + labels edits with stale seen_version.
+    # Bump version with one metadata edit, then apply scalar metadata + label deltas with stale seen_version.
     H.task_update(c, BUILDER, row["id"], note="First note", seen_version=v0)
-    merged = H.task_update(c, BUILDER, row["id"], due="2026-12-15", rank=2.0, labels=["triage"], seen_version=v0)
+    merged = H.task_update(c, BUILDER, row["id"], due="2026-12-15", rank=2.0, labels_add=["triage"], seen_version=v0)
     assert (
         merged["note"] == "First note"
         and merged["due_at"] == "2026-12-15"
         and merged["rank"] == 2.0
         and "triage" in H.task_labels(merged)
     )
-    # Structural, note, and stateful edits still enforce seen_version.
+    # Concurrent label deltas merge atomically without losing either tag; full-list `labels` still enforces seen_version.
+    merged2 = H.task_update(c, BUILDER, row["id"], labels_add=["urgent"], seen_version=v0)
+    assert set(H.task_labels(merged2)) == {"triage", "urgent"}
+    trimmed = H.task_update(c, BUILDER, row["id"], labels_remove=["triage"], seen_version=v0)
+    assert H.task_labels(trimmed) == ["urgent"]
+    # S1: labels_add past the 20-label cap refuses loudly instead of silently dropping the new tag.
+    H.task_update(c, BUILDER, row["id"], labels=[f"tag-{i}" for i in range(20)])
+    with _refused("kind"):
+        H.task_update(c, BUILDER, row["id"], labels_add=["tag-21"])
+    swapped = H.task_update(c, BUILDER, row["id"], labels_remove=["tag-0"], labels_add=["tag-21"])
+    assert "tag-21" in H.task_labels(swapped) and "tag-0" not in H.task_labels(swapped)
+    with pytest.raises(ValueError, match="not both"):
+        H.task_update(c, BUILDER, row["id"], labels=["x"], labels_add=["y"])
+    # Structural, note, full-list labels, and stateful edits still enforce seen_version.
     for stale_kwargs in (
         {"title": "Stale title"},
         {"note": "Stale note"},
+        {"labels": ["wipe"]},
         {"status": "done", "note": "Done"},
     ):
         with _refused("task_changed"):
