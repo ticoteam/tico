@@ -140,12 +140,30 @@ def _organization(c: sqlite3.Connection, domain: str) -> tuple[str, bool] | None
     return _entity(c, "organization", {"domain": domain}, _org_name(domain))
 
 
+def _hidden_by_non_mailbox(c: sqlite3.Connection, entity_id: str) -> bool:
+    """True when an entity is currently visible only through non-mailbox restricted sources (e.g. finance_book,
+    note_me) with no company-visible source. An entity whose only restricted source is a stopped/feed-off mailbox is not
+    hidden from another feeding mailbox or team meeting."""
+    return (
+        c.execute(
+            "SELECT 1 FROM entity_sources s "
+            "WHERE s.entity_id=? AND s.visibility='restricted' AND s.source_type != 'mailbox' "
+            "AND NOT EXISTS ("
+            "  SELECT 1 FROM entity_sources p WHERE p.entity_id = s.entity_id AND p.visibility = 'company'"
+            ") LIMIT 1",
+            (entity_id,),
+        ).fetchone()
+        is not None
+    )
+
+
 def _record(c: sqlite3.Connection, entity_id: str, source_type: str, source_id: str, *, created: bool) -> None:
-    """Records a company-visible source without changing who can see an entity already known only from restricted
-    sources. Self shows to everyone and carries no sources."""
+    """Records a company-visible source without exposing an entity hidden behind a non-mailbox restricted source
+    (e.g. finance_book, note_me) and without attaching a revocable source to an already-company-visible sourceless
+    entity (e.g. manually created contact). Self shows to everyone and carries no sources."""
     if entity_id == ES.self_id(c):
         return
-    if created or not ES.has_sources(c, entity_id):
+    if created or (ES.has_sources(c, entity_id) and not _hidden_by_non_mailbox(c, entity_id)):
         ES.add_source(c, ACTOR, entity_id, source_type, source_id, visibility="company")
 
 
@@ -168,7 +186,7 @@ def from_mail(c: sqlite3.Connection, mailbox_id: str, headers: Mapping[str, obje
     made for an inbox that does not feed the Directory. `headers` carries from_addr, from_header, list_id,
     has_unsubscribe and send_facts (as mail_publish receives them)."""
     box = _row(c, mailbox_id)
-    if not _feeds(c, box):
+    if not box or box.get("status") != "active" or not _feeds(c, box):
         return {}
     address = _address(headers.get("from_addr")) or _address(headers.get("from_header"))
     if not address:

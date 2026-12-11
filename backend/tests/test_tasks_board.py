@@ -458,13 +458,19 @@ def test_people_can_change_visible_task_links_but_bots_need_task_rights(api):
     bot_link = post(api, path, {'url': 'c.tidy.com/clients/123'}, token=token)['links'][-1]
     assert bot_link['url'] == 'https://c.tidy.com/clients/123'
     post(api, path, {'remove': bot_link['id']}, token=token)
-    # Low-risk metadata edits (due, size, labels) from a bot skip seen_version; note and title still enforce version.
+    # Low-risk metadata edits (due, size, labels_add/labels_remove) from a bot skip seen_version; full-list labels,
+    # note, and title still enforce version.
     v_before = get(api, 'tasks/' + task['id'])['task']['version']
     post(api, 'tasks/' + task['id'], {'due': '2026-12-10T00:00:00Z', 'version': v_before}, token=token)
     merged = post(api, 'tasks/' + task['id'], {'size': 3, 'version': v_before}, token=token)
     assert merged['size'] == 3 and merged['due_at'] == '2026-12-10T00:00:00Z'
-    labeled = post(api, 'tasks/' + task['id'], {'labels': ['triage'], 'version': v_before}, token=token)
-    assert 'triage' in labeled['labels']
+    labeled = post(api, 'tasks/' + task['id'], {'labels_add': ['triage'], 'version': v_before}, token=token)
+    labeled2 = post(api, 'tasks/' + task['id'], {'labels_add': ['urgent'], 'version': v_before}, token=token)
+    assert set(labeled2['labels']) == {'triage', 'urgent'} and 'triage' in labeled['labels']
+    removed = post(api, 'tasks/' + task['id'], {'labels_remove': ['triage'], 'version': v_before}, token=token)
+    assert removed['labels'] == ['urgent']
+    post(api, 'tasks/' + task['id'], {'labels': ['wipe'], 'labels_add': ['x']}, token=token, expected=422)
+    post(api, 'tasks/' + task['id'], {'labels': ['wipe'], 'version': v_before}, token=token, expected=409)
     post(api, 'tasks/' + task['id'], {'title': 'Stale title', 'version': v_before}, token=token, expected=409)
     post(api, 'tasks/' + task['id'], {'note': 'Stale note', 'version': v_before}, token=token, expected=409)
     # Unsafe schemes and non-domains (including bare filenames) are refused.
