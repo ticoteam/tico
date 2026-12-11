@@ -164,9 +164,14 @@ def test_every_ci_python_that_opens_a_database_runs_the_images_sqlite():
             sparse = [
                 s for s in steps if (s.get('with') or {}).get('sparse-checkout') and 'validation-control' in str(s)
             ]
-            if sparse:  # the workflow's action and script only, removed before the job's own steps see the tree
+            if sparse:  # the workflow's actions and script only, removed before the job's own steps see the tree
                 at = next(i for i, s in enumerate(steps) if s.get('uses', '').endswith('/actions/sqlite'))
-                assert steps[at + 1].get('run') == 'rm -rf validation-control', f'{path.name} {name}'
+                gone = next(i for i, s in enumerate(steps) if s.get('run') == 'rm -rf validation-control')
+                # Only more of the workflow's own actions (the Ubuntu security fallback) may run in between.
+                between = steps[at + 1 : gone]
+                assert gone > at and all(
+                    s.get('uses', '').startswith('./validation-control/.github/actions/') for s in between
+                ), f'{path.name} {name}'
     assert NO_SQLITE_JOBS <= seen, sorted(NO_SQLITE_JOBS - seen)
     action = (ROOT / '.github/actions/sqlite/action.yml').read_text()
     assert 'SQLITE_SH: ${{ github.action_path }}/../../../docker/sqlite.sh' in action
