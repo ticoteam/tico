@@ -849,6 +849,14 @@ def health(c: Any, settings: Any = None, skip: Any = frozenset()):
                 f"{CM.machine_name(c, key)}: still on Tico {failed['release']}; its update to {failed['update_target']} "
                 f"failed{' (' + why + ')' if why else ''}. It tries again when it next starts."
             )
+    # An overflow machine is no bot's home, so the bots above never name its stale image: said once for all of them.
+    stale = sum(
+        1
+        for key, current in machines_by_key.items()
+        if CM.burst_key(key) and current["problem"] == CM.STALE_IMAGE and current["state"] in CM.ON
+    )
+    if stale:
+        lines.append(f"{CM.PROBLEMS[CM.STALE_IMAGE]} ({stale} overflow machine{'s' if stale != 1 else ''}).")
     if not shared_stuck and not stuck and not old and not lines:
         return None
     names: list[str] = []

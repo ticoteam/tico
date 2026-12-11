@@ -105,6 +105,7 @@ machine; a shared machine's facts are its member bots' together:
 import hashlib
 import json
 import logging
+import re
 import secrets
 import threading as threading  # read by the manager as `CM.threading` (cloud_machines_manager.py)
 import time
@@ -260,6 +261,9 @@ STALE = ("readiness_unknown", "not_ready", "isolation_unknown", "lane_held", "ma
 WAIT = 15
 ANSWER_CAP = 256 * 1024
 TRANSPORT = None  # tests' fake HQ (httpx transport), never the live one
+RELEASE_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")  # what HQ takes as `runner_release`
+HEARTBEAT_RETRY_MAX = 15  # a heartbeat HQ rate-limited (429) is asked again this soon at most, never a HEARTBEAT later
+STALE_IMAGE = "stale_image"  # a cloud machine whose runner reported a release below this server's floor
 
 
 def now():
@@ -271,12 +275,20 @@ now_ns = time.time_ns  # support writes' ordering clock
 
 
 class Refused(Exception):
-    """HQ refused or did not answer. `status` 0 is no answer; `code` is stable and holds no HQ text."""
+    """HQ refused or did not answer. `status` 0 is no answer; `code` is stable and holds no HQ text. `retry_after` is
+    a 429's Retry-After in whole seconds, or None."""
 
-    def __init__(self, code, status=0, on=None):
+    def __init__(self, code, status=0, on=None, retry_after=None):
         super().__init__(code)
         self.code, self.status = code, status
         self.on = on
+        self.retry_after = retry_after
+
+
+def retry_after(value):
+    """A Retry-After header's delay in whole seconds, or None for a date or anything unreadable."""
+    text = str(value or "").strip()
+    return min(int(text), 3600) if text.isascii() and text.isdecimal() else None
 
 
 # ----------------------------------------------------------------------------- HQ
@@ -414,6 +426,7 @@ class HQ:
                         if len(raw) > ANSWER_CAP:
                             raise Refused("oversized")
                     status = response.status_code
+                    wait = retry_after(response.headers.get("retry-after")) if status == 429 else None
         except httpx.HTTPError:
             raise Refused("unreachable") from None
         try:
@@ -433,7 +446,7 @@ class HQ:
                     raise Refused("bad_answer")
                 raise Refused("stale_revision", 409, on=answer["on"])
             ok = isinstance(error, str) and 0 < len(error) <= 40 and error.replace("_", "").isalnum()
-            raise Refused(error.lower() if ok else f"http_{status}", status)
+            raise Refused(error.lower() if ok else f"http_{status}", status, retry_after=wait)
         return answer
 
     def machine(self, answer):
@@ -529,6 +542,16 @@ def offered(c, settings=None):
     """Whether bots here may run on cloud machines: a Tico Cloud company whose HQ has listed machine sizes.
     Until HQ answers GET machines, nothing defaults to a machine HQ cannot make, and the option stays hidden."""
     return cloud_company(c, settings) and bool(sizes(c))
+
+
+def runner_release():
+    """The release a new cloud machine installs before it enrolls (`runner_release` on HQ's create and first start,
+    TICO_RUNNER_RELEASE on the machine: runner_support/cloud_machine.py `catch_up`): this server's own release, or ""
+    on a server with no plain X.Y.Z release (a development build or a candidate), which sends none."""
+    from . import runner_versions
+
+    release = runner_versions.desired()["version"]
+    return release if RELEASE_RE.fullmatch(release) else ""
 
 
 MACHINE_COLUMNS = "m.*,coalesce(l.managed,0) AS burst_managed,l.launch_at AS burst_launch_at"
@@ -850,18 +873,69 @@ def visible_rows(c):
     }
 
 
-def checked_in(c, runner_id):
-    """A boot reached this server. Repair old starting rows too, without undoing a stop reservation."""
+def checked_in(c, runner_id, release=None):
+    """A boot reached this server. Repair old starting rows too, without undoing a stop reservation. A heartbeat's
+    `release` (None from an enroll, which reports none) that this server works with clears a stale image's problem: its
+    runner updated past the floor."""
+    from . import runner_versions
+
     # Every heartbeat reaches here: one read of the small cloud_machines table (a row per cloud bot at most).
+    fresh = int(release is not None and not runner_versions.incompatible(release))
     moved = c.execute(
         "UPDATE cloud_machines SET state=CASE WHEN state='starting' THEN 'running' ELSE state END,"
-        "problem=CASE WHEN problem=? THEN '' ELSE problem END,"
-        "problem_at=CASE WHEN problem=? THEN NULL ELSE problem_at END,updated_at=? "
-        "WHERE runner_id=? AND (state='starting' OR problem=?) RETURNING bot",
-        (OFFLINE_RESTARTING, OFFLINE_RESTARTING, H.now(), runner_id, OFFLINE_RESTARTING),
+        "problem=CASE WHEN problem=? OR (problem=? AND ?) THEN '' ELSE problem END,"
+        "problem_at=CASE WHEN problem=? OR (problem=? AND ?) THEN NULL ELSE problem_at END,updated_at=? "
+        "WHERE runner_id=? AND (state='starting' OR problem=? OR (problem=? AND ?)) RETURNING bot",
+        (
+            *(OFFLINE_RESTARTING, STALE_IMAGE, fresh) * 2,
+            H.now(),
+            runner_id,
+            OFFLINE_RESTARTING,
+            STALE_IMAGE,
+            fresh,
+        ),
     ).fetchall()
     for found in moved:
         _status_moved(c, found[0])
+
+
+# Problems a stale image's own replaces: none or one a clean look clears by itself. A machine out of credit, replacing,
+# being deleted or restarting says more, and its retries key on it.
+STALE_OVER = ("", "stuck")
+
+
+def release_reported(c, execution, runner_id, release, at=None):
+    """A runner's heartbeat reported `release`. On a cloud machine below this server's floor (`runner_versions.
+    incompatible`: a saved image older than the releases this server works with) its row says `stale_image` until a
+    report at or past the floor clears it (`checked_in`), and an overflow machine's launch counts as failed, so the
+    manager backs off (BURST_FAILURE_WAIT) instead of making another stale one every BURST_WAIT. Its runner still
+    updates itself; nothing is stopped here."""
+    from . import runner_versions
+
+    if not runner_versions.incompatible(release):
+        return
+    current = c.execute(MACHINE_SQL + " WHERE m.runner_id=? LIMIT 1", (runner_id,)).fetchone()
+    if not current or current["problem"] == STALE_IMAGE:
+        return
+    if current["problem"] not in STALE_OVER and not current["problem"].startswith("error:"):
+        return
+    current = dict(current)
+    save(c, current["bot"], problem=STALE_IMAGE, problem_at=H.now())
+    H.event(
+        c,
+        H.TICO_ACTOR,
+        "cloud_machine.stale_image",
+        current["bot"],
+        {"runner": runner_id, "release": runner_versions.clean(release), "floor": runner_versions.floor()},
+    )
+    if burst_key(current["bot"]) and current["burst_managed"]:
+        from .cloud_machines_manager import finish_burst_launch
+
+        at = now() if at is None else at
+        # A launch already counted ready still failed: its computer runs nothing this server gives out.
+        finish_burst_launch(
+            c, execution, {**current, "burst_launch_at": current["burst_launch_at"] or at}, at, failed=True
+        )
 
 
 # What a task's status line reads of a machine (task_reads.waking, task_wakes.cannot_run): a change to one of them sends
@@ -2286,6 +2360,7 @@ PROBLEMS = {
     "no_enroll": "Made, but it never connected to this server",
     "disk_full": "Disk nearly full",
     OFFLINE_RESTARTING: "Restarting",
+    STALE_IMAGE: "New cloud machines start an old runner; HQ has been told",
 }
 
 
