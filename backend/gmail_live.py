@@ -266,9 +266,13 @@ def metadata(c, mailbox, ids):
 
 # The Inbox's Mail lane: a message's sender, subject, date, list, labels and thread, never its snippet or any of its
 # body (format=metadata with only these headers, and a field mask that names nothing else).
+INBOX_MAX_AGE_DAYS = 45
 INBOX_HEADERS = ("From", "Subject", "Date", "List-Id")
 INBOX_FIELDS = "id,threadId,labelIds,internalDate,payload/headers"
-INBOX_QUERY = "in:inbox is:unread"
+INBOX_THREAD_FIELDS = f"id,messages({INBOX_FIELDS})"
+INBOX_QUERY = f"in:inbox is:unread newer_than:{INBOX_MAX_AGE_DAYS}d -in:sent"
+INBOX_THREAD_WORKERS = min(WORKERS, 5)  # threads.get costs 10 Gmail quota units vs 5 for messages.get
+_INACTIVE_MAIL_LABELS = frozenset({"DRAFT", "TRASH", "SPAM"})
 
 
 def _header_map(raw):
@@ -284,39 +288,87 @@ def _header_map(raw):
     return out
 
 
+def _inbox_message(raw):
+    if not isinstance(raw, dict) or not raw.get("id") or not raw.get("threadId"):
+        raise Problem("gmail_unavailable", "Gmail returned an incomplete message; try again", 502, retryable=True)
+    headers = _header_map(raw)
+    labels_found = raw.get("labelIds")
+    return {
+        "id": str(raw["id"]),
+        "thread_id": str(raw["threadId"]),
+        "from": headers.get("From", ""),
+        "subject": headers.get("Subject", ""),
+        "date": headers.get("Date", ""),
+        "list_id": headers.get("List-Id", ""),
+        "label_ids": [str(x) for x in labels_found] if isinstance(labels_found, builtins.list) else [],
+        "internal_date": str(raw.get("internalDate") or ""),
+    }
+
+
+def _msg_ms(m):
+    raw = m["internal_date"]
+    return int(raw) if raw.isascii() and raw.isdigit() else 0
+
+
 def inbox_unread(c, mailbox, limit=50):
-    """The newest `limit` unread messages in the mailbox's INBOX, newest first, each {id, thread_id, from, subject, date,
-    list_id, label_ids, internal_date}: headers and labels only, no snippet and no body (INBOX_FIELDS)."""
+    """Unread INBOX messages from the newest `limit` recent (`INBOX_MAX_AGE_DAYS`) unread hits, newest first, each
+    {id, thread_id, from, subject, date, list_id, label_ids, internal_date}: headers and labels only, no snippet and no
+    body (INBOX_THREAD_FIELDS). Threads whose newest active (non-draft/trash/spam) message is SENT are omitted so
+    self-sent emails and threads the owner already replied to do not surface until someone else replies."""
     token = _token(c, mailbox)
-    ids = message_ids(c, mailbox, INBOX_QUERY, min(LIMIT_MAX, max(1, limit)))
+    cap = min(LIMIT_MAX, max(1, limit))
+    page = _get(
+        mailbox,
+        "messages",
+        token,
+        q=INBOX_QUERY,
+        maxResults=cap,
+        fields="messages(id,threadId),resultSizeEstimate",
+    )
+    rows = page.get("messages") or []
+    if (
+        not isinstance(rows, builtins.list)
+        or len(rows) > cap
+        or any(not isinstance(r, dict) or not r.get("id") or not r.get("threadId") for r in rows)
+    ):
+        raise Problem("gmail_unavailable", "Gmail returned an incomplete page; try again", 502, retryable=True)
+    thread_ids = builtins.list(dict.fromkeys(str(r["threadId"]) for r in rows))
+    if not thread_ids:
+        return []
 
-    def one(mid):
-        raw = _get(
-            mailbox,
-            "messages/" + urllib.parse.quote(mid, safe=""),
-            token,
-            format="metadata",
-            metadataHeaders=builtins.list(INBOX_HEADERS),
-            fields=INBOX_FIELDS,
-        )
-        if not isinstance(raw, dict) or not raw.get("id") or not raw.get("threadId"):
-            raise Problem("gmail_unavailable", "Gmail returned an incomplete message; try again", 502, retryable=True)
-        headers = _header_map(raw)
-        labels_found = raw.get("labelIds")
-        return {
-            "id": str(raw["id"]),
-            "thread_id": str(raw["threadId"]),
-            "from": headers.get("From", ""),
-            "subject": headers.get("Subject", ""),
-            "date": headers.get("Date", ""),
-            "list_id": headers.get("List-Id", ""),
-            "label_ids": [str(x) for x in labels_found] if isinstance(labels_found, builtins.list) else [],
-            "internal_date": str(raw.get("internalDate") or ""),
-        }
+    def one_thread(tid):
+        try:
+            raw = _get(
+                mailbox,
+                "threads/" + urllib.parse.quote(tid, safe=""),
+                token,
+                format="metadata",
+                metadataHeaders=builtins.list(INBOX_HEADERS),
+                fields=INBOX_THREAD_FIELDS,
+            )
+        except Problem as exc:
+            if exc.code == "not_found":
+                return []
+            raise
+        raw_msgs = raw.get("messages") if isinstance(raw, dict) else None
+        if not isinstance(raw_msgs, builtins.list):
+            raise Problem("gmail_unavailable", "Gmail returned an incomplete thread; try again", 502, retryable=True)
+        parsed = [_inbox_message(m) for m in raw_msgs]
+        active = [(idx, m) for idx, m in enumerate(parsed) if not (_INACTIVE_MAIL_LABELS & set(m["label_ids"]))]
+        if not active:
+            return []
+        _, newest = max(active, key=lambda pair: (_msg_ms(pair[1]), pair[0]))
+        if "SENT" in newest["label_ids"]:
+            return []
+        return [
+            m
+            for _, m in active
+            if "INBOX" in m["label_ids"] and "UNREAD" in m["label_ids"] and "SENT" not in m["label_ids"]
+        ]
 
-    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        found = builtins.list(pool.map(one, ids))
-    return sorted(found, key=lambda m: int(m["internal_date"]) if m["internal_date"].isdigit() else 0, reverse=True)
+    with ThreadPoolExecutor(max_workers=INBOX_THREAD_WORKERS) as pool:
+        found = [m for batch in pool.map(one_thread, thread_ids) for m in batch]
+    return sorted(found, key=lambda m: (_msg_ms(m), m["id"]), reverse=True)
 
 
 def first(c, mailbox, q):

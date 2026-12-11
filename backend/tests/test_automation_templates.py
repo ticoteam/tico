@@ -844,6 +844,7 @@ def test_non_archive_routing_rules_label_tico_routed_and_sweep_excludes_it(api):
         sweep_steps = by_id(flow["sweep"]["steps"])
         query = sweep_steps["sweep_find"]["query"]
         assert "-label:Tico/Briefed" in query and "-label:Tico/Routed" in query, (tid, query)
+        assert "newer_than:45d" in query and "-from:me" in query, (tid, query)
         for step in [*flow["steps"], sweep_steps["sweep_route"]]:
             if step["type"] != "filter":
                 continue

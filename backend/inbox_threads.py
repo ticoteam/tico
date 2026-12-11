@@ -30,6 +30,7 @@ The threads sidebar ranks first the roots `attention` names: the same open @s an
 review, and unread DMs.
 """
 
+from datetime import timezone
 import itertools
 import json
 
@@ -45,6 +46,7 @@ LINE_TRIES = 5  # newest messages of a root read for its line: first non-watcher
 BOT_ROOTS_EACH = 5  # roots one bot alone raised that one Inbox lists
 BOT_ROOTS = 20  # roots bots alone raised that one Inbox lists, all bots together
 RAISER_TRIES = 20  # a root's newest new messages read for who raised it: this many of a person's, this many of others'
+INBOX_MAX_AGE_DAYS = 45  # unpinned, unsnoozed threads older than this stay out of Inbox by default
 FINISHED_TASK_STATUSES = ("done", "closed")
 
 # The delivery reasons that need the person: an @ of them (threads' delivery trigger), and a reply to a message of theirs
@@ -338,6 +340,46 @@ def _task_owners(c, task_ids):
     return out
 
 
+def _activity_times(c, root_ids):
+    """{root_id: newest ISO timestamp across the root and its open subthreads}."""
+    ids = sorted({str(r) for r in root_ids if r})
+    if not ids:
+        return {}
+    out = {}
+    for part in H.chunks(ids):
+        for r in c.execute(
+            "WITH target(id) AS (SELECT value FROM json_each(?)), "
+            "sub AS ("
+            "  SELECT id AS root, COALESCE(NULLIF(last_message_at, ''), created_at) AS latest "
+            "  FROM conversations WHERE id IN (SELECT id FROM target) AND archived_at IS NULL AND closed_at IS NULL "
+            "  UNION ALL "
+            "  SELECT root_id AS root, COALESCE(NULLIF(last_message_at, ''), created_at) AS latest "
+            "  FROM conversations WHERE root_id IN (SELECT id FROM target) AND archived_at IS NULL AND closed_at IS NULL"
+            ") "
+            "SELECT root, MAX(latest) AS latest FROM sub GROUP BY root",
+            (json.dumps(part),),
+        ):
+            out[str(r["root"])] = str(r["latest"] or "")
+    return out
+
+
+def _is_stale(row, latest_map, cutoff_dt):
+    """Whether a thread's latest open-subtree activity is older than `cutoff_dt`."""
+    if cutoff_dt is None:
+        return False
+    ts = (
+        latest_map.get(str(row["id"]))
+        or row.get("last_message_at")
+        or row.get("updated_at")
+        or row.get("created_at")
+        or ""
+    )
+    dt = H.parse_ts(ts) if ts else None
+    if dt is not None and dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt is not None and dt < cutoff_dt
+
+
 def _mention_seqs(c, msg_ids):
     """{message_id: seq} for open-attention message ids, looked up by primary key."""
     ids = sorted({str(m) for m in msg_ids if m})
@@ -412,6 +454,7 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
     found, snoozed, scanned, people, full = [], [], 0, 0, False
     modes = source_modes or {}
     dones = done_versions or {}
+    cutoff_dt = H.parse_ts(H.shift(H.now(), days=-INBOX_MAX_AGE_DAYS))
     while not full:
         batch = list(itertools.islice(walk, R.CATCH_UP_BATCH))
         if not batch:
@@ -441,7 +484,7 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
                 empty_attention_thresholds[rid] = dones[rid]
         att_seqs = _mention_seqs(c, done_check_ids)
         fallback_new = _has_mention_after(c, v, empty_attention_thresholds, seen)
-        listed = []
+        active_batch = []
         for it in batch:
             scanned = int(it["scanned"])
             rid = it["row"]["id"]
@@ -453,6 +496,13 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
                 snoozed.append(it)
                 continue
             if section:
+                continue
+            active_batch.append(it)
+        batch_times = _activity_times(c, [it["row"]["id"] for it in active_batch if it["row"]["id"] not in pinned])
+        listed = []
+        for it in active_batch:
+            rid = it["row"]["id"]
+            if rid not in pinned and _is_stale(it["row"], batch_times, cutoff_dt):
                 continue
             if rid in sourced and rid not in pinned:
                 sid, default_mode = sourced[rid]
@@ -511,17 +561,37 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
         and row.get("task_id") not in finished_extra
     }
     activity = versions(c, list(open_rows))
-    extra = {}
-    for rid, row in open_rows.items():
-        if row and (marked(rid, activity.get(rid, "0"), True) if marked else None) != "done":
-            extra[rid] = row
+    extra_sections = {
+        rid: (marked(rid, activity.get(rid, "0"), True) if marked else None) for rid, row in open_rows.items() if row
+    }
+    extra_times = _activity_times(
+        c,
+        [rid for rid, sec in extra_sections.items() if sec not in ("done", "snoozed") and rid not in pinned],
+    )
+    extra = {
+        rid: open_rows[rid]
+        for rid, sec in extra_sections.items()
+        if sec != "done"
+        and (sec == "snoozed" or rid in pinned or not _is_stale(open_rows[rid], extra_times, cutoff_dt))
+    }
     told_map, told_capped = _told_tasks(c, v, str(who.actor))
     told_candidates = {rid: row for rid, row in told_map.items() if rid not in roots and rid not in extra}
     told_activity = versions(c, list(told_candidates))
-    told_extra = {}
-    for rid, row in told_candidates.items():
-        if row and (marked(rid, told_activity.get(rid, "0"), False) if marked else None) != "done":
-            told_extra[rid] = row
+    told_sections = {
+        rid: (marked(rid, told_activity.get(rid, "0"), False) if marked else None)
+        for rid, row in told_candidates.items()
+        if row
+    }
+    told_times = _activity_times(
+        c,
+        [rid for rid, sec in told_sections.items() if sec not in ("done", "snoozed") and rid not in pinned],
+    )
+    told_extra = {
+        rid: told_candidates[rid]
+        for rid, sec in told_sections.items()
+        if sec != "done"
+        and (sec == "snoozed" or rid in pinned or not _is_stale(told_candidates[rid], told_times, cutoff_dt))
+    }
     bots = _raisers(c, v, [rid for rid in extra if rid not in pinned], on_tasks, seen)
     lines = _lines(c, v, [*roots, *extra, *told_extra])
     names = T.shown_names(c, v, [it["row"] for it in walked] + list(extra.values()) + list(told_extra.values()))
