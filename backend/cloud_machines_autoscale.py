@@ -158,6 +158,7 @@ def create_failed(c: Any, policy: Any, count: int, change: Any):
     return bool(
         top
         and not top["runner_id"]
+        and top["create_asked_at"] is None
         and not CM.base_open(top)
         and change
         and change["by"] == CM.H.TICO_ACTOR

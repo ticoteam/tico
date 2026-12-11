@@ -105,6 +105,7 @@ machine; a shared machine's facts are its member bots' together:
 import hashlib
 import json
 import logging
+import math
 import re
 import secrets
 import threading as threading  # read by the manager as `CM.threading` (cloud_machines_manager.py)
@@ -621,12 +622,13 @@ def put_meta(c, key, text):
 
 
 def meta_float(c, key):
-    """The number stored under registry_metadata `key`, or None when there is none or it is not a number."""
+    """The number stored under registry_metadata `key`, or None when there is none or it is not a finite number."""
     found = c.execute("SELECT value FROM registry_metadata WHERE key=?", (key,)).fetchone()
     try:
-        return float(found[0]) if found else None
+        value = float(found[0]) if found else None
     except (TypeError, ValueError):
         return None
+    return value if value is not None and math.isfinite(value) else None
 
 
 def _put(c, key, value):
@@ -1953,7 +1955,7 @@ def facts(c, settings, current, at):
         # it for the bot's new computer (`worktrees.left_behind`); stopped first, nothing would ever save it. A save
         # its computer refused waits for its retry: until then the machine may pause, and the retry wakes it, a want
         # of its own each time.
-        due = unsaved_due(c, runner_id, at)
+        due = unsaved_due(c, runner_id)
         if due is not None and due <= at:
             out["wants"].append(UNSAVED_WANT + runner_id + (f"@{int(due)}" if due else ""))
             out["active"], out["want_at"] = True, max(out["want_at"], at)

@@ -111,7 +111,7 @@ def unsaved(c: Any, computer: Any):
     return bool(left_behind_checkouts(c, computer))
 
 
-def unsaved_due(c: Any, computer: Any, at: Any):
+def unsaved_due(c: Any, computer: Any):
     """When `computer` is next due to save a moved bot's checkout, as epoch seconds: one never tried, or whose refused
     save's retry (`cleanup_retry_at`, worktrees' backoff) has come, is due now (`at` or earlier; 0 for never tried).
     None when it holds none. Between retries nothing is due, so its machine may pause until the next one."""
