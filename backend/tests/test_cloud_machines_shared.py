@@ -1712,6 +1712,64 @@ def test_a_removed_base_lets_a_bot_with_an_idle_task_checkout_go_once_its_comput
     assert cloud.row("_shared:2")["deleting"]
 
 
+def test_a_removed_base_whose_checkout_save_was_refused_pauses_between_retries_and_shows_on_health(cloud):
+    """A save its computer refused waits for its retry (worktrees' backoff): until then nothing holds the machine up,
+    and the retry wakes it under a want of its own. A Base still being emptied long after the count went down, or whose
+    computer has used up its fast retries, needs a look on Health."""
+    from backend import cloud_machines_views as V
+    from backend.worktrees import ACTION_FAILED, CLEANUP_TRIES
+
+    post(cloud.api, "cloud-machines/shared", {"bases": 2})
+    base_computer(cloud, CM.SHARED, 50)
+    two = base_computer(cloud, "_shared:2", 50)
+    on_base(cloud, two, "ops")
+    disk(cloud, two, 50, ("ops",))
+    detail = {"owner": "bot:ops", "checkout_state": "ready", "cleanup_requested": True, "error": ACTION_FAILED + " x"}
+    with cloud.store.transaction() as c:
+        task = H.task_create(c, "human:ana", "Work", "Keep a checkout", "bot:ops")
+        link = H.new_id()
+        c.execute(
+            "INSERT INTO task_links(id,task_id,kind,url,created_at,state,added_by,computer_id,repo,branch,path,detail) "
+            "VALUES(?,?,'worktree','',?,'present','bot:ops',?,'Acme/product','tico/work','tasks/work','{}')",
+            (link, task["id"], H.now(), two["runner_id"]),
+        )
+        c.execute("UPDATE jobs SET state='canceled'")
+    post(cloud.api, "cloud-machines/shared", {"bases": 1})
+    balance(cloud)
+    assert bases_of(cloud, "ops") == {"ops": CM.SHARED}
+    later = cloud.at[0] + 3600
+    retry = later + 600
+
+    def refused(attempts):
+        with cloud.store.transaction() as c:
+            found = {**detail, "cleanup_attempts": attempts, "cleanup_retry_at": CM.stamp(retry)}
+            c.execute("UPDATE task_links SET detail=? WHERE id=?", (json.dumps(found), link))
+
+    def look(state, at):
+        with cloud.store.read() as c:
+            current = {**CM.row(c, "_shared:2"), "state": state, "always_on": 0, "active_at": 0}
+            found = CM.facts(c, cloud.store.settings, current, at)
+            return CM.decide(current, found, at, 300)[0], found["wants"]
+
+    refused(2)
+    assert look("running", later) == ("stop", []) and look("stopped", later) == (None, [])
+    assert look("stopped", retry) == ("start", [f"{CM.UNSAVED_WANT}{two['runner_id']}@{int(retry)}"])
+    balance(cloud)
+    assert not cloud.row("_shared:2")["deleting"]  # still unsaved: never deleted
+
+    def health():
+        with cloud.store.read() as c:
+            pool = CM.pool_view(c)
+        return pool["health"], pool["bases"][1]["problem"]
+
+    assert health() == ("healthy", "")
+    refused(CLEANUP_TRIES)
+    assert health() == ("attention", V.DRAIN_STUCK)
+    refused(2)
+    cloud.at[0] += V.DRAIN_STUCK_AFTER + 1
+    assert health() == ("attention", V.DRAIN_STUCK)
+
+
 def test_a_bot_on_its_own_computer_keeps_its_checkouts_there_whichever_computer_base_1_runs_on(cloud):
     """Only a guest out on an overflow computer has a home elsewhere: a bot on Base 2 or on its own machine keeps its
     checkouts where it runs, and its computer never takes them for left behind."""

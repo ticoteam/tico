@@ -233,7 +233,7 @@ SIGNIN_KEY = "cloud-signin-want"  # {since, seen}: when that person first asked,
 SIGNIN_ASK = 45  # the page asks every few seconds: a want not asked for again this long is over
 SIGNIN_START = 5 * 60  # a machine not up this long after the first ask is not coming: the page stops waiting
 UPDATE_WANT = "update:"  # a stopped machine's want to update, keyed "update:" and this server's release
-UNSAVED_WANT = "unsaved:"  # a Base's want while it still holds a moved bot's checkout to save, keyed by its computer
+UNSAVED_WANT = "unsaved:"  # a Base's want while a moved bot's checkout on it is due to be saved: + computer[@retry]
 DRAINED_WANT = "drained-job:"  # a drained bot's waiting turn (`bot_want`): wakes its machine, never runs there yet
 UPDATE_STALE = 15 * 60  # an update its runner reports with no progress this long has failed (runner-rs follow.rs)
 UPDATE_RETRY = 6 * 3600  # a runner tries a failed update again this long after it failed (runner-rs follow.rs)
@@ -249,6 +249,10 @@ BASES_POLICY_KEY = (
 BASES_CHANGE_KEY = "cloud-machine-bases-change"  # the count's last change: {at, from, to, reason, by} (`bases_change`)
 BASES_MODES = ("auto", "fixed")
 BASE_CPU = 8  # a Large Base's CPUs; `max_bases` also keeps this many free for one overflow machine
+# Machine row `m` is a shared Base's: `_shared`, or `_shared:<n>` for a whole n of 2 and up (`shared_key`).
+BASE_ROW = (
+    "(m.bot='_shared' OR (m.bot GLOB '_shared:[1-9]*' AND m.bot<>'_shared:1' AND substr(m.bot,9) NOT GLOB '*[^0-9]*'))"
+)
 ROOMY_PCT = 25  # a Base with this much free (percent), or ROOMY_GB, takes a bot off a nearly full one (`roomy`)
 ROOMY_GB = 25
 PLACE_DISK_STEP = 10 * 1024**3  # free disk this close counts as the same when placing a bot: load breaks the tie
@@ -609,11 +613,24 @@ def set_bases(c, count):
     ensure_bases(c)
 
 
-def _put(c, key, value):
+def put_meta(c, key, text):
+    """Store `text` under registry_metadata `key`, replacing what was there."""
     c.execute(
-        "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        (key, json.dumps(value, separators=(",", ":"))),
+        "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, text)
     )
+
+
+def meta_float(c, key):
+    """The number stored under registry_metadata `key`, or None when there is none or it is not a number."""
+    found = c.execute("SELECT value FROM registry_metadata WHERE key=?", (key,)).fetchone()
+    try:
+        return float(found[0]) if found else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _put(c, key, value):
+    put_meta(c, key, json.dumps(value, separators=(",", ":")))
 
 
 def _stored_json(c, key):
@@ -681,19 +698,25 @@ def auto_set_bases(c, count, reason, at):
 
 def max_bases(c, caps=None):
     """The most shared Bases Tico runs by itself: what HQ's CPU cap (`listed_caps`) leaves after the company's own
-    machines and one overflow machine, Large Bases each, at most BASES_MOST. 1 before HQ has listed a CPU cap."""
+    machines and one overflow machine, each Base the size of Base 1 (every Base's, `ensure_bases`) and at least Large,
+    at most BASES_MOST. 1 before HQ has listed a CPU cap."""
     caps = listed_caps(c) if caps is None else caps
     most = caps.get("max_cpu")
     if type(most) is not int:
         return 1
     by = {s["name"]: s.get("cpu") or 0 for s in sizes(c)}
+
+    def cpus(r):
+        return max(by.get(r["size"], 0), by.get(r["machine_size"], 0)) if r else 0
+
     own = sum(
-        max(by.get(r["size"], 0), by.get(r["machine_size"], 0))
+        cpus(r)
         for r in c.execute(
             "SELECT size,machine_size FROM cloud_machines WHERE mode='cloud' AND placement='own' AND bot NOT GLOB '_*'"
         )
     )
-    return min(BASES_MOST, max(1, (most - own - BASE_CPU) // BASE_CPU))
+    per_base = max(BASE_CPU, cpus(row(c, SHARED)))
+    return min(BASES_MOST, max(1, (most - own - BASE_CPU) // per_base))
 
 
 def ensure_bases(c):
@@ -754,11 +777,12 @@ def roomy(disk):
 
 def base_open(current):
     """Whether shared Base row `current` can take another bot: it is not being deleted, and one with no computer yet is
-    not stuck making it (it never enrolled, or the company is out of credit)."""
-    return (
-        bool(current)
-        and not current["deleting"]
-        and (current["runner_id"] is not None or current["problem"] not in ("no_enroll", "out_of_credit"))
+    not stuck making it (it never enrolled, the company is out of credit, or HQ refused to make it)."""
+    if not current or current["deleting"]:
+        return False
+    problem = current["problem"] or ""
+    return current["runner_id"] is not None or not (
+        problem in ("no_enroll", "out_of_credit") or problem.startswith("hq:")
     )
 
 
@@ -1325,10 +1349,7 @@ def named(c, runner_id, label):
     """A person renamed computer `runner_id`: when it is a cloud machine's computer, the machine keeps that name for the
     computer it enrolls next (a machine made again after its disk was deleted)."""
     for found in c.execute("SELECT bot FROM cloud_machines WHERE runner_id=?", (runner_id,)).fetchall():
-        c.execute(
-            "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            (NAME_KEY + found["bot"], json.dumps(label)),
-        )
+        put_meta(c, NAME_KEY + found["bot"], json.dumps(label))
 
 
 def sizes(c):
@@ -1640,10 +1661,7 @@ def left(c, key):
         return
     earlier = were(c, key)
     value = json.dumps([runner_id, *(r for r in earlier if r != runner_id)][:REPLACES_KEPT])
-    c.execute(
-        "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        (REPLACES_KEY + key, value),
-    )
+    put_meta(c, REPLACES_KEY + key, value)
 
 
 def were(c, key):
@@ -1929,12 +1947,15 @@ def facts(c, settings, current, at):
         if asked or (runner_id and signin_live(c, runner_id, at)):
             out["active"], out["want_at"] = True, max(out["want_at"], at)
     if runner_id and shared_key(key):
-        from .cloud_machines_bases import unsaved
+        from .cloud_machines_bases import unsaved_due
 
         # A bot moved off this Base left a task checkout only its disk holds: it runs, or wakes, until it has saved
-        # it for the bot's new computer (`worktrees.left_behind`); stopped first, nothing would ever save it.
-        if unsaved(c, runner_id):
-            out["wants"].append(UNSAVED_WANT + runner_id)
+        # it for the bot's new computer (`worktrees.left_behind`); stopped first, nothing would ever save it. A save
+        # its computer refused waits for its retry: until then the machine may pause, and the retry wakes it, a want
+        # of its own each time.
+        due = unsaved_due(c, runner_id, at)
+        if due is not None and due <= at:
+            out["wants"].append(UNSAVED_WANT + runner_id + (f"@{int(due)}" if due else ""))
             out["active"], out["want_at"] = True, max(out["want_at"], at)
     out["want"] = out["wants"][0] if out["wants"] else None
     if (
@@ -2050,10 +2071,7 @@ def signin_wake(c, settings):
 def _ask_signin(c, at):
     """The sign-in want, asked for again now: kept since it was first asked for, else from now."""
     asked = _signin_asked(c, at)
-    c.execute(
-        "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        (SIGNIN_KEY, json.dumps({"since": asked["since"] if asked else at, "seen": at})),
-    )
+    put_meta(c, SIGNIN_KEY, json.dumps({"since": asked["since"] if asked else at, "seen": at}))
 
 
 def keep_signin_asked(c, settings):
@@ -2658,10 +2676,7 @@ def _change_support(deps: "Deps", service: Manager, request: Request, body, who)
         previous = c.execute("SELECT value FROM registry_metadata WHERE key=?", (SUPPORT_REVISION_KEY,)).fetchone()
         # Keep ordering across restarts and a clock moving back, including writes whose HQ answer was lost.
         revision = max(now_ns(), int(previous[0]) + 1 if previous else 1)
-        c.execute(
-            "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            (SUPPORT_REVISION_KEY, str(revision)),
-        )
+        put_meta(c, SUPPORT_REVISION_KEY, str(revision))
         claimed = True
         return {"pending": True, "revision": revision}
 

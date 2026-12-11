@@ -266,14 +266,10 @@ def stays_put(worktrees: bool = True) -> str:
                           AND {WORKTREE_OWNER}='bot:'||a.bot)"""
 
 
-# Machine row `m` is a shared Base's: `_shared`, or `_shared:<n>` for a whole n of 2 and up (cloud_machines.shared_key).
-BASE_ROW = (
-    "(m.bot='_shared' OR (m.bot GLOB '_shared:[1-9]*' AND m.bot<>'_shared:1' AND substr(m.bot,9) NOT GLOB '*[^0-9]*'))"
-)
-
-
 def bases(c: Connection) -> list[Row]:
     """Each shared Base's computer that has enrolled and is not revoked, Base 1 first (`cloud_machines.base_keys`)."""
+    from .cloud_machines import BASE_ROW
+
     return c.execute(
         "SELECT r.* FROM cloud_machines m JOIN runners_with_state r ON r.id=m.runner_id AND r.revoked_at IS NULL "
         f"WHERE {BASE_ROW} ORDER BY length(m.bot),m.bot"
@@ -282,6 +278,8 @@ def bases(c: Connection) -> list[Row]:
 
 def job_base(c: Connection, job: Row) -> Row | None:
     """The shared Base computer queued `job`'s bot is assigned to, or None when it is on no Base's."""
+    from .cloud_machines import BASE_ROW
+
     return c.execute(
         "SELECT r.* FROM assignments a JOIN cloud_machines m ON m.runner_id=a.runner_id "
         "JOIN runners_with_state r ON r.id=a.runner_id AND r.revoked_at IS NULL "

@@ -487,6 +487,7 @@ POOL_REASONS = {
     "disk": "every Base was nearly full",
     "load": "overflow busy every day",
     "quiet": f"{QUIET_DAYS} quiet days",
+    "create_failed": "it couldn't be made",
 }
 
 
@@ -507,6 +508,25 @@ def change_summary(change: Any) -> str:
 def _base_number(key: Any) -> int:
     CM = _CM()
     return 1 if key == CM.SHARED else int(key.removeprefix(CM.SHARED_PREFIX))
+
+
+DRAIN_STUCK = "Waiting to finish moving bots or saving worktrees"
+DRAIN_STUCK_AFTER = 3 * 3600  # a Base still being emptied this long after the count went down is on Health
+
+
+def draining_stuck(c: Any, runner_id: Any, change: Any):
+    """Whether a Base being emptied (`cloud_machines_bases.drain`) needs a look: DRAIN_STUCK_AFTER has passed since
+    the count's last change, or its computer has used up the fast retries of a moved bot's checkout it cannot save
+    (worktrees CLEANUP_TRIES)."""
+    from .cloud_machines_bases import left_behind_checkouts
+    from .worktrees import CLEANUP_TRIES
+
+    CM = _CM()
+    if change and CM.now() - change["at"] > DRAIN_STUCK_AFTER:
+        return True
+    return bool(runner_id) and any(
+        d.get("cleanup_attempts", 0) >= CLEANUP_TRIES for d in left_behind_checkouts(c, runner_id)
+    )
 
 
 def pool_view(c: Any):
@@ -544,6 +564,7 @@ def pool_view(c: Any):
         if runner_ids
         else {}
     )
+    change = CM.bases_change(c)
     bases, problems = [], []
     for key in keys:
         current = found.get(key)
@@ -557,6 +578,8 @@ def pool_view(c: Any):
         else:
             state = "none"
         problem = problem_words(current["problem"]) if current else ""
+        if state == "removing" and not problem and draining_stuck(c, runner_id, change):
+            problem = DRAIN_STUCK
         low = CM.low_disk(disk)
         if problem:
             problems.append(f"{label}: {problem}")
@@ -592,10 +615,8 @@ def pool_view(c: Any):
     working = c.execute(
         "SELECT count(DISTINCT a.bot_id) FROM cloud_machines m JOIN attempts a ON a.runner_id=m.runner_id "
         "AND a.state IN ('leased','running') WHERE m.runner_id IS NOT NULL "
-        "AND (m.bot=? OR m.bot GLOB '_shared:[0-9]*' OR m.bot GLOB '_burst:[0-9]*')",
-        (CM.SHARED,),
+        f"AND ({CM.BASE_ROW} OR m.bot GLOB '_burst:[0-9]*')"
     ).fetchone()[0]
-    change = CM.bases_change(c)
     return {
         "mode": policy["mode"],
         "min": policy["min"],

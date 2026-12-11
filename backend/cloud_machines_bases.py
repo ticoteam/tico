@@ -9,6 +9,7 @@ turn time of another while turns waited gives it the bot that best evens them, o
 bot moved gently stays put SETTLED_FOR, and nothing moves gently while a Base is made or emptied, or for GENTLE_GAP
 after the count changed, so a new Base fills by placement first (`cloud_machines.roomiest_base`)."""
 
+import json
 from typing import Any
 
 BASE_MOVE_GAP = 3600  # seconds between two moves off the same nearly full Base
@@ -80,20 +81,43 @@ def movable(c: Any, key: Any, worktrees: bool = True):
     return [r["bot"] for r in found if bot_readiness(document, r["bot"]).get("published") is True]
 
 
-def unsaved(c: Any, computer: Any):
-    """Whether `computer` still holds a task checkout of a bot that moved off it: it saves the checkout to GitHub and
-    removes it, and the bot's new computer sets it up again (`worktrees.left_behind`, `carry_over`), so its machine is
-    not deleted before then."""
+def left_behind_checkouts(c: Any, computer: Any):
+    """The details of the task checkouts `computer` still holds of bots that moved off it: it saves each to GitHub and
+    removes it, and the bot's new computer sets it up again (`worktrees.left_behind`, `carry_over`)."""
     from .worktrees import WORKTREE_OWNER, left_behind
 
-    return any(
-        left_behind(c, dict(row), computer)
-        for row in c.execute(
-            f"SELECT DISTINCT {WORKTREE_OWNER} AS owner_id FROM task_links l JOIN tasks t ON t.id=l.task_id "
-            "WHERE l.kind='worktree' AND l.computer_id=? AND coalesce(l.state,'unknown')<>'removed'",
-            (computer,),
-        )
-    )
+    moved: dict[str, Any] = {}
+    found = []
+    for row in c.execute(
+        f"SELECT {WORKTREE_OWNER} AS owner_id,l.detail FROM task_links l JOIN tasks t ON t.id=l.task_id "
+        "WHERE l.kind='worktree' AND l.computer_id=? AND coalesce(l.state,'unknown')<>'removed'",
+        (computer,),
+    ):
+        owner = row["owner_id"] or ""
+        if owner not in moved:
+            moved[owner] = left_behind(c, {"owner_id": owner}, computer)
+        if moved[owner]:
+            try:
+                detail = json.loads(row["detail"] or "{}")
+            except (TypeError, ValueError):
+                detail = {}
+            found.append(detail if isinstance(detail, dict) else {})
+    return found
+
+
+def unsaved(c: Any, computer: Any):
+    """Whether `computer` still holds a moved bot's task checkout (`left_behind_checkouts`): its machine is not deleted
+    before it has saved them all."""
+    return bool(left_behind_checkouts(c, computer))
+
+
+def unsaved_due(c: Any, computer: Any, at: Any):
+    """When `computer` is next due to save a moved bot's checkout, as epoch seconds: one never tried, or whose refused
+    save's retry (`cleanup_retry_at`, worktrees' backoff) has come, is due now (`at` or earlier; 0 for never tried).
+    None when it holds none. Between retries nothing is due, so its machine may pause until the next one."""
+    CM = _CM()
+    found = [CM.epoch(d.get("cleanup_retry_at")) or 0 for d in left_behind_checkouts(c, computer)]
+    return min(found) if found else None
 
 
 def move(c: Any, execution: Any, bot: Any, key: Any, reason: Any):
@@ -125,8 +149,8 @@ def due(c: Any, at: Any):
     for key in keys:
         if not CM.low_disk(disks.get(key)):
             continue
-        last = c.execute("SELECT value FROM registry_metadata WHERE key=?", (MOVED_KEY + key,)).fetchone()
-        if not last or at - float(last[0]) >= BASE_MOVE_GAP:
+        last = CM.meta_float(c, MOVED_KEY + key)
+        if last is None or at - last >= BASE_MOVE_GAP:
             found.append(key)
     return found
 
@@ -136,9 +160,7 @@ def extra(c: Any):
     CM = _CM()
     kept = CM.base_keys(CM.bases(c))
     return [
-        r["bot"]
-        for r in c.execute("SELECT bot FROM cloud_machines WHERE bot GLOB '_shared:*'")
-        if CM.shared_key(r["bot"]) and r["bot"] not in kept
+        r["bot"] for r in c.execute(f"SELECT m.bot FROM cloud_machines m WHERE {CM.BASE_ROW}") if r["bot"] not in kept
     ]
 
 
@@ -157,10 +179,7 @@ def rebalance(c: Any, execution: Any, at: Any):
             continue
         for bot in movable(c, key):
             if move(c, execution, bot, targets[0], "low_disk"):
-                c.execute(
-                    "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                    (MOVED_KEY + key, str(at)),
-                )
+                CM.put_meta(c, MOVED_KEY + key, str(at))
                 break
 
 
@@ -251,19 +270,13 @@ def base_load(c: Any, key: Any, at: Any):
 
 def settled(c: Any, bot: Any, at: Any):
     """Whether `bot` moved gently (or onto a new Base) in the last SETTLED_FOR: no gentle move takes it again yet."""
-    found = c.execute("SELECT value FROM registry_metadata WHERE key=?", (SETTLED_KEY + bot,)).fetchone()
-    try:
-        return bool(found) and at - float(found[0]) < SETTLED_FOR
-    except (TypeError, ValueError):
-        return False
+    last = _CM().meta_float(c, SETTLED_KEY + bot)
+    return last is not None and at - last < SETTLED_FOR
 
 
 def settle(c: Any, bot: Any, at: Any):
     """Mark `bot` moved now, and forget the marks that have run out (one per bot at most)."""
-    c.execute(
-        "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        (SETTLED_KEY + bot, str(at)),
-    )
+    _CM().put_meta(c, SETTLED_KEY + bot, str(at))
     for found in c.execute("SELECT key,value FROM registry_metadata WHERE key GLOB ?", (SETTLED_KEY + "*",)).fetchall():
         try:
             gone = at - float(found[1]) >= SETTLED_FOR
@@ -289,11 +302,8 @@ def making(c: Any, keys: Any):
 
 
 def _gapped(c: Any, key: Any, at: Any):
-    last = c.execute("SELECT value FROM registry_metadata WHERE key=?", (GENTLE_KEY + key,)).fetchone()
-    try:
-        return bool(last) and at - float(last[0]) < GENTLE_GAP
-    except (TypeError, ValueError):
-        return False
+    last = _CM().meta_float(c, GENTLE_KEY + key)
+    return last is not None and at - last < GENTLE_GAP
 
 
 def _pct(disk: Any):
@@ -362,10 +372,7 @@ def gentle_rebalance(c: Any, execution: Any, at: Any):
     """Make the first gentle move that goes through (`gentle_moves`): one a look."""
     for bot, source, target, reason in gentle_moves(c, at):
         if move(c, execution, bot, target, reason):
-            c.execute(
-                "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                (GENTLE_KEY + source, str(at)),
-            )
+            _CM().put_meta(c, GENTLE_KEY + source, str(at))
             settle(c, bot, at)
             return True
     return False

@@ -81,10 +81,7 @@ def begin(c: Any, at: float) -> None:
         return
     buckets = _stored(c)
     hour = min([int(at // 3600), *(b["h"] for b in buckets)])
-    c.execute(
-        "INSERT INTO registry_metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        (SINCE_KEY, json.dumps(hour)),
-    )
+    _CM().put_meta(c, SINCE_KEY, json.dumps(hour))
 
 
 def reading(c: Any, saturated: bool) -> dict[str, int]:
@@ -123,8 +120,5 @@ def record(c: Any, now: dict[str, int], at: float) -> bool:
     changed = merged(_stored(c), now, at)
     if changed is None:
         return False
-    c.execute(
-        "INSERT INTO registry_metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        (KEY, json.dumps(changed, separators=(",", ":"))),
-    )
+    _CM().put_meta(c, KEY, json.dumps(changed, separators=(",", ":")))
     return True
