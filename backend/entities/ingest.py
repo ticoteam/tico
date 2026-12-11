@@ -140,19 +140,12 @@ def _organization(c: sqlite3.Connection, domain: str) -> tuple[str, bool] | None
     return _entity(c, "organization", {"domain": domain}, _org_name(domain))
 
 
-def _record(
-    c: sqlite3.Connection, entity_id: str, source_type: str, source_id: str, *, created: bool, visibility: str
-) -> None:
-    """Records where an entity is known from, without changing who can see it. A restricted source goes on an entity just
-    made or one that already has sources: an entity with none shows to everyone, and a restricted source would hide it.
-    A company source goes on an entity just made or one with none: an entity known only from restricted sources would
-    show to everyone. Self shows to everyone and carries no sources."""
+def _record(c: sqlite3.Connection, entity_id: str, source_type: str, source_id: str, *, created: bool) -> None:
+    """Records a company-visible source without changing who can see an entity already known only from restricted
+    sources. Self shows to everyone and carries no sources."""
     if entity_id == ES.self_id(c):
         return
-    sourced = ES.has_sources(c, entity_id)
-    if visibility == "restricted" and (created or sourced):
-        ES.add_source(c, ACTOR, entity_id, source_type, source_id, visibility="restricted")
-    elif visibility == "company" and (created or not sourced):
+    if created or not ES.has_sources(c, entity_id):
         ES.add_source(c, ACTOR, entity_id, source_type, source_id, visibility="company")
 
 
@@ -193,9 +186,9 @@ def from_mail(c: sqlite3.Connection, mailbox_id: str, headers: Mapping[str, obje
     if not is_automated:
         person = _entity(c, "person", {"email": address}, _name(headers.get("from_header")))
     if org:
-        _record(c, org[0], "mailbox", mailbox_id, created=org[1], visibility="company")
+        _record(c, org[0], "mailbox", mailbox_id, created=org[1])
     if person:
-        _record(c, person[0], "mailbox", mailbox_id, created=person[1], visibility="company")
+        _record(c, person[0], "mailbox", mailbox_id, created=person[1])
         if org:
             _works_at(c, person[0], org[0], "mailbox", mailbox_id)
     made = [entity[0] for entity in (org, person) if entity and entity[1]]
@@ -227,10 +220,10 @@ def from_meeting(
         people.append(person[0])
         if person[1]:
             made.append(person[0])
-        _record(c, person[0], "meeting", meeting_id, created=person[1], visibility="company")
+        _record(c, person[0], "meeting", meeting_id, created=person[1])
         org = _organization(c, _domain(address))
         if org:
-            _record(c, org[0], "meeting", meeting_id, created=org[1], visibility="company")
+            _record(c, org[0], "meeting", meeting_id, created=org[1])
             _works_at(c, person[0], org[0], "meeting", meeting_id)
             if org[1]:
                 made.append(org[0])

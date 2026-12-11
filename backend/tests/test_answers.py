@@ -623,3 +623,12 @@ def test_answer_normalizes_case_and_unambiguous_synonyms_without_bypassing_guard
     tid3 = task_followers.thread_id(c, H.task(c, t3["id"]))
     bodies = [r[0] for r in c.execute("SELECT body FROM messages WHERE conversation_id=?", (tid3,)).fetchall()]
     assert any("Published all release notes." in str(b) for b in bodies)
+
+    # Confirm cards label send-back synonyms as "Send back" (not "Answer") in both single and bulk views
+    from backend import assistant
+
+    path = f"/api/v2/tasks/{t2['id']}/asks/{ask['requirement_id']}/answer"
+    desc, _ = assistant.describe(c, "POST", path, {"value": "changes", "note": "Fix the copy"})
+    assert desc.startswith("Send back ") and "Fix the copy" in desc
+    grouped = assistant.groups(c, [{"path": path, "body": {"value": "reject", "note": "Fix the copy"}}])
+    assert grouped[0]["field"].startswith("Send back 1 bot ask")
