@@ -63,7 +63,7 @@ export function AccessPage({ search }: { search: FinanceSearch }) {
   const [picking, setPicking] = useState(false);
   const [giving, setGiving] = useState<string | null>(null);
   const [approving, setApproving] = useState(false);
-  const head = useFinanceHead();
+  const head = useFinanceHead('access');
   const viewing = !!useViewAs();
   const q = useQuery(accessQuery);
   const acc = q.data as AccessList | null | undefined;

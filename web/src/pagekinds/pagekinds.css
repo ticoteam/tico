@@ -46,20 +46,15 @@
 .pk>.sr-only+.page-tabs{padding-top:var(--s-1)}
 .pk>.sr-only+.pk-body{padding-top:var(--s-2)}
 .pk .page-tabs .docs{scroll-behavior:auto}
-/* a row wider than its sheet (finance.css .is-long): it runs to the sheet's edge and fades where it runs off. The reach
-   is always set, not only while long, so marking it never changes the row's width (PageTabs measures it). */
-.pk .page-tabs:not(.has-after) .docs{margin-right:calc(var(--page-x) * -1);padding-right:calc(var(--s-6) + var(--s-1))}
-/* stylelint-disable color-no-hex -- mask */
-.pk .page-tabs .docs.is-long{
-  -webkit-mask-image:linear-gradient(90deg,#000 calc(100% - var(--s-10)),transparent);
-  mask-image:linear-gradient(90deg,#000 calc(100% - var(--s-10)),transparent)}
-.pk .page-tabs .docs.is-long.is-scrolled{
-  -webkit-mask-image:linear-gradient(90deg,transparent,#000 calc(var(--s-6) + var(--s-1)),#000 calc(100% - var(--s-10)),transparent);
-  mask-image:linear-gradient(90deg,transparent,#000 calc(var(--s-6) + var(--s-1)),#000 calc(100% - var(--s-10)),transparent)}
-.pk .page-tabs .docs.is-long.is-end{
-  -webkit-mask-image:linear-gradient(90deg,transparent,#000 calc(var(--s-6) + var(--s-1)));
-  mask-image:linear-gradient(90deg,transparent,#000 calc(var(--s-6) + var(--s-1)))}
-/* stylelint-enable color-no-hex */
+/* desktop: tabs that fit stay open and overflowing tabs move under More at the row's end (matching SectionStrip) */
+:where(html:not([data-layout="cards"])) .pk .page-tabs .docs{position:relative;overflow:hidden}
+.pk .page-tabs .doc-tab.is-over,.pk-tabs-more.is-over{position:absolute;top:0;visibility:hidden;pointer-events:none}
+.pk-tabs-more{margin-left:auto;display:flex;flex:none}
+.pk .page-tabs .doc-tab.is-more{display:inline-flex;align-items:center;gap:var(--s-1);border:0;background:none;font:inherit;cursor:pointer}
+.pk .page-tabs .doc-tab.is-more>.ico{width:14px;height:14px}
+.pk .page-tabs .doc-tab.is-more[data-popup-open]{color:var(--ink)}
+/* phone: row scrolls sideways and fades where it runs off */
+html[data-layout="cards"] .pk .page-tabs:not(.has-after) .docs{margin-right:calc(var(--page-x) * -1);padding-right:calc(var(--s-6) + var(--s-1))}
 .pk .page-tabs .doc-tab span{display:inline-grid;justify-items:center}
 .pk .page-tabs .doc-tab span::after{content:attr(data-t);height:0;overflow:hidden;visibility:hidden;font-weight:var(--w-strong)}
 /* the controls at the row's end (`tabsAfter`), as the mock's .tv-tabs keeps them */

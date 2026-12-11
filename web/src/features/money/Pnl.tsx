@@ -12,9 +12,9 @@ import { List, Section, SidePanel } from '@/pagekinds';
 import { lineBudget, LineBudgetDialog } from './Budgets';
 import { useCaps } from './caps';
 import { FIN, useFinanceHead } from './head';
-import { budgetDay, cash, colLabel, monShort, nowCol, paceOf, pnlRange, rangeLabel, statement, stepRange, valueAt, type Period, type StatementRow } from './model';
+import { budgetDay, cash, colLabel, connected, monShort, nowCol, paceOf, pnlRange, rangeLabel, statement, stepRange, valueAt, type Period, type StatementRow } from './model';
 import { ActLink, Meter, Pfig, Prow, readState, usePhone, usePress, useViewAs } from './parts';
-import { budgetsQuery, lineQuery, pnlQuery, type LineDetail, type Pnl } from './queries';
+import { budgetsQuery, lineQuery, pnlQuery, sourcesQuery, type LineDetail, type Pnl } from './queries';
 import { panelOf, type FinanceSearch } from './search';
 
 const PERIODS = [
@@ -34,8 +34,14 @@ export function PnlPage({ search }: { search: FinanceSearch }) {
   const period: Period = search.period ?? 'month';
   const basis = search.basis ?? 'accrual';
   const range = pnlRange(period, search.from);
-  const head = useFinanceHead();
+  const head = useFinanceHead('pnl');
+  const { shown } = useCaps();
+  const mayReadSources = shown('sources');
   const q = useQuery(pnlQuery({ start: range.start, end: range.end, period, basis }, search.as));
+  // Only check sources when the P&L has no lines yet, so fresh workspaces still get a Connect CTA.
+  const noRows = q.isSuccess && q.data.rows.length === 0;
+  const sources = useQuery({ ...sourcesQuery(search.as), enabled: mayReadSources && noRows });
+  const needsSource = mayReadSources && noRows && sources.isSuccess && !connected(sources.data.groups);
   const open = panelOf(search.panel);
   const lineId = open?.[0] === 'line' ? open[1] : null;
   const step = (dir: -1 | 1) => void press('finance.setRange', { from: stepRange(period, search.from, dir) });
@@ -43,8 +49,16 @@ export function PnlPage({ search }: { search: FinanceSearch }) {
   return (
     <List
       {...head}
-      state={readState(q)}
+      state={readState(q, needsSource)}
       reads={[q]}
+      empty={{
+        title: 'No source connected',
+        action: (
+          <Button variant="primary" onClick={() => void press('finance.setTab', { tab: 'sources' })}>
+            Add source
+          </Button>
+        ),
+      }}
       after={
         <span className="range" data-target="range:pnl">
           <IconButton icon="chevron" className="flip" label="Earlier" size="sm" quiet onClick={() => step(-1)} />
