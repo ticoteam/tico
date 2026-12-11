@@ -47,6 +47,7 @@ import {
   setBotMail,
   setCoOwners,
   setDefaults,
+  setCloudBases,
   setSleep,
   startServer,
   transferOwner,
@@ -652,6 +653,18 @@ export const sleepComputers = defineAction({
   run: (_ctx, { on }) => setSleep({ runners: on }),
   did: ({ on }) => (on ? 'Turned on' : 'Turned off'),
   target: () => setting('sleep'),
+});
+
+export const setCloudBasesAction = defineAction({
+  id: 'settings.setCloudBases',
+  title: 'Choose how many shared cloud Bases run',
+  kind: 'change',
+  input: z.strictObject({ mode: z.enum(['auto', 'fixed'] as const), count: z.int().check(z.minimum(1), z.maximum(8)) }),
+  // Each Base is a Large machine on the company's credit: money, the person's own press (agents use tico_cloud_set).
+  tico: false,
+  run: (_ctx, change) => setCloudBases(change),
+  did: ({ mode, count }) => (mode === 'auto' ? `Automatic, at least ${count}` : `Fixed at ${count}`),
+  target: () => setting('cloud-pool'),
 });
 
 export const startHosted = defineAction({

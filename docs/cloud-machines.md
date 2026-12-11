@@ -73,6 +73,17 @@ this.
     HQ's CPU cap leaves after the company's own machines and one overflow machine, 8 CPUs a Base) and `bases_change`, the
     last change (`at`, `from`, `to`, `reason`: person, disk, load or quiet; `by`). Each change is a
     `cloud_machine.bases_changed` event.
+  - **What people see.** Settings > Computers heads the list with one row, "Cloud compute · Automatic" (or "Fixed N"):
+    healthy or what needs a look, how many bots have a turn running, how many Bases and, only while some run, overflow
+    machines. Opening it lists each Base's state, bots and free disk, the overflow machines running, and the count's
+    last change and why ("Added a Base: overflow busy every day"). Owners and admins get **Advanced**: Bases Automatic
+    with "Keep at least N", or Fixed N. The row comes from `shared.pool` on `GET /api/v2/cloud-machines` (also in the
+    answer to `POST /api/v2/cloud-machines/shared`): `mode`, `min`, `max`, `count`, `bases` (at most 8: `key`,
+    `label`, `state`, `none` before it is made and `removing` while a lower count empties it, `runner_id`, `bots`,
+    `disk_free_pct`, `disk_free_gb`, `low_disk`, `problem`), `overflow_running` and `overflow` (at most 8),
+    `working_bots`, `health` (healthy or attention) with its `problem`, and `last_change` (`bases_change` with its
+    `summary`). `pool` is null until the company has a shared Base, and off Tico Cloud there is no `shared` at all, so a
+    self-hosted company sees no row. `tico cloud show` starts with the same line as `summary`.
   - **Auto adds a Base**, one at a time, when no Base is being made or emptied, 6 hours after the last change, and the
     company is open: when no Base has over 25% or 25 GB free and one has been under 15% or 10 GB free for 6 hours
     (disk), or when turns waited on a Base 60% of the last 3 hours and overflow machines ran 6 hours in the last day

@@ -180,11 +180,28 @@ def _not_cloud():
     }
 
 
+def _plural(n, word):
+    return f"{n} {word if n == 1 else word + 's'}"
+
+
+def pool_line(pool):
+    """The shared cloud compute in one line, as Settings heads it: "Cloud compute · Automatic — healthy · 3 bots
+    working · 2 Bases, 1 overflow running" (overflow only while some runs)."""
+    mode = "Automatic" if pool.get("mode") == "auto" else f"Fixed {pool.get('count')}"
+    health = "healthy" if pool.get("health") == "healthy" else pool.get("problem") or "needs a look"
+    running = _plural(pool.get("count") or 0, "Base")
+    if pool.get("overflow_running"):
+        running += f", {pool['overflow_running']} overflow running"
+    return f"Cloud compute · {mode} — {health} · {_plural(pool.get('working_bots') or 0, 'bot')} working · {running}"
+
+
 @tool(
     "tico_cloud_show",
-    "The company's cloud machines (Tico Cloud): the shared machine's size, state, Always on, Pause after, Grow "
-    "storage, this month's cost and starts, the computer it is and the bots set to run there; the sizes on offer with "
-    "their price, and the caps. Example: tico cloud show",
+    "The company's cloud machines (Tico Cloud): a one-line `summary` of the shared cloud compute (Automatic or Fixed N, "
+    "healthy or what needs a look, bots working, Bases and overflow running), the shared machine's size, state, Always "
+    "on, Pause after, Grow storage, this month's cost and starts, the computer it is and the bots set to run there, its "
+    "`pool` (each Base's state, free disk and bots, the overflow running and the last change of the count and why); the "
+    "sizes on offer with their price, and the caps. Example: tico cloud show",
     {},
 )
 def cloud_show(api, args):
@@ -201,8 +218,10 @@ def cloud_show(api, args):
                 shared["computer"] = _computer(_computers(person), shared["runner_id"]).get("label")
             except APIError:
                 pass
+    pool = shared.get("pool")
     return {
         "offered": True,
+        **({"summary": pool_line(pool)} if pool else {}),
         "shared": shared or None,
         "sizes": [
             {
@@ -402,7 +421,11 @@ UPKEEP = (
         example="tico upgrade start 0.6.0",
     ),
     Group("cloud", "the company's Tico Cloud machines"),
-    Command("cloud show", "the shared cloud machine, the sizes on offer and the caps", example="tico cloud show"),
+    Command(
+        "cloud show",
+        "the shared cloud compute in a line, its Bases and overflow, the sizes on offer and the caps",
+        example="tico cloud show",
+    ),
     Command(
         "cloud set",
         "change the shared machines' size, Always on, Pause after, Grow storage or how many Bases (the Owner or an admin)",

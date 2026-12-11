@@ -9,7 +9,8 @@ import pytest
 from backend import cloud_machines as CM, cloud_machines_autoscale as A, cloud_machines_bases as B
 from backend import cloud_machines_pressure as P
 from backend.store import H
-from backend.tests.helpers.api import get, post
+from backend.tests.helpers.api import get, post, runner
+from backend.tests.helpers.cloud_machines import reported
 from backend.tests.helpers.cloud_machines import cloud, events  # noqa: F401
 from backend.tests.helpers.cloud_machines_shared import balance, base_computer, bases_of, disk, on_base
 
@@ -363,3 +364,63 @@ def test_an_idle_look_writes_nothing(cloud, monkeypatch):
     disk(cloud, one, 5)  # nearly full: due a move, and a record of since when
     cloud.tick(A.UP_LOOK)
     assert [args[3] for args in balanced] == [("up", "gentle")]
+
+
+def test_the_pool_view_sums_up_bases_overflow_working_bots_and_the_last_change(cloud):
+    """Settings' "Cloud compute · Automatic" row reads `shared.pool`: each Base's disk and bots, the overflow computers
+    running, the bots with a turn running anywhere in the pool, and the count's last change in words."""
+    assert get(cloud.api, "cloud-machines")["shared"]["pool"] is None  # no shared Base yet: nothing to show
+    capped(cloud)
+    put(cloud, CM.BASES_KEY, 2)
+    one = base_computer(cloud, CM.SHARED, 50)
+    two = base_computer(cloud, "_shared:2", 5)
+    on_base(cloud, one, "ops", "finance")
+    on_base(cloud, two, "cpo")
+    with cloud.store.transaction() as c:
+        CM.save(c, "cpo", base="_shared:2")
+    burst, quiet = runner(cloud.api, label="Overflow 1"), runner(cloud.api, label="Overflow 2")
+    reported(cloud, burst)
+    with cloud.store.transaction() as c:
+        for key, computer in (("_burst:1", burst), ("_burst:2", quiet)):
+            c.execute(
+                "INSERT INTO cloud_machines(bot,mode,placement,size,always_on,changed_by,updated_at,runner_id,"
+                "machine_id,state) VALUES(?,'cloud','own','large',0,?,?,?,?,'running')",
+                (key, H.TICO_ACTOR, H.now(), computer["runner_id"], "m-" + key),
+            )
+        c.execute("UPDATE runner_states SET last_seen_at=NULL WHERE runner_id=?", (quiet["runner_id"],))
+        for bot, computer in (("ops", one), ("finance", burst), ("cpo", None)):
+            c.execute(
+                "INSERT INTO attempts(id,bot_id,state,created_at,runner_id) VALUES(?,?,'running',?,?)",
+                (H.new_id(), bot, CM.stamp(cloud.at[0]), computer and computer["runner_id"]),
+            )
+    put(
+        cloud,
+        CM.BASES_CHANGE_KEY,
+        {"at": cloud.at[0] - HOUR, "from": 1, "to": 2, "reason": "load", "by": H.TICO_ACTOR},
+    )
+    pool = get(cloud.api, "cloud-machines")["shared"]["pool"]
+    assert (pool["mode"], pool["min"], pool["max"], pool["count"]) == ("auto", 1, 7, 2)
+    first, second = pool["bases"]
+    assert (first["key"], first["bots"], first["disk_free_pct"], first["low_disk"]) == (CM.SHARED, 2, 50, False)
+    assert (second["key"], second["bots"], second["disk_free_gb"], second["low_disk"]) == ("_shared:2", 1, 5.0, True)
+    assert first["state"] == "running" and first["runner_id"] == one["runner_id"]
+    # ops on Base 1 and finance visiting the overflow machine are working; cpo's turn has no computer yet
+    assert pool["working_bots"] == 2
+    # the online overflow machine counts; the silent one with no guest is not running anything
+    assert pool["overflow_running"] == 1 and [o["key"] for o in pool["overflow"]] == ["_burst:1"]
+    assert pool["health"] == "attention" and "nearly out of disk" in pool["problem"]
+    assert pool["last_change"]["summary"] == "Added a Base: overflow busy every day"
+    # a guest keeps a silent overflow machine counted
+    with cloud.store.transaction() as c:
+        c.execute(
+            "INSERT INTO burst_guests(bot,runner_id,generation,base_runner,return_pending) VALUES(?,?,?,?,?)",
+            ("cpo", quiet["runner_id"], 1, two["runner_id"], ""),
+        )
+    disk(cloud, two, 40)
+    pool = get(cloud.api, "cloud-machines")["shared"]["pool"]
+    assert pool["overflow_running"] == 2 and pool["overflow"][1]["guests"] == 1
+    assert (pool["health"], pool["problem"]) == ("healthy", "")
+    # A lower count leaves the Base being emptied listed as removing; a person's change says so
+    body = post(cloud.api, "cloud-machines/shared", {"bases": 1})["shared"]["pool"]
+    assert [(b["key"], b["state"]) for b in body["bases"]] == [(CM.SHARED, "running"), ("_shared:2", "removing")]
+    assert (body["mode"], body["last_change"]["summary"]) == ("fixed", "Set to 1 Base by a person")
