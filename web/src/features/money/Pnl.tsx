@@ -41,7 +41,7 @@ export function PnlPage({ search }: { search: FinanceSearch }) {
   // Only check sources when the P&L has no lines yet, so fresh workspaces still get a Connect CTA.
   const noRows = q.isSuccess && q.data.rows.length === 0;
   const sources = useQuery({ ...sourcesQuery(search.as), enabled: mayReadSources && noRows });
-  const needsSource = mayReadSources && noRows && sources.isSuccess && !connected(sources.data.groups);
+  const needsSource = mayReadSources && noRows && sources.isSuccess && !connected(sources.data?.groups);
   const open = panelOf(search.panel);
   const lineId = open?.[0] === 'line' ? open[1] : null;
   const step = (dir: -1 | 1) => void press('finance.setRange', { from: stepRange(period, search.from, dir) });
