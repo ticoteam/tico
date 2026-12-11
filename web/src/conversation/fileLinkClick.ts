@@ -6,6 +6,7 @@ import { pointerOf } from './links';
     leaving for Files; a modified or middle click, or any other link, goes on as a link. True when it took the click. */
 export function openFileLink(e: MouseEvent<HTMLAnchorElement>, href: string): boolean {
   if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return false;
+  if (/\/library\/(?:files|pages)\/?$/.test(location.pathname)) return false;
   const hit = pointerOf(href, location.origin);
   if (hit?.kind !== 'file') return false;
   e.preventDefault();
