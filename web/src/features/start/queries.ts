@@ -64,6 +64,9 @@ export interface SetupRecord {
   live_owed?: boolean;
   /** The tools the owner named in setup, by name only (no sign-in or key): Tools lists them as not connected. */
   tools?: { named: NamedTool[]; answered: '' | 'done' | 'skipped' };
+  /** A brief from the site was given (POST /api/v2/setup/brief) and, once the company is live, applied: its goal,
+      owners, plans and first drafts (backend/setup_brief_apply.py). */
+  brief?: { given: boolean; applied: boolean };
 }
 
 export type ToolRow = 'chat' | 'tasks' | 'crm' | 'also' | 'other';

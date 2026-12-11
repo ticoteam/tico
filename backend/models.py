@@ -1230,6 +1230,12 @@ class SetupTools(Contract):
     skip: bool = False
 
 
+class SetupBrief(Contract):
+    """The onboarding brief from tico.dev/start (version 1, backend/setup_brief.py checks it whole)."""
+
+    brief: dict[str, Any]
+
+
 class SetupComplete(Contract):
     """The owner's finish. `hand_off`: the first run in the app ends with the owner's "Set up my company." to their
     Assistant, written with the finish, so Tico takes the setup over in its chat (Onboarding.complete)."""

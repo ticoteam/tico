@@ -1517,6 +1517,7 @@ def _configure_features(
     # Blobs, file metadata, files, the library, pages, page apps and signings, made where install_media made them; the
     # routes in its order: the files' PATCH before the library's DELETE, the library before media's GET /files/{bid}.
     media.wire(app, store, auth, mutate, task_create, chat_upload_checks, chat_upload_write)
+    onboarding.files = app.state.files  # the pages a setup brief makes (backend/setup_brief_apply.py)
     api_routing.include(app, files.router)
     api_routing.include(app, file_library.router)
     api_routing.include(app, file_details.router)

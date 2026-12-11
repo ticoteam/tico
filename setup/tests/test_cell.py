@@ -345,6 +345,24 @@ def test_a_company_file_is_refused_before_anything_is_made(ready):
     assert not (ready.root / "companies" / "boatyard").exists()
 
 
+def test_a_brief_is_checked_then_staged_for_the_server_to_keep(ready):
+    """--brief: refused whole before anything is made when it is not a valid brief; valid, it waits in the company's
+    data folder (the server's, 0600) in its canonical text for the server's first start (backend/setup_brief_apply.py)."""
+    brief = json.loads((Path(__file__).parents[2] / "backend" / "tests" / "fixtures" / "setup_brief.json").read_text())
+    bad = ready.tmp / "bad-brief.json"
+    bad.write_text(json.dumps({**brief, "extra": 1}))
+    answer = ready(*add_args(ready, "boatyard", "--brief", str(bad)))
+    assert answer["error"] == "bad_brief" and "extra" in answer["detail"], answer
+    assert not (ready.root / "companies" / "boatyard").exists()
+    good = ready.tmp / "brief.json"
+    good.write_text(json.dumps({**brief, "goal": "  Double wholesale  "}))
+    assert ready(*add_args(ready, "boatyard", "--brief", str(good)))["ok"]
+    staged = ready.root / "companies" / "boatyard" / "data" / cell.BRIEF_NAME
+    assert json.loads(staged.read_text())["goal"] == "Double wholesale"
+    assert stat.S_IMODE(staged.stat().st_mode) == 0o600
+    assert (str(staged), cell.SERVER_UID, cell.SERVER_UID) in ready.system.chowns
+
+
 # --- ports and networks ---------------------------------------------------------------------------------------
 
 

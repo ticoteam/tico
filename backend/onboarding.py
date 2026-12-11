@@ -12,6 +12,7 @@ writes definitions and tasks.
 
 import ipaddress
 import json
+import logging
 import os
 import re
 from pathlib import Path
@@ -32,6 +33,8 @@ from . import access as Access
 from . import groups as Groups
 from .store import H, Problem, encode, readiness_document
 from . import bot_settings as BS
+
+log = logging.getLogger(__name__)
 
 KEY = "onboarding"
 # A module's own fields on the first-run page, fn(c, settings, who) -> dict: Support's feedback question and whether
@@ -371,14 +374,16 @@ def _mtime(path):
 SETUP_HAND_OFF = "Set up my company."
 
 
-def hand_off(c, settings, auth):
+def hand_off(c, settings, auth, build=None):
     """The owner's "Set up my company." in their Assistant chat, as the owner: its turn runs Tico's setup playbook
     (templates/catalog/assistant/skills/set-up-the-company). One self-contained step any caller just calls (the end of a
     completion, every start, an enrollment, a move onto cloud machines, a plan or key saved): it reads the setup record
     in this write and says it only while the app's first run owes it (`hand_off_owed`), the Assistant is active, and the
     company has a plan or key that can run it (model_subscriptions.plan_ready, never Gateway); otherwise it stays owed.
-    The record stops owing it in the same write, so it is said once. The app's own words: no rule check reads them."""
-    from . import assistant, model_subscriptions
+    The record stops owing it in the same write, so it is said once. The app's own words: no rule check reads them.
+    A company given a brief has it built first (`build`, Onboarding.build_brief), so Tico confirms it; built or not,
+    the hand-off is said. Only a caller with no builder (none in the app) leaves a pending brief's hand-off owed."""
+    from . import assistant, model_subscriptions, setup_brief_apply
 
     record = load(c)
     bot = settings.assistant_bot
@@ -387,10 +392,15 @@ def hand_off(c, settings, auth):
         return None
     if not model_subscriptions.plan_ready(c):
         return None
+    if setup_brief_apply.pending(c):
+        if build is None:
+            return None
+        build(c)
     actor = "human:" + owner
     room = assistant.ensure_room(c, actor, bot)
     H.say(c, actor, "bot:" + bot, SETUP_HAND_OFF, conversation_id=room["id"], kind="say", refs={"assistant": True})
-    Onboarding._store(c, {**record, "hand_off_owed": False}, actor)
+    # Read again: the build may have saved the brief's company name and site to the record.
+    Onboarding._store(c, {**load(c), "hand_off_owed": False}, actor)
     return True
 
 
@@ -624,6 +634,7 @@ class Onboarding:
         self.store, self.auth, self.admin = store, auth, settings_admin
         self.execution, self.models = execution, models
         self.settings = store.settings
+        self.files = None  # the Files service, set once media is wired (backend/app.py): a brief's pages need it
 
     # ------------------------------------------------------------------ access
     @staticmethod
@@ -668,6 +679,8 @@ class Onboarding:
 
     # ------------------------------------------------------------------ reads
     def view(self, c, who):
+        from . import setup_brief_apply
+
         record = load(c)
         owner = self.auth.owner_id(c)
         # Where every department head reports: the owner, at the top of the chart.
@@ -675,6 +688,7 @@ class Onboarding:
         return {
             **record,
             "tools": setup_tools.shown(record),
+            "brief": setup_brief_apply.summary(c),
             "home": home,
             "bots": self._bots(c),
             "machine": self._machine(c, self.settings),
@@ -798,6 +812,14 @@ class Onboarding:
         if saved is not record:
             self._store(c, saved, who.actor)
             H.event(c, who.actor, "onboarding.tools", "", {"named": [t["id"] for t in saved["tools"]["named"]]})
+        return self.view(c, who)
+
+    def give_brief(self, c, who, brief):
+        """The owner's onboarding brief, kept for setup (setup_brief_apply.give)."""
+        from . import setup_brief_apply
+
+        self._owner(who)
+        setup_brief_apply.give(c, who.actor, brief)
         return self.view(c, who)
 
     def _reports_to_valid(self, c, slug, reports_to):
@@ -1117,8 +1139,26 @@ class Onboarding:
         return True
 
     def hand_off(self, c):
-        """The first run's hand-off to Tico (module `hand_off`)."""
-        return hand_off(c, self.settings, self.auth)
+        """The first run's hand-off to Tico (module `hand_off`), the setup brief built first."""
+        return hand_off(c, self.settings, self.auth, self.build_brief)
+
+    def build_brief(self, c, manager_first=False):
+        """The company built from its setup brief, once (setup_brief_apply.apply), in its own savepoint: a failure is
+        logged, rolled back and marked failed for good (`failed_at`: never built later onto a company already set up; GET
+        /api/v2/setup says `applied: false`), never the hand-off or the step that called it.
+        `manager_first`: wait for the General Manager (complete_company); the hand-off builds it with or without one."""
+        from . import setup_brief_apply
+
+        c.execute("SAVEPOINT build_brief")
+        try:
+            built = setup_brief_apply.apply(self, c, manager_first)
+        except Exception:  # the brief never breaks the hand-off or the setup: logged, left unbuilt
+            c.execute("ROLLBACK TO build_brief")
+            log.exception("The setup brief was not built")
+            setup_brief_apply.mark_failed(c)
+            built = None
+        c.execute("RELEASE build_brief")
+        return built
 
     def complete_company(self, c, failed=None):
         """What makes a set-up company whole once its bots can run: the built-ins it is missing (`_ensure_builtin`: the
@@ -1126,6 +1166,7 @@ class Onboarding:
         once Finance is set up), the constitution at the root of Rules (org_rules.ensure_constitution), the Assistant's
         routines it never had, General's manager once the General Manager exists
         (pipeline_settings.ensure_presets), the models of the bots that follow the company's plans (plan_models.follow),
+        the company the onboarding brief describes, once, after the General Manager's team (setup_brief_apply.apply),
         and the hand-off to Tico the app's first run owes (`hand_off`). Every start
         runs it (start_jobs), and so do the end of every first run (complete(), a company file's import) and a
         computer's enrollment, so none of it waits for the next start. Each step is idempotent and leaves
@@ -1145,6 +1186,7 @@ class Onboarding:
             ("loop_agent", self.ensure_loop_agent),
             ("bookkeeper", lambda c: area_hooks.finance().ensure_owner(c, self, self.auth)),
             ("general_team", self.ensure_general_team),
+            ("brief", lambda c: self.build_brief(c, manager_first=True)),
             ("builtin_routines", self.ensure_builtin_routines),
             ("seat_routines", self.arm_live_seats),
             ("seat_repositories", self.seat_repositories),

@@ -553,6 +553,7 @@ POST /api/v2/settings/catalog/{key}/plan
 POST /api/v2/settings/history/{change_id}/undo
 POST /api/v2/settings/turn-budgets
 POST /api/v2/settings/turn-levels
+POST /api/v2/setup/brief
 POST /api/v2/setup/complete
 POST /api/v2/setup/getting-started/state
 POST /api/v2/setup/handoff

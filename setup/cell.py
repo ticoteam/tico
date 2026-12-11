@@ -139,6 +139,7 @@ LABEL = "tico.cell.company"
 SERVER_SERVICE, SLACK_SERVICE = "server", "slack"  # compose.yaml's service names: the server, its Slack gateway
 SLACK_MEMORY = "1g"  # the Slack gateway's memory limit: one Python process with an outbound websocket
 SERVER_UID = 10001  # the server image's user (Dockerfile)
+BRIEF_NAME = "setup-brief.json"  # backend/setup_brief_apply.py STAGED, beside the database in /data
 TUNNEL_UID = 65532  # cloudflared's image runs as nonroot (uid and gid 65532)
 # py-spy on every cell host, for `profile` (setup/cell_stats.py `t_profile`): the static binary from its PyPI wheel, for
 # each machine type the wheel's url and sha256 and the binary's sha256 (checked without running it). 0.4.3 reads
@@ -633,6 +634,24 @@ def read_secret(path: str, flag: str) -> str:
     return text
 
 
+def read_brief(path: str) -> str:
+    """--brief's onboarding brief, checked as the server checks it (backend/setup_brief.py), in its canonical text. The
+    error names what is wrong, never the content."""
+    from backend import setup_brief
+
+    try:
+        if not os.path.isfile(path):
+            raise CellError("bad_brief", "--brief: not a regular file")
+        with open(path, "rb") as f:
+            data = f.read(setup_brief.MAX_BYTES + 1)
+    except OSError:
+        raise CellError("bad_brief", "--brief: cannot read the file") from None
+    try:
+        return setup_brief.encode(setup_brief.parse(data))
+    except setup_brief.BriefError as e:
+        raise CellError("bad_brief", f"--brief: {e}") from None
+
+
 def check_host(value: str, flag: str, cell_domain: str) -> str:
     """--own-domain's --domain or an --alias: a plain lowercase hostname (DNS labels, a dot, no IP), not the cell's own."""
     host = (value or "").strip().lower()
@@ -832,6 +851,11 @@ def parser() -> Parser:
 
     kms_flags(a)
     a.add_argument("--company-name", help="the team's name (default from the slug)")
+    a.add_argument(
+        "--brief",
+        metavar="F",
+        help="the onboarding brief from tico.dev/start (JSON): the new company is built from it when setup completes",
+    )
     a.add_argument("--memory", help=f"memory limit (default {MEMORY_DEFAULT})")
     a.add_argument("--version", help="the release to run, vX.Y.Z (default the installer's own release)")
     a.add_argument("--hosted", choices=list(st.HOSTED), help=f"TICO_HOSTED (default {HOSTED_DEFAULT})")
@@ -2421,6 +2445,7 @@ class Cell:
                 read_secret(args.kms_credentials_file, "--kms-credentials-file"), "--kms-credentials-file"
             )
             self.secrets.append(kms_keys[1])
+        brief = read_brief(args.brief) if getattr(args, "brief", None) else None
         carried = None
         if args.env_file:
             carried = carried_env(read_secret(args.env_file, "--env-file"))
@@ -2571,6 +2596,8 @@ class Cell:
                     self.place_import(staged, d)
                     changed = True
                 changed = self.write_company(c, envfile.render(env)) or changed
+                if brief is not None:
+                    self.stage_brief(d, brief)
                 self.save(c)
             before = self.containers(slug).get(slug, {})
             routed = []
@@ -2689,6 +2716,13 @@ class Cell:
         if not VERSION_RE.fullmatch(v or ""):
             raise CellError("bad_args", "no release to run: pass --version vX.Y.Z")
         return v
+
+    def stage_brief(self, d: Path, brief: str) -> None:
+        """The onboarding brief in the company's data folder (0600, the server's). The server keeps it for setup at its
+        next start and deletes the file (backend/setup_brief_apply.py ingest); a company already set up ignores it."""
+        path = d / "data" / BRIEF_NAME
+        _write_atomic(path, brief, 0o600)
+        self.system.chown(path, SERVER_UID, SERVER_UID)
 
     def write_company(self, c: dict, env_text: str) -> bool:
         d = self.dir(c["slug"])

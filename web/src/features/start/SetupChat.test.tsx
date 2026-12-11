@@ -174,6 +174,33 @@ describe('Setup in Tico’s chat, for a company started here', () => {
   });
 });
 
+describe('Setup for a company given a brief', () => {
+  it('opens on connecting its AI (Gemini too), never asks for tools, and goes live after Gmail', async () => {
+    let saved = false;
+    serve({ ...FRESH, brief: { given: true, applied: false } }, NONE);
+    answers['GET /api/v2/model-subscriptions'] = () => ({ body: saved ? READY : NONE });
+    answers['POST /api/v2/model-subscriptions'] = () => {
+      saved = true;
+      return { body: { id: 's1', name: 'Anthropic key' } };
+    };
+    show();
+    await screen.findByRole('log', { name: 'Setup with Tico' });
+    expect(await log().findByText('Your team is ready. Connect your AI so it can start.')).toBeTruthy();
+    expect(log().queryByText(/^Hi, I'm Tico\./)).toBeNull();
+    const card = () => log().getByText('Gemini').closest('.setup-card') as HTMLElement;
+    await waitFor(() => expect(within(card()).getAllByRole('button', { name: 'Connect' })).toHaveLength(3));
+    expect(within(card()).getByText('Claude')).toBeTruthy();
+    expect(within(card()).getByText('ChatGPT')).toBeTruthy();
+    fireEvent.click(within(card()).getByRole('button', { name: 'API key' }));
+    fireEvent.change(within(card()).getByLabelText('Key'), { target: { value: 'sk-ant-made-up' } });
+    fireEvent.click(within(card()).getAllByRole('button', { name: 'Connect' }).at(-1)!);
+    skipIn(await waitFor(() => cardUnder(/Connect Gmail/)));
+    await waitFor(() => expect(sent('POST', '/api/v2/setup/complete')).toHaveLength(1));
+    expect(log().queryByText(/What tools do you use/)).toBeNull();
+    expect(sent('PUT', '/api/v2/setup/tools')).toHaveLength(0);
+  });
+});
+
 describe('What tools do you use?', () => {
   // A plan connected and Gmail skipped: the tools question is the step before going live.
   async function atTools() {

@@ -2069,12 +2069,16 @@ def plan_ready(c):
     )
 
 
-def save(c, vault, settings, auth, who, body, sid=None, *, completing_login_id=None):
-    """A plan saved, then the first run's hand-off to Tico, which waits for one (onboarding.hand_off)."""
-    from . import onboarding
+def save(c, vault, settings, auth, who, body, sid=None, *, completing_login_id=None, onboarding=None):
+    """A plan saved, then the first run's hand-off to Tico, which waits for one (onboarding.hand_off). `onboarding` (the
+    app's) builds a setup brief first; the routes pass it."""
+    from . import onboarding as first_run
 
     saved = _save(c, vault, settings, auth, who, body, sid, completing_login_id=completing_login_id)
-    onboarding.hand_off(c, settings, auth)
+    if onboarding is not None:
+        onboarding.hand_off(c)
+    else:
+        first_run.hand_off(c, settings, auth)
     return saved
 
 
@@ -3358,7 +3362,7 @@ def connect(c, settings, auth, who, body):
     return answer(login, runner, plan_name)
 
 
-def connected(c, vault, settings, auth, who, login_id, body):
+def connected(c, vault, settings, auth, who, login_id, body, onboarding=None):
     """A computer sends what its CLI gave it for a Connect it was asked to run: saved as the person asked, as if they
     had pasted it, and the job is done. A job cancelled or run out by now saves nothing. A value that does not check
     out fails the job, saying why (never the value)."""
@@ -3406,6 +3410,7 @@ def connected(c, vault, settings, auth, who, login_id, body):
                 write,
                 target["subscription_id"] or None,
                 completing_login_id=login_id,
+                onboarding=onboarding,
             )
         except Problem as problem:
             # A fixed word for the history: never the value, nor what the provider said about it.
@@ -3439,11 +3444,14 @@ def connected(c, vault, settings, auth, who, login_id, body):
 @dataclass(frozen=True)
 class Services:
     vault: Vault
+    onboarding: Any = None  # the app's Onboarding: a plan saved hands the first run to Tico, its brief built first
 
 
 def wire(app: FastAPI) -> None:
     """The vault the routes seal with, kept on the app where the old install call stood."""
-    app.state.model_subscriptions_services = Services(vault=app.state.vault)
+    app.state.model_subscriptions_services = Services(
+        vault=app.state.vault, onboarding=getattr(app.state, "onboarding", None)
+    )
 
 
 def _services(request: Request) -> Services:
@@ -3545,7 +3553,7 @@ def add(request: Request, body: SubscriptionWrite, deps: Injected):
         request.headers.get("idempotency-key"),
         body,
         authorize,
-        lambda c: save(c, vault, settings, auth, who, body),
+        lambda c: save(c, vault, settings, auth, who, body, onboarding=_services(request).onboarding),
     )
 
 
@@ -3595,7 +3603,7 @@ def change(request: Request, sid: str, body: SubscriptionWrite, deps: Injected):
         request.headers.get("idempotency-key"),
         body,
         lambda c, actor: _manage_provider(c, auth, actor, sid),
-        lambda c: save(c, vault, settings, auth, who, body, sid),
+        lambda c: save(c, vault, settings, auth, who, body, sid, onboarding=_services(request).onboarding),
     )
 
 
@@ -3712,7 +3720,7 @@ def connect_value(request: Request, lid: str, body: SubscriptionConnected, deps:
             or not c.execute("SELECT 1 FROM runners WHERE id=? AND revoked_at IS NULL", (who.runner_id,)).fetchone()
         ):
             raise Problem("forbidden", "Only a registered computer may send this", 403)
-        return connected(c, vault, settings, auth, who, lid, body)
+        return connected(c, vault, settings, auth, who, lid, body, _services(request).onboarding)
 
 
 @router.post("/api/v2/runner-model-subscription-refresh")

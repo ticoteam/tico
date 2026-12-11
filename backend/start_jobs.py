@@ -32,6 +32,17 @@ def run(store, onboarding, telemetry, vault=None):
     """Each job has its own transaction; a failure is captured and the next job still runs. `vault` (the app's) reads
     stored keys for the jobs that need a value."""
     settings = store.settings
+    # The onboarding brief `cell add --brief` staged beside the database, kept for setup first: the company is built
+    # from it when setup completes (backend/setup_brief_apply.py). Only a start that finds the file opens a write.
+    from . import setup_brief_apply
+
+    staged = settings.db_path.parent / setup_brief_apply.STAGED
+    if staged.exists():
+        try:
+            with _transaction(store) as c:
+                setup_brief_apply.ingest(c, staged)
+        except Exception as exc:  # noqa: BLE001 - one failed job must not prevent the remaining jobs
+            telemetry.capture("setup_brief", exc)
     # A company from before the Librarian was built in gets it on update, once it can run it. Only an update
     # adds them; until this runs, a page shows the company as it was before the update.
     try:

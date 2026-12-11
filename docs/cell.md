@@ -89,7 +89,7 @@ python3 -m setup cell add --company boatyard --domain boatyard.tico.team --owner
   [--gateway-invite-file F] [--backup-url s3://bucket/prefix --backup-region us-west-2 --backup-credentials-file F] \
   [--company-name "Boatyard"] [--memory 2g] [--version vX.Y.Z] \
   [--hosted own|invited] [--signin-label "Tico account"] [--timeout 300] \
-  [--own-domain] [--alias HOST]... [--env-file F] [--import-data FILE] [--sleep-minutes N] --json
+  [--own-domain] [--alias HOST]... [--env-file F] [--import-data FILE] [--brief F] [--sleep-minutes N] --json
 python3 -m setup cell list --json
 python3 -m setup cell status --company boatyard --json
 python3 -m setup cell stop|start --company boatyard --json
@@ -118,6 +118,7 @@ Each command prints exactly one JSON object on stdout and exits 0 or 1. An error
 | `secret_file` | A secret file is missing, empty, readable by others or has the wrong content |
 | `data_exists` | `--import-data`, but the company's data folder is not empty. Nothing was touched |
 | `bad_archive` | `--import-data`'s file is missing, a symlink, not a .tar/.tar.gz, or has a member it refuses. Nothing was written |
+| `bad_brief` | `--brief`'s file is missing, not a regular file, or not a valid brief (`backend/setup_brief.py`). Nothing was written |
 | `import_failed` | Unpacking the archive failed (for example, the disk is full). Nothing is left of it |
 | `not_initialized` | `init` has not run, or the metadata firewall rule is missing or not first |
 | `not_found` | No such company, or it was removed |
@@ -159,6 +160,10 @@ before KMS gets `"kms": false` and a `"warning"` instead; it runs as before unti
 `add` adds `"ignored"` (the `--env-file` keys it did not keep, names only) and `"unused"` (kept keys the stock
 `compose.yaml` does not pass to the server, so they do nothing) when given `--env-file`, and `"imported": true` with
 `"imported_bytes"` (the size of the files unpacked) when given `--import-data`.
+
+`--brief F` is the onboarding brief from the site (a JSON file, [Finish setup](onboarding.md#from-a-brief)). It is
+checked before anything is written, then left in the company's data folder as `setup-brief.json` (0600). The server
+keeps it on its first start and deletes the file.
 
 They return only once `/healthz` answers through the router (`wake`: on the server's own port, since the route
 changes only after that). `ready_ms` is the time from the start of the command
