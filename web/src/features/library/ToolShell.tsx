@@ -129,7 +129,7 @@ export function ToolPage(p: ToolPageProps) {
         target={target}
         more={p.more}
         onRename={p.onRename}
-        back={{ to: '/library/tools', label: 'Tools', search: (prev) => ({ ...prev, tool: undefined }) }}
+        back={{ to: '/library/tools', label: 'Apps', search: (prev) => ({ ...prev, tool: undefined }) }}
         lead={<KindTile kind={kind} mcp={p.mcp} big />}
         actions={
           <>

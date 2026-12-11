@@ -622,7 +622,7 @@ describe('the root', () => {
     expect(rail.getByRole('link', { name: 'Company' }).getAttribute('aria-current')).toBe('page');
     const strip = within(screen.getByRole('navigation', { name: 'Company pages' }));
     expect(strip.getByRole('link', { name: 'Finance' }).getAttribute('aria-current')).toBe('page');
-    expect(strip.getAllByRole('link').map((l) => l.textContent)).toEqual(['Overview', 'Finance', 'Products', 'Risk', 'Usage']);
+    expect(strip.getAllByRole('link').map((l) => l.textContent)).toEqual(['Overview', 'Finance', 'Products', 'Risk', 'Contacts', 'Usage']);
     expect(strip.getByRole('link', { name: 'Overview' }).getAttribute('href')).toBe('/company');
     // Routines are Automations': Company is not lit on them, Automations is, with its own strip
     expect(rail.getByRole('link', { name: 'Automations' }).hasAttribute('aria-current')).toBe(false);

@@ -141,8 +141,10 @@ describe('Menu', () => {
 
   it('opens the Library fold on a library page, leaving out what the person cannot open @s1199', async () => {
     const nav = await show({ can: page => page !== 'library/tools' }, '/library/files');
-    for (const name of ['Files', 'Skills', 'Contacts']) expect(within(nav).getByRole('link', { name }).getAttribute('href')).toBe(`/library/${name.toLowerCase()}`);
+    for (const name of ['Files', 'Skills']) expect(within(nav).getByRole('link', { name }).getAttribute('href')).toBe(`/library/${name.toLowerCase()}`);
+    expect(within(nav).queryByRole('link', { name: 'Apps' })).toBeNull();
     expect(within(nav).queryByRole('link', { name: 'Tools' })).toBeNull();
+    expect(within(nav).queryByRole('link', { name: 'Contacts' })).toBeNull();
     expect(within(nav).queryByRole('link', { name: 'Docs' })).toBeNull();
     expect(within(nav).queryByRole('link', { name: 'Pages' })).toBeNull();
     expect(within(nav).getByRole('link', { name: 'Files' }).getAttribute('aria-current')).toBe('page');
