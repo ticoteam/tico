@@ -44,6 +44,7 @@ export function CompanyPage({ search }: { search: CompanySearch }) {
       title="Overview"
       path="/company"
       className="co co-floor"
+      keepHead
       after={<CompanyFigures pipelines={pipelines} />}
       more={
         setup.can && (

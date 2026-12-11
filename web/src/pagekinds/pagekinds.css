@@ -41,7 +41,10 @@
 .pk .pk-back{display:none}
 
 /* ---------- tabs: one underlined row right under the head, never pills (kit Tabs.css, at the page margin) ---------- */
-.pk .page-tabs{flex:none;margin-top:calc(var(--s-2) * -1);padding:0 var(--page-x);box-shadow:inset 0 -1px 0 var(--line)}
+.pk .page-tabs{flex:none;padding:0 var(--page-x);box-shadow:inset 0 -1px 0 var(--line)}
+.pk .pk-head+.page-tabs{margin-top:calc(var(--s-2) * -1)}
+.pk>.sr-only+.page-tabs{padding-top:var(--s-1)}
+.pk>.sr-only+.pk-body{padding-top:var(--s-2)}
 .pk .page-tabs .docs{scroll-behavior:auto}
 /* a row wider than its sheet (finance.css .is-long): it runs to the sheet's edge and fades where it runs off. The reach
    is always set, not only while long, so marking it never changes the row's width (PageTabs measures it). */

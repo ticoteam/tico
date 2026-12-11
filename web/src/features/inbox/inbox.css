@@ -4,18 +4,6 @@
   gap: var(--s-2);
   min-height: 0;
 }
-.ibx-top {
-  display: flex;
-  align-items: center;
-  gap: var(--s-1);
-  min-height: var(--bar);
-  padding: 0 var(--s-3) 0 var(--page-x);
-}
-.ibx-top h1 {
-  margin: 0;
-  font-size: var(--t-md);
-  font-weight: var(--w-title);
-}
 /* the view the feed is narrowed to (Snoozed, All threads, a lane an address named), and the way back */
 .ibx-view {
   display: flex;
@@ -623,10 +611,6 @@
 }
 
 @media (max-width: 640px) {
-  .ibx-top {
-    gap: var(--s-0);
-    padding: 0 var(--s-1) 0 var(--s-4);
-  }
   .ibx-view {
     padding-left: var(--s-4);
   }
