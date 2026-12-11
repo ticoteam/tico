@@ -671,9 +671,20 @@ def mention_search(api, args):
     "Typed weekly aggregate stats (runs, rules, human_decisions, first_text, repeat_asks, ask_answers, "
     "assistant_actions, mcp_calls). assistant_actions and mcp_calls require owner or outcome-stats grant.",
     {
-        "metric": _s(
-            "One of: runs, rules, human_decisions, first_text, repeat_asks, ask_answers, assistant_actions, mcp_calls"
-        ),
+        "metric": {
+            "type": "string",
+            "enum": [
+                "runs",
+                "rules",
+                "human_decisions",
+                "first_text",
+                "repeat_asks",
+                "ask_answers",
+                "assistant_actions",
+                "mcp_calls",
+            ],
+            "description": "One of: runs, rules, human_decisions, first_text, repeat_asks, ask_answers, assistant_actions, mcp_calls",
+        },
         "since": _s("Optional ISO date/time or duration such as 28d"),
         "until": _s("Optional ISO date/time or duration (exclusive upper week bound)"),
         "bot": _s("Optional bot slug filter (for runs, rules, mcp_calls)"),

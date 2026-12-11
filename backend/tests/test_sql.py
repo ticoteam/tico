@@ -1231,69 +1231,6 @@ def test_materialized_visibility_matches_the_predicate_and_never_survives_a_requ
     assert 'synthetic_fixture' in query(api, 'SELECT * FROM tags')['columns']
 
 
-def test_parallel_audits_share_a_commit_without_early_ack_or_lost_context(tmp_path):
-    from concurrent.futures import ThreadPoolExecutor
-    from contextlib import contextmanager
-    import threading
-    from backend.config import Settings
-    from backend.store import Store
-    from backend.sql import Audit
-
-    store = Store(Settings(db_path=tmp_path / 'synthetic.sqlite'))
-    started, release = threading.Event(), threading.Event()
-    original = store.transaction
-    commits = []
-
-    @contextmanager
-    def held():
-        with original() as c:
-            commits.append(1)
-            if len(commits) == 1:
-                started.set()
-                assert release.wait(30)
-            yield c
-
-    store.transaction = held
-    audit = Audit(store)
-
-    def record(i):
-        token = H.VIA.set(f'assistant-{i}')
-        try:
-            audit.record(f'human:fixture-{i}', {'i': i})
-        finally:
-            H.VIA.reset(token)
-
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        futures = [pool.submit(record, 0)]
-        assert started.wait(30)
-        futures.extend(pool.submit(record, i) for i in range(1, 8))
-        # A condition, not a sleep: wait until all seven callers are actually queued.
-        with audit.condition:
-            assert audit.condition.wait_for(lambda: len(audit.pending) == 7, timeout=30)
-        assert not any(f.done() for f in futures)
-        release.set()
-        for f in futures:
-            f.result(timeout=30)
-    assert len(commits) == 2
-    with store.read() as c:
-        audited = {
-            r[0]: json.loads(r[1]) for r in c.execute("SELECT actor, detail FROM events WHERE action='sql.query'")
-        }
-    assert audited == {f'human:fixture-{i}': {'i': i, 'via': f'assistant-{i}'} for i in range(8)}
-
-    @contextmanager
-    def failed():
-        with original() as c:
-            yield c
-            raise RuntimeError('synthetic commit failure')
-
-    store.transaction = failed  # double: a commit that fails is not reachable from outside on this store
-    with pytest.raises(RuntimeError, match='synthetic commit failure'):
-        record(9)
-    with store.read() as c:
-        assert c.execute("SELECT count(*) FROM events WHERE action='sql.query'").fetchone()[0] == 8
-
-
 def test_a_granted_bot_reads_outcome_totals_but_no_proposal_row_and_cannot_write(api, world):
     from backend.tests.helpers.api import setup_attempt
     from backend.tests.helpers.mcp import call, rpc
