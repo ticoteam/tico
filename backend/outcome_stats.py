@@ -3,7 +3,7 @@
 A bot that studies how the team's work holds up (accepted, canceled, failed) needs the totals, never the rows: an
 Assistant proposal belongs to the person it was made for and carries their words, and a tool call's event names who
 made it. The owner grants a bot these totals in `registry_metadata` (`outcome-stats-readers`), outside any editable
-bot definition, so no bot grants them to itself. A granted bot reads `assistant_actions` and `mcp_calls` via
+bot definition, so no bot grants them to itself. A granted bot reads `assistant_actions`, `mcp_calls` and `snooze_refusals` via
 `GET /api/v2/stats/weekly` and `GET /api/v2/live/stats` without `via`; it still reads no `assistant_actions` row and
 writes nothing. Revoking the grant takes all of that away on its next query.
 """
@@ -31,7 +31,10 @@ WEEKLY_METRICS = {
     "ask_answers": ("ask_answer_weekly", False, False),
     "assistant_actions": ("assistant_action_weekly", True, False),
     "mcp_calls": ("mcp_call_weekly", True, True),
+    "snooze_refusals": ("snooze_refusal_daily", True, True),
 }
+# A metric counted per day, not per week: `since` and `until` bound its `day`.
+DAILY_METRICS = frozenset({"snooze_refusals"})
 WEEKLY_LIMIT_MAX = 1000
 
 
@@ -67,14 +70,16 @@ router = api_routing.router()
         "Health",
         "getWeeklyStats",
         "Typed weekly aggregate metrics (runs, rules, human_decisions, first_text, repeat_asks, ask_answers, "
-        "assistant_actions, mcp_calls), scoped to what the caller may read (assistant_actions and mcp_calls require "
-        "owner or an explicit outcome-stats grant)",
+        "assistant_actions, mcp_calls) and daily snooze_refusals (bots' snoozes refused past their limits, by day and "
+        "bot, with recorded_since: the first day refusals were recorded, so an empty range after it is a genuine zero), "
+        "scoped to what the caller may read (assistant_actions, mcp_calls and snooze_refusals require owner or an "
+        "explicit outcome-stats grant)",
         "WeeklyStats",
         parameters={
-            "metric": "Metric name: runs, rules, human_decisions, first_text, repeat_asks, ask_answers, assistant_actions, or mcp_calls",
-            "since": "Optional ISO date/time or duration such as 28d: only weeks on or after this date",
-            "until": "Optional ISO date/time or duration: only weeks before this date",
-            "bot": "Optional bot id or slug filter (supported for runs, rules, mcp_calls)",
+            "metric": "Metric name: runs, rules, human_decisions, first_text, repeat_asks, ask_answers, assistant_actions, mcp_calls, or snooze_refusals",
+            "since": "Optional ISO date/time or duration such as 28d: only weeks (days for snooze_refusals) on or after this date",
+            "until": "Optional ISO date/time or duration: only weeks (days for snooze_refusals) before this date",
+            "bot": "Optional bot id or slug filter (supported for runs, rules, mcp_calls, snooze_refusals)",
             "limit": "At most this many rows, 1 to 1000 (default 200)",
         },
     ),
@@ -89,8 +94,9 @@ def weekly_stats(
     limit: int = 200,
 ):
     """Typed weekly aggregate metrics (`runs`, `rules`, `human_decisions`, `first_text`, `repeat_asks`,
-    `ask_answers`, `assistant_actions`, `mcp_calls`), replacing ad-hoc SQL queries over derived views."""
-    from . import sql as hub_sql
+    `ask_answers`, `assistant_actions`, `mcp_calls`) and daily `snooze_refusals`, replacing ad-hoc SQL queries over
+    derived views. `snooze_refusals` also says from which day refusals are on record (`recorded_since`): the Rules
+    monitor tells a quiet range from one with no record by it."""
     from .views import since_time
 
     who = request.state.identity
@@ -114,6 +120,7 @@ def weekly_stats(
         except (Problem, OverflowError, ValueError):
             raise Problem("until", "until is an ISO date/time or a duration such as 7d", 422) from None
     view_name, needs_grant, has_bot = spec
+    at = "day" if metric in DAILY_METRICS else "week"
     if bot and not has_bot:
         raise Problem("bot", f"bot filter is not supported for metric {metric}", 422)
     with deps.store.read() as c:
@@ -126,36 +133,47 @@ def weekly_stats(
         where = []
         params = {}
         if since_week:
-            where.append("week >= :since_week")
+            where.append(f"{at} >= :since_week")
             params["since_week"] = since_week
         if until_week:
-            where.append("week < :until_week")
+            where.append(f"{at} < :until_week")
             params["until_week"] = until_week
         if bot:
             resolved = H.resolve_bot(c, bot)
             where.append("bot = :bot")
             params["bot"] = str(resolved["id"]) if resolved else bot
         clause = (" WHERE " + " AND ".join(where)) if where else ""
-        statement = f"SELECT * FROM {view_name}{clause} ORDER BY week DESC LIMIT {limit + 1}"
-        _, seconds = hub_sql.LIMITS[who.role if who.role in hub_sql.LIMITS else "human"]
-        conn = hub_sql.connect(
-            deps.store.settings.db_path,
-            c,
-            deps.auth,
-            who,
-            seconds=seconds,
-            statement=statement,
-            pool=getattr(request.app.state, "sql_pool", None),
-            pool_age=deps.store.pool_age,
-            assistant_bot=deps.store.settings.assistant_bot,
-        )
-        try:
-            res = hub_sql.run(conn, statement, params, limit, seconds)
-        finally:
-            conn.close()
+        statement = f"SELECT * FROM {view_name}{clause} ORDER BY {at} DESC LIMIT {limit + 1}"
+        res = _scoped(request, deps, c, who, statement, params, limit)
         cols = res["columns"]
         rows = [dict(zip(cols, r, strict=True)) for r in res["rows"]]
-        return {"metric": metric, "rows": rows, "truncated": bool(res["truncated"])}
+        out = {"metric": metric, "rows": rows, "truncated": bool(res["truncated"])}
+        if metric == "snooze_refusals":
+            first = _scoped(request, deps, c, who, "SELECT day FROM refusal_record_start", {}, 1)["rows"]
+            out["recorded_since"] = first[0][0] if first else None
+        return out
+
+
+def _scoped(request: Request, deps: Injected, c, who, statement: str, params: dict, limit: int):
+    """Run `statement` over the derived and granted views as `who` may read them (backend/sql.py), in their time limit."""
+    from . import sql as hub_sql
+
+    _, seconds = hub_sql.LIMITS[who.role if who.role in hub_sql.LIMITS else "human"]
+    conn = hub_sql.connect(
+        deps.store.settings.db_path,
+        c,
+        deps.auth,
+        who,
+        seconds=seconds,
+        statement=statement,
+        pool=getattr(request.app.state, "sql_pool", None),
+        pool_age=deps.store.pool_age,
+        assistant_bot=deps.store.settings.assistant_bot,
+    )
+    try:
+        return hub_sql.run(conn, statement, params, limit, seconds)
+    finally:
+        conn.close()
 
 
 @router.get("/api/v2/outcome-stats/readers")

@@ -538,6 +538,21 @@ GRANTED = {
               FROM {all_events} WHERE action = 'mcp.call' AND actor LIKE 'bot:%')
         GROUP BY 1, 2, 3""",
     ),
+    # Bots' refused snoozes per day (UTC) and bot: a snooze past a bot's limits, refused as `task_snooze_limit`
+    # (task_engine._refuse_over), which store.refused keeps in `refusals` after the write is undone, apart from the task's
+    # history. A count only, never the refusal's words, task or scope; a bot the reader may not see counts with no `bot`.
+    "snooze_refusal_daily": (
+        ("refusals", "bots"),
+        """
+        SELECT day, bot, count(*) AS refusals
+        FROM (SELECT date(created_at) AS day,
+                     CASE WHEN substr(actor, 5) IN (SELECT id FROM {bots}) THEN substr(actor, 5) END AS bot
+              FROM {all_refusals} WHERE rule = 'task_snooze_limit' AND actor >= 'bot:' AND actor < 'bot;')
+        GROUP BY 1, 2""",
+    ),
+    # The first day the refusal record holds anything (any rule): a range from then on with no snooze refusals is a
+    # genuine zero; one before it has no record to count (outcome_stats.weekly_stats `recorded_since`).
+    "refusal_record_start": (("refusals",), "SELECT min(date(created_at)) AS day FROM {all_refusals}"),
 }
 # Base tables only a saved view (DERIVED or GRANTED) reads, and the columns it may see of them. The ask views read a
 # requirement and its visit only by the id a history row the reader may read names: its kind, and the stage it was

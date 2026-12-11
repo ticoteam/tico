@@ -333,7 +333,10 @@ SCHEMAS.update(
                 "metric": "s",
                 "rows": items(_OPEN),
                 "truncated": "b",
-            }
+                # snooze_refusals only: the first day the refusal record holds anything (null: nothing recorded yet).
+                "recorded_since": {"type": ["string", "null"]},
+            },
+            required=("metric", "rows", "truncated"),
         ),
     }
 )
