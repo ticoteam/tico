@@ -311,10 +311,17 @@ def pypi_json(name, version):
     return wait_for(answered, 'PyPI answered for ' + url, seconds=PYPI_ATTEMPTS * 63, every=0.05)
 
 
+def for_the_images(tag):
+    """Whether a wheel tag names a platform an image on ARCHES could take: any, or manylinux on one of them."""
+    platforms = tag.split('-')[2].split('.')
+    return 'any' in platforms or any((found := manylinux(p)) and found[1] in ARCHES for p in platforms)
+
+
 def wheels_on_pypi(pin):
-    """The wheel tags (python-abi-platform) PyPI lists for one pinned version."""
+    """The wheel tags (python-abi-platform) PyPI lists for one pinned version, for the images' platforms only."""
     files = pypi_json(*pin)['urls']
-    return sorted({'-'.join(f['filename'][:-4].split('-')[-3:]) for f in files if f['filename'].endswith('.whl')})
+    tags = {'-'.join(f['filename'][:-4].split('-')[-3:]) for f in files if f['filename'].endswith('.whl')}
+    return sorted(filter(for_the_images, tags))
 
 
 # Only production pins are copied into the image's venv; CI can build its own test-only C extensions.
@@ -378,7 +385,8 @@ if __name__ == '__main__':
     with ThreadPoolExecutor(RECORD_WORKERS) as pool:
         recorded = dict(zip((f'{name}=={version}' for name, version in found), pool.map(wheels_on_pypi, found)))
     FIXTURE.parent.mkdir(parents=True, exist_ok=True)
-    FIXTURE.write_text(json.dumps(dict(sorted(recorded.items())), indent=1) + '\n')
+    lines = [f' {json.dumps(key)}: {json.dumps(tags)}' for key, tags in sorted(recorded.items())]
+    FIXTURE.write_text('{\n' + ',\n'.join(lines) + '\n}\n')  # one pin a line: a bump is a one-line diff
     print(f'recorded {len(recorded)} pins to {FIXTURE.relative_to(ROOT)}')
     found = sorted({pin for name in ('backend/requirements.txt', 'backend/requirements-dev.txt') for pin in pins(name)})
     with ThreadPoolExecutor(RECORD_WORKERS) as pool:

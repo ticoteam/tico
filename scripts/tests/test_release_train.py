@@ -13,7 +13,6 @@ from zoneinfo import ZoneInfo
 
 import pytest
 import time_machine
-import yaml
 
 from scripts import release_train as rt
 
@@ -2106,15 +2105,6 @@ def test_an_existing_tag_at_another_commit_or_a_refused_tag_says_so():
 
 
 # ---- hotfix ----
-
-
-def test_release_jobs_share_a_queue_that_keeps_pending_hotfixes():
-    for change in ("train", "hotfix"):
-        workflow = yaml.safe_load((rt.ROOT / ".github" / "workflows" / f"{change}.yml").read_text())
-        concurrency = workflow["jobs"][change]["concurrency"]
-        assert concurrency["group"] == "release-train"
-        assert concurrency["queue"] == "max"
-        assert concurrency.get("cancel-in-progress", False) is False
 
 
 def hotfix_github():

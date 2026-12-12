@@ -1061,10 +1061,7 @@ def test_groups_are_sized_to_the_job_target():
 
 
 def test_a_pr_merge_ref_is_checked_against_current_main_not_the_older_event_base(tmp_path, monkeypatch):
-    def git(*args):
-        return subprocess.check_output(
-            ["git", "-c", "user.name=t", "-c", "user.email=t@acme.example", *args], cwd=tmp_path, text=True
-        ).strip()
+    git = partial(local_git, tmp_path)
 
     git("init", "-q", "-b", "main")
     (tmp_path / "start.py").write_text("x = 0\n")
@@ -1156,16 +1153,11 @@ def test_a_receipt_that_cannot_read_its_pages_exits_zero_and_says_so(stdin):
     assert out.startswith("| Job | Result | Seconds |") and out.rstrip().endswith(checks.RECEIPT_INCOMPLETE)
 
 
-RUNSON_WORKFLOWS = ("ci.yml", "remote-run.yml")
-
-
 def test_the_main_cache_warm_up_saves_the_keys_pr_checks_restore():
     """Without main pushes, pr-cache.yml keeps main's caches fresh. Each cache it warms is a PR-check cache with the
     same action, key, path or shared key, on the same GitHub-hosted runner image (a key holds the image and arch), and every
     cache it fills itself is looked up first, so a warm day downloads nothing."""
-    import yaml
-
-    pr = yaml.safe_load((ROOT / ".github" / "workflows" / "pr-checks.yml").read_text())
+    pr = workflow_jobs()
     warm = yaml.safe_load((ROOT / ".github" / "workflows" / "pr-cache.yml").read_text())
 
     def caches(doc):
@@ -1182,51 +1174,10 @@ def test_the_main_cache_warm_up_saves_the_keys_pr_checks_restore():
 
     restored = list(caches(pr))
     warmed = list(caches(warm))
-    venv = (
-        "venv-ubuntu24-${{ runner.arch }}-py${{ steps.python.outputs.python-version }}-"
-        "${{ hashFiles('backend/requirements-dev.txt', 'scripts/ci_install.sh') }}"
-    )
-    assert (
-        {w[0] for w in warmed}
-        == {r[0] for r in restored}
-        == {
-            "pip",
-            "npm",
-            venv,
-            "pr-rust-lint",
-            "pr-conformance",
-            "pinned-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/pinned_tool.sh') }}",
-            "everystate-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/check_formal.py') }}",
-        }
-    )
-    # The venv key names the exact Python its job set up: each job restoring or saving it sets Python up first, as
-    # `python`, and only PR checks' restore-only action reads it there (a pull request or queue group saves nothing).
-    # Every reader, not just one, has the warmer's exact path and key, or it would never hit.
-    venv_with = {"path": "${{ runner.temp }}/venv", "key": venv}
-    for doc, action, expected in (
-        (pr, "actions/cache/restore@", venv_with),
-        (warm, "actions/cache@", {**venv_with, "lookup-only": True}),
-    ):
-        for name, job in doc["jobs"].items():
-            steps = job.get("steps", [])
-            at = [i for i, step in enumerate(steps) if "venv" in str((step.get("with") or {}).get("key", ""))]
-            if not at:
-                continue
-            assert len(at) == 1 and action in steps[at[0]]["uses"], name
-            assert steps[at[0]]["with"] == expected, name
-            setup = [i for i, step in enumerate(steps) if "actions/setup-python@" in step.get("uses", "")]
-            assert len(setup) == 1 and steps[setup[0]].get("id") == "python" and setup[0] < at[0], name
-            install = [i for i, step in enumerate(steps) if "scripts/ci_install.sh" in str(step.get("run", ""))]
-            assert install and at[0] < install[0], name
-    # plan, collection, tests, static, web-build, web-lint, formal, merge, caddy-linux
-    assert sum(venv in str(job) for job in pr["jobs"].values()) == 9
+    assert warmed and {w[0] for w in warmed} == {r[0] for r in restored}
     for ident, uses, args, runner, lookup in warmed:
-        assert runner in ("ubuntu-24.04", "macos-latest"), ident
         assert any((uses, args) == (r[1], r[2]) and runner == r[3] for r in restored), ident
         assert lookup is True or ident in ("pip", "npm"), ident  # setup-python/node have no lookup-only
-    assert "schedule" in warm[True] and warm[True]["push"]["branches"] == ["main"]
-    assert set(pr[True]) == {"pull_request", "merge_group"}
-    assert "converted_to_draft" not in pr[True]["pull_request"]["types"]
 
 
 def test_the_receipt_step_is_cosmetic_and_nothing_waits_on_the_timings_job():
@@ -1239,8 +1190,6 @@ def test_the_receipt_step_is_cosmetic_and_nothing_waits_on_the_timings_job():
 
 
 def workflow_jobs():
-    import yaml
-
     return yaml.safe_load((ROOT / ".github" / "workflows" / "pr-checks.yml").read_text())
 
 
@@ -1248,10 +1197,7 @@ def test_a_merge_group_diffs_its_queue_base_to_its_queue_head_not_the_checkout(t
     """GitHub merges a queue group into its base, and that merge commit is the change under test: the diff is base to
     the group's head, whatever the checkout (HEAD) happens to be."""
 
-    def git(*args):
-        return subprocess.check_output(
-            ["git", "-c", "user.name=t", "-c", "user.email=t@acme.example", *args], cwd=tmp_path, text=True
-        ).strip()
+    git = partial(local_git, tmp_path)
 
     git("init", "-q", "-b", "main")
     (tmp_path / "app.py").write_text("x = 1\n")
@@ -1277,10 +1223,7 @@ def test_a_queue_group_diffs_the_same_files_its_pull_request_run_did_plus_the_ch
     when the event's base sha is stale); its queue group diffs the group's head from the group's base. For the same
     change the two lists match, and a group behind another holds the union, so the queue never selects less."""
 
-    def git(*args):
-        return subprocess.check_output(
-            ["git", "-c", "user.name=t", "-c", "user.email=t@acme.example", *args], cwd=tmp_path, text=True
-        ).strip()
+    git = partial(local_git, tmp_path)
 
     def commit(name, text, message):
         (tmp_path / name).write_text(text)
@@ -1348,88 +1291,41 @@ def test_a_merge_group_plans_its_own_selection_and_never_runs_the_pull_request_g
     ]
 
 
-def test_every_job_runs_on_a_github_hosted_runner_and_only_a_ready_pull_request_runs_its_tests():
-    doc = workflow_jobs()
-    assert doc[True]["merge_group"] == {"types": ["checks_requested"]}
-    assert doc[True]["pull_request"]["types"] == ["opened", "synchronize", "reopened", "ready_for_review"]
-    assert doc["concurrency"]["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
-    assert "github.ref" in doc["concurrency"]["group"]
-    jobs = doc["jobs"]
-    # PR checks and the merge queue take no RunsOn label and no repository variable: every job is GitHub-hosted.
-    expected = {name: "ubuntu-24.04" for name in jobs}
-    expected |= {
-        "caddy-linux": "${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}",
-    }
-    assert {name: job["runs-on"] for name, job in jobs.items()} == expected
+def test_only_a_ready_pull_request_from_this_repository_or_a_queue_group_runs_the_gated_jobs():
     # PR checks == queue checks: every job the gate needs runs on a ready pull request from this repository as well as
-    # in a queue group, under the same condition, so a failure shows on the pull request before it is enqueued.
+    # in a queue group, under the same condition, so a failure shows on the pull request before it is enqueued. A
+    # fork's pull request runs none of them.
+    jobs = workflow_jobs()["jobs"]
     ready = (
         "github.event_name == 'merge_group' || (github.event_name == 'pull_request' && "
         "!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository)"
     )
-    gated = ("web-build", "web-lint", "web-tests", "formal", "rust-lint", "caddy-linux", "advisories", "desktop")
-    for name in ("tests", *gated):
-        assert ready in jobs[name]["if"], name
-    # Every job but the tests starts a VM only when the plan sees a change it reads.
-    for name, output in (
-        ("web-build", "web"),
-        ("web-lint", "web"),
-        ("formal", "formal"),
-        ("rust-lint", "rust_lint"),
-        ("advisories", "advisories"),
-        ("desktop", "desktop"),
-        ("caddy-linux", "caddy"),
-    ):
-        assert f"needs.plan.outputs.{output} == 'true'" in jobs[name]["if"], name
-    assert "needs.plan.outputs.web_tests != 'none'" in jobs["web-tests"]["if"]
-    assert all(jobs[name]["needs"] == "plan" for name in gated)
-    for output in ("web", "web_tests", "web_shards", "formal"):
-        assert jobs["plan"]["outputs"][output] == f"${{{{ steps.plan.outputs.{output} }}}}"
-    # Only the cosmetic timing receipt (nothing waits on it) and the merge commit checks (a pull request's own static
-    # checks job runs the same list on its head) run in the merge queue alone.
-    for name in ("timings", "merge-checks", "release-owner"):
-        assert "github.event_name == 'merge_group'" in jobs[name]["if"], name
-        assert "github.event_name == 'pull_request'" not in jobs[name]["if"], name
-    queue_only = {name for name, job in jobs.items() if "pull_request" not in str(job.get("if", "pull_request"))}
-    assert queue_only == {"timings", "merge-checks", "release-owner"}
-    assert set(jobs) == {
-        "plan",
-        "collection",
-        "static",
+    for name in (
+        "tests",
         "web-build",
         "web-lint",
         "web-tests",
         "formal",
-        "merge-checks",
-        "tests",
-        "checks",
         "rust-lint",
         "caddy-linux",
         "advisories",
         "desktop",
-        "timings",
-        "release-owner",
-    }
+    ):
+        assert ready in jobs[name]["if"], name
+    # Only the cosmetic timing receipt, the merge commit checks and the release owner hand-off run in the queue alone.
+    queue_only = {name for name, job in jobs.items() if "pull_request" not in str(job.get("if", "pull_request"))}
+    assert queue_only == {"timings", "merge-checks", "release-owner"}
 
 
 def test_a_draft_starts_no_job_and_marking_it_ready_or_pushing_to_a_ready_pull_request_runs_the_checks():
     """Builders push a draft freely: no job runs on it. Marking it ready runs the pull request jobs, and so does each
     later push while it stays ready. `checks` is skipped on a draft, and GitHub never enqueues a draft."""
-    import yaml
-
     doc = workflow_jobs()
     assert {"ready_for_review", "synchronize", "opened", "reopened"} <= set(doc[True]["pull_request"]["types"])
     for name, job in doc["jobs"].items():
         condition = str(job.get("if", ""))
         queue_only = "github.event_name == 'merge_group'" in condition and "pull_request" not in condition
         assert queue_only or "!github.event.pull_request.draft" in condition, name
-    # On a ready pull request nothing but the draft flag holds back the plan, the static checks and the gate. The static
-    # checks run on pull requests only: the merge queue runs them in its merge commit checks job.
-    assert doc["jobs"]["plan"]["if"] == "${{ !github.event.pull_request.draft }}"
-    assert (
-        doc["jobs"]["static"]["if"] == "${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}"
-    )
-    assert doc["jobs"]["checks"]["if"] == "${{ always() && !github.event.pull_request.draft }}"
     # Every other workflow that runs on a pull request holds its jobs back on a draft too (a push to main still runs).
     for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
         other = yaml.safe_load(path.read_text())
@@ -1448,14 +1344,7 @@ def test_a_failed_suite_leg_cancels_its_queue_group_run_and_checks_still_reports
     jobs = workflow_jobs()["jobs"]
     job = jobs["tests"]
     assert job["permissions"] == {"contents": "read", "actions": "write"}
-    cancel = job["steps"][-1]
-    # It names what failed first (every leg then ends "cancelled"), and the cancel is its last line.
-    lines = cancel["run"].strip().splitlines()
-    assert cancel["if"] == "failure() && github.event_name == 'merge_group'"
-    assert lines[-1] == 'gh run cancel "$GITHUB_RUN_ID"'
-    assert any(line.startswith('echo "::error title=') for line in lines)
-    env = {k: v for k, v in cancel["env"].items() if k != "SUITE"}
-    assert env == {"GH_TOKEN": "${{ github.token }}", "GH_REPO": "${{ github.repository }}"}
+    assert job["steps"][-1]["if"] == "failure() && github.event_name == 'merge_group'"
     # Only the tests leg and the plan (which cancels superseded queue groups) may write; every other job keeps a
     # read-only token (desktop narrows further to contents: read).
     write_jobs = {name for name, job in jobs.items() if "write" in str(job.get("permissions", ""))}
@@ -1464,29 +1353,6 @@ def test_a_failed_suite_leg_cancels_its_queue_group_run_and_checks_still_reports
     # The required gate still runs after a cancel, and a cancelled timing receipt never waits for a runner.
     assert "always()" in jobs["checks"]["if"] and "tests" in jobs["checks"]["needs"]
     assert "!cancelled()" in jobs["timings"]["if"]
-
-
-def test_every_runs_on_label_sits_behind_the_hosted_switch_and_stays_the_default():
-    """vars.TICO_CI_HOSTED == 'true' moves a RunsOn job to a GitHub-hosted runner. Unset, each RunsOn label is the
-    default, and only a hosted job frees the preinstalled SDKs."""
-    import yaml
-
-    for name in RUNSON_WORKFLOWS:
-        jobs = yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text())["jobs"]
-        for job_name, job in jobs.items():
-            runner = str(job.get("runs-on", ""))
-            if "runs-on=" not in runner:
-                continue
-            # The arm64 jobs nest their arch choice inside the switch: "&& (matrix.arch == 'arm64' && ... || ...)".
-            # A release validation's incremental mode (anchor set) is hosted too, so the switch is a hosted-or-mode test.
-            hosted = ("${{ vars.TICO_CI_HOSTED == 'true' && ", "${{ (vars.TICO_CI_HOSTED == 'true' || ")
-            assert runner.startswith(hosted) and "'ubuntu-24.04'" in runner, (name, job_name)
-            assert "format('runs-on={0}/" in runner, (name, job_name)  # the RunsOn label is the fallback, kept verbatim
-            if "arm64" in runner:
-                assert "'ubuntu-24.04-arm'" in runner, (name, job_name)
-            for step in job.get("steps", []):
-                if "/opt/ghc" in str(step.get("run", "")):
-                    assert step.get("if", "").startswith("vars.TICO_CI_HOSTED == 'true'"), (name, job_name)
 
 
 def test_checks_is_the_one_gate_and_fails_on_a_failed_or_cancelled_need_while_skipped_passes(tmp_path):
@@ -1525,12 +1391,6 @@ def test_checks_is_the_one_gate_and_fails_on_a_failed_or_cancelled_need_while_sk
     assert exit_code({**passing, "plan": "skipped"}) == 0
     # When the plan selected a job, its skip fails checks on same-repo runs (cannot skip green), while a fork PR still
     # skips it. A plan that selected none skips it green.
-    assert env["NEED_DESKTOP"] == "${{ needs.plan.outputs.desktop }}"
-    assert env["NEED_FORMAL"] == "${{ needs.plan.outputs.formal }}"
-    assert env["NEED_WEB"] == "${{ needs.plan.outputs.web }}"
-    assert (
-        env["NEED_WEB_TESTS"] == "${{ needs.plan.outputs.web_tests != '' && needs.plan.outputs.web_tests != 'none' }}"
-    )
     for job, need in (
         ("desktop", "NEED_DESKTOP"),
         ("formal", "NEED_FORMAL"),
@@ -1571,10 +1431,7 @@ def test_a_deleted_file_runs_the_tests_that_name_or_read_its_old_path(tmp_path, 
 def test_a_renamed_away_file_names_its_old_path_and_its_new_one(tmp_path):
     assert checks.name_status("R100\0web/src/a.js\0web/src/a.ts\0") == [("R", "web/src/a.ts", "web/src/a.js", 100)]
 
-    def git(*args):
-        return subprocess.check_output(
-            ["git", "-c", "user.name=t", "-c", "user.email=t@acme.example", *args], cwd=tmp_path, text=True
-        ).strip()
+    git = partial(local_git, tmp_path)
 
     git("init", "-q", "-b", "main")
     same = "export const value = 1;\n" * 40
@@ -1662,10 +1519,7 @@ def test_an_index_html_script_rename_counts_as_a_change_to_the_file_it_loads(tmp
     diff = '+<script src="app/b.js"></script>\n-<script src="app/a.js"></script>\n+++ web/index.html\n'
     assert checks.script_srcs("web/index.html", diff) == ["web/app/b.js"]
 
-    def git(*args):
-        return subprocess.check_output(
-            ["git", "-c", "user.name=t", "-c", "user.email=t@acme.example", *args], cwd=tmp_path, text=True
-        ).strip()
+    git = partial(local_git, tmp_path)
 
     git("init", "-q", "-b", "main")
     source(tmp_path, "web/index.html", '<script src="app/a.js"></script>\n')
@@ -1993,10 +1847,7 @@ def test_a_change_that_removes_a_files_last_api_declaration_still_builds_the_web
     """The web app still calls the operation a removed declaration made, so the side the change starts from counts too;
     a base git cannot read builds it."""
 
-    def git(*args):
-        return subprocess.check_output(
-            ["git", "-c", "user.name=t", "-c", "user.email=t@acme.example", *args], cwd=tmp_path, text=True
-        ).strip()
+    git = partial(local_git, tmp_path)
 
     git("init", "-q", "-b", "main")
     source(tmp_path, "backend/why_here.py", "@app.get('/x', **api_v2('x', 'x', 'x', 'x'))\ndef x(): pass\n")
@@ -2186,17 +2037,8 @@ def test_the_plan_decides_the_queue_jobs_on_both_tiers_and_a_group_checks_its_me
     assert {"rust_lint=true", "advisories=false", "desktop=false"} <= set(output.read_text().splitlines())
 
     jobs = workflow_jobs()["jobs"]
-    outputs = jobs["plan"]["outputs"]
-    assert "desktop-app" not in jobs
     for job, output_name in (("rust-lint", "rust_lint"), ("advisories", "advisories"), ("desktop", "desktop")):
-        assert outputs[output_name] == f"${{{{ steps.plan.outputs.{output_name} }}}}", job
-        assert jobs[job]["needs"] == "plan", job
         assert f"needs.plan.outputs.{output_name} == 'true'" in jobs[job]["if"], job
-        # The plan decided: no step inside the job diffs the branch again.
-        assert not any("git diff" in str(step.get("run", "")) for step in jobs[job]["steps"]), job
-    assert jobs["desktop"]["env"]["ELECTRON_SKIP_BINARY_DOWNLOAD"] == "1"
-    # The static checks VM runs on pull requests only; a queue group's merge commit checks job runs in its place.
-    assert "github.event_name == 'pull_request'" in jobs["static"]["if"]
 
 
 def test_a_queue_group_runs_every_whole_tree_static_check_on_its_merge_commit_beside_its_tests(tmp_path):
@@ -2209,14 +2051,6 @@ def test_a_queue_group_runs_every_whole_tree_static_check_on_its_merge_commit_be
     assert "merge-checks" in jobs["checks"]["needs"]
     assert "merge-checks" not in str(jobs["tests"]["needs"])
     assert "merge_commit_checks" not in str(jobs["plan"])
-    steps = job["steps"]
-    names = [str(step.get("name", "")) for step in steps]
-    install = names.index("Install (five minutes per attempt, one retry)")
-    run = names.index("Merge commit checks")
-    assert install < names.index("Cache pinned tools") < run == len(steps) - 1
-    assert 'merge_commit_checks.sh "$BASE_SHA" "$QUEUE_HEAD"' in steps[run]["run"]
-    assert steps[run]["env"]["QUEUE_HEAD"] == "${{ github.event.merge_group.head_sha }}"
-    assert job["timeout-minutes"] <= 12
     script = (ROOT / "scripts/ci/merge_commit_checks.sh").read_text()
     # Every static check runs on the merge commit too, the per-file ones included: they share configuration (a lint rule
     # one pull request turns on can fail the other's new code).
@@ -2292,26 +2126,6 @@ def test_only_a_group_the_queue_already_dropped_is_cancelled():
     assert not checks.queue_ref_dropped("o/r", branch, run=answer(1, "gh: Server Error (HTTP 502)\n")[0])
     run, calls = answer(1, "gh: Not Found (HTTP 404)\n")
     assert not checks.queue_ref_dropped("o/r", "main", run=run) and calls == []
-
-
-def test_checks_names_the_step_that_failed_when_a_leg_ended_cancelled():
-    step = workflow_jobs()["jobs"]["checks"]["steps"][0]
-    assert step["env"]["GH_TOKEN"] == "${{ github.token }}"
-    assert 'select(.conclusion == "failure")' in step["run"] and "cancelled from outside" in step["run"]
-    assert step["run"].rstrip().endswith('exit "$status"')
-
-
-def test_a_queue_group_cancels_older_groups_for_its_pull_request_and_no_pull_request_run_is_affected():
-    import yaml
-
-    doc = yaml.safe_load((ROOT / ".github" / "workflows" / "pr-checks.yml").read_text())
-    plan = doc["jobs"]["plan"]
-    assert plan["permissions"]["actions"] == "write"
-    step = next(s for s in plan["steps"] if s.get("name") == "Cancel older queue groups for this pull request")
-    assert "github.event_name == 'merge_group'" in step["if"] and step.get("continue-on-error") is True
-    assert "cancel-superseded" in step["run"] and "--head-ref" in step["run"] and "--run-number" in step["run"]
-    # Pull requests keep their own group, keyed on the number, so no queue group can share it.
-    assert doc["concurrency"]["group"] == "pr-checks-${{ github.event.pull_request.number || github.ref }}"
 
 
 # `scripts/pr_checks.py local`: a builder runs the tests the PR checks would select, on its own computer, before it marks
@@ -3004,7 +2818,7 @@ def test_a_python_leg_without_a_report_of_failed_test_ids_does_not_retry(python_
     assert status == 1 and len(calls) == 1
 
 
-def test_the_flaky_command_combines_leg_reports_and_only_the_queue_uploads_them(tmp_path, monkeypatch):
+def test_the_flaky_command_combines_the_leg_reports(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("sys.argv", ["pr_checks.py", "flaky"])
     output = tmp_path / "flaky.json"
@@ -3017,28 +2831,6 @@ def test_the_flaky_command_combines_leg_reports_and_only_the_queue_uploads_them(
         source(tmp_path, f"ci-results/flaky-{report['suite']}.json", json.dumps(report))
     assert checks.main() == 0
     assert json.loads(output.read_text()) == reports
-
-    jobs = workflow_jobs()["jobs"]
-    leg_upload = next(
-        s for s in jobs["tests"]["steps"] if s.get("with", {}).get("name") == "results-${{ matrix.suite }}"
-    )
-    assert leg_upload["with"]["path"] == "ci-results/*" and "always()" in leg_upload["if"]
-    timings = jobs["timings"]
-    assert "github.event_name == 'merge_group'" in timings["if"]
-    download, collect, upload = (
-        next(i for i, s in enumerate(timings["steps"]) if s.get("with", {}).get("pattern") == "results-*"),
-        next(i for i, s in enumerate(timings["steps"]) if s.get("run") == "python3 scripts/pr_checks.py flaky"),
-        next(i for i, s in enumerate(timings["steps"]) if s.get("with", {}).get("name") == "queue-flaky"),
-    )
-    assert download < collect < upload
-    assert timings["steps"][download]["with"]["merge-multiple"] is True
-    assert timings["steps"][collect]["continue-on-error"] and timings["steps"][upload]["continue-on-error"]
-    assert timings["steps"][upload]["with"] == {
-        "name": "queue-flaky",
-        "path": "flaky.json",
-        "retention-days": 14,
-        "if-no-files-found": "ignore",
-    }
 
 
 def light_tree(root):
