@@ -801,6 +801,9 @@ REMOVAL_WORDS = {
     "git_tree_invalid": "GitHub could not build the merge",
     "invalid_merge_commit": "GitHub could not build the merge",
 }
+# The `reason` of a `dequeued` webhook or a RemovedFromMergeQueueEvent that says the queue merged the PR, compared
+# lower-cased. GitHub types the field as a plain string and documents no values; nothing relies on the list being
+# complete: any other reason is read again before its owner is woken (backend/github.py refresh_queue_removals).
 MERGED_REASONS = ("merge", "merged", "already_merged")
 # What `enqueue` answers for a PR GitHub says conflicts with its base branch (`mergeable` CONFLICTING, or
 # `mergeStateStatus` DIRTY): it is not queued, since the queue would only take it out again.

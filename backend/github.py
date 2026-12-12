@@ -53,10 +53,14 @@ from .batch_work import isolated
 from .deps import Injected
 from .store import Problem
 from . import bot_settings as BS
+from . import item_metadata as IM
 from . import pr_identity as PR
+from .item_sources import github as GS
+from .item_sources import github_facts as GF
+from .item_sources import github_release as GR
 
 PATH = "/api/v2/github/webhook"  # under /api/v2: the runner hostname routes only that prefix
-PR_LINK = re.compile(r"^https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)/?$", re.IGNORECASE)
+PR_LINK = GS.PR_URL
 COMMIT_LINK = re.compile(r"^https://github\.com/([\w.-]+)/([\w.-]+)/commit/([0-9a-f]{7,40})/?$", re.IGNORECASE)
 
 
@@ -346,8 +350,6 @@ def register_worktree_pr(c, pr):
     app = c.execute("SELECT org FROM github_app WHERE id='app'").fetchone()
     if not app or str(app["org"] or "").lower() != match.group(1).lower():
         return set()
-    from .item_sources import github as GS
-
     made = set()
     number = int(match.group(3))
     state = "merged" if pr.get("merged") else "closed" if pr.get("state") == "closed" else "open"
@@ -410,13 +412,6 @@ def record_health_wait(link, detail):
         detail["health_wait"] = {"reason": reason, "since": H.now(), "head": head}
 
 
-# GitHub's `dequeued` payload has a required `reason`. Its schema types the field as a plain string and documents no values:
-# octokit's webhook schema and GraphQL's RemovedFromMergeQueueEvent.reason are both String, with no enum. The values below
-# are the queue merge's as named for this change, not checked against a delivery. Nothing relies on the list being
-# complete: any other reason is read again before its owner is woken (refresh_queue_removals).
-MERGE_REASONS = ("merge", "already_merged", "merged")  # compared lower-cased
-
-
 def _queue_event(detail, action, payload, pr, head):
     """A pull request's merge-queue state (`detail["merge_queue"]`): queued on `enqueued`; on `dequeued`, the reason it was
     taken out. A removal that was not a merge is marked `verify`, and the maintenance pass reads the pull request and wakes
@@ -429,11 +424,46 @@ def _queue_event(detail, action, payload, pr, head):
     if (before.get("state"), before.get("head"), before.get("reason")) == ("dequeued", head, reason):
         return  # a redelivery of the removal already recorded; its read is pending or done
     detail["merge_queue"] = {"state": "dequeued", "reason": reason, "head": head, "at": H.now()}
-    if reason.lower() not in MERGE_REASONS and not pr.get("merged"):
+    if reason.lower() not in GS.MERGED_REASONS and not pr.get("merged"):
         detail["merge_queue"]["verify"] = True
 
 
 QUEUE_READS_PER_PASS = 20
+
+
+def _auth(service, repo, permissions):
+    """The Authorization header of a token minted for the one repository."""
+    token, _ = service.mint([repo], permissions)
+    return {"Authorization": "Bearer " + token}
+
+
+def _get_pull(service, repo, number, headers):
+    """GitHub's REST answer for one pull request."""
+    return service._call("GET", f"/repos/{quote(repo, safe='/')}/pulls/{number}", headers=headers)
+
+
+def _pull_or_closed(service, repo, number):
+    """One pull request as GitHub has it now, a 404 read as closed; None for any other answer."""
+    response = _get_pull(service, repo, number, _auth(service, repo, {"pull_requests": "read"}))
+    if response.status_code == 404:
+        return {"state": "closed"}
+    return response.json() if response.status_code == 200 else None
+
+
+def _pages(service, path, headers, field=None, params=None, pages=10):
+    """Every row of a GitHub list, 100 a page and at most `pages` pages (`field` names the list in an object answer),
+    or None when a page was refused or there are more pages than that: a partial list proves nothing."""
+    rows = []
+    for page in range(1, pages + 1):
+        response = service._call("GET", path, headers=headers, params={**(params or {}), "per_page": 100, "page": page})
+        if response.status_code != 200:
+            return None
+        body = response.json()
+        got = (body.get(field) if field else body) or []
+        rows.extend(got)
+        if len(got) < 100:
+            return rows
+    return None
 
 
 def refresh_queue_removals(service):
@@ -459,18 +489,12 @@ def refresh_queue_removals(service):
         )
     for r in rows:
         try:
-            token, _ = service.mint([r["repo"]], {"pull_requests": "read"})
-            response = service._call(
-                "GET",
-                f"/repos/{quote(r['repo'], safe='/')}/pulls/{r['number']}",
-                headers={"Authorization": "Bearer " + token},
-            )
-            if response.status_code not in (200, 404):
-                continue  # still marked: the next pass reads it again
-            pr = response.json() if response.status_code == 200 else {"state": "closed"}
+            pr = _pull_or_closed(service, r["repo"], r["number"])
         except Exception:
             logging.getLogger("tico.github").exception("Queue removal read failed for %s #%s", r["repo"], r["number"])
             continue
+        if pr is None:
+            continue  # still marked: the next pass reads it again
         with service.store.transaction() as c:
             _settle_removal(c, r["id"], pr)
 
@@ -524,8 +548,6 @@ def base_moved(c, repo, branch, sha="", *, default_branch="", merged_number=None
         detail["recheck"] = {"sha": sha, "at": now, "due": now, "tries": 0}
         c.execute("UPDATE task_links SET detail=? WHERE id=?", (json.dumps(detail), link["id"]))
         marked += 1
-    from .item_sources import github as GS
-
     # A bot snoozed on the Merge stage may wait for this move ("until #3417 merges"): it is woken now.
     GS.base_moved(c, repo, branch, sha, default_branch=default_branch, merged_number=merged_number)
     return marked
@@ -627,12 +649,7 @@ def refresh_conflicts(service: Any) -> int:
         _conflict_retry[r["id"]] = now + CONFLICT_RETRY_S
         pr = None
         try:
-            token, _ = service.mint([r["repo"]], {"pull_requests": "read"})
-            response = service._call(
-                "GET",
-                f"/repos/{quote(r['repo'], safe='/')}/pulls/{r['number']}",
-                headers={"Authorization": "Bearer " + token},
-            )
+            response = _get_pull(service, r["repo"], r["number"], _auth(service, r["repo"], {"pull_requests": "read"}))
             if response.status_code == 200:
                 pr = response.json()
                 pr["html_url"] = r["url"]
@@ -672,22 +689,14 @@ def _monotonic() -> float:
 
 def _open_pr_numbers(service, repo):
     """The numbers of `repo`'s open pull requests (drafts included), or None when the list could not be read whole."""
-    token, _ = service.mint([repo], {"pull_requests": "read"})
-    numbers = set()
-    for page in range(1, FINISHED_LIST_PAGES + 1):
-        response = service._call(
-            "GET",
-            f"/repos/{quote(repo, safe='/')}/pulls",
-            headers={"Authorization": "Bearer " + token},
-            params={"state": "open", "per_page": 100, "page": page},
-        )
-        if response.status_code != 200:
-            return None
-        found = response.json() or []
-        numbers.update(int(pr["number"]) for pr in found if pr.get("number") is not None)
-        if len(found) < 100:
-            return numbers
-    return None  # more pages than read: absence would prove nothing
+    found = _pages(
+        service,
+        f"/repos/{quote(repo, safe='/')}/pulls",
+        _auth(service, repo, {"pull_requests": "read"}),
+        params={"state": "open"},
+        pages=FINISHED_LIST_PAGES,
+    )
+    return None if found is None else {int(pr["number"]) for pr in found if pr.get("number") is not None}
 
 
 def refresh_finished_task_prs(service: Any) -> int:
@@ -760,18 +769,11 @@ def refresh_finished_task_prs(service: Any) -> int:
     read = 0
     for (repo, number), links in due[:FINISHED_READS_PER_PASS]:
         try:
-            token, _ = service.mint([repo], {"pull_requests": "read"})
-            response = service._call(
-                "GET",
-                f"/repos/{quote(repo, safe='/')}/pulls/{number}",
-                headers={"Authorization": "Bearer " + token},
-            )
-            if response.status_code not in (200, 404):
-                _finished_retry[(repo, number)] = now + CONFLICT_RETRY_S
-                continue
-            pr = response.json() if response.status_code == 200 else {"state": "closed"}
+            pr = _pull_or_closed(service, repo, number)
         except Exception:
             logging.getLogger("tico.github").exception("Finished-task PR read failed for %s #%s", repo, number)
+            pr = None
+        if pr is None:
             _finished_retry[(repo, number)] = now + CONFLICT_RETRY_S
             continue
         read += 1
@@ -802,7 +804,6 @@ def _engine_speaks(c, task_id):
     about the same event, in other words. The webhook saves the engine's metadata first (`_item_metadata`), so a merge
     has already moved the task on to the stage after Merge when this is asked."""
     from . import task_engine
-    from .item_sources import github as GS
     from . import task_requirements as R
 
     row = task_engine.task(c, task_id)
@@ -1001,8 +1002,6 @@ def pull_request(c, payload, review_role="", release_repo="", *, read_refresh=Fa
         if wake_once:
             queue_wake(c, task, detail["wake_once_fired"]["item"])
         if mergeable_moved and match:
-            from .item_sources import github as GS
-
             ref = GS.pr_ref(f"{match.group(1)}/{match.group(2)}", int(match.group(3)))
             if GS.mergeable_news(c, task["id"], ref, str(detail.get("head_sha") or ""), mergeable):
                 conflict_wake = False  # that wake says it: no second one from the burst
@@ -1026,8 +1025,6 @@ def pull_request(c, payload, review_role="", release_repo="", *, read_refresh=Fa
     _merge_wakes(c, merged, url)
     pr_match = PR_LINK.match(url)
     if action == "closed" and pr_match:
-        from .item_sources import github as GS
-
         # A bot may be snoozed on another task "waiting for #3417 to land": this PR need not be linked to that task.
         repo_name = f"{pr_match.group(1)}/{pr_match.group(2)}"
         GS.named_pr_done(c, repo_name, int(pr_match.group(3)), "merged" if pr.get("merged") else "closed")
@@ -1141,9 +1138,7 @@ def _check_state(result, description=""):
     run waiting for an approval, one that ended `action_required`, and a pending status whose `description` says so
     (item_sources.github.says_approval) wait for someone to approve them: approval, never "Checks failed", which would
     send the owner hunting for a bug, and never a finished head (`_finish`); Checks pass says it needs approval."""
-    from .item_sources.github import says_approval
-
-    if result in ("waiting", "action_required") or (result == "pending" and says_approval(str(description or ""))):
+    if result in ("waiting", "action_required") or (result == "pending" and GS.says_approval(str(description or ""))):
         return "approval"
     return (
         "passing"
@@ -1176,8 +1171,6 @@ def _counted(checks, suite_runs=None):
     suite with no id, or whose runs were never seen, is never superseded: a cancelled workflow is never hidden behind
     another workflow of the same App. Tico's own `tico/merge-ok` is left out too, with the suite it ran in: it is the
     Merge stage's gate, red on every commit the stage did not queue, never a CI result (#395)."""
-    from .item_sources.github import MERGE_OK
-
     suite_runs = suite_runs or {}
 
     def split(key):
@@ -1196,7 +1189,7 @@ def _counted(checks, suite_runs=None):
         )
 
     def gate(key):
-        return key == MERGE_OK or set(suite_runs.get(key) or ()) == {MERGE_OK}
+        return key == GS.MERGE_OK or set(suite_runs.get(key) or ()) == {GS.MERGE_OK}
 
     return {
         k: v
@@ -1209,9 +1202,7 @@ def _missing_required(checks, required):
     """The names in `required` (the checks the PR's base branch requires, `_required`) that the head has no check run
     or commit status of, in any state but skipped: a skipped required check never ran. Tico's own `tico/merge-ok` is
     the Merge stage's gate, never missing CI (item_sources.github.missing_required)."""
-    from .item_sources.github import MERGE_OK
-
-    return [name for name in required or () if checks.get(name, "skipped") == "skipped" and name != MERGE_OK]
+    return [name for name in required or () if checks.get(name, "skipped") == "skipped" and name != GS.MERGE_OK]
 
 
 def _required(c, link):
@@ -1220,9 +1211,6 @@ def _required(c, link):
     the PR's first full read, or after a retarget), so no head reads passing yet: the PR is marked for a full read on
     the next pass, and that read judges the link again (`recheck_required`). () for a PR Tico keeps no copy of, and
     when GitHub refused the read: the link is judged by its checks alone, and Checks pass holds the task."""
-    from . import item_metadata as IM
-    from .item_sources import github as GS
-
     if not link.get("repo") or not link.get("number"):
         return ()
     saved = GS.pr(c, str(link["repo"]), int(link["number"]))
@@ -1292,9 +1280,7 @@ def _merge_gate(checks):
     """Where Tico's own `tico/merge-ok` gate stands on a head, kept on the link (`merge_gate`) so the task's PR line can
     show it on its own, never as a CI result (#426): "waiting" while it is red (the task has not reached Merge),
     "signed_off" once the Merge stage queued the head, "none" when the head has no gate run."""
-    from .item_sources.github import MERGE_OK
-
-    state = checks.get(MERGE_OK)
+    state = checks.get(GS.MERGE_OK)
     return "signed_off" if state == "passing" else "waiting" if state in ("failing", "pending") else "none"
 
 
@@ -1318,7 +1304,6 @@ def recompute_stored_checks(c: Any) -> int | None:
     row when the pass runs gets no second try, and its gate-only links wait for GitHub's next news of their heads.
     Returns how many links changed, or None when it had run already."""
     from . import repositories as R
-    from .item_sources.github import MERGE_OK
 
     if R.metadata(c, RECOMPUTED_KEY):
         return None
@@ -1335,7 +1320,7 @@ def recompute_stored_checks(c: Any) -> int | None:
         suite_runs = dict(detail.get(SUITE_RUNS) or {})
         for key in checks:
             if own and key.lower().startswith(own) and key not in suite_runs:
-                suite_runs[key] = [MERGE_OK]
+                suite_runs[key] = [GS.MERGE_OK]
         state = _with_dropped(_overall(checks, suite_runs), detail.get("checks_dropped"))
         gate = _merge_gate(checks)
         if state == link.get("checks") and detail.get("merge_gate") == gate:
@@ -1492,23 +1477,9 @@ def read_checks(service, headers, repo, head):
     that has sat `STUCK_SUITE_MINUTES`, which is not pending (a completed one keeps its conclusion, failed or not). None when GitHub's answer is incomplete or there is nothing on the head
     (a fresh read never turns a head with no checks green)."""
     base = f"/repos/{quote(repo, safe='/')}/commits/{quote(head, safe='')}"
-
-    def pages(path, field):
-        rows = []
-        for page in range(1, 11):
-            response = service._call("GET", base + path, headers=headers, params={"per_page": 100, "page": page})
-            if response.status_code != 200:
-                return None
-            got = response.json().get(field) or []
-            rows.extend(got)
-            if len(got) < 100:
-                return rows
-        return None
-
     suites, runs, statuses = (
-        pages("/check-suites", "check_suites"),
-        pages("/check-runs", "check_runs"),
-        pages("/status", "statuses"),
+        _pages(service, base + path, headers, field)
+        for path, field in (("/check-suites", "check_suites"), ("/check-runs", "check_runs"), ("/status", "statuses"))
     )
     if suites is None or runs is None or statuses is None:
         return None
@@ -1538,8 +1509,7 @@ def read_checks(service, headers, repo, head):
 
 
 def _fresh_checks(service, repo, head):
-    token, _ = service.mint([repo], {"checks": "read", "statuses": "read"})
-    return read_checks(service, {"Authorization": "Bearer " + token}, repo, head)
+    return read_checks(service, _auth(service, repo, {"checks": "read", "statuses": "read"}), repo, head)
 
 
 PENDING_READ_EVERY_S = 600  # one fresh read per pending link per ten minutes
@@ -1750,9 +1720,7 @@ def pr_signal(c, event, payload):
                 _add_suite_run(suite_runs, _suite_key(own, signal), name)
             if event == "check_suite" and _own_app(c, signal):
                 # The company App posts only `tico/merge-ok`: its suite is the gate's even before its run is seen.
-                from .item_sources.github import MERGE_OK
-
-                _add_suite_run(suite_runs, name, MERGE_OK)
+                _add_suite_run(suite_runs, name, GS.MERGE_OK)
             kept = _kept(checks)
             dropped = _worst(detail.get("checks_dropped"), _dropped(checks, kept))
             pending = bool(detail.get(DROPPED_PENDING)) or _dropped_pending(checks, kept)
@@ -1905,12 +1873,8 @@ def refresh_task_prs(service, task_id):
                 key = (link["repo"].lower(), link["number"])
                 success = False
                 try:
-                    token, _ = service.mint([link["repo"]], {"pull_requests": "read", "contents": "read"})
-                    response = service._call(
-                        "GET",
-                        f"/repos/{quote(link['repo'], safe='/')}/pulls/{link['number']}",
-                        headers={"Authorization": "Bearer " + token},
-                    )
+                    auth = _auth(service, link["repo"], {"pull_requests": "read", "contents": "read"})
+                    response = _get_pull(service, link["repo"], link["number"], auth)
                     if response.status_code == 200:
                         pr = response.json()
                         pr["html_url"] = link["url"]
@@ -1924,7 +1888,7 @@ def refresh_task_prs(service, task_id):
                                 commit = service._call(
                                     "GET",
                                     f"/repos/{quote(commit_repo, safe='/')}/commits/{quote(head, safe='')}",
-                                    headers={"Authorization": "Bearer " + token},
+                                    headers=auth,
                                 )
                                 if commit.status_code == 200:
                                     data = commit.json()
@@ -2131,7 +2095,7 @@ def _covered(service, repo, branch, prs, auth):
     pull request. A pull request whose head is not known yet is read."""
     for number, head in sorted(prs.items()):
         if not head:
-            response = service._call("GET", f"/repos/{quote(repo, safe='/')}/pulls/{number}", headers=auth)
+            response = _get_pull(service, repo, number, auth)
             head = (response.json().get("head") or {}).get("sha") if response.status_code == 200 else None
         if head and _remote_work(service, repo, branch, head, auth) == 0:
             return number
@@ -2233,7 +2197,7 @@ def reconcile_worktree_prs(service):
                     auth = {"Authorization": "Bearer " + tokens[repo.lower()]}
                     path = f"/repos/{quote(repo, safe='/')}/pulls"
                     if kind == "pr":
-                        response = service._call("GET", f"{path}/{key}", headers=auth)
+                        response = _get_pull(service, repo, key, auth)
                         found = [response.json()] if response.status_code == 200 else []
                         retry = 180 if response.status_code == 200 else 900
                     else:
@@ -2715,8 +2679,6 @@ def ship_deployed(c, settings, *, ancestry=None):
 def _item_metadata(c, github_app, event, payload):
     """The engine's PR and release metadata from a webhook (backend/item_sources/github.py), in a savepoint: a fault there is
     logged and the 5-minute re-read brings it, and what else the webhook does still happens."""
-    from .item_sources import github as GS
-
     if event not in ("pull_request", "pull_request_review", "check_run", "status", "release"):
         return []
     app = github_app.row(c) if github_app is not None else None
@@ -2767,8 +2729,6 @@ def _handle(headers, body, app: FastAPI, settings, store):
         return _merge_group(headers, payload, app, store)
     # notify: a push tells the computers of the bots it concerns at once (tell_pushed), through their streams' bell.
     with store.transaction(notify=True) as c:
-        from .item_sources import github as GS
-
         # A delivery GitHub sends again (a retry, a redelivery) is taken once (docs/dev/pipelines-v3.md "GitHub").
         if GS.seen_delivery(c, headers.get("x-github-delivery"), event):
             return {"ok": True, "repeat": True}
@@ -2802,8 +2762,6 @@ def _handle(headers, body, app: FastAPI, settings, store):
 def _merge_group(headers, payload, app: FastAPI, store):
     """GitHub's merge queue asks for the checks on a group's merge commit: `tico/merge-ok` is answered there at
     once (item_sources/github.py `answer_merge_group`), with no transaction held during GitHub's calls."""
-    from .item_sources import github as GS
-
     with store.transaction() as c:
         if GS.seen_delivery(c, headers.get("x-github-delivery"), "merge_group"):
             return {"ok": True, "repeat": True}
@@ -2863,8 +2821,7 @@ class AppGitHub:
         self.service = service
 
     def _headers(self, repo, permissions):
-        token, _ = self.service.mint([repo], permissions)
-        return {"Authorization": "Bearer " + token}
+        return _auth(self.service, repo, permissions)
 
     def _get(self, repo, path, permissions, params=None, ok=(200,)):
         response = self.service._call(
@@ -2899,8 +2856,6 @@ class AppGitHub:
 
     # ------------------------------------------------------------------ reads
     def read_pr(self, repo, number):
-        from .item_sources import github as GS
-
         _, found = self._pull(repo, number, {"pull_requests": "read", "metadata": "read"})
         if not found:
             return None
@@ -2996,8 +2951,6 @@ class AppGitHub:
         """(name, url) of what failed in the PR's newest merge-queue run (GitHub Actions `merge_group`, on its
         `gh-readonly-queue/<base>/pr-<number>-<sha>` branch) up to `before`: its failing legs, else the checks job's line
         (`item_sources.github.failing_leg`). None when GitHub will not say."""
-        from .item_sources import github as GS
-
         try:
             runs = (
                 self._get(
@@ -3053,8 +3006,6 @@ class AppGitHub:
         """Every check run (`filter=latest`: GitHub's newest run of each name in each check suite) and commit status on
         `sha`, one row per check (`item_sources.github.latest_checks`). Two runs with one name in two suites (two
         workflows, or two Apps) are two checks; a red one is never hidden behind a green one of the same name."""
-        from .item_sources import github as GS
-
         slug = ""
         row = self.service.row()
         if row is not None:
@@ -3095,8 +3046,6 @@ class AppGitHub:
         return (response.json() or {}).get("status") in ("ahead", "identical")
 
     def pr_diff(self, repo, number, sha):
-        from .item_sources import github as GS
-
         permissions = {"contents": "read", "pull_requests": "read", "metadata": "read"}
         base = str(
             ((self._get(repo, f"/pulls/{int(number)}", permissions).json() or {}).get("base") or {}).get("ref") or ""
@@ -3107,8 +3056,6 @@ class AppGitHub:
         return GS.diff_of(self._get(repo, path, permissions).json() or {})
 
     def read_pr_labels(self, repo, number):
-        from .item_sources import github_facts as GF
-
         owner, name = repo.split("/", 1)
         data, errors = self._graphql(
             repo,
@@ -3126,8 +3073,6 @@ class AppGitHub:
     def pr_paths(self, repo, number, sha):
         """The PR's own files (`/pulls/{n}/files`, a page at a time up to github_facts.DIFF_FILES_MAX), read between two
         reads of the PR so a base or head that moved meanwhile is caught (`pr_files_read_of`)."""
-        from .item_sources import github_facts as GF
-
         permissions = {"contents": "read", "pull_requests": "read", "metadata": "read"}
         before = self._get(repo, f"/pulls/{int(number)}", permissions).json() or {}
         files = []
@@ -3169,8 +3114,6 @@ class AppGitHub:
             return {"ok": True, "how": "auto_merge", "reason": ""}
         # A PR that conflicts with its base branch would only come back out of the queue: the Builder rebases it first.
         # Reading `mergeable` also starts GitHub's work on it when it has none yet, so the next try has the answer.
-        from .item_sources import github as GS
-
         mergeable = str(found.get("mergeable") or "").upper()
         if mergeable == "CONFLICTING" or str(found.get("mergeStateStatus") or "").upper() == "DIRTY":
             return {"ok": False, "how": None, "reason": GS.CONFLICTS}
@@ -3199,8 +3142,6 @@ class AppGitHub:
         the newest run of a name). Minted with the server's own Checks: write token (`mint_checks`), which no
         bot's token carries. False when the installation has no Checks: write (nothing posted: the check is only extra
         where a ruleset does not require it, and GitHub refuses the merge where one does)."""
-        from .item_sources import github as GS
-
         permissions = self.service.live_permissions()
         if permissions is None:
             raise GitHubRefused("GitHub did not say whether the App may post checks")
@@ -3271,8 +3212,6 @@ class AppGitHub:
         """Run the release workflow `name` on the default branch, or create the tag `name` at `sha`. The token names
         only the one permission it needs; an installation without it is a not-ok answer saying so (never retried:
         only a person can grant it). A failed call raises, to be tried again."""
-        from .item_sources import github_release as GR
-
         needed, missing = ("actions", GR.MISSING_ACTIONS) if kind == "workflow" else ("contents", GR.MISSING_CONTENTS)
         permissions = {needed: "write", "metadata": "read"}
         live = self.service.live_permissions()
