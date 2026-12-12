@@ -7,6 +7,13 @@ from contextlib import ExitStack, contextmanager
 
 # Shutdown waits for the start jobs (app.py), so a database that stays busy ends the wait: the job is captured.
 ADMISSION_WAIT = 120
+# Delay background start jobs past the immediate restart burst; TICO_START_JOBS=inline skips this wait.
+START_DELAY = 20.0
+
+
+def _wait_delay(seconds: float) -> None:
+    if seconds > 0:
+        time.sleep(seconds)
 
 
 @contextmanager
@@ -28,9 +35,13 @@ def _transaction(store):
         yield c
 
 
-def run(store, onboarding, telemetry, vault=None):
+def run(store, onboarding, telemetry, vault=None, *, delay=None):
     """Each job has its own transaction; a failure is captured and the next job still runs. `vault` (the app's) reads
     stored keys for the jobs that need a value."""
+    if delay is None:
+        delay = 0.0 if os.environ.get("TICO_START_JOBS") == "inline" else START_DELAY
+    if delay > 0:
+        _wait_delay(delay)
     settings = store.settings
     # The onboarding brief `cell add --brief` staged beside the database, kept for setup first: the company is built
     # from it when setup completes (backend/setup_brief_apply.py). Only a start that finds the file opens a write.

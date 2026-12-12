@@ -397,8 +397,26 @@ def step_drop_unreadable(ctx: "Context") -> tuple[str, bool]:
     ), not job_ids
 
 
+# Initial offsets (seconds after boot) for non-urgent cadence guards so a server restart does not fire all 12
+# checks at T=0s. Each tuple is (attribute, interval, offset_seconds); the guard is seeded to `at - interval + offset`.
+STARTUP_STAGGER = (
+    ("hosted_checked", timedelta(minutes=1), 60),
+    ("cloud_checked", timedelta(minutes=1), 75),
+    ("tools_checked", timedelta(minutes=5), 90),
+    ("invariants_checked", timedelta(minutes=15), 110),
+    ("swept", timedelta(hours=1), 130),
+    ("never_stuck_read", timedelta(hours=1), 155),
+    ("goals_checked", timedelta(hours=1), 180),
+    ("renewals_swept", timedelta(hours=1), 205),
+    ("access_swept", timedelta(hours=1), 230),
+    ("gateway_checked", timedelta(hours=1), 255),
+    ("billing_checked", timedelta(hours=1), 280),
+    ("planner_checked", timedelta(hours=1), 300),
+)
+
+
 class Scheduler:
-    def __init__(self, store, execution, github_app=None):
+    def __init__(self, store, execution, github_app=None, *, stagger=None):
         self.store, self.execution = store, execution
         self.github_app = github_app
         self.listening_since = H.now()  # when this server began listening; a computer is not silent before it
@@ -414,6 +432,11 @@ class Scheduler:
         self.cloud_checked = None
         self.hosted_checked = None
         self.invariants_checked = None
+        self._stagger = stagger
+        self._staggered = False
+        self._planner_started = False
+        if stagger is True:
+            self.stagger_from(H.parse_ts(self.listening_since))
         self.marks = {}  # a controlled job's last start in this process, if its record could not be written
         self.step_marks = {}  # a Heartbeat step's last start in this process (backend/heartbeat.py `_due`)
         # The server's drain workers (backend/drains.py) while it runs them: the automation queue, its email sends and
@@ -500,8 +523,21 @@ class Scheduler:
         self._last_health_at = ctx.at
         self._last_health_had_error = bool(failures)
 
+    def stagger_from(self, at):
+        """Seed unset non-urgent cadence guards so they fire 60-300 s after `at` instead of all at T=0s."""
+        for attr, interval, offset_s in STARTUP_STAGGER:
+            if getattr(self, attr) is None:
+                setattr(self, attr, at - interval + timedelta(seconds=offset_s))
+        self._staggered = True
+
     def _pass(self, ctx):
         at = ctx.at
+        if not self._staggered:
+            self._staggered = True
+            # In a served process (backend/app.py), drains/outside are attached before the first tick; stagger the
+            # non-urgent guards automatically while leaving direct one-off `Scheduler().tick()` calls immediate.
+            if self._stagger is None and (self.drains is not None or self.outside is not None):
+                self.stagger_from(at)
         fired, failures, locked = [], ctx.failures, ctx.locked
         # A running turn's step the bot status throttle held back is sent now (backend/thread_bot_status.py).
         from . import thread_bot_status
@@ -594,7 +630,7 @@ class Scheduler:
         if self.planner_checked is None or at - self.planner_checked >= timedelta(hours=1):
             # The planner's statistics (backend/planner_stats.py): hourly the stale tables, and every table once a week,
             # never on the first pass after a start, when the page cache is cold and a release's writes are catching up.
-            start, self.planner_checked = self.planner_checked is None, at
+            start, self._planner_started, self.planner_checked = not self._planner_started, True, at
             try:
                 from . import planner_stats
 

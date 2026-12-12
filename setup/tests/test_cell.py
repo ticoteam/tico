@@ -1066,25 +1066,125 @@ def test_add_with_another_release_points_to_update(ready):
 
 
 @pytest.mark.parametrize("step", ["stop", "snapshot"])
-def test_a_failed_stop_or_snapshot_leaves_the_old_release_running(ready, monkeypatch, step):
+def test_a_failed_stop_or_snapshot_leaves_the_old_release_running(ready, step):
     ready(*add_args(ready))
     d = ready.root / "companies" / "boatyard"
     (d / "data" / "hub.sqlite").write_text("db v1")
     env_before = (d / ".env").read_text()
+    calls_before = len(ready.system.calls)
     if step == "stop":
         ready.system.fail["stop server"] = Result(1, "", "daemon busy")
     else:
-
-        def full(*a, **k):
-            raise OSError(28, "No space left on device")
-
-        monkeypatch.setattr(cell.shutil, "copy2", full)
+        ready.system.fail["exec -T server"] = Result(1, "", "No space left on device")
     answer = ready("update", "--company", "boatyard", "--version", "v2.0.0")
     assert answer["error"] == f"{step}_failed" and "still on v1.2.3" in answer["detail"]
     assert answer["version"] == "v1.2.3" and (d / ".env").read_text() == env_before
     assert record(ready)["version"] == "v1.2.3" and "pending" not in record(ready)
-    assert ready.system.calls[-1][-3:] == ["up", "-d", "--remove-orphans"]
+    if step == "stop":
+        assert ready.system.calls[-1][-3:] == ["up", "-d", "--remove-orphans"]
+    else:
+        # An online snapshot runs before stopping the server, so a failure never stops it (0s downtime).
+        assert not any("stop" in c for c in ready.system.calls[calls_before:])
     assert not (d / "snapshots").exists() or not any((d / "snapshots").iterdir())
+
+
+def test_update_snapshots_online_before_stopping_and_rolls_back_real_wal_db(ready):
+    import sqlite3
+
+    ready(*add_args(ready))
+    d = ready.root / "companies" / "boatyard"
+    db_path = d / "data" / "hub.sqlite"
+    conn = sqlite3.connect(db_path)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT)")
+    conn.execute("INSERT INTO items VALUES(1, 'before-upgrade')")
+    conn.commit()
+    conn.close()
+
+    calls_before = len(ready.system.calls)
+    answer = ready("update", "--company", "boatyard", "--version", "v1.3.0", "--json")
+    assert answer["ok"] and answer["version"] == "v1.3.0"
+    new_calls = ready.system.calls[calls_before:]
+    exec_idx = next(i for i, c in enumerate(new_calls) if "exec" in c and "-T" in c)
+    stop_idx = next(i for i, c in enumerate(new_calls) if "stop" in c)
+    assert exec_idx < stop_idx, "online snapshot must complete before stopping the server"
+    # Verify the online snapshot is a clean standalone SQLite file (no stale -wal/-shm copied).
+    (snap_dir,) = list((d / "snapshots").iterdir())
+    assert sorted(p.name for p in snap_dir.iterdir()) == ["hub.sqlite"]
+    snap_conn = sqlite3.connect(snap_dir / "hub.sqlite")
+    assert snap_conn.execute("SELECT id, name FROM items").fetchall() == [(1, "before-upgrade")]
+    snap_conn.close()
+
+    # Failed upgrade mutates the WAL DB, then rollback restores the clean online snapshot without stale WAL sidecars.
+    ready.system.health["boatyard.tico.team"] = 503
+    real_run = ready.system.run
+
+    def migrating(argv, **kw):
+        if "up" in argv and "--project-name" in argv:
+            env = envfile.parse((d / ".env").read_text())
+            if env["TICO_TAG"] == "v2.0.0":
+                c = sqlite3.connect(db_path)
+                c.execute("PRAGMA journal_mode=WAL")
+                c.execute("INSERT INTO items VALUES(2, 'bad-migration')")
+                c.commit()
+                c.close()
+            else:
+                ready.system.health.clear()
+        return real_run(argv, **kw)
+
+    ready.system.run = migrating
+    failed = ready("update", "--company", "boatyard", "--version", "v2.0.0", "--timeout", "1")
+    assert failed["ok"] is False and failed["error"] == "update_failed" and failed["version"] == "v1.3.0"
+    restored = sqlite3.connect(db_path)
+    assert restored.execute("SELECT id, name FROM items").fetchall() == [(1, "before-upgrade")]
+    restored.close()
+    assert not (d / "data" / "hub.sqlite-wal").exists() or (d / "data" / "hub.sqlite-wal").stat().st_size == 0
+
+
+def test_online_snapshot_script_runs_single_wal_snapshot_with_concurrent_writer(tmp_path):
+    """Run cell.ONLINE_SNAPSHOT_SCRIPT against a real WAL SQLite DB while a writer commits concurrently."""
+    import sqlite3
+    import threading
+
+    db = tmp_path / "hub.sqlite"
+    part = tmp_path / ".snapshot-test.sqlite.part"
+    conn = sqlite3.connect(db)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("CREATE TABLE log(id INTEGER PRIMARY KEY, val TEXT)")
+    conn.executemany("INSERT INTO log VALUES(?, ?)", [(i, f"row-{i}") for i in range(500)])
+    conn.commit()
+    conn.close()
+
+    stop = threading.Event()
+    writes = []
+
+    def writer():
+        w = sqlite3.connect(db, timeout=30)
+        i = 500
+        while not stop.is_set() and i < 700:
+            w.execute("INSERT INTO log VALUES(?, ?)", (i, f"concurrent-{i}"))
+            w.commit()
+            writes.append(i)
+            i += 1
+        w.close()
+
+    t = threading.Thread(target=writer)
+    t.start()
+    script = cell.ONLINE_SNAPSHOT_SCRIPT.replace('"/data/hub.sqlite"', repr(str(db)))
+    try:
+        res = subprocess.run(
+            [sys.executable, "-c", script, str(part), "30"], capture_output=True, text=True, timeout=30
+        )
+    finally:
+        stop.set()
+        t.join(5)
+    assert res.returncode == 0, res.stderr
+    assert part.is_file()
+    check = sqlite3.connect(part)
+    assert check.execute("PRAGMA quick_check").fetchone()[0] == "ok"
+    count = check.execute("SELECT count(*) FROM log").fetchone()[0]
+    check.close()
+    assert count >= 500
 
 
 def _cores(host, *names, fresh=()):

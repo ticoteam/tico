@@ -727,12 +727,20 @@ async fn sessions(client: Client) {
         if !s.up.load(Ordering::SeqCst) || !s.hub.load(Ordering::SeqCst) {
             continue;
         }
+        if let Some(wait) = crate::events::hub_backoff_remaining_global() {
+            tokio::time::sleep(wait.min(POLL_EVERY)).await;
+            continue;
+        }
         let rows = match client.get("runners/me/screen/sessions").await {
             Ok(v) => {
+                crate::events::note_hub_up_global();
                 said = None;
                 v["sessions"].as_array().cloned().unwrap_or_default()
             }
             Err(e) => {
+                if crate::events::is_hub_down(&e) {
+                    crate::events::note_hub_down_global();
+                }
                 let text = crate::runner::describe(&e);
                 if said.as_ref() != Some(&text) {
                     log(&format!(

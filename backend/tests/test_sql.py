@@ -268,6 +268,7 @@ def test_owner_sees_everything_but_other_peoples_rooms(api, world):
         "docs_migrated",
         "inbox-only-runners",
         "message_links.ready",
+        "message_links_backfill_rowid",
         "onboarding",
         "owner",
         "people",

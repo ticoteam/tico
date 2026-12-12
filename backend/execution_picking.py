@@ -99,6 +99,7 @@ def _candidate(
     # tasks and routines for the same bot can continue. A person's unrelated chat also
     # remains claimable so an interrupted routine cannot silence its owner.
     default = E.usage_limits.company(c)
+    from . import read_cache
     from .subscriptions import context  # pyright: ignore[reportUnknownVariableType] - untyped module
     from .shared_bots import follow  # pyright: ignore[reportUnknownVariableType] - untyped module
 
@@ -122,8 +123,8 @@ def _candidate(
         f"AND NOT {E.CLAIM_WAITING_SQL})"
     )
     assigned = c.execute(
-        f"SELECT a.bot,{E.BS.CONFIG} AS config,{E.DRAINING_SQL} draining FROM assignments a "
-        f"JOIN bots b ON b.id=a.bot JOIN bot_config bc ON bc.bot=a.bot {E.BS.JOIN} "
+        f"SELECT a.bot,{E.DRAINING_SQL} draining FROM assignments a "
+        "JOIN bots b ON b.id=a.bot "
         "WHERE a.runner_id=? AND b.state IN ('active','quarantined') AND (? IS NULL OR a.bot=?) "
         # A guest on a pool computer takes turns there only once it lives there (sticky): not while its borrowed turn
         # is out, nor once it is going home. Every picker reads this, the company's oldest waiter too.
@@ -134,6 +135,9 @@ def _candidate(
     ).fetchall()
     if eligible is not None:
         assigned = [row for row in assigned if row["bot"] in eligible]
+    configs = {r["bot"]: r["config"] for r in read_cache.configs(c)} if assigned else {}
+    if assigned:
+        assigned = [row for row in assigned if row["bot"] in configs]
     # What the per-bot checks read for every one of these bots, in fixed set queries, before the first check
     # (claim_loads). No queued bot, no reads. The recheck of one job (under the write lock) reads only its bot's
     # holds and this computer's grants, not every open hold and every computer's.
@@ -169,7 +173,7 @@ def _candidate(
                     self.store.settings,
                     runner,
                     bot,
-                    row["config"],
+                    configs[bot],
                     row["draining"],
                     ready,
                     held_bots,
@@ -469,10 +473,13 @@ def _idle_claim(self: Any, c: Any, who: Any, body: Any, selected: Any = None, fa
     if self.maintenance_due(c, who):
         return None  # the writer expires lapsed leases and releases due reset holds before selecting work
     awake_since = self.waking(runner, now)
+    if awake_since != runner["awake_since"] or not runner["last_seen_at"]:
+        return None
+    # When there are no queued jobs, keep idle claims on the read-only fast path even if `last_seen_at` is >10s stale
+    # right after a restart; heartbeat/events refresh `last_seen_at` without piling idle runners onto WriterGate.
     if (
-        awake_since != runner["awake_since"]
-        or not runner["last_seen_at"]
-        or runner["last_seen_at"] <= E.H.shift(now, seconds=-E.CONTACT_EVERY)
+        runner["last_seen_at"] <= E.H.shift(now, seconds=-E.CONTACT_EVERY)
+        and c.execute("SELECT 1 FROM jobs WHERE state='queued' LIMIT 1").fetchone() is not None
     ):
         return None
     if c.execute("SELECT 1 " + E.obsolete_notices_sql(c) + " LIMIT 1", (who.runner_id, E.H.TICO_ACTOR, now)).fetchone():
