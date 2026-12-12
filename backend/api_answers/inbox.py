@@ -34,6 +34,8 @@ class InboxItem(TypedDict):
     requirement_id: NotRequired[str]
     task_number: NotRequired[int]
     pipeline_id: NotRequired[str]
+    stage_name: NotRequired[str]
+    pipeline_name: NotRequired[str]
     due_at: NotRequired[str]
     snoozable: NotRequired[bool]
     snoozed_until: NotRequired[str]

@@ -200,23 +200,46 @@ def tasks_lane(c: Any, auth: Any, who: Any, count_only: bool = False) -> list[di
     waits = _waits(c, auth, who, count_only)
     holds = _holds(c, auth, who, count_only=count_only)
     resolved_names: dict[str, str] = {}
+    stage_names: dict[str, str] = {}
+    pipeline_names: dict[str, str] = {}
     if not count_only:
         actors_needed: set[str] = set()
+        stage_ids: set[str] = set()
+        pipeline_ids: set[str] = set()
         for it in waits:
             ask: dict[str, Any] = it.get("ask") or {}
             sender = ask.get("asked_by") or it.get("from_id") or (it.get("bots") or [None])[0]
             if sender:
                 actors_needed.add(str(sender))
+            task_brief: dict[str, Any] = it.get("task") or {}
+            if sid := task_brief.get("stage_id"):
+                stage_ids.add(str(sid))
+            if pid := task_brief.get("pipeline_id"):
+                pipeline_ids.add(str(pid))
         for h in holds:
             if h.get("author"):
                 actors_needed.add(str(h["author"]))
         resolved_names = _actor_names(c, actors_needed)
+        if stage_ids:
+            for part in H.chunks(sorted(stage_ids)):
+                marks = ",".join("?" * len(part))
+                for row in c.execute(f"SELECT id, name FROM stages WHERE id IN ({marks})", part):
+                    if row["name"]:
+                        stage_names[str(row["id"])] = str(row["name"])
+        if pipeline_ids:
+            for part in H.chunks(sorted(pipeline_ids)):
+                marks = ",".join("?" * len(part))
+                for row in c.execute(f"SELECT id, name FROM pipelines WHERE id IN ({marks})", part):
+                    if row["name"]:
+                        pipeline_names[str(row["id"])] = str(row["name"])
     out: list[dict[str, Any]] = []
     for it in waits:
         task: dict[str, Any] = it.get("task") or {}
         ask = it.get("ask") or {}
         sender = ask.get("asked_by") or it.get("from_id") or (it.get("bots") or [None])[0]
         from_name = resolved_names.get(str(sender), "") if (sender and not count_only) else ""
+        stage_name = stage_names.get(str(task.get("stage_id") or "")) if not count_only else None
+        pipeline_name = pipeline_names.get(str(task.get("pipeline_id") or "")) if not count_only else None
         out.append(
             {
                 "item_ref": _ref(it),
@@ -233,6 +256,8 @@ def tasks_lane(c: Any, auth: Any, who: Any, count_only: bool = False) -> list[di
                 "due_at": str(task.get("due_at") or ""),
                 "task_number": task.get("number"),
                 "pipeline_id": task.get("pipeline_id"),
+                **({"stage_name": _clip(stage_name, 200)} if stage_name else {}),
+                **({"pipeline_name": _clip(pipeline_name, 200)} if pipeline_name else {}),
                 "snoozable": bool(it.get("snoozable")),
                 "snoozed_until": it.get("snoozed_until"),
                 "href": it.get("href"),
@@ -313,7 +338,15 @@ def _mark(row: dict[str, Any] | None) -> rank_.Mark | None:
 
 
 def build(
-    c: Any, auth: Any, who: Any, store: Any, *, lane: str = "all", refresh: bool = False, count_only: bool = False
+    c: Any,
+    auth: Any,
+    who: Any,
+    store: Any,
+    *,
+    lane: str = "all",
+    refresh: bool = False,
+    count_only: bool = False,
+    prefetched_mail: dict[str, Any] | None = None,
 ) -> Built:
     """The person's Inbox (`lane` one lane or all). `count_only` reads no more than sections need."""
     from . import channel_hooks, inbox_marks, inbox_threads, stage_order
@@ -348,8 +381,12 @@ def build(
         )
         cards += found
     if lane in ("all", "mail"):
-        mail = channel_hooks.mail().inbox_mail(
-            c, who, demo=bool(store.settings.demo), refresh=refresh, modes=source_modes
+        mail = (
+            prefetched_mail
+            if prefetched_mail is not None
+            else channel_hooks.mail().inbox_mail(
+                c, who, demo=bool(store.settings.demo), refresh=refresh, modes=source_modes
+            )
         )
         out.mail_status = str(mail.get("status") or "unavailable")
         out.mailbox = mail.get("mailbox")
@@ -755,6 +792,26 @@ def _lane(value: str) -> str:
 router = api_routing.router()
 
 
+def _prefetch_mail(
+    store: Any, who: Any, me: str, *, lane: str = "all", refresh: bool = False
+) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """Prepare and fetch the Mail lane outside `read_transaction()` so Gmail HTTP holds no SQLite snapshot."""
+    from . import channel_hooks
+
+    demo = bool(store.settings.demo)
+    with store.read() as c:
+        need_mail = lane in ("all", "mail")
+        if not need_mail:
+            rules = rules_of(c, me)["rules"]
+            need_mail = bool(rules.strip()) and inbox_cache.engine_for(store, c, me) is not None
+        if not need_mail:
+            return None
+        modes = sources_of(c, me)
+        plan = channel_hooks.mail().inbox_mail_prepare(c, who, demo=demo, refresh=refresh, modes=modes)
+    fetched = channel_hooks.mail().inbox_mail_fetch(plan)
+    return plan, fetched
+
+
 @router.get(
     "/api/v2/inbox",
     **api_v2(
@@ -788,12 +845,16 @@ def get_inbox(
         raise Problem("section", "section is main, hidden or snoozed", 422)
     lane = _lane(lane)
     size = max(1, min(int(limit or PAGE), PAGE_MAX))
+    prefetched = _prefetch_mail(store, who, me, lane=lane, refresh=refresh)
     with store.read_transaction() as c:
         rules = rules_of(c, me)
         engine = inbox_cache.engine_for(store, c, me) if rules["rules"].strip() else None
+        mail = channel_hooks.mail().inbox_mail_finish(c, *prefetched) if prefetched is not None else None
         # With rules, every lane is built and ranked: which items are asked about and which are hidden is the whole
         # Inbox's, whatever lane this page shows (the count's too).
-        built = build(c, auth, who, store, lane="all" if engine is not None else lane, refresh=refresh)
+        built = build(
+            c, auth, who, store, lane="all" if engine is not None else lane, refresh=refresh, prefetched_mail=mail
+        )
         asked = wanted(c, built) if engine is not None else []
         if not asked:
             apply(built, inbox_cache.rank(store, me, rules["rules"], [], engine))
@@ -839,6 +900,8 @@ def _count_cache_key(
     me: str,
     rules: str,
     has_engine: bool,
+    *,
+    prefetched_mail: dict[str, Any] | None = None,
 ) -> tuple[Any, ...] | None:
     from . import channel_hooks, needs_cache, needs_share, visibility
 
@@ -854,7 +917,11 @@ def _count_cache_key(
         "SELECT COUNT(*) || ':' || IFNULL(MAX(rowid), 0) || ':' || SUM(state='held') FROM org_rule_holds"
     ).fetchone()
     modes = sources_of(c, me)
-    mail = channel_hooks.mail().inbox_mail(c, who, demo=bool(store.settings.demo), refresh=False, modes=modes)
+    mail = (
+        prefetched_mail
+        if prefetched_mail is not None
+        else channel_hooks.mail().inbox_mail(c, who, demo=bool(store.settings.demo), refresh=False, modes=modes)
+    )
     mail_sig = (
         str(mail.get("status") or "unavailable"),
         tuple(
@@ -890,14 +957,18 @@ def _count_cache_key(
     ),
 )
 def get_inbox_count(request: Request, deps: Injected) -> dict[str, Any]:
+    from . import channel_hooks
+
     store: Any = deps.store
     auth: Any = deps.auth
     who = request.state.identity
     me = inbox_marks.person(who)
+    prefetched = _prefetch_mail(store, who, me, lane="all", refresh=False)
     with store.read_transaction() as c:
         rules = rules_of(c, me)["rules"]
         engine = inbox_cache.engine_for(store, c, me) if rules.strip() else None
-        key = _count_cache_key(c, who, store, me, rules, engine is not None)
+        mail = channel_hooks.mail().inbox_mail_finish(c, *prefetched) if prefetched is not None else None
+        key = _count_cache_key(c, who, store, me, rules, engine is not None, prefetched_mail=mail)
         now = time.monotonic()
         if key is not None:
             with _COUNT_LOCK:
@@ -908,7 +979,7 @@ def get_inbox_count(request: Request, deps: Injected) -> dict[str, Any]:
                     _COUNT_CACHE.move_to_end(key)
                     return {**hit[1], "lanes": dict(hit[1]["lanes"])}
         # Always use count_only=True; with rules, apply kept verdicts from inbox_cache without rebuilding scoring inputs.
-        built = build(c, auth, who, store, count_only=True)
+        built = build(c, auth, who, store, count_only=True, prefetched_mail=mail)
         if engine is not None:
             versions = {ref: str(cd.get("item_version") or "") for ref, cd in built.by_ref.items()}
             apply(built, inbox_cache.rank_cached(me, rules, versions, engine))

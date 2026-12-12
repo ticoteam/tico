@@ -500,11 +500,12 @@ def test_high_confidence_hide_auto_clears_unmentioned_threads_and_mail_but_never
     ]
     archived = []
     monkeypatch.setattr(gmail_watch, "watched", lambda c, addr: True)
+    monkeypatch.setattr(gmail_live, "_token", lambda *a, **k: "token")
     monkeypatch.setattr(
-        gmail_live, "inbox_unread", lambda c, addr, limit: [m for m in mail_rows if m["id"] not in archived]
+        gmail_live, "inbox_unread", lambda c, addr, limit, **k: [m for m in mail_rows if m["id"] not in archived]
     )
     monkeypatch.setattr(
-        gmail_live, "labels", lambda c, addr: [{"id": "Label_9", "name": "hub/needs-owner", "type": "user"}]
+        gmail_live, "labels", lambda c, addr, **k: [{"id": "Label_9", "name": "hub/needs-owner", "type": "user"}]
     )
     monkeypatch.setattr(
         gmail_live,

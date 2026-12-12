@@ -58,8 +58,12 @@ const KINDS = { tasks: ['tasks', 'Task'], mail: ['mail', 'Email'], threads: ['th
 /** What it is, quietly: a chip of its kind (Task, Email, Thread), then where it stands (a task's stage, else its
     pipeline; a letter's mailbox). */
 function Kind({ item }: { item: InboxItem }) {
-  const t = useQuery({ ...taskDetailQuery(item.task_id), enabled: item.lane === 'tasks' && !!item.task_id }).data;
-  const where = item.lane === 'tasks' ? t?.stage?.name || t?.pipeline?.name : item.lane === 'mail' ? item.mailbox : undefined;
+  const knownWhere = item.lane === 'tasks' ? item.stage_name || item.pipeline_name : undefined;
+  const t = useQuery({
+    ...taskDetailQuery(item.task_id),
+    enabled: item.lane === 'tasks' && !!item.task_id && !item.stage_name && !item.pipeline_name,
+  }).data;
+  const where = item.lane === 'tasks' ? knownWhere || t?.stage?.name || t?.pipeline?.name : item.lane === 'mail' ? item.mailbox : undefined;
   const [icon, kind] = KINDS[item.lane];
   return (
     <>

@@ -17,6 +17,7 @@ import logging
 import re
 import threading
 import time
+from concurrent.futures import Future
 from datetime import datetime, timezone
 
 from backend import gmail_live, gmail_watch
@@ -36,6 +37,8 @@ _CACHE: dict[str, tuple[float, list[dict]]] = {}  # mailbox address -> (read at,
 # Mailbox address -> how many times its kept read was dropped. A read of Gmail keeps its answer only when no drop came
 # while it was out: Gmail is read outside the lock, and an organize that lands meanwhile must not be undone by it.
 _GEN: dict[str, int] = {}
+# (mailbox address, gen) -> Future resolving to grouped threads; coalesces concurrent cold fetches for one generation.
+_INFLIGHT: dict[tuple[str, int], Future] = {}
 
 
 def _key(address):
@@ -55,6 +58,7 @@ def clear():
     with _LOCK:
         _CACHE.clear()
         _GEN.clear()
+        _INFLIGHT.clear()
 
 
 def own_mailbox(c, who):
@@ -179,10 +183,10 @@ def group(mailbox_id, address, messages, owner_label=""):
     return list(threads.values())
 
 
-def _owner_label(c, address):
+def _owner_label(c, address, token=None):
     """The id of the mailbox's NEEDS_OWNER_LABEL, or '' (none, or Gmail did not list its labels)."""
     try:
-        rows = gmail_live.labels(c, address)
+        rows = gmail_live.labels(c, address, token=token)
     except Problem:
         return ""
     return next((str(r["id"]) for r in rows if r.get("name") == NEEDS_OWNER_LABEL), "")
@@ -292,43 +296,38 @@ def allowed_ids(c, who, modes=None):
     return out
 
 
-def _read_one(c, box_id, address, checked_at, real_kind, *, refresh=False):
-    """Read one watched mailbox's unread INBOX threads from cache or Gmail. Returns `(status, threads)`."""
+def _error_status(exc):
+    if isinstance(exc, Problem):
+        LOG.info("Inbox mail read failed for a mailbox: %s", exc.code)
+        refused = exc.code in gmail_watch.REFUSED or exc.status in (401, 403)
+        return "refused" if refused else "unavailable"
+    LOG.warning("Inbox mail read failed: %s", type(exc).__name__)
+    return "unavailable"
+
+
+def _plan_entry(c, mid, addr, real_kind, is_own, *, refresh=False):
+    """Resolve cache state and, for cold mailboxes only, the OAuth token inside a short DB read."""
     if refresh:
-        invalidate(address)
+        invalidate(addr)
     with _LOCK:
-        kept = _CACHE.get(address)
-        gen = _GEN.get(address, 0)
+        kept = _CACHE.get(addr)
+        gen = _GEN.get(addr, 0)
+    entry = {"id": mid, "address": addr, "real_kind": real_kind, "is_own": is_own}
     if kept is not None and time.monotonic() - kept[0] < TTL:
-        threads = _after_filters(c, address, checked_at, [_copy(t) for t in kept[1]])
-        for t in threads:
-            t["_mailbox_kind"] = real_kind
-        return "ok", threads
+        entry["warm"] = [_copy(t) for t in kept[1]]
+        return entry
     try:
-        messages = gmail_live.inbox_unread(c, address, LIMIT)
-    except Problem as failed:
-        LOG.info("Inbox mail read failed for a mailbox: %s", failed.code)
-        refused = failed.code in gmail_watch.REFUSED or failed.status in (401, 403)
-        return ("refused" if refused else "unavailable"), []
-    except Exception as exc:  # noqa: BLE001 - Gmail or the network failed: the other lanes still show
-        LOG.warning("Inbox mail read failed: %s", type(exc).__name__)
-        return "unavailable", []
-    threads = group(box_id, address, messages, _owner_label(c, address) if messages else "")
-    with _LOCK:
-        if _GEN.get(address, 0) == gen:
-            _CACHE[address] = (time.monotonic(), threads)
-    filtered = _after_filters(c, address, checked_at, [_copy(t) for t in threads])
-    for t in filtered:
-        t["_mailbox_kind"] = real_kind
-    return "ok", filtered
+        entry["token"] = gmail_live._token(c, addr)
+        entry["gen"] = gen
+    except Exception as exc:  # noqa: BLE001 - token lookup or refresh failed: the other lanes still show
+        entry["error"] = _error_status(exc)
+    return entry
 
 
-def lane(c, who, *, demo=False, refresh=False, modes=None):
-    """{status, mailbox, threads}: unread INBOX threads from the person's enabled mailboxes (default: own personal on,
-    shared/delegated off), from the kept read when it is under TTL old. Fast-paths to one `own_mailbox` SELECT when no
-    extra mailbox is opted in. `refresh` reads Gmail again."""
+def prepare(c, who, *, demo=False, refresh=False, modes=None):
+    """Phase 1 (short DB read, no Gmail HTTP): resolve enabled watched mailboxes and OAuth tokens for cold ones."""
     if demo:
-        return _demo(c, who)
+        return {"demo": True, "who": who}
     saved = modes or {}
     own = own_mailbox(c, who)
     own_id = str(own["id"]) if own is not None else ""
@@ -338,11 +337,11 @@ def lane(c, who, *, demo=False, refresh=False, modes=None):
     # Fast path (the common case on polled /inbox/count): no extra mailbox opted in, so read only own_mailbox.
     if not extra_wanted:
         if own is None or not gmail_watch.watched(c, own["address"]):
-            return {"status": "unconfigured", "mailbox": None, "threads": []}
+            return {"demo": False, "fast": True, "status": "unconfigured", "mailbox": None, "entries": []}
         if saved.get(source_id(own_id), "all") != "all":
-            return {"status": "ok", "mailbox": personal_addr, "threads": []}
-        status, threads = _read_one(c, own_id, personal_addr, own.get("checked_at"), "personal", refresh=refresh)
-        return {"status": status, "mailbox": personal_addr, "threads": threads}
+            return {"demo": False, "fast": True, "status": "ok", "mailbox": personal_addr, "entries": []}
+        entry = _plan_entry(c, own_id, personal_addr, "personal", True, refresh=refresh)
+        return {"demo": False, "fast": True, "status": "ok", "mailbox": personal_addr, "entries": [entry]}
 
     enabled = []
     for mid, addr, real_kind, is_own in _readable_boxes(c, who):
@@ -353,23 +352,113 @@ def lane(c, who, *, demo=False, refresh=False, modes=None):
             enabled.append((mid, addr, real_kind, is_own))
     enabled = enabled[:MAX_ENABLED_MAILBOXES]
     if not enabled:
-        return {"status": "ok" if own is not None else "unconfigured", "mailbox": personal_addr, "threads": []}
-    checked = {
-        str(r["id"]): r["checked_at"]
-        for r in c.execute(
-            "SELECT id, checked_at FROM mailboxes WHERE id IN (SELECT value FROM json_each(?))",
-            (json.dumps([mid for mid, _, _, _ in enabled]),),
-        )
-    }
+        return {
+            "demo": False,
+            "fast": False,
+            "status": "ok" if own is not None else "unconfigured",
+            "mailbox": personal_addr,
+            "entries": [],
+        }
+    entries = [
+        _plan_entry(c, mid, addr, real_kind, is_own, refresh=refresh) for mid, addr, real_kind, is_own in enabled
+    ]
+    return {"demo": False, "fast": False, "status": "ok", "mailbox": personal_addr, "entries": entries}
+
+
+def _fetch_singleflight(box_id, address, gen, token):
+    """Fetch one cold mailbox's threads from Gmail with no SQLite connection held, coalescing concurrent fetches per
+    `(address, gen)`. Any exception propagates to all waiters and the in-flight slot is always cleaned up."""
+    key = (address, gen)
+    with _LOCK:
+        kept = _CACHE.get(address)
+        if kept is not None and time.monotonic() - kept[0] < TTL and _GEN.get(address, 0) == gen:
+            return [_copy(t) for t in kept[1]]
+        fut = _INFLIGHT.get(key)
+        leader = fut is None
+        if leader:
+            fut = Future()
+            _INFLIGHT[key] = fut
+    if not leader:
+        assert fut is not None
+        return [_copy(t) for t in fut.result()]
+    assert fut is not None
+    exc_to_set: BaseException | None = None
+    threads: list[dict] | None = None
+    try:
+        messages = gmail_live.inbox_unread(None, address, LIMIT, token=token)
+        owner_lbl = _owner_label(None, address, token=token) if messages else ""
+        threads = group(box_id, address, messages, owner_lbl)
+        with _LOCK:
+            if _GEN.get(address, 0) == gen:
+                _CACHE[address] = (time.monotonic(), threads)
+    except BaseException as exc:
+        exc_to_set = exc
+        raise
+    finally:
+        with _LOCK:
+            if _INFLIGHT.get(key) is fut:
+                _INFLIGHT.pop(key, None)
+        if exc_to_set is not None:
+            fut.set_exception(exc_to_set)
+        elif threads is not None:
+            fut.set_result(threads)
+    return [_copy(t) for t in threads]
+
+
+def fetch(plan):
+    """Phase 2 (no SQLite connection held): fetch cold mailboxes from Gmail with `(address, gen)` single-flight."""
+    if plan.get("demo") or not plan.get("entries"):
+        return {}
+    fetched = {}
+    for entry in plan["entries"]:
+        addr = entry["address"]
+        if "warm" in entry:
+            fetched[addr] = ("ok", entry["warm"])
+        elif "error" in entry:
+            fetched[addr] = (entry["error"], [])
+        else:
+            try:
+                threads = _fetch_singleflight(entry["id"], addr, entry["gen"], entry["token"])
+            except Exception as exc:  # noqa: BLE001 - Gmail or the network failed: the other lanes still show
+                fetched[addr] = (_error_status(exc), [])
+            else:
+                fetched[addr] = ("ok", threads)
+    return fetched
+
+
+def finish(c, plan, fetched):
+    """Phase 3 (inside the main read snapshot): apply DB pre-filters and return `{status, mailbox, threads}`."""
+    if plan.get("demo"):
+        return _demo(c, plan["who"])
+    entries = plan.get("entries") or []
+    if not entries:
+        return {"status": plan["status"], "mailbox": plan["mailbox"], "threads": []}
+    need_checked = [e["id"] for e in entries if (fetched.get(e["address"]) or ("unavailable", []))[1]]
+    checked = {}
+    if need_checked:
+        checked = {
+            str(r["id"]): r["checked_at"]
+            for r in c.execute(
+                "SELECT id, checked_at FROM mailboxes WHERE id IN (SELECT value FROM json_each(?))",
+                (json.dumps(need_checked),),
+            )
+        }
     merged = []
     statuses = []
     own_status = None
-    for mid, addr, real_kind, is_own in enabled:
-        st, threads = _read_one(c, mid, addr, checked.get(mid), real_kind, refresh=refresh)
+    for e in entries:
+        addr = e["address"]
+        st, raw_threads = fetched.get(addr, ("unavailable", []))
         statuses.append(st)
-        if is_own:
+        if e["is_own"]:
             own_status = st
-        merged.extend(threads)
+        if st == "ok":
+            threads = _after_filters(c, addr, checked.get(e["id"]), [_copy(t) for t in raw_threads])
+            for t in threads:
+                t["_mailbox_kind"] = e["real_kind"]
+            merged.extend(threads)
+    if plan.get("fast"):
+        return {"status": statuses[0], "mailbox": plan["mailbox"], "threads": merged}
     merged.sort(key=lambda t: (str(t.get("created_at") or ""), str(t.get("thread_id") or "")), reverse=True)
     # Never mask a failing own personal mailbox behind a healthy shared mailbox.
     if own_status in ("refused", "unavailable"):
@@ -380,7 +469,16 @@ def lane(c, who, *, demo=False, refresh=False, modes=None):
         status = "refused"
     else:
         status = "unavailable"
-    return {"status": status, "mailbox": personal_addr, "threads": merged}
+    return {"status": status, "mailbox": plan["mailbox"], "threads": merged}
+
+
+def lane(c, who, *, demo=False, refresh=False, modes=None):
+    """{status, mailbox, threads}: unread INBOX threads from the person's enabled mailboxes (default: own personal on,
+    shared/delegated off), from the kept read when it is under TTL old. Fast-paths to one `own_mailbox` SELECT when no
+    extra mailbox is opted in. `refresh` reads Gmail again."""
+    plan = prepare(c, who, demo=demo, refresh=refresh, modes=modes)
+    fetched = fetch(plan)
+    return finish(c, plan, fetched)
 
 
 def owns(c, who, mailbox_id, modes=None):

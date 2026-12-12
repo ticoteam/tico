@@ -226,6 +226,29 @@ class Mail(Protocol):
         as metadata alone, kept in memory for half an hour (inbox_mail.lane)."""
         ...
 
+    def inbox_mail_prepare(
+        self,
+        c: Any,
+        who: Any,
+        *,
+        demo: bool = False,
+        refresh: bool = False,
+        modes: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """Phase 1 of the Inbox's Mail lane: resolve enabled mailboxes and OAuth tokens for cold ones inside a short
+        DB read, with no Gmail HTTP (inbox_mail.prepare)."""
+        ...
+
+    def inbox_mail_fetch(self, plan: dict[str, Any]) -> dict[str, Any]:
+        """Phase 2 of the Inbox's Mail lane: fetch cold mailboxes from Gmail with no SQLite connection held, coalescing
+        concurrent fetches per `(address, gen)` (inbox_mail.fetch)."""
+        ...
+
+    def inbox_mail_finish(self, c: Any, plan: dict[str, Any], fetched: dict[str, Any]) -> dict[str, Any]:
+        """Phase 3 of the Inbox's Mail lane: apply DB pre-filters against the current snapshot and return
+        `{status, mailbox, threads}` (inbox_mail.finish)."""
+        ...
+
     def inbox_mail_owns(self, c: Any, who: Any, mailbox_id: str, modes: dict[str, str] | None = None) -> bool:
         """Whether a Mail lane item's mailbox is enabled in `who`'s Inbox (inbox_mail.owns)."""
         ...

@@ -7,7 +7,7 @@ import { timelineKey } from '@/conversation';
 import { keys, queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
 import { Commits, UNDO_MS, useCommits } from './commits';
-import { InboxCard } from './InboxCard';
+import { CardHead, InboxCard } from './InboxCard';
 import { InboxDeck, PUSH_BACK } from './InboxDeck';
 import type { InboxItem } from './queries';
 import type * as TaskExports from '@/features/task/exports';
@@ -245,6 +245,25 @@ describe('a task’s card', () => {
     expect(screen.getAllByText('Draft it for the owners.')).toHaveLength(1);
     expect(screen.queryByText('Recent activity')).toBeNull();
     expect(chats).toEqual([]);
+  });
+
+  it('uses stage_name or pipeline_name on CardHead without fetching task detail', async () => {
+    const fetchedUrls: string[] = [];
+    reads = (url) => {
+      fetchedUrls.push(url);
+      return {};
+    };
+    const withStage: InboxItem = { ...ASK, stage_name: 'Review', pipeline_name: 'Engineering' };
+    draw(<CardHead item={withStage} />, null);
+    expect(await screen.findByText('Review')).toBeTruthy();
+    expect(fetchedUrls.some((u) => u.includes('/api/v2/tasks/'))).toBe(false);
+
+    cleanup();
+    fetchedUrls.length = 0;
+    const withPipelineOnly: InboxItem = { ...ASK, pipeline_name: 'Engineering' };
+    draw(<CardHead item={withPipelineOnly} />, null);
+    expect(await screen.findByText('Engineering')).toBeTruthy();
+    expect(fetchedUrls.some((u) => u.includes('/api/v2/tasks/'))).toBe(false);
   });
 });
 
