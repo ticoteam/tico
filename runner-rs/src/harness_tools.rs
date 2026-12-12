@@ -37,6 +37,10 @@ const HOSTS: &[&str] = &["antigravity", "claude", "codex", "pi", "fake"];
 const VERSION_TIMEOUT_S: u64 = 60;
 pub const CHECK_EVERY_S: f64 = 24.0 * 3600.0;
 const RETRY_AFTER_S: f64 = 30.0 * 60.0;
+/// A failed install is tried again this soon, doubling at each failure in a row up to RETRY_AFTER_S: npm can publish a
+/// launcher minutes before the native package it needs (Codex 0.175.0, 0.177.3), and a computer with no copy of its
+/// own has nothing to run until the complete release lands.
+const INSTALL_RETRY_FIRST_S: f64 = 60.0;
 const INSTALL_TIMEOUT_S: u64 = 900;
 /// A daily update waits until no turn has used its host for this long: the 1-hour prompt cache of every session on it
 /// has expired, so the new version's changed system prompt and tools cost nothing extra.
@@ -1643,8 +1647,21 @@ impl Harnesses {
             };
             self.section("checked").insert(m.id.clone(), json!(at));
         } else {
-            self.section("failed")
-                .insert(m.id.clone(), json!({"at": epoch_s(), "error": message}));
+            let before = self.read("failed", &m.id);
+            let tries = if job.kind == "install" && text_of(&before["kind"]) == "install" {
+                before["tries"].as_u64().unwrap_or(0) + 1
+            } else {
+                1
+            };
+            let retry_after = if job.kind == "install" {
+                (INSTALL_RETRY_FIRST_S * 2f64.powi(tries.min(16) as i32 - 1)).min(RETRY_AFTER_S)
+            } else {
+                RETRY_AFTER_S
+            };
+            self.section("failed").insert(
+                m.id.clone(),
+                json!({"at": epoch_s(), "error": message, "kind": job.kind, "tries": tries, "retry_after": retry_after}),
+            );
         }
         self.save();
         log(&format!(
@@ -1659,7 +1676,8 @@ impl Harnesses {
 
     fn backing_off(&self, m: &Manifest) -> bool {
         let f = self.read("failed", &m.id);
-        f.is_object() && epoch_s() - f["at"].as_f64().unwrap_or(0.0) < RETRY_AFTER_S
+        let wait = f["retry_after"].as_f64().unwrap_or(RETRY_AFTER_S);
+        f.is_object() && epoch_s() - f["at"].as_f64().unwrap_or(0.0) < wait
     }
 
     fn next(&mut self) -> Option<Job> {
@@ -3252,6 +3270,69 @@ mod tests {
             json!({"at": epoch_s() - RETRY_AFTER_S - 1.0, "error": "x"}),
         );
         assert_eq!(m.h.next().unwrap().kind, "install");
+    }
+
+    #[test]
+    fn a_failed_install_is_tried_again_in_a_minute_then_backs_off_to_half_an_hour() {
+        // npm can publish a CLI's launcher minutes before its native package (Codex 0.175.0 on Dec 9, 0.177.3 on
+        // Dec 11): `npm install` succeeds and the copy does not answer --version. The complete release is usually there
+        // minutes later, so the computer with no copy of its own asks again soon, backing off while it keeps failing.
+        let mut m = Machine::new(true);
+        for wait in [
+            60.0,
+            120.0,
+            240.0,
+            480.0,
+            960.0,
+            RETRY_AFTER_S,
+            RETRY_AFTER_S,
+        ] {
+            let job =
+                m.h.next()
+                    .expect("an install is due once the back-off is over");
+            assert_eq!(job.kind, "install");
+            m.h.job = Some((
+                job,
+                Arc::new(Mutex::new(Some(Err(
+                    "claude does not answer --version".to_string()
+                )))),
+            ));
+            m.h.step(HashSet::new);
+            let failure = m.h.read("failed", "claude-code");
+            let ago = |m: &mut Machine, s: f64| {
+                let mut f = failure.clone();
+                f["at"] = json!(epoch_s() - s);
+                m.h.section("failed").insert("claude-code".into(), f);
+            };
+            ago(&mut m, wait - 5.0);
+            assert!(
+                m.h.next().is_none(),
+                "nothing is tried again during the back-off"
+            );
+            assert_eq!(m.row()["state"], "failed");
+            ago(&mut m, wait + 1.0);
+        }
+
+        // The complete release is published: the next try installs it and the failures are forgotten.
+        m.stage("2.1.300");
+        m.h.step(HashSet::new);
+        assert_eq!(m.turn_runs(), m.managed());
+        assert!(m.h.read("failed", "claude-code").is_null());
+
+        // A daily update that fails leaves a working copy in place, so it waits the full half hour.
+        let job = Job {
+            kind: "update".into(),
+            harness: "claude-code".into(),
+            version: String::new(),
+            request: String::new(),
+            staged: None,
+        };
+        m.h.job = Some((job, Arc::new(Mutex::new(Some(Err("x".to_string()))))));
+        m.h.step(HashSet::new);
+        let mut failure = m.h.read("failed", "claude-code");
+        failure["at"] = json!(epoch_s() - RETRY_AFTER_S + 5.0);
+        m.h.section("failed").insert("claude-code".into(), failure);
+        assert!(m.h.backing_off(&m.h.manifests["claude-code"].clone()));
     }
 
     #[test]
