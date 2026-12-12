@@ -40,6 +40,7 @@ from . import hubdb as H
 from .models import Contract
 from . import bot_settings as BS
 from .api_contract import api_v2
+from .api_answers.bots import BotProfileState, ProfileChoices
 from .deps import Injected
 
 if TYPE_CHECKING:
@@ -697,7 +698,7 @@ router = api_routing.router()
         "Bots",
         "listProfiles",
         "Every bot profile with its one-line description, its values and the wake rows it adds, for a picker",
-        "ProfileChoices",
+        ProfileChoices,
     ),
 )
 def profile_choices(request: Request, deps: Injected):
@@ -709,7 +710,7 @@ def profile_choices(request: Request, deps: Injected):
 
 @router.get(
     "/api/v2/bots/{bot}/profile",
-    **api_v2("Bots", "getBotProfile", "A bot's profile and the values it runs on", "BotProfileState"),
+    **api_v2("Bots", "getBotProfile", "A bot's profile and the values it runs on", BotProfileState),
 )
 def bot_profile(request: Request, bot: str, deps: Injected):
     """The bot's profile and the values it runs on."""
@@ -730,7 +731,7 @@ def bot_profile(request: Request, bot: str, deps: Injected):
         "Bots",
         "setBotProfile",
         "Set the bot's profile (doer, reviewer, lead, manager, responder, monitor, custom); leaving custom deletes the wake rules it copied and needs confirm_drop_rules",
-        "BotProfileState",
+        BotProfileState,
     ),
 )
 def bot_profile_set(request: Request, bot: str, body: BotProfile, deps: Injected):

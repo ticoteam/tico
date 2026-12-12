@@ -68,12 +68,25 @@ def api_v2(
     description: the operation's description; the handler's docstring is never published.
     parameters: descriptions of FastAPI's parameters by name (a description given to Query() would reach the schema too).
     request_body: the body, for a handler that reads it by hand.
-    responses: more responses by status code, over the 401 and 422 every signed-in operation has; None drops one.
+    responses: more responses by status code, over the 401 and 422 every signed-in operation has; None drops one. A
+        response with a "model" (a type from backend/api_answers/) has FastAPI write that type's schema and the
+        response's content refers to it, unless the response gives its own content (which may then name it with ref).
     security: [] for a route open without sign-in (it has no 401 or 422 either), or the schemes it takes instead.
     idempotency: for a /api/v2 write that does not need the Idempotency-Key header, what the header does instead.
     """
     model: Any = None if answer is None or isinstance(answer, (str, dict)) else answer
     described = cast("str | dict[str, Any] | None", None if model is not None else answer)
+    typed: dict[int, dict[str, Any]] = {}  # the responses FastAPI describes from a model
+    if responses is not None:
+        kept: dict[str, Mapping[str, Any] | None] = {}
+        for code, response in responses.items():
+            if response is not None and "model" in response:
+                typed[int(code)] = {"model": response["model"], "description": response["description"]}
+                if "content" not in response:
+                    continue  # FastAPI's response, which refers to the model, stands
+                response = {key: value for key, value in response.items() if key != "model"}
+            kept[code] = response
+        responses = kept or None
     contract: dict[str, Any] = {
         key: value
         for key, value in (
@@ -93,8 +106,10 @@ def api_v2(
         "summary": summary,
         "openapi_extra": {**(openapi_extra or {}), "operationId": operation_id, MARK: contract},
     }
+    if typed:
+        declared["responses"] = typed
     if model is not None:
-        declared["responses"] = {200: {"model": model, "description": "OK"}}
+        declared["responses"] = {**typed, 200: {"model": model, "description": "OK"}}
         # Never a response model, even one FastAPI would infer from a `-> Answer` annotation: that validates and
         # re-encodes every answer, and the handler's dict must reach fast_json as it is.
         declared["response_model"] = None

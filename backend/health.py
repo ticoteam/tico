@@ -57,6 +57,7 @@ from .store import H, Problem
 from .views import ops_health_reader, roster, team_services
 from . import bot_settings as BS
 from .api_contract import api_v2, error as answer_error
+from .api_answers.health import Health
 from .deps import Injected
 from . import models as M
 from . import wait_reasons
@@ -2555,7 +2556,7 @@ def dismiss_bot_access(request: Request, body: M.Empty, deps: Injected):
         "Health",
         "getHealth",
         "Checks, computers, services and failures (Agent Ops and Health Monitor see team diagnostics)",
-        "Health",
+        Health,
         parameters={
             "since": "An ISO time (2026-11-17T00:00:00Z; no zone means UTC): update.history keeps only the "
             "releases this server started on at or after it. A malformed one is refused with a 400"

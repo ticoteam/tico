@@ -33,6 +33,7 @@ from . import skills as SK
 from .harnesses import reports_skill_uses
 from .store import Problem
 from .api_contract import api_v2
+from .api_answers.skills import SkillInstallTargets, SkillUsageDetail, SkillUsageOverview
 from .deps import Injected
 
 KEEP_DAYS = 90
@@ -714,7 +715,7 @@ router = api_routing.router()
         "Skills",
         "listSkillUsage",
         "Each skill's use over 7 or 30 days: by trigger, people and bots, last used, top users (admins; others see themselves)",
-        "SkillUsageOverview",
+        SkillUsageOverview,
     ),
 )
 def skills_usage(request: Request, deps: Injected, days: int = Query(default=30)):
@@ -735,7 +736,7 @@ def skills_usage(request: Request, deps: Injected, days: int = Query(default=30)
         "Skills",
         "listSkillInstallTargets",
         "Who the caller may install a skill for: writable bots, people, and teams as current members",
-        "SkillInstallTargets",
+        SkillInstallTargets,
     ),
 )
 def skills_install_targets(
@@ -781,7 +782,7 @@ def skills_installed(request: Request, deps: Injected):
         "Skills",
         "getSkillUsage",
         "One skill's use: totals, per actor, the last 20 uses with readable links, and install coverage",
-        "SkillUsageDetail",
+        SkillUsageDetail,
     ),
 )
 def skill_usage(request: Request, deps: Injected, name: str, days: int = Query(default=30)):

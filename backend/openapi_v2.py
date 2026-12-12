@@ -120,7 +120,7 @@ TAGS = {
     'Email sending': "One sending policy and durable undo queue for bots, automations and people acting through Tico.",
     'Alerts': "Personal phone verification, consent and opt-in paging, paid by the company at $1 per accepted alert.",
     # The company skills directory (backend/skills.py): the web's reads and proposal answers are declared
-    # (backend/api_schemas/skills.py); the install writes and the helper's routes list the route only.
+    # (backend/api_answers/skills.py); the install writes and the helper's routes list the route only.
     'Skills': "The company's approved skills: proposals and approval, screening state, and installs for bots and people (docs/skills.md).",
     # Calendar (docs/dev/calendar-contract.md, HTTP): one way in for Google, Tico and derived calendars.
     'Calendar': "Calendars of people, bots, shared calendars and teams: Google read live, Tico events, runs, due dates and time "

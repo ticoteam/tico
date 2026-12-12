@@ -53,6 +53,7 @@ from .channel_hooks import calls
 from .store import H, Problem, encode
 from .views import roster
 from .api_contract import api_v2
+from .api_answers.meetings import MeetingImported
 from .deps import Injected
 
 if TYPE_CHECKING:
@@ -390,7 +391,7 @@ router = api_routing.router()
         "Meetings",
         "importMeeting",
         "Import into your Pending queue unless shared explicitly or automatically",
-        "MeetingImported",
+        MeetingImported,
         openapi_extra=upload_contract(MeetingImport, request_max_bytes=api_routing.PERSON_UPLOAD_MAX_BYTES),
     ),
 )

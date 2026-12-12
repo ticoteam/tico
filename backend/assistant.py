@@ -45,6 +45,7 @@ from .store import H, Problem, digest
 from .auth import validate_identity
 from .api_contract import api_v2
 from .api_answers.tasks import TaskMakePage
+from .api_answers.threads import ThreadView
 from .deps import Deps, Injected
 
 if TYPE_CHECKING:
@@ -2324,7 +2325,7 @@ def assistant_threads(
         "Assistant",
         "createAssistantThread",
         "Open a new Assistant thread beside Main, private to the caller as Main is; Main is opened first when they have none",
-        "ThreadView",
+        ThreadView,
     ),
 )
 def assistant_thread_new(request: Request, body: M.AssistantThreadNew, deps: Injected):

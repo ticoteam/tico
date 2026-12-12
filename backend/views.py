@@ -45,6 +45,7 @@ from . import task_relations as TR
 from . import bot_settings as BS
 from .api_contract import api_v2, error
 from .api_answers.conversations import Snapshot
+from .api_answers.bots import BotInstructions, Recent
 from .deps import Injected
 
 
@@ -1678,7 +1679,7 @@ def add_product_update(request: Request, body: M.ChangelogPost, deps: Injected):
         "Bots",
         "getBotInstructions",
         "Latest Instructions snapshot published by the Computer; requires Read, published is false until content arrives",
-        "BotInstructions",
+        BotInstructions,
     ),
 )
 def bot_instructions(request: Request, bot: str, deps: Injected):
@@ -1781,7 +1782,7 @@ def bot_session(request: Request, bot: str, deps: Injected):
         }
 
 
-@router.get("/api/v2/me/recent", **api_v2("Bots", "listRecentBots", "Bots the caller worked with lately", "Recent"))
+@router.get("/api/v2/me/recent", **api_v2("Bots", "listRecentBots", "Bots the caller worked with lately", Recent))
 def my_recent(request: Request, deps: Injected, days: int = 7, limit: int = 10):
     """The bots I have been working with lately, most recent first, each with
     its live status, the last thing I said and the last thing it said, the conversation to read

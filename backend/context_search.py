@@ -15,6 +15,8 @@ from .channel_hooks import calls
 from .store import Problem
 from . import task_privacy as privacy
 from .api_contract import api_v2
+from .api_answers.docs import DocSearch
+from .api_answers.meetings import MeetingSearch
 from .deps import Injected
 
 if TYPE_CHECKING:
@@ -198,7 +200,7 @@ def loaded(c, ids, wanted, cap=256):
 router = api_routing.router()
 
 
-@router.get("/api/v2/context/search", **api_v2("Docs", "searchDocs", "Search team documents", "DocSearch"))
+@router.get("/api/v2/context/search", **api_v2("Docs", "searchDocs", "Search team documents", DocSearch))
 def search(
     request: Request,
     deps: Injected,
@@ -310,7 +312,7 @@ def document(request: Request, deps: Injected, id: str = Query(min_length=1, max
 @router.get("/api/v2/recordings/search", include_in_schema=False)
 @router.get(
     "/api/v2/meetings/search",
-    **api_v2("Meetings", "searchMeetings", "Search or list recorded meetings", "MeetingSearch"),
+    **api_v2("Meetings", "searchMeetings", "Search or list recorded meetings", MeetingSearch),
 )
 def meetings_search(
     request: Request,

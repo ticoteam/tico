@@ -16,6 +16,7 @@ from . import lifecycle
 from . import recruiting
 from . import views
 from .api_contract import api_v2
+from .api_answers.bots import BotOnboarded
 from .deps import Deps, Injected
 
 if TYPE_CHECKING:
@@ -101,7 +102,7 @@ def create_bot(request: Request, body: M.BotDefinitionCreate, deps: Injected):
         "Bots",
         "markBotOnboarded",
         "Mark onboarding complete, by a person above the bot on the org chart (its manager, their managers or the owner; 403 for anyone else): its `stage` goes from onboarding to active (`onboarding_state` `needs_setup` to `onboarded`) and its automations start. The bot's own call is its \"I'm ready\" with a `summary` and leaves it onboarding. Repeating it changes nothing; 409 bot_limit for a member's bot over their limit",
-        "BotOnboarded",
+        BotOnboarded,
     ),
 )
 def bot_onboarded(request: Request, bot: str, body: M.OnboardingComplete, deps: Injected):

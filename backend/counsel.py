@@ -53,6 +53,7 @@ from .blobs import register
 from .models import Contract
 from .store import Problem, encode
 from .api_contract import api_v2
+from .api_answers.rules import RuleDocumentRead
 from .deps import Injected
 
 SLUG = H.RULES_OWNER
@@ -974,7 +975,7 @@ router = api_routing.router()
         "Rules",
         "readRuleDocument",
         "Add a document for the Rules Owner to read: a file you can read, or a public link (saved as a file version); the Rules Owner suggests the rules in it",
-        "RuleDocumentRead",
+        RuleDocumentRead,
     ),
 )
 def rules_read_document(request: Request, deps: Injected, body: RuleRead):

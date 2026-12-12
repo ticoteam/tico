@@ -26,6 +26,7 @@ from fastapi import Request
 from . import api_routing
 from . import models as M
 from .api_contract import api_v2
+from .api_answers.bots import BotSidebar
 from .deps import Injected
 from .store import H, Problem
 
@@ -336,7 +337,7 @@ router = api_routing.router()
         "Bots",
         "getBotSidebar",
         "A bot's sidebar: its widgets (built-ins and pinned pages) in order and its task tabs, as the caller sees it",
-        "BotSidebar",
+        BotSidebar,
     ),
 )
 def task_tabs(request: Request, bot: str, deps: Injected):
@@ -474,7 +475,7 @@ def task_tabs_save(request: Request, bot: str, body: M.BotSidebarLayout, deps: I
         "updateBotSidebarWidget",
         "Hide, show or move one thing on a bot's sidebar (updates, tasks, files, tools or page:<id>); "
         "a position counts everything there, 0 the top",
-        "BotSidebar",
+        BotSidebar,
     ),
 )
 def task_tabs_widget(request: Request, bot: str, widget: str, body: M.BotSidebarWidgetEdit, deps: Injected):

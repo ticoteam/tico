@@ -24,6 +24,7 @@ from .store import H, P, Problem
 from .usage_records import RUNS
 from .subscription_identity import usage_label
 from .api_contract import api_v2, error
+from .api_answers.usage import BotUsageLimit, QueuePurgeResult, Usage, UsageDefaultView, UsageLimits, UsagePoolLimit
 from .deps import Injected
 
 # A subscription run is its computer's subscription; a run with no lease (from before leases) names only its profile.
@@ -511,7 +512,7 @@ def _usage_bots(c, auth, who):
         "Usage",
         "getUsageLimits",
         "The team default limit and each bot's hourly, daily, weekly and monthly limits with this period's spend, for the bots the caller may see usage for; for the owner and bot administrators also the team's and each group's combined limits (a lead who is not an administrator gets the groups it leads and those below)",
-        "UsageLimits",
+        UsageLimits,
         responses={
             "403": error("forbidden: usage is for people"),
         },
@@ -553,7 +554,7 @@ def limits(request: Request, deps: Injected):
         "Usage",
         "setUsageDefault",
         "The default limit for bots with none of their own, in estimated USD (empty is no limit), and whether subscription runs count toward every limit (owner and bot administrators)",
-        "UsageDefaultView",
+        UsageDefaultView,
         responses={
             "403": error("forbidden: only the owner and bot administrators set the default"),
         },
@@ -600,7 +601,7 @@ def _set_pool(request, auth, mutate, scope, body):
         "Usage",
         "setTeamUsageLimit",
         "A limit on every bot's estimated spend together, per hour, day, week and month; null removes a field, one left out stays. Over it, no bot takes a new job (owner and bot administrators)",
-        "UsagePoolLimit",
+        UsagePoolLimit,
         responses={
             "403": error("forbidden: only the owner and administrators set team limits"),
         },
@@ -619,7 +620,7 @@ def set_company_pool(request: Request, body: M.UsageLimit, deps: Injected):
         "Usage",
         "setGroupUsageLimit",
         "A limit on the estimated spend of a group's bots together, nested groups included; null removes a field, one left out stays. Over it, none of them takes a new job (owner and bot administrators; also the lead of the group or one above it, within the parent group's limit)",
-        "UsagePoolLimit",
+        UsagePoolLimit,
         responses={
             "403": error("forbidden: only the owner, administrators and the group's leads set group limits"),
             "404": error("not_found: no such group"),
@@ -639,7 +640,7 @@ def set_group_pool(request: Request, group: str, body: M.UsageLimit, deps: Injec
         "Usage",
         "purgeAutomaticQueue",
         "Cancel queued automatic wakes and waits for the whole team (scope company) or one group and the groups under it (scope group:<id>). Tasks stay on their current step. Messages from people, and Tico's notices of a person's own act, stay queued. A run that has already started finishes (owner and bot administrators)",
-        "QueuePurgeResult",
+        QueuePurgeResult,
         responses={
             "403": error("forbidden: only the owner and bot administrators purge the queue"),
             "404": error("not_found: no such group"),
@@ -672,7 +673,7 @@ def purge_queue(request: Request, body: M.QueuePurge, deps: Injected):
         "Usage",
         "setBotUsageLimit",
         "A bot's own 30-minute, daily, weekly and monthly limit in estimated USD; empty follows the team default. Owner and administrators, the person who runs the bot within the team default, and a group lead for the bots in the group and those below. A bot over a limit takes no new job until the period turns over or the limit is raised",
-        "BotUsageLimit",
+        BotUsageLimit,
         responses={
             "403": error("forbidden: not the bot's owner, administrator or group lead; limit: above the team default"),
             "404": error("not_found: no such bot"),
@@ -702,7 +703,7 @@ def set_limit(request: Request, bot: str, body: M.UsageLimit, deps: Injected):
         "Usage",
         "getUsage",
         "Estimated spend over from..to (UTC dates, or UTC times for an exact window; default the last 7 days), grouped by bot (default), day, hour (at most 7 days), routine, task (the top 25), harness, model, effort or subscription, filterable by those run dimensions, department (__unknown__ selects missing values) and bots (slugs, comma separated). The owner and bot administrators see every bot; anyone else sees the bots they run or own. ?bot=<bot id or slug> is that bot's daily series, top routines, top 10 tasks (the rest summed) and models instead",
-        "Usage",
+        Usage,
         parameters={
             "from": "Start of the window: a UTC day (YYYY-MM-DD, from its start) or an ISO-8601 time "
             "(2026-11-18T17:00:00Z, included). Default: 6 days before to",

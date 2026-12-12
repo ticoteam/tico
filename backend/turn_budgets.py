@@ -38,6 +38,7 @@ from .store import H, Problem
 from . import holds
 from . import limits as RL  # `limits` below is the budget in force
 from .api_contract import api_v2
+from .api_answers.bots import BotBudgetState, BotReleased, TeamBudgetState
 from .deps import Injected
 
 if TYPE_CHECKING:
@@ -471,7 +472,7 @@ router = api_routing.router()
         "Bots",
         "getBotBudget",
         "A bot's run budget (runs per hour and per day), the team default, its runs so far and any hold; for the people who manage it",
-        "BotBudgetState",
+        BotBudgetState,
     ),
 )
 def bot_budget(request: Request, bot: str, deps: Injected):
@@ -494,7 +495,7 @@ def bot_budget(request: Request, bot: str, deps: Injected):
         "Bots",
         "setBotBudget",
         "Set the bot's own runs per hour and per day: null follows the team, 0 is no limit; raising it above the runs that held the bot releases it",
-        "BotBudgetState",
+        BotBudgetState,
     ),
 )
 def bot_budget_set(request: Request, bot: str, body: BotBudget, deps: Injected):
@@ -520,7 +521,7 @@ def bot_budget_set(request: Request, bot: str, body: BotBudget, deps: Injected):
         "Bots",
         "releaseBot",
         "Release a bot Tico stopped for failed runs or too many runs, or for queued runs it could not start; its queued work starts again",
-        "BotReleased",
+        BotReleased,
     ),
 )
 def bot_release(request: Request, bot: str, body: ReleaseBot, deps: Injected):
@@ -547,7 +548,7 @@ def bot_release(request: Request, bot: str, body: ReleaseBot, deps: Injected):
         "Bots",
         "getTeamBudgets",
         "The team default runs per hour and per day for bots with no budget of their own (owner and admins)",
-        "TeamBudgetState",
+        TeamBudgetState,
     ),
 )
 def team_budgets(request: Request, deps: Injected):
@@ -564,7 +565,7 @@ def team_budgets(request: Request, deps: Injected):
         "Bots",
         "setTeamBudgets",
         "Set the team default runs per hour and per day; 0 is no limit (owner and admins)",
-        "TeamBudgetState",
+        TeamBudgetState,
     ),
 )
 def team_budgets_set(request: Request, body: TeamBudgets, deps: Injected):

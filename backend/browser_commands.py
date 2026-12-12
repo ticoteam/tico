@@ -45,6 +45,7 @@ from . import auth as auth_module
 from .models import Contract
 from .store import Problem
 from .api_contract import api_v2
+from .api_answers.tools import BrowserControlState, BrowserInputDone, BrowserOpened
 from .deps import Injected
 
 if TYPE_CHECKING:
@@ -1625,7 +1626,7 @@ def _view_place(store: "Store", picked: Any) -> Place:
         "Tools",
         "openWebsiteBrowser",
         "Open, or wake, the account's browser for your live view: on the computer its session runs on, else the browser host. A live session is woken without changing its page",
-        "BrowserOpened",
+        BrowserOpened,
     ),
 )
 async def browser_open(request: Request, tool_id: str, account_id: str, body: BrowserOpen, deps: Injected) -> Any:
@@ -1750,7 +1751,7 @@ def _noted(cmd: Command, fut: "asyncio.Future[Outcome]") -> None:
         "Tools",
         "setWebsiteBrowserControl",
         "Take control (bots wait until you give it back, or 5 minutes idle), or give it back",
-        "BrowserControlState",
+        BrowserControlState,
     ),
 )
 async def browser_control(request: Request, tool_id: str, account_id: str, body: BrowserControl, deps: Injected) -> Any:
@@ -1777,7 +1778,7 @@ async def browser_control(request: Request, tool_id: str, account_id: str, body:
         "Tools",
         "sendWebsiteBrowserInput",
         "A click (x, y in frame pixels), typed text, a key or a scroll from the person in control",
-        "BrowserInputDone",
+        BrowserInputDone,
     ),
 )
 async def browser_input(request: Request, tool_id: str, account_id: str, body: BrowserInput, deps: Injected) -> Any:

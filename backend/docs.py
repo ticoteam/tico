@@ -35,6 +35,15 @@ from .names import lookup
 from .slugs import slugify
 from .store import H, Problem, encode
 from .api_contract import api_v2
+from .api_answers.docs import (
+    DocsSearchResults,
+    InternalDocList,
+    InternalDocResult,
+    InternalDocVersionResult,
+    InternalDocVersions,
+    LinkedDocList,
+    LinkedDocResult,
+)
 from .deps import Injected, of
 
 if TYPE_CHECKING:
@@ -1182,7 +1191,7 @@ def _read_only(doc_id):
         "Docs",
         "listInternalDocs",
         "Internal docs by path, without their text; path_prefix narrows to a folder, limit and cursor page",
-        "InternalDocList",
+        InternalDocList,
     ),
 )
 def list_docs(
@@ -1217,7 +1226,7 @@ def _refusals_recorded(request: Request, body, target, write):
         "Docs",
         "createInternalDoc",
         "Write a new internal doc (Markdown). The path defaults to a slug of the title; a chosen path that is taken is a 409",
-        "InternalDocResult",
+        InternalDocResult,
     ),
 )
 def create_doc(request: Request, body: DocCreate, deps: Injected):
@@ -1237,7 +1246,7 @@ SEARCH_QUERY_MAX_LENGTH = 4000
         "Docs",
         "searchInternalAndLinkedDocs",
         "Search team and manual sections by relevance, with excerpts, and linked docs by title, note and address; each result has a type",
-        "DocsSearchResults",
+        DocsSearchResults,
     ),
 )
 def search_docs(
@@ -1320,7 +1329,7 @@ _UPLOAD_DOC = {
         "Docs",
         "importInternalDoc",
         "A file (.md .markdown .txt .html .htm .docx .pdf, up to 20 MB) converted to Markdown and saved as a new internal doc",
-        "InternalDocResult",
+        InternalDocResult,
         openapi_extra=_UPLOAD_DOC,
     ),
 )
@@ -1359,7 +1368,7 @@ async def import_doc(request: Request, deps: Injected):
 
 @router.get(
     "/api/v2/docs/{doc_id}",
-    **api_v2("Docs", "getInternalDoc", "One internal doc with its text and version", "InternalDocResult"),
+    **api_v2("Docs", "getInternalDoc", "One internal doc with its text and version", InternalDocResult),
 )
 def get_doc(request: Request, doc_id: str):
     docs = _services(request).docs
@@ -1372,7 +1381,7 @@ def get_doc(request: Request, doc_id: str):
         "Docs",
         "updateInternalDoc",
         "Change a doc's title, text or path, archive it, or lock it (owner and bot administrators). `version` must be the current one or the answer is 409 version_conflict; a locked doc answers 403 locked to everyone else",
-        "InternalDocResult",
+        InternalDocResult,
     ),
 )
 def edit_doc(request: Request, doc_id: str, body: DocEdit, deps: Injected):
@@ -1395,7 +1404,7 @@ def edit_doc(request: Request, doc_id: str, body: DocEdit, deps: Injected):
         "Docs",
         "listInternalDocVersions",
         "A doc's versions, newest first, without their text",
-        "InternalDocVersions",
+        InternalDocVersions,
     ),
 )
 def doc_versions(request: Request, doc_id: str):
@@ -1405,7 +1414,7 @@ def doc_versions(request: Request, doc_id: str):
 
 @router.get(
     "/api/v2/docs/{doc_id}/versions/{number}",
-    **api_v2("Docs", "getInternalDocVersion", "One version with its text", "InternalDocVersionResult"),
+    **api_v2("Docs", "getInternalDocVersion", "One version with its text", InternalDocVersionResult),
 )
 def doc_version(request: Request, doc_id: str, number: int):
     docs = _services(request).docs
@@ -1418,7 +1427,7 @@ def doc_version(request: Request, doc_id: str, number: int):
         "Docs",
         "restoreInternalDoc",
         "Save an earlier version as a new version (the history is never rewritten)",
-        "InternalDocResult",
+        InternalDocResult,
     ),
 )
 def restore_doc(request: Request, doc_id: str, body: DocRestore, deps: Injected):
@@ -1434,7 +1443,7 @@ def restore_doc(request: Request, doc_id: str, body: DocRestore, deps: Injected)
         "Docs",
         "listLinkedDocs",
         "External link identities and metadata; public GitHub content is indexed separately",
-        "LinkedDocList",
+        LinkedDocList,
     ),
 )
 def list_links(request: Request):
@@ -1448,7 +1457,7 @@ def list_links(request: Request):
         "Docs",
         "addLinkedDoc",
         "Link a doc by its address; the kind is detected and the title defaults to the host and path. Anyone may add one",
-        "LinkedDocResult",
+        LinkedDocResult,
     ),
 )
 def add_linked(request: Request, body: LinkCreate, deps: Injected):
@@ -1463,7 +1472,7 @@ def add_linked(request: Request, body: LinkCreate, deps: Injected):
         "Docs",
         "updateLinkedDoc",
         "Change or remove (archived) a linked doc: whoever added it, owners and bot administrators",
-        "LinkedDocResult",
+        LinkedDocResult,
     ),
 )
 def edit_link(request: Request, link_id: str, body: LinkEdit, deps: Injected):

@@ -37,6 +37,7 @@ from .store import H, Problem, encode, readiness_document, repo_url
 from . import bot_settings as BS
 from . import tool_access as TA
 from .api_contract import api_v2
+from .api_answers.bots import BotToolRegistered, BotToolRemoval, BotToolUpdated, BotTools
 from . import api_routing
 from .deps import Injected
 
@@ -1244,7 +1245,7 @@ router = api_routing.router()
         "Bots",
         "listBotTools",
         "The tools a bot uses, for the row at the top of its page: its model and harness, its repository, each declared `tools:` entry and each tool granted to it in Tools, with its status; names and verbs, never a secret",
-        "BotTools",
+        BotTools,
     ),
 )
 def bot_tools(request: Request, bot: str, deps: Injected):
@@ -1289,7 +1290,7 @@ def bot_tools(request: Request, bot: str, deps: Injected):
         "Bots",
         "registerBotTool",
         "Add a note entry for a bot you manage: validated, kept as a pending request and handed to Agent Ops as a task with the exact `tools:` entry. One that only names a tool the bot already holds through a grant opens no task. Never a credential: `env` is a variable's name",
-        "BotToolRegistered",
+        BotToolRegistered,
     ),
 )
 def register_tool(request: Request, bot: str, body: M.ToolRegister, deps: Injected):
@@ -1326,7 +1327,7 @@ def _remove(deps, request, bot, tool_id):
         "Bots",
         "updateBotTool",
         "Change a declared tool's `can`, `scope` or `note` in place (bot managers): one Agent Ops task with the changed entry; the tool shows `pending: update` until the computer reports it",
-        "BotToolUpdated",
+        BotToolUpdated,
     ),
 )
 def update_tool(request: Request, bot: str, tool_id: str, body: M.ToolUpdate, deps: Injected):
@@ -1350,7 +1351,7 @@ def update_tool(request: Request, bot: str, tool_id: str, body: M.ToolUpdate, de
         "Bots",
         "removeBotTool",
         "Ask Agent Ops to remove a declared tool, or withdraw a pending request (bot managers)",
-        "BotToolRemoval",
+        BotToolRemoval,
     ),
 )
 def delete_tool(request: Request, bot: str, tool_id: str, deps: Injected):
@@ -1361,7 +1362,7 @@ def delete_tool(request: Request, bot: str, tool_id: str, deps: Injected):
 @router.post(
     "/api/v2/bots/{bot}/tools/{tool_id}/delete",
     **api_v2(
-        "Bots", "removeBotToolPost", "The same as DELETE, for clients that only send GET and POST", "BotToolRemoval"
+        "Bots", "removeBotToolPost", "The same as DELETE, for clients that only send GET and POST", BotToolRemoval
     ),
 )
 def delete_tool_post(request: Request, bot: str, tool_id: str, body: M.Empty, deps: Injected):

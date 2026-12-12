@@ -26,6 +26,7 @@ from backend.store import H, Problem
 from backend.views import human_only, roster
 from backend.api_contract import api_v2
 from backend.deps import Injected
+from ....api_answers.meetings import MeetingItemResult, MeetingItemSent, MeetingItems, MeetingTaskProposalAccepted
 
 SECTIONS = ("doc", "task", "feature")
 PUSHABLE = SECTIONS
@@ -458,7 +459,7 @@ router = api_routing.router()
         "Meetings",
         "listMeetingItems",
         "Pending and sent items grouped by section; can_send for every reader of a live meeting, audience for a private meeting. Task references are redacted per viewer",
-        "MeetingItems",
+        MeetingItems,
     ),
 )
 @router.get("/api/meetings/{rid}/items")
@@ -519,7 +520,7 @@ def create(request: Request, rid: str, body: ItemCreate, deps: Injected):
         "Meetings",
         "acceptMeetingTaskProposal",
         "Accept a readable task proposal without creating a task; the meeting must be shared",
-        "MeetingTaskProposalAccepted",
+        MeetingTaskProposalAccepted,
     ),
 )
 @router.post("/api/meetings/{rid}/items/{iid}/link")
@@ -554,7 +555,7 @@ def accept_link(request: Request, rid: str, iid: str, body: M.Empty, deps: Injec
         "Meetings",
         "editMeetingItem",
         "Edit at the expected version; stale writes return 409 with the current item. Detail merges keys, null or empty clears a key. Sent items refuse text and detail edits",
-        "MeetingItemResult",
+        MeetingItemResult,
     ),
 )
 @router.post("/api/meetings/{rid}/items/{iid}")
@@ -575,7 +576,7 @@ def change(request: Request, rid: str, iid: str, body: ItemEdit, deps: Injected)
         "Meetings",
         "sendMeetingItem",
         "Apply final fields at the expected version and send in one transaction, or reconcile an already created task you requested with result_ref. An already sent item returns its existing task with pushed=false even at a stale version; other stale sends return 409 with the current item. Private meetings require every new task reader inside the meeting audience",
-        "MeetingItemSent",
+        MeetingItemSent,
     ),
 )
 @router.post("/api/meetings/{rid}/items/{iid}/push")
