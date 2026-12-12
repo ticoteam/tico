@@ -45,17 +45,24 @@ describe('the Threads list, Catch up and a view from the threads topic', () => {
     expect(queryClient.getQueryData(keys.threads.view('a'))).toBe(view);
   });
 
-  it("read the Inbox's count again when Catch up moves, and never its cards", () => {
-    const moved = (kind: string) => {
+  it("read the Inbox's count again on read, archived, attention, or DM activity, and never on generic activity or its cards", () => {
+    const moved = (event: Record<string, unknown>) => {
       resetPatchState();
       queryClient.setQueryData(['inbox', 'count'], { count: 2 });
       queryClient.setQueryData(['inbox', 'list', 'all', 'open'], { pages: [], pageParams: [] });
-      dispatch('threads', [{ thread_id: 'a', root_id: 'a', kind }]);
+      dispatch('threads', [{ thread_id: 'a', root_id: 'a', ...event }]);
       const marked = (key: readonly unknown[]) => !!queryClient.getQueryState(key)?.isInvalidated;
       return [marked(['inbox', 'count']), marked(['inbox', 'list', 'all', 'open'])];
     };
-    for (const kind of ['activity', 'read', 'archived', 'attention']) expect(moved(kind), kind).toEqual([true, false]);
-    for (const kind of ['renamed', 'counters', 'reactions', 'bot_status']) expect(moved(kind), kind).toEqual([false, false]);
+    for (const kind of ['read', 'archived', 'attention']) expect(moved({ kind }), kind).toEqual([true, false]);
+    expect(moved({ kind: 'activity', thread: { audience: 'personal', dm_with: [{ actor: 'human:p2' }] } }), 'DM activity').toEqual([true, false]);
+    expect(moved({ kind: 'activity', dm: true }), 'explicit dm activity').toEqual([true, false]);
+    expect(moved({ kind: 'activity', attention: true }), 'attention activity').toEqual([true, false]);
+    // Generic bot/company/task thread activity must not hammer GET /api/v2/inbox/count.
+    expect(moved({ kind: 'activity' }), 'generic activity').toEqual([false, false]);
+    expect(moved({ kind: 'activity', thread: { audience: 'task' } }), 'task thread activity').toEqual([false, false]);
+    expect(moved({ kind: 'activity', thread: { audience: 'company' } }), 'company thread activity').toEqual([false, false]);
+    for (const kind of ['renamed', 'counters', 'reactions', 'bot_status']) expect(moved({ kind }), kind).toEqual([false, false]);
   });
 
   it('leave them alone for what no row holds: reactions, routing, the agents at work, a call', () => {

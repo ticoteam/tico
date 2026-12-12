@@ -701,6 +701,9 @@ describe('Tasks: more of the page @s0 @s9 @s10', () => {
       if (url.startsWith('/api/v2/tasks?')) {
         reads.push(url);
         const params = new URLSearchParams(url.split('?')[1]);
+        if (params.get('snoozed') === 'only') {
+          return { status: 200, body: { tasks: [], cursor: 'c1', counts: { total: 0, stage: {} } } };
+        }
         if (params.get('stage') === 's1') {
           return {
             status: 200,
@@ -1517,8 +1520,11 @@ describe('Snoozed, Done and Closed on the board', () => {
     const snoozed = await within(column('Inbox')).findByRole('button', { name: /Snoozed/ });
     expect(snoozed.getAttribute('aria-expanded')).toBe('false');
     expect(screen.queryByTitle('snoozed 0')).toBeNull();
+    // Full snoozed shelf (limit=200) stays deferred until a Snoozed fold is actually opened; only limit=1 count ran.
+    expect(asked.some((u) => u.includes('snoozed=only') && !u.includes('limit=1'))).toBe(false);
     fireEvent.click(snoozed);
-    expect(within(column('Inbox')).getByTitle('snoozed 0')).toBeTruthy();
+    expect(await within(column('Inbox')).findByTitle('snoozed 0')).toBeTruthy();
+    expect(asked.some((u) => u.includes('snoozed=only') && !u.includes('limit=1'))).toBe(true);
     // the pipeline's Snoozed is its snoozed tasks, never the asks the person snoozed
     expect(asked.some((u) => u.includes('section=snoozed'))).toBe(false);
   });

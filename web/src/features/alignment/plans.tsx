@@ -1,8 +1,7 @@
-import { queryOptions, useQuery } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { refusal, run } from '@/actions';
 import { operation } from '@/api/client';
-import type { Page } from '@/api/schema';
 import { queryClient } from '@/data';
 import { FileLink } from '@/conversation/FileLink';
 import { Ago } from '@/kit/Ago';
@@ -10,55 +9,9 @@ import { Button } from '@/kit/Button';
 import { Icon } from '@/kit/Icon';
 import { Popover } from '@/kit/Popover';
 import { toast } from '@/kit/Toast';
+import { allPlansQuery, COMPANY_PLAN_TARGET, nodePlanQuery, pickablePagesQuery, type PlanRef } from './queries';
 
-export const COMPANY_PLAN_TARGET = 'company:company';
-
-export interface PlanRef {
-  id: string;
-  title: string;
-  updated_at: string;
-}
-
-const MAX_PLAN_PAGES = 4;
-
-/** Active plan pages readable by this viewer, indexed by link target (`company:company`, `bot:<id>`, `human:<id>`). */
-export const allPlansQuery = queryOptions({
-  queryKey: ['pages', 'plans', 'all'] as const,
-  queryFn: async ({ signal }) => {
-    const byTarget = new Map<string, PlanRef>();
-    let cursor = '';
-    for (let i = 0; i < MAX_PLAN_PAGES; i++) {
-      const res = await operation('GET /api/v2/pages', { query: { role: 'plan', limit: 50, ...(cursor ? { cursor } : {}) } }, { signal });
-      for (const page of res.pages ?? []) {
-        const ref: PlanRef = { id: page.file_id, title: page.title || 'Plan', updated_at: page.updated_at };
-        for (const link of page.links ?? []) {
-          if (link.role === 'plan' && !link.target.startsWith('task:')) {
-            byTarget.set(link.target, ref);
-          }
-        }
-      }
-      if (!res.has_more || !res.next_cursor) break;
-      cursor = res.next_cursor;
-    }
-    return byTarget;
-  },
-});
-
-/** One node's active plan page, if readable by this viewer. */
-export const nodePlanQuery = (target: string) =>
-  queryOptions({
-    queryKey: ['pages', 'plans', target] as const,
-    queryFn: async ({ signal }): Promise<PlanRef | null> => {
-      const res = await operation('GET /api/v2/pages', { query: { linked: target, role: 'plan', limit: 1 } }, { signal });
-      const first: Page | undefined = res.pages?.[0];
-      return first ? { id: first.file_id, title: first.title || 'Plan', updated_at: first.updated_at } : null;
-    },
-  });
-
-const pickablePagesQuery = queryOptions({
-  queryKey: ['pages', 'plans', 'pickable'] as const,
-  queryFn: ({ signal }) => operation('GET /api/v2/pages', { query: { limit: 50 } }, { signal }),
-});
+export { allPlansQuery, COMPANY_PLAN_TARGET, nodePlanQuery, type PlanRef };
 
 async function attachPlan(pageId: string, target: string) {
   try {
@@ -86,6 +39,9 @@ export function PlanChip({
   className = 'al-plan',
   ownerName,
   compact = false,
+  loading = false,
+  error = false,
+  onRetry,
 }: {
   target: string;
   plan: PlanRef | null | undefined;
@@ -96,10 +52,15 @@ export function PlanChip({
   ownerName?: string;
   /** A chart row: a set plan is a page icon and its date, with its title in a peek; none is a quiet `+`. */
   compact?: boolean;
+  /** Plans query is still pending with no cached plan yet: show a subtle placeholder, never `+`. */
+  loading?: boolean;
+  /** Plans query failed with no cached plan yet: show a non-destructive retry control, never `+`. */
+  error?: boolean;
+  onRetry?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [words, setWords] = useState('');
-  const pages = useQuery({ ...pickablePagesQuery, enabled: open && maySet && !plan });
+  const pages = useQuery({ ...pickablePagesQuery, enabled: open && maySet && !plan && !loading && !error });
   if (plan && compact) {
     return (
       <FileLink file={plan.id} className={`${className} is-compact`} title={plan.title} aria-label={`Plan: ${plan.title || label}`} data-target={`plan:${target}`}>
@@ -121,6 +82,22 @@ export function PlanChip({
         <span className="al-plan-t">{plan.title || label}</span>
         {plan.updated_at && <Ago at={plan.updated_at} className="row-age" />}
       </FileLink>
+    );
+  }
+  if (loading) {
+    return <span className={compact ? `${className}-skel is-compact` : `${className}-skel`} role="status" aria-label={`Loading ${label.toLowerCase()}`} />;
+  }
+  if (error) {
+    return (
+      <button
+        type="button"
+        className={compact ? `${className}-retry is-compact` : `${className}-retry`}
+        onClick={onRetry}
+        aria-label={`Retry loading ${label.toLowerCase()}`}
+        title={`Couldn't load ${label.toLowerCase()}`}
+      >
+        Retry
+      </button>
     );
   }
   if (!maySet) return null;

@@ -1,6 +1,8 @@
 import type { QueryClient } from '@tanstack/react-query';
+import { directoryQuery } from '@/data';
 import { goalsTreeQuery } from '@/features/company/routing';
 import { latestUpdatesQuery } from '@/features/threads/routing';
+import { allPlansQuery } from './queries';
 
 /* What /alignment reads before its code loads, and its address: no components here (the first load imports this file
    through the routes). */
@@ -47,8 +49,10 @@ export function fromGoals(panel: string | undefined): { to: '/alignment'; search
   return { to: '/alignment', search: goal ? { goal } : {} };
 }
 
-/** The goal tree is the page; the updates beside it say for themselves when they did not load. */
+/** The goal tree is the page; prefetch updates, plans, and directory in parallel so the page draws populated. */
 export function loadAlignment(qc: QueryClient) {
   void qc.prefetchQuery(latestUpdatesQuery);
+  void qc.prefetchQuery(allPlansQuery);
+  void qc.prefetchQuery(directoryQuery);
   return qc.ensureQueryData(goalsTreeQuery);
 }
