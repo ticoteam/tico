@@ -212,34 +212,31 @@ def _acting_for_read(m: _Moves, c: Any, caller: Any, body: Any) -> Any:
         H.CLOSE_PROBE.reset(probe)
 
 
-def _hydrate_result(m: _Moves, caller: Any, body: Any, result: Any, acted_who: Any = None) -> Any:
-    """Hydrate a compact `{"task": task_id, ...}` write receipt outside WriterGate in a pooled read snapshot."""
+def _hydrate_result(m: _Moves, caller: Any, body: Any, result: Any) -> Any:
+    """Read the current task for an older receipt that stored only its id."""
     if not isinstance(result, dict) or not isinstance(result.get("task"), str):
         return result
     task_id = result["task"]
     auth = m.deps.auth
     task_view = m.services.task_view
     with cast("AbstractContextManager[sqlite3.Connection]", m.deps.store.read_transaction()) as c:
-        view_who = acted_who if acted_who is not None else _acting_for_read(m, c, caller, body)
-        row = H.task(c, task_id)
-        if row is None:
-            raise Problem("not_found", "Task not found", 404)
+        view_who = _acting_for_read(m, c, caller, body)
+        # Authorize in the same snapshot used to build the legacy receipt's response.
+        row = auth.task(c, caller, task_id)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
         hydrated = task_view(row, c, visible_sql=auth.task_sql(c, view_who), who=view_who)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task_sql
-    return {**result, "task": hydrated}
+        return privacy.require_payload(c, caller, {**result, "task": hydrated})
 
 
 def _work(m: _Moves, request: Request, tid: str, body: Any, call: Callable[[Any, Any, str], Any]) -> Any:
     """One task call on the task `tid` names, as the caller (or the person they act for), in the store's write.
     `call(c, who, task_id)` makes it and returns what the answer carries besides the task (or None); the answer is
-    the task as it is after, hydrated in a pooled read snapshot once WriterGate is released."""
+    captured with the write so a retry sees the same task even after later edits."""
     auth = m.deps.auth
     mutate = m.deps.mutate
     caller: Any = request.state.identity
-    acted: list[Any] = [None]
 
     def write(c: Any) -> dict[str, Any]:
         who = _acting(m, c, caller, body)
-        acted[0] = who
         task_id = cast(str, auth.resolve_task(c, who, tid))  # pyright: ignore[reportUnknownMemberType] - untyped Auth.resolve_task
         auth.task(c, who, task_id)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
         # A person's comment lent through a bot: checked again under the write's lock (backend/comment_lend.py).
@@ -256,11 +253,9 @@ def _work(m: _Moves, request: Request, tid: str, body: Any, call: Callable[[Any,
             more: Any = call(c, who, task_id) or {}
         finally:
             task_engine.CLOSES_TOO.reset(only)
-        # Compact receipt: `task` as task_id is automatically ACL-checked by store.mutate on idempotency replay.
-        return {"task": task_id, **more}
+        return _answer(m, c, who, task_id, **more)
 
-    result = mutate(request, body, write)
-    return _hydrate_result(m, caller, body, result, acted[0])
+    return _hydrate_result(m, caller, body, mutate(request, body, write))
 
 
 def _requirement_on(c: Any, task_id: str, requirement_id: str) -> str:
@@ -1555,12 +1550,12 @@ def task_give_ok(request: Request, tid: str, requirement_id: str, body: M.TaskOk
         answer_id = task_asks.give_ok(
             c, who.actor, requirement_id, body.shown_hash, own_click=task_asks.own_click(who, c), ctx=ctx
         )
-        return {"task": task_id, "requirement_id": requirement_id, "answer_id": answer_id}
+        return _answer(m, c, who, task_id, requirement_id=requirement_id, answer_id=answer_id)
 
     out = mutate(request, body, write, durable=True)
     for after in ctx.after:
         after()
-    return _hydrate_result(m, who, body, out, who)
+    return _hydrate_result(m, who, body, out)
 
 
 def _ok_ask_said(body: Any) -> list[tuple[str, Any]]:
@@ -1653,9 +1648,9 @@ def ok_use(request: Request, requirement_id: str, body: M.OkUse, deps: Injected)
 
     def write(c: Any) -> dict[str, Any]:
         task_id = _ok_task(m, c, who, requirement_id)
-        return {"task": task_id, **_gated(m, c, who, task_id, body, rc, "task_ok_use", params)}
+        return _answer(m, c, who, task_id, **_gated(m, c, who, task_id, body, rc, "task_ok_use", params))
 
-    return _hydrate_result(m, who, body, mutate(request, body, write, durable=True), who)
+    return _hydrate_result(m, who, body, mutate(request, body, write, durable=True))
 
 
 @late_router.post(
@@ -1684,10 +1679,10 @@ def answer_undo(request: Request, answer_id: str, body: M.Empty, deps: Injected)
         if bound and not own:
             raise Problem("ok_not_yours", task_asks.NOT_YOURS, 403)
         H.task_answer_undo(c, who.actor, answer_id, own_click=own)
-        return {"task": found[0]}
+        return _answer(m, c, who, found[0])
 
     who = request.state.identity
-    return _hydrate_result(m, who, body, mutate(request, body, write), who)
+    return _hydrate_result(m, who, body, mutate(request, body, write))
 
 
 @late_router.post(
@@ -1712,10 +1707,10 @@ def approval_undo(request: Request, message_id: str, body: M.Empty, deps: Inject
             raise Problem("not_found", approval_asks.NOT_COUNTED_REPLY, 404)
         auth.task(c, who, found[0])  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
         approval_asks.undo(c, who.actor, str(found[0]), message_id)
-        return {"task": str(found[0])}
+        return _answer(m, c, who, found[0])
 
     who = request.state.identity
-    return _hydrate_result(m, who, body, mutate(request, body, write), who)
+    return _hydrate_result(m, who, body, mutate(request, body, write))
 
 
 # ------------------------------------------------------------------ the merge queue

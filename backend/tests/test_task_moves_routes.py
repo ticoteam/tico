@@ -376,6 +376,26 @@ def test_an_ok_checks_the_approver_and_any_supplied_preview_hash(api):
     assert api.get("/api/v2/oks/nope", headers=headers("ben-test")).status_code == 404
 
 
+def test_retrying_a_bound_ok_after_it_is_used_returns_the_original_answer(api):
+    bot = as_bot(api)
+    made = task(api, owner="ops")
+    content = {"text": "Release notes."}
+    rid = ask_ok(api, bot, made["id"], content)
+    shown = get(api, f"oks/{rid}", token="ben-test")
+    url = f"/api/v2/tasks/{made['id']}/asks/{rid}/ok"
+    body = {"shown_hash": shown["shown_hash"]}
+    signed = headers("ben-test", key="give-bound-ok")
+    first = api.post(url, json=body, headers=signed)
+    assert first.status_code == 200, first.text
+
+    post(api, f"oks/{rid}/use", {"subject": FORUM, "content": content}, token=bot)
+    assert get(api, f"oks/{rid}", token="ben-test")["standing"] == "used"
+    replay = api.post(url, json=body, headers=signed)
+    assert replay.status_code == 200, replay.text
+    assert replay.json() == first.json()
+    assert get(api, f"oks/{rid}", token="ben-test")["standing"] == "used"
+
+
 def test_send_anyway_cannot_replay_a_bound_approval(ruled):
     api, _ = ruled
     bot = as_bot(api)
