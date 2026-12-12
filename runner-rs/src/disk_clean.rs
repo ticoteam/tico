@@ -7,22 +7,26 @@
 //! 2. rebuildable folders (worktrees.rs `rebuildable`: Cargo `target`, `node_modules`, pytest caches, virtual
 //!    environments) in task folders whose every worktree is a finished task's, owned by a bot, not kept for a
 //!    person and not in use, and never one Git tracks or a checkout holding anything unsaved;
-//! 3. on Linux, top-level entries of the temp folder untouched for a day that no process holds open, a bot's
-//!    scratch clone included, unless another worktree outside the entry still hangs off a clone in it;
+//! 3. on Linux, top-level entries of the temp folder untouched for 4 hours under the low mark (24 hours in the daily
+//!    sweep) that no process holds open, a bot's scratch clone included, unless another worktree outside the entry
+//!    still hangs off a clone in it;
 //! 4. on Linux, package caches in the home folder named in HOME_CACHES (pip, uv, npm, Cargo's registry, Go, Gradle,
 //!    Maven and the like) that no process holds anything under: the next build downloads what it needs again;
 //! 5. `git worktree prune` in Tico's base clones, one at a time under the lock fetches take. Never `git gc`: a
 //!    repack of a large clone outlives the runner's Git time limit, leaves partial packs when stopped, and holds
 //!    the clone's lock while other bots' worktree steps wait;
-//! 6. session worktrees (`sessions/bot-<slug>/<task>`) of open tasks whose bot has had no turn in them for a day and
+//! 6. stale Docker build cache older than 24 hours (`docker builder prune -af --filter until=24h`, 60 s timeout,
+//!    best-effort when `docker` is available): never touches containers, volumes or images;
+//! 7. session worktrees (`sessions/bot-<slug>/<task>`) of open tasks whose bot has had no turn in them for a day and
 //!    that hold nothing unsaved, other bots' tasks first (sessions.rs `evict_idle_sessions`): the next turn on the
 //!    task checks one out again.
 //!
-//! Between the low mark and 35% free, steps 3 and 4 alone run at most once a day (`sweep_mark`), so the temp folder
-//! and the caches do not grow until the volume is low.
+//! Between the low mark and 35% free, steps 3 (with the 24-hour temp cutoff) and 4 alone run at most once a day
+//! (`sweep_mark`), so the temp folder and the caches do not grow until the volume is low.
 //!
 //! Never touched: an open task's folder under `tasks/`, a folder the server lists nothing for, a home-folder cache
-//! outside HOME_CACHES, a git checkout outside the temp folder, bot repositories, Docker, and anything on another
+//! outside HOME_CACHES, a git checkout outside the temp folder, bot repositories, Docker containers/volumes/images,
+//! and anything on another
 //! volume or under a mount point. Before any removal, a path that is, holds or sits inside the runner's state,
 //! configuration or subscription profiles, or a sign-in, credential or browser profile in the home folder
 //! (HOME_DENY) is refused, and so is a tree with a file named like a credential or browser database in it (one named
@@ -50,8 +54,10 @@ use crate::worktrees::{self, Host, Worktrees};
 
 /// At most one clean-up this often: a volume it could not free is not walked again every heartbeat.
 pub const CLEAN_EVERY: Duration = Duration::from_secs(30 * 60);
-/// A temp entry this long untouched is no longer any running tool's.
-const OLD_S: f64 = 24.0 * 3600.0;
+/// A temp entry this long untouched is no longer any running tool's during the daily preventive sweep.
+pub const TMP_AGE: f64 = 24.0 * 3600.0;
+/// Shorter temp cutoff under the low mark (`<15%` / `10 GB`), so unheld `/tmp` leftovers are reclaimed sooner.
+pub const LOW_TMP_AGE: f64 = 4.0 * 3600.0;
 /// Free space the clean-up aims for above the low mark, so it does not run again an hour later.
 const HEADROOM: u64 = 5 * (GB as u64);
 /// How long the clean-up waits for a worktree pass, before and after asking for finished trees to go.
@@ -59,6 +65,11 @@ const PASS_WAIT: Duration = Duration::from_secs(10 * 60);
 /// The only Git maintenance the clean-up runs: dropping registrations of worktrees whose folders are gone is quick
 /// and writes nothing large.
 pub const MAINTENANCE: &[&str] = &["worktree", "prune"];
+/// The only Docker clean-up the low-disk pass runs: stale build cache older than 24 hours. Never touches containers,
+/// named volumes or images.
+pub const DOCKER_PRUNE: &[&str] = &["builder", "prune", "-af", "--filter", "until=24h"];
+/// Maximum time to wait for `docker builder prune`.
+const DOCKER_PRUNE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// At most one preventive sweep of old temp entries and the home folder's package caches this often.
 pub const SWEEP_EVERY: Duration = Duration::from_secs(24 * 3600);
@@ -144,6 +155,7 @@ pub enum Class {
     FinishedTaskCache,
     HomeCache,
     Git,
+    DockerBuildCache,
     IdleSession,
 }
 
@@ -154,6 +166,7 @@ impl Class {
             Class::FinishedTaskCache => "finished_task_cache",
             Class::HomeCache => "home_cache",
             Class::Git => "git",
+            Class::DockerBuildCache => "docker_build_cache",
             Class::IdleSession => "idle_session_worktree",
         }
     }
@@ -330,6 +343,8 @@ pub struct Scope {
     /// The home folder: its HOME_CACHES may go (only while `held` is known) and its HOME_DENY never do.
     pub home: Option<PathBuf>,
     pub now: f64,
+    /// Which sweep is running: `Sweep::Daily` keeps a 24-hour temp cutoff; `Sweep::Low` shortens it to 4 hours.
+    pub sweep: Sweep,
 }
 
 #[derive(Debug, Clone)]
@@ -813,7 +828,7 @@ pub fn plan(scope: &Scope) -> Vec<Candidate> {
         out.extend(finished);
     }
     if let Some(held) = &scope.held {
-        let cutoff = scope.now - OLD_S;
+        let cutoff = scope.now - scope.sweep.tmp_age();
         for root in scope
             .temps
             .iter()
@@ -1121,13 +1136,24 @@ fn free(workspace: &Path) -> u64 {
 }
 
 /// Which clean-up is due (`DiskClean::due`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Sweep {
     /// Below the low mark: every step, at most once per CLEAN_EVERY.
-    Full,
+    Low,
     /// Below `sweep_mark` but above the low mark: old temp entries and the home folder's package caches alone, at
     /// most once per SWEEP_EVERY.
+    #[default]
     Daily,
+}
+
+impl Sweep {
+    /// Untouched age (seconds) after which an unheld temp entry may be removed.
+    pub fn tmp_age(self) -> f64 {
+        match self {
+            Sweep::Low => LOW_TMP_AGE,
+            Sweep::Daily => TMP_AGE,
+        }
+    }
 }
 
 /// Runs the clean-up when the workspace volume is low, at most once per CLEAN_EVERY, and the daily sweep when it is
@@ -1161,7 +1187,7 @@ impl DiskClean {
             true
         };
         if free < low_mark(total) {
-            take(&self.last, CLEAN_EVERY).then_some(Sweep::Full)
+            take(&self.last, CLEAN_EVERY).then_some(Sweep::Low)
         } else if free < sweep_mark(total) {
             take(&self.last_sweep, SWEEP_EVERY).then_some(Sweep::Daily)
         } else {
@@ -1193,7 +1219,7 @@ impl DiskClean {
         let (me, workspace, client) = (self.clone(), workspace.to_path_buf(), client.clone());
         *task = Some(tokio::spawn(async move {
             let report = match sweep {
-                Sweep::Full => Some(
+                Sweep::Low => Some(
                     run(
                         &workspace, keep, &client, host, trees, sessions, low, free_now,
                     )
@@ -1265,6 +1291,7 @@ pub fn sweep_scope(
         keep,
         home,
         now: crate::util::epoch_s(),
+        sweep: Sweep::Daily,
     }
 }
 
@@ -1423,6 +1450,7 @@ async fn run(
         keep,
         home: home_dir(),
         now: crate::util::epoch_s(),
+        sweep: Sweep::Low,
     };
     let planned = {
         let s = scope.clone();
@@ -1490,6 +1518,9 @@ async fn run(
     }
     if free(workspace) < target {
         git_maintenance(workspace, host.repositories(), &env, &mut tally).await;
+    }
+    if free(workspace) < target {
+        docker_build_cache_prune(workspace, &env, &mut tally).await;
     }
     if let Some(sessions) = sessions {
         idle_sessions(
@@ -1588,6 +1619,71 @@ async fn git_maintenance(
             tally.add(Class::Git, gained);
             log(&format!("Tico runner: disk clean-up ran git maintenance in workspace/repos/{folder} ({:.1} MB)", gained as f64 / 1e6));
         }
+    }
+}
+
+/// The reclaimed-space summary line from `docker builder prune` output, when non-zero.
+fn docker_reclaimed_line(stdout: &str) -> Option<&str> {
+    stdout.lines().rev().find_map(|line| {
+        let trimmed = line.trim();
+        let rest = trimmed
+            .strip_prefix("Total reclaimed space:")
+            .or_else(|| trimmed.strip_prefix("Total:"))?
+            .trim();
+        if rest.is_empty() || rest == "0B" {
+            None
+        } else {
+            Some(trimmed)
+        }
+    })
+}
+
+/// Run a bounded, best-effort prune command; returns stdout on success, None if missing, failed or timed out.
+async fn run_docker_prune(
+    program: &str,
+    args: &[&str],
+    env: &Env,
+    timeout: Duration,
+) -> Option<String> {
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .env_clear()
+        .envs(env)
+        .kill_on_drop(true);
+    let child = cmd.spawn().ok()?;
+    let output = tokio::time::timeout(timeout, child.wait_with_output())
+        .await
+        .ok()?
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Best-effort prune of stale (`>24h`) Docker build cache under the low mark. Never touches containers, volumes or
+/// images, and never fails the clean-up if `docker` is missing, permission-denied, unavailable or times out.
+async fn docker_build_cache_prune(workspace: &Path, env: &Env, tally: &mut Tally) {
+    let before = free(workspace);
+    let Some(stdout) = run_docker_prune("docker", DOCKER_PRUNE, env, DOCKER_PRUNE_TIMEOUT).await
+    else {
+        return;
+    };
+    let gained = free(workspace).saturating_sub(before);
+    let reported = docker_reclaimed_line(&stdout);
+    if gained > 0 {
+        tally.add(Class::DockerBuildCache, gained);
+        log(&format!(
+            "Tico runner: disk clean-up pruned stale docker build cache ({:.1} MB)",
+            gained as f64 / 1e6
+        ));
+    } else if let Some(line) = reported {
+        log(&format!(
+            "Tico runner: disk clean-up pruned stale docker build cache ({line})"
+        ));
     }
 }
 
@@ -1700,6 +1796,7 @@ mod tests {
             keep: vec![root.join("state-r1")],
             home: Some(root.join("home")),
             now: crate::util::epoch_s(),
+            sweep: Sweep::Daily,
         }
     }
 
@@ -2444,11 +2541,11 @@ mod tests {
         let next_day = t0 + SWEEP_EVERY + Duration::from_secs(1);
         assert_eq!(d.due(total, 20 * gb, next_day), Some(Sweep::Daily));
         // Below the low mark the full clean-up keeps its own 30 minutes, whatever the sweep did.
-        assert_eq!(d.due(total, 10 * gb, t0), Some(Sweep::Full));
+        assert_eq!(d.due(total, 10 * gb, t0), Some(Sweep::Low));
         assert_eq!(d.due(total, 10 * gb, t0 + Duration::from_secs(60)), None);
         assert_eq!(
             d.due(total, 10 * gb, t0 + CLEAN_EVERY + Duration::from_secs(1)),
-            Some(Sweep::Full)
+            Some(Sweep::Low)
         );
         assert_eq!(
             d.due(total, 20 * gb, next_day + Duration::from_secs(60)),
@@ -3002,6 +3099,112 @@ mod tests {
         assert!(plan(&s)
             .iter()
             .all(|c| !c.path.starts_with(home.join(".cache/pre-commit"))));
+    }
+
+    #[test]
+    fn low_sweep_reclaims_six_hour_scratch_clone_while_daily_keeps_it_and_two_hour_stays_in_both() {
+        assert_eq!(Sweep::Daily.tmp_age(), TMP_AGE);
+        assert_eq!(Sweep::Low.tmp_age(), LOW_TMP_AGE);
+        assert_eq!(TMP_AGE, 24.0 * 3600.0);
+        assert_eq!(LOW_TMP_AGE, 4.0 * 3600.0);
+        let (_g, root) = temp("tmp-cutoff");
+        let six_h = root.join("tmp/qa-6h");
+        let two_h = root.join("tmp/qa-2h");
+        scratch_clone(&six_h);
+        age_tree(&six_h, 6.0 * 3600.0);
+        scratch_clone(&two_h);
+        age_tree(&two_h, 2.0 * 3600.0);
+        // Daily preventive sweep (24h cutoff) keeps both.
+        let daily = Scope {
+            sweep: Sweep::Daily,
+            ..scope(&root)
+        };
+        assert!(plan(&daily)
+            .iter()
+            .all(|c| c.path != six_h && c.path != two_h));
+        // Low-disk sweep (4h cutoff) cleans the 6h-old scratch clone and keeps the 2h-old one.
+        let low = Scope {
+            sweep: Sweep::Low,
+            ..scope(&root)
+        };
+        let got = plan(&low);
+        assert!(got.iter().all(|c| c.path != two_h));
+        let c = got.into_iter().find(|c| c.path == six_h).unwrap();
+        assert_eq!(c.class, Class::Tmp);
+        assert!(remove(&c, &low) >= 4096);
+        assert!(!six_h.exists());
+        assert!(two_h.join("repo/src/token.ts").exists());
+    }
+
+    #[tokio::test]
+    async fn docker_build_cache_prune_command_is_bounded_and_only_prunes_stale_build_cache() {
+        assert_eq!(
+            DOCKER_PRUNE,
+            &["builder", "prune", "-af", "--filter", "until=24h"]
+        );
+        assert_eq!(DOCKER_PRUNE_TIMEOUT, Duration::from_secs(60));
+        for forbidden in ["system", "container", "volume", "image"] {
+            assert!(!DOCKER_PRUNE.contains(&forbidden), "{forbidden}");
+        }
+        assert_eq!(docker_reclaimed_line("ID\tRECLAIMABLE\nTotal:\t0B\n"), None);
+        assert_eq!(
+            docker_reclaimed_line("ID\tRECLAIMABLE\nTotal:\t3.6GB\n"),
+            Some("Total:\t3.6GB")
+        );
+        assert_eq!(
+            docker_reclaimed_line("Deleted:\nabc\n\nTotal reclaimed space: 10.9GB\n"),
+            Some("Total reclaimed space: 10.9GB")
+        );
+        let env = env();
+        // Missing binary never fails or panics.
+        assert_eq!(
+            run_docker_prune(
+                "tico-no-such-docker-binary-xyz",
+                DOCKER_PRUNE,
+                &env,
+                Duration::from_secs(5),
+            )
+            .await,
+            None
+        );
+        // Non-zero exit (e.g. daemon not running or permission denied) returns None.
+        assert_eq!(
+            run_docker_prune("/bin/sh", &["-c", "exit 1"], &env, Duration::from_secs(5)).await,
+            None
+        );
+        // Hanging process is killed when the timeout expires.
+        let started = Instant::now();
+        assert_eq!(
+            run_docker_prune(
+                "/bin/sh",
+                &["-c", "sleep 10"],
+                &env,
+                Duration::from_millis(100),
+            )
+            .await,
+            None
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+        // Successful fake docker script receives DOCKER_PRUNE args and reports reclaimed space.
+        let (_g, root) = temp("fake-docker");
+        let script = root.join("fake-docker.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\necho \"args:$*\"\necho \"Total: 3.6GB\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let out = run_docker_prune(
+            script.to_str().unwrap(),
+            DOCKER_PRUNE,
+            &env,
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        assert!(out.contains("args:builder prune -af --filter until=24h"));
+        assert_eq!(docker_reclaimed_line(&out), Some("Total: 3.6GB"));
     }
 
     #[test]
