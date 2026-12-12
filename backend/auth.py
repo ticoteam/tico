@@ -266,7 +266,8 @@ def bot_identity(c, actor, *, attempt_id=""):
     record = H.bot(c, bot) if bot else None
     if not bot or not record or record["state"] != "active":
         raise Problem("identity", "This bot is no longer available", 403)
-    declaration = BS.one(c, bot)
+    # Hit the shared roster cache when warm; when cold, resolve this one principal by key.
+    declaration = BS.one(c, bot, populate=False)
     if declaration is None:
         raise Problem("identity", "This bot is no longer available", 403)
     config = H._json(declaration["config"], {}) or {}
