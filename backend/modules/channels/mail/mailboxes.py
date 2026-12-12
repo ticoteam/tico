@@ -85,7 +85,7 @@ def _routines(c):
 
 
 def _table(c, name):
-    return bool(c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone())
+    return H._has_table(c, name)
 
 
 def _failing(c):

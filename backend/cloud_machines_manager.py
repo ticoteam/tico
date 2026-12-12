@@ -125,7 +125,7 @@ class Manager:
                 self.cleanup_deletions(hq, at)
         else:
             self.cleanup_deletions(hq, at)
-        with self.store.read() as c:
+        with self.store.read_transaction() as c:
             if not CM.offered(c, self.settings):
                 return
             keys = [r["bot"] for r in c.execute("SELECT bot FROM cloud_machines ORDER BY bot")]
@@ -1043,7 +1043,7 @@ class Manager:
                         self.drain_expiring_burst(c, live, at)
             return None
         if not CM.shared_key(key):
-            with self.store.read() as c:
+            with self.store.read_transaction() as c:
                 # `bind` lifts a drain for a move on every path but a turn still out ("busy"), so a row with one is
                 # bound again here, including one with nothing left to move to (its machine's computer is gone).
                 unbound = CM.unplaced(c, key)
@@ -1089,7 +1089,7 @@ class Manager:
             with self.store.transaction() as c:  # when the drain began, for Health (DRAIN_WARN)
                 CM.save(c, key, drain_started_at=at if CM.resizing(current) else None)
                 current = CM.row(c, key)
-        with self.store.read() as c:
+        with self.store.read_transaction() as c:
             found = CM.facts(c, self.settings, current, at)
         action, problem = CM.decide(current, found, at, CM.pause_after(current))
         known: dict[str, Any] = current or {}
@@ -1139,7 +1139,7 @@ class Manager:
             return current  # (HQ may still list a machine whose runner reports as starting)
         from . import performance
 
-        with self.store.read() as c:
+        with self.store.read_transaction() as c:
             disks: dict[str, Any] = cast(Any, performance).latest_disks(c, [current["runner_id"]], at)
             disk = CM.fresh_disk(current, disks.get(current["runner_id"]))
             on = CM.grows(current, None if key == CM.SHARED else CM.row(c, CM.SHARED))

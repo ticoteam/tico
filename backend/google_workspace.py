@@ -255,12 +255,16 @@ def _context(row_id):
     return "google-workspace:" + str(row_id)
 
 
+ACTIVE_SQL = (
+    "SELECT * FROM google_workspaces WHERE status IN ('connected','failing') ORDER BY connected_at DESC LIMIT 1"
+)
+
+
 def active(c):
     """The Workspace's active key row (connected or failing), or None. Its one such row is the install's."""
-    found = c.execute(
-        "SELECT * FROM google_workspaces WHERE status IN ('connected','failing') ORDER BY connected_at DESC LIMIT 1"
-    ).fetchone()
-    return dict(found) if found else None
+    from . import read_cache
+
+    return read_cache.one_dict(c, ACTIVE_SQL)
 
 
 def pending(c):

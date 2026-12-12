@@ -33,6 +33,7 @@ from . import access as Access
 from . import groups as Groups
 from .store import H, Problem, encode, readiness_document
 from . import bot_settings as BS
+from . import read_cache
 
 log = logging.getLogger(__name__)
 
@@ -698,9 +699,7 @@ class Onboarding:
     def _bots(self, c):
         rows = []
         labels = {r["id"]: r["slug"] for r in c.execute("SELECT id,slug FROM bots")}  # one read: a manager's label
-        for row in c.execute(
-            f"SELECT bot,{BS.CONFIG} AS config,onboarding_state,reports_to FROM bot_config bc {BS.JOIN} ORDER BY bot"
-        ).fetchall():
+        for row in sorted(read_cache.configs(c), key=lambda r: r["bot"]):
             declared = _json(row["config"], {}) or {}
             bot = H.bot(c, row["bot"]) or {}
             if bot.get("state") == "archived":  # the assistant a company chose not to have

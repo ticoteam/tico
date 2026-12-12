@@ -273,7 +273,7 @@ def _sealed_secrets(c: Any, settings: Any, github: Any):
         return False
 
     def table(name: Any):
-        return c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
+        return HE.H._has_table(c, name)
 
     problems, fixes = cast("list[Any]", []), cast("list[Any]", [])
     try:

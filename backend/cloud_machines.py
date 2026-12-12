@@ -1871,6 +1871,24 @@ def stamp(at):
     return datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
 
 
+FACTS_TURNS_SQL = (
+    "SELECT 1 FROM attempts INDEXED BY attempts_runner_state "
+    "WHERE runner_id=? AND state IN ('leased','running') AND +bot_id IN (SELECT value FROM json_each(?)) LIMIT 1"
+)
+FACTS_LATEST_FINISHED_SQL = (
+    "SELECT finished_at FROM attempts INDEXED BY attempts_runner_finished "
+    "WHERE runner_id=? AND finished_at IS NOT NULL AND +bot_id IN (SELECT value FROM json_each(?)) "
+    "ORDER BY finished_at DESC LIMIT 1"
+)
+FACTS_LATEST_OPEN_SQL = (
+    "SELECT max(coalesce(started_at,created_at)) FROM attempts INDEXED BY attempts_runner_finished "
+    "WHERE runner_id=? AND finished_at IS NULL AND +bot_id IN (SELECT value FROM json_each(?))"
+)
+FACTS_WATCHER_SQL = (
+    "SELECT max(finished_at) FROM watcher_runs WHERE runner_id=? AND bot IN (SELECT value FROM json_each(?))"
+)
+
+
 def facts(c, settings, current, at):
     """What `decide` needs about machine `current` (a bot's own, or the shared one), read from the hub: whether any
     bot of it should be on it at all, whether a turn is out on it, the last attempt or watcher activity on it (epoch
@@ -1888,21 +1906,14 @@ def facts(c, settings, current, at):
         else set()
     )
     turns, activity = False, 0
-    for bot in sorted(seen) if runner_id else ():
-        turns = turns or bool(
-            c.execute(
-                "SELECT 1 FROM attempts WHERE bot_id=? AND runner_id=? AND state IN ('leased','running') LIMIT 1",
-                (bot, runner_id),
-            ).fetchone()
-        )
-        latest = c.execute(
-            "SELECT max(coalesce(finished_at,started_at,created_at)) FROM attempts WHERE bot_id=? AND runner_id=?",
-            (bot, runner_id),
-        ).fetchone()[0]
-        ran = c.execute(
-            "SELECT max(finished_at) FROM watcher_runs WHERE bot=? AND runner_id=?", (bot, runner_id)
-        ).fetchone()[0]
-        activity = max([activity] + [t for t in (epoch(latest), epoch(ran)) if t])
+    if runner_id and seen:
+        bots_json = json.dumps(sorted(seen))
+        turns = bool(c.execute(FACTS_TURNS_SQL, (runner_id, bots_json)).fetchone())
+        finished_row = c.execute(FACTS_LATEST_FINISHED_SQL, (runner_id, bots_json)).fetchone()
+        latest_finished = finished_row[0] if finished_row else None
+        latest_open = c.execute(FACTS_LATEST_OPEN_SQL, (runner_id, bots_json)).fetchone()[0]
+        ran = c.execute(FACTS_WATCHER_SQL, (runner_id, bots_json)).fetchone()[0]
+        activity = max([0, *[t for t in (epoch(latest_finished), epoch(latest_open), epoch(ran)) if t]])
     out = {
         "active": False,
         "turns": turns,

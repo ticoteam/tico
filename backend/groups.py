@@ -25,6 +25,7 @@ from . import api_routing
 from . import hubdb as H
 from . import models as M
 from . import people as P
+from . import read_cache
 from . import task_caps
 from .store import Problem, encode
 from .slugs import slugify
@@ -78,7 +79,7 @@ def names(c):
 def _configs(c):
     """{slug: config with its `reports_to`}: what `team_of` reads."""
     out = {}
-    for row in c.execute(f"SELECT bot,{BS.CONFIG} AS config,reports_to FROM bot_config bc {BS.JOIN}"):
+    for row in read_cache.configs(c):
         config = json.loads(row["config"] or "{}")
         config["reports_to"] = row["reports_to"]
         out[row["bot"]] = config
