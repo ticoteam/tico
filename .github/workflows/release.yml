@@ -591,8 +591,18 @@ jobs:
           OPS_ISSUES_REPO: ${{ vars.OPS_ISSUES_REPO }}
           OPS_ISSUES_TOKEN: ${{ secrets.OPS_ISSUES_TOKEN }}
         run: |
-          repo="${OPS_ISSUES_REPO:-$GITHUB_REPOSITORY}"
-          token="${OPS_ISSUES_TOKEN:-$GH_TOKEN}"
+          ops_repo="${OPS_ISSUES_REPO:-}"
+          ops_repo="${ops_repo#"${ops_repo%%[![:space:]]*}"}"
+          ops_repo="${ops_repo%"${ops_repo##*[![:space:]]}"}"
+          ops_token="${OPS_ISSUES_TOKEN:-}"
+          ops_token="${ops_token#"${ops_token%%[![:space:]]*}"}"
+          ops_token="${ops_token%"${ops_token##*[![:space:]]}"}"
+          repo="$GITHUB_REPOSITORY"
+          token="$GH_TOKEN"
+          if [ -n "$ops_repo" ] && [ "$ops_repo" != "$GITHUB_REPOSITORY" ]; then
+            repo="$ops_repo"
+            [ -n "$ops_token" ] && token="$ops_token"
+          fi
           issue="$(GH_TOKEN="$token" gh issue list -R "$repo" --label release-train --state open --limit 1 --json number -q '.[0].number // empty')"
           body="Desktop assets (\`latest*.yml\`) failed to upload for **$VERSION** ([run]($RUN_URL)). Clients following \`$VERSION\` will fall back to \`latest\` bounded by cap until rebuilt with \`workflow_dispatch\` (\`desktop=true\`)."
           if [ -n "$issue" ]; then

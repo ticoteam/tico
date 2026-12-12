@@ -2680,10 +2680,18 @@ def test_ops_issues_repo_routes_issue_calls_and_keeps_code_and_permission_calls_
 
 
 def test_ops_issues_defaults_to_github_repository_and_token_when_unset():
-    gh = rt.GitHub.from_env({"GITHUB_REPOSITORY": "ticoteam/tico", "GITHUB_TOKEN": "code_tok", "OPS_ISSUES_REPO": "  "})
-    assert gh.repo == "ticoteam/tico" and gh.issues_repo == "ticoteam/tico"
-    assert gh.token == "code_tok" and gh.issues_token == "code_tok"
-    assert gh._issues_client() is gh
+    for ops_repo in ("", "  ", "ticoteam/tico"):
+        gh = rt.GitHub.from_env(
+            {
+                "GITHUB_REPOSITORY": "ticoteam/tico",
+                "GITHUB_TOKEN": "code_tok",
+                "OPS_ISSUES_REPO": ops_repo,
+                "OPS_ISSUES_TOKEN": "ops_tok",
+            }
+        )
+        assert gh.repo == "ticoteam/tico" and gh.issues_repo == "ticoteam/tico"
+        assert gh.token == "code_tok" and gh.issues_token == "code_tok"
+        assert gh._issues_client() is gh
 
 
 def test_workflows_pass_ops_issues_env_and_use_from_env_in_fallbacks():
@@ -2717,7 +2725,7 @@ def test_workflows_pass_ops_issues_env_and_use_from_env_in_fallbacks():
     )
     assert report["env"]["OPS_ISSUES_REPO"] == "${{ vars.OPS_ISSUES_REPO }}"
     assert report["env"]["OPS_ISSUES_TOKEN"] == "${{ secrets.OPS_ISSUES_TOKEN }}"
-    assert '${OPS_ISSUES_REPO:-$GITHUB_REPOSITORY}' in report["run"]
+    assert 'if [ -n "$ops_repo" ] && [ "$ops_repo" != "$GITHUB_REPOSITORY" ]; then' in report["run"]
 
     ci = yaml.safe_load((rt.ROOT / ".github/workflows/ci.yml").read_text())
     owner_step = next(s for s in ci["jobs"]["main-red"]["steps"] if "tell_release_owner.sh" in str(s.get("run", "")))

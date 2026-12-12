@@ -416,7 +416,7 @@ class GitHub:
     def __init__(self, repo, token, api="https://api.github.com", issues_repo=None, issues_token=None):
         self.repo, self.token, self.api = repo, token, api.rstrip("/")
         self.issues_repo = (issues_repo or "").strip() or repo
-        self.issues_token = (issues_token or "").strip() or token
+        self.issues_token = ((issues_token or "").strip() or token) if self.issues_repo != repo else token
 
     @classmethod
     def from_env(cls, env, default_repo="ticoteam/tico"):

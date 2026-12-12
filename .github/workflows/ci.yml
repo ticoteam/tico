@@ -1014,6 +1014,7 @@ jobs:
     permissions:
       actions: write
       contents: read
+      issues: read
     steps:
       - name: Hand this run to main-red.yml
         continue-on-error: true
