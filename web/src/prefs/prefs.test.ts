@@ -1,5 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { applyTheme } from './theme';
 import { readPref, removePref, usePref, writePref } from './prefs';
 
 afterEach(() => {
@@ -76,4 +77,30 @@ describe('pref subscriptions', () => {
     expect(two.result.current[0]).toBe(0);
     expect(a).toBeGreaterThan(a0);
   });
+});
+
+it('shares the pending boot stylesheet, retries on error and uses the latest theme when it loads', () => {
+  const root = document.documentElement;
+  const boot = document.createElement('link');
+  boot.id = 'tico-palettes';
+  document.head.append(boot);
+  const palette = () => document.querySelector<HTMLLinkElement>('#tico-palettes');
+  try {
+    applyTheme('sky');
+    expect(palette()).toBe(boot);
+    boot.dispatchEvent(new Event('error'));
+    expect(palette()).toBeNull();
+    applyTheme('garden');
+    const retry = palette();
+    expect(retry?.href).toContain('looks/palettes.css');
+    applyTheme('dark');
+    retry?.dispatchEvent(new Event('load'));
+    expect(root.dataset.skin).toBeUndefined();
+    expect(root.dataset.theme).toBe('dark');
+  } finally {
+    palette()?.remove();
+    document.querySelector('meta[name="theme-color"]')?.remove();
+    delete root.dataset.theme;
+    delete root.dataset.skin;
+  }
 });

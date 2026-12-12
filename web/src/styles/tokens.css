@@ -1,69 +1,12 @@
-/* Copied from the mocks (system/tokens.css) on 2026-11-19. Do not edit by hand: additions go in tokens-app.css.
-   Changed at copy: font paths; the Bricolage face dropped (one family); the red danger tokens dropped (errors are grey).
-   Then the Layers change (decided Nov 19, plan/layers.html; the mock's "TODO app" in its elevation block) landed here:
-   --sheet-menu, --lift-tuck, the --z-tico/nav/chat sheet layers, --tuck-edge, --tuck-step, --tico-mark and the
-   surfaces and lifts of the elevation block. */
-/* system/tokens.css — Sheets. The one token file every mock loads.
-   Part 1 (to the phone rule) is directions/c-mono/tokens.css, every name and value as it was; only the font
-   paths moved. Part 2, "Foundations", names what the styles only implied. It adds names and changes none.
-   The board that shows all of it: system/foundations.html.
-
-   Every colour, type, space, radius, elevation and motion value of the direction, for both themes.
-   style.css names roles only, never a theme.
-
-   TOKEN PLAN
-   Idea      Three floating sheets on a ground, each at its own height, drawn in one grey ramp with no hue.
-             The only colour on a normal day is the Liquid Dot.
-   Colour    True greys. Dark: a near-black ground, sheets lifted one step each (navigation, chat, page).
-             Light: a light grey ground, white page, the other two sheets a breath off white.
-             Jade lives on the Dot alone: Tico, and the small Dot that marks "waits on you". Nothing else is
-             jade: no button, wash, bubble, ring or track.
-             Ink does the work jade used to do. The one filled button per bar is ink (white on dark, near-black
-             on light). Selection is a grey wash. Your own message is a grey one step above its sheet. The focus
-             ring is ink. A stage track is ink up to the current stage and quiet grey after it.
-             "Working now" is a quiet ring in ink that travels round the avatar.
-             "Late" is a thin outline pill with amber text, on a task row or a task card only (.pill-warn). Every other flag
-             is the grey .pill-flag, and an error is said in greys. No red or amber on Company.
-             Avatars keep a faint hue each, so teammates can be told apart at 16px.
-               ground   #E9E9E9 / #0B0B0B     page    #FFFFFF / #1A1A1A     chat      #FBFBFB / #161616
-               nav      #F4F4F4 / #111111     ink     #111111 / #F2F2F2     muted     #5E5E5E / #9C9C9C
-               line     #E4E4E4 / #262626     fill    #111111 / #F0F0F0     amber ink #8A5A10 / #E2B25A
-   Type      One family, Atkinson Hyperlegible Next. Page titles, hall names, large figures and the question that waits on you are heavier, not a second face
-             (its optical size axis does the work: tight and characterful when large). Atkinson Hyperlegible
-             Next for every line of interface text, 14px, unslashed zero.
-             Scale 12 / 13 / 14 / 16 / 20 / 22 / 26. Three weights: 400, 550, 650.
-   Layout    Three sheets on a ground with 8px gaps: navigation (low, almost part of the ground), the page (the
-             highest sheet) and chat (between the two). Inside a sheet nothing is a card: 34px rows, one strong
-             left axis for titles, marks hang in the margin, thin dividers between sections. Two things lift
-             off a sheet: a menu, and the answer that waits on you.
-             A task and Flow are one view of three sheets: a list (the pipeline by stage; its Flow control narrows
-             it to the rows that need your answer) in place
-             of navigation, the task (standing line, title, page tabs, then the open page), and the task's chat
-             with the one answer card above the message box. A page is HTML an agent wrote, shown in an iframe:
-             one that keeps its own look is paper (8px corners, 12px in) on a darker desk; one that takes Tico's
-             colours sits in the sheet under a rule.
-   Identity  People are circles and agents are rounded squares at every size (at 16px a plain colour chip, no letters).
-             Working now = an ink ring travelling round the avatar. The Dot is Tico, and Tico's mark on anything
-             that waits on you.
-   Motion    200 to 240ms, a gentle spring on things a person opened; the Dot and working marks breathe; nothing
-             else moves by itself.
-
-   CHECKS
-   - Height without colour: each sheet has its own tone and its own two-layer shadow (black, never tinted). In
-     dark the tones carry it (0B ground, 11, 16, 1A) with a top highlight; in light the shadows carry it.
-   - Contrast (AA), measured: muted text is 5.2:1 or better on every surface it sits on in both themes (lowest
-     on a chosen row in dark); ink on the filled button is 16:1 or better; amber "Late" text is 5.9:1 on the
-     light page (5.0:1 on a chosen row) and 8.9:1 on the dark page. Faint (about 3:1) is for marks only.
-   - Radius follows hierarchy (14 sheet, 12 lifted card, 8 control, 7 row, 6 chip). No gradient but the Dot's
-     own tonal fall. No uppercase eyebrow labels, no mono for small data, no middle-dot meta. */
+/* Tico interface tokens. Agent faces use their own hue, people are circles. */
 
 @font-face{font-family:"Atkinson Hyperlegible Next";font-style:normal;font-weight:200 800;font-display:swap;src:url(/fonts/atkinson-hyperlegible-next.woff2) format("woff2")}
 @font-face{font-family:"JetBrains Mono";font-style:normal;font-weight:100 800;font-display:swap;src:url(/fonts/jetbrains-mono.woff2) format("woff2")}
 
 :root{
   /* type */
-  --font-text:"Atkinson Hyperlegible Next",system-ui,-apple-system,"Segoe UI",sans-serif;
-  --font-display:"Atkinson Hyperlegible Next",system-ui,sans-serif; /* one family. Titles are the text face, heavier. Kept as its own token so a second face is one line away. */
+  --font-text:"Atkinson Hyperlegible Next",system-ui,sans-serif;
+  --font-display:var(--font-text);
   --font-code:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
   --t-xs:12px;      /* counts, pills, time */
   --t-sm:13px;      /* secondary text, section names */
@@ -74,7 +17,7 @@
   --t-ask:24px;     /* the question that waits on you: the largest text after a title */
   --t-title:26px;   /* page title */
   --t-hall:22px;    /* hall names, in plain ink */
-  --w-text:400;--w-strong:550;--w-title:650;
+  --w-text:400;--w-strong:500;--w-title:640;
   --lh-tight:1.2;--lh:1.45;--lh-read:1.55;
   --track-title:-.018em;--track-hall:-.025em;
 
@@ -210,14 +153,14 @@
 
 :root{
   /* ---------- type ----------
-     Two faces and one for code.
-       --font-display  Atkinson Hyperlegible Next  titles, hall names, figures, the question that waits on you
-       --font-text     Atkinson Hyperlegible Next  every other line, with font-feature-settings:var(--feat-text)
-       --font-code     JetBrains Mono              code only, never small data
+     Interface text and code.
+       --font-display  System UI                   titles, hall names, figures, the question that waits on you
+       --font-text     System UI                   every other line, with font-feature-settings:var(--feat-text)
+       --font-code     JetBrains Mono              code and identifiers
      A step is a font shorthand plus its tracking:
        font:var(--type-title);letter-spacing:var(--track-title)
      The font shorthand resets font-feature-settings, so set --feat-text after it on text-face steps.
-     Three weights only: --w-text 400, --w-strong 550, --w-title 650. */
+     Three weights only: --w-text 400, --w-strong 500, --w-title 640. */
   --t-micro:11px;                 /* the smallest text: a key cap, a tag on a picture. Never a sentence */
   --t-field:max(16px,1em);        /* a field typed in on touch: 16px or its own size, so iOS does not zoom on focus */
   --lh-display:1.1;               /* figures and hall names, one line */

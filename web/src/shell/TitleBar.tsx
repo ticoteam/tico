@@ -1,5 +1,7 @@
 import { createContext, Fragment, use, type ReactNode } from 'react';
 import { isMac } from '@/actions';
+import { Dot } from '@/tico/dot';
+import { Link } from '@/kit/Link';
 import { Avatar, type AvatarKind } from '@/kit/Avatar';
 import { FlowMark } from '@/kit/FlowMark';
 import { Icon } from '@/kit/Icon';
@@ -14,7 +16,7 @@ import './TitleBar.css';
    buttons): the companies over the rail, Back and Forward against search, search in the middle, and at the end where
    you are (the trail, with its recent views) and you. Every company's mark (only the desktop app holds the list; a
    browser shows this one): this one with its name and the wheel to its settings, another switches the window to it,
-   and a faint + adds one (desktop only). After a hairline, your face opens your menu (you, the theme, Sign out).
+   and a faint + adds one (desktop only). After a hairline, your face opens your menu (you, Sign out).
    Phones keep the menu's pick (Menu.tsx). */
 
 /** The trail the frame draws (Trail), given to the title bar for its end, before you. */
@@ -33,7 +35,7 @@ export interface TitleBarProps {
   /** Add a company; desktop only. */
   onAdd?: () => void;
   me: { name: string; kind: AvatarKind; hue: number; short: string };
-  /** Your rows: you, the theme, Sign out. */
+  /** Your rows: you, Sign out. */
   accountMenu?: ReactNode;
 }
 
@@ -79,6 +81,10 @@ export function TitleBar(p: TitleBarProps) {
   return (
     <>
       <div className="shell-title-start">
+        <Link href="/fleet" className="shell-logo" aria-label="Tico Home">
+          <Dot size={25} />
+          <span>Tico</span>
+        </Link>
         <TooltipGroup>
           <div className="shell-cos" role="group" aria-label="Companies">
             {list.map((c) =>

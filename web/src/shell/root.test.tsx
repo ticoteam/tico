@@ -676,7 +676,7 @@ describe('the root', () => {
 
   /* J1c (Dec 2): on a desktop the company and you are in the title bar, right of the trail; the menu's head keeps the
      "?" and its fold. Your face opens your rows; the wheel beside the company's name opens its settings. */
-  it('the title bar holds the company and you: your face opens you with the theme and Sign out; the wheel, the company’s settings @s1189 @s1206', async () => {
+  it('the title bar holds the company and you: your face opens you with Sign out; the wheel, the company’s settings @s1189 @s1206', async () => {
     people(MAYA, QA);
     const router = show('/');
     const nav = await screen.findByRole('navigation', { name: 'Main' });
@@ -693,12 +693,7 @@ describe('the root', () => {
     const pick = await within(title).findByRole('button', { name: 'Maya Okafor' });
     fireEvent.click(pick);
     const menu = await screen.findByRole('menu');
-    for (const [name, theme] of [['Light', 'light'], ['Auto', 'system'], ['Dark', 'dark']] as const) {
-      fireEvent.click(within(menu).getByRole('button', { name }));
-      expect(vi.mocked(run)).toHaveBeenCalledWith('settings.setTheme', { theme }, { via: 'click' });
-      // the settings actions load with the first press: each pick lands before the next is pressed
-      await act(() => vi.mocked(run).mock.results.at(-1)?.value as Promise<unknown>);
-    }
+    expect(within(menu).queryByRole('button', { name: 'Light' })).toBeNull();
     // your row: your own settings, in Settings' Account section
     fireEvent.click(within(menu).getByRole('menuitem', { name: /Maya Okafor/ }));
     expect(vi.mocked(run)).toHaveBeenCalledWith('shell.goTo', { to: '/settings/account' }, { via: 'click' });

@@ -1,4 +1,4 @@
-import { useLocation, useNavigate, useRouter, type LinkProps } from '@tanstack/react-router';
+import { Link, useLocation, useNavigate, useRouter, type LinkProps } from '@tanstack/react-router';
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
 import { CardsContext } from '@/kit/Popover';
 import { Icon } from '@/kit/Icon';
@@ -160,6 +160,10 @@ export function Desk(p: DeskProps) {
             </header>
             <div className="desk-row">
               <nav className="desk-rail" aria-label="Main" inert={mate || undefined}>
+                <Link to="/fleet" className={top === 'fleet' ? 'desk-mode is-on' : 'desk-mode'} data-target="nav:fleet">
+                  <Icon name="fleet" />
+                  <span className="desk-mode-l">Home</span>
+                </Link>
                 {p.parts.dock}
                 {p.parts.rail}
               </nav>

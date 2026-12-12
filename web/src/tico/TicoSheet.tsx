@@ -203,7 +203,7 @@ export function TicoSheet() {
         ) : room.data && chatMod && chatId ? (
           // the chat's code loads as the sheet first opens, the bones in its place meanwhile; kept after, folded or not.
           // Main carries the day's feed, the setup's lines and the page intros; another thread is its messages alone.
-          <chatMod.TicoChat key={chatId} room={chatId} main={onMain} from={fromPage(pageAt(path ?? '/', search))} extra={onMain && extra.length ? extra : undefined} feed={onMain ? feed.lines : undefined} />
+          <chatMod.TicoChat key={chatId} room={chatId} main={onMain} shown={shown} from={fromPage(pageAt(path ?? '/', search))} extra={onMain && extra.length ? extra : undefined} feed={onMain ? feed.lines : undefined} />
         ) : room.data && chatFailed ? (
           <>
             <TicoDot id={room.data} />

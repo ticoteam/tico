@@ -1009,3 +1009,53 @@ test('long lists run on: a stage of 300 in List view and on a phone board and a 
   clean(tagged);
   await tagged.context().close();
 });
+
+test('Home assigns work to the chosen agent and opens its chat', async ({ browser, hub }) => {
+  const page = await open(browser, hub, '/fleet');
+  const fleet = page.getByRole('main', { name: 'Home' });
+  await expect(fleet.getByRole('button', { name: 'Org', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(fleet.getByRole('button', { name: 'Graph', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(fleet.getByTestId('home-focus').getByRole('link', { name: /^Chat with Dana/i })).toBeVisible();
+  await fleet.getByRole('button', { name: 'Table', exact: true }).click();
+  const subject = 'Review the launch checklist';
+  await fleet.getByRole('searchbox').fill('builder-openai');
+  await fleet.getByRole('button', { name: 'Assign task to builder-openai' }).click();
+  const form = page.getByRole('dialog', { name: 'New task' });
+  await form.getByRole('textbox', { name: 'Title' }).fill(subject);
+  await form.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(form).toBeHidden();
+  await expect(fleet.getByRole('link', { name: 'Chat with builder-openai' }).first()).toBeVisible();
+  const saved = await api<{ tasks: { title: string; owner_id: string }[] }>(hub, 'tasks?status=open');
+  expect(saved.tasks.filter((row) => row.title === subject).map((row) => row.owner_id)).toEqual(['bot:builder-openai']);
+  await fleet.getByRole('link', { name: 'Chat with builder-openai' }).first().click();
+  await expect(page.getByRole('dialog', { name: 'Teammate' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(fleet).toBeVisible();
+  clean(page);
+});
+
+test('Home uses the theme from account settings and adds a goal', async ({ browser, hub }) => {
+  const page = await open(browser, hub, '/settings/account');
+  await page.getByRole('button', { name: /^Themes, / }).click();
+  await page.keyboard.press('Control+j');
+  await expect(page.getByRole('dialog', { name: 'Choose a theme' })).toBeVisible();
+  await page.getByRole('button', { name: 'Cloud Harbor' }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-skin', 'sky');
+  await page.goto(hub.url + '/fleet');
+  const main = page.getByRole('main', { name: 'Home' });
+  await expect(main.getByRole('button', { name: 'Themes' })).toHaveCount(0);
+  await expect(main.getByRole('button', { name: 'Graph', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await main.getByRole('button', { name: 'Goals', exact: true }).click();
+  await expect(main.getByRole('button', { name: 'Graph', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await main.getByRole('button', { name: 'Add goal' }).click();
+  const form = page.getByRole('dialog', { name: 'Add goal' });
+  await form.getByRole('textbox').fill('Lower operating costs');
+  await form.getByRole('button', { name: 'Add goal' }).click();
+  await expect(form).toBeHidden();
+  await expect(main.getByText('Lower operating costs', { exact: true }).first()).toBeVisible();
+  await page.reload();
+  await expect(page.locator('html')).toHaveAttribute('data-skin', 'sky');
+  await main.getByRole('button', { name: 'Goals', exact: true }).click();
+  await expect(main.getByText('Lower operating costs', { exact: true }).first()).toBeVisible();
+  clean(page);
+});

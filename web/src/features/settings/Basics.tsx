@@ -1,3 +1,4 @@
+import { ThemePicker } from '@/prefs/ThemePicker';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
@@ -605,12 +606,6 @@ function SyncForm({ v, onToken }: { v: DirectoryView; onToken: (token: string) =
 
 // ---------------------------------------------------------------- Account (you, this device, your tokens)
 
-const THEMES = [
-  { value: 'dark', label: 'Dark' },
-  { value: 'light', label: 'Light' },
-  { value: 'system', label: 'System' },
-] as const;
-
 const MOTIONS = [
   { value: 'system', label: 'System' },
   { value: 'more', label: 'More' },
@@ -808,8 +803,8 @@ export function Account() {
       </Section>
       <Section name="This device" target="setting:device">
         <Facts label="This device">
-          <Line label="Theme" target="setting:theme">
-            <Segmented label="Theme" options={THEMES} value={theme} onValueChange={(t) => void act('settings.setTheme', { theme: t })} />
+          <Line label="Appearance" target="setting:theme">
+            <ThemePicker theme={theme} choose={(t) => void act('settings.setTheme', { theme: t })} />
           </Line>
           <Line label="Motion" target="setting:motion">
             <Segmented label="Motion" options={MOTIONS} value={motion} onValueChange={(m) => void act('settings.setMotion', { motion: m })} />

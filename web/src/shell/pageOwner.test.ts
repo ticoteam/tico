@@ -28,6 +28,7 @@ const ROUTES: Record<string, [path: string, page: string, owner: 'page' | 'tico'
   'company.strategy_.$tab.tsx': ['/company/strategy/brand', 'goals', 'page'],
   'company.usage.tsx': ['/company/usage', 'usage', 'page'],
   // old Flow links: they only pass on, to the task and to the Inbox
+  'fleet.tsx': ['/fleet', 'fleet', 'tico'],
   'flow.$task.tsx': ['/flow/t1', 'flow', null],
   'flow.index.tsx': ['/flow', 'flow', null],
   'improve.tsx': ['/improve', 'improve', 'tico'],

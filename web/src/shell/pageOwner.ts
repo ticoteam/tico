@@ -109,6 +109,8 @@ function mapped(path: string): PageAt {
       if (a === 'style-guide') return chat('style-guide', 'Style guide');
       return page('settings', 'Settings');
     }
+    case 'fleet':
+      return tico('fleet', 'Home');
     case 'calendar':
       return tico('calendar', 'Calendar');
     case 'improve':

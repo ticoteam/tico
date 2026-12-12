@@ -43,7 +43,7 @@ export const SECTIONS: readonly Section[] = [
   {
     id: 'alignment',
     label: 'Alignment',
-    icon: 'updates',
+    icon: 'target',
     to: '/alignment',
     pages: [
       { id: 'alignment', label: 'Goals & Plans', to: '/alignment' },
@@ -55,7 +55,7 @@ export const SECTIONS: readonly Section[] = [
   {
     id: 'automations',
     label: 'Automations',
-    icon: 'auto',
+    icon: 'orbit',
     to: '/company/routines',
     pages: [
       { id: 'company/routines', label: 'Routines', to: '/company/routines' },

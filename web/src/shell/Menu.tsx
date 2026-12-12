@@ -18,7 +18,7 @@ import './Menu.css';
    Team: the org chart and your DMs, with Message and Call beside it; every other conversation is the Inbox's Threads.
    No counts, dots or asks there: a face's thin ring while they work is its one signal. */
 
-export type MenuRowId = 'inbox' | 'tasks' | Section['id'];
+export type MenuRowId = 'fleet' | 'inbox' | 'tasks' | Section['id'];
 
 export interface MenuCounts {
   /* what is left in the Inbox's main list, beside Inbox ("99+" past its cap) */
@@ -87,7 +87,7 @@ export interface MenuProps {
   /* The pick at the head is the company and you (concept D, Nov 23): one menu holds both. Its top half is these rows
      (this company, the others the desktop app holds, Add company) under "Companies", then the company's settings; */
   companyMenu?: ReactNode;
-  /* its bottom half, under a rule: you (your row opens your own settings, the theme on its right), then Sign out.
+  /* its bottom half, under a rule: you (your row opens your own settings), then Sign out.
      With neither, the pick is a plain button that calls onPickCompany. */
   accountMenu?: ReactNode;
   onPickCompany?: () => void;
@@ -102,6 +102,7 @@ export interface MenuProps {
 }
 
 const ROWS: { id: MenuRowId; label: string; icon: IconName; to: string; section?: Section }[] = [
+  { id: 'fleet', label: 'Home', icon: 'fleet', to: '/fleet' },
   { id: 'inbox', label: 'Inbox', icon: 'inbox', to: '/inbox' },
   { id: 'tasks', label: 'Tasks', icon: 'tasks', to: '/tasks' },
   ...SECTIONS.map((x) => ({ id: x.id, label: x.label, icon: x.icon, to: x.to, section: x })),
