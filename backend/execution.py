@@ -2140,7 +2140,7 @@ class Execution:
             "finance_reader": None if relationship else (acting or bot_who).actor,
         }
 
-    def _assemble_prompt(self, c, answer, pctx):
+    def _assemble_prompt(self, c, answer, pctx, *, replaying=False):
         """Assemble the read-only prompt fields of a claimed attempt (history, relations, worktrees, moved_history,
         runner wire names, learned, task_context, updates, browser_exit, scoped_wake). Safe to run either inside a
         pooled read_transaction() outside WriterGate or inline for direct start_claimed() callers."""
@@ -2205,9 +2205,12 @@ class Execution:
                 task["worktree_recovery"] = recovery_notes
 
         # Runner wire names (backend/runner_wire.py): the stored text beside the decoded values, as runners read them.
-        runner_wire.message(c, msg, who=bot_who, auth=self.auth)
+        # On replay, store.mutate's scoped_wake may already have stripped unreadable reconcile entries from msg["refs"],
+        # so serialize its in-memory refs (as_read=True) rather than reloading the raw unscoped messages.refs column.
+        runner_wire.message(c, msg, as_read=replaying, who=bot_who, auth=self.auth)
         mark_same_session(c, bot_id, conv, lane, history)
-        runner_wire.messages(c, history, who=bot_who, auth=self.auth)
+        if not (relationship or making_page):
+            runner_wire.messages(c, history, who=bot_who, auth=self.auth)
         runner_wire.conversation(c, conv)
         runner_wire.conversation(c, conversation)  # the claim's copy (thread_payload) was made before
         wire_task = runner_wire.task(task)
@@ -2298,9 +2301,10 @@ class Execution:
     def finalize_claim_prompt(self, c, who, answer, prompt_ctx=None):
         """Run deferred read-only prompt assembly and privacy checks outside WriterGate.
         Returns (answer, None) on success or (answer, Problem) on privacy refusal."""
+        self.auth.sync_access(c)
         replaying = prompt_ctx is None
         pctx = prompt_ctx if not replaying else self._pctx_from_saved(c, who, answer["attempt"])
-        self._assemble_prompt(c, answer, pctx)
+        self._assemble_prompt(c, answer, pctx, replaying=replaying)
         check_who = who
         reader = None
         if replaying:
