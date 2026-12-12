@@ -272,6 +272,57 @@ def test_a_move_to_a_cloud_machine_not_made_yet_is_refused_before_one_is_billed(
     assert placed(cloud)["ops"] == m["runner_id"]
 
 
+@pytest.mark.parametrize("route", ["existing-machine", "new-machine", "place"])
+def test_cloud_placement_recovers_a_revoked_assignment_with_verified_history(cloud, monkeypatch, route):
+    api = cloud.api
+    target = shared_enrolled(cloud, "finance") if route == "existing-machine" else None
+    source = runner(api)
+    with cloud.store.transaction() as c:
+        c.execute("UPDATE bot_config SET repo='Acme/emp-ops' WHERE bot='ops'")
+    assign(api, source, "ops")
+    report_repo(api, source, "ops", published=False)
+    post(api, f"computers/{source['runner_id']}/revoke", {"confirm_assigned": True})
+
+    history = False
+    checks = []
+
+    def repository_history(repo):
+        assert repo == "Acme/emp-ops"
+        checks.append(repo)
+        return history
+
+    monkeypatch.setattr(api.app.state.github_app, "repository_history", repository_history)
+    if route == "place":
+        # A bot already set to Cloud by an older server can ask to place again while no computer is available.
+        with cloud.store.transaction() as c:
+            assert CM.adopt(c, "ops")
+        path, choice = "bots/ops/place", {}
+    else:
+        path, choice = "bots/ops/cloud-machine", {"mode": "cloud", "placement": "shared"}
+    blocked = post(api, path, choice, expected=409)
+    assert blocked["error"]["code"] == "repository_unpublished"
+    assert placed(cloud)["ops"] == source["runner_id"]
+    assert (cloud.row() or {}).get("mode", "computer") == ("cloud" if route == "place" else "computer")
+    assert len(checks) == 1
+
+    history = True
+    answer = post(api, path, choice)
+    if route == "place":
+        assert answer["waiting"] is True
+    if target is None:
+        target = enroll_made(cloud, CM.SHARED)["runner_id"]
+        history = None
+        cloud.tick()
+        assert placed(cloud)["ops"] == source["runner_id"]
+        assert len(checks) == 3
+        history = True
+        cloud.tick(10)
+        assert len(checks) == 3
+        cloud.tick(50)
+        assert len(checks) == 4
+    assert placed(cloud)["ops"] == target
+
+
 @pytest.mark.parametrize("fields", [{"published": True}, {}])
 def test_a_move_to_a_cloud_machine_not_made_yet_is_allowed_when_the_history_is_on_github_or_unreported(cloud, fields):
     m = runner(cloud.api)

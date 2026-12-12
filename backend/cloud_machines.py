@@ -1734,7 +1734,7 @@ def unplaced(c, bot):
 TEMPORARY_REFUSALS = ("busy", "removing", "version_conflict")
 
 
-def bind(c, execution, bot, lasting=False):
+def bind(c, execution, bot, lasting=False, *, verified_repository=None):
     """Assign a cloud-mode bot to its machine's computer if it is not on it. False while it can't be (a turn still out
     on the old computer): asked again at the next look, and meanwhile the bot takes no new turn on the old computer
     (`move_drain`), so a bot that is never idle there still moves once its running turns end. With `lasting` (a
@@ -1751,8 +1751,8 @@ def bind(c, execution, bot, lasting=False):
         # go to (#3587: binding to it was refused "Computer is not registered"), and it can never check in again. The
         # bot waits where it is; its own such machine is deleted, and its want makes a new one. Not while a turn is
         # still out on that computer: its work is on that disk, so the deletion waits for a later look, as a person's
-        # removal waits (`remove`). Never when that computer last said the bot's history is not on GitHub
-        # (`stranded`): the disk is its only copy, so it stays for a person to recover.
+        # removal waits (`remove`). A nonempty GitHub repo allows a move, but the retired disk can still hold local
+        # work. Keep it when the revoked computer reported an unpublished checkout.
         from .execution import stranded
 
         if (
@@ -1781,7 +1781,7 @@ def bind(c, execution, bot, lasting=False):
         if lasting and placed_on:
             from .execution import stranded
 
-            if blocked := stranded(c, execution.store.settings, bot, placed_on["runner_id"], None):
+            if blocked := stranded(c, execution.store.settings, bot, placed_on["runner_id"], None, verified_repository):
                 raise Problem("repository_unpublished", blocked, 409)
         return False
     if placed_on and placed_on["runner_id"] == target:
@@ -1796,6 +1796,7 @@ def bind(c, execution, bot, lasting=False):
             execution.auth.owner_identity(c),
             bot,
             SimpleNamespace(runner_id=target, expected_generation=placed_on["generation"] if placed_on else 0),
+            verified_repository=verified_repository,
         )
     except Problem as exc:
         c.execute("ROLLBACK TO cloud_bind")
@@ -2565,7 +2566,7 @@ CLOUD_SUPPORT_ERRORS = {
 def wire(app, settings: "Settings", store: "Store", execution: "Execution") -> None:
     """The cloud machines' manager on `app` (`app.state.cloud_machines`, started by the lifespan), where the old install
     call stood: it reads the app's vault when it needs one, and tells onboarding when a cloud machine is offered."""
-    service = Manager(store, settings, execution)
+    service = Manager(store, settings, execution, github=app.state.github_app)
     service.vault_of = lambda: getattr(app.state, "vault", None)
     onboarding = getattr(app.state, "onboarding", None)
     service.on_offered = onboarding.on_cloud_offered if onboarding is not None else None
@@ -2794,10 +2795,19 @@ def cloud_machine_set(bot: str, request: Request, body: Change, deps: Injected):
     restarts at it once its turns finish), `always_on` keeps it running, `pause_minutes` (5 to 1440)
     pauses it after that many idle minutes, and `grow_storage` (until set, the company's) moves it to the next size
     with more disk when its disk is nearly full. Those who manage the bot only; Tico Cloud only."""
-    auth, mutate = deps.auth, deps.mutate
+    store, auth, mutate = deps.store, deps.auth, deps.mutate
     execution = _services(request).execution
     who = request.state.identity
     auth.domain(who)
+    with store.read() as c:
+        bot = _known(c, bot)
+    from .execution import verified_revoked_repository
+
+    verified = (
+        verified_revoked_repository(store, request.app.state.github_app, auth, who, bot)
+        if body.mode == "cloud" or body.placement is not None
+        else None
+    )
     return mutate(
         request,
         body,
@@ -2813,6 +2823,7 @@ def cloud_machine_set(bot: str, request: Request, body: Change, deps: Injected):
                 body.placement,
                 body.pause_minutes,
                 body.grow_storage,
+                verified_repository=verified,
             ),
             **note_field(c, body.size),
         },

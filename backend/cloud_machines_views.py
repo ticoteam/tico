@@ -356,6 +356,8 @@ def change(
     placement: Any = None,
     pause_minutes: Any = None,
     grow_storage: Any = None,
+    *,
+    verified_repository: Any = None,
 ):
     """A person's choice for the bot: a cloud machine (`mode` cloud), which one (`placement` shared or own), its own
     machine's size (a running machine restarts at it once its turns finish), Always on, Pause after (`pause_minutes`,
@@ -413,7 +415,7 @@ def change(
     if after["mode"] == "cloud":
         chose = mode is not None or placement is not None
         # onto a machine that is there already; else when it is made. A person's choice of a machine hears a lasting refusal.
-        CM.bind(c, execution, bot, lasting=chose)
+        CM.bind(c, execution, bot, lasting=chose, verified_repository=verified_repository)
     CM.H.event(
         c,
         who.actor,

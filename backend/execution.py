@@ -659,7 +659,9 @@ def stranded(c, settings, bot, source_id, target_id, verified_repository=None):
         return ""
     source, here = _reported(c, source_id, bot)
     if here.get("published") is not False or (
-        verified_repository and verified_repository == revoked_repository(c, settings, bot)
+        verified_repository
+        and verified_repository[0] == source_id
+        and verified_repository == revoked_repository(c, settings, bot)
     ):
         return ""
     if c.execute("SELECT 1 FROM runners WHERE id=? AND revoked_at IS NOT NULL", (source_id,)).fetchone():
