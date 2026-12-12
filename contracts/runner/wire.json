@@ -74,7 +74,15 @@
     "complete.request.parent_message_id": "echoed only from the claim's message.parent_message_id, which only a server with native threads sends; an older server's claim has none, so the runner never sends it there"
   },
   "retired": {
-    "x-note": "Fields (`fields`) and enum values (`values`) a kept release copy names that its runner never sends (requests) or reads (answers), so the server no longer has them. scripts/check_wire_contract.py takes each copy without them; an entry no kept copy names fails the check. Key: '<endpoint>.request|answer<path>', `[]` for an array's items."
+    "x-note": "Fields (`fields`) and enum values (`values`) a kept release copy names that its runner never sends (requests) or reads (answers), so the server no longer has them. scripts/check_wire_contract.py takes each copy without them; an entry no kept copy names fails the check. Key: '<endpoint>.request|answer<path>', `[]` for an array's items, `*` for each value of a map.",
+    "complete.request": {
+      "x-note": "Session rotation for size left runner-rs in v0.4.12 (#1597): no runner in the window sends `rotated`.",
+      "fields": ["rotated"]
+    },
+    "heartbeat.request.readiness.bots.*": {
+      "x-note": "Routines are the hub's own rows since v0.5.4: no runner in the window reports them.",
+      "fields": ["schedules", "schedule_error", "routine_revisions", "routine_preparation_error"]
+    }
   },
   "$defs": {
     "BrowserCommandsAnswer": {

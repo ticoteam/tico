@@ -410,13 +410,6 @@ def load(c):
     return out
 
 
-# What a runner before this release said when nothing supervised it; the line now says how to fix that.
-NO_SUPERVISOR = (
-    "no supervisor would start this runner again after an update: run `scripts/tico-computer install` "
-    "once on this computer and it updates itself"
-)
-
-
 def only_flattened_links(update):
     """The runner checks content and the index; file names alone cannot prove that a repair is safe."""
     return (
@@ -456,9 +449,7 @@ def view(row, server=None):
         "target": row.get("update_target") or "",
         "running": row.get("update_running"),
         "handed_back": row.get("update_handed_back"),
-        "error": NO_SUPERVISOR
-        if str(row.get("update_error") or "").startswith("nothing would start this runner")
-        else row.get("update_error") or "",
+        "error": row.get("update_error") or "",
         "min_runner": floor(server),
     }
 

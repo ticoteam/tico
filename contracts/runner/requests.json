@@ -130,44 +130,11 @@
      "title": "Repository Revision",
      "type": "string"
     },
-    "routine_preparation_error": {
-     "default": "",
-     "maxLength": 500,
-     "title": "Routine Preparation Error",
-     "type": "string"
-    },
-    "routine_revisions": {
-     "items": {
-      "type": "string"
-     },
-     "maxItems": 100,
-     "title": "Routine Revisions",
-     "type": "array"
-    },
     "runtime": {
      "default": "",
      "maxLength": 100,
      "title": "Runtime",
      "type": "string"
-    },
-    "schedule_error": {
-     "default": "",
-     "maxLength": 500,
-     "title": "Schedule Error",
-     "type": "string"
-    },
-    "schedules": {
-     "anyOf": [
-      {
-       "items": {},
-       "type": "array"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null,
-     "title": "Schedules"
     },
     "sign_in": {
      "default": "unknown",
@@ -521,17 +488,6 @@
      "default": false,
      "title": "Retryable",
      "type": "boolean"
-    },
-    "rotated": {
-     "anyOf": [
-      {
-       "$ref": "#/$defs/RunRotation"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
     },
     "session": {
      "anyOf": [
@@ -1628,42 +1584,6 @@
     "count"
    ],
    "title": "RunPush",
-   "type": "object"
-  },
-  "RunRotation": {
-   "additionalProperties": false,
-   "properties": {
-    "limit": {
-     "minimum": 0,
-     "title": "Limit",
-     "type": "integer"
-    },
-    "reason": {
-     "enum": [
-      "tokens",
-      "turns"
-     ],
-     "title": "Reason",
-     "type": "string"
-    },
-    "tokens": {
-     "minimum": 0,
-     "title": "Tokens",
-     "type": "integer"
-    },
-    "turns": {
-     "minimum": 0,
-     "title": "Turns",
-     "type": "integer"
-    }
-   },
-   "required": [
-    "reason",
-    "tokens",
-    "turns",
-    "limit"
-   ],
-   "title": "RunRotation",
    "type": "object"
   },
   "RunSession": {

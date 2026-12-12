@@ -406,35 +406,9 @@ def _given(c):
     return found
 
 
-def given_of(c, runner_ids):
-    """_given for these computers only: the same entries for their keys, and a mapping that reads the whole of _given
-    for any other key, an iteration or its length (claim_loads.Part). A claim's check of one job reads only its
-    computer's grants under the write lock, not every computer's."""
-    from . import read_cache
-    from .claim_loads import Part
-
-    values = read_cache.cache(c)
-    if values is not None and "model_subscriptions.given" in values:
-        return values["model_subscriptions.given"]
-    wanted = set(runner_ids)
-    if not _present(c):
-        return {}
-    return Part(
-        _given_rows(c, sorted(wanted)) if wanted else {},
-        lambda key: isinstance(key, tuple) and len(key) == 2 and key[0] in wanted,
-        lambda: _given(c),
-        # Whether any computer is given one, read now with the rows (the whole read's truth), once.
-        c.execute("SELECT 1 " + _GIVEN_FROM + " LIMIT 1").fetchone() is not None,
-    )
-
-
 def _keys_of(given, runner_id):
-    """The (runner_id, runtime) keys `given` holds for this computer, in its order, without reading every computer's
-    when `given` is a claim's narrow read that holds this one's (given_of)."""
-    from .claim_loads import Part
-
-    keys = given.rows if isinstance(given, Part) and given.inside((runner_id, "")) else given
-    return [key for key in keys if key[0] == runner_id]
+    """The (runner_id, runtime) keys `given` holds for this computer, in its order."""
+    return [key for key in given if key[0] == runner_id]
 
 
 def _given_rows(c, runner_ids=None):

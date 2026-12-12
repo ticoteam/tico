@@ -915,9 +915,8 @@ def without_unknown_fallback(config: Any, readiness: Any):
     return config
 
 
-def restrict_fallbacks(config: Any, paid_tools: Any, caps: Any):
+def restrict_fallbacks(config: Any, paid_tools: Any):
     """Keep a turn on unset tools when it starts on an unset tool."""
-    E = _E()
     from .harnesses import runtime_of  # pyright: ignore[reportUnknownVariableType] - untyped module
 
     config = {**config, "blocked_fallback_runtimes": sorted(paid_tools)}
@@ -925,12 +924,6 @@ def restrict_fallbacks(config: Any, paid_tools: Any, caps: Any):
     named = cast("dict[Any, Any]", fallback) if isinstance(fallback, dict) else cast("dict[Any, Any]", {})
     if named.get("harness") and cast(Any, runtime_of)(named["harness"]) in paid_tools:
         config.pop("fallback")
-        named = cast("dict[Any, Any]", {})
-    if E.agent_subscriptions.CAPABILITY not in caps and (
-        not named.get("harness") or E.fallback_uses_primary_login(config, named, config.get("runtime"))
-    ):
-        # Older runners get automatic hops from the company config and cannot filter them per turn.
-        config["fallback"] = {"off": True}
     return config
 
 
@@ -965,13 +958,7 @@ def fallback_choice(
     paid_tools = E.agent_subscriptions.loaded_picks(c, bot, loads)
     if paid_tools:
         record = loads.record if loads is not None else E.providers.load(c, settings)
-        runner = (
-            loads.runner_of(c, runner_id, live=True)
-            if loads is not None
-            else c.execute(E.model_subscriptions.RUNNER_CAPABILITIES_SQL, (runner_id,)).fetchone()
-        )
-        caps = E.H._json(runner["capabilities"], cast("list[Any]", [])) if runner else cast("list[Any]", [])
-        config = E.restrict_fallbacks(E.providers.fill(record, config), paid_tools, caps or cast("list[Any]", []))
+        config = E.restrict_fallbacks(E.providers.fill(record, config), paid_tools)
     fallback = config.get("fallback")
     named = cast("dict[Any, Any]", fallback) if isinstance(fallback, dict) else cast("dict[Any, Any]", {})
     if named.get("off"):

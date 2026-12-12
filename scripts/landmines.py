@@ -53,6 +53,10 @@ side effects in Python transactions rather than hidden SQLite triggers), no stor
 / mutate called directly inside an async def in shipped backend code (a ratchet: offload SQLite work via
 asyncio.to_thread), and no duplicate Viewer / is_admin / is_direct_human helpers outside backend/visibility/ and
 backend/auth.py (a ratchet).
+
+One keeps runner compatibility from outliving the runners it serves: a branch kept for older runners carries
+`# compat: runner<X.Y.Z` (the first release that no longer needs it), and expired-runner-compat (a ban) fails it once
+backend/runner_versions.py floor() reaches X.Y.Z. The floor is read from that file without importing the backend.
 """
 
 import argparse
@@ -61,6 +65,7 @@ import collections
 import functools
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -1365,6 +1370,62 @@ def duplicate_visibility_helpers(path, text):
     return sorted(lines)
 
 
+RUNNER_VERSIONS = "backend/runner_versions.py"
+COMPAT_MARKER = re.compile(r"#\s*compat:\s*runner\s*<\s*(\S*)")
+RELEASE = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
+
+
+def compat_scope(path):
+    return path.endswith(".py") and path.startswith(("backend/", "clients/"))
+
+
+def _release(value):
+    match = RELEASE.fullmatch(str(value or "").strip())
+    return tuple(int(part) for part in match.groups()) if match else None
+
+
+@functools.cache
+def runner_floor(root=ROOT):
+    """backend/runner_versions.py floor() as (major, minor, patch), read without importing the backend: the later of
+    MIN_RUNNER_RELEASE and MAX_RUNNER_LAG patch releases behind this server's release (TICO_VERSION, else the VERSION
+    file, as backend/releases.py version() reads it). A checkout with neither, as CI runs it, is a development server:
+    MIN_RUNNER_RELEASE alone, so the check never depends on which tags a clone fetched."""
+    values = {}
+    for node in ast.parse((root / RUNNER_VERSIONS).read_text(encoding="utf-8")).body:
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant):
+            values.update({target.id: str(node.value.value) for target in node.targets if isinstance(target, ast.Name)})
+    least = _release(values["MIN_RUNNER_RELEASE"].split("-")[0])
+    server = os.environ.get("TICO_VERSION", "").strip()
+    if not server and (root / "VERSION").is_file():
+        server = (root / "VERSION").read_text(encoding="utf-8").strip()
+    found = _release(server)
+    if not found:
+        return least
+    return max(least, (found[0], found[1], max(0, found[2] - int(values["MAX_RUNNER_LAG"]))))
+
+
+def expired_runner_compat(path, text):
+    """Lines whose `# compat: runner<X.Y.Z` comment names a release the runner floor has reached (every runner given
+    work is on X.Y.Z or later, so the branch serves none), or no release at all."""
+    try:
+        comments = [
+            (tok.start[0], tok.string)
+            for tok in tokenize.generate_tokens(io.StringIO(text).readline)
+            if tok.type == tokenize.COMMENT
+        ]
+    except (tokenize.TokenError, SyntaxError, IndentationError):
+        comments = list(enumerate(text.splitlines(), 1))
+    floor = runner_floor()
+    out = []
+    for number, comment in comments:
+        for match in COMPAT_MARKER.finditer(comment):
+            release = _release(match.group(1))
+            if release is None or release <= floor:
+                out.append(number)
+                break
+    return out
+
+
 @dataclass
 class Rule:
     id: str
@@ -1697,6 +1758,17 @@ RULES = [
         "backend/visibility/ or backend/teammate_access.py; give domain-specific permission helpers a "
         "domain-qualified name (e.g. `is_finance_admin`) instead of shadowing `is_admin`.",
         find=duplicate_visibility_helpers,
+    ),
+    Rule(
+        "expired-runner-compat",
+        "ban",
+        compat_scope,
+        [],
+        "This `# compat: runner<X.Y.Z` branch serves runners the floor no longer gives work to "
+        "(backend/runner_versions.py floor(): MIN_RUNNER_RELEASE and the MAX_RUNNER_LAG window). Delete the branch, "
+        "its tests and its wire-contract fields (`retired` in contracts/runner/wire.json); a marker without a release "
+        "fails too.",
+        find=expired_runner_compat,
     ),
 ]
 BY_ID = {rule.id: rule for rule in RULES}

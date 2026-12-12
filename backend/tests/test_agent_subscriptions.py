@@ -213,15 +213,13 @@ def test_new_agent_defaults_to_owners_pool_and_leaving_removes_its_providers(api
         }
 
 
-def report(api, computer, bots, *, modern=True, codex=False, signed_in=True):
-    caps = ["model_subscriptions_v1", "task_lanes_v2"]
-    if modern:
-        caps.append(paid_by.CAPABILITY)
+def report(api, computer, bots, *, codex=False, signed_in=True):
+    caps = ["model_subscriptions_v1", "task_lanes_v2", paid_by.CAPABILITY]
     post(
         api,
         "runners/heartbeat",
         {
-            "version": "test" if modern else "0.6.0",
+            "version": "test",
             "platform": "test",
             "capabilities": caps,
             "readiness": {
@@ -339,15 +337,14 @@ def test_paid_by_catalog_and_agent_report_the_same_assignment_rights_as_writes(a
     assert all(s["can_assign"] for s in get(api, "model-subscriptions", "ben-test")["subscriptions"])
 
 
-@pytest.mark.parametrize("modern", [False, True])
-def test_unset_tool_does_not_fall_back_to_a_paid_tool(api, modern):
+def test_unset_tool_does_not_fall_back_to_a_paid_tool(api):
     from backend import bot_settings
 
     setup(api)
     company(api, enabled=["anthropic", "openai"])
     key = add(api, "openai_key", "sk-acme-fake-test-key-123456")["id"]
     box = machine(api, signed_in=True)
-    report(api, box, ["ops"], modern=modern, codex=True)
+    report(api, box, ["ops"], codex=True)
     on(api, "ops", "claude", "claude-sonnet-5-5")
     put(api, "bots/ops/subscriptions", {"subscriptions": {"codex": {"kind": "key", "subscription_id": key}}})
     with api.app.state.store.transaction() as c:
@@ -357,8 +354,6 @@ def test_unset_tool_does_not_fall_back_to_a_paid_tool(api, modern):
     assert config["runtime"] == "claude"
     assert config["blocked_fallback_runtimes"] == ["codex"]
     assert config.get("fallback", {}).get("harness") != "codex"
-    if not modern:
-        assert config["fallback"] == {"off": True}
 
 
 def test_moving_preserves_payers(api):

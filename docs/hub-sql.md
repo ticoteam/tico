@@ -236,7 +236,7 @@ Every run records what woke it (`attempts.trigger_kind`), its tokens, and whethe
   reaches Tico with the run's token, and every push from its task's worktrees; a push from anywhere else (the
   bot's own checkout, another task's worktree) is not counted.
 
-- **`rotated`**: older runners only. `tokens` or `turns` when the run started a fresh AI session instead of resuming
+- **`rotated`**: runs from runners before v0.4.12 only; the server no longer takes it. `tokens` or `turns` when the run started a fresh AI session instead of resuming
   the bot's last one, because that one had grown past a size limit (`rotate_at`, `rotate_after_turns`, now removed;
   the default was 400,000 input tokens); NULL otherwise, and always NULL from a current runner, which lets
   auto-compaction manage a session's size. `run_weekly` counts these runs as `rotated`.

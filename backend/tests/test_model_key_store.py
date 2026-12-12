@@ -54,22 +54,6 @@ def own_key(api, machine, runtime, env, value):
     return cid
 
 
-def test_an_older_runner_polling_a_retired_runtime_reads_its_pending_clear_key(environment):
-    """A 0.6.450 runner still polls the Cursor key it cached. Once that key was removed (clear_key), the poll answers
-    with clear_key, not a refusal of the retired runtime, so the runner drops its copy; with nothing pending it gets an
-    empty list."""
-    from types import SimpleNamespace
-
-    from backend.model_login import mark_key_cleared
-
-    api = setup(environment)
-    machine = computer(api, "Alpha", beat=False)
-    assert fetch(api, machine, runtime="cursor") == {"credentials": []}
-    with api.app.state.store.transaction() as c:
-        mark_key_cleared(c, SimpleNamespace(actor="human:ana"), machine["runner_id"], "cursor")
-    assert fetch(api, machine, runtime="cursor") == {"credentials": [], "signed_out": True, "clear_key": True}
-
-
 RETIRED_KINDS = [("meta_key", "musecode"), ("cursor_key", "cursor")]
 
 

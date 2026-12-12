@@ -281,24 +281,6 @@ def test_a_push_from_the_runs_own_task_worktree_is_acting(api, case):
     )
 
 
-@pytest.mark.parametrize("case", ["rotated", "resumed"])
-def test_a_run_that_started_a_fresh_session_says_why_and_the_week_counts_it(api, case):
-    """The runner reports a session left behind for its size (runner-rs/src/rotate.rs); the token table counts it."""
-    r = machine(api)
-    post(api, "tasks", {"owner": "ops", "title": "Watch the release", "body": "Each hour."})
-    attempt = claim(api, r)
-    start(api, r, attempt)
-    body = {"outcome": "completed", "last_seq": 0, "text": "", "usage": USAGE}
-    if case == "rotated":
-        body["rotated"] = {"reason": "tokens", "tokens": 612_000, "turns": 4, "limit": 400_000}
-    post(api, f"attempts/{attempt['id']}/complete", body, r["token"])
-    row = turn(api, attempt)
-    assert row["rotated"] == ("tokens" if case == "rotated" else None)
-    rows = weekly(api, where="bot='ops'")
-    assert {bucket["purpose"] for bucket in rows} == {row["purpose"]}
-    assert sum(bucket["rotated"] for bucket in rows) == (1 if case == "rotated" else 0)
-
-
 @pytest.mark.parametrize(
     "session,said",
     [
@@ -330,7 +312,6 @@ def test_a_run_says_whether_it_resumed_its_session_and_a_new_one_is_in_the_tasks
     )
     row = turn(api, attempt)
     assert (row["session_kind"], row["session_why"]) == (session["kind"], session.get("why"))
-    assert row["rotated"] is None
     with api.app.state.store.read() as c:
         notes = [
             e["note"]
@@ -406,7 +387,7 @@ def test_a_resumed_run_records_how_long_its_session_sat_idle_since_the_bots_last
     assert (got["idle_s"], bool(got["cold"])) == (idle_s, cold)
 
 
-def test_a_completion_from_an_older_runner_has_no_session_and_a_session_that_is_too_long_is_refused(api):
+def test_a_completion_without_a_session_records_none_and_a_session_that_is_too_long_is_refused(api):
     r = machine(api)
     post(api, "tasks", {"owner": "ops", "title": "Watch the release", "body": "Each hour."})
     attempt = claim(api, r)
@@ -422,11 +403,11 @@ def test_a_completion_from_an_older_runner_has_no_session_and_a_session_that_is_
     post(
         api,
         f"attempts/{attempt['id']}/complete",
-        {**body, "rotated": {"reason": "turns", "tokens": 10, "turns": 9, "limit": 8}},
+        body,
         r["token"],
     )
     row = turn(api, attempt)
-    assert (row["rotated"], row["session_kind"], row["session_why"]) == ("turns", None, None)
+    assert (row["session_kind"], row["session_why"]) == (None, None)
 
 
 def test_a_persons_clear_and_a_topic_change_in_a_task_room_are_in_the_tasks_history(api):

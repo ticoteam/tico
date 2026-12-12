@@ -79,7 +79,7 @@ from .run_diagnostics import (
 )
 from . import holds, limits, lifecycle as lifecycle
 from . import setup_drafts
-from . import run_diagnostics as RD
+from . import run_diagnostics as RD  # noqa: F401 - execution_lapses and execution_retry_facts read it as E.RD
 from .store import H, P as P, Problem, bot_readiness as bot_readiness, digest, encode, readiness_document
 from .config import Settings as Settings
 from . import bot_settings as BS
@@ -1662,7 +1662,7 @@ class Execution:
         if payment is None and not voice_reply:
             config = models_preset.main_config(record, here, config, tier, plans_out)
             if paid_tools:
-                config = restrict_fallbacks(config, paid_tools, caps)
+                config = restrict_fallbacks(config, paid_tools)
             config = models_preset.with_gateway_fallback(
                 record,
                 here,
@@ -2133,12 +2133,7 @@ class Execution:
                     # place "updates": the recent updates that person may read and open, read now as them
                     # (backend/updates_chat.py). None for every other turn.
                     "updates": updates_chat.for_turn(c, self.auth, self.store.settings, conv, row["bot_id"], msg, aid),
-                    # A bot with no limit of its own gets the default spelled out, so a runner from before the default
-                    # changed (it fell back to 60 minutes) runs a day too.
-                    "config": {
-                        **wire_config,
-                        "max_run_minutes": wire_config.get("max_run_minutes") or RD.MAX_RUN_MINUTES,
-                    },
+                    "config": wire_config,
                     **({"session_fence": session_fence} if session_fence is not None else {}),
                     # Bumped by a session clear or reset (views.py clear_session, app.py reset_bot_sessions):
                     # a runner that sees it change starts a fresh provider thread (runner-rs/src/execute.rs).
