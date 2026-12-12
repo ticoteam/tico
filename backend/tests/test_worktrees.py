@@ -11,7 +11,17 @@ from backend import worktrees as W
 from backend.tests.helpers.github_app import api, gh, auth, connect
 from backend.tests.helpers.repositories import put
 from backend.enqueue import enqueue_stored
-from backend.tests.helpers.worktrees import end, give, mark_ready, post, prepared
+from backend.tests.helpers.worktrees import (
+    HEARTBEAT,
+    end,
+    give,
+    link_detail,
+    mark_ready,
+    post,
+    prepared,
+    ready_link,
+    ready_report,
+)
 
 
 def started_task(api, title):
@@ -103,23 +113,10 @@ def test_a_bot_can_create_its_51st_worktree_but_not_its_101st(prepared):
 
 def test_heartbeat_cleanup_waits_for_prs_restore_and_old_report(prepared):
     api, tid, _ = prepared
-    link = post(api, f'tasks/{tid}/worktrees', {'repo': 'Acme/product'}).json()
-    assert mark_ready(api, tid, link['link_id']).status_code == 200
+    link = ready_link(api, tid)
     body = {
-        'version': '0.3.2',
-        'platform': 'linux',
-        'readiness': {'schema_version': 1, 'bots': {}, 'worktrees': True},
-        'worktrees': [
-            {
-                'link_id': link['link_id'],
-                'state': 'present',
-                'checkout_state': 'ready',
-                'branch': link['branch'],
-                'ahead': 2,
-                'dirty_files': 1,
-                'last_commit': 'abc',
-            }
-        ],
+        **HEARTBEAT,
+        'worktrees': [ready_report(link, ahead=2, dirty_files=1, last_commit='abc')],
     }
     response = post(api, 'runners/heartbeat', body, 'runner-test')
     assert response.status_code == 200, response.text
@@ -161,14 +158,13 @@ def test_heartbeat_cleanup_waits_for_prs_restore_and_old_report(prepared):
     ]
     assert post(api, 'runners/heartbeat', body, 'runner-test').json()['worktree_actions'] == []
     body.pop('worktrees')
-    body['readiness'].pop('worktrees')
+    body['readiness'] = {'schema_version': 1, 'bots': {}}  # HEARTBEAT's own readiness stays as it is
     assert post(api, 'runners/heartbeat', body, 'runner-test').json()['worktree_actions'] == []
 
 
 def test_archived_cleanup_token_is_repository_scoped_and_stale_wakes_once(prepared, gh):
     api, tid, _ = prepared
-    link = post(api, f'tasks/{tid}/worktrees', {'repo': 'Acme/product'}).json()
-    assert mark_ready(api, tid, link['link_id']).status_code == 200
+    link = ready_link(api, tid)
     body = {
         'version': '0.3.2',
         'platform': 'linux',
@@ -233,8 +229,7 @@ def test_an_exhausted_cleanup_keeps_work_until_an_unlink_finishes_it(prepared, s
 
 
 def _unlink_retries_exhausted_cleanup_with_move_rights_and_keeps_work_until_removed(api, tid):
-    link = post(api, f'tasks/{tid}/worktrees', {'repo': 'Acme/product'}).json()
-    assert mark_ready(api, tid, link['link_id']).status_code == 200
+    link = ready_link(api, tid)
     error = 'Worktree action failed; history kept. kept: ignored files'
     with api.app_state.store.transaction() as c:
         detail = json.loads(c.execute('SELECT detail FROM task_links WHERE id=?', (link['link_id'],)).fetchone()[0])
@@ -248,15 +243,7 @@ def _unlink_retries_exhausted_cleanup_with_move_rights_and_keeps_work_until_remo
         )
         c.execute('UPDATE task_links SET detail=? WHERE id=?', (json.dumps(detail), link['link_id']))
         end(c, tid, 'closed')
-    report = {
-        'link_id': link['link_id'],
-        'state': 'present',
-        'checkout_state': 'ready',
-        'branch': link['branch'],
-        'ahead': 1,
-        'dirty_files': 1,
-        'error': error,
-    }
+    report = ready_report(link, ahead=1, dirty_files=1, error=error)
     body = {
         'version': '0.3.2',
         'platform': 'linux',
@@ -295,8 +282,7 @@ def _unlink_retries_exhausted_cleanup_with_move_rights_and_keeps_work_until_remo
 
 def _owner_unlink_finishes_a_missing_worktree_after_cleanup_gave_up(api, tid):
     # The folder and its git registration were removed outside Tico after the computer stopped retrying.
-    link = post(api, f'tasks/{tid}/worktrees', {'repo': 'Acme/product'}).json()
-    assert mark_ready(api, tid, link['link_id']).status_code == 200
+    link = ready_link(api, tid)
     error = 'Worktree action failed; history kept. kept: ignored files'
     with api.app_state.store.transaction() as c:
         detail = json.loads(c.execute('SELECT detail FROM task_links WHERE id=?', (link['link_id'],)).fetchone()[0])
@@ -365,12 +351,7 @@ def test_heartbeat_writes_only_changes_and_backs_off_a_refused_cleanup(prepared)
         'dirty_files': 0,
         'last_commit': 'abc',
     }
-    body = {
-        'version': '0.3.2',
-        'platform': 'linux',
-        'readiness': {'schema_version': 1, 'bots': {}, 'worktrees': True},
-        'worktrees': [report],
-    }
+    body = {**HEARTBEAT, 'worktrees': [report]}
 
     def changes():
         with api.app_state.store.read() as c:
@@ -416,12 +397,7 @@ def test_a_removed_checkout_reported_every_heartbeat_is_not_a_task_change(prepar
         'last_commit': 'abc',
         'last_activity': 1792560695.4,
     }
-    body = {
-        'version': '0.3.2',
-        'platform': 'linux',
-        'readiness': {'schema_version': 1, 'bots': {}, 'worktrees': True},
-        'worktrees': [report],
-    }
+    body = {**HEARTBEAT, 'worktrees': [report]}
     post(api, 'runners/heartbeat', body, 'runner-test')
     # Gone from disk, the computer reports only the link and its state: no commit, no activity.
     body['worktrees'] = [{'link_id': link['link_id'], 'state': 'removed'}]
@@ -444,26 +420,13 @@ def test_a_removed_checkout_reported_every_heartbeat_is_not_a_task_change(prepar
 
 def test_a_refused_cleanup_keeps_its_error_across_a_computer_restart(prepared):
     api, tid, _ = prepared
-    link = post(api, f'tasks/{tid}/worktrees', {'repo': 'Acme/product'}).json()
-    assert mark_ready(api, tid, link['link_id']).status_code == 200
+    link = ready_link(api, tid)
     refused = 'Worktree action failed; history kept. kept: ignored files'
-    report = {
-        'link_id': link['link_id'],
-        'state': 'present',
-        'checkout_state': 'ready',
-        'branch': link['branch'],
-        'last_commit': 'abc',
-    }
-    body = {
-        'version': '0.3.2',
-        'platform': 'linux',
-        'readiness': {'schema_version': 1, 'bots': {}, 'worktrees': True},
-        'worktrees': [report],
-    }
+    report = ready_report(link, last_commit='abc')
+    body = {**HEARTBEAT, 'worktrees': [report]}
 
     def detail():
-        with api.app_state.store.read() as c:
-            return json.loads(c.execute('SELECT detail FROM task_links WHERE id=?', (link['link_id'],)).fetchone()[0])
+        return link_detail(api, link)
 
     with api.app_state.store.transaction() as c:
         end(c, tid, 'closed')
@@ -505,23 +468,10 @@ def test_a_refused_cleanup_keeps_its_error_across_a_computer_restart(prepared):
 
 def test_a_closed_task_removes_its_tree_while_its_pull_request_is_still_open(prepared):
     api, tid, _ = prepared
-    link = post(api, f'tasks/{tid}/worktrees', {'repo': 'Acme/product'}, 'bot-test').json()
-    assert mark_ready(api, tid, link['link_id']).status_code == 200
+    link = ready_link(api, tid, 'bot-test')
     body = {
-        'version': '0.3.2',
-        'platform': 'linux',
-        'readiness': {'schema_version': 1, 'bots': {}, 'worktrees': True},
-        'worktrees': [
-            {
-                'link_id': link['link_id'],
-                'state': 'present',
-                'checkout_state': 'ready',
-                'branch': link['branch'],
-                'ahead': 1,
-                'dirty_files': 2,
-                'last_commit': 'a' * 40,
-            }
-        ],
+        **HEARTBEAT,
+        'worktrees': [ready_report(link, ahead=1, dirty_files=2, last_commit='a' * 40)],
     }
     with api.app_state.store.transaction() as c:
         pr = H.task_link(c, 'bot:cmo', tid, 'https://github.com/Acme/product/pull/9')
@@ -542,9 +492,7 @@ def test_finished_pr_releases_an_open_tasks_worktree_and_the_limit_names_it(prep
     link = post(api, f'tasks/{tid}/worktrees', {'repo': 'Acme/product'}, 'bot-test').json()
     assert mark_ready(api, tid, link['link_id']).status_code == 200  # a checkout that finished, not one still starting
     body = {
-        'version': '0.3.2',
-        'platform': 'linux',
-        'readiness': {'schema_version': 1, 'bots': {}, 'worktrees': True},
+        **HEARTBEAT,
         'worktrees': [{'link_id': link['link_id'], 'state': 'present', 'branch': link['branch'], 'last_commit': 'abc'}],
     }
     with api.app_state.store.transaction() as c:
@@ -595,29 +543,12 @@ def test_finished_pr_releases_an_open_tasks_worktree_and_the_limit_names_it(prep
         assert json.loads(released[0])['reason'] == 'pull request merged'
 
 
-def test_a_released_worktree_refused_for_unpushed_commits_is_tried_again_after_a_push(prepared):
-    api, tid, _ = prepared
-    link = post(api, f'tasks/{tid}/worktrees', {'repo': 'Acme/product'}, 'bot-test').json()
-    assert mark_ready(api, tid, link['link_id']).status_code == 200
-    report = {
-        'link_id': link['link_id'],
-        'state': 'present',
-        'checkout_state': 'ready',
-        'branch': link['branch'],
-        'last_commit': 'abc',
-        'ahead': 2,
-    }
-    body = {
-        'version': '0.3.2',
-        'platform': 'linux',
-        'readiness': {'schema_version': 1, 'bots': {}, 'worktrees': True},
-        'worktrees': [report],
-    }
-
-    def detail():
-        with api.app_state.store.read() as c:
-            return json.loads(c.execute('SELECT detail FROM task_links WHERE id=?', (link['link_id'],)).fetchone()[0])
-
+def _release_refused_for_unpushed_commits(api, tid):
+    """A ready tree whose task's pull request merged: the release is asked for, the computer refuses it for unpushed
+    commits, and cleanup has used up its tries. Gives the link, its report and the heartbeat that carries it."""
+    link = ready_link(api, tid, 'bot-test')
+    report = ready_report(link, last_commit='abc', ahead=2)
+    body = {**HEARTBEAT, 'worktrees': [report]}
     with api.app_state.store.transaction() as c:
         H.task_link(c, 'bot:cmo', tid, 'https://github.com/Acme/product/pull/1')
         c.execute("UPDATE task_links SET state='merged' WHERE kind='pr'")
@@ -627,8 +558,21 @@ def test_a_released_worktree_refused_for_unpushed_commits_is_tried_again_after_a
     with api.app_state.store.transaction() as c:
         c.execute(
             'UPDATE task_links SET detail=? WHERE id=?',
-            (json.dumps({**detail(), 'cleanup_attempts': W.CLEANUP_TRIES, 'cleanup_retry_at': None}), link['link_id']),
+            (
+                json.dumps({**link_detail(api, link), 'cleanup_attempts': W.CLEANUP_TRIES, 'cleanup_retry_at': None}),
+                link['link_id'],
+            ),
         )
+    return link, report, body
+
+
+def test_a_released_worktree_refused_for_unpushed_commits_is_tried_again_after_a_push(prepared):
+    api, tid, _ = prepared
+    link, report, body = _release_refused_for_unpushed_commits(api, tid)
+
+    def detail():
+        return link_detail(api, link)
+
     assert post(api, 'runners/heartbeat', body, 'runner-test').json()['worktree_actions'] == []
     assert detail()['cleanup_gave_up'] and detail()['release_requested']
     # The bot pushes: last commit, dirty files and activity are unchanged, only the unpushed count drops.
@@ -641,38 +585,11 @@ def test_a_released_worktree_refused_for_unpushed_commits_is_tried_again_after_a
 def test_a_released_worktree_that_gave_up_is_removed_once_its_task_ends(prepared):
     # Release refuses unpushed-looking commits; a finished task's removal saves them to wip/ instead, so it gets its own tries.
     api, tid, _ = prepared
-    link = post(api, f'tasks/{tid}/worktrees', {'repo': 'Acme/product'}, 'bot-test').json()
-    assert mark_ready(api, tid, link['link_id']).status_code == 200
-    report = {
-        'link_id': link['link_id'],
-        'state': 'present',
-        'checkout_state': 'ready',
-        'branch': link['branch'],
-        'last_commit': 'abc',
-        'ahead': 2,
-    }
-    body = {
-        'version': '0.3.2',
-        'platform': 'linux',
-        'readiness': {'schema_version': 1, 'bots': {}, 'worktrees': True},
-        'worktrees': [report],
-    }
+    link, report, body = _release_refused_for_unpushed_commits(api, tid)
 
     def detail():
-        with api.app_state.store.read() as c:
-            return json.loads(c.execute('SELECT detail FROM task_links WHERE id=?', (link['link_id'],)).fetchone()[0])
+        return link_detail(api, link)
 
-    with api.app_state.store.transaction() as c:
-        H.task_link(c, 'bot:cmo', tid, 'https://github.com/Acme/product/pull/1')
-        c.execute("UPDATE task_links SET state='merged' WHERE kind='pr'")
-    assert post(api, 'runners/heartbeat', body, 'runner-test').json()['worktree_actions'][0]['release'] is True
-    report['error'] = 'Worktree action failed; history kept. kept: unpushed commits; push them to free this worktree'
-    post(api, 'runners/heartbeat', body, 'runner-test')
-    with api.app_state.store.transaction() as c:
-        c.execute(
-            'UPDATE task_links SET detail=? WHERE id=?',
-            (json.dumps({**detail(), 'cleanup_attempts': W.CLEANUP_TRIES, 'cleanup_retry_at': None}), link['link_id']),
-        )
     # While the task stays open (waiting on its release), the give-up holds.
     assert post(api, 'runners/heartbeat', body, 'runner-test').json()['worktree_actions'] == []
     assert post(api, 'runners/heartbeat', body, 'runner-test').json()['worktree_actions'] == []
@@ -817,8 +734,7 @@ def test_a_ready_setup_clears_a_failed_restore_and_check_health_follows(prepared
 
 def test_a_heartbeat_built_before_checkout_finished_never_moves_it_back(prepared):
     api, tid, _ = prepared
-    link = post(api, f'tasks/{tid}/worktrees', {'repo': 'Acme/product'}).json()
-    assert mark_ready(api, tid, link['link_id']).status_code == 200
+    link = ready_link(api, tid)
 
     def beat(**report):
         body = {
@@ -855,8 +771,7 @@ def test_a_heartbeat_built_before_checkout_finished_never_moves_it_back(prepared
 
 def test_a_report_built_from_an_older_record_never_moves_it_forward_either(prepared):
     api, tid, _ = prepared
-    link = post(api, f'tasks/{tid}/worktrees', {'repo': 'Acme/product'}).json()
-    assert mark_ready(api, tid, link['link_id']).status_code == 200
+    link = ready_link(api, tid)
     with api.app_state.store.read() as c:
         read_before = c.execute('SELECT updated_at FROM task_links WHERE id=?', (link['link_id'],)).fetchone()[0]
     # Re-queued after the computer read it, the way adding a removed worktree again does.
@@ -923,8 +838,7 @@ def test_removed_heartbeat_respects_the_record_stamp(prepared, subtests):
 
 
 def _removed_heartbeat_respects_the_record_stamp(api, tid, cleanup_requested, stamp):
-    link = post(api, f'tasks/{tid}/worktrees', {'repo': 'Acme/product'}).json()
-    assert mark_ready(api, tid, link['link_id']).status_code == 200
+    link = ready_link(api, tid)
     changed = '2026-10-24T03:06:28.000000Z'
     with api.app_state.store.transaction() as c:
         row = c.execute('SELECT detail FROM task_links WHERE id=?', (link['link_id'],)).fetchone()
@@ -1297,12 +1211,7 @@ def test_a_session_task_says_its_owner_and_when_that_bots_last_turn_in_its_lane_
 def test_readiness_skips_a_private_worktree_it_cannot_read_and_keeps_the_ones_its_bot_can(prepared):
     api, tid, _ = prepared
     link = post(api, f'tasks/{tid}/worktrees', {'repo': 'Acme/product'}).json()
-    quiet = {
-        'version': '0.3.2',
-        'platform': 'linux',
-        'readiness': {'schema_version': 1, 'bots': {}, 'worktrees': True},
-        'worktrees': [],
-    }
+    quiet = {**HEARTBEAT, 'worktrees': []}
     with api.app_state.store.transaction() as c:
         c.execute("UPDATE tasks SET private=1,title='Secret plan' WHERE id=?", (tid,))
     # The computer is no task participant, but the bot it hosts owns this private task: its checkout is sent.
@@ -1350,12 +1259,9 @@ def test_readiness_skips_a_private_worktree_it_cannot_read_and_keeps_the_ones_it
 
 def test_a_finished_task_pr_never_releases_a_tree_whose_own_commits_no_pr_carries(prepared):
     api, tid, _ = prepared
-    link = post(api, f'tasks/{tid}/worktrees', {'repo': 'Acme/product'}, 'bot-test').json()
-    assert mark_ready(api, tid, link['link_id']).status_code == 200
+    link = ready_link(api, tid, 'bot-test')
     body = {
-        'version': '0.3.2',
-        'platform': 'linux',
-        'readiness': {'schema_version': 1, 'bots': {}, 'worktrees': True},
+        **HEARTBEAT,
         'worktrees': [
             {'link_id': link['link_id'], 'state': 'present', 'branch': link['branch'], 'last_commit': 'f' * 40}
         ],
@@ -1375,9 +1281,6 @@ def test_a_finished_task_pr_never_releases_a_tree_whose_own_commits_no_pr_carrie
 
 # Dev 265 part b: a tree starts only for work that can run, obsolete reservations end, a fix-forward keeps its tree,
 # and every release says why.
-HEARTBEAT = {'version': '0.3.2', 'platform': 'linux', 'readiness': {'schema_version': 1, 'bots': {}, 'worktrees': True}}
-
-
 def released_events(api, tid):
     with api.app_state.store.read() as c:
         return [
@@ -1427,16 +1330,8 @@ def test_a_pending_tree_with_a_checkout_on_disk_is_removed_the_normal_way_when_i
 
 def test_a_fix_forward_keeps_its_tree_while_a_turn_runs_or_the_branch_moved_past_the_merged_head(prepared):
     api, tid, _ = prepared
-    link = post(api, f'tasks/{tid}/worktrees', {'repo': 'Acme/product'}, 'bot-test').json()
-    assert mark_ready(api, tid, link['link_id']).status_code == 200
-    report = {
-        'link_id': link['link_id'],
-        'state': 'present',
-        'checkout_state': 'ready',
-        'branch': link['branch'],
-        'last_commit': 'd' * 40,
-        'ahead': 0,
-    }
+    link = ready_link(api, tid, 'bot-test')
+    report = ready_report(link, last_commit='d' * 40, ahead=0)
     body = {**HEARTBEAT, 'worktrees': [report]}
     with api.app_state.store.transaction() as c:
         pr = H.task_link(c, 'bot:cmo', tid, 'https://github.com/Acme/product/pull/7')
@@ -1604,17 +1499,8 @@ def test_a_finished_task_with_unsaved_work_names_its_wip_branch_even_when_a_stal
 
 def test_a_delayed_old_push_clears_on_the_next_clean_report_and_a_real_fix_forward_push_holds(prepared):
     api, tid, _ = prepared
-    link = post(api, f'tasks/{tid}/worktrees', {'repo': 'Acme/product'}, 'bot-test').json()
-    assert mark_ready(api, tid, link['link_id']).status_code == 200
-    report = {
-        'link_id': link['link_id'],
-        'state': 'present',
-        'checkout_state': 'ready',
-        'branch': link['branch'],
-        'last_commit': 'b' * 40,
-        'ahead': 0,
-        'dirty_files': 0,
-    }
+    link = ready_link(api, tid, 'bot-test')
+    report = ready_report(link, last_commit='b' * 40, ahead=0, dirty_files=0)
     body = {**HEARTBEAT, 'worktrees': [report]}
     with api.app_state.store.transaction() as c:
         pr = H.task_link(c, 'bot:cmo', tid, 'https://github.com/Acme/product/pull/7')
@@ -1761,8 +1647,7 @@ def test_finished_pr_must_match_the_working_allocation(prepared, subtests):
 
 
 def _finished_pr_must_match_the_working_allocation(api, tid, guard, number):
-    link = post(api, f'tasks/{tid}/worktrees', {'repo': 'Acme/product'}, 'bot-test').json()
-    assert mark_ready(api, tid, link['link_id']).status_code == 200
+    link = ready_link(api, tid, 'bot-test')
     allocation = '2026-10-23T08:00:00.500000Z'
     merged = '2026-10-23T08:00:00Z' if guard == 'merge_time' else '2026-10-23T08:00:01Z'
     branch = 'tico/other' if guard == 'branch' else link['branch']
@@ -1783,17 +1668,7 @@ def _finished_pr_must_match_the_working_allocation(api, tid, guard, number):
         )
     body = {
         **HEARTBEAT,
-        'worktrees': [
-            {
-                'link_id': link['link_id'],
-                'state': 'present',
-                'checkout_state': 'ready',
-                'branch': link['branch'],
-                'last_commit': 'a' * 40,
-                'ahead': 0,
-                'dirty_files': 0,
-            }
-        ],
+        'worktrees': [ready_report(link, last_commit='a' * 40, ahead=0, dirty_files=0)],
     }
     response = post(api, 'runners/heartbeat', body, 'runner-test')
     assert response.status_code == 200, response.text
