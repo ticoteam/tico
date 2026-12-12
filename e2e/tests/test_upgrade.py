@@ -32,7 +32,8 @@ def assert_backfill_cursor(path):
         cursor = conn.execute("SELECT value FROM registry_metadata WHERE key=?", (WATERMARK,)).fetchone()
         last_message = conn.execute("SELECT coalesce(max(rowid), 0) FROM messages").fetchone()[0]
     assert cursor is not None
-    assert json.loads(cursor[0]) == last_message
+    rowid = json.loads(cursor[0])
+    assert type(rowid) is int and rowid == last_message
 
 
 @pytest.mark.slow
@@ -58,9 +59,9 @@ def test_an_upgrade_keeps_every_row_column_and_viewers_view(api, tmp_path):  # n
     settings = settings_for(tmp_path / "upgrade-settings", upgraded)
     Store(settings).initialize()
     assert_backfill_cursor(upgraded)
-    assert compare(before, table_state(upgraded), rename_map) == []
-    assert integrity(upgraded) == []
     first = table_state(upgraded)
+    assert compare(before, first, rename_map) == []
+    assert integrity(upgraded) == []
 
     # A second initialize changes no data.
     Store(settings).initialize()
