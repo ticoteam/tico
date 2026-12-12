@@ -894,7 +894,9 @@ describe('Settings › Agents › a computer', () => {
 
     fireEvent.click(within(await screen.findByRole('complementary', { name: 'Shared Three' })).getByRole('button', { name: 'Remove' }));
     fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Remove' }));
-    await waitFor(() => expect(sent.at(-1)).toMatchObject({ url: '/api/v2/computers/r1/revoke', method: 'POST' }));
+    await waitFor(() => expect(sent.at(-1)).toMatchObject({
+      url: '/api/v2/computers/r1/revoke', method: 'POST', body: { confirm_assigned: true },
+    }));
   });
 
   it('Settings › Computers opens the same panel with its Gateway setting on the first read @s1075', async () => {

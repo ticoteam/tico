@@ -65,7 +65,7 @@ export function ComputerPanel({ id, onClose }: { id: string; onClose: () => void
   const remove = async () => {
     setAsking(null);
     const { pathname } = router.latestLocation;
-    if (await act('settings.removeComputer', { computer: c.id })) {
+    if (await act('settings.removeComputer', { computer: c.id, confirmAssigned: true })) {
       const current = router.latestLocation;
       if (current.pathname === pathname && (current.search.open === c.id || current.search.open === `computer:${c.id}`)) onClose();
     }
@@ -203,7 +203,7 @@ export function ComputerPanel({ id, onClose }: { id: string; onClose: () => void
         onOpenChange={(o) => !o && setAsking(null)}
         alert
         title={`Remove ${label}?`}
-        description="Move any active agents to another computer first. This computer stops taking work as soon as it is removed."
+        description="Move any active agents first if you can. Agents still assigned to this computer stop taking work until you move them."
         actions={
           <>
             {cancel}

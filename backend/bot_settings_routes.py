@@ -21,7 +21,14 @@ from . import (
     task_privacy as privacy,
     wake_presets,
 )
-from .execution import claim_scope, clear_limits, lift_after_model_change, model_choice, own_login_hold
+from .execution import (
+    claim_scope,
+    clear_limits,
+    lift_after_model_change,
+    model_choice,
+    own_login_hold,
+    verified_revoked_repository,
+)
 from .harnesses import resolve_harness, runtime_of
 from .providers import MODEL_BY_ID
 from .readiness import absolute as absolute_link, can_run
@@ -229,10 +236,11 @@ def placement(request: Request, bot: str, body: M.BotPlacement, deps: Injected):
     settings_admin = services(request).settings_admin
     reset_bot_sessions = services(request).reset_bot_sessions
     caller = request.state.identity
+    with deps.store.read() as c:
+        bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
+    verified = verified_revoked_repository(deps.store, request.app.state.github_app, auth, caller, bot)
 
     def work(c):
-        nonlocal bot
-        bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
         who = delegated_identity(c, caller, body.on_behalf_of) if body.on_behalf_of else caller
         settings_admin._manager(c, who, bot)
         if risky(who) and closed_computer(c, who, bot, body.runner_id):
@@ -281,7 +289,13 @@ def placement(request: Request, bot: str, body: M.BotPlacement, deps: Injected):
             }
         before = settings_admin.snapshot(c, bot, "placement")
         c.execute("UPDATE bot_config SET owner_id=?,revision=revision+1 WHERE bot=?", (operator, bot))
-        assignment = execution.assign(c, who, bot, M.Assignment(runner_id=runner["id"], expected_generation=generation))
+        assignment = execution.assign(
+            c,
+            who,
+            bot,
+            M.Assignment(runner_id=runner["id"], expected_generation=generation),
+            verified_repository=verified,
+        )
         reset = reset_bot_sessions(c, bot)
         settings_admin.record(c, who.actor, bot, "placement", before, settings_admin.snapshot(c, bot, "placement"))
         H.event(
@@ -554,8 +568,6 @@ def begin_transition(request: Request, bot: str, body: M.BotTransitionCreate, de
     who = request.state.identity
     with store.read() as c:  # the report-manager check below runs before the write, on the id
         bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
-
-    from .execution import verified_revoked_repository
 
     verified = (
         verified_revoked_repository(store, request.app.state.github_app, deps.auth, who, bot)

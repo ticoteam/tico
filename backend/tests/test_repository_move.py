@@ -160,7 +160,7 @@ def test_a_bot_moves_to_a_computer_that_can_run_it_but_not_to_one_signed_out(api
         assert c.execute("SELECT runner_id FROM assignments WHERE bot='ops'").fetchone()[0] == new["runner_id"]
 
 
-@pytest.mark.parametrize("route", ["assignment", "place", "transitions"])
+@pytest.mark.parametrize("route", ["assignment", "place", "transitions", "placement", "adopt"])
 def test_a_revoked_runner_cannot_strand_a_bot_with_verified_github_history(api, monkeypatch, route):
     old, new = two_computers(api)
     report(api, old, present=True, published=False)
@@ -175,6 +175,8 @@ def test_a_revoked_runner_cannot_strand_a_bot_with_verified_github_history(api, 
     bodies = {
         "assignment": {"runner_id": new["runner_id"], "expected_generation": 1},
         "place": {"computer": "Mail box"},
+        "placement": {"runner_id": new["runner_id"], "expected_generation": 1, "expected_revision": 1},
+        "adopt": {"bot": "ops", "expected_generation": 1},
         "transitions": {
             "kind": "machine",
             "runner_id": new["runner_id"],
@@ -182,7 +184,9 @@ def test_a_revoked_runner_cannot_strand_a_bot_with_verified_github_history(api, 
             "expected_revision": 1,
         },
     }
-    path, body = f"bots/ops/{route}", bodies[route]
+    path = "runners/adopt" if route == "adopt" else f"bots/ops/{route}"
+    token = new["token"] if route == "adopt" else "ana-test"
+    body = bodies[route]
     history = False
 
     def repository_history(repo):
@@ -190,12 +194,12 @@ def test_a_revoked_runner_cannot_strand_a_bot_with_verified_github_history(api, 
         return history
 
     monkeypatch.setattr(api.app.state.github_app, "repository_history", repository_history)
-    blocked = post(api, path, body, expected=409)
+    blocked = post(api, path, body, token, expected=409)
     assert blocked["error"]["code"] == "repository_unpublished"
     assert "Mail box" not in blocked["error"]["detail"]
 
     history = True
-    post(api, path, body)
+    post(api, path, body, token)
     with api.app.state.store.read() as c:
         assert c.execute("SELECT runner_id FROM assignments WHERE bot='ops'").fetchone()[0] == new["runner_id"]
 
