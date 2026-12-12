@@ -134,15 +134,19 @@ def reachable(c, names):
 
 def mark_reachable(store, names):
     """Persist only a changed reachability state; routine token minting often finds no change."""
+    names = list(names)
+    if not names:
+        return False
     with store.read() as c:
         marks = metadata(c, 'repositories-confirmed-missing')
         needs_write = any(name.lower() in marks for name in names)
         if not needs_write:
-            for name in names:
-                row = c.execute(
-                    'SELECT reachable FROM repositories WHERE full_name=? COLLATE NOCASE', (name,)
-                ).fetchone()
-                if row is not None and row['reachable'] != 1:
+            for part in H.chunks(names, 500):
+                placeholders = ','.join('?' * len(part))
+                if c.execute(
+                    f'SELECT 1 FROM repositories WHERE full_name IN ({placeholders}) AND reachable IS NOT 1 LIMIT 1',
+                    part,
+                ).fetchone():
                     needs_write = True
                     break
     if not needs_write:

@@ -93,24 +93,37 @@ def ensure(c):
     triggers += tuple((f"row_clock_bots_{op.lower()}", f"AFTER {op} ON bots", bump % "bots") for op in OPS)
     triggers += _copies_triggers(bump % "copies")
     triggers += _page_identities_triggers(bump % "page_identities")
+    existing = {
+        row[0]: row[1]
+        for row in c.execute("SELECT name, sql FROM sqlite_master WHERE type='trigger' AND name LIKE 'row_clock_%'")
+    }
     for name, when, action in triggers:
-        c.execute(f"CREATE TRIGGER IF NOT EXISTS {name} {when} BEGIN {action}; END")
+        want = f"CREATE TRIGGER {name} {when} BEGIN {action}; END"
+        if existing.get(name) == want:
+            continue
+        if name in existing:
+            c.execute(f"DROP TRIGGER {name}")
+        c.execute(want)
 
 
 def _page_identities_triggers(action):
     """What files._identities reads: pages, bot_file_versions identity columns, page_identities aliases, and
-    bot_files identity/context/state columns (including live non-page files that supersede a deleted page's digest)."""
+    bot_files identity/context/state columns (including live non-page files that supersede a deleted page's digest).
+    Update triggers require a watched column's value to change so no-op rewrites (e.g. file_metadata setting
+    poster_blob_id/thumb_blob_id=NULL on plain files) do not bump page_identities."""
     found = []
-    for table, update in (
-        ("pages", "UPDATE OF file_id"),
-        ("bot_file_versions", "UPDATE OF file_id,blob_id,poster_blob_id,thumb_blob_id,digest,source_digest"),
-        ("page_identities", "UPDATE OF identity,file_id"),
-        ("bot_files", "UPDATE OF id,state,task_id,bot_id,scope,conversation_id"),
+    for table, columns in (
+        ("pages", ("file_id",)),
+        ("bot_file_versions", ("file_id", "blob_id", "poster_blob_id", "thumb_blob_id", "digest", "source_digest")),
+        ("page_identities", ("identity", "file_id")),
+        ("bot_files", ("id", "state", "task_id", "bot_id", "scope", "conversation_id")),
     ):
+        cols = ",".join(columns)
+        changed = " OR ".join(f"OLD.{col} IS NOT NEW.{col}" for col in columns)
         found += [
             (f"row_clock_page_ids_{table}_insert", f"AFTER INSERT ON {table}", action),
             (f"row_clock_page_ids_{table}_delete", f"AFTER DELETE ON {table}", action),
-            (f"row_clock_page_ids_{table}_update", f"AFTER {update} ON {table}", action),
+            (f"row_clock_page_ids_{table}_update", f"AFTER UPDATE OF {cols} ON {table} WHEN {changed}", action),
         ]
     return tuple(found)
 

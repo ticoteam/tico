@@ -939,7 +939,7 @@ def mail_access(request: Request, deps: Injected, mailbox: str = ""):
     who = request.state.identity
     if who.role not in ("owner", "human", "bot"):
         raise Problem("identity", "Mail access is answered for a person or a bot's turn", 403)
-    with store.read() as c:
+    with store.read_transaction() as c:
         principal = mailbox_access.principal(c, who)
         out = {
             "principal": principal.ref,
@@ -964,7 +964,7 @@ def mailboxes(request: Request, deps: Injected):
     auth = deps.auth
     who = request.state.identity
     reader(who)
-    with store.read() as c:
+    with store.read_transaction() as c:
         people = roster(c)
         boxes = mailbox_access.mailboxes_for(c, who)
         return {"mailboxes": [mailbox_view(c, box["address"], people, who, auth, box) for box in boxes]}
@@ -1530,7 +1530,7 @@ def unsubscribe(request: Request, msg_id: str, body: MailboxBody, deps: Injected
     who = request.state.identity
     reader(who)
     mid = str(msg_id or "").strip()
-    with store.read() as c:
+    with store.read_transaction() as c:
         addr, _ = require_mailbox(c, who, body.mailbox)
         _refused(c, who, addr, "organize")
     return {"mailbox": addr, "message_id": mid, **mail_unsubscribe.unsubscribe(store, addr, mid, who.actor)}
