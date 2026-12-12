@@ -272,6 +272,57 @@ def test_a_move_to_a_cloud_machine_not_made_yet_is_refused_before_one_is_billed(
     assert placed(cloud)["ops"] == m["runner_id"]
 
 
+@pytest.mark.parametrize("route", ["existing-machine", "new-machine", "place"])
+def test_cloud_placement_recovers_a_revoked_assignment_with_verified_history(cloud, monkeypatch, route):
+    api = cloud.api
+    target = shared_enrolled(cloud, "finance") if route == "existing-machine" else None
+    source = runner(api)
+    with cloud.store.transaction() as c:
+        c.execute("UPDATE bot_config SET repo='Acme/emp-ops' WHERE bot='ops'")
+    assign(api, source, "ops")
+    report_repo(api, source, "ops", published=False)
+    post(api, f"computers/{source['runner_id']}/revoke", {"confirm_assigned": True})
+
+    history = False
+    checks = []
+
+    def repository_history(repo):
+        assert repo == "Acme/emp-ops"
+        checks.append(repo)
+        return history
+
+    monkeypatch.setattr(api.app.state.github_app, "repository_history", repository_history)
+    if route == "place":
+        # A bot already set to Cloud by an older server can ask to place again while no computer is available.
+        with cloud.store.transaction() as c:
+            assert CM.adopt(c, "ops")
+        path, choice = "bots/ops/place", {}
+    else:
+        path, choice = "bots/ops/cloud-machine", {"mode": "cloud", "placement": "shared"}
+    blocked = post(api, path, choice, expected=409)
+    assert blocked["error"]["code"] == "repository_unpublished"
+    assert placed(cloud)["ops"] == source["runner_id"]
+    assert (cloud.row() or {}).get("mode", "computer") == ("cloud" if route == "place" else "computer")
+    assert len(checks) == 1
+
+    history = True
+    answer = post(api, path, choice)
+    if route == "place":
+        assert answer["waiting"] is True
+    if target is None:
+        target = enroll_made(cloud, CM.SHARED)["runner_id"]
+        history = None
+        cloud.tick()
+        assert placed(cloud)["ops"] == source["runner_id"]
+        assert len(checks) == 3
+        history = True
+        cloud.tick(10)
+        assert len(checks) == 3
+        cloud.tick(50)
+        assert len(checks) == 4
+    assert placed(cloud)["ops"] == target
+
+
 @pytest.mark.parametrize("fields", [{"published": True}, {}])
 def test_a_move_to_a_cloud_machine_not_made_yet_is_allowed_when_the_history_is_on_github_or_unreported(cloud, fields):
     m = runner(cloud.api)
@@ -280,6 +331,40 @@ def test_a_move_to_a_cloud_machine_not_made_yet_is_allowed_when_the_history_is_o
     change_as(cloud, "ops", mode="cloud", placement="own")
     assert cloud.row()["mode"] == "cloud" and cloud.row()["placement"] == "own"
     assert placed(cloud)["ops"] == m["runner_id"]  # it moves when its machine is made
+
+
+def test_a_revoked_dedicated_cloud_disk_with_unpublished_work_stays_protected_after_a_move(cloud, monkeypatch):
+    api = cloud.api
+    with cloud.store.transaction() as c:
+        c.execute("UPDATE bot_config SET repo='Acme/emp-ops' WHERE bot='ops'")
+    source = enrolled(cloud)
+    disk = cloud.row()["machine_id"]
+    report_repo(api, source, "ops", published=False)
+    post(api, f"computers/{source['runner_id']}/revoke", {"confirm_assigned": True})
+
+    def repository_history(repo):
+        assert repo == "Acme/emp-ops"
+        return True
+
+    monkeypatch.setattr(api.app.state.github_app, "repository_history", repository_history)
+    path = "bots/ops/cloud-machine"
+    choice = {"mode": "cloud", "placement": "own"}
+    refused = post(api, path, choice, expected=409)
+    assert refused["error"]["code"] == "cloud_disk_recovery_required"
+    assert "shared cloud machine" in refused["error"]["detail"]
+    refused = post(api, "bots/ops/place", {}, expected=409)
+    assert refused["error"]["code"] == "cloud_disk_recovery_required"
+    assert placed(cloud)["ops"] == source["runner_id"]
+
+    target = shared_enrolled(cloud, "finance")
+    post(api, path, {"placement": "shared"})
+    assert placed(cloud)["ops"] == target
+    refused = post(api, path, choice, expected=409)
+    assert refused["error"]["code"] == "cloud_disk_recovery_required"
+    cloud.tick()
+    assert placed(cloud)["ops"] == target and cloud.row()["placement"] == "shared"
+    assert cloud.row()["machine_id"] == disk
+    assert "delete" not in cloud.hq.actions()
 
 
 def test_a_look_never_refuses_a_move_to_an_unmade_machine(cloud):
@@ -1337,8 +1422,7 @@ def test_a_revoked_own_machine_with_a_turn_still_out_is_not_deleted_until_the_tu
 
 
 def test_a_revoked_own_machine_whose_history_is_not_on_github_is_kept(cloud):
-    """#3587 review: the old machine's disk is the only copy of history its computer last reported as not on GitHub.
-    Choosing the bot's own machine again saves the choice and deletes nothing."""
+    """A placement that would require replacing the only copy of the bot's history is refused atomically."""
     shared = shared_for(cloud, "cpo")["runner_id"]
     computer = own_computer(cloud, "ops")
     old_machine = cloud.row("ops")["machine_id"]
@@ -1347,8 +1431,15 @@ def test_a_revoked_own_machine_whose_history_is_not_on_github_is_kept(cloud):
     report_repo(cloud.api, computer, "ops", published=False)
     with cloud.store.transaction() as c:
         c.execute("UPDATE runners SET revoked_at=? WHERE id=?", (H.now(), computer["runner_id"]))
-    change_as(cloud, "ops", mode="cloud", placement="own", size="large")
-    assert cloud.row("ops")["size"] == "large" and placed(cloud)["ops"] == shared
+    before = cloud.row("ops")
+    refused = post(
+        cloud.api,
+        "bots/ops/cloud-machine",
+        {"mode": "cloud", "placement": "own", "size": "large"},
+        expected=409,
+    )
+    assert refused["error"]["code"] == "cloud_disk_recovery_required"
+    assert cloud.row("ops") == before and placed(cloud)["ops"] == shared
     assert "delete" not in ticked(cloud, CM.SYNC) + ticked(cloud, CM.SYNC)
     assert cloud.hq.machines[old_machine]["state"] != "deleted" and not cloud.row("ops")["deleting"]
 

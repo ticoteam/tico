@@ -659,7 +659,9 @@ def stranded(c, settings, bot, source_id, target_id, verified_repository=None):
         return ""
     source, here = _reported(c, source_id, bot)
     if here.get("published") is not False or (
-        verified_repository and verified_repository == revoked_repository(c, settings, bot)
+        verified_repository
+        and verified_repository[0] == source_id
+        and verified_repository == revoked_repository(c, settings, bot)
     ):
         return ""
     if c.execute("SELECT 1 FROM runners WHERE id=? AND revoked_at IS NOT NULL", (source_id,)).fetchone():
@@ -685,12 +687,23 @@ def stranded(c, settings, bot, source_id, target_id, verified_repository=None):
 def forget_report(c, runner_id, bot):
     """Drop a computer's stored report on a bot it no longer hosts, so a move never leaves the old computer
     claiming the bot is ready there until that computer's next heartbeat says what it holds now."""
-    row = c.execute("SELECT readiness FROM runners_with_state WHERE id=?", (runner_id,)).fetchone()
+    row = c.execute("SELECT readiness,revoked_at FROM runners_with_state WHERE id=?", (runner_id,)).fetchone()
     if not row:
         return
     document = readiness_document(row["readiness"])
     if bot in (document.get("bots") or {}):
-        del document["bots"][bot]
+        report = document["bots"].pop(bot)
+        if (
+            row["revoked_at"]
+            and isinstance(report, dict)
+            and report.get("published") is False
+            and c.execute(
+                "SELECT 1 FROM cloud_machines WHERE bot=? AND runner_id=? AND machine_id IS NOT NULL",
+                (bot, runner_id),
+            ).fetchone()
+        ):
+            # Keep the disk's recovery guard when the new assignment clears the old computer's readiness.
+            document["bots"][bot] = {"published": False}
         runner_states.save(c, runner_id, readiness=encode(document))
 
 

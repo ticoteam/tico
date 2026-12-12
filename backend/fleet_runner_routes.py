@@ -10,7 +10,7 @@ from . import run_header
 from . import org_rule_check
 from . import placement as placing
 from .auth import Identity
-from .execution import runner_repository, reset_bot_sessions, verified_revoked_repository
+from .execution import runner_repository, reset_bot_sessions, stranded, verified_revoked_repository
 from . import fleet_check as fleet_check_module
 from .screen import listing as screen_listing
 from .performance import listing as performance_listing
@@ -177,8 +177,7 @@ def placement(
         if not options and (first := cloud_machines.first_home(c, bot)):
             options = [first]  # a cloud-mode bot whose own machine is not made yet: the shared one first
         if not options and cloud_machines.offered(c, settings) and cloud_machines.adopt(c, bot, who.actor):
-            # A Tico Cloud bot whose cloud machine has not enrolled yet: it is assigned there when it does
-            # (cloud_machines.enrolled), so nothing is refused while the machine is on its way.
+            # The cloud computer takes the bot once it enrolls. Check that it can clone the bot before asking it to come.
             machine = cloud_machines.coming(c, bot)
             if machine and machine["status"] == "out_of_credit":
                 raise Problem("out_of_credit", f"Out of credit: {machine['label']} can't start. Add credit first", 409)
@@ -189,6 +188,11 @@ def placement(
                     409,
                 )
             if machine:
+                if machine["key"] == bot and (own := cloud_machines.row(c, bot)):
+                    if recovery := cloud_machines.revoked_disk_recovery(c, settings, bot, own):
+                        raise recovery
+                if current and (blocked := stranded(c, settings, bot, current["runner_id"], None, verified_repository)):
+                    raise Problem("repository_unpublished", blocked, 409)
                 return {"bot": bot, "computer": machine["label"], "placed": False, "already": False, "waiting": True}
         if not options:
             raise Problem(
