@@ -51,7 +51,6 @@ HAND_READ_PATHS = (
     "computers",
     "context search",
     "context show",
-    "conversation show",
     "credential list",
     "docs links",
     "goal checkin list",
@@ -60,16 +59,13 @@ HAND_READ_PATHS = (
     "integrations",
     "listening sources",
     "live stats",
-    "mcp stats",
     "meeting granola status",
     "meeting read",
     "meeting search",
     "note list",
     "notes",
-    "origin show",
     "recent",
     "repo list",
-    "run list",
     "service-key list",
     "slack channel list",
     "task caps",
@@ -160,7 +156,8 @@ PAID = (
 # reads (a person's own chat, what it learned, the waiting cards) were never in the hand list either;
 # `meeting granola sync` starts a sync, a POST its tool does not mark as a write, and `meeting pending` was not listed.
 # The `tool`, `github` and `repo` reads were never in the hand list; `tool check` POSTs a fresh check of a tool's keys.
-# `event-types` was never in the hand list either.
+# `event-types` was never in the hand list either, nor were `audit`, `brief`, `decision readout`, `setup show` and
+# `skill list`; `message list` marks the messages it shows as read.
 UNDECIDED = (
     "assistant learned",
     "assistant proposals",
@@ -189,6 +186,12 @@ UNDECIDED = (
     "tool index",
     "tool query-search",
     "event-types",
+    "audit",
+    "brief",
+    "decision readout",
+    "message list",
+    "setup show",
+    "skill list",
 )
 
 

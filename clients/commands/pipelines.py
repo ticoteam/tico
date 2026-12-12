@@ -7,8 +7,8 @@ call that blocks for minutes has no place in a bot's turn or an MCP call). Every
 call made as the caller, so the server decides who may do what.
 
 Listed in clients/commands/__init__.py like any other tool module; `_access` merges its AUDIENCE and SHELL_ONLY lines.
-CLI is the `tico pipeline`, `stage`, `company` and `requirement` command lines as specs (clients/cli_spec.py); the
-`tico task request|approve|send-back|wait` ones are still built by hand in clients/hubcli_pipelines.py.
+CLI is the `tico pipeline`, `stage`, `company` and `requirement` command lines as specs (clients/cli_spec.py), TASK
+`tico task request|approve|send-back`; `tico task wait` is built by hand in clients/hubcli_pipelines.py.
 """
 
 import argparse
@@ -1503,5 +1503,29 @@ CLI = (
         "take a requirement off a stage; --confirm is its line (or its kind when it has none)" + CHANGERS,
         args=(_CONFIRM,),
         example='tico requirement remove 01e01f8d --confirm "Spec page"',
+    ),
+)
+
+_NOTE = Arg("note", "-m", aliases=("--note",))
+# `tico task request|approve|send-back` (clients/cli_spec.py), added to the `tico task` group; `task wait` is built in
+# clients/hubcli_pipelines.py, since it waits in a person's shell.
+TASK = (
+    Command(
+        "task request",
+        "file a request into a pipeline's first stage, given to whoever holds that stage",
+        args=(Arg("message", "--message", aliases=("--body",)), Arg("private", default=None)),
+        example='tico task request product "Add a negate(x) function" --message "Why"',
+    ),
+    Command(
+        "task approve",
+        "give your OK on what waits on you on a task",
+        args=(_NOTE,),
+        example='tico task approve 3508775e -m "Looks right"',
+    ),
+    Command(
+        "task send-back",
+        "send a task back from what waits on you, with what to change",
+        args=(_NOTE,),
+        example='tico task send-back 3508775e -m "Cover negative zero"',
     ),
 )

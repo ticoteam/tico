@@ -2,10 +2,11 @@
 
 Moved from clients/hubtools.py; clients/commands/__init__.py says how the table is put together."""
 
+import argparse
 import os
 from urllib.parse import quote
 from clients import s3links
-from clients.cli_spec import NULL, Arg, Command, Group
+from clients.cli_spec import NULL, Arg, Command, Group, json_value
 
 from clients.commands._registry import tool
 from clients.commands._schemas import STATUSES, TASK_ID, _key, _s, _target
@@ -1608,5 +1609,80 @@ TASK = (
         ),
         example="tico task link T1 https://github.com/acme/app/pull/12 --title 'Fix PR'",
         run=_link,
+    ),
+)
+
+
+def _give(client, fields, to_person=None):
+    """`tico task give <id> <requirement> --to <person>`, or with the person as a third word, the older form."""
+    if fields.get("to") is None and to_person is not None:
+        fields = {**fields, "to": to_person}
+    return _call(client, "tico_task_give", fields, unwrapped=True)
+
+
+def _relate(client, fields, other=None):
+    """`tico task relate <id> <task>`, or `<id> <kind> <task>`: the tool reads the third word as `other`."""
+    return _call(client, "tico_task_relate", {**fields, "other": other} if other else fields)
+
+
+_OTHER = Arg("other", positional=True, nargs="?", local=True, help="the other task, when the second word is the kind")
+# `tico task ask|give|relate|unrelate` (clients/cli_spec.py), after the leaves clients/hubcli.py still builds.
+TASK_AFTER_HAND = (
+    Command(
+        "task ask",
+        "ask a person on this task for an OK; a question is a comment that @mentions them: "
+        'tico task comment <id> "@<person> <question>"',
+        args=(
+            Arg("line", positional=True, nargs="?"),
+            Arg("show", metavar="REF"),
+            Arg("subject", "--for", metavar="KIND:ID"),
+            Arg("content", type=json_value),
+            Arg("withdraw", default=None),
+            Arg("why", "-m", aliases=("--why",)),
+        ),
+        example="tico task ask T1 'Send the launch email to the list' --to human:ana",
+        run=_via("tico_task_ask"),
+    ),
+    Command(
+        "task give",
+        "give what you are asked on a task to another person",
+        args=(
+            Arg("to", "--to", required=False),
+            Arg("to_person", positional=True, nargs="?", local=True, metavar="PERSON", help=argparse.SUPPRESS),
+            Arg("on_behalf_of", metavar="MESSAGE_ID"),
+        ),
+        example="tico task give T1 r1 --to human:ben",
+        run=_give,
+    ),
+    Command(
+        "task relate",
+        "relate another task to this one: <id> [<kind>] <task>, e.g. <id> depends_on <task>",
+        args=(Arg("kind", default="related"), _OTHER),
+        example="tico task relate T1 depends_on T2",
+        run=_relate,
+    ),
+    Command(
+        "task unrelate",
+        "take a relation off: <id> [<kind>] <task>",
+        tool="tico_task_relate",
+        args=(Arg("kind", default="related"), _OTHER),
+        fixed=(("remove", True),),
+        omit=("until",),
+        example="tico task unrelate T1 depends_on T2",
+        run=_relate,
+    ),
+)
+OK = (
+    Group("ok", "an OK you asked for with --for: use it once, just before you act"),
+    Command(
+        "ok use",
+        "use an OK once; refused unless it was given for exactly this",
+        args=(
+            Arg("subject", "--for", metavar="KIND:ID"),
+            Arg("content", "--content", type=json_value),
+            Arg("note", "-m", aliases=("--note",)),
+        ),
+        example="tico ok use r1 --for email:e1 --content '{\"to\": \"list\"}'",
+        run=_via("tico_ok_use"),
     ),
 )
