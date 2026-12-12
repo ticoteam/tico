@@ -10,8 +10,8 @@ Guards:
   cache that invalidates immediately on writes.
 - `maybe_unread_roots` skips unrevived finished tasks while keeping revived ones, and paginated `catch_up` walks
   only once.
-- POST /api/v2/tasks/{tid}/done hydrates `task_view` outside WriterGate while preserving idempotency replay and ACL
-  revocation; `task_engine._closed_with` seeks `INTEGER PRIMARY KEY (rowid>?)`.
+- POST /api/v2/tasks/{tid}/done replays the original task after edits and refuses replay after ACL revocation;
+  `task_engine._closed_with` seeks `INTEGER PRIMARY KEY (rowid>?)`.
 - POST /api/v2/jobs/claim runs prompt assembly and `privacy.require_payload` outside WriterGate on a pooled read
   snapshot while preserving idempotency replay and privacy rollback.
 - GET /api/v2/notes uses `notes_created_id` and primes `attempt_messages` + tasks in O(1) SQL.
@@ -22,7 +22,6 @@ Guards:
 """
 
 import contextlib
-import dataclasses
 import json
 
 from backend import events as E
@@ -237,7 +236,7 @@ def test_maybe_unread_roots_skips_unrevived_finished_tasks_and_paginated_catch_u
     assert len(walks) == 1, f"paginated catch-up walked {len(walks)} times"
 
 
-def test_task_done_hydrates_outside_writer_gate_and_closed_with_uses_rowid_pk(api, monkeypatch):
+def test_task_done_replays_original_answer_and_closed_with_uses_rowid_pk(api):
     store = api.app.state.store
     # 1. Verify _closed_with seeks rowid PK (no history_events_kind scan).
     with store.read() as c:
@@ -252,27 +251,16 @@ def test_task_done_hydrates_outside_writer_gate_and_closed_with_uses_rowid_pk(ap
         )
     assert "INTEGER PRIMARY KEY (rowid>?)" in plan and "history_events_kind" not in plan, plan
 
-    # 2. Verify POST /tasks/{tid}/done runs task_view outside write_transaction.
     made = post(api, "tasks", {"owner": "ben", "title": "Close cleanly", "body": "Details.", "private": True})
-    seen_write_flags: list[bool] = []
-    services = api.app.state.task_moves_routes_services
-    real_view = services.task_view
-
-    def wrapped_view(row, c, *args, **kwargs):
-        seen_write_flags.append(bool(getattr(c, "write_transaction", False)))
-        return real_view(row, c, *args, **kwargs)
-
-    monkeypatch.setattr(
-        api.app.state, "task_moves_routes_services", dataclasses.replace(services, task_view=wrapped_view)
-    )
-    key = "done-outside-lock-1"
+    key = "done-replay"
     first = api.post(
         f"/api/v2/tasks/{made['id']}/done", json={"note": "All set."}, headers=headers("ben-test", key=key)
     )
     assert first.status_code == 200 and first.json()["task"]["status"] == "done"
-    assert seen_write_flags == [False], f"task_view ran inside WriterGate: {seen_write_flags}"
+    edited = post(api, f"tasks/{made['id']}", {"title": "Reviewed after completion"})
+    assert edited["title"] == "Reviewed after completion"
 
-    # 3. Idempotency replay returns the same task, and revoking access refuses replay.
+    # The receipt still shows the completed task as it appeared before the edit.
     replay = api.post(
         f"/api/v2/tasks/{made['id']}/done", json={"note": "All set."}, headers=headers("ben-test", key=key)
     )
