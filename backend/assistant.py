@@ -822,6 +822,10 @@ def describe(c, method, path, body, viewer=None, admins=()):
         resolved = H.resolve_actor(c, a)
         return who(resolved) if resolved and resolved != a else a
 
+    def group(gid):
+        row = c.execute("SELECT name FROM groups WHERE id=?", (gid,)).fetchone()
+        return "“" + plain_line(row["name"]) + "”" if row and row["name"] else gid
+
     body = body if isinstance(body, dict) else {}
     from .repositories import plain_request
 
@@ -989,6 +993,18 @@ def describe(c, method, path, body, viewer=None, admins=()):
             lambda g: f"Bring back version {g[1]} of " + automation(c, g[0]),
         ),
         (r"/api/v2/automations/([^/]+)/versions/(\d+)", lambda g: f"Delete version {g[1]} of " + automation(c, g[0])),
+        (
+            r"/api/v2/access/owner",
+            lambda g: f"Make {who('human:' + str(body.get('person') or ''))} the owner of the company",
+        ),
+        (r"/api/v2/groups/([^/]+)", lambda g: f"Delete the team {group(g[0])}" if method == "DELETE" else None),
+        (
+            r"/api/v2/me/tokens",
+            lambda g: (
+                f"Make a new API token “{plain_line(str(body.get('label') or ''))}”"
+                f" for you, good for {body.get('expires_in_days') or 90} days"
+            ),
+        ),
         (
             r"/api/v2/humans/([^/]+)",
             lambda g: (
@@ -1216,8 +1232,8 @@ def describe(c, method, path, body, viewer=None, admins=()):
         ),
     )
     for pattern, fn in rules:
-        if mm := re.fullmatch(pattern, path):
-            return fn(mm.groups()), diff
+        if (mm := re.fullmatch(pattern, path)) and (said := fn(mm.groups())) is not None:
+            return said, diff
     return unnamed(c, method, path, bot) + (": " + values(body) if body else ""), diff
 
 
@@ -1638,6 +1654,11 @@ def create_proposal(
 
     own_click = bool(own_click and comment and method == "POST" and comment_cards.OWN.fullmatch(path or ""))
     path = route_policy.strict_path(path)
+    # What only the person does, signed in, that their own Assistant may still put on a card for their own tap
+    # (route_policy `person_tap`): only on the person's own words, with its warning, and run only by their tap.
+    tap = "" if comment else route_policy.person_tap_warning(method, path, body) if proposer == "assistant" else ""
+    if tap:
+        require_own_words(c, who, asked)
     from . import goal_read_back
 
     if not read_back and goal_read_back.SAVE_ROUTE.fullmatch(path or ""):
@@ -1665,7 +1686,7 @@ def create_proposal(
         raise Problem(
             "operation", "Phone alert caps are changed by the person directly in Limits, never through a proposal", 422
         )
-    if not own_click and route_policy.agent_ops_person_only(method, path, body):
+    if not own_click and not tap and route_policy.agent_ops_person_only(method, path, body):
         raise Problem(
             "operation",
             "Only the person does this themselves in Tico; it cannot be proposed on a card",
@@ -1677,7 +1698,7 @@ def create_proposal(
             "Only the person does this themselves in Tico; it cannot be proposed on a card",
             422,
         )
-    if proposer == "assistant" and not route_policy.is_assistant_direct_proposable(method, path):
+    if proposer == "assistant" and not tap and not route_policy.is_assistant_direct_proposable(method, path):
         # A setting the Assistant puts on a card is one catalogue entry's body, and never a person-only one.
         from . import settings_catalog
 
@@ -1740,6 +1761,9 @@ def create_proposal(
 
         what = preview_change(c, settings, who.actor, m.group(1), body)
     what = what or said  # a route that tried the change first says what it does (backend/repositories.py)
+    if tap:
+        # The card says what it acts on (`describe`) and, in one line, what happens at once or can't be undone.
+        what = what.rstrip(". ") + ". " + tap + "."
     if why:
         # Server facts after the title, in view before Confirm: the work the proposer was doing and why it needs this
         # person (backend/agent_ops_act.py card_why).
@@ -1768,14 +1792,19 @@ def create_proposal(
             verified_cited = str((instruction(c, who, asked) or {}).get("cited") or "")
         except Problem:
             verified_cited = ""
-    origin = (None if comment else H.DELEGATION_ORIGIN.get()) or H.make_delegation_origin(
+    # A comment's card and a person's tap card say so whatever the request carried: their tap reads it (`own_click`).
+    origin = (None if comment or tap else H.DELEGATION_ORIGIN.get()) or H.make_delegation_origin(
         principal=who.actor,
         delegate=(
             ("bot:" + proposer) if proposer and not str(proposer).startswith(("bot:", "page:")) else str(proposer or "")
         ),
         via="botops" if proposer == "botops" else "assistant" if proposer == "assistant" else "page_chat",
         # A comment's card says so (its decline, its tap: comment_cards), and cites that comment.
-        kind=(comment_cards.OWN_KIND if own_click else comment_cards.KIND) if comment else "proposed",
+        kind=(comment_cards.OWN_KIND if own_click else comment_cards.KIND)
+        if comment
+        else TAP_KIND
+        if tap
+        else "proposed",
         cited=comment or verified_cited,
         attempt_id=str(H.RUN.get() or getattr(who, "attempt_id", "") or ""),
         confirmed=False,
@@ -2012,17 +2041,57 @@ def comment_card(origin):
 
 def own_click(row, path=None):
     """Whether a stored card's tap is the person's own click: a comment's card for what only they do themselves
-    (comment_cards.OWN), made so by the server (create_proposal), never by what a bot sent."""
+    (comment_cards.OWN), or the Assistant's card for what only they do signed in (`person_tap`), made so by the server
+    (create_proposal), never by what a bot sent."""
     from . import comment_cards
 
     origin = row.get("delegation_origin")
     origin = json.loads(origin) if isinstance(origin, str) and origin else origin
-    return (
+    return person_tap(row, path) or (
         isinstance(origin, dict)
         and origin.get("kind") == comment_cards.OWN_KIND
         and row.get("method") == "POST"
         and bool(comment_cards.OWN.fullmatch(path or row.get("path") or ""))
     )
+
+
+# A card the Assistant made for what only the person does signed in (route_policy `person_tap`): its tap runs as them,
+# from their own signed-in session only (credentials.signed_in_person: never a personal token, support, view-as or a
+# bot), through the route's own checks.
+TAP_KIND = "person_tap"
+
+
+TAP_SIGNED_IN = "Only you can do this, signed in to Tico yourself: not with an API token or through someone else"
+
+
+def signed_in_person(who):
+    from .credentials import signed_in_person as signed_in
+
+    return signed_in(who) and not getattr(who, "view", None)
+
+
+def person_tap(row, path=None):
+    """Whether a stored card is the Assistant's card for what only the person does signed in (`TAP_KIND`), and its
+    route is still one (`route_policy.person_tap_warning`)."""
+    origin = row.get("delegation_origin")
+    origin = json.loads(origin) if isinstance(origin, str) and origin else origin
+    if not isinstance(origin, dict) or origin.get("kind") != TAP_KIND or row.get("proposer") != "assistant":
+        return False
+    try:
+        body = json.loads(row.get("body") or "{}")
+    except ValueError:
+        return False
+    return bool(route_policy.person_tap_warning(row.get("method"), path or row.get("path"), body))
+
+
+def require_own_words(c, who, asked):
+    """A card for what only the person does signed in is made on their own words only: their own call, or their
+    Assistant's run on the message of theirs it cites (`instruction`), never its background run or another bot."""
+    if who.is_person_self() and not who.attempt_id:
+        return
+    if who.via == "assistant" and (instruction(c, who, asked or "turn") or {}).get("cited"):
+        return
+    raise Problem("operation", "This goes on a card only when the person asks for it in their own words", 422)
 
 
 def action_view(row, c=None):
@@ -2084,7 +2153,10 @@ def actions_for(c, actor, ids):
 
 
 # ------------------------------------------------------------------ the confirm path's helpers
-SHOWN_ONCE = {"/api/v2/enrollments": ("code", "expires_at", "operator")}
+SHOWN_ONCE = {
+    "/api/v2/enrollments": ("code", "expires_at", "operator"),
+    "/api/v2/me/tokens": ("token", "id", "label", "expires_at"),
+}
 
 
 def shown_once(response, fields):
@@ -2678,6 +2750,12 @@ def propose(request: Request, body: M.AssistantAction, deps: Injected):
                 + settings.assistant_name
                 + " can propose: it is not on the list of routes a person confirms (never tokens, "
                 "sign-in, enrollment or this assistant)",
+                422,
+            )
+        if background and route_policy.person_tap_warning(body.method, body.path, body.body):
+            raise Problem(
+                "operation",
+                "This goes on a card only when the person asks for it in their own words, never from a background run",
                 422,
             )
         if background:
@@ -3446,6 +3524,8 @@ async def action_confirm(request: Request, aid: str, deps: Injected, body: M.Ass
                 )
             if row["status"] != "pending":
                 raise Problem("state", "This proposal is already " + row["status"], 409)
+            if person_tap(row, saved_spelling(row["path"])) and not signed_in_person(who):
+                raise Problem("forbidden", TAP_SIGNED_IN, 403)
             if saved_spelling(row["path"]) == INBOX_RULES_PATH and "inbox_rules" not in client_shows:
                 # A client from before rules cards shows no lines: the person would confirm text they never saw.
                 raise Problem("reload", "Reload " + settings.app_name + " to see these rules before you confirm", 409)

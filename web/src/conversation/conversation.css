@@ -28,6 +28,7 @@
 .msg .msg-meta>.face{display:inline-flex}
 
 .ask-said{margin-top:var(--s-1h);font-size:var(--t-xs);color:var(--muted)}
+.ask-secret{padding:var(--s-2);border-radius:var(--r-block);background:var(--well);font-family:var(--font-code);font-size:var(--t-xs);overflow-wrap:anywhere;user-select:all}
 .msg p .fmark{margin-right:var(--s-0)}
 
 .chat-foot[data-posting]{min-height:calc(44px + var(--s-1) + var(--s-3))}

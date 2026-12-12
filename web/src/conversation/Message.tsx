@@ -28,7 +28,7 @@ import { faultHides, ReadFault } from '@/pagekinds';
 import { agentWords, Quote } from './Quote';
 import { isPicture, linkRender, ownFile, richText, Shelf } from './Rich';
 import { unwarned, useRuleBreaks } from './RuleBreaks';
-import { fromSlack, proposalQuery, retryWake, type Proposal as Card, undoApproval, slackPlaceOf, slackThreadQuery, type SlackPlace } from './queries';
+import { fromSlack, proposalQuery, retryWake, type ShownOnce, takeShownOnce, type Proposal as Card, undoApproval, slackPlaceOf, slackThreadQuery, type SlackPlace } from './queries';
 import type { WakeRetry } from './replying';
 import type { BotFix, ChatMessage, LiveRun, ReplyQuote, Variant } from './types';
 import { api, ApiError, type ApiPath } from '@/api/client';
@@ -372,11 +372,33 @@ export function proposalSteps(p: Pick<Card, 'method' | 'path' | 'body'>): Confir
   return lines.map((title) => ({ icon: 'rules', title }));
 }
 
+/** A new API token, shown once to the person who tapped its card: copy it now, it is not kept anywhere. */
+function ShownToken({ once }: { once: ShownOnce }) {
+  const token = once.token ?? '';
+  return (
+    <section className="ask" aria-label="Your new API token">
+      <div className="ask-head t-label-2">
+        <span>Your new API token{once.label ? ` “${once.label}”` : ''}</span>
+      </div>
+      <p className="ask-note">Copy it now: it is shown once, here, and never again.</p>
+      <div className="ask-secret">{token}</div>
+      <div className="ask-row">
+        <Button variant="primary" onClick={() => copy(token)}>
+          Copy
+        </Button>
+      </div>
+    </section>
+  );
+}
+
 function Proposal({ aid }: { aid: string }) {
   const { data } = useQuery(proposalQuery(aid));
   const yes = useAction('conversation.confirm');
   const no = useAction('conversation.cancel');
   const reconcile = useAction('conversation.reconcile');
+  // Only in this card's own state, gone when it closes: reopening the card never shows the token again.
+  const [once, setOnce] = useState<ShownOnce | null>(null);
+  if (once?.token) return <ShownToken once={once} />;
   if (!data) return null;
   if (data.status === 'outcome_unknown') {
     const note =
@@ -424,7 +446,7 @@ function Proposal({ aid }: { aid: string }) {
         steps={[...proposalSteps(data), ...(data.listed ?? []).map((title) => ({ icon: 'tasks' as const, title }))]}
         act={data.summary}
         busy={yes.pending || no.pending}
-        onAct={() => yes.run({ action: aid })}
+        onAct={() => void yes.run({ action: aid }).then(() => setOnce(takeShownOnce(aid)))}
         onNotNow={() => no.run({ action: aid })}
         notNow={data.decline}
       />

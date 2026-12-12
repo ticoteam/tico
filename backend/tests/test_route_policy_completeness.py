@@ -294,7 +294,7 @@ def test_dynamic_route_body_refiners_are_consistent():
     assert agent_ops_act.classify("PUT", "system/suggestions", {"share_stats_for_suggestions": True}) is None
 
     # 5. POST access/humans/{pid}
-    assert assistant.allowed("POST", "/api/v2/access/humans/ben", {"role": "admin"}) == "person"
+    assert assistant.allowed("POST", "/api/v2/access/humans/ben", {"role": "admin"}) == "card"  # the owner's own tap
     assert assistant.allowed("POST", "/api/v2/access/humans/ben", {"team": "Ops"}) == "run"
 
     # 6. POST finance/actions: the kinds with a person-only route of their own stay person-only; direct bank payments

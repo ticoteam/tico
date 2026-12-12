@@ -45,7 +45,15 @@ from . import (
     oidc,
 )
 from . import owner_link
-from . import routine_principal, run_triggers, settings_catalog, setup_failures, team_rules, tools_delegation
+from . import (
+    route_policy,
+    routine_principal,
+    run_triggers,
+    settings_catalog,
+    setup_failures,
+    team_rules,
+    tools_delegation,
+)
 from . import task_privacy as privacy
 from . import task_text_keys, visuals, wake_rules, web_routes
 from . import names as actor_names
@@ -667,6 +675,14 @@ class _Guard:
         self.assistant_direct_status = services["assistant_direct_status"]
         self.assistant_confirm_hint = services["assistant_confirm_hint"]
         self.assistant_writes = services["assistant_writes"]
+        # What only the person does signed in: never run on a turn, a card only their own tap runs (route_policy
+        # `person_tap`).
+        self.assistant_tap_hint = (
+            "Only the person does this, signed in themselves: the "
+            + self.settings.assistant_name
+            + " never runs it. Say in one line what it does, then propose it with `tico assistant propose` (or POST "
+            "/api/v2/assistant/actions) on their own words, and their own tap runs it"
+        )
         self.assistant_instruction = services["assistant_instruction"]
         self.assistant = services["assistant"]  # backend/assistant.py
         self.agent_ops = services["agent_ops"]  # backend/agent_ops_act.py
@@ -906,6 +922,8 @@ class _Guard:
         # MCP envelope makes no product change itself (only its usage event), and each tool call in it meets this guard
         # as its own request.
         if not goal_no:
+            if verdict != assistant.RUN and route_policy.person_tap_warning(request.method, request.url.path, raw):
+                raise Problem("confirm_required", self.assistant_tap_hint, 403)
             if verdict != assistant.RUN:
                 raise Problem("confirm_required", self.assistant_confirm_hint(), 403)
             if not (

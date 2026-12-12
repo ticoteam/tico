@@ -221,11 +221,28 @@ export const proposalQuery = (aid: string) =>
    confirm of one from a client that does not say so. */
 const SHOWN = { shown: ['inbox_rules'] };
 
+/** A value a card's tap answers with once (a new API token: backend/assistant.py SHOWN_ONCE). The server keeps it
+ * nowhere, so neither does this tab: not in the query cache or the action's result, only here until the card that was
+ * tapped takes it (`takeShownOnce`) to show it once. */
+export interface ShownOnce {
+  token?: string;
+  label?: string;
+  expires_at?: string;
+}
+const shownOnce = new Map<string, ShownOnce>();
+
+export function takeShownOnce(aid: string): ShownOnce | null {
+  const once = shownOnce.get(aid) ?? null;
+  shownOnce.delete(aid);
+  return once;
+}
+
 export async function decideProposal(aid: string, yes: boolean): Promise<Proposal> {
-  const { action } = await api.post<{ action: Proposal }>(
+  const { action, shown_once } = await api.post<{ action: Proposal; shown_once?: ShownOnce }>(
     `/api/v2/assistant/actions/${enc(aid)}/${yes ? 'confirm' : 'cancel'}`,
     yes ? SHOWN : {},
   );
+  if (shown_once?.token) shownOnce.set(aid, shown_once);
   queryClient.setQueryData(proposalKey(aid), action);
   return action;
 }
