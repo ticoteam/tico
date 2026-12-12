@@ -71,8 +71,8 @@ this.
     (`bases_mode: "auto"` and `bases_min`, `tico cloud set --bases auto --min 2`; a count under the floor rises to it
     now). `GET /api/v2/cloud-machines` shows `bases`, `bases_mode`, `bases_min`, `bases_max` (the most auto adds: what
     HQ's CPU cap leaves after the company's own machines and one overflow machine, each Base at Base 1's size and at
-    least 8 CPUs) and `bases_change`, the last change (`at`, `from`, `to`, `reason`: person, disk, load, quiet or
-    create_failed; `by`). Each change is a
+    least 8 CPUs) and `bases_change`, the last change (`at`, `from`, `to`, `reason`: person, disk, disk_critical, load,
+    quiet or create_failed; `by`). Each change is a
     `cloud_machine.bases_changed` event.
   - **What people see.** Settings > Computers heads the list with one row, "Cloud compute · Automatic" (or "Fixed N"):
     healthy or what needs a look, how many bots have a turn running, how many Bases and, only while some run, overflow
@@ -87,7 +87,8 @@ this.
     self-hosted company sees no row. `tico cloud show` starts with the same line as `summary`.
   - **Auto adds a Base**, one at a time, when no Base is being made or emptied, 6 hours after the last change, and the
     company is open: when no Base has over 25% or 25 GB free and one has been under 15% or 10 GB free for 6 hours
-    (disk), or when turns waited on a Base 60% of the last 3 hours and overflow machines ran 6 hours in the last day
+    (disk), when any Base has been under 8% or 8 GB free for 2 hours even if another Base has room (disk_critical), or
+    when turns waited on a Base 60% of the last 3 hours and overflow machines ran 6 hours in the last day
     (load, from the pool pressure ledger, `cloud-pool-pressure`). One idle bot from the fullest or busiest Base moves to it at once, so its
     machine is made now.
   - **Auto removes a Base** above the floor 7 days after an add and 72 hours after any change, when each of the last 3
