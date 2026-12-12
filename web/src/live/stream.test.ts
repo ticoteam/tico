@@ -9,7 +9,7 @@ import { FakeEventSource, frame, opening, task, taskFrame } from './fake-stream'
 import { flushFrame } from './frame';
 import { follow, resetFollows } from './follow';
 import { onTopic, type TaskEvent, type TaskList } from './patch';
-import { liveStatus, restartLive, startLive, stopLive } from './stream';
+import { liveStatus, restartLive, setStreamJitterForTest, startLive, stopLive } from './stream';
 
 const offs: (() => void)[] = [];
 
@@ -56,6 +56,7 @@ describe('the stream', () => {
 
   it('adds jitter to the first reconnect delay so open tabs do not reconnect in lockstep', () => {
     const rand = vi.spyOn(Math, 'random').mockReturnValue(1);
+    setStreamJitterForTest({ firstRetryMs: 1_500 });
     try {
       startLive();
       FakeEventSource.last.feed(opening(900));
@@ -101,6 +102,7 @@ describe('the stream', () => {
 
   it('on reset, marks everything stale, jitters active refetches, and resumes from the number the server gave', () => {
     const rand = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    setStreamJitterForTest({ resetMs: 3_000 });
     const key = ['tasks', 'list', { status: 'open' }];
     const read = vi.fn(async () => ({ tasks: [], cursor: '5000.a' }));
     try {

@@ -174,10 +174,7 @@ it('records the stream through connect, events, failures with backoff, offline, 
 
   current().fail();
   t.observe('Error');
-  const firstRetry = pending('retry').map((x) => x.ms);
-  expect(firstRetry).toHaveLength(1);
-  expect(firstRetry[0]).toBeGreaterThanOrEqual(250);
-  expect(firstRetry[0]).toBeLessThanOrEqual(1_750);
+  expect(pending('retry').map((x) => x.ms)).toEqual([250]);
   fire('retry');
   t.observe('RetryFire');
   current().feed(opening(905, 901));

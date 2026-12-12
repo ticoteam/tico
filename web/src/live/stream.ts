@@ -57,6 +57,16 @@ const MAX_FILTER = 20; // backend/events.py MAX_FILTER
 const FIRST_RETRY_MS = 250; // minimum wait before first reconnect after a drop or server end
 const FIRST_RETRY_JITTER_MS = 1_500; // spreads tabs across ~1.5s on a server restart instead of lockstep
 const RESET_JITTER_MS = 3_000; // spreads visible tabs' full-cache reloads after an SSE `reset`
+const defaultRetryJitter = () => (import.meta.env.MODE === 'test' ? 0 : FIRST_RETRY_JITTER_MS);
+const defaultResetJitter = () => (import.meta.env.MODE === 'test' ? 0 : RESET_JITTER_MS);
+let retryJitterMs = defaultRetryJitter();
+let resetJitterMs = defaultResetJitter();
+
+/** Override reconnect/reset jitter windows in unit tests (production always uses FIRST_RETRY_JITTER_MS / RESET_JITTER_MS). */
+export function setStreamJitterForTest(opts?: { firstRetryMs?: number; resetMs?: number }): void {
+  retryJitterMs = opts?.firstRetryMs ?? defaultRetryJitter();
+  resetJitterMs = opts?.resetMs ?? defaultResetJitter();
+}
 const BACKOFF_MS = [1000, 2000, 5000, 10_000]; // then 10 s steady (platforms.md 2.11), with jitter
 const OFFLINE_AFTER_MS = 10_000; // under this a drop shows nothing (platforms.md 7)
 // An EventSource that never emits 'ready' (a half-open HTTP/2 or WKWebView socket after sleep/network handoff)
@@ -191,7 +201,7 @@ function handleFailure(source: EventSource): void {
   if (lived > 20_000) tries = 0;
   const wait =
     tries === 0
-      ? FIRST_RETRY_MS + Math.round(Math.random() * FIRST_RETRY_JITTER_MS)
+      ? FIRST_RETRY_MS + Math.round(Math.random() * retryJitterMs)
       : jitter(BACKOFF_MS[Math.min(tries - 1, BACKOFF_MS.length - 1)] as number);
   // A second failure in a row with the network up may be a sign-out: EventSource cannot say 401.
   if (tries++ > 0 && navigator.onLine !== false) void probe(false);
@@ -254,13 +264,13 @@ function connect(): void {
     dropFrame();
     // A hidden tab defers all reads until shown (data/onScreen.ts); visible tabs mark stale immediately and
     // stagger the full-cache refetch with jitter so open tabs do not stampede the server together.
-    if (tabHidden()) {
+    const delay = tabHidden() ? 0 : Math.round(Math.random() * resetJitterMs);
+    if (delay === 0) {
       clearTimeout(resetTimer);
       resetTimer = undefined;
       invalidateOnScreen({}, { cancelRefetch: false });
     } else {
       void queryClient.invalidateQueries({ refetchType: 'none' });
-      const delay = Math.round(Math.random() * RESET_JITTER_MS);
       clearTimeout(resetTimer);
       resetTimer = setTimeout(() => {
         resetTimer = undefined;
@@ -380,6 +390,8 @@ function halt(): void {
   clearConnect();
   clearOffline();
   cancelQuietRefetch();
+  retryJitterMs = defaultRetryJitter();
+  resetJitterMs = defaultResetJitter();
   es?.close();
   es = null;
   liveConfirmed = false;
@@ -524,6 +536,8 @@ export function stopLive(): void {
   clearConnect();
   clearOffline();
   cancelQuietRefetch();
+  retryJitterMs = defaultRetryJitter();
+  resetJitterMs = defaultResetJitter();
   stopReachable?.();
   stopReachable = undefined;
   es?.close();
