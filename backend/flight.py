@@ -1707,7 +1707,8 @@ def worst_drop_minutes(c, since, limit):
 
 
 def _is_virtual(sql):
-    return bool(sql) and " ".join(str(sql).split()[:3]).upper() == "CREATE VIRTUAL TABLE"
+    words = str(sql or "").upper().split()
+    return words[:3] == ["CREATE", "VIRTUAL", "TABLE"]
 
 
 def _segments(low, high):
