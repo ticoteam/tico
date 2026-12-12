@@ -90,22 +90,25 @@ anyone. It removes only what nothing can still need, in this order, and stops on
    reviewer's included), or when its bots' locks or a `hub worktree` step on it are busy. Inside a git checkout, a
    folder goes only when Git tracks nothing in it and shows no change in it, and the checkout has no uncommitted or
    unpushed work and no ignored files outside build folders.
-3. On Linux: top-level entries of the temp folder untouched for 24 hours that no process holds open, a bot's scratch
-   clone (`/tmp/qa43720/repo/.git`) included, whatever it holds uncommitted: the temp folder is scratch. Never the
-   runner's own `tico*` files, sockets, another user's files, or a clone another worktree outside the entry still
-   uses.
+3. On Linux: top-level entries of the temp folder untouched for 4 hours when below the low mark (24 hours in the daily
+   sweep) that no process holds open, a bot's scratch clone (`/tmp/qa43720/repo/.git`) included, whatever it holds
+   uncommitted: the temp folder is scratch. Never the runner's own `tico*` files, sockets, another user's files, or a
+   clone another worktree outside the entry still uses.
 4. On Linux: package caches in the home folder that no process holds anything under, largest first, each removed
    whole: `.cache/pip`, `.cache/uv`, `.cache/pypoetry/cache`, `.npm/_cacache`, `.cache/yarn`,
    `.yarn/berry/cache`, `.local/share/pnpm/store`, `.cache/node-gyp`, Cargo's `registry/cache`, `registry/src` and
    `git/checkouts`, `.cache/go-build`, `go/pkg/mod/cache/download`, `.gradle/caches`, `.m2/repository`, `.cache/bazel`,
    `.cache/sccache` and `.cache/ccache`, only on the workspace volume and never reached through a symlink. Which
    paths processes hold is read again just before each one goes (and before each temp entry goes). The next
-   build downloads what it needs again. Between that mark and 35% free, this step and step 3 alone run at most once a
-   day, so the caches and the temp folder do not grow until the disk is low.
+   build downloads what it needs again. Between that mark and 35% free, this step and step 3 (using the 24-hour temp
+   cutoff) alone run at most once a day, so the caches and the temp folder do not grow until the disk is low.
 5. `git worktree prune` in Tico's own base clones under `repos/`, one at a time and only while no fetch holds that
    clone. It never runs `git gc`: repacking a large clone takes longer than the computer's Git time limit, leaves
    partial packs when stopped, and holds the clone while other bots' worktree steps wait.
-6. Session worktrees (`sessions/bot-<slug>/<task>`, [Sessions](sessions.md)) of open tasks whose bot has had no turn
+6. Stale Docker build cache older than 24 hours (`docker builder prune -af --filter until=24h`, 60-second timeout,
+   best-effort when `docker` is available). It never touches containers, named volumes or images, and does not run
+   during the daily sweep.
+7. Session worktrees (`sessions/bot-<slug>/<task>`, [Sessions](sessions.md)) of open tasks whose bot has had no turn
    in that task's lane on this computer for 24 hours, other bots' tasks first, then the longest idle. One goes only
    when no turn of its bot is in its lane or on its task (checked again once its checkout's Git lock is held),
    nothing in it is a mount point (a same-volume bind mount included) or a live socket, pipe or device, and every folder in it could be read, no file in it waits to upload (an upload queue
@@ -115,7 +118,7 @@ anyone. It removes only what nothing can still need, in this order, and stops on
 
 It never touches an open task's folder under `tasks/`, any other folder in the home folder (Playwright's browsers and
 Cargo's `bin`, `config` and credentials included), a git checkout outside the temp folder, a bot's repository, or Docker
-images and volumes. Before each removal it refuses anything that is, holds or sits inside the runner's state (its
+containers, images and volumes. Before each removal it refuses anything that is, holds or sits inside the runner's state (its
 browser profiles included), its configuration or a subscription profile, or a sign-in, credential or browser profile in
 the home folder (`.claude`, `.codex`, `.gemini`, `.ssh`, `.gnupg`, `.aws`, `.config/gh`, `.docker`, `.kube`, Chrome,
 Chromium and Firefox profiles and the like; `HOME_DENY` in `runner-rs/src/disk_clean.rs`), and any tree holding a file
@@ -129,8 +132,8 @@ scratch clone's `src/token.ts`), so a loose `/tmp/api-token.txt` or `/tmp/priv.p
 it cannot read, or with more than two million entries, is kept. It never follows a symlink, never removes anything on
 another volume or under a mount point, and never cleans a folder inside the Tico install. Each removal is logged with
 its kind and size; only space freed on the workspace volume is counted. The computer's readiness report carries the last
-clean-up (`disk_cleanup`: when, free space before and after, count and bytes per kind, `home_cache` for step 4 and
-`idle_session_worktree` for step 6, and whether the disk is still low), and Health's disk warning names what it freed.
+clean-up (`disk_cleanup`: when, free space before and after, count and bytes per kind, `home_cache` for step 4,
+`docker_build_cache` for step 6, and `idle_session_worktree` for step 7, and whether the disk is still low), and Health's disk warning names what it freed.
 What is left is for the disk to grow (a cloud machine Tico hosts grows its own) or for a person. Agent Ops never deletes
 files by hand: it reads Health and asks a person only about what is outside this list.
 
