@@ -2,10 +2,12 @@
 maintainer-only 1-click Share with participants, Request access, and container-bound raw attachments."""
 
 import json
+import sqlite3
 
 import pytest
 
 from backend import blobs as blobs_mod
+from backend import files
 from backend import media, page_access, pages as pages_mod, sql as S
 from backend.auth import Identity
 from backend.store import H, Problem
@@ -1422,3 +1424,26 @@ def test_conversation_live_meeting_cycle_and_replay_share_offer_and_activity_sql
     assert len(rows) == 1
     assert conv_id not in str(rows[0][0])
     assert json.loads(rows[0][0])["from"] == "page"
+
+
+def test_owned_page_reads_skip_a_database_without_pages_and_fail_loudly_without_own_permissions():
+    """A database with no pages table has no owned pages. A pages table without own_permissions is one whose migrations
+    never ran (the column comes from 20261204223000): it raises rather than read every page as unowned."""
+    bare = sqlite3.connect(":memory:")
+    bare.row_factory = sqlite3.Row
+    assert files.owned_pages(bare) == {} and files.owned_page_rows(bare, ["f1"]) == {}
+    assert files._check_owned_page_provenance(bare, "f1", "a1") is None
+    unmigrated = sqlite3.connect(":memory:")
+    unmigrated.row_factory = sqlite3.Row
+    unmigrated.execute(
+        "CREATE TABLE bot_files(id TEXT,bot_id TEXT,scope TEXT,task_id TEXT,conversation_id TEXT,state TEXT,"
+        "archived INTEGER,current_version INTEGER)"
+    )
+    unmigrated.execute("CREATE TABLE pages(file_id TEXT, audience TEXT)")
+    for read_owned in (
+        lambda: files.owned_pages(unmigrated),
+        lambda: files.owned_page_rows(unmigrated, ["f1"]),
+        lambda: files._check_owned_page_provenance(unmigrated, "f1", "a1"),
+    ):
+        with pytest.raises(sqlite3.OperationalError, match="own_permissions"):
+            read_owned()
