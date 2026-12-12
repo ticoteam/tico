@@ -8,7 +8,7 @@ import urllib.error
 
 from backend import paid_renders, task_engine
 from backend.store import H
-from backend.tests.helpers.api import assign, claim, headers, post, ready, runner
+from backend.tests.helpers.api import assign, claim, headers, post, ready, runner, ready_runner
 from clients import gateway as G
 from backend.tests.helpers.fixtures import connect_gateway as connect
 
@@ -148,9 +148,7 @@ def test_a_video_needs_a_connected_gateway_and_stops_at_the_video_budget(api, mo
 
 def turn(api):
     """ops at work on its card: a runner claims ops's task, and the attempt's token is ops for that turn."""
-    r = runner(api)
-    assign(api, r, "ops")
-    ready(api, r, ["ops"])
+    r = ready_runner(api, "ops")
     task = post(api, "tasks", {"owner": "ops", "title": "Make the shots", "body": "From the storyboard."})
     return task, claim(api, r)["token"]
 

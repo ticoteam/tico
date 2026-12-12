@@ -16,6 +16,7 @@ from backend.tests.helpers.api import assign, claim, get, headers, post, ready, 
 from backend.tests.helpers.automation_api import patch
 from backend.tests.helpers.automation_turns import draft_then_tell, finish
 from backend.tests.helpers.automation_runs import EVENT, FIND, make, queued, run_row, sql
+from backend.tests.helpers.api import ready_runner
 
 
 class Stop(BaseException):
@@ -80,9 +81,7 @@ def test_a_run_saves_after_each_step_with_an_effect(api, monkeypatch):
 
 
 def test_a_turn_that_ends_before_its_run_is_saved_still_answers_it(api, monkeypatch):
-    r = runner(api)
-    assign(api, r, "ops")
-    ready(api, r, ["ops"])
+    r = ready_runner(api, "ops")
     aid = post(api, "automations", draft_then_tell())["id"]
     start = automations.HubServices.start_turn
 
@@ -102,9 +101,7 @@ def test_a_turn_that_ends_before_its_run_is_saved_still_answers_it(api, monkeypa
 
 # ---------------------------------------------------------------------------------------------- loops
 def test_a_bots_turn_started_by_an_automation_cannot_start_it_again(api):
-    r = runner(api)
-    assign(api, r, "ops")
-    ready(api, r, ["ops"])
+    r = ready_runner(api, "ops")
     aid = make(
         api,
         [{"id": "work", "type": "bot_turn", "bot": "ops", "prompt": "Handle it"}],
@@ -287,9 +284,7 @@ def release(api, aid):
 
 
 def test_a_turn_that_answers_a_waiting_run_during_a_hold_leaves_it_held_with_the_answer(api):
-    r = runner(api)
-    assign(api, r, "ops")
-    ready(api, r, ["ops"])
+    r = ready_runner(api, "ops")
     aid = post(api, "automations", draft_then_tell())["id"]
     rid = queued(api, aid)
     hub(api).drain()
@@ -332,9 +327,7 @@ def test_a_recovered_turn_answers_its_run_which_runs_its_next_step_and_is_charge
     the turn on it answers the run: the next step runs and the turn's cost is charged once."""
     from backend import never_stuck
 
-    r = runner(api)
-    assign(api, r, "ops")
-    ready(api, r, ["ops"])
+    r = ready_runner(api, "ops")
     aid = post(api, "automations", draft_then_tell())["id"]
     rid = queued(api, aid)
     hub(api).drain()
@@ -472,9 +465,7 @@ def test_a_run_dropped_before_its_step_writes_still_settles_under_its_own_claim(
 
 
 def test_a_turn_that_ends_after_its_run_was_dropped_mid_step_is_still_charged_to_it(api, monkeypatch):
-    r = runner(api)
-    assign(api, r, "ops")
-    ready(api, r, ["ops"])
+    r = ready_runner(api, "ops")
     aid = post(api, "automations", draft_then_tell())["id"]
     start = automations.HubServices.start_turn
 
@@ -499,9 +490,7 @@ def test_a_turn_that_ends_after_its_run_was_dropped_mid_step_is_still_charged_to
 
 
 def test_a_run_dropped_mid_step_whose_server_stopped_is_charged_its_turn_and_never_resumed(api, monkeypatch):
-    r = runner(api)
-    assign(api, r, "ops")
-    ready(api, r, ["ops"])
+    r = ready_runner(api, "ops")
     aid = post(api, "automations", draft_then_tell())["id"]
     start = automations.HubServices.start_turn
 
@@ -773,9 +762,7 @@ def test_a_resumed_run_gets_back_the_turn_it_started_and_its_own_hold_never_caps
 
 
 def test_each_item_of_a_find_starts_its_own_turn(api):
-    r = runner(api)
-    assign(api, r, "ops")
-    ready(api, r, ["ops"])
+    ready_runner(api, "ops")
     aid = make(api, [{**FIND, "limit": 10}, {"id": "answer", "type": "bot_turn", "bot": "ops", "prompt": "Look"}])
     ids = [
         post(api, "tasks", {"owner": "ops", "title": f"Acme batch {word}", "body": "x"})["id"]
@@ -791,9 +778,7 @@ def test_each_item_of_a_find_starts_its_own_turn(api):
 
 
 def test_items_that_share_a_title_each_start_their_own_turn(api):
-    r = runner(api)
-    assign(api, r, "ops")
-    ready(api, r, ["ops"])
+    ready_runner(api, "ops")
     aid = make(api, [{**FIND, "limit": 10}, {"id": "answer", "type": "bot_turn", "bot": "ops", "prompt": "Look"}])
     ids = [
         post(api, "tasks", {"owner": "ops", "title": f"Acme batch {word}", "body": "x"})["id"]
@@ -809,9 +794,7 @@ def test_items_that_share_a_title_each_start_their_own_turn(api):
 
 
 def test_a_turn_moving_its_own_task_does_not_start_its_automation_again(api):
-    r = runner(api)
-    assign(api, r, "ops")
-    ready(api, r, ["ops"])
+    r = ready_runner(api, "ops")
     aid = make(
         api,
         [{"id": "work", "type": "bot_turn", "bot": "ops", "prompt": "Handle it"}],

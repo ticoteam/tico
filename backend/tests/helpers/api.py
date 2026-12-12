@@ -174,6 +174,14 @@ def ready(api, r, bots, capabilities=()):
     return post(api, "runners/heartbeat", body, token=r["token"])
 
 
+def ready_runner(api, bot, operator="ana"):
+    """A computer enrolled by `operator`, assigned `bot` and ready to run it."""
+    r = runner(api, operator)
+    assign(api, r, bot)
+    ready(api, r, [bot])
+    return r
+
+
 def claim(api, r, bot=None, key=None):
     return post(api, "jobs/claim", {"bot": bot, "start_places": True}, token=r["token"], key=key)["attempt"]
 

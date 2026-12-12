@@ -15,6 +15,7 @@ from backend.tests.helpers import engine as X
 from backend.tests.helpers.api import assign, claim, get, headers, post, ready, runner, setup_attempt  # noqa: F401
 from backend.tests.helpers.task_privacy_reads import sql, traced, traced_get
 from backend.tests.helpers.fixtures import private_tasks_have_an_unrelated_manager
+from backend.tests.helpers.api import ready_runner
 
 
 def task(api, *, requester="human:cara", owner="human:ben", private=True, title="Sensitive packet", **fields):
@@ -202,9 +203,7 @@ def test_uploader_file_access_and_cached_comment_are_revoked(api):
 
 def test_private_execution_output_context_and_grants_revoke_after_removing_the_former_assignee(api):
     row = task(api, requester="human:ben", owner="bot:ops")
-    machine = runner(api)
-    assign(api, machine, "ops")
-    ready(api, machine, ["ops"])
+    machine = ready_runner(api, "ops")
     key = "private-claim"
     attempt = claim(api, machine, "ops", key=key)
     post(api, f"attempts/{attempt['id']}/started", {"thread_id": "private-thread"}, machine["token"])
@@ -235,9 +234,7 @@ def test_private_execution_output_context_and_grants_revoke_after_removing_the_f
 
 def test_private_execution_writes_company_work_like_any_run_and_its_task_stays_private(api):
     row = task(api, requester="human:ben", owner="bot:ops")
-    machine = runner(api)
-    assign(api, machine, "ops")
-    ready(api, machine, ["ops"])
+    machine = ready_runner(api, "ops")
     attempt = claim(api, machine, "ops")
     public = task(api, private=False, requester="bot:ops", owner="bot:ops", title="Public work")
     post(
@@ -821,9 +818,7 @@ def busy(api):
 
 
 def running_turn(api):
-    r = runner(api)
-    assign(api, r, "ops")
-    ready(api, r, ["ops"])
+    r = ready_runner(api, "ops")
     work = post(api, "tasks", {"owner": "ops", "title": "Release", "body": "Ship it."})
     attempt = claim(api, r)
     post(api, f"attempts/{attempt['id']}/started", {"thread_id": "t"}, r["token"])
