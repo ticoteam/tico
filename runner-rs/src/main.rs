@@ -108,6 +108,8 @@ mod signin;
 mod source_resume;
 mod state;
 mod subscription_refresh;
+#[cfg(test)]
+mod testkit;
 mod tls;
 mod turn_limits;
 mod turn_sweep;

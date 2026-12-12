@@ -2571,9 +2571,7 @@ mod tests {
 
     /// Writes a download and runs it 200 times while three threads keep forking, counting the runs that fail.
     fn racing_forks(place: fn(&Path, &[u8]) -> Result<(), String>) -> usize {
-        let dir =
-            std::env::temp_dir().join(format!("tico-harness-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::temp("tico-harness");
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let forkers: Vec<_> = (0..3)
             .map(|_| {
@@ -3494,16 +3492,14 @@ mod tests {
 
     /// A server that, on its one request, runs `meanwhile` before it answers `{}`.
     async fn server_that(meanwhile: impl FnOnce() + Send + 'static) -> String {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-        tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let _ = socket.read(&mut [0u8; 4096]).await.unwrap();
-            meanwhile();
-            let reply = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}";
-            socket.write_all(reply.as_bytes()).await.unwrap();
-        });
+        let mut meanwhile = Some(meanwhile);
+        let (url, _) = crate::testkit::serve(move |_| {
+            if let Some(meanwhile) = meanwhile.take() {
+                meanwhile();
+            }
+            (200, "{}".into())
+        })
+        .await;
         url
     }
 

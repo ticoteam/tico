@@ -145,9 +145,7 @@ mod tests {
 
     #[test]
     fn a_run_gets_the_servers_it_holds_credentials_for_and_says_why_not_for_the_rest() {
-        let dir =
-            std::env::temp_dir().join(format!("tico-perbot-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("tico-perbot");
         std::fs::write(
             dir.join("bot.yaml"),
             "tools:\n  - service: linear\n    env: LINEAR_KEY\n    mcp: {url: 'https://mcp.linear.app/mcp', headers: {Authorization: 'Bearer ${LINEAR_KEY}'}}\n  - service: notion\n    env: NOTION_KEY\n    mcp: {url: 'https://mcp.notion.com/mcp', headers: {Authorization: 'Bearer ${NOTION_KEY}'}}\n  - service: docs\n    mcp: {url: 'https://docs.example/sse', transport: sse}\n",
@@ -171,14 +169,11 @@ mod tests {
         assert!(problems[1].starts_with("docs: MCP server not passed. Codex cannot use it"));
         let (servers, _) = mcp_for_run(&dir, &env, &granted, "claude", &[], &[]);
         assert_eq!(servers.len(), 2);
-        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
     fn a_server_the_harness_cannot_take_never_hides_the_same_connection_it_can() {
-        let dir =
-            std::env::temp_dir().join(format!("tico-perbot-t-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("tico-perbot-t");
         // bot.yaml declares it over SSE, which pi cannot take; the grant brings the same connection over http.
         std::fs::write(
             dir.join("bot.yaml"),
@@ -200,14 +195,11 @@ mod tests {
         assert_eq!(servers[0]["transport"], "http");
         // Passed another way: no "not passed" for the SSE ones.
         assert!(problems.is_empty(), "{problems:?}");
-        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
     fn a_granted_mcp_tool_reaches_the_run_whatever_bot_yaml_says() {
-        let dir =
-            std::env::temp_dir().join(format!("tico-perbot-g-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("tico-perbot-g");
         // bot.yaml names notion under a variable the bot does not hold; Tools grants it the notion MCP tool.
         std::fs::write(
             dir.join("bot.yaml"),
@@ -240,14 +232,11 @@ mod tests {
         let (servers, problems) =
             mcp_for_run(&none, &Env::new(), &BTreeSet::new(), "claude", &[], &grants);
         assert_eq!((servers.len(), problems.len()), (1, 0));
-        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
     fn memory_reports_come_round_every_five_minutes_per_bot_hosted_here() {
-        let dir =
-            std::env::temp_dir().join(format!("tico-perbot-cfg-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("tico-perbot-cfg");
         std::fs::write(
             dir.join("runner.json"),
             json!({"runner_id": "r1"}).to_string(),
@@ -261,6 +250,5 @@ mod tests {
         ];
         assert_eq!(per.memory_due(&config, &rows), ["a"]);
         assert!(per.memory_due(&config, &rows).is_empty());
-        std::fs::remove_dir_all(dir).ok();
     }
 }

@@ -1106,97 +1106,32 @@ mod tests {
         delay: impl Fn(&str) -> Duration + Send + Sync + 'static,
         answer: impl Fn(&str, &Value) -> (&'static str, Value) + Send + Sync + 'static,
     ) -> (String, Arc<Mutex<Vec<String>>>) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let (answer, delay) = (Arc::new(answer), Arc::new(delay));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
         let seen = Arc::new(Mutex::new(vec![]));
         let kept = seen.clone();
-        tokio::spawn(async move {
-            while let Ok((mut socket, _)) = listener.accept().await {
-                let (kept, answer, delay) = (kept.clone(), answer.clone(), delay.clone());
-                tokio::spawn(async move {
-                    let (mut request, mut buffer) = (Vec::new(), [0u8; 8192]);
-                    let head = loop {
-                        if let Some(at) = request.windows(4).position(|part| part == b"\r\n\r\n") {
-                            break at;
-                        }
-                        let n = socket.read(&mut buffer).await.unwrap_or(0);
-                        if n == 0 {
-                            return;
-                        }
-                        request.extend_from_slice(&buffer[..n]);
-                    };
-                    let text = String::from_utf8_lossy(&request[..head]).to_string();
-                    let length = text
-                        .lines()
-                        .find_map(|l| {
-                            l.to_ascii_lowercase()
-                                .strip_prefix("content-length:")
-                                .map(|v| v.trim().parse::<usize>().unwrap_or(0))
-                        })
-                        .unwrap_or(0);
-                    while request.len() < head + 4 + length {
-                        let n = socket.read(&mut buffer).await.unwrap_or(0);
-                        if n == 0 {
-                            break;
-                        }
-                        request.extend_from_slice(&buffer[..n]);
-                    }
-                    let path = text
-                        .lines()
-                        .next()
-                        .unwrap_or_default()
-                        .split_whitespace()
-                        .nth(1)
-                        .unwrap_or_default()
-                        .to_string();
-                    let body: Value =
-                        serde_json::from_slice(&request[head + 4..]).unwrap_or(Value::Null);
-                    kept.lock().unwrap().push(format!("{path} {body}"));
-                    let (status, answer) = answer(&path, &body);
-                    tokio::time::sleep(delay(&path)).await;
-                    let answer = answer.to_string();
-                    let response = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len());
-                    let _ = socket.write_all(response.as_bytes()).await;
-                    let _ = socket.shutdown().await;
-                });
+        let (url, _) = crate::testkit::serve_each(move |request| {
+            let (kept, answer, delay) = (kept.clone(), answer.clone(), delay.clone());
+            async move {
+                let (path, body) = (request.target().to_string(), request.json());
+                kept.lock().unwrap().push(format!("{path} {body}"));
+                let (status, answer) = answer(&path, &body);
+                tokio::time::sleep(delay(&path)).await;
+                let status = status.split(' ').next().unwrap().parse().unwrap();
+                (status, answer.to_string())
             }
-        });
+        })
+        .await;
         (url, seen)
     }
 
     fn runner_at(url: &str) -> (Runner, std::path::PathBuf) {
-        let dir =
-            std::env::temp_dir().join(format!("tico-salvage-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(dir.join("projects")).unwrap();
-        let path = dir.join("runner.json");
-        std::fs::write(&path, json!({"url": url, "token": "t", "runner_id": "r1", "projects_dir": dir.join("projects")}).to_string()).unwrap();
-        let config = crate::config::Config::load(&path).unwrap();
-        let client = crate::client::Client::new(&config.url(), &config.token(), 5, 0).unwrap();
-        (
-            Runner::new(
-                config,
-                client,
-                crate::state::State::open(&dir.join("state")).unwrap(),
-            ),
-            dir,
-        )
+        crate::testkit::runner_at(&url, "tico-salvage", json!({}))
     }
 
     fn flags(lost: bool) -> Flags {
-        Flags {
-            lost: AtomicBool::new(lost),
-            stopped: AtomicBool::new(false),
-            stop_reason: Mutex::new(None),
-            done: AtomicBool::new(false),
-            harness_allocated: Arc::new(AtomicBool::new(false)),
-            start_acknowledged: AtomicBool::new(false),
-            granted: Mutex::new(None),
-            done_notify: Notify::new(),
-            deadline: Mutex::new(Instant::now()),
-            tool_ran: std::sync::atomic::AtomicBool::new(false),
-        }
+        let flags = Flags::due(Instant::now());
+        flags.lost.store(lost, Ordering::SeqCst);
+        flags
     }
 
     /// The model's last words for `turn` on `thread`, the way the Claude host reports a finished turn.

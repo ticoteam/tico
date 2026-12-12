@@ -1938,15 +1938,14 @@ mod tests {
     #[test]
     fn the_browser_wrapper_gives_the_bot_its_own_profile_and_refuses_a_browser_that_would_skip_the_proxy(
     ) {
-        use std::os::unix::fs::{symlink, PermissionsExt};
+        use std::os::unix::fs::symlink;
         use std::process::Command;
         let root = std::env::temp_dir().join(format!("tico-exit-wrapper-{}", uuid::Uuid::new_v4()));
         let (bin, home) = (root.join("bin"), root.join("home"));
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::create_dir_all(&home).unwrap();
         let fake = bin.join("google-chrome");
-        std::fs::write(&fake, "#!/bin/sh\nfor a in \"$@\"; do echo \"$a\"; done\n").unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testkit::write_script(&fake, "#!/bin/sh\nfor a in \"$@\"; do echo \"$a\"; done\n");
         let shims =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/browser-exit");
         let proxy = "http://127.0.0.1:21001";
@@ -2112,15 +2111,13 @@ mod tests {
     #[test]
     fn the_browser_wrapper_quiets_chromes_background_downloads_and_keeps_a_callers_disable_features(
     ) {
-        use std::os::unix::fs::PermissionsExt;
         use std::process::Command;
         let root = std::env::temp_dir().join(format!("tico-exit-quiet-{}", uuid::Uuid::new_v4()));
         let (bin, home) = (root.join("bin"), root.join("home"));
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::create_dir_all(&home).unwrap();
         let fake = bin.join("google-chrome");
-        std::fs::write(&fake, "#!/bin/sh\nfor a in \"$@\"; do echo \"$a\"; done\n").unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testkit::write_script(&fake, "#!/bin/sh\nfor a in \"$@\"; do echo \"$a\"; done\n");
         let shims =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/browser-exit");
         let out = Command::new(shims.join("google-chrome"))

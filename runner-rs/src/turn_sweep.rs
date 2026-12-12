@@ -788,16 +788,14 @@ mod tests {
     /// are gone and the harness, its tool server and a process of another turn are not.
     #[test]
     fn a_turns_leftovers_go_and_the_harness_its_tool_server_and_other_turns_stay() {
-        let dir =
-            std::env::temp_dir().join(format!("turn-sweep-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::temp("turn-sweep");
         let setsid = if cfg!(target_os = "linux") {
             "setsid sh -c 'echo $$ > detached.pid; exec sleep 900' </dev/null >/dev/null 2>&1 &\n"
         } else {
             "echo 0 > detached.pid\n"
         };
         let harness = dir.join("harness");
-        crate::util::write_script(
+        crate::testkit::write_script(
             &harness,
             &format!(
                 "#!/bin/sh\nsleep 900 </dev/null >/dev/null 2>&1 &\necho $! > mcp.pid\n\
@@ -1070,7 +1068,7 @@ mod tests {
             std::os::unix::fs::lchown(&dir, Some(uid), Some(gid)).unwrap();
         }
         let pids_file = dir.join("pids.json");
-        crate::util::write_script(
+        crate::testkit::write_script(
             &dir.join("codex"),
             r#"#!/usr/bin/env python3
 import json, os, subprocess, sys
@@ -1259,11 +1257,9 @@ for line in sys.stdin:
     fn a_kept_tree_stays_whole() {
         use std::os::unix::process::CommandExt;
 
-        let dir =
-            std::env::temp_dir().join(format!("turn-sweep-keep-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::temp("turn-sweep-keep");
         let shell = dir.join("shell");
-        crate::util::write_script(
+        crate::testkit::write_script(
             &shell,
             "#!/bin/sh\nsleep 900 </dev/null >/dev/null 2>&1 &\necho $! > worker.pid\nwhile :; do sleep 1; done\n",
         );
@@ -1313,13 +1309,9 @@ for line in sys.stdin:
     /// under that number: nothing of that group is this turn's.
     #[test]
     fn a_group_whose_leaders_pid_went_to_another_process_is_left_alone() {
-        let dir = std::env::temp_dir().join(format!(
-            "turn-sweep-reuse-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::temp("turn-sweep-reuse");
         let harness = dir.join("harness");
-        crate::util::write_script(
+        crate::testkit::write_script(
             &harness,
             "#!/bin/sh\nsleep 900 </dev/null >/dev/null 2>&1 &\necho $! > tool.pid\nexec sleep 900\n",
         );

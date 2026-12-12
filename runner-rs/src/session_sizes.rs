@@ -174,10 +174,7 @@ mod tests {
     use super::*;
 
     fn temp() -> PathBuf {
-        let root =
-            std::env::temp_dir().join(format!("session-sizes-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&root).unwrap();
-        root
+        crate::testkit::temp("session-sizes")
     }
 
     fn file(path: &Path, bytes: usize) {

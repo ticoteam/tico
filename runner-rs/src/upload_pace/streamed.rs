@@ -4,12 +4,12 @@
 //! upload bench (`upload_bench`, ignored in the normal run).
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::Notify;
 
 use super::{Bounds, ADAPTIVE, FIXED};
@@ -86,43 +86,19 @@ async fn serve(k: Arc<Mutex<Kept>>, b: Arc<Behaviour>, ready: std::sync::mpsc::S
         while let Ok((mut socket, _)) = listener.accept().await {
             let (kept, writer, b) = (k.clone(), writer.clone(), b.clone());
             tokio::spawn(async move {
-                let mut request = Vec::new();
-                let mut buffer = [0u8; 65536];
+                let mut pending = Vec::new();
                 loop {
                     // One request at a time on a kept-alive connection.
-                    let head = loop {
-                        if let Some(at) = request.windows(4).position(|p| p == b"\r\n\r\n") {
-                            break at;
-                        }
-                        match socket.read(&mut buffer).await {
-                            Ok(0) | Err(_) => return,
-                            Ok(n) => request.extend_from_slice(&buffer[..n]),
-                        }
+                    let Some(request) =
+                        crate::testkit::read_request_after(&mut socket, &mut pending).await
+                    else {
+                        return;
                     };
-                    let text = String::from_utf8_lossy(&request[..head]).to_string();
-                    let length = text
-                        .lines()
-                        .find_map(|l| {
-                            l.to_ascii_lowercase()
-                                .strip_prefix("content-length:")
-                                .map(|v| v.trim().parse::<usize>().unwrap_or(0))
-                        })
-                        .unwrap_or(0);
-                    while request.len() < head + 4 + length {
-                        match socket.read(&mut buffer).await {
-                            Ok(0) | Err(_) => return,
-                            Ok(n) => request.extend_from_slice(&buffer[..n]),
-                        }
-                    }
-                    let body: Value = serde_json::from_slice(&request[head + 4..head + 4 + length])
-                        .unwrap_or(Value::Null);
-                    request.drain(..head + 4 + length);
-                    let path = text
-                        .lines()
-                        .next()
-                        .and_then(|l| l.split(' ').nth(1))
-                        .unwrap_or_default()
-                        .to_string();
+                    let (length, body, path) = (
+                        request.body.len(),
+                        request.json(),
+                        request.target().to_string(),
+                    );
                     let began = Instant::now();
                     let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
                     let (status, answer, drop) = match parts.as_slice() {
@@ -226,39 +202,13 @@ async fn serve(k: Arc<Mutex<Kept>>, b: Arc<Behaviour>, ready: std::sync::mpsc::S
 }
 
 fn runner_at(url: &str, bounds: Bounds) -> (Arc<Runner>, std::path::PathBuf) {
-    let dir = std::env::temp_dir().join(format!("tico-pace-{}", uuid::Uuid::new_v4().simple()));
-    std::fs::create_dir_all(dir.join("projects")).unwrap();
-    let path = dir.join("runner.json");
-    std::fs::write(
-        &path,
-        json!({"url": url, "token": "t", "runner_id": "r1", "projects_dir": dir.join("projects")})
-            .to_string(),
-    )
-    .unwrap();
-    let config = crate::config::Config::load(&path).unwrap();
-    let client = crate::client::Client::new(&config.url(), &config.token(), 5, 0).unwrap();
-    let mut runner = Runner::new(
-        config,
-        client,
-        crate::state::State::open(&dir.join("state")).unwrap(),
-    );
+    let (mut runner, dir) = crate::testkit::runner_at(&url, "tico-pace", json!({}));
     runner.upload_bounds = bounds;
     (Arc::new(runner), dir)
 }
 
 fn flags() -> Arc<Flags> {
-    Arc::new(Flags {
-        lost: AtomicBool::new(false),
-        stopped: AtomicBool::new(false),
-        stop_reason: Mutex::new(None),
-        done: AtomicBool::new(false),
-        harness_allocated: Arc::new(AtomicBool::new(false)),
-        start_acknowledged: AtomicBool::new(false),
-        granted: Mutex::new(None),
-        done_notify: Notify::new(),
-        deadline: Mutex::new(Instant::now() + Duration::from_secs(3600)),
-        tool_ran: std::sync::atomic::AtomicBool::new(false),
-    })
+    Arc::new(Flags::due(Instant::now() + Duration::from_secs(3600)))
 }
 
 /// One step of a synthetic turn: an event to record, then a pause.

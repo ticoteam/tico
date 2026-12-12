@@ -783,12 +783,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_chromium_without_a_usable_sandbox_starts_again_unsandboxed_and_stays_so() {
-        let dir = std::env::temp_dir().join(format!("tico-nosb-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("tico-nosb");
         let (exe, runs) = (dir.join("chromium"), dir.join("runs"));
         // Chromium where no sandbox can start: it says so and exits, unless told --no-sandbox (then it exits anyway:
         // this one speaks no CDP). `--version` (asked before a headless start on Linux) is not a start.
-        crate::util::write_script(
+        crate::testkit::write_script(
             &exe,
             &format!(
                 "#!/bin/sh\ncase \"$*\" in --version) echo 'Chromium 156.0.8078.79'; exit 0 ;; \
@@ -816,7 +815,7 @@ mod tests {
 
         // A Chrome that fails for another reason is never started without its sandbox.
         let other = dir.join("google-chrome");
-        crate::util::write_script(
+        crate::testkit::write_script(
             &other,
             &format!(
                 "#!/bin/sh\n[ \"$*\" = --version ] && exit 0\necho \"$*\" >> {}\nexit 1\n",
@@ -829,13 +828,11 @@ mod tests {
         });
         assert_eq!(args.lines().count(), 1);
         assert!(!args.contains("--no-sandbox"));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_lock_left_by_a_gone_chrome_is_cleared() {
-        let dir = std::env::temp_dir().join(format!("tico-lock-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("tico-lock");
         // A pid that is not a Chrome on this profile is never signalled; only the lock goes.
         std::os::unix::fs::symlink(
             format!("host-{}", std::process::id()),
@@ -844,18 +841,15 @@ mod tests {
         .unwrap();
         clear_orphan(&dir);
         assert!(std::fs::symlink_metadata(dir.join("SingletonLock")).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn launch_spawns_in_own_process_group_and_drop_kills_entire_group() {
-        let dir =
-            std::env::temp_dir().join(format!("tico-chrome-pg-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::temp("tico-chrome-pg");
         let exe = dir.join("fake-chrome");
         let helper_pid_file = dir.join("helper.pid");
         // Fake Chrome speaking NUL-delimited CDP over fd 3/4, spawning a background helper process in its group.
-        crate::util::write_script(
+        crate::testkit::write_script(
             &exe,
             &format!(
                 r#"#!/usr/bin/env python3
@@ -935,14 +929,10 @@ time.sleep(60)
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_helper_that_outlives_chrome_is_killed_on_close_and_on_drop() {
-        let dir = std::env::temp_dir().join(format!(
-            "tico-chrome-leader-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::temp("tico-chrome-leader");
         let exe = dir.join("fake-chrome");
         // Answers Browser.getVersion; on Browser.close it exits at once, leaving its helper running in its group.
-        crate::util::write_script(
+        crate::testkit::write_script(
             &exe,
             r#"#!/usr/bin/env python3
 import json, os, subprocess, sys

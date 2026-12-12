@@ -6,24 +6,9 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 
 use crate::env::Env;
+use crate::testkit::TempDir;
 use crate::util::text_of;
 use crate::{execute, fetchrepo, sessions, worktrees};
-
-struct Tmp(PathBuf);
-
-impl Tmp {
-    fn new() -> Tmp {
-        let dir = std::env::temp_dir().join(format!("tico-git-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
-        Tmp(dir.canonicalize().unwrap())
-    }
-}
-
-impl Drop for Tmp {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 /// Git for setting fixtures up, with no user or system config.
 fn sh(dir: &Path, args: &[&str]) -> String {
@@ -53,6 +38,48 @@ fn sh(dir: &Path, args: &[&str]) -> String {
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// `git clone -q from to`, run in `dir`.
+fn clone(dir: &Path, from: &Path, to: &Path) {
+    sh(
+        dir,
+        &["clone", "-q", from.to_str().unwrap(), to.to_str().unwrap()],
+    );
+}
+
+/// `git worktree add -q -b branch path [start]`, run in `base`.
+fn add_worktree(base: &Path, branch: &str, path: &Path, start: &[&str]) {
+    let mut args = vec![
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        branch,
+        path.to_str().unwrap(),
+    ];
+    args.extend(start);
+    sh(base, &args);
+}
+
+/// Clones `bare` as `repo`'s base checkout in `workspace`, returning its path.
+fn clone_base(tmp: &Path, workspace: &Path, repo: &str, bare: &Path) -> PathBuf {
+    let base = workspace
+        .join("repos")
+        .join(crate::repositories::base_folder(repo));
+    std::fs::create_dir_all(base.parent().unwrap()).unwrap();
+    clone(tmp, &bare, &base);
+    base
+}
+
+/// The "remove" action on `row`'s tree, which must report it removed.
+async fn remove_ok(workspace: &Path, row: &mut serde_json::Map<String, Value>, env: &Env) {
+    let removed = worktrees::act(workspace, row, "remove", env, &[], || async { true }).await;
+    assert!(
+        matches!(removed, Ok("removed")),
+        "{:?}",
+        removed.err().map(|e| e.text())
+    );
 }
 
 /// A turn's environment as the runner gives git: helper-style config (so no machine config is read) that
@@ -90,15 +117,7 @@ fn remote(root: &Path, name: &str) -> (PathBuf, PathBuf) {
         &["init", "--bare", "-q", "-b", "main", bare.to_str().unwrap()],
     );
     let seed = root.join(format!("{name}-seed"));
-    sh(
-        root,
-        &[
-            "clone",
-            "-q",
-            bare.to_str().unwrap(),
-            seed.to_str().unwrap(),
-        ],
-    );
+    clone(root, &bare, &seed);
     std::fs::write(seed.join("AGENT.md"), "# Ops\n").unwrap();
     sh(&seed, &["add", "-A"]);
     sh(&seed, &["commit", "-qm", "start"]);
@@ -123,7 +142,7 @@ async fn isolated_workspace_git_reuses_restored_metadata_and_creates_new_metadat
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     assert_eq!(unsafe { libc::geteuid() }, 0);
     assert_eq!(crate::isolation::identity(), Some((10003, 10002)));
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (bare, _) = remote(&tmp.0, "bot-ops");
     let projects = tmp.0.join("projects");
     std::fs::create_dir_all(&projects).unwrap();
@@ -140,18 +159,7 @@ async fn isolated_workspace_git_reuses_restored_metadata_and_creates_new_metadat
     );
     let old = sessions::path_for(&projects, "ops", "old");
     std::fs::create_dir_all(old.parent().unwrap()).unwrap();
-    sh(
-        &main,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "tico-session/old",
-            old.to_str().unwrap(),
-            "origin/main",
-        ],
-    );
+    add_worktree(&main, "tico-session/old", &old, &["origin/main"]);
     sh(&old, &["branch", "--set-upstream-to=origin/main"]);
     sh(&old, &["fetch", "-q"]);
     let old_fetch = main.join(".git/worktrees/old/FETCH_HEAD");
@@ -270,7 +278,7 @@ async fn isolated_workspace_locks_and_checkout_proofs_are_bot_owned_without_repl
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     assert_eq!(unsafe { libc::geteuid() }, 0);
     assert_eq!(crate::isolation::identity(), Some((10003, 10002)));
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let folder = tmp.0.join("tasks/.locks");
     std::fs::create_dir_all(&folder).unwrap();
     let key = &crate::gitrun::sha256_hex(b"task")[..2];
@@ -378,7 +386,7 @@ async fn isolated_existing_checkout_proofs_go_to_the_bot_and_links_in_their_fold
 ) {
     assert_eq!(unsafe { libc::geteuid() }, 0);
     assert_eq!(crate::isolation::identity(), Some((10003, 10002)));
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let env = turn_env(&tmp.0, &[]);
     let folder = tmp.0.join("tasks/.checkout-state");
     std::fs::create_dir_all(&folder).unwrap();
@@ -484,7 +492,7 @@ async fn isolated_existing_task_locks_go_to_the_bot_without_replacing_inodes_or_
     use std::os::unix::fs::MetadataExt;
     assert_eq!(unsafe { libc::geteuid() }, 0);
     assert_eq!(crate::isolation::identity(), Some((10003, 10002)));
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let env = turn_env(&tmp.0, &[]);
     let folder = tmp.0.join("tasks/.locks");
     std::fs::create_dir_all(&folder).unwrap();
@@ -590,7 +598,7 @@ async fn isolated_existing_base_clone_left_by_the_supervisor_group_is_refreshed_
 ) {
     assert_eq!(unsafe { libc::geteuid() }, 0);
     assert_eq!(crate::isolation::identity(), Some((10003, 10002)));
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let env = turn_env(&tmp.0, &[]);
     let (mirror, seed) = remote(&tmp.0, "app");
     let base = tmp
@@ -743,7 +751,7 @@ async fn isolated_existing_base_clone_left_by_the_supervisor_group_is_refreshed_
 async fn isolated_mixed_owner_session_metadata_is_ensured_and_finished_as_the_bot() {
     assert_eq!(unsafe { libc::geteuid() }, 0);
     assert_eq!(crate::isolation::identity(), Some((10003, 10002)));
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (bare, _) = remote(&tmp.0, "bot-ops");
     let projects = tmp.0.join("projects");
     std::fs::create_dir_all(&projects).unwrap();
@@ -760,18 +768,7 @@ async fn isolated_mixed_owner_session_metadata_is_ensured_and_finished_as_the_bo
     );
     let session = sessions::path_for(&projects, "ops", "mixed");
     std::fs::create_dir_all(session.parent().unwrap()).unwrap();
-    sh(
-        &main,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "tico-session/mixed",
-            session.to_str().unwrap(),
-            "origin/main",
-        ],
-    );
+    add_worktree(&main, "tico-session/mixed", &session, &["origin/main"]);
     sh(&session, &["branch", "--set-upstream-to=origin/main"]);
     sh(&session, &["fetch", "-q"]);
     crate::isolation::adopt(&[bare.clone()]); // stands in for GitHub; local upload-pack runs as its owner
@@ -814,20 +811,12 @@ async fn isolated_mixed_owner_session_metadata_is_ensured_and_finished_as_the_bo
 
 #[tokio::test]
 async fn a_task_lane_commits_its_memory_stamps_its_run_and_lands_beside_the_other_lanes() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (bare, seed) = remote(&tmp.0, "bot-ops");
     let projects = tmp.0.join("projects");
     std::fs::create_dir_all(&projects).unwrap();
     let main = projects.join("bot-ops");
-    sh(
-        &projects,
-        &[
-            "clone",
-            "-q",
-            bare.to_str().unwrap(),
-            main.to_str().unwrap(),
-        ],
-    );
+    clone(&projects, &bare, &main);
     let env = turn_env(&tmp.0, &[]);
     let session = sessions::path_for(&projects, "ops", "t1");
 
@@ -906,21 +895,13 @@ fn bot_checkout(tmp: &Path) -> (PathBuf, PathBuf) {
     let projects = tmp.join("projects");
     std::fs::create_dir_all(&projects).unwrap();
     let main = projects.join("bot-ops");
-    sh(
-        &projects,
-        &[
-            "clone",
-            "-q",
-            bare.to_str().unwrap(),
-            main.to_str().unwrap(),
-        ],
-    );
+    clone(&projects, &bare, &main);
     (projects, main)
 }
 
 #[tokio::test]
 async fn the_session_worktree_cap_evicts_the_oldest_idle_checkout_and_restores_its_work() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (projects, main) = bot_checkout(&tmp.0);
     std::fs::write(main.join(".git/info/exclude"), "notes/\ntarget/\n").unwrap();
     std::fs::write(main.join("user-draft"), "user stash").unwrap();
@@ -1069,7 +1050,7 @@ async fn the_session_worktree_cap_evicts_the_oldest_idle_checkout_and_restores_i
 
 #[tokio::test]
 async fn opening_or_closing_a_session_keeps_an_unowned_eviction_directory() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (projects, main) = bot_checkout(&tmp.0);
     let env = turn_env(&tmp.0, &[]);
     let task = "unowned";
@@ -1096,7 +1077,7 @@ async fn opening_or_closing_a_session_keeps_an_unowned_eviction_directory() {
 
 #[tokio::test]
 async fn cleanup_keeps_a_replacement_at_the_recorded_parking_path() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (projects, main) = bot_checkout(&tmp.0);
     let env = turn_env(&tmp.0, &[]);
     let task = "replacement";
@@ -1123,7 +1104,7 @@ async fn cleanup_keeps_a_replacement_at_the_recorded_parking_path() {
 async fn an_interrupted_eviction_keeps_the_original_or_restores_from_its_durable_backup() {
     use std::os::unix::fs::PermissionsExt;
 
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (projects, main) = bot_checkout(&tmp.0);
     let env = turn_env(&tmp.0, &[]);
     let task = "interrupted";
@@ -1185,7 +1166,7 @@ async fn an_interrupted_eviction_keeps_the_original_or_restores_from_its_durable
 
 #[tokio::test]
 async fn a_failed_session_restore_keeps_its_backup_without_replaying_it() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (projects, main) = bot_checkout(&tmp.0);
     let env = turn_env(&tmp.0, &[]);
     let safe_env = crate::safegit::environment(&env);
@@ -1233,7 +1214,7 @@ async fn a_failed_session_restore_keeps_its_backup_without_replaying_it() {
 
 #[tokio::test]
 async fn empty_folders_a_stopped_runner_left_do_not_count_toward_the_session_worktree_cap() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (projects, main) = bot_checkout(&tmp.0);
     let env = turn_env(&tmp.0, &[]);
     // The runner makes a task's folder before git adds the worktree (checkout_groups::prepare); a runner stopped in
@@ -1250,7 +1231,7 @@ async fn empty_folders_a_stopped_runner_left_do_not_count_toward_the_session_wor
 
 #[tokio::test]
 async fn no_session_worktree_is_made_under_5_gb_free_but_one_already_made_is_used() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (projects, main) = bot_checkout(&tmp.0);
     let env = turn_env(&tmp.0, &[]);
     let kept = sessions::path_for(&projects, "ops", "kept");
@@ -1285,20 +1266,12 @@ async fn no_session_worktree_is_made_under_5_gb_free_but_one_already_made_is_use
 
 #[tokio::test]
 async fn a_low_disk_takes_an_open_tasks_idle_worktree_only_when_nothing_in_it_is_unsaved() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (bare, _seed) = remote(&tmp.0, "bot-qa");
     let projects = tmp.0.join("projects");
     std::fs::create_dir_all(&projects).unwrap();
     let main = projects.join("bot-qa");
-    sh(
-        &projects,
-        &[
-            "clone",
-            "-q",
-            bare.to_str().unwrap(),
-            main.to_str().unwrap(),
-        ],
-    );
+    clone(&projects, &bare, &main);
     std::fs::write(main.join(".gitignore"), "node_modules/\nnotes/\n").unwrap();
     sh(&main, &["add", ".gitignore"]);
     sh(&main, &["commit", "-qm", "ignore"]);
@@ -1368,20 +1341,12 @@ async fn a_low_disk_takes_an_open_tasks_idle_worktree_only_when_nothing_in_it_is
 
 #[tokio::test]
 async fn an_idle_worktree_stays_when_a_turn_claims_its_task_while_git_is_busy() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (bare, _seed) = remote(&tmp.0, "bot-qa");
     let projects = tmp.0.join("projects");
     std::fs::create_dir_all(&projects).unwrap();
     let main = projects.join("bot-qa");
-    sh(
-        &projects,
-        &[
-            "clone",
-            "-q",
-            bare.to_str().unwrap(),
-            main.to_str().unwrap(),
-        ],
-    );
+    clone(&projects, &bare, &main);
     let env = turn_env(&tmp.0, &[]);
     let (raced, idle) = (
         sessions::path_for(&projects, "qa", "raced"),
@@ -1426,20 +1391,12 @@ async fn an_idle_worktree_stays_when_a_turn_claims_its_task_while_git_is_busy() 
 
 #[tokio::test]
 async fn an_existing_task_worktree_survives_a_base_checkout_without_an_upstream() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (bare, _) = remote(&tmp.0, "bot-ops");
     let projects = tmp.0.join("projects");
     std::fs::create_dir_all(&projects).unwrap();
     let main = projects.join("bot-ops");
-    sh(
-        &projects,
-        &[
-            "clone",
-            "-q",
-            bare.to_str().unwrap(),
-            main.to_str().unwrap(),
-        ],
-    );
+    clone(&projects, &bare, &main);
     let env = turn_env(&tmp.0, &[]);
     let session = sessions::path_for(&projects, "ops", "restart");
 
@@ -1473,20 +1430,12 @@ async fn an_existing_task_worktree_survives_a_base_checkout_without_an_upstream(
 
 #[tokio::test]
 async fn a_stateless_task_lane_commits_no_memory_and_leaves_what_it_wrote_in_memory_as_it_is() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (bare, _seed) = remote(&tmp.0, "bot-counsel");
     let projects = tmp.0.join("projects");
     std::fs::create_dir_all(&projects).unwrap();
     let main = projects.join("bot-counsel");
-    sh(
-        &projects,
-        &[
-            "clone",
-            "-q",
-            bare.to_str().unwrap(),
-            main.to_str().unwrap(),
-        ],
-    );
+    clone(&projects, &bare, &main);
     let env = turn_env(&tmp.0, &[]);
     let session = sessions::path_for(&projects, "rules-owner", "t2");
     assert_eq!(
@@ -1518,20 +1467,12 @@ async fn a_stateless_task_lane_commits_no_memory_and_leaves_what_it_wrote_in_mem
 
 #[tokio::test]
 async fn a_memory_commit_takes_only_the_memory_folders_and_leaves_other_staged_changes_staged() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (bare, _seed) = remote(&tmp.0, "bot-memory");
     let projects = tmp.0.join("projects");
     std::fs::create_dir_all(&projects).unwrap();
     let main = projects.join("bot-memory");
-    sh(
-        &projects,
-        &[
-            "clone",
-            "-q",
-            bare.to_str().unwrap(),
-            main.to_str().unwrap(),
-        ],
-    );
+    clone(&projects, &bare, &main);
     let env = turn_env(&tmp.0, &[]);
 
     // The bot staged the deletion of its own AGENT.md, then wrote a lesson under memory/.
@@ -1564,20 +1505,12 @@ async fn a_memory_commit_takes_only_the_memory_folders_and_leaves_other_staged_c
 
 #[tokio::test]
 async fn a_memory_pass_keeps_a_file_staged_in_one_version_and_edited_in_another() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (bare, _seed) = remote(&tmp.0, "bot-versions");
     let projects = tmp.0.join("projects");
     std::fs::create_dir_all(&projects).unwrap();
     let main = projects.join("bot-versions");
-    sh(
-        &projects,
-        &[
-            "clone",
-            "-q",
-            bare.to_str().unwrap(),
-            main.to_str().unwrap(),
-        ],
-    );
+    clone(&projects, &bare, &main);
     let env = turn_env(&tmp.0, &[]);
     std::fs::write(main.join("code.txt"), "base\n").unwrap();
     sh(&main, &["add", "code.txt"]);
@@ -1611,21 +1544,13 @@ async fn a_memory_pass_keeps_a_file_staged_in_one_version_and_edited_in_another(
 
 #[tokio::test]
 async fn a_dirty_checkout_still_catches_up_pushes_its_memory_commit_and_keeps_its_edit() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (bare, seed) = remote(&tmp.0, "bot-dirty");
     commit_and_push(&seed, "notes.txt", "base\n");
     let projects = tmp.0.join("projects");
     std::fs::create_dir_all(&projects).unwrap();
     let main = projects.join("bot-dirty");
-    sh(
-        &projects,
-        &[
-            "clone",
-            "-q",
-            bare.to_str().unwrap(),
-            main.to_str().unwrap(),
-        ],
-    );
+    clone(&projects, &bare, &main);
     let env = turn_env(&tmp.0, &[]);
 
     // An unrelated tracked edit stays in the tree while the memory commit is made.
@@ -1662,21 +1587,13 @@ async fn a_dirty_checkout_still_catches_up_pushes_its_memory_commit_and_keeps_it
 
 #[tokio::test]
 async fn a_dirty_catch_up_never_overwrites_an_ignored_local_file_the_upstream_now_tracks() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (bare, seed) = remote(&tmp.0, "bot-catchup-ignored");
     commit_and_push(&seed, "notes.txt", "base\n");
     let projects = tmp.0.join("projects");
     std::fs::create_dir_all(&projects).unwrap();
     let main = projects.join("bot-catchup-ignored");
-    sh(
-        &projects,
-        &[
-            "clone",
-            "-q",
-            bare.to_str().unwrap(),
-            main.to_str().unwrap(),
-        ],
-    );
+    clone(&projects, &bare, &main);
     let env = turn_env(&tmp.0, &[]);
 
     // The bot ignores ignored.txt and holds work in it, and an unrelated tracked edit stays in the tree.
@@ -1701,21 +1618,13 @@ async fn a_dirty_catch_up_never_overwrites_an_ignored_local_file_the_upstream_no
 
 #[tokio::test]
 async fn a_catch_up_held_by_staged_changes_names_them_and_merges_nothing() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (bare, seed) = remote(&tmp.0, "bot-staged");
     commit_and_push(&seed, "code.txt", "base\n");
     let projects = tmp.0.join("projects");
     std::fs::create_dir_all(&projects).unwrap();
     let main = projects.join("bot-staged");
-    sh(
-        &projects,
-        &[
-            "clone",
-            "-q",
-            bare.to_str().unwrap(),
-            main.to_str().unwrap(),
-        ],
-    );
+    clone(&projects, &bare, &main);
     let env = turn_env(&tmp.0, &[]);
 
     // A staged leftover outside the memory folders: the catch-up must not merge over it.
@@ -1734,7 +1643,7 @@ async fn a_catch_up_held_by_staged_changes_names_them_and_merges_nothing() {
 
 #[tokio::test]
 async fn a_busy_checkout_skips_the_heal_without_fetching() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let env = turn_env(&tmp.0, &[]);
     let (path, _seed) = wiped_clone(&tmp.0, "bot-busyfetch", &env).await;
     let client = crate::client::Client::new("http://127.0.0.1:9", "t", 1, 0).unwrap();
@@ -1756,20 +1665,12 @@ async fn a_busy_checkout_skips_the_heal_without_fetching() {
 
 #[tokio::test]
 async fn a_memory_pass_checkout_drops_its_edits_and_commits_and_leaves_main_alone() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (bare, _seed) = remote(&tmp.0, "bot-pass");
     let projects = tmp.0.join("projects");
     std::fs::create_dir_all(&projects).unwrap();
     let main = projects.join("bot-pass");
-    sh(
-        &projects,
-        &[
-            "clone",
-            "-q",
-            bare.to_str().unwrap(),
-            main.to_str().unwrap(),
-        ],
-    );
+    clone(&projects, &bare, &main);
     let env = turn_env(&tmp.0, &[]);
     let session = sessions::path_for(&projects, "tico-pass", "t4");
     assert_eq!(
@@ -1822,20 +1723,12 @@ async fn a_memory_pass_checkout_drops_its_edits_and_commits_and_leaves_main_alon
 
 #[tokio::test]
 async fn a_memory_pass_with_nothing_changed_discards_nothing_and_says_so() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (bare, _seed) = remote(&tmp.0, "bot-quiet");
     let projects = tmp.0.join("projects");
     std::fs::create_dir_all(&projects).unwrap();
     let main = projects.join("bot-quiet");
-    sh(
-        &projects,
-        &[
-            "clone",
-            "-q",
-            bare.to_str().unwrap(),
-            main.to_str().unwrap(),
-        ],
-    );
+    clone(&projects, &bare, &main);
     let env = turn_env(&tmp.0, &[]);
     let session = sessions::path_for(&projects, "tico-quiet", "t5");
     assert_eq!(
@@ -1850,7 +1743,7 @@ async fn a_memory_pass_with_nothing_changed_discards_nothing_and_says_so() {
 
 #[tokio::test]
 async fn a_task_without_an_upstream_reports_that_before_a_leftover_path() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let projects = tmp.0.join("projects");
     let main = projects.join("bot-ops");
     std::fs::create_dir_all(&main).unwrap();
@@ -1881,7 +1774,7 @@ async fn an_upstream_the_bot_set_but_never_fetched_is_no_upstream_not_an_unreada
     // of the App's reach, the bot added `origin` and set main to track `origin/main` itself; nothing was ever fetched.
     // Every task turn then waited two minutes for a worktree and was handed back, forever. Git confirms there is no
     // `origin/main` to share, so the turn runs in the checkout as it did before the bot set the upstream.
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let projects = tmp.0.join("projects");
     let main = projects.join("bot-reviewer-2");
     std::fs::create_dir_all(&main).unwrap();
@@ -1924,18 +1817,10 @@ async fn an_upstream_the_bot_set_but_never_fetched_is_no_upstream_not_an_unreada
 
 #[tokio::test]
 async fn a_shared_checkout_never_forces_and_says_which_files_conflict() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (bare, seed) = remote(&tmp.0, "bot-eng");
     let mine = tmp.0.join("mine");
-    sh(
-        &tmp.0,
-        &[
-            "clone",
-            "-q",
-            bare.to_str().unwrap(),
-            mine.to_str().unwrap(),
-        ],
-    );
+    clone(&tmp.0, &bare, &mine);
     let env = turn_env(&tmp.0, &[]);
     std::fs::write(mine.join("AGENT.md"), "# Mine\n").unwrap();
     sh(&mine, &["commit", "-qam", "my lesson"]);
@@ -1973,7 +1858,7 @@ async fn a_shared_checkout_never_forces_and_says_which_files_conflict() {
 /// rewritten file (memory/state.md) still stops the catch-up and names it, with nothing half-done left behind.
 #[tokio::test]
 async fn memory_notes_both_checkouts_added_to_keep_both_sides_and_push() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (bare, seed) = remote(&tmp.0, "bot-product-owner");
     std::fs::create_dir_all(seed.join("memory")).unwrap();
     std::fs::write(seed.join("memory/learnings.md"), "# Learnings\n\n- first\n").unwrap();
@@ -1982,15 +1867,7 @@ async fn memory_notes_both_checkouts_added_to_keep_both_sides_and_push() {
     sh(&seed, &["commit", "-qm", "memory"]);
     sh(&seed, &["push", "-q", "origin", "HEAD:main"]);
     let mine = tmp.0.join("mine");
-    sh(
-        &tmp.0,
-        &[
-            "clone",
-            "-q",
-            bare.to_str().unwrap(),
-            mine.to_str().unwrap(),
-        ],
-    );
+    clone(&tmp.0, &bare, &mine);
     let env = turn_env(&tmp.0, &[]);
 
     std::fs::write(
@@ -2060,18 +1937,10 @@ async fn memory_notes_both_checkouts_added_to_keep_both_sides_and_push() {
 /// refused push after it, only logged, for hours. The turn's prompt now tells the bot to fix its own checkout.
 #[tokio::test]
 async fn a_bots_own_diverged_checkout_is_named_in_its_prompt() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (bare, seed) = remote(&tmp.0, "emp-coo");
     let mine = tmp.0.join("mine");
-    sh(
-        &tmp.0,
-        &[
-            "clone",
-            "-q",
-            bare.to_str().unwrap(),
-            mine.to_str().unwrap(),
-        ],
-    );
+    clone(&tmp.0, &bare, &mine);
     let env = turn_env(&tmp.0, &[]);
     std::fs::write(mine.join("AGENT.md"), "# Mine\n").unwrap();
     sh(&mine, &["commit", "-qam", "my lesson"]);
@@ -2113,7 +1982,7 @@ async fn a_bots_own_diverged_checkout_is_named_in_its_prompt() {
 
 #[tokio::test]
 async fn fetching_a_bots_repository_clones_it_and_leaves_no_half_clone() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (bare, _seed) = remote(&tmp.0, "bot-ops");
     let env = turn_env(&tmp.0, &[]);
     let url = bare.display().to_string();
@@ -2163,7 +2032,7 @@ async fn fetching_a_bots_repository_clones_it_and_leaves_no_half_clone() {
 
 #[tokio::test]
 async fn a_checkout_that_lost_its_agent_file_fast_forwards_to_github_when_github_has_it_again() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (bare, seed) = remote(&tmp.0, "bot-heal");
     let env = turn_env(&tmp.0, &[]);
     let path = tmp.0.join("projects/bot-heal");
@@ -2200,7 +2069,7 @@ async fn a_checkout_that_lost_its_agent_file_fast_forwards_to_github_when_github
 
 #[tokio::test]
 async fn a_checkout_with_an_unpushed_commit_is_left_alone_and_still_reports_the_problem() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (bare, _seed) = remote(&tmp.0, "bot-local");
     let env = turn_env(&tmp.0, &[]);
     let path = tmp.0.join("projects/bot-local");
@@ -2259,7 +2128,7 @@ fn beside(path: &Path) -> Vec<PathBuf> {
 /// GitHub; the old copy is kept beside it with its commit, so nothing is lost and the bot runs again.
 #[tokio::test]
 async fn a_checkout_that_cannot_fast_forward_is_cloned_again_and_the_old_copy_kept() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (bare, _seed) = remote(&tmp.0, "bot-reclone");
     let env = turn_env(&tmp.0, &[]);
     let path = tmp.0.join("projects/bot-reclone");
@@ -2318,7 +2187,7 @@ async fn a_checkout_that_cannot_fast_forward_is_cloned_again_and_the_old_copy_ke
 /// When GitHub's own copy has no instructions file either, nothing is moved and no fresh clone is left behind.
 #[tokio::test]
 async fn a_checkout_is_not_replaced_when_githubs_copy_has_no_instructions_either() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (bare, seed) = remote(&tmp.0, "bot-nofile");
     let env = turn_env(&tmp.0, &[]);
     let path = tmp.0.join("projects/bot-nofile");
@@ -2362,7 +2231,7 @@ async fn a_checkout_is_not_replaced_when_githubs_copy_has_no_instructions_either
 /// the task off from its branch and unpushed commit. A worktree whose folder is gone does not hold it back.
 #[tokio::test]
 async fn a_checkout_with_a_live_task_worktree_is_not_replaced() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (bare, _seed) = remote(&tmp.0, "bot-linked");
     let env = turn_env(&tmp.0, &[]);
     let path = tmp.0.join("projects/bot-linked");
@@ -2375,29 +2244,9 @@ async fn a_checkout_with_a_live_task_worktree_is_not_replaced() {
     let task = tmp.0.join("tasks/t1/bot-linked");
     std::fs::create_dir_all(task.parent().unwrap()).unwrap();
     let gone = tmp.0.join("tasks/t0/bot-linked");
-    sh(
-        &path,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "tico/t0",
-            gone.to_str().unwrap(),
-        ],
-    );
+    add_worktree(&path, "tico/t0", &gone, &[]);
     std::fs::remove_dir_all(&gone).unwrap();
-    sh(
-        &path,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "tico/t1",
-            task.to_str().unwrap(),
-        ],
-    );
+    add_worktree(&path, "tico/t1", &task, &[]);
     std::fs::write(task.join("work.txt"), "task work\n").unwrap();
     sh(&task, &["add", "work.txt"]);
     sh(&task, &["commit", "-qm", "Unpushed task work"]);
@@ -2460,7 +2309,7 @@ async fn a_checkout_with_a_live_task_worktree_is_not_replaced() {
 /// place: the path is read from the worktree's admin folder, not from the runner's working folder.
 #[tokio::test]
 async fn a_relative_task_worktree_also_keeps_the_checkout_in_place() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (bare, _seed) = remote(&tmp.0, "bot-rel");
     let env = turn_env(&tmp.0, &[]);
     let path = tmp.0.join("projects/bot-rel");
@@ -2472,17 +2321,7 @@ async fn a_relative_task_worktree_also_keeps_the_checkout_in_place() {
     );
     let task = tmp.0.join("tasks/t1/bot-rel");
     std::fs::create_dir_all(task.parent().unwrap()).unwrap();
-    sh(
-        &path,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "tico/t1",
-            task.to_str().unwrap(),
-        ],
-    );
+    add_worktree(&path, "tico/t1", &task, &[]);
     let admin = path.join(".git/worktrees/bot-rel");
     // admin -> worktrees -> .git -> bot-rel -> projects -> the temp root
     std::fs::write(
@@ -2536,7 +2375,7 @@ async fn wiped_clone(root: &Path, name: &str, env: &Env) -> (PathBuf, PathBuf) {
 
 #[tokio::test]
 async fn healing_never_overwrites_an_ignored_local_file_that_github_now_tracks() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let env = turn_env(&tmp.0, &[]);
     let (path, seed) = wiped_clone(&tmp.0, "bot-ignored", &env).await;
 
@@ -2561,7 +2400,7 @@ async fn healing_never_overwrites_an_ignored_local_file_that_github_now_tracks()
 
 #[tokio::test]
 async fn a_checkout_held_by_a_turn_is_not_healed_until_the_turn_lets_go() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let env = turn_env(&tmp.0, &[]);
     let (path, _seed) = wiped_clone(&tmp.0, "bot-busy", &env).await;
     let client = crate::client::Client::new("http://127.0.0.1:9", "t", 1, 0).unwrap();
@@ -2584,7 +2423,7 @@ async fn a_checkout_held_by_a_turn_is_not_healed_until_the_turn_lets_go() {
 
 #[tokio::test]
 async fn a_missing_agent_file_inside_the_retry_window_answers_from_the_cache_without_git() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let projects = tmp.0.join("workspace");
     std::fs::create_dir_all(&projects).unwrap();
     let bot = format!("cache-{}", uuid::Uuid::new_v4().simple());
@@ -2616,22 +2455,10 @@ async fn a_missing_agent_file_inside_the_retry_window_answers_from_the_cache_wit
 
 #[tokio::test]
 async fn an_attached_worktree_is_certified_then_saved_to_a_wip_branch_when_its_task_closes() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (bare, _seed) = remote(&tmp.0, "product");
     let workspace = tmp.0.join("ws");
-    let base = workspace
-        .join("repos")
-        .join(crate::repositories::base_folder("org/product"));
-    std::fs::create_dir_all(base.parent().unwrap()).unwrap();
-    sh(
-        &tmp.0,
-        &[
-            "clone",
-            "-q",
-            bare.to_str().unwrap(),
-            base.to_str().unwrap(),
-        ],
-    );
+    let base = clone_base(&tmp.0, &workspace, "org/product", &bare);
     sh(
         &base,
         &[
@@ -2650,17 +2477,7 @@ async fn an_attached_worktree_is_certified_then_saved_to_a_wip_branch_when_its_t
         ],
     );
     let tree = workspace.join("work/product");
-    sh(
-        &base,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "tico/feature",
-            tree.to_str().unwrap(),
-        ],
-    );
+    add_worktree(&base, "tico/feature", &tree, &[]);
     let env = turn_env(&tmp.0, &[]);
     let mut row = json!({
         "id": "link-0001", "task_id": "task-0001", "path": "work/product", "repo": "org/product",
@@ -2696,15 +2513,7 @@ async fn an_attached_worktree_is_certified_then_saved_to_a_wip_branch_when_its_t
     row["state"] = json!("present");
     let mut action_row = row.as_object().unwrap().clone();
     action_row.insert("full_name".into(), json!("org/product"));
-    let removed = worktrees::act(&workspace, &mut action_row, "remove", &env, &[], || async {
-        true
-    })
-    .await;
-    assert!(
-        matches!(removed, Ok("removed")),
-        "{:?}",
-        removed.err().map(|e| e.text())
-    );
+    remove_ok(&workspace, &mut action_row, &env).await;
     assert!(!tree.exists());
     let wip = worktrees::wip_branch(&row);
     let saved = sh(
@@ -2721,22 +2530,10 @@ async fn an_attached_worktree_is_certified_then_saved_to_a_wip_branch_when_its_t
 
 #[tokio::test]
 async fn a_finished_tasks_rebuildable_scratch_goes_and_its_notes_and_unsaved_checkouts_stay() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (bare, _seed) = remote(&tmp.0, "product");
     let workspace = tmp.0.join("ws");
-    let base = workspace
-        .join("repos")
-        .join(crate::repositories::base_folder("org/product"));
-    std::fs::create_dir_all(base.parent().unwrap()).unwrap();
-    sh(
-        &tmp.0,
-        &[
-            "clone",
-            "-q",
-            bare.to_str().unwrap(),
-            base.to_str().unwrap(),
-        ],
-    );
+    let base = clone_base(&tmp.0, &workspace, "org/product", &bare);
     let folder = workspace.join("tasks/abcd1234");
     let suite = folder.join("suite-1");
     let dirty = folder.join("suite-2");
@@ -2803,46 +2600,18 @@ async fn a_finished_tasks_rebuildable_scratch_goes_and_its_notes_and_unsaved_che
 
 #[tokio::test]
 async fn a_turn_counts_only_its_own_tasks_pushes() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (bare, seed) = remote(&tmp.0, "product");
     let workspace = tmp.0.join("ws");
     let base = workspace.join("repos/product");
     std::fs::create_dir_all(base.parent().unwrap()).unwrap();
-    sh(
-        &tmp.0,
-        &[
-            "clone",
-            "-q",
-            bare.to_str().unwrap(),
-            base.to_str().unwrap(),
-        ],
-    );
+    clone(&tmp.0, &bare, &base);
     let (mine, theirs) = (
         workspace.join("tasks/mine/product"),
         workspace.join("tasks/theirs/product"),
     );
-    sh(
-        &base,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "tico/mine",
-            mine.to_str().unwrap(),
-        ],
-    );
-    sh(
-        &base,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "tico/theirs",
-            theirs.to_str().unwrap(),
-        ],
-    );
+    add_worktree(&base, "tico/mine", &mine, &[]);
+    add_worktree(&base, "tico/theirs", &theirs, &[]);
     let env = turn_env(&tmp.0, &[]);
     let links = [json!({"path": "tasks/mine/product"})];
     let since = crate::util::epoch_s() as i64;
@@ -2901,69 +2670,21 @@ async fn routed_server() -> (
     Routes,
     String,
 ) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let routes: Routes = Default::default();
     let (log, answers) = (seen.clone(), routes.clone());
-    tokio::spawn(async move {
-        loop {
-            let Ok((mut sock, _)) = listener.accept().await else {
-                return;
-            };
-            let mut got = Vec::new();
-            let mut buf = vec![0u8; 65536];
-            let (head, body) = loop {
-                let n = sock.read(&mut buf).await.unwrap_or(0);
-                got.extend_from_slice(&buf[..n]);
-                let text = String::from_utf8_lossy(&got).to_string();
-                if let Some(end) = text.find("\r\n\r\n") {
-                    let length = text[..end]
-                        .lines()
-                        .find_map(|l| {
-                            l.to_ascii_lowercase()
-                                .strip_prefix("content-length:")
-                                .map(|v| v.trim().parse::<usize>().unwrap())
-                        })
-                        .unwrap_or(0);
-                    if got.len() >= end + 4 + length || n == 0 {
-                        break (text[..end].to_string(), text[end + 4..].to_string());
-                    }
-                } else if n == 0 {
-                    break (text, String::new());
-                }
-            };
-            let line = head
-                .lines()
-                .next()
-                .unwrap_or("")
-                .split(' ')
-                .take(2)
-                .collect::<Vec<_>>()
-                .join(" ");
-            let (status, answer) = answers
-                .lock()
-                .unwrap()
-                .get(&line)
-                .cloned()
-                .unwrap_or((200, json!({})));
-            log.lock()
-                .unwrap()
-                .push((line, serde_json::from_str(&body).unwrap_or(Value::Null)));
-            if status == 0 {
-                continue;
-            }
-            let answer = answer.to_string();
-            let reply = format!(
-                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
-                answer.len()
-            );
-            let _ = sock.write_all(reply.as_bytes()).await;
-            let _ = sock.shutdown().await;
-        }
-    });
-    let url = format!("http://127.0.0.1:{port}");
+    let (url, _) = crate::testkit::serve(move |request| {
+        let line = request.line();
+        let (status, answer) = answers
+            .lock()
+            .unwrap()
+            .get(&line)
+            .cloned()
+            .unwrap_or((200, json!({})));
+        log.lock().unwrap().push((line, request.json()));
+        (status, answer.to_string())
+    })
+    .await;
     (
         crate::client::Client::new(&url, "t", 5, 0).unwrap(),
         seen,
@@ -2974,22 +2695,10 @@ async fn routed_server() -> (
 
 #[tokio::test]
 async fn a_worktree_reserved_for_a_waiting_task_is_checked_out_set_up_and_reported_ready() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (bare, _seed) = remote(&tmp.0, "product");
     let workspace = tmp.0.join("ws");
-    let base = workspace
-        .join("repos")
-        .join(crate::repositories::base_folder("org/product"));
-    std::fs::create_dir_all(base.parent().unwrap()).unwrap();
-    sh(
-        &tmp.0,
-        &[
-            "clone",
-            "-q",
-            bare.to_str().unwrap(),
-            base.to_str().unwrap(),
-        ],
-    );
+    let base = clone_base(&tmp.0, &workspace, "org/product", &bare);
     sh(
         &base,
         &[
@@ -3096,15 +2805,7 @@ fn workspace_with_base(root: &Path) -> PathBuf {
         .join("repos")
         .join(crate::repositories::base_folder("org/product"));
     std::fs::create_dir_all(base.parent().unwrap()).unwrap();
-    sh(
-        root,
-        &[
-            "clone",
-            "-q",
-            bare.to_str().unwrap(),
-            base.to_str().unwrap(),
-        ],
-    );
+    clone(root, &bare, &base);
     sh(
         &base,
         &[
@@ -3157,7 +2858,7 @@ fn patched(seen: &std::sync::Mutex<Vec<(String, Value)>>, link: &str) -> Vec<Str
 
 #[tokio::test]
 async fn a_turns_worktree_add_checks_out_sets_up_and_then_finds_it_ready() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let workspace = workspace_with_base(&tmp.0);
     let (_, seen, routes, url) = routed_server().await;
     let turn = worktree_turn(&tmp.0, &workspace, &url);
@@ -3235,7 +2936,7 @@ async fn a_turns_worktree_add_checks_out_sets_up_and_then_finds_it_ready() {
 
 #[tokio::test]
 async fn a_failed_setup_is_kept_until_worktree_setup_runs_it_again() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let workspace = workspace_with_base(&tmp.0);
     let (_, seen, routes, url) = routed_server().await;
     let turn = worktree_turn(&tmp.0, &workspace, &url);
@@ -3295,24 +2996,13 @@ async fn a_failed_setup_is_kept_until_worktree_setup_runs_it_again() {
 
 #[tokio::test]
 async fn an_attached_worktree_is_registered_and_certified_ready() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let workspace = workspace_with_base(&tmp.0);
     let base = workspace
         .join("repos")
         .join(crate::repositories::base_folder("org/product"));
     let tree = workspace.join("tasks/t9/product");
-    sh(
-        &base,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "tico/mine",
-            tree.to_str().unwrap(),
-            "origin/main",
-        ],
-    );
+    add_worktree(&base, "tico/mine", &tree, &["origin/main"]);
     let (_, seen, routes, url) = routed_server().await;
     let turn = worktree_turn(&tmp.0, &workspace, &url);
     {
@@ -3362,7 +3052,7 @@ async fn an_attached_worktree_is_registered_and_certified_ready() {
 
 #[tokio::test]
 async fn a_server_failure_inside_checkout_or_setup_stays_a_refusal_to_retry() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let workspace = workspace_with_base(&tmp.0);
     let (_, seen, routes, url) = routed_server().await;
     let turn = worktree_turn(&tmp.0, &workspace, &url);
@@ -3435,7 +3125,7 @@ async fn a_server_failure_inside_checkout_or_setup_stays_a_refusal_to_retry() {
 
 #[tokio::test]
 async fn worktree_refusals_keep_the_servers_words_and_say_what_is_missing() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let workspace = workspace_with_base(&tmp.0);
     let (_, seen, routes, url) = routed_server().await;
     let turn = worktree_turn(&tmp.0, &workspace, &url);
@@ -3515,7 +3205,7 @@ async fn worktree_refusals_keep_the_servers_words_and_say_what_is_missing() {
 
 #[tokio::test]
 async fn ticos_own_not_found_is_passed_on_not_taken_for_an_old_server() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let workspace = workspace_with_base(&tmp.0);
     let (_, _, routes, url) = routed_server().await;
     let turn = worktree_turn(&tmp.0, &workspace, &url);
@@ -3578,7 +3268,7 @@ async fn ticos_own_not_found_is_passed_on_not_taken_for_an_old_server() {
 #[tokio::test]
 async fn session_destinations_refuse_the_install_before_the_turn_writes() {
     use std::sync::atomic::AtomicBool;
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (_, main) = remote(&tmp.0, "external-bot");
     let env = turn_env(&tmp.0, &[]);
     let templates = crate::env::root().join("templates");
@@ -3594,7 +3284,7 @@ async fn session_destinations_refuse_the_install_before_the_turn_writes() {
     let registrations = sh(&main, &["worktree", "list", "--porcelain"]);
     let lane = "task:guard-task";
     for depth in ["sessions", "bot", "destination"] {
-        let case = Tmp::new();
+        let case = TempDir::new("tico-git");
         let projects = case.0.join("workspace");
         std::fs::create_dir_all(&projects).unwrap();
         let bot = format!("guard-{}", uuid::Uuid::new_v4().simple());
@@ -3664,15 +3354,7 @@ async fn session_destinations_refuse_the_install_before_the_turn_writes() {
 fn branch_moved_under_the_builder(root: &Path) -> (PathBuf, String) {
     let (bare, seed) = remote(root, "product");
     let base = root.join("base");
-    sh(
-        root,
-        &[
-            "clone",
-            "-q",
-            bare.to_str().unwrap(),
-            base.to_str().unwrap(),
-        ],
-    );
+    clone(root, &bare, &base);
     let builder = root.join("tasks").join("builder");
     sh(
         &base,
@@ -3717,7 +3399,7 @@ fn branch_moved_under_the_builder(root: &Path) -> (PathBuf, String) {
 
 #[tokio::test]
 async fn a_branch_rebased_from_another_worktree_catches_the_builders_files_up_to_it() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (builder, before) = branch_moved_under_the_builder(&tmp.0);
     let env = turn_env(&tmp.0, &[]);
     // HEAD moved under the Builder: its index still holds the old commit, which reads as staged changes undoing main.
@@ -3740,7 +3422,7 @@ async fn a_branch_rebased_from_another_worktree_catches_the_builders_files_up_to
 
 #[tokio::test]
 async fn a_moved_branch_with_a_real_edit_in_the_builders_tree_is_left_as_it_is() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (builder, _) = branch_moved_under_the_builder(&tmp.0);
     let env = turn_env(&tmp.0, &[]);
     std::fs::write(builder.join("drill.md"), "B3, edited\n").unwrap();
@@ -3758,7 +3440,7 @@ async fn a_moved_branch_with_a_real_edit_in_the_builders_tree_is_left_as_it_is()
 
 #[tokio::test]
 async fn a_bots_own_staged_revert_is_not_a_moved_branch() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (builder, _) = branch_moved_under_the_builder(&tmp.0);
     let env = turn_env(&tmp.0, &[]);
     sh(&builder, &["reset", "-q", "--hard", "HEAD"]);
@@ -3783,15 +3465,7 @@ fn released_tree_behind_a_rebase(
     let workspace = root.join("workspace");
     let base = workspace.join("repos").join("org__product");
     std::fs::create_dir_all(workspace.join("repos")).unwrap();
-    sh(
-        root,
-        &[
-            "clone",
-            "-q",
-            bare.to_str().unwrap(),
-            base.to_str().unwrap(),
-        ],
-    );
+    clone(root, &bare, &base);
     let path = workspace.join("tasks/12345678/org__product");
     let branch = "tico/12345678-build";
     sh(
@@ -3830,7 +3504,7 @@ fn released_tree_behind_a_rebase(
 
 #[tokio::test]
 async fn a_released_tree_on_the_pre_rebase_copy_of_a_merged_commit_is_freed() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (workspace, path, mut row) = released_tree_behind_a_rebase(&tmp.0);
     let env = turn_env(&tmp.0, &[]);
     assert_eq!(
@@ -3849,7 +3523,7 @@ async fn a_released_tree_on_the_pre_rebase_copy_of_a_merged_commit_is_freed() {
 
 #[tokio::test]
 async fn a_released_tree_with_a_commit_nowhere_upstream_is_kept() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (workspace, path, mut row) = released_tree_behind_a_rebase(&tmp.0);
     let env = turn_env(&tmp.0, &[]);
     std::fs::write(path.join("task.md"), "task, more\n").unwrap();
@@ -3877,7 +3551,7 @@ async fn a_repository_with_agents_md_beside_agent_md_is_still_brought_over() {
         ),
         ("Answer reviews within a day.\n", true),
     ] {
-        let tmp = Tmp::new();
+        let tmp = TempDir::new("tico-git");
         let (bare, seed) = remote(&tmp.0, "bot-rep");
         std::fs::write(seed.join("AGENTS.md"), own).unwrap();
         std::fs::write(
@@ -3889,15 +3563,7 @@ async fn a_repository_with_agents_md_beside_agent_md_is_still_brought_over() {
         sh(&seed, &["commit", "-qm", "pointers"]);
         sh(&seed, &["push", "-q", "origin", "HEAD:main"]);
         let main = tmp.0.join("bot-rep");
-        sh(
-            &tmp.0,
-            &[
-                "clone",
-                "-q",
-                bare.to_str().unwrap(),
-                main.to_str().unwrap(),
-            ],
-        );
+        clone(&tmp.0, &bare, &main);
         let home = tmp.0.join("home");
         std::fs::create_dir_all(&home).unwrap();
         let env = turn_env(&home, &[]);
@@ -3932,19 +3598,11 @@ async fn a_repository_with_agents_md_beside_agent_md_is_still_brought_over() {
 /// state.md kept under memory/archive, in one commit the turn's push sends; a second turn changes nothing.
 #[tokio::test]
 async fn an_old_bot_repository_is_brought_to_agents_md_in_one_pushed_commit() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (bare, seed) = remote(&tmp.0, "bot-ops");
     commit_and_push(&seed, "state.md", "Working on the Acme release.\n");
     let main = tmp.0.join("bot-ops");
-    sh(
-        &tmp.0,
-        &[
-            "clone",
-            "-q",
-            bare.to_str().unwrap(),
-            main.to_str().unwrap(),
-        ],
-    );
+    clone(&tmp.0, &bare, &main);
     let home = tmp.0.join("home");
     std::fs::create_dir_all(&home).unwrap();
     let env = turn_env(&home, &[]);
@@ -3995,7 +3653,7 @@ async fn an_old_bot_repository_is_brought_to_agents_md_in_one_pushed_commit() {
 async fn the_old_templates_state_md_steps_go_in_the_move_and_the_bots_own_lines_stay() {
     const OLD_TEXT: &str = "# Builder\n\n## First message: setup\nIf `state.md` says setup has not finished, do this before any other work:\n3. Record each answer in `state.md` the moment it arrives, dated, and write `knowledge/standards.md`.\n\n## Starting a run\n1. Read `state.md`, then the task with `tico task show <id>`, including its conversation, its version and what is missing.\n\n## Ending a run\n1. Rewrite `state.md`, record durable decisions in `memory/decisions.md`, add any repeated mistake to\n   `knowledge/patterns.md`, and commit this repository.\n\nOur own rule: the owner keeps a copy of state.md in the wiki.\n";
     for moved in [false, true] {
-        let tmp = Tmp::new();
+        let tmp = TempDir::new("tico-git");
         let (bare, seed) = remote(&tmp.0, "bot-builder");
         if moved {
             sh(&seed, &["mv", "AGENT.md", "AGENTS.md"]);
@@ -4012,15 +3670,7 @@ async fn the_old_templates_state_md_steps_go_in_the_move_and_the_bots_own_lines_
         }
         commit_and_push(&seed, "state.md", "Working on #256.\n");
         let main = tmp.0.join("bot-builder");
-        sh(
-            &tmp.0,
-            &[
-                "clone",
-                "-q",
-                bare.to_str().unwrap(),
-                main.to_str().unwrap(),
-            ],
-        );
+        clone(&tmp.0, &bare, &main);
         let home = tmp.0.join("home");
         std::fs::create_dir_all(&home).unwrap();
         let env = turn_env(&home, &[]);
@@ -4062,7 +3712,7 @@ async fn the_old_templates_state_md_steps_go_in_the_move_and_the_bots_own_lines_
 /// itself and the CLAUDE.md link goes, so Claude Code reads the instructions once.
 #[tokio::test]
 async fn a_template_repository_with_links_to_agent_md_gets_one_agents_md_file() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (bare, seed) = remote(&tmp.0, "bot-ops");
     for name in ["AGENTS.md", "CLAUDE.md"] {
         std::os::unix::fs::symlink("AGENT.md", seed.join(name)).unwrap();
@@ -4071,15 +3721,7 @@ async fn a_template_repository_with_links_to_agent_md_gets_one_agents_md_file() 
     sh(&seed, &["commit", "-qm", "links"]);
     sh(&seed, &["push", "-q", "origin", "HEAD:main"]);
     let main = tmp.0.join("bot-ops");
-    sh(
-        &tmp.0,
-        &[
-            "clone",
-            "-q",
-            bare.to_str().unwrap(),
-            main.to_str().unwrap(),
-        ],
-    );
+    clone(&tmp.0, &bare, &main);
     let home = tmp.0.join("home");
     std::fs::create_dir_all(&home).unwrap();
     let env = turn_env(&home, &[]);
@@ -4102,7 +3744,7 @@ async fn a_template_repository_with_links_to_agent_md_gets_one_agents_md_file() 
 /// A turn's start skips the computer's push lock only where publish_history would find nothing to publish.
 #[tokio::test]
 async fn only_a_branch_that_tracks_its_upstream_is_published_already() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (_bare, seed) = remote(&tmp.0, "ops");
     let env = turn_env(&tmp.0, &[]);
     let agree = |path: PathBuf| {
@@ -4129,13 +3771,13 @@ async fn only_a_branch_that_tracks_its_upstream_is_published_already() {
 
 /// A ready checkout of `org/product` on task branch `tico/feature`, already pushed to origin, in a fresh workspace:
 /// (bare remote, workspace, checkout folder, its task link row).
-async fn backed_checkout(tmp: &Tmp, env: &Env) -> (PathBuf, PathBuf, PathBuf, Value) {
+async fn backed_checkout(tmp: &TempDir, env: &Env) -> (PathBuf, PathBuf, PathBuf, Value) {
     backed_checkout_of(tmp, env, "product", "0001").await
 }
 
 /// A checkout of repository org/`name` (task-`n`, link-`n`), its origin led to a local bare repository.
 async fn backed_checkout_of(
-    tmp: &Tmp,
+    tmp: &TempDir,
     env: &Env,
     name: &str,
     n: &str,
@@ -4145,36 +3787,14 @@ async fn backed_checkout_of(
     let url = format!("https://github.com/{repo}.git");
     worktrees::allow_test_destination(&repo, &bare.display().to_string());
     let workspace = tmp.0.join("ws");
-    let base = workspace
-        .join("repos")
-        .join(crate::repositories::base_folder(&repo));
-    std::fs::create_dir_all(base.parent().unwrap()).unwrap();
-    sh(
-        &tmp.0,
-        &[
-            "clone",
-            "-q",
-            bare.to_str().unwrap(),
-            base.to_str().unwrap(),
-        ],
-    );
+    let base = clone_base(&tmp.0, &workspace, &repo, &bare);
     sh(&base, &["remote", "set-url", "origin", &url]);
     sh(
         &base,
         &["config", &format!("url.{}.insteadOf", bare.display()), &url],
     );
     let tree = workspace.join(format!("work/{name}"));
-    sh(
-        &base,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "tico/feature",
-            tree.to_str().unwrap(),
-        ],
-    );
+    add_worktree(&base, "tico/feature", &tree, &[]);
     sh(&tree, &["push", "-q", "origin", "tico/feature"]);
     sh(&tree, &["fetch", "-q", "origin"]);
     let mut row = json!({
@@ -4221,7 +3841,7 @@ fn remote_head(bare: &Path, branch: &str) -> Option<String> {
 async fn an_unpushed_commit_is_copied_to_its_wip_branch_and_copied_again_only_once_it_moves() {
     use std::time::{Duration, Instant};
     use worktrees::{backup_due, Backup, BACKUP_EVERY};
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let env = turn_env(&tmp.0, &[]);
     let (bare, workspace, tree, row) = backed_checkout(&tmp, &env).await;
     let wip = worktrees::wip_branch(&row);
@@ -4283,7 +3903,7 @@ async fn an_unpushed_commit_is_copied_to_its_wip_branch_and_copied_again_only_on
 async fn a_copy_that_cannot_be_pushed_says_why_keeps_the_checkout_and_is_retried_after_an_hour() {
     use std::time::{Duration, Instant};
     use worktrees::{backup_due, Backup, BACKUP_RETRY};
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let env = turn_env(&tmp.0, &[]);
     let (bare, workspace, tree, row) = backed_checkout(&tmp, &env).await;
     let head = commit(&tree, "one.txt");
@@ -4371,7 +3991,7 @@ async fn a_copy_that_cannot_be_pushed_says_why_keeps_the_checkout_and_is_retried
 
 #[tokio::test]
 async fn a_copy_never_replaces_other_work_on_its_wip_branch() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let env = turn_env(&tmp.0, &[]);
     let (bare, workspace, tree, row) = backed_checkout(&tmp, &env).await;
     let wip = worktrees::wip_branch(&row);
@@ -4439,7 +4059,7 @@ fn lead_origin_unchecked(workspace: &Path, bare: &Path, to: &str) {
 
 #[tokio::test]
 async fn a_copy_goes_only_to_the_checkouts_own_repository() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let env = turn_env(&tmp.0, &[]);
     let (bare, workspace, tree, row) = backed_checkout(&tmp, &env).await;
     let head = commit(&tree, "one.txt");
@@ -4516,7 +4136,7 @@ async fn a_copy_goes_only_to_the_checkouts_own_repository() {
 
 #[tokio::test]
 async fn a_copy_is_not_published_work() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let env = turn_env(&tmp.0, &[]);
     let (_bare, workspace, tree, row) = backed_checkout(&tmp, &env).await;
     let wip = worktrees::wip_branch(&row);
@@ -4578,7 +4198,7 @@ async fn stalled_remote() -> (
 #[tokio::test]
 async fn a_stalled_remote_holds_up_neither_the_checkouts_git_nor_its_removal() {
     use std::time::Duration;
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let env = turn_env(&tmp.0, &[]);
     let (bare, workspace, tree, row) = backed_checkout(&tmp, &env).await;
     crate::gitlocks::own(std::slice::from_ref(&workspace));
@@ -4627,7 +4247,7 @@ async fn a_stalled_remote_holds_up_neither_the_checkouts_git_nor_its_removal() {
 #[tokio::test]
 async fn a_stalled_copy_holds_back_neither_the_next_pass_nor_its_reports() {
     use std::time::Duration;
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let env = turn_env(&tmp.0, &[]);
     let (bare, workspace, tree, row) = backed_checkout(&tmp, &env).await;
     commit(&tree, "one.txt");
@@ -4691,7 +4311,7 @@ async fn a_stalled_copy_holds_back_neither_the_next_pass_nor_its_reports() {
 #[tokio::test]
 async fn a_stalled_copy_holds_back_no_other_checkouts_copy() {
     use std::time::Duration;
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let env = turn_env(&tmp.0, &[]);
     let (bare, workspace, tree, row) = backed_checkout(&tmp, &env).await;
     let (other_bare, _, other_tree, other_row) =
@@ -4743,7 +4363,7 @@ async fn a_healthy_copy_behind_more_stalled_ones_than_slots_still_lands_within_m
     // Follow-up review of task #3448: each copy holds a slot for its whole attempt, so a deadline per copy is what
     // bounds the wait of the ones queued behind stalled remotes.
     use std::time::Duration;
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let env = turn_env(&tmp.0, &[]);
     let (held, mut reached, holder) = stalled_remote().await;
     let mut rows = vec![];
@@ -4830,7 +4450,7 @@ async fn a_healthy_copy_behind_more_stalled_ones_than_slots_still_lands_within_m
 #[tokio::test]
 async fn a_wip_copy_survives_removal_even_once_the_default_branch_holds_its_work() {
     // Chris on task #3448: a backup branch is never deleted automatically; it stays until someone prunes it.
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let env = turn_env(&tmp.0, &[]);
     let (bare, workspace, tree, row) = backed_checkout(&tmp, &env).await;
     let wip = worktrees::wip_branch(&row);
@@ -4843,22 +4463,14 @@ async fn a_wip_copy_survives_removal_even_once_the_default_branch_holds_its_work
     sh(&tree, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
     let mut action_row = row.as_object().unwrap().clone();
     action_row.insert("full_name".into(), json!("org/product"));
-    let removed = worktrees::act(&workspace, &mut action_row, "remove", &env, &[], || async {
-        true
-    })
-    .await;
-    assert!(
-        matches!(removed, Ok("removed")),
-        "{:?}",
-        removed.err().map(|e| e.text())
-    );
+    remove_ok(&workspace, &mut action_row, &env).await;
     assert_eq!(remote_head(&bare, &wip), Some(head.clone()));
     assert_eq!(remote_head(&bare, "tico/feature"), Some(head));
 }
 
 #[tokio::test]
 async fn a_checkout_rebuilt_on_a_fresh_disk_starts_from_its_wip_copy_not_the_older_task_branch() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let env = turn_env(&tmp.0, &[]);
     let (bare, workspace, tree, row) = backed_checkout(&tmp, &env).await;
     let head = commit(&tree, "one.txt");
@@ -4872,15 +4484,7 @@ async fn a_checkout_rebuilt_on_a_fresh_disk_starts_from_its_wip_copy_not_the_old
         .join("repos")
         .join(crate::repositories::base_folder("org/product"));
     std::fs::create_dir_all(base.parent().unwrap()).unwrap();
-    sh(
-        &tmp.0,
-        &[
-            "clone",
-            "-q",
-            bare.to_str().unwrap(),
-            base.to_str().unwrap(),
-        ],
-    );
+    clone(&tmp.0, &bare, &base);
     sh(
         &base,
         &[
@@ -4920,7 +4524,7 @@ async fn a_checkout_rebuilt_on_a_fresh_disk_starts_from_its_wip_copy_not_the_old
 /// path, holding `files` (relative path, contents); returns the workspace, the checkout path, the branch head and
 /// the action row a reopen sends.
 async fn leftover_folder(
-    tmp: &Tmp,
+    tmp: &TempDir,
     env: &Env,
     files: &[(&str, &str)],
 ) -> (PathBuf, PathBuf, String, serde_json::Map<String, Value>) {
@@ -4955,7 +4559,7 @@ fn kept_beside(tree: &Path) -> Vec<String> {
 
 #[tokio::test]
 async fn a_reopened_task_gets_its_checkout_back_and_keeps_a_leftover_folders_files_beside_it() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let env = turn_env(&tmp.0, &[]);
     let log = "turn 1\n\u{0}binary\u{1}tail";
     let (workspace, tree, head, mut action_row) = leftover_folder(
@@ -5009,7 +4613,7 @@ async fn a_reopened_task_gets_its_checkout_back_and_keeps_a_leftover_folders_fil
 #[tokio::test]
 async fn a_leftover_folder_with_a_broken_git_file_and_an_edit_is_kept_unchanged_while_the_checkout_comes_back(
 ) {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let env = turn_env(&tmp.0, &[]);
     let (workspace, tree, head, mut action_row) = leftover_folder(
         &tmp,
@@ -5051,7 +4655,7 @@ async fn a_leftover_folder_with_a_broken_git_file_and_an_edit_is_kept_unchanged_
 
 #[tokio::test]
 async fn a_restore_that_cannot_move_the_leftover_folder_aside_moves_and_deletes_nothing() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let env = turn_env(&tmp.0, &[]);
     let (workspace, tree, _head, mut action_row) = leftover_folder(
         &tmp,
@@ -5089,7 +4693,7 @@ async fn a_restore_that_cannot_move_the_leftover_folder_aside_moves_and_deletes_
 
 #[tokio::test]
 async fn a_restore_path_that_is_a_symlink_or_a_file_is_left_as_it_is() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let env = turn_env(&tmp.0, &[]);
     let (workspace, tree, _head, mut action_row) = leftover_folder(&tmp, &env, &[]).await;
     let elsewhere = tmp.0.join("elsewhere");
@@ -5132,20 +4736,12 @@ async fn a_restore_path_that_is_a_symlink_or_a_file_is_left_as_it_is() {
 
 #[tokio::test]
 async fn a_restore_path_holding_a_working_git_checkout_is_never_moved() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let env = turn_env(&tmp.0, &[]);
     let (workspace, tree, _head, mut action_row) = leftover_folder(&tmp, &env, &[]).await;
     // Someone cloned into the path: a working repository with its own history, not this task's checkout.
     let bare = tmp.0.join("product.git");
-    sh(
-        &tmp.0,
-        &[
-            "clone",
-            "-q",
-            bare.to_str().unwrap(),
-            tree.to_str().unwrap(),
-        ],
-    );
+    clone(&tmp.0, &bare, &tree);
     std::fs::write(tree.join("unsaved.txt"), "work\n").unwrap();
     let restored = worktrees::act(
         &workspace,
@@ -5170,7 +4766,7 @@ async fn a_restore_path_holding_a_working_git_checkout_is_never_moved() {
 
 #[tokio::test]
 async fn a_restore_retried_after_its_checkout_was_made_keeps_it_and_still_names_the_kept_folder() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let env = turn_env(&tmp.0, &[]);
     let (workspace, tree, head, action_row) =
         leftover_folder(&tmp, &env, &[("run.log", "kept\n")]).await;
@@ -5210,7 +4806,7 @@ async fn a_restore_retried_after_its_checkout_was_made_keeps_it_and_still_names_
 
 #[tokio::test]
 async fn a_restore_that_failed_after_the_move_names_the_kept_folder_when_a_later_try_succeeds() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let env = turn_env(&tmp.0, &[]);
     let (workspace, tree, head, action_row) =
         leftover_folder(&tmp, &env, &[("run.log", "kept\n")]).await;
@@ -5262,7 +4858,7 @@ async fn a_restore_that_failed_after_the_move_names_the_kept_folder_when_a_later
 
 #[tokio::test]
 async fn finished_task_cleanup_leaves_folders_a_restore_kept_untouched() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let workspace = tmp.0.join("ws");
     let kept = workspace.join("tasks/abcd1234/.left-behind/product-20261128T201000Z");
     std::fs::create_dir_all(kept.join("node_modules/a")).unwrap();
@@ -5300,15 +4896,7 @@ async fn stopped_checkout(tmp: &Path, task: &str) -> (PathBuf, PathBuf, Env) {
     let projects = tmp.join("projects");
     std::fs::create_dir_all(&projects).unwrap();
     let main = projects.join("bot-ops");
-    sh(
-        &projects,
-        &[
-            "clone",
-            "-q",
-            bare.to_str().unwrap(),
-            main.to_str().unwrap(),
-        ],
-    );
+    clone(&projects, &bare, &main);
     let env = turn_env(tmp, &[]);
     let session = sessions::path_for(&projects, "ops", task);
     assert_eq!(
@@ -5330,7 +4918,7 @@ async fn stopped_checkout(tmp: &Path, task: &str) -> (PathBuf, PathBuf, Env) {
 
 #[tokio::test]
 async fn a_stopped_checkout_is_never_handed_to_a_turn_or_removed() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (main, session, env) = stopped_checkout(&tmp.0, "t1").await;
     // A turn an older runner gave the half-made checkout may have left work no check can tell from Git's own
     // half-written files: a cut-short file, a changed mode, a deleted file, a commit on the task's branch.
@@ -5359,20 +4947,12 @@ async fn a_stopped_checkout_is_never_handed_to_a_turn_or_removed() {
 
 #[tokio::test]
 async fn a_whole_checkout_left_locked_initializing_is_unlocked_and_removed_when_finished() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (bare, _seed) = remote(&tmp.0, "bot-ops");
     let projects = tmp.0.join("projects");
     std::fs::create_dir_all(&projects).unwrap();
     let main = projects.join("bot-ops");
-    sh(
-        &projects,
-        &[
-            "clone",
-            "-q",
-            bare.to_str().unwrap(),
-            main.to_str().unwrap(),
-        ],
-    );
+    clone(&projects, &bare, &main);
     let env = turn_env(&tmp.0, &[]);
     let session = sessions::path_for(&projects, "ops", "t1");
     sessions::ensure(&main, &session, "t1", &env).await.unwrap();
@@ -5433,7 +5013,7 @@ async fn a_whole_checkout_left_locked_initializing_is_unlocked_and_removed_when_
 
 #[tokio::test]
 async fn a_worktree_add_that_runs_out_of_time_leaves_no_locked_checkout_behind() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (bare, seed) = remote(&tmp.0, "bot-ops");
     // Each file of the commit takes far longer to write than the add is given.
     std::fs::write(seed.join(".gitattributes"), "*.bin filter=slow\n").unwrap();
@@ -5445,15 +5025,7 @@ async fn a_worktree_add_that_runs_out_of_time_leaves_no_locked_checkout_behind()
     let projects = tmp.0.join("projects");
     std::fs::create_dir_all(&projects).unwrap();
     let main = projects.join("bot-ops");
-    sh(
-        &projects,
-        &[
-            "clone",
-            "-q",
-            bare.to_str().unwrap(),
-            main.to_str().unwrap(),
-        ],
-    );
+    clone(&projects, &bare, &main);
     sh(&main, &["config", "filter.slow.smudge", "sleep 5; cat"]);
     sh(&main, &["config", "filter.slow.clean", "cat"]);
     let env = turn_env(&tmp.0, &[]);
@@ -5508,20 +5080,12 @@ async fn a_fifo_in_place_of_a_worktrees_lock_file_never_holds_up_its_turn() {
     {
         return;
     }
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let (bare, _seed) = remote(&tmp.0, "bot-ops");
     let projects = tmp.0.join("projects");
     std::fs::create_dir_all(&projects).unwrap();
     let main = projects.join("bot-ops");
-    sh(
-        &projects,
-        &[
-            "clone",
-            "-q",
-            bare.to_str().unwrap(),
-            main.to_str().unwrap(),
-        ],
-    );
+    clone(&projects, &bare, &main);
     let env = turn_env(&tmp.0, &[]);
     let session = sessions::path_for(&projects, "ops", "t1");
     sessions::ensure(&main, &session, "t1", &env).await.unwrap();
@@ -5554,7 +5118,7 @@ fn left_behind(row: &Value) -> serde_json::Map<String, Value> {
 
 #[tokio::test]
 async fn a_left_behind_checkouts_commit_goes_to_its_branch_and_its_loose_file_to_the_wip_copy() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let env = turn_env(&tmp.0, &[]);
     let (bare, workspace, tree, row) = backed_checkout(&tmp, &env).await;
     let wip = worktrees::wip_branch(&row);
@@ -5562,15 +5126,7 @@ async fn a_left_behind_checkouts_commit_goes_to_its_branch_and_its_loose_file_to
     std::fs::write(tree.join("two.txt"), "two\n").unwrap();
     let mut action_row = left_behind(&row);
     assert!(worktrees::closed(&Value::Object(action_row.clone())));
-    let removed = worktrees::act(&workspace, &mut action_row, "remove", &env, &[], || async {
-        true
-    })
-    .await;
-    assert!(
-        matches!(removed, Ok("removed")),
-        "{:?}",
-        removed.err().map(|e| e.text())
-    );
+    remove_ok(&workspace, &mut action_row, &env).await;
     assert!(!tree.exists());
     assert_eq!(remote_head(&bare, "tico/feature"), Some(head.clone()));
     let saved = remote_head(&bare, &wip).expect("the loose file has a wip/ copy");
@@ -5602,7 +5158,7 @@ async fn a_left_behind_checkout_saved_on_its_old_computer_comes_back_with_its_lo
     // Task #7027, end to end on the runner: the old computer saves and removes the tree its moved bot left there; the
     // bot's new computer recovers it from the queued recovery record Tico hands it (carry_over, the same link), and
     // the commit and the file never committed are both there.
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let env = turn_env(&tmp.0, &[]);
     // It holds ignored files too (generated types, test output, notes), as every Builder checkout does.
     let (bare, workspace, tree, row) = backed_checkout(&tmp, &env).await;
@@ -5614,15 +5170,7 @@ async fn a_left_behind_checkout_saved_on_its_old_computer_comes_back_with_its_lo
     std::fs::write(tree.join("ci-results/junit.xml"), "<testsuite/>\n").unwrap();
     std::fs::write(tree.join("two.txt"), "two\n").unwrap();
     let mut action_row = left_behind(&row);
-    let removed = worktrees::act(&workspace, &mut action_row, "remove", &env, &[], || async {
-        true
-    })
-    .await;
-    assert!(
-        matches!(removed, Ok("removed")),
-        "{:?}",
-        removed.err().map(|e| e.text())
-    );
+    remove_ok(&workspace, &mut action_row, &env).await;
     let saved =
         remote_head(&bare, &worktrees::wip_branch(&row)).expect("the loose file has a wip/ copy");
 
@@ -5633,15 +5181,7 @@ async fn a_left_behind_checkout_saved_on_its_old_computer_comes_back_with_its_lo
         .join("repos")
         .join(crate::repositories::base_folder("org/product"));
     std::fs::create_dir_all(base.parent().unwrap()).unwrap();
-    sh(
-        &tmp.0,
-        &[
-            "clone",
-            "-q",
-            bare.to_str().unwrap(),
-            base.to_str().unwrap(),
-        ],
-    );
+    clone(&tmp.0, &bare, &base);
     sh(&base, &["remote", "set-url", "origin", url]);
     sh(
         &base,
@@ -5679,7 +5219,7 @@ async fn a_left_behind_checkout_saved_on_its_old_computer_comes_back_with_its_lo
 
 #[tokio::test]
 async fn a_left_behind_checkouts_commits_the_branch_refuses_go_to_the_wip_copy() {
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let env = turn_env(&tmp.0, &[]);
     let (bare, workspace, tree, row) = backed_checkout(&tmp, &env).await;
     let wip = worktrees::wip_branch(&row);
@@ -5693,15 +5233,7 @@ async fn a_left_behind_checkouts_commits_the_branch_refuses_go_to_the_wip_copy()
     );
     let head = sh(&tree, &["rev-parse", "HEAD"]);
     let mut action_row = left_behind(&row);
-    let removed = worktrees::act(&workspace, &mut action_row, "remove", &env, &[], || async {
-        true
-    })
-    .await;
-    assert!(
-        matches!(removed, Ok("removed")),
-        "{:?}",
-        removed.err().map(|e| e.text())
-    );
+    remove_ok(&workspace, &mut action_row, &env).await;
     assert_eq!(remote_head(&bare, "tico/feature"), Some(pushed));
     assert_eq!(remote_head(&bare, &wip), Some(head));
 }
@@ -5710,7 +5242,7 @@ async fn a_left_behind_checkouts_commits_the_branch_refuses_go_to_the_wip_copy()
 /// (`ci-results/`, build output, like `node_modules/`), a bot's own notes (`notes.local.md`), beside one unpushed
 /// commit and one loose file.
 async fn checkout_with_ignored_files(
-    tmp: &Tmp,
+    tmp: &TempDir,
     env: &Env,
 ) -> (PathBuf, PathBuf, PathBuf, Value, String) {
     let (bare, workspace, tree, row) = backed_checkout(tmp, env).await;
@@ -5735,20 +5267,12 @@ async fn a_left_behind_checkout_with_ignored_files_is_saved_and_removed() {
     // Task #7027: on the Shared cloud machine each moved Builder checkout was kept for "ignored files" (build output
     // the bot never runs again), so nothing was handed over. Its commits and loose files are saved; ignored files are
     // not work and go with the tree.
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let env = turn_env(&tmp.0, &[]);
     let (bare, workspace, tree, row, head) = checkout_with_ignored_files(&tmp, &env).await;
     let wip = worktrees::wip_branch(&row);
     let mut action_row = left_behind(&row);
-    let removed = worktrees::act(&workspace, &mut action_row, "remove", &env, &[], || async {
-        true
-    })
-    .await;
-    assert!(
-        matches!(removed, Ok("removed")),
-        "{:?}",
-        removed.err().map(|e| e.text())
-    );
+    remove_ok(&workspace, &mut action_row, &env).await;
     assert!(!tree.exists());
     assert_eq!(remote_head(&bare, "tico/feature"), Some(head));
     let saved = remote_head(&bare, &wip).expect("the loose file has a wip/ copy");
@@ -5795,7 +5319,7 @@ async fn a_left_behind_checkout_with_ignored_files_is_saved_and_removed() {
 #[tokio::test]
 async fn a_left_behind_checkout_that_cannot_be_saved_keeps_its_ignored_files() {
     // The save comes first: a push GitHub refuses keeps the whole tree, ignored files included.
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let env = turn_env(&tmp.0, &[]);
     let (bare, workspace, tree, row, _) = checkout_with_ignored_files(&tmp, &env).await;
     std::fs::rename(&bare, bare.with_extension("gone")).unwrap();
@@ -5811,7 +5335,7 @@ async fn a_left_behind_checkout_that_cannot_be_saved_keeps_its_ignored_files() {
 #[tokio::test]
 async fn a_finished_checkout_on_its_bots_own_computer_still_keeps_ignored_files() {
     // Only a left-behind tree lets them go: on the computer the bot still runs on, they may be its own notes.
-    let tmp = Tmp::new();
+    let tmp = TempDir::new("tico-git");
     let env = turn_env(&tmp.0, &[]);
     let (_, workspace, tree, row, _) = checkout_with_ignored_files(&tmp, &env).await;
     let mut action_row = row.as_object().unwrap().clone();

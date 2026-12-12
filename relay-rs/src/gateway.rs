@@ -637,7 +637,7 @@ mod tests {
     async fn forward_blocks_internal_paths_after_normalization_and_decoding() {
         use std::sync::{
             atomic::{AtomicUsize, Ordering},
-            Arc, Mutex,
+            Arc,
         };
 
         let hits = Arc::new(AtomicUsize::new(0));
@@ -659,16 +659,11 @@ mod tests {
         });
 
         let app = App {
-            hub: Arc::new(Mutex::new(super::super::Hub::new())),
-            key: Arc::new("k".repeat(32)),
-            python: Arc::new(format!("http://{upstream_addr}")),
-            http: super::super::tls::http_builder().build().unwrap(),
             proxy: super::super::tls::http_builder()
                 .no_proxy()
                 .build()
                 .unwrap(),
-            trusted_proxies: Arc::new(Vec::new()),
-            client_ip_header: ClientIpHeader::XForwardedFor,
+            ..App::test(&format!("http://{upstream_addr}"))
         };
         let gateway_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let gateway_addr = gateway_listener.local_addr().unwrap();

@@ -681,10 +681,7 @@ mod tests {
 
     #[test]
     fn a_configured_fallback_its_runtime_refused_for_this_bot_is_not_taken() {
-        let dir = std::env::temp_dir().join(format!(
-            "tico-fallback-refused-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let dir = crate::testkit::TempDir::at("tico-fallback-refused");
         std::fs::create_dir_all(dir.join("secrets")).unwrap();
         let sign = crate::signin::SignIn::new(&dir);
         let config = json!({"harness": "claude", "model": "m", "fallback": {"harness": "pi", "model": "kimi-k3"}});
@@ -701,15 +698,11 @@ mod tests {
                 .harness,
             "pi"
         );
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn a_configured_fallback_a_delivered_subscription_covers_is_taken_despite_the_refusal() {
-        let dir = std::env::temp_dir().join(format!(
-            "tico-fallback-subscribed-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let dir = crate::testkit::TempDir::at("tico-fallback-subscribed");
         std::fs::create_dir_all(dir.join("secrets")).unwrap();
         let sign = crate::signin::SignIn::new(&dir);
         // A Codex bot whose Claude computer login was refused; its Claude fallback is the only way it can run.
@@ -728,7 +721,6 @@ mod tests {
             (taken.harness.as_str(), taken.runtime.as_str()),
             ("claude", "claude")
         );
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

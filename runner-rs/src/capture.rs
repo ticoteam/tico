@@ -184,10 +184,7 @@ mod tests {
     use crate::redact::{register, release, Redactor};
 
     fn dir() -> PathBuf {
-        let d =
-            std::env::temp_dir().join(format!("tico-capture-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&d).unwrap();
-        d
+        crate::testkit::temp("tico-capture")
     }
 
     #[test]

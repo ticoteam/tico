@@ -448,9 +448,7 @@ mod tests {
     #[test]
     fn the_run_limit_ends_a_kept_commands_whole_workload_and_nothing_else() {
         use std::os::unix::process::CommandExt;
-        let dir =
-            std::env::temp_dir().join(format!("afterwatch-tree-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::temp("afterwatch-tree");
         let dir = std::fs::canonicalize(dir).unwrap();
         let out = dir.join("s1.output");
         // The child writes `ready` only after its worker has started; the parent snapshot then describes the whole
@@ -544,10 +542,7 @@ mod tests {
             (200, r#"{"woke": false}"#),
         ])
         .await;
-        let dir = std::env::temp_dir().join(format!(
-            "afterwatch-redact-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let dir = crate::testkit::temp("afterwatch-redact");
         std::fs::create_dir_all(dir.join("projects")).unwrap();
         let path = dir.join("runner.json");
         std::fs::write(&path, json!({"url": url, "token": "t", "runner_id": "r1", "projects_dir": dir.join("projects")}).to_string()).unwrap();
@@ -682,11 +677,7 @@ mod tests {
     #[test]
     fn a_restored_legacy_watch_names_no_raw_description_in_the_next_turns_prompt() {
         let _one = serial();
-        let dir = std::env::temp_dir().join(format!(
-            "afterwatch-legacy-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::temp("afterwatch-legacy");
         let aid = format!("a-{}", uuid::Uuid::new_v4().simple());
         // Stored by an earlier runner, before `secrets` was recorded: raw description and command, still running.
         let legacy = json!([{"aid": aid, "bot": "acme-legacy", "session": "task:t7", "status_file": null, "deadline": epoch_s() + 3600.0,

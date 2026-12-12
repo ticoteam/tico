@@ -565,9 +565,7 @@ mod tests {
     }
 
     fn refuse_timed_out_probe(install_side: bool) {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("tico-repo-timeout-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("tico-repo-timeout");
         let dir = dir.canonicalize().unwrap();
         let install = dir.join("install");
         let repo = dir.join("bot");
@@ -578,9 +576,8 @@ mod tests {
         let bin = dir.join("bin");
         std::fs::create_dir(&bin).unwrap();
         let wrapper = bin.join("git");
-        std::fs::write(&wrapper, format!("#!/bin/sh\nwhile [ \"$1\" != '-C' ]; do shift; done\nshift\nif [ \"$1\" = {} ]; then exec sleep 30; fi\nprintf '%s/.git\\n%s/.git\\n' \"$1\" \"$1\"\n",
-            crate::gitcred::shell_quote(&broken.display().to_string()))).unwrap();
-        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testkit::write_script(&wrapper, &format!("#!/bin/sh\nwhile [ \"$1\" != '-C' ]; do shift; done\nshift\nif [ \"$1\" = {} ]; then exec sleep 30; fi\nprintf '%s/.git\\n%s/.git\\n' \"$1\" \"$1\"\n",
+            crate::gitcred::shell_quote(&broken.display().to_string())));
         let original = std::env::var_os("PATH").unwrap();
         let paths = std::iter::once(bin).chain(std::env::split_paths(&original));
         std::env::set_var("PATH", std::env::join_paths(paths).unwrap());
@@ -591,7 +588,6 @@ mod tests {
                 broken.display()
             )
         );
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]
@@ -604,7 +600,6 @@ mod tests {
         {
             return;
         }
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("tico-repo-flood-{}", uuid::Uuid::new_v4()));
         let root = dir.join("bot");
         std::fs::create_dir_all(root.join(".git")).unwrap();
@@ -613,8 +608,7 @@ mod tests {
         let bin = dir.join("bin");
         std::fs::create_dir(&bin).unwrap();
         let wrapper = bin.join("git");
-        std::fs::write(&wrapper, "#!/bin/sh\nwhile [ \"$1\" != '-C' ]; do shift; done\nshift\nhead -c 1048576 /dev/zero | tr '\\0' w >&2\nprintf '%s/.git\\n%s/.git\\n' \"$1\" \"$1\"\n").unwrap();
-        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testkit::write_script(&wrapper, "#!/bin/sh\nwhile [ \"$1\" != '-C' ]; do shift; done\nshift\nhead -c 1048576 /dev/zero | tr '\\0' w >&2\nprintf '%s/.git\\n%s/.git\\n' \"$1\" \"$1\"\n");
         let original = std::env::var_os("PATH").unwrap();
         let paths = std::iter::once(bin).chain(std::env::split_paths(&original));
         std::env::set_var("PATH", std::env::join_paths(paths).unwrap());
@@ -647,8 +641,7 @@ mod tests {
 
     #[test]
     fn bot_roots_and_new_checkouts_cannot_reach_the_install_through_links() {
-        let dir = std::env::temp_dir().join(format!("tico-repo-safety-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("tico-repo-safety");
         let dir = dir.canonicalize().unwrap();
         let install = dir.join("install");
         std::fs::create_dir_all(install.join("templates")).unwrap();
@@ -684,6 +677,5 @@ mod tests {
         if other_case.exists() {
             assert!(outside(&other_case.join("new"), &install).is_err());
         }
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }

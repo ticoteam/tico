@@ -1837,33 +1837,23 @@ mod tests {
     /// made its verdict stale: here `/update` failed while the check's `/status` (answering `restarting`) waited.
     #[tokio::test]
     async fn a_docker_restart_seen_by_a_stale_check_still_holds_claims() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let dir =
-            std::env::temp_dir().join(format!("tico-follow-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("tico-follow");
         let (asked, open) = (
             std::sync::Arc::new(tokio::sync::Notify::new()),
             std::sync::Arc::new(tokio::sync::Notify::new()),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-        {
+        let (url, _) = {
             let (asked, open) = (asked.clone(), open.clone());
-            tokio::spawn(async move {
-                while let Ok((mut stream, _)) = listener.accept().await {
-                    let (asked, open) = (asked.clone(), open.clone());
-                    tokio::spawn(async move {
-                        let mut buf = [0u8; 4096];
-                        let _ = stream.read(&mut buf).await;
-                        asked.notify_one();
-                        open.notified().await;
-                        let text = r#"{"state": "restarting", "to": "v0.3.47"}"#;
-                        let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
-                        let _ = stream.write_all(reply.as_bytes()).await;
-                    });
+            crate::testkit::serve_each(move |_| {
+                let (asked, open) = (asked.clone(), open.clone());
+                async move {
+                    asked.notify_one();
+                    open.notified().await;
+                    (200, r#"{"state": "restarting", "to": "v0.3.47"}"#.into())
                 }
-            });
-        }
+            })
+            .await
+        };
         let f = docker_follower(&dir, &url, "0.3.46");
         f.inner.lock().unwrap().desired = Some("0.3.47".into());
         let race = async {
@@ -1884,7 +1874,6 @@ mod tests {
             "claims opened while Docker restarted the runner"
         );
         assert!(f.blocks_claims(false).await && f.blocks_claims(true).await);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A drain timeout gives claims back only for the update it deferred: a check that put a newer target in its
@@ -1916,11 +1905,7 @@ mod tests {
     }
 
     fn checkout_follower() -> Follower {
-        let dir = std::env::temp_dir().join(format!(
-            "tico-update-start-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::temp("tico-update-start");
         let mut f = docker_follower(&dir, "", "0.3.44");
         f.kind = "linux";
         f
@@ -2041,11 +2026,7 @@ scope['main'](sys.argv[1:])
                 "the updater parser refused the launch arguments"
             );
             // Without an origin/main ref the same arguments must still parse, and the checkout parser must be the one chosen.
-            let bare = std::env::temp_dir().join(format!(
-                "tico-updater-parser-{}",
-                uuid::Uuid::new_v4().simple()
-            ));
-            std::fs::create_dir_all(&bare).unwrap();
+            let bare = crate::testkit::temp("tico-updater-parser");
             assert!(Command::new("git")
                 .arg("init")
                 .arg("-q")
@@ -2258,9 +2239,7 @@ scope['main'](sys.argv[1:])
 
     #[tokio::test]
     async fn a_release_update_waits_for_a_check_of_main_to_end_before_it_starts() {
-        let dir =
-            std::env::temp_dir().join(format!("tico-follow-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("tico-follow");
         // Nothing listens on the discard port: a launch that happens fails at once and clears `pending`.
         let f = docker_follower(&dir, "http://127.0.0.1:9", "0.3.47");
         let pending = |f: &Follower| f.inner.lock().unwrap().pending.clone();
@@ -2275,7 +2254,6 @@ scope['main'](sys.argv[1:])
         drop(turn);
         f.blocks_claims(false).await;
         assert_eq!(pending(&f), None, "never launched once the check ended");
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
@@ -2840,14 +2818,13 @@ scope['main'](sys.argv[1:])
 
     #[test]
     fn the_release_report_says_whether_this_runner_started_through_the_old_runner_package() {
-        let etc =
-            std::env::temp_dir().join(format!("tico-entry-{}", uuid::Uuid::new_v4().simple()));
+        let etc = crate::testkit::TempDir::at("tico-entry");
         std::fs::create_dir_all(etc.join("tico")).unwrap();
         std::fs::create_dir_all(etc.join("systemd/system")).unwrap();
         let f = checkout_follower();
         f.inner.lock().unwrap().desired = Some("0.6.341".into());
         f.inner.lock().unwrap().features = json!({"runner_entry": true});
-        ETC_AT.with(|p| *p.borrow_mut() = etc.clone());
+        ETC_AT.with(|p| *p.borrow_mut() = etc.to_path_buf());
         let said = |f: &Follower| {
             let mut body = json!({});
             f.fields(&mut body);
@@ -2913,17 +2890,14 @@ scope['main'](sys.argv[1:])
         f.inner.lock().unwrap().features = json!({});
         assert_eq!(said(&f), None);
         std::env::remove_var("TICO_RUNNER_ENTRY");
-        std::fs::remove_dir_all(&etc).ok();
     }
 
     #[tokio::test]
     async fn a_failed_update_waits_and_a_due_one_starts_once_idle() {
-        let dir =
-            std::env::temp_dir().join(format!("tico-follow-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("tico-follow");
         let f = Follower {
-            directory: dir.clone(),
-            root: dir.clone(),
+            directory: dir.to_path_buf(),
+            root: dir.to_path_buf(),
             kind: "linux",
             release: "0.3.44".into(),
             started: String::new(),
@@ -2986,18 +2960,15 @@ scope['main'](sys.argv[1:])
         );
         f.decide().await;
         assert_eq!(f.inner.lock().unwrap().state, "waiting");
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
     async fn a_docker_runner_whose_updater_does_not_answer_keeps_claiming() {
-        let dir =
-            std::env::temp_dir().join(format!("tico-follow-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("tico-follow");
         let drained = Instant::now().checked_sub(Duration::from_secs(21 * 60));
         let f = Follower {
-            directory: dir.clone(),
-            root: dir.clone(),
+            directory: dir.to_path_buf(),
+            root: dir.to_path_buf(),
             kind: "docker",
             release: "0.3.46".into(),
             started: String::new(),
@@ -3028,27 +2999,13 @@ scope['main'](sys.argv[1:])
         );
         assert!(!f.blocks_claims(true).await); // past the drain time, a turn running: still claims
         assert!(!f.blocks_claims(false).await); // idle: claims rather than launching an update nobody can run
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A Docker updater on a local port that answers `/status` with whatever `body` holds at the time.
     async fn fake_updater(body: std::sync::Arc<Mutex<String>>) -> String {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        tokio::spawn(async move {
-            loop {
-                let Ok((mut stream, _)) = listener.accept().await else {
-                    return;
-                };
-                let mut buf = [0u8; 4096];
-                let _ = stream.read(&mut buf).await;
-                let text = body.lock().unwrap().clone();
-                let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
-                let _ = stream.write_all(reply.as_bytes()).await;
-            }
-        });
-        format!("http://127.0.0.1:{port}")
+        crate::testkit::serve(move |_| (200, body.lock().unwrap().clone()))
+            .await
+            .0
     }
 
     fn docker_follower(dir: &Path, url: &str, release: &str) -> Follower {
@@ -3080,9 +3037,7 @@ scope['main'](sys.argv[1:])
     async fn a_docker_runner_holds_work_until_the_updater_reports_how_an_unsettled_update_ended() {
         // Docker accepted a stop of this runner that has not landed yet. The container still up is the new release,
         // so nothing is behind; the hold must outlast the updater going quiet and this runner restarting.
-        let dir =
-            std::env::temp_dir().join(format!("tico-follow-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("tico-follow");
         let body = std::sync::Arc::new(Mutex::new(
             r#"{"state": "uncertain", "from": "v0.3.46", "to": "v0.3.47", "message": "Not settled: docker compose up did not finish"}"#.to_string()));
         let url = fake_updater(body.clone()).await;
@@ -3130,7 +3085,6 @@ scope['main'](sys.argv[1:])
         let f = docker_follower(&dir, "http://127.0.0.1:9", "0.3.46");
         f.decide().await;
         assert!(!f.blocks_claims(false).await);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A check that started before an update launched never writes its older verdict over it: here the updater's
@@ -3138,10 +3092,7 @@ scope['main'](sys.argv[1:])
     #[tokio::test]
     async fn a_check_that_ends_after_the_update_started_leaves_it_running() {
         use std::sync::atomic::{AtomicUsize, Ordering};
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let dir =
-            std::env::temp_dir().join(format!("tico-follow-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("tico-follow");
         // The check's first `/status` says it came (`asked`) and waits for `open`; every other request answers at once.
         let (asked, open) = (
             std::sync::Arc::new(tokio::sync::Notify::new()),
@@ -3151,41 +3102,34 @@ scope['main'](sys.argv[1:])
             std::sync::Arc::new(AtomicUsize::new(0)),
             std::sync::Arc::new(AtomicUsize::new(0)),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-        {
+        let (url, _) = {
             let (asked, open, statuses, posted) = (
                 asked.clone(),
                 open.clone(),
                 statuses.clone(),
                 posted.clone(),
             );
-            tokio::spawn(async move {
-                while let Ok((mut stream, _)) = listener.accept().await {
-                    let (asked, open, statuses, posted) = (
-                        asked.clone(),
-                        open.clone(),
-                        statuses.clone(),
-                        posted.clone(),
-                    );
-                    tokio::spawn(async move {
-                        let mut buf = [0u8; 4096];
-                        let n = stream.read(&mut buf).await.unwrap_or(0);
-                        if buf[..n].starts_with(b"GET") {
-                            if statuses.fetch_add(1, Ordering::SeqCst) == 0 {
-                                asked.notify_one();
-                                open.notified().await;
-                            }
-                        } else {
-                            posted.fetch_add(1, Ordering::SeqCst);
+            crate::testkit::serve_each(move |request| {
+                let (asked, open, statuses, posted) = (
+                    asked.clone(),
+                    open.clone(),
+                    statuses.clone(),
+                    posted.clone(),
+                );
+                async move {
+                    if request.method() == "GET" {
+                        if statuses.fetch_add(1, Ordering::SeqCst) == 0 {
+                            asked.notify_one();
+                            open.notified().await;
                         }
-                        let text = r#"{"state": "idle", "to": ""}"#;
-                        let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
-                        let _ = stream.write_all(reply.as_bytes()).await;
-                    });
+                    } else {
+                        posted.fetch_add(1, Ordering::SeqCst);
+                    }
+                    (200, r#"{"state": "idle", "to": ""}"#.into())
                 }
-            });
-        }
+            })
+            .await
+        };
         let f = docker_follower(&dir, &url, "0.3.46");
         {
             let mut s = f.inner.lock().unwrap();
@@ -3216,14 +3160,11 @@ scope['main'](sys.argv[1:])
             s.state
         );
         drop(s);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
     async fn a_docker_hold_that_cannot_be_saved_or_read_still_holds() {
-        let dir =
-            std::env::temp_dir().join(format!("tico-follow-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("tico-follow");
         let body = std::sync::Arc::new(Mutex::new(
             r#"{"state": "uncertain", "to": "v0.3.47", "message": "Not settled"}"#.to_string(),
         ));
@@ -3348,6 +3289,5 @@ scope['main'](sys.argv[1:])
         behind(&f);
         f.decide().await;
         assert!(!holds(&f) && !f.blocks_claims(false).await); // no hold at all: a missing updater still claims
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

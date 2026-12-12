@@ -1244,8 +1244,7 @@ mod tests {
 
     #[test]
     fn the_newest_finished_download_is_found_and_a_running_one_waited_for() {
-        let dir = std::env::temp_dir().join(format!("tico-dl-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("tico-dl");
         assert!(newest_file(&dir).0.is_none());
         std::fs::write(dir.join("old.csv"), "a").unwrap();
         std::thread::sleep(Duration::from_millis(20));
@@ -1258,6 +1257,5 @@ mod tests {
             (path.file_name().unwrap().to_str(), size),
             (Some("new.csv"), 2)
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

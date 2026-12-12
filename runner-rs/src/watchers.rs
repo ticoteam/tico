@@ -911,11 +911,10 @@ mod tests {
 
     #[test]
     fn only_files_inside_the_repository_run_and_python_runs_with_this_runners_interpreter() {
-        let dir =
-            std::env::temp_dir().join(format!("tico-watch-cmd-{}", uuid::Uuid::new_v4().simple()));
+        let dir = crate::testkit::TempDir::at("tico-watch-cmd");
         std::fs::create_dir_all(dir.join("software")).unwrap();
         std::fs::write(dir.join("software/w.py"), "print(1)\n").unwrap();
-        crate::util::write_script(&dir.join("software/sh"), "#!/bin/sh\necho\n");
+        crate::testkit::write_script(&dir.join("software/sh"), "#!/bin/sh\necho\n");
         std::fs::write(dir.join("software/plain"), "#!/usr/bin/env python3\n").unwrap();
         let argv = |s: &str| shlex_split(s).unwrap();
         let py = command(&dir, &argv("software/w.py a")).unwrap();
@@ -935,66 +934,25 @@ mod tests {
         );
         std::fs::write(dir.join("software/noexec"), "x").unwrap();
         assert_eq!(command(&dir, &argv("software/noexec")), None);
-        std::fs::remove_dir_all(dir).ok();
     }
 
     /// A hub that answers the watcher's two calls: the credentials, then the report (with `report` as status).
-    async fn hub(report: u16) -> (String, Arc<Mutex<Vec<String>>>) {
-        use tokio::io::AsyncWriteExt;
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let seen = Arc::new(Mutex::new(vec![]));
-        let log_ = seen.clone();
-        tokio::spawn(async move {
-            loop {
-                let Ok((mut sock, _)) = listener.accept().await else {
-                    return;
-                };
-                let mut got = vec![];
-                let mut buf = vec![0u8; 65536];
-                loop {
-                    let n = sock.read(&mut buf).await.unwrap_or(0);
-                    if n == 0 {
-                        break;
-                    }
-                    got.extend_from_slice(&buf[..n]);
-                    let text = String::from_utf8_lossy(&got).to_string();
-                    if let Some(head_end) = text.find("\r\n\r\n") {
-                        let length = text[..head_end]
-                            .lines()
-                            .find_map(|l| {
-                                l.to_ascii_lowercase()
-                                    .strip_prefix("content-length:")
-                                    .map(|v| v.trim().parse::<usize>().unwrap_or(0))
-                            })
-                            .unwrap_or(0);
-                        if got.len() >= head_end + 4 + length {
-                            break;
-                        }
-                    }
-                }
-                let text = String::from_utf8_lossy(&got).to_string();
-                let (status, body) = if text
-                    .starts_with("GET /api/v2/runner-watcher-credentials?bot=ops ")
-                {
-                    (200, json!({"credentials": [{"id": "c1", "env": "LINEAR_KEY", "value": "lin_secret_value", "kind": "env"}]}).to_string())
-                } else {
-                    (report, "{}".to_string())
-                };
-                log_.lock().unwrap().push(text);
-                let reply = format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-                let _ = sock.write_all(reply.as_bytes()).await;
+    async fn hub(report: u16) -> (String, crate::testkit::Seen) {
+        crate::testkit::serve(move |r| {
+            if r.target() == "/api/v2/runner-watcher-credentials?bot=ops" && r.method() == "GET" {
+                (200, json!({"credentials": [{"id": "c1", "env": "LINEAR_KEY", "value": "lin_secret_value", "kind": "env"}]}).to_string())
+            } else {
+                (report, "{}".to_string())
             }
-        });
-        (url, seen)
+        })
+        .await
     }
 
     #[tokio::test]
     async fn a_run_reports_events_without_secrets_and_a_refused_report_rolls_the_state_back() {
-        let dir =
-            std::env::temp_dir().join(format!("tico-watch-run-{}", uuid::Uuid::new_v4().simple()));
+        let dir = crate::testkit::temp("tico-watch-run");
         std::fs::create_dir_all(dir.join("bot/software")).unwrap();
-        crate::util::write_script(
+        crate::testkit::write_script(
             &dir.join("bot/software/w.sh"),
             "#!/bin/sh\n[ -z \"$HUB_TOKEN\" ] || echo HAS_TOKEN\necho seen > \"$TICO_WATCHER_STATE/cursor\"\necho \"key is $LINEAR_KEY\"\necho 'tico-event {\"op\": \"task\", \"key\": \"hq:1\", \"title\": \"New\"}' >&2\nexit 3\n",
         );
@@ -1053,9 +1011,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_program_past_its_timeout_is_killed_with_its_children() {
-        let dir =
-            std::env::temp_dir().join(format!("tico-watch-kill-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("tico-watch-kill");
         let env: Env = [("PATH".to_string(), "/bin:/usr/bin".to_string())]
             .into_iter()
             .collect();
@@ -1073,6 +1029,5 @@ mod tests {
             begun.elapsed() < Duration::from_secs(8),
             "the background child did not keep the pipe open"
         );
-        std::fs::remove_dir_all(dir).ok();
     }
 }

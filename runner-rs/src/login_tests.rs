@@ -157,13 +157,10 @@ fn oauth_retry_waits_for_the_blocked_state() {
 fn an_antigravity_connect_signs_in_on_the_side_and_counts_only_what_agy_accepts() {
     const CHILD: &str = "TICO_TEST_AGY_CONNECT";
     let Some(root) = std::env::var_os(CHILD).map(std::path::PathBuf::from) else {
-        let root = std::env::temp_dir().join(format!(
-            "tico-agy-connect-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let root = crate::testkit::temp("tico-agy-connect");
         std::fs::create_dir_all(root.join("bin")).unwrap();
         std::fs::create_dir_all(root.join("tmp")).unwrap();
-        crate::util::write_script(
+        crate::testkit::write_script(
             &root.join("bin/agy"),
             r#"#!/usr/bin/env python3
 import json, os, sys
@@ -389,12 +386,9 @@ for line in sys.stdin:
 fn the_computers_antigravity_sign_in_is_a_file_it_signs_in_and_out_of_without_a_keychain() {
     const CHILD: &str = "TICO_TEST_AGY_COMPUTER";
     let Some(root) = std::env::var_os(CHILD).map(std::path::PathBuf::from) else {
-        let root = std::env::temp_dir().join(format!(
-            "tico-agy-computer-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let root = crate::testkit::temp("tico-agy-computer");
         std::fs::create_dir_all(root.join("bin")).unwrap();
-        crate::util::write_script(
+        crate::testkit::write_script(
             &root.join("bin/agy"),
             r#"#!/usr/bin/env python3
 import json, os, sys
@@ -523,10 +517,9 @@ fn connect_captures_the_result_and_leaves_the_computers_own_login() {
     const CHILD: &str = "TICO_TEST_CONNECT";
     let token = format!("sk-ant-oat01-{}", "x".repeat(95));
     let Some(root) = std::env::var_os(CHILD).map(std::path::PathBuf::from) else {
-        let root =
-            std::env::temp_dir().join(format!("tico-connect-{}", uuid::Uuid::new_v4().simple()));
+        let root = crate::testkit::temp("tico-connect");
         std::fs::create_dir_all(root.join("bin")).unwrap();
-        crate::util::write_script(
+        crate::testkit::write_script(
             &root.join("bin/claude"),
             &format!(
                 r#"#!/bin/sh
@@ -564,7 +557,7 @@ esac
 "#
             ),
         );
-        crate::util::write_script(
+        crate::testkit::write_script(
             &root.join("bin/codex"),
             r#"#!/bin/sh
 case "$*" in
@@ -942,12 +935,9 @@ fn a_profiles_claude_sign_in_drops_an_inherited_claude_config_dir() {
     const CHILD: &str = "TICO_TEST_LOGIN_CONFIG_DIR";
     let Some(root) = std::env::var_os(CHILD).map(std::path::PathBuf::from) else {
         // A process of its own: the runner's environment points Claude at a folder outside every profile.
-        let root = std::env::temp_dir().join(format!(
-            "tico-login-config-dir-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let root = crate::testkit::temp("tico-login-config-dir");
         std::fs::create_dir_all(root.join("bin")).unwrap();
-        crate::util::write_script(
+        crate::testkit::write_script(
             &root.join("bin/claude"),
             crate::profiles::tests::FAKE_CLAUDE_LOGIN,
         );
@@ -1092,8 +1082,7 @@ fn sign_out_and_switch_account_on_the_computers_own_codex_login() {
     const CHILD: &str = "TICO_TEST_SIGN_OUT";
     let Some(root) = std::env::var_os(CHILD).map(std::path::PathBuf::from) else {
         // A process of its own: PATH, HOME and CODEX_HOME point at a stand-in CLI and a scratch home.
-        let root =
-            std::env::temp_dir().join(format!("tico-sign-out-{}", uuid::Uuid::new_v4().simple()));
+        let root = crate::testkit::temp("tico-sign-out");
         std::fs::create_dir_all(root.join("bin")).unwrap();
         std::fs::write(root.join("bin/codex"), FAKE_CODEX).unwrap();
         use std::os::unix::fs::PermissionsExt;
@@ -1356,8 +1345,7 @@ fn a_key_cleared_in_the_app_comes_off_the_computers_own_codex_login() {
     const CHILD: &str = "TICO_TEST_MODEL_KEYS";
     let Some(root) = std::env::var_os(CHILD).map(std::path::PathBuf::from) else {
         // A process of its own: PATH, HOME and CODEX_HOME point at a stand-in CLI and a scratch home.
-        let root =
-            std::env::temp_dir().join(format!("tico-model-keys-{}", uuid::Uuid::new_v4().simple()));
+        let root = crate::testkit::temp("tico-model-keys");
         std::fs::create_dir_all(root.join("bin")).unwrap();
         std::fs::write(root.join("bin/codex"), FAKE_CODEX).unwrap();
         use std::os::unix::fs::PermissionsExt;
@@ -1529,8 +1517,7 @@ fn remove_waits_for_tico_runs_alone_on_the_subscription_and_keeps_a_login_it_can
     const CHILD: &str = "TICO_TEST_REMOVE";
     let Some(root) = std::env::var_os(CHILD).map(std::path::PathBuf::from) else {
         // A process of its own: the stand-in codex is the only CLI on PATH, so Claude Code cannot be checked.
-        let root =
-            std::env::temp_dir().join(format!("tico-remove-{}", uuid::Uuid::new_v4().simple()));
+        let root = crate::testkit::temp("tico-remove");
         std::fs::create_dir_all(root.join("bin")).unwrap();
         std::fs::write(root.join("bin/codex"), FAKE_CODEX).unwrap();
         use std::os::unix::fs::PermissionsExt;
@@ -1695,7 +1682,7 @@ fn an_echoed_typed_code_is_never_reported_as_the_device_code() {
 /// and a named profile's removal are read again after they finish, not before.
 #[tokio::test]
 async fn a_finished_login_asks_for_a_probe_whatever_the_verdict() {
-    let root = std::env::temp_dir().join(format!("tico-finish-{}", uuid::Uuid::new_v4().simple()));
+    let root = crate::testkit::TempDir::at("tico-finish");
     std::fs::create_dir_all(root.join("projects")).unwrap();
     let data = json!({"projects_dir": root.join("projects").display().to_string()})
         .as_object()
@@ -1722,5 +1709,4 @@ async fn a_finished_login_asks_for_a_probe_whatever_the_verdict() {
             "{state} asks for a probe"
         );
     }
-    std::fs::remove_dir_all(root).unwrap();
 }

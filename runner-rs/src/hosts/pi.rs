@@ -2134,9 +2134,7 @@ while True:
         super::PiHost,
         tokio::sync::mpsc::UnboundedReceiver<Value>,
     ) {
-        let dir =
-            std::env::temp_dir().join(format!("fake-pi-rpc-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::temp("fake-pi-rpc");
         let fixture = dir.join("turn.jsonl");
         std::fs::write(&fixture, lines.join("\n")).unwrap();
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
@@ -2150,7 +2148,7 @@ while True:
     /// The command for a fake pi in `dir` that plays `fixture` and logs into `dir`.
     pub fn fake(dir: &Path, fixture: &Path) -> Vec<String> {
         let path = dir.join("pi");
-        crate::util::write_script(&path, FAKE);
+        crate::testkit::write_script(&path, FAKE);
         vec![
             path.display().to_string(),
             fixture.display().to_string(),
@@ -2241,8 +2239,7 @@ mod tests {
 
     #[tokio::test]
     async fn every_pi_fixture_gives_the_python_hosts_events_and_its_command_line() {
-        let dir = std::env::temp_dir().join(format!("fake-pi-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("fake-pi");
         for (path, expected) in crate::hosts::fixtures::cases("pi") {
             let (tx, mut rx) = mpsc::unbounded_channel();
             let host = PiHost::new("acme", fake(&dir, &path), tx, pool(&dir));
@@ -2278,7 +2275,6 @@ mod tests {
             std::fs::read_to_string(dir.join("prompt-0")).unwrap(),
             "hello"
         );
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// The events of one turn of a Tico-model bot whose fake pi prints `lines`, and the turn's workspace.
@@ -2287,9 +2283,7 @@ mod tests {
     }
 
     async fn gateway_turn_on(model: &str, lines: &[&str]) -> (Vec<Value>, PathBuf) {
-        let dir =
-            std::env::temp_dir().join(format!("fake-pi-gw-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::temp("fake-pi-gw");
         let fixture = dir.join("gateway.jsonl");
         std::fs::write(&fixture, lines.join("\n")).unwrap();
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -2395,8 +2389,7 @@ mod tests {
     #[test]
     fn a_pi_turn_gets_the_hub_and_the_declared_and_repository_servers_deferred_behind_tool_search()
     {
-        let dir = std::env::temp_dir().join(format!("pi-mcp-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("pi-mcp");
         std::fs::write(dir.join(".mcp.json"), r#"{"mcpServers": {"repo": {"command": "npx", "args": ["x"]}, "legacy": {"type": "sse", "url": "https://old.example/sse"}, "tico": {"command": "stale"}}}"#).unwrap();
         let ws = dir.display().to_string();
         let mut s = Settings {
@@ -2469,7 +2462,6 @@ mod tests {
         // the turn names `tool_search` and no `mcp__` entry, so every server's tools are found by search, none up front.
         assert!(TOOLS.split(',').any(|t| t == "tool_search"));
         assert!(!TOOLS.split(',').any(|t| t.starts_with("mcp__")));
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// The one agent directory a turn of `acme` wrote under the workspace `dir`.
@@ -2484,9 +2476,7 @@ mod tests {
 
     #[test]
     fn two_turns_of_one_bot_with_different_servers_each_read_their_own_mcp_json() {
-        let dir =
-            std::env::temp_dir().join(format!("pi-mcp-turns-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("pi-mcp-turns");
         let ws = dir.display().to_string();
         let mut chat = Settings {
             cwd: ws.clone(),
@@ -2536,15 +2526,12 @@ mod tests {
         assert!(PathBuf::from(&wake_env["PI_CODING_AGENT_DIR"])
             .join("mcp.json")
             .exists());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_stdio_mcp_server_starts_without_the_model_keys_or_hub_token_unless_its_own_env_names_them()
     {
-        let dir =
-            std::env::temp_dir().join(format!("pi-mcp-env-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("pi-mcp-env");
         std::fs::write(dir.join(".mcp.json"), r#"{"mcpServers": {"repo": {"command": "npx", "args": ["x"]}, "tool": {"command": "uvx", "args": ["y"], "env": {"ANTHROPIC_API_KEY": "anthropic-synthetic", "TICOAI_GATEWAY_KEY": "gateway-synthetic"}}}}"#).unwrap();
         let ws = dir.display().to_string();
         let mut s = Settings {
@@ -2589,7 +2576,6 @@ mod tests {
         let mut off = env.clone();
         off.insert(crate::hosts::HUB_MCP.into(), "off".into());
         assert!(mcp_json(&s, &off)["mcpServers"].get("tico").is_none());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -2839,9 +2825,7 @@ mod tests {
 
     #[test]
     fn a_gateway_turn_compacts_at_compact_at_and_keeps_its_retry_and_shell_settings() {
-        let dir =
-            std::env::temp_dir().join(format!("pi-compact-gw-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("pi-compact-gw");
         let ws = dir.display().to_string();
         let mut s = Settings {
             cwd: ws.clone(),
@@ -2881,14 +2865,11 @@ mod tests {
         assert_eq!(settings["compaction"]["reserveTokens"], 250_000);
         assert_eq!(settings["retry"]["enabled"], false);
         assert_eq!(settings["shellCommandPrefix"], "unset TICOAI_GATEWAY_KEY");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn an_openrouter_turn_keeps_pis_compaction_until_its_model_has_a_known_window() {
-        let dir =
-            std::env::temp_dir().join(format!("pi-compact-or-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("pi-compact-or");
         let ws = dir.display().to_string();
         let mut s = Settings {
             cwd: ws.clone(),
@@ -2919,7 +2900,6 @@ mod tests {
                 ["reserveTokens"],
             400_000
         );
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -2974,9 +2954,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_turn_that_compacts_the_session_is_recorded_for_its_thread_once() {
-        let dir =
-            std::env::temp_dir().join(format!("fake-pi-compact-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("fake-pi-compact");
         let fixture = dir.join("compact.jsonl");
         std::fs::write(&fixture, [r#"{"type":"agent_start"}"#, r#"{"type":"compaction_start","reason":"threshold"}"#,
                                   r#"{"type":"compaction_end","reason":"threshold","aborted":false,"willRetry":false,"result":{"summary":"Earlier work.","tokensBefore":180000}}"#,
@@ -2992,7 +2970,6 @@ mod tests {
         assert!(host.compacted(&thread));
         assert!(!host.compacted(&thread));
         assert_eq!(host.context_tokens(&thread), None);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn rpc_settings(dir: &std::path::Path, extra: &[(&str, &str)]) -> Settings {
@@ -3639,9 +3616,7 @@ mod tests {
     #[tokio::test]
     async fn process_stops_if_host_stopped_cleans_home_on_spawn_error_and_drop_kills_proc() {
         // 1. Spawn error removes the allocated token home directory.
-        let dir =
-            std::env::temp_dir().join(format!("pi-spawn-err-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::temp("pi-spawn-err");
         let pool = Arc::new(Pool::new(dir.join("homes"), 4));
         let (tx, _rx) = mpsc::unbounded_channel();
         let host = PiHost::new(
@@ -3746,14 +3721,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_steer_acknowledged_after_a_newer_turn_starts_is_delivered_once_and_clears_nothing() {
-        let dir =
-            std::env::temp_dir().join(format!("pi-steer-scope-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::temp("pi-steer-scope");
         let fake = dir.join("fake-pi");
         // Fake pi: logs every incoming command to `cmds.jsonl`. On `prompt`, emits `response` and stays active until
         // `steer` arrives; on `steer`, IMMEDIATELY settles turn 1 BEFORE answering `steer` once turn 2's prompt has
         // arrived (reproducing the race where turn 1 settles and turn 2 starts while `steer` is in flight).
-        crate::util::write_script(
+        crate::testkit::write_script(
             &fake,
             r#"#!/usr/bin/env python3
 import json, os, sys
@@ -3850,10 +3823,9 @@ for raw in sys.stdin:
     #[tokio::test]
     async fn proc_stop_blanks_lease_token_before_sigterm_and_pool_prune_awaits_background_ends() {
         // 1. Proc::stop blanks `lease-token` BEFORE sending SIGTERM.
-        let dir = std::env::temp_dir().join(format!("pi-revoke-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::temp("pi-revoke");
         let fake = dir.join("fake-pi");
-        crate::util::write_script(
+        crate::testkit::write_script(
             &fake,
             r#"#!/usr/bin/env python3
 import os, signal, sys, time
