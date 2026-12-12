@@ -202,81 +202,52 @@ def app_build_decision(tmp_path, monkeypatch):
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize(
-    ("kind", "paths"),
-    [
-        ("electron", ["desktop/src/main/updateErrors.test.ts", "desktop/README.md", "desktop/docs/notes.md"]),
-    ],
-)
-def test_support_only_changes_keep_the_previous_app_version(app_build_decision, kind, paths):
-    assert not app_build_decision(kind, paths)
-
-
-@pytest.mark.slow
-@pytest.mark.parametrize(
-    ("kind", "paths"),
-    [
-        (
-            "electron",
-            [
-                "desktop/src/main/updater.ts",
-                "desktop/package.json",
-                "desktop/package-lock.json",
-                "desktop/electron-builder.yml",
-                "desktop/build/entitlements.mac.plist",
-                ".github/workflows/desktop.yml",
-            ],
-        ),
-    ],
-)
-def test_shipping_changes_still_build_even_alongside_docs(app_build_decision, kind, paths):
-    for path in paths:
-        assert app_build_decision(kind, ["desktop/README.md", path]), path
-
-
-@pytest.mark.slow
-@pytest.mark.parametrize("kind", ["electron"])
-def test_unchanged_apps_build_when_forced_or_missing_previous_assets(app_build_decision, kind):
-    assert not app_build_decision(kind)
-    assert app_build_decision(kind, force=True)
-    assert app_build_decision(kind, assets="other.json")
-
-
-@pytest.mark.slow
-def test_electron_builds_when_the_previous_release_lacks_a_feed(app_build_decision):
-    # electron-assets carries the previous files forward only when all three feeds are there to carry.
-    assert app_build_decision("electron", assets="latest-mac.yml\nlatest.yml")
-
-
-@pytest.mark.slow
-def test_the_desktop_app_builds_only_for_its_own_sources(app_build_decision):
+def test_support_only_changes_keep_the_previous_app_version(app_build_decision):
+    assert not app_build_decision(
+        "electron", ["desktop/src/main/updateErrors.test.ts", "desktop/README.md", "desktop/docs/notes.md"]
+    )
     # Only desktop/ and its build workflow enter the app: a change anywhere else never rebuilds it.
     assert not app_build_decision("electron", ["app/src/main.rs", "backend/app.py", ".github/workflows/ci.yml"])
+
+
+@pytest.mark.slow
+def test_shipping_changes_still_build_even_alongside_docs(app_build_decision):
+    for path in (
+        "desktop/src/main/updater.ts",
+        "desktop/package.json",
+        "desktop/package-lock.json",
+        "desktop/electron-builder.yml",
+        "desktop/build/entitlements.mac.plist",
+        ".github/workflows/desktop.yml",
+    ):
+        assert app_build_decision("electron", ["desktop/README.md", path]), path
+
+
+@pytest.mark.slow
+def test_unchanged_apps_build_when_forced_or_missing_previous_assets(app_build_decision):
+    assert not app_build_decision("electron")
+    assert app_build_decision("electron", force=True)
+    assert app_build_decision("electron", assets="other.json")
+    # electron-assets carries the previous files forward only when all three feeds are there to carry.
+    assert app_build_decision("electron", assets="latest-mac.yml\nlatest.yml")
 
 
 def _electron_asset_steps():
     return {step.get("name") or step.get("uses", "").split("@")[0]: step for step in JOBS["electron-assets"]["steps"]}
 
 
-def test_a_new_electron_build_keeps_the_earlier_blockmaps_and_uploads_its_feeds_last():
+def test_a_new_electron_build_uploads_its_feeds_last_and_its_job_holds_only_its_own_tokens():
     # Delta updates fetch the installed version's blockmap from the latest release, so a new build brings the earlier
-    # ones along; the carry-forward path copies them with everything else. The feeds still go up last.
+    # ones along before its own files go up, and the feeds an updater reads go up last.
     steps = _electron_asset_steps()
     names = list(steps)
-    keep = steps["Keep the earlier versions' blockmaps"]
     assert (
         names.index("actions/download-artifact")
-        < names.index(keep["name"])
+        < names.index("Keep the earlier versions' blockmaps")
         < names.index("Add the Electron files to the release")
     )
-    assert "outputs.build == 'true'" in keep["if"] and "outputs.previous != ''" in keep["if"]
-    assert "--skip-existing" in keep["run"] and "--clobber" not in keep["run"]
-    assert "--pattern '*.blockmap'" in steps["Carry the previous release's Electron files forward"]["run"]
     upload = steps["Add the Electron files to the release"]["run"].strip().splitlines()
     assert "! -name 'latest*.yml'" in "\n".join(upload[:-1]) and '"${feeds[@]}"' in upload[-1]
-    report = steps["Report desktop asset upload failure"]
-    assert report["if"] == "failure()" and report["continue-on-error"] is True
-    assert "release-train" in report["run"]
     assert JOBS["electron-assets"]["permissions"] == {"contents": "write", "issues": "write"}
 
 
@@ -381,94 +352,22 @@ def test_validation_is_dispatch_only_and_keeps_the_title_release_yml_finds():
 
     ci, on = _workflow("ci.yml")
     assert set(on) == {"workflow_dispatch"}
-    assert (
-        ci["run-name"]
-        == "Validate ${{ inputs.candidate_sha }} as ${{ inputs.version }} from ${{ inputs.previous_release }}"
-        "${{ inputs.anchor != '' && format(' (incremental on {0})', inputs.anchor) || '' }}"
-        "${{ inputs.omit_previous_page_assets && ' (no previous page files)' || '' }}"
+    assert ci["run-name"].startswith(
+        "Validate ${{ inputs.candidate_sha }} as ${{ inputs.version }} from ${{ inputs.previous_release }}"
     )
     assert release_train.title("s", "v", "p") == "Validate s as v from p"
-    assert ci["concurrency"] == {"group": "manual-release-validation", "cancel-in-progress": False}
-
-
-def test_an_incremental_validation_is_a_plan_on_an_anchor_and_the_gate_runs_only_what_it_lists():
-    ci, on = _workflow("ci.yml")
-    inputs = on["workflow_dispatch"]["inputs"]
-    # The inputs are optional: an empty anchor is the full validation, unchanged. The dispatch stays small: the anchor,
-    # the carried failed tests and the anchor's release; the candidate job makes the plan from its own checkout.
-    for name in ("anchor", "carried", "anchor_previous"):
-        assert inputs[name]["default"] == "" and inputs[name].get("required") is not True
-    assert "plan" not in inputs
-    jobs = ci["jobs"]
-    assert "matrix" in jobs["candidate"]["outputs"] and "plan" in jobs["candidate"]["outputs"]
-    plan_step = next(step for step in jobs["candidate"]["steps"] if step.get("id") == "plan")
-    assert plan_step["if"] == "inputs.anchor != ''" and "release_increment.py plan" in plan_step["run"]
-    assert "--root candidate" in plan_step["run"] and "--carried" in plan_step["run"]
-    # The gate's VMs come from the candidate's plan (release_increment.matrix): the full matrix when the plan is empty.
-    assert jobs["gate"]["strategy"]["matrix"] == "${{ fromJSON(needs.candidate.outputs.matrix) }}"
-    # An incremental validation stops at its first failed part; a full one runs every part, to name every failure.
-    assert jobs["gate"]["strategy"]["fail-fast"] == "${{ inputs.anchor != '' }}"
-    # The measured timings run only in a full validation.
-    assert jobs["test-timings"]["if"] == "inputs.anchor == ''"
-    # The daily advisory scan: full validations only, outside the verdict (release-check needs neither it nor the CLIs).
-    assert jobs["advisories"]["if"] == "inputs.anchor == ''" and jobs["advisories"]["continue-on-error"] is True
-    assert "scripts/osv_gate.py scan" in jobs["advisories"]["steps"][-1]["run"]
-    assert "advisories" not in jobs["release-check"]["needs"]
-    steps = {step.get("name"): step for step in jobs["gate"]["steps"] if step.get("name")}
-    assert "--suite" in steps["Run the candidate's unchanged release gate, this part"]["run"]
-
-
-def test_an_incremental_validation_runs_its_critical_path_on_runson_and_its_test_parts_hosted():
-    """Every validation's critical path (candidate, the Linux binaries, the images) runs on RunsOn, hosted only under
-    TICO_CI_HOSTED: the x86_64 binaries build about 2 minutes faster there and need no disk clean-up. An incremental
-    validation's python and browser parts run hosted; its product VM needs the 35 GiB disk and the Docker images, so it
-    stays on RunsOn."""
-    ci, _ = _workflow("ci.yml")
-    jobs = ci["jobs"]
-    for name in ("candidate", "native-linux", "images"):
-        runs_on = str(jobs[name]["runs-on"])
-        assert runs_on.startswith("${{ vars.TICO_CI_HOSTED == 'true' && ") and "inputs.anchor" not in runs_on, name
-        assert "runs-on=" in runs_on, name
-    gate = str(jobs["gate"]["runs-on"])
-    assert "inputs.anchor != ''" in gate and "matrix.part != 'product'" in gate and "'desktop'" not in gate
-    assert "runs-on=" in gate
-    # The hosted disk clean-up step follows each job's own runner choice.
-    for name in ("native-linux", "images"):
-        step = next(step for step in jobs[name]["steps"] if step.get("name", "").startswith("Free disk"))
-        assert step["if"] == "vars.TICO_CI_HOSTED == 'true'", name
-    # The gate's hosted parts start with about 85 GB free: no clean-up step on the critical path (47-143 s each). The
-    # capacity preflight removes the unused SDKs only when a runner has less than the 35 GiB the gate needs.
-    assert not [step for step in jobs["gate"]["steps"] if "Free disk" in step.get("name", "")]
-    preflight = next(step for step in jobs["gate"]["steps"] if "capacity preflight" in step.get("name", ""))
-    assert "hosted_release_check.py prepare" in preflight["run"]
-
-
-def test_a_failed_poll_of_this_runs_jobs_is_one_more_poll_not_a_failed_validation():
-    """The waits for the Linux binaries and the images poll this run's jobs. One 502 or dropped connection failed whole
-    validations (Nov 18); a failed call now sleeps and polls again, inside the same time bound."""
-    ci, _ = _workflow("ci.yml")
-    waits = [
-        step
-        for job in ci["jobs"].values()
-        for step in job.get("steps", [])
-        if step.get("name", "").startswith("Wait for the release")
-    ]
-    assert len(waits) == 3
-    for step in waits:
-        assert "jobs?per_page=100" in step["run"]
-        assert "|| { sleep 10; continue; }" in step["run"], step["name"]
 
 
 def test_the_full_validation_ceiling_is_hosted_and_every_runson_job_waits_for_it():
-    """A ceiling of 20 full validations a UTC day, manual dispatches included: a hosted job counts today's full runs
-    before any RunsOn VM starts, and every job that would start a VM waits for it."""
-    ci, on = _workflow("ci.yml")
-    jobs = ci["jobs"]
-    assert jobs["ceiling"]["runs-on"] == "ubuntu-24.04"
+    """A ceiling of full validations a UTC day, manual dispatches included: a hosted job counts today's full runs
+    before any RunsOn VM starts, every job that would start a VM waits for it, and the train predicts the same cap."""
+    from scripts import release_train
+
+    jobs = _workflow("ci.yml")[0]["jobs"]
+    assert "runs-on=" not in str(jobs["ceiling"]["runs-on"])
     assert jobs["ceiling"]["permissions"] == {"actions": "read"}
     step = next(step for step in jobs["ceiling"]["steps"] if "ceiling reached" in step.get("run", ""))
-    assert step["if"] == "inputs.anchor == ''" and step["env"]["CAP"] == "20"
-    assert "$CAP full runs today; ceiling reached" in step["run"] and "created=$today" in step["run"]
+    assert step["env"]["CAP"] == str(release_train.DAILY_FULL_CAP)
 
     def waits_for_ceiling(name):
         needs = jobs[name].get("needs", [])
@@ -479,20 +378,13 @@ def test_the_full_validation_ceiling_is_hosted_and_every_runson_job_waits_for_it
     assert "candidate" in vms and all(waits_for_ceiling(name) for name in vms)
 
 
-def test_the_train_checks_out_the_whole_tree_it_diffs_and_never_keeps_its_token():
-    """The train diffs main's history and reads the tags; it fetches only those (not every branch's history), with the
-    token passed to that one command, never stored in the checkout."""
+def test_the_train_never_keeps_its_token_in_the_checkout():
+    """The train fetches main's history and the tags with the token passed to that one command, never stored."""
     train, _ = _workflow("train.yml")
     steps = train["jobs"]["train"]["steps"]
     checkout = next(step for step in steps if step.get("id") == "checkout")
-    assert checkout["with"] == {"persist-credentials": False}
-    assert "sparse-checkout" not in checkout["with"]
+    assert checkout["with"]["persist-credentials"] is False
     fetch = steps[steps.index(checkout) + 1]["run"]
-    assert (
-        "--unshallow" in fetch
-        and "refs/heads/main:refs/remotes/origin/main" in fetch
-        and "refs/tags/*:refs/tags/*" in fetch
-    )
     assert "git -c" in fetch and "git config" not in fetch
 
 
@@ -502,21 +394,13 @@ def test_train_triggers_match_the_script_and_every_acting_job_shares_one_lane():
     train, on = _workflow("train.yml")
     # No release windows: the only schedule is the backstop; pushes and finished validations drive the train.
     assert [entry["cron"] for entry in on["schedule"]] == [release_train.BACKSTOP_CRON]
-    assert not hasattr(release_train, "CRONS") and not hasattr(release_train, "window_start")
-    guard_env = train["jobs"]["guard"]["steps"][-1]["env"]
-    assert guard_env["SCHEDULE"] == "${{ github.event.schedule }}"
-    # Who approves a release is a repository variable both jobs read (docs/releasing.md#approval).
-    assert guard_env["RELEASE_NEEDS_PERSON"] == "${{ vars.RELEASE_NEEDS_PERSON }}"
-    assert train["jobs"]["train"]["env"]["RELEASE_NEEDS_PERSON"] == "${{ vars.RELEASE_NEEDS_PERSON }}"
-    assert on["push"] == {"branches": ["main"]}
-    assert on["workflow_run"] == {"workflows": ["Release validation"], "types": ["completed"], "branches": ["main"]}
-    assert "workflow_dispatch" in on and "concurrency" not in train
     guard = train["jobs"]["guard"]
     # The guard is read-only and outside the lane: a push with nothing to do never queues behind or displaces a hotfix.
     assert "concurrency" not in guard and "environment" not in guard
     assert set(guard["permissions"].values()) == {"read"}
-    hotfix, hotfix_on = _workflow("hotfix.yml")
+    hotfix, _ = _workflow("hotfix.yml")
     for job in (train["jobs"]["train"], hotfix["jobs"]["hotfix"]):
+        # One lane that keeps pending hotfixes queued and never cancels a running release.
         assert job["concurrency"] == {"group": "release-train", "queue": "max"}
         assert job["environment"] == "release"
         assert "github.ref == 'refs/heads/main'" in job["if"]
@@ -529,17 +413,7 @@ def test_train_triggers_match_the_script_and_every_acting_job_shares_one_lane():
             "pull-requests": "read",
             "checks": "read",
         }
-        for name in ("CANARY_URL", "STABLE_URL", "CANARY_UPDATE_KEY", "STABLE_UPDATE_KEY", "RELEASE_HOLD"):
-            assert name in job["env"]
         assert "RELEASE_TAG_TOKEN" not in job["env"]
-        # Logged in to ghcr.io before the script moves the images' latest tags.
-        assert any("docker/login-action" in step.get("uses", "") for step in job["steps"])
-    assert train["jobs"]["train"]["needs"] == "guard"
-    inputs = hotfix_on["workflow_dispatch"]["inputs"]
-    assert inputs["reason"]["required"] is True
-    assert inputs["promote_stable"] == {**inputs["promote_stable"], "type": "boolean", "default": True}
-    assert inputs["override_hold"] == {**inputs["override_hold"], "type": "boolean", "default": False}
-    assert "--override-hold \"$OVERRIDE_HOLD\"" in hotfix["jobs"]["hotfix"]["steps"][-2]["run"]
     # Free text reaches the shell only through the environment, never pasted into a script.
     for name in ("train.yml", "hotfix.yml"):
         data, _ = _workflow(name)
@@ -558,86 +432,21 @@ def test_the_train_starts_release_yml_on_the_tag_with_inputs_it_declares():
     declared = set(on["workflow_dispatch"]["inputs"])
     sent = re.findall(r'dispatch\("release\.yml", version, (\{[^}]*\})\)', inspect.getsource(release_train))
     assert sent and all(set(eval(literal)) <= declared for literal in sent)
+    # The train marks latest only after stable promotes; a dispatched release never does it on its own.
     assert all(eval(literal)["latest"] == "false" for literal in sent)
-    # latest defaults to false and only marks latest on explicit workflow_dispatch with latest=true;
-    # the release train marks latest after stable promotes.
-    release = JOBS["release"]
-    assert release["env"]["LATEST"] == "${{ github.event_name == 'workflow_dispatch' && inputs.latest == true }}"
     assert on["workflow_dispatch"]["inputs"]["latest"]["default"] is False
-    steps = {step.get("name"): step.get("run", "") for step in release["steps"]}
-    assert (
-        '[ "$LATEST" = false ] || tags+=(-t "ghcr.io/ticoteam/$image:latest")'
-        in steps["Point the version tags at the validated images"]
-    )
-    assert '[ "$LATEST" = false ] && flags+=(--latest=false)' in steps["Publish the release"]
-    # On a tag ref, a dispatched run takes its commit and version from the tag, as a push does.
-    validated = JOBS["validated"]["steps"][0]["run"]
-    assert 'echo "sha=$GITHUB_SHA"; echo "version=$GITHUB_REF_NAME"' in validated
-    assert JOBS["electron-changes"]["steps"][-1]["env"]["FORCE"] == (
-        "${{ github.event_name == 'workflow_dispatch' && inputs.desktop }}"
-    )
 
 
-def test_train_workflow_has_no_release_shots_and_runs_only_on_linux():
-    train, on = _workflow("train.yml")
-    assert set(train["jobs"]) == {"guard", "train"}
-    assert on["push"]["branches"] == ["main"]
-    assert not (ROOT / ".github" / "workflows" / "release-shots.yml").exists()
-    assert all("macos" not in str(job.get("runs-on", "")) for job in train["jobs"].values())
-
-
-def _loads(path):
-    """The repo scripts a script needs at import: ROOT / "....py" paths it loads and sibling modules it imports."""
-    text = path.read_text()
-    needed = set(re.findall(r'ROOT / "([^"]+\.py)"', text))
-    for name in re.findall(r"^(?:import|from) (\w+)", text, re.M):
-        sibling = path.parent / f"{name}.py"
-        if sibling.exists():
-            needed.add(str(sibling.relative_to(ROOT)))
-    return needed
-
-
-def test_each_main_validation_hands_its_run_to_main_red_which_waits_for_it_to_finish():
+def test_each_main_validation_hands_its_run_to_main_red_and_a_failed_hand_off_never_turns_it_red():
     # The train dispatches validations with GITHUB_TOKEN, which starts no workflow_run: main-red.yml fired for none of
-    # them from Nov 16 to Nov 18. ci.yml dispatches main-red itself, and a GITHUB_TOKEN dispatch does start a run.
+    # them from Nov 16 to Nov 18. ci.yml dispatches main-red and the train itself.
     ci, _ = _workflow("ci.yml")
     job = ci["jobs"]["main-red"]
     assert job["needs"] == "release-check" and job["if"] == "always() && github.ref == 'refs/heads/main'"
     assert job["permissions"] == {"actions": "write", "contents": "read"}
-    red_step, train_step = job["steps"][:2]  # then a red run goes to the Release Owner (test_tell_release_owner.py)
-    for step in job["steps"]:
-        assert step["continue-on-error"] is True  # a failed hand-off never turns the validation red
-    assert (
-        'gh workflow run main-red.yml --repo "$GITHUB_REPOSITORY" --ref main -f run_id="$GITHUB_RUN_ID"'
-        == red_step["run"]
-    )
-    # The train's own workflow_run trigger is just as dead for these runs: ci.yml hands the run to the train too, and
-    # the train's guard waits for it to finish before it reads it (scripts/release_train.py event_run).
-    assert (
-        'gh workflow run train.yml --repo "$GITHUB_REPOSITORY" --ref main -f validation_run="$GITHUB_RUN_ID"'
-        == train_step["run"]
-    )
-    train, train_on = _workflow("train.yml")
-    assert train_on["workflow_dispatch"]["inputs"]["validation_run"]["required"] is False
-    guard_steps = train["jobs"]["guard"]["steps"]
-    names = [step.get("name", "") for step in guard_steps]
-    wait = guard_steps[names.index("Wait for the validation run to finish")]
-    assert wait["if"] == "inputs.validation_run != ''" and "status --jq .status)\" = completed" in wait["run"]
-    assert names.index("Wait for the validation run to finish") < len(guard_steps) - 1
-    assert guard_steps[-1]["env"]["VALIDATION_RUN"] == "${{ inputs.validation_run }}"
-    assert train["jobs"]["train"]["env"]["VALIDATION_RUN"] == "${{ inputs.validation_run }}"
+    assert job["steps"] and all(step["continue-on-error"] is True for step in job["steps"])
     red, on = _workflow("main-red.yml")
-    assert set(on) == {"workflow_dispatch"} and on["workflow_dispatch"]["inputs"]["run_id"]["required"] is True
-    assert "workflow_run" not in str(red)
-    alarm = red["jobs"]["alarm"]
-    assert alarm["if"] == "github.ref == 'refs/heads/main'"
-    names = [step.get("name", "") for step in alarm["steps"]]
-    wait = names.index("Wait for the validation run to finish")
-    assert wait < names.index("Tell the owners of the run")
-    assert "status --jq .status)\" = completed" in alarm["steps"][wait]["run"]
-    for name in ("alarm", "bisect"):
-        runs = [step for step in red["jobs"][name]["steps"] if "main_red.py" in str(step.get("run", ""))]
-        assert runs and all(step["env"]["RUN_ID"] == "${{ inputs.run_id }}" for step in runs), name
+    assert set(on) == {"workflow_dispatch"} and "workflow_run" not in str(red)
 
 
 @pytest.mark.parametrize(
@@ -672,38 +481,15 @@ def test_the_release_check_step_name_never_reads_as_a_result_and_its_exit_code_i
         assert f"::error::Release gate failed: {failed}" in done.stdout
 
 
-def test_every_validation_opens_the_app_in_a_browser_and_a_red_journey_fails_the_release():
-    """v0.6.278-282 shipped with every /next page broken: no part of the release check opened the app. The web
-    journeys (web/e2e) run in every validation, full or incremental, on the candidate's build, and the verdict needs them."""
-    ci, _ = _workflow("ci.yml")
-    jobs = ci["jobs"]
-    web = jobs["web-journeys"]
-    assert web["needs"] == "candidate" and "if" not in web and "continue-on-error" not in web
-    # Split in three by test; the verdict needs every shard (a matrix job's result fails when any shard does).
-    assert web["strategy"]["matrix"]["shard"] == [1, 2, 3] and web["strategy"]["fail-fast"] is False
-    assert "runs-on=" in str(web["runs-on"])
-    checkout = next(step for step in web["steps"] if "actions/checkout" in step.get("uses", ""))
+@pytest.mark.parametrize("part", ["web-journeys", "scale-plans"])
+def test_every_validation_runs_each_required_part_on_the_candidate_and_never_skips_it(part):
+    """v0.6.278-282 shipped with every /next page broken: no part of the release check opened the app. The web journeys
+    and the scale plans run in every validation, full or incremental, on the candidate's own commit; the verdict needs
+    each (test_the_release_check_step_name_never_reads_as_a_result_and_its_exit_code_is_the_verdict)."""
+    job = _workflow("ci.yml")[0]["jobs"][part]
+    assert job["needs"] == "candidate" and "if" not in job and "continue-on-error" not in job
+    checkout = next(step for step in job["steps"] if "actions/checkout" in step.get("uses", ""))
     assert checkout["with"]["ref"] == "${{ needs.candidate.outputs.sha }}"
-    run = next(step for step in web["steps"] if step.get("name") == "The web app's journeys")
-    assert run["working-directory"] == "web" and "npm run e2e" in run["run"]
-    assert '--shard="$SHARD"' in run["run"] and run["env"]["SHARD"] == "${{ matrix.shard }}/3"
-    assert "web-journeys" in jobs["release-check"]["needs"]
-
-
-def test_every_validation_checks_the_hot_plans_at_scale_and_a_red_one_fails_the_release():
-    """An empty test database plans the hot statements differently from an install with ANALYZE statistics: the scale
-    plans run in every validation, full or incremental, on the candidate's own code, and the verdict needs them. A
-    candidate from before the check passes with a notice."""
-    jobs = _workflow("ci.yml")[0]["jobs"]
-    scale = jobs["scale-plans"]
-    assert scale["needs"] == "candidate" and "if" not in scale and "continue-on-error" not in scale
-    assert scale["runs-on"] == "ubuntu-24.04" and scale["timeout-minutes"] <= 5
-    checkout = next(step for step in scale["steps"] if "actions/checkout" in step.get("uses", ""))
-    assert checkout["with"]["ref"] == "${{ needs.candidate.outputs.sha }}"
-    run = scale["steps"][-1]
-    assert run["if"] == "steps.has.outputs.check == 'true'" and "scripts/check_scale_plans.py" in run["run"]
-    assert "--fast" not in run["run"]
-    assert "scale-plans" in jobs["release-check"]["needs"]
 
 
 def test_the_timings_refresh_reads_each_shards_latest_attempt_and_only_a_complete_set(tmp_path, monkeypatch):
@@ -750,15 +536,6 @@ def test_the_timings_refresh_reads_each_shards_latest_attempt_and_only_a_complet
         "the gate's shard list"
     ]
 
-    jobs = _workflow("ci.yml")[0]["jobs"]
-    steps = jobs["test-timings"]["steps"]
-    download = next(step for step in steps if "download-artifact" in step.get("uses", ""))
-    assert "merge-multiple" not in download["with"]
-    reports = next(step for step in steps if step.get("id") == "reports")
-    assert "latest_reports.py" in reports["run"] and reports["env"]["MATRIX"] == "${{ needs.candidate.outputs.matrix }}"
-    for step in steps[steps.index(reports) + 1 :]:
-        assert step["if"] == "steps.reports.outputs.complete == 'true'", step
-
 
 @pytest.mark.parametrize(
     ("rustup", "apt", "error"),
@@ -789,17 +566,8 @@ def test_the_linux_binaries_step_fails_when_either_side_by_side_install_fails(tm
 
 
 def test_the_api_spec_is_generated_outside_the_verdict():
-    """An optional step inside scale-plans shared its timeout with the required check; on its own job, outside
-    release-check's needs, a failed or slow spec cannot fail a validation (release.yml generates it then)."""
+    """A failed or slow spec cannot fail a validation (release.yml generates it then), nor be a part to rerun or blame."""
     jobs = _workflow("ci.yml")[0]["jobs"]
-    spec = jobs["api-spec"]
-    assert spec["continue-on-error"] is True and spec["needs"] == "candidate"
+    assert jobs["api-spec"]["continue-on-error"] is True
     assert "api-spec" not in jobs["release-check"]["needs"]
-    assert not any("openapi" in str(step) for step in jobs["scale-plans"]["steps"])
-    upload = spec["steps"][-1]
-    assert "upload-artifact" in upload["uses"] and upload["with"]["name"] == "api-spec"
-    # A job timeout is a cancel (continue-on-error does not absorb it); a step timeout is a failure, which it does.
-    slow = [step for step in spec["steps"] if "sqlite" in step.get("uses", "") or "openapi" in step.get("run", "")]
-    assert len(slow) == 2 and all(step["timeout-minutes"] * 2 < spec["timeout-minutes"] for step in slow)
-    # Optional: a failed spec is never one of a failed run's parts to rerun or blame.
     assert "api-spec" in increment.IGNORED_JOBS

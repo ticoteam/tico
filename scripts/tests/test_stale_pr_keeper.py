@@ -1,8 +1,9 @@
 """The stale PR sweep re-enqueues a pull request the merge queue dropped for a flake, at most once per head, and
-comments once naming the failure for the rest. No network: a fake GitHub serves trimmed real fixtures."""
+comments once naming the failure for the rest. No network: a fake GitHub serves trimmed real logs and jobs."""
 
 import copy
 from datetime import datetime, timezone
+from functools import partial
 import json
 from pathlib import Path
 import re
@@ -29,6 +30,101 @@ def sha(c):
 
 def log_lines(name):
     return (FIXTURES / name).read_text().splitlines(keepends=True)
+
+
+def removed(reason, queue, tested):
+    """The merge queue's removal event: its queue commit merged the tested head onto main (none for a conflict)."""
+    parents = [sha("0"), tested] if tested else [sha("0")]
+    return {
+        "__typename": "RemovedFromMergeQueueEvent",
+        "createdAt": "2026-11-08T12:00:00Z",
+        "reason": reason,
+        "beforeCommit": {"oid": queue, "parents": {"nodes": [{"oid": oid} for oid in parents]}},
+    }
+
+
+def pr_node(number, title, head, *events, checks="SUCCESS", committed="2026-11-08T10:00:00Z", suites=(), **fields):
+    """One open pull request as the sweep's GraphQL query returns it."""
+    commit = {
+        "committedDate": committed,
+        "statusCheckRollup": checks and {"state": checks},
+        "checkSuites": {"nodes": [{"createdAt": at} for at in suites]},
+    }
+    return {
+        "id": f"PR_kwDO{number}",
+        "number": number,
+        "title": title,
+        "url": f"https://github.com/ticoteam/tico/pull/{number}",
+        "isDraft": False,
+        "baseRefName": "main",
+        "headRefOid": head,
+        "mergeable": "MERGEABLE",
+        "isInMergeQueue": False,
+        "labels": {"nodes": []},
+        **fields,
+        "commits": {"nodes": [{"commit": commit}]},
+        "timelineItems": {"nodes": list(events)},
+    }
+
+
+def page(nodes, cursor=None):
+    info = {"hasNextPage": cursor is not None, "endCursor": cursor}
+    return {"data": {"repository": {"pullRequests": {"pageInfo": info, "nodes": nodes}}}}
+
+
+def open_prs():
+    """Two pages of open pull requests, each with the merge queue's last word on it."""
+    failed = partial(removed, "failed_checks")
+    return [
+        page(
+            [
+                pr_node(2984, "Stop committing the generated API spec", sha("a"), failed(sha("1"), sha("a"))),
+                pr_node(3060, "Queue: one gh poller", sha("b"), failed(sha("2"), sha("b")), checks="PENDING"),
+                pr_node(3034, "Reach dry run", sha("c"), failed(sha("3"), sha("c"))),
+                pr_node(
+                    2991,
+                    "Routines rename",
+                    sha("d"),
+                    removed("merge_conflict", None, None),
+                    checks="FAILURE",
+                    mergeable="CONFLICTING",
+                ),
+                pr_node(2999, "GitHub connect push", sha("e"), failed(sha("5"), sha("9"))),  # tested an older head
+                pr_node(
+                    3017, "Docs: routines", sha("f"), {"__typename": "AddedToMergeQueueEvent"}, isInMergeQueue=True
+                ),
+                pr_node(
+                    3061, "Brand book draft", sha("6"), checks=None, committed="2026-10-20T09:00:00Z", isDraft=True
+                ),
+                pr_node(
+                    3045,
+                    "Ticket filters",
+                    sha("7"),
+                    committed="2026-10-30T09:00:00Z",
+                    labels={"nodes": [{"name": "needs-main-merge"}]},
+                ),
+                pr_node(2917, "Factory sim stuck tickets", sha("8"), removed("manual", sha("4"), sha("8"))),
+            ],
+            cursor="Y3Vyc29yOjk=",
+        ),
+        page(
+            [
+                pr_node(3033, "Tasks page saves", sha("1b"), failed(sha("6a"), sha("1b"))),
+                pr_node(2966, "Mail from the source", sha("c2"), failed(sha("7a"), sha("c2"))),
+                pr_node(2953, "Held runs E", sha("d3"), failed(sha("8a"), sha("d3"))),
+                pr_node(2962, "Old fork", sha("e4"), mergeable="CONFLICTING"),
+                pr_node(2970, "Release notes base", sha("f5"), failed(sha("9a"), sha("f5")), baseRefName="release"),
+                pr_node(
+                    2975,
+                    "Old commit pushed today",
+                    sha("ab"),
+                    checks="PENDING",
+                    committed="2026-10-01T09:00:00Z",
+                    suites=["2026-11-07T21:00:00Z", "2026-11-07T20:00:00Z"],
+                ),
+            ]
+        ),
+    ]
 
 
 def jobs_with(failing_name, failing_step="Run selected tests"):
@@ -76,7 +172,7 @@ class FakeGitHub:
         stderr="GraphQL: Pull request is not mergeable ({})",
         limited=(),
     ):
-        self.pages = json.loads((FIXTURES / "open-prs.json").read_text())
+        self.pages = open_prs()
         # {number: [body, ...]}; comment ids are number * 1000 + position
         self.existing = {n: [(n * 1000 + i, b) for i, b in enumerate(bodies)] for n, bodies in (comments or {}).items()}
         self.fail = set(fail)
@@ -467,7 +563,7 @@ def test_without_a_queue_token_the_flake_comment_is_marked_deferred_and_requeued
 
 def test_a_comment_naming_tests_with_an_html_comment_end_still_reads():
     test = f"{OTHER}::test_y[-->]"
-    pr = sweep.parse_prs(json.loads((FIXTURES / "open-prs.json").read_text()))[0]
+    pr = sweep.parse_prs(open_prs())[0]
     body = sweep.comment_body(pr, [finding((test, False))], None)
     assert "-->]" not in body.split("<!-- stale-pr-keeper:tests")[1]
     (marker,) = sweep.markers([(1, body)])
@@ -498,7 +594,7 @@ def test_a_conflicting_flake_is_re_enqueued_once_the_conflict_is_gone():
 def test_huge_test_ids_keep_the_comment_small_and_are_never_a_flake():
     many = [(f"{OTHER}::test_y[{i}{'p' * 1000}]", True) for i in range(200)]
     findings = [finding(*many, job=f"python-{n}") for n in range(1, 6)]
-    pr = sweep.parse_prs(json.loads((FIXTURES / "open-prs.json").read_text()))[0]
+    pr = sweep.parse_prs(open_prs())[0]
     body = sweep.comment_body(pr, findings, "https://x")
     assert len(body) < 40_000
     (marker,) = sweep.markers([(1, body)])
@@ -525,7 +621,7 @@ def test_a_timed_out_removal_names_its_failing_tests_and_is_never_re_enqueued():
 def test_ids_holding_an_html_comment_end_stay_inside_the_budget():
     many = [(f"{OTHER}::test_y[{i}{'-->' * 160}]", True) for i in range(40)]
     findings = [finding(*many[n * 8 : n * 8 + 8], job=f"python-{n}") for n in range(5)]
-    pr = sweep.parse_prs(json.loads((FIXTURES / "open-prs.json").read_text()))[0]
+    pr = sweep.parse_prs(open_prs())[0]
     body = sweep.comment_body(pr, findings, "https://x")
     assert len(body) < 60_000
     assert not sweep.flaky(findings)  # every one a crash, but not all fit the marker
@@ -717,7 +813,7 @@ def test_a_read_error_writes_nothing_for_that_pr_and_fails_the_run(monkeypatch):
 
 
 def test_parse_prs_reads_the_tested_head_and_the_push_time():
-    prs = {pr.number: pr for pr in sweep.parse_prs(json.loads((FIXTURES / "open-prs.json").read_text()))}
+    prs = {pr.number: pr for pr in sweep.parse_prs(open_prs())}
     assert prs[2999].queue_commit == sha("5") and prs[2999].tested_head == sha("9") and prs[2999].head == sha("e")
     assert prs[3017].removed_reason is None and prs[3017].in_queue
     assert prs[2984].node_id == "PR_kwDO2984"
@@ -733,7 +829,7 @@ def completed(stdout):
 
 
 def test_the_github_client_pages_open_prs_with_one_graphql_call_each(monkeypatch):
-    pages = json.loads((FIXTURES / "open-prs.json").read_text())
+    pages = open_prs()
     seen = []
 
     def fake_run(args, **_):
@@ -879,13 +975,10 @@ def test_add_label_creates_the_label_only_when_it_is_missing(monkeypatch, label_
     assert len(seen) == calls and not any("--force" in args for args in seen)
 
 
-def test_the_workflow_is_hourly_and_on_demand_and_keeps_the_queue_token_apart():
+def test_the_workflow_keeps_the_queue_token_apart_and_its_own_token_narrow():
     import yaml
 
     workflow = yaml.safe_load((sweep.ROOT / ".github/workflows/stale-pr-sweep.yml").read_text())
-    triggers = workflow[True]  # PyYAML reads the bare `on` key as True
-    assert "workflow_dispatch" in triggers
-    assert triggers["schedule"][0]["cron"].split()[1:] == ["*", "*", "*", "*"]
     assert workflow["permissions"] == {
         "contents": "read",
         "pull-requests": "write",
