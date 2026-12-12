@@ -1,5 +1,6 @@
 """Durable delivery, runner enrollment, and transactionally fenced execution attempts."""
 
+import contextvars
 import json
 import secrets
 import sqlite3
@@ -917,6 +918,12 @@ REDIRECT_CARRIERS = (
 )
 
 
+# Active deferred-prompt context for claim() -> start_claimed() so start_claimed keeps its 5-arg signature.
+_CLAIM_PROMPT_CTX: contextvars.ContextVar[dict[str, object] | None] = contextvars.ContextVar(
+    "_claim_prompt_ctx", default=None
+)
+
+
 class Execution:
     def __init__(self, store, auth):
         self.store, self.auth = store, auth
@@ -1321,10 +1328,11 @@ class Execution:
         dropped = 0
         while True:
             c.execute("SAVEPOINT claim_start")
+            token = _CLAIM_PROMPT_CTX.set(prompt_ctx) if prompt_ctx is not None else None
             try:
                 if prompt_ctx is not None:
                     prompt_ctx.clear()
-                answer = self.start_claimed(c, who, body, runner, row, prompt_ctx=prompt_ctx)
+                answer = self.start_claimed(c, who, body, runner, row)
             except Exception as exc:
                 scope = shared_scope(exc)
                 burst = isinstance(row, dict) and row.get("burst")
@@ -1352,6 +1360,9 @@ class Execution:
                 if not row:
                     return {"attempt": None}
                 continue
+            finally:
+                if token is not None:
+                    _CLAIM_PROMPT_CTX.reset(token)
             payer_wait = answer.pop("payer_wait", "")
             burst_wait = answer.pop("burst_wait", False)
             finance_refused = answer.pop("finance_refused", False)
@@ -1394,7 +1405,7 @@ class Execution:
                     finance_for.append(finance_reader)
             return answer
 
-    def start_claimed(self, c, who, body, runner, row, *, prompt_ctx=None):
+    def start_claimed(self, c, who, body, runner, row):
         """The preparation of the job a claim hands out: its turn, attempt, inputs and hand-out. The claim runs it in a
         savepoint of its own (claim), so an error here rolls back only this job's writes."""
         msg = H.message(c, row["message_id"])
@@ -2101,6 +2112,7 @@ class Execution:
             "moved_checkpoint_at": moved_checkpoint_at,
             "deferred_ids": set(deferred_ids),
         }
+        prompt_ctx = _CLAIM_PROMPT_CTX.get()
         if prompt_ctx is not None:
             prompt_ctx.update(pctx)
             attempt_body["_deferred"] = {
@@ -2239,7 +2251,7 @@ class Execution:
         attempt["updates"] = updates_chat.for_turn(c, self.auth, self.store.settings, conv, bot_id, msg, aid)
         answer["attempt"] = rooms.scoped_wake(c, self.auth, attempt)
 
-    def _pctx_from_saved(self, c, attempt):
+    def _pctx_from_saved(self, c, who, attempt):
         """Rebuild prompt assembly context from a replayed compact idempotency receipt."""
         meta = attempt.get("_deferred") or {}
         aid = attempt["id"]
@@ -2248,12 +2260,18 @@ class Execution:
         bot_who = Identity("bot:" + bot_id, "bot", attempt_id=aid)
         attempt_row = c.execute("SELECT * FROM attempts WHERE id=?", (aid,)).fetchone()
         acting = self.auth.assistant_principal(c, attempt_row) if attempt_row else None
+        if acting is None and attempt_row and attempt_row["acting_person"]:
+            acting = self.auth.runner_receipt_principal(c, who, aid)
+        elif acting is None and str(attempt.get("principal") or "").startswith("human:"):
+            acting = self.auth.chat_person(c, attempt["principal"], bot_id, aid, meta["runner_id"])
         from .shared_bots import follow
 
         conv = H.conversation(c, meta["conv_id"])
         followed = follow(c, bot_id, json.loads(BS.one(c, bot_id)[0]))
         root = H.task(c, meta["root_id"]) if meta.get("root_id") else None
         make_page_task = (attempt.get("make_page") or {}).get("task") if meta.get("making_page") else None
+        raw_msg = attempt.get("message")
+        msg = {k: v for k, v in raw_msg.items() if k != "parent_message_id"} if isinstance(raw_msg, dict) else None
         return {
             "aid": aid,
             "row": row,
@@ -2262,7 +2280,7 @@ class Execution:
             "acting": acting,
             "conv": conv,
             "conversation": dict(attempt["conversation"]) if isinstance(attempt.get("conversation"), dict) else None,
-            "msg": dict(attempt["message"]) if isinstance(attempt.get("message"), dict) else None,
+            "msg": msg,
             "task": dict(attempt["task"]) if isinstance(attempt.get("task"), dict) else None,
             "root": root,
             "followed": followed,
@@ -2280,15 +2298,27 @@ class Execution:
     def finalize_claim_prompt(self, c, who, answer, prompt_ctx=None):
         """Run deferred read-only prompt assembly and privacy checks outside WriterGate.
         Returns (answer, None) on success or (answer, Problem) on privacy refusal."""
-        pctx = prompt_ctx if prompt_ctx is not None else self._pctx_from_saved(c, answer["attempt"])
+        replaying = prompt_ctx is None
+        pctx = prompt_ctx if not replaying else self._pctx_from_saved(c, who, answer["attempt"])
         self._assemble_prompt(c, answer, pctx)
+        check_who = who
+        reader = None
+        if replaying:
+            check_who = self.auth.runner_receipt_principal(c, who, pctx["aid"])
+            reader = privacy.attempt_reader(c, check_who, pctx["aid"])
         try:
             try:
-                privacy.require_payload(c, who, answer)
+                privacy.require_payload(c, check_who, answer, reader)
             except Problem:
-                privacy.require_payload(c, who, privacy.drop_unreadable_history(c, who, answer))
+                privacy.require_payload(
+                    c, check_who, privacy.drop_unreadable_history(c, check_who, answer, reader), reader
+                )
         except Problem as refused:
             return answer, refused
+        if replaying:
+            from .files import readable_page_refs
+
+            answer = readable_page_refs(c, self.auth, check_who, answer)
         return answer, None
 
     def moved_history(self, c, who, job, current_id, conversation, root, config, lane, previous, deferred_ids):
