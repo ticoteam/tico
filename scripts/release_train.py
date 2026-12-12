@@ -391,9 +391,15 @@ def ceiling_stops(gh, runs, now):
         for run in runs
         if (run.get("created_at") or "").startswith(day)
         and run.get("conclusion") == "failure"
-        and parse_anchor(run.get("display_title")) is None
-        and gh.ceiling_stopped(run)
+        and ceiling_held(gh, run)
     ]
+
+
+def ceiling_held(gh, run):
+    """Whether ci.yml's ceiling stopped this full validation before any part ran: a hold until 00:00 UTC, not a failed
+    validation. Only the ceiling job's own message counts (GitHub.ceiling_stopped); an error, a skipped check or a run
+    that cannot be read is no hold. The ceiling never stops an incremental run, so its jobs are not read."""
+    return parse_anchor(run.get("display_title")) is None and gh.ceiling_stopped(run)
 
 
 def receipt_from_zip(data):
@@ -2231,6 +2237,16 @@ def cmd_status(gh, env, now):
     return 0
 
 
+def cmd_ceiling_held(gh, run_id):
+    """ci.yml's hand-off: `held=true` when the ceiling stopped this validation run (its other jobs are done by then),
+    so a hold is not handed to the Release Owner as a red validation. A run that cannot be read raises Fail and sets no
+    output: the Release Owner is told, as for any red run."""
+    held = ceiling_held(gh, gh.workflow_run(run_id))
+    print(CEILING_HOLD if held else "not a ceiling stop: a red validation")
+    output(held=str(held).lower())
+    return 0
+
+
 def cmd_notes(gh, base, head):
     """The release notes for head since base, on stdout (read-only)."""
     print(release_notes.build(gh, base, head))
@@ -2241,8 +2257,9 @@ def main(argv=None, env=None, now=None):
     env = dict(os.environ if env is None else env)
     now = now or datetime.now(timezone.utc)
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=["guard", "step", "promote", "hotfix", "status", "notes"])
+    parser.add_argument("command", choices=["guard", "step", "promote", "hotfix", "status", "notes", "ceiling-held"])
     parser.add_argument("refs", nargs="*", help="notes: BASE HEAD")
+    parser.add_argument("--run", type=int, help="ceiling-held: the validation run id")
     parser.add_argument("--sha", default="")
     parser.add_argument("--reason", default="")
     parser.add_argument("--promote-stable", default="true")
@@ -2265,6 +2282,11 @@ def main(argv=None, env=None, now=None):
             )
         if args.command == "status":
             return cmd_status(gh, env, now)
+        if args.command == "ceiling-held":
+            if args.run is None:
+                print("usage: release_train.py ceiling-held --run RUN_ID", file=sys.stderr)
+                return 2
+            return cmd_ceiling_held(gh, args.run)
         if args.command == "notes":
             if len(args.refs) != 2:
                 print("usage: release_train.py notes BASE HEAD", file=sys.stderr)

@@ -2595,3 +2595,53 @@ def test_a_cancelled_web_journeys_job_is_its_own_failure_never_fail_fast():
     assert rt.fail_fast_cancelled({**quick, "name": "python-3"})
     assert not rt.fail_fast_cancelled({**quick, "name": "web-journeys"})
     assert not rt.fail_fast_cancelled({**quick, "name": "web-journeys-2"})
+
+
+CEILING_LOG = "2026-12-07T22:32:42.2096662Z ##[error]12 full runs today; ceiling reached\n"
+
+
+@pytest.mark.parametrize(
+    "case, ceiling, log, incremental, held",
+    [
+        ("v0.6.471 ceiling stop", "failure", CEILING_LOG, False, "true"),
+        (
+            "ceiling job error",
+            "failure",
+            "gh: Server Error (HTTP 502)\n##[error]Process completed with exit code 1.\n",
+            False,
+            "false",
+        ),
+        ("validation failed", "success", "", False, "false"),
+        ("incremental", "failure", CEILING_LOG, True, "false"),
+    ],
+)
+def test_ceiling_held_tells_ci_yml_a_hold_only_on_the_ceilings_own_message(
+    monkeypatch, tmp_path, case, ceiling, log, incremental, held
+):
+    """ci.yml's main-red job skips the Release Owner hand-off only on `held=true` (run 47935159264, v0.6.471)."""
+    gh = rt.GitHub("ticoteam/tico", "token")
+    title = rt.title(C, "v0.6.471", "v0.6.470", B if incremental else None)
+    monkeypatch.setattr(gh, "get", lambda path: {"id": 47935159264, "display_title": title, "conclusion": None})
+    monkeypatch.setattr(
+        gh, "pages", lambda path, key=None, limit=10: [{"id": 5, "name": "ceiling", "conclusion": ceiling}]
+    )
+    monkeypatch.setattr(gh, "job_log", lambda job_id: log)
+    out = tmp_path / "out"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    assert rt.cmd_ceiling_held(gh, 47935159264) == 0
+    assert out.read_text() == "held=%s\n" % held, case
+
+
+def test_ceiling_held_sets_no_output_when_the_run_cannot_be_read(monkeypatch, tmp_path):
+    """Only positive evidence holds: a read error fails the step (continue-on-error), and the Release Owner is told."""
+    gh = rt.GitHub("ticoteam/tico", "token")
+
+    def fail(path):
+        raise rt.Fail("GitHub GET actions/runs/9: 502 Server Error")
+
+    monkeypatch.setattr(gh, "get", fail)
+    out = tmp_path / "out"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    with pytest.raises(rt.Fail):
+        rt.cmd_ceiling_held(gh, 9)
+    assert not out.exists()
