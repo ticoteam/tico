@@ -291,6 +291,14 @@ def _drain(store: Any, client: xero.Xero, cid: str, now: str = AT, passes: int =
     return problems
 
 
+def _mirrored(store: Any, xbooks: XeroBooks) -> str:
+    """A Xero connection in mirror mode that has read everything `xbooks` holds with no problems: its id."""
+    cid = _connection(store)
+    _mirror(store, cid)
+    assert _drain(store, _client(xbooks), cid) == []
+    return cid
+
+
 def _account_row(code: str, name: str, cls: str, kind: str, system: str = "") -> dict[str, Any]:
     return {
         "AccountID": f"acct-{code}",
@@ -555,9 +563,7 @@ def test_a_credit_note_applied_to_an_invoice_settles_it_without_moving_cash(book
     xbooks = XeroBooks()
     _chart(xbooks)
     xbooks.rows["Invoices"] = [_invoice("inv-1")]
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, _client(xbooks), cid) == []
+    cid = _mirrored(books, xbooks)
     with books.read() as c:
         cash_before = [tuple(r) for r in c.execute("SELECT * FROM fin_cash_rollups ORDER BY 1, 2")]
     xbooks.change("CreditNotes", _credit_note("cn-1", "inv-1", "100.00", updated="2026-10-15T12:45:00Z"))
@@ -588,9 +594,7 @@ def test_a_payment_settles_its_invoice_and_its_deletion_gives_the_money_back(boo
     _chart(xbooks)
     xbooks.rows["Invoices"] = [_invoice("inv-1")]
     xbooks.rows["Payments"] = [_payment("pay-1", "inv-1", "100.00")]
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, _client(xbooks), cid) == []
+    cid = _mirrored(books, xbooks)
     with books.read() as c:
         assert c.execute("SELECT status, amount_paid FROM fin_invoices WHERE number='INV-inv-1'").fetchone()[:] == (
             "paid",
@@ -773,9 +777,7 @@ def test_a_bill_payment_settles_its_bill_and_its_deletion_gives_the_money_back(b
     _chart(xbooks)
     xbooks.rows["Invoices"] = [_invoice("bill-1", kind="ACCPAY")]
     xbooks.rows["Payments"] = [_payment("bp-1", "bill-1", "100.00", kind="ACCPAYPAYMENT")]
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, _client(xbooks), cid) == []
+    cid = _mirrored(books, xbooks)
     with books.read() as c:
         assert c.execute("SELECT status, amount_paid FROM fin_bills WHERE number='INV-bill-1'").fetchone()[:] == (
             "paid",
@@ -797,9 +799,7 @@ def test_a_supplier_credit_note_settles_its_bill_without_moving_cash(books):
     xbooks = XeroBooks()
     _chart(xbooks)
     xbooks.rows["Invoices"] = [_invoice("bill-1", kind="ACCPAY")]
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, _client(xbooks), cid) == []
+    cid = _mirrored(books, xbooks)
     with books.read() as c:
         cash_before = [tuple(r) for r in c.execute("SELECT * FROM fin_cash_rollups ORDER BY 1, 2")]
     xbooks.change(
@@ -833,9 +833,7 @@ def test_a_rounding_amount_is_a_line_on_the_rounding_account_and_the_total_is_xe
     row = _invoice("inv-r", total="100.00")
     row.update({"Total": "100.01", "RoundingAmount": "0.01"})
     xbooks.rows["Invoices"] = [row]
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, _client(xbooks), cid) == []
+    _mirrored(books, xbooks)
     with books.read() as c:
         assert c.execute("SELECT total FROM fin_invoices WHERE number='INV-inv-r'").fetchone()[0] == 10001
         entry = c.execute("SELECT entry_id FROM fin_invoices WHERE number='INV-inv-r'").fetchone()[0]
@@ -874,9 +872,7 @@ def test_a_negative_rounding_within_a_penny_is_a_rounding_line_and_a_larger_one_
         {**_invoice("inv-neg"), "Total": "99.90", "RoundingAmount": "-0.10"},
         {**_invoice("inv-big"), "Total": "99.89", "RoundingAmount": "-0.11"},
     ]
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, _client(xbooks), cid) == []
+    _mirrored(books, xbooks)
     with books.read() as c:
         assert c.execute("SELECT total FROM fin_invoices WHERE number='INV-inv-neg'").fetchone()[0] == 9990
         entry = c.execute("SELECT entry_id FROM fin_invoices WHERE number='INV-inv-neg'").fetchone()[0]
@@ -913,9 +909,7 @@ def test_a_bank_transfer_is_one_entry_and_its_legs_are_not_counted_again(books):
             "ToBankAccount": {"AccountID": "acct-1010"},
         }
     ]
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, _client(xbooks), cid) == []
+    _mirrored(books, xbooks)
     with books.read() as c:
         assert (
             c.execute("SELECT COUNT(*) FROM fin_external_refs WHERE external_id LIKE 'BankTransaction:%'").fetchone()[0]
@@ -963,9 +957,7 @@ def test_refunding_an_overpayment_is_a_journal_that_moves_the_bank_once(books):
             "UpdatedDateUTC": ms("2026-10-09T00:00:00Z"),
         }
     ]
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, _client(xbooks), cid) == []
+    _mirrored(books, xbooks)
     with books.read() as c:
         # The overpayment came in and goes back out: the bank nets to nothing and no invoice is settled.
         assert (
@@ -1022,9 +1014,7 @@ def test_a_credit_note_refund_brings_its_share_of_the_credit_into_the_cash_basis
     xbooks.rows["Invoices"] = [_invoice("inv-1")]
     xbooks.rows["Payments"] = [_payment("pay-1", "inv-1", "100.00")]
     xbooks.rows["CreditNotes"] = [{**_credit_note("cn-1", "inv-1", "100.00"), "Allocations": []}]
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, _client(xbooks), cid) == []
+    cid = _mirrored(books, xbooks)
     with books.read() as c:
         # The receipt is revenue on the cash basis; the credit note is left out until money goes back.
         assert _cash_pnl(c) == -10000
@@ -1107,9 +1097,7 @@ def test_an_overpayment_or_prepayment_settles_the_documents_its_allocations_name
     ]
     xbooks.rows["Overpayments"] = [_held("ov-1", "RECEIVE-OVERPAYMENT", [("inv-1", "ACCREC", "100.00")])]
     xbooks.rows["Prepayments"] = [_held("pp-1", "SPEND-PREPAYMENT", [("bill-1", "ACCPAY", "50.00")])]
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, _client(xbooks), cid) == []
+    cid = _mirrored(books, xbooks)
     with books.read() as c:
         assert tuple(c.execute("SELECT status, amount_paid FROM fin_invoices WHERE number='INV-inv-1'").fetchone()) == (
             "paid",
@@ -1212,9 +1200,7 @@ def test_an_overpayment_or_prepayment_applied_to_documents_recognizes_its_cash_a
     ]
     xbooks.rows["Overpayments"] = [_held("ov-1", "RECEIVE-OVERPAYMENT", [("inv-1", "ACCREC", "100.00")])]
     xbooks.rows["Prepayments"] = [_held("pp-1", "SPEND-PREPAYMENT", [("bill-1", "ACCPAY", "50.00")])]
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, _client(xbooks), cid) == []
+    _mirrored(books, xbooks)
     with books.read() as c:
         # The money came in with the overpayment and went out with the prepayment: applying each to a document
         # recognizes it on the cash basis, as cash received or paid for that document would.
@@ -1265,9 +1251,7 @@ def _tracked_chart(xbooks: XeroBooks) -> None:
 def test_a_location_or_job_made_here_in_a_xero_book_is_refused_since_xero_keeps_them_elsewhere(books):
     xbooks = XeroBooks()
     _tracked_chart(xbooks)
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, _client(xbooks), cid) == []
+    _mirrored(books, xbooks)
     with books.transaction() as c:
         assert act(c, OWNER, "location_create", {"name": "Dallas"}).code == "invalid"
         customer = _local(c, "Contact:contact-1", "fin_contacts")
@@ -1278,9 +1262,7 @@ def test_a_document_in_another_currency_waits_as_unmapped(books):
     xbooks = XeroBooks()
     _chart(xbooks)
     xbooks.rows["Invoices"] = [_invoice("inv-eur", currency="EUR")]
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, _client(xbooks), cid) == []
+    _mirrored(books, xbooks)
     with books.read() as c:
         assert (
             c.execute("SELECT status FROM fin_external_refs WHERE external_id='Invoice:inv-eur'").fetchone()[0]
@@ -1292,9 +1274,7 @@ def test_a_bank_transaction_in_another_currency_waits_as_unmapped(books):
     xbooks = XeroBooks()
     _chart(xbooks)
     xbooks.rows["BankTransactions"] = [_spend("bt-eur", [_line("acct-6100", "15.00")], currency="EUR")]
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, _client(xbooks), cid) == []
+    _mirrored(books, xbooks)
     with books.read() as c:
         assert (
             c.execute("SELECT status FROM fin_external_refs WHERE external_id='BankTransaction:bt-eur'").fetchone()[0]
@@ -1307,9 +1287,7 @@ def test_a_payment_in_another_currency_waits_unmapped(books):
     _chart(xbooks)
     xbooks.rows["Invoices"] = [_invoice("inv-1")]
     xbooks.rows["Payments"] = [{**_payment("pay-eur", "inv-1", "100.00"), "BankAmount": "90.00"}]
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, _client(xbooks), cid) == []
+    _mirrored(books, xbooks)
     with books.read() as c:
         assert (
             c.execute("SELECT status FROM fin_external_refs WHERE external_id='Payment:pay-eur'").fetchone()[0]
