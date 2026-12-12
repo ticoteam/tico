@@ -61,7 +61,7 @@
     "weekend_times": ["10:00"],
     "tz": "America/Los_Angeles",
     "steps": [
-      {"id": "sweep_find", "type": "find", "source": "mail", "query": "in:inbox -label:Tico/Briefed -label:Tico/Routed", "limit": 50},
+      {"id": "sweep_find", "type": "find", "source": "mail", "query": "in:inbox newer_than:45d -from:me -label:Tico/Briefed -label:Tico/Routed", "limit": 50},
       {"id": "sweep_decide", "type": "decide", "out": "q", "questions": {
         "customer": {"type": "noul", "instructions": "Is an existing customer asking for help with the product or their account?"},
         "lead": {"type": "noul", "instructions": "Is someone who is not yet a customer asking about buying, pricing, a quote or a demo?"},
