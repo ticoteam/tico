@@ -238,7 +238,7 @@ def test_maybe_unread_roots_skips_unrevived_finished_tasks_and_paginated_catch_u
 
 def test_task_done_replays_original_answer_and_closed_with_uses_rowid_pk(api):
     store = api.app.state.store
-    # 1. Verify _closed_with seeks rowid PK (no history_events_kind scan).
+    # Verify _closed_with seeks rowid PK (no history_events_kind scan).
     with store.read() as c:
         plan = " ".join(
             str(r[-1])
@@ -264,17 +264,34 @@ def test_task_done_replays_original_answer_and_closed_with_uses_rowid_pk(api):
     replay = api.post(
         f"/api/v2/tasks/{made['id']}/done", json={"note": "All set."}, headers=headers("ben-test", key=key)
     )
-    assert replay.status_code == 200 and replay.json() == first.json()
+    assert replay.status_code == 200 and replay.json() == first.json(), replay.text
+
+    # A receipt from a version that only saved the id still replays without running done again.
+    legacy_key = "done-compact"
+    with store.transaction() as c:
+        c.execute(
+            "INSERT INTO idempotency(actor,operation,key,request_hash,response,created_at) "
+            "SELECT actor,operation,?,request_hash,?,created_at FROM idempotency WHERE key=?",
+            (legacy_key, json.dumps({"task": made["id"]}), key),
+        )
+    legacy = api.post(
+        f"/api/v2/tasks/{made['id']}/done", json={"note": "All set."}, headers=headers("ben-test", key=legacy_key)
+    )
+    assert legacy.status_code == 200, legacy.text
+    assert legacy.json()["task"]["title"] == edited["title"]
+    assert legacy.json()["task"]["version"] == edited["version"]
+
     with store.transaction() as c:
         c.execute("UPDATE task_move_guards SET open=1, task_id=? WHERE id=1", (made["id"],))
         c.execute(
             "UPDATE tasks SET owner_id='human:ana', assignee_id='human:ana', readers='[]' WHERE id=?", (made["id"],)
         )
         c.execute("UPDATE task_move_guards SET open=0, task_id=NULL WHERE id=1")
-    denied = api.post(
-        f"/api/v2/tasks/{made['id']}/done", json={"note": "All set."}, headers=headers("ben-test", key=key)
-    )
-    assert denied.status_code in (403, 404), denied.text
+    for saved_key in (key, legacy_key):
+        denied = api.post(
+            f"/api/v2/tasks/{made['id']}/done", json={"note": "All set."}, headers=headers("ben-test", key=saved_key)
+        )
+        assert denied.status_code in (403, 404), denied.text
 
 
 def test_jobs_claim_runs_prompt_assembly_outside_writer_gate(api, monkeypatch):

@@ -213,7 +213,7 @@ def _acting_for_read(m: _Moves, c: Any, caller: Any, body: Any) -> Any:
 
 
 def _hydrate_result(m: _Moves, caller: Any, body: Any, result: Any) -> Any:
-    """Read the task for a saved receipt that only stored its id."""
+    """Read the current task for an older receipt that stored only its id."""
     if not isinstance(result, dict) or not isinstance(result.get("task"), str):
         return result
     task_id = result["task"]
@@ -221,17 +221,16 @@ def _hydrate_result(m: _Moves, caller: Any, body: Any, result: Any) -> Any:
     task_view = m.services.task_view
     with cast("AbstractContextManager[sqlite3.Connection]", m.deps.store.read_transaction()) as c:
         view_who = _acting_for_read(m, c, caller, body)
-        row = H.task(c, task_id)
-        if row is None:
-            raise Problem("not_found", "Task not found", 404)
+        # Authorize in the same snapshot used to build the legacy receipt's response.
+        row = auth.task(c, caller, task_id)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
         hydrated = task_view(row, c, visible_sql=auth.task_sql(c, view_who), who=view_who)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task_sql
-    return {**result, "task": hydrated}
+        return privacy.require_payload(c, caller, {**result, "task": hydrated})
 
 
 def _work(m: _Moves, request: Request, tid: str, body: Any, call: Callable[[Any, Any, str], Any]) -> Any:
     """One task call on the task `tid` names, as the caller (or the person they act for), in the store's write.
     `call(c, who, task_id)` makes it and returns what the answer carries besides the task (or None); the answer is
-    the task as it is after."""
+    captured with the write so a retry sees the same task even after later edits."""
     auth = m.deps.auth
     mutate = m.deps.mutate
     caller: Any = request.state.identity
