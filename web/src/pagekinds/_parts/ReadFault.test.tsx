@@ -67,6 +67,18 @@ describe('a page whose read failed', () => {
     expect(refetch).toHaveBeenCalledWith({ cancelRefetch: false });
   });
 
+  it('reconnects within default waitFor timeout even when Math.random rolls high in tests', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.99);
+    const refetch = vi.fn();
+    startLive();
+    FakeEventSource.last.feed(opening(900));
+    await showPage(page(starting(), refetch), '/tasks');
+    FakeEventSource.last.fail();
+    await vi.waitFor(() => expect(FakeEventSource.all.length).toBeGreaterThan(1));
+    FakeEventSource.last.feed(opening(905, 900));
+    await vi.waitFor(() => expect(refetch).toHaveBeenCalledTimes(1));
+  });
+
   it.each([
     [403, 'forbidden', 'no access'],
     [404, 'not_found', 'not found'],

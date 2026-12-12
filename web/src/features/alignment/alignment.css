@@ -62,6 +62,15 @@
 .al-plan.is-compact{position:relative;gap:var(--s-1);padding:0 var(--s-1);background:none;box-shadow:none;color:var(--muted)}
 .al-plan.is-compact:hover{color:var(--ink);background:var(--hover)}
 .al-plan.is-compact .row-age{font-size:var(--t-sm)}
+/* subtle monochrome loading placeholder and non-destructive retry when plans/teammates/updates are pending or failed */
+.al-plan-skel{display:inline-block;width:104px;height:26px;border-radius:var(--r-chip);background:var(--well);box-shadow:inset 0 0 0 1px var(--line)}
+.al-plan-skel.is-compact{width:48px;height:18px;box-shadow:none}
+.al-plan-retry,.al-retry{display:inline-flex;align-items:center;height:26px;padding:0 var(--s-2);border:0;border-radius:var(--r-chip);background:var(--well);box-shadow:inset 0 0 0 1px var(--line);color:var(--muted);font-size:var(--t-sm);cursor:pointer}
+.al-plan-retry.is-compact{height:22px;padding:0 var(--s-1);background:none;box-shadow:none}
+.al-plan-retry:hover,.al-retry:hover{color:var(--ink);background:var(--hover)}
+.al-plan-retry:focus-visible,.al-retry:focus-visible{outline:var(--focus-ring)}
+.al-fault{display:flex;align-items:center;gap:var(--s-2)}
+.al-up-skel{display:inline-block;width:72px;height:18px;border-radius:var(--r-chip);background:var(--well)}
 
 /* a peek: the whole title (and an update's first lines) floats over the chart on hover or focus, never in the way */
 .al-peek{position:absolute;top:calc(100% + var(--s-1));right:0;z-index:var(--z-pop);display:none;flex-direction:column;gap:var(--s-1);width:max-content;max-width:300px;padding:var(--s-2) var(--s-3);border-radius:var(--r-card);background:var(--raised);box-shadow:var(--lift-3);color:var(--ink);font-size:var(--t-sm);line-height:var(--lh-tight);text-align:left;white-space:normal;pointer-events:none}

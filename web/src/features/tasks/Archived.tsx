@@ -137,10 +137,13 @@ const wakeOf = (t: TaskItem) => (t.turn?.state === 'snoozed' ? t.turn.until : nu
  * A stage's snoozed tasks, under its cards: "Snoozed N", shut until opened, then a quiet row each, its title and the
  * day it wakes. On a phone a row swipes right to unsnooze (swipe.tsx), as the old Snoozed pill's rows did.
  */
-export function SnoozedFold({ p, stage, rows, open, onToggle, more, of }: {
+export function SnoozedFold({ p, stage, rows, count, loading, open, onToggle, more, of }: {
   p: Pipeline;
   stage: string;
   rows: readonly TaskItem[];
+  /** Stage snoozed count from the lightweight count read while all Snoozed folds stay closed. */
+  count?: number;
+  loading?: boolean;
   open: boolean;
   onToggle: () => void;
   /** The next page of the pipeline's snoozed tasks; resolves false when the read failed. */
@@ -150,28 +153,33 @@ export function SnoozedFold({ p, stage, rows, open, onToggle, more, of }: {
 }) {
   const cards = useCards();
   const id = useId();
-  if (!rows.length) return null;
+  const badge = rows.length ? (more ? `${rows.length}+` : rows.length) : count;
+  if (!badge) return null;
   return (
     <div className={open ? 'snz is-open' : 'snz'} data-target={`snoozed:${stage}`}>
       <button type="button" className="snz-head" aria-expanded={open} aria-controls={id} onClick={onToggle}>
         <Icon name="chevdown" />
         <span>Snoozed</span>
         {/* what was read; "+" while the server holds more snoozed tasks than that */}
-        <span className="stage-n">{more ? `${rows.length}+` : rows.length}</span>
+        <span className="stage-n">{badge}</span>
       </button>
       {open && (
         <div id={id} className="snz-rows">
-          {rows.map((t) =>
-            cards ? (
-              // read as the row is taken hold of, so Unsnooze's Undo knows what snooze it ends (swipe.tsx pressRead)
-              <div key={t.id} onPointerDownCapture={() => readTask(t.id)} onFocusCapture={() => readTask(t.id)}>
-                <Swipe right={unsnoozeTaskSide(t, p)}>
-                  <SnoozedRow t={t} p={p} />
-                </Swipe>
-              </div>
-            ) : (
-              <SnoozedRow key={t.id} t={t} p={p} />
-            ),
+          {loading && !rows.length ? (
+            <p className="flow-shelf-state" role="status">Loading</p>
+          ) : (
+            rows.map((t) =>
+              cards ? (
+                // read as the row is taken hold of, so Unsnooze's Undo knows what snooze it ends (swipe.tsx pressRead)
+                <div key={t.id} onPointerDownCapture={() => readTask(t.id)} onFocusCapture={() => readTask(t.id)}>
+                  <Swipe right={unsnoozeTaskSide(t, p)}>
+                    <SnoozedRow t={t} p={p} />
+                  </Swipe>
+                </div>
+              ) : (
+                <SnoozedRow key={t.id} t={t} p={p} />
+              ),
+            )
           )}
           {/* one read for every stage's snoozed tasks: where this stage's rows end, its next page comes in */}
           <ReadOn of={[of, stage]} more={more} look="col" />

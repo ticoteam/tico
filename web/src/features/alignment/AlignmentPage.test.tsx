@@ -9,7 +9,7 @@ import { Toasts } from '@/kit/Toast';
 import { closeKeyboard } from '@/lib/keyboard';
 import { AlignmentPage } from './AlignmentPage';
 import { takesGoal } from './parts';
-import { alignmentSearch } from './routing';
+import { alignmentSearch, loadAlignment } from './routing';
 
 const asked = vi.hoisted(() => [] as unknown[]);
 const previewed = vi.hoisted(() => [] as unknown[]);
@@ -467,5 +467,142 @@ describe('Alignment', () => {
     expect(opsLink.getAttribute('title')).toBe('Ops');
     const boLink = within(row('Bo')).getByRole('link', { name: 'Bo' });
     expect(boLink.getAttribute('href')).toBe('/team/bo');
+  });
+
+  it('shows loading placeholders instead of + Company plan, +, No teammates yet, or No updates yet while queries are pending', async () => {
+    let resolvePlans!: (r: Response) => void;
+    let resolveUpdates!: (r: Response) => void;
+    let resolveOrg!: (r: Response) => void;
+    queryClient.setQueryData(['me'], { id: 'human:bo', email: '', role: 'owner', slug: null });
+    queryClient.removeQueries({ queryKey: ['directory'] });
+    vi.stubGlobal('fetch', async (url: string) => {
+      const u = new URL(String(url), 'http://x');
+      const path = u.pathname.replace('/api/v2', '');
+      if (path === '/goals/tree') return new Response(JSON.stringify(tree), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      if (path === '/pages') return new Promise<Response>((r) => { resolvePlans = r; });
+      if (path === '/updates') return new Promise<Response>((r) => { resolveUpdates = r; });
+      if (path === '/org') return new Promise<Response>((r) => { resolveOrg = r; });
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    await show();
+    const coStrip = await screen.findByRole('region', { name: 'Company goals' });
+    // While plans and directory are pending: never show "+ Company plan" or "No teammates yet".
+    expect(within(coStrip).getByRole('status', { name: 'Loading company plan' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /\+ Company plan/ })).toBeNull();
+    expect(screen.getByText('Loading teammates')).toBeTruthy();
+    expect(screen.queryByText('No teammates yet')).toBeNull();
+
+    // Once directory resolves while plans & updates are still pending: teammate rows show plan & update loading states, never "+".
+    await act(async () => {
+      resolveOrg(
+        new Response(
+          JSON.stringify({
+            people: [
+              { id: 'ana', name: 'Ana' },
+              { id: 'bo', name: 'Bo', reports_to: 'human:ana' },
+            ],
+            bots: [{ id: 'ops', slug: 'ops', display_name: 'Ops', reports_to: 'human:bo' }],
+            org_groups: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+    });
+    await screen.findByText('Ops', { selector: '.al-name' });
+    expect(within(row('Bo')).getByRole('status', { name: 'Loading plan' })).toBeTruthy();
+    expect(within(row('Bo')).queryByRole('button', { name: 'Add plan for Bo' })).toBeNull();
+    expect(within(row('Ops')).getByRole('status', { name: 'Loading updates for Ops' })).toBeTruthy();
+    expect(within(row('Ops')).queryByText('No updates yet')).toBeNull();
+    expect(within(row('Ops')).queryByText('—')).toBeNull();
+
+    await act(async () => {
+      resolvePlans(new Response(JSON.stringify({ pages: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      resolveUpdates(new Response(JSON.stringify({ updates: [], next_before: null, cadence: {} }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    });
+    expect(await within(strip()).findByRole('button', { name: '+ Company plan' })).toBeTruthy();
+  });
+
+  it('shows non-destructive Retry buttons instead of + when plans or directory fail to load, and recovers on retry', async () => {
+    queryClient.setQueryData(['me'], { id: 'human:bo', email: '', role: 'owner', slug: null });
+    let failPlans = true;
+    vi.stubGlobal('fetch', async (url: string) => {
+      const u = new URL(String(url), 'http://x');
+      const path = u.pathname.replace('/api/v2', '');
+      if (path === '/goals/tree') return new Response(JSON.stringify(tree), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      if (path === '/pages') {
+        if (failPlans) return new Response(JSON.stringify({ error: { code: 'internal', detail: 'Boom' } }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+        return new Response(
+          JSON.stringify({
+            pages: [{ file_id: 'f-co', title: 'Q4 Company Plan', links: [{ target: 'company:company', role: 'plan' }] }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (path === '/updates') return new Response(JSON.stringify({ updates: [], next_before: null, cadence: {} }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    await show();
+    const coStrip = await screen.findByRole('region', { name: 'Company goals' });
+    const retry = await within(coStrip).findByRole('button', { name: 'Retry loading company plan' });
+    expect(within(coStrip).queryByRole('button', { name: /\+ Company plan/ })).toBeNull();
+    expect(within(row('Bo')).getByRole('button', { name: 'Retry loading plan' })).toBeTruthy();
+    expect(within(row('Bo')).queryByRole('button', { name: 'Add plan for Bo' })).toBeNull();
+
+    failPlans = false;
+    fireEvent.click(retry);
+    expect(await within(coStrip).findByRole('link', { name: 'Q4 Company Plan' })).toBeTruthy();
+  });
+
+  it('shows Couldn’t load teammates with Retry when directory fails to load, and recovers on retry', async () => {
+    queryClient.removeQueries({ queryKey: ['directory'] });
+    let failOrg = true;
+    vi.stubGlobal('fetch', async (url: string) => {
+      const u = new URL(String(url), 'http://x');
+      const path = u.pathname.replace('/api/v2', '');
+      if (path === '/goals/tree') return new Response(JSON.stringify(tree), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      if (path === '/pages') return new Response(JSON.stringify({ pages: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      if (path === '/updates') return new Response(JSON.stringify({ updates: [], next_before: null, cadence: {} }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      if (path === '/org') {
+        if (failOrg) return new Response(JSON.stringify({ error: { code: 'internal', detail: 'Down' } }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+        return new Response(
+          JSON.stringify({
+            people: [{ id: 'bo', name: 'Bo' }],
+            bots: [{ id: 'ops', slug: 'ops', display_name: 'Ops', reports_to: 'human:bo' }],
+            org_groups: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    await show();
+    expect(await screen.findByText("Couldn't load teammates")).toBeTruthy();
+    expect(screen.queryByText('No teammates yet')).toBeNull();
+    failOrg = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('Ops', { selector: '.al-name' })).toBeTruthy();
+  });
+
+  it('loadAlignment prefetches plans and directory alongside goals tree and updates', async () => {
+    const requested: string[] = [];
+    queryClient.clear();
+    vi.stubGlobal('fetch', async (url: string) => {
+      requested.push(String(url));
+      const u = new URL(String(url), 'http://x');
+      const path = u.pathname.replace('/api/v2', '');
+      if (path === '/goals/tree') return new Response(JSON.stringify(tree), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      if (path === '/pages') return new Response(JSON.stringify({ pages: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      if (path === '/org') return new Response(JSON.stringify({ people: [], bots: [], org_groups: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      if (path === '/updates') return new Response(JSON.stringify({ updates: [], next_before: null, cadence: {} }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+    await loadAlignment(queryClient);
+    await waitFor(() => expect(requested.some((u) => u.includes('/api/v2/pages?role=plan'))).toBe(true));
+    expect(requested.some((u) => u.includes('/api/v2/org'))).toBe(true);
+    expect(requested.some((u) => u.includes('/api/v2/updates'))).toBe(true);
+    expect(requested.some((u) => u.includes('/api/v2/goals/tree'))).toBe(true);
   });
 });

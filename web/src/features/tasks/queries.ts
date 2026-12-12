@@ -23,12 +23,12 @@ import { toast } from '@/kit/Toast';
 import { newId } from '@/lib';
 
 // Pipelines and tags have no live topic of their own: read again after the person's writes, on reconnect, and when a
-// page opens on a read older than a minute. Task lists are patched by the stream. Flow's reads are read again after the
-// person's writes and on reconnect too, but never just for a page opening: the `needs` topic marks them stale whenever
-// the list may have moved (live/patch.ts), and useFlowCountRefresh at a snooze's end and on the backstop.
+// page opens stale (15 minutes for rarely-changing tags). Task lists are patched by the stream. Flow's reads are read
+// again after the person's writes and on reconnect too, but never just for a page opening: the `needs` topic marks
+// them stale whenever the list may have moved (live/patch.ts), and useFlowCountRefresh at a snooze's end and on the backstop.
 quietRoot('pipelines');
 quietRoot('flow', Infinity);
-quietRoot('tags');
+quietRoot('tags', 15 * 60_000);
 
 /* ---------------------------------------------------------------- pipelines */
 
@@ -833,6 +833,20 @@ export const shelfCountQuery = (pipeline: string, shelf: Shelf, f: Filters) => {
     queryKey: keys.tasks.shelfCount(params),
     queryFn: ({ signal }): Promise<TaskPage> => operation('GET /api/v2/tasks', { query: params }, { signal }),
     select: (page) => page.counts?.total ?? page.tasks.length,
+  });
+};
+
+/** Same 1-row count read as `shelfCountQuery`, keeping its per-stage counts so closed Snoozed folds show badges
+    without loading the full snoozed shelf until a fold is opened. */
+export const shelfStageCountsQuery = (pipeline: string, shelf: Shelf, f: Filters) => {
+  const params: TaskListParams = { ...shelfParams(pipeline, shelf, f), limit: 1 };
+  return queryOptions({
+    queryKey: keys.tasks.shelfCount(params),
+    queryFn: ({ signal }): Promise<TaskPage> => operation('GET /api/v2/tasks', { query: params }, { signal }),
+    select: (page) => {
+      const stage = page.counts?.stage && Object.keys(page.counts.stage).length ? page.counts.stage : perStage(page.tasks);
+      return { total: page.counts?.total ?? page.tasks.length, stage };
+    },
   });
 };
 

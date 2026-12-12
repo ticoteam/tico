@@ -9,7 +9,7 @@ import { FakeEventSource, frame, opening, task, taskFrame } from './fake-stream'
 import { flushFrame } from './frame';
 import { follow, resetFollows } from './follow';
 import { onTopic, type TaskEvent, type TaskList } from './patch';
-import { liveStatus, restartLive, startLive, stopLive } from './stream';
+import { liveStatus, restartLive, setStreamJitterForTest, startLive, stopLive } from './stream';
 
 const offs: (() => void)[] = [];
 
@@ -49,9 +49,27 @@ describe('the stream', () => {
 
     first.fail();
     expect(liveStatus()).toBe('connecting');
-    vi.advanceTimersByTime(250);
+    vi.advanceTimersByTime(1_750);
     expect(FakeEventSource.all).toHaveLength(2);
     expect(FakeEventSource.last.params.get('after')).toBe('905');
+  });
+
+  it('adds jitter to the first reconnect delay so open tabs do not reconnect in lockstep', () => {
+    const rand = vi.spyOn(Math, 'random').mockReturnValue(1);
+    setStreamJitterForTest({ firstRetryMs: 1_500 });
+    try {
+      startLive();
+      FakeEventSource.last.feed(opening(900));
+      FakeEventSource.last.fail();
+      vi.advanceTimersByTime(250);
+      expect(FakeEventSource.all).toHaveLength(1);
+      vi.advanceTimersByTime(1_499);
+      expect(FakeEventSource.all).toHaveLength(1);
+      vi.advanceTimersByTime(1);
+      expect(FakeEventSource.all).toHaveLength(2);
+    } finally {
+      rand.mockRestore();
+    }
   });
 
   it('hears from each ready which build the server serves', () => {
@@ -70,7 +88,7 @@ describe('the stream', () => {
     startLive();
     FakeEventSource.last.feed(opening(900) + taskFrame(901, task('t1')) + taskFrame(902, task('t2')));
     FakeEventSource.last.fail();
-    vi.advanceTimersByTime(250);
+    vi.advanceTimersByTime(1_750);
     // The server replays from `after`; a proxy or a second tab can still hand back one already seen.
     FakeEventSource.last.feed(
       opening(910, 902) +
@@ -82,14 +100,29 @@ describe('the stream', () => {
     expect(batches.map((b) => b.map((e) => e.id ?? e.task_id))).toEqual([['t1', 't2', 't3', 't1']]);
   });
 
-  it('on reset, marks everything stale and resumes from the number the server gave', () => {
-    queryClient.setQueryData(['tasks', 'list', { status: 'open' }], { tasks: [], cursor: '900.a' });
-    startLive();
-    FakeEventSource.last.feed(opening(900) + frame(5000, 'reset', { seq: 5000 }));
-    expect(queryClient.getQueryState(['tasks', 'list', { status: 'open' }])?.isInvalidated).toBe(true);
-    FakeEventSource.last.fail();
-    vi.advanceTimersByTime(250);
-    expect(FakeEventSource.last.params.get('after')).toBe('5000');
+  it('on reset, marks everything stale, jitters active refetches, and resumes from the number the server gave', () => {
+    const rand = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    setStreamJitterForTest({ resetMs: 3_000 });
+    const key = ['tasks', 'list', { status: 'open' }];
+    const read = vi.fn(async () => ({ tasks: [], cursor: '5000.a' }));
+    try {
+      queryClient.setQueryData(key, { tasks: [], cursor: '900.a' });
+      offs.push(new QueryObserver(queryClient, { queryKey: key, queryFn: read, staleTime: Infinity }).subscribe(() => {}));
+      startLive();
+      FakeEventSource.last.feed(opening(900) + frame(5000, 'reset', { seq: 5000 }));
+      // Marked stale immediately, but active refetch waits for the jittered delay.
+      expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
+      expect(read).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1_499);
+      expect(read).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(read).toHaveBeenCalledTimes(1);
+      FakeEventSource.last.fail();
+      vi.advanceTimersByTime(1_750);
+      expect(FakeEventSource.last.params.get('after')).toBe('5000');
+    } finally {
+      rand.mockRestore();
+    }
   });
 
   it('applies a burst of status lines as one cache write per frame', () => {
@@ -128,7 +161,7 @@ describe('the stream', () => {
     startLive();
     FakeEventSource.last.feed(opening(900));
     FakeEventSource.last.fail();
-    vi.advanceTimersByTime(250);
+    vi.advanceTimersByTime(1_750);
     FakeEventSource.last.fail(); // a second failure in a row asks who is signed in
     await vi.waitFor(() => expect(liveStatus()).toBe('signed-out'));
     vi.advanceTimersByTime(60_000);
@@ -173,7 +206,7 @@ describe('who is signed in', () => {
     FakeEventSource.last.fail();
     const send = vi.fn(async () => 'sent');
     const held = hold(send);
-    vi.advanceTimersByTime(250);
+    vi.advanceTimersByTime(1_750);
     FakeEventSource.last.fail();
     await expect(held).rejects.toThrow();
     await vi.waitFor(() => expect(liveStatus()).toBe('signed-out'));
@@ -196,7 +229,7 @@ describe('who is signed in', () => {
     FakeEventSource.last.fail();
     const send = vi.fn(async () => 'sent');
     const held = hold(send);
-    vi.advanceTimersByTime(250);
+    vi.advanceTimersByTime(1_750);
     FakeEventSource.last.feed(opening(905, 900));
     await expect(held).rejects.toThrow();
     expect(reload).toHaveBeenCalledTimes(1);
@@ -211,7 +244,7 @@ describe('who is signed in', () => {
     FakeEventSource.last.feed(opening(900));
     FakeEventSource.last.fail();
     const held = hold(async () => 'sent');
-    vi.advanceTimersByTime(250);
+    vi.advanceTimersByTime(1_750);
     FakeEventSource.last.feed(opening(905, 900));
     await expect(held).resolves.toBe('sent');
     expect(liveStatus()).toBe('live');
@@ -229,7 +262,7 @@ describe('the first connection', () => {
     expect(liveStatus()).toBe('live');
     expect(queryClient.getQueryState(key)?.isInvalidated).toBe(false);
     FakeEventSource.last.fail();
-    vi.advanceTimersByTime(250);
+    vi.advanceTimersByTime(1_750);
     expect(FakeEventSource.last.params.get('after')).toBe('905');
     FakeEventSource.last.feed(opening(910, 905));
     expect(read).not.toHaveBeenCalled();
@@ -342,22 +375,42 @@ describe('a tab shown again', () => {
       FakeEventSource.last.feed(opening(900));
       FakeEventSource.last.fail();
       setVisible('hidden');
-      vi.advanceTimersByTime(250);
+      vi.advanceTimersByTime(1_750);
       expect(FakeEventSource.all).toHaveLength(2);
       vi.advanceTimersByTime(60_000);
       expect(FakeEventSource.last.readyState).not.toBe(2);
     });
   });
 
-  it('in a browser, keeps a hidden tab’s stream open and reads nothing again on a short absence', () => {
+  it('in a browser, keeps a hidden tab’s stream open on a short absence, then suspends after 2.5 minutes and resumes on visibilitychange', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ actor: 'human:a', email: '', role: 'human' })));
+    queryClient.setQueryData(['me'], { id: 'human:a', email: '', role: 'person', slug: null });
     startLive();
     const first = FakeEventSource.last;
-    first.feed(opening(900));
+    first.feed(opening(900) + taskFrame(904, task('t1')));
     setVisible('hidden');
     vi.advanceTimersByTime(20_000);
     setVisible('visible');
     expect(FakeEventSource.all).toEqual([first]);
     expect(first.readyState).not.toBe(2);
+
+    // Left hidden for 2.5 minutes: browser tab suspends its EventSource and resumes from `after` when visible.
+    setVisible('hidden');
+    vi.advanceTimersByTime(149_999);
+    expect(first.readyState).not.toBe(2);
+    vi.advanceTimersByTime(1);
+    expect(first.readyState).toBe(2);
+    expect(liveStatus()).toBe('live');
+    restartLive();
+    vi.advanceTimersByTime(60_000);
+    expect(FakeEventSource.all).toEqual([first]);
+
+    setVisible('visible');
+    expect(FakeEventSource.all).toHaveLength(2);
+    expect(FakeEventSource.last.params.get('after')).toBe('904');
+    FakeEventSource.last.feed(opening(910, 904));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(liveStatus()).toBe('live');
   });
 });
 
@@ -534,7 +587,7 @@ describe('formal verification regressions', () => {
     startLive();
     FakeEventSource.last.feed(opening(900));
     FakeEventSource.last.fail();
-    vi.advanceTimersByTime(250);
+    vi.advanceTimersByTime(1_750);
     // Resumed stream sends ready -> starts probe(false) while still 'connecting'.
     FakeEventSource.last.feed(opening(905, 900));
     expect(liveStatus()).toBe('connecting');
@@ -559,8 +612,8 @@ describe('formal verification regressions', () => {
     expect(hung.readyState).not.toBe(2);
     vi.advanceTimersByTime(5_000);
     expect(hung.readyState).toBe(2);
-    // Retry timer fires 250ms later and opens a fresh EventSource that recovers to live.
-    vi.advanceTimersByTime(250);
+    // Retry timer fires after jittered first retry and opens a fresh EventSource that recovers to live.
+    vi.advanceTimersByTime(1_750);
     expect(FakeEventSource.all).toHaveLength(2);
     FakeEventSource.last.feed(opening(900));
     expect(liveStatus()).toBe('live');
@@ -611,7 +664,7 @@ describe('formal verification regressions', () => {
     vi.advanceTimersByTime(15_000);
     expect(hungAfterWake.readyState).toBe(2);
     expect(liveStatus()).toBe('connecting');
-    vi.advanceTimersByTime(250);
+    vi.advanceTimersByTime(1_750);
     expect(FakeEventSource.all).toHaveLength(6);
     FakeEventSource.last.feed(opening(920, 915));
     await vi.advanceTimersByTimeAsync(0);
@@ -627,7 +680,7 @@ describe('formal verification regressions', () => {
 
     // Drop and let the resumed stream take >10s (past offlineTimer) before sending ready.
     FakeEventSource.last.fail();
-    vi.advanceTimersByTime(250);
+    vi.advanceTimersByTime(1_750);
     expect(FakeEventSource.all).toHaveLength(2);
     vi.advanceTimersByTime(10_500);
     expect(liveStatus()).toBe('offline');

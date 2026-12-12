@@ -70,6 +70,22 @@ let resetAt = 0;
     again (what waited while no tab was open is then remembered too). */
 const SEED_FRESH_MS = 30 * 60_000;
 const seedKey = (who: string) => 'tico.notified.seed.' + who.slice(who.indexOf(':') + 1);
+const versionKey = (who: string) => 'tico.notified.ver.' + who.slice(who.indexOf(':') + 1);
+
+function seenVersion(who: string): string | null {
+  try {
+    return localStorage.getItem(versionKey(who));
+  } catch {
+    return null;
+  }
+}
+function markVersion(who: string, version: string): void {
+  try {
+    localStorage.setItem(versionKey(who), version);
+  } catch {
+    /* a private window: each tab checks for itself */
+  }
+}
 
 /** Whether a seeded tab of this browser remembered what moved lately: its memory (shared, `recall`) already holds what
     waited, so this tab reads no list of its own. */
@@ -132,10 +148,11 @@ async function seed(who: string, changed: readonly string[], g: number): Promise
 }
 
 /** `g` is the generation the batch came in under: a reset (sign-out) since then drops it, queued or running. */
-async function onNeeds(batch: { changed?: string[] | null }[], g: number): Promise<void> {
+async function onNeeds(batch: { changed?: string[] | null; version?: string | null }[], g: number): Promise<void> {
   if (g !== noticeGen) return;
   const who = myId();
   const changed = [...new Set(batch.flatMap((e) => e.changed ?? []))];
+  const version = [...batch].reverse().find((e) => typeof e.version === 'string' && e.version)?.version ?? null;
   if (!who || !changed.length) return;
   // In front of the person, or not allowed: what moved is seen, never notified later.
   if (!mayNotify() || !(await turnedOn(who))) {
@@ -149,16 +166,32 @@ async function onNeeds(batch: { changed?: string[] | null }[], g: number): Promi
     if (g !== noticeGen) return;
     seeded = true;
   } else markSeed(who);
+  let fresh: NeedsYouItem[];
   if (!items) {
-    const got = await api.get<NeedsYou>(`/api/v2/needs-you?ids=${changed.map(encodeURIComponent).join(',')}`);
-    if (g !== noticeGen) return;
-    items = ('items' in got ? got.items : []).flatMap(needsWaits);
+    // Serialize the /needs-you?ids= fetch across hidden tabs so only the first tab hits the server for a given event.
+    fresh =
+      (await oneTab(who, async () => {
+        if (g !== noticeGen) return [];
+        if (version && seenVersion(who) === version) return [];
+        const known = new Set(recall(who));
+        const want = version ? changed : changed.filter((id) => !known.has(id));
+        if (!want.length) return [];
+        const got = await api.get<NeedsYou>(`/api/v2/needs-you?ids=${want.map(encodeURIComponent).join(',')}`);
+        if (g !== noticeGen) return [];
+        const fetched = ('items' in got ? got.items : []).flatMap(needsWaits);
+        remember(who, [...changed, ...fetched.map((it) => it.id)]);
+        if (version) markVersion(who, version);
+        return fetched.filter((it) => !known.has(it.id));
+      })) ?? [];
+  } else {
+    const known = new Set(recall(who));
+    remember(who, [...changed, ...items.map((it) => it.id)]);
+    if (version) markVersion(who, version);
+    fresh = items.filter((it) => !known.has(it.id));
   }
-  const known = new Set(recall(who));
-  remember(who, [...changed, ...items.map((it) => it.id)]);
-  for (const it of items) {
+  for (const it of fresh) {
     if (g !== noticeGen) return;
-    if (!ASKS.has(it.kind) || known.has(it.id) || ownAsk(it, who)) continue;
+    if (!ASKS.has(it.kind) || ownAsk(it, who)) continue;
     await notify({ title: 'Waiting on you', body: it.line, tag: `need-${it.id}`, url: askAddress(it) }, () => g === noticeGen);
   }
 }
@@ -200,7 +233,7 @@ let installed = false;
 export function installNotices(): void {
   if (installed) return;
   installed = true;
-  onTopic<{ changed?: string[] | null }>('needs', (batch) => {
+  onTopic<{ changed?: string[] | null; version?: string | null }>('needs', (batch) => {
     const g = noticeGen;
     queue = queue.then(() => onNeeds(batch, g)).catch(() => undefined);
   });

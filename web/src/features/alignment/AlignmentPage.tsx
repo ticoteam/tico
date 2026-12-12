@@ -32,9 +32,12 @@ const SCOPES = [
 export function AlignmentPage({ search }: { search: AlignmentSearch }) {
   const press = usePress();
   const tree = useSuspenseQuery(goalsTreeQuery).data;
-  const feed = useQuery(latestUpdatesQuery).data;
-  const plans = useQuery(allPlansQuery).data;
-  const dir = useQuery(directoryQuery).data;
+  const updatesQuery = useQuery(latestUpdatesQuery);
+  const plansQuery = useQuery(allPlansQuery);
+  const dirQuery = useQuery(directoryQuery);
+  const feed = updatesQuery.data;
+  const plans = plansQuery.data;
+  const dir = dirQuery.data;
   const signedIn = useQuery(meQuery).data;
   const me = signedIn?.id;
   const owner = signedIn?.role === 'owner';
@@ -84,6 +87,10 @@ export function AlignmentPage({ search }: { search: AlignmentSearch }) {
   const planFor = (actor: Actor): PlanRef | undefined =>
     plans?.get(actor.id) ?? (actor.slug ? plans?.get(`bot:${actor.slug}`) : undefined);
   const companyPlan = plans?.get(COMPANY_PLAN_TARGET);
+  const plansLoading = plansQuery.isPending && !plans;
+  const plansError = plansQuery.isError && !plans;
+  const retryPlans = () => void plansQuery.refetch();
+  const updatesLoading = updatesQuery.isPending && !feed;
 
   return (
     <List
@@ -105,7 +112,16 @@ export function AlignmentPage({ search }: { search: AlignmentSearch }) {
             <div className="al-co-top">
               <GoalList owner={COMPANY} goals={top} drag={drag} mayAdd={mayArrange(null)} selected={search.goal} addLabel="Add company goal" targets={targets} />
               <div className="al-co-plan">
-                <PlanChip target={COMPANY_PLAN_TARGET} plan={companyPlan} maySet={owner || top.some((g) => g.may_edit)} label="Company plan" ownerName="the company" />
+                <PlanChip
+                  target={COMPANY_PLAN_TARGET}
+                  plan={companyPlan}
+                  loading={plansLoading}
+                  error={plansError}
+                  onRetry={retryPlans}
+                  maySet={owner || top.some((g) => g.may_edit)}
+                  label="Company plan"
+                  ownerName="the company"
+                />
               </div>
             </div>
           </section>
@@ -124,7 +140,11 @@ export function AlignmentPage({ search }: { search: AlignmentSearch }) {
                 s={s}
                 goals={goals.get(s.row.actor.id) ?? []}
                 plan={planFor(s.row.actor)}
+                plansLoading={plansLoading}
+                plansError={plansError}
+                onRetryPlans={retryPlans}
                 update={latest.get(s.row.actor.id)}
+                updatesLoading={updatesLoading}
                 cadence={cadenceOf(feed?.cadence, s.row.actor)}
                 folded={!filtering && folded.has(s.row.actor.id)}
                 onFold={s.row.reports && !filtering ? () => fold(s.row.actor.id) : undefined}
@@ -135,7 +155,21 @@ export function AlignmentPage({ search }: { search: AlignmentSearch }) {
                 open={search.open}
               />
             ))}
-            {!shown.length && <p className="al-none">{filtering ? 'No one matches' : 'No teammates yet'}</p>}
+            {!shown.length &&
+              (dirQuery.isPending && !dir ? (
+                <p className="al-none" role="status">
+                  Loading teammates
+                </p>
+              ) : dirQuery.isError && !dir ? (
+                <p className="al-none al-fault">
+                  <span>Couldn&apos;t load teammates</span>
+                  <button type="button" className="al-retry" onClick={() => void dirQuery.refetch()}>
+                    Retry
+                  </button>
+                </p>
+              ) : (
+                <p className="al-none">{filtering ? 'No one matches' : 'No teammates yet'}</p>
+              ))}
           </section>
           {search.open && (
             <UpdateDrawer
@@ -165,7 +199,11 @@ interface TeammateProps {
   s: Shown;
   goals: readonly TreeGoal[];
   plan: PlanRef | undefined;
+  plansLoading: boolean;
+  plansError: boolean;
+  onRetryPlans: () => void;
   update: Update | undefined;
+  updatesLoading: boolean;
   cadence: Cadence | undefined;
   folded: boolean;
   onFold?: () => void;
@@ -178,7 +216,7 @@ interface TeammateProps {
   open?: string;
 }
 
-function Teammate({ s, goals, plan, update, cadence, folded, onFold, drag, mayAdd, targets, selected, open }: TeammateProps) {
+function Teammate({ s, goals, plan, plansLoading, plansError, onRetryPlans, update, updatesLoading, cadence, folded, onFold, drag, mayAdd, targets, selected, open }: TeammateProps) {
   const { actor, depth, reports }: OrgRow = s.row;
   return (
     <div className={s.context ? 'al-row is-context' : 'al-row'} style={{ '--d': depth } as CSSProperties} data-target={`teammate:${actor.id}`}>
@@ -196,7 +234,7 @@ function Teammate({ s, goals, plan, update, cadence, folded, onFold, drag, mayAd
       {!s.context && <GoalList owner={actor.id} goals={goals} drag={drag} mayAdd={mayAdd} selected={selected} targets={targets} quietAdd={actor.name} />}
       {!s.context && (
         <div className="al-plan-col">
-          <PlanChip target={actor.id} plan={plan} maySet={mayAdd} ownerName={actor.name} compact />
+          <PlanChip target={actor.id} plan={plan} loading={plansLoading} error={plansError} onRetry={onRetryPlans} maySet={mayAdd} ownerName={actor.name} compact />
         </div>
       )}
       {!s.context && actor.kind !== 'agent' && (
@@ -208,7 +246,7 @@ function Teammate({ s, goals, plan, update, cadence, folded, onFold, drag, mayAd
       )}
       {!s.context && actor.kind === 'agent' && (
         <div className="al-up">
-          <UpdatesCell actor={actor} update={update} cadence={cadence} open={open} />
+          <UpdatesCell actor={actor} update={update} loading={updatesLoading} cadence={cadence} open={open} />
         </div>
       )}
     </div>
@@ -218,8 +256,11 @@ function Teammate({ s, goals, plan, update, cadence, folded, onFold, drag, mayAd
 /** An agent's updates as one control: its cadence and when it last wrote ("7-day · Dec 4"), "Overdue" once the cadence
     has passed, "—" before its first. A peek over it shows the headline; a press opens the update's pop-up, or, with
     none yet, the pop-up where its schedule is set and one is asked for. */
-function UpdatesCell({ actor, update, cadence, open }: { actor: Actor; update: Update | undefined; cadence: Cadence | undefined; open?: string }) {
+function UpdatesCell({ actor, update, loading, cadence, open }: { actor: Actor; update: Update | undefined; loading: boolean; cadence: Cadence | undefined; open?: string }) {
   const press = usePress();
+  if (loading && !update && !cadence) {
+    return <span className="al-up-skel" role="status" aria-label={`Loading updates for ${actor.name}`} />;
+  }
   const target = update ? update.id : actor.id;
   const late = isOverdue(update, cadence?.every_hours);
   const rest = update ? updateRest(update) : '';

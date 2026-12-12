@@ -52,10 +52,15 @@ const REFETCH_GAP_MS = 1000;
     asked for waits until the read out settles and this long after it, so a burst of changes never reads them back to
     back. The person's own writes read them at once (they invalidate directly, not through here). */
 export const HEAVY_GAP_MS = 4000;
-const HEAVY: readonly QueryKey[] = [['flow'], ['needs'], ['tico', 'feed'], ['threads', 'catch-up'], ['inbox', 'count']];
+const HEAVY: readonly QueryKey[] = [['flow'], ['needs'], ['tico', 'feed'], ['threads', 'catch-up'], ['inbox'], ['tasks', 'list']];
 const isHeavy = (key: QueryKey) => HEAVY.some((root) => under(key, root));
 const refetchedAt = new Map<string, number>();
 const trailing = new Map<string, ReturnType<typeof setTimeout>>();
+/** Staggered timers draining owed hidden-tab reads when the tab becomes visible. */
+const flushTimers = new Set<ReturnType<typeof setTimeout>>();
+/** Gap between consecutive owed hidden-tab reads so returning to a tab never fires a simultaneous burst. */
+const FLUSH_STAGGER_MS = 120;
+const FLUSH_MAX_DELAY_MS = 2400;
 /** Heavy keys waiting on a read out before their gap starts. */
 const awaiting = new Set<string>();
 /** The keys a waiting read was asked to make after the read in flight (`afterRead`), by key. */
@@ -66,16 +71,40 @@ let epoch = 0;
 
 // ---------------------------------------------------------------- a hidden tab
 
-/** The tab shows: each query marked stale while it was hidden and on screen now reads once, after any read out. */
+function clearFlushTimers(): void {
+  for (const t of flushTimers) clearTimeout(t);
+  flushTimers.clear();
+}
+
+/** The tab shows: each query marked stale while it was hidden and on screen now reads once, after any read out,
+    staggered gently so a background tab returning to view does not blast every endpoint in the same millisecond. */
 export function flushHidden(): void {
   const cache = queryClient.getQueryCache();
-  for (const hash of takeOwed()) {
-    const q = cache.get(hash);
-    if (!q?.isActive()) continue;
+  const active = takeOwed()
+    .map((hash) => cache.get(hash))
+    .filter((q): q is NonNullable<typeof q> => !!q?.isActive());
+  const at = epoch;
+  const now = Date.now();
+  active.forEach((q, idx) => {
+    const exactId = `=${JSON.stringify(q.queryKey)}`;
     // a change arriving now (the stream's replay after a reconnect) joins this read's gap, not a second read at once
-    refetchedAt.set(JSON.stringify(q.queryKey), Date.now());
-    refetchAfterRead(q.queryKey, true);
-  }
+    refetchedAt.set(exactId, now);
+    const run = () => {
+      if (at !== epoch || cache.get(q.queryHash) !== q || !q.isActive()) return;
+      refetchedAt.set(exactId, Date.now());
+      refetchAfterRead(q.queryKey, true);
+    };
+    const delay = idx === 0 ? 0 : Math.min(idx * FLUSH_STAGGER_MS, FLUSH_MAX_DELAY_MS);
+    if (delay === 0) {
+      run();
+      return;
+    }
+    const timer = setTimeout(() => {
+      flushTimers.delete(timer);
+      run();
+    }, delay);
+    flushTimers.add(timer);
+  });
 }
 
 if (typeof document !== 'undefined')
@@ -92,6 +121,17 @@ function refetchAfterRead(key: QueryKey, exact = false): void {
     const pending = q.state.fetchStatus !== 'idle' && q.promise;
     if (!pending) {
       invalidateOnScreen(filters);
+      if (isHeavy(q.queryKey)) {
+        const started = readsOut(q.queryKey, true);
+        const at = epoch;
+        const exactId = `=${JSON.stringify(q.queryKey)}`;
+        if (started) void started.then(() => at === epoch && refetchedAt.set(exactId, Date.now()));
+      }
+      continue;
+    }
+    // Heavy keys enforce their post-settle gap through refetchSoon/readsOut rather than chaining 0ms back-to-back reads.
+    if (isHeavy(q.queryKey)) {
+      refetchSoon(q.queryKey, true, true);
       continue;
     }
     // Invalidation alone can be cleared by the first reply. Let that read settle, then invalidate again.
@@ -113,6 +153,29 @@ function readsOut(key: QueryKey, exact = false): Promise<unknown> | null {
     .findAll({ queryKey: key, exact })
     .flatMap((q) => (q.state.fetchStatus !== 'idle' && q.promise ? [q.promise] : []));
   return out.length ? Promise.allSettled(out) : null;
+}
+
+/** Most recent refetch timestamp covering `key`: its own key, any broader non-exact prefix that refetched it,
+    or (for a non-exact key whose active queries are all the exact key itself) its exact flush timestamp. */
+function lastRefetched(key: QueryKey, exact: boolean): number {
+  const exactId = `=${JSON.stringify(key)}`;
+  let latest = refetchedAt.get(exact ? exactId : JSON.stringify(key)) ?? -Infinity;
+  for (let n = key.length; n >= 1; n--) {
+    const parent = refetchedAt.get(JSON.stringify(key.slice(0, n)));
+    if (parent !== undefined && parent > latest) latest = parent;
+  }
+  if (!exact) {
+    const exactAt = refetchedAt.get(exactId);
+    if (exactAt !== undefined && exactAt > latest) {
+      const target = JSON.stringify(key);
+      const others = queryClient
+        .getQueryCache()
+        .findAll({ queryKey: key })
+        .some((q) => q.isActive() && JSON.stringify(q.queryKey) !== target);
+      if (!others) latest = exactAt;
+    }
+  }
+  return latest;
 }
 
 /** Read `key` again once its gap has passed: every query under it, or with `exact` that one query alone. */
@@ -144,14 +207,21 @@ export function refetchSoon(key: QueryKey, afterRead = false, exact = false): vo
       return;
     }
     refetchedAt.set(id, Date.now());
-    if (trailingAfterRead.delete(id)) refetchAfterRead(key, exact);
-    else invalidateOnScreen({ queryKey: key, exact, refetchType: 'active' }, { cancelRefetch: false });
+    if (trailingAfterRead.delete(id)) {
+      if (heavy) {
+        // Heavy keys already waited for readsOut() + HEAVY_GAP_MS; invalidate exact queries without 0ms refetchAfterRead loops.
+        for (const q of queryClient.getQueryCache().findAll({ queryKey: key, exact }))
+          invalidateOnScreen({ queryKey: q.queryKey, exact: true }, { cancelRefetch: false });
+      } else {
+        refetchAfterRead(key, exact);
+      }
+    } else invalidateOnScreen({ queryKey: key, exact, refetchType: 'active' }, { cancelRefetch: false });
     const started = heavy ? readsOut(key, exact) : null;
     const at = epoch;
     // the next one's gap counts from when this read settles, not from when it started
     if (started) void started.then(() => at === epoch && refetchedAt.set(id, Date.now()));
   };
-  const wait = (refetchedAt.get(id) ?? -Infinity) + gap - Date.now();
+  const wait = lastRefetched(key, exact) + gap - Date.now();
   if (wait <= 0) return go();
   later(wait);
 }
@@ -176,6 +246,7 @@ export function onPatchReset(fn: () => void): () => void {
 export function resetPatchState(): void {
   for (const t of trailing.values()) clearTimeout(t);
   trailing.clear();
+  clearFlushTimers();
   awaiting.clear();
   trailingAfterRead.clear();
   refetchedAt.clear();
@@ -211,8 +282,12 @@ export interface TaskList<T extends TaskRow = TaskRow> {
   /** More rows past this page (a keyset start). */
   next_after?: string | null;
 }
-/** backend/api_schemas/live_events.py TaskEvent; a followed task's access loss is `{task_id, gone}` with no seq. */
-export type TaskEvent<T extends TaskRow = TaskRow> = Omit<ApiTaskEvent, 'task'> & { task?: T };
+/** backend/api_schemas/live_events.py TaskEvent; a followed task's access loss is `{task_id, gone}` with no seq.
+    Newer servers also include `was.assignee` and `was.requester`; callers fail safe when absent. */
+export type TaskEvent<T extends TaskRow = TaskRow> = Omit<ApiTaskEvent, 'task' | 'was'> & {
+  task?: T;
+  was?: ApiTaskEvent['was'] & { assignee?: string | null; requester?: string | null };
+};
 
 /** The change number a task list was read at; -1 when it does not say. */
 export function listSeq(list: { cursor?: unknown } | undefined): number {
@@ -270,44 +345,99 @@ function placeIn(key: QueryKey, data: unknown, next: unknown): void {
 
 /** The task reads whose rows, order or count only the server answers (its filters, ranks, pages, claimability). */
 const LISTS = new Set(['list', 'shelf-count']);
-type TaskQueryParams = { pipeline?: unknown; status?: unknown; snoozed?: unknown };
-/** Whether a change may move a read scoped to `pipeline` (its key's own; none: every pipeline's). A task on another
-    pipeline that was not on this one (`was.pipeline`; no `was`: it did not leave one) moves nothing of it. One gone, or
-    sent with no row, may have been on any; so may one whose `was` does not say its pipeline (an older server). */
-const touches = (e: TaskEvent, pipeline: unknown): boolean =>
-  pipeline == null ||
-  !!e.gone ||
-  !e.task ||
-  e.task.pipeline_id === pipeline ||
-  (!!e.was && (!('pipeline' in e.was) || e.was.pipeline === pipeline));
+type TaskQueryParams = {
+  pipeline?: unknown;
+  status?: unknown;
+  snoozed?: unknown;
+  owner?: unknown;
+  assignee?: unknown;
+  requester?: unknown;
+};
+
+/** Resolve an actor filter param (`human:<id>` or `bot:<id|slug>`) to its canonical id when known; null for non-actor
+    values such as `me` or fuzzy names, where callers fail safe. */
+function canonicalActor(param: unknown): string | null {
+  if (typeof param !== 'string' || !/^(bot|human):./.test(param)) return null;
+  const dir = queryClient.getQueryData<Directory>(keys.directory());
+  return dir?.byId[param]?.id ?? param;
+}
+
+/** Whether a task change may move a read filtered by one actor role (`owner`, `assignee`, or `requester`). Fails safe
+    when the event is gone/incomplete, when the param is non-canonical, or when `was` fired without naming that role
+    (an older server). When `was` is absent, none of those actor fields changed, so checking the current row is exact. */
+function touchesActor(
+  e: TaskEvent,
+  param: unknown,
+  current: string | null | undefined,
+  wasKey: 'owner' | 'assignee' | 'requester',
+): boolean {
+  if (param == null) return true;
+  if (e.gone || !e.task) return true;
+  const want = canonicalActor(param);
+  if (!want) return true;
+  if (current === want) return true;
+  if (e.was) {
+    if (!(wasKey in e.was)) return true;
+    return e.was[wasKey] === want;
+  }
+  return false;
+}
+
+/** Whether a change may move a read scoped to `pipeline` and/or actor filters (`owner`, `assignee`, `requester`). */
+function touches(e: TaskEvent, params: TaskQueryParams | undefined): boolean {
+  if (!params || e.gone || !e.task) return true;
+  if (
+    params.pipeline != null &&
+    e.task.pipeline_id !== params.pipeline &&
+    (!e.was || ('pipeline' in e.was && e.was.pipeline !== params.pipeline))
+  )
+    return false;
+  if (!touchesActor(e, params.owner, e.task.owner_id, 'owner')) return false;
+  if (!touchesActor(e, params.assignee, e.task.assignee_id, 'assignee')) return false;
+  if (!touchesActor(e, params.requester, e.task.requester_id, 'requester')) return false;
+  return true;
+}
 
 const SNOOZE_SHELF_KINDS = new Set(['snooze', 'relation']);
 
-/** Whether a change may move a shelf count (`done`, `closed`, `snoozed`), once its pipeline matched. An open task's
-    routine edits never touch Done or Closed; only a task in that status (or leaving it), a snooze/blocking-relation
-    change for Snoozed, a coalesced event that may have bounced status, or a gone/incomplete event reads the shelf
-    again. Fail safe when status or `was.status` is absent. */
+/** Whether a change may move a list or shelf count scoped by `status` or `snoozed`, once its pipeline and actors
+    matched. An open task's routine edits never touch Done, Closed, or Snoozed reads; only a task in that status (or
+    leaving it), a snooze/blocking-relation change for Snoozed, a coalesced event that may have bounced status, or a
+    gone/incomplete event reads it again. Fail safe when status or `was.status` is absent. */
 function touchesShelf(e: TaskEvent, params: TaskQueryParams | undefined): boolean {
+  if (params?.snoozed !== 'only' && (typeof params?.status !== 'string' || params.status === 'all')) return true;
   if (e.gone || !e.task || !e.task.status) return true;
   if (e.was) {
     if (!('status' in e.was)) return true;
+    const sameFields =
+      (e.was.pipeline ?? null) === (e.task.pipeline_id ?? null) &&
+      (e.was.owner ?? null) === (e.task.owner_id ?? null) &&
+      (!('assignee' in e.was) || (e.was.assignee ?? null) === (e.task.assignee_id ?? null)) &&
+      (!('requester' in e.was) || (e.was.requester ?? null) === (e.task.requester_id ?? null));
     // A coalesced batch (e.g. open -> done -> open) keeps only the first `was` snapshot and the final row; fail safe
-    // when multiple kinds coalesced with a `was` snapshot or when `was` fired yet status, pipeline and owner match.
-    if (
-      (e.kinds?.length ?? 0) > 1 ||
-      (e.was.status === e.task.status &&
-        (e.was.pipeline ?? null) === (e.task.pipeline_id ?? null) &&
-        (e.was.owner ?? null) === (e.task.owner_id ?? null))
-    )
-      return true;
+    // when multiple kinds coalesced with a `was` snapshot or when `was` fired yet status, pipeline and actors match.
+    if ((e.kinds?.length ?? 0) > 1 || (e.was.status === e.task.status && sameFields)) return true;
   }
   if (params?.snoozed === 'only') {
     if (e.task.snoozed) return true;
     if ((e.kind && SNOOZE_SHELF_KINDS.has(e.kind)) || e.kinds?.some((k) => SNOOZE_SHELF_KINDS.has(k))) return true;
-    return !!e.was && e.was.status !== e.task.status && (typeof params.status !== 'string' || e.was.status === params.status || e.task.status === params.status);
+    return (
+      !!e.was &&
+      e.was.status !== e.task.status &&
+      (typeof params.status !== 'string' || params.status === 'all' || e.was.status === params.status || e.task.status === params.status)
+    );
   }
-  if (typeof params?.status === 'string') return e.task.status === params.status || e.was?.status === params.status;
+  if (typeof params?.status === 'string' && params.status !== 'all') return e.task.status === params.status || e.was?.status === params.status;
   return true;
+}
+
+/** Whether a cached task list query currently holds the event's task row (so a change without `was`, such as a
+    status change from an older or synthetic event, still removes or updates that row). */
+function holdsTask(data: unknown, e: TaskEvent): boolean {
+  const id = e.id ?? e.task_id;
+  if (!id || !data || typeof data !== 'object') return false;
+  const rows = (data as { tasks?: unknown }).tasks;
+  return Array.isArray(rows) && rows.some((t) => (t as { id?: unknown } | null)?.id === id);
 }
 
 /** Any change but a status line reads again each list, Flow shelf and shelf count it may move, after any read of it
@@ -322,11 +452,8 @@ function readListsAgain(batch: readonly TaskEvent[]): void {
   for (const q of queryClient.getQueryCache().findAll({ queryKey: ['tasks'] })) {
     const [, kind, params] = q.queryKey as [unknown, unknown, TaskQueryParams | undefined];
     if (typeof kind !== 'string' || !LISTS.has(kind)) continue;
-    const hit =
-      kind === 'shelf-count'
-        ? (e: TaskEvent) => touches(e, params?.pipeline) && touchesShelf(e, params)
-        : (e: TaskEvent) => touches(e, params?.pipeline);
-    if (moving.some(hit)) refetchSoon(q.queryKey, true, true);
+    if (moving.some((e) => touches(e, params) && (touchesShelf(e, params) || (!e.was && holdsTask(q.state.data, e)))))
+      refetchSoon(q.queryKey, true, true);
   }
 }
 
@@ -372,9 +499,9 @@ function patchTasks(batch: TaskEvent[]): void {
     // is asked for: a write marks the detail fresh, so after one it would hide that the read is still owed.
     if (e.task && held && !older(e.task, held) && !same({ ...held, ...e.task }, held)) queryClient.setQueryData(detail, { ...held, ...e.task });
     if (!moved.has(id)) continue;
-    // A read already in flight is from before the change: it starts again. A file or a linked page changed: whatever
-    // the task view reads under its key reads again too.
-    invalidateOnScreen({ queryKey: detail, exact: !files.has(id) }, { cancelRefetch: true });
+    // Coalesce rapid detail changes through refetchSoon after any read in flight instead of aborting in-flight GETs.
+    // A file or a linked page changed: whatever the task view reads under its key reads again too.
+    refetchSoon(detail, true, !files.has(id));
     // A first read of the sync pair in flight may be from before the change (a pause): it reads again once that lands.
     if (synced.has(id)) refetchAfterRead([...detail, 'sync']);
     if (e.task?.parent_id) parents.add(e.task.parent_id);
@@ -643,6 +770,9 @@ interface ThreadEvent {
   thread_id?: string;
   kind?: string;
   gone?: boolean;
+  dm?: boolean;
+  attention?: boolean;
+  thread?: { audience?: string; dm_with?: unknown[] };
 }
 
 /** Changes to a thread's own view: its title, audience, members, sub-threads, archive, pins and personal-taint state. */
@@ -650,6 +780,15 @@ const VIEW_KINDS = new Set(['created', 'renamed', 'archived', 'unarchived', 'aud
 /** Changes to Catch up's count or its Dots: a message posted or deleted, a read, an archive, an @ of the reader (one
     edited in too). */
 const CATCH_UP_KINDS = new Set(['activity', 'read', 'archived', 'attention']);
+/** Thread events that move Inbox's count without generic company/task bot activity hammering GET /api/v2/inbox/count. */
+const INBOX_COUNT_KINDS = new Set(['read', 'archived', 'attention']);
+const isInboxRelevantActivity = (e: ThreadEvent): boolean =>
+  e.kind === 'activity' &&
+  (!!e.attention ||
+    !!e.dm ||
+    e.thread?.audience === 'personal' ||
+    e.thread?.audience === 'participants' ||
+    (Array.isArray(e.thread?.dm_with) && e.thread.dm_with.length > 0));
 /** Changes no row of the list holds: a message's reactions or routing, the agents at work (conversation/queries.ts), a
     call (its own keys, in installPatchers). */
 const listQuiet = (kind = '') => kind === 'bot_status' || kind === 'reactions' || kind === 'routed' || kind.startsWith('call.');
@@ -687,9 +826,9 @@ function threadReads(e: ThreadEvent): QueryKey[] {
   const out: QueryKey[] = [];
   if (!listQuiet(e.kind)) out.push(keys.threads.list());
   if (e.gone || CATCH_UP_KINDS.has(e.kind ?? '')) out.push(keys.threads.catchUp());
-  // A mention or a DM is an Inbox card: the menu's count follows it. The cards are not read here (features/inbox).
+  // A mention, DM, read or archive moves the menu's Inbox count; generic company/task activity does not.
   if (e.gone) out.push(['inbox']);
-  else if (CATCH_UP_KINDS.has(e.kind ?? '')) out.push(['inbox', 'count']);
+  else if (INBOX_COUNT_KINDS.has(e.kind ?? '') || isInboxRelevantActivity(e)) out.push(['inbox', 'count']);
   if (e.thread_id && !e.gone && VIEW_KINDS.has(e.kind ?? '')) out.push(keys.threads.view(e.thread_id));
   return out;
 }
