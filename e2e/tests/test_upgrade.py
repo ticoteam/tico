@@ -1,11 +1,13 @@
 """Upgrade and preservation (e2e/README.md "upgrade"): a populated database at the current schema is copied, upgraded
 by the same `Store.initialize()` a server runs at boot, and must keep every row, every column and every viewer's view."""
 
+import json
 import sqlite3
 from contextlib import closing
 
 import pytest
 
+from backend.message_links import WATERMARK
 from backend.store import Store
 from e2e import renames, scenario
 from e2e.preserve import compare, integrity, table_state
@@ -23,6 +25,15 @@ def ids_in(path):
             "tasks": {r[0] for r in conn.execute("SELECT id FROM tasks")},
             "messages": {r[0] for r in conn.execute("SELECT id FROM messages")},
         }
+
+
+def assert_backfill_cursor(path):
+    with closing(sqlite3.connect(path)) as conn:
+        cursor = conn.execute("SELECT value FROM registry_metadata WHERE key=?", (WATERMARK,)).fetchone()
+        last_message = conn.execute("SELECT coalesce(max(rowid), 0) FROM messages").fetchone()[0]
+    assert cursor is not None
+    rowid = json.loads(cursor[0])
+    assert type(rowid) is int and rowid == last_message
 
 
 @pytest.mark.slow
@@ -47,21 +58,25 @@ def test_an_upgrade_keeps_every_row_column_and_viewers_view(api, tmp_path):  # n
     snapshot(populated, upgraded)
     settings = settings_for(tmp_path / "upgrade-settings", upgraded)
     Store(settings).initialize()
-    assert compare(before, table_state(upgraded), rename_map) == []
-    assert integrity(upgraded) == []
+    assert_backfill_cursor(upgraded)
     first = table_state(upgraded)
+    assert compare(before, first, rename_map) == []
+    assert integrity(upgraded) == []
 
     # A second initialize changes no data.
     Store(settings).initialize()
+    assert_backfill_cursor(upgraded)
     assert compare(first, table_state(upgraded), {}) == []
 
     # Two boots of a server on the upgraded copy (its startup runs more than initialize): nothing changes between them.
     with serve(settings_for(tmp_path / "boot-1", upgraded)):
         pass
+    assert_backfill_cursor(upgraded)
     booted = table_state(upgraded)
     assert compare(before, booted, rename_map) == []
     with serve(settings_for(tmp_path / "boot-2", upgraded)):
         pass
+    assert_backfill_cursor(upgraded)
     assert compare(booted, table_state(upgraded), {}) == []
     assert integrity(upgraded) == []
 
