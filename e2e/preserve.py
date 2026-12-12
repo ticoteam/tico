@@ -7,11 +7,14 @@ and are left out. Columns the upgrade adds are the new schema and are not compar
 
 The change counters (COUNTERS) are not data: a trigger adds one to them on every write, the no-op ones too, and the
 caches read them. They are compared as "never went back", not as equal.
+The message-link backfill cursor is derived from messages and checked separately by the upgrade test.
 """
 
 import hashlib
 import sqlite3
 from contextlib import closing
+
+from backend.message_links import WATERMARK
 
 
 COUNTERS = frozenset({"roster_clock", "provenance_clock", "row_clock"})
@@ -50,6 +53,9 @@ def table_state(path):
             cursor = conn.execute('SELECT * FROM "%s"' % table.replace('"', '""'))
             names = [d[0] for d in cursor.description]
             rows = cursor.fetchall()
+            if table == "registry_metadata":
+                key = names.index("key")
+                rows = [row for row in rows if row[key] != WATERMARK]
             cells = [{name: _digest(value) for name, value in zip(names, row, strict=True)} for row in rows]
             state[table] = {
                 "rows": len(rows),

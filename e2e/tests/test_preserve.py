@@ -3,6 +3,7 @@ known: a changed value, a lost row, a value moved to another row, a broken forei
 
 import sqlite3
 
+from backend.message_links import WATERMARK
 from e2e.preserve import compare, integrity, table_state
 
 NO_RENAMES = {"tables": {}, "columns": {}, "fields": {}}
@@ -70,3 +71,22 @@ def test_a_change_counter_may_rise_but_not_go_back(tmp_path):
     assert compare(with_counter("c.sqlite", 5), with_counter("d.sqlite", 4), NO_RENAMES) == [
         "roster_clock: change counter went back (5 before, 4 after)"
     ]
+
+
+def test_message_backfill_cursor_can_advance_without_masking_a_registry_change(tmp_path):
+    path = tmp_path / "registry.sqlite"
+    with sqlite3.connect(path) as c:
+        c.execute("CREATE TABLE registry_metadata(key TEXT PRIMARY KEY, value TEXT)")
+        c.execute("INSERT INTO registry_metadata VALUES ('owner', 'ana')")
+    before = table_state(path)
+    with sqlite3.connect(path) as c:
+        c.execute("INSERT INTO registry_metadata VALUES (?, '7')", (WATERMARK,))
+    assert compare(before, table_state(path), NO_RENAMES) == []
+
+    with sqlite3.connect(path) as c:
+        c.execute("UPDATE registry_metadata SET value='9' WHERE key=?", (WATERMARK,))
+    assert compare(before, table_state(path), NO_RENAMES) == []
+
+    with sqlite3.connect(path) as c:
+        c.execute("UPDATE registry_metadata SET value='ben' WHERE key='owner'")
+    assert compare(before, table_state(path), NO_RENAMES) == ["registry_metadata.value: values changed"]
