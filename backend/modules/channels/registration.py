@@ -235,6 +235,23 @@ class Mail:
     ) -> dict[str, Any]:
         return dict(_inbox_mail.lane(c, who, demo=demo, refresh=refresh, modes=modes))
 
+    def inbox_mail_prepare(
+        self,
+        c: Any,
+        who: Any,
+        *,
+        demo: bool = False,
+        refresh: bool = False,
+        modes: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        return dict(_inbox_mail.prepare(c, who, demo=demo, refresh=refresh, modes=modes))
+
+    def inbox_mail_fetch(self, plan: dict[str, Any]) -> dict[str, Any]:
+        return dict(_inbox_mail.fetch(plan))
+
+    def inbox_mail_finish(self, c: Any, plan: dict[str, Any], fetched: dict[str, Any]) -> dict[str, Any]:
+        return dict(_inbox_mail.finish(c, plan, fetched))
+
     def inbox_mail_owns(self, c: Any, who: Any, mailbox_id: str, modes: dict[str, str] | None = None) -> bool:
         return bool(_inbox_mail.owns(c, who, mailbox_id, modes=modes))
 

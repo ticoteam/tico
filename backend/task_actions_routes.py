@@ -1268,9 +1268,10 @@ def task(request: Request, tid: str, deps: Injected, view: Literal["detail"] | N
         # its timeline on this without reading the thread first.
         own_thread = bool(cid) and ((H.conversation(c, cid) or {}).get("task_id") == tid)
         slim = view == "detail"
+        parts = {"total": len(child_rows), "done": sum(t["status"] in ("done", "closed") for t in child_rows)}
         return {
             "task": {
-                **s.task_view(row, c, visible_sql=related_sql, who=who),
+                **s.task_view(row, c, visible_sql=related_sql, who=who, parts=parts),
                 # Task comments have no followers; kept empty for older clients. `notify_done` holds the caller's opt-in.
                 "followers": [],
                 "notify_done": H.task_private_readable(c, who.actor, row)

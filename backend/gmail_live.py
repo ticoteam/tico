@@ -284,17 +284,18 @@ def _header_map(raw):
     return out
 
 
-def inbox_unread(c, mailbox, limit=50):
+def inbox_unread(c, mailbox, limit=50, token=None):
     """The newest `limit` unread messages in the mailbox's INBOX, newest first, each {id, thread_id, from, subject, date,
-    list_id, label_ids, internal_date}: headers and labels only, no snippet and no body (INBOX_FIELDS)."""
-    token = _token(c, mailbox)
-    ids = message_ids(c, mailbox, INBOX_QUERY, min(LIMIT_MAX, max(1, limit)))
+    list_id, label_ids, internal_date}: headers and labels only, no snippet and no body (INBOX_FIELDS). `token`: one
+    the caller already holds for the mailbox, so the call needs no database (`c` may be None)."""
+    tk = token or _token(c, mailbox)
+    ids = message_ids(c, mailbox, INBOX_QUERY, min(LIMIT_MAX, max(1, limit)), token=tk)
 
     def one(mid):
         raw = _get(
             mailbox,
             "messages/" + urllib.parse.quote(mid, safe=""),
-            token,
+            tk,
             format="metadata",
             metadataHeaders=builtins.list(INBOX_HEADERS),
             fields=INBOX_FIELDS,
@@ -416,15 +417,16 @@ def sent_timestamp_ms(mailbox, token, message_id, thread_id) -> int | None:
     return _internal_date_ms(raw) if (raw.get("id"), raw.get("threadId")) == (message_id, thread_id) else None
 
 
-def message_ids(c, mailbox, query, limit=100):
-    """Resolve a bounded selection before changing labels, so paging never sees our own changes."""
+def message_ids(c, mailbox, query, limit=100, token=None):
+    """Resolve a bounded selection before changing labels, so paging never sees our own changes. `token`: one the caller
+    already holds for the mailbox, so the call needs no database (`c` may be None)."""
     cap = min(500, max(1, limit))
-    token, ids, seen_pages, cursor = _token(c, mailbox), [], set(), ""
+    tk, ids, seen_pages, cursor = token or _token(c, mailbox), [], set(), ""
     while len(ids) < cap:
         params = {"q": query, "maxResults": cap - len(ids), "fields": LIST_PAGE_FIELDS}
         if cursor:
             params["pageToken"] = cursor
-        page = _get(mailbox, "messages", token, **params)
+        page = _get(mailbox, "messages", tk, **params)
         rows, cursor = page.get("messages", []), page.get("nextPageToken") or ""
         if (
             not isinstance(rows, builtins.list)

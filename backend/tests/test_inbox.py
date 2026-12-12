@@ -632,11 +632,12 @@ def test_inbox_sources_roundtrip_controls_external_feeds_and_validates_modes(api
         )
 
     monkeypatch.setattr(gmail_watch, "watched", lambda c, addr: True)
-    monkeypatch.setattr(gmail_live, "labels", lambda c, addr: [])
+    monkeypatch.setattr(gmail_live, "_token", lambda *a, **k: "token")
+    monkeypatch.setattr(gmail_live, "labels", lambda c, addr, **k: [])
     monkeypatch.setattr(
         gmail_live,
         "inbox_unread",
-        lambda c, addr, limit: [
+        lambda c, addr, limit, **k: [
             {
                 "id": f"m-{addr}",
                 "thread_id": f"t-{addr}",
@@ -731,11 +732,12 @@ def test_delegated_personal_mailbox_in_sources_taints_assistant_turn_while_share
         )
 
     monkeypatch.setattr(gmail_watch, "watched", lambda c, addr: True)
-    monkeypatch.setattr(gmail_live, "labels", lambda c, addr: [])
+    monkeypatch.setattr(gmail_live, "_token", lambda *a, **k: "token")
+    monkeypatch.setattr(gmail_live, "labels", lambda c, addr, **k: [])
     monkeypatch.setattr(
         gmail_live,
         "inbox_unread",
-        lambda c, addr, limit: [
+        lambda c, addr, limit, **k: [
             {
                 "id": f"m-{addr}",
                 "thread_id": f"t-{addr}",

@@ -167,8 +167,8 @@ def test_a_read_out_while_the_mailbox_changed_is_not_kept(api, gmail, monkeypatc
     real = gmail_live.inbox_unread
     reads = []
 
-    def read_while_organized(c, address, limit):
-        found = real(c, address, limit)
+    def read_while_organized(c, address, limit, **kw):
+        found = real(c, address, limit, **kw)
         reads.append(address)
         if len(reads) == 1:
             M.invalidate("ben@acme.example")  # mail.organize lands while this read is out

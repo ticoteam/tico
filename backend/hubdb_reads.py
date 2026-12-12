@@ -14,6 +14,7 @@ Four constants of this section stay in hubdb.py, since each reads a hubdb name a
 
 import json
 import re
+import threading
 from collections.abc import Callable
 from typing import Any, cast
 
@@ -780,12 +781,38 @@ def tasks(
     return rows
 
 
+_TASK_COLUMNS_LOCK = threading.Lock()
+
+
+def _task_columns_cache(conn: Any) -> dict[Any, tuple[str, ...]] | None:
+    """Per-store `{pool_file: (col, ...)}` cache on the store's pooled connection class, separate from `tables_seen`.
+    Returns None for non-pooled connections so callers fall back cleanly to `PRAGMA table_info(tasks)`."""
+    if getattr(conn, "pool_file", None) is None or getattr(conn, "tables_seen", None) is None:
+        return None
+    cls = type(conn)
+    cache: dict[Any, tuple[str, ...]] | None = getattr(cls, "task_columns_seen", None)
+    if cache is None:
+        with _TASK_COLUMNS_LOCK:
+            cache = getattr(cls, "task_columns_seen", None)
+            if cache is None:
+                cache = {}
+                cast(Any, cls).task_columns_seen = cache
+    return cache
+
+
 def _task_columns(conn: Any, leave_out: Any) -> str:
     """The select list of a task row without the columns `leave_out` names: `*` when it names none."""
     if not leave_out:
         return "*"
+    cache = _task_columns_cache(conn)
+    pool_file = conn.pool_file if cache is not None else None
+    cols = cache.get(pool_file) if cache is not None else None
+    if cols is None:
+        cols = tuple(str(row[1]) for row in conn.execute("PRAGMA table_info(tasks)"))
+        if cache is not None and cols:
+            cache[pool_file] = cols
     left = set(leave_out)
-    return ",".join(f'"{row[1]}"' for row in conn.execute("PRAGMA table_info(tasks)") if row[1] not in left)
+    return ",".join(f'"{col}"' for col in cols if col not in left)
 
 
 def _kept_task_rows(conn: Any, found: Any, partial: bool = False):

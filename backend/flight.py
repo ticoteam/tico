@@ -1706,16 +1706,58 @@ def worst_drop_minutes(c, since, limit):
 # ---------------------------------------------------------------------------- the database itself
 
 
+def _is_virtual(sql):
+    words = str(sql or "").upper().split()
+    return words[:3] == ["CREATE", "VIRTUAL", "TABLE"]
+
+
+def _segments(low, high):
+    """Non-empty inclusive `[s_i, hi]` rowid segments partitioning `[low, high + 1)` into at most SAMPLE_WINDOWS
+    slices (skipping empty slices when `high == low` or `high - low + 1 < SAMPLE_WINDOWS`)."""
+    span = high - low + 1
+    out = []
+    for i in range(SAMPLE_WINDOWS):
+        s_i = low + (span * i) // SAMPLE_WINDOWS
+        s_next = low + (span * (i + 1)) // SAMPLE_WINDOWS
+        if s_next > s_i:
+            out.append((s_i, s_next - 1))
+    return out
+
+
+def _segment_count(c, q, seg_rows, hi):
+    """Estimated row count inside one `[s_i, hi]` segment: exact when `< SAMPLE_ROWS`, else scaled by local density."""
+    n = len(seg_rows)
+    if n == 0:
+        return 0
+    if n < SAMPLE_ROWS:
+        return n
+    first = seg_rows[0][0]
+    sample_end = seg_rows[-1][0]
+    last_row = c.execute(f"SELECT rowid FROM {q} WHERE rowid <= ? ORDER BY rowid DESC LIMIT 1", (hi,)).fetchone()
+    last = max(sample_end, last_row[0]) if last_row is not None else sample_end
+    return min(last - first + 1, max(SAMPLE_ROWS, round(SAMPLE_ROWS * (last - first + 1) / (sample_end - first + 1))))
+
+
 def _rows(c, table):
-    """About how many rows `table` holds, from its rowid span: exact for a log pruned from its oldest end, a little
-    high for one deleted from the middle. count(*) read every page of a table of millions of rows each hour, for
-    minutes, holding a read snapshot that kept the WAL from resetting. A table without rowids is counted."""
+    """Estimated row count of `table` from per-segment density over SAMPLE_WINDOWS rowid slices: exact when a segment
+    holds fewer than SAMPLE_ROWS rows, and bounded on large tables without scanning every page (which held a read
+    snapshot that kept the WAL from resetting). A table without rowids is counted directly."""
+    q = _quote(table)
     try:
         # One aggregate per SELECT: SQLite answers min() or max() from the b-tree's end only when it is alone.
-        low, high = c.execute(f"SELECT (SELECT min(rowid) FROM {table}), (SELECT max(rowid) FROM {table})").fetchone()
+        low, high = c.execute(f"SELECT (SELECT min(rowid) FROM {q}), (SELECT max(rowid) FROM {q})").fetchone()
     except sqlite3.OperationalError:
-        return c.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
-    return 0 if high is None else high - low + 1
+        return c.execute(f"SELECT count(*) FROM {q}").fetchone()[0]
+    if high is None:
+        return 0
+    total = 0
+    for s_i, hi in _segments(low, high):
+        seg_rows = c.execute(
+            f"SELECT rowid FROM {q} WHERE rowid >= ? AND rowid <= ? ORDER BY rowid LIMIT ?",
+            (s_i, hi, SAMPLE_ROWS),
+        ).fetchall()
+        total += _segment_count(c, q, seg_rows, hi)
+    return total
 
 
 def db_stats(store, sizes=True):
@@ -1729,8 +1771,10 @@ def db_stats(store, sizes=True):
     with store.read() as c:
         page_size = c.execute("PRAGMA page_size").fetchone()[0]
         free = c.execute("PRAGMA freelist_count").fetchone()[0] * page_size
-        objects = c.execute("SELECT name, type, tbl_name FROM sqlite_master WHERE type IN ('table','index')").fetchall()
-    present = {name for name, kind, _ in objects if kind == "table"}
+        objects = c.execute(
+            "SELECT name, type, tbl_name, sql FROM sqlite_master WHERE type IN ('table','index')"
+        ).fetchall()
+    present = {name for name, kind, _, _ in objects if kind == "table"}
     if sizes:
         detail["objects"] = _object_sizes(store, page_size, objects)
     for table, column in BIG.items():
@@ -1748,24 +1792,39 @@ def _quote(name):
     return '"' + name.replace('"', '""') + '"'
 
 
-def _sample(c, table):
-    """`(rows, {column: average bytes})` for `table`: `rows` as `_rows` counts them, and the averages from SAMPLE_WINDOWS
-    runs of SAMPLE_ROWS rows spread over its rowid range. Only the values' lengths are read, never sent anywhere."""
-    cols = [r[1] for r in c.execute(f"PRAGMA table_info({_quote(table)})")]
-    rows = _rows(c, table)
+def _sample(c, table, *, exact=False):
+    """`(rows, {column: average bytes})` for `table`: `rows` from per-segment density over SAMPLE_WINDOWS runs of
+    SAMPLE_ROWS rows spread over its rowid range (or exact `count(*)` for WITHOUT ROWID and virtual-table `_data`
+    shadow tables whose rowids are sparse 64-bit block IDs). Only the values' lengths are read, never sent anywhere."""
     q = _quote(table)
+    cols = [r[1] for r in c.execute(f"PRAGMA table_info({q})")]
     exprs = ", ".join(f"coalesce(length(CAST({_quote(col)} AS BLOB)), 0)" for col in cols)
     sample = []
-    if rows and cols:
+    if exact:
+        rows = c.execute(f"SELECT count(*) FROM {q}").fetchone()[0]
+        if rows and cols:
+            sample = c.execute(f"SELECT {exprs} FROM {q} LIMIT ?", (SAMPLE_ROWS * SAMPLE_WINDOWS,)).fetchall()
+    else:
         try:
             low, high = c.execute(f"SELECT (SELECT min(rowid) FROM {q}), (SELECT max(rowid) FROM {q})").fetchone()
-            for i in range(SAMPLE_WINDOWS):
-                start = low + (high - low) * i // SAMPLE_WINDOWS
-                sample += c.execute(
-                    f"SELECT {exprs} FROM {q} WHERE rowid >= ? ORDER BY rowid LIMIT ?", (start, SAMPLE_ROWS)
-                ).fetchall()
-        except sqlite3.OperationalError:  # a table without rowids: its first rows
-            sample = c.execute(f"SELECT {exprs} FROM {q} LIMIT ?", (SAMPLE_ROWS * SAMPLE_WINDOWS,)).fetchall()
+        except sqlite3.OperationalError:  # a table without rowids: count it and sample its first rows
+            rows = c.execute(f"SELECT count(*) FROM {q}").fetchone()[0]
+            if rows and cols:
+                sample = c.execute(f"SELECT {exprs} FROM {q} LIMIT ?", (SAMPLE_ROWS * SAMPLE_WINDOWS,)).fetchall()
+        else:
+            if high is None:
+                rows = 0
+            else:
+                rows = 0
+                select = f"rowid, {exprs}" if cols else "rowid"
+                for s_i, hi in _segments(low, high):
+                    seg_rows = c.execute(
+                        f"SELECT {select} FROM {q} WHERE rowid >= ? AND rowid <= ? ORDER BY rowid LIMIT ?",
+                        (s_i, hi, SAMPLE_ROWS),
+                    ).fetchall()
+                    rows += _segment_count(c, q, seg_rows, hi)
+                    if cols and seg_rows:
+                        sample.extend(r[1:] for r in seg_rows)
     averages = {col: sum(r[i] for r in sample) / len(sample) if sample else 0.0 for i, col in enumerate(cols)}
     return rows, averages
 
@@ -1774,14 +1833,22 @@ def _object_sizes(store, page_size, objects):
     """Estimated bytes of the 40 largest tables and indexes, `{name: bytes}`. A table is its rows times its record size
     (the column averages from `_sample`, plus a few header bytes per row). An index is its table's rows times its
     columns' averages and a rowid, 8 bytes for an expression. Partial indexes count every row, so they read high.
-    Every object is at least one page, as a b-tree always is. Each table and its indexes are one short read."""
+    Virtual tables are skipped (their shadow tables hold the bytes), and `<vt>_data` shadow tables use exact `count(*)`
+    so 64-bit FTS block IDs never inflate row counts. Every object is at least one page, as a b-tree always is. Each
+    table and its indexes are one short read."""
     sizes = {}
-    tables = [("sqlite_schema", "table", "sqlite_schema")] + [obj for obj in objects if obj[1] == "table"]
-    for name, _, _ in tables:
+    virtual_tables = {obj[0] for obj in objects if obj[1] == "table" and _is_virtual(obj[3] if len(obj) > 3 else "")}
+    exact_tables = {f"{vt}_data" for vt in virtual_tables}
+    tables = [("sqlite_schema", "table", "sqlite_schema", "")] + [
+        obj for obj in objects if obj[1] == "table" and obj[0] not in virtual_tables
+    ]
+    for obj in tables:
+        name = obj[0]
         with store.read() as c:
-            rows, averages = _sample(c, name)
+            rows, averages = _sample(c, name, exact=name in exact_tables)
             sizes[name] = rows * (len(averages) + 3 + sum(averages.values()))
-            for index, kind, table in objects:
+            for idx in objects:
+                index, kind, table = idx[0], idx[1], idx[2]
                 if kind == "index" and table == name:
                     columns = [r[2] for r in c.execute(f"PRAGMA index_info({_quote(index)})")]
                     sizes[index] = rows * (5 + sum(averages.get(col, 8) for col in columns))

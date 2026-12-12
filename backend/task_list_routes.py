@@ -1200,7 +1200,7 @@ def readers(auth):
             value.pop("routine", None)  # present only on housekeeping (H.task_create): most rows are not
         return value
 
-    def task_view(row, c=None, visible_sql="1", who=None):
+    def task_view(row, c=None, visible_sql="1", who=None, *, parts=None):
         """The task as JSON, full (docs/dev/pipelines-v3-cutover.md, "The task as JSON"): its plain fields with the
         engine's (H.task_view: where it is, whose turn it is, what it takes to leave its stage, for this reader) laid
         over them. Without a connection, the plain fields alone."""
@@ -1265,15 +1265,18 @@ def readers(auth):
         value["links"] = H.task_links(c, row["id"])
         value["children_summary"] = H.children_summary(c, row["id"], visible_sql)
         value["pr_state"] = H.pr_state(value["links"])
-        counts = c.execute(
-            "SELECT COUNT(*), SUM(status IN ('done','closed')) FROM tasks WHERE id IN ("
-            + TR.CHILD_IDS
-            + ") AND ("
-            + visible_sql
-            + ")",
-            (row["id"],),
-        ).fetchone()
-        value["parts"] = {"total": counts[0] or 0, "done": counts[1] or 0}
+        if parts is None:
+            counts = c.execute(
+                "SELECT COUNT(*), SUM(status IN ('done','closed')) FROM tasks WHERE id IN ("
+                + TR.CHILD_IDS
+                + ") AND ("
+                + visible_sql
+                + ")",
+                (row["id"],),
+            ).fetchone()
+            value["parts"] = {"total": counts[0] or 0, "done": counts[1] or 0}
+        else:
+            value["parts"] = parts
         from . import risk
 
         matter = risk.matter_of(c, who, row["id"])  # its facts as a matter, when it carries a risk's
