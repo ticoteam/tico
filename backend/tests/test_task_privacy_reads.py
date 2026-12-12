@@ -6,13 +6,13 @@ import time
 import pytest
 
 from backend import bot_settings as BS
-from backend import read_cache, task_privacy, views
+from backend import events, privacy_index, read_cache, task_privacy, threads, views
 from backend import sql as SQL
 from backend.auth import Identity
 from backend.enqueue import enqueue_stored
 from backend.store import H, Problem, encode
 from backend.tests.helpers import engine as X
-from backend.tests.helpers.api import assign, claim, get, headers, post, ready, runner, setup_attempt  # noqa: F401
+from backend.tests.helpers.api import assign, claim, get, headers, post, put, ready, runner, setup_attempt  # noqa: F401  (fixtures)
 from backend.tests.helpers.task_privacy_reads import sql, traced, traced_get
 
 
@@ -1143,3 +1143,161 @@ def test_a_snapshot_of_a_meetings_task_stays_unreadable_once_the_task_is_deleted
         assert c.execute("SELECT count(*) FROM tasks WHERE id=?", (t["id"],)).fetchone()[0] == 0
         assert not task_reads._could_read(c, rule, t["id"], ref)  # the trash copy still names the meeting
         assert task_reads._could_read(c, "(tasks.owner_id='human:cara')", t["id"], ref)  # a rule that never asks
+
+
+def test_read_index_blob_hides_orphaned_and_versioned_trashed_blobs_and_letters(api):
+    """ReadIndex.blob mirrors task_privacy.blob_readable for trashed task files (including versioned rows) and letters."""
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO blobs(id, owner, digest, size, name, content_type, created_at) VALUES "
+            "('blob-trashed', 'human:ana', 'deadbeef', 10, 'note.txt', 'text/plain', '2026-01-01T00:00:00Z'),"
+            "('blob-deleted-task-only', 'human:ana', 'feedface', 10, 'only.txt', 'text/plain', '2026-01-01T00:00:00Z'),"
+            "('blob-letter', 'human:ana', 'cafebabe', 12, 'scan.pdf', 'application/pdf', '2026-01-01T00:00:00Z')"
+        )
+        c.execute("INSERT INTO task_trash_assets(task_id, blob_id) VALUES ('task-gone', 'blob-trashed')")
+        # Even when a bot_file_versions row still references the deleted task (with or without task_trash_assets),
+        # ReadIndex.blob must refuse the missing task just like task_privacy.blob_readable.
+        c.execute(
+            "INSERT INTO bot_files(id, bot_id, scope, identity, title, kind, locator, current_version, task_id, first_activity_at, last_activity_at) VALUES "
+            "('bf-gone', 'ops', 'task:task-gone', 'note.txt', 'note.txt', 'file', 'note.txt', 1, 'task-gone', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),"
+            "('bf-gone-2', 'ops', 'task:task-gone-2', 'only.txt', 'only.txt', 'file', 'only.txt', 1, 'task-gone-2', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
+        )
+        c.execute(
+            "INSERT INTO bot_file_versions(file_id, version, blob_id, digest, size, name, mime, actor, created_at) VALUES "
+            "('bf-gone', 1, 'blob-trashed', 'deadbeef', 10, 'note.txt', 'text/plain', 'human:ana', '2026-01-01T00:00:00Z'),"
+            "('bf-gone-2', 1, 'blob-deleted-task-only', 'feedface', 10, 'only.txt', 'text/plain', 'human:ana', '2026-01-01T00:00:00Z')"
+        )
+        # Private letter linked to a private task owned by ana: ana can read via SQL, ben/cara cannot, and no TypeError.
+        c.execute(
+            "INSERT INTO tasks(id, title, status, owner_id, requester_id, private, created_at, updated_at) "
+            "VALUES ('task-priv-ltr', 'Private letter task', 'open', 'human:ana', 'human:ana', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
+        )
+        outbox = c.execute("SELECT id FROM letter_outboxes LIMIT 1").fetchone()
+        if not outbox:
+            c.execute(
+                "INSERT INTO letter_outboxes(id, kind, name, created_at, updated_at) "
+                "VALUES ('ob-1', 'company', 'Company', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
+            )
+            outbox_id = "ob-1"
+        else:
+            outbox_id = outbox[0]
+        c.execute(
+            "INSERT INTO letters(id, outbox_id, requested_by, task_id, recipient, recipient_hash, return_address, "
+            "mail_class, color, duplex, source_blob_id, created_at, updated_at) "
+            "VALUES ('ltr-1', ?, 'human:ana', 'task-priv-ltr', '{}', 'h1', '{}', 'first_class', 0, 0, "
+            "'blob-letter', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            (outbox_id,),
+        )
+    with api.app.state.store.read() as c:
+        cara = Identity("human:cara", "human")
+        ana = Identity("human:ana", "owner")
+        idx_cara = privacy_index.ReadIndex(c, cara)
+        idx_ana = privacy_index.ReadIndex(c, ana)
+        assert idx_cara.blob("blob-trashed") is False
+        assert idx_ana.blob("blob-deleted-task-only") is False
+        assert task_privacy.blob_readable(c, "human:ana", "blob-deleted-task-only") is False
+        assert task_privacy.blob_readable(c, "human:cara", "blob-trashed") is False
+        assert idx_cara.blob("blob-letter") is False
+        assert idx_ana.blob("blob-letter") is True
+    from backend.tests.helpers.sql import query as sql_query
+
+    # Also verify guarded SQL views return blob-letter for ana, hide it from ben, and hide blob-deleted-task-only from uploader ana.
+    assert sql_query(api, "SELECT id FROM blobs WHERE id='blob-deleted-task-only'", token="ana-test")["rows"] == []
+    assert sql_query(api, "SELECT id FROM blobs WHERE id='blob-letter'", token="ana-test")["rows"] == [["blob-letter"]]
+    assert sql_query(api, "SELECT id FROM blobs WHERE id='blob-letter'", token="ben-test")["rows"] == []
+
+
+def test_task_privacy_page_enforces_legacy_gate(api):
+    """task_privacy.page() filters migrated legacy_audience='shared:<bot>' messages just like message_readable()."""
+    rev = get(api, "bots/ops/access")["revision"]
+    put(
+        api,
+        "bots/ops/access",
+        {
+            "see": {"everyone": True},
+            "read": {"people": ["ana"]},
+            "write": {"everyone": True},
+            "revision": rev,
+        },
+    )
+    with api.app.state.store.transaction() as c:
+        cid = "conv-legacy-home"
+        c.execute(
+            "INSERT INTO conversations(id, kind, audience, owner_id, created_at, updated_at) "
+            "VALUES (?, 'chat', 'home', 'bot:ops', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            (cid,),
+        )
+        c.execute(
+            "INSERT INTO messages(id, conversation_id, sender_id, body, seq, legacy_audience, created_at) "
+            "VALUES ('msg-legacy-1', ?, 'bot:ops', 'old shared note', 1, 'shared:ops', '2026-01-01T00:00:00Z')",
+            (cid,),
+        )
+    with api.app.state.store.read() as c:
+        who = Identity("human:cara", "human")
+        rows = task_privacy.page(c, who, "conv-legacy-home", auth=api.app.state.auth)["messages"]
+        assert [m["id"] for m in rows] == []
+
+
+def test_threads_message_sql_quotes_inner_conversations_and_bot_readable_sql_handles_own_ask(api):
+    """threads.message_sql uses inner() table names and readable_sql matches bot own-ask parity."""
+    with api.app.state.store.read() as c:
+        who = Identity("human:ana", "owner")
+        v = threads.viewer(api.app.state.auth, who)
+        sql_out = threads.message_sql(c, v, "", inner=lambda name: f"__inner_{name}")
+        assert "FROM conversations " not in sql_out
+
+        bot_who = Identity("bot:ops", "bot", runner_id="r1", attempt_id="a1")
+        bv = threads.viewer(api.app.state.auth, bot_who)
+        bot_sql = threads.readable_sql(c, bv, "", inner=lambda name: f"__inner_{name}", tasks="SELECT id FROM tasks")
+        assert "kind='ask'" in bot_sql
+        assert "r.audience='personal'" in bot_sql
+
+
+def test_trashed_visible_handles_real_task_delete_snapshot_and_unreadable_bot(api):
+    """SSE _trashed_visible reads task_delete's nested rows.tasks[0] snapshot (including assignee_id) and bot read rules."""
+    rev = get(api, "bots/ops/access")["revision"]
+    put(
+        api,
+        "bots/ops/access",
+        {
+            "see": {"everyone": True},
+            "read": {"people": ["ana"]},
+            "write": {"everyone": True},
+            "revision": rev,
+        },
+    )
+    with api.app.state.store.transaction() as c:
+        # Match task_delete.py:382 exact shape: {"rows": {"tasks": [...]}, "pointers": {...}}.
+        snap_unreadable = {
+            "rows": {"tasks": [{"id": "t-del-1", "owner_id": "bot:ops", "requester_id": "human:ana", "private": 0}]},
+            "pointers": {},
+        }
+        snap_assigned = {
+            "rows": {
+                "tasks": [
+                    {
+                        "id": "t-del-2",
+                        "owner_id": "human:ana",
+                        "requester_id": "human:ana",
+                        "assignee_id": "human:cara",
+                        "private": 1,
+                    }
+                ]
+            },
+            "pointers": {},
+        }
+        c.execute(
+            "INSERT INTO task_trash(task_id, title, requester, owner, status, private, deleted_at, deleted_by, rows) VALUES "
+            "('t-del-1', 'Ops task', 'human:ana', 'bot:ops', 'open', 0, '2026-01-01T00:00:00Z', 'human:ana', ?),"
+            "('t-del-2', 'Assigned private', 'human:ana', 'human:ana', 'open', 1, '2026-01-01T00:00:00Z', 'human:ana', ?)",
+            (json.dumps(snap_unreadable), json.dumps(snap_assigned)),
+        )
+    with api.app.state.store.read() as c:
+        cara = Identity("human:cara", "human")
+        ana = Identity("human:ana", "owner")
+        ben = Identity("human:ben", "human")
+        assert events._trashed_visible(c, api.app.state.auth, cara, "t-del-1") is False
+        assert events._trashed_visible(c, api.app.state.auth, ana, "t-del-1") is True
+        # Cara was the human assignee on t-del-2 (only present inside nested rows.tasks[0]), so she gets gone=True while ben does not.
+        assert events._trashed_visible(c, api.app.state.auth, cara, "t-del-2") is True
+        assert events._trashed_visible(c, api.app.state.auth, ben, "t-del-2") is False
