@@ -226,6 +226,8 @@ def run_restart(api, args):
     )
 
 
+# `tico run list` and `restart` (clients/cli_spec.py), each side of the hand-built `run export`, which writes files here.
+RUN_LIST = Command("run list", "a bot's recent runs", example="tico run list builder --since 24h")
 RUN_RESTART = Command(
     "run restart",
     "retry a held Burst job in a fresh session on Base",
@@ -415,6 +417,9 @@ def assistant_learned(api, args):
 )
 def live_brief(api, args):
     return spoken(api.get("live/brief" + (f"?since={args['since']}" if args.get("since") else "")))
+
+
+BRIEF = (Command("brief", "alerts, who needs the person, what bots said since --since", example="tico brief"),)
 
 
 # What a voice assistant reads aloud: every token it reads is a delay before it speaks (so answers stay small).
@@ -670,14 +675,23 @@ ASSISTANT = (
     ),
 )
 
-# `tico update ...` and `tico changelog ...` (clients/cli_spec.py). `update create` is still built in
-# clients/hubcli.py, with its own argument list.
-UPDATE = (Group("update", "create and read the bots' updates"),)
 # `--kind` was the daily/weekly switch. Installed playbooks still pass it (`tico update list --kind weekly`), so it is
 # parsed, hidden and never sent: every update is one kind now.
 RETIRED_KIND = Arg("kind", flag="--kind", local=True, help=argparse.SUPPRESS)
-# After the hand-built `update create`, so `tico update` lists its leaves in the order it always has.
-UPDATE_AFTER_CREATE = (
+# `tico update ...` and `tico changelog ...` (clients/cli_spec.py).
+UPDATE = (
+    Group("update", "create and read the bots' updates"),
+    Command(
+        "update create",
+        "post your update when Tico asks for it: three plain-English bullets (plus any Blocked: or Suggestion: lines)",
+        args=(
+            Arg("body", positional=True, nargs="?"),
+            Arg("suggestions_seen", "--suggestion"),
+            Arg("delivery_batch_id", "--delivery-batch"),
+            RETIRED_KIND,
+        ),
+        example="tico update create '- Shipped the fix'",
+    ),
     Command(
         "update redo",
         "ask the bots again for a past day's update in the current shape (owner)",

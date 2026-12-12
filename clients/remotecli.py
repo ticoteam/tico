@@ -14,7 +14,7 @@ from pathlib import Path
 
 if __package__ in (None, ""):  # imported by a script run from anywhere
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from clients import cli_spec, hubcli_pipelines
+from clients import cli_spec
 from clients.commands.calls import calendar_names, calendar_notes, calendar_text
 from clients.renderers import contacts_text as contacts_text
 from clients.tico import APIError, Client, tool_mark
@@ -250,15 +250,11 @@ def run(args, who=None):
         return calendar_command(client, args)
     if (spec := cli_spec.of(args)) is not None:  # a command declared as a spec (clients/cli_spec.py)
         return spec.call(client, args)
-    if fn in hubcli_pipelines.COMMANDS:  # `tico task request` and the other pipeline leaves
-        return via_tool(client, args)
 
     from clients.commands import connections as hubtools_connections
 
     if fn in hubtools_connections.COMMANDS:
         return hubtools_connections.run_command(client, args)
-    if args.cmd == "alerts":
-        return via_tool(client, args)
     if args.cmd == "contacts":
         return via_tool(client, _contacts_args(args))
     if fn in ("token list", "token create", "token revoke"):  # clients/cli_plumbing.py
@@ -289,26 +285,9 @@ def run(args, who=None):
                 },
             )
         return product_repo_create(client, args.name, confirm=args.confirm)
-    if fn in ("bot copy", "skill copy", "skill submit"):
-        return via_tool(client, args)  # they work in this computer's workspace (clients/botcopy.py)
-    if fn == "skill list":
-        return via_tool(client, args)
-    if fn == "bot app-shot":
-        return via_tool(client, args)  # it writes the PNG on this computer
     if args.cmd in ("template", "bot"):  # `bot create`, `check` and `model`; the other bot leaves are specs
         return bots(client, args)
-    if fn in (
-        "update create",
-        "origin show",
-        "brief",
-        "mcp stats",
-        "calendar list",
-        "run list",
-        "message list",
-        "message mark-read",
-        "setup show",
-        "setup complete",
-    ):
+    if fn == "calendar list":
         return via_tool(client, args)
     if fn == "run export":
         from clients import hubtools
@@ -317,10 +296,6 @@ def run(args, who=None):
             return hubtools.BY_NAME["tico_run_export"]["fn"](client, {"run": args.run})
         found = hubtools.run_export_full(client, args.run)
         return {"written": hubtools.write_fixture(found, Path(args.out or "."))}
-    if args.cmd == "chat":
-        return via_tool(client, args)
-    if fn == "audit":
-        return via_tool(client, args)
     if args.cmd in ("api", "credential") or fn == "message redact":
         return agent_ops_tools(client, args)
     if args.cmd == "classify":
@@ -328,8 +303,6 @@ def run(args, who=None):
 
         text = Path(args.file).read_text(errors="replace") if args.file else sys.stdin.read()
         return hubtools.BY_NAME["tico_classify"]["fn"](client, {"text": text})
-    if fn in ("decision readout", "decision outcome"):
-        return via_tool(client, args)
     if args.cmd == "decision":
         return judge(client, args)
     if fn == "meeting import":  # the other meeting leaves are specs (clients/commands/calls.py)
@@ -363,8 +336,6 @@ def run(args, who=None):
         if fn == "service-key revoke":
             return client.post("service-keys/" + args.id + "/revoke", {}, key=os.environ.get("HUB_OPERATION_ID"))
         return client.get("service-keys")["keys"]
-    if args.cmd == "ok":
-        return unwrap(via_tool(client, args))
     identity = []  # GET /me, read the first time a command needs the caller: most of these never do
 
     def me():
@@ -440,8 +411,6 @@ def run(args, who=None):
             waiting="true" if args.waiting else None,
             limit=args.limit,
         )
-    if fn == "note delete":
-        return call_tool("tico_note_delete", {"id": args.id})
     if cmd == "task":
         asked = getattr(args, "on_behalf_of", None) or False
         if sub == "create":
@@ -483,13 +452,6 @@ def run(args, who=None):
             ):
                 fields[field] = getattr(args, field, None)
             return unwrap(hubtools.task_create(client, {k: v for k, v in fields.items() if v is not None}))
-        if sub == "ask":
-            # The engine's commands (docs/dev/pipelines-v3.md S16): each sends the version the bot passed, never one read now.
-            return unwrap(via_tool(client, args))
-        if sub == "give":  # `--to <person>`, or the person as a third word
-            args.to = args.to or args.to_person
-            del args.to_person
-            return unwrap(via_tool(client, args))
         if sub == "comment":
             from clients.task_review import attachment
 
@@ -516,8 +478,6 @@ def run(args, who=None):
             if asked:
                 fields["on_behalf_of"] = asked
             return call_tool("tico_task_comment", fields)  # a CommentResult, never a bare task
-        if sub in ("relate", "unrelate"):
-            return via_tool(client, args)  # the tool says what to do instead of blocks and blocked_by
         if sub == "attach":
             if getattr(args, "replaces", None) is not None and (
                 getattr(args, "doc", None) or getattr(args, "req", None)
@@ -568,10 +528,6 @@ def run(args, who=None):
         if not isinstance(read, dict):
             raise APIError("file", "--file must hold a JSON object")
         return post("listening/sources/" + quote(args.source, safe="") + "/items", read)
-    if fn == "conversation show":
-        return call_tool(
-            "tico_conversation_show", {"conversation": args.conversation, "before": args.before, "since": args.since}
-        )
     if cmd == "automation":
         return automation(client, args)
     if cmd == "calendar":

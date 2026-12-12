@@ -1442,9 +1442,25 @@ def _repos_run(api, fields):
     return result
 
 
-# `tico bot repos` (after the hand-built bot leaves in clients/hubcli.py): tico_bot_repos_get without a mode, else
-# tico_bot_repos_set.
+# `tico bot app-shot`, `copy` and `repos`, after the hand-built bot leaves in clients/hubcli.py. `repos` runs
+# tico_bot_repos_get without a mode, else tico_bot_repos_set.
 BOT_REPOS = (
+    Command(
+        "bot app-shot",
+        "a screenshot of the app as you see it, read only: --width 390 for a phone, 1280 for a desktop",
+        args=(
+            Arg("path", positional=True, nargs="?", default="/"),
+            Arg("out", "--out"),
+            Arg("width", default=390),
+            Arg("full", default=None),
+        ),
+        example="tico bot app-shot /tasks --out tasks.png --width 1280",
+    ),
+    Command(
+        "bot copy",
+        "copy a bot into a new one the requester owns (Agent Ops)",
+        example="tico bot copy builder --slug builder-2 --with-memory",
+    ),
     Command(
         "bot repos",
         "read or set a bot’s repository access",
@@ -1489,5 +1505,28 @@ AGENT = (
         "agent pair decline",
         "turn down the profile that printed this code",
         example="tico agent pair decline K7QM-4F2P",
+    ),
+)
+
+# `tico skill ...` (clients/cli_spec.py): `copy` and `submit` work in this computer's workspace (clients/botcopy.py).
+SKILL = (
+    Group("skill", "skills: list and search them, copy one to other bots, or propose one to the company's directory"),
+    Command(
+        "skill list",
+        "every skill on Library › Skills, by job function and search words",
+        args=(Arg("q", positional=True, nargs="*", metavar="WORD"), Arg("function", metavar="F")),
+        example="tico skill list legal review --function legal",
+    ),
+    Command(
+        "skill copy",
+        "copy skills/<skill>/ from one bot into others, a commit in each (Agent Ops)",
+        args=(Arg("bot", "--from", metavar="BOT"), Arg("to", "--to", nargs="+", action="store", metavar="BOT")),
+        example="tico skill copy pdf-reader --from builder --to analyst",
+    ),
+    Command(
+        "skill submit",
+        "propose skills/<skill>/ to the company's Skills directory; an admin approves it after screening",
+        args=(Arg("path", metavar="DIR"), Arg("note", metavar="TEXT"), Arg("base", metavar="N")),
+        example="tico skill submit pdf-reader --note 'Reads scanned PDFs'",
     ),
 )
