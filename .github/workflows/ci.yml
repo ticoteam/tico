@@ -1014,6 +1014,7 @@ jobs:
     permissions:
       actions: write
       contents: read
+      issues: read
     steps:
       - name: Hand this run to main-red.yml
         continue-on-error: true
@@ -1043,5 +1044,8 @@ jobs:
         env:
           TICO_RELEASE_OWNER_HOOK: ${{ secrets.TICO_RELEASE_OWNER_HOOK }}
           TICO_RELEASE_OWNER_HOOK_SECRET: ${{ secrets.TICO_RELEASE_OWNER_HOOK_SECRET }}
+          GH_TOKEN: ${{ github.token }}
+          OPS_ISSUES_REPO: ${{ vars.OPS_ISSUES_REPO }}
+          OPS_ISSUES_TOKEN: ${{ secrets.OPS_ISSUES_TOKEN }}
           TITLE: Validate ${{ inputs.candidate_sha }} as ${{ inputs.version }} from ${{ inputs.previous_release }}
         run: scripts/ci/tell_release_owner.sh validation-red "$TITLE"
