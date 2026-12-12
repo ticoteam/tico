@@ -1579,7 +1579,7 @@ def require_destination(c, who, to, conversation_id, refs, reply=None):
 # A long-lived bot's finished company tasks are most of its rows and change nothing.
 STATUS_TASKS_SQL = "(status IN (%s) OR private IS NOT 0)" % ",".join("'%s'" % s for s in H.ACTIVE_STATUSES)
 # The columns `status` reads of them: never the bodies, which were megabytes a status page on a real install.
-STATUS_TASK_COLUMNS = "id,owner_id,requester_id,status,private,readers,askers,assignee_id,live_meeting_id"
+STATUS_TASK_COLUMNS = "id,owner_id,requester_id,status,private,readers,askers"
 # Who has an ask open on the task's current visit that names a person and is not answered yet (hubdb.status_counts):
 # a bot's ask counts toward its needs_human only where the reader may read the task.
 # The bots waiting on a person on each task: an unanswered ask they put to a person, one entry each.
