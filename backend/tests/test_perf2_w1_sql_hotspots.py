@@ -342,3 +342,60 @@ def test_mark_reachable_batches_query_uses_nocase_index_and_handles_edges(api):
     finally:
         store.read = real_read
     assert len([q for q in queries if "FROM repositories" in q]) == 2
+
+
+def test_page_identities_update_trigger_ignores_noop_rewrites_and_upgrades_legacy_trigger(api):
+    store = api.app.state.store
+    now = H.now()
+    with store.transaction() as c:
+        c.execute(
+            "INSERT INTO blobs(id,owner,digest,size,name,content_type,created_at) "
+            "VALUES('blob-plain-1','human:ana',?,10,'note.txt','text/plain',?)",
+            ("b" * 64, now),
+        )
+        c.execute(
+            "INSERT INTO blobs(id,owner,digest,size,name,content_type,created_at) "
+            "VALUES('blob-thumb-1','human:ana',?,10,'thumb.jpg','image/jpeg',?)",
+            ("c" * 64, now),
+        )
+        c.execute(
+            "INSERT INTO bot_files(id,bot_id,scope,identity,title,kind,mime,locator,first_activity_at,last_activity_at) "
+            "VALUES('file-plain-1','ops','bot','upload:note','Note','file','text/plain','note.txt',?,?)",
+            (now, now),
+        )
+        c.execute(
+            "INSERT INTO bot_file_versions(file_id,version,blob_id,digest,size,name,mime,actor,created_at,media_state) "
+            "VALUES('file-plain-1',1,'blob-plain-1',?,10,'note.txt','text/plain','human:ana',?,'pending')",
+            ("b" * 64, now),
+        )
+        before = c.execute("SELECT value FROM row_clock WHERE name='page_identities'").fetchone()[0]
+
+    # file_metadata settling a plain file sets poster_blob_id/thumb_blob_id=NULL (unchanged): clock must not bump.
+    with store.transaction() as c:
+        c.execute(
+            "UPDATE bot_file_versions SET width=NULL,height=NULL,duration_ms=NULL,"
+            "poster_blob_id=NULL,thumb_blob_id=NULL,preview_html_blob_id=NULL,media_state='none' "
+            "WHERE blob_id='blob-plain-1'"
+        )
+        after_noop = c.execute("SELECT value FROM row_clock WHERE name='page_identities'").fetchone()[0]
+    assert after_noop == before
+
+    # A real change to a watched identity column (NULL -> 'blob-thumb-1') still bumps the clock.
+    with store.transaction() as c:
+        c.execute("UPDATE bot_file_versions SET thumb_blob_id='blob-thumb-1' WHERE blob_id='blob-plain-1'")
+        after_real = c.execute("SELECT value FROM row_clock WHERE name='page_identities'").fetchone()[0]
+    assert after_real == before + 1
+
+    # row_clock.ensure upgrades a legacy trigger missing the WHEN guard in place.
+    with store.transaction() as c:
+        c.execute("DROP TRIGGER row_clock_page_ids_bot_file_versions_update")
+        c.execute(
+            "CREATE TRIGGER row_clock_page_ids_bot_file_versions_update "
+            "AFTER UPDATE OF file_id,blob_id,poster_blob_id,thumb_blob_id,digest,source_digest "
+            "ON bot_file_versions BEGIN UPDATE row_clock SET value=value+1 WHERE name='page_identities'; END"
+        )
+        row_clock.ensure(c)
+        sql = c.execute(
+            "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='row_clock_page_ids_bot_file_versions_update'"
+        ).fetchone()[0]
+    assert "WHEN OLD.file_id IS NOT NEW.file_id" in sql
