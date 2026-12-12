@@ -113,19 +113,29 @@ def shared(c, key, build):
 CONFIGS = ("bot_settings.one",)
 
 
-def configs(c):
+def configs(c, *, populate=True):
     """{bot: its declaration as JSON text} for every bot with a bot_config row, the text BS.ONE_SQL reads (the same
     CONFIG expression over the same rows), or None when this connection should read its one row instead: it is not a
-    pooled one, it has written, or it is in a write transaction and no reader shared the map at this count, where
-    reading every bot's settings for one bot would cost more than the read it saves."""
+    pooled one, it has written, or it is in a write transaction (or `populate=False`) and no reader shared the map at
+    this count, where reading every bot's settings for one bot would cost more than the read it saves."""
     store = getattr(c, "roster_rows", None)
     if store is None or c.total_changes != getattr(c, "provenance_changes", None):
         return None
-    if getattr(c, "write_transaction", False):
+    if not populate or getattr(c, "write_transaction", False):
+        hit = store.get(CONFIGS)
+        row_hit = store.get(BS.ROW_SQL)
+        if hit is None and row_hit is None:
+            return None
         try:
             clock = _clock(c)
         except (sqlite3.OperationalError, TypeError):
             return None
-        hit = store.get(CONFIGS)
-        return hit[1] if hit is not None and hit[0] == clock else None
+        if hit is not None and hit[0] == clock:
+            return hit[1]
+        if row_hit is not None and row_hit[0] == clock:
+            built = MappingProxyType({row["bot"]: row["config"] for row in row_hit[1]})
+            if not getattr(c, "write_transaction", False):
+                store[CONFIGS] = (clock, built)
+            return built
+        return None
     return shared(c, CONFIGS, lambda: MappingProxyType({row["bot"]: row["config"] for row in rows(c, BS.ROW_SQL)}))

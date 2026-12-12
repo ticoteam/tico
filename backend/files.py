@@ -25,6 +25,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from itertools import islice
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Annotated, Any
 from urllib.parse import quote, unquote, urlsplit
 
@@ -41,6 +42,7 @@ from . import bot_home_merge
 from . import file_details
 from . import file_library
 from . import read_cache
+from . import row_clock
 from . import task_privacy as privacy
 from . import task_wakes
 from .api_contract import api_v2, error
@@ -295,13 +297,19 @@ def prime_visible(c, rows):
     if not rows:
         return
     primed.update(dict.fromkeys((row["id"] for row in rows), True))
+    fids = sorted({row["id"] for row in rows})
+    page_audience_rows(c, fids)
+    owned = owned_page_rows(c, fids)
+    inherited = [row for row in rows if row["id"] not in owned]
+    if not inherited:
+        return
     H.prime_tasks(
         c,
-        {row["task_id"] for row in rows if row["task_id"]}
-        | {row["scope"][5:] for row in rows if row["scope"].startswith("task:")},
+        {row["task_id"] for row in inherited if row["task_id"]}
+        | {row["scope"][5:] for row in inherited if row["scope"].startswith("task:")},
     )
-    H.prime_conversations(c, {row["scope"][13:] for row in rows if row["scope"].startswith("conversation:")})
-    versions = {row["id"]: [] for row in rows}
+    H.prime_conversations(c, {row["scope"][13:] for row in inherited if row["scope"].startswith("conversation:")})
+    versions = {row["id"]: [] for row in inherited}
     for part in H.chunks(sorted(versions)):
         for v in c.execute(
             "SELECT file_id,blob_id,attempt_id FROM bot_file_versions WHERE file_id IN (%s)"
@@ -310,8 +318,6 @@ def prime_visible(c, rows):
         ):
             versions[v["file_id"]].append(v)
     read_cache.prime_rows(c, VERSIONS_SQL, {(fid,): found for fid, found in versions.items()})
-    page_audience_rows(c, sorted(versions))
-    owned_page_rows(c, sorted(versions))
     privacy.prime_blobs(c, {v["blob_id"] for found in versions.values() for v in found})
     privacy.prime_attempts(c, {v["attempt_id"] for found in versions.values() for v in found})
 
@@ -745,7 +751,16 @@ def _identities(c, wanted=None):
         for r in c.execute(" UNION ALL ".join(parts), arg * len(parts)):
             found.setdefault(r[0], set()).add(r[1])
         # A digest describes bytes, not a deleted identity. A live file in the same context wins.
-        rows = page_rows(c, {fid for ids in found.values() for fid in ids})
+        if wanted is None:
+            rows = {
+                r["id"]: dict(r)
+                for r in c.execute(
+                    "SELECT f.id,f.state,f.task_id,f.bot_id,f.scope,f.conversation_id "
+                    "FROM bot_files f JOIN pages p ON p.file_id=f.id"
+                )
+            }
+        else:
+            rows = page_rows(c, {fid for ids in found.values() for fid in ids})
         digests = [
             identity
             for identity, ids in found.items()
@@ -775,13 +790,21 @@ def _identities(c, wanted=None):
     return found
 
 
+def _build_page_identities(c):
+    return MappingProxyType({identity: frozenset(ids) for identity, ids in _identities(c).items() if ids})
+
+
+def all_page_identities(c):
+    """The compact {identity: frozenset(file_ids)} map for every page, shared across requests via row_clock
+    until pages, versions, files or aliases change."""
+    return row_clock.page_identities(c, _build_page_identities)
+
+
 def page_identities(c, identities):
-    """The page file ids each identity names, including purged versions' aliases, for only these identities. Each
-    identity's answer depends on it alone, so it is kept for the rest of this read snapshot (a write starts over)."""
-    memo = _memo(c, "page_identities")
-    if wanted := _missing(memo, identities):
-        memo.update(_identities(c, wanted))
-    return {i: memo[i] for i in identities if isinstance(i, str) and memo.get(i)}
+    """The page file ids each identity names, including purged versions' aliases, for only these identities.
+    Backed by row_clock's shared compact map across requests."""
+    all_ids = all_page_identities(c)
+    return {i: all_ids[i] for i in identities if isinstance(i, str) and i in all_ids}
 
 
 def page_graph(c):
@@ -800,7 +823,7 @@ def page_graph(c):
         _no_table(exc)
     rows[WHOLE] = True
     identities.clear()
-    identities.update(_identities(c))
+    identities.update(all_page_identities(c))
     identities[WHOLE] = True
     try:
         deleted.update(

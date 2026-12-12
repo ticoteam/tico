@@ -364,15 +364,27 @@ def assigned(self: Any, c: Any, who: Any):
     runner = self.runner(c, who)
     # The environment owner hosts any bot; every other operator hosts only their own.
     owner = self.auth.owner_id(c)
-    rows = c.execute(
-        f"SELECT a.*,b.state,b.slug,{E.BS.CONFIG} AS config,bc.owner_id,bc.onboarding_state,"
-        # Only a borrowed turn's checkout is published by that turn: a sticky guest's runs like any bot's.
-        "g.bot IS NOT NULL AND g.return_pending<>'sticky' AS burst_guest FROM assignments a "
-        f"JOIN bots b ON b.id=a.bot JOIN bot_config bc ON bc.bot=a.bot {E.BS.JOIN} "
-        "LEFT JOIN burst_guests g ON g.bot=a.bot AND g.runner_id=a.runner_id "
-        "WHERE a.runner_id=? ORDER BY a.bot",
-        (who.runner_id,),
-    ).fetchall()
+    from . import read_cache  # pyright: ignore[reportUnknownVariableType] - untyped module
+
+    all_configs = {r["bot"]: r for r in cast(Any, read_cache).configs(c)}
+    rows = [
+        {
+            **dict(row),
+            "config": cfg["config"],
+            "owner_id": cfg["owner_id"],
+            "onboarding_state": cfg["onboarding_state"],
+        }
+        for row in c.execute(
+            "SELECT a.*,b.state,b.slug,"
+            # Only a borrowed turn's checkout is published by that turn: a sticky guest's runs like any bot's.
+            "g.bot IS NOT NULL AND g.return_pending<>'sticky' AS burst_guest FROM assignments a "
+            "JOIN bots b ON b.id=a.bot "
+            "LEFT JOIN burst_guests g ON g.bot=a.bot AND g.runner_id=a.runner_id "
+            "WHERE a.runner_id=? ORDER BY a.bot",
+            (who.runner_id,),
+        ).fetchall()
+        if (cfg := all_configs.get(row["bot"])) is not None
+    ]
     result: list[Any] = []
     from .views import roster  # pyright: ignore[reportUnknownVariableType] - untyped module
 
@@ -380,25 +392,10 @@ def assigned(self: Any, c: Any, who: Any):
     # The runner gets a concrete runtime and model; a bot that names none runs on the
     # company default, so changing the default moves it without editing the bot.
     company = E.providers.load(c, self.store.settings)
-    from .shared_bots import _json, follow, source_of  # pyright: ignore[reportPrivateUsage, reportUnknownVariableType] - untyped module
+    from .shared_bots import follow  # pyright: ignore[reportUnknownVariableType] - untyped module
 
-    # Every hosted bot's configuration and its original's, read once (shared_bots.follow, bot_repository).
-    configs: dict[Any, Any] = {}
+    configs = all_configs
     payers = E.agent_subscriptions.read(c, [row["bot"] for row in rows])
-
-    def load(slugs: Any):
-        for part in E.H.chunks(slugs):
-            configs.update(
-                (r["bot"], r)
-                for r in c.execute(
-                    f"SELECT bot,{E.BS.CONFIG} AS config,repo,created_by FROM bot_config bc {E.BS.JOIN} WHERE bot IN (%s)"
-                    % ",".join("?" * len(part)),
-                    part,
-                )
-            )
-
-    load([row["bot"] for row in rows])
-    load(sorted({source_of(_json(r["config"])) for r in configs.values()} - {""} - set(configs)))
     app, creators = (E._github_app(c),), {}
     from .repositories import Homes
 

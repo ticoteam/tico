@@ -304,7 +304,7 @@ def core(
         found = {}
         for ident in typed:
             try:
-                found[ident] = auth.resolve_task(c, who, ident, visible=visible_sql)
+                found[ident] = auth.resolve_task(c, who, ident, visible=visible_sql, suggest=False)
             except Problem:
                 found[ident] = None
         return typed, found

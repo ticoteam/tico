@@ -231,7 +231,7 @@ def task_private_readable(conn: Any, actor: Any, row: Any):
         return True
     task_id = row["id"]
     if "readers" not in row:
-        extra = H._one(conn, "SELECT readers, assignee_id FROM tasks WHERE id=?", (task_id,)) or {}
+        extra = H._one(conn, "SELECT readers, assignee_id, live_meeting_id FROM tasks WHERE id=?", (task_id,)) or {}
         row = {**row, **extra}
     if H.task_reader(conn, actor, row):
         return True

@@ -551,10 +551,16 @@ def page_copies(c):
                     "page": dict(r),
                 }
                 for r in conn.execute(
-                    "SELECT r.task_id AS read_task,r.requested_by,r.version,t.body=? AS copy_removed,f.* "
-                    "FROM rule_reads r JOIN bot_files f ON f.id=r.file_id LEFT JOIN pages p ON p.file_id=f.id "
-                    "JOIN tasks t ON t.id=r.task_id WHERE p.file_id IS NOT NULL "
-                    "OR (f.state='deleted' AND lower(f.mime) LIKE 'text/html%')",
+                    "WITH matched AS MATERIALIZED ("
+                    "SELECT r.task_id AS read_task,r.requested_by,r.version,"
+                    "f.id,f.bot_id,f.scope,f.title,f.state,f.task_id,f.conversation_id,f.mime "
+                    "FROM rule_reads r JOIN bot_files f ON f.id=r.file_id "
+                    "WHERE EXISTS (SELECT 1 FROM pages p WHERE p.file_id=f.id) "
+                    "OR (f.state='deleted' AND lower(f.mime) LIKE 'text/html%')"
+                    ") "
+                    "SELECT m.read_task,m.requested_by,m.version,t.body=? AS copy_removed,"
+                    "m.id,m.bot_id,m.scope,m.title,m.state,m.task_id,m.conversation_id,m.mime "
+                    "FROM matched m JOIN tasks t ON t.id=m.read_task",
                     (REMOVED_PAGE,),
                 )
             }

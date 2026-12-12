@@ -91,13 +91,14 @@ class OneRow(tuple[Any, ...]):
         return ["config"]
 
 
-def one(c: Any, bot: str) -> Any:
+def one(c: Any, bot: str, *, populate: bool = True) -> Any:
     """ONE_SQL's row for `bot` (None when it has no bot_config row), read from every bot's declaration as the roster
     shares it between requests (roster_clock.configs) instead of building one bot's JSON per call: a claim, a delivery
-    and most pages ask for it many times. A connection that cannot share it reads ONE_SQL."""
+    and most pages ask for it many times. A connection that cannot share it (or when `populate=False` and the shared
+    roster map is cold) reads ONE_SQL by primary key."""
     from . import roster_clock
 
-    found = roster_clock.configs(c)
+    found = roster_clock.configs(c, populate=populate)
     if found is None:
         return c.execute(ONE_SQL, (bot,)).fetchone()
     return OneRow((found[bot],)) if bot in found else None

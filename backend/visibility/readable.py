@@ -469,7 +469,7 @@ def _private_task_meta(c: Any) -> dict[str, dict[str, Any]]:
         return {
             str(r["id"]): dict(r)
             for r in c.execute(
-                "SELECT id, owner_id, requester_id, assignee_id, live_meeting_id FROM tasks WHERE COALESCE(private,1)<>0"
+                "SELECT id, owner_id, requester_id, assignee_id, live_meeting_id FROM tasks WHERE private IS NOT 0"
             )
         }
 
