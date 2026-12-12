@@ -13,21 +13,8 @@ import { FileLink } from '@/conversation/FileLink';
 import { Icon } from '@/kit/Icon';
 import { Link } from '@/kit/Link';
 import { toast } from '@/kit/Toast';
-import { Dot } from '@/tico/dot';
 import { Board } from './Board';
 import { labels, type Person, type Objective } from './model';
-
-export function FleetWelcome() {
-  return (
-    <div className="fleet-welcome">
-      <Dot size={48} />
-      <h2>What should we work on?</h2>
-      <Link href="/fleet">
-        Open Home <Icon name="arrow" />
-      </Link>
-    </div>
-  );
-}
 
 function Sheet({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -56,11 +43,14 @@ function NewGoal({ people, goals, close, company }: { people: Person[]; goals: O
       <form
         onSubmit={async (e) => {
           e.preventDefault();
-          const form = new FormData(e.currentTarget);
+          const draft = e.currentTarget;
+          const form = new FormData(draft);
           const title = String(form.get('title')).trim();
           if (!title || busy) return;
           setBusy(true);
           const result = await run('goals.create', { title, owner: form.get('owner'), parent: form.get('parent') || undefined }, { via: 'click' });
+          // The original sheet may have closed and another draft may already be open.
+          if (!draft.isConnected) return;
           if (result.ok) close();
           else {
             setBusy(false);
@@ -215,7 +205,7 @@ export function FleetPage() {
         detail={(g, close) => <Detail g={g} close={close} people={people} chat={chat} />}
         plan={(p) => {
           const map = faultHides(plans) ? undefined : plans.data;
-          const plan = map?.get(p.id) ?? map?.get('bot:' + p.slug);
+          const plan = map?.get(p.id) ?? (p.slug ? map?.get('bot:' + p.slug) : undefined);
           return (
             plan && (
               <FileLink file={plan.id} title={plan.title} aria-label={'Plan for ' + p.name} className="mc-square">
@@ -230,6 +220,7 @@ export function FleetPage() {
             {faultHides(directory) && <button onClick={() => void directory.refetch()}>Retry directory</button>}
             {faultHides(read) && <button onClick={() => void read.refetch()}>Retry goals</button>}
             {faultHides(plans) && <button onClick={() => void plans.refetch()}>Retry plans</button>}
+            {faultHides(pipes) && <button onClick={() => void pipes.refetch()}>Retry loading task pipelines</button>}
             {faultHides(feed) && <button onClick={() => void feed.refetch()}>Retry updates</button>}
           </>
         }

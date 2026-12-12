@@ -1,5 +1,5 @@
 .looks-trigger,.looks-window header{display:flex;align-items:center;gap:var(--s-2)}
-.looks-trigger{font-size:var(--t-sm);font-weight:var(--w-strong);cursor:pointer;background:var(--well);border-radius:var(--r-ctl);color:var(--ink);padding:0 var(--s-3);height:34px;border:1px solid var(--line)}
+.looks-trigger{font-size:var(--t-sm);font-weight:var(--w-strong);cursor:pointer;background:var(--well);border-radius:var(--r-ctl);color:var(--ink);padding:0 var(--s-3);height:max(34px,var(--ctl));border:1px solid var(--line)}
 .looks-trigger:hover{background:var(--selected)}
 dialog.looks-window{position:fixed;inset:0;margin:auto;padding:0;width:min(94vw,530px);max-height:90dvh;background:var(--sheet);border:1px solid var(--line);color:var(--ink);border-radius:var(--r-pane);box-shadow:var(--lift-2)}
 .looks-window::backdrop{background:var(--scrim)}

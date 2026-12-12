@@ -6,7 +6,7 @@ export function ThemePicker({ theme, choose }: { theme: Theme; choose: (t: Theme
   const ref = useRef<HTMLDialogElement>(null);
   return (
     <>
-      <button type="button" aria-label="Themes" title="Themes" className="looks-trigger" onClick={() => ref.current?.showModal()}>
+      <button type="button" aria-label={`Themes, ${themeNames[theme]}`} title="Themes" className="looks-trigger" onClick={() => ref.current?.showModal()}>
         <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" strokeWidth="1.7" fill="none">
           <path d="M12 3a9 9 0 0 0 0 18c4 0-1-6 4-6h2c6 0 3-12-6-12Z" />
           <g fill="currentColor" stroke="none">

@@ -31,12 +31,15 @@ export function applyTheme(theme: unknown): void {
   const root = document.documentElement;
   if (choices.slice(3).some((choice) => choice === theme)) {
     root.dataset.skin = String(theme);
-    if (!document.getElementById('tico-palettes')) {
-      const sheet = document.createElement('link');
+    const existing = document.querySelector<HTMLLinkElement>('#tico-palettes');
+    const sheet = existing ?? document.createElement('link');
+    // Boot may have started this request. Refresh the browser bar once the selected palette is available.
+    sheet.onload = () => applyTheme(root.dataset.skin ?? root.dataset.theme);
+    sheet.onerror = () => sheet.remove();
+    if (!existing) {
       sheet.id = 'tico-palettes';
       sheet.rel = 'stylesheet';
       sheet.href = import.meta.env.BASE_URL + 'looks/palettes.css';
-      sheet.onload = () => applyTheme(root.dataset.skin ?? root.dataset.theme);
       document.head.appendChild(sheet);
     }
   } else delete root.dataset.skin;

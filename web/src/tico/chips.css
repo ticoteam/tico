@@ -8,3 +8,7 @@
 .desk-tico .chat-foot .composer:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
 .desk-tico .qchips .qchip{transition:transform var(--dur) var(--spring),background var(--dur) var(--ease)}
 .desk-tico .qchips .qchip:hover{transform:translateY(calc(-1 * var(--move-sm) / 2));background:var(--accent-soft)}
+
+.chat-body>.fleet-welcome{margin:auto;text-align:center;display:grid;justify-items:center;gap:var(--s-4)}
+.fleet-welcome h2{font-size:var(--t-title);font-weight:var(--w-title)}
+.fleet-welcome a{color:var(--accent);display:inline-flex;align-items:center;gap:var(--s-1h)}

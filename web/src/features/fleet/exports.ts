@@ -1,1 +1,1 @@
-export { FleetPage, FleetWelcome } from './FleetPage';
+export { FleetPage } from './FleetPage';

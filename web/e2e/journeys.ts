@@ -1036,7 +1036,9 @@ test('Home assigns work to the chosen agent and opens its chat', async ({ browse
 
 test('Home uses the theme from account settings and adds a goal', async ({ browser, hub }) => {
   const page = await open(browser, hub, '/settings/account');
-  await page.getByRole('button', { name: 'Themes', exact: true }).click();
+  await page.getByRole('button', { name: /^Themes, / }).click();
+  await page.keyboard.press('Control+j');
+  await expect(page.getByRole('dialog', { name: 'Choose a theme' })).toBeVisible();
   await page.getByRole('button', { name: 'Cloud Harbor' }).click();
   await expect(page.locator('html')).toHaveAttribute('data-skin', 'sky');
   await page.goto(hub.url + '/fleet');
