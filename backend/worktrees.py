@@ -52,6 +52,8 @@ IDENTITY = ('expected_head', 'checkout_target', 'expected_base')
 ACTION_FAILED = 'Worktree action failed;'
 REMOVAL = ('cleanup_requested', 'release_requested', 'delete_requested')
 RETIRED = 'Left on a retired computer'
+# A `left_behind` mark that names no computer: the checkout's bot is archived (`saved_away`).
+ARCHIVED = 'archived'
 WORKTREE_OWNER = (
     "coalesce(json_extract(l.detail,'$.owner'),CASE WHEN l.added_by LIKE 'bot:%' THEN l.added_by ELSE t.owner_id END)"
 )
@@ -75,6 +77,17 @@ def left_behind(c, row, computer):
         return None
     now = home_computer(c, H.actor_id(owner))
     return now if now and now != computer else None
+
+
+def saved_away(c, row, computer):
+    """Why `computer` saves and removes the checkout, never to be worked in there again: the computer its bot was moved
+    to (`left_behind`), or ARCHIVED when its bot is archived. An archived bot has no assignment, so it is not moved,
+    yet nobody works in its checkouts again: each is saved and removed as a left-behind one of a finished task, with
+    the same fresh tries and its ignored files kept aside (runner-rs worktrees.rs), and set up on no computer
+    (`carry_over` reads `left_behind` only). Before, they sat given up on 'kept: ignored files' (task #7448)."""
+    if row.get('bot_state') == 'archived':
+        return ARCHIVED
+    return left_behind(c, row, computer)
 
 
 def home_computer(c, bot):
@@ -999,7 +1012,7 @@ def heartbeat(c, who, reports, capable, default_org="", live_tasks=None):
         if row['state'] == 'removed':
             away = None
         elif (away := moved_to.get(row['owner_id'], '')) == '':
-            away = moved_to[row['owner_id']] = left_behind(c, row, who.runner_id)
+            away = moved_to[row['owner_id']] = saved_away(c, row, who.runner_id)
         if away:
             detail['left_behind'] = away
             if runner_version is None:
@@ -1841,7 +1854,7 @@ def token(request: Request, link_id: str, deps: Injected):
         )
         restoring = not closed and restore_requested(link, detail)
         removing = removing or bool(
-            link['state'] != 'removed' and detail.get('cleanup_requested') and left_behind(c, link, who.runner_id)
+            link['state'] != 'removed' and detail.get('cleanup_requested') and saved_away(c, link, who.runner_id)
         )
         if not assigned and not (removing or restoring):
             raise Problem('forbidden', 'No worktree action on this computer', 403)
