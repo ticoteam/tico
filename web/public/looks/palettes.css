@@ -1,0 +1,87 @@
+/* Optional, locally hosted palettes. All selectors are scoped so the base theme is recoverable. */
+html[data-skin] {
+ --ink-2:color-mix(in srgb,var(--ink) 85%,var(--sheet));
+ --muted:color-mix(in srgb,var(--ink) 70%,var(--sheet));
+ --faint:color-mix(in srgb,var(--ink) 58%,var(--sheet));
+ --line:color-mix(in srgb,var(--ink) 15%,var(--sheet));
+ --line-strong:color-mix(in srgb,var(--ink) 30%,var(--sheet));
+ --sheet-mid:var(--sheet);--sheet-menu:var(--sheet);--sheet-low:var(--sheet);
+ --well:color-mix(in srgb,var(--ink) 6%,var(--sheet));
+ --well-2:color-mix(in srgb,var(--ink) 12%,var(--sheet));
+ --hover:color-mix(in srgb,var(--accent) 8%,var(--sheet));
+ --selected:color-mix(in srgb,var(--accent) 15%,var(--sheet));--seg-on:var(--sheet);
+ --fill:var(--accent);--fill-hover:color-mix(in srgb,var(--accent) 86%,var(--ink));--focus:var(--accent);
+ --bubble:var(--selected);--btn-raised:var(--well);--raised:var(--well);--desk:var(--ground);
+ --dock-field:var(--well);--field:var(--sheet);--track-on:var(--accent);
+ --mc-edge:color-mix(in srgb,var(--accent) 38%,var(--sheet));
+}
+html[data-skin=sky]{
+ --ground:#e7f1f5;--sheet:#fffef6;--ink:#203751;--accent:#176497;--on-fill:white;
+ --wall:url(sky.webp);--r-ctl:12px;--r-pane:20px;--font-display:Georgia,serif;--sky-shadow:#324e6f38;
+}
+html[data-skin=garden]{
+ --ground:#f4ede1;--sheet:#fffcf1;--ink:#293f2d;--accent:#97463c;--on-fill:white;
+ --wall:url(garden.webp);--r-pane:18px;--r-ctl:18px;--font-display:Georgia,serif;
+}
+html[data-skin=cats]{
+ --ground:#0d071a;--sheet:#1b102f;--ink:#fff4ff;--accent:#fc80d3;--on-fill:#1b0628;
+ --wall:url(cats.webp);--mc-edge:#a051af;--goal-green:#53f7d6;--goal-red:#ff737d;--glow:#ff45b9;
+}
+html[data-skin=freight]{
+ --ground:#080e0b;--sheet:#101f17;--ink:#cbfcd3;--accent:#98ed93;--on-fill:#0c2511;
+ --wall:url(freight.webp);--r-pane:6px;--r-ctl:4px;--r-row:2px;--font-display:var(--font-code);--mc-edge:#608654;
+ --goal-green:#89ef91;--goal-yellow:#ffc464;--goal-red:#ff786b;--glow:#39f544;
+}
+html[data-skin=wave]{
+ --ground:#121123;--sheet:#191932;--ink:#fff4e2;--accent:#ff996a;--on-fill:#251231;
+ --wall:repeating-linear-gradient(90deg,#84d9f21c 0 1px,transparent 1px 38px),repeating-linear-gradient(0deg,#84d9f21c 0 1px,transparent 1px 38px),linear-gradient(135deg,#102436,#35205b 60%,#171932);
+ --mc-edge:#8e81bf;--goal-green:#65ffdc;--font-display:var(--font-code);--r-ctl:5px;--r-pane:9px;
+}
+html[data-skin=graphite]{
+ --ground:#101316;--sheet:#1b2024;--ink:#e8eff1;--accent:#96d7c3;--on-fill:#0e2222;
+ --wall:radial-gradient(#45515688 1px,transparent 1.2px);--mc-edge:#536368;
+}
+html[data-skin=graphite] .mc-graph{background-size:19px 19px}
+html[data-skin=freight] :is(.mc-head h1,.mc-tree-title,.shell-logo){letter-spacing:.015em;text-shadow:0 0 16px #afff813d}
+html[data-skin=cats] :is(.mc-head h1,.shell-logo){font-style:italic;text-shadow:1px 2px 0 #bf18aa,0 0 18px #ff29ba66}
+html[data-skin=wave] .mc-head{border-top:6px solid;border-image:linear-gradient(90deg,#44ded9 0 25%,#ffee89 25% 50%,#ff7958 50% 75%,#e149ac 75%) 1}
+html[data-skin=wave] .mc-card{box-shadow:3px 3px #da5098,6px 6px #162436}
+html[data-skin=garden] .mc-card{border-radius:24px 8px}
+html[data-skin=sky] .mc-card{border-radius:18px;box-shadow:0 3px 0 #a6bfd2,0 9px 18px var(--sky-shadow)}
+html[data-skin=sky] .mc-face{background-image:url(crew.webp);background-size:400% 400%;background-position:var(--px) var(--py);color:transparent;box-shadow:0 0 0 2px var(--sheet),0 0 0 3px #c6c5b8}
+html[data-skin=sky] .mc-face>*{visibility:hidden}
+html[data-skin=cats] .mc-face:not(.human){background-image:url(cats.webp);background-size:474% auto;background-position:var(--cat) var(--cat-y);color:transparent}
+html[data-skin=cats] .mc-face:not(.human)>*{visibility:hidden}
+html[data-skin] .desk-mode.is-on{background:var(--selected);color:var(--accent)}
+html[data-skin] .shell-title{background:var(--ground)}
+html[data-skin] .mc-table .mc-th{background:var(--well)}
+html[data-skin] .mc-table .mc-band{display:block;background:var(--wall) center 23%/cover;height:clamp(62px,10cqw,128px);position:relative}
+html[data-skin=sky] .mc-table .mc-band{background-position:center 83%}
+html[data-skin=graphite] .mc-table .mc-band{display:none}
+html[data-skin=wave] .mc-table .mc-band{background:repeating-linear-gradient(105deg,transparent 0 10px,#232446 10px 16px),linear-gradient(90deg,#29e7cf,#66e7ff,#ffca5d,#ff6252,#fc61bc);height:15px}
+html[data-skin=garden] .mc-band:after,html[data-skin=garden] .mc-graph:after{content:'';pointer-events:none;position:absolute;top:5%;right:4%;width:24px;height:27px;border-radius:100% 6% 85% 10%;background:linear-gradient(135deg,#ffd1be,#e57873);animation:petal 10s ease-in infinite;animation-play-state:var(--loop,running)}
+@keyframes petal{0%{transform:translateY(-40px) rotate(0);opacity:0}18%{opacity:.7}80%,100%{transform:translate(-10vw,52vh) rotate(430deg);opacity:0}}
+html[data-skin=garden] .mc-head h1{animation:unfold .7s ease-out;transform-origin:left bottom}
+@keyframes unfold{from{transform:scale(.9) rotate(-3deg);opacity:.25}}
+@media(prefers-reduced-motion:reduce){html[data-skin=garden] .mc-band:after,html[data-skin=garden] .mc-graph:after,html[data-skin=garden] .mc-head h1{animation:none}}
+html[data-motion=off] :is(.mc-graph,.mc-band):after,html[data-motion=off] .mc-head h1{animation:none}
+html[data-skin] .mc-graph{background-image:var(--wall)}
+html[data-skin=wave] .mc-graph::before{
+ content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;
+ background:repeating-linear-gradient(transparent 0 6px,#171932 6px 10px),linear-gradient(175deg,#fff88c,#ff9660 46%,#e348a8 77%,#9966ea);
+ clip-path:circle(14cqw at 83% 35%);opacity:.94;
+}
+html[data-skin=wave] .mc-graph::after{
+ content:"";position:absolute;bottom:0;left:0;right:0;height:29%;z-index:-1;
+ background:repeating-linear-gradient(90deg,#f081da8c 0 2px,transparent 2px 70px),repeating-linear-gradient(#73daf677 0 2px,transparent 2px 31px),linear-gradient(#3e235f,#101729);
+ transform:perspective(210px) rotateX(51deg);transform-origin:bottom;pointer-events:none;
+}
+html[data-skin=wave] .mc-graph{overflow-x:hidden}
+html[data-skin=garden] .mc-head h1::after{
+ content:"";display:inline-block;vertical-align:middle;width:.37em;height:.37em;margin:0 .4em 0 .68em;border-radius:50%;background:#ffc053;
+ box-shadow:0 -.37em #ee8678,.35em -.11em #f8937d,.22em .3em #ef8977,-.22em .3em #f89a8b,-.35em -.11em #f17967;
+}
+@media(prefers-reduced-motion:no-preference){
+ html[data-skin=garden]:not([data-motion=off]) .mc-head h1::after{animation:bloom .85s cubic-bezier(.23,1.4,.5,1) both}
+}
+@keyframes bloom{from{transform:scale(0) rotate(-105deg)}to{transform:scale(1) rotate(0deg)}}

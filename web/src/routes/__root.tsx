@@ -46,13 +46,12 @@ import { Dialog } from '@/kit/Dialog';
 import { MenuItem } from '@/kit/Menu';
 import { OfflineBar, useOfflineSlot } from '@/kit/OfflineBar';
 import { Placeholder } from '@/kit/placeholder/Placeholder';
-import { Segmented } from '@/kit/Segmented';
 import { Toasts, toast } from '@/kit/Toast';
 import { lazyRetry } from '@/kit/lazyRetry';
 import { readAgainFailed, startLive, useLiveStatus } from '@/live';
 import { useMotionRoot } from '@/motion';
 import { PanelHost, usePagePanelOpen } from '@/pagekinds';
-import { THEME_KEY, usePref, useTheme, type Theme } from '@/prefs';
+import { useTheme } from '@/prefs';
 import { openSearch } from '@/search';
 import {
   DeskRail,
@@ -813,17 +812,8 @@ function CompanyRows({ name, all }: { name: string; all: Company[] | null }) {
   );
 }
 
-const THEMES = [
-  { value: 'dark', label: 'Dark', icon: 'moon' },
-  { value: 'light', label: 'Light', icon: 'sun' },
-  { value: 'system', label: 'Auto', icon: 'auto' },
-] as const;
-
-/* The pick's bottom half (concept D, Nov 23): you, then Sign out last. Your row opens Settings' Account section, your
-   own settings; the theme sits on its right as three icons. Your page is no row here: the Team list reaches it. Every
-   row is an action; Sign out is the person's own (settings.signOut, tico: false). */
+/* The account row opens personal settings, including Appearance. */
 function AccountRows({ me, email }: { me: MenuMate; email: string }) {
-  const [theme] = usePref<Theme>(THEME_KEY, 'dark');
   return (
     <>
       <div className="acct-me">
@@ -833,7 +823,6 @@ function AccountRows({ me, email }: { me: MenuMate; email: string }) {
           lead={<Avatar decorative kind={me.kind} name={me.name} initials={me.short} hue={me.hue} size={36} />}
           onSelect={press('shell.goTo', { to: '/settings/account' })}
         />
-        <Segmented label="Theme" options={THEMES} value={theme} onValueChange={(v) => void run('settings.setTheme', { theme: v }, { via: 'click' })} />
       </div>
       <MenuItem label="Sign out" onSelect={press('settings.signOut')} />
     </>

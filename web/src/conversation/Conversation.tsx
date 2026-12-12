@@ -70,6 +70,8 @@ export interface ConversationProps {
   from?: FromPage | null;
   /** With no messages yet: words to start with, each a press that puts them in the box (nothing is sent). */
   starters?: readonly string[];
+  /** Optional introduction once the whole timeline has loaded with nothing to show. */
+  welcome?: ReactNode;
   /** The Agent bar's: each message goes to the sender's DM with exactly this agent, found by the server as it writes;
       `onMoved` when that is another thread than this one (the chat then shows that one). */
   toDm?: string;
@@ -404,7 +406,7 @@ function withExtra(rows: ChatMessage[], extra: ChatMessage[] | undefined, more: 
   return [...out, ...left];
 }
 
-export function Conversation({ id, variant, title, actor, session, visibility, tainted, from, starters, toDm, onMoved, foot, card, below, canPost = true, readOnly, compose, extra, chat, mentionFirst, mentionOnly, task, view, canSend = true, head, status, lines, feed, foldDone = false, asks, focus, pageReads = false, mentions = true, aim, sendChanges }: ConversationProps) {
+export function Conversation({ id, variant, title, actor, session, visibility, tainted, from, starters, welcome, toDm, onMoved, foot, card, below, canPost = true, readOnly, compose, extra, chat, mentionFirst, mentionOnly, task, view, canSend = true, head, status, lines, feed, foldDone = false, asks, focus, pageReads = false, mentions = true, aim, sendChanges }: ConversationProps) {
   useFollow({ thread: id });
 
   const { data: me } = useQuery(meQuery);
@@ -974,6 +976,8 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
     <MessageBones />
   ) : hide ? (
     <ReadFault what="This chat" reads={[timeline]} />
+  ) : welcome && !items.length && !timeline.hasNextPage && !answering.length ? (
+    <div className="chat-body" role="log" aria-label={`Chat with ${name}`}>{welcome}</div>
   ) : (
     list
   );

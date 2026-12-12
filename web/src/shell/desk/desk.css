@@ -4,12 +4,12 @@
 .desk-row{position:absolute;top:var(--frame-top);bottom:var(--gap-pane);left:0;right:var(--gap-pane);display:flex;gap:var(--gap-pane);isolation:isolate}
 
 /* 1. the rail: on the ground, a row per mode, the Assistant's threads under it */
-.desk-rail{flex:none;width:252px;min-height:0;display:flex;flex-direction:column;gap:var(--s-0);padding:var(--s-2) 0 var(--s-1) var(--s-2);overflow-x:hidden;overflow-y:auto;scrollbar-width:thin}
+.desk-rail{flex:none;width:252px;min-height:0;display:flex;flex-direction:column;gap:var(--s-1);padding:var(--s-2) var(--s-1) var(--s-2) var(--s-3);overflow-x:hidden;overflow-y:auto;scrollbar-width:thin}
 .desk-rail>.grow{flex:1;min-height:var(--s-2)}
 /* the open Team section takes the room left above Help, its list scrolling in it */
 .desk-tm{position:relative;flex:none;display:flex;flex-direction:column;min-height:0;margin-top:var(--s-2);padding-top:var(--s-2);border-top:1px solid var(--line-ground)}
-.desk-tm.is-open{flex:1 1 0;min-height:0}
-.desk-tm.is-open::after{content:"";position:absolute;left:0;right:0;bottom:0;height:var(--s-8);background:linear-gradient(transparent,var(--ground));pointer-events:none}
+.desk-tm.is-open{flex:1 1 0;min-height:112px}
+.desk-tm.is-open::after{content:"";position:absolute;left:0;right:0;bottom:0;height:var(--s-4);background:linear-gradient(transparent,var(--ground));pointer-events:none}
 .desk-tm.is-open+.grow{flex:none}
 .desk-tm-head{flex:none;display:flex;align-items:center;gap:var(--s-0);padding-right:var(--s-1)}
 .desk-tm-fold>.ico{transition:rotate var(--dur-fast) var(--ease)}
@@ -21,13 +21,13 @@
 .desk-tm-sort>button[aria-pressed="true"]{background:var(--seg-on);color:var(--ink);box-shadow:var(--lift-ctl)}
 .desk-tm-sort>button:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
 /* the list fades out above Help rather than cutting its last row in half; its end scrolls clear of the fade */
-.desk-tm>.desk-org{flex:1;min-height:0;overflow-y:auto;padding:0 var(--s-1) var(--s-8) 0;scrollbar-width:thin}
+.desk-tm>.desk-org{flex:1;min-height:0;overflow-y:auto;padding:0 var(--s-1) var(--s-4) 0;scrollbar-width:thin}
 /* the rail's org chart: 13px a level, a faint hairline down from each manager's face past their reports */
-.desk-tm .desk-mate{height:28px;padding-left:calc(var(--depth,0) * 13px + var(--s-2));color:var(--ink-2)}
+.desk-tm .desk-mate{height:34px;padding-left:calc(var(--depth,0) * 13px + var(--s-2));color:var(--ink-2)}
 .desk-tm .desk-line{--guide:color-mix(in srgb,var(--line) 60%,transparent)}
 .desk-tm .desk-line::before{content:"";position:absolute;top:0;bottom:0;left:calc(var(--s-2) + 10px);width:calc(var(--depth,0) * 13px);background:repeating-linear-gradient(90deg,var(--guide) 0 1px,transparent 1px 13px);pointer-events:none}
 /* a row with reports: its chevron at the right closes them; closed, it shows how many */
-.desk-fold{position:absolute;top:0;right:0;height:28px;display:inline-flex;align-items:center;gap:var(--s-1);padding:0 var(--s-1h);border:0;border-radius:var(--r-row);background:none;color:var(--faint);font:inherit;font-size:var(--t-xs);font-variant-numeric:tabular-nums;cursor:pointer}
+.desk-fold{position:absolute;top:0;right:0;height:34px;display:inline-flex;align-items:center;gap:var(--s-1);padding:0 var(--s-1h);border:0;border-radius:var(--r-row);background:none;color:var(--faint);font:inherit;font-size:var(--t-xs);font-variant-numeric:tabular-nums;cursor:pointer}
 .desk-fold>.ico{width:12px;height:12px;transition:rotate var(--dur-fast) var(--ease)}
 .desk-fold[aria-expanded="true"]>.ico{rotate:90deg}
 .desk-fold:hover{color:var(--ink-2)}
@@ -135,7 +135,7 @@ button.desk-mate.is-team{cursor:pointer}
 /* the team an old link names (`?team=`) */
 .desk-mate.is-hl{box-shadow:inset 2px 0 0 var(--focus)}
 /* a row and, for a teammate who heads a team, the team's More beside it: shown on hover and on the keys' focus */
-.desk-line{position:relative;display:flex;align-items:center;content-visibility:auto;contain-intrinsic-size:28px}
+.desk-line{position:relative;display:flex;align-items:center;content-visibility:auto;contain-intrinsic-size:34px}
 .desk-more{position:absolute;right:0;opacity:0;transition:opacity var(--dur-fast) var(--ease)}
 .desk-line:hover>.desk-more,.desk-more:focus-visible,.desk-more[aria-expanded="true"]{opacity:1}
 .desk-mate:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
@@ -172,3 +172,22 @@ button.desk-mate.is-team{cursor:pointer}
 /* A list-and-item page in the stage shows its item alone: the item's head carries the Workspace's × (ListAndItem) */
 .conv-head>.item-close{display:none}
 .desk-ws .conv-head>.item-close{display:inline-grid}
+
+.desk.shell-frame.has-trail{--frame-top:58px}
+.desk.shell-frame>.shell-title{top:13px;padding-right:var(--s-4)}
+.desk-rail :is(.desk-mode,.th-row){height:36px;border-radius:var(--r-ctl)}
+.desk-rail :is(.desk-mode,.th-go){font-size:var(--t-base);gap:var(--s-3);padding:0 var(--s-3);letter-spacing:var(--track-ui)}
+.desk-rail :is(.desk-mode,.th-ic)>.ico{width:18px;height:18px;stroke-width:1.8}
+.desk-rail .th-ic{width:18px;height:18px}
+.desk-rail .th-dock,.desk-rail .desk-modes{gap:var(--s-1)}
+.desk-rail .th-head{margin-top:0}
+.desk-rail :is(.desk-mode.is-on,.th-row.is-on){background:var(--accent-soft);box-shadow:none;color:var(--accent);font-weight:var(--w-title)}
+.desk-rail .desk-mode.is-on>.ico,.desk-rail .th-row.is-on .th-go{color:var(--accent)}
+.desk-rail .th-row:not(.is-on) .th-ic,.desk-rail .th-ic>.ico{color:inherit}
+.desk-rail .desk-tm-head{margin-bottom:var(--s-1)}
+.desk-rail .desk-tm-fold{color:var(--muted);font-weight:var(--w-strong)}
+.desk-rail>.desk-mode:last-child{border-top:1px solid var(--line-ground);border-radius:0;height:44px}
+@media(max-width:1080px){.desk .desk-rail{width:208px}}
+@media(max-height:740px){
+  .desk-rail :is(.desk-mode,.th-row),.desk-rail .desk-tm .desk-mate,.desk-rail .desk-fold{height:30px}
+}

@@ -8,3 +8,4 @@ export { TasksPending } from './Pending';
 export { AllTasksPage } from './AllTasks';
 export { TagsPage, TagPage } from './TagsPages';
 export { firstPipeline } from './home';
+export { NewTask } from './NewTask';

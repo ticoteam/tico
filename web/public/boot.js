@@ -12,6 +12,15 @@
   }
   // Dark unless the person chose light, or chose to follow the system and the system is light.
   var theme = read('theme.v1');
+  if (['sky','cats','garden','freight','wave','graphite'].indexOf(theme) >= 0) {
+    root.dataset.skin = theme;
+    var palette = document.createElement('link');
+    palette.id = 'tico-palettes';
+    palette.rel = 'stylesheet';
+    palette.href = new URL('looks/palettes.css', document.currentScript.src).href;
+    document.head.appendChild(palette);
+    theme = theme === 'garden' || theme === 'sky' ? 'light' : 'dark';
+  }
   if (theme === 'system') theme = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
   if (theme !== 'light') theme = 'dark';
   root.setAttribute('data-theme', theme);

@@ -328,7 +328,7 @@ describe('Menu', () => {
 
   /* Dec 5 (tico-chat-first-t1.html): on a phone the menu is ≡'s sheet: every page, Team opening in place, Help, then
      the pick at its foot; threads are the Inbox's. Search and the page owner's chat sit over it (PhoneCards). */
-  it('on a phone, ≡ is the rail: Inbox, Tasks and the sections (each lit on its pages), then Team and Help, the pick at its foot', async () => {
+  it('on a phone, ≡ is the rail: Home, Inbox, Tasks and the sections (each lit on its pages), then Team and Help, the pick at its foot', async () => {
     localStorage.clear();
     const help = vi.fn();
     // Ops was written with last, then QA Owner: Recent puts them first, the rest in the chart's order
@@ -345,7 +345,8 @@ describe('Menu', () => {
     const card = screen.getByRole('dialog', { name: 'Menu' });
     const nav = within(card).getByRole('navigation', { name: 'Main' });
     const shown = [...nav.querySelectorAll('.nav-label')].map((el) => el.textContent?.trim());
-    expect(shown).toEqual(['Inbox', 'Tasks', 'Alignment', 'Automations', 'Calendar', 'Library', 'Company', 'Team', 'Help']);
+    expect(shown).toEqual(['Home', 'Inbox', 'Tasks', 'Alignment', 'Automations', 'Calendar', 'Library', 'Company', 'Team', 'Help']);
+    expect(within(nav).getByRole('link', { name: 'Home' }).getAttribute('href')).toBe('/fleet');
     // a section's pages are its strip over each of them, so Alignment is lit on Rules and opens no list of them here
     const alignment = within(nav).getByRole('link', { name: 'Alignment' });
     expect(alignment.getAttribute('aria-current')).toBe('page');

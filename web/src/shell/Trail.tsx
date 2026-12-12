@@ -54,6 +54,9 @@ export function trailOf(path: string, n: TrailNames): TrailPart[] {
   switch (top) {
     case undefined:
       break;
+    case 'fleet':
+      add('Home');
+      break;
     case 'call':
       // a call is reached from the calendar (its meetings) and goes back there when it ends. Its title is always its
       // own last part, even one that reads like a part above it; before it has loaded it is still a call.

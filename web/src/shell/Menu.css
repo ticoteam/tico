@@ -1,5 +1,5 @@
 /* The menu the head's pick opens (concept D, Nov 23): the companies under their label, this one's settings, then you
-   with the theme on your row, and Sign out. A kit menu; only its rows are its own. */
+   and Sign out. A kit menu; only its rows are its own. */
 :where(button).nav-item{border:0;background:none;font:inherit;text-align:left;cursor:pointer}
 .co-pick[data-popup-open]{background:var(--hover)}
 
@@ -12,7 +12,7 @@
 .menu-team{height:28px;display:flex;align-items:center;gap:var(--s-2h);padding:0 var(--s-2);color:var(--muted);font-size:var(--t-sm)}
 .menu-team .ico{width:16px;height:16px;flex:none}
 .menu-team span{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-/* your row: you (a row to your own settings), and the theme's three icons beside it, not inside it */
+/* Open personal settings from the account row. */
 .acct-me{display:flex;align-items:center;gap:var(--s-1)}
 .acct-me>a{flex:1;min-width:0}
 .help-slot>.slot-n{left:18px;top:-6px;pointer-events:none}

@@ -1,0 +1,4 @@
+.chat-body>.team-hello{margin:auto;display:grid;justify-items:center;gap:var(--s-2);min-width:0;max-width:100%;color:var(--muted);text-align:center;overflow-wrap:anywhere}
+.team-hello .av{width:72px;height:72px;margin-bottom:var(--s-2);animation:team-appear var(--dur-slow) var(--spring)}
+.team-hello b{font-size:var(--t-lg);font-weight:var(--w-title);letter-spacing:var(--track-title);color:var(--ink)}
+@keyframes team-appear{from{opacity:0;transform:translateY(var(--move)) scale(var(--pop))}}

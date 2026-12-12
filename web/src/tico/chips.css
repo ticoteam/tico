@@ -2,3 +2,9 @@
    when they do not fit, never one a line. */
 :root[data-layout="cards"] .qchips{flex-wrap:nowrap;min-width:0;max-width:100%;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none}
 :root[data-layout="cards"] .qchips>.qchip{flex:none;white-space:nowrap}
+
+.desk-tico .chat-foot{padding-bottom:var(--s-5)}
+.desk-tico .chat-foot .composer{min-height:52px;padding:var(--s-1) var(--s-2) var(--s-1) var(--s-4);border-radius:var(--r-pane);box-shadow:var(--lift-1);border:1px solid var(--line-strong);transition:border-color var(--dur) var(--ease),box-shadow var(--dur) var(--ease)}
+.desk-tico .chat-foot .composer:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.desk-tico .qchips .qchip{transition:transform var(--dur) var(--spring),background var(--dur) var(--ease)}
+.desk-tico .qchips .qchip:hover{transform:translateY(calc(-1 * var(--move-sm) / 2));background:var(--accent-soft)}

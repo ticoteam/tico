@@ -6,7 +6,7 @@ import { clearHeld, forgetRecentViews, meQuery } from '@/data';
 import { desktopApp, tellDesktopSigningOut } from '@/desktop';
 import { agentsQuery, computersQuery, moveAgentWithFeedback, routeTo } from '@/features/team/routing';
 import { setMotionChoice } from '@/motion';
-import { setThemeChoice, type Theme } from '@/prefs';
+import { choices, setThemeChoice, type Theme } from '@/prefs';
 import { restoredText } from './leaving';
 import {
   addPerson,
@@ -135,7 +135,7 @@ export const setTheme = defineAction({
   id: 'settings.setTheme',
   title: 'Change the theme',
   kind: 'change',
-  input: z.strictObject({ theme: z.enum(['system', 'light', 'dark'] as const) }),
+  input: z.strictObject({ theme: z.enum(choices) }),
   run: (_ctx, { theme }: { theme: Theme }) => setThemeChoice(theme),
   did: ({ theme }) => `Theme set to ${theme}`,
   target: () => setting('theme'),

@@ -1,6 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
 import { Composer, Conversation, sendMessage, type ConversationProps } from '@/conversation';
+import { Suspense } from 'react';
 import { meQuery } from '@/data';
+import { lazyRetry } from '@/kit/lazyRetry';
 import { ChatApprovals, usePinnedBy } from '@/features/task/exports';
 import { toast } from '@/kit/Toast';
 import { TicoChips } from './Chips';
@@ -15,9 +17,11 @@ import { startThread, useBusy, useStarting } from './threads';
 
 export { AskStrip } from './AskStrip';
 
-export type TicoChatProps = Pick<ConversationProps, 'from' | 'extra' | 'feed'> & { room: string; main: boolean };
+const Welcome = lazyRetry(() => import('@/features/fleet/exports').then((m) => ({ default: m.FleetWelcome })));
 
-export function TicoChat({ room, main, from, extra, feed }: TicoChatProps) {
+export type TicoChatProps = Pick<ConversationProps, 'from' | 'extra' | 'feed'> & { room: string; main: boolean; shown: boolean };
+
+export function TicoChat({ room, main, shown, from, extra, feed }: TicoChatProps) {
   const archiving = useBusy(room);
   // An email Tico queued for the person waits on their own OK, which names Tico as `via` (backend/task_calls.py): its
   // send card is pinned over the box in every Tico thread, and Review & send shows the frozen email and sends it there.
@@ -35,7 +39,8 @@ export function TicoChat({ room, main, from, extra, feed }: TicoChatProps) {
   ) : (
     sends
   );
-  return <Conversation id={room} variant="tico" from={from} foot={foot ?? undefined} below={agent ? okCardBeside(pinned) : okCard} extra={extra} feed={feed} canSend={!archiving} />;
+  const welcome = main && shown ? <Suspense fallback={null}><Welcome /></Suspense> : undefined;
+  return <Conversation welcome={welcome} id={room} variant="tico" from={from} foot={foot ?? undefined} below={agent ? okCardBeside(pinned) : okCard} extra={extra} feed={feed} canSend={!archiving} />;
 }
 
 const DRAFT = 'tico:new';

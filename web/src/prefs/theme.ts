@@ -1,9 +1,21 @@
-/* The theme, a device pref (`theme.v1`): light, dark, or "system" for the device's own. public/boot.js sets
+/* The theme, a device pref (`theme.v1`): Tico light, dark, system or an illustrated palette. public/boot.js sets
    `<html data-theme>` before the first paint; this keeps it right afterwards (Settings, other tabs, the system). */
 import { useEffect } from 'react';
 import { usePref, writePref } from './prefs';
 
-export type Theme = 'system' | 'light' | 'dark';
+export const choices = ['system', 'light', 'dark', 'sky', 'cats', 'garden', 'freight', 'wave', 'graphite'] as const;
+export type Theme = (typeof choices)[number];
+export const themeNames: Record<Theme, string> = {
+  system: 'System',
+  light: 'Tico Light',
+  dark: 'Tico Dark',
+  sky: 'Cloud Harbor',
+  cats: 'Laser Cats',
+  garden: 'In Bloom',
+  freight: 'Deep Freight',
+  wave: 'Synth 86',
+  graphite: 'Graphite',
+};
 export const THEME_KEY = 'theme.v1';
 
 const LIGHT = '(prefers-color-scheme: light)';
@@ -15,8 +27,19 @@ const GROUND = { light: '#E9E9E9', dark: '#0B0B0B' } as const;
 /** Dark unless chosen light, or "system" on a light device: what boot.js does. The theme-color follows, so a browser's
     bar and the iPhone app's own chrome (WKWebView themeColor) take the page's ground with no message of their own. */
 export function applyTheme(theme: unknown): void {
-  const light = theme === 'light' || (theme === 'system' && systemLight());
+  const light = theme === 'sky' || theme === 'garden' || theme === 'light' || (theme === 'system' && systemLight());
   const root = document.documentElement;
+  if (choices.slice(3).some((choice) => choice === theme)) {
+    root.dataset.skin = String(theme);
+    if (!document.getElementById('tico-palettes')) {
+      const sheet = document.createElement('link');
+      sheet.id = 'tico-palettes';
+      sheet.rel = 'stylesheet';
+      sheet.href = import.meta.env.BASE_URL + 'looks/palettes.css';
+      sheet.onload = () => applyTheme(root.dataset.skin ?? root.dataset.theme);
+      document.head.appendChild(sheet);
+    }
+  } else delete root.dataset.skin;
   root.setAttribute('data-theme', light ? 'light' : 'dark');
   let meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
   if (!meta) {
