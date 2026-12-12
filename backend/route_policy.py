@@ -340,7 +340,6 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("POST", rf"bots/{_S}/budget", assistant="card", proposable=("botops",)),
     _p("POST", rf"bots/{_S}/cloud-machine(?:/replace)?", assistant="card", proposable=("botops",)),
     _p("PUT", rf"bots/{_S}/repositories", agent_ops="do"),
-    _p("PUT", rf"bots/{_S}/github-repos", agent_ops="do"),
     _p("PUT", rf"bots/{_S}/subscriptions", agent_ops="do"),
     _p("PUT", rf"repositories/{_S}/{_S}", agent_ops="do"),
     _p("PUT", r"repositories/settings", agent_ops="do"),

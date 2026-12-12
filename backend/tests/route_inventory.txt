@@ -722,7 +722,6 @@ PUT /api/v2/api-tools/{tool_id}/access/{subject}
 PUT /api/v2/api-tools/{tool_id}/template
 PUT /api/v2/bots/{bot}/access
 PUT /api/v2/bots/{bot}/email-sending-policy
-PUT /api/v2/bots/{bot}/github-repos
 PUT /api/v2/bots/{bot}/repositories
 PUT /api/v2/bots/{bot}/subscriptions
 PUT /api/v2/bots/{bot}/task-tabs

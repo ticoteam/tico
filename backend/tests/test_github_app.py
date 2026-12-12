@@ -37,7 +37,7 @@ from backend.tests.helpers.github_app import (
     manifest,
     manifest_refusal,
     product_repo_request,
-    put_extras,
+    choose_writes,
     runner_token,
     token_health,
     turn_token,
@@ -643,22 +643,15 @@ def test_extra_repositories_join_the_turn_token_with_the_same_permissions(api, g
         == 200
     )
     runner_token(api, "cpo")
-    r = put_extras(
-        api,
-        "cpo",
-        ["shared-docs", "Acme/design-system", "https://github.com/Acme/infra.git", "Acme/emp-cpo", "shared-docs"],
-    )
-    assert r.status_code == 200, r.text
-    assert r.json()["repositories"] == ["Acme/shared-docs", "Acme/design-system", "Acme/infra"]
+    choose_writes(api, "cpo", ["Acme/shared-docs", "Acme/design-system", "Acme/infra"])
     data = turn_token(api).json()
     assert data["repository"] == "Acme/emp-cpo"
     assert set(data["repositories"]) == {"Acme/emp-cpo", "Acme/shared-docs", "Acme/design-system", "Acme/infra"}
     _, _, body, _ = gh.of("/access_tokens")[-1]
     assert body["repositories"] == ["design-system", "emp-cpo", "infra", "shared-docs"]
     assert body["permissions"] == {"contents": "write", "pull_requests": "write", "issues": "write", "metadata": "read"}
-    assert set(api.get("/api/v2/bots/cpo/github-repos", headers=auth()).json()["repositories"]) == set(
-        data["repositories"]
-    ) - {"Acme/emp-cpo"}
+    chosen = api.get("/api/v2/bots/cpo/repositories", headers=auth()).json()["chosen"]
+    assert {r["full_name"] for r in chosen} == set(data["repositories"]) - {"Acme/emp-cpo"}
 
 
 def test_missing_own_repository_is_found_by_one_listing_not_a_probe_per_grant(api, gh):
@@ -669,7 +662,7 @@ def test_missing_own_repository_is_found_by_one_listing_not_a_probe_per_grant(ap
     )
     runner_token(api, "cpo")
     extras = [f"docs-{n}" for n in range(5)]
-    assert put_extras(api, "cpo", extras).status_code == 200
+    choose_writes(api, "cpo", ["Acme/" + name for name in extras])
     gh.repositories = [{"full_name": "Acme/" + name} for name in extras]
     gh.missing = {"emp-cpo"}
     data = turn_token(api).json()
@@ -684,17 +677,6 @@ def test_missing_own_repository_is_found_by_one_listing_not_a_probe_per_grant(ap
     gh.list_status = 500
     assert set(turn_token(api).json()["repositories"]) == {"Acme/" + name for name in extras}
     assert gh.of("/repos/Acme/emp-cpo") and gh.of("/repos/Acme/docs-0")
-
-
-def test_only_the_owner_manages_extra_repositories(api, gh):
-    connect(api)
-    runner_token(api, "cpo")
-    for who in ("person-test", "runner-test", "bot-test"):
-        # A bot without a live attempt is refused earlier still (409).
-        assert put_extras(api, "cpo", ["shared-docs"], who).status_code in (403, 409), who
-        assert api.get("/api/v2/bots/cpo/github-repos", headers=auth(who)).status_code in (403, 409), who
-    assert put_extras(api, "cpo", ["shared-docs"], "nobody").status_code == 401
-    assert turn_token(api).json()["repositories"] == ["Acme/emp-cpo"]
 
 
 def test_product_repository_preview_is_owner_only_and_rejects_paths_before_github(api, gh):
