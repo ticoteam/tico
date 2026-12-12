@@ -30,6 +30,7 @@ from backend.tests.helpers.finance_fixtures import (
 )
 from backend.modules.finance.finance.core.errors import FinanceError
 from backend.modules.finance.finance import documents
+from backend.tests.helpers.finance_fixtures import code_total as _sum, feed_row as _feed
 
 DAY = int(datetime(2026, 10, 10, 12, tzinfo=timezone.utc).timestamp())
 WEBHOOK_SECRET = "whsec_test_secret_0123456789abcdef"
@@ -173,17 +174,6 @@ def deposit(store: Any, amount: int, pid: str, day: str = "2026-10-12", counterp
     return str(fid)
 
 
-def _sum(c: Any, code: str) -> int:
-    """What the entries put on one account, by code. A reversed entry and its reversal both count, so each pair nets
-    to nothing; the status filter would keep only the reversal."""
-    return int(
-        c.execute(
-            "SELECT COALESCE(SUM(l.amount),0) FROM fin_lines l JOIN fin_accounts a ON a.id=l.account_id WHERE a.code=?",
-            (code,),
-        ).fetchone()[0]
-    )
-
-
 def _named_sum(c: Any, name: str) -> int:
     """What the entries put on one account, by its name (the transit account is found by name)."""
     return int(
@@ -205,10 +195,6 @@ def _bank_code(c: Any) -> str:
             "WHERE m.provider='mercury' AND m.kind='bank' ORDER BY m.created_at LIMIT 1"
         ).fetchone()[0]
     )
-
-
-def _feed(c: Any, provider_id: str) -> Any:
-    return c.execute("SELECT * FROM fin_feed_txns WHERE provider_id=?", (provider_id,)).fetchone()
 
 
 def _asked(c: Any, provider_id: str, period: str = "") -> int:

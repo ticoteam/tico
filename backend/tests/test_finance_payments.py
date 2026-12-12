@@ -39,7 +39,7 @@ import random
 from collections.abc import Generator
 from contextlib import contextmanager
 from backend.modules.finance.finance.store import banking as SK
-from backend.tests.helpers.finance_fixtures import budget
+from backend.tests.helpers.finance_fixtures import budget, tasks_titled as _asks
 from backend.modules.finance.finance import context as FC
 from backend.modules.finance.finance.store import ledger as SL
 
@@ -147,10 +147,6 @@ def _hold_of(c, payment_id):
             "SELECT amount, status FROM fin_holds WHERE source='payment' AND source_id=?", (payment_id,)
         ).fetchone()
     )
-
-
-def _asks(c, title):
-    return c.execute("SELECT count(*) FROM tasks WHERE title LIKE ?", (f"{title}%",)).fetchone()[0]
 
 
 def test_an_unknown_payment_is_never_sent_again_and_is_found_by_memo_recipient_and_amount(books):

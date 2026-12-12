@@ -23,6 +23,7 @@ from backend.modules.finance.finance.store import ledger as SL
 from backend.modules.finance.finance.store import mirror as SX
 from backend.tests.helpers.finance_fixtures import AT, OWNER, account, act, books, finance_template, store
 from pathlib import Path
+from backend.tests.helpers.fixtures import recorded
 
 LATER = "2026-10-15T13:00:00.000000Z"
 LATER2 = "2026-10-15T14:00:00.000000Z"
@@ -1318,16 +1319,6 @@ def test_a_payment_in_another_currency_waits_unmapped(books):
             "sent",
             0,
         )
-
-
-FIXTURES = Path(__file__).parent / "fixtures" / "vendors"
-
-
-def recorded(name):
-    """A fixture's recorded answers, with its source note required."""
-    data = json.loads((FIXTURES / name).read_text())
-    assert isinstance(data.get("_source"), str) and data["_source"], f"{name} has no source note"
-    return {key: value for key, value in data.items() if key != "_source"}
 
 
 def test_a_xero_contact_is_a_supplier_with_its_email():

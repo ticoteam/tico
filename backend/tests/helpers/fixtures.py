@@ -65,3 +65,13 @@ def connect_gateway(api):
     """Point the server at a synthetic HQ gateway."""
     settings = api.app.state.store.settings
     settings.gateway_key, settings.gateway_url = "gw-synthetic", "https://hq.example/v1/gateway/decisions"
+
+
+def recorded(name):
+    """A recorded vendor answer (backend/tests/fixtures/vendors), with its source note required."""
+    import json
+    from pathlib import Path
+
+    data = json.loads((Path(__file__).parents[1] / "fixtures" / "vendors" / name).read_text())
+    assert isinstance(data.get("_source"), str) and data["_source"], f"{name} has no source note"
+    return {key: value for key, value in data.items() if key != "_source"}

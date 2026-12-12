@@ -28,7 +28,15 @@ from backend.tests.helpers.finance_fixtures import (
 from backend.tests.helpers.finance_oks import give
 from backend.modules.finance.finance.store import ledger as SL
 from backend.modules.finance.finance.store import banking as SK
-from backend.tests.helpers.finance_fixtures import MERCURY, FakeMercury, connect, sync_once
+from backend.tests.helpers.finance_fixtures import (
+    MERCURY,
+    FakeMercury,
+    connect,
+    sync_once,
+    code_total as _balance,
+    money_code as _bank_code,
+    mercury_transfer as _txn,
+)
 from backend.tests.helpers.finance_payments import _checking
 import pytest
 from backend import gateway_connection as GC
@@ -515,27 +523,9 @@ def test_a_claim_fits_what_is_left_along_the_whole_budget_path(books):
         assert c.execute("SELECT amount FROM fin_holds WHERE id=?", (held.hold_id,)).fetchone()[0] == 2
 
 
-def _balance(c, code) -> int:
-    return int(
-        c.execute(
-            "SELECT COALESCE(SUM(l.amount), 0) FROM fin_lines l JOIN fin_accounts a ON a.id=l.account_id "
-            "WHERE a.code=?",
-            (code,),
-        ).fetchone()[0]
-    )
-
-
 def _pnl(c, basis, start="2026-10-01", end="2026-10-31") -> dict[str, int]:
     found = FR.pnl(c, OWNER, start, end, "year", basis, AT)
     return {str(r["code"]): int(r["total"]) for r in found["rows"] if r["total"]}
-
-
-def _bank_code(c, money_id: str) -> str:
-    return str(
-        c.execute(
-            "SELECT a.code FROM fin_money_accounts m JOIN fin_accounts a ON a.id=m.account_id WHERE m.id=?", (money_id,)
-        ).fetchone()[0]
-    )
 
 
 def _entries(c) -> int:
@@ -592,21 +582,6 @@ def test_a_top_up_changes_neither_the_cash_nor_the_accrual_pnl(books):
         )
         assert made.status == "committed", made
         assert (_pnl(c, "cash"), _pnl(c, "accrual")) == (cash, accrual)
-
-
-def _txn(raw_id: str, amount: float, day: str = "2026-10-15", account_id: str = "acct-chk", **extra):
-    """A Mercury outgoing transfer on the checking account (what the bank brings in as a feed row)."""
-    return {
-        **MERCURY["txn_bank_fee"],
-        "id": raw_id,
-        "accountId": account_id,
-        "amount": amount,
-        "kind": "externalTransfer",
-        "createdAt": f"{day}T10:00:00Z",
-        "postedAt": f"{day}T10:00:00Z",
-        "counterpartyName": "Gateway",
-        **extra,
-    }
 
 
 def _moves(c, bank: str) -> tuple[int, int, int]:

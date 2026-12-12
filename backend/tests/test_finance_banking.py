@@ -40,6 +40,7 @@ from backend.tests.helpers.finance_payments import _checking as _pay_checking
 from decimal import Decimal
 from backend.modules.finance.finance.mercury import dollars
 import httpx
+from backend.tests.helpers.finance_fixtures import code_total as _balance, money_code as _bank_code
 
 NEXT_DAY = "2026-10-16T12:30:00.000000Z"
 
@@ -818,24 +819,6 @@ def _refund_row(c, provider_id: str) -> tuple:
         "SELECT status, entry_id, refund_of FROM fin_feed_txns WHERE provider_id=?", (provider_id,)
     ).fetchone()
     return (status, entry is not None, refund_of)
-
-
-def _balance(c, code: str) -> int:
-    return int(
-        c.execute(
-            "SELECT COALESCE(SUM(l.amount), 0) FROM fin_lines l JOIN fin_accounts a ON a.id=l.account_id "
-            "WHERE a.code=?",
-            (code,),
-        ).fetchone()[0]
-    )
-
-
-def _bank_code(c, money_id: str) -> str:
-    return str(
-        c.execute(
-            "SELECT a.code FROM fin_money_accounts m JOIN fin_accounts a ON a.id=m.account_id WHERE m.id=?", (money_id,)
-        ).fetchone()[0]
-    )
 
 
 def test_a_refund_reverses_its_outflow_in_full_with_the_outflows_tags(books):
