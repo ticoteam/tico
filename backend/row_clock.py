@@ -47,7 +47,10 @@ class _Flight:
 
 def ensure(c):
     c.execute("CREATE TABLE IF NOT EXISTS row_clock(name TEXT PRIMARY KEY, value INTEGER NOT NULL)")
-    c.execute("INSERT OR IGNORE INTO row_clock VALUES('parties',0),('access',0),('refs',0),('bots',0),('copies',0)")
+    c.execute(
+        "INSERT OR IGNORE INTO row_clock "
+        "VALUES('parties',0),('access',0),('refs',0),('bots',0),('copies',0),('page_identities',0)"
+    )
     bump = "UPDATE row_clock SET value=value+1 WHERE name='%s'"
     triggers = (
         ("row_clock_parties_insert", "AFTER INSERT ON tasks WHEN NEW.private IS NOT 0", bump % "parties"),
@@ -59,6 +62,11 @@ def ensure(c):
             "OR OLD.private IS NOT NEW.private) AND (OLD.private IS NOT 0 OR NEW.private IS NOT 0)",
             bump % "parties",
         ),
+        (
+            "row_clock_parties_id_update",
+            "AFTER UPDATE OF id ON tasks WHEN OLD.id IS NOT NEW.id AND (OLD.private IS NOT 0 OR NEW.private IS NOT 0)",
+            bump % "parties",
+        ),
         ("row_clock_access_insert", f"AFTER INSERT ON registry_metadata WHEN NEW.key {_IN_ACCESS}", bump % "access"),
         ("row_clock_access_delete", f"AFTER DELETE ON registry_metadata WHEN OLD.key {_IN_ACCESS}", bump % "access"),
         (
@@ -68,6 +76,11 @@ def ensure(c):
         ),
         ("row_clock_refs_task_insert", "AFTER INSERT ON tasks", bump % "refs"),
         ("row_clock_refs_task_delete", "AFTER DELETE ON tasks", bump % "refs"),
+        (
+            "row_clock_refs_task_update",
+            "AFTER UPDATE OF id ON tasks WHEN OLD.id IS NOT NEW.id",
+            bump % "refs",
+        ),
         ("row_clock_refs_room_insert", "AFTER INSERT ON conversations", bump % "refs"),
         ("row_clock_refs_room_delete", "AFTER DELETE ON conversations", bump % "refs"),
         (
@@ -79,8 +92,27 @@ def ensure(c):
     # Every column of every bot, `last_turn_at` with them (roster_clock leaves it out): H.bots reads them all.
     triggers += tuple((f"row_clock_bots_{op.lower()}", f"AFTER {op} ON bots", bump % "bots") for op in OPS)
     triggers += _copies_triggers(bump % "copies")
+    triggers += _page_identities_triggers(bump % "page_identities")
     for name, when, action in triggers:
         c.execute(f"CREATE TRIGGER IF NOT EXISTS {name} {when} BEGIN {action}; END")
+
+
+def _page_identities_triggers(action):
+    """What files._identities reads: pages, bot_file_versions identity columns, page_identities aliases, and
+    bot_files identity/context/state columns (including live non-page files that supersede a deleted page's digest)."""
+    found = []
+    for table, update in (
+        ("pages", "UPDATE OF file_id"),
+        ("bot_file_versions", "UPDATE OF file_id,blob_id,poster_blob_id,thumb_blob_id,digest,source_digest"),
+        ("page_identities", "UPDATE OF identity,file_id"),
+        ("bot_files", "UPDATE OF id,state,task_id,bot_id,scope,conversation_id"),
+    ):
+        found += [
+            (f"row_clock_page_ids_{table}_insert", f"AFTER INSERT ON {table}", action),
+            (f"row_clock_page_ids_{table}_delete", f"AFTER DELETE ON {table}", action),
+            (f"row_clock_page_ids_{table}_update", f"AFTER {update} ON {table}", action),
+        ]
+    return tuple(found)
 
 
 def _copies_triggers(action):
@@ -196,13 +228,17 @@ def _rows(c, statement):
 
 def parties(c):
     """Every private task's (id, requester, owner, readers, private), as dicts the caller must not mutate."""
-    return _shared(c, "parties", PARTIES, _rows)
+    return _shared(c, "parties", PARTIES, _rows, writer_reads=True)
 
 
 def access_rows(c):
     """The owner, access and rules registry rows, sorted, as (key, value_json) tuples."""
     return _shared(
-        c, "access", ACCESS, lambda conn, statement: tuple(sorted(tuple(r) for r in conn.execute(statement)))
+        c,
+        "access",
+        ACCESS,
+        lambda conn, statement: tuple(sorted(tuple(r) for r in conn.execute(statement))),
+        writer_reads=True,
     )
 
 
@@ -212,7 +248,7 @@ def _refs_rows(conn, _statement):
 
 def refs(c):
     """(task ids, {room: task}), as read-only values the caller must not change."""
-    return _shared(c, "refs", TASK_IDS + " | " + ROOM_TASKS, _refs_rows)
+    return _shared(c, "refs", TASK_IDS + " | " + ROOM_TASKS, _refs_rows, writer_reads=True)
 
 
 # Every bot, every column: H.bots without a state.
@@ -221,7 +257,7 @@ BOTS = "SELECT * FROM bots ORDER BY slug"
 
 def bots(c):
     """Every bot's row (sqlite3.Row, which no caller can change), ordered by slug."""
-    return _shared(c, "bots", BOTS, lambda conn, statement: tuple(conn.execute(statement)))
+    return _shared(c, "bots", BOTS, lambda conn, statement: tuple(conn.execute(statement)), writer_reads=True)
 
 
 def page_copies(c, build):
@@ -229,3 +265,9 @@ def page_copies(c, build):
     change it. A write transaction reads the shared value too (_writer_read): every task readability check in a write
     asks for it, and the snapshot cache clears at each change the write makes."""
     return _shared(c, "copies", "page_copies", lambda conn, _statement: build(conn), writer_reads=True)
+
+
+def page_identities(c, build):
+    """files.page_identities' compact map, `build(c)`, shared until pages, versions, files or aliases change.
+    Callers must not mutate the returned mapping or its frozenset values."""
+    return _shared(c, "page_identities", "page_identities", lambda conn, _statement: build(conn), writer_reads=True)

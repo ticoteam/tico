@@ -733,7 +733,7 @@ class Problem(Exception):
 
 # The 40 request threads (anyio's default): a burst reuses warm connections instead of opening ones that parse the whole
 # schema first. Each keeps up to CACHE_MIB of page cache (cache_size below), so this also bounds that memory.
-POOL_IDLE = 40  # read connections kept open between reads
+POOL_IDLE = 64  # read connections kept open between reads
 POOL_WARM = 16  # of those, the ones that keep their page cache
 
 
@@ -938,6 +938,9 @@ class Store:
         # which on a large install cost more than most reads themselves.
         self.pooled = _pooled(self.factory)
         self.pool, self.pool_file, self.pool_lock = [], None, threading.Lock()
+        self._fenced_connecting = 0
+        self._fenced_idle = threading.Event()
+        self._fenced_idle.set()
         self.pool_age = 0  # retire_pool's count, part of the pool's identity
         # Which run of the store this is: close() moves it on, so a worker fenced to an earlier run (`fenced`) opens no
         # connection to the store a later start reopened.
@@ -1228,9 +1231,16 @@ class Store:
     def close(self):
         """Closes the store's idle read connections now, as the finalizer does once the store is freed. A connection
         still in use is closed when _give receives it, since the finalizer is no longer alive."""
-        with self.pool_lock:
-            self.epoch += 1
-            self._pool_finalizer()
+        closed = False
+        while True:
+            with self.pool_lock:
+                if not closed:
+                    self.epoch += 1
+                    closed = True
+                if self._fenced_connecting == 0:
+                    self._pool_finalizer()
+                    break
+            self._fenced_idle.wait()
         sql_pool = getattr(self, "_sql_pool", None)
         if sql_pool is not None:
             sql_pool.close()
@@ -1317,21 +1327,55 @@ class Store:
         bound = getattr(_FENCE, "bound", None)
         fence = bound[1] if bound is not None and bound[0] is self.token else None
         while True:
+            to_close = []
             with self.pool_lock:
                 if fence is not None and fence != self.epoch:
                     raise StoreClosed("this worker's run of the store has closed")
                 identity = (self._file(), self.pool_age)
                 if identity != self.pool_file:
                     # A restored or replaced database file, or retire_pool: connections opened before are not reused.
-                    _close_idle(self.pool)
+                    to_close = list(self.pool)
+                    self.pool.clear()
+                    c = None
+                else:
+                    c = self.pool.pop(self._warmest()) if self.pool else None
+                if c is not None:
+                    policy, burst = self.plan_exit_policy, self.burst_rehome
+                    prov, roster, rowc = self.provenance_cache, self.roster_rows, self.row_cache
+                    break
+                if fence is not None:
+                    self._fenced_connecting += 1
+                    self._fenced_idle.clear()
+            if to_close:
+                _close_idle(to_close)
+            # Connect outside pool_lock so concurrent readers do not serialize behind SQLite schema parsing.
+            try:
+                c = self.connect(factory=self.pooled, check_same_thread=False)
+            except BaseException:
+                if fence is not None:
+                    with self.pool_lock:
+                        self._fenced_connecting -= 1
+                        if self._fenced_connecting == 0:
+                            self._fenced_idle.set()
+                raise
+            with self.pool_lock:
+                if fence is not None:
+                    stale = fence != self.epoch
+                    if stale:
+                        c.close()
+                    self._fenced_connecting -= 1
+                    if self._fenced_connecting == 0:
+                        self._fenced_idle.set()
+                    if stale:
+                        raise StoreClosed("this worker's run of the store has closed")
+                if self._file() != identity[0] or self.pool_age != identity[1]:
+                    c.close()
+                    continue
+                if identity != self.pool_file:
                     from . import compute_pool, plan_exits
                     from .provenance_clock import Cache
                     from .row_clock import Cache as RowCache
 
-                    c = self.connect(factory=self.pooled, check_same_thread=False)
-                    if self._file() != identity[0]:
-                        c.close()
-                        continue
                     previous_file = self.pool_file[0] if self.pool_file is not None else None
                     try:
                         with self.plan_exit_lock:
@@ -1345,24 +1389,13 @@ class Store:
                     except BaseException:
                         c.close()
                         raise
-                    self.provenance_cache = Cache()
-                    self.roster_rows = {}
-                    self.row_cache = RowCache()
-                else:
-                    c = self.pool.pop(self._warmest()) if self.pool else None
-                    if c is None and fence is not None:
-                        # A fenced worker opens its connection under the lock close() takes: it is opened before the
-                        # run closes, or refused above, never after.
-                        c = self.connect(factory=self.pooled, check_same_thread=False)
-                        if self._file() != identity[0]:
-                            c.close()
-                            continue
+                    # Only a database file replacement invalidates process caches; retire_pool keeps them warm.
+                    if identity[0] != previous_file:
+                        self.provenance_cache = Cache()
+                        self.roster_rows = {}
+                        self.row_cache = RowCache()
                 policy, burst = self.plan_exit_policy, self.burst_rehome
-            if c is None:
-                c = self.connect(factory=self.pooled, check_same_thread=False)
-                if self._file() != identity[0]:
-                    c.close()
-                    continue
+                prov, roster, rowc = self.provenance_cache, self.roster_rows, self.row_cache
             break
         c.store_token = self.token  # pyright: ignore[reportAttributeAccessIssue] - the pooled subclass carries this field
         c.pool_file = identity  # pyright: ignore[reportAttributeAccessIssue] - the pooled subclass carries this field
@@ -1376,9 +1409,9 @@ class Store:
         # The vault itself, for what needs more than its cipher (Finance's sealing, backend/modules/finance/finance/store/tico.py).
         c.credential_vault = self.credential_vault  # pyright: ignore[reportAttributeAccessIssue] - the pooled subclass carries this field
         c.read_cache = {}
-        c.provenance_cache = self.provenance_cache
-        c.roster_rows = self.roster_rows
-        c.row_cache = self.row_cache
+        c.provenance_cache = prov
+        c.roster_rows = roster
+        c.row_cache = rowc
         c.write_transaction = False
         c._store_ref = weakref.ref(self)  # pyright: ignore[reportAttributeAccessIssue] - weakref avoids keeping a freed store alive through idle connections
         c.plan_exit_policy = policy  # pyright: ignore[reportAttributeAccessIssue]

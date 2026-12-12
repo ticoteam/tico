@@ -202,9 +202,27 @@ def not_in_person(who: Identity, tap: bool = False) -> bool:
     return bool(who.via) and not (tap and who.confirmed)
 
 
+_TOUCH_LOCK = threading.Lock()
+_TOUCHED: dict[tuple[Any, str, Any], str] = {}
+_TOUCH_LIMIT = 4096
+
+
 def touch(c, sql, args):
-    """A last_used hint, written only if the database is free right now: on a pooled read connection (outside the
-    writer gate) the 30 s busy timeout would otherwise hold every sign-in, SSE re-auth included, behind a writer."""
+    """A last_used hint, written only if the database is free right now and not already touched within 60 s: on a
+    pooled read connection (outside the writer gate) the 30 s busy timeout would otherwise hold every sign-in, SSE
+    re-auth included, behind a writer, and concurrent requests on one token would stampede the write lock."""
+    key = None
+    now = args[0] if len(args) >= 2 and isinstance(args[0], str) else None
+    if now is not None and (token := getattr(c, "store_token", None)) is not None:
+        key = (token, sql, args[1])
+        cutoff = H.shift(now, seconds=-60)
+        with _TOUCH_LOCK:
+            prev = _TOUCHED.get(key)
+            if prev is not None and prev >= cutoff:
+                return
+            if len(_TOUCHED) >= _TOUCH_LIMIT:
+                _TOUCHED.clear()
+            _TOUCHED[key] = now
     try:
         wait = c.execute("PRAGMA busy_timeout").fetchone()[0]
         c.execute("PRAGMA busy_timeout=0")
@@ -213,7 +231,10 @@ def touch(c, sql, args):
         finally:
             c.execute(f"PRAGMA busy_timeout={int(wait)}")
     except sqlite3.Error:
-        pass
+        if key is not None:
+            with _TOUCH_LOCK:
+                if _TOUCHED.get(key) == now:
+                    _TOUCHED.pop(key, None)
 
 
 # Whom a read of a gone person's run is checked as (Auth.run_viewer): no actor and no role, so every read check refuses
@@ -243,10 +264,9 @@ def bot_identity(c, actor, *, attempt_id=""):
 
     bot = H.actor_id(actor) if H.is_bot(actor) else None
     record = H.bot(c, bot) if bot else None
-    if not record or record["state"] != "active":
+    if not bot or not record or record["state"] != "active":
         raise Problem("identity", "This bot is no longer available", 403)
-    # Resolve one principal by key, even when the shared roster cache is cold.
-    declaration = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+    declaration = BS.one(c, bot)
     if declaration is None:
         raise Problem("identity", "This bot is no longer available", 403)
     config = H._json(declaration["config"], {}) or {}
@@ -1233,9 +1253,8 @@ class Auth:
         ):
             return False
         me = H.actor_id(who.actor)
-        row = c.execute(
-            f"SELECT bc.reports_to,{BS.CONFIG} AS config FROM bot_config bc {BS.JOIN} WHERE bc.bot=?", (slug,)
-        ).fetchone()
+        rows = read_cache.configs(c, (slug,))
+        row = rows[0] if rows else None
         if not row or me == slug:
             return False
         declared = json.loads(row["config"]) if row["config"] else {}
@@ -1263,9 +1282,8 @@ class Auth:
             if H.actor_id(parent) != me:
                 return False
         else:
-            row = c.execute(
-                f"SELECT bc.reports_to,{BS.CONFIG} AS config FROM bot_config bc {BS.JOIN} WHERE bc.bot=?", (slug,)
-            ).fetchone()
+            rows = read_cache.configs(c, (slug,))
+            row = rows[0] if rows else None
             if not row:
                 return False
             declared = json.loads(row["config"]) if row["config"] else {}
@@ -1734,7 +1752,7 @@ class Auth:
         self.task_snapshot(c)
         return self.task_row(c, who, H.task(c, task_id) if tags else H.task_untagged(c, task_id))
 
-    def resolve_task(self, c, who, ident, visible=None):
+    def resolve_task(self, c, who, ident, visible=None, *, suggest=True):
         """The full task id for what a caller typed: the id itself, a unique prefix of at least
         TASK_PREFIX_MIN characters, a task's number (`#18945`), or a refusal. Models copy a long
         UUID imperfectly, so an ambiguous prefix lists its candidates and a near miss is only
@@ -1765,7 +1783,8 @@ class Auth:
             rows = readable(
                 H._rows(
                     c.execute(
-                        "SELECT id,title,owner_id,requester_id FROM tasks WHERE number=? AND (" + visible + ")",
+                        "SELECT id,title,owner_id,requester_id,assignee_id,live_meeting_id FROM tasks "
+                        "WHERE number=? AND (" + visible + ")",
                         (int(number.group(1)),),
                     )
                 )
@@ -1780,7 +1799,8 @@ class Auth:
             rows = readable(
                 H._rows(
                     c.execute(
-                        "SELECT id,title,owner_id,requester_id FROM tasks WHERE number=? AND upper(COALESCE(prefix, "
+                        "SELECT id,title,owner_id,requester_id,assignee_id,live_meeting_id FROM tasks "
+                        "WHERE number=? AND upper(COALESCE(prefix, "
                         "(SELECT p.prefix FROM pipelines p WHERE p.id = tasks.pipeline_id), ''))=? AND ("
                         + visible
                         + ")",
@@ -1808,7 +1828,8 @@ class Auth:
             rows = readable(
                 H._rows(
                     c.execute(
-                        "SELECT id,title,owner_id,requester_id FROM tasks WHERE substr(id,1,?)=? AND (" + visible + ") "
+                        "SELECT id,title,owner_id,requester_id,assignee_id,live_meeting_id FROM tasks "
+                        "WHERE substr(id,1,?)=? AND (" + visible + ") "
                         "ORDER BY created_at LIMIT 50",
                         (len(ident), ident.lower()),
                     )
@@ -1829,23 +1850,42 @@ class Auth:
                     ),
                     409,
                 )
-        if len(ident) >= 34:
-            near = []
+        if suggest and len(ident) >= 34:
+            from . import row_clock
+
             typed = ident.lower()
-            # Only ids that could be within two edits are read and compared (near_task_sql): checking every visible
-            # task took seconds on a large company, inside the write transaction of a bot's write.
-            close, params = near_task_sql(typed)
-            for row in H._rows(
-                c.execute(
-                    # In table order, as the scan of every task gave them: the first three of a tie are named.
-                    "SELECT id,title,owner_id,requester_id FROM tasks WHERE length(id) BETWEEN ? AND ? "
-                    "AND " + close + " AND (" + visible + ") ORDER BY rowid",
-                    (len(ident) - 2, len(ident) + 2, *params),
-                )
-            ):
-                distance = _edit_distance(typed, row["id"], 2)
+            lo, hi = len(typed) - 2, len(typed) + 2
+            p0, p1, p2 = typed[:12], typed[12:24], typed[24:]
+            split = bool(p0 and p1 and p2)
+            task_ids, _ = row_clock.refs(c)
+            matched = {}
+            for tid in task_ids:
+                if not (lo <= len(tid) <= hi):
+                    continue
+                if split and p0 not in tid and p1 not in tid and p2 not in tid:
+                    continue
+                distance = _edit_distance(typed, tid, 2)
                 if distance is not None:
-                    near.append((distance, row))
+                    matched[tid] = distance
+            near = []
+            if matched:
+                fetched = []
+                for part in H.chunks(sorted(matched)):
+                    marks = ",".join("?" * len(part))
+                    for row in H._rows(
+                        c.execute(
+                            # In table order, as the scan of every task gave them: the first three of a tie are named.
+                            "SELECT rowid AS _rowid,id,title,owner_id,requester_id,assignee_id,live_meeting_id "
+                            f"FROM tasks WHERE id IN ({marks}) AND ({visible}) ORDER BY rowid",
+                            part,
+                        )
+                    ):
+                        fetched.append(row)
+                if len(matched) > 500:
+                    fetched.sort(key=lambda r: r["_rowid"])
+                for row in fetched:
+                    row.pop("_rowid", None)
+                    near.append((matched[row["id"]], row))
             if near:
                 closest = min(d for d, _ in near)
                 best = readable([row for d, row in near if d == closest])[:3]
