@@ -435,13 +435,8 @@ def owned_pages(c):
                 )
             }
         except sqlite3.OperationalError as exc:
-            if (
-                "no such table" not in str(exc)
-                and "no such column: p.audience" not in str(exc)
-                and "no such column: p.own_permissions" not in str(exc)
-            ):
-                raise
-            return {}  # standalone hubdb and pre-migration databases
+            _no_table(exc)
+            return {}
 
     return read_cache.value(c, ("owned_pages",), build, shared=True)
 
@@ -463,7 +458,7 @@ def owned_page_rows(c, ids):
             ):
                 found[r["id"]] = dict(r)
         except sqlite3.OperationalError as exc:
-            _no_table(exc, "no such column: p.audience", "no such column: p.own_permissions")
+            _no_table(exc)
         memo.update(dict.fromkeys(wanted))
         memo.update(found)
     return {i: memo[i] for i in ids if isinstance(i, str) and memo.get(i)}
@@ -480,7 +475,7 @@ def _check_owned_page_provenance(c, file_id, attempt):
     try:
         page_row = c.execute("SELECT audience,own_permissions FROM pages WHERE file_id=?", (file_id,)).fetchone()
     except sqlite3.OperationalError as exc:
-        _no_table(exc, "no such column: audience", "no such column: own_permissions")
+        _no_table(exc)
         return
     if page_row and page_row["own_permissions"] and page_row["audience"] is not None:
         from . import page_access

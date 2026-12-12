@@ -172,7 +172,7 @@ def test_the_bundle_lists_failed_setup_steps_with_labels_and_no_secret(environme
     assert item["who"].startswith("person-") and secret not in answer["text"]
     # A bot refused on a bot's route: both are labels, as in the rest of the bundle, never a slug (a slug is a name).
     with api.app.state.store.transaction() as c:
-        step = "POST /api/v2/bots/{bot}/github-repos"
+        step = "POST /api/v2/bots/{bot}/go-live"
         other = next(b["slug"] for b in D.H.bots(c) if b["id"] != "botops")
         detail = {"category": "forbidden", "step": step, "status": 403, "bot": other, "ref": "sf-00000000"}
         D.H.event(c, "bot:botops", "setup.failed", step, detail)

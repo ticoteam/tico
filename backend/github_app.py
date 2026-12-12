@@ -255,7 +255,6 @@ PRODUCT_REPO_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 DEFAULT_TEMPLATE = "ticoteam/botops"
 AGENT_OPS = "botops"
 EXTRA_KEY = "github-extra-repos"  # registry_metadata: {bot: ["owner/name", ...]}
-MAX_EXTRA_REPOS = 20
 # A refusal about one bot's repository (not on GitHub yet, or not shared with the app), or a rehearsal that never calls GitHub. The bot's own readiness
 # and Health already name it; it says nothing about whether the App works, so it never marks the token unhealthy.
 BOT_SCOPED = ("github_repo_missing", "github_repo_not_accessible", "rehearsal")
@@ -2049,11 +2048,6 @@ class ProductRepoCreate(BaseModel):
     confirmed: Literal[True]
 
 
-class ExtraRepos(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    repositories: list[str] = Field(max_length=MAX_EXTRA_REPOS)
-
-
 class TokenRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     bot: str = Field(min_length=1, max_length=100)
@@ -2231,19 +2225,6 @@ def _bot_product_name(c, who, name, service):
             "bot's repository is made with `tico bot repo-create`",
             403,
         )
-
-
-def _manager(request, bot, store):
-    """The owner, or whoever manages this bot (`Auth.bot_manager`): the extra repositories are the bot's settings."""
-    who = request.state.identity
-    if who.role != "owner":
-        auth: Auth = request.app.state.auth
-        with store.read() as c:
-            if not (auth.bot_manager(c, who, bot) or auth.agent_ops_manages(c, who, bot)):
-                raise Problem(
-                    "forbidden", "Only the owner, or someone who manages this bot, sets its repositories", 403
-                )
-    return who
 
 
 def _run_scope(c, attempt_id, app: FastAPI):
@@ -3246,98 +3227,6 @@ def token(request: Request, body: TokenRequest, deps: Injected):
         "hold": body.bot != AGENT_OPS,
         **{raised.answer: withheld[raised] for raised in RAISES if raised in withheld},
     }
-
-
-def _bot_repos(c, bot, service, settings):
-    if not c.execute("SELECT 1 FROM bot_config WHERE bot=?", (bot,)).fetchone():
-        raise Problem("not_found", "No such bot", 404)
-    row = service.row(c)
-    own = repo_of(
-        (c.execute("SELECT repo FROM bot_config WHERE bot=?", (bot,)).fetchone() or {"repo": ""})["repo"],
-        settings.github_owner or (row["org"] if row else ""),
-    )
-    return row, own
-
-
-@router.get(
-    "/api/v2/bots/{bot}/github-repos",
-    **api_v2("Repositories", "getExtraRepositories", "Chosen write repositories (legacy alias)"),
-)
-def extra_get(request: Request, bot: str, deps: Injected):
-    store = deps.store
-    settings = deps.settings
-    service = _services(request).service
-    with store.read() as c:
-        bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
-    _manager(request, bot, store)
-    with store.read() as c:
-        row, own = _bot_repos(c, bot, service, settings)
-        return {
-            "connected": bool(row),
-            "org": row["org"] if row else "",
-            "repository": own or "",
-            "repositories": [
-                r["full_name"]
-                for r in R.access(c, bot, row["org"] if row else settings.github_owner)["chosen"]
-                if r["access"] == "write"
-            ],
-        }
-
-
-@router.put(
-    "/api/v2/bots/{bot}/github-repos",
-    **api_v2(
-        "Repositories", "setExtraRepositories", "Set chosen write repositories (legacy alias)", idempotency=KEYLESS
-    ),
-)
-def extra_put(request: Request, bot: str, body: ExtraRepos, deps: Injected):
-    store = deps.store
-    settings = deps.settings
-    service = _services(request).service
-    with store.read() as c:
-        bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
-    who = _manager(request, bot, store)
-    with store.transaction() as c:
-        row, own = _bot_repos(c, bot, service, settings)
-        if not row:
-            raise Problem("github_not_connected", "Connect GitHub first (Tools)", 409)
-        wanted = []
-        for value in body.repositories:
-            repo = repo_of(value, row["org"])
-            if not repo or repo.split("/")[0].lower() != row["org"].lower():
-                raise Problem(
-                    "github_repo",
-                    f"'{value}' is not a repository in {row['org']}; extra repositories "
-                    "must be in the connected account or organization",
-                    422,
-                )
-            if (own or "").lower() != repo.lower() and repo.lower() not in [w.lower() for w in wanted]:
-                wanted.append(repo)
-        before = R.access(c, bot, row['org'])
-        old = {r['full_name'].lower() for r in before['chosen'] if r['access'] == 'write'}
-        if {r.lower() for r in wanted} == old:
-            return {"connected": True, "org": row['org'], "repository": own or '', "repositories": wanted}
-        if before['mode'] != 'chosen':
-            raise Problem('github_repo', 'This bot uses repository access; change it in Settings', 409)
-        auth: Auth = request.app.state.auth
-        R.set_access(
-            c,
-            bot,
-            R.RepoAccessUpdate(
-                mode='chosen',
-                chosen=[R.Grant(**r) for r in before['chosen']]
-                + [
-                    R.Grant(full_name=r)
-                    for r in wanted
-                    if r.lower() not in {g['full_name'].lower() for g in before['chosen']}
-                ],
-            ),
-            row['org'],
-            who.actor,
-            legacy=True,
-            team_list=auth.bot_admin(who),
-        )
-    return {"connected": True, "org": row["org"], "repository": own or "", "repositories": wanted}
 
 
 @router.post("/api/v2/github/repos")

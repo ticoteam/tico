@@ -442,8 +442,19 @@ def runner_token(api, bot):
         c.execute("INSERT OR REPLACE INTO assignments VALUES(?,?,?,?,?)", (bot, "r1", 1, H.now(), "ana"))
 
 
-def put_extras(api, bot, repos, who="owner-test"):
-    return api.put(f"/api/v2/bots/{bot}/github-repos", json={"repositories": repos}, headers=auth(who))
+def choose_writes(api, bot, repos):
+    """Ticks each `owner/name` on the team list and gives the bot chosen write access to them, as the Owner."""
+    with api.app_state.store.transaction() as c:
+        for name in repos:
+            c.execute(
+                "INSERT INTO repositories(id,full_name,enabled,updated_at) VALUES(?,?,1,?) "
+                "ON CONFLICT(full_name) DO UPDATE SET enabled=1",
+                (uuid.uuid4().hex, name, H.now()),
+            )
+    chosen = [{"full_name": name, "access": "write"} for name in repos]
+    response = api.put(f"/api/v2/bots/{bot}/repositories", json={"mode": "chosen", "chosen": chosen}, headers=auth())
+    assert response.status_code == 200, response.text
+    return response.json()
 
 
 def turn_token(api, bot="cpo", purpose="turn"):

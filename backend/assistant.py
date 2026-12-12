@@ -939,7 +939,7 @@ def describe(c, method, path, body, viewer=None, admins=()):
             }[g[1]].format(bot(g[0])),
         ),
         (
-            r"/api/v2/bots/([^/]+)/(model|fallback|tools|routines|access|github-repos|transitions|control)",
+            r"/api/v2/bots/([^/]+)/(model|fallback|tools|routines|access|transitions|control)",
             lambda g: f"Change bot {bot(g[0])}'s {spoken(g[1])}" + (": " + values(body) if body else ""),
         ),
         (

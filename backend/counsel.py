@@ -283,7 +283,6 @@ OUTWARD = tuple(
         r"^/api/v2/messages$",  # a message to anyone
         r"^/api/v2/conversations/[^/]+/messages$",
         r"^/api/v2/assistant/messages$",
-        r"^/api/send$",
         r"^/api/meetings/[^/]+/send$",
         r"^/api/v2/updates/[^/]+/reply$",
         r"^/api/v2/slack/",  # Slack, every write (a read is a GET)

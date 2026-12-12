@@ -593,7 +593,7 @@ def access(c, bot, org, reads=None):
     }
 
 
-def set_access(c, bot, body, org, actor, legacy=False, team_list=False, own_click=True, owner=False, default=False):
+def set_access(c, bot, body, org, actor, team_list=False, own_click=True, owner=False, default=False):
     """`own_click` is False when a bot's turn makes the change for a person: it may grant with their rights, but
     not let a bot run workflows or edit workflow files. `owner`: the Owner is making the change. `default`: Tico gives
     a seat's bot its template's access (`seat_default`); the event says so, and it is not a choice (`untouched`)."""
@@ -624,9 +624,7 @@ def set_access(c, bot, body, org, actor, legacy=False, team_list=False, own_clic
         name = repo_of(grant.full_name, org)
         if not name or name.split('/')[0].lower() != org.lower():
             raise Problem('github_repo', 'Choose a repository in the connected account or organization', 422)
-        existing = c.execute('SELECT enabled,bot_repo FROM repositories WHERE full_name=?', (name,)).fetchone()
-        if legacy and not team_list and (not existing or not existing['enabled']):
-            raise Problem('github_repo', 'Ask an Owner or admin to tick it in Settings > General › Repositories', 422)
+        existing = c.execute('SELECT bot_repo FROM repositories WHERE full_name=?', (name,)).fetchone()
         previous = {r['full_name'].lower(): r['access'] for r in before['chosen']}
         bot_repo = name.split('/')[1].lower().startswith('bot-') or any(
             str(repo_of(r[0], org) or '').lower() == name.lower() for r in c.execute('SELECT repo FROM bot_config')
@@ -637,13 +635,7 @@ def set_access(c, bot, body, org, actor, legacy=False, team_list=False, own_clic
             and (name.lower() not in previous or previous[name.lower()] == 'read' and grant.access == 'write')
         ):
             raise Problem('forbidden', 'An Owner or admin chooses bot repositories', 403)
-        if legacy and team_list:
-            c.execute(
-                'INSERT INTO repositories(id,full_name,enabled,updated_at) VALUES(?,?,1,?) '
-                'ON CONFLICT(full_name) DO UPDATE SET enabled=1',
-                (uuid.uuid4().hex, name, H.now()),
-            )
-        elif not c.execute('SELECT 1 FROM repositories WHERE full_name=?', (name,)).fetchone():
+        if not existing:
             raise Problem('github_repo', 'Choose a repository from the team list', 422)
         wanted[name.lower()] = (name, grant.access)
         for flag, _, label, verb, _ in FLAGS:
