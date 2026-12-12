@@ -24,6 +24,7 @@ routes. `include` adds each route to the app itself, as `@app.get` did.
 Not backend/routing.py: that module decides which person takes routed work.
 """
 
+import copy
 import inspect
 import operator
 from collections.abc import Callable
@@ -32,7 +33,7 @@ from typing import Any, Literal, TypeVar, cast
 
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.datastructures import DefaultPlaceholder
-from fastapi.routing import APIRoute
+from fastapi.routing import APIRoute, request_response
 from starlette.responses import Response
 
 from . import fast_json as _fast_json
@@ -176,6 +177,48 @@ LIFECYCLE = (
 )
 
 
+def _same_default(a: Any, b: Any) -> bool:
+    """True when two FastAPI router options (DefaultPlaceholder or concrete value) resolve to the same value."""
+    va = a.value if isinstance(a, DefaultPlaceholder) else a
+    vb = b.value if isinstance(b, DefaultPlaceholder) else b
+    return bool(va == vb)
+
+
+def _can_clone(app: FastAPI, made: APIRouter) -> bool:
+    """True when `app.router` adds no route-level overrides over `made`, so each compiled TicoRoute can be shallow-cloned
+    instead of rebuilding its Dependant, Pydantic TypeAdapters and compiled path regex a second time."""
+    target = app.router
+    return (
+        not target.prefix
+        and not target.dependencies
+        and not target.responses
+        and not target.tags
+        and not target.callbacks
+        and target.deprecated is None
+        and target.include_in_schema is True
+        and _same_default(target.default_response_class, made.default_response_class)
+        and _same_default(target.generate_unique_id_function, made.generate_unique_id_function)
+        and _same_default(target.strict_content_type, made.strict_content_type)
+    )
+
+
+def _clone_route(route: TicoRoute, app: FastAPI) -> TicoRoute:
+    """A fresh TicoRoute for `app` reusing `route`'s stateless compiled Dependant, TypeAdapters and path regex.
+    Top-level mutable containers are copied and `app` is bound as `dependency_overrides_provider`."""
+    cloned = copy.copy(route)
+    cloned.tags = list(route.tags)
+    cloned.dependencies = list(route.dependencies)
+    cloned.responses = dict(route.responses)
+    cloned.methods = set(route.methods) if route.methods is not None else None
+    cloned.callbacks = list(route.callbacks) if route.callbacks else route.callbacks
+    cloned.openapi_extra = dict(route.openapi_extra) if route.openapi_extra is not None else None
+    cloned.declared = dict(route.declared)
+    cloned.param_convertors = dict(route.param_convertors)
+    cloned.dependency_overrides_provider = app.router.dependency_overrides_provider
+    cloned.app = request_response(cloned.get_route_handler())
+    return cloned
+
+
 def include(app: FastAPI, made: APIRouter) -> None:
     """Add a router's routes to the app, each a route of the app's own, in the router's order, here: the place in
     `create_app` decides which route answers first (the web app's page answers whatever nothing before it did).
@@ -197,8 +240,15 @@ def include(app: FastAPI, made: APIRouter) -> None:
             if key in seen:
                 raise ValueError(f"{key!r} is declared twice: the app or this router already has it")
             seen.add(key)
-    for route in adding:
-        app.router.add_api_route(route.path, route.endpoint, route_class_override=type(route), **route.declared)
+    if _can_clone(app, made):
+        for route in adding:
+            app.router.routes.append(_clone_route(route, app))
+        mark = getattr(app.router, "_mark_routes_changed", None)
+        if callable(mark):
+            mark()
+    else:
+        for route in adding:
+            app.router.add_api_route(route.path, route.endpoint, route_class_override=type(route), **route.declared)
     known.update(app.routes, seen)
     if getattr(app.state, "stable_path", None) is not None:
         app.state.stable_path = None  # built again on next use, with these routes (openapi_v2.stable_path)

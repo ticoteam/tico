@@ -54,6 +54,11 @@ def _now():
     return time.time()
 
 
+def _monotonic():
+    """The monotonic clock: a test replaces this and not time.monotonic for the whole process."""
+    return time.monotonic()
+
+
 LOG = logging.getLogger("tico.flight")
 
 SLOW_MS = 1000  # a request this slow is logged on its own
@@ -64,6 +69,8 @@ STATEMENT_KEYS = 400  # distinct statement texts kept per request; later new one
 STALL_S = 2.0  # the event loop late by this much is a stall
 STACK_GAP = 60  # every thread's stack with a stall, at most this often
 TICK = 0.25
+DRAIN_TICK = 1.0  # seconds between background sample drains on the default tick (buffer holds 200k samples)
+USAGE_TICK = 1.0  # seconds between routine /proc resource counter reads when no stall is active
 DB_WAIT = 2.0  # seconds the recorder's own database writes wait for the write lock; the file has it all
 PENDING_MAX = 120  # table writes kept for the next try while the lock is busy (about two hours of minutes)
 LONG_HOLD_MS = 5000  # a write transaction holding the lock this long is logged with its route and code site
@@ -627,6 +634,8 @@ class Recorder:
         self.samples.append(("l", lag_ms))
 
     def drain(self, now=None):
+        if not self.samples:
+            return
         hour = int((now or time.time()) // 3600 * 3600)
         edges, fingerprints, find = EDGES, self.fingerprints, bisect.bisect_left
         with self.lock:
@@ -1933,6 +1942,7 @@ class Flight(threading.Thread):
         self.stall_s, self.stack_gap, self.tick_s, self.db_wait = stall_s, stack_gap, tick, db_wait
         self.open_stall = None
         self.last_stacks = float("-inf")
+        self._last_usage = float("-inf")
         self.stalls = 0
         self.db_failed = 0
         self.pending = []  # table writes the lock kept out, oldest first: (minute or None, work)
@@ -1942,7 +1952,7 @@ class Flight(threading.Thread):
         from . import releases
 
         self.file.start()
-        self.recorder.start_drain(self.tick_s)
+        self.recorder.start_drain(DRAIN_TICK if self.tick_s >= TICK else self.tick_s)
         self.file.put(
             {
                 "kind": "start",
@@ -2007,10 +2017,15 @@ class Flight(threading.Thread):
             LOG.warning("Flight recorder provenance check failed: %s", type(exc).__name__)
 
     def step(self):
-        self.usage.sample(self.recorder.wait_total)
+        now = _monotonic()
+        beat = self.recorder.beat
+        stalling = self.open_stall is not None or (beat is not None and now - beat >= self.stall_s + 0.5)
+        if not self.usage.ring or stalling or now - self._last_usage >= USAGE_TICK:
+            self.usage.sample(self.recorder.wait_total)
+            self._last_usage = now
         for record in self.recorder.pop_slow():
             self.file.put(record)
-        return self.watch()
+        return self.watch(now=now)
 
     def watch(self, now=None):
         """A stall is the event loop not waking for `stall_s` past its half-second sleep. Each one is a `stall` record
