@@ -323,7 +323,13 @@ def test_a_task_event_says_what_moved_only_to_who_could_read_it_and_nothing_to_w
         H.task_reassign(c, H.TICO_ACTOR, secret["id"], "human:cara", "Moved for the test")
     (mine,) = [data for data in sent(ben, start) if data.get("id") == shared["id"]]
     # the pipeline it was on: a client counting another pipeline's shelves skips it (web/src/live/patch.ts shelfMoved)
-    assert mine["was"] == {"owner": "human:cara", "status": "open", "pipeline": shared["pipeline_id"]}
+    assert mine["was"] == {
+        "owner": "human:cara",
+        "requester": "human:ben",
+        "assignee": shared.get("assignee_id"),
+        "status": "open",
+        "pipeline": shared["pipeline_id"],
+    }
     assert mine["task"]["status"] == E.DONE
     assert secret["id"] not in json.dumps(sent(ben, start))  # never Ben's to read: no row, no id
     # Cara read the shared task before and not now: its id alone, no `was`.

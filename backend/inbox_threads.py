@@ -394,7 +394,7 @@ def _source_roots(c, root_ids):
     return out
 
 
-def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done_versions=None):
+def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done_versions=None, *, count_only=False):
     """(the lane's items, newest activity first as the walk orders them; whether it is partial). `marked(root,
     version, mention)` names the section a mark puts a root in ("done", "snoozed" or None): a Done root is left out, a
     snoozed one listed for the Snoozed section. A root bots alone raised carries its bot (`_raisers`), for the cap the
@@ -523,6 +523,32 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
         if row and (marked(rid, told_activity.get(rid, "0"), False) if marked else None) != "done":
             told_extra[rid] = row
     bots = _raisers(c, v, [rid for rid in extra if rid not in pinned], on_tasks, seen)
+    if count_only:
+
+        def count_card(row, activity_, mention, new_count, bot, force_direct=False):
+            audience = T.audience_of(row)
+            return _card(
+                c,
+                v,
+                row,
+                activity_,
+                mention,
+                new_count,
+                "",
+                None,
+                "",
+                bot,
+                direct=force_direct or bool(mention) or audience == "personal",
+            )
+
+        out = [count_card(it["row"], it["activity"], it["mention"], it["new_count"], it.get("bot")) for it in walked]
+        out += [count_card(row, activity.get(rid, "0"), True, 1, bots.get(rid)) for rid, row in extra.items()]
+        out += [
+            count_card(row, told_activity.get(rid, "0"), False, 1, None, force_direct=True)
+            for rid, row in told_extra.items()
+        ]
+        return out, partial or capped or told_capped
+
     lines = _lines(c, v, [*roots, *extra, *told_extra])
     names = T.shown_names(c, v, [it["row"] for it in walked] + list(extra.values()) + list(told_extra.values()))
     known = teammate_access.Known(c, who, auth)

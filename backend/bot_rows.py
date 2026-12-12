@@ -204,8 +204,20 @@ class BotRows:
                     "WHERE a.bot IN ({})",
                     read,
                 )
-            if self.wants("draining"):
-                self.draining = set(_by(c, "SELECT bot FROM bot_control WHERE draining=1 AND bot IN ({})", read))
+            if self.wants("draining", "claim_scoped", "claim_task"):
+                controls = _by(
+                    c,
+                    "SELECT bot,draining,claim_task FROM bot_control "
+                    "WHERE (draining=1 OR claim_task IS NOT NULL) AND bot IN ({})",
+                    read,
+                )
+                if self.wants("draining"):
+                    self.draining = {bot for bot, row in controls.items() if row["draining"]}
+                if self.wants("claim_scoped", "claim_task"):
+                    self.scopes = {bot: row["claim_task"] for bot, row in controls.items() if row["claim_task"]}
+                    if self.wants("claim_task") and self.scopes:
+                        # For the reader's check on each scoped task (H.task_untagged), which reads none of its tags.
+                        H.prime_tasks(c, list(self.scopes.values()), with_tags=False)
             if self.wants("status"):
                 self.statuses = _by(c, "SELECT * FROM bot_status WHERE bot IN ({})", read)
                 self.status_inputs = privacy.status_inputs(c, list(self.statuses))
@@ -231,16 +243,13 @@ class BotRows:
                 # Prime only the slim wait cache (never SELECT *), so waiting_on_many reuses these rows directly.
                 W.prime_slim_tasks(c, stored)
                 self.task_flow = task_flow(c, {slug: tasks.get(slug, []) for slug in read}, who)
-            if self.wants("claim_scoped", "claim_task"):
-                self.scopes = {
-                    bot: row["claim_task"]
-                    for bot, row in _by(
-                        c, "SELECT bot,claim_task FROM bot_control WHERE claim_task IS NOT NULL AND bot IN ({})", read
-                    ).items()
-                }
-                if self.wants("claim_task"):
-                    # For the reader's check on each scoped task (H.task_untagged), which reads none of its tags.
-                    H.prime_tasks(c, list(self.scopes.values()), with_tags=False)
+            if self.wants("agent", "online"):
+                external_slugs = [slug for slug in read if self.external_harness(slug)]
+                if external_slugs:
+                    from . import agents
+
+                    agent_rows = _by(c, "SELECT * FROM agents WHERE bot IN ({})", external_slugs)
+                    read_cache.prime(c, agents.ROW_SQL, {(slug,): agent_rows.get(slug) for slug in external_slugs})
         self.goals = {}
         for part in H.chunks(slugs if activity and self.wants("goal_active") else []):
             for row in c.execute(

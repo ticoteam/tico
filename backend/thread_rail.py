@@ -1004,11 +1004,21 @@ def _walk(c, v, flags, after=None, include_held=True):
     # A root that mentions the reader or holds their review is an item whatever is new in it: the walk leaves its count
     # to the page that shows it (`_count_exact`), so the badge's walk never counts it. A history-only root counts none.
     uncounted = (set(mentions) | held) - set(history)
+    audience = _audience()
+    walk_filter = (
+        f"(({audience} IN ('company','team','members','personal','participants','task') AND "
+        f"({_in(marks)} OR {PINNED_SQL})) OR ({audience}='home' AND r.owner_id=:me)) "
+        "AND NOT EXISTS (SELECT 1 FROM thread_followers mf WHERE mf.thread_id=r.id "
+        "AND mf.actor=:me AND mf.notify='muted')"
+    )
+    maybe_new_ids = sorted(set(flagged) | set(T.maybe_unread_roots(c, v, walk_filter=walk_filter, walk_args=extra)))
+    if not maybe_new_ids:
+        return
     args = {
         "me": v.actor,
         "flagged": json.dumps(flagged),
         # The roots the first term below can admit, read by id: a few hundred, where the company has tens of thousands.
-        "maybe_new": json.dumps(sorted(set(flagged) | set(T.maybe_unread_roots(c, v)))),
+        "maybe_new": json.dumps(maybe_new_ids),
         "mentions": json.dumps(sorted(mentions)),
         "history": json.dumps(history),
         **extra,
@@ -1016,10 +1026,9 @@ def _walk(c, v, flags, after=None, include_held=True):
     by_person, to_viewer = T.unread_terms(c, v)
     is_flagged = "r.id IN (SELECT value FROM json_each(:flagged))"
     is_mention = "r.id IN (SELECT value FROM json_each(:mentions))"
-    audience = _audience()
     # Cheapest first, as SQLite tests a WHERE's correlated subqueries in the order written: something new (an index
     # seek or two), then readable (each root looked up by id), then the reader being in the root (its members,
-    # followers and participants).
+    # followers and participants). `_walk_where` drops rest[0] because WALK_FROM already drives from :maybe_new.
     rest = [
         "r.id IN (SELECT value FROM json_each(:maybe_new))",
         f"({is_flagged} OR (r.id NOT IN (SELECT value FROM json_each(:history)) AND ({by_person} OR {to_viewer})))",
@@ -1045,7 +1054,7 @@ def _walk(c, v, flags, after=None, include_held=True):
             cond = " WHERE activity<:at_seq OR (activity=:at_seq AND id<:at_id)"
             at = {"at_seq": position[0], "at_id": position[1]}
         order = c.execute(
-            f"SELECT id, activity FROM (SELECT r.id, {ACTIVITY} AS activity FROM conversations r WHERE "
+            f"SELECT id, activity FROM (SELECT r.id, {ACTIVITY} AS activity FROM {WALK_FROM} WHERE "
             f"{' AND '.join([*where, phase, open_task])}){cond} ORDER BY activity DESC, id DESC LIMIT :scan",
             {**args, **at, "scan": CATCH_UP_SCAN - scanned},
         ).fetchall()
@@ -1057,6 +1066,9 @@ def _walk(c, v, flags, after=None, include_held=True):
             ids = [r["id"] for r in found if r]
             T.prime_members(c, v, ids, roots=ids)
             task_privacy.prime_rooms(c, ids)  # their meeting provenance too, not one room at a time
+            task_ids = [r["task_id"] for r in found if r and r.get("task_id")]
+            if task_ids:
+                H.prime_tasks(c, task_ids, with_tags=False)
             readable = {r["id"] for r in found if T.thread_readable(c, v, r)}
             # A bot's Home counts only `_home_replies`, already checked: counting its messages again would spend the
             # per-message checks (and CATCH_UP_HIDDEN) on a number that is never used.
@@ -1115,13 +1127,15 @@ def _walk_where(c, v, rest, args):
     over every other finished-task root by its task's status, before any other per-row term: most of a company's roots
     are finished tasks', and only those `rest` admits could be listed."""
     # Its roots read by id from the list `rest` already names them by (`maybe_new`), never by scanning conversations.
-    roots, revived = T.revival_scope(c, v, " AND ".join(rest), args, source=WALK_FROM)
+    # WALK_FROM already drives from json_each(:maybe_new), so rest[0] is redundant here and in the order query.
+    active = rest[1:] if rest and "json_each(:maybe_new)" in rest[0] else rest
+    roots, revived = T.revival_scope(c, v, " AND ".join(active), args, source=WALK_FROM)
     finished = (
         "(r.task_id IS NULL OR r.id IN (SELECT value FROM json_each(:finished_in_scope)) OR NOT EXISTS (SELECT 1 "
         f"FROM tasks ft WHERE ft.id=r.task_id AND ft.status IN ({T.FINISHED_TASKS})))"
     )
     return (
-        [OPEN_ROOT, finished, *rest],
+        [OPEN_ROOT, finished, *active],
         T.task_open_sql(c, v, "r", revived, per_row=True),
         {"finished_in_scope": json.dumps(sorted(roots))},
     )
@@ -1223,8 +1237,19 @@ def catch_up(c, v, *, cursor=None, limit=CATCH_UP_LIMIT):
         flags = _flags(c, v)
     with flight.part("walk"):
         if after:
-            found = _first(_walk(c, v, flags, after), limit + 1)
-            count = len(_first(_walk(c, v, flags), CATCH_UP_SHOWN))
+            after_rank, after_seq, after_id = int(after[0]), int(after[1]), str(after[2])
+            found, count = [], 0
+            for it in _walk(c, v, flags):
+                if count < CATCH_UP_SHOWN:
+                    count += 1
+                is_after = it["rank"] > after_rank or (
+                    it["rank"] == after_rank
+                    and (it["activity"] < after_seq or (it["activity"] == after_seq and it["row"]["id"] < after_id))
+                )
+                if is_after and len(found) < limit + 1:
+                    found.append(it)
+                if count >= CATCH_UP_SHOWN and len(found) >= limit + 1:
+                    break
         else:
             found = _first(_walk(c, v, flags), max(limit + 1, CATCH_UP_SHOWN))
             count = min(len(found), CATCH_UP_SHOWN)

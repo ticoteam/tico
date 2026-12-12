@@ -1113,7 +1113,12 @@ def _tasks(view, rows, task_views, tasks=(), parties=()):
         by_id = {task["id"]: task for task in found}
         last = {task_id: row for task_id, row in last.items() if wanted(task_id, by_id.get(task_id))}
         found = [task for task in found if task["id"] in last]
-    views = {item["id"]: item for item in task_views(found, c, who, visible_sql)}
+    rendered = (
+        task_views(found, c, who, visible_sql, brief=True)
+        if getattr(task_views, "_supports_brief", False)
+        else task_views(found, c, who, visible_sql)
+    )
+    views = {item["id"]: item for item in rendered}
     if who.direct_human and found:
         from . import visibility
 
@@ -1159,9 +1164,10 @@ def _tasks(view, rows, task_views, tasks=(), parties=()):
 
 
 def _was(view, visible_sql, task_id, first):
-    """The task's owner, status and pipeline before this batch's first change of them, for a reader who could open it
-    then (and can now: only called for a task they read). An owner the reader may not see is None. None when nothing
-    moved. The pipeline lets a client holding another pipeline's counts skip a move that never touched it."""
+    """The task's owner, requester, assignee, status and pipeline before this batch's first change of them, for a
+    reader who could open it then (and can now: only called for a task they read). An actor the reader may not see is
+    None. None when nothing moved. The pipeline lets a client holding another pipeline's counts skip a move that never
+    touched it."""
     from . import task_reads
 
     if not first:
@@ -1170,7 +1176,15 @@ def _was(view, visible_sql, task_id, first):
     if len(was) < 6 or not task_reads._could_read(view.c, visible_sql, task_id, ref):
         return None
     owner = was[0]
-    return {"owner": None if owner and view.hidden_actor(owner) else owner, "status": was[5], "pipeline": was[4]}
+    requester = was[1]
+    assignee = was[6] if len(was) > 6 else None
+    return {
+        "owner": None if owner and view.hidden_actor(owner) else owner,
+        "requester": None if requester and view.hidden_actor(requester) else requester,
+        "assignee": None if assignee and view.hidden_actor(assignee) else assignee,
+        "status": was[5],
+        "pipeline": was[4],
+    }
 
 
 class Hydrated:

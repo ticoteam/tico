@@ -295,9 +295,9 @@ def bots(
     shown_activity = [name for name in wanted if name in ACTIVITY] if wanted else None
     # Archived bots are gone from every picker; an admin view that needs them asks with ?include_archived=1.
     with_archived = (include_archived or "").lower() in ("1", "true", "yes")
-    from .chat_goals import readable_active
+    from .chat_goals import readable_active_many
 
-    with store.read() as c:
+    with store.read_transaction() as c:
         privacy.snapshot(c)
         registry_roster = views.roster(c)
         # Every bot's config, read only for a row whose owners come from it (a bot with no owner_ids of its own).
@@ -317,13 +317,19 @@ def bots(
             if bot.get("state") == "archived" and not with_archived:
                 continue
             shown.append((bot, level))
+        readable_bots = {bot["id"] for bot, level in shown if level["read"]}
         rows = BotRows(
             c,
             who,
             [bot["id"] for bot, _ in shown],
-            {bot["id"] for bot, level in shown if level["read"]},
+            readable_bots,
             activity=activity,
             fields=shown_activity,
+        )
+        active_goals = (
+            readable_active_many(c, auth, who, rows.goals, readable_bots)
+            if activity and rows.wants("goal_active")
+            else {}
         )
         redact = teammate_access.bot_redactor(c, who, auth)  # people and groups the caller may not see
         out = []
@@ -344,7 +350,7 @@ def bots(
                 set(wanted) if wanted else None,
             )
             if activity and rows.wants("goal_active"):
-                row["goal_active"] = readable_active(c, auth, who, bot["id"], rows.goals.get(bot["id"], []))
+                row["goal_active"] = bool(active_goals.get(bot["id"], False))
             row = redact(row)
             out.append({k: v for k, v in row.items() if k in wanted} if wanted else row)
         return out

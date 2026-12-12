@@ -848,8 +848,10 @@ def _cascades_since(conn: "sqlite3.Connection", mark: int) -> list[list[str]]:
     """The tasks a close closed with it, at any depth, in the order they closed, each as [task id, the id of its own
     `cascade` close in its history] (its sub-tasks, and the hand-offs its stage filed on entering). Kept on the close's
     history row as `closed_with`."""
+    # Unary `+` keeps SQLite on the primary-key `rowid > ?` seek (0–5 rows written since `mark`) instead of scanning
+    # every `move` row in `history_events_kind` and running `json_extract` over all of them.
     rows = conn.execute(
-        "SELECT subject_id, id FROM history_events WHERE rowid>? AND subject_type='task' AND kind='move' "
+        "SELECT subject_id, id FROM history_events WHERE rowid>? AND +subject_type='task' AND +kind='move' "
         "AND json_extract(data, '$.consequence')='cascade' AND json_extract(data, '$.move')='closed' ORDER BY rowid",
         (mark,),
     ).fetchall()

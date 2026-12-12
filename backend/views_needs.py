@@ -307,7 +307,7 @@ def needs_items(
         c,
         needs_cache.viewer(who),
         snoozed,
-        lambda: V._needs_items(c, auth, who, False, snoozed),  # pyright: ignore[reportPrivateUsage] - views' own _needs_items, read through V so a patch of views reaches it
+        lambda: V._needs_items(c, auth, who, False, "keep"),  # pyright: ignore[reportPrivateUsage] - views' own _needs_items, read through V so a patch of views reaches it
         alone=lambda: V._needs_items(c, auth, who, count_only, snoozed),  # pyright: ignore[reportPrivateUsage] - views' own _needs_items, read through V so a patch of views reaches it
         wakes=lambda: inbox_marks.next_end(c, who),
     )
@@ -340,7 +340,7 @@ def needs_items(
             if it["snoozable"] and "item_version" not in it:
                 asked_at, ver = inbox_marks.occurrence(it)
                 it["item_version"] = f"{asked_at}|{ver}"
-    if getattr(who, "direct_human", False) and out:
+    if not count_only and getattr(who, "direct_human", False) and out:
         from . import visibility
 
         seen_tids: list[str] = []
@@ -351,8 +351,10 @@ def needs_items(
             if isinstance(raw_tids, (list, tuple)):
                 for t_id in raw_tids:
                     seen_tids.append(str(t_id))
+        unique_tids = list(dict.fromkeys(seen_tids))
+        H.prime_tasks(c, unique_tids, with_tags=False)
         chain_entries = []
-        for tid in dict.fromkeys(seen_tids):
+        for tid in unique_tids:
             trow = H.task_untagged(c, tid)
             if trow and visibility.task_chain_only(c, auth, who, trow):
                 chain_entries.append(("task:" + tid, trow.get("owner_id") or trow.get("requester_id")))
