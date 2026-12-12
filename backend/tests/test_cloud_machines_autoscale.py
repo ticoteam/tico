@@ -551,3 +551,26 @@ def test_the_pool_view_sums_up_bases_overflow_working_bots_and_the_last_change(c
     body = post(cloud.api, "cloud-machines/shared", {"bases": 1})["shared"]["pool"]
     assert [(b["key"], b["state"]) for b in body["bases"]] == [(CM.SHARED, "running"), ("_shared:2", "removing")]
     assert (body["mode"], body["last_change"]["summary"]) == ("fixed", "Set to 1 Base by a person")
+
+
+def test_critical_disk_waits_for_a_movable_bot_on_the_critical_base_rather_than_draining_a_roomy_base(cloud):
+    capped(cloud, 64)
+    one = base_computer(cloud, CM.SHARED, 26, published=("ops",))
+    two = base_computer(cloud, "_shared:2", 6, published=())
+    on_base(cloud, one, "ops")
+    on_base(cloud, two, "finance")
+    put(cloud, CM.BASES_KEY, 2)
+    put(cloud, CM.BASES_POLICY_KEY, {"mode": "auto", "min": 1})
+    with cloud.store.transaction() as c:
+        assert not A.scale(c, cloud.execution, cloud.at[0], up=True, down=False)
+    cloud.at[0] += A.CRITICAL_DISK_FOR
+    # finance on the critically low Base is unpublished (unmovable); ops on the roomy Base must NOT be moved
+    with cloud.store.transaction() as c:
+        assert not A.scale(c, cloud.execution, cloud.at[0], up=True, down=False)
+        assert CM.bases(c) == 2 and bases_of(cloud, "ops", "finance") == {"ops": CM.SHARED, "finance": "_shared:2"}
+    # Once finance becomes movable, the add fires and moves finance (not ops) onto Base 3
+    disk(cloud, two, 6, published=("finance",))
+    with cloud.store.transaction() as c:
+        assert A.scale(c, cloud.execution, cloud.at[0], up=True, down=False)
+        assert CM.bases(c) == 3
+    assert bases_of(cloud, "ops", "finance") == {"ops": CM.SHARED, "finance": "_shared:3"}

@@ -21,9 +21,9 @@ writes nothing.
 - Take back (`create_failed`), at once and whatever the cooldowns: the highest Base when Tico added it and HQ will not
   make it (`cloud_machines.base_open`). `drain` sends its first bot back and deletes its row.
 
-The two never meet: adding needs every Base under 25% free or daily overflow, removing needs 45% free on average and
-three quiet days. A Base still being emptied when an add is due comes back: setting the count back keeps it and its
-bots stay.
+The two never meet: adding needs every Base under 25% free, one Base critically low (< 8% or < 8 GB for 2 hours), or
+daily overflow, while removing waits DOWN_AFTER_ADD after any add and needs 45% free on average and three quiet days.
+A Base still being emptied when an add is due comes back: setting the count back keeps it and its bots stay.
 """
 
 import json
@@ -224,9 +224,15 @@ def plan(c: Any, at: Any, up: bool = True, down: bool = True, since: Any = None,
     if up and count < CM.max_bases(c) and after >= UP_COOLDOWN and not _unmade(c, keys) and not _closed(c):
         reason = up_reason(c, at, since, critical_since)
         # A new Base is made with its first bot: with none that can move now (all mid-turn), the next look tries again
-        # rather than leave an empty Base waiting to be made.
-        if reason and ((gone == [back] and CM.members(c, back)) or any(movable(c, k) for k in keys)):
-            return count + 1, reason
+        # rather than leave an empty Base waiting to be made. For `disk_critical`, require a movable bot on a critically
+        # low Base so a roomy Base is never drained while an unmovable critical Base stays untouched.
+        if reason:
+            sources = keys
+            if reason == "disk_critical":
+                disks = CM.base_disks(c, keys, at)
+                sources = [k for k in keys if critical_disk(disks.get(k))]
+            if (gone == [back] and CM.members(c, back)) or any(movable(c, k) for k in sources):
+                return count + 1, reason
     added = change is not None and change["to"] > change["from"]
     if (
         down
@@ -284,7 +290,10 @@ def scale(c: Any, execution: Any, at: Any, up: bool = True, down: bool = True):
 
     if CM.members(c, new):  # a Base still being emptied, kept again with its bots
         return True
-    for source in sorted(was, key=fullest if reason in ("disk", "disk_critical") else lambda k: -B.base_load(c, k, at)):
+    sources = [k for k in was if critical_disk(disks.get(k))] if reason == "disk_critical" else was
+    for source in sorted(
+        sources, key=fullest if reason in ("disk", "disk_critical") else lambda k: -B.base_load(c, k, at)
+    ):
         bots = B.movable(c, source)
         if reason == "load":  # the busiest bot takes the most load with it
             minutes = B.turn_minutes(c, bots, at)
