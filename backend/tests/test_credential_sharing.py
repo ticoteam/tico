@@ -10,8 +10,9 @@ import os
 
 import pytest
 
+from backend import credentials
 from backend.credentials import CredentialCipher
-from backend.tests.helpers.api import assign, claim, get, post, ready, runner  # noqa: F401  (fixture)
+from backend.tests.helpers.api import assign, claim, get, headers, post, ready, runner  # noqa: F401  (fixture)
 from backend.tests.helpers.agent_ops_parity import act, everything
 from backend.tests.helpers.mcp import call as mcp
 from backend.tests.helpers.member_bots import agent_ops, finish, turn  # noqa: F401  (fixture)
@@ -325,3 +326,40 @@ def test_an_import_completes_with_the_vault_the_routes_were_set_up_with(api, mon
     done = get(api, f"credential-imports/{asked['id']}", "ana-test")
     assert done["state"] == "done" and done["credential_id"], done
     assert post(api, f"credentials/{done['credential_id']}/reveal", {})["value"] == JIRA
+
+
+def test_co_owner_parent_id_credential_delegation_is_effective(api):
+    """Under Wave 3a (`parent_id` sunset), a co-owner in bot_config.bot_owners cannot delegate someone else's credential
+    (403), but CAN directly grant a company credential they added, and all three read paths recognize it."""
+    local(api)
+    other = jira(api)
+    # Base fixture: ana (owner, token ana-test), cara (member, token cara-test).
+    post(api, f"credentials/{other['id']}/grants", {"subject": "human:cara"})
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bot_config SET owner_id='ana', bot_owners=? WHERE bot='ops'", (json.dumps(["cara"]),))
+    refused = api.post(
+        f"/api/v2/credentials/{other['id']}/grants",
+        json={"subject": "bot:ops"},
+        headers=headers("cara-test"),
+    )
+    assert refused.status_code == 403
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bot_config SET owner_id='cara' WHERE bot='finance'")
+    cred = post(
+        api,
+        "credential-set",
+        {"name": "Cara Jira", "env": "CARA_JIRA", "for_bot": "finance", "value": "s3cr3t-cara-jira-token"},
+        "cara-test",
+    )
+    resp = api.post(
+        f"/api/v2/credentials/{cred['id']}/grants",
+        json={"subject": "bot:ops"},
+        headers=headers("cara-test"),
+    )
+    assert resp.status_code == 200, resp.text
+    with api.app.state.store.read() as c:
+        assert credentials.effective_grant(c, cred["id"], "bot:ops") is not None
+        assert cred["id"] in credentials.explicitly_granted(c, "bot:ops")
+    with api.app.state.store.read() as c:
+        credentials.prime_granted(c, ["bot:ops"])
+        assert cred["id"] in credentials.explicitly_granted(c, "bot:ops")

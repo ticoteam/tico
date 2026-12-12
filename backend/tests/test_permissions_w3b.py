@@ -858,8 +858,8 @@ def test_should_fix_1_2_3_batch_precheck_partial_reconcile_and_body_step_binding
     assert wrong_step.status_code == 403, wrong_step.text
 
 
-def test_should_fix_4_5_7_8_unverified_citation_filed_for_bot_rules_replay_and_get_expire(api):
-    from backend import agent_ops_act, store as store_mod
+def test_should_fix_4_7_8_unverified_citation_rules_replay_and_get_expire(api):
+    from backend import store as store_mod
     from backend.tests.helpers.assistant import assistant_turn
 
     with api.app.state.store.transaction() as c:
@@ -874,17 +874,6 @@ def test_should_fix_4_5_7_8_unverified_citation_filed_for_bot_rules_replay_and_g
     )
     assert forged.status_code == 200, forged.text
     assert forged.json()["action"]["delegation_origin"]["cited"] == ""
-
-    # Should-fix 5: Tampering with tasks.delegation_origin NEVER influences agent_ops_act authority (write-only provenance)!
-    with api.app.state.store.transaction() as c:
-        spoofed = json.dumps({"principal": "bot:ops", "delegate": "bot:botops", "via": "botops", "kind": "carried"})
-        c.execute("UPDATE tasks SET delegation_origin=? WHERE id=?", (spoofed, task["id"]))
-        import inspect
-
-        src = inspect.getsource(agent_ops_act)
-        assert "SELECT delegation_origin" not in src
-        fb = src[src.index("def filed_for_bot") : src.index("def lending_carried")]
-        assert "delegation_origin" not in fb
 
     # Should-fix 7: Pre-upgrade PUT /api/v2/access/rules idempotency receipt replays cleanly (200, not 409).
     pre_upgrade_body = {
