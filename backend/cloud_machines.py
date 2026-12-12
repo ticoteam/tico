@@ -1734,6 +1734,27 @@ def unplaced(c, bot):
 TEMPORARY_REFUSALS = ("busy", "removing", "version_conflict")
 
 
+def revoked_disk_recovery(c, settings, bot, machine):
+    """A retained dedicated disk with unpublished work cannot be reused or automatically replaced."""
+    from .execution import stranded
+
+    runner_id = machine["runner_id"]
+    if (
+        machine["bot"] == bot
+        and machine["machine_id"]
+        and runner_id
+        and c.execute("SELECT 1 FROM runners WHERE id=? AND revoked_at IS NOT NULL", (runner_id,)).fetchone()
+        and stranded(c, settings, bot, runner_id, None)
+    ):
+        return Problem(
+            "cloud_disk_recovery_required",
+            "This bot’s dedicated cloud computer was removed. Its disk may contain unpublished work. "
+            "Choose the shared cloud machine or another computer to move the bot while keeping this disk for recovery.",
+            409,
+        )
+    return None
+
+
 def bind(c, execution, bot, lasting=False, *, verified_repository=None):
     """Assign a cloud-mode bot to its machine's computer if it is not on it. False while it can't be (a turn still out
     on the old computer): asked again at the next look, and meanwhile the bot takes no new turn on the old computer
@@ -1753,15 +1774,15 @@ def bind(c, execution, bot, lasting=False, *, verified_repository=None):
         # still out on that computer: its work is on that disk, so the deletion waits for a later look, as a person's
         # removal waits (`remove`). A nonempty GitHub repo allows a move, but the retired disk can still hold local
         # work. Keep it when the revoked computer reported an unpublished checkout.
-        from .execution import stranded
-
-        if (
+        if recovery := revoked_disk_recovery(c, execution.store.settings, bot, machine):
+            if lasting:
+                raise recovery
+        elif (
             machine["bot"] == bot
             and machine.get("machine_id")
             and not c.execute(
                 "SELECT 1 FROM attempts WHERE runner_id=? AND state IN ('leased','running') LIMIT 1", (target,)
             ).fetchone()
-            and not stranded(c, execution.store.settings, bot, target, None)
         ):
             intend_delete(c, machine, "computer_revoked")
         target = None

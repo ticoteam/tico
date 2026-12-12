@@ -188,6 +188,9 @@ def placement(
                     409,
                 )
             if machine:
+                if machine["key"] == bot and (own := cloud_machines.row(c, bot)):
+                    if recovery := cloud_machines.revoked_disk_recovery(c, settings, bot, own):
+                        raise recovery
                 if current and (blocked := stranded(c, settings, bot, current["runner_id"], None, verified_repository)):
                     raise Problem("repository_unpublished", blocked, 409)
                 return {"bot": bot, "computer": machine["label"], "placed": False, "already": False, "waiting": True}
