@@ -921,44 +921,25 @@ mod tests {
     /// A plan's new token in the first poll's answer is stored at once, though a later poll for the rest fails.
     #[tokio::test]
     async fn a_first_answers_token_is_kept_when_a_later_poll_fails() {
-        use std::io::{Read, Write};
         let id = format!("plan-{}", uuid::Uuid::new_v4().simple());
         let tokens = json!({"access_token": "old-access", "account_id": "acct-1"});
         let held: Vec<_> = (0..=MAX_LIVE)
             .map(|n| crate::codex_plans::hold(&format!("{id}-{n}"), 1, &tokens))
             .collect();
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
         let first = format!("{id}-0");
         let value = json!({"auth_mode": "chatgptAuthTokens", "tokens": {"access_token": "new-access", "account_id": "acct-1"}}).to_string();
-        std::thread::spawn(move || {
-            for (n, sock) in listener.incoming().enumerate() {
-                let mut sock = sock.unwrap();
-                let _ = sock.read(&mut [0u8; 65536]);
-                let (status, body) = if n == 0 {
-                    ("200 OK", json!({"tokens": [{"subscription": first, "revision": 2, "value": value}], "refreshes": [], "usage": []}).to_string())
-                } else {
-                    (
-                        "500 Internal Server Error",
-                        json!({"error": "down"}).to_string(),
-                    )
-                };
-                let reply = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-                let _ = sock.write_all(reply.as_bytes());
+        let mut answered = 0;
+        let (url, _) = crate::testkit::serve(move |_| {
+            answered += 1;
+            if answered == 1 {
+                (200, json!({"tokens": [{"subscription": first, "revision": 2, "value": value}], "refreshes": [], "usage": []}).to_string())
+            } else {
+                (500, json!({"error": "down"}).to_string())
             }
-        });
-        let dir =
-            std::env::temp_dir().join(format!("tico-logins-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(dir.join("projects")).unwrap();
-        let path = dir.join("runner.json");
-        std::fs::write(&path, json!({"url": format!("http://127.0.0.1:{port}"), "token": "t", "runner_id": "r1", "projects_dir": dir.join("projects")}).to_string()).unwrap();
-        let config = crate::config::Config::load(&path).unwrap();
-        let client = crate::client::Client::new(&config.url(), &config.token(), 5, 0).unwrap();
-        let runner = Arc::new(Runner::new(
-            config,
-            client,
-            crate::state::State::open(&dir.join("state")).unwrap(),
-        ));
+        })
+        .await;
+        let (runner, dir) = crate::testkit::runner_at(&url, "tico-logins", json!({}));
+        let runner = Arc::new(runner);
         assert!(Logins::default().poll(&runner, true).await.is_err());
         let got = crate::codex_plans::newer(&format!("{id}-0"), "old-access", Duration::ZERO).await;
         assert_eq!(got.unwrap()["access_token"], "new-access");
@@ -1180,7 +1161,6 @@ mod tests {
     /// its job asks (`models`), with Tico's originator set at spawn.
     #[tokio::test]
     async fn a_plan_usage_read_lists_the_plans_codex_models_after_the_catalog_refresh() {
-        use std::os::unix::fs::PermissionsExt;
         let _guard = crate::readiness::probe_tests::PATH_LOCK.lock().await;
         let dir = scratch();
         let bin = dir.join("bin");
@@ -1224,8 +1204,7 @@ done
             dir = dir.display()
         );
         let exe = bin.join("codex");
-        std::fs::write(&exe, script).unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testkit::write_script(&exe, &script);
         let before = std::env::var("PATH").unwrap_or_default();
         std::env::set_var("PATH", format!("{}:{before}", bin.display()));
         let asked = codex_usage(
@@ -1279,7 +1258,7 @@ while IFS= read -r line; do
 done
 "#
         );
-        crate::util::write_script(&bin.join("codex"), &script);
+        crate::testkit::write_script(&bin.join("codex"), &script);
         let before = std::env::var("PATH").unwrap_or_default();
         std::env::set_var("PATH", format!("{}:{before}", bin.display()));
         let got = codex_usage(
@@ -1337,11 +1316,7 @@ done
     }
 
     fn scratch() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "tico-claude-login-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::temp("tico-claude-login");
         dir
     }
 

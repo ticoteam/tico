@@ -303,11 +303,7 @@ mod tests {
         {
             return;
         }
-        let root = std::env::temp_dir().join(format!(
-            "tico-git-registration-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir(&root).unwrap();
+        let root = crate::testkit::TempDir::at("tico-git-registration");
         let root = root.canonicalize().unwrap();
         let common = root.join("base/.git");
         let admin = common.join("worktrees/task");
@@ -337,16 +333,13 @@ mod tests {
         let sidecar = common.join("tico-lock-recovery");
         crate::regular_file::fifo(&sidecar);
         assert!(recovery_lock(&common).is_none());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
     async fn old_config_index_and_ref_locks_stay_and_the_failed_git_command_reports_them() {
         let _guard = TEST_FIXTURES.lock().await;
-        let root =
-            std::env::temp_dir().join(format!("tico-gitlocks-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir(&root).unwrap();
-        own(std::slice::from_ref(&root));
+        let root = crate::testkit::TempDir::at("tico-gitlocks");
+        own(std::slice::from_ref(&root.0));
         let env = crate::safegit::clean_environment(&crate::env::process_environment());
         assert!(crate::gitrun::git(&root, &env, &["init", "-q"], 10)
             .await
@@ -410,7 +403,6 @@ mod tests {
             std::fs::remove_file(lock).unwrap();
         }
         assert!(!root.join(".git/tico-lock-backups").exists());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
@@ -505,10 +497,9 @@ mod tests {
     #[tokio::test]
     async fn reports_are_read_only_and_recheck_a_replaced_lock() {
         let _guard = TEST_FIXTURES.lock().await;
-        let root =
-            std::env::temp_dir().join(format!("tico-git-report-{}", uuid::Uuid::new_v4().simple()));
+        let root = crate::testkit::TempDir::at("tico-git-report");
         std::fs::create_dir_all(root.join(".git")).unwrap();
-        own(std::slice::from_ref(&root));
+        own(std::slice::from_ref(&root.0));
         let lock = root.join(".git/index.lock");
         std::fs::write(&lock, "recent").unwrap();
         let argv = vec![
@@ -538,15 +529,12 @@ mod tests {
             &format!("Unable to create '{}': File exists", outside.display())
         )
         .is_none());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
     async fn runner_git_and_updater_share_the_common_repository_gate() {
         let _guard = TEST_FIXTURES.lock().await;
-        let root =
-            std::env::temp_dir().join(format!("tico-git-gate-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir(&root).unwrap();
+        let root = crate::testkit::TempDir::at("tico-git-gate");
         let root = root.canonicalize().unwrap();
         let base = root.join("base");
         let common = base.join(".git");
@@ -595,6 +583,5 @@ mod tests {
         drop(python.stdin.take());
         assert!(python.wait().await.unwrap().success());
         assert!(command_lock(&argv, None, 0).await.unwrap().is_some());
-        std::fs::remove_dir_all(root).unwrap();
     }
 }

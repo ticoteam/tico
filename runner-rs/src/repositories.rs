@@ -3156,9 +3156,7 @@ mod tests {
         }
         async fn with_base_ref_format(format: Option<&str>) -> Option<Self> {
             let guard = FIXTURES.lock().await;
-            let root =
-                std::env::temp_dir().join(format!("tico-repair-{}", uuid::Uuid::new_v4().simple()));
-            std::fs::create_dir(&root).unwrap();
+            let root = crate::testkit::temp("tico-repair");
             let (remote, seed, base) = (
                 root.join("remote.git"),
                 root.join("seed"),

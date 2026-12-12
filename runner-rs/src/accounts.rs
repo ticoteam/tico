@@ -452,12 +452,9 @@ mod tests {
     /// read are bounded, and closing it has its own bound (#5512 review).
     #[tokio::test]
     async fn a_signed_out_answer_stands_when_the_app_server_is_slow_to_exit() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir =
-            std::env::temp_dir().join(format!("codex-slow-exit-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::temp("codex-slow-exit");
         let exe = dir.join("codex");
-        std::fs::write(
+        crate::testkit::write_script(
             &exe,
             concat!(
                 "#!/bin/sh\n",
@@ -466,9 +463,7 @@ mod tests {
                 "echo '{\"id\":2,\"result\":{\"account\":null,\"requiresOpenaiAuth\":true}}'\n",
                 "read -r rest; sleep 2\n",
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let env: Env = [(
             "PATH".to_string(),
             std::env::var("PATH").unwrap_or_default(),
@@ -637,7 +632,7 @@ mod tests {
             }
             chown(&home, Some(10003), Some(10002)).unwrap(); // a profile home after profiles::hand_to_bot
             let exe = bin.join(crate::harness_tools::executable_for("codex"));
-            std::fs::write(&exe, concat!(
+            crate::testkit::write_script(&exe, concat!(
                 "#!/bin/sh\n",
                 "[ \"$1\" = app-server ] || exit 2\n",
                 "read -r init; case \"$init\" in *'\"initialize\"'*) ;; *) exit 3;; esac\n",
@@ -646,8 +641,7 @@ mod tests {
                 "read -r account; case \"$account\" in *'\"account/read\"'*) ;; *) exit 4;; esac\n",
                 "id -u > \"$CODEX_HOME/app-server-state\" || exit 5\n",
                 "echo '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"account\":{\"type\":\"chatgpt\",\"email\":\"ops@acme.example\",\"planType\":\"plus\"}}}'\n",
-            )).unwrap();
-            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+            ));
             // A separate process puts the stand-in first on PATH without changing it for other tests.
             let path = format!(
                 "{}:{}",

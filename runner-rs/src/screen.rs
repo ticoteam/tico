@@ -955,8 +955,7 @@ mod tests {
 
     /// A fresh directory standing in for /tmp, with the `.X11-unix` an X server makes.
     fn x_root() -> PathBuf {
-        let root =
-            std::env::temp_dir().join(format!("tico-xroot-{}", uuid::Uuid::new_v4().simple()));
+        let root = crate::testkit::temp("tico-xroot");
         std::fs::create_dir_all(root.join(".X11-unix")).unwrap();
         root
     }

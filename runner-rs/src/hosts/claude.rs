@@ -4413,6 +4413,39 @@ mod tests {
             const { std::cell::RefCell::new(None) };
     }
 
+    /// A started host running the claude at `path`, and the receiver of its events.
+    pub(super) async fn started(
+        path: &std::path::Path,
+    ) -> (ClaudeHost, mpsc::UnboundedReceiver<Value>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let host = ClaudeHost::new("acme", vec![path.display().to_string()], tx);
+        host.start().await.unwrap();
+        (host, rx)
+    }
+
+    /// Settings for a thread working in `dir` with only the system's PATH.
+    pub(super) fn in_dir(dir: &std::path::Path) -> Settings {
+        let mut settings = Settings {
+            cwd: dir.display().to_string(),
+            ..Default::default()
+        };
+        settings.env.insert("PATH".into(), "/usr/bin:/bin".into());
+        settings
+    }
+
+    /// A turn's events up to and including its closing `status idle`, or what came before ten quiet seconds.
+    pub(super) async fn until_idle(rx: &mut mpsc::UnboundedReceiver<Value>) -> Vec<Value> {
+        let mut got = vec![];
+        while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await {
+            let idle = ev["kind"] == "status" && ev["state"] == "idle";
+            got.push(ev);
+            if idle {
+                break;
+            }
+        }
+        got
+    }
+
     #[test]
     fn a_computer_reports_the_claude_models_its_claude_code_can_run() {
         let current = [
@@ -4515,14 +4548,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_crashed_turn_keeps_stderr_out_of_failure_events() {
-        let dir =
-            std::env::temp_dir().join(format!("claude-stderr-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("claude-stderr");
         let path = dir.join("claude");
-        crate::util::write_script(&path, "#!/bin/sh\ncase \"$1\" in --version) echo '2.1.296 (Claude Code)'; exit 0;; --help) exit 0;; esac\nIFS= read -r line\nprintf '%3000s\\nprivate-stderr-marker\\n' x >&2\nkill -TERM $$\n");
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let host = ClaudeHost::new("acme", vec![path.display().to_string()], tx);
-        host.start().await.unwrap();
+        crate::testkit::write_script(&path, "#!/bin/sh\ncase \"$1\" in --version) echo '2.1.296 (Claude Code)'; exit 0;; --help) exit 0;; esac\nIFS= read -r line\nprintf '%3000s\\nprivate-stderr-marker\\n' x >&2\nkill -TERM $$\n");
+        let (host, mut rx) = started(&path).await;
         let settings = Settings {
             cwd: dir.display().to_string(),
             ..Default::default()
@@ -4547,13 +4576,12 @@ mod tests {
         let failure = events.iter().find(|e| e["kind"] == "turn_failed").unwrap();
         assert_eq!(failure["error"], "Process exited (signal 15)");
         assert!(!failure.to_string().contains("private-stderr-marker"));
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A `claude` that writes a fixture once the prompt arrives and exits when stdin closes, as Claude does.
     fn fake_claude(dir: &std::path::Path) -> String {
         let path = dir.join("claude");
-        crate::util::write_script(
+        crate::testkit::write_script(
             &path,
             "#!/bin/sh\ncase \"$1\" in --version) echo '2.1.296 (Claude Code)'; exit 0;; --help) echo '  --autocompact <tokens>'; exit 0;; esac\nIFS= read -r line\ncat \"$FIXTURE\"\ncat >/dev/null\n",
         );
@@ -4562,20 +4590,14 @@ mod tests {
 
     #[tokio::test]
     async fn every_claude_fixture_gives_the_python_hosts_events() {
-        let dir =
-            std::env::temp_dir().join(format!("fake-claude-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("fake-claude");
         let cmd = fake_claude(&dir);
         for (path, mut expected) in crate::hosts::fixtures::cases("claude") {
             let (tx, mut rx) = mpsc::unbounded_channel();
             let host = ClaudeHost::new("acme", vec![cmd.clone()], tx);
             host.start().await.unwrap();
             assert!(host.supports_steer());
-            let mut settings = Settings {
-                cwd: dir.display().to_string(),
-                ..Default::default()
-            };
-            settings.env.insert("PATH".into(), "/usr/bin:/bin".into());
+            let mut settings = in_dir(&dir);
             settings
                 .env
                 .insert("FIXTURE".into(), path.display().to_string());
@@ -4612,7 +4634,6 @@ mod tests {
                 .unwrap();
             assert_eq!(&argv[argv.len() - 2..], &["--resume".to_string(), sid]);
         }
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -4852,9 +4873,7 @@ mod tests {
 
     #[test]
     fn a_turn_gets_only_tico_declared_and_project_mcp_servers() {
-        let dir =
-            std::env::temp_dir().join(format!("claude-mcp-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("claude-mcp");
         std::fs::write(
             dir.join(".mcp.json"),
             r#"{"mcpServers": {"repo": {"command": "x"}, "tico": {"command": "stale"}}}"#,
@@ -4935,7 +4954,6 @@ mod tests {
             .env
             .insert("CLAUDE_CODE_DISABLE_AUTO_MEMORY".into(), "0".into());
         assert_eq!(turn_env(&settings)["CLAUDE_CODE_DISABLE_AUTO_MEMORY"], "1");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -4943,9 +4961,7 @@ mod tests {
         // Synthetic values only: any process on the computer can read a command line.
         let token = "synthetic-run-token-0f3a9c";
         let header = "synthetic-header-secret-7b21";
-        let dir =
-            std::env::temp_dir().join(format!("claude-argv-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("claude-argv");
         let (tx, _rx) = mpsc::unbounded_channel();
         let host = ClaudeHost::new("acme", vec!["claude".into()], tx);
         let mut settings = Settings {
@@ -4992,7 +5008,6 @@ mod tests {
         let env = turn_env(&settings);
         assert_eq!(env["HUB_TOKEN"], token);
         assert_eq!(env["LINEAR_KEY"], header);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -5282,13 +5297,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_turn_starts_claude_with_its_compact_at() {
-        let dir = std::env::temp_dir().join(format!(
-            "tico-claude-compact-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("tico-claude-compact");
         let exe = dir.join("claude");
-        crate::util::write_script(
+        crate::testkit::write_script(
             &exe,
             "#!/bin/sh\ncase \"$1\" in --version) echo '2.1.325 (Claude Code)'; exit 0;; esac\nprintf '%s' \"$CLAUDE_CODE_AUTO_COMPACT_WINDOW\" > window.txt\nIFS= read -r line\nexit 0\n",
         );
@@ -5314,7 +5325,6 @@ mod tests {
             std::fs::read_to_string(dir.join("window.txt")).unwrap(),
             "300000"
         );
-        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
@@ -5376,24 +5386,16 @@ mod tests {
         then: &str,
         steer_after_first: bool,
     ) -> (Vec<Value>, Option<bool>) {
-        let dir =
-            std::env::temp_dir().join(format!("claude-limit-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::temp("claude-limit");
         std::fs::write(dir.join("first.jsonl"), first).unwrap();
         std::fs::write(dir.join("then.jsonl"), then).unwrap();
         let path = dir.join("claude");
-        crate::util::write_script(
+        crate::testkit::write_script(
             &path,
             "#!/bin/sh\ncase \"$1\" in --version) echo '2.1.296 (Claude Code)'; exit 0;; --help) echo '  --autocompact <tokens>'; exit 0;; esac\nIFS= read -r line\ncat first.jsonl\nsleep 1\ncat then.jsonl\ncat >/dev/null\n",
         );
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let host = ClaudeHost::new("acme", vec![path.display().to_string()], tx);
-        host.start().await.unwrap();
-        let mut settings = Settings {
-            cwd: dir.display().to_string(),
-            ..Default::default()
-        };
-        settings.env.insert("PATH".into(), "/usr/bin:/bin".into());
+        let (host, mut rx) = started(&path).await;
+        let settings = in_dir(&dir);
         let thread = host.start_thread(&settings);
         let turn = host.start_turn(&thread, "hello", None).unwrap();
         let (mut got, mut steered) = (vec![], None);
@@ -5420,8 +5422,7 @@ mod tests {
         idle: &str,
         steer: bool,
     ) -> (Vec<Value>, Option<bool>) {
-        let dir = std::env::temp_dir().join(format!("claude-bg-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::temp("claude-bg");
         for (name, text) in [
             ("first.jsonl", first),
             ("then.jsonl", then),
@@ -5430,18 +5431,12 @@ mod tests {
             std::fs::write(dir.join(name), text).unwrap();
         }
         let path = dir.join("claude");
-        crate::util::write_script(
+        crate::testkit::write_script(
             &path,
             "#!/bin/sh\ncase \"$1\" in --version) echo '2.1.296 (Claude Code)'; exit 0;; --help) echo '  --autocompact <tokens>'; exit 0;; esac\nIFS= read -r line\ncat first.jsonl\nif [ -s then.jsonl ]; then IFS= read -r steer && cat then.jsonl; else sleep 1; cat idle.jsonl; fi\ncat >/dev/null\n",
         );
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let host = ClaudeHost::new("acme", vec![path.display().to_string()], tx);
-        host.start().await.unwrap();
-        let mut settings = Settings {
-            cwd: dir.display().to_string(),
-            ..Default::default()
-        };
-        settings.env.insert("PATH".into(), "/usr/bin:/bin".into());
+        let (host, mut rx) = started(&path).await;
+        let settings = in_dir(&dir);
         let thread = host.start_thread(&settings);
         let turn = host.start_turn(&thread, "hello", None).unwrap();
         let mut steered = None;
@@ -5459,14 +5454,7 @@ mod tests {
             }
             steered = Some(host.steer(&thread, &turn, "Did you delegate this?").is_ok());
         }
-        let mut got = vec![];
-        while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await {
-            let idle = ev["kind"] == "status" && ev["state"] == "idle";
-            got.push(ev);
-            if idle {
-                break;
-            }
-        }
+        let got = until_idle(&mut rx).await;
         std::fs::remove_dir_all(dir).unwrap();
         (got, steered)
     }
@@ -5492,23 +5480,16 @@ mod tests {
     /// One turn whose Claude prints `out`: on a new session, on a resumed one or on a fork of "old-session", with
     /// `saved` as the transcript the resumed or forked session starts from (none: not on this computer). Its events.
     async fn cost_turn(how: &str, saved: Option<&str>, out: &str) -> Vec<Value> {
-        let dir =
-            std::env::temp_dir().join(format!("claude-cost-{}", uuid::Uuid::new_v4().simple()));
+        let dir = crate::testkit::temp("claude-cost");
         std::fs::create_dir_all(dir.join(".claude/projects/acme")).unwrap();
         std::fs::write(dir.join("out.jsonl"), out).unwrap();
         let path = dir.join("claude");
-        crate::util::write_script(
+        crate::testkit::write_script(
             &path,
             "#!/bin/sh\ncase \"$1\" in --version) echo '2.1.327 (Claude Code)'; exit 0;; --help) echo '  --autocompact <tokens>'; exit 0;; esac\nIFS= read -r line\ncat out.jsonl\ncat >/dev/null\n",
         );
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let host = ClaudeHost::new("acme", vec![path.display().to_string()], tx);
-        host.start().await.unwrap();
-        let mut settings = Settings {
-            cwd: dir.display().to_string(),
-            ..Default::default()
-        };
-        settings.env.insert("PATH".into(), "/usr/bin:/bin".into());
+        let (host, mut rx) = started(&path).await;
+        let mut settings = in_dir(&dir);
         settings
             .env
             .insert("HOME".into(), dir.display().to_string());
@@ -5531,14 +5512,7 @@ mod tests {
             .unwrap();
         }
         host.start_turn(&thread, "hello", None).unwrap();
-        let mut got = vec![];
-        while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await {
-            let idle = ev["kind"] == "status" && ev["state"] == "idle";
-            got.push(ev);
-            if idle {
-                break;
-            }
-        }
+        let got = until_idle(&mut rx).await;
         std::fs::remove_dir_all(dir).unwrap();
         got
     }
@@ -5724,8 +5698,7 @@ mod tests {
 
     #[test]
     fn the_last_cost_state_is_read_back_across_chunks() {
-        let dir = std::env::temp_dir().join(format!("claude-cs-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("claude-cs");
         let path = dir.join("t.jsonl");
         let filler = |n: usize| {
             (0..n)
@@ -5790,15 +5763,13 @@ mod tests {
                 .cost,
             3.0
         );
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]
     async fn voice_uses_the_handed_model_effort_and_style_for_both_utterances() {
-        let dir = std::env::temp_dir().join(format!("claude-voice-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::temp("claude-voice");
         let path = dir.join("claude");
-        crate::util::write_script(
+        crate::testkit::write_script(
             &path,
             r#"#!/bin/sh
 case "$1" in --version) echo '2.1.296 (Claude Code)'; exit 0;; esac
@@ -5812,9 +5783,7 @@ IFS= read -r line || exit 1
 case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; *) exit 4;; esac
 "#,
         );
-        let (tx, _rx) = mpsc::unbounded_channel();
-        let host = ClaudeHost::new("acme", vec![path.display().to_string()], tx);
-        host.start().await.unwrap();
+        let (host, _rx) = started(&path).await;
         let thread = host.start_thread(&Settings {
             cwd: dir.display().to_string(),
             model: Some("synthetic-voice-model".into()),
@@ -5858,9 +5827,7 @@ case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; 
 
     #[tokio::test]
     async fn a_turn_marks_its_spawn_init_and_result_and_its_transcript_size() {
-        let dir =
-            std::env::temp_dir().join(format!("claude-marks-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("claude-marks");
         std::fs::write(
             dir.join("out.jsonl"),
             concat!(
@@ -5872,18 +5839,12 @@ case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; 
         )
         .unwrap();
         let path = dir.join("claude");
-        crate::util::write_script(
+        crate::testkit::write_script(
             &path,
             "#!/bin/sh\ncase \"$1\" in --version) echo '2.1.296 (Claude Code)'; exit 0;; --help) echo '  --autocompact <tokens>'; exit 0;; esac\nIFS= read -r line\ncat out.jsonl\ncat >/dev/null\n",
         );
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let host = ClaudeHost::new("acme", vec![path.display().to_string()], tx);
-        host.start().await.unwrap();
-        let mut settings = Settings {
-            cwd: dir.display().to_string(),
-            ..Default::default()
-        };
-        settings.env.insert("PATH".into(), "/usr/bin:/bin".into());
+        let (host, mut rx) = started(&path).await;
+        let mut settings = in_dir(&dir);
         settings
             .env
             .insert("HOME".into(), dir.display().to_string());
@@ -5912,7 +5873,6 @@ case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; 
         assert!(at("claude_init") <= at("claude_result"), "{t}");
         assert_eq!(t["transcript_bytes"], 1234, "{t}");
         crate::flight::turn_end(&aid, "acme", "claude", "completed", true);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     const BG_STARTED: &str = r#"{"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": "a1", "task_type": "local_agent", "description": "Build concept A"}]}"#;
@@ -5988,12 +5948,11 @@ case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; 
         rest: &str,
         wait: Duration,
     ) -> (Vec<Value>, Duration, i32) {
-        let dir =
-            std::env::temp_dir().join(format!("claude-wait-{}", uuid::Uuid::new_v4().simple()));
+        let dir = crate::testkit::temp("claude-wait");
         std::fs::create_dir_all(dir.join("tasks")).unwrap();
         std::fs::write(dir.join("first.jsonl"), first).unwrap();
         let path = dir.join("claude");
-        crate::util::write_script(
+        crate::testkit::write_script(
             &path,
             &format!("#!/bin/sh\ncase \"$1\" in --version) echo '2.1.296 (Claude Code)'; exit 0;; --help) echo '  --autocompact <tokens>'; exit 0;; esac\nIFS= read -r line\nsleep 30 > tasks/s1.output 2>&1 &\necho $! > bg.pid\ncat first.jsonl\n{rest}\nwhile :; do sleep 1 >/dev/null; done\n"),
         );
@@ -6009,14 +5968,7 @@ case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; 
         let thread = host.start_thread(&settings);
         let started = Instant::now();
         host.start_turn(&thread, "hello", None).unwrap();
-        let mut got = vec![];
-        while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await {
-            let idle = ev["kind"] == "status" && ev["state"] == "idle";
-            got.push(ev);
-            if idle {
-                break;
-            }
-        }
+        let got = until_idle(&mut rx).await;
         let took = started.elapsed();
         let pid: i32 = std::fs::read_to_string(dir.join("bg.pid"))
             .unwrap()
@@ -6134,25 +6086,15 @@ case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; 
 
     #[tokio::test]
     async fn a_stopped_turn_leaves_nothing_it_started_running() {
-        let dir = std::env::temp_dir().join(format!(
-            "claude-stop-group-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::temp("claude-stop-group");
         let path = dir.join("claude");
         // A tool command, and one that ignores SIGTERM (a server that traps it), left running while Claude works.
-        crate::util::write_script(
+        crate::testkit::write_script(
             &path,
             "#!/bin/sh\ncase \"$1\" in --version) echo '2.1.296 (Claude Code)'; exit 0;; --help) exit 0;; esac\nIFS= read -r line\necho $$ > group.pid\nsleep 900 </dev/null >/dev/null 2>&1 &\necho $! > tool.pid\nsh -c 'trap \"\" TERM; exec sleep 900' </dev/null >/dev/null 2>&1 &\necho $! > deaf.pid\nwhile :; do sleep 1 >/dev/null; done\n",
         );
-        let (tx, _rx) = mpsc::unbounded_channel();
-        let host = ClaudeHost::new("acme", vec![path.display().to_string()], tx);
-        host.start().await.unwrap();
-        let mut settings = Settings {
-            cwd: dir.display().to_string(),
-            ..Default::default()
-        };
-        settings.env.insert("PATH".into(), "/usr/bin:/bin".into());
+        let (host, _rx) = started(&path).await;
+        let settings = in_dir(&dir);
         let thread = host.start_thread(&settings);
         host.start_turn(&thread, "hello", None).unwrap();
         let read = |name: &str| {
@@ -6207,11 +6149,7 @@ case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; 
     /// Nothing is stopped while the turn still runs, and a process of no turn of this one's is never stopped.
     #[tokio::test]
     async fn an_ended_turn_leaves_nothing_it_started_running_and_a_running_one_keeps_it() {
-        let dir = std::env::temp_dir().join(format!(
-            "claude-leftovers-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::temp("claude-leftovers");
         std::fs::write(
             dir.join("first.jsonl"),
             format!(
@@ -6227,7 +6165,7 @@ case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; 
             "echo 0 > detached.pid\n"
         };
         let path = dir.join("claude");
-        crate::util::write_script(
+        crate::testkit::write_script(
             &path,
             &format!(
                 "#!/bin/sh\ncase \"$1\" in --version) echo '2.1.296 (Claude Code)'; exit 0;; --help) echo '  --autocompact <tokens>'; exit 0;; esac\nIFS= read -r line\n\
@@ -6240,9 +6178,7 @@ case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; 
             .arg("900")
             .spawn()
             .unwrap();
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let host = ClaudeHost::new("acme", vec![path.display().to_string()], tx);
-        host.start().await.unwrap();
+        let (host, mut rx) = started(&path).await;
         let mut settings = Settings {
             cwd: dir.display().to_string(),
             // As on a cloud machine: on Linux, Claude runs under its reaping parent.
@@ -6275,14 +6211,7 @@ case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; 
             .filter(|&&p| p > 0)
             .all(|&p| alive(p));
         std::fs::write(dir.join("go"), "").unwrap();
-        let mut got = vec![];
-        while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await {
-            let idle = ev["kind"] == "status" && ev["state"] == "idle";
-            got.push(ev);
-            if idle {
-                break;
-            }
-        }
+        let got = until_idle(&mut rx).await;
         let deadline = Instant::now() + Duration::from_secs(3);
         let left = || -> Vec<i32> {
             [job, forked, detached]
@@ -6436,22 +6365,18 @@ case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; 
         require_existing_session: bool,
         linger: bool,
     ) -> Vec<Value> {
-        let dir =
-            std::env::temp_dir().join(format!("claude-err-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::temp("claude-err");
         if linger {
             std::fs::write(dir.join("linger"), "").unwrap();
         }
         std::fs::write(dir.join("first.jsonl"), first).unwrap();
         std::fs::write(dir.join("then.jsonl"), then).unwrap();
         let path = dir.join("claude");
-        crate::util::write_script(
+        crate::testkit::write_script(
             &path,
             "#!/bin/sh\ncase \"$1\" in --version) echo '2.1.296 (Claude Code)'; exit 0;; --help) echo '  --autocompact <tokens>'; exit 0;; esac\nIFS= read -r line\nif [ -f ran ]; then cat then.jsonl; cat >/dev/null; exit 0; fi\ntouch ran\ncat first.jsonl\nif [ -f linger ]; then exec 1>&-; while :; do sleep 0.1; done; fi\nexit 1\n",
         );
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let host = ClaudeHost::new("acme", vec![path.display().to_string()], tx);
-        host.start().await.unwrap();
+        let (host, mut rx) = started(&path).await;
         let mut settings = Settings {
             cwd: dir.display().to_string(),
             ..Default::default()
@@ -6464,14 +6389,7 @@ case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; 
             host.start_thread(&settings)
         };
         host.start_turn(&thread, "hello", None).unwrap();
-        let mut got = vec![];
-        while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await {
-            let idle = ev["kind"] == "status" && ev["state"] == "idle";
-            got.push(ev);
-            if idle {
-                break;
-            }
-        }
+        let got = until_idle(&mut rx).await;
         std::fs::remove_dir_all(dir).unwrap();
         got
     }
@@ -6573,20 +6491,16 @@ case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; 
             assistant_line("m1", "All read."),
             result_line("All read.")
         );
-        let dir =
-            std::env::temp_dir().join(format!("claude-missing-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::temp("claude-missing");
         std::fs::write(dir.join("first.jsonl"), format!("{missing}\n")).unwrap();
         std::fs::write(dir.join("then.jsonl"), then).unwrap();
         let path = dir.join("claude");
         // The first process answers only after the follow-up is on its stdin; the second records the three lines it reads.
-        crate::util::write_script(
+        crate::testkit::write_script(
             &path,
             "#!/bin/sh\ncase \"$1\" in --version) echo '2.1.296 (Claude Code)'; exit 0;; --help) echo '  --autocompact <tokens>'; exit 0;; esac\nIFS= read -r line\nIFS= read -r steer\nif [ -f ran ]; then IFS= read -r later; printf '%s\\n%s\\n%s\\n' \"$line\" \"$steer\" \"$later\" > read.jsonl; cat then.jsonl; cat >/dev/null; exit 0; fi\ntouch ran\ncat first.jsonl\nif [ -f linger ]; then exec 1>&-; while :; do sleep 0.1; done; fi\nexit 1\n",
         );
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let host = ClaudeHost::new("acme", vec![path.display().to_string()], tx);
-        host.start().await.unwrap();
+        let (host, mut rx) = started(&path).await;
         // A steer the moment each pipe is published: the first into the missing session, the second into the
         // restored one, where it must land after the carried follow-up.
         let steered = Arc::new(Mutex::new(vec![]));
@@ -6597,21 +6511,10 @@ case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; 
             let text = ["Also the QA result.", "Then this."][record.len().min(1)];
             record.push(h.steer(&thread, &turn, text).is_ok());
         }));
-        let mut settings = Settings {
-            cwd: dir.display().to_string(),
-            ..Default::default()
-        };
-        settings.env.insert("PATH".into(), "/usr/bin:/bin".into());
+        let settings = in_dir(&dir);
         let thread = host.resume_thread(&uuid::Uuid::new_v4().to_string(), &settings);
         host.start_turn(&thread, "hello", None).unwrap();
-        let mut got = vec![];
-        while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await {
-            let idle = ev["kind"] == "status" && ev["state"] == "idle";
-            got.push(ev);
-            if idle {
-                break;
-            }
-        }
+        let got = until_idle(&mut rx).await;
         let read = std::fs::read_to_string(dir.join("read.jsonl")).unwrap_or_default();
         std::fs::remove_dir_all(dir).unwrap();
         assert_eq!(*steered.lock().unwrap(), [true, true]);
@@ -6658,24 +6561,16 @@ case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; 
             assistant_line("m2", "Docs too."),
             result_line("Docs too.")
         );
-        let dir =
-            std::env::temp_dir().join(format!("claude-resume-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::temp("claude-resume");
         std::fs::write(dir.join("first.jsonl"), first).unwrap();
         std::fs::write(dir.join("then.jsonl"), then).unwrap();
         let path = dir.join("claude");
-        crate::util::write_script(
+        crate::testkit::write_script(
             &path,
             "#!/bin/sh\ncase \"$1\" in --version) echo '2.1.296 (Claude Code)'; exit 0;; --help) echo '  --autocompact <tokens>'; exit 0;; esac\nIFS= read -r line\ncat first.jsonl\nIFS= read -r steer && cat then.jsonl\ncat >/dev/null\n",
         );
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let host = ClaudeHost::new("acme", vec![path.display().to_string()], tx);
-        host.start().await.unwrap();
-        let mut settings = Settings {
-            cwd: dir.display().to_string(),
-            ..Default::default()
-        };
-        settings.env.insert("PATH".into(), "/usr/bin:/bin".into());
+        let (host, mut rx) = started(&path).await;
+        let settings = in_dir(&dir);
         let thread = host.start_thread(&settings);
         let turn = host.start_turn(&thread, "hello", None).unwrap();
         let mut got = vec![];
@@ -6719,25 +6614,17 @@ case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; 
         then.extend(after.iter().cloned());
         then.push(assistant_line("m3", "Docs too."));
         then.push(result_line("Docs too."));
-        let dir =
-            std::env::temp_dir().join(format!("claude-steer-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::temp("claude-steer");
         std::fs::write(dir.join("first.jsonl"), first).unwrap();
         std::fs::write(dir.join("then.jsonl"), then.join("\n") + "\n").unwrap();
         let path = dir.join("claude");
         // Every line after the prompt goes to `calls`, up to and with the steer.
-        crate::util::write_script(
+        crate::testkit::write_script(
             &path,
             "#!/bin/sh\ncase \"$1\" in --version) echo '2.1.296 (Claude Code)'; exit 0;; --help) echo '  --autocompact <tokens>'; exit 0;; esac\nIFS= read -r line\ncat first.jsonl\nwhile IFS= read -r l; do printf '%s\\n' \"$l\" >> calls; case \"$l\" in *'\"type\": \"user\"'*) break;; esac; done\ncat then.jsonl\ncat >/dev/null\n",
         );
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let host = ClaudeHost::new("acme", vec![path.display().to_string()], tx);
-        host.start().await.unwrap();
-        let mut settings = Settings {
-            cwd: dir.display().to_string(),
-            ..Default::default()
-        };
-        settings.env.insert("PATH".into(), "/usr/bin:/bin".into());
+        let (host, mut rx) = started(&path).await;
+        let settings = in_dir(&dir);
         let thread = host.start_thread(&settings);
         let turn = host.start_turn(&thread, "hello", None).unwrap();
         let mut got = vec![];
@@ -7042,22 +6929,14 @@ case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; 
     /// runs `after`; a SIGTERM leaves a `termed` file. Stops the turn once the assistant line is read and returns the
     /// events, the line Claude was sent, whether it was signalled, and how long the turn took to end after the stop.
     async fn stopped_turn(after: &str) -> (Vec<Value>, Value, bool, Duration) {
-        let dir =
-            std::env::temp_dir().join(format!("claude-stop-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::temp("claude-stop");
         let path = dir.join("claude");
-        crate::util::write_script(
+        crate::testkit::write_script(
             &path,
             &format!("#!/bin/sh\ncase \"$1\" in --version) echo '2.1.296 (Claude Code)'; exit 0;; --help) echo '  --autocompact <tokens>'; exit 0;; esac\ntrap 'touch termed; exit 143' TERM\nIFS= read -r line\necho '{}'\nIFS= read -r line\nprintf '%s\\n' \"$line\" > sent\nid=$(printf '%s' \"$line\" | sed -n 's/.*\"request_id\": *\"\\([^\"]*\\)\".*/\\1/p')\n{after}\n", assistant_line("m1", "Working on it.")),
         );
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let host = ClaudeHost::new("acme", vec![path.display().to_string()], tx);
-        host.start().await.unwrap();
-        let mut settings = Settings {
-            cwd: dir.display().to_string(),
-            ..Default::default()
-        };
-        settings.env.insert("PATH".into(), "/usr/bin:/bin".into());
+        let (host, mut rx) = started(&path).await;
+        let settings = in_dir(&dir);
         let thread = host.start_thread(&settings);
         let turn = host.start_turn(&thread, "hello", None).unwrap();
         let (mut got, mut stopped) = (vec![], None);
@@ -7483,9 +7362,7 @@ cat >/dev/null"#;
     /// starts.
     #[tokio::test]
     async fn a_claude_code_rolled_back_at_the_same_path_is_read_again_before_a_turn() {
-        let dir =
-            std::env::temp_dir().join(format!("claude-rollback-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("claude-rollback");
         let exe = dir.join("claude");
         let cmd = vec![exe.display().to_string()];
         let named = |cmd: Vec<String>| async move {
@@ -7498,21 +7375,18 @@ cat >/dev/null"#;
                 .unwrap();
             argv.iter().any(|a| a == "--name")
         };
-        crate::util::write_script(&exe, "#!/bin/sh\necho '2.1.332 (Claude Code)'\n");
+        crate::testkit::write_script(&exe, "#!/bin/sh\necho '2.1.332 (Claude Code)'\n");
         note_version(&cmd, &installed_version(&cmd, "--version").await).await;
         assert!(named(cmd.clone()).await, "2.1.332 is named");
-        crate::util::write_script(&exe, "#!/bin/sh\necho '2.1.75 (Claude Code)'\n");
+        crate::testkit::write_script(&exe, "#!/bin/sh\necho '2.1.75 (Claude Code)'\n");
         assert!(!named(cmd.clone()).await, "the rolled-back 2.1.75 is not");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A long tico call is not cut at Claude Code's default tool-call limit: the tico server gets 65 minutes, as T3 Code
     /// gives its own server. A bot's declared server keeps whatever its own config says.
     #[test]
     fn the_tico_server_gives_a_tool_call_sixty_five_minutes() {
-        let dir =
-            std::env::temp_dir().join(format!("claude-mcp-wait-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("claude-mcp-wait");
         let (tx, _rx) = mpsc::unbounded_channel();
         let host = ClaudeHost::new("acme", vec!["claude".into()], tx);
         let mut settings = Settings {
@@ -7537,21 +7411,17 @@ cat >/dev/null"#;
                 .unwrap();
         assert_eq!(config["mcpServers"]["tico"]["timeout"], json!(3_900_000));
         assert_eq!(config["mcpServers"]["linear"].get("timeout"), None);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A Claude Code slow to start (a cold disk, a busy computer) still answers `--version` within T3 Code's 20 s;
     /// read as unknown, it would run with steering and `--effort` off.
     #[tokio::test]
     async fn a_claude_code_slow_to_answer_its_version_is_still_read() {
-        let dir =
-            std::env::temp_dir().join(format!("claude-slow-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("claude-slow");
         let exe = dir.join("claude");
-        crate::util::write_script(&exe, "#!/bin/sh\nsleep 6\necho '2.1.332 (Claude Code)'\n");
+        crate::testkit::write_script(&exe, "#!/bin/sh\nsleep 6\necho '2.1.332 (Claude Code)'\n");
         let version = installed_version(&[exe.display().to_string()], "--version").await;
         assert_eq!(version, "2.1.332 (Claude Code)");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -7720,9 +7590,7 @@ mod feature_tests {
 
     #[tokio::test]
     async fn a_turn_starts_with_the_features_the_probe_noted_and_a_new_version_is_read_once() {
-        let root =
-            std::env::temp_dir().join(format!("tico-features-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = crate::testkit::TempDir::at("tico-features");
         let (cmd, log) = fake_claude(&root);
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         // The probe passes the version as `installed_version` reads it, which is what a turn's start is keyed by too.
@@ -7753,7 +7621,6 @@ mod feature_tests {
             before_turns,
             "a changed version runs no process either"
         );
-        std::fs::remove_dir_all(root).ok();
     }
 }
 
@@ -7968,11 +7835,9 @@ note("events", ["exit", os.getpid(), token()])
 
     impl Rig {
         fn new() -> Rig {
-            let dir =
-                std::env::temp_dir().join(format!("claude-warm-{}", uuid::Uuid::new_v4().simple()));
-            std::fs::create_dir_all(&dir).unwrap();
+            let dir = crate::testkit::temp("claude-warm");
             let exe = dir.join("claude");
-            crate::util::write_script(&exe, FAKE);
+            crate::testkit::write_script(&exe, FAKE);
             Rig {
                 keeper: Arc::new(Keeper::new(dir.join("warm"), 4)),
                 cmd: vec![exe.display().to_string()],
@@ -8422,8 +8287,8 @@ note("events", ["exit", os.getpid(), token()])
         for dir in [&old, &new, &link] {
             std::fs::create_dir_all(dir).unwrap();
         }
-        crate::util::write_script(&old.join("claude"), FAKE);
-        crate::util::write_script(&new.join("claude"), FAKE);
+        crate::testkit::write_script(&old.join("claude"), FAKE);
+        crate::testkit::write_script(&new.join("claude"), FAKE);
         std::os::unix::fs::symlink(old.join("claude"), link.join("claude")).unwrap();
         rig.cmd = vec![link.join("claude").display().to_string()];
         let one = rig
@@ -8864,6 +8729,7 @@ note("events", ["exit", os.getpid(), token()])
 
 #[cfg(test)]
 mod resume_tests {
+    use super::tests::{in_dir, started, until_idle};
     use super::*;
 
     fn rows(lines: &[Value]) -> Vec<String> {
@@ -8963,9 +8829,7 @@ mod resume_tests {
 
     #[test]
     fn a_transcript_tail_drops_the_line_it_starts_in_and_the_one_still_written() {
-        let dir =
-            std::env::temp_dir().join(format!("claude-tail-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("claude-tail");
         let path = dir.join("s.jsonl");
         std::fs::write(&path, "first line\nsecond\nthird\npartial").unwrap();
         assert_eq!(
@@ -8990,20 +8854,15 @@ mod resume_tests {
             tail_lines(&path, 19).unwrap(),
             (vec!["third".to_string()], false)
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn start_goal_turn_delivers_task_prompt_behind_goal_without_pipe_race() {
-        let dir = std::env::temp_dir().join(format!(
-            "claude-goal-turn-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::temp("claude-goal-turn");
         let path = dir.join("claude");
         // Reads two stdin lines (the `/goal` line and the carried task prompt), logs them, echoes their uuids, and
         // completes the turn.
-        crate::util::write_script(
+        crate::testkit::write_script(
             &path,
             r#"#!/usr/bin/env python3
 import json, os, sys
@@ -9029,9 +8888,7 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "re
 sys.stdin.read()
 "#,
         );
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let host = ClaudeHost::new("acme", vec![path.display().to_string()], tx);
-        host.start().await.unwrap();
+        let (host, mut rx) = started(&path).await;
         let mut settings = Settings {
             cwd: dir.display().to_string(),
             ..Default::default()
@@ -9042,14 +8899,7 @@ sys.stdin.read()
         let thread = host.start_thread(&settings);
         host.start_goal_turn(&thread, "Ship it", "Do the work", None)
             .unwrap();
-        let mut got = vec![];
-        while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await {
-            let idle = ev["kind"] == "status" && ev["state"] == "idle";
-            got.push(ev);
-            if idle {
-                break;
-            }
-        }
+        let got = until_idle(&mut rx).await;
         assert!(
             got.iter()
                 .any(|e| e["kind"] == "turn_completed" && e["status"] == "completed"),
@@ -9073,12 +8923,10 @@ sys.stdin.read()
 
     #[tokio::test]
     async fn non_kept_read_loop_terminates_claude_that_stays_alive_after_stdout_eof() {
-        let dir =
-            std::env::temp_dir().join(format!("claude-eof-hang-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::temp("claude-eof-hang");
         let path = dir.join("claude");
         // Emits a result, closes stdout, and stays alive ignoring stdin EOF until SIGTERM, which ends it (no trap).
-        crate::util::write_script(
+        crate::testkit::write_script(
             &path,
             r#"#!/bin/sh
 case "$1" in --version) echo '2.1.296 (Claude Code)'; exit 0;; --help) echo '  --autocompact <tokens>'; exit 0;; esac
@@ -9090,14 +8938,8 @@ exec 1>&-
 while true; do sleep 0.1; done
 "#,
         );
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let host = ClaudeHost::new("acme", vec![path.display().to_string()], tx);
-        host.start().await.unwrap();
-        let mut settings = Settings {
-            cwd: dir.display().to_string(),
-            ..Default::default()
-        };
-        settings.env.insert("PATH".into(), "/usr/bin:/bin".into());
+        let (host, mut rx) = started(&path).await;
+        let settings = in_dir(&dir);
         let thread = host.start_thread(&settings);
         host.start_turn(&thread, "hello", None).unwrap();
         let mut got = vec![];
@@ -9147,13 +8989,9 @@ while true; do sleep 0.1; done
     async fn an_interrupt_at(
         install: impl FnOnce(&ClaudeHost, Arc<dyn Fn(&ClaudeHost) + Send + Sync>),
     ) {
-        let dir = std::env::temp_dir().join(format!(
-            "claude-sweep-int-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::temp("claude-sweep-int");
         let path = dir.join("claude");
-        crate::util::write_script(
+        crate::testkit::write_script(
             &path,
             r#"#!/usr/bin/env python3
 import json, os, signal, sys
@@ -9208,14 +9046,7 @@ with open("stopped", "w") as f:
         settings.env.insert("HUB_TOKEN".into(), "tok-1".into());
         let thread = host.start_thread(&settings);
         host.start_turn(&thread, "hello", None).unwrap();
-        let mut got = vec![];
-        while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await {
-            let idle = ev["kind"] == "status" && ev["state"] == "idle";
-            got.push(ev);
-            if idle {
-                break;
-            }
-        }
+        until_idle(&mut rx).await;
         assert!(
             host.inner().live.is_none(),
             "interrupted Live must not be stored in inner.live"

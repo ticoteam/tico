@@ -785,9 +785,7 @@ mod tests {
     use super::*;
 
     fn temp() -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("tico-flight-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::temp("tico-flight");
         dir
     }
 

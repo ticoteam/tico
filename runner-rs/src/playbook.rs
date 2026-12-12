@@ -193,8 +193,7 @@ mod tests {
 
     #[test]
     fn a_routine_holding_an_old_copy_of_a_playbook_is_told_to_follow_the_file() {
-        let dir =
-            std::env::temp_dir().join(format!("tico-playbook-{}", uuid::Uuid::new_v4().simple()));
+        let dir = crate::testkit::TempDir::at("tico-playbook");
         std::fs::create_dir_all(dir.join("playbooks")).unwrap();
         std::fs::write(
             dir.join("playbooks").join("checks.md"),
@@ -228,6 +227,5 @@ mod tests {
             ),
             ""
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

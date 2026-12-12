@@ -74,10 +74,7 @@ struct PrivateHome(PathBuf);
 
 impl PrivateHome {
     fn claude(warm: bool) -> Self {
-        let home = std::env::temp_dir().join(format!(
-            "tico-private-home-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let home = crate::testkit::temp("tico-private-home");
         std::fs::create_dir_all(home.join(".claude")).unwrap();
         let expires_ms: u64 = if warm { 4_102_444_800_000 } else { 1_000 };
         std::fs::write(
@@ -455,39 +452,13 @@ async fn start_place_wait_releases_capacity_and_needs_an_atomic_grant() {
         (200, r#"{"reserved":false,"stop":true}"#),
     ])
     .await;
-    let dir = std::env::temp_dir().join(format!(
-        "tico-start-place-{}",
-        uuid::Uuid::new_v4().simple()
-    ));
-    std::fs::create_dir_all(dir.join("projects")).unwrap();
-    let path = dir.join("runner.json");
-    std::fs::write(
-        &path,
-        json!({"url": url, "token": "synthetic", "runner_id": "r1", "capacity": 1,
-                               "projects_dir": dir.join("projects")})
-        .to_string(),
-    )
-    .unwrap();
-    let config = crate::config::Config::load(&path).unwrap();
-    let client = crate::client::Client::new(&config.url(), &config.token(), 5, 0).unwrap();
-    let runner = Runner::new(
-        config,
-        client,
-        crate::state::State::open(&dir.join("state")).unwrap(),
+    let (runner, dir) = crate::testkit::runner_at(
+        &url,
+        "tico-start-place",
+        json!({"token": "synthetic", "capacity": 1}),
     );
     let turn = json!({"id": "a1", "start_reservation_seconds": 180});
-    let flags = Flags {
-        lost: AtomicBool::new(false),
-        stopped: AtomicBool::new(false),
-        stop_reason: Mutex::new(None),
-        done: AtomicBool::new(false),
-        harness_allocated: Arc::new(AtomicBool::new(false)),
-        start_acknowledged: AtomicBool::new(false),
-        granted: Mutex::new(None),
-        done_notify: Notify::new(),
-        deadline: Mutex::new(Instant::now() + Duration::from_secs(30)),
-        tool_ran: std::sync::atomic::AtomicBool::new(false),
-    };
+    let flags = lease_flags();
     runner
         .active
         .lock()
@@ -521,41 +492,12 @@ async fn start_place_wait_releases_capacity_and_needs_an_atomic_grant() {
 }
 
 fn lease_runner(url: &str, name: &str) -> (Runner, std::path::PathBuf) {
-    let dir = std::env::temp_dir().join(format!("tico-{name}-{}", uuid::Uuid::new_v4().simple()));
-    std::fs::create_dir_all(dir.join("projects")).unwrap();
-    let path = dir.join("runner.json");
-    std::fs::write(
-        &path,
-        json!({"url": url, "token": "synthetic", "runner_id": "r1", "capacity": 1,
-                               "projects_dir": dir.join("projects")})
-        .to_string(),
-    )
-    .unwrap();
-    let config = crate::config::Config::load(&path).unwrap();
-    let client = crate::client::Client::new(&config.url(), &config.token(), 5, 0).unwrap();
-    (
-        Runner::new(
-            config,
-            client,
-            crate::state::State::open(&dir.join("state")).unwrap(),
-        ),
-        dir,
-    )
+    let registration = json!({"token": "synthetic", "capacity": 1});
+    crate::testkit::runner_at(url, &format!("tico-{name}"), registration)
 }
 
 fn lease_flags() -> Flags {
-    Flags {
-        lost: AtomicBool::new(false),
-        stopped: AtomicBool::new(false),
-        stop_reason: Mutex::new(None),
-        done: AtomicBool::new(false),
-        harness_allocated: Arc::new(AtomicBool::new(false)),
-        start_acknowledged: AtomicBool::new(false),
-        granted: Mutex::new(None),
-        done_notify: Notify::new(),
-        deadline: Mutex::new(Instant::now() + Duration::from_secs(30)),
-        tool_ran: std::sync::atomic::AtomicBool::new(false),
-    }
+    Flags::due(Instant::now() + Duration::from_secs(30))
 }
 
 #[tokio::test]
@@ -1103,39 +1045,13 @@ async fn preparation_keeps_a_place_and_only_a_blocked_lane_releases_it() {
         (200, r#"{"reserved":true}"#),
     ])
     .await;
-    let dir = std::env::temp_dir().join(format!(
-        "tico-preparation-{}",
-        uuid::Uuid::new_v4().simple()
-    ));
-    std::fs::create_dir_all(dir.join("projects")).unwrap();
-    let path = dir.join("runner.json");
-    std::fs::write(
-        &path,
-        json!({"url": url, "token": "synthetic", "runner_id": "r1", "capacity": 1,
-                               "projects_dir": dir.join("projects")})
-        .to_string(),
-    )
-    .unwrap();
-    let config = crate::config::Config::load(&path).unwrap();
-    let client = crate::client::Client::new(&config.url(), &config.token(), 5, 0).unwrap();
-    let runner = Runner::new(
-        config,
-        client,
-        crate::state::State::open(&dir.join("state")).unwrap(),
+    let (runner, dir) = crate::testkit::runner_at(
+        &url,
+        "tico-preparation",
+        json!({"token": "synthetic", "capacity": 1}),
     );
     let turn = json!({"id": "a1", "start_reservation_seconds": 180});
-    let flags = Flags {
-        lost: AtomicBool::new(false),
-        stopped: AtomicBool::new(false),
-        stop_reason: Mutex::new(None),
-        done: AtomicBool::new(false),
-        harness_allocated: Arc::new(AtomicBool::new(false)),
-        start_acknowledged: AtomicBool::new(false),
-        granted: Mutex::new(None),
-        done_notify: Notify::new(),
-        deadline: Mutex::new(Instant::now() + Duration::from_secs(30)),
-        tool_ran: std::sync::atomic::AtomicBool::new(false),
-    };
+    let flags = lease_flags();
     runner.places.lock().unwrap().insert("a1".into());
     runner
         .pre_start_lock(&turn, &flags, async { Ok(()) })
@@ -1226,25 +1142,10 @@ async fn preparation_inside_the_grace_keeps_its_place_and_longer_work_gives_it_b
 #[tokio::test]
 async fn the_owners_turn_limit_decides_how_many_starts_this_computer_admits() {
     let (url, seen) = crate::client::tests::serve(vec![(200, r#"{"reserved":true}"#)]).await;
-    let dir = std::env::temp_dir().join(format!(
-        "tico-turn-limit-gate-{}",
-        uuid::Uuid::new_v4().simple()
-    ));
-    std::fs::create_dir_all(dir.join("projects")).unwrap();
-    let path = dir.join("runner.json");
-    std::fs::write(
-        &path,
-        json!({"url": url, "token": "synthetic", "runner_id": "r1", "capacity": 2,
-                               "projects_dir": dir.join("projects")})
-        .to_string(),
-    )
-    .unwrap();
-    let config = crate::config::Config::load(&path).unwrap();
-    let client = crate::client::Client::new(&config.url(), &config.token(), 5, 0).unwrap();
-    let runner = Runner::new(
-        config,
-        client,
-        crate::state::State::open(&dir.join("state")).unwrap(),
+    let (runner, dir) = crate::testkit::runner_at(
+        &url,
+        "tico-turn-limit-gate",
+        json!({"token": "synthetic", "capacity": 2}),
     );
     let start = |id: &str| json!({"id": id, "start_reservation_seconds": 180});
     // The owner sets 1 under the machine's 2: a turn is running, so a second start waits and asks nothing.
@@ -1562,58 +1463,20 @@ async fn recording_server_start_window(
     Arc<Mutex<Vec<(String, String, Value)>>>,
     tokio::task::JoinHandle<()>,
 ) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(Vec::<(String, String, Value)>::new()));
     let kept = seen.clone();
     // Voice turns a ready poll has claimed, in order.
     let claimed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let server = tokio::spawn(async move {
-        loop {
-            let Ok((mut socket, _)) = listener.accept().await else {
-                return;
-            };
+    let (url, server) = crate::testkit::serve_each(move |request| {
             let kept = kept.clone();
             let hold = hold.clone();
             let window = window.clone();
             let voice = voice.clone();
             let claimed = claimed.clone();
-            tokio::spawn(async move {
-                let mut request = Vec::new();
-                let mut buffer = [0u8; 8192];
-                let head = loop {
-                    if let Some(at) = request.windows(4).position(|part| part == b"\r\n\r\n") {
-                        break at;
-                    }
-                    let n = socket.read(&mut buffer).await.unwrap_or(0);
-                    if n == 0 {
-                        return;
-                    }
-                    request.extend_from_slice(&buffer[..n]);
-                };
-                let text = String::from_utf8_lossy(&request[..head]).to_string();
-                let length = text
-                    .lines()
-                    .find_map(|l| {
-                        l.to_ascii_lowercase()
-                            .strip_prefix("content-length:")
-                            .map(|v| v.trim().parse::<usize>().unwrap_or(0))
-                    })
-                    .unwrap_or(0);
-                while request.len() < head + 4 + length {
-                    let n = socket.read(&mut buffer).await.unwrap_or(0);
-                    if n == 0 {
-                        break;
-                    }
-                    request.extend_from_slice(&buffer[..n]);
-                }
-                let mut first = text.lines().next().unwrap_or_default().split_whitespace();
-                let (method, path) = (
-                    first.next().unwrap_or_default().to_string(),
-                    first.next().unwrap_or_default().to_string(),
-                );
-                let body = serde_json::from_slice(&request[head + 4..]).unwrap_or(Value::Null);
+            async move {
+                let text = request.head.clone();
+                let (method, path) = (request.method().to_string(), request.target().to_string());
+                let body = request.json();
                 let model = window
                     .as_ref()
                     .and_then(|w| w.lock().unwrap().answer(&path, &body));
@@ -1708,13 +1571,10 @@ async fn recording_server_start_window(
                         hold.notified().await;
                     }
                 }
-                let status = if rejected { "409 Conflict" } else { "200 OK" };
-                let response = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len());
-                let _ = socket.write_all(response.as_bytes()).await;
-                let _ = socket.shutdown().await;
-            });
-        }
-    });
+                (if rejected { 409 } else { 200 }, answer)
+            }
+        })
+        .await;
     (url, seen, server)
 }
 
@@ -1723,10 +1583,7 @@ async fn execute_after_harness_memory_rises(fallback: bool) {
     let _controls = RunControls;
     hosts::TEST_STARTS.with(|starts| starts.set(0));
     MEMORY_RISES_AFTER_ALLOCATION.with(|on| on.set(true));
-    let dir = std::env::temp_dir().join(format!(
-        "tico-bounded-prepare-{}",
-        uuid::Uuid::new_v4().simple()
-    ));
+    let dir = crate::testkit::TempDir::at("tico-bounded-prepare");
     std::fs::create_dir_all(dir.join("projects/bot-ops")).unwrap();
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pi/turn.jsonl");
     HOST_COMMAND.with(|command| {
@@ -1788,7 +1645,6 @@ async fn execute_after_harness_memory_rises(fallback: bool) {
             .all(|(_, _, body)| body.get("waiting").is_none()),
         "unblocked preparation must keep its claim instead of permitting unbounded new workers"
     );
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[tokio::test]
@@ -2071,10 +1927,7 @@ async fn lazy_claude_fallback(start_reserved: bool) {
 
 async fn expired_gateway_harness_is_not_started(fallback: bool) {
     let _controls = RunControls;
-    let dir = std::env::temp_dir().join(format!(
-        "tico-gateway-deadline-{}",
-        uuid::Uuid::new_v4().simple()
-    ));
+    let dir = crate::testkit::TempDir::at("tico-gateway-deadline");
     std::fs::create_dir_all(dir.join("projects")).unwrap();
     let (url, seen, server) = recording_server().await;
     let path = dir.join("runner.json");
@@ -2174,7 +2027,6 @@ async fn expired_gateway_harness_is_not_started(fallback: bool) {
             .any(|(_, p, _)| p.ends_with("/attempts/a-deadline/started")),
         "expired work was acknowledged as started"
     );
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[tokio::test]
@@ -2192,10 +2044,7 @@ async fn a_held_logins_fallback_that_fails_before_it_starts_ends_the_turn_unstar
     // The server held the bot's own Claude login and sent the turn to its fallback, which cannot start on this
     // computer (no such harness here): the turn is never acknowledged, and its completion is the one the server
     // settles unstarted and requeues (backend/tests/test_login_holds.py replays it from the shared fixture).
-    let dir = std::env::temp_dir().join(format!(
-        "tico-held-unacked-{}",
-        uuid::Uuid::new_v4().simple()
-    ));
+    let dir = crate::testkit::temp("tico-held-unacked");
     std::fs::create_dir_all(dir.join("projects")).unwrap();
     let (url, seen, server) = recording_server().await;
     let path = dir.join("runner.json");
@@ -3134,7 +2983,7 @@ for line in sys.stdin:
 
 fn fake_agy_in(folder: &Path) {
     let fake = folder.join("agy");
-    crate::util::write_script(&fake, FAKE_AGY);
+    crate::testkit::write_script(&fake, FAKE_AGY);
     HOST_COMMANDS.with(|commands| {
         commands.borrow_mut().insert(
             "antigravity".into(),
@@ -3145,8 +2994,7 @@ fn fake_agy_in(folder: &Path) {
 
 #[tokio::test]
 async fn a_persons_own_assistant_chat_keeps_its_agy_and_its_copy_until_the_keeper_lets_it_go() {
-    let folder = std::env::temp_dir().join(format!("tico-agy-{}", uuid::Uuid::new_v4().simple()));
-    std::fs::create_dir_all(&folder).unwrap();
+    let folder = crate::testkit::TempDir::at("tico-agy");
     std::fs::write(folder.join("agy-litter"), "").unwrap();
     fake_agy_in(&folder);
     let agy = json!({"runtime": "antigravity", "harness": "antigravity", "model": "gemini-4-neon",
@@ -3177,13 +3025,11 @@ async fn a_persons_own_assistant_chat_keeps_its_agy_and_its_copy_until_the_keepe
     }
     // The keeper let the agy go (the runner stopped): the copy went with it.
     assert!(!Path::new(&first[1]).exists(), "{first:?}");
-    let _ = std::fs::remove_dir_all(&folder);
 }
 
 #[tokio::test]
 async fn a_token_agy_refreshes_mid_turn_is_masked_before_any_event_keeps_it() {
-    let folder = std::env::temp_dir().join(format!("tico-agy-{}", uuid::Uuid::new_v4().simple()));
-    std::fs::create_dir_all(&folder).unwrap();
+    let folder = crate::testkit::temp("tico-agy");
     // Turn 0 says the refreshed token; turn 1 writes it to its stderr as it fails.
     for name in ["agy-refresh-0", "agy-refresh-1", "agy-crash-1"] {
         std::fs::write(folder.join(name), "").unwrap();
@@ -3247,8 +3093,7 @@ async fn a_token_agy_refreshes_mid_turn_is_masked_before_any_event_keeps_it() {
 async fn a_new_antigravity_conversation_in_place_of_one_not_on_this_computer_is_told_the_history() {
     // Turn 1's record of its agy conversation is gone when turn 2 comes: turn 2 begins a new conversation, which
     // holds nothing, so it is given the conversation's history, including what came before the old cursor (m1).
-    let folder = std::env::temp_dir().join(format!("tico-agy-{}", uuid::Uuid::new_v4().simple()));
-    std::fs::create_dir_all(&folder).unwrap();
+    let folder = crate::testkit::TempDir::at("tico-agy");
     std::fs::write(folder.join("agy-forget-0"), "").unwrap();
     fake_agy_in(&folder);
     let agy = json!({"runtime": "antigravity", "harness": "antigravity", "model": "gemini-4-neon"});
@@ -3273,7 +3118,6 @@ async fn a_new_antigravity_conversation_in_place_of_one_not_on_this_computer_is_
             && told.contains("Watch the Acme release."),
         "{told}"
     );
-    let _ = std::fs::remove_dir_all(&folder);
 }
 
 #[tokio::test]
@@ -3281,8 +3125,7 @@ async fn after_agy_moves_a_thread_to_a_new_conversation_the_next_turn_is_not_tol
 {
     // Turn 1's agy cannot resume the saved conversation: the new one it begins in its place is given everything,
     // the conversation's history included, so turn 2 is not.
-    let folder = std::env::temp_dir().join(format!("tico-agy-{}", uuid::Uuid::new_v4().simple()));
-    std::fs::create_dir_all(&folder).unwrap();
+    let folder = crate::testkit::TempDir::at("tico-agy");
     // Turn 0's agy exits after it answered, so turn 1's starts again and must resume.
     for name in ["agy-exit-0", "agy-lose-1"] {
         std::fs::write(folder.join(name), "").unwrap();
@@ -3311,7 +3154,6 @@ async fn after_agy_moves_a_thread_to_a_new_conversation_the_next_turn_is_not_tol
         "{told}"
     );
     assert!(!prompt(2).contains(replayed), "told once: {}", prompt(2));
-    let _ = std::fs::remove_dir_all(&folder);
 }
 
 #[tokio::test]
@@ -3430,10 +3272,7 @@ async fn claude_rig_each_turn(
     let _controls = RunControls;
     let _home = PrivateHome::claude(true);
     RUN_SESSION.with(|on| on.set(Some(true)));
-    let dir = std::env::temp_dir().join(format!(
-        "tico-claude-session-{}",
-        uuid::Uuid::new_v4().simple()
-    ));
+    let dir = crate::testkit::temp("tico-claude-session");
     std::fs::create_dir_all(dir.join("projects/bot-ops")).unwrap();
     std::fs::write(dir.join("projects/bot-ops/AGENT.md"), "# Ops\n").unwrap();
     for n in compacting {
@@ -4447,7 +4286,7 @@ impl CodexRig {
         let (runner, dir) = runner_at(&url, "codex-session");
         std::fs::create_dir_all(dir.join("projects/bot-ops")).unwrap();
         let program = dir.join("codex");
-        crate::util::write_script(&program, FAKE_CODEX);
+        crate::testkit::write_script(&program, FAKE_CODEX);
         let env: Env = [(
             "PATH".to_string(),
             format!(
@@ -5281,16 +5120,8 @@ fn a_segments_usage_carries_the_requests_and_marks_only_a_server_takes() {
 }
 
 fn runner_at(url: &str, name: &str) -> (Arc<Runner>, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("tico-{name}-{}", uuid::Uuid::new_v4().simple()));
-    std::fs::create_dir_all(dir.join("projects")).unwrap();
-    let path = dir.join("runner.json");
-    std::fs::write(
-        &path,
-        json!({"url": url, "token": "t", "runner_id": "r1", "projects_dir": dir.join("projects")})
-            .to_string(),
-    )
-    .unwrap();
-    (runner_from(&dir), dir)
+    let (runner, dir) = crate::testkit::runner_at(url, &format!("tico-{name}"), json!({}));
+    (Arc::new(runner), dir)
 }
 
 fn runner_from(dir: &Path) -> Arc<Runner> {
@@ -5374,18 +5205,7 @@ async fn drain_caps_a_midturn_worker_and_keeps_its_session_for_the_queued_contin
         .save_session("ops", "c-cap", "pi", &th)
         .unwrap();
     let t = host.start_turn(&th, "Wait", None).await.unwrap();
-    let flags = Flags {
-        lost: AtomicBool::new(false),
-        stopped: AtomicBool::new(false),
-        stop_reason: Mutex::new(None),
-        done: AtomicBool::new(false),
-        harness_allocated: Arc::new(AtomicBool::new(false)),
-        start_acknowledged: AtomicBool::new(false),
-        granted: Mutex::new(None),
-        done_notify: Notify::new(),
-        deadline: Mutex::new(Instant::now() + Duration::from_secs(60)),
-        tool_ran: std::sync::atomic::AtomicBool::new(false),
-    };
+    let flags = Flags::due(Instant::now() + Duration::from_secs(60));
     let wake = Notify::new();
     let d = Drive {
         aid: "a-cap",
@@ -7278,7 +7098,7 @@ async fn codex_voice_streams_interrupts_and_resumes_the_call() {
         recording_server_start_window(None, None, None, Some(voice), false).await;
     let (runner, dir) = runner_at(&url, "voice-codex");
     std::fs::create_dir_all(dir.join("projects/bot-ops")).unwrap();
-    crate::util::write_script(
+    crate::testkit::write_script(
         &dir.join("codex"),
         include_str!("../../tests/fixtures/codex/voice.py"),
     );

@@ -810,8 +810,7 @@ mod tests {
     use std::sync::Arc;
 
     fn projects() -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("tico-signed-out-{}", uuid::Uuid::new_v4().simple()));
+        let dir = crate::testkit::temp("tico-signed-out");
         std::fs::create_dir_all(dir.join("secrets")).unwrap();
         dir
     }
@@ -878,8 +877,7 @@ mod tests {
         let (exe, auth) = (dir.join("codex"), dir.join("auth.json"));
         let script = format!("#!/bin/sh\ncat > /dev/null\n: > '{d}/started'\nwhile [ ! -f '{d}/release' ]; do sleep 0.05; done\necho key > '{a}'\n",
             d = dir.display(), a = auth.display());
-        std::fs::write(&exe, script).unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testkit::write_script(&exe, &script);
         let sign = Arc::new(SignIn::new(&dir));
         let (k, exe2) = (sign.clone(), exe.clone());
         let login = tokio::spawn(async move { k.key_login("codex", &exe2).await });

@@ -3570,7 +3570,7 @@ mod tests {
     /// in its group. It exits when its input closes.
     fn fake_agy(dir: &Path) -> String {
         let path = dir.join("fake-agy");
-        crate::util::write_script(
+        crate::testkit::write_script(
             &path,
             &r##"#!/usr/bin/env python3
 import json, os, signal, subprocess, sys, threading, time
@@ -4091,9 +4091,7 @@ for line in sys.stdin:
 
     impl Rig {
         fn new() -> Rig {
-            let dir =
-                std::env::temp_dir().join(format!("fake-agy-{}", uuid::Uuid::new_v4().simple()));
-            std::fs::create_dir_all(&dir).unwrap();
+            let dir = crate::testkit::temp("fake-agy");
             let cmd = fake_agy(&dir);
             let pool = Arc::new(Keeper::new(dir.join("agy-warm"), 4));
             Rig { dir, cmd, pool }
@@ -4227,9 +4225,7 @@ for line in sys.stdin:
 
     /// A unique base standing in for the system's temp folder, so clearing it never reaches another test's agy.
     fn base() -> PathBuf {
-        let base =
-            std::env::temp_dir().join(format!("agy-scratch-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&base).unwrap();
+        let base = crate::testkit::temp("agy-scratch");
         base
     }
 
@@ -6553,15 +6549,13 @@ for line in sys.stdin:
 
     #[tokio::test]
     async fn proc_reap_blanks_lease_token_before_sigterm() {
-        let dir =
-            std::env::temp_dir().join(format!("agy-revoke-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::temp("agy-revoke");
         let lease = crate::warm::LeaseToken::new(dir.clone(), None, STOP_GRACE);
         assert!(lease.lend("secret-agy-tok"));
         let script = dir.join("fake-agy");
         let ready = dir.join("ready");
         let at_term = dir.join("at-term");
-        crate::util::write_script(
+        crate::testkit::write_script(
             &script,
             &format!(
                 r#"#!/usr/bin/env python3

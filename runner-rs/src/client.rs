@@ -392,55 +392,10 @@ fn unavailable(key: &str) -> ApiError {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use std::sync::{Arc, Mutex};
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    /// A one-connection-per-response HTTP server answering `replies` in order, recording each request's head.
-    pub(crate) async fn serve(
-        replies: Vec<(u16, &'static str)>,
-    ) -> (String, Arc<Mutex<Vec<String>>>) {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let log = seen.clone();
-        tokio::spawn(async move {
-            for (status, body) in replies {
-                let (mut sock, _) = listener.accept().await.unwrap();
-                let mut buf = vec![0u8; 65536];
-                let mut got = Vec::new();
-                loop {
-                    let n = sock.read(&mut buf).await.unwrap();
-                    got.extend_from_slice(&buf[..n]);
-                    let text = String::from_utf8_lossy(&got).to_string();
-                    if let Some(end) = text.find("\r\n\r\n") {
-                        let length = text[..end]
-                            .lines()
-                            .find_map(|l| {
-                                l.to_ascii_lowercase()
-                                    .strip_prefix("content-length:")
-                                    .map(|v| v.trim().parse::<usize>().unwrap())
-                            })
-                            .unwrap_or(0);
-                        if got.len() >= end + 4 + length {
-                            break;
-                        }
-                    }
-                    if n == 0 {
-                        break;
-                    }
-                }
-                log.lock()
-                    .unwrap()
-                    .push(String::from_utf8_lossy(&got).to_string());
-                let reply = format!(
-                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                sock.write_all(reply.as_bytes()).await.unwrap();
-                sock.shutdown().await.ok();
-            }
-        });
-        (format!("http://127.0.0.1:{}", addr.port()), seen)
+    /// A one-connection-per-response HTTP server answering `replies` in order, recording each request.
+    pub(crate) async fn serve(replies: Vec<(u16, &'static str)>) -> (String, crate::testkit::Seen) {
+        crate::testkit::serve_replies(replies.into_iter().map(|(s, b)| (s, b.into())).collect())
+            .await
     }
 
     fn header(request: &str, name: &str) -> Option<String> {
@@ -543,8 +498,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn an_empty_tico_file_token_is_a_stale_lease() {
-        let dir = std::env::temp_dir().join(format!("tico-client-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("tico-client");
         let file = dir.join("token");
         std::fs::write(&file, "").unwrap();
         let client = Client::new(
@@ -558,7 +512,6 @@ pub(crate) mod tests {
         assert_eq!((err.code.as_str(), err.status), ("stale_lease", 409));
         std::fs::write(&file, "fresh\n").unwrap();
         assert_eq!(bearer(&client.token).unwrap(), "fresh");
-        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

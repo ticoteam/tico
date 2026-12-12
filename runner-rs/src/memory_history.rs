@@ -347,51 +347,13 @@ mod tests {
         );
     }
 
-    async fn hub() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let seen = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
-        let log_ = seen.clone();
-        tokio::spawn(async move {
-            loop {
-                let Ok((mut sock, _)) = listener.accept().await else {
-                    return;
-                };
-                let mut got = vec![];
-                let mut buf = vec![0u8; 65536];
-                loop {
-                    let n = sock.read(&mut buf).await.unwrap_or(0);
-                    got.extend_from_slice(&buf[..n]);
-                    let text = String::from_utf8_lossy(&got).to_string();
-                    let done = text.find("\r\n\r\n").is_some_and(|h| {
-                        let length = text[..h]
-                            .lines()
-                            .find_map(|l| {
-                                l.to_ascii_lowercase()
-                                    .strip_prefix("content-length:")
-                                    .map(|v| v.trim().parse::<usize>().unwrap_or(0))
-                            })
-                            .unwrap_or(0);
-                        got.len() >= h + 4 + length
-                    });
-                    if n == 0 || done {
-                        break;
-                    }
-                }
-                log_.lock()
-                    .unwrap()
-                    .push(String::from_utf8_lossy(&got).to_string());
-                let _ = sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").await;
-            }
-        });
-        (url, seen)
+    async fn hub() -> (String, crate::testkit::Seen) {
+        crate::testkit::serve(|_| (200, "{}".into())).await
     }
 
     #[tokio::test]
     async fn memory_commits_go_once_with_their_run_and_a_diff_only_once_pushed() {
-        let dir =
-            std::env::temp_dir().join(format!("tico-memory-{}", uuid::Uuid::new_v4().simple()));
+        let dir = crate::testkit::TempDir::at("tico-memory");
         std::fs::create_dir_all(dir.join("origin")).unwrap();
         sh(&dir, "git init -q --bare origin.git && git init -q -b main bot && cd bot && git config user.email b@x && git config user.name Bot && mkdir memory && echo one > memory/learnings.md && git add . && git commit -qm 'First learning' && git remote add origin ../origin.git && git push -q -u origin main");
         let root = dir.join("bot");
@@ -453,14 +415,11 @@ mod tests {
             again["documents"],
             json!({"memory/learnings.md": "one\ntwo\n"})
         );
-        std::fs::remove_dir_all(dir).ok();
     }
 
     #[tokio::test]
     async fn oversized_documents_count_bytes_and_resend_when_the_old_content_fits_again() {
-        let dir =
-            std::env::temp_dir().join(format!("tico-memory-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("tico-memory");
         sh(&dir, "git init -q --bare origin.git && git init -q -b main bot && cd bot && git config user.email b@x && git config user.name Bot && mkdir memory && echo original > memory/learnings.md && git add . && git commit -qm initial && git remote add origin ../origin.git && git push -q -u origin main");
         let root = dir.join("bot");
         let state = State::open(&dir.join("state")).unwrap();
@@ -512,7 +471,6 @@ mod tests {
             key(last),
             "returning content needs a fresh server operation"
         );
-        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

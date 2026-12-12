@@ -1150,11 +1150,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn grants_using_internal_names_never_reach_the_turn() {
-        let dir = std::env::temp_dir().join(format!(
-            "tico-env-reserved-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("tico-env-reserved");
         let ctx = EnvContext {
             url: "http://hub.invalid",
             projects_dir: &dir,
@@ -1180,16 +1176,11 @@ pub(crate) mod tests {
             assert!(!vault.names.contains(name), "{name}");
         }
         assert_eq!(env["TICO_API_KEY"], "acme-synthetic");
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]
     async fn a_tools_setting_reaches_the_turn_as_is_and_is_never_masked() {
-        let dir = std::env::temp_dir().join(format!(
-            "tico-env-setting-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("tico-env-setting");
         let ctx = EnvContext {
             url: "http://hub.invalid",
             projects_dir: &dir,
@@ -1213,16 +1204,11 @@ pub(crate) mod tests {
         assert_eq!(env["ACME_API_KEY"], "acme-synthetic-key");
         assert_eq!(vault.values, ["acme-synthetic-key"]);
         assert!(vault.names.contains("ACME_HOST"));
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]
     async fn a_task_in_one_repository_names_it_to_gh_wherever_the_turn_runs_it() {
-        let dir = std::env::temp_dir().join(format!(
-            "tico-env-gh-repo-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("tico-env-gh-repo");
         let ctx = EnvContext {
             url: "http://hub.invalid",
             projects_dir: &dir,
@@ -1255,14 +1241,11 @@ pub(crate) mod tests {
             env.get("GH_REPO").map(String::as_str),
             Some("web; rm -rf /")
         );
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]
     async fn a_proxied_tool_gets_its_token_and_the_proxy_address_on_this_runners_server() {
-        let dir =
-            std::env::temp_dir().join(format!("tico-env-proxy-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("tico-env-proxy");
         let ctx = EnvContext {
             url: "http://tico.internal:8765",
             projects_dir: &dir,
@@ -1304,6 +1287,5 @@ pub(crate) mod tests {
                 .collect::<Vec<_>>(),
             ["Close CRM"]
         );
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

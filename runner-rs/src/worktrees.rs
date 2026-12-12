@@ -4321,6 +4321,7 @@ impl Worktrees {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testkit::TempDir;
 
     #[tokio::test]
     async fn locks_markers_cache_tags_and_conflict_reads_refuse_special_files() {
@@ -4331,12 +4332,7 @@ mod tests {
         {
             return;
         }
-        let root = std::env::temp_dir().join(format!(
-            "tico-worktree-files-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir(&root).unwrap();
-        let folder = Folder(root.canonicalize().unwrap());
+        let folder = TempDir::new("tico-worktree-files");
         let root = &folder.0;
         let lock_dir = root.join("tasks/.locks");
         std::fs::create_dir_all(&lock_dir).unwrap();
@@ -4361,40 +4357,14 @@ mod tests {
             .unwrap());
     }
 
-    struct Folder(PathBuf);
-    impl Drop for Folder {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
     /// A server whose `runners/me/worktrees` answer is the one row given, whatever the request.
     async fn serve_rows(row: Arc<Mutex<Value>>) -> (String, tokio::task::JoinHandle<()>) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            loop {
-                let Ok((mut socket, _)) = listener.accept().await else {
-                    return;
-                };
-                let mut request = Vec::new();
-                let mut buffer = [0u8; 8192];
-                while !request.windows(4).any(|part| part == b"\r\n\r\n") {
-                    let n = socket.read(&mut buffer).await.unwrap_or(0);
-                    if n == 0 {
-                        break;
-                    }
-                    request.extend_from_slice(&buffer[..n]);
-                    assert!(request.len() <= 65536);
-                }
-                let body = json!({"worktrees": [row.lock().unwrap().clone()]}).to_string();
-                let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-                let _ = socket.write_all(response.as_bytes()).await;
-                let _ = socket.shutdown().await;
-            }
-        });
-        (url, server)
+        crate::testkit::serve_each(move |request| {
+            assert!(request.head.len() <= 65536);
+            let body = json!({"worktrees": [row.lock().unwrap().clone()]}).to_string();
+            async move { (200, body) }
+        })
+        .await
     }
 
     /// A closed task's tree on this computer, in a workspace folder, and the server row that describes it.
@@ -4529,40 +4499,13 @@ mod tests {
                 remote.to_str().unwrap(),
             ],
         );
-        sh(
-            &folder.0,
-            &[
-                "clone",
-                "-q",
-                remote.to_str().unwrap(),
-                clone.to_str().unwrap(),
-            ],
-        );
+        git_clone(&folder.0, &remote, &clone);
         std::fs::write(clone.join("file"), "base\n").unwrap();
         sh(&clone, &["add", "-A"]);
         sh(&clone, &["commit", "-qm", "Base"]);
         sh(&clone, &["push", "-q", "origin", "main"]);
-        sh(
-            &folder.0,
-            &[
-                "clone",
-                "-q",
-                remote.to_str().unwrap(),
-                base.to_str().unwrap(),
-            ],
-        );
-        sh(
-            &base,
-            &[
-                "worktree",
-                "add",
-                "-q",
-                "-b",
-                "tico/12345678-build",
-                path.to_str().unwrap(),
-                "origin/main",
-            ],
-        );
+        git_clone(&folder.0, &remote, &base);
+        add_worktree(&base, "tico/12345678-build", &path, &["origin/main"]);
         // The task's pull request is open on its pushed branch; one more commit was never pushed.
         std::fs::write(path.join("file"), "pushed\n").unwrap();
         sh(&path, &["commit", "-qam", "Pushed"]);
@@ -4621,15 +4564,7 @@ mod tests {
                 remote.to_str().unwrap(),
             ],
         );
-        sh(
-            &folder.0,
-            &[
-                "clone",
-                "-q",
-                remote.to_str().unwrap(),
-                clone.to_str().unwrap(),
-            ],
-        );
+        git_clone(&folder.0, &remote, &clone);
         // The repository's rules for the two files its checks write, committed on main.
         std::fs::write(
             clone.join(".gitignore"),
@@ -4640,27 +4575,8 @@ mod tests {
         sh(&clone, &["add", "-A"]);
         sh(&clone, &["commit", "-qm", "Base"]);
         sh(&clone, &["push", "-q", "origin", "main"]);
-        sh(
-            &folder.0,
-            &[
-                "clone",
-                "-q",
-                remote.to_str().unwrap(),
-                base.to_str().unwrap(),
-            ],
-        );
-        sh(
-            &base,
-            &[
-                "worktree",
-                "add",
-                "-q",
-                "-b",
-                "tico/12345678-build",
-                path.to_str().unwrap(),
-                "origin/main",
-            ],
-        );
+        git_clone(&folder.0, &remote, &base);
+        add_worktree(&base, "tico/12345678-build", &path, &["origin/main"]);
         // The task's pull request is merged and its branch is pushed; the checks left only their ignored files.
         std::fs::create_dir_all(path.join("ui/types")).unwrap();
         std::fs::write(path.join("ruff-baseline.toml"), "[lint]\n").unwrap();
@@ -4705,12 +4621,7 @@ mod tests {
                 None
             }
         }
-        let root = std::env::temp_dir().join(format!(
-            "tico-inspect-error-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
-        let folder = Folder(root.canonicalize().unwrap());
+        let folder = TempDir::new("tico-inspect-error");
         let row = Arc::new(Mutex::new(json!({
             "id": "link", "task_id": "task", "path": "tasks/task/product", "repo": "", "branch": "task",
             "owner": "bot:ops", "task_status": "open", "bot_state": "active", "state": "present", "detail_json": "{}"
@@ -4754,11 +4665,7 @@ mod tests {
     }
 
     fn kept_root(name: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!(
-            "tico-kept-{name}-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = crate::testkit::temp(&format!("tico-kept-{name}"));
         root.canonicalize().unwrap()
     }
 
@@ -4870,12 +4777,8 @@ mod tests {
                 None
             }
         }
-        let root = std::env::temp_dir().join(format!(
-            "tico-restore-refusal-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(root.join("tasks/task/product")).unwrap();
-        let folder = Folder(root.canonicalize().unwrap());
+        let folder = TempDir::new("tico-restore-refusal");
+        std::fs::create_dir_all(folder.join("tasks/task/product")).unwrap();
         let row = Arc::new(Mutex::new(json!({
             "id": "link", "task_id": "task", "path": "tasks/task/product", "repo": "", "branch": "task",
             "owner": "bot:ops", "task_status": "open", "bot_state": "active", "state": "removed", "detail_json": "{}"
@@ -4929,12 +4832,8 @@ mod tests {
                 None
             }
         }
-        let root = std::env::temp_dir().join(format!(
-            "tico-cleanup-retry-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(root.join("tasks/task/product")).unwrap();
-        let folder = Folder(root.canonicalize().unwrap());
+        let folder = TempDir::new("tico-cleanup-retry");
+        std::fs::create_dir_all(folder.join("tasks/task/product")).unwrap();
         let wanted = folder.0.join("tasks/task/product/wanted.txt");
         std::fs::write(&wanted, "unfinished work").unwrap();
         let generation = uuid::Uuid::new_v4().to_string();
@@ -5038,8 +4937,7 @@ mod tests {
 
     #[tokio::test]
     async fn workspace_state_and_scratch_refuse_install_links_before_writing() {
-        let root = std::env::temp_dir().join(format!("tico-state-guard-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = crate::testkit::TempDir::at("tico-state-guard");
         let target = crate::env::root().join("templates");
         for relative in ["tasks", "tasks/.locks", "tasks/.checkout-state", "scratch"] {
             let workspace = root.join(uuid::Uuid::new_v4().simple().to_string());
@@ -5063,12 +4961,11 @@ mod tests {
             assert!(!target.join(".locks").exists());
             assert!(!target.join(".checkout-state").exists());
         }
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn worktree_paths_stay_inside_the_workspace_and_outside_repos() {
-        let root = std::env::temp_dir().join(format!("tico-wt-{}", uuid::Uuid::new_v4().simple()));
+        let root = crate::testkit::TempDir::at("tico-wt");
         std::fs::create_dir_all(root.join("repos/x")).unwrap();
         std::fs::create_dir_all(root.join("real")).unwrap();
         std::os::unix::fs::symlink(root.join("real"), root.join("link")).unwrap();
@@ -5120,7 +5017,6 @@ mod tests {
             wip_branch(&json!({"task_id": "0123456789", "id": "abcdefgh"})),
             "wip/01234567-abcdef"
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     const UNRESOLVED: &str = "kept: merge in progress with resolved or unrecognised conflicts; commit or abort it to free this worktree";
@@ -5130,6 +5026,28 @@ mod tests {
     }
 
     /// A git command in `dir` with a fixed identity; panics with git's stderr when it fails.
+    /// `git clone -q from to`, run in `dir`.
+    fn git_clone(dir: &Path, from: &Path, to: &Path) {
+        sh(
+            dir,
+            &["clone", "-q", from.to_str().unwrap(), to.to_str().unwrap()],
+        );
+    }
+
+    /// `git worktree add -q -b branch path [start]`, run in `base`.
+    fn add_worktree(base: &Path, branch: &str, path: &Path, start: &[&str]) {
+        let mut args = vec![
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            branch,
+            path.to_str().unwrap(),
+        ];
+        args.extend(start);
+        sh(base, &args);
+    }
+
     fn sh(dir: &Path, args: &[&str]) -> String {
         let out = std::process::Command::new("git")
             .arg("-C")
@@ -5164,6 +5082,22 @@ mod tests {
         remote: PathBuf,
         path: PathBuf,
         row: Map<String, Value>,
+    }
+
+    impl Merge {
+        /// The "remove" action's refusal: it must not remove the tree.
+        async fn refused_removal(&mut self) -> WtErr {
+            act(
+                &self.workspace,
+                &mut self.row,
+                "remove",
+                &test_env(),
+                &[],
+                || async { true },
+            )
+            .await
+            .unwrap_err()
+        }
     }
 
     /// A task worktree whose merge of main is left in progress: main changes each `conflicts` name, deletes each
@@ -5221,42 +5155,15 @@ mod tests {
                 remote.to_str().unwrap(),
             ],
         );
-        sh(
-            folder,
-            &[
-                "clone",
-                "-q",
-                remote.to_str().unwrap(),
-                clone.to_str().unwrap(),
-            ],
-        );
+        git_clone(folder, &remote, &clone);
         for name in &names {
             std::fs::write(clone.join(name), format!("base {name}\n")).unwrap();
         }
         sh(&clone, &["add", "-A"]);
         sh(&clone, &["commit", "-qm", "Base"]);
         sh(&clone, &["push", "-q", "origin", "main"]);
-        sh(
-            folder,
-            &[
-                "clone",
-                "-q",
-                remote.to_str().unwrap(),
-                base.to_str().unwrap(),
-            ],
-        );
-        sh(
-            &base,
-            &[
-                "worktree",
-                "add",
-                "-q",
-                "-b",
-                "tico/12345678-build",
-                path.to_str().unwrap(),
-                "origin/main",
-            ],
-        );
+        git_clone(folder, &remote, &base);
+        add_worktree(&base, "tico/12345678-build", &path, &["origin/main"]);
         for name in &names {
             std::fs::write(path.join(name), task(name)).unwrap();
         }
@@ -5301,16 +5208,11 @@ mod tests {
         }
     }
 
-    fn temp_folder(name: &str) -> Folder {
-        let root = std::env::temp_dir().join(format!(
-            "tico-merge-{name}-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
-        Folder(root.canonicalize().unwrap())
+    fn temp_folder(name: &str) -> TempDir {
+        TempDir::new(&format!("tico-merge-{name}"))
     }
 
-    fn retired_repository() -> (Folder, PathBuf, String) {
+    fn retired_repository() -> (TempDir, PathBuf, String) {
         let folder = temp_folder("retired");
         let base = folder.0.join("base");
         let remote = folder.0.join("origin.git");
@@ -5634,16 +5536,7 @@ mod tests {
         let folder = temp_folder("resolved");
         let mut m = merge_in_progress(&folder.0, &["file"], &[]);
         std::fs::write(m.path.join("file"), "resolved by hand\n").unwrap();
-        let err = act(
-            &m.workspace,
-            &mut m.row,
-            "remove",
-            &test_env(),
-            &[],
-            || async { true },
-        )
-        .await
-        .unwrap_err();
+        let err = m.refused_removal().await;
         assert_eq!(err.text(), UNRESOLVED);
         assert_eq!(
             std::fs::read_to_string(m.path.join("file")).unwrap(),
@@ -5663,16 +5556,7 @@ mod tests {
         let mut m = merge_in_progress(&folder.0, &["file", "second"], &[]);
         std::fs::write(m.path.join("file"), "resolved and staged\n").unwrap();
         sh(&m.path, &["add", "file"]);
-        let err = act(
-            &m.workspace,
-            &mut m.row,
-            "remove",
-            &test_env(),
-            &[],
-            || async { true },
-        )
-        .await
-        .unwrap_err();
+        let err = m.refused_removal().await;
         assert_eq!(err.text(), UNRESOLVED);
         sh(&m.path, &["rev-parse", "--verify", "MERGE_HEAD"]);
         assert_eq!(
@@ -5688,16 +5572,7 @@ mod tests {
     async fn a_modify_delete_conflict_without_markers_is_kept() {
         let folder = temp_folder("modify-delete");
         let mut m = merge_in_progress(&folder.0, &["second"], &["file"]);
-        let err = act(
-            &m.workspace,
-            &mut m.row,
-            "remove",
-            &test_env(),
-            &[],
-            || async { true },
-        )
-        .await
-        .unwrap_err();
+        let err = m.refused_removal().await;
         assert_eq!(err.text(), UNRESOLVED);
         sh(&m.path, &["rev-parse", "--verify", "MERGE_HEAD"]);
     }
@@ -5708,16 +5583,7 @@ mod tests {
         let mut m = merge_in_progress(&folder.0, &["file"], &[]);
         m.row.insert("release".into(), json!(true));
         m.row.insert("prs_finished".into(), json!(true));
-        let err = act(
-            &m.workspace,
-            &mut m.row,
-            "remove",
-            &test_env(),
-            &[],
-            || async { true },
-        )
-        .await
-        .unwrap_err();
+        let err = m.refused_removal().await;
         assert_eq!(
             err.text(),
             "kept: merge in progress; finish or abort it to free this worktree"
@@ -5751,16 +5617,7 @@ mod tests {
                 )
                 .unwrap();
             }
-            let err = act(
-                &m.workspace,
-                &mut m.row,
-                "remove",
-                &test_env(),
-                &[],
-                || async { true },
-            )
-            .await
-            .unwrap_err();
+            let err = m.refused_removal().await;
             assert_eq!(err.text(), UNRESOLVED, "{marker}");
             sh(&m.path, &["rev-parse", "--verify", "MERGE_HEAD"]);
         }
@@ -5771,16 +5628,7 @@ mod tests {
         let folder = temp_folder("deletion-copy");
         let mut m = merge_in_progress_with(&folder.0, &["file"], &[], &["copy"], &[]);
         sh(&m.path, &["rm", "-q", "other"]);
-        let err = act(
-            &m.workspace,
-            &mut m.row,
-            "remove",
-            &test_env(),
-            &[],
-            || async { true },
-        )
-        .await
-        .unwrap_err();
+        let err = m.refused_removal().await;
         assert_eq!(err.text(), UNRESOLVED);
         sh(&m.path, &["rev-parse", "--verify", "MERGE_HEAD"]);
         assert!(!sh(&m.path, &["ls-files"])
@@ -5794,16 +5642,7 @@ mod tests {
         let mut m = merge_in_progress(&folder.0, &["file"], &[]);
         std::fs::write(m.path.join("extra"), "bot file\n").unwrap();
         sh(&m.path, &["add", "extra"]);
-        let err = act(
-            &m.workspace,
-            &mut m.row,
-            "remove",
-            &test_env(),
-            &[],
-            || async { true },
-        )
-        .await
-        .unwrap_err();
+        let err = m.refused_removal().await;
         assert_eq!(err.text(), UNRESOLVED);
         sh(&m.path, &["rev-parse", "--verify", "MERGE_HEAD"]);
         assert_eq!(sh(&m.path, &["show", ":extra"]), "bot file");
@@ -5814,16 +5653,7 @@ mod tests {
         let folder = temp_folder("unstaged");
         let mut m = merge_in_progress(&folder.0, &["file"], &[]);
         std::fs::write(m.path.join("mainonly"), "edited after the merge\n").unwrap();
-        let err = act(
-            &m.workspace,
-            &mut m.row,
-            "remove",
-            &test_env(),
-            &[],
-            || async { true },
-        )
-        .await
-        .unwrap_err();
+        let err = m.refused_removal().await;
         assert_eq!(err.text(), UNRESOLVED);
         sh(&m.path, &["rev-parse", "--verify", "MERGE_HEAD"]);
         assert_eq!(
@@ -5839,16 +5669,7 @@ mod tests {
         std::fs::write(m.path.join("file"), "resolved\n").unwrap();
         std::fs::write(m.path.join("second"), "resolved\n").unwrap();
         sh(&m.path, &["add", "-A"]);
-        let err = act(
-            &m.workspace,
-            &mut m.row,
-            "remove",
-            &test_env(),
-            &[],
-            || async { true },
-        )
-        .await
-        .unwrap_err();
+        let err = m.refused_removal().await;
         assert_eq!(err.text(), UNRESOLVED);
         sh(&m.path, &["rev-parse", "--verify", "MERGE_HEAD"]);
     }
@@ -5879,16 +5700,7 @@ mod tests {
         let mut m = merge_in_progress(&folder.0, &["file", "second"], &[]);
         sh(&m.path, &["checkout", side, "--", "file"]);
         sh(&m.path, &["add", "file"]);
-        let err = act(
-            &m.workspace,
-            &mut m.row,
-            "remove",
-            &test_env(),
-            &[],
-            || async { true },
-        )
-        .await
-        .unwrap_err();
+        let err = m.refused_removal().await;
         assert_eq!(err.text(), UNRESOLVED);
         sh(&m.path, &["rev-parse", "--verify", "MERGE_HEAD"]);
         assert_eq!(
@@ -5929,16 +5741,7 @@ mod tests {
             })
             .collect();
         std::fs::write(m.path.join("file"), crlf).unwrap();
-        let err = act(
-            &m.workspace,
-            &mut m.row,
-            "remove",
-            &test_env(),
-            &[],
-            || async { true },
-        )
-        .await
-        .unwrap_err();
+        let err = m.refused_removal().await;
         assert_eq!(err.text(), UNRESOLVED);
         sh(&m.path, &["rev-parse", "--verify", "MERGE_HEAD"]);
         assert!(std::fs::read(m.path.join("file"))
@@ -5960,16 +5763,7 @@ mod tests {
             )
             .unwrap();
         }
-        let err = act(
-            &m.workspace,
-            &mut m.row,
-            "remove",
-            &test_env(),
-            &[],
-            || async { true },
-        )
-        .await
-        .unwrap_err();
+        let err = m.refused_removal().await;
         assert_eq!(err.text(), UNRESOLVED);
         sh(&m.path, &["rev-parse", "--verify", "MERGE_HEAD"]);
         assert!(sh(&m.path, &["diff", "--cached", "--summary"]).contains("mode 100755"));
@@ -5981,16 +5775,7 @@ mod tests {
         let mut m = merge_in_progress_with(&folder.0, &["file"], &[], &[], &["x[1].txt", "x1.txt"]);
         std::fs::write(m.path.join("x[1].txt"), "two").unwrap();
         sh(&m.path, &["add", "x[1].txt"]);
-        let err = act(
-            &m.workspace,
-            &mut m.row,
-            "remove",
-            &test_env(),
-            &[],
-            || async { true },
-        )
-        .await
-        .unwrap_err();
+        let err = m.refused_removal().await;
         assert_eq!(err.text(), UNRESOLVED);
         sh(&m.path, &["rev-parse", "--verify", "MERGE_HEAD"]);
         assert_eq!(sh(&m.path, &["show", ":x[1].txt"]), "two");
@@ -6013,16 +5798,7 @@ mod tests {
         let edited = String::from_utf8_lossy(&working).into_owned().into_bytes();
         assert_ne!(edited, working);
         std::fs::write(m.path.join("file"), &edited).unwrap();
-        let err = act(
-            &m.workspace,
-            &mut m.row,
-            "remove",
-            &test_env(),
-            &[],
-            || async { true },
-        )
-        .await
-        .unwrap_err();
+        let err = m.refused_removal().await;
         assert_eq!(err.text(), UNRESOLVED);
         assert_eq!(std::fs::read(m.path.join("file")).unwrap(), edited);
         sh(&m.path, &["rev-parse", "--verify", "MERGE_HEAD"]);
@@ -6073,16 +5849,7 @@ mod tests {
             |_| b"main \xfe\n".to_vec(),
         );
         let working = std::fs::read(m.path.join("file")).unwrap();
-        let err = act(
-            &m.workspace,
-            &mut m.row,
-            "remove",
-            &test_env(),
-            &[],
-            || async { true },
-        )
-        .await
-        .unwrap_err();
+        let err = m.refused_removal().await;
         assert_eq!(err.text(), UNRESOLVED);
         assert_eq!(std::fs::read(m.path.join("file")).unwrap(), working);
         sh(&m.path, &["rev-parse", "--verify", "MERGE_HEAD"]);
@@ -6093,16 +5860,7 @@ mod tests {
     async fn a_merged_path_name_that_is_not_text_is_kept() {
         let folder = temp_folder("not-text-name");
         let mut m = merge_in_progress_with(&folder.0, &["file"], &[], &[], &["caf\u{FFFD}.txt"]);
-        let err = act(
-            &m.workspace,
-            &mut m.row,
-            "remove",
-            &test_env(),
-            &[],
-            || async { true },
-        )
-        .await
-        .unwrap_err();
+        let err = m.refused_removal().await;
         assert_eq!(err.text(), UNRESOLVED);
         sh(&m.path, &["rev-parse", "--verify", "MERGE_HEAD"]);
     }

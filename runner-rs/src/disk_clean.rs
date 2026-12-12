@@ -1612,22 +1612,12 @@ pub fn report(tally: &Tally, before: u64, after: u64, low: u64, at: f64) -> Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testkit::TempDir;
 
-    struct Gone(PathBuf);
-    impl Drop for Gone {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn temp(name: &str) -> (Gone, PathBuf) {
-        let root = std::env::temp_dir().join(format!(
-            "disk-clean-{name}-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
-        let root = root.canonicalize().unwrap();
-        (Gone(root.clone()), root)
+    fn temp(name: &str) -> (TempDir, PathBuf) {
+        let dir = TempDir::new(&format!("disk-clean-{name}"));
+        let root = dir.0.clone();
+        (dir, root)
     }
 
     fn file(path: &Path, bytes: usize) {
@@ -2041,7 +2031,7 @@ mod tests {
         let shm = Path::new("/dev/shm");
         if device(shm).is_some_and(|d| d != dev) && shm.is_dir() {
             let away = shm.join(format!("disk-clean-{}", uuid::Uuid::new_v4().simple()));
-            let _a = Gone(away.clone());
+            let _a = TempDir(away.clone());
             file(&away.join("old/x.bin"), 100);
             age_tree(&away, 3.0 * 86400.0);
             let s2 = Scope {

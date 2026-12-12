@@ -2051,7 +2051,7 @@ mod tests {
 #[cfg(test)]
 pub(crate) mod probe_tests {
     use super::*;
-    use crate::util::write_script;
+    use crate::testkit::write_script;
 
     /// PATH is process-wide, so the tests that put fake runtimes on it run one at a time. An async test holds it across
     /// its awaits, so it is tokio's: a sync test takes it with `blocking_lock`.
@@ -2172,7 +2172,7 @@ pub(crate) mod probe_tests {
         let _guard = PATH_LOCK.lock().await;
         let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         let (_, before) = fake_runtimes(&root, "2.1.332");
-        crate::util::write_script(
+        crate::testkit::write_script(
             &root.join("bin/claude"),
             "#!/bin/sh\n[ \"$1\" = --version ] && sleep 6\necho '2.1.332 (Claude Code)'\n",
         );

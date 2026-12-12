@@ -673,9 +673,7 @@ mod tests {
     }
 
     fn fixture() -> Fixture {
-        let root =
-            std::env::temp_dir().join(format!("tico-fresh-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = crate::testkit::temp("tico-fresh");
         let root = root.canonicalize().unwrap();
         let bare = root.join("bot.git");
         sh(

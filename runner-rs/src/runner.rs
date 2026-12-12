@@ -1834,13 +1834,7 @@ mod tests {
             (200, r#"{"ok": true}"#),
         ])
         .await;
-        let dir = std::env::temp_dir().join(format!("tico-413-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(dir.join("projects")).unwrap();
-        let path = dir.join("runner.json");
-        std::fs::write(&path, json!({"url": url, "token": "t", "runner_id": "r1", "projects_dir": dir.join("projects")}).to_string()).unwrap();
-        let config = Config::load(&path).unwrap();
-        let client = Client::new(&config.url(), &config.token(), 5, 0).unwrap();
-        let runner = Runner::new(config, client, State::open(&dir.join("state")).unwrap());
+        let (runner, dir) = crate::testkit::runner_at(&url, "tico-413", json!({}));
         let mut body = json!({"version": "test", "platform": "linux", "readiness": {"schema_version": 1},
                               "mail_agent_instructions": {"inbox": "# Inbox"},
                               "agent_instructions": {"a": "# A", "b": "# B", "c": "# C", "d": "# D"}});
@@ -1885,14 +1879,7 @@ mod tests {
             (200, r#"{"ok": true}"#),
             (200, r#"{"attempt": {"id": "att-1", "bot": "ops"}}"#),
         ]).await;
-        let dir =
-            std::env::temp_dir().join(format!("tico-old-server-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(dir.join("projects")).unwrap();
-        let path = dir.join("runner.json");
-        std::fs::write(&path, json!({"url": url, "token": "t", "runner_id": "r1", "projects_dir": dir.join("projects")}).to_string()).unwrap();
-        let config = Config::load(&path).unwrap();
-        let client = Client::new(&config.url(), &config.token(), 5, 0).unwrap();
-        let runner = Runner::new(config, client, State::open(&dir.join("state")).unwrap());
+        let (runner, _dir) = crate::testkit::runner_at(&url, "tico-old-server", json!({}));
         let mut body = json!({"version": "test", "platform": "linux", "device_id": "a".repeat(64), "readiness": {"schema_version": 1, "isolated": true,
                               "runtimes": {"pi": {"installed": true}}, "bots": {"ops": {"ready": true}}}});
         let (beat, tries) = runner.post_heartbeat(&mut body).await;
@@ -1946,14 +1933,7 @@ mod tests {
             (200, r#"{"ok": true}"#),
         ])
         .await;
-        let dir =
-            std::env::temp_dir().join(format!("tico-floor-hub-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(dir.join("projects")).unwrap();
-        let path = dir.join("runner.json");
-        std::fs::write(&path, json!({"url": url, "token": "t", "runner_id": "r1", "projects_dir": dir.join("projects")}).to_string()).unwrap();
-        let config = Config::load(&path).unwrap();
-        let client = Client::new(&config.url(), &config.token(), 5, 0).unwrap();
-        let runner = Runner::new(config, client, State::open(&dir.join("state")).unwrap());
+        let (runner, dir) = crate::testkit::runner_at(&url, "tico-floor-hub", json!({}));
         let mut body = json!({"version": "test", "platform": "linux", "capabilities": capabilities,
                               "readiness": {"schema_version": 1, "browser": {"found": true}}});
         let (beat, tries) = runner.post_heartbeat(&mut body).await;
@@ -1980,20 +1960,8 @@ mod tests {
     async fn a_panic_since_the_last_pass_is_the_first_thing_a_pass_sends() {
         let _one = crate::panics::TEST_LOCK.lock().await;
         let (url, seen) = crate::client::tests::serve(vec![(200, r#"{"ok": true}"#)]).await;
-        let dir = std::env::temp_dir().join(format!(
-            "tico-panic-report-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(dir.join("projects")).unwrap();
-        let path = dir.join("runner.json");
-        std::fs::write(&path, json!({"url": url, "token": "t", "runner_id": "r1", "projects_dir": dir.join("projects")}).to_string()).unwrap();
-        let config = Config::load(&path).unwrap();
-        let client = Client::new(&config.url(), &config.token(), 5, 0).unwrap();
-        let runner = Arc::new(Runner::new(
-            config,
-            client,
-            State::open(&dir.join("state")).unwrap(),
-        ));
+        let (runner, _dir) = crate::testkit::runner_at(&url, "tico-panic-report", json!({}));
+        let runner = Arc::new(runner);
         crate::panics::note_for_test("src/drive.rs", 4242);
         // The rest of the pass finds no server: only what it sent first matters here.
         let _ = tokio::time::timeout(
@@ -2096,8 +2064,7 @@ mod tests {
 
     #[test]
     fn a_profile_made_or_taken_out_while_running_counts_without_a_restart() {
-        let dir =
-            std::env::temp_dir().join(format!("tico-config-now-{}", uuid::Uuid::new_v4().simple()));
+        let dir = crate::testkit::TempDir::at("tico-config-now");
         std::fs::create_dir_all(dir.join("projects")).unwrap();
         let path = dir.join("runner.json");
         let start = json!({"url": "http://127.0.0.1:9", "token": "t", "runner_id": "r1", "projects_dir": dir.join("projects")});
@@ -2134,7 +2101,6 @@ mod tests {
         let now = runner.config_now();
         assert!(crate::profiles::configured(&now.data).is_empty());
         assert_eq!(now.url(), "http://127.0.0.1:9");
-        std::fs::remove_dir_all(dir).ok();
     }
 
     #[tokio::test]
@@ -2211,8 +2177,7 @@ mod tests {
             (422, r#"{"error":{"code":"validation","detail":"body.start_places: Extra inputs are not permitted"}}"#),
             (200, r#"{"attempt":null}"#),
         ]).await;
-        let dir =
-            std::env::temp_dir().join(format!("tico-protocol-{}", uuid::Uuid::new_v4().simple()));
+        let dir = crate::testkit::TempDir::at("tico-protocol");
         std::fs::create_dir_all(dir.join("projects")).unwrap();
         let path = dir.join("runner.json");
         std::fs::write(&path, json!({"url":url, "token":"synthetic", "runner_id":"r1", "projects_dir":dir.join("projects")}).to_string()).unwrap();
@@ -2234,7 +2199,6 @@ mod tests {
         assert!(requests[1].contains("\"start_places\":true"));
         assert!(requests[2].contains("start_places") && !requests[3].contains("start_places"));
         assert!(!runner.start_places.load(Ordering::SeqCst));
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]
@@ -2245,8 +2209,7 @@ mod tests {
             (200, r#"{"ok":true}"#),
         ])
         .await;
-        let dir =
-            std::env::temp_dir().join(format!("tico-turn-limit-{}", uuid::Uuid::new_v4().simple()));
+        let dir = crate::testkit::TempDir::at("tico-turn-limit");
         std::fs::create_dir_all(dir.join("projects")).unwrap();
         let path = dir.join("runner.json");
         std::fs::write(
@@ -2273,7 +2236,6 @@ mod tests {
             runner.capacity, 3,
             "the machine's own capacity is what the heartbeat body reports"
         );
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]
@@ -2284,8 +2246,7 @@ mod tests {
             (200, r#"{"attempt":null}"#),
         ])
         .await;
-        let dir =
-            std::env::temp_dir().join(format!("tico-lost-claim-{}", uuid::Uuid::new_v4().simple()));
+        let dir = crate::testkit::TempDir::at("tico-lost-claim");
         std::fs::create_dir_all(dir.join("projects")).unwrap();
         let path = dir.join("runner.json");
         std::fs::write(&path, json!({"url":url, "token":"synthetic", "runner_id":"r1", "projects_dir":dir.join("projects")}).to_string()).unwrap();
@@ -2325,7 +2286,6 @@ mod tests {
             "an answered claim is not repeated"
         );
         assert!(requests[2].contains("start_places"));
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -2396,10 +2356,7 @@ mod tests {
     #[tokio::test]
     async fn a_probe_waits_at_the_gate_until_the_one_before_it_is_done() {
         let _guard = crate::readiness::probe_tests::PATH_LOCK.lock().await;
-        let root = std::env::temp_dir().join(format!(
-            "tico-runner-gate-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let root = crate::testkit::TempDir::at("tico-runner-gate");
         std::fs::create_dir_all(root.join("projects")).unwrap();
         let (_log, path) = crate::readiness::probe_tests::fake_runtimes(&root, "2.1.303");
         let runner = probe_runner(&root);
@@ -2423,17 +2380,13 @@ mod tests {
         runner.probe_now().await;
         assert!(runner.probed.lock().unwrap().schedule.ran_before());
         std::env::set_var("PATH", path);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// An event's probe that changes a row asks for a heartbeat at once; a timer's probe asks for none (finding 4).
     #[tokio::test]
     async fn an_event_probe_that_changes_a_row_asks_for_a_heartbeat_at_once() {
         let _guard = crate::readiness::probe_tests::PATH_LOCK.lock().await;
-        let root = std::env::temp_dir().join(format!(
-            "tico-runner-heartbeat-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let root = crate::testkit::TempDir::at("tico-runner-heartbeat");
         std::fs::create_dir_all(root.join("projects")).unwrap();
         let (_log, path) = crate::readiness::probe_tests::fake_runtimes(&root, "2.1.304");
         let runner = probe_runner(&root);
@@ -2449,7 +2402,6 @@ mod tests {
             "an event's probe that changed the rows asks for a heartbeat"
         );
         std::env::set_var("PATH", path);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// Fake runtimes that hold each run until `gate` exists, so a probe can be caught part way through.
@@ -2481,10 +2433,7 @@ mod tests {
     #[tokio::test]
     async fn an_input_that_changes_during_a_probe_is_not_recorded_as_read_and_asks_for_another() {
         let _guard = crate::readiness::probe_tests::PATH_LOCK.lock().await;
-        let root = std::env::temp_dir().join(format!(
-            "tico-runner-midprobe-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let root = crate::testkit::TempDir::at("tico-runner-midprobe");
         std::fs::create_dir_all(root.join("projects")).unwrap();
         let gate = root.join("release");
         let (log, path) = held_runtimes(&root, &gate);
@@ -2517,6 +2466,5 @@ mod tests {
             "so one more probe is requested"
         );
         std::env::set_var("PATH", path);
-        std::fs::remove_dir_all(root).ok();
     }
 }

@@ -602,8 +602,7 @@ mod tests {
     #[test]
     fn an_unreadable_inode_in_the_workspace_does_not_stop_the_share() {
         use std::os::unix::fs::PermissionsExt;
-        let root =
-            std::env::temp_dir().join(format!("tico-share-{}", uuid::Uuid::new_v4().simple()));
+        let root = crate::testkit::temp("tico-share");
         std::fs::create_dir_all(root.join(".git")).unwrap();
         let sidecar = root.join(".git/tico-lock-recovery");
         std::fs::write(&sidecar, "").unwrap();

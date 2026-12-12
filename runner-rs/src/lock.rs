@@ -102,8 +102,7 @@ mod tests {
 
     #[test]
     fn released_registration_lock_does_not_wait_for_a_forked_child() {
-        let dir = std::env::temp_dir().join(format!("tico-lock-fork-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("tico-lock-fork");
         let path = dir.join("runner.lock");
         let held = acquire(&path).unwrap();
         let child = inherited_files();
@@ -114,13 +113,11 @@ mod tests {
             "a forked child retained the released registration lock"
         );
         drop(child);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn the_lock_interlocks_with_pythons_fcntl_flock_both_ways() {
-        let dir = std::env::temp_dir().join(format!("tico-lock-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("tico-lock");
         let path = dir.join("runner.lock");
 
         // Rust holds it: Python is refused.
@@ -161,6 +158,5 @@ mod tests {
         python.stdin.take().unwrap().write_all(b"").unwrap();
         python.wait().unwrap();
         assert!(acquire(&path).is_ok());
-        std::fs::remove_dir_all(dir).ok();
     }
 }

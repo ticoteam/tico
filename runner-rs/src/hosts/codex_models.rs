@@ -142,8 +142,7 @@ mod tests {
 
     #[test]
     fn the_cache_stamp_is_read_in_milliseconds() {
-        let dir = std::env::temp_dir().join(format!("codex-models-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("codex-models");
         assert_eq!(fetched_at_ms(&dir), None);
         std::fs::write(
             dir.join("models_cache.json"),
@@ -151,6 +150,5 @@ mod tests {
         )
         .unwrap();
         assert_eq!(fetched_at_ms(&dir), Some(1_795_860_000_250));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

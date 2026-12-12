@@ -1294,41 +1294,8 @@ mod tests {
 
     /// A hub that answers each POST github/token with `answer` (HTTP 200), however often it is asked.
     async fn token_hub(answer: Value) -> Client {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        tokio::spawn(async move {
-            while let Ok((mut sock, _)) = listener.accept().await {
-                let mut got = Vec::new();
-                let mut buf = vec![0u8; 8192];
-                loop {
-                    let n = sock.read(&mut buf).await.unwrap_or(0);
-                    got.extend_from_slice(&buf[..n]);
-                    let text = String::from_utf8_lossy(&got).to_string();
-                    let done = text.find("\r\n\r\n").is_some_and(|end| {
-                        let length = text[..end]
-                            .lines()
-                            .find_map(|l| {
-                                l.to_ascii_lowercase()
-                                    .strip_prefix("content-length:")
-                                    .map(|v| v.trim().parse::<usize>().unwrap_or(0))
-                            })
-                            .unwrap_or(0);
-                        got.len() >= end + 4 + length
-                    });
-                    if done || n == 0 {
-                        break;
-                    }
-                }
-                let body = answer.to_string();
-                let reply = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = sock.write_all(reply.as_bytes()).await;
-                let _ = sock.shutdown().await;
-            }
-        });
-        Client::new(&format!("http://127.0.0.1:{port}"), "synthetic", 5, 0).unwrap()
+        let (url, _) = crate::testkit::serve(move |_| (200, answer.to_string())).await;
+        Client::new(&url, "synthetic", 5, 0).unwrap()
     }
 
     const TAKEN: &str = "Bot history is not backed up to GitHub: a repository with the bot's name was already there, \
