@@ -12,6 +12,7 @@ from backend.store import H
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.fake_github import FakeGitHub
 from backend.tests.helpers.github_facts_merge_queue import REPO, RM, effects, in_merge, later, stage
+from backend.tests.helpers.fixtures import refused
 
 REF = "acme/app#1"
 
@@ -20,13 +21,6 @@ def line(c, task_id, kind):
     row = E.task(c, task_id)
     s = next(s for s in R.standings(c, row) if (s.requirement["condition"] or s.requirement["kind"]) == kind)
     return (s.state, s.on, s.line)
-
-
-def refused(fn, rule):
-    with pytest.raises(H.Refused) as raised:
-        fn()
-    assert raised.value.rule == rule, raised.value
-    return raised.value.detail
 
 
 def conflict_link(c, task_id, mergeable):

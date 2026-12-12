@@ -15,6 +15,7 @@ from backend.tests.slug_ids import bot_ids_are_their_slugs  # noqa: F401  (each 
 from backend.tests.helpers.api import as_member, headers, post  # noqa: F401
 from backend.tests.helpers.threads_note_boundaries import bot_runner, bot_says, drain, finish, new_thread, say
 from backend.tests.helpers.assistant import assistant_turn
+from backend.tests.helpers.fixtures import rows
 
 
 def give(api, subject_id, rating="down", token="ana-test", expected=200, subject_type="message", **more):
@@ -33,11 +34,6 @@ def markers(api, ids, token="ana-test", subject_type="message"):
     )
     assert answer.status_code == 200, answer.text
     return answer.json()["items"]
-
-
-def rows(api, sql, *args):
-    with api.app.state.store.read() as c:
-        return [dict(r) for r in c.execute(sql, args).fetchall()]
 
 
 def bot_message(api, thread, text="The launch is on Friday", bot="bot:cpo"):

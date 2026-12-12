@@ -11,6 +11,7 @@ from backend import waiting_on as W
 from backend.store import H
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.api import get, headers, post
+from backend.tests.helpers.fixtures import task_version as _version
 
 ANA, BEN = "human:ana", "human:ben"
 BUILDER, MANAGER = "bot:builder", "bot:manager"
@@ -43,10 +44,6 @@ def _held(c):
 def _to_person(c, task_id, person=ANA):
     """The ladder brings the held task to `person` (never_stuck._person)."""
     c.execute("UPDATE visits SET level='person', person_id=? WHERE task_id=? AND left_at IS NULL", (person, task_id))
-
-
-def _version(c, task_id):
-    return H.task(c, task_id)["version"]
 
 
 def test_a_stuck_card_says_who_cannot_see_the_task_in_plain_words_and_names_them_to_let_in(c):

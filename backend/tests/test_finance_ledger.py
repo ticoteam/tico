@@ -22,7 +22,7 @@ from backend.modules.finance.finance import closing as CL
 from backend.modules.finance.finance import reads as FR
 from pathlib import Path
 from backend.modules.finance.finance.core.errors import CONFLICT
-from backend.tests.helpers.finance_fixtures import MERCURY, FakeMercury, connect, sync_once
+from backend.tests.helpers.finance_fixtures import MERCURY, FakeMercury, connect, sync_once, mercury_transfer as _txn
 from backend.tests.helpers.finance_oks import give
 
 
@@ -524,21 +524,8 @@ CSV = (Path(__file__).parent / "fixtures" / "finance" / "raw_totals.csv").read_t
 MAPPING = {"Software subscriptions": "6100", "Office rent": "6900", "Sales revenue": "4000", "Cash at bank": "1000"}
 
 
-def _txn(raw_id: str, amount: float, day: str, counterparty: str):
-    return {
-        **MERCURY["txn_bank_fee"],
-        "id": raw_id,
-        "accountId": "acct-chk",
-        "amount": amount,
-        "kind": "externalTransfer",
-        "createdAt": f"{day}T10:00:00Z",
-        "postedAt": f"{day}T10:00:00Z",
-        "counterpartyName": counterparty,
-    }
-
-
 def _arrives(fake, raw_id: str, amount: float, day: str, counterparty: str = "Globex") -> None:
-    fake.txns[raw_id] = _txn(raw_id, amount, day, counterparty)
+    fake.txns[raw_id] = _txn(raw_id, amount, day, counterpartyName=counterparty)
     fake.events_list.append(
         {
             "id": f"evt-{raw_id}",

@@ -29,6 +29,7 @@ from backend.tests.helpers.release_cut import (
     to_release,
     version,
 )
+from backend.tests.helpers.fixtures import refused
 
 
 def wakes(c, task_id, who=RM):
@@ -39,13 +40,6 @@ def wakes(c, task_id, who=RM):
             (task_id + ":%", who),
         ).fetchall()
     ]
-
-
-def refused(fn, rule):
-    with pytest.raises(H.Refused) as raised:
-        fn()
-    assert raised.value.rule == rule, raised.value
-    return raised.value.detail
 
 
 @pytest.fixture

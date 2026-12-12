@@ -32,7 +32,7 @@ from backend.tests.helpers.finance_fixtures import (
     sync_once,
 )
 from backend.tests.helpers.finance_oks import give, send_back, withdraw
-from backend.tests.helpers.finance_payments import HOURS, _checking, _payee
+from backend.tests.helpers.finance_payments import HOURS, _checking, _payee, _connected_payee
 from backend.tests.helpers.finance_fixtures import spend
 from backend.modules.finance.finance.core.errors import CONFLICT
 
@@ -73,9 +73,7 @@ def test_every_new_read_answers_on_empty_books_and_refuses_what_the_viewer_canno
 
 
 def test_a_bill_holds_budget_posts_ap_once_and_its_scheduled_payment_clears_ap_without_a_second_expense(books):
-    fake = FakeMercury()
-    connect(books, fake)
-    rid = _payee(books, fake)
+    fake, rid = _connected_payee(books)
     with books.transaction() as c:
         act(c, OWNER, "rule_disable", {"rule_id": "rule:new-recipient"})
         vendor = _vendor(c, recipient_id=rid)
@@ -765,9 +763,7 @@ def test_the_open_totals_read_no_lines_unless_the_viewer_has_accounts_cut(books,
 
 
 def test_a_bill_payment_must_pay_the_bill_to_ap_and_asks_when_its_budget_is_spent(books):  # noqa: F811
-    fake = FakeMercury()
-    connect(books, fake)
-    rid = _payee(books, fake)
+    fake, rid = _connected_payee(books)
     with books.transaction() as c:
         act(c, OWNER, "rule_disable", {"rule_id": "rule:new-recipient"})
         vendor = _vendor(c, recipient_id=rid)
@@ -1032,9 +1028,7 @@ def _mark_on(c, bid, day, at=AT):
 
 
 def test_a_private_bills_payment_and_bank_row_stay_hidden_from_a_balance_sheet_viewer(books):  # noqa: F811
-    fake = FakeMercury()
-    connect(books, fake)
-    rid = _payee(books, fake)
+    fake, rid = _connected_payee(books)
     with books.transaction() as c:
         act(c, OWNER, "rule_disable", {"rule_id": "rule:new-recipient"})
         payroll = str(
@@ -1085,9 +1079,7 @@ def test_a_private_bills_payment_and_bank_row_stay_hidden_from_a_balance_sheet_v
 def test_an_approval_for_one_budget_never_covers_another_now_over(books):  # noqa: F811
     from backend import hubdb as H
 
-    fake = FakeMercury()
-    connect(books, fake)
-    rid = _payee(books, fake)
+    fake, rid = _connected_payee(books)
     with books.transaction() as c:
         act(c, OWNER, "rule_disable", {"rule_id": "rule:new-recipient"})
         a = act(
@@ -1155,9 +1147,7 @@ def test_a_bill_with_a_scheduled_pay_and_a_payment_both_waiting_is_paid_once_whi
     """Item 3: two asks for one bill can both wait when one is a scheduled pay (bill_schedule) and the other a payment
     (the one-ask guard covers payments and mark-paid asks). Approving both, in either order, pays the bill once: the
     payment is live, or it is withdrawn by the schedule, and the scheduled day never pays it a second time."""
-    fake = FakeMercury()
-    connect(books, fake)
-    rid = _payee(books, fake)
+    fake, rid = _connected_payee(books)
     with books.transaction() as c:
         bid = _approved(c, _vendor(c, recipient_id=rid), 15_000)
         obligation = f"bill:{bid}"
@@ -1276,9 +1266,7 @@ def _dated_through(c, code: str, day: str) -> int:
 def test_a_bill_pays_once_across_a_declined_ask_a_second_ask_and_its_approval(books):  # noqa: F811
     """Item 3: a declined ask ends its wait, so the bill may be asked again; while that second one waits no third ask is
     taken, and approving it pays the bill once. Nothing pays it a second time (the live payment refuses another)."""
-    fake = FakeMercury()
-    connect(books, fake)
-    rid = _payee(books, fake)
+    fake, rid = _connected_payee(books)
     with books.transaction() as c:
         act(c, OWNER, "rule_disable", {"rule_id": "rule:new-recipient"})
         assert (

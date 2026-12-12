@@ -17,6 +17,7 @@ from backend.tests.helpers.gateway_enroll import tick
 from backend.tests.helpers.cloud_access import BILLING_URL, signals
 from backend.tests.helpers.company import bot
 from backend.tests.helpers.openapi_v2 import conforms
+from backend.tests.helpers.api import ready_runner
 
 
 @pytest.fixture
@@ -105,17 +106,13 @@ def test_off_cloud_nothing_changes(api, hq):  # noqa: F811
         assert cloud_access.state(c) is None and not cloud_access.frozen(c) and cloud_access.routines_paused(c) is None
     assert get(api, "cloud-access") == {"cloud": None}
     get(api, "tasks")
-    r = runner(api)
-    assign(api, r, "ops")
-    ready(api, r, ["ops"])
+    r = ready_runner(api, "ops")
     post(api, "chat/ops", {"text": "Use only the synthetic fixture"})
     assert claim(api, r, "ops") is not None
 
 
 def test_locked_refuses_people_except_billing_and_the_download_and_opens_again_by_itself(api, hq):  # noqa: F811
-    r = runner(api)
-    assign(api, r, "ops")
-    ready(api, r, ["ops"])
+    r = ready_runner(api, "ops")
     post(api, "chat/ops", {"text": "Use only the synthetic fixture"})
     say(api, hq, "locked", "unpaid")
     refused = api.get("/api/v2/tasks", headers=headers())
@@ -164,9 +161,7 @@ def test_no_answer_locks_a_company_for_a_trial(api, hq):  # noqa: F811
     # Tico Cloud has no trial (Nov 27): a company runs on its credit and freezes at $0. An HQ still saying "locked,
     # trial over" is read as what the balance says: open with credit left, frozen at $0. People work, bots run, and
     # Settings > Billing keeps its balance and payment links.
-    r = runner(api)
-    assign(api, r, "ops")
-    ready(api, r, ["ops"])
+    r = ready_runner(api, "ops")
     post(api, "chat/ops", {"text": "Use only the synthetic fixture"})
     kept = say(api, hq, "locked", "trial_over")
     assert (kept["access"], kept["reason"], kept["balance_micros"]) == ("frozen", "out_of_credit", 0)
@@ -220,9 +215,7 @@ def test_a_restart_keeps_the_lock_until_hq_answers(api, hq):  # noqa: F811
 
 
 def test_frozen_holds_tico_model_turns_and_lets_a_bot_on_its_own_model_run(api, hq):  # noqa: F811
-    r = runner(api)
-    assign(api, r, "ops")
-    ready(api, r, ["ops"])
+    r = ready_runner(api, "ops")
     say(api, hq, "frozen", "out_of_credit")
     get(api, "tasks")  # frozen keeps the app usable
     post(api, "chat/ops", {"text": "Use only the synthetic fixture"})

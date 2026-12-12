@@ -36,10 +36,11 @@ from backend.tests.helpers.finance_fixtures import (
 )
 from backend.tests.helpers.finance_banking import LATER, _arrives, _card_for_eve, _card_holds, _card_use, _txn
 from backend.tests.helpers.finance_banking import _txn as _card_txn
-from backend.tests.helpers.finance_payments import _checking as _pay_checking
+from backend.tests.helpers.finance_payments import _checking as _pay_checking, _connected_payee
 from decimal import Decimal
 from backend.modules.finance.finance.mercury import dollars
 import httpx
+from backend.tests.helpers.finance_fixtures import code_total as _balance, money_code as _bank_code
 
 NEXT_DAY = "2026-10-16T12:30:00.000000Z"
 
@@ -361,9 +362,7 @@ def test_a_payment_settles_on_its_payees_contact_so_the_vendor_hold_and_actual_m
     """K: the settled line carries the recipient's contact, not the bank's counterparty text."""
     from backend.tests.helpers.finance_payments import _checking, _payee
 
-    fake = FakeMercury()
-    connect(books, fake)
-    rid = _payee(books, fake)
+    fake, rid = _connected_payee(books)
     with books.transaction() as c:
         act(c, OWNER, "rule_disable", {"rule_id": "rule:new-recipient"})
         made = act(
@@ -818,24 +817,6 @@ def _refund_row(c, provider_id: str) -> tuple:
         "SELECT status, entry_id, refund_of FROM fin_feed_txns WHERE provider_id=?", (provider_id,)
     ).fetchone()
     return (status, entry is not None, refund_of)
-
-
-def _balance(c, code: str) -> int:
-    return int(
-        c.execute(
-            "SELECT COALESCE(SUM(l.amount), 0) FROM fin_lines l JOIN fin_accounts a ON a.id=l.account_id "
-            "WHERE a.code=?",
-            (code,),
-        ).fetchone()[0]
-    )
-
-
-def _bank_code(c, money_id: str) -> str:
-    return str(
-        c.execute(
-            "SELECT a.code FROM fin_money_accounts m JOIN fin_accounts a ON a.id=m.account_id WHERE m.id=?", (money_id,)
-        ).fetchone()[0]
-    )
 
 
 def test_a_refund_reverses_its_outflow_in_full_with_the_outflows_tags(books):

@@ -11,6 +11,7 @@ from backend import task_effects
 from backend import task_engine as E
 from backend.store import H
 from backend.tests.helpers import engine as X
+from backend.tests.helpers.fixtures import c
 
 ANA = X.ANA
 DEV = (
@@ -21,12 +22,6 @@ BACKLOG = (
     {"name": "On ice", "by_hand": True},
     {"name": "Next up", "owner": "bot:builder", "requirements": [{"kind": "owner_done"}]},
 )
-
-
-@pytest.fixture
-def c(company):
-    with company.transaction() as conn:
-        yield conn
 
 
 @pytest.fixture

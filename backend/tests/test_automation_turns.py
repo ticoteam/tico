@@ -6,12 +6,11 @@ import json
 
 from backend.tests.helpers.api import assign, claim, get, post, put, ready, runner  # noqa: F401
 from backend.tests.helpers.automation_turns import draft_then_tell, finish
+from backend.tests.helpers.api import ready_runner
 
 
 def test_an_llm_step_waits_for_the_bots_turn_in_its_own_room_and_goes_on(api):
-    r = runner(api)
-    assign(api, r, "ops")
-    ready(api, r, ["ops"])
+    r = ready_runner(api, "ops")
     aid = post(api, "automations", draft_then_tell())["id"]
     run = post(api, f"automations/{aid}/run", {})["run"]
     assert run["status"] == "waiting"
@@ -38,9 +37,7 @@ def test_an_llm_step_waits_for_the_bots_turn_in_its_own_room_and_goes_on(api):
 
 
 def test_a_turns_cost_counts_toward_the_spend_cap(api):
-    r = runner(api)
-    assign(api, r, "ops")
-    ready(api, r, ["ops"])
+    r = ready_runner(api, "ops")
     aid = post(api, "automations", draft_then_tell(spend_cap={"per_30m": 0.01}))["id"]
     post(api, f"automations/{aid}/run", {})
     finish(api, r)

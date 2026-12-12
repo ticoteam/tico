@@ -9,6 +9,7 @@ import json
 from backend import updates
 from backend.store import H
 from backend.tests.helpers.api import assign, get, post, ready, runner  # noqa: F401
+from backend.tests.helpers.api import ready_runner
 
 
 def bot_id(c, slug):
@@ -49,9 +50,7 @@ def test_a_question_from_updates_is_handed_only_the_updates_the_person_may_read_
         updates.post(c, bot_id(c, "finance"), "- Runway is nine months", day="2026-09-29")
         updates.post(c, bot_id(c, "fixer"), f"- Sorted out [the agency](#/task/{hidden['id']})", day="2026-09-29")
         updates.post(c, bot_id(c, "fixer"), f"- Went through {hidden['id']} with the team", day="2026-09-28")
-    r = runner(api)
-    assign(api, r, "assistant")
-    ready(api, r, ["assistant"])
+    r = ready_runner(api, "assistant")
     # The menu tab's own question is handed no updates; it reads them only as the person, like any reader.
     menu, plain = claim(api, r, "assistant", "What's the top update today?", "cara-test", place=None)
     assert plain["updates"] is None
@@ -93,9 +92,7 @@ def test_the_default_order_is_a_goal_then_waits_on_you_then_newest(api, monkeypa
         updates.post(c, bot_id(c, "analyst"), "- Sized the market", day="2026-09-29")
         updates.post(c, bot_id(c, "crier"), "- Cara, the press list needs a look", day="2026-09-29")
         updates.post(c, bot_id(c, "writer"), "- Wrote the launch post", day="2026-09-29")
-    r = runner(api)
-    assign(api, r, "assistant")
-    ready(api, r, ["assistant"])
+    r = ready_runner(api, "assistant")
     _, attempt = claim(api, r, "assistant", "hi", "cara-test")
     ranked = [(u["author"], u["rank"], u["goals"], u["waits_on_you"]) for u in attempt["updates"]["updates"]]
     assert ranked == [
@@ -166,9 +163,7 @@ def test_private_references_in_links_and_prose_never_reach_an_updates_chat_turn(
         updates.post(c, bot_id(c, "source-public"), "- Published the public launch note", day="2026-09-29")
         updates.post(c, bot_id(c, "privatebot"), "- Private Bot report visible only to Cara", day="2026-09-29")
         updates.post(c, bot_id(c, "secretbot"), "- Secret Bot report visible only to Ana", day="2026-09-29")
-    r = runner(api)
-    assign(api, r, "assistant")
-    ready(api, r, ["assistant"])
+    r = ready_runner(api, "assistant")
     _, attempt = claim(api, r, "assistant", "What's the top update today?", "cara-test")
     handed = [row["text"] for row in attempt["updates"]["updates"]]
     assert handed == ["- Published the public launch note"]

@@ -11,7 +11,7 @@ from backend import threads
 from backend import execution, execution_complete, execution_held
 from backend.execution import Execution
 from backend.store import H, encode
-from backend.tests.helpers.api import setup_attempt, post, get, ready, claim, runner, assign, headers
+from backend.tests.helpers.api import setup_attempt, post, get, ready, claim, runner, assign, headers, ready_runner
 from backend import bot_settings as BS
 
 
@@ -147,9 +147,7 @@ def test_current_attempt_tool_reply_is_not_duplicated(api, route):
 
 @pytest.mark.parametrize("write", ["comment", "done", "other-task"])
 def test_only_this_runs_task_post_in_the_trigger_conversation_suppresses_the_reply(api, write):
-    machine = runner(api)
-    assign(api, machine, "ops")
-    ready(api, machine, ["ops"])
+    machine = ready_runner(api, "ops")
     task = post(api, "tasks", {"owner": "ops", "title": "Check the packet", "body": "Anything missing?"})
     other = post(api, "tasks", {"owner": "ops", "title": "Check the archive", "body": "Anything missing?"})
     attempt = claim(api, machine)
@@ -195,9 +193,7 @@ def test_untrusted_attempt_reference_cannot_suppress_a_new_answer(api):
 
 @pytest.mark.parametrize("revocation", ["generation", "private-task"])
 def test_task_completion_replay_requires_current_runner_ownership_and_private_access(api, revocation):
-    machine = runner(api)
-    assign(api, machine, "ops")
-    ready(api, machine, ["ops"])
+    machine = ready_runner(api, "ops")
     task = post(
         api, "tasks", {"owner": "ops", "title": "Check the packet", "body": "Check the fixture packet", "private": True}
     )

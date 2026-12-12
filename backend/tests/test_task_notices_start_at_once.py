@@ -10,14 +10,9 @@ import pytest
 
 from backend import github as G
 from backend.tests.helpers import stage_inputs as T
+from backend.tests.helpers.fixtures import c
 
 URL = f"https://github.com/{T.REPO}/pull/12"
-
-
-@pytest.fixture
-def c(company):
-    with company.transaction() as conn:
-        yield conn
 
 
 def _news(c, task_id):

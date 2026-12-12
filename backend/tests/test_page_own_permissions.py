@@ -16,6 +16,7 @@ from backend.tests.helpers.files import turn
 from backend.tests.helpers.groups import send
 from backend.tests.helpers.page_audience import edit, promoted
 from backend.tests.helpers.pages import HTML, page, read
+from backend.tests.helpers.api import ready_runner
 
 
 def sql(api, query, token):
@@ -1064,9 +1065,7 @@ def test_plain_upload_to_existing_owned_page_enforces_provenance(api):
     """Opus R2 Blocker #1: POST /api/v2/files/uploads to an existing Everyone owned page from a private task
     attempt must be refused with 403 rather than leaking private-run bytes into v2."""
     ops = bot(api, "ops")
-    machine = runner(api)
-    assign(api, machine, "ops")
-    ready(api, machine, ["ops"])
+    machine = ready_runner(api, "ops")
 
     # Create an open Everyone owned page on bot:ops with name="shared.html" (bot-scoped).
     created = api.post(
@@ -1128,9 +1127,7 @@ def test_provenance_includes_input_listed_pages_and_restricted_bot_open_tasks(ap
     """Opus R2 Should-fix #2: a run reading a Listed input page or running on an open task whose bot has a
     restricted Read policy cannot write to an Everyone owned page (403)."""
     ops = bot(api, "ops")
-    machine = runner(api)
-    assign(api, machine, "ops")
-    ready(api, machine, ["ops"])
+    machine = ready_runner(api, "ops")
 
     # P1: Listed page (Ben + ops only); P2: Everyone owned page.
     p1_res = api.post(
@@ -1294,9 +1291,7 @@ def test_attach_task_to_existing_wider_owned_page_enforces_provenance(api):
     """CodeRabbit Major #2: attach_task uploading a same-name file from a narrower run onto an existing wider
     owned Page on the task must be refused with 403 and leave the Page at version 1."""
     ops = bot(api, "ops")
-    machine = runner(api)
-    assign(api, machine, "ops")
-    ready(api, machine, ["ops"])
+    machine = ready_runner(api, "ops")
 
     # Create the open task and publish a wider Everyone owned page on it; drain its queued job first.
     open_tid = post(api, "tasks", {"owner": "ops", "title": "Open task", "body": "Public", "private": False})["id"]
@@ -1340,9 +1335,7 @@ def test_restricted_run_cannot_clear_listed_audience_on_open_container(api):
     """CodeRabbit Major #3: clearing Listed audience (`audience=None`) from a restricted editing run on an open
     container must not count the unstored editing attempt in predicted readers -> refused with 403."""
     ops = bot(api, "ops")
-    machine = runner(api)
-    assign(api, machine, "ops")
-    ready(api, machine, ["ops"])
+    machine = ready_runner(api, "ops")
 
     fid = api.post(
         "/api/v2/pages",

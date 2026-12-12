@@ -17,15 +17,10 @@ from backend.tests.helpers import engine as X
 from backend.tests.helpers.fake_github import FakeGitHub
 from backend.tests.helpers.github import PR, _app, _burst, _suite, api, get, hook, post, pr_event  # noqa: F401
 from backend.tests.helpers.github_facts_merge_queue import REPO, B, engineering, new, seen
+from backend.tests.helpers.fixtures import c
 
 CODERABBIT = {"name": "CodeRabbit", "app": "coderabbitai", "state": "success", "suite": 7, "id": 1}
 CHECKS = {"name": "checks", "app": "github-actions", "state": "success", "suite": 8, "id": 2}
-
-
-@pytest.fixture
-def c(company):
-    with company.transaction() as conn:
-        yield conn
 
 
 def line(c, task_id):

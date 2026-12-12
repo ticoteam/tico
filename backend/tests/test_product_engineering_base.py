@@ -13,14 +13,9 @@ from backend import task_requirements as R
 from backend.store import H
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.fake_github import FakeGitHub, GitHubError
+from backend.tests.helpers.fixtures import c
 
 REPO = "acme/app"
-
-
-@pytest.fixture
-def c(company):
-    with company.transaction() as conn:
-        yield conn
 
 
 def test_a_pr_fact_keeps_the_newest_read(c):

@@ -12,6 +12,7 @@ from backend import task_requirements as R
 from backend import waiting_on as W
 from backend.store import H
 from backend.tests.helpers import engine as X
+from backend.tests.helpers.fixtures import c, refusal as _refused
 
 ANA = X.ANA
 BEN = "human:ben"
@@ -26,12 +27,6 @@ BUILD = (
 
 
 @pytest.fixture
-def c(company):
-    with company.transaction() as conn:
-        yield conn
-
-
-@pytest.fixture
 def general(c):
     for slug in ("builder", "reviewer", "manager"):
         X.bot(c, slug)
@@ -41,10 +36,6 @@ def general(c):
 @pytest.fixture
 def build(c, general):
     return X.pipeline(c, "eng", "Engineering", BUILD, manager="bot:manager")
-
-
-def _refused(rule):
-    return pytest.raises(H.Refused, match=rule)
 
 
 def _bot_ask(c, task_id, bot, kind, person, line, **fields):

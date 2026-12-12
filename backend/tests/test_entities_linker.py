@@ -12,12 +12,9 @@ from backend.modules.channels.mail import mailbox_access as MA
 from backend.entities import linker as LK
 from backend.entities import store as ES
 from backend.tests.helpers.api import get, headers, post, setup_attempt  # noqa: F401  (api is the pytest fixture)
+from backend.tests.helpers.fixtures import tx
 
 ANA = "human:ana"
-
-
-def tx(api):
-    return api.app.state.store.transaction()
 
 
 def org(c, domain, name):

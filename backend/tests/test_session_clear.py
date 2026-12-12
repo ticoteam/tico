@@ -3,15 +3,13 @@ every later turn carries it as `session_epoch`, and its history starts after the
 is its own thread tree with its own provider session (clients/sessions.py root keys), so the bot's epoch
 (`bot_session_epoch`, for the one thread `session: bot` keeps) stays where it was and no other chat is touched."""
 
-from backend.tests.helpers.api import assign, claim, post, ready, runner
+from backend.tests.helpers.api import assign, claim, post, ready, runner, ready_runner
 from backend.tests.helpers.session_clear import clear, finish
 from backend.tests.helpers.task_lanes import RUNNER_CAPABILITIES
 
 
 def test_a_clear_moves_the_epoch_every_later_turn_carries_and_starts_history_after_it(api):
-    machine = runner(api)
-    assign(api, machine, "ops")
-    ready(api, machine, ["ops"])
+    machine = ready_runner(api, "ops")
     conversation = post(api, "chat/ops", {"text": "Remember the Acme code word"})["conversation_id"]
     first = claim(api, machine)
     assert first["session_epoch"] == first["bot_session_epoch"] == 0, "a conversation never cleared is at epoch 0"
@@ -42,9 +40,7 @@ def test_a_clear_moves_the_epoch_every_later_turn_carries_and_starts_history_aft
 
 
 def test_a_clear_waits_for_the_running_turn_and_touches_only_the_persons_own_chat(api):
-    machine = runner(api)
-    assign(api, machine, "ops")
-    ready(api, machine, ["ops"])
+    machine = ready_runner(api, "ops")
     ana = post(api, "chat/ops", {"text": "A long job"})["conversation_id"]
     turn = claim(api, machine)
     busy = clear(api)

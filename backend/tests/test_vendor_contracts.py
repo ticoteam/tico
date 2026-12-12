@@ -27,20 +27,12 @@ from backend.modules.finance.finance import stripe_sync
 from backend.modules.finance.finance.mercury import Answer
 from backend.github_app import GitHubApp
 from backend.tests.live import block_outside_network
-
-FIXTURES = Path(__file__).parent / "fixtures" / "vendors"
+from backend.tests.helpers.fixtures import recorded
 
 
 @pytest.fixture(autouse=True)
 def no_outside_network(monkeypatch):
     block_outside_network(monkeypatch, "the vendor contracts make no network calls")
-
-
-def recorded(name):
-    """A fixture's recorded answers, with its source note required."""
-    data = json.loads((FIXTURES / name).read_text())
-    assert isinstance(data.get("_source"), str) and data["_source"], f"{name} has no source note"
-    return {key: value for key, value in data.items() if key != "_source"}
 
 
 # -- Tico HQ: file hosting credentials (backend/tico_storage.py parse) -------------------------------------------------

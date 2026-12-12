@@ -13,6 +13,7 @@ from backend import settings_admin as SA
 from backend import task_engine as E
 from backend.store import H
 from backend.tests.helpers import engine as X
+from backend.tests.helpers.fixtures import c
 
 ANA = X.ANA
 BUILDERS = ["bot:builder", "bot:builder2"]
@@ -33,12 +34,6 @@ STAGES = (
     {"name": "Fixes", "owner": "assignee", "requirements": DONE},
     {"name": "QA", "owner": "assignee", "requirements": DONE},
 )
-
-
-@pytest.fixture
-def c(company):
-    with company.transaction() as conn:
-        yield conn
 
 
 @pytest.fixture

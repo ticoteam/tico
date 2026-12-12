@@ -26,6 +26,7 @@ from backend.tests.helpers.org_rule_check import LAUNCH, hand_over
 from backend.tests.helpers.org_rules import as_bot, edit, org, rule  # noqa: F401
 from clients import hubtools
 from clients.tico import APIError
+from backend.tests.helpers.fixtures import sql
 
 
 @pytest.fixture(autouse=True)
@@ -86,11 +87,6 @@ def say(api, text, to="ana", token="ops-test", **more):
     r = api.post("/api/v2/messages", json={"to": to, "text": text, **more}, headers=headers(token))
     assert r.status_code == 200, r.text
     return r.json()
-
-
-def sql(api, query, args=()):
-    with api.app.state.store.read() as c:
-        return [dict(r) for r in c.execute(query, args)]
 
 
 def events(api, action):

@@ -6,15 +6,10 @@ import pytest
 from backend import updates
 from backend.store import H
 from backend.tests.helpers import engine as X
+from backend.tests.helpers.fixtures import c
 
 ANA, BEN = "human:ana", "human:ben"
 DAY = "2026-11-10"
-
-
-@pytest.fixture
-def c(company):
-    with company.transaction() as conn:
-        yield conn
 
 
 def section(text, heading):

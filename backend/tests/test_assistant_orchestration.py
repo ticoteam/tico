@@ -13,7 +13,7 @@ import json
 from backend import auth as auth_module
 from backend import hubdb as H
 from backend import task_engine as E
-from backend.tests.helpers.api import assign, claim, get, headers, post, ready, runner
+from backend.tests.helpers.api import assign, claim, get, headers, post, ready, runner, ready_runner
 from backend.tests.helpers.assistant import assistant_turn, turn_message
 from clients import hubcli, hubtools, remotecli
 
@@ -109,9 +109,7 @@ def test_task_comment_needs_action_from_bot_enforces_reach_on_owner(api, monkeyp
     )
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE tasks SET private=0 WHERE id=?", (made["id"],))
-    r = runner(api)
-    assign(api, r, "ops")
-    ready(api, r, ["ops"])
+    r = ready_runner(api, "ops")
     with api.app.state.store.transaction() as c:
         H.say(c, "human:ana", "bot:ops", "Follow up on the connector task")
     att = claim(api, r, "ops")
@@ -552,9 +550,7 @@ def test_history_list_kind_change_pulls_recent_changes_for_owner_and_bots(api):
     assert len(ben_doc_items) == 1
 
     # Regular bot pulls GET /api/v2/history?kind=change and sees shared team doc edits via sql.py doc_versions view!
-    r = runner(api)
-    assign(api, r, "ops")
-    ready(api, r, ["ops"])
+    r = ready_runner(api, "ops")
     with api.app.state.store.transaction() as c:
         H.say(c, "human:ana", "bot:ops", "Check recent changes")
     ops_attempt = claim(api, r, "ops")

@@ -30,7 +30,7 @@ from backend.tests.helpers.bot_access import bot as make_bot
 
 
 def _setup_org(api):
-    """Build a multi-level company org chart:
+    """Build a multi-level company org chart, and give the store and the auth:
     - ana (owner, top)
     - ben (admin, reports_to ana)
     - mgr (non-admin manager, reports_to ana)
@@ -95,12 +95,41 @@ def _setup_org(api):
     ids["mgr-assistant"] = Identity("human:mgr", "human", "mgr@acme.example", via="assistant", via_token=True)
     ids["support-app"] = Identity("human:tico-support", "human", "", support="app", direct_human=False)
     ids["support-full"] = Identity("human:tico-support", "owner", "", support="full", direct_human=False)
+    return api.app.state.store, api.app.state.auth
 
 
 def _sql_ids(api, table, token):
     from backend.tests.helpers.sql import query as sql_query
 
     return {row[0] for row in sql_query(api, f"SELECT id FROM {table}", token=token)["rows"]}
+
+
+def _running_assistant_attempt(c, msg, lane, token_hash):
+    """A running assistant attempt in `lane` on computer r1, for the job `msg` queued (or a new running job when it
+    queued none): its id."""
+    jrow = c.execute("SELECT id FROM jobs WHERE message_id=?", (msg["id"],)).fetchone()
+    jid = jrow[0] if jrow else H.new_id()
+    if not jrow:
+        c.execute(
+            "INSERT INTO jobs(id,bot_id,message_id,state,created_at) VALUES(?,?,?,'running',?)",
+            (jid, "assistant", msg["id"], H.now()),
+        )
+    c.execute(
+        "INSERT OR IGNORE INTO runners(id,label,owner_id,token_hash,created_at) VALUES('r1','r1','ana','th',?)",
+        (H.now(),),
+    )
+    c.execute(
+        "INSERT OR REPLACE INTO assignments(bot,runner_id,generation,updated_at,updated_by) "
+        "VALUES('assistant','r1',1,?,'human:ana')",
+        (H.now(),),
+    )
+    att = H.new_id()
+    c.execute(
+        "INSERT INTO attempts(id,job_id,bot_id,runner_id,lane,generation,state,lease_until,token_hash,created_at) "
+        "VALUES(?,?,?,?,?,1,'running',?,?,?)",
+        (att, jid, "assistant", "r1", lane, H.shift(H.now(), seconds=300), token_hash, H.now()),
+    )
+    return att
 
 
 # ----------------------------------------------------------------------------- 1. Surgical acl_epoch
@@ -510,9 +539,7 @@ def test_guard_s2_reports_to_requires_owner_or_admin_and_notifies_moved_person(a
 
 # ----------------------------------------------------------------------------- 5. Guard S3 & S11 & Cross-Surface Parity (REST == SQL == SSE)
 def test_cross_surface_parity_and_guards_s3_s11(api):
-    _setup_org(api)
-    store = api.app.state.store
-    auth = api.app.state.auth
+    store, auth = _setup_org(api)
 
     with store.transaction() as c:
         # 1. Cara's private task (active report of mgr)
@@ -635,9 +662,7 @@ def test_cross_surface_parity_and_guards_s3_s11(api):
 
 # ----------------------------------------------------------------------------- 6. Drop See hiding for active humans & groups; Private bots stay hidden
 def test_active_humans_and_groups_always_visible_while_private_bots_stay_hidden(api):
-    _setup_org(api)
-    store = api.app.state.store
-    auth = api.app.state.auth
+    store, auth = _setup_org(api)
 
     # Store a legacy narrowed `see` on Cara and Engineering group, plus a Private bot `secret-bot`.
     make_bot(api, "secret-bot")
@@ -698,9 +723,7 @@ def test_active_humans_and_groups_always_visible_while_private_bots_stay_hidden(
 
 # ----------------------------------------------------------------------------- 7. Unified Meetings Visibility (`company` vs `private`, `guest:<email>` scoped to Meetings only)
 def test_meetings_visibility_company_vs_private_and_guest_scoped_to_meetings_only(api):
-    _setup_org(api)
-    store = api.app.state.store
-    auth = api.app.state.auth
+    store, auth = _setup_org(api)
 
     # Live meeting created with unified `company` visibility is readable by teammates, NOT by external guests.
     comp = post(api, "live-meetings", {"title": "All Hands", "visibility": "company"}, token="ana-browser")
@@ -749,9 +772,7 @@ def test_meetings_visibility_company_vs_private_and_guest_scoped_to_meetings_onl
 # ----------------------------------------------------------------------------- 8. Round 1 Review Regressions (Blockers 1-11 & Should-fix 1-7)
 def test_direct_credentials_and_support_on_participant_threads_and_private_tasks(api, tmp_path):
     """Chain reads distinguish a person's direct API or OIDC credential from Support and local bearer credentials."""
-    _setup_org(api)
-    store = api.app.state.store
-    auth = api.app.state.auth
+    store, auth = _setup_org(api)
 
     with store.transaction() as c:
         # 1. Untainted `participants` thread where ONLY Cara participates.
@@ -861,27 +882,7 @@ def test_blockers_3_4_5_10_and_sf2_s1_taint_surfaces_fail_closed_redaction_and_g
             msg = H._write_message(
                 c, owner_actor, "bot:assistant", "Check personal source", room, "say", {"assistant": True}, None, None
             )
-            jrow = c.execute("SELECT id FROM jobs WHERE message_id=?", (msg["id"],)).fetchone()
-            jid = jrow[0] if jrow else H.new_id()
-            if not jrow:
-                c.execute(
-                    "INSERT INTO jobs(id,bot_id,message_id,state,created_at) VALUES(?,?,?,'running',?)",
-                    (jid, "assistant", msg["id"], H.now()),
-                )
-            c.execute(
-                "INSERT OR IGNORE INTO runners(id,label,owner_id,token_hash,created_at) VALUES('r1','r1','ana','th',?)",
-                (H.now(),),
-            )
-            c.execute(
-                "INSERT OR REPLACE INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES('assistant','r1',1,?,'human:ana')",
-                (H.now(),),
-            )
-            att = H.new_id()
-            c.execute(
-                "INSERT INTO attempts(id,job_id,bot_id,runner_id,lane,generation,state,lease_until,token_hash,created_at) "
-                "VALUES(?,?,?,?,?,1,'running',?,?,?)",
-                (att, jid, "assistant", "r1", lane, H.shift(H.now(), seconds=300), f"h-{lane}", H.now()),
-            )
+            att = _running_assistant_attempt(c, msg, lane, f"h-{lane}")
         turn = Identity(
             owner_actor,
             "human",
@@ -1155,9 +1156,7 @@ def test_blocker7_and_sf5_bulk_chain_read_audits_sql_sse_needs_you_and_resolve_t
       ALL write durable `audit_log` rows (`via='org_chain'`).
     - Should-fix 5: `auth.resolve_task` with `#number` (partial row lacking `readers`) resolves for a chain-reading manager!
     """
-    _setup_org(api)
-    store = api.app.state.store
-    auth = api.app.state.auth
+    store, auth = _setup_org(api)
 
     with store.transaction() as c:
         ct = H.task_create(c, "human:cara", "Cara private work", "secret", "human:cara", private=True)
@@ -1246,9 +1245,7 @@ def test_blockers_8_9_11_and_sf4_sf6_departed_owner_meeting_containment_guest_fi
     - Should-fix 4: `acl_epoch` bumps on `task_roles`, `meetings`, `media_control`, `meeting_items`, `bots.state`.
     - Should-fix 6: Group `visibility` distinguishes `everyone`/`members`/`custom` and aligns `team` threads!
     """
-    _setup_org(api)
-    store = api.app.state.store
-    auth = api.app.state.auth
+    store, auth = _setup_org(api)
 
     # 1. Blocker 8 (S11): Departed owner + active subordinate co-party (Cara is requester / thread member)!
     with store.transaction() as c:
@@ -1478,9 +1475,7 @@ def test_round2_sf2_descendant_taint_and_scoped_sse_eviction(api):
     - SSE `_threads` sends `gone: True` ONLY to `direct_human` chain/Owner/Admin viewers whose access was revoked,
       sends `kind='tainted'` (no `gone`) to the owner/participant, and sends NOTHING to unrelated peers!
     """
-    _setup_org(api)
-    store = api.app.state.store
-    auth = api.app.state.auth
+    store, auth = _setup_org(api)
 
     with store.transaction() as c:
         root = H.open_conversation(
@@ -1573,27 +1568,7 @@ def test_round2_b3_and_b4_all_five_taint_paths_and_fail_closed_mail(api, monkeyp
             msg = H._write_message(
                 c, f"human:{person}", "bot:assistant", f"Run {lane}", room, "say", {"assistant": True}, None, None
             )
-            jrow = c.execute("SELECT id FROM jobs WHERE message_id=?", (msg["id"],)).fetchone()
-            jid = jrow[0] if jrow else H.new_id()
-            if not jrow:
-                c.execute(
-                    "INSERT INTO jobs(id,bot_id,message_id,state,created_at) VALUES(?,?,?,'running',?)",
-                    (jid, "assistant", msg["id"], H.now()),
-                )
-            c.execute(
-                "INSERT OR IGNORE INTO runners(id,label,owner_id,token_hash,created_at) VALUES('r1','r1','ana','th',?)",
-                (H.now(),),
-            )
-            c.execute(
-                "INSERT OR REPLACE INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES('assistant','r1',1,?,'human:ana')",
-                (H.now(),),
-            )
-            att = H.new_id()
-            c.execute(
-                "INSERT INTO attempts(id,job_id,bot_id,runner_id,lane,generation,state,lease_until,token_hash,created_at) "
-                "VALUES(?,?,?,?,?,1,'running',?,?,?)",
-                (att, jid, "assistant", "r1", lane, H.shift(H.now(), seconds=300), f"h-{person}-{lane}", H.now()),
-            )
+            att = _running_assistant_attempt(c, msg, lane, f"h-{person}-{lane}")
         who = Identity(
             actor,
             role,
@@ -1749,9 +1724,7 @@ def test_round2_b6_b7_b9_b11_sf4_reparent_derived_sql_deliveries_and_guest_appro
     - B11: Finalized private live meeting keeps privacy on approve with NO override AND includes `guest:<email>` when
       approved with `audience='participants'`; string `participants` list never triggers `malformed JSON` in `meeting_sql`!
     """
-    _setup_org(api)
-    store = api.app.state.store
-    auth = api.app.state.auth
+    store, auth = _setup_org(api)
 
     # --- B7: Derived SQL view + aliased task ID + SSE task-audience thread audit ---
     with store.transaction() as c:
@@ -1979,9 +1952,7 @@ def test_round3_b2_b3_b7_b9_b11_sf2_sf6_edge_cases(api, monkeypatch):
     - SF2: Promoting `eve` to Cara's manager AFTER taint -> SSE replay sends NOTHING to `eve-browser`.
     - SF6: Custom Group Write policy excluding an `eng` member blocks that member from posting to `eng` `team` thread.
     """
-    _setup_org(api)
-    store = api.app.state.store
-    auth = api.app.state.auth
+    store, auth = _setup_org(api)
 
     # --- B2: Chain-only `audience='task'` thread refuses reaction AND legacy conversation write (403) ---
     with store.transaction() as c:
@@ -2163,27 +2134,7 @@ def test_round3_b2_b3_b7_b9_b11_sf2_sf6_edge_cases(api, monkeypatch):
             msg = H._write_message(
                 c, f"human:{person}", "bot:assistant", f"Run {lane}", room, "say", {"assistant": True}, None, None
             )
-            jrow = c.execute("SELECT id FROM jobs WHERE message_id=?", (msg["id"],)).fetchone()
-            jid = jrow[0] if jrow else H.new_id()
-            if not jrow:
-                c.execute(
-                    "INSERT INTO jobs(id,bot_id,message_id,state,created_at) VALUES(?,?,?,'running',?)",
-                    (jid, "assistant", msg["id"], H.now()),
-                )
-            c.execute(
-                "INSERT OR IGNORE INTO runners(id,label,owner_id,token_hash,created_at) VALUES('r1','r1','ana','th',?)",
-                (H.now(),),
-            )
-            c.execute(
-                "INSERT OR REPLACE INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES('assistant','r1',1,?,'human:ana')",
-                (H.now(),),
-            )
-            att = H.new_id()
-            c.execute(
-                "INSERT INTO attempts(id,job_id,bot_id,runner_id,lane,generation,state,lease_until,token_hash,created_at) "
-                "VALUES(?,?,?,?,?,1,'running',?,?,?)",
-                (att, jid, "assistant", "r1", lane, H.shift(H.now(), seconds=300), f"h-r3-{lane}", H.now()),
-            )
+            att = _running_assistant_attempt(c, msg, lane, f"h-r3-{lane}")
         tok = f"r3-{person}-{lane}"
         store.settings.test_identities[tok] = Identity(
             f"human:{person}",
@@ -2256,9 +2207,7 @@ def test_coderabbit_pr6043_fixes(api, monkeypatch):
     - CR #4/#5: Calendar `_gather` bot-host personal mailboxes & `_search` meeting-linked Google sources taint.
     - CR #8: Draft edit commits personal taint BEFORE `gmail_live.draft_update` (failed taint never mutates Gmail).
     """
-    _setup_org(api)
-    store = api.app.state.store
-    auth = api.app.state.auth
+    store, auth = _setup_org(api)
 
     # --- CR #9: Substring matching in `privacy_index.py` ---
     from backend.privacy_index import ReadIndex
@@ -2413,27 +2362,7 @@ def test_coderabbit_pr6043_fixes(api, monkeypatch):
         msg = H._write_message(
             c, "human:cara", "bot:assistant", "Draft check", tainted_room, "say", {"assistant": True}, None, None
         )
-        jrow = c.execute("SELECT id FROM jobs WHERE message_id=?", (msg["id"],)).fetchone()
-        jid = jrow[0] if jrow else H.new_id()
-        if not jrow:
-            c.execute(
-                "INSERT INTO jobs(id,bot_id,message_id,state,created_at) VALUES(?,?,?,'running',?)",
-                (jid, "assistant", msg["id"], H.now()),
-            )
-        c.execute(
-            "INSERT OR IGNORE INTO runners(id,label,owner_id,token_hash,created_at) VALUES('r1','r1','ana','th',?)",
-            (H.now(),),
-        )
-        c.execute(
-            "INSERT OR REPLACE INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES('assistant','r1',1,?,'human:ana')",
-            (H.now(),),
-        )
-        att_sql = H.new_id()
-        c.execute(
-            "INSERT INTO attempts(id,job_id,bot_id,runner_id,lane,generation,state,lease_until,token_hash,created_at) "
-            "VALUES(?,?,?,?,?,1,'running',?,?,?)",
-            (att_sql, jid, "assistant", "r1", "cr8", H.shift(H.now(), seconds=300), "h-cr8", H.now()),
-        )
+        att_sql = _running_assistant_attempt(c, msg, "cr8", "h-cr8")
     store.settings.test_identities["cr8-turn"] = Identity(
         "human:cara",
         "human",

@@ -10,14 +10,7 @@ from backend.store import H
 from backend.tests.helpers.api import get, headers, post, put
 from backend.tests.helpers.tasks_board import bot_token
 from backend.tests.helpers.task_readers import carry, dry_run, run_on, subtask, task
-
-
-@pytest.fixture(autouse=True)
-def private_tasks_have_an_unrelated_manager(api):
-    from backend.tests.helpers.api import unrelated_task_managers
-
-    with api.app.state.store.transaction() as c:
-        unrelated_task_managers(c)
+from backend.tests.helpers.fixtures import private_tasks_have_an_unrelated_manager
 
 
 def readers(api, tid):

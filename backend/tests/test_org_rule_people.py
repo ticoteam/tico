@@ -22,6 +22,7 @@ from backend.tests.helpers.org_rule_check import COLOR, bodies, chat, color_rule
 from backend.tests.helpers.org_rules import as_bot, org, rule  # noqa: F401
 from backend.tests.helpers.thread_api import new_thread, say  # noqa: F401
 from backend.tests.helpers.bot_home_merge import merge_api as merge_homes, room as chat_room_with
+from backend.tests.helpers.fixtures import sql
 
 EVERYONE = {"everyone": True}
 
@@ -38,11 +39,6 @@ def write(api, token, text, to="ben", **more):
 
 def status(api, path, token):
     return api.get("/api/v2/" + path, headers=headers(token)).status_code
-
-
-def sql(api, query, args=()):
-    with api.app.state.store.read() as c:
-        return [dict(r) for r in c.execute(query, args)]
 
 
 def add_fay(api):

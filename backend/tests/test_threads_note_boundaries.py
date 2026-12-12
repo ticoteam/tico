@@ -14,11 +14,7 @@ from backend.auth import Identity
 from backend.store import H
 from backend.tests.helpers.api import assign, headers, post, ready
 from backend.tests.helpers.threads_note_boundaries import bot_runner, bot_says, claim, drain, finish, new_thread, say
-
-
-def rows(api, sql, *args):
-    with api.app.state.store.read() as c:
-        return [dict(r) for r in c.execute(sql, args).fetchall()]
+from backend.tests.helpers.fixtures import rows
 
 
 @pytest.fixture(autouse=True)
