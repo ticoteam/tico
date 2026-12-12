@@ -8,6 +8,7 @@ import { fakePdf } from '@/test/fakePdf';
 import { openPdf } from './pdf';
 import { PdfView } from './PdfView';
 import { burnMarks, pagePoint, type Mark } from './signing';
+import { withQuery } from '@/test/harness';
 
 vi.mock('./pdf', () => ({ openPdf: vi.fn() }));
 
@@ -92,8 +93,13 @@ describe('signing a task’s PDF', () => {
   let saved: string | null;
   let bytesFailure: Response | undefined;
 
+  let original: Awaited<ReturnType<typeof letter>>;
   beforeAll(async () => {
-    const original = await letter(1);
+    original = await letter(1);
+  });
+
+  // setup.ts takes stubbed globals away after each test, so the server goes in before each
+  beforeEach(() => {
     vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
       const method = init?.method ?? 'GET';
       calls.push({ method, url, body: init?.body });
@@ -125,11 +131,7 @@ describe('signing a task’s PDF', () => {
   afterEach(() => vi.restoreAllMocks());
 
   it('draws the signature once, places it and the date, and saves the signed PDF as the next version', async () => {
-    render(
-      <QueryClientProvider client={queryClient}>
-        <PdfView src="/api/v2/files/f1/versions/1" title="Declaration" url="/api/v2/files/f1/versions/1" name="declaration.pdf" sign={{ file: 'f1', version: 1, name: 'declaration.pdf' }} />
-      </QueryClientProvider>,
-    );
+    render(<PdfView src="/api/v2/files/f1/versions/1" title="Declaration" url="/api/v2/files/f1/versions/1" name="declaration.pdf" sign={{ file: 'f1', version: 1, name: 'declaration.pdf' }} />, { wrapper: withQuery });
     fireEvent.click(await screen.findByRole('button', { name: 'Sign' }));
     const mode = await screen.findByRole('dialog', { name: 'Sign Declaration' });
     expect((within(mode).getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true);
@@ -193,11 +195,7 @@ describe('signing a task’s PDF', () => {
 
   it('leaves the file as it was on Cancel', async () => {
     saved = PNG;
-    render(
-      <QueryClientProvider client={queryClient}>
-        <PdfView src="/api/v2/files/f1/versions/1" title="Declaration" url="/api/v2/files/f1/versions/1" sign={{ file: 'f1', version: 1, name: 'declaration.pdf' }} />
-      </QueryClientProvider>,
-    );
+    render(<PdfView src="/api/v2/files/f1/versions/1" title="Declaration" url="/api/v2/files/f1/versions/1" sign={{ file: 'f1', version: 1, name: 'declaration.pdf' }} />, { wrapper: withQuery });
     fireEvent.click(await screen.findByRole('button', { name: 'Sign' }));
     const mode = await screen.findByRole('dialog', { name: 'Sign Declaration' });
     fireEvent.click(await within(mode).findByRole('button', { name: 'Redraw signature' }));

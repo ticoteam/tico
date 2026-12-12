@@ -1,14 +1,12 @@
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from '@tanstack/react-router';
-import { cleanup, render, waitFor } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { render, waitFor } from '@testing-library/react';
+import { describe, expect, it } from 'vitest';
 import { validateListeningSearch } from '@/features/routines/routing';
 import { Route as marketRoute } from '@/routes/company.market';
 import { Route as strategyTabRoute } from '@/routes/company.strategy_.$tab';
 
 /* Market is gone: its old address and Strategy's old Market tab land on Listening, keeping a watch and the shell's words
    and dropping Market's own panel. Listening itself is a stand-in here (its page has its own tests). */
-
-afterEach(cleanup);
 
 function app(at: string) {
   const root = createRootRoute({ component: Outlet });

@@ -1,8 +1,7 @@
-import { QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider, useSearch } from '@tanstack/react-router';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { createRootRoute, createRoute, Outlet, useSearch } from '@tanstack/react-router';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot } from '@/actions';
 import { queryClient } from '@/data';
 import { pipelinesQuery } from '@/features/tasks/exports';
@@ -25,6 +24,7 @@ import {
 } from './queries';
 import { RulesPage } from './RulesPage';
 import type { OrgRule } from './types';
+import { json, ok, renderRoute, type Reply } from '@/test/harness';
 
 /* Zero-tab flat Rules page: the three-column table, legacy ?tab= normalization, and a dialog for every click. */
 
@@ -32,8 +32,6 @@ vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: 
 
 const people = (actors: { id: string; kind: string; name: string }[]) =>
   queryClient.setQueryData(['directory'], { actors, byId: Object.fromEntries(actors.map((a) => [a.id, a])) });
-
-beforeAll(() => queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } }));
 
 const EMPTY_COUNTS = { all: 0, internal: 0, external: 0, pipelines: 0, agents: 0, system: 0 };
 
@@ -63,7 +61,6 @@ const row = (over: Partial<MonitorInventoryRow> = {}): MonitorInventoryRow => ({
 });
 
 beforeEach(() => {
-  queryClient.clear();
   queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'person', slug: null });
   people([
     { id: 'bot:rel', kind: 'agent', name: 'Release' },
@@ -75,11 +72,8 @@ beforeEach(() => {
   queryClient.setQueryData(orgRulesQuery('suggested').queryKey, []);
   queryClient.setQueryData<StageRules>(stageRulesQuery('suggested').queryKey, { items: [], built_in: [], may_add: true });
 });
-afterEach(() => vi.unstubAllGlobals());
 
-type Reply = { status: number; body: unknown };
 type Sent = { url: string; method: string; body: unknown };
-const ok = (body: unknown): Reply => ({ status: 200, body });
 const nothing = (): Reply => ({ status: 404, body: { error: { code: 'not_found', detail: 'Not found' } } });
 
 function record(reply: (url: string, method: string) => Reply | Promise<Reply> = nothing, defaultInventory: MonitorInventory = inv([])) {
@@ -91,9 +85,9 @@ function record(reply: (url: string, method: string) => Reply | Promise<Reply> =
     else sent.push({ url: u, method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
     const r = await reply(u, method);
     if (r.status === 404 && method === 'GET' && u.includes('/api/v2/monitors?scope=')) {
-      return new Response(JSON.stringify(defaultInventory), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      return json(defaultInventory);
     }
-    return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } });
+    return json(r.body, r.status);
   });
   return sent;
 }
@@ -120,13 +114,7 @@ function show(at: string, node?: ReactNode) {
       </>
     ),
   });
-  const router = createRouter({ routeTree: root.addChildren([page]), history: createMemoryHistory({ initialEntries: [at] }) });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
-  return router;
+  return renderRoute(root.addChildren([page]), at);
 }
 
 const org = (over: Partial<OrgRule> = {}): OrgRule => ({

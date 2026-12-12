@@ -1,11 +1,11 @@
-import { QueryClientProvider } from '@tanstack/react-query';
 import { act, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
 import { approvalCard, useApprovalCards, type ApprovalScope } from './ThreadCards';
 import type { TaskData } from './queries';
 import { plainTaskUrl } from '@/test/taskReads';
 import type { ChatMessage } from '@/conversation';
+import { json, withQuery } from '@/test/harness';
 
 /* An approval an agent asked for, as a card in its thread: it names the case and who the email goes to, shows the
    letter, opens the email, and never decides. Made-up rows only; every answer is stubbed. */
@@ -129,7 +129,6 @@ function answer(url: string): Reply {
   return { status: 404, body: {} };
 }
 
-beforeAll(() => queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } }));
 beforeEach(() => {
   asked.length = 0;
   needs = [ask('t1', 'bot:lo', 's1')];
@@ -144,10 +143,9 @@ beforeEach(() => {
     read.push(url);
     if ((init?.method ?? 'GET') !== 'GET') asked.push(url);
     const r = answer(url);
-    return new Response(JSON.stringify(r.body), { status: r.status ?? 200, headers: { 'Content-Type': 'application/json' } });
+    return json(r.body, r.status ?? 200);
   });
 });
-afterEach(() => vi.unstubAllGlobals());
 
 /** The rows a thread gets, drawn as the conversation draws them: each through `approvalCard`. */
 function Thread({ scope, chat }: { scope: ApprovalScope; chat?: string }) {
@@ -164,11 +162,7 @@ function Thread({ scope, chat }: { scope: ApprovalScope; chat?: string }) {
 }
 
 const show = (scope: ApprovalScope, chat?: string) =>
-  render(
-    <QueryClientProvider client={queryClient}>
-      <Thread scope={scope} chat={chat} />
-    </QueryClientProvider>,
-  );
+  render(<Thread scope={scope} chat={chat} />, { wrapper: withQuery });
 
 describe('an approval waiting, as a card in the agent’s thread @approvals', () => {
   it('names the case and who it goes to from the OK task, never reading the email, and opens the case on it', async () => {
@@ -368,11 +362,7 @@ describe('an approval waiting, as a card in the agent’s thread @approvals', ()
 describe('a comment’s OK on exactly what was asked, as a card under the comment @approvals', () => {
   const line = (task: string, requirement: string): ChatMessage => ({ id: 'm9', kind: 'notice', sender_id: 'tico', body: 'For Cara: …', refs: { comment_ok: { task, requirement, to: 'human:me' } } });
   const draw = (m: ChatMessage) =>
-    render(
-      <QueryClientProvider client={queryClient}>
-        <div role="log">{approvalCard(m)}</div>
-      </QueryClientProvider>,
-    );
+    render(<div role="log">{approvalCard(m)}</div>, { wrapper: withQuery });
 
   it('opens the ask it names, where its preview and Approve are', async () => {
     draw(line('p1', 'r2'));

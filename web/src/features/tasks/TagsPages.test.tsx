@@ -1,30 +1,27 @@
 // Tags (the list, New tag, search) and a tag (its tasks, Edit, More, Filter and New task). Made-up rows only.
 import '@/actions';
-import { QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRouter, RouterProvider, type AnyRouter } from '@tanstack/react-router';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { createMemoryHistory, createRootRoute, createRouter, type AnyRouter } from '@tanstack/react-router';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import type { Task } from '@/api/schema';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
 import { nearEnd, watchNear } from '@/test/near';
 import { pipelinesQuery, tagQuery, tagsQuery, type Pipeline, type TaskItem } from './queries';
 import { TagPage, TagsPage } from './TagsPages';
+import { mockFetch, renderRouter, type Reply } from '@/test/harness';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn() }));
 
-type Reply = { status: number; body: unknown };
 let sent: { url: string; method: string; body: unknown }[] = [];
 function serve(reply: (url: string, method: string, body: unknown) => Reply | undefined = () => undefined) {
   sent = [];
-  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
-    const method = init?.method ?? 'GET';
+  mockFetch((url, method, _body, init) => {
     const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
-    sent.push({ url: String(url), method, body });
-    const r = reply(String(url), method, body) ?? { status: 200, body: {} };
-    return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } });
+    sent.push({ url, method, body });
+    return reply(url, method, body) ?? { status: 200, body: {} };
   });
 }
 const posted = (part: string) => sent.find((s) => s.method === 'POST' && s.url.includes(part));
@@ -33,12 +30,7 @@ let router: AnyRouter;
 function show(node: ReactNode, at: string) {
   const root = createRootRoute({ component: () => node });
   router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: [at] }) });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-      <Toasts />
-    </QueryClientProvider>,
-  );
+  renderRouter(router, { beside: <Toasts /> });
 }
 
 const tag = (id: string, key: string, extra: Record<string, unknown> = {}) => ({
@@ -89,17 +81,12 @@ const task = (id: string, number: number, title: string, extra: Partial<TaskItem
 const seedTag = (t: ReturnType<typeof tag>, tasks: TaskItem[] = [], extra: Record<string, unknown> = {}) =>
   queryClient.setQueryData(tagQuery(t.id).queryKey, { tag: t, editable: true, next_offset: null, tasks: tasks as unknown as Task[], ...extra });
 
-beforeAll(() => {
-  queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
-});
 beforeEach(() => {
-  queryClient.clear();
   queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'person', slug: null });
   const ana = { id: 'human:ana', kind: 'person', name: 'Ana Ruiz' };
   queryClient.setQueryData(['directory'], { actors: [ana], byId: { [ana.id]: ana } });
   queryClient.setQueryData(pipelinesQuery.queryKey, [ENG]);
 });
-afterEach(() => vi.unstubAllGlobals());
 
 describe('Tags @s3', () => {
   it('lists every tag, most recently used first; a tag opens its page', async () => {

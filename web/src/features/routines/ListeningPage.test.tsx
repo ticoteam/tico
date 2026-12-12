@@ -1,7 +1,6 @@
-import { QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider, useSearch } from '@tanstack/react-router';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createRootRoute, createRoute, Outlet, useSearch } from '@tanstack/react-router';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot, run } from '@/actions';
 import { queryClient } from '@/data';
 import { fmtDate } from '@/lib';
@@ -9,22 +8,18 @@ import { ListeningPage } from './ListeningPage';
 import { validateListeningSearch } from './load';
 import { watchesQuery, watchQuery } from './queries';
 import type { Routine } from './types';
+import { json, ok, renderRoute, type Reply } from '@/test/harness';
 
 /* Listening: the watches, one watch's sources and matches. Sample rows only. */
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 
-beforeAll(() => queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } }));
 beforeEach(() => {
-  queryClient.clear();
   queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'person', slug: null });
   queryClient.setQueryData(['directory'], { actors: [], byId: {} });
 });
-afterEach(() => vi.unstubAllGlobals());
 
-type Reply = { status: number; body: unknown };
 type Sent = { url: string; method: string; body: unknown };
-const ok = (body: unknown): Reply => ({ status: 200, body });
 const nothing = (): Reply => ({ status: 404, body: { error: { code: 'not_found', detail: 'Not found' } } });
 /** Answers every call with `reply`, keeping each write the page sends. */
 function record(reply: (url: string, method: string) => Reply = nothing): Sent[] {
@@ -33,7 +28,7 @@ function record(reply: (url: string, method: string) => Reply = nothing): Sent[]
     const method = init?.method ?? 'GET';
     if (method !== 'GET') sent.push({ url: String(url), method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
     const r = reply(String(url), method);
-    return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } });
+    return json(r.body, r.status);
   });
   return sent;
 }
@@ -60,13 +55,7 @@ function show(at: string) {
       </>
     ),
   });
-  const router = createRouter({ routeTree: root.addChildren([page]), history: createMemoryHistory({ initialEntries: [at] }) });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
-  return router;
+  return renderRoute(root.addChildren([page]), at);
 }
 
 const watch = (over: Partial<Routine> = {}) =>

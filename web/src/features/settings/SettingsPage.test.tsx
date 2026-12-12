@@ -1,9 +1,9 @@
-import { notifyManager, QueryClientProvider } from '@tanstack/react-query';
+import { notifyManager } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from '@tanstack/react-router';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import type { DirectoryView } from '@/api/schema';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot } from '@/actions';
 import { clearHeld, heldCount, noteView, queryClient, recentViewsNow, setRecentHere } from '@/data';
 import { hold } from '@/data/held';
@@ -31,6 +31,7 @@ import {
 import { ContactFields } from './Catalog';
 import { SettingsPage } from './SettingsPage';
 import { listedPlan, plansList } from './subscriptionFixture';
+import { mockFetch, ok, renderRoute, type Reply } from '@/test/harness';
 
 // jsdom has no layout: the list draws every row, and End stands for reaching its end.
 vi.mock('@/kit/VirtualList', () => ({
@@ -48,21 +49,17 @@ vi.mock('@/kit/VirtualList', () => ({
 vi.mock('@/search', () => ({ SearchDialog: () => null }));
 vi.mock('@/tico/dot', () => ({ Dot: () => null, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 
-type Reply = { status: number; body: unknown };
 let sent: { url: string; method: string; body: unknown }[] = [];
 let read: string[] = [];
 /** Anything `reply` leaves (undefined) answers 200 with {}. */
 function serve(reply: (url: string, method: string) => Reply | Promise<Reply> | undefined = () => undefined) {
-  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
-    const method = init?.method ?? 'GET';
-    if (method === 'GET') read.push(String(url));
-    else sent.push({ url: String(url), method, body: typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body });
-    const r = (await reply(String(url), method)) ?? (String(url) === '/api/v2/directory' ? ok(NO_DIRECTORY) : ok({}));
-    return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } });
+  mockFetch(async (url, method, body) => {
+    if (method === 'GET') read.push(url);
+    else sent.push({ url, method, body });
+    return (await reply(url, method)) ?? (url === '/api/v2/directory' ? ok(NO_DIRECTORY) : ok({}));
   });
 }
 
-const ok = (body: unknown): Reply => ({ status: 200, body });
 
 /** No directory connected, as the server answers it: every field there, at its empty value. */
 const NO_DIRECTORY: DirectoryView = {
@@ -89,14 +86,7 @@ function show(node: ReactNode, at: string, load?: () => unknown) {
       </>
     ),
   });
-  const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: [at] }) });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-      <Toasts />
-    </QueryClientProvider>,
-  );
-  return router;
+  return renderRoute(root, at, { beside: <Toasts /> });
 }
 
 const CONFIG = { company_name: 'Sample Co', owner_email: 'owner@example.test', version: '0.0.1', app_name: 'Tico', public_url: '' };
@@ -139,7 +129,6 @@ const unfold = async (name: string) => {
 };
 
 beforeAll(() => {
-  queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
   // An observer's queued notification must run before jsdom tears down the React window.
   notifyManager.setScheduler(queueMicrotask);
 });
@@ -152,7 +141,6 @@ beforeEach(() => {
   queryClient.setQueryData(['directory'], { actors: [], byId: {} });
   queryClient.setQueryData(['config'], CONFIG);
 });
-afterEach(() => vi.unstubAllGlobals());
 
 describe('Settings', () => {
   it('offers Social in the Settings navigation and opens its Gateway setup state', async () => {
@@ -812,12 +800,7 @@ describe('Settings › General @s1072', () => {
         return <SettingsPage key={section} section={section as 'general' | 'status'} open={open} />;
       },
     });
-    const router = createRouter({ routeTree: root.addChildren([page]), history: createMemoryHistory({ initialEntries: ['/settings/status'] }) });
-    render(
-      <QueryClientProvider client={queryClient}>
-        <RouterProvider router={router} />
-      </QueryClientProvider>,
-    );
+    const router = renderRoute(root.addChildren([page]), '/settings/status');
     const github = await screen.findByTitle('GitHub');
     expect(within(github).getByText('Look')).toBeTruthy();
     // The kit's link is a plain anchor in tests (main.tsx hands it the router's): follow its address the same way.

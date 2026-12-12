@@ -1,7 +1,6 @@
-import { QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider, type AnyRouter } from '@tanstack/react-router';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createRootRoute, createRoute, Outlet, type AnyRouter } from '@tanstack/react-router';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CalendarEvents, CalendarOccurrence } from '@/api/schema';
 import { ActionsRoot, run } from '@/actions';
 import './actions';
@@ -12,16 +11,13 @@ import { calendarSearch, parseDay, rangeOf } from './model';
 import { eventsQuery, findEventsQuery, liveCallsQuery, meetingsQuery } from './queries';
 import { loadCalendar } from './routing';
 import { meetingAnswer } from './meetingFixture';
+import { json, renderRoute } from '@/test/harness';
 
 vi.mock('@/tico/dot', () => ({
   Dot: () => <span className="dot" />,
   CallBars: () => null,
   dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null },
 }));
-
-beforeAll(() => {
-  queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false, staleTime: Infinity } });
-});
 
 const DAY = '2026-11-18';
 const at = (h: number, m = 0) => new Date((parseDay(DAY) as Date).getTime() + (h * 60 + m) * 60_000).toISOString();
@@ -64,13 +60,7 @@ function show(path: string): AnyRouter {
     ),
   });
   const cal = createRoute({ getParentRoute: () => root, path: '/calendar', validateSearch: calendarSearch, component: CalendarPage });
-  const router = createRouter({ routeTree: root.addChildren([cal]), history: createMemoryHistory({ initialEntries: [path] }) });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-      <Toasts />
-    </QueryClientProvider>,
-  );
+  const router = renderRoute(root.addChildren([cal]), path, { beside: <Toasts /> });
   return router as unknown as AnyRouter;
 }
 
@@ -79,7 +69,6 @@ let refuse: () => void = () => {};
 /** A removal sent and not yet answered. */
 let removing = false;
 beforeEach(() => {
-  queryClient.clear();
   fetches.length = 0;
   removing = false;
   queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'person', slug: null });
@@ -92,12 +81,11 @@ beforeEach(() => {
     if (init?.method === 'DELETE') {
       removing = true;
       await new Promise<void>((r) => (refuse = r));
-      return new Response(JSON.stringify({ error: { code: 'forbidden', detail: 'Only the organizer can remove it' } }), { status: 403, headers: { 'Content-Type': 'application/json' } });
+      return json({ error: { code: 'forbidden', detail: 'Only the organizer can remove it' } }, 403);
     }
-    return new Response(JSON.stringify(events([])), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    return json(events([]));
   });
 });
-afterEach(() => vi.unstubAllGlobals());
 
 const block = (title: string) =>
   screen.getAllByTitle(new RegExp(`^${title},`)).find((el) => el.classList.contains('ev') || el.classList.contains('mi')) as HTMLElement;

@@ -14,7 +14,6 @@ function stubNotification(permission: NotificationPermission, answer: Notificati
 }
 
 afterEach(() => {
-  vi.unstubAllGlobals();
   run.mockClear();
 });
 

@@ -1,9 +1,9 @@
-import { QueryClientProvider } from '@tanstack/react-query';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { directoryQuery, queryClient, type Actor } from '@/data';
 import { NO_SIDEBAR_SKILL, TeammateChat } from './TeammateChat';
+import { withQuery } from '@/test/harness';
 
 vi.mock('@/conversation', async () => ({
   timelineQuery: (await import('@/conversation/queries')).timelineQuery,
@@ -37,10 +37,6 @@ vi.mock('@/conversation', async () => ({
     </>
   ),
 }));
-
-beforeAll(() => {
-  queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
-});
 
 const pat: Actor = { id: 'human:p1', kind: 'person', name: 'Pat Doe' };
 const ana: Actor = { id: 'bot:0190-ana', kind: 'agent', name: 'Ana', slug: 'ana' };
@@ -76,14 +72,9 @@ beforeEach(() => {
     return Response.json({});
   });
 });
-afterEach(() => vi.unstubAllGlobals());
 
 const show = (who: string) =>
-  render(
-    <QueryClientProvider client={queryClient}>
-      <TeammateChat who={who} />
-    </QueryClientProvider>,
-  );
+  render(<TeammateChat who={who} />, { wrapper: withQuery });
 
 describe('TeammateChat', () => {
   it('never asks for a chat with myself, even before it knows who I am', async () => {

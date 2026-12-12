@@ -1,9 +1,7 @@
-import { QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRouter, RouterProvider, useLocation, useRouter } from '@tanstack/react-router';
+import { createRootRoute, createRouter, RouterProvider, useLocation, useRouter } from '@tanstack/react-router';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { useLayoutEffect, type ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { queryClient } from '@/data';
 import { Dock } from '@/kit/Dock';
 import { useCards } from '@/kit/Popover';
 import { forgetPlaces } from '@/lib';
@@ -13,6 +11,7 @@ import { Frame, foldSheet } from '@/shell/Frame';
 import { Sheet } from '@/shell/Sheet';
 import { setThreadSheet } from '@/tico/threads/state';
 import { PhoneCards, usePhoneCards, type PhoneCardsProps } from './PhoneCards';
+import { renderAt } from '@/test/harness';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => null, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 vi.mock('@/tico/power', () => ({ useTicoPower: () => undefined }));
@@ -24,7 +23,6 @@ const width = (w: number) =>
     window.dispatchEvent(new Event('resize'));
   });
 afterEach(() => {
-  queryClient.clear();
   width(1440);
   window.history.replaceState(null, '', '/');
   forgetPlaces();
@@ -34,14 +32,7 @@ afterEach(() => {
 /** The frame as the root draws it, on a phone, at an address. */
 function onPhone(node: () => ReactNode, at: string) {
   width(390);
-  const root = createRootRoute({ component: node });
-  const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: [at] }) });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
-  return router;
+  return renderAt(node, at);
 }
 
 const cards = (more: Partial<PhoneCardsProps> = {}) => (

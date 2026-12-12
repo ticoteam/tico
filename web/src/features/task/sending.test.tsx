@@ -1,6 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
 // eslint-disable-next-line no-restricted-imports -- the test plays the server's stream, as the shell's startLive opens it
@@ -11,6 +11,7 @@ import { FakeEventSource, opening, task, taskFrame } from '@/live/fake-stream';
 import { flushFrame } from '@/live/frame';
 import { resetFollows } from '@/live/follow';
 import { followSend, markLine, rowWhere, SendMark, type SendWhere } from './sending';
+import { json } from '@/test/harness';
 
 /* After Approve on an email: the toast counts down the undo window, then says Sent or Not sent; the email's quiet line
    says Sending, then Sent. The send is read once; each move after that comes on the live stream as its tasks' rows
@@ -22,9 +23,7 @@ let reads = 0;
 let seq = 900;
 const base = { id: 's1', mailbox: 'legal@acme.example', recipients: ['dexter@acme.example'], attachments: [], detail: '', finished_at: null };
 
-beforeAll(() => queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } }));
 beforeEach(() => {
-  queryClient.clear();
   reads = 0;
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(NOW);
@@ -33,7 +32,7 @@ beforeEach(() => {
     if (mine) reads++;
     const { not_before, ...rest } = send;
     const body = mine ? { send: { ...base, ...rest }, body: '', bodies: [], preview_complete: true, not_before: not_before ?? null } : {};
-    return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    return json(body);
   });
   FakeEventSource.all = [];
   vi.stubGlobal('EventSource', FakeEventSource);
@@ -44,7 +43,6 @@ afterEach(() => {
   stopLive();
   resetFollows();
   vi.useRealTimers();
-  vi.unstubAllGlobals();
 });
 
 /** The send moved: the server sends the task its OK sits on again, with the send's newest state. */

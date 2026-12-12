@@ -12,6 +12,7 @@ import { InboxDeck, PUSH_BACK } from './InboxDeck';
 import type { InboxItem } from './queries';
 import type * as TaskExports from '@/features/task/exports';
 import { leftCount, markRead, pendingKey, readAfterReply, visible, type Pending, type Triage } from './triage';
+import { json, renderAt, renderRoute } from '@/test/harness';
 
 /* The Inbox's cards: a thread is read in place without being marked read by it (only Mark read does that, after its
    Undo window, as one write up to what the card showed), and a task's ask is answered, never marked Done. The chat
@@ -69,7 +70,7 @@ beforeEach(() => {
       const body = reads(url);
       if (body === null) return new Promise<Response>(() => undefined);
       if (body instanceof Response) return body;
-      return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      return json(body);
     }
     sent.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : null, keepalive: !!init?.keepalive });
     return answer();
@@ -219,7 +220,7 @@ describe('an Inbox card', () => {
   it('shows a not-connected message and Email settings link on mail 403 not_connected instead of Retry', async () => {
     reads = (url) =>
       url.includes('/api/v2/mail/threads/')
-        ? new Response(JSON.stringify({ error: { code: 'not_connected', detail: 'No Google grant' } }), { status: 403, headers: { 'Content-Type': 'application/json' } })
+        ? json({ error: { code: 'not_connected', detail: 'No Google grant' } }, 403)
         : {};
     draw(<InboxCard item={MAIL} triage={triage()} />);
     expect(await screen.findByText(/Mail isn’t connected/)).toBeTruthy();
@@ -379,10 +380,7 @@ describe('answered on the card', () => {
       approval: { file_id: 'f1', version: 2 },
     };
     answer = () =>
-      new Response(JSON.stringify({ task: { id: 'k1', version: 4 }, moved: true, version: 4 }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
+      json({ task: { id: 'k1', version: 4 }, moved: true, version: 4 });
     const t = triage();
     const { unmount } = draw(
       <InboxDeck items={[{ ...APPROVAL, line: 'Short...' }]} current={{ ...APPROVAL, line: 'Short...' }} triage={t} onStep={() => undefined} />,
@@ -435,10 +433,7 @@ describe('answered on the card', () => {
     // Unrelated unmet gate (e.g. pr_merged) omits `why` so fixed gates aren't silently bypassed, and a rule `held` answer keeps the card.
     sent.length = 0;
     answer = () =>
-      new Response(JSON.stringify({ task: { id: 'k1', version: 3 }, held: { id: 'h1', text: 'Held by rule' } }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
+      json({ task: { id: 'k1', version: 3 }, held: { id: 'h1', text: 'Held by rule' } });
     const t3 = triage();
     draw(<InboxDeck items={[APPROVAL]} current={APPROVAL} triage={t3} onStep={() => undefined} />, {
       id: 'k1',
@@ -536,7 +531,7 @@ describe('Mark read', () => {
   });
 
   it('puts the card back when the write fails or the item moved on', async () => {
-    answer = () => new Response(JSON.stringify({ error: { code: 'version', detail: 'Changed' } }), { status: 409, headers: { 'Content-Type': 'application/json' } });
+    answer = () => json({ error: { code: 'version', detail: 'Changed' } }, 409);
     shown('th1', [2]);
     const t = triage();
     markRead(t, THREAD);
@@ -584,12 +579,7 @@ describe('card swiping and action info popovers', () => {
         </>
       ),
     });
-    const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/inbox'] }) });
-    render(
-      <QueryClientProvider client={queryClient}>
-        <RouterProvider router={router} />
-      </QueryClientProvider>,
-    );
+    renderRoute(root, '/inbox');
     return { t, onStep, commits };
   }
 
@@ -634,13 +624,7 @@ describe('card swiping and action info popovers', () => {
       setActive = setCur;
       return <InboxDeck items={cur ? [cur] : []} current={cur} triage={t} onStep={onStep} />;
     };
-    const root = createRootRoute({ component: Host });
-    const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/inbox'] }) });
-    render(
-      <QueryClientProvider client={queryClient}>
-        <RouterProvider router={router} />
-      </QueryClientProvider>,
-    );
+    renderAt(Host, '/inbox');
     const stage = await screen.findByTestId('inbox-card-swipe');
     fireEvent.pointerDown(stage, { pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: 260, clientY: 120 });
     fireEvent.pointerMove(stage, { pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: 120, clientY: 122 });

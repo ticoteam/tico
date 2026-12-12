@@ -1,6 +1,6 @@
 import { createRef } from 'react';
 import { act, render, screen, within } from '@testing-library/react';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { VirtualList, type VirtualListHandle } from './VirtualList';
 
 // jsdom lays nothing out: give every element a 340 x 400 box so the list has a window to fill.
@@ -38,7 +38,6 @@ describe('VirtualList', () => {
 });
 
 describe('a timeline', () => {
-  afterEach(() => vi.unstubAllGlobals());
 
   it('stays at its end when its window gets shorter or taller, and keeps its place when scrolled up', () => {
     // Every observer, with what it watches: a resize is told to the ones watching the scroller.

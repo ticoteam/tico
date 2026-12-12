@@ -1,12 +1,13 @@
-import { QueryClientProvider, useQuery } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { useQuery } from '@tanstack/react-query';
+import { createRootRoute } from '@tanstack/react-router';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/api/client';
 import { queryClient } from '@/data';
 import { PlanLock } from './PlanLock';
 import { checkPlan, lockOf } from './queries';
+import { renderRoute } from '@/test/harness';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 
@@ -16,12 +17,7 @@ const locked = (reason: string | null = 'unpaid', billing_url: unknown = PAY) =>
 
 function show(node: ReactNode) {
   const root = createRootRoute({ component: () => node });
-  const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/tasks'] }) });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
+  renderRoute(root, '/tasks');
 }
 
 /** A read the server refused while locked; `answer` decides what the next read gets. */
@@ -29,14 +25,9 @@ async function refuse(answer: () => unknown) {
   await queryClient.prefetchQuery({ queryKey: ['directory'], queryFn: async () => answer(), retry: false });
 }
 
-beforeAll(() => {
-  queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
-});
 beforeEach(() => {
-  queryClient.clear();
   queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'person', slug: null });
 });
-afterEach(() => vi.unstubAllGlobals());
 
 describe('Your plan needs attention @s1224', () => {
   it('reads the lock from a refusal, and only from a locked one', () => {

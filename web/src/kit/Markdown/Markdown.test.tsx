@@ -1,9 +1,8 @@
 import { cleanup, render, within } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { InViewer } from '@/kit/Viewer';
 import { headings, Markdown } from './Markdown';
 
-afterEach(cleanup);
 const draw = (text: string, compact = false) => render(<Markdown text={text} compact={compact} />).container;
 
 describe('Markdown', () => {

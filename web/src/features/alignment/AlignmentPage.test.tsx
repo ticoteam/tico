@@ -1,8 +1,7 @@
-import { QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from '@tanstack/react-router';
+import { createRootRoute, createRoute, Outlet } from '@tanstack/react-router';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type * as Actions from '@/actions';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient, type Actor } from '@/data';
 import { goalsTreeQuery } from '@/features/company/exports';
 import { Toasts } from '@/kit/Toast';
@@ -10,6 +9,7 @@ import { closeKeyboard } from '@/lib/keyboard';
 import { AlignmentPage } from './AlignmentPage';
 import { takesGoal } from './parts';
 import { alignmentSearch } from './routing';
+import { mockFetch, ok, renderRoute } from '@/test/harness';
 
 const asked = vi.hoisted(() => [] as unknown[]);
 const previewed = vi.hoisted(() => [] as unknown[]);
@@ -32,8 +32,6 @@ vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: 
 /* Alignment on its reads: the company's goals over the chart, My team by default, each goal's dot and title changed in
    place, the cadence tag, and an update opened beside its author. Made-up teammates at Acme only. */
 
-type Reply = { status: number; body: unknown };
-const ok = (body: unknown): Reply => ({ status: 200, body });
 const posts: { path: string; body: unknown }[] = [];
 
 const actor = (id: string, kind: 'person' | 'agent', name: string, reportsTo?: string, slug?: string): Actor => ({ id, kind, name, ...(reportsTo && { reportsTo }), ...(slug && { slug }) });
@@ -81,10 +79,10 @@ let every = 168;
 let held: Record<string, typeof U1> = {};
 
 function serve() {
-  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
-    const u = new URL(String(url), 'http://x');
+  mockFetch((url, method, _body, init) => {
+    const u = new URL(url, 'http://x');
     const path = u.pathname.replace('/api/v2', '');
-    if ((init?.method ?? 'GET') === 'POST') {
+    if (method === 'POST') {
       const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
       posts.push({ path, body });
       const colour = /^\/goals\/([^/]+)\/status$/.exec(path);
@@ -95,8 +93,7 @@ function serve() {
       }
       return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
-    const r: Reply =
-      path === '/goals/tree'
+    return path === '/goals/tree'
         ? ok(tree)
         : path === '/goals/needs-you'
           ? ok({ items: needs })
@@ -109,7 +106,6 @@ function serve() {
               : path === '/updates/u1'
                 ? ok({ update: held.u1 })
                 : { status: 404, body: {} };
-    return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } });
   });
 }
 
@@ -119,25 +115,17 @@ async function show(at = '/alignment') {
   await queryClient.prefetchQuery(goalsTreeQuery);
   const root = createRootRoute({ component: Outlet });
   const page = createRoute({ getParentRoute: () => root, path: '/alignment', validateSearch: alignmentSearch, component: () => <AlignmentPage search={page.useSearch()} /> });
-  const router = createRouter({ routeTree: root.addChildren([page]), history: createMemoryHistory({ initialEntries: [at] }) });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
-  return router;
+  return renderRoute(root.addChildren([page]), at);
 }
 const row = (name: string) => screen.getByText(name, { selector: '.al-name' }).closest<HTMLElement>('.al-row')!;
 const strip = () => screen.getByRole('region', { name: 'Company goals' });
 const named = () => screen.getAllByText(/^(Ana|Bo|Cy|Dev|Ops)$/, { selector: '.al-name' }).map((e) => e.textContent);
 
 beforeAll(() => {
-  queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
   // jsdom draws nothing, so it has no scrollIntoView: a goal the address names is brought into view with it
   Element.prototype.scrollIntoView ??= () => {};
 });
 beforeEach(() => {
-  queryClient.clear();
   posts.length = 0;
   asked.length = 0;
   previewed.length = 0;
@@ -155,10 +143,6 @@ beforeEach(() => {
 });
 // Unmount before the fake server goes: a draft saved as its page closes must reach it, not the real fetch, whose
 // network failure the client retries into a later test.
-afterEach(() => {
-  cleanup();
-  vi.unstubAllGlobals();
-});
 
 describe('Alignment', () => {
   it('shows the company’s goals over My team: each teammate’s goals, cadence and newest update, with no tabs or scorecard', async () => {

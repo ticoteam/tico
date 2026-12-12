@@ -1,12 +1,13 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { QueryClient } from '@tanstack/react-query';
+import { createRootRoute } from '@tanstack/react-router';
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
 import { AskCard, AskSlot } from '@/features/task/exports';
 import { InboxPage } from './InboxPage';
 import type { Inbox, InboxItem } from './queries';
 import type { Triage } from './triage';
+import { json, renderRoute } from '@/test/harness';
 
 /* The Inbox page as Decide's answers land: a read again (the live `inbox` signal) reorders the list, and the card on
    screen stays the one the person was reading, past the pages loaded too; a page read after the order moved starts
@@ -89,9 +90,9 @@ beforeEach(() => {
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
     const cursor = new URL(String(input instanceof Request ? input.url : input), 'http://x').searchParams.get('cursor');
     const body = paged ? paged(cursor) : answer;
-    if (body === 'fail') return new Response(JSON.stringify({ error: { code: 'server_error', detail: 'Down' } }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+    if (body === 'fail') return json({ error: { code: 'server_error', detail: 'Down' } }, 500);
     if (!body) return new Promise<Response>(() => undefined);
-    return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    return json(body);
   });
 });
 afterEach(() => {
@@ -103,12 +104,7 @@ afterEach(() => {
 function draw(open: Parameters<typeof InboxPage>[0] = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const root = createRootRoute({ component: () => <InboxPage {...open} /> });
-  const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/inbox'] }) });
-  render(
-    <QueryClientProvider client={client}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
+  renderRoute(root, '/inbox', { client });
   return client;
 }
 
@@ -323,9 +319,9 @@ describe('the Inbox page', () => {
           puts.push(body);
           sources = sources.map((s) => (body.modes && s.id in body.modes ? { ...s, mode: body.modes[s.id]! } : s));
         }
-        return new Response(JSON.stringify({ sources }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        return json({ sources });
       }
-      return new Response(JSON.stringify(answer), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      return json(answer);
     });
 
     draw();

@@ -68,7 +68,6 @@ afterEach(() => {
   vi.clearAllMocks();
   sent.failed.mockReturnValue(undefined);
   forgetReplies();
-  localStorage.clear();
 });
 
 describe('the Inbox’s reply box', () => {

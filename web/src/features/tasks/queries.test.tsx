@@ -1,7 +1,5 @@
-import { QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
-import type { ReactNode } from 'react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
 import { keys } from '@/data/keys';
 // eslint-disable-next-line no-restricted-imports -- the test plays the server's stream, as the shell's startLive opens it
@@ -12,24 +10,15 @@ import { FakeEventSource, opening, task, taskFrame } from '@/live/fake-stream';
 import { flushFrame } from '@/live/frame';
 import { resetFollows } from '@/live/follow';
 import { createTask, flowCountQuery, listParams, moveTask, movesThread, pipelinesQuery, pipelineTasksQuery, shelfParams, shelfQuery, useContactNames, useFlowCountRefresh, useThreadTasks, type TaskItem, type TaskPage } from './queries';
+import { json, withQuery } from '@/test/harness';
 
-beforeAll(() => {
-  queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
-});
-
-beforeEach(() => {
-  queryClient.clear();
-});
 
 afterEach(() => {
   cleanup();
   stopLive();
   resetFollows();
-  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
-
-const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
 
 describe('useFlowCountRefresh', () => {
   it('enforces a minimum 1_000 ms floor when snooze_refresh_in_ms <= 0 so it never storms at 0 ms', async () => {
@@ -40,7 +29,7 @@ describe('useFlowCountRefresh', () => {
       return Response.json({ actor: 'human:me', count: 1, flow_count: 1, snooze_refresh_in_ms: 0 });
     });
 
-    renderHook(() => useFlowCountRefresh(true), { wrapper });
+    renderHook(() => useFlowCountRefresh(true), { wrapper: withQuery });
     await vi.waitFor(() => expect(calls).toBe(1));
 
     // Advance 999 ms: must NOT have triggered a refetch storm
@@ -70,7 +59,7 @@ describe('useContactNames', () => {
     });
 
     const pages = [[{ entity_id: 'org/acme' }]];
-    const { result } = renderHook(() => useContactNames(pages), { wrapper });
+    const { result } = renderHook(() => useContactNames(pages), { wrapper: withQuery });
     await waitFor(() => expect(result.current.get('org/acme')).toBe('Acme Corp'));
 
     // Trigger background refetch (e.g. window focus / invalidation)
@@ -90,7 +79,6 @@ describe('useContactNames', () => {
 });
 
 const row = (id: string, stage = 's1') => ({ id, number: 1, title: id, status: 'open', pipeline_id: 'p1', stage_id: stage, owner_id: null, labels: [], turn: null, updated_at: '2026-01-01T00:00:00Z', version: 1 }) as TaskItem;
-const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
 
 describe('a list read again (a live change, the person’s own write)', () => {
   it('keeps the rows its More pages added: it reads on until it holds as many as before', async () => {
@@ -160,7 +148,7 @@ describe('a thread’s tasks (This thread, the Team column’s lights)', () => {
     startLive();
     FakeEventSource.last.feed(opening(900));
 
-    renderHook(() => useThreadTasks('th1', 'human:maya'), { wrapper });
+    renderHook(() => useThreadTasks('th1', 'human:maya'), { wrapper: withQuery });
     await vi.waitFor(() => expect(reads).toBe(1));
 
     const feed = (seq: number) => {

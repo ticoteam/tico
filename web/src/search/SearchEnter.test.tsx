@@ -62,7 +62,6 @@ afterEach(() => {
   bind({ router: null });
   gather.mockReset();
   vi.restoreAllMocks();
-  vi.unstubAllGlobals();
 });
 
 describe('Search Enter opens an exact match, else adds a task, and never hands the words to Tico', () => {

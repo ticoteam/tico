@@ -1,13 +1,12 @@
-import { QueryClientProvider } from '@tanstack/react-query';
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
 import { ticoFeedQuery, useFeedLines, type TicoFeed } from './feed';
+import { withQuery } from '@/test/harness';
 
 afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
-  queryClient.clear();
 });
 
 describe('useFeedLines blocker timer', () => {
@@ -27,7 +26,7 @@ describe('useFeedLines blocker timer', () => {
     const invalidate = vi.spyOn(queryClient, 'invalidateQueries').mockResolvedValue();
 
     const { unmount } = renderHook(() => useFeedLines(true), {
-      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+      wrapper: withQuery,
     });
 
     // Every scheduled timer delay must stay within the 32-bit signed int limit (2_147_483_647 ms)

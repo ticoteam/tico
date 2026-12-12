@@ -1,11 +1,12 @@
 import { QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
 import { flowQuery, type ApprovalItem, type Flow, type FlowItem, type FlowRequest } from '@/features/tasks/routing';
 import { Toasts } from '@/kit/Toast';
 import { answerAsk } from './queries';
 import { RequestCard } from './Requests';
+import { json } from '@/test/harness';
 
 /* Needs you's requests without a task (master plan P1): an access request (Grant, Read only, Decline), a key card (the
    key, then Save) and a key-drop proposal (Grant selected). Each press goes to the kind's own route, and once the
@@ -61,7 +62,6 @@ const sent: { url: string; body: Record<string, unknown> }[] = [];
 let waiting: FlowRequest[] = [];
 let reply: (url: string) => Reply | Promise<Reply> | null = () => null;
 
-beforeAll(() => queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } }));
 beforeEach(() => {
   sent.length = 0;
   reply = () => null;
@@ -76,10 +76,9 @@ beforeEach(() => {
       r = (await reply(String(url))) ?? { body: {} };
       if ((r.status ?? 200) === 200 && (r.body as { state?: string }).state !== 'open') waiting = waiting.filter((it) => !String(url).includes(`/${it.id.split(':')[1]}/`));
     } else if (String(url).includes('/needs-you')) r = { body: { actor: 'human:me', items: waiting, next: null } };
-    return new Response(JSON.stringify(r.body), { status: r.status ?? 200, headers: { 'Content-Type': 'application/json' } });
+    return json(r.body, r.status ?? 200);
   });
 });
-afterEach(() => vi.unstubAllGlobals());
 
 function Requests() {
   const { data } = useQuery(flowQuery);

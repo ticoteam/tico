@@ -1,12 +1,10 @@
-import { QueryClientProvider } from '@tanstack/react-query';
-import { RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
-import { act, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createRootRoute, createRoute } from '@tanstack/react-router';
+import { act, fireEvent, screen } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { meQuery, queryClient } from '@/data';
 import { SettingsPage } from './SettingsPage';
+import { ok, renderRoute, type Reply } from '@/test/harness';
 
-type Reply = { status: number; body: unknown };
-const ok = (body: unknown): Reply => ({ status: 200, body });
 
 let routeReply: (url: string, init?: RequestInit) => Reply | undefined = () => undefined;
 const calls: Array<{ url: string; method: string; body?: unknown }> = [];
@@ -37,13 +35,7 @@ function show(at = '/settings/status?view=monitor') {
       );
     },
   });
-  const router = createRouter({ routeTree: root.addChildren([page]), history: createMemoryHistory({ initialEntries: [at] }) });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
-  return router;
+  return renderRoute(root.addChildren([page]), at);
 }
 
 const ACTIVITY = {
@@ -99,7 +91,6 @@ const REFUSALS = {
 };
 
 beforeEach(() => {
-  queryClient.clear();
   calls.length = 0;
   queryClient.setQueryData(meQuery.queryKey, { actor: 'human:ana', role: 'owner', name: 'Ana Sample' } as never);
   vi.stubGlobal(
@@ -113,10 +104,6 @@ beforeEach(() => {
       return new Response(JSON.stringify(res.body), { status: res.status, headers: { 'content-type': 'application/json' } });
     }),
   );
-});
-
-afterEach(() => {
-  vi.unstubAllGlobals();
 });
 
 describe('Settings › Monitor', () => {

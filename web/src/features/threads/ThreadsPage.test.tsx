@@ -1,8 +1,7 @@
-import { QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { createRootRoute } from '@tanstack/react-router';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { useState, type ReactNode } from 'react';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { run } from '@/actions';
 // eslint-disable-next-line no-restricted-imports -- the test lends its router to dispatch, as the shell's ActionsRoot does
 import { bind } from '@/actions/bind';
@@ -21,6 +20,7 @@ import { loadThreads } from './routing';
 import { TeamThread } from './TeamThread';
 import { ThreadHead } from './ThreadHead';
 import { ThreadsPage } from './ThreadsPage';
+import { mockFetch, ok, renderRoute, type Reply } from '@/test/harness';
 
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn() }));
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
@@ -29,26 +29,20 @@ vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: 
 const saved = Object.getOwnPropertyDescriptor(Element.prototype, 'clientHeight');
 beforeAll(() => {
   Object.defineProperty(Element.prototype, 'clientHeight', { configurable: true, get: () => 600 });
-  queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
 });
 afterAll(() => {
   if (saved) Object.defineProperty(Element.prototype, 'clientHeight', saved);
 });
 
-type Reply = { status: number; body: unknown };
 const calls: { url: string; method: string; body: unknown }[] = [];
-const ok = (body: unknown = {}): Reply => ({ status: 200, body });
 /** `reply` answers what the test is about; anything else gets an empty list, and a thread's calls none. */
 function serve(reply: (url: string, method: string) => Reply | Promise<Reply> | undefined = () => undefined) {
-  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
-    const method = init?.method ?? 'GET';
-    calls.push({ url: String(url), method, body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined });
-    const r =
-      (await reply(String(url), method)) ??
-      (/\/threads\/[^/]+\/calls/.test(String(url))
+  mockFetch(async (url, method, _body, init) => {
+    calls.push({ url, method, body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined });
+    return (await reply(url, method)) ??
+      (/\/threads\/[^/]+\/calls/.test(url)
         ? ok({ available: true, calls: [], next_scheduled: null, next_before: null, providers: ['tico'] })
         : ok({ items: [], counts: [] }));
-    return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } });
   });
 }
 const all = (method: string, path: string) => calls.filter((c) => c.method === method && c.url.split('?')[0]!.endsWith(path));
@@ -57,15 +51,7 @@ const asked = () => calls.map((c) => c.url);
 
 function show(node: ReactNode, at: string) {
   const root = createRootRoute({ component: () => node });
-  const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: [at] }) });
-  bind({ router });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-      <Toasts />
-    </QueryClientProvider>,
-  );
-  return router;
+  return renderRoute(root, at, { bind, beside: <Toasts /> });
 }
 
 const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
@@ -119,7 +105,6 @@ const people = (actors: { id: string; kind: string; name: string; slug?: string;
   queryClient.setQueryData(['directory'], { actors, byId: Object.fromEntries(actors.map((a) => [a.id, a])) });
 
 beforeEach(() => {
-  queryClient.clear();
   calls.length = 0;
   queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'person', slug: null });
   people([
@@ -128,7 +113,6 @@ beforeEach(() => {
     { id: 'bot:ops', kind: 'agent', name: 'Ops', slug: 'ops' },
   ]);
 });
-afterEach(() => vi.unstubAllGlobals());
 
 describe('A thread @s157', () => {
   it('shows its messages under its name and sends from the box', async () => {
@@ -264,7 +248,6 @@ describe('The Agent bar reads the member-private DM @4857-S28', () => {
 describe('The Agent bar that did not load @4857-S16', () => {
   it('keeps its head, the agent named and linked, where the frame puts its fold control, and says why', async () => {
     serve((url) => (url.includes('/threads/dm?') ? { status: 500, body: { error: { code: 'boom', detail: 'Broke' } } } : undefined));
-    queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
     show(<ChatSheet chat="agent:qa" />, '/tasks');
     expect(await screen.findByText("This chat didn't load · server error")).toBeTruthy();
     expect(screen.getByRole('link', { name: 'QA' }).closest('header')?.className).toContain('side-head');

@@ -1,11 +1,10 @@
-import { QueryClientProvider } from '@tanstack/react-query';
 import { act, renderHook, waitFor } from '@testing-library/react';
-import { createElement, type ReactNode } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { GetOrgResponse } from '@/api/schema';
 import { buildDirectory, identitiesOf, useActor, useActorIdentity, useDirectory, useDirectoryShape, useIdentities, useWorking, withStatus, withStatuses, type Directory } from './directory';
 import { keys } from './keys';
 import { queryClient } from './query-client';
+import { withQuery } from '@/test/harness';
 
 afterEach(() => queryClient.clear());
 
@@ -128,14 +127,13 @@ describe('directory', () => {
 
   it('keeps a row still when another agent changes', () => {
     queryClient.setQueryData(keys.directory(), dir());
-    const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client: queryClient }, children);
     let renders = 0;
     const { result } = renderHook(
       () => {
         renders++;
         return useActor('human:p1');
       },
-      { wrapper },
+      { wrapper: withQuery },
     );
     expect(result.current?.name).toBe('Dana Whit');
     const before = renders;
@@ -147,7 +145,6 @@ describe('directory', () => {
 
   it('draws a selected part again only when that part changes', () => {
     queryClient.setQueryData(keys.directory(), dir());
-    const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client: queryClient }, children);
     let renders = 0;
     const select = (d: Directory) => !!d.byId['bot:builder'];
     const { result } = renderHook(
@@ -155,7 +152,7 @@ describe('directory', () => {
         renders++;
         return useDirectory(select);
       },
-      { wrapper },
+      { wrapper: withQuery },
     );
     expect(result.current).toBe(true);
     const before = renders;
@@ -167,8 +164,7 @@ describe('directory', () => {
 
   it('keeps the org shape the same object while an agent starts and stops working', async () => {
     queryClient.setQueryData(keys.directory(), buildDirectory(org, []));
-    const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client: queryClient }, children);
-    const { result } = renderHook(() => ({ shape: useDirectoryShape(), working: useWorking('bot:builder') }), { wrapper });
+    const { result } = renderHook(() => ({ shape: useDirectoryShape(), working: useWorking('bot:builder') }), { wrapper: withQuery });
     const shape = result.current.shape;
     expect(shape?.actors.some((a) => a.id === 'bot:builder')).toBe(true);
     expect(result.current.working).toBe(false);
@@ -201,14 +197,13 @@ describe('directory', () => {
 
   it('draws a name or a face again on a rename, never on that agent’s turn', async () => {
     queryClient.setQueryData(keys.directory(), dir());
-    const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client: queryClient }, children);
     let renders = 0;
     const { result } = renderHook(
       () => {
         renders++;
         return { one: useActorIdentity('builder'), all: useIdentities() };
       },
-      { wrapper },
+      { wrapper: withQuery },
     );
     expect(result.current.one?.name).toBe('Builder');
     const before = renders;
@@ -230,10 +225,9 @@ describe('directory', () => {
   it('tells only the face whose agent flipped, through one cache listener, not a query observer per face', async () => {
     const two = { ...org, bots: [...org.bots, { id: 'writer', display_name: 'Writer', status: 'active', org_parent: '', access }] } as unknown as GetOrgResponse;
     queryClient.setQueryData(keys.directory(), buildDirectory(two, []));
-    const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client: queryClient }, children);
     const draws = { builder: 0, writer: 0 };
-    const builder = renderHook(() => (draws.builder++, useWorking('bot:builder')), { wrapper });
-    const writer = renderHook(() => (draws.writer++, useWorking('writer')), { wrapper });
+    const builder = renderHook(() => (draws.builder++, useWorking('bot:builder')), { wrapper: withQuery });
+    const writer = renderHook(() => (draws.writer++, useWorking('writer')), { wrapper: withQuery });
     expect(queryClient.getQueryCache().find({ queryKey: keys.directory(), exact: true })?.getObserversCount()).toBe(0);
     const before = { ...draws };
     await act(async () => {

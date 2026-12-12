@@ -1,7 +1,6 @@
-import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot } from '@/actions';
 import { configQuery, queryClient } from '@/data';
 // Keep the lazy Connect plan and Google imports' transforms out of the timed parts.
@@ -11,6 +10,7 @@ import { useSetupOwed } from './gate';
 import type { SetupRecord } from './queries';
 import { SetupChat } from './SetupChat';
 import { keepTranscript, useSetupTranscript, wentLive } from './transcript';
+import { withQuery } from '@/test/harness';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 
@@ -65,21 +65,13 @@ function show() {
   });
   const tasks = createRoute({ getParentRoute: () => root, path: '/tasks', component: () => null });
   const router = createRouter({ routeTree: root.addChildren([tasks]), history: createMemoryHistory({ initialEntries: ['/'] }) });
-  const shown = render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
+  const shown = render(<RouterProvider router={router} />, { wrapper: withQuery });
   return Object.assign(router, { unmount: shown.unmount });
 }
 
 const log = () => within(screen.getByRole('log', { name: 'Setup with Tico' }));
 
-beforeAll(() => {
-  queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
-});
 beforeEach(() => {
-  queryClient.clear();
   keepTranscript([]);
   localStorage.clear();
   queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'owner', slug: null });
@@ -97,7 +89,6 @@ beforeEach(() => {
   });
 });
 afterEach(() => {
-  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -281,7 +272,7 @@ describe('What tools do you use?', () => {
 
 describe('Who sees setup', () => {
   it('only the owner of a company that owes it', () => {
-    const owed = () => renderHook(() => useSetupOwed(), { wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider> }).result.current;
+    const owed = () => renderHook(() => useSetupOwed(), { wrapper: withQuery }).result.current;
     expect(owed()).toBe(true);
     queryClient.setQueryData(['me'], { id: 'human:pat', email: '', role: 'person', slug: null });
     expect(owed()).toBe(false);

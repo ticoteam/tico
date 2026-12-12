@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Toasts } from '@/kit/Toast';
 import { accountsQuery, followSignIn, statusQuery } from './queries';
 import { SocialSettings } from './SocialSettings';
+import { json } from '@/test/harness';
 
 vi.mock(import('./queries'), async (original) => ({
   ...await original(),
@@ -82,7 +83,7 @@ function setup(options: { url?: string; who?: 'admin' | 'member'; cached?: boole
       result = { settings: { ...POLICY.settings, ...changed }, effective: changed };
     }
     if (method === 'POST' && name === 'outbound-actions') result = { action: { state: 'waiting_approval' }, created: true };
-    return new Response(JSON.stringify(result), { headers: { 'Content-Type': 'application/json' } });
+    return json(result);
   }));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   if (options.cached) {
@@ -99,7 +100,6 @@ function setup(options: { url?: string; who?: 'admin' | 'member'; cached?: boole
 
 afterEach(() => {
   cleanup();
-  vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
 

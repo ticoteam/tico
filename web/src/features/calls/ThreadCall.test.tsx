@@ -1,8 +1,7 @@
-import { QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from '@tanstack/react-router';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { createRootRoute, createRoute, Outlet } from '@tanstack/react-router';
+import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Call, CallList } from '@/api/schema';
 import { ActionsRoot } from '@/actions';
 import { configQuery, queryClient } from '@/data';
@@ -10,6 +9,7 @@ import { callCount, callLength, callWhen } from './model';
 import { callQuery, threadCallsQuery, threadLiveQuery } from './queries';
 import { resetCall } from './session';
 import { AssistantCall, callCardOf, CallCard, ThreadCallHead } from './ThreadCall';
+import { json, renderRoute } from '@/test/harness';
 
 vi.mock('@/tico/dot', () => ({
   Dot: () => <span className="dot" />,
@@ -39,10 +39,6 @@ vi.mock('livekit-client', () => {
     DisconnectReason: {},
     Track: { Source: { Microphone: 'microphone' }, Kind: { Audio: 'audio' } },
   };
-});
-
-beforeAll(() => {
-  queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false, staleTime: Infinity } });
 });
 
 const ID = '0f8fad5b-d9cb-469f-a165-70867728950e';
@@ -103,13 +99,12 @@ beforeEach(() => {
     const method = init?.method ?? 'GET';
     if (method !== 'GET') sent.push({ method, url: String(url), body: init?.body ? JSON.parse(String(init.body)) : null });
     if (method !== 'GET') await hold;
-    return new Response(JSON.stringify(answer(String(url))), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    return json(answer(String(url)));
   });
 });
 afterEach(() => {
   cleanup();
   resetCall();
-  vi.unstubAllGlobals();
 });
 
 const fold = vi.fn();
@@ -124,13 +119,7 @@ function show(node: ReactNode) {
   });
   const page = createRoute({ getParentRoute: () => root, path: '/threads/th1', component: () => node });
   const callPage = createRoute({ getParentRoute: () => root, path: '/call/$room', component: () => <h1>Call page</h1> });
-  const router = createRouter({ routeTree: root.addChildren([page, callPage]), history: createMemoryHistory({ initialEntries: ['/threads/th1'] }) });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
-  return router;
+  return renderRoute(root.addChildren([page, callPage]), '/threads/th1');
 }
 
 describe('A thread’s call control', () => {

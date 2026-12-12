@@ -1,41 +1,23 @@
-import { QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from '@tanstack/react-router';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configQuery, queryClient } from '@/data';
 import { pageVersionQuery } from '@/features/task/routing';
 import { agentsQuery, groupsQuery, peopleQuery } from '@/features/team/routing';
 import { LibraryPage } from './LibraryPage';
 import { PageActionDialog } from './PageActionDialog';
 import { fileVersionsQuery, libraryPageQuery } from './queries';
+import { json, mountAt, withQuery } from '@/test/harness';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 
-beforeAll(() => queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } }));
 beforeEach(() => {
-  queryClient.clear();
   queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'person', slug: null });
   queryClient.setQueryData(['directory'], { actors: [], byId: {} });
   queryClient.setQueryData(configQuery.queryKey, {} as never);
 });
-afterEach(() => {
-  cleanup();
-  vi.unstubAllGlobals();
-});
 
-function at(path: string, node: ReactNode) {
-  const root = createRootRoute({ component: Outlet });
-  const page = createRoute({ getParentRoute: () => root, path: path.split('?')[0] ?? '/', component: () => node });
-  const any = createRoute({ getParentRoute: () => root, path: '$', component: () => null });
-  const router = createRouter({ routeTree: root.addChildren([page, any]), history: createMemoryHistory({ initialEntries: [path] }) });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
-  return router;
-}
+const at = (path: string, node: ReactNode) => mountAt(path, node);
 
 describe('LibraryPage sandbox', () => {
   const seedPage = () => {
@@ -142,17 +124,14 @@ describe('LibraryPage sandbox', () => {
     const calls: Array<{ url: string; method: string }> = [];
     vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
       calls.push({ url: String(url), method: init?.method ?? 'GET' });
-      return new Response(
-        JSON.stringify({
-          converted: true,
-          can_manage: true,
-          can_share: true,
-          can_convert: false,
-          can_request_access: false,
-          page: { ...shown.page, file_id: 'p1', audience_mode: 'listed', audience: { everyone: false, people: ['ben'], teams: [], bots: [] } },
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      );
+      return json({
+        converted: true,
+        can_manage: true,
+        can_share: true,
+        can_convert: false,
+        can_request_access: false,
+        page: { ...shown.page, file_id: 'p1', audience_mode: 'listed', audience: { everyone: false, people: ['ben'], teams: [], bots: [] } },
+      });
     });
     at('/library/pages?file=p1', <LibraryPage id="p1" search={{ file: 'p1' }} />);
     expect(await screen.findByText('Same as Legal desk')).toBeTruthy();
@@ -176,18 +155,15 @@ describe('LibraryPage sandbox', () => {
     const calls: Array<{ url: string; method: string; body?: string }> = [];
     vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
       calls.push({ url: String(url), method: init?.method ?? 'GET', body: typeof init?.body === 'string' ? init.body : undefined });
-      return new Response(
-        JSON.stringify({
-          target: 'task:t1',
-          added: { people: ['cara'], teams: [], bots: [] },
-          can_manage: true,
-          can_share: true,
-          can_convert: false,
-          can_request_access: false,
-          page: { ...shown.page, file_id: 'p1', audience_mode: 'listed' },
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      );
+      return json({
+        target: 'task:t1',
+        added: { people: ['cara'], teams: [], bots: [] },
+        can_manage: true,
+        can_share: true,
+        can_convert: false,
+        can_request_access: false,
+        page: { ...shown.page, file_id: 'p1', audience_mode: 'listed' },
+      });
     });
     at('/library/pages?file=p1', <LibraryPage id="p1" search={{ file: 'p1' }} />);
     const shareBtn = await screen.findByRole('button', { name: 'Share (2)' });
@@ -214,10 +190,7 @@ describe('LibraryPage sandbox', () => {
     const calls: Array<{ url: string; method: string }> = [];
     vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
       calls.push({ url: String(url), method: init?.method ?? 'GET' });
-      return new Response(
-        JSON.stringify({ requested: true, can_share: false, can_request_access: true }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      );
+      return json({ requested: true, can_share: false, can_request_access: true });
     });
     at('/library/pages?file=p1', <LibraryPage id="p1" search={{ file: 'p1' }} />);
     const reqBtn = await screen.findByRole('button', { name: 'Request access' });
@@ -260,28 +233,18 @@ describe('LibraryPage sandbox', () => {
     vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
       calls.push({ url: String(url), method: init?.method ?? 'GET' });
       if (String(url).includes('/convert')) {
-        return new Response(
-          JSON.stringify({
-            converted: true,
-            can_manage: true,
-            can_share: true,
-            can_convert: false,
-            can_request_access: false,
-            page: { ...(shown as { page: Record<string, unknown> }).page, audience_mode: 'listed' },
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
+        return json({
+          converted: true,
+          can_manage: true,
+          can_share: true,
+          can_convert: false,
+          can_request_access: false,
+          page: { ...(shown as { page: Record<string, unknown> }).page, audience_mode: 'listed' },
+        });
       }
-      return new Response(JSON.stringify({ people: [], groups: [], bots: [] }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
+      return json({ people: [], groups: [], bots: [] });
     });
-    render(
-      <QueryClientProvider client={queryClient}>
-        <PageActionDialog action="access" data={shown} onClose={() => {}} onLeave={async () => {}} onDuplicate={async () => {}} />
-      </QueryClientProvider>,
-    );
+    render(<PageActionDialog action="access" data={shown} onClose={() => {}} onLeave={async () => {}} onDuplicate={async () => {}} />, { wrapper: withQuery });
     expect(await screen.findByText(/Follows Legal desk until converted/)).toBeTruthy();
     const convertBtn = screen.getByRole('button', { name: 'Convert' });
     fireEvent.click(convertBtn);
@@ -322,18 +285,11 @@ describe('LibraryPage sandbox', () => {
     const calls: Array<{ url: string; method: string; body?: string }> = [];
     vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
       calls.push({ url: String(url), method: init?.method ?? 'GET', body: typeof init?.body === 'string' ? init.body : undefined });
-      return new Response(
-        JSON.stringify({
-          page: { ...(shown as { page: Record<string, unknown> }).page, audience_mode: 'listed' },
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      );
+      return json({
+        page: { ...(shown as { page: Record<string, unknown> }).page, audience_mode: 'listed' },
+      });
     });
-    render(
-      <QueryClientProvider client={queryClient}>
-        <PageActionDialog action="access" data={shown} onClose={() => {}} onLeave={async () => {}} onDuplicate={async () => {}} />
-      </QueryClientProvider>,
-    );
+    render(<PageActionDialog action="access" data={shown} onClose={() => {}} onLeave={async () => {}} onDuplicate={async () => {}} />, { wrapper: withQuery });
     fireEvent.click(await screen.findByRole('button', { name: 'Only listed' }));
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() =>

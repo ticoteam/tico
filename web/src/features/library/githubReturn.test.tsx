@@ -1,13 +1,13 @@
-import { QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRouter, RouterProvider, useSearch } from '@tanstack/react-router';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useSearch } from '@tanstack/react-router';
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
 import { GITHUB_WHY } from './githubReturn';
 import { toolsQuery, websiteToolQuery } from './queries';
 import { GITHUB_RETURNS, toolsSearch } from './search';
 import { ToolsPage } from './ToolsPage';
+import { json, renderAt } from '@/test/harness';
 
 /* GitHub's return to Tools: said once from the server's read, then taken out of the address. And a website account's
    Open browser. */
@@ -44,7 +44,7 @@ function serve(first: unknown[], authorized = false, later = first) {
         : String(url) === '/api/v2/groups'
           ? []
           : {};
-    return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    return json(body);
   });
   return reads;
 }
@@ -54,27 +54,14 @@ async function show(at: string) {
   // for 300ms after its fallback.
   await queryClient.prefetchQuery(toolsQuery);
   const Tools = () => <ToolsPage search={toolsSearch(useSearch({ strict: false }))} />;
-  const router = createRouter({ routeTree: createRootRoute({ component: Tools }), history: createMemoryHistory({ initialEntries: [at] }) });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-      <Toasts />
-    </QueryClientProvider>,
-  );
-  return router;
+  return renderAt(Tools, at, { beside: <Toasts /> });
 }
 const query = (router: Awaited<ReturnType<typeof show>>) => Object.fromEntries(new URL(router.state.location.href, 'http://x').searchParams);
 const toastOf = (text: string) => screen.findByText((_, el) => el?.tagName === 'SPAN' && el.textContent === text);
 
-beforeAll(() => queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } }));
 beforeEach(() => {
-  queryClient.clear();
   queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'owner', slug: null });
   queryClient.setQueryData(['directory'], { actors: [], byId: {} });
-});
-afterEach(() => {
-  cleanup();
-  vi.unstubAllGlobals();
 });
 
 describe("GitHub's return", () => {

@@ -1,4 +1,3 @@
-import { QueryClientProvider } from '@tanstack/react-query';
 import {
   createBrowserHistory,
   createMemoryHistory,
@@ -7,7 +6,6 @@ import {
   createRouter,
   lazyRouteComponent,
   Outlet,
-  RouterProvider,
   type AnyRouter,
   type RouteComponent,
   type RouterHistory,
@@ -25,6 +23,7 @@ import { Cover } from './Cover';
 import type * as Queries from './queries';
 import { signedIn } from './queries';
 import { isAssetFailure, startRecovery } from './recovery';
+import { renderRouter } from '@/test/harness';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 vi.mock('./queries', async (actual) => ({ ...(await actual<typeof Queries>()), signedIn: vi.fn() }));
@@ -63,13 +62,7 @@ function app(history: RouterHistory, library: RouteComponent = () => <p>Library<
   ];
   const router = createRouter({ routeTree: root.addChildren(pages), history });
   recover(router);
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-      <AssetRecovery />
-    </QueryClientProvider>,
-  );
-  return router;
+  return renderRouter(router, { beside: <AssetRecovery /> });
 }
 
 /** A dynamic import as Vite's build wraps it (__vitePreload): its failure is told as `vite:preloadError`, then thrown. */
@@ -94,11 +87,9 @@ beforeEach(() => {
 
 afterEach(() => {
   stops.splice(0).forEach((stop) => stop());
-  vi.unstubAllGlobals();
   sessionStorage.clear();
   document.head.querySelectorAll('script').forEach((s) => s.remove());
   resetBuild();
-  queryClient.clear();
 });
 
 /** An element's load error, as the browser sends it (it does not bubble; the target is the element). */

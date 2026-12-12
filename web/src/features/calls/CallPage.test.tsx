@@ -1,7 +1,6 @@
-import { QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from '@tanstack/react-router';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createRootRoute, createRoute, Outlet } from '@tanstack/react-router';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Call } from '@/api/schema';
 import { ActionsRoot, run } from '@/actions';
 import { ticoRoomQuery } from '@/conversation';
@@ -16,6 +15,7 @@ import { CallSide } from './CallSide';
 import { callQuery, ringingQuery, ticoBotQuery } from './queries';
 import { RingCard } from './RingCard';
 import { callState, resetCall } from './session';
+import { json, renderRoute } from '@/test/harness';
 
 // The stage's file preview is the library's, and the chat beside is the conversation's: not under test here.
 vi.mock('@/features/library/exports', () => ({ FilePreview: () => null }));
@@ -81,10 +81,6 @@ vi.mock('livekit-client', () => {
     DisconnectReason: { ROOM_DELETED: 'room_deleted', DUPLICATE_IDENTITY: 'duplicate_identity' },
     Track: { Source: { Microphone: 'microphone', ScreenShare: 'screen_share' }, Kind: { Audio: 'audio', Video: 'video' } },
   };
-});
-
-beforeAll(() => {
-  queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false, staleTime: Infinity } });
 });
 
 const ROOM = '0f8fad5b-d9cb-469f-a165-70867728950e';
@@ -160,13 +156,12 @@ beforeEach(() => {
                 : u.endsWith('/bots')
                   ? call({ bots: ['gm'] })
                   : call({ state: u.endsWith('/leave') || u.endsWith('/end') ? 'ended' : 'live' });
-    return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    return json(body);
   });
 });
 afterEach(() => {
   cleanup();
   resetCall();
-  vi.unstubAllGlobals();
 });
 
 // The root mounts the bar, the ring card and the toasts on every page, as __root.tsx does.
@@ -186,13 +181,7 @@ function show(at = `/call/${ROOM}`) {
   const side = createRoute({ getParentRoute: () => root, path: '/side', component: () => <CallSide room={ROOM} /> });
   const tasks = createRoute({ getParentRoute: () => root, path: '/tasks', component: () => <h1>Tasks</h1> });
   const task = createRoute({ getParentRoute: () => root, path: '/task/$task', component: () => <h1>Task</h1> });
-  const router = createRouter({ routeTree: root.addChildren([page, side, tasks, task]), history: createMemoryHistory({ initialEntries: [at] }) });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
-  return router;
+  return renderRoute(root.addChildren([page, side, tasks, task]), at);
 }
 
 async function joinNow() {
@@ -220,7 +209,7 @@ describe('Call window', () => {
 
   it('says there is no such call when the server has none, with nothing to try again', async () => {
     queryClient.removeQueries({ queryKey: callQuery(ROOM).queryKey });
-    vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ error: { code: 'not_found', message: 'No such call' } }), { status: 404, headers: { 'Content-Type': 'application/json' } }));
+    vi.stubGlobal('fetch', async () => json({ error: { code: 'not_found', message: 'No such call' } }, 404));
     show();
     expect(await screen.findByText('No such call', {}, { timeout: 3000 })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
@@ -250,7 +239,7 @@ describe('Call window', () => {
 
   it('on a phone, a call not there or not theirs keeps its way back (a phone has no trail)', async () => {
     queryClient.removeQueries({ queryKey: callQuery(ROOM).queryKey });
-    vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ error: { code: 'forbidden', message: 'No' } }), { status: 403, headers: { 'Content-Type': 'application/json' } }));
+    vi.stubGlobal('fetch', async () => json({ error: { code: 'forbidden', message: 'No' } }, 403));
     document.documentElement.dataset.layout = 'cards';
     try {
       const router = show('/tasks');

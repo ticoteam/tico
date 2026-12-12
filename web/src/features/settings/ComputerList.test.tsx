@@ -1,11 +1,11 @@
-import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { render, screen } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
 import { agentsQuery, computersQuery, type AgentRow, type Computer } from '@/features/team/routing';
 import type * as Parts from './parts';
 import { ComputerList } from './ComputerList';
+import { withQuery } from '@/test/harness';
 
 vi.mock('./parts', async (orig) => {
   const actual = await orig<typeof Parts>();
@@ -37,16 +37,11 @@ function renderList(computers: Computer[], roster: AgentRow[], open?: string) {
     routeTree: root.addChildren([settings]),
     history: createMemoryHistory({ initialEntries: ['/settings/computers'] }),
   });
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
+  return render(<RouterProvider router={router} />, { wrapper: withQuery });
 }
 
 describe('ComputerList overflow visibility', () => {
   beforeEach(() => queryClient.clear());
-  afterEach(() => queryClient.clear());
 
   it('shows no overflow chrome for self-hosted computers without overflow', async () => {
     renderList(

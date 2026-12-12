@@ -1,8 +1,7 @@
-import { QueryClientProvider, QueryErrorResetBoundary } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from '@tanstack/react-router';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { QueryErrorResetBoundary } from '@tanstack/react-query';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { run } from '@/actions';
 import type { DocSource } from '@/api/schema';
 // eslint-disable-next-line no-restricted-imports -- the test lends its router to dispatch, as the shell's ActionsRoot does
@@ -28,41 +27,24 @@ import {
   sourcesQuery,
 } from './queries';
 import { SourceDialog, SourcePanel } from './SourcePanel';
+import { json, mockFetch, mountAt, writes } from '@/test/harness';
 
 /* Docs: one doc read, typed in and versioned, importing a file, and outside sources and their docs. What a person sees and presses, what is sent, and what Tico may not run. Made-up docs and sources only. */
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 
-beforeAll(() => queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } }));
 beforeEach(() => {
-  queryClient.clear();
   queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'person', slug: null });
   queryClient.setQueryData(['directory'], { actors: [], byId: {} });
   queryClient.setQueryData(sourcesQuery.queryKey, { sources: [], next_cursor: null });
 });
-afterEach(() => {
-  cleanup();
-  vi.unstubAllGlobals();
-});
 
-interface Sent {
-  url: string;
-  method: string;
-  body: unknown;
-}
 /** Each call answers `reply`: a body (`undefined` is `{}`), or a whole Response. */
-function serve(reply: (url: string, method: string) => unknown = () => ({})) {
-  const sent: Sent[] = [];
-  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
-    const method = init?.method ?? 'GET';
-    sent.push({ url: String(url), method, body: typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body });
-    const r = reply(String(url), method);
-    if (r instanceof Response) return r;
-    return new Response(JSON.stringify(r ?? {}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+const serve = (reply: (url: string, method: string) => unknown = () => ({})) =>
+  mockFetch((url, method) => {
+    const r = reply(url, method);
+    return r instanceof Response ? r : json(r ?? {});
   });
-  return sent;
-}
-const writes = (sent: Sent[]) => sent.filter((x) => x.method !== 'GET').map(({ url, method, body }) => ({ url, method, body }));
 
 function holdResponse() {
   let send: (response: Response) => void = () => {};
@@ -72,27 +54,14 @@ function holdResponse() {
   return { response, send };
 }
 
-function at(path: string, node: ReactNode = null) {
-  const root = createRootRoute({ component: Outlet });
-  const page = createRoute({ getParentRoute: () => root, path: path.split('?')[0] ?? '/', component: () => node });
-  const any = createRoute({ getParentRoute: () => root, path: '$', component: () => null });
-  const router = createRouter({
-    routeTree: root.addChildren([page, any]),
-    history: createMemoryHistory({ initialEntries: [path] }),
+const at = (path: string, node: ReactNode = null) =>
+  mountAt(path, node, {
+    bind,
     defaultErrorComponent: PageFault,
     defaultPendingComponent: PagePending,
+    wrap: (router) => <QueryErrorResetBoundary>{router}</QueryErrorResetBoundary>,
+    beside: <Toasts />,
   });
-  bind({ router });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <QueryErrorResetBoundary>
-        <RouterProvider router={router} />
-      </QueryErrorResetBoundary>
-      <Toasts />
-    </QueryClientProvider>,
-  );
-  return router;
-}
 const list = <T,>(docs: T[], next_cursor: string | null = null) => ({ pages: [{ docs, next_cursor }], pageParams: [''] });
 
 const row = (id: string, title: string, path = 'company/notes.md') => ({ id, title, path, locked: false, updated_at: '2026-11-01T00:00:00Z', updated_by_id: '', updated_by_name: 'Sam', version: 3 });

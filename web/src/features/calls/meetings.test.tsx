@@ -1,8 +1,7 @@
 import { useState } from 'react';
-import { QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from '@tanstack/react-router';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createRootRoute, createRoute, Outlet } from '@tanstack/react-router';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CalendarEvents, CalendarOccurrence } from '@/api/schema';
 import { ActionsRoot, run } from '@/actions';
 import './actions';
@@ -27,6 +26,7 @@ import {
   type Review,
 } from './queries';
 import { meetingAnswer } from './meetingFixture';
+import { json, renderRoute } from '@/test/harness';
 
 /* Meetings in List: Shared / Pending / Dismissed (the old Meetings tabs), a meeting's panel (share, private, send,
    transcript and chat), booked calls, and the ⋯'s Log a meeting, Calendar settings, Meeting sources, Connect Granola
@@ -38,13 +38,8 @@ vi.mock('@/tico/dot', () => ({
   dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null },
 }));
 
-beforeAll(() => {
-  queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false, staleTime: Infinity } });
-});
-
 const DAY = '2026-11-18';
 const at = (h: number) => new Date((parseDay(DAY) as Date).getTime() + h * 3_600_000).toISOString();
-const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 const events = (list: CalendarOccurrence[]): CalendarEvents => ({ calendars: [], errors: [], from: '', to: '', month_counts: [], occurrences: list });
 
 function show(path: string, basepath = '/') {
@@ -59,14 +54,7 @@ function show(path: string, basepath = '/') {
   const cal = createRoute({ getParentRoute: () => root, path: '/calendar', validateSearch: calendarSearch, component: CalendarPage });
   const tools = createRoute({ getParentRoute: () => root, path: '/library/tools', component: () => null });
   const routines = createRoute({ getParentRoute: () => root, path: '/company/routines', component: () => <p>Routines</p> });
-  const router = createRouter({ basepath, routeTree: root.addChildren([cal, tools, routines]), history: createMemoryHistory({ initialEntries: [path] }) });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-      <Toasts />
-    </QueryClientProvider>,
-  );
-  return router;
+  return renderRoute(root.addChildren([cal, tools, routines]), path, { basepath, beside: <Toasts /> });
 }
 
 let answer: (url: string, init?: RequestInit) => Response | Promise<Response> | undefined = () => undefined;
@@ -80,7 +68,6 @@ const CALL = '0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0';
 const me = (role: 'person' | 'owner') => queryClient.setQueryData(['me'], { id: 'human:me', email: 'me@example.com', role, slug: null });
 
 beforeEach(() => {
-  queryClient.clear();
   sent.length = 0;
   answer = () => undefined;
   stored = () => undefined;
@@ -94,7 +81,6 @@ beforeEach(() => {
     return (await answer(String(url), init)) ?? stored(String(url)) ?? json(events([]));
   });
 });
-afterEach(() => vi.unstubAllGlobals());
 
 const more = async () => {
   const head = (await screen.findByRole('heading', { name: 'Calendar' })).closest('header') as HTMLElement;
@@ -496,12 +482,7 @@ describe('Connect Granola @s1016', () => {
       ),
     });
     const page = createRoute({ getParentRoute: () => root, path: '/calendar', component: Parent });
-    const router = createRouter({ routeTree: root.addChildren([page]), history: createMemoryHistory({ initialEntries: ['/calendar?view=list'] }) });
-    render(
-      <QueryClientProvider client={queryClient}>
-        <RouterProvider router={router} />
-      </QueryClientProvider>,
-    );
+    renderRoute(root.addChildren([page]), '/calendar?view=list');
     fireEvent.click(await screen.findByRole('button', { name: 'More' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Connect Granola' }));
     expect(await screen.findByText('CODE-1')).toBeTruthy();

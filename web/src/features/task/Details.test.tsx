@@ -1,8 +1,7 @@
 import '@/actions';
-import { QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createRootRoute } from '@tanstack/react-router';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 // eslint-disable-next-line no-restricted-imports -- the test lends its router to dispatch, as the shell's ActionsRoot does
 import { bind } from '@/actions/bind';
 import { queryClient } from '@/data';
@@ -10,23 +9,14 @@ import { Toasts } from '@/kit/Toast';
 import { answered, answering, onAnswered, type Answered } from './answered';
 import { Details } from './Details';
 import type { TaskData } from './queries';
+import { renderRoute } from '@/test/harness';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 
-beforeAll(() => {
-  queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
-});
-
 beforeEach(() => {
-  queryClient.clear();
   queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'person', slug: null });
   queryClient.setQueryData(['directory'], { actors: [], byId: {} });
   queryClient.setQueryData(['flow'], { count: 0, items: [], waits: {} });
-});
-
-afterEach(() => {
-  cleanup();
-  vi.unstubAllGlobals();
 });
 
 const sampleTask = (extra: Partial<TaskData> = {}): TaskData =>
@@ -60,15 +50,7 @@ const sampleTask = (extra: Partial<TaskData> = {}): TaskData =>
 
 function show(task: TaskData) {
   const root = createRootRoute({ component: () => <Details t={task} /> });
-  const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/task/12'] }) });
-  bind({ router });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-      <Toasts />
-    </QueryClientProvider>,
-  );
-  return router;
+  return renderRoute(root, '/task/12', { bind, beside: <Toasts /> });
 }
 
 describe('Details Due date editing', () => {

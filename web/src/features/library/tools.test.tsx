@@ -1,8 +1,7 @@
-import { QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider, useSearch } from '@tanstack/react-router';
+import { createRootRoute, createRoute, Outlet, useSearch } from '@tanstack/react-router';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState, type ReactNode } from 'react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { run } from '@/actions';
 // eslint-disable-next-line no-restricted-imports -- the test lends its router to dispatch, as the shell's ActionsRoot does
 import { bind } from '@/actions/bind';
@@ -57,6 +56,7 @@ import { flowQuery, type FlowRequest } from '@/features/tasks/exports';
 import { narrow, ToolsPage } from './ToolsPage';
 import { agentsQuery } from '@/features/team/exports';
 import type * as TeamExports from '@/features/team/exports';
+import { type Call, json, mockFetch, mountAt, renderAt, renderRoute, writes, withQuery } from '@/test/harness';
 
 /* Tools: the list, and the one page every kind of tool opens on (what it is, how it connects, who may use it, what it
    can do, recent use), each kind's changes, and the company's mail settings. By what a person sees and presses, what
@@ -65,9 +65,7 @@ import type * as TeamExports from '@/features/team/exports';
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 vi.mock('@/features/team/exports', async (real) => ({ ...(await real<typeof TeamExports>()), BrowserDialog: () => null }));
 
-beforeAll(() => queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } }));
 beforeEach(() => {
-  queryClient.clear();
   queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'person', slug: null });
   queryClient.setQueryData(['directory'], { actors: [], byId: {} });
   queryClient.setQueryData(toolsQuery.queryKey, { rows: [] } as never);
@@ -76,14 +74,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   delete document.documentElement.dataset.layout;
-  vi.unstubAllGlobals();
 });
 
-interface Sent {
-  url: string;
-  method: string;
-  body: unknown;
-}
 /** A read again answers what the page was given, so a write's read-back draws the same page. */
 const READS: [string, () => readonly unknown[]][] = [
   ['/api/v2/tool-index', () => toolsQuery.queryKey],
@@ -95,44 +87,24 @@ const READS: [string, () => readonly unknown[]][] = [
 /** Each call answers `reply` (a body, or a whole Response for a refusal); a read it leaves out answers what the cache
     holds for it, else `{}`. */
 function serve(reply: (url: string, method: string) => unknown = () => undefined) {
-  const sent: Sent[] = [];
-  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
-    const method = init?.method ?? 'GET';
-    const u = String(url);
-    sent.push({ url: u, method, body: typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body });
+  return mockFetch((u, method) => {
     const r = reply(u, method);
     if (r instanceof Response) return r.clone();
     const key = r === undefined && method === 'GET' ? READS.find(([p]) => u === p || u.startsWith(`${p}?`))?.[1]() : undefined;
     // The groups list is an array (GroupList); every other unanswered read is an object.
-    const body = r ?? (key && queryClient.getQueryData(key)) ?? (u === '/api/v2/groups' ? [] : {});
-    return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    return json(r ?? (key && queryClient.getQueryData(key)) ?? (u === '/api/v2/groups' ? [] : {}));
   });
-  return sent;
 }
 const ok = (body: unknown) => body;
 const refused = (status: number, code: string) =>
   new Response(JSON.stringify({ error: { code, detail: 'Made-up refusal' } }), { status, headers: { 'Content-Type': 'application/json' } });
-const writes = (sent: Sent[]) => sent.filter((x) => x.method !== 'GET').map(({ url, method, body }) => ({ url, method, body }));
 /** Writes as [method, url, body], a delete without its body. */
-const list = (sent: Sent[]) => sent.filter((x) => x.method !== 'GET').map(({ url, method, body }) => (method === 'DELETE' ? [method, url] : [method, url, body]));
-const reads = (sent: Sent[]) => () => sent.filter((x) => x.method === 'GET').map((x) => x.url);
+const list = (sent: Call[]) => sent.filter((x) => x.method !== 'GET').map(({ url, method, body }) => (method === 'DELETE' ? [method, url] : [method, url, body]));
+const reads = (sent: Call[]) => () => sent.filter((x) => x.method === 'GET').map((x) => x.url);
 const cached = () => JSON.stringify(queryClient.getQueryCache().getAll().map((q) => q.state.data));
 const tico = (id: string, input: unknown) => run(id, input, { via: 'tico' });
 
-function at(path: string, node: ReactNode = null) {
-  const root = createRootRoute({ component: Outlet });
-  const page = createRoute({ getParentRoute: () => root, path: path.split('?')[0] ?? '/', component: () => node });
-  const any = createRoute({ getParentRoute: () => root, path: '$', component: () => null });
-  const router = createRouter({ routeTree: root.addChildren([page, any]), history: createMemoryHistory({ initialEntries: [path] }) });
-  bind({ router });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-      <Toasts />
-    </QueryClientProvider>,
-  );
-  return router;
-}
+const at = (path: string, node: ReactNode = null) => mountAt(path, node, { bind, beside: <Toasts /> });
 /** Tools with one tool open (`''`: none). */
 const open = (tool: string) => at(tool ? `/library/tools?tool=${encodeURIComponent(tool)}` : '/library/tools', <ToolsPage search={tool ? { tool } : {}} />);
 const page = (name: string) => screen.findByRole('region', { name });
@@ -2115,11 +2087,7 @@ describe('tool changes', () => {
     const sent = serve();
     await replaceLogin('w1', 'a1', { totp: null });
     expect(writes(sent).map((x) => x.body)).toEqual([{ totp: null }]);
-    render(
-      <QueryClientProvider client={queryClient}>
-        <ReplaceLoginDialog tool="w1" account={{ id: 'a1', username: 'ops@example.com', has_password: true, has_totp: true } as never} onClose={() => {}} />
-      </QueryClientProvider>,
-    );
+    render(<ReplaceLoginDialog tool="w1" account={{ id: 'a1', username: 'ops@example.com', has_password: true, has_totp: true } as never} onClose={() => {}} />, { wrapper: withQuery });
     // A stored password is never read back: the field starts empty.
     expect((screen.getByLabelText('Password') as HTMLInputElement).value).toBe('');
     expect(screen.getByRole('button', { name: 'Save' })).toHaveProperty('disabled', true);
@@ -2133,7 +2101,7 @@ describe('Loading a Library page', () => {
       respond = resolve;
     });
     vi.stubGlobal('fetch', (url: string) =>
-      url === '/api/v2/api-tools/t1' ? toolResponse : Promise.resolve(new Response(JSON.stringify({ rows: [] }), { headers: { 'Content-Type': 'application/json' } })),
+      url === '/api/v2/api-tools/t1' ? toolResponse : Promise.resolve(json({ rows: [] })),
     );
     let opened = false;
     const loading = loadTools(queryClient, { tool: 'api:t1' }).then(() => {
@@ -2339,15 +2307,7 @@ describe('the tools registry', () => {
   /** Tools as the app has it: the page follows the address. */
   function live(path: string) {
     const Tools = () => <ToolsPage search={toolsSearch(useSearch({ strict: false }))} />;
-    const router = createRouter({ routeTree: createRootRoute({ component: Tools }), history: createMemoryHistory({ initialEntries: [path] }) });
-    bind({ router });
-    render(
-      <QueryClientProvider client={queryClient}>
-        <RouterProvider router={router} />
-        <Toasts />
-      </QueryClientProvider>,
-    );
-    return router;
+    return renderAt(Tools, path, { bind, beside: <Toasts /> });
   }
   const registry = (url: string) => (url === '/api/v2/tool-guides' ? { tool_guides: [guideRow(), built], next: null } : undefined);
   const rg = indexRow({ id: 'api:rg', name: 'Raygun API', vendor: 'raygun', vendor_name: 'Raygun', who_total: 1 });
@@ -2593,13 +2553,7 @@ describe('a built tool’s Needs line', () => {
     const root = createRootRoute({ component: Outlet });
     const pageRoute = createRoute({ getParentRoute: () => root, path: '/library/tools', component: () => <Switchable /> });
     const any = createRoute({ getParentRoute: () => root, path: '$', component: () => null });
-    const router = createRouter({ routeTree: root.addChildren([pageRoute, any]), history: createMemoryHistory({ initialEntries: ['/library/tools?tool=api:t1'] }) });
-    bind({ router });
-    render(
-      <QueryClientProvider client={queryClient}>
-        <RouterProvider router={router} />
-      </QueryClientProvider>,
-    );
+    renderRoute(root.addChildren([pageRoute, any]), '/library/tools?tool=api:t1', { bind });
 
     fireEvent.click(await screen.findByRole('button', { name: 'Connect' }));
     expect(await screen.findByRole('dialog', { name: 'Connect Tool One' })).toBeTruthy();
