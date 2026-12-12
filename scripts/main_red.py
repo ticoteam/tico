@@ -458,7 +458,7 @@ def upsert(api, body, dry_run):
     if open_issues:
         number = min(issue["number"] for issue in open_issues)
         if not dry_run:
-            api.call("PATCH", "issues/%d" % number, {"body": body})
+            api.edit(number, body)
         return "updated #%d" % number
     if not dry_run:
         api.ensure_label(ISSUE_LABEL, "b60205", "Release validation on main is red (scripts/main_red.py)")
@@ -748,7 +748,7 @@ def main(argv=None, env=None):
         return 0
     if args.run_id is None:
         parser.error("--run-id is required")
-    api = Api(env["GITHUB_REPOSITORY"], env.get("GITHUB_TOKEN") or env.get("GH_TOKEN") or "")
+    api = Api.from_env(env, default_repo=env["GITHUB_REPOSITORY"])
     run = api.get("actions/runs/%d" % args.run_id)
     if run.get("event") != "workflow_dispatch" or run.get("head_branch") != "main" or not candidate(run):
         print(json.dumps({"skipped": "not a candidate run on main"}))

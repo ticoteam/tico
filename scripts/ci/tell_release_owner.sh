@@ -34,14 +34,17 @@ run="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-}/actions/run
 attempt="$run/attempts/${GITHUB_RUN_ATTEMPT:-1}"
 
 get() {  # one GitHub API read, with this job's token when it has one
-  local token="${GH_TOKEN:-${GITHUB_TOKEN:-}}" auth=()
+  local path="$1" repo="${2:-${GITHUB_REPOSITORY:-}}" token="${3:-${GH_TOKEN:-${GITHUB_TOKEN:-}}}" auth=()
   [ -n "$token" ] && auth=(-H "Authorization: Bearer $token")
   curl -fsS --max-time 10 --retry 2 --retry-all-errors "${auth[@]}" -H 'Accept: application/vnd.github+json' \
-    "${GITHUB_API_URL:-https://api.github.com}/repos/${GITHUB_REPOSITORY:-}/$1"
+    "${GITHUB_API_URL:-https://api.github.com}/repos/$repo/$path"
 }
 
 open_alarm() {  # the open main-red issue's number and when it was opened, or nothing
-  get "issues?labels=main-red&state=open&per_page=20" |
+  local repo="${OPS_ISSUES_REPO:-${GITHUB_REPOSITORY:-}}"
+  local token="${OPS_ISSUES_TOKEN:-${GH_TOKEN:-${GITHUB_TOKEN:-}}}"
+  [ -n "$repo" ] || return 0
+  get "issues?labels=main-red&state=open&per_page=20" "$repo" "$token" |
     jq -r '[.[] | select(.pull_request == null)] | min_by(.number) | select(.) | "\(.number) \(.created_at // "")"' 2>/dev/null
 }
 

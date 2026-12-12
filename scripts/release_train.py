@@ -15,6 +15,8 @@ person is needed (docs/releasing.md#approval).
 The workflows (.github/workflows/train.yml, hotfix.yml) call it. Environment:
 
     GITHUB_TOKEN, GITHUB_REPOSITORY        the Actions token and repository
+    OPS_ISSUES_REPO, OPS_ISSUES_TOKEN      optional repository and token for ops issues (release-train,
+                                           release-blocker, release-approval); default to GITHUB_REPOSITORY/TOKEN
     GITHUB_EVENT_NAME                      schedule, push, workflow_run or workflow_dispatch
     SCHEDULE                               schedule only: the cron that fired (the backstop)
     RUN_EVENT, RUN_CONCLUSION, RUN_TITLE,  workflow_run only: the Release validation run that finished
@@ -411,8 +413,24 @@ def receipt_from_zip(data):
 class GitHub:
     """The few REST calls the release jobs make, with the Actions token."""
 
-    def __init__(self, repo, token, api="https://api.github.com"):
+    def __init__(self, repo, token, api="https://api.github.com", issues_repo=None, issues_token=None):
         self.repo, self.token, self.api = repo, token, api.rstrip("/")
+        self.issues_repo = (issues_repo or "").strip() or repo
+        self.issues_token = (issues_token or "").strip() or token
+
+    @classmethod
+    def from_env(cls, env, default_repo="ticoteam/tico"):
+        return cls(
+            env.get("GITHUB_REPOSITORY") or default_repo,
+            env.get("GITHUB_TOKEN") or env.get("GH_TOKEN") or "",
+            issues_repo=env.get("OPS_ISSUES_REPO") or "",
+            issues_token=env.get("OPS_ISSUES_TOKEN") or "",
+        )
+
+    def _issues_client(self):
+        if self.issues_repo == self.repo and self.issues_token == self.token:
+            return self
+        return GitHub(self.issues_repo, self.issues_token, api=self.api)
 
     def call(self, method, path, body=None, token=None):
         url = path if path.startswith("http") else "%s/repos/%s/%s" % (self.api, self.repo, path.lstrip("/"))
@@ -696,19 +714,34 @@ class GitHub:
 
     def issues(self, label, state="open"):
         query = urllib.parse.urlencode({"labels": label, "state": state, "per_page": 20})
-        return [issue for issue in self.get("issues?" + query) if "pull_request" not in issue]
+        return [issue for issue in self._issues_client().get("issues?" + query) if "pull_request" not in issue]
 
     def approval_issues(self, state="open"):
         query = urllib.parse.urlencode(
             {"labels": APPROVAL_LABEL, "state": state, "per_page": 100, "sort": "created", "direction": "desc"}
         )
-        return (issue for issue in self.page_items("issues?" + query, limit=3) if "pull_request" not in issue)
+        return (
+            issue
+            for issue in self._issues_client().page_items("issues?" + query, limit=3)
+            if "pull_request" not in issue
+        )
+
+    def issue(self, number):
+        return self._issues_client().get("issues/%d" % number)
+
+    def issue_events(self, number):
+        return self._issues_client().pages("issues/%d/events?per_page=100" % number)
+
+    def issue_comments(self, number):
+        return self._issues_client().pages("issues/%d/comments?per_page=100" % number)
 
     def ensure_label(self, name, color, description):
-        self.call("POST", "labels", {"name": name, "color": color, "description": description})  # 422: exists
+        self._issues_client().call(
+            "POST", "labels", {"name": name, "color": color, "description": description}
+        )  # 422: exists
 
     def create_issue(self, title_, body, labels):
-        code, data, _ = self.call("POST", "issues", {"title": title_, "body": body, "labels": labels})
+        code, data, _ = self._issues_client().call("POST", "issues", {"title": title_, "body": body, "labels": labels})
         if code != 201:
             raise Fail("opening the %s issue: %s %s" % (labels[0], code, data.get("message", "")))
         return data
@@ -721,7 +754,7 @@ class GitHub:
             fields["state_reason"] = "completed"
         if title:
             fields["title"] = title
-        code, data, _ = self.call("PATCH", "issues/%d" % number, fields)
+        code, data, _ = self._issues_client().call("PATCH", "issues/%d" % number, fields)
         if code != 200:
             raise Fail("updating #%d: %s %s" % (number, code, data.get("message", "")))
         return data
@@ -731,16 +764,16 @@ class GitHub:
         count = int(issue.get("comments") or 0)
         if not count:
             return issue.get("body") or ""
-        last = self.get("issues/%d/comments?per_page=1&page=%d" % (issue["number"], count))
+        last = self._issues_client().get("issues/%d/comments?per_page=1&page=%d" % (issue["number"], count))
         return (last[-1].get("body") or "") if last else ""
 
     def comment(self, number, body):
-        code, data, _ = self.call("POST", "issues/%d/comments" % number, {"body": body})
+        code, data, _ = self._issues_client().call("POST", "issues/%d/comments" % number, {"body": body})
         if code != 201:
             raise Fail("commenting on #%d: %s %s" % (number, code, data.get("message", "")))
 
     def close(self, number):
-        self.call("PATCH", "issues/%d" % number, {"state": "closed", "state_reason": "completed"})
+        self._issues_client().call("PATCH", "issues/%d" % number, {"state": "closed", "state_reason": "completed"})
 
     def permission(self, login):
         """The repository role of a login, as the write levels it counts for: whether it may approve a release."""
@@ -1503,12 +1536,12 @@ def person_approval(gh, issue):
     number = issue["number"]
     approver = ""
     if APPROVED in names:
-        for event in reversed(gh.pages("issues/%d/events?per_page=100" % number)):
+        for event in reversed(gh.issue_events(number)):
             if event.get("event") == "labeled" and (event.get("label") or {}).get("name") == APPROVED:
                 approver = approver_of(gh, event.get("actor") or {})
                 break
     if not approver:
-        for comment in reversed(gh.pages("issues/%d/comments?per_page=100" % number)):
+        for comment in reversed(gh.issue_comments(number)):
             lines = str(comment.get("body") or "").strip().splitlines()
             if lines and lines[0].strip().lower() == "/approve":
                 approver = approver_of(gh, comment.get("user") or {})
@@ -1611,7 +1644,7 @@ def ship_canary(gh, env, canary, version, sha, notes, validated):
         if previous:
             # After a failed rollout the old candidate still needs a record. Approval or hold added during the rollout
             # belongs to the new candidate, so keep that record if somebody acted on it.
-            issue = gh.get("issues/%d" % issue["number"])
+            issue = gh.issue(issue["number"])
             if not any(person_approval(gh, issue)):
                 gh.edit(issue["number"], previous.get("body") or "", "open", title=previous["title"])
                 raise
@@ -2248,7 +2281,7 @@ def main(argv=None, env=None, now=None):
     parser.add_argument("--promote-stable", default="true")
     parser.add_argument("--override-hold", default="false")
     args = parser.parse_args(argv)
-    gh = GitHub(env.get("GITHUB_REPOSITORY") or "ticoteam/tico", env.get("GITHUB_TOKEN") or env.get("GH_TOKEN") or "")
+    gh = GitHub.from_env(env)
     try:
         if args.command == "guard":
             return cmd_guard(gh, env, now)

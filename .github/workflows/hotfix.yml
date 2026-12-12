@@ -51,6 +51,8 @@ jobs:
       checks: read      # their checks
     env:
       GITHUB_TOKEN: ${{ github.token }}
+      OPS_ISSUES_REPO: ${{ vars.OPS_ISSUES_REPO }}
+      OPS_ISSUES_TOKEN: ${{ secrets.OPS_ISSUES_TOKEN }}
       CANARY_URL: ${{ vars.CANARY_URL }}
       STABLE_URL: ${{ vars.STABLE_URL }}
       CANARY_UPDATE_KEY: ${{ secrets.CANARY_UPDATE_KEY }}
@@ -95,7 +97,7 @@ jobs:
           import os, sys
           sys.path.insert(0, "scripts")
           import release_train as t
-          gh = t.GitHub(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"])
+          gh = t.GitHub.from_env(os.environ)
           t.report(gh, False, ["Hotfix reason: " + os.environ.get("REASON", ""),
                                "The hotfix job ended before it reported (canceled, timed out or crashed); see the run log."],
                    key=[t.run_url(), "hotfix did not finish"],
