@@ -17,7 +17,7 @@ from backend import pipeline_judges as PJ
 from backend import task_engine as E
 from backend.store import H
 from backend.tests.helpers import engine as X
-from backend.tests.helpers.api import get, headers
+from backend.tests.helpers.api import get, headers, post
 
 OWNER = "bot:builder"
 ANA, BEN, CARA = "human:ana", "human:ben", "human:cara"
@@ -214,11 +214,19 @@ def test_the_approver_takes_a_counted_reply_back_while_the_task_is_still_there(a
     assert _ok(store, task_id)[0] == "ok"
     refused = api.post(f"/api/v2/approvals/{reply}/undo", json={}, headers=headers("cara-test"))
     assert refused.status_code in (403, 404), refused.text
-    taken = api.post(f"/api/v2/approvals/{reply}/undo", json={}, headers=headers("ben-test"))
+    undo_url = f"/api/v2/approvals/{reply}/undo"
+    signed = headers("ben-test", key="undo-approval")
+    taken = api.post(undo_url, json={}, headers=signed)
     assert taken.status_code == 200, taken.text
     assert _ok(store, task_id) is None, "the OK waits on Ben again"
     with store.read() as c:
         assert AA.views(c, [reply], BEN)[reply]["state"] == "undone"
+
+    edited = post(api, f"tasks/{task_id}", {"title": "Revised after taking back approval"})
+    assert edited["version"] != taken.json()["task"]["version"]
+    replay = api.post(undo_url, json={}, headers=signed)
+    assert replay.status_code == 200, replay.text
+    assert replay.json() == taken.json()
 
 
 def test_undo_after_the_task_moved_on_moves_nothing_back(api, store, monkeypatch):
