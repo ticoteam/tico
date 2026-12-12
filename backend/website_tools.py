@@ -45,6 +45,17 @@ from . import totp as T
 from .models import ID, AccessAudience, Contract
 from .store import H as hubdb, Problem
 from .api_contract import api_v2
+from .api_answers.tools import (
+    WebsiteAccountAccessSet,
+    WebsiteAccountSaved,
+    WebsiteCode,
+    WebsiteDeleted,
+    WebsiteTool,
+    WebsiteToolActivity,
+    WebsiteToolCreated,
+    WebsiteToolGroups,
+    WebsiteToolSettings,
+)
 from .deps import Injected
 
 if TYPE_CHECKING:
@@ -1476,7 +1487,7 @@ router = api_routing.router()
         "Tools",
         "createWebsiteTool",
         "Add a website tool (credential administrators): its sites (hostnames; a subdomain matches; http://host allows plain http) and whether only the browser host opens it. The name defaults to the first site",
-        "WebsiteToolCreated",
+        WebsiteToolCreated,
     ),
 )
 def create_website_tool(request: Request, body: WebsiteToolCreate) -> Any:
@@ -1493,7 +1504,7 @@ def create_website_tool(request: Request, body: WebsiteToolCreate) -> Any:
         "Tools",
         "listWebsiteToolGroups",
         "Each group with its member count and its people and bots (actors), nested groups included, for Who can use it (credential administrators)",
-        "WebsiteToolGroups",
+        WebsiteToolGroups,
     ),
 )
 def website_tool_groups(request: Request, deps: Injected) -> Any:
@@ -1509,7 +1520,7 @@ def website_tool_groups(request: Request, deps: Injected) -> Any:
         "Tools",
         "getWebsiteTool",
         "One website tool: its accounts the caller uses or manages (never a password or a 2FA key), each account's browser session, the browser host, the newest Activity; to whoever may change it, who can see it. A tool the caller may not see is a 404",
-        "WebsiteTool",
+        WebsiteTool,
     ),
 )
 def get_website_tool(request: Request, tool_id: str, deps: Injected) -> Any:
@@ -1525,7 +1536,7 @@ def get_website_tool(request: Request, tool_id: str, deps: Injected) -> Any:
         "Tools",
         "updateWebsiteTool",
         "Rename it, change its sites or Central only (credential administrators), or who can see it: audience null for Everyone, or an audience for Only listed",
-        "WebsiteToolSettings",
+        WebsiteToolSettings,
     ),
 )
 def update_website_tool(request: Request, tool_id: str, body: WebsiteToolUpdate, deps: Injected) -> Any:
@@ -1545,7 +1556,7 @@ def update_website_tool(request: Request, tool_id: str, body: WebsiteToolUpdate,
         "Tools",
         "deleteWebsiteTool",
         "Remove a website tool with its accounts, their grants and its Activity (credential administrators)",
-        "WebsiteDeleted",
+        WebsiteDeleted,
     ),
 )
 def delete_website_tool(request: Request, tool_id: str, deps: Injected) -> Any:
@@ -1570,7 +1581,7 @@ def delete_website_tool(request: Request, tool_id: str, deps: Injected) -> Any:
         "Tools",
         "addWebsiteAccount",
         "Add an account: shared (credential administrators) or own (holder: yourself or a bot you manage; one per holder). password and totp (a 2FA setup key or otpauth:// link) are stored sealed and never shown again. username and password may be left out for a site a person signs in to by hand. Shared accounts start shared with nobody; all_bots: true shares with every agent, including future ones. Own accounts stay private",
-        "WebsiteAccountSaved",
+        WebsiteAccountSaved,
     ),
 )
 def add_website_account(request: Request, tool_id: str, body: WebsiteAccountCreate, deps: Injected) -> Any:
@@ -1590,7 +1601,7 @@ def add_website_account(request: Request, tool_id: str, body: WebsiteAccountCrea
         "Tools",
         "updateWebsiteAccount",
         "Replace login: the username, the password, or the 2FA key (totp null removes it)",
-        "WebsiteAccountSaved",
+        WebsiteAccountSaved,
     ),
 )
 def update_website_account(
@@ -1613,7 +1624,7 @@ def update_website_account(
         "Tools",
         "deleteWebsiteAccount",
         "Remove an account and its grants (its adder or anyone who can manage the account)",
-        "WebsiteDeleted",
+        WebsiteDeleted,
     ),
 )
 def delete_website_account(request: Request, tool_id: str, account_id: str, deps: Injected) -> Any:
@@ -1629,7 +1640,7 @@ def delete_website_account(request: Request, tool_id: str, account_id: str, deps
         "Tools",
         "setWebsiteAccountAccess",
         "Give a shared account to a person, a bot, a group (group:<id>, credential administrators; every person and bot in it and in the groups under it uses it) or All bots (subject: bots, credential administrators; every bot, including later ones), or take it away (on: false). Turn off All bots before removing a bot. Answers the account's whole access list",
-        "WebsiteAccountAccessSet",
+        WebsiteAccountAccessSet,
     ),
 )
 def set_website_account_access(
@@ -1653,7 +1664,7 @@ def set_website_account_access(
         "Tools",
         "getWebsiteAccountCode",
         "The current 2FA code, to a signed-in person who uses the account (never a bot, a token or an assistant). Logged, without the code",
-        "WebsiteCode",
+        WebsiteCode,
     ),
 )
 def website_account_code(request: Request, tool_id: str, account_id: str, deps: Injected) -> Any:
@@ -1671,7 +1682,7 @@ def website_account_code(request: Request, tool_id: str, account_id: str, deps: 
         "Tools",
         "listWebsiteToolActivity",
         "Who opened, filled, copied or asked for a code, on which page (host and path), with which account and where, newest first. Follow next with cursor",
-        "WebsiteToolActivity",
+        WebsiteToolActivity,
     ),
 )
 def website_tool_activity(

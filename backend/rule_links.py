@@ -51,6 +51,7 @@ from fastapi import Request
 from . import api_routing
 from . import org_rule_check as _ORC
 from .api_contract import api_v2
+from .api_answers.rules import RuleLinkList
 from .deps import Injected
 from .store import H as _H
 from .store import Problem
@@ -459,7 +460,7 @@ router = api_routing.router()
         "listRuleLinks",
         "Rules › Links (owner, Admins): each way out, Enforced or Informed only with 30 days of checked writes, or "
         "Not covered",
-        "RuleLinkList",
+        RuleLinkList,
     ),
 )
 def rule_links(request: Request, deps: Injected) -> dict[str, Any]:

@@ -40,6 +40,7 @@ from . import teammate_access
 from .auth import validate_identity
 from . import views
 from .api_contract import api_v2, error
+from .api_answers.bots import BotAccessView
 from . import api_routing
 from .deps import Injected
 from collections.abc import Callable
@@ -851,7 +852,7 @@ def owners(request: Request, bot: str, body: M.BotOwners, deps: Injected):
         "Bots",
         "getBotAccess",
         "Who may see, read and write to a bot (its managers only; docs/permissions.md)",
-        "BotAccessView",
+        BotAccessView,
         responses={
             "403": error("forbidden: only the bot's managers read its access"),
             "404": error("not_found: no such bot"),
@@ -879,7 +880,7 @@ def bot_access_read(request: Request, bot: str, deps: Injected, on_behalf_of: st
         "Bots",
         "setBotAccess",
         "Set who may see, read and write to a bot; send the revision you read (409 version_conflict otherwise)",
-        "BotAccessView",
+        BotAccessView,
         responses={
             "403": error("forbidden: only the owner, an admin or someone who manages the bot changes its access"),
             "404": error("not_found: no such bot, or one the caller may not see"),

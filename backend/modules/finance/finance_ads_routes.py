@@ -14,6 +14,7 @@ from .finance import campaigns as finance_campaigns
 from .finance_routes import problem
 from ...models import Contract
 from ...api_contract import api_v2
+from ...api_answers.finance import FinanceAdAccount, FinanceAdAccounts, FinanceCampaigns
 
 DAY = r"^\d{4}-\d{2}-\d{2}$"
 
@@ -65,7 +66,7 @@ def guarded(fn):
         "Finance",
         "listFinanceAdAccounts",
         "A Google Ads or Meta Ads tool's ad spend (finance admins): whether Finance imports it every 4 hours and from which day, the books line it books as, which stored keys hold each value (names only), the last import's result, and each ad account with the bot it counts for and its spend this month in cents",
-        "FinanceAdAccounts",
+        FinanceAdAccounts,
     ),
 )
 def finance_ad_accounts(request: Request, deps: Injected, tool_id: str = Query(..., min_length=1, max_length=120)):
@@ -87,7 +88,7 @@ def finance_ad_accounts(request: Request, deps: Injected, tool_id: str = Query(.
         "Finance",
         "listFinanceCampaigns",
         "The ad campaigns the caller sees for a month (YYYY-MM): each with its owner (a team or teammate, inherited when it is the account's bot), its spend, clicks, conversions and cost per conversion in cents, by spend, with totals",
-        "FinanceCampaigns",
+        FinanceCampaigns,
     ),
 )
 def finance_campaigns_month(
@@ -111,7 +112,7 @@ def finance_campaigns_month(
         "Finance",
         "saveFinanceAdImport",
         "Save a tool's ad spend import (finance admins): on or off, history_from, the books line and {slot: credential id}. One enabled import per platform (409 otherwise); switching on asks for a run at once",
-        "FinanceAdAccounts",
+        FinanceAdAccounts,
     ),
 )
 def finance_ad_import_save(request: Request, body: FinanceAdImportRequest, deps: Injected):
@@ -144,7 +145,7 @@ def finance_ad_import_save(request: Request, body: FinanceAdImportRequest, deps:
         "Finance",
         "runFinanceAdImport",
         "Import an enabled tool's ad spend now instead of at the next 4-hourly run (finance admins)",
-        "FinanceAdAccounts",
+        FinanceAdAccounts,
     ),
 )
 def finance_ad_import_run(request: Request, body: FinanceAdRunRequest, deps: Injected):
@@ -162,7 +163,7 @@ def finance_ad_import_run(request: Request, body: FinanceAdRunRequest, deps: Inj
         "Finance",
         "updateFinanceAdAccount",
         "Pick the bot an ad account's spend counts for, or null for none (finance admins)",
-        "FinanceAdAccount",
+        FinanceAdAccount,
     ),
 )
 def finance_ad_account_patch(

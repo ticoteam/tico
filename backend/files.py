@@ -44,6 +44,15 @@ from . import read_cache
 from . import task_privacy as privacy
 from . import task_wakes
 from .api_contract import api_v2, error
+from .api_answers.files import (
+    BotFileList,
+    BotFileMentions,
+    BotFileResult,
+    BotFileShown,
+    FileActivity,
+    FileVersions,
+    VersionReview,
+)
 from .deps import Injected
 from clients import bot_files as BF
 
@@ -3449,7 +3458,7 @@ late_router = api_routing.router()
         "Files",
         "editBotFile",
         "Change a file's title or task, remove it from the list (archive) or promote it bot-wide (owner and bot administrators)",
-        "BotFileResult",
+        BotFileResult,
     ),
 )
 def edit(request: Request, fid: str, body: FileEdit):
@@ -3486,7 +3495,7 @@ upload_doc = {
         "Files",
         "uploadBotFile",
         "A bot (or its computer) publishes a file: raw bytes with the fields in the query, or JSON text/content_base64",
-        "BotFileResult",
+        BotFileResult,
         openapi_extra=upload_doc,
     ),
 )
@@ -3509,7 +3518,7 @@ async def upload(request: Request):
         "Files",
         "importFile",
         "Bytes the bot's computer copied from an S3 object; a changed etag is a new version",
-        "BotFileResult",
+        BotFileResult,
         openapi_extra=upload_doc,
     ),
 )
@@ -3537,7 +3546,7 @@ async def imported(request: Request):
         "Files",
         "addFileLink",
         "Register or touch an https document (Google, Notion, Figma, any site); Tico keeps the address only",
-        "BotFileResult",
+        BotFileResult,
     ),
 )
 def links(request: Request, body: LinkBody):
@@ -3558,7 +3567,7 @@ def file_dates(request: Request, body: FileDates):
         "Files",
         "listBotFiles",
         "A bot's files the caller may see, newest activity first, with the visible total; limit and cursor page; q (every word, in the name, text or path), kind (a Library kind: page, document, image, data, media, other; each file's library_kind, not its stored kind) narrow the same list. media=1 is the agent page's Made recently instead: its newest limit stored images and videos on tasks the caller may read, uncounted (total null), unpaged and has_more false",
-        "BotFileList",
+        BotFileList,
     ),
 )
 def bot_files(
@@ -3581,7 +3590,7 @@ def bot_files(
         "Files",
         "resolveBotFileMentions",
         "The bot's files that the paths and names it wrote name (m, up to 60): each name that is exactly one file the caller may see, keyed by the name as sent; any other name is absent",
-        "BotFileMentions",
+        BotFileMentions,
         description=MENTIONS_DESCRIPTION,
         parameters={
             "m": "A path or file name as the bot wrote it; repeat for each (m=a&m=b), at most 60. Values are "
@@ -3599,7 +3608,7 @@ def bot_file_mentions(
 
 @late_router.patch(
     "/api/v2/files/{fid}/versions/{number}",
-    **api_v2("Files", "editFileVersion", "Edit a version's note or question as its author", "VersionReview"),
+    **api_v2("Files", "editFileVersion", "Edit a version's note or question as its author", VersionReview),
 )
 def edit_version(request: Request, fid: str, number: int, body: M.FileVersionEdit, deps: Injected):
     store, auth, mutate = deps.store, deps.auth, deps.mutate
@@ -3682,7 +3691,7 @@ def file_review(request: Request, body: M.FileReview, deps: Injected):
 
 @late_router.get(
     "/api/v2/files/{fid}/activity",
-    **api_v2("Files", "listFileActivity", "A file's append-only activity, newest first", "FileActivity"),
+    **api_v2("Files", "listFileActivity", "A file's append-only activity, newest first", FileActivity),
 )
 def activity(request: Request, fid: str):
     return _files(request).activity_log(request.state.identity, fid)
@@ -3694,7 +3703,7 @@ def activity(request: Request, fid: str):
         "Files",
         "getBotFile",
         "One file as its bot's Files list shows it (404 when the viewer cannot see it)",
-        "BotFileShown",
+        BotFileShown,
     ),
 )
 def info(request: Request, fid: str):
@@ -3703,7 +3712,7 @@ def info(request: Request, fid: str):
 
 @late_router.get(
     "/api/v2/files/{fid}/versions",
-    **api_v2("Files", "listFileVersions", "A file's versions, newest first", "FileVersions"),
+    **api_v2("Files", "listFileVersions", "A file's versions, newest first", FileVersions),
 )
 def versions(request: Request, fid: str):
     return _files(request).versions(request.state.identity, fid)

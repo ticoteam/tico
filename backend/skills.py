@@ -25,6 +25,16 @@ from . import skill_catalog as SC
 from . import skill_library as SL
 from .store import Problem
 from .api_contract import api_v2
+from .api_answers.skills import (
+    SkillApproved,
+    SkillDetail,
+    SkillList,
+    SkillProposalDetail,
+    SkillProposalResult,
+    SkillProposals,
+    SkillUninstalled,
+    SkillVersionResult,
+)
 from .deps import Injected
 
 PEOPLE_AND_BOTS = (
@@ -729,7 +739,7 @@ router = api_routing.router()
         "Skills",
         "proposeSkill",
         "Propose a skill or an update as its whole folder of text files; an admin approves it after screening",
-        "SkillProposalResult",
+        SkillProposalResult,
     ),
 )
 def skill_propose(request: Request, deps: Injected, body: M.SkillPropose):
@@ -747,7 +757,7 @@ def skill_propose(request: Request, deps: Injected, body: M.SkillPropose):
         "Skills",
         "listSkillProposals",
         "Proposals waiting for an OK (status=all or a status for history): admins see all, anyone else their own",
-        "SkillProposals",
+        SkillProposals,
     ),
 )
 def skill_proposals(request: Request, deps: Injected, status: str = Query(default="pending")):
@@ -779,7 +789,7 @@ def skill_proposals(request: Request, deps: Injected, status: str = Query(defaul
         "Skills",
         "getSkillProposal",
         "A proposal with its files, its diff, whether the skill moved on, and its latest screening",
-        "SkillProposalDetail",
+        SkillProposalDetail,
     ),
 )
 def skill_proposal(request: Request, deps: Injected, pid: str):
@@ -819,7 +829,7 @@ def skill_proposal(request: Request, deps: Injected, pid: str):
         "Skills",
         "approveSkillProposal",
         "Admins approve a screened proposal as the skill's next version",
-        "SkillApproved",
+        SkillApproved,
     ),
 )
 def skill_approve(request: Request, deps: Injected, pid: str, body: M.SkillApprove):
@@ -832,9 +842,7 @@ def skill_approve(request: Request, deps: Injected, pid: str, body: M.SkillAppro
 
 @router.post(
     "/api/v2/skills/proposals/{pid}/decline",
-    **api_v2(
-        "Skills", "declineSkillProposal", "Admins decline a pending proposal with a reason", "SkillProposalResult"
-    ),
+    **api_v2("Skills", "declineSkillProposal", "Admins decline a pending proposal with a reason", SkillProposalResult),
 )
 def skill_decline(request: Request, deps: Injected, pid: str, body: M.SkillDecline):
     auth = deps.auth
@@ -845,7 +853,7 @@ def skill_decline(request: Request, deps: Injected, pid: str, body: M.SkillDecli
 
 @router.post(
     "/api/v2/skills/proposals/{pid}/withdraw",
-    **api_v2("Skills", "withdrawSkillProposal", "The proposer withdraws a pending proposal", "SkillProposalResult"),
+    **api_v2("Skills", "withdrawSkillProposal", "The proposer withdraws a pending proposal", SkillProposalResult),
 )
 def skill_withdraw(request: Request, deps: Injected, pid: str, body: M.Empty):
     auth = deps.auth
@@ -860,7 +868,7 @@ def skill_withdraw(request: Request, deps: Injected, pid: str, body: M.Empty):
         "Skills",
         "rescreenSkillProposal",
         "Admins or the proposer send a pending proposal back to screening",
-        "SkillProposalResult",
+        SkillProposalResult,
     ),
 )
 def skill_rescreen(request: Request, deps: Injected, pid: str, body: M.Empty):
@@ -906,7 +914,7 @@ def skill_installs(request: Request, deps: Injected, target_type: str = Query(..
         "Skills",
         "uninstallSkill",
         "Take a skill off a bot or person, with the rights to install it",
-        "SkillUninstalled",
+        SkillUninstalled,
     ),
 )
 def skill_uninstall(request: Request, deps: Injected, iid: str):
@@ -939,7 +947,7 @@ def skill_uninstall(request: Request, deps: Injected, iid: str):
         "Skills",
         "listSkills",
         "Every skill the company has, the directory's and the ones Tico ships with its roles, by job function and words",
-        "SkillList",
+        SkillList,
     ),
 )
 def skills_list(
@@ -1021,7 +1029,7 @@ def skills_list(
         "Skills",
         "getSkill",
         "One skill: its versions and the installs the caller may see, or the roles and bots of one Tico ships",
-        "SkillDetail",
+        SkillDetail,
     ),
 )
 def skill_detail(request: Request, deps: Injected, name: str):
@@ -1080,7 +1088,7 @@ def skill_detail(request: Request, deps: Injected, name: str):
 
 @router.get(
     "/api/v2/skills/{name}/versions/{number}",
-    **api_v2("Skills", "getSkillVersion", "One approved version of a skill, with its files", "SkillVersionResult"),
+    **api_v2("Skills", "getSkillVersion", "One approved version of a skill, with its files", SkillVersionResult),
 )
 def skill_version(request: Request, deps: Injected, name: str, number: int):
     """One approved version, with its files."""

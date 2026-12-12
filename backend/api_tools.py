@@ -100,6 +100,7 @@ from .credentials import (
 from .models import AccessAudience, Contract
 from .store import H, Problem, encode
 from .api_contract import api_v2
+from .api_answers.tools import ApiTool, ApiToolActivity, ApiToolSettings, ToolIndex, ToolVendor
 from .deps import Injected
 
 if TYPE_CHECKING:
@@ -2529,7 +2530,7 @@ def _manager(request, auth, c, w):
         "Tools",
         "listToolIndex",
         "API tools, mailboxes, Tico addresses and numbers, mailing mail, Slack, GitHub, meeting importers, Listening, outgoing webhooks and declared tools the caller may see, with status and who can use each. Follow next with cursor",
-        "ToolIndex",
+        ToolIndex,
     ),
 )
 def tool_index(
@@ -2553,7 +2554,7 @@ def tool_index(
         "Tools",
         "getToolVendor",
         "One vendor's page: its rows on Tools (website logins, MCP servers, API tools, its connections), an API tool's with who can use it at which level (access, at most 8; access_total) and mcp, whether it is an MCP server. A tool's keys and settings are on GET /api/v2/api-tools/{id}",
-        "ToolVendor",
+        ToolVendor,
     ),
 )
 def tool_vendor(request: Request, vendor: str, deps: Injected):
@@ -2572,7 +2573,7 @@ def tool_vendor(request: Request, vendor: str, deps: Injected):
         "Tools",
         "getApiTool",
         "One API tool: its keys (never a value), who can use it at which level, its last checks and calls; to whoever may change it, who can see it and why. A tool the caller may not see is a 404",
-        "ApiTool",
+        ApiTool,
     ),
 )
 def get_api_tool(request: Request, tool_id: str, deps: Injected):
@@ -2604,7 +2605,7 @@ def _setter(request, auth, c, w):
         "Tools",
         "updateApiTool",
         "Change a tool's settings (credential administrators) or who can see it: audience null for Everyone, or an audience for Only listed (the owner, or a credential administrator who can see it, who then stays on the list)",
-        "ApiToolSettings",
+        ApiToolSettings,
     ),
 )
 def update_api_tool(request: Request, tool_id: str, body: ToolUpdate, deps: Injected):
@@ -2708,7 +2709,7 @@ def check_api_tool(request: Request, tool_id: str, deps: Injected):
         "Tools",
         "listApiToolActivity",
         "Calls through the proxy and uses of its keys, newest first. Follow next with cursor",
-        "ApiToolActivity",
+        ApiToolActivity,
     ),
 )
 def api_tool_activity(

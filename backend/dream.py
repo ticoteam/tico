@@ -30,6 +30,7 @@ from .shared_bots import declared, route, source_of
 from .store import H, Problem
 from .views import human_only
 from .api_contract import api_v2
+from .api_answers.bots import BotDreamView
 from .deps import Injected
 
 LABEL = "dream"
@@ -332,7 +333,7 @@ router = api_routing.router()
         "Bots",
         "getBotDream",
         "The bot's open dream, or else its newest one finished in the last day; dream is null otherwise",
-        "BotDreamView",
+        BotDreamView,
     ),
 )
 def dream_get(request: Request, deps: Injected, bot: str):
@@ -356,7 +357,7 @@ def dream_get(request: Request, deps: Injected, bot: str):
         "Bots",
         "startBotDream",
         "Start a dream: a `dream` task for the bot, with the rights `POST /api/v2/tasks` needs. Its open dream is returned instead of a second; 409 stateless for a bot that keeps no memory",
-        "BotDreamView",
+        BotDreamView,
     ),
 )
 def dream_start(request: Request, deps: Injected, bot: str, body: M.Empty):

@@ -28,6 +28,7 @@ from .settings_admin import SettingsAdmin, compact_at as compact_at_of
 from .store import H, P, Problem, repo_url
 from .api_contract import api_v2
 from .api_answers.team import MentionCandidates
+from .api_answers.bots import BotDetail, BotList
 from .deps import Injected
 
 
@@ -264,7 +265,7 @@ def _bot_view(
         "Bots",
         "listBots",
         "Bots the caller can see, each with the caller's own access; ?can=read|write keeps the ones they can read or write to; ?fields= keeps only the named fields",
-        "BotList",
+        BotList,
         parameters={
             "fields": "Comma-separated field names (slug,revision): each row has only these, the ones it has. "
             "Naming none of a bot's activity (status, assignment, online, queued, notes, task_flow, draining, "
@@ -424,7 +425,7 @@ def _making(c, bot, who):
         "Bots",
         "getBot",
         "One bot: its profile for anyone who can see it; status, computer, queue and goals too for anyone who can read it",
-        "BotDetail",
+        BotDetail,
     ),
 )
 def bot_detail(request: Request, deps: Injected, bot: str):

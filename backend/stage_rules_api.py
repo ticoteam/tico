@@ -32,6 +32,7 @@ from . import stage_rules as _stage_rules
 from .models import Contract
 from .store import Problem
 from .api_contract import api_v2
+from .api_answers.rules import RuleGroups, StagePreviewAnswer, StageRuleList, StageRuleView
 from .deps import Injected
 
 if TYPE_CHECKING:
@@ -365,7 +366,7 @@ router = api_routing.router()
         "Rules",
         "getRuleGroups",
         "The Rules page's groups with a count each (Company, Outside, Pipelines and stages, Due, Wakes, Automations on tasks, Built in, Suggested), and the Wakes, Automations on tasks and Built in rows",
-        "RuleGroups",
+        RuleGroups,
     ),
 )
 def rule_groups(request: Request, deps: Injected) -> Row:
@@ -385,7 +386,7 @@ def rule_groups(request: Request, deps: Injected) -> Row:
         "Rules",
         "listStageRules",
         "Stage rules; with pipeline (and stage) the ones that apply there, most specific first, and the built-in behaviours (read-only). status active, suggested, retired or any; mine: the caller's own",
-        "StageRuleList",
+        StageRuleList,
     ),
 )
 def stage_rules_list(
@@ -427,7 +428,7 @@ def stage_rules_show(request: Request, rule_id: str, deps: Injected) -> Row:
         "Rules",
         "addStageRule",
         "Add a stage rule (On, When, If, Then); a bot's is a suggestion a person accepts or skips",
-        "StageRuleView",
+        StageRuleView,
     ),
 )
 def stage_rules_add(request: Request, body: StageRuleFields, deps: Injected) -> Row:
@@ -461,7 +462,7 @@ def stage_rules_add(request: Request, body: StageRuleFields, deps: Injected) -> 
         "Rules",
         "editStageRule",
         "Change a stage rule against the revision read; a bot's change is a suggestion",
-        "StageRuleView",
+        StageRuleView,
     ),
 )
 def stage_rules_edit(request: Request, rule_id: str, body: StageRuleEdit, deps: Injected) -> Row:
@@ -548,7 +549,7 @@ def _decide(
 
 @router.post(
     "/api/v2/stage-rules/{rule_id}/retire",
-    **api_v2("Rules", "retireStageRule", "Retire a stage rule in force", "StageRuleView"),
+    **api_v2("Rules", "retireStageRule", "Retire a stage rule in force", StageRuleView),
 )
 def stage_rules_retire(request: Request, rule_id: str, body: StageRuleDecide, deps: Injected) -> Row:
     """Retire a stage rule in force: it stops applying, and stays readable with status=retired. A bot's retire is
@@ -558,7 +559,7 @@ def stage_rules_retire(request: Request, rule_id: str, body: StageRuleDecide, de
 
 @router.post(
     "/api/v2/stage-rules/{rule_id}/accept",
-    **api_v2("Rules", "acceptStageRule", "A person accepts a bot's suggested stage rule or change", "StageRuleView"),
+    **api_v2("Rules", "acceptStageRule", "A person accepts a bot's suggested stage rule or change", StageRuleView),
 )
 def stage_rules_accept(request: Request, rule_id: str, body: StageRuleDecide, deps: Injected) -> Row:
     """A person accepts a bot's suggestion: a new rule comes into force, a change replaces the rule it names."""
@@ -567,7 +568,7 @@ def stage_rules_accept(request: Request, rule_id: str, body: StageRuleDecide, de
 
 @router.post(
     "/api/v2/stage-rules/{rule_id}/skip",
-    **api_v2("Rules", "skipStageRule", "A person skips a suggested stage rule", "StageRuleView"),
+    **api_v2("Rules", "skipStageRule", "A person skips a suggested stage rule", StageRuleView),
 )
 def stage_rules_skip(request: Request, rule_id: str, body: StageRuleDecide, deps: Injected) -> Row:
     """A person skips a bot's suggestion: it is set aside and nothing changes."""
@@ -580,7 +581,7 @@ def stage_rules_skip(request: Request, rule_id: str, body: StageRuleDecide, deps
         "Rules",
         "previewStageRules",
         "Try a draft Skip this stage when question or decision model check on the stage's recent tasks the caller may read, and count the open tasks a save would move at once. Changes nothing; asks the decision model (429 at the Decide spend cap)",
-        "StagePreviewAnswer",
+        StagePreviewAnswer,
         idempotency="Not needed: a preview changes nothing.",
     ),
 )

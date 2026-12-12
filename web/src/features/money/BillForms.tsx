@@ -17,8 +17,8 @@ import {
   vendorsQuery,
   type Card,
   type ChartLine,
+  type DocFacts,
   type DocKind,
-  type DocRow,
 } from './queries';
 
 /* The books tabs' dialogs, each a decision tried first and then sent (dialogs.tsx Decide, s449): a new bill, a new
@@ -265,7 +265,7 @@ export function EntryDialog({ onOpenChange }: { onOpenChange: Open }) {
 // ---------------------------------------------------------------- a bill's and an invoice's decisions (s406, s407, s449)
 
 /** A decision with nothing to fill in: approve a bill, send an invoice. */
-export function DocDecide({ title, submit, kind, payload, action, input, doc, onOpenChange }: Decision & { title: string; submit: string; doc: DocRow; onOpenChange: Open }) {
+export function DocDecide({ title, submit, kind, payload, action, input, doc, onOpenChange }: Decision & { title: string; submit: string; doc: DocFacts; onOpenChange: Open }) {
   const name = (doc.kind === 'bill' ? doc.vendor?.name : doc.customer?.name) || doc.number;
   return (
     <Decide title={title} submit={submit} decision={() => ({ kind, payload, action, input })} onOpenChange={onOpenChange}>
@@ -275,7 +275,7 @@ export function DocDecide({ title, submit, kind, payload, action, input, doc, on
 }
 
 /** Pays a bill from a bank account on a day, or moves a scheduled one to another (finance-docs.ts finBillSchedule). */
-export function ScheduleDialog({ doc, from: was, onOpenChange }: { doc: DocRow; from?: string; onOpenChange: Open }) {
+export function ScheduleDialog({ doc, from: was, onOpenChange }: { doc: DocFacts; from?: string; onOpenChange: Open }) {
   const banks = useQuery(payFromQuery);
   const options = (banks.data?.accounts ?? []).map((a) => ({ value: a.id, label: a.last4 ? `${a.name} ••${a.last4}` : a.name }));
   const again = doc.status === 'scheduled';
@@ -301,7 +301,7 @@ export function ScheduleDialog({ doc, from: was, onOpenChange }: { doc: DocRow; 
 const ELSEWHERE = 'elsewhere';
 
 /** Money paid on a bill or received on an invoice: from (to) a bank account, or elsewhere (finance-docs.ts finDocMarkPaid). */
-export function PaidDialog({ kind, doc, onOpenChange }: { kind: DocKind; doc: DocRow; onOpenChange: Open }) {
+export function PaidDialog({ kind, doc, onOpenChange }: { kind: DocKind; doc: DocFacts; onOpenChange: Open }) {
   const may = useMay();
   const pay = may('finance.pay');
   const banks = useQuery({ ...payFromQuery, enabled: pay });
@@ -329,7 +329,7 @@ export function PaidDialog({ kind, doc, onOpenChange }: { kind: DocKind; doc: Do
   );
 }
 
-export function VoidDialog({ doc, onOpenChange }: { doc: DocRow; onOpenChange: Open }) {
+export function VoidDialog({ doc, onOpenChange }: { doc: DocFacts; onOpenChange: Open }) {
   const [reason, setReason] = useState('');
   const decision = (): Decision => {
     const r = reason.trim();
@@ -342,7 +342,7 @@ export function VoidDialog({ doc, onOpenChange }: { doc: DocRow; onOpenChange: O
   );
 }
 
-export function UnscheduleDialog({ doc, onOpenChange }: { doc: DocRow; onOpenChange: Open }) {
+export function UnscheduleDialog({ doc, onOpenChange }: { doc: DocFacts; onOpenChange: Open }) {
   const [reason, setReason] = useState('');
   const decision = (): Decision => {
     const r = reason.trim();
@@ -360,7 +360,7 @@ export function UnscheduleDialog({ doc, onOpenChange }: { doc: DocRow; onOpenCha
   );
 }
 
-export function WriteOffDialog({ doc, onOpenChange }: { doc: DocRow; onOpenChange: Open }) {
+export function WriteOffDialog({ doc, onOpenChange }: { doc: DocFacts; onOpenChange: Open }) {
   const [amount, setAmount] = useState(() => dollars(doc.remaining));
   const [memo, setMemo] = useState('');
   const decision = (): Decision | string => {

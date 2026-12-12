@@ -65,19 +65,19 @@ def test_a_route_declares_its_place_in_the_contract_once():
 
     app = FastAPI()
 
-    @app.get("/api/v2/things/{tid}", **api_v2("Tasks", "getThing", "One thing", "BotDetail"))
+    @app.get("/api/v2/things/{tid}", **api_v2("Tasks", "getThing", "One thing", "Goal"))
     def thing(tid: str):
         return {"id": tid}
 
     assert openapi_v2.operations(app) == [
-        ("/api/v2/things/{tid}", "get", "Tasks", "getThing", "One thing", {"answer": "BotDetail"})
+        ("/api/v2/things/{tid}", "get", "Tasks", "getThing", "One thing", {"answer": "Goal"})
     ]
     assert openapi_v2.stable_path(app).fullmatch("/api/v2/things/t1")
     assert not openapi_v2.stable_path(app).fullmatch("/api/v2/things")
     op = openapi_v2.spec(app)["paths"]["/api/v2/things/{tid}"]["get"]
     assert (op["operationId"], op["summary"], op["tags"]) == ("getThing", "One thing", ["Tasks"])
     assert "x-tico-v2" not in op and op["responses"]["200"]["content"]["application/json"]["schema"] == {
-        "$ref": "#/components/schemas/BotDetail"
+        "$ref": "#/components/schemas/Goal"
     }
 
     dangling = FastAPI()
@@ -185,8 +185,8 @@ def test_a_route_says_what_fastapi_cannot_see():
 
 
 @hand_written
-class Bot(TypedDict):
-    """A stand-in: backend/api_schemas/bots.py declares Bot by hand until the Bots tag moves."""
+class Goal(TypedDict):
+    """A stand-in: backend/api_schemas/goals.py declares Goal by hand until the Goals tag moves."""
 
 
 @answer
@@ -200,7 +200,7 @@ class Thing(TypedDict):
     owner_id: str | None
     at: NotRequired[DateTime | None]
     """When it happened"""
-    bot: Bot | None
+    goal: Goal | None
     kids: list[ThingKid]
 
 
@@ -233,13 +233,13 @@ def test_a_typeddict_answer_is_written_by_fastapi_in_the_contracts_spelling():
             "id": {"type": "string"},
             "owner_id": {"type": ["string", "null"]},
             "at": {"type": ["string", "null"], "format": "date-time", "description": "When it happened"},
-            "bot": {"oneOf": [{"$ref": "#/components/schemas/Bot"}, {"type": "null"}]},
+            "goal": {"oneOf": [{"$ref": "#/components/schemas/Goal"}, {"type": "null"}]},
             "kids": {"type": "array", "items": {"$ref": "#/components/schemas/ThingKid"}},
         },
-        "required": ["bot", "id", "kids", "owner_id"],
+        "required": ["goal", "id", "kids", "owner_id"],
         "additionalProperties": True,
     }
-    assert schemas["ThingKid"]["required"] == ["name"] and schemas["Bot"] == openapi_v2.SCHEMAS["Bot"]
+    assert schemas["ThingKid"]["required"] == ["name"] and schemas["Goal"] == openapi_v2.SCHEMAS["Goal"]
 
     @app.get("/api/v2/thing-kids", **api_v2("Tasks", "listThingKids", "A bare list", list[ThingKid]))
     def kids():
@@ -315,7 +315,7 @@ def test_a_typeddict_answer_never_touches_the_wire(api):
     assert all(route.response_model is None and route.response_field is None for route in declared)
 
     app = FastAPI()
-    loose = {"z": 1, "owner_id": None, "id": "t1"}  # a field the answer does not name, first; `kids` and `bot` missing
+    loose = {"z": 1, "owner_id": None, "id": "t1"}  # a field the answer does not name, first; `kids` and `goal` missing
 
     @app.get("/api/v2/things/{tid}", **api_v2("Tasks", "getThing", "One thing", Thing))
     def thing(tid: str) -> Thing:  # an annotation FastAPI would otherwise take as the response model

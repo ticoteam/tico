@@ -22,7 +22,8 @@ from . import teammate_access
 from . import visuals
 from .auth import delegated_unconfirmed
 from .api_contract import ASK_REFUSED, api_v2
-from .api_answers.tasks import CommentResult, HeldWrite, TaskComments
+from .api_answers.rules import HeldWrite
+from .api_answers.tasks import CommentResult, TaskComments
 from .deps import Deps, Injected
 from .hubdb_task_access import COMPANY_READERS_NOTE
 from .media import THREAD_MESSAGE_UPLOAD, message_rule_text, upload_contract, write_upload

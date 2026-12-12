@@ -32,6 +32,49 @@ from ...deps import Injected, of as deps_of
 from ...models import ID, Contract
 from ...store import Problem
 from ...api_contract import api_v2
+from ...api_answers.finance import (
+    Estimates,
+    Finance1099,
+    FinanceAccess,
+    FinanceAction,
+    FinanceActionKinds,
+    FinanceAttributionDimensions,
+    FinanceAttributionRules,
+    FinanceBalanceSheet,
+    FinanceBills,
+    FinanceBrief,
+    FinanceBudgets,
+    FinanceCards,
+    FinanceChart,
+    FinanceCloseChecklist,
+    FinanceConnectionResult,
+    FinanceContacts,
+    FinanceDocument,
+    FinanceFeedExpected,
+    FinanceInbox,
+    FinanceInvoices,
+    FinanceLineAttribution,
+    FinanceMercuryUsers,
+    FinanceMetric,
+    FinancePayFrom,
+    FinancePnl,
+    FinanceReceipts,
+    FinanceReport,
+    FinanceReportOf,
+    FinanceSalesTax,
+    FinanceSearch,
+    FinanceSources,
+    FinanceStatementReview,
+    FinanceSubscriptions,
+    FinanceTransactions,
+    FinanceTransfers,
+    FinanceUnattributed,
+    ItemOne,
+    Items,
+    Locations,
+    ProjectOne,
+    Projects,
+)
 
 STATUS = {
     "not_found": 404,
@@ -280,7 +323,7 @@ def as_viewer(request, view_as):
         "Finance",
         "listFinanceBudgets",
         "The budgets the caller sees, each with where it stands today, or with at=YYYY-MM-DD in the period holding that day (the version in effect then); amounts in cents. The owner may pass view_as",
-        "FinanceBudgets",
+        FinanceBudgets,
     ),
 )
 def finance_budgets(
@@ -308,7 +351,7 @@ def finance_budgets(
         "Finance",
         "listFinanceSubscriptions",
         "The subscriptions the caller sees: recurring charges the daily look suggests and the Finance Owner confirms, each with its cadence, expected amount and monthly cost in cents, next charge, card, seats and attribution, and the monthly total of the active ones. status narrows them",
-        "FinanceSubscriptions",
+        FinanceSubscriptions,
     ),
 )
 def finance_subscriptions_list(
@@ -331,7 +374,7 @@ def finance_subscriptions_list(
         "Finance",
         "getFinanceBrief",
         "What changed in Finance for the caller: a few short lines about the money they may see, with as_of (when those numbers last moved) and changed_since. Empty lines when there is nothing to say. The owner may pass view_as",
-        "FinanceBrief",
+        FinanceBrief,
     ),
 )
 def finance_brief(request: Request, deps: Injected, view_as: str | None = None):
@@ -352,7 +395,7 @@ def finance_brief(request: Request, deps: Injected, view_as: str | None = None):
         "Finance",
         "getFinancePnl",
         "The P&L the caller sees, by day, week, month, quarter or year (past, current and projected columns), with budget and projection beside each actual; each row says its section. view=expenses filters by teams and teammates (several at once), who (bots, people or both) and unattributed. The owner may pass view_as",
-        "FinancePnl",
+        FinancePnl,
     ),
 )
 def finance_pnl(
@@ -404,7 +447,7 @@ def finance_pnl(
         "Finance",
         "getFinanceBalanceSheet",
         "Assets, liabilities and equity on a day, each line with its sources. Owner-only unless granted",
-        "FinanceBalanceSheet",
+        FinanceBalanceSheet,
     ),
 )
 def finance_balance_sheet(request: Request, deps: Injected, as_of: str | None = None, view_as: str | None = None):
@@ -420,7 +463,7 @@ def finance_balance_sheet(request: Request, deps: Injected, as_of: str | None = 
         "Finance",
         "listFinanceTransactions",
         "Feed rows and entries the caller sees, newest first, with filters, search and a cursor",
-        "FinanceTransactions",
+        FinanceTransactions,
     ),
 )
 def finance_transactions(
@@ -473,7 +516,7 @@ def finance_transactions(
         "Finance",
         "listFinanceCards",
         "The cards the caller follows, last 4 only, with allocation and spend this period",
-        "FinanceCards",
+        FinanceCards,
     ),
 )
 def finance_cards(
@@ -505,7 +548,7 @@ def finance_cards(
         "Finance",
         "listFinanceSources",
         "Every source of the books grouped with counts, each with its account mapping, sync and access. Owner-only unless granted",
-        "FinanceSources",
+        FinanceSources,
     ),
 )
 def finance_sources(request: Request, deps: Injected, group: str | None = None, view_as: str | None = None):
@@ -527,7 +570,7 @@ def finance_sources(request: Request, deps: Injected, group: str | None = None, 
         "Finance",
         "getFinanceAccess",
         "Who can see what in Finance: teams, each teammate's default, grants and rights, whether the caller may grant them more (may_grant), private lines, the defaults",
-        "FinanceAccess",
+        FinanceAccess,
     ),
 )
 def finance_access(request: Request, deps: Injected):
@@ -543,7 +586,7 @@ def finance_access(request: Request, deps: Injected):
         "Finance",
         "listFinanceTransfers",
         "Internal transfers between two money accounts the caller sees, newest first, with their status and a cursor; errors only for the maker or a finance admin",
-        "FinanceTransfers",
+        FinanceTransfers,
     ),
 )
 def finance_transfers(
@@ -565,7 +608,7 @@ def finance_transfers(
         "Finance",
         "listFinanceMercuryUsers",
         "Mercury's users as last synced, to pick a card holder, for teammates who may issue cards; emails (masked) only for a finance admin",
-        "FinanceMercuryUsers",
+        FinanceMercuryUsers,
     ),
 )
 def finance_mercury_users(request: Request, deps: Injected):
@@ -582,7 +625,7 @@ def finance_mercury_users(request: Request, deps: Injected):
         "Finance",
         "previewFinanceStatement",
         "Review a bank or card statement file before it posts: each row New or Already in Tico, its vendor and attribution, and the tie-out. Writes only a short-lived preview token",
-        "FinanceStatementReview",
+        FinanceStatementReview,
     ),
 )
 @api_routing.guarded(body_limit=STATEMENT_REQUEST)
@@ -616,7 +659,7 @@ def finance_statement_preview(request: Request, body: FinanceStatementPreviewReq
         "Finance",
         "listFinanceAttributionRules",
         "The attribution rules in the book (vendor, P&L account or money account matches, their shares, enabled and apply_from); needs the finance.attribution right or admin",
-        "FinanceAttributionRules",
+        FinanceAttributionRules,
     ),
 )
 def finance_attribution_rules(request: Request, deps: Injected):
@@ -633,7 +676,7 @@ def finance_attribution_rules(request: Request, deps: Injected):
         "Finance",
         "listFinanceAttributionDimensions",
         "The classes, departments (locations) and projects seen on P&L lines in the last 12 months the caller sees, largest amount first, each with its line count, amount and rule (its shares, or null); needs the finance.attribution right or admin. Set them with the attribution_map action",
-        "FinanceAttributionDimensions",
+        FinanceAttributionDimensions,
     ),
 )
 def finance_attribution_dimensions(request: Request, deps: Injected):
@@ -650,7 +693,7 @@ def finance_attribution_dimensions(request: Request, deps: Injected):
         "Finance",
         "getFinanceLineAttribution",
         "One posted P&L line's attribution: the shares in force (source: person, bot, rule or tags), their amounts, and the line's history newest first, as far as the caller sees the line",
-        "FinanceLineAttribution",
+        FinanceLineAttribution,
     ),
 )
 def finance_line_attribution(request: Request, line_id: str, deps: Injected, view_as: str | None = None):
@@ -667,7 +710,7 @@ def finance_line_attribution(request: Request, line_id: str, deps: Injected, vie
         "Finance",
         "listFinanceBills",
         "Bills the caller sees (payables: a view grant or finance.ap), newest first, filtered by status (comma-separated, or unpaid), vendor, dates, aging bucket or late, and a search, with the open total by aging bucket and a cursor; order=paid_on lists the last paid first",
-        "FinanceBills",
+        FinanceBills,
     ),
 )
 def finance_bills(
@@ -715,7 +758,7 @@ def finance_bills(
         "Finance",
         "getFinanceBill",
         "One bill with its lines, the payments settled against it, its attachments and the actions and approvals on it",
-        "FinanceDocument",
+        FinanceDocument,
     ),
 )
 def finance_bill(request: Request, bill_id: ID, deps: Injected, view_as: str | None = None):
@@ -731,7 +774,7 @@ def finance_bill(request: Request, bill_id: ID, deps: Injected, view_as: str | N
         "Finance",
         "listEstimates",
         "Estimates the caller sees (receivables), newest first, by status, customer and a search over number, memo and customer name, with a cursor",
-        "Estimates",
+        Estimates,
     ),
 )
 def finance_estimates(
@@ -762,7 +805,7 @@ def finance_estimates(
         "Finance",
         "listLocations",
         "Locations by name; q searches names, archived hides them (default), shows only them or both; with a cursor",
-        "Locations",
+        Locations,
     ),
 )
 def finance_locations(
@@ -790,7 +833,7 @@ def finance_locations(
         "Finance",
         "listItems",
         "Products and services by name or sku; q searches both, archived hides them (default), shows only them or both; with a cursor. An item's accounts show to viewers who see them; its price shows with its income account",
-        "Items",
+        Items,
     ),
 )
 def finance_items(
@@ -818,7 +861,7 @@ def finance_items(
         "Finance",
         "getItem",
         "One product or service, archived or not; its accounts show to viewers who see them",
-        "ItemOne",
+        ItemOne,
     ),
 )
 def finance_item(request: Request, item_id: ID, deps: Injected, view_as: str | None = None):
@@ -834,7 +877,7 @@ def finance_item(request: Request, item_id: ID, deps: Injected, view_as: str | N
         "Finance",
         "listProjects",
         "Projects by name; q searches names, archived hides them (default), shows only them or both; with a cursor",
-        "Projects",
+        Projects,
     ),
 )
 def finance_projects(
@@ -857,7 +900,7 @@ def finance_projects(
 
 
 @router.get(
-    "/api/v2/projects/{project_id}", **api_v2("Finance", "getProject", "One project, archived or not", "ProjectOne")
+    "/api/v2/projects/{project_id}", **api_v2("Finance", "getProject", "One project, archived or not", ProjectOne)
 )
 def finance_project(request: Request, project_id: ID, deps: Injected, view_as: str | None = None):
     """One project, archived or not."""
@@ -872,7 +915,7 @@ def finance_project(request: Request, project_id: ID, deps: Injected, view_as: s
         "Finance",
         "listFinanceInvoices",
         "Invoices the caller sees (receivables: a view grant or finance.ar), newest first, with the same filters as bills",
-        "FinanceInvoices",
+        FinanceInvoices,
     ),
 )
 def finance_invoices(
@@ -917,7 +960,7 @@ def finance_invoices(
         "Finance",
         "getFinanceInvoice",
         "One invoice with its lines, the payments received, its attachments and the actions and approvals on it",
-        "FinanceDocument",
+        FinanceDocument,
     ),
 )
 def finance_invoice(request: Request, invoice_id: ID, deps: Injected, view_as: str | None = None):
@@ -933,7 +976,7 @@ def finance_invoice(request: Request, invoice_id: ID, deps: Injected, view_as: s
         "Finance",
         "listFinanceContacts",
         "Vendors (to whoever sees payables) and customers (receivables) by name, with what their open documents owe; a tax id's last 4 only for a finance admin",
-        "FinanceContacts",
+        FinanceContacts,
     ),
 )
 def finance_contacts(
@@ -960,7 +1003,7 @@ def finance_contacts(
         "Finance",
         "getFinanceChart",
         "The lines the caller may post to (id, number, name, type), for the bill, invoice and journal forms; for= bill keeps expense and asset lines, invoice income lines; for teammates who write to the books",
-        "FinanceChart",
+        FinanceChart,
     ),
 )
 def finance_chart(
@@ -982,7 +1025,7 @@ def finance_chart(
         "Finance",
         "listFinancePayFrom",
         "The connected bank accounts the caller may pay bills from (finance.pay); balances only where the caller sees that account",
-        "FinancePayFrom",
+        FinancePayFrom,
     ),
 )
 def finance_pay_from(request: Request, deps: Injected, view_as: str | None = None):
@@ -999,7 +1042,7 @@ def finance_pay_from(request: Request, deps: Injected, view_as: str | None = Non
         "Finance",
         "listFinanceFeedExpected",
         "The payments marked paid a settled bank row not yet in the books may be the bank side of (same money account and direction, at most its amount, marked within 5 days), capped at 20, for the feed_match action",
-        "FinanceFeedExpected",
+        FinanceFeedExpected,
     ),
 )
 def finance_feed_expected(request: Request, feed_id: ID, deps: Injected, view_as: str | None = None):
@@ -1015,7 +1058,7 @@ def finance_feed_expected(request: Request, feed_id: ID, deps: Injected, view_as
         "Finance",
         "getFinanceInbox",
         "The caller's Finance work queue: uncategorized rows, bills to enter, unmatched and missing receipts, bills due, overdue invoices, budgets near their limit, failed syncs and months ready to close, with counts and a cursor",
-        "FinanceInbox",
+        FinanceInbox,
     ),
 )
 def finance_inbox(
@@ -1040,7 +1083,7 @@ def finance_inbox(
         "Finance",
         "getFinanceReport",
         "pnl (cash or accrual), balance_sheet, cash_flow, budget_vs_actual, ap_aging, ar_aging, spend_by or campaigns, cut to the caller's view; compare=prior adds the window before; rows past top_n fold into one Other row (key \" other\"; the group with no vendor, team or teammate is keyed \" unattributed\": no real key starts with a space)",
-        "FinanceReportOf",
+        FinanceReportOf,
     ),
 )
 def finance_report(
@@ -1075,7 +1118,7 @@ def finance_report(
         "Finance",
         "getFinanceSalesTax",
         "The sales tax workpaper for a year (this year when omitted): each jurisdiction's quarters with taxable and exempt sales, tax collected and remitted, what is due and when. Full view only",
-        "FinanceSalesTax",
+        FinanceSalesTax,
     ),
 )
 def finance_sales_tax(
@@ -1122,7 +1165,7 @@ def finance_sales_tax_csv(
         "Finance",
         "getFinance1099",
         "The 1099 workpaper for a year (this year when omitted): each flagged vendor's cash paid with card payments left out, the threshold, whether a 1099-NEC is due and when. Full view only",
-        "Finance1099",
+        Finance1099,
     ),
 )
 def finance_form_1099(
@@ -1169,7 +1212,7 @@ def finance_form_1099_csv(
         "Finance",
         "searchFinance",
         "Search entries, bank and card rows, bills, invoices, contacts and rules the caller sees; with kind it pages by cursor, without it returns the first few of each kind",
-        "FinanceSearch",
+        FinanceSearch,
     ),
 )
 def finance_search(
@@ -1240,7 +1283,7 @@ def finance_search(
         "Finance",
         "getFinanceMetric",
         "One number with when it was worked out (and for bank-backed numbers how fresh the data is): cash, burn, runway_months, revenue, spend, budget_remaining, budget_pct_used, ap_due, ar_overdue, uncategorized_count, unreconciled_days, unattributed, ad_spend, per_conversion",
-        "FinanceMetric",
+        FinanceMetric,
     ),
 )
 def finance_metric(
@@ -1284,7 +1327,7 @@ def finance_metric(
         "Finance",
         "listFinanceUnattributed",
         "The Unattributed queue: the P&L lines in the period (this month by default) with no team, teammate or attribution in force, newest first, paged by cursor, cut to what the caller sees",
-        "FinanceUnattributed",
+        FinanceUnattributed,
     ),
 )
 def finance_unattributed(
@@ -1309,7 +1352,7 @@ def finance_unattributed(
         "Finance",
         "getFinanceCloseChecklist",
         "A month's close checklist (YYYY-MM) for teammates who do the books, and whether it is ready to close",
-        "FinanceCloseChecklist",
+        FinanceCloseChecklist,
     ),
 )
 def finance_close(request: Request, month: str, deps: Injected, top_n: int = Query(20, ge=1, le=200)):
@@ -1327,7 +1370,7 @@ def finance_close(request: Request, month: str, deps: Injected, top_n: int = Que
         "Finance",
         "listFinanceActionKinds",
         "Every Finance action kind in a line, or with kind= one kind's payload fields, right and approval kind",
-        "FinanceActionKinds",
+        FinanceActionKinds,
     ),
 )
 def finance_action_kinds(request: Request, deps: Injected, kind: str | None = Query(None, max_length=80)):
@@ -1345,7 +1388,7 @@ def finance_action_kinds(request: Request, deps: Injected, kind: str | None = Qu
         "Finance",
         "createFinanceConnection",
         "Connect Mercury with a stored token credential (finance admins): the token is tested, its accounts listed and mapped into the books. The Idempotency-Key is the action's key",
-        "FinanceConnectionResult",
+        FinanceConnectionResult,
     ),
 )
 def finance_connect(request: Request, body: FinanceConnectionRequest, deps: Injected):
@@ -1510,7 +1553,7 @@ def finance_books_disconnect(request: Request, connection_id: ID, deps: Injected
         "Finance",
         "getFinanceLine",
         "One line's spend by vendor, team and teammate, its entries, how they were paid (paid_by) and next month's projection (next_month; by vendor, team and teammate in next_by, named in next_labels), as far as the caller sees; vendor narrows it to one vendor, and teams[], teammates[], who and unattributed filter it as the P&L's expenses view does (private totals only from whole cohorts). Rows past top_n fold into one Other row keyed \" other\", and the group with none is keyed \" unattributed\". The owner may pass view_as",
-        "FinanceReport",
+        FinanceReport,
     ),
 )
 def finance_line(
@@ -1558,7 +1601,7 @@ def finance_line(
         "Finance",
         "listFinanceReceipts",
         "The receipts the caller sees, newest first: each Library file with what it reads as (amount, date, vendor) and its suggested or filed bank or card row; ?status= narrows them, and a cursor pages them",
-        "FinanceReceipts",
+        FinanceReceipts,
     ),
 )
 def finance_receipts(
@@ -1606,7 +1649,7 @@ def readable_files(request, who, body):
         "Finance",
         "requestFinanceAction",
         "Request a Finance action: committed, sent to one person for approval, denied or failed. The Idempotency-Key is the action's key; a retry re-reads the rest through the caller's current view. dry_run writes nothing and says what would happen",
-        "FinanceAction",
+        FinanceAction,
     ),
 )
 @api_routing.guarded(body_limit=STATEMENT_REQUEST)
@@ -1673,7 +1716,7 @@ def finance_act(request: Request, body: FinanceActionRequest, deps: Injected):
         "Finance",
         "getFinanceAction",
         "An action's status, for whoever asked, its approver, or whose view covers it; its reason for the approver, and otherwise only while that view covers it",
-        "FinanceAction",
+        FinanceAction,
     ),
 )
 def finance_action(request: Request, action_id: ID, deps: Injected):

@@ -99,6 +99,8 @@ def _contract_style(schema: JsonSchema, cls: type) -> None:
 
 # Open objects (fields are added within v2, never removed), field docstrings as descriptions, the contract's spelling.
 answer = with_config(ConfigDict(extra="allow", use_attribute_docstrings=True, json_schema_extra=_contract_style))
+# A closed object: no fields but its own, ever (facts a fixed list names, never provider text).
+closed = with_config(ConfigDict(extra="forbid", use_attribute_docstrings=True, json_schema_extra=_contract_style))
 
 
 class OneOf:
@@ -121,6 +123,6 @@ DateTime = Annotated[str, WithJsonSchema({"type": "string", "format": "date-time
 # An answer that refers to one still declared by hand in backend/api_schemas/ names a stand-in: an empty open TypedDict
 # of the same name, marked so openapi_v2.spec() puts the hand-written schema of that name in the document in its place.
 # When the tag that owns one moves, its real TypedDict replaces the stand-in (the migration plan is in the pull request
-# that started this). None is needed now: every answer moved so far refers only to moved ones.
+# that started this). Bots refers to two: Access and Audience, which the Team chart declares.
 HAND_WRITTEN = "x-tico-hand-written"
 hand_written = with_config(ConfigDict(extra="allow", json_schema_extra={HAND_WRITTEN: True}))

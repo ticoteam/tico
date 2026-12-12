@@ -41,6 +41,7 @@ from . import names
 from . import visuals
 from .store import H, Problem
 from .api_contract import api_v2
+from .api_answers.files import FileDeleted, FileLibrary, FileSearch
 
 if TYPE_CHECKING:
     from .auth import Auth
@@ -1159,7 +1160,7 @@ router = api_routing.router()
         "Files",
         "listFiles",
         "Library › Files: every file the caller may see, newest activity first, filtered by kind, bot, team, task, tag, date, pinned or archived; paged and byte-capped, no totals",
-        "FileLibrary",
+        FileLibrary,
     ),
 )
 def listing(
@@ -1207,7 +1208,7 @@ def listing(
         "Files",
         "searchFiles",
         "Search the files the caller may read by title and text, filtered by kind or tag, best first with an excerpt; a tag alone lists its files",
-        "FileSearch",
+        FileSearch,
     ),
 )
 def search(
@@ -1244,7 +1245,7 @@ def search(
         "Files",
         "deleteFile",
         "The owner deletes a file for good: every version's bytes leave storage; activity keeps who and when",
-        "FileDeleted",
+        FileDeleted,
     ),
 )
 async def delete(request: Request, fid: str):

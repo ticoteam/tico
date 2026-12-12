@@ -35,6 +35,7 @@ from .store import H, P, Problem, encode, digest as request_digest
 from .views import default_bot, human_only, roster
 from .api_contract import api_v2, error
 from .api_answers.tasks import TaskFileList, TaskFileResult
+from .api_answers.meetings import MeetingSourceList
 from .deps import Injected, of as deps_of
 
 if TYPE_CHECKING:
@@ -1168,7 +1169,7 @@ async def task_attach(request: Request, tid: str, deps: Injected):
         "Meetings",
         "listMeetingSources",
         "Where meetings come from and how each source is doing: Import, Close and each importer that is on",
-        "MeetingSourceList",
+        MeetingSourceList,
         responses={"403": error("identity: a person's read; bots are refused")},
     ),
 )

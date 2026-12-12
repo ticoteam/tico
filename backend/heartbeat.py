@@ -40,6 +40,7 @@ from . import scheduler as S
 from . import system_routines as SR
 from .store import H, Problem, hold_writer
 from .api_contract import api_v2
+from .api_answers.health import HeartbeatView
 from .deps import Injected
 
 if TYPE_CHECKING:
@@ -1585,7 +1586,7 @@ router = api_routing.router()
         "Health",
         "getHeartbeat",
         "The Heartbeat: seconds between beats, the last beat, beats in the last day and quiet beats, each step in order with its kind, cadence, switch and day counts, and the beats that did something, newest first (pass `next` back as `before`)",
-        "HeartbeatView",
+        HeartbeatView,
     ),
 )
 def heartbeat(request: Request, deps: Injected, limit: int = PAGE, before: str | None = None):
@@ -1602,9 +1603,7 @@ def heartbeat(request: Request, deps: Injected, limit: int = PAGE, before: str |
 
 @router.put(
     "/api/v2/heartbeat",
-    **api_v2(
-        "Health", "saveHeartbeat", "The owner or an admin: set the seconds between beats, 5 to 60", "HeartbeatView"
-    ),
+    **api_v2("Health", "saveHeartbeat", "The owner or an admin: set the seconds between beats, 5 to 60", HeartbeatView),
 )
 def heartbeat_save(request: Request, body: M.HeartbeatUpdate, deps: Injected):
     """Set the seconds between beats (5 to 60). An owner or an admin."""

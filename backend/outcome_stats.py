@@ -15,6 +15,7 @@ from clients import hubtools
 from . import api_routing
 from . import models as M
 from .api_contract import api_v2
+from .api_answers.health import WeeklyStats
 from .auth import validate_identity
 from .deps import Injected
 from .repositories import metadata, save_metadata
@@ -79,7 +80,7 @@ router = api_routing.router()
         "snooze in the range is on record, so no rows is a genuine zero, and covered_since from when, null when "
         "since the database was made), scoped to what the caller may read (assistant_actions and mcp_calls require "
         "owner or an explicit outcome-stats grant)",
-        "WeeklyStats",
+        WeeklyStats,
         parameters={
             "metric": "Metric name: runs, rules, human_decisions, first_text, repeat_asks, ask_answers, assistant_actions, mcp_calls, or snooze_refusals",
             "since": "Optional ISO date/time or duration such as 28d: only weeks (days for snooze_refusals) on or after this date",

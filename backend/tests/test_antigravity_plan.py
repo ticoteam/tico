@@ -484,11 +484,13 @@ def test_connect_signs_in_on_the_agy_tico_installed_before_a_hand_installed_one(
 
 
 def test_the_api_schema_names_every_plan_kind_and_runtime():
-    from backend.api_schemas import model_subscriptions as schema
+    from typing import get_args
+
+    from backend.api_answers import model_subscriptions as answers
     from backend.model_subscriptions import KINDS, RUNTIMES
 
-    assert schema._SUB_KIND["enum"] == list(KINDS)
-    assert schema._RUNTIME["enum"] == list(RUNTIMES)
+    assert list(get_args(answers.SubscriptionKind)) == list(KINDS)
+    assert list(get_args(answers.Runtime)) == list(RUNTIMES)
 
 
 def test_plan_exit_owners_name_every_plan_kind():

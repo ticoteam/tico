@@ -29,6 +29,7 @@ from backend.auth import Identity, validate_identity
 from backend.imports import MeetingImport, segments_of
 from backend.store import H, Problem, encode
 from backend.api_contract import api_v2
+from ....api_answers.meetings import GranolaDevice, GranolaDisconnect, GranolaSignIn, GranolaStatus, GranolaSync
 
 MCP = "https://mcp.granola.ai/mcp"
 AUTH = "https://mcp-auth.granola.ai"
@@ -1569,7 +1570,7 @@ router = api_routing.router()
 
 
 @router.get(
-    "/api/v2/meetings/granola", **api_v2("Meetings", "getGranolaStatus", "Your Granola connection", "GranolaStatus")
+    "/api/v2/meetings/granola", **api_v2("Meetings", "getGranolaStatus", "Your Granola connection", GranolaStatus)
 )
 def status(request: Request):
     who = _person(request)
@@ -1585,7 +1586,7 @@ def status(request: Request):
         "Meetings",
         "connectGranola",
         "Start personal Granola browser sign-in",
-        "GranolaDevice",
+        GranolaDevice,
         idempotency=GRANOLA_KEY,
     ),
 )
@@ -1595,7 +1596,7 @@ async def connect(request: Request):
 
 @router.get(
     "/api/v2/meetings/granola/connect/status",
-    **api_v2("Meetings", "pollGranolaSignIn", "Poll personal sign-in at the provider interval", "GranolaSignIn"),
+    **api_v2("Meetings", "pollGranolaSignIn", "Poll personal sign-in at the provider interval", GranolaSignIn),
 )
 async def poll(request: Request):
     return await _safe(request.app.state.granola.poll(_person(request)))
@@ -1607,7 +1608,7 @@ async def poll(request: Request):
         "Meetings",
         "disconnectGranola",
         "Delete your encrypted Granola tokens",
-        "GranolaDisconnect",
+        GranolaDisconnect,
         idempotency=GRANOLA_KEY,
     ),
 )
@@ -1621,7 +1622,7 @@ async def disconnect(request: Request):
         "Meetings",
         "syncGranola",
         "Start a background sync; reuse the last two minutes",
-        "GranolaSync",
+        GranolaSync,
         idempotency=GRANOLA_KEY,
     ),
 )

@@ -34,6 +34,7 @@ from ...deps import Injected
 from ...models import Contract
 from ...store import H, Problem
 from ...api_contract import KEYLESS, api_v2
+from ...api_answers.finance import FinanceBillsAddress
 
 ACTOR = "bot:finance-owner"
 READABLE = ("application/pdf", "image/png", "image/jpeg", "image/webp", "image/heic")
@@ -291,7 +292,7 @@ router = api_routing.router()
         "Finance",
         "setFinanceBillsAddress",
         "Set the email address vendors send bills to, or clear it with null (owner or admin). inbox_id is the Email & Phone inbox that receives it, else null: mail to it never reaches Tico and uploads still work",
-        "FinanceBillsAddress",
+        FinanceBillsAddress,
         idempotency=KEYLESS,
     ),
 )
