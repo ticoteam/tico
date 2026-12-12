@@ -34,6 +34,7 @@ from backend.tests.helpers.finance_fixtures import (
     store,
 )
 from backend.tests.helpers.finance_mirror import (
+    _mirrored,
     LATER,
     FakeBooks,
     _bank_row,
@@ -83,9 +84,7 @@ def test_a_newer_revision_reverses_and_replaces_the_entry_and_keeps_the_books_ba
     fake = FakeBooks()
     _chart(fake)
     fake.records["entries"] = [journal(55, 1, "2026-10-05", 1500)]
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, fake, cid) == []
+    cid = _mirrored(books, fake)
     with books.transaction() as c:
         old = _entry_of(c, "JournalEntry:55")
         original = c.execute(
@@ -113,9 +112,7 @@ def test_an_edit_to_a_closed_month_posts_in_the_open_period_and_is_flagged(books
     fake = FakeBooks()
     _chart(fake)
     fake.records["entries"] = [journal(56, 1, "2026-09-10", 1500)]
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, fake, cid) == []
+    cid = _mirrored(books, fake)
     with books.transaction() as c:
         assert act(c, OWNER, "close_period", {"month": "2026-09"}).status == "committed"
     fake.changes = [journal(56, 2, "2026-09-10", 2000)]
@@ -132,9 +129,7 @@ def test_an_edit_to_a_closed_month_posts_in_the_open_period_and_is_flagged(books
 def test_a_bank_row_is_written_out_only_until_the_provider_confirms_it(books):
     fake = FakeBooks()
     _chart(fake)
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, fake, cid) == []
+    cid = _mirrored(books, fake)
     with books.transaction() as c:
         money, fid = _bank_row(c, -1500, "2026-10-05")
         before = c.execute("SELECT COUNT(*) FROM fin_entries").fetchone()[0]
@@ -298,9 +293,7 @@ def test_a_bill_payment_settles_the_bill_and_deleting_it_puts_the_bill_back_owin
             links=(("Bill:12", 1500),),
         )
     ]
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, fake, cid) == []
+    cid = _mirrored(books, fake)
     with books.read() as c:
         bill = _local(c, "Bill:12", "fin_bills")
         pay = _local(c, "BillPayment:30", "fin_entries")
@@ -364,9 +357,7 @@ def test_a_bill_made_here_goes_to_the_provider_and_is_booked_once_the_provider_c
     fake = FakeBooks()
     _chart(fake)
     _vendor(fake)
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, fake, cid) == []
+    cid = _mirrored(books, fake)
     with books.transaction() as c:
         made = act(
             c,
@@ -422,9 +413,7 @@ def test_an_invoice_voided_here_is_voided_at_the_provider_and_its_echo_adds_noth
     fake = FakeBooks()
     _chart(fake)
     _customer(fake)
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, fake, cid) == []
+    cid = _mirrored(books, fake)
     with books.transaction() as c:
         made = act(
             c,
@@ -480,9 +469,7 @@ def test_a_payment_received_here_settles_the_invoice_once_the_provider_confirms(
     _chart(fake)
     _customer(fake)
     fake.records["documents"] = [_invoice(12, 1, 2000)]
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, fake, cid) == []
+    cid = _mirrored(books, fake)
     with books.transaction() as c:
         inv = _local(c, "Invoice:12", "fin_invoices")
         assert (
@@ -513,9 +500,7 @@ def test_a_write_off_is_a_credit_memo_then_a_payment_of_nothing_that_applies_it_
     _chart(fake)
     _customer(fake)
     fake.records["documents"] = [_invoice(12, 1, 2000)]
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, fake, cid) == []
+    cid = _mirrored(books, fake)
     with books.transaction() as c:
         inv = _local(c, "Invoice:12", "fin_invoices")
         made = act(
@@ -649,9 +634,7 @@ def test_a_create_cut_off_after_the_provider_took_it_is_found_and_not_sent_again
     fake = FakeBooks()
     _chart(fake)
     _vendor(fake)
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, fake, cid) == []
+    cid = _mirrored(books, fake)
     key = _bill_key(books, fake, cid)
     fake.replies.append(mirror.Sent(False, error="QuickBooks did not answer"))  # the write landed; no answer came
     _drain(books, fake, cid, now=LATER)
@@ -669,9 +652,7 @@ def test_a_retry_the_provider_cannot_rule_out_is_marked_unknown_and_never_sent_a
     fake = FakeBooks()
     _chart(fake)
     _vendor(fake)
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, fake, cid) == []
+    cid = _mirrored(books, fake)
     key = _bill_key(books, fake, cid)
     fake.replies.append(mirror.Sent(False, error="QuickBooks did not answer"))
     _drain(books, fake, cid, now=LATER)
@@ -690,9 +671,7 @@ def test_a_bill_the_provider_took_before_its_answer_was_kept_is_adopted_from_the
     fake = FakeBooks()
     _chart(fake)
     _vendor(fake)
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, fake, cid) == []
+    cid = _mirrored(books, fake)
     key = "bill.create:adopt-1"
     with books.transaction() as c:
         body = {
@@ -749,9 +728,7 @@ def test_a_taxed_invoice_posts_its_tax_to_the_sales_tax_account_and_balances(boo
             tax=100,
         )
     ]
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, fake, cid) == []
+    _mirrored(books, fake)
     with books.read() as c:
         tax = c.execute("SELECT id FROM fin_accounts WHERE subtype=?", (M.SALES_TAX,)).fetchone()[0]
         assert c.execute("SELECT SUM(amount) FROM fin_lines WHERE account_id=?", (tax,)).fetchone()[0] == -100
@@ -779,9 +756,7 @@ def _old_cursors(books: Any, cid: str, when: str = "2026-09-01T12:00:00.000000Z"
 def test_a_full_re_read_that_fails_part_way_deletes_nothing_until_it_is_complete(books):
     fake = FakeBooks(full_reread=True)
     _chart(fake)
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, fake, cid) == []
+    cid = _mirrored(books, fake)
     _old_cursors(books, cid)
     fake.records["accounts"] = [acct(1, "1000", "Bank", "asset")]  # 2 deleted at the provider
     assert mirror.sync_once(books, fake, cid, LATER) == []  # the window: read in full from the start
@@ -799,9 +774,7 @@ def test_a_write_off_moves_no_cash_so_it_recognizes_no_cash_income(books):
     _chart(fake)
     _customer(fake)
     fake.records["documents"] = [_invoice(12, 1, 2000)]
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, fake, cid) == []
+    cid = _mirrored(books, fake)
     with books.read() as c:
         income = account(c, "4000")
         before = c.execute(
@@ -865,9 +838,7 @@ def test_a_payment_clears_the_payable_account_its_bill_posted_against(books):
             links=(("Bill:12", 1500),),
         )
     ]
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, fake, cid) == []
+    _mirrored(books, fake)
     with books.read() as c:
         payable = _local(c, "Account:33", "fin_accounts")
         assert c.execute("SELECT status FROM fin_bills WHERE number='B-12'").fetchone()[0] == "paid"
@@ -912,9 +883,7 @@ def test_a_payroll_expense_account_is_private_when_it_is_imported_and_so_is_its_
         M.ChartAccount(M.Ext("Account", "7", "1"), "6200", "Payroll expenses", "expense", payroll=True)
     )
     fake.records["entries"] = [journal(71, 1, "2026-10-05", 123456, debit="Account:7", credit="Account:1")]
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, fake, cid) == []
+    _mirrored(books, fake)
     with books.read() as c:
         payroll = _local(c, "Account:7", "fin_accounts")
         private = SA.private_lines(c)
@@ -931,9 +900,7 @@ def test_a_teammate_who_cannot_see_a_bill_is_refused_as_for_a_missing_bill_and_l
     _chart(fake)
     _vendor(fake)
     fake.records["documents"] = [_bill(12, 1, 1500)]
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, fake, cid) == []
+    _mirrored(books, fake)
     with books.transaction() as c:
         bill = _local(c, "Bill:12", "fin_bills")
         bank = account(c, "1000")
@@ -954,9 +921,7 @@ def test_a_zero_amount_is_refused_for_a_mirrored_payment_and_write_off_and_never
     _chart(fake)
     _customer(fake)
     fake.records["documents"] = [_bill(12, 1, 1500), _invoice(13, 1, 10000)]
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, fake, cid) == []
+    _mirrored(books, fake)
     with books.transaction() as c:
         bill, inv, bank = _local(c, "Bill:12", "fin_bills"), _local(c, "Invoice:13", "fin_invoices"), account(c, "1000")
         for kind, payload in (
@@ -1053,9 +1018,7 @@ def _invoice_mirror(books: Any, total: int) -> tuple[FakeBooks, str, str]:
     _chart(fake)
     _customer(fake)
     fake.records["documents"] = [_invoice(12, 1, total)]
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, fake, cid) == []
+    cid = _mirrored(books, fake)
     with books.read() as c:
         inv = _local(c, "Invoice:12", "fin_invoices")
     return fake, cid, inv
@@ -1128,9 +1091,7 @@ def test_an_invoice_or_estimate_line_on_another_customers_job_is_refused_and_one
     _records(fake)
     fake.records["parties"].append(M.Party(M.Ext("Customer", "8", "1"), "Gamma Client", "customer"))
     fake.records["records"].append(M.Project(M.Ext("Project", "13", "1"), "Warehouse", customer="Customer:8"))
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, fake, cid) == []
+    _mirrored(books, fake)
     with books.transaction() as c:
         beta = _local(c, "Customer:4", "fin_contacts")
         kitchen, warehouse = _local(c, "Project:12", "projects"), _local(c, "Project:13", "projects")
@@ -1160,9 +1121,7 @@ def test_an_invoice_or_estimate_line_on_another_customers_job_is_refused_and_one
 def test_a_teammate_without_the_estimate_lines_is_denied_converting_it_and_not_told_it_is_invoiced(books):
     fake = FakeBooks()
     _records(fake)
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, fake, cid) == []
+    cid = _mirrored(books, fake)
     with books.transaction() as c:
         made = act(
             c,
@@ -1193,9 +1152,7 @@ def test_a_teammate_without_the_detail_of_a_private_account_cannot_order_on_it_i
     fake = FakeBooks()
     _records(fake)
     fake.records["accounts"].append(acct(4, "6200", "Payroll", "expense"))
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, fake, cid) == []
+    _mirrored(books, fake)
     with books.transaction() as c:
         payroll = _local(c, "Account:4", "fin_accounts")
         assert act(c, OWNER, "private_lines_set", {"account_id": payroll, "others_see": "totals"}).status == "committed"
@@ -1271,9 +1228,7 @@ def _bill_body(c, po_line: str, amount: int, number: str) -> dict[str, Any]:
 def test_two_bills_made_here_against_one_order_line_cannot_bill_more_than_it_has_left(books):
     fake = FakeBooks()
     _records(fake)
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, fake, cid) == []
+    cid = _mirrored(books, fake)
     _, line = _approved_order(books, fake, cid, 10_000)
     with books.transaction() as c:
         first = act(
@@ -1356,9 +1311,7 @@ def _count_give_backs(monkeypatch) -> list[int]:
 def test_a_provider_deletion_of_a_posted_bill_gives_its_order_line_back_once(books, monkeypatch):
     fake = FakeBooks()
     _records(fake)
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, fake, cid) == []
+    cid = _mirrored(books, fake)
     with books.transaction() as c:
         made = act(
             c,
@@ -1400,9 +1353,7 @@ def test_a_record_in_another_currency_is_not_taken_in_and_waits_as_unmapped(book
             lines=(M.EntryLine("Account:3", 2000),),
         )
     ]
-    cid = _connection(books)
-    _mirror(books, cid)
-    assert _drain(books, fake, cid) == []
+    _mirrored(books, fake)
     with books.read() as c:
         assert c.execute("SELECT COUNT(*) FROM fin_invoices").fetchone()[0] == 0
         assert (
