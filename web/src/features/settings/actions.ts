@@ -583,10 +583,10 @@ export const dropComputer = defineAction({
   id: 'settings.removeComputer',
   title: 'Remove a computer',
   kind: 'change',
-  input: z.strictObject({ computer: id('a computer id') }),
+  input: z.strictObject({ computer: id('a computer id'), confirmAssigned: z.optional(z.boolean()) }),
   // Its sign-in ends for good and its agents stop: the person's own press.
   tico: false,
-  run: (_ctx, { computer }) => removeComputer(computer),
+  run: (_ctx, { computer, confirmAssigned }) => removeComputer(computer, confirmAssigned),
   did: () => 'Removed',
   target: () => setting('computers'),
 });

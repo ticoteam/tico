@@ -731,11 +731,11 @@ export const labelComputer = (rid: string, label: string) =>
     send: (idempotencyKey) => operation('POST /api/v2/computers/{rid}/label', { path: { rid }, body: { label } }, { idempotencyKey }),
   });
 
-export const removeComputer = (rid: string) =>
+export const removeComputer = (rid: string, confirmAssigned = false) =>
   write({
     key: computerKeys,
     optimistic: patchComputer(rid, { revoked_at: new Date().toISOString() }),
-    send: (idempotencyKey) => api.post(`/api/v2/computers/${enc(rid)}/revoke`, {}, { idempotencyKey }),
+    send: (idempotencyKey) => api.post(`/api/v2/computers/${enc(rid)}/revoke`, { confirm_assigned: confirmAssigned }, { idempotencyKey }),
   });
 
 export const setGatewayFallback = (rid: string, on: boolean) =>

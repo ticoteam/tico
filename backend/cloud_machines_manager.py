@@ -68,10 +68,14 @@ class Manager:
     """Runs `decide` for every machine (each bot's own, and the shared one) and carries it out against HQ. `client` is
     a test's fake HQ; the live one is built from the gateway key at each look."""
 
-    def __init__(self, store: Any, settings: Any, execution: Any, vault: Any = None, client: Any = None):
+    def __init__(
+        self, store: Any, settings: Any, execution: Any, vault: Any = None, client: Any = None, *, github: Any = None
+    ):
         CM = _CM()
         self.store, self.settings, self.execution, self.vault = store, settings, execution, vault
         self.client = client
+        self.github = github
+        self.repository_retry: dict[str, tuple[tuple[str, str], float]] = {}
         self.lock = CM.threading.Lock()
         self.support_lock = CM.threading.Lock()
         self.synced = None
@@ -938,6 +942,20 @@ class Manager:
     def finish_burst_launch(self, c: Any, machine: Any, at: Any, *, failed: Any = False):
         finish_burst_launch(c, self.execution, machine, at, failed=failed)
 
+    def verify_for_bind(self, bot: str, candidate: tuple[str, str] | None, at: float):
+        """Check GitHub before the binding write. A pending move with no usable answer is checked at most once a minute."""
+        if candidate is None:
+            self.repository_retry.pop(bot, None)
+            return None
+        retry = self.repository_retry.get(bot)
+        if retry and retry[0] == candidate and at < retry[1]:
+            return None
+        if self.github.repository_history(candidate[1]) is True:
+            self.repository_retry.pop(bot, None)
+            return candidate
+        self.repository_retry[bot] = (candidate, at + 60)
+        return None
+
     def step(self, hq: Any, key: Any, at: Any):
         """One machine's look. A bot's own row also binds that bot to its machine, own or shared, once it has one."""
         CM = _CM()
@@ -1043,6 +1061,8 @@ class Manager:
                         self.drain_expiring_burst(c, live, at)
             return None
         if not CM.shared_key(key):
+            from .execution import revoked_repository
+
             with self.store.read() as c:
                 # `bind` lifts a drain for a move on every path but a turn still out ("busy"), so a row with one is
                 # bound again here, including one with nothing left to move to (its machine's computer is gone).
@@ -1050,9 +1070,20 @@ class Manager:
                 if not unbound:  # the row is read only when unplaced says no, as before the split
                     live: dict[str, Any] | None = CM.row(c, key)
                     unbound = bool((live or {}).get("move_drain"))
+                candidate = None
+                if unbound and self.github is not None:
+                    home = CM.home(c, key) or {}
+                    target = home.get("runner_id")
+                    if (
+                        target
+                        and not home["deleting"]
+                        and c.execute("SELECT 1 FROM runners WHERE id=? AND revoked_at IS NULL", (target,)).fetchone()
+                    ):
+                        candidate = revoked_repository(c, self.settings, key)
+            verified = self.verify_for_bind(key, candidate, at)
             if unbound:  # a write only when there is one to make
                 with self.store.transaction() as c:
-                    CM.bind(c, self.execution, key)
+                    CM.bind(c, self.execution, key, verified_repository=verified)
         with self.store.read() as c:
             current = CM.row(c, key)
             if not current:

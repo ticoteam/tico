@@ -19,7 +19,7 @@ from . import (
     views,
 )
 from .auth import Identity, validate_identity
-from .execution import runner_repository
+from .execution import runner_repository, verified_revoked_repository
 from .deps import Injected
 from .store import H, P, Problem
 
@@ -205,16 +205,28 @@ def adopt(request: Request, deps: Injected, body: M.Adopt):
     execution: Execution = request.app.state.execution
     who = request.state.identity
 
-    def work(c):
+    def adoption(c):
         runner = execution.runner(c, who)
         bot = (H.resolve_bot(c, body.bot) or {}).get("id", body.bot)
         row = c.execute("SELECT owner_id FROM bot_config WHERE bot=?", (bot,)).fetchone()
         if not row or row["owner_id"] != runner["owner_id"]:
             raise Problem("forbidden", "This bot is outside your enrolled operator's scope", 403)
         # Enrollment delegates hosting of the operator's assigned team, never human data access.
-        operator = Identity("human:" + runner["owner_id"], "human")
+        return bot, Identity("human:" + runner["owner_id"], "human")
+
+    with deps.store.read() as c:
+        validate_identity(c, who)
+        bot, operator = adoption(c)
+    verified = verified_revoked_repository(deps.store, request.app.state.github_app, deps.auth, operator, bot)
+
+    def work(c):
+        bot, operator = adoption(c)
         result = execution.assign(
-            c, operator, bot, M.Assignment(runner_id=who.runner_id, expected_generation=body.expected_generation)
+            c,
+            operator,
+            bot,
+            M.Assignment(runner_id=who.runner_id, expected_generation=body.expected_generation),
+            verified_repository=verified,
         )
         H.event(c, who.actor, "runner.adopt", bot)
         return result
