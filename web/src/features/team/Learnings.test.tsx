@@ -16,7 +16,7 @@ vi.mock('@/live/follow', () => ({ useFollow: vi.fn() }));
 let sent: { url: string; method: string; body: unknown }[] = [];
 function serve(reply: (url: string, method: string) => Reply | undefined) {
   sent = [];
-  mockFetch((url, method, body, init) => {
+  mockFetch((url, method, _body, init) => {
     if (method !== 'GET') sent.push({ url, method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
     return reply(url, method) ?? fallback(url);
   });

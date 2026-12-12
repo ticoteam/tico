@@ -71,7 +71,7 @@ let posts: { url: string; body: unknown }[] = [];
 const keyOf = new WeakMap<object, string | null>();
 const sends = () => posts.filter((p) => p.url.endsWith('/messages'));
 function serve(reply: (url: string) => Reply) {
-  mockFetch(async (url, method, body, init) => {
+  mockFetch(async (url, _method, body, init) => {
     if (init?.method === 'POST') {
       const post = { url, body };
       keyOf.set(post, new Headers(init.headers).get('Idempotency-Key'));

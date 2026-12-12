@@ -56,7 +56,7 @@ const msg = (seq: number, sender: string, body: string, more: Partial<ChatMessag
 
 const calls: { url: string; method: string; body: unknown }[] = [];
 function serve(reply: (url: string, method: string) => Reply | Promise<Reply> | undefined = () => undefined) {
-  mockFetch(async (url, method, body, init) => {
+  mockFetch(async (url, method, _body, init) => {
     calls.push({ url, method, body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined });
     const r = (await reply(url, method)) ?? { status: 200, body: { items: [], counts: [] } };
     // a file's bytes, read by range as a card reads them (data/range.ts)

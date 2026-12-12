@@ -37,7 +37,7 @@ afterAll(() => {
 const calls: { url: string; method: string; body: unknown }[] = [];
 /** `reply` answers what the test is about; anything else gets an empty list, and a thread's calls none. */
 function serve(reply: (url: string, method: string) => Reply | Promise<Reply> | undefined = () => undefined) {
-  mockFetch(async (url, method, body, init) => {
+  mockFetch(async (url, method, _body, init) => {
     calls.push({ url, method, body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined });
     return (await reply(url, method)) ??
       (/\/threads\/[^/]+\/calls/.test(url)

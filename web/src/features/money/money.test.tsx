@@ -15,7 +15,7 @@ vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: 
 
 // Made-up figures and names only.
 function serve(reply: (url: string, method: string, body: Record<string, unknown>) => Reply | Promise<Reply>) {
-  mockFetch(async (url, method, body, init) => await reply(url, method, typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {}));
+  mockFetch(async (url, method, _body, init) => await reply(url, method, typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {}));
 }
 
 /** The page under a router whose address drives it, as the route does. */
