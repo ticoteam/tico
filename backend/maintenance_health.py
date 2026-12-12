@@ -808,6 +808,9 @@ def _bot_checks(c, settings=None):
                     f"Run `tico task worktree add {r['repo']} --task {r['task_id']}` on the owner's current computer. "
                     "Unpushed work stayed on the retired computer."
                     if r['state'] == 'retired'
+                    else f"{label} was archived and this computer could not save {which} to GitHub, so it keeps the "
+                    "checkout. Fix the error above (repository access, network, disk); the computer tries again by itself."
+                    if detail.get('left_behind') == 'archived'
                     else f"{label} was moved to another computer and this one could not save {which} to GitHub, so "
                     "it keeps the checkout and the task's turn waits. Fix the error above (repository access, network, "
                     "disk); the computer tries again by itself."

@@ -3180,6 +3180,16 @@ where
             )
             .await?
             .stdout;
+            // What is staged is saved too (its own commit below), so it is checked for secrets as well: a file whose
+            // staged edit differs from its working copy shows only the working copy above (task #7448).
+            patch += &git(
+                &path,
+                env,
+                &["diff", "--no-ext-diff", "--no-textconv", "--cached", "HEAD"],
+                true,
+            )
+            .await?
+            .stdout;
             for n in &names {
                 match regular_file::read(path.join(n), 20 * CONTENT) {
                     Ok(bytes) => patch += &String::from_utf8_lossy(&bytes),
@@ -3228,22 +3238,41 @@ where
                 }
                 git(&path, env, &["switch", "-C", &wip], true).await?;
             }
+            let save = |message: &'static str| {
+                let path = path.clone();
+                async move {
+                    git(
+                        &path,
+                        env,
+                        &[
+                            "-c",
+                            "user.name=Tico",
+                            "-c",
+                            "user.email=bot@example.com",
+                            "commit",
+                            "-m",
+                            message,
+                        ],
+                        true,
+                    )
+                    .await
+                }
+            };
+            // The index first, as it is: `add --all` would replace a staged edit with a different unstaged one on
+            // the same file, and the checkout is removed once this is pushed (task #7448).
+            if !git(&path, env, &["diff", "--cached", "--quiet"], false)
+                .await?
+                .ok()
+            {
+                save("Save staged task work before cleanup").await?;
+            }
             git(&path, env, &["add", "--all"], true).await?;
-            git(
-                &path,
-                env,
-                &[
-                    "-c",
-                    "user.name=Tico",
-                    "-c",
-                    "user.email=bot@example.com",
-                    "commit",
-                    "-m",
-                    "Save task work before cleanup",
-                ],
-                true,
-            )
-            .await?;
+            if !git(&path, env, &["diff", "--cached", "--quiet"], false)
+                .await?
+                .ok()
+            {
+                save("Save task work before cleanup").await?;
+            }
             git(
                 &path,
                 env,
