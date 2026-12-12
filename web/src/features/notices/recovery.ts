@@ -7,7 +7,7 @@ import type { AnyRouter, RouterHistory } from '@tanstack/react-router';
 import { useSyncExternalStore } from 'react';
 import { callState, isCallActive } from '@/features/calls/routing';
 import { loadingReporter } from '@/features/support/routing';
-import { behind, thisBuild } from '@/lib/build';
+import { behind, onBuildChange, thisBuild } from '@/lib/build';
 import { signedIn } from './queries';
 
 const own = (url: string): boolean => {
@@ -114,8 +114,31 @@ function reloadOnce(): boolean {
   return true;
 }
 
+const IDLE_RELOAD_MS = 60_000;
+const IDLE_WINDOW_MS = 15_000;
+
+function isEditing(): boolean {
+  const el = document.activeElement;
+  if (!(el instanceof HTMLElement)) return false;
+  if (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) return true;
+  if (el.isContentEditable) return true;
+  // jsdom does not implement HTMLElement.prototype.isContentEditable
+  const ce = el.closest('[contenteditable]');
+  return !!ce && ce.getAttribute('contenteditable') !== 'false';
+}
+
+function idleBlocked(): boolean {
+  return (
+    stay() ||
+    !!document.querySelector('[role="dialog"],[role="alertdialog"],dialog[open]') ||
+    isEditing()
+  );
+}
+
 /** While the server serves another build than this page's: the next page change is a full load of its address (the
-    page changes anyway, so nothing is lost), and nothing is preloaded (those files are gone), unless `stay`. */
+    page changes anyway, so nothing is lost), and nothing is preloaded (those files are gone), unless `stay`. When a
+    tab returns to view after being hidden for at least IDLE_RELOAD_MS, it also converges to the new build if nothing
+    active would be interrupted. */
 function followBuild(router: AnyRouter): () => void {
   const preload = router.preloadRoute;
   router.preloadRoute = ((opts) => (behind() ? Promise.resolve(undefined) : preload.call(router, opts as never))) as typeof preload;
@@ -131,8 +154,50 @@ function followBuild(router: AnyRouter): () => void {
       return action === 'PUSH' || action === 'REPLACE';
     },
   });
+
+  let hiddenAt: number | null = null;
+  let windowUntil = 0;
+  let windowTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearWindow = () => {
+    windowUntil = 0;
+    if (windowTimer !== undefined) {
+      clearTimeout(windowTimer);
+      windowTimer = undefined;
+    }
+  };
+  const tryIdleReload = () => {
+    if (!behind() || idleBlocked()) return;
+    if (reloadOnce()) clearWindow();
+  };
+  const onVisibility = () => {
+    if (document.visibilityState === 'hidden') {
+      if (hiddenAt === null) hiddenAt = Date.now();
+      clearWindow();
+      return;
+    }
+    if (document.visibilityState === 'visible' && hiddenAt !== null) {
+      const away = Date.now() - hiddenAt;
+      hiddenAt = null;
+      if (away >= IDLE_RELOAD_MS) {
+        clearWindow();
+        windowUntil = Date.now() + IDLE_WINDOW_MS;
+        windowTimer = setTimeout(clearWindow, IDLE_WINDOW_MS);
+        tryIdleReload();
+      }
+    }
+  };
+  document.addEventListener('visibilitychange', onVisibility);
+  const unwatchBuild = onBuildChange(() => {
+    if (Date.now() < windowUntil && document.visibilityState === 'visible') {
+      tryIdleReload();
+    }
+  });
+
   return () => {
     router.preloadRoute = preload;
     unblock();
+    document.removeEventListener('visibilitychange', onVisibility);
+    unwatchBuild();
+    clearWindow();
   };
 }

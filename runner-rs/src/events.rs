@@ -63,7 +63,7 @@ const VOICE_BACKUP: Duration = Duration::from_secs(3);
 const VOICE_QUIET: Duration = Duration::from_secs(25);
 /// A stream quiet this long is not counted on for relay hints: past the hub's longest keepalive (15 s by default, 50 s
 /// at most: backend/config.py), so a hub set to the longest does not send its computers back to the minute's clock.
-const HINTS_QUIET: Duration = Duration::from_secs(55);
+pub(crate) const HINTS_QUIET: Duration = Duration::from_secs(55);
 /// Every channel the runner reads on its own clock. A channel's bit in `Events::pending` is its index here.
 pub const CHANNELS: [&str; 11] = [
     "claim",
@@ -347,6 +347,16 @@ impl Events {
                 .is_some_and(|at| at.elapsed() < HINTS_QUIET)
     }
 
+    /// Whether `screen_open` hints reach this computer now: the stream is up and heard within HINTS_QUIET.
+    pub fn screen_pushed(&self) -> bool {
+        self.live()
+            && self
+                .heard_at
+                .lock()
+                .unwrap()
+                .is_some_and(|at| at.elapsed() < HINTS_QUIET)
+    }
+
     /// Whether voice hints reach this computer now: the server takes them and the stream is up and not gone quiet.
     fn voice_pushed(&self) -> bool {
         self.voice_push.load(Ordering::SeqCst)
@@ -368,13 +378,14 @@ impl Events {
     }
 
     /// The stream is no longer up.
-    fn fall_back(&self) {
+    pub(crate) fn fall_back(&self) {
         let was = std::mem::replace(&mut *self.state.lock().unwrap(), Stream::Down);
         if was == Stream::Up {
             let grace = DOWN_GRACE_MIN_S + (DOWN_GRACE_MAX_S - DOWN_GRACE_MIN_S) * unit();
             *self.grace_until.lock().unwrap() =
                 Some(Instant::now() + Duration::from_secs_f64(grace));
             self.voice_unpushed();
+            crate::screen::heard();
         }
     }
 
@@ -783,6 +794,7 @@ impl Events {
                 self.note_hub_up();
                 // Even a clean reconnect can have missed a hint between streams.
                 let _ = self.voice.send(VoiceWake::CatchUp);
+                crate::screen::heard();
                 if let Some(since) = self.down_since.lock().unwrap().take() {
                     diagnostic(&format!(
                         "Tico runner: event stream back after {} s; polling stops",
@@ -825,6 +837,7 @@ impl Events {
             "reset" => {
                 self.catch_up_after_gap();
                 let _ = self.voice.send(VoiceWake::CatchUp);
+                crate::screen::heard();
             }
             "screen_open" => crate::screen::heard(),
             _ => {}
@@ -1582,5 +1595,47 @@ mod tests {
             let why = body_error(&err);
             assert!(why.starts_with(expected), "{why}");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn screen_wakeups_fire_on_ready_reset_and_up_to_down_fall_back_only() {
+        let e = Events::new();
+        let prompt = Duration::from_millis(10);
+
+        // Dropping from Down does not wake the screen session poller.
+        e.fall_back();
+        assert!(
+            tokio::time::timeout(prompt, crate::screen::wake().notified())
+                .await
+                .is_err()
+        );
+
+        // Stream ready wakes the poller and marks screen hints pushed.
+        e.dispatch("ready", None, &serde_json::json!({"seq": 1}), false);
+        assert!(e.screen_pushed());
+        tokio::time::timeout(prompt, crate::screen::wake().notified())
+            .await
+            .expect("ready did not wake the screen poller");
+
+        // Stream reset wakes the poller.
+        e.dispatch("reset", None, &serde_json::json!({}), false);
+        tokio::time::timeout(prompt, crate::screen::wake().notified())
+            .await
+            .expect("reset did not wake the screen poller");
+
+        // Dropping from Up wakes the sleeping 20 s backstop so it drops back to 10 s polling.
+        e.fall_back();
+        assert!(!e.screen_pushed());
+        tokio::time::timeout(prompt, crate::screen::wake().notified())
+            .await
+            .expect("Up->Down fall_back did not wake the screen poller");
+
+        // A second fall_back while already Down does not wake again.
+        e.fall_back();
+        assert!(
+            tokio::time::timeout(prompt, crate::screen::wake().notified())
+                .await
+                .is_err()
+        );
     }
 }
