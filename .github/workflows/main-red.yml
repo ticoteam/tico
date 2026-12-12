@@ -53,6 +53,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          OPS_ISSUES_REPO: ${{ vars.OPS_ISSUES_REPO }}
+          OPS_ISSUES_TOKEN: ${{ secrets.OPS_ISSUES_TOKEN }}
           RUN_ID: ${{ inputs.run_id }}
         run: python3 scripts/main_red.py --run-id "$RUN_ID" --workdir "$RUNNER_TEMP/red"
 
@@ -104,5 +106,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          OPS_ISSUES_REPO: ${{ vars.OPS_ISSUES_REPO }}
+          OPS_ISSUES_TOKEN: ${{ secrets.OPS_ISSUES_TOKEN }}
           RUN_ID: ${{ inputs.run_id }}
         run: PATH="$RUNNER_TEMP/venv/bin:$PATH" python3 scripts/main_red.py --run-id "$RUN_ID" --workdir "$RUNNER_TEMP/red" --bisect

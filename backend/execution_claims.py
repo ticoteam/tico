@@ -1087,25 +1087,35 @@ def prime_claimables(c: Any, bots: Any, first: int | None = 3, *, loads: Any = N
     only enough for the claim's next job. Outside a snapshot nothing is kept."""
     E = _E()
     from . import readiness, run_failures
-    from .read_cache import cache, prime, prime_rows
+    from .read_cache import cache, configs as cached_configs, prime, prime_rows
 
     if cast(Any, cache)(c) is None:
         return
     bots = set(bots)
+    all_configs = {r["bot"]: r for r in cast(Any, cached_configs)(c)}
     all_jobs: list[Any] = []
     for part in E.H.chunks(sorted(bots)):
         cast(Any, run_failures).prime_person_waiting(c, part)
         marks = ",".join("?" * len(part))
-        found = {
-            r["bot"]: r
+        draining = {
+            r["bot"]: r["draining"]
             for r in c.execute(
-                f"SELECT bc.bot,{E.BS.CONFIG} AS config,{E.DRAINING_SQL.replace('a.bot', 'bc.bot')} draining FROM bot_config bc {E.BS.JOIN} "
+                f"SELECT bc.bot,{E.DRAINING_SQL.replace('a.bot', 'bc.bot')} draining FROM bot_config bc "
                 f"WHERE bc.bot IN ({marks})",
                 part,
             )
         }
+        found = {
+            s: {"bot": s, "config": all_configs[s]["config"], "draining": draining.get(s, 0)}
+            for s in part
+            if s in all_configs
+        }
         cast(Any, prime)(c, E.CLAIM_CONFIG_SQL, {(s,): found.get(s) for s in part})
-        cast(Any, prime)(c, cast(Any, readiness).CONFIG_SQL, {(s,): found.get(s) for s in part})
+        cast(Any, prime)(
+            c,
+            cast(Any, readiness).CONFIG_SQL,
+            {(s,): E.BS.OneRow((all_configs[s]["config"],)) if s in all_configs else None for s in part},
+        )
         jobs = {s: cast("list[Any]", []) for s in part}
         for row in c.execute(E.queued_jobs_sql(part), part):
             jobs[row["bot_id"]].append(row)

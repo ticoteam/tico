@@ -485,6 +485,7 @@ def shared_view(c: Any):
 # Why Tico changed the count of Bases (cloud_machines_autoscale), as the pool view's last change says it.
 POOL_REASONS = {
     "disk": "every Base was nearly full",
+    "disk_critical": "a Base stayed critically low on disk",
     "load": "overflow busy every day",
     "quiet": f"{QUIET_DAYS} quiet days",
     "create_failed": "it couldn't be made",

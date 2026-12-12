@@ -468,6 +468,21 @@ def _forget_maintenance(app, store, runs):
         app.state.maintenance = None
 
 
+def _warm_caches(store):
+    """Warm shared row_clock and roster_clock caches once before accepting requests so the first burst hits memory."""
+    from . import counsel, files, read_cache, roster_clock, row_clock
+
+    with store.read_transaction() as c:
+        row_clock.parties(c)
+        row_clock.access_rows(c)
+        row_clock.refs(c)
+        row_clock.bots(c)
+        counsel.page_copies(c)
+        files.all_page_identities(c)
+        read_cache.configs(c)
+        roster_clock.configs(c)
+
+
 def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions, settings, store, telemetry):
     async def start(app, workers):
         """Everything the server starts before it serves. Each worker, the stop that ends it and the cleanup after it go
@@ -526,6 +541,12 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
             telemetry.capture("flag_cut", exc)
         # A deploy keeps the API down longer than a lease; do not fail turns for that.
         execution.grace_leases()
+        import sqlite3
+
+        try:
+            await asyncio.to_thread(_warm_caches, store)
+        except sqlite3.Error as exc:
+            telemetry.capture("cache_warm", exc)
         # A live support session picks its link to HQ back up (backend/modules/support/support_access.py). Before serving: it also gives
         # the link worker its loop, which a support session started by the first request needs, and it re-mints the
         # token of whichever session is live, so run later it could replace the token of a session started just now.

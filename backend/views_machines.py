@@ -97,15 +97,20 @@ def prime_machines(c: Any, slugs: Any):
 
     if read_cache.cache(c) is None:
         return
+    all_configs = {row["bot"]: row for row in read_cache.configs(c)}
     for part in H.chunks(sorted(set(slugs))):
         marks = ",".join("?" * len(part))
         declared = {
             row["bot_id"]: row for row in c.execute(f"SELECT * FROM bot_settings WHERE bot_id IN ({marks})", part)
         }
         read_cache.prime(c, BS.ROW_SQL_ONE, {(s,): declared.get(s) for s in part})
+        read_cache.prime(
+            c,
+            CONFIG_SQL,
+            {(s,): BS.OneRow((all_configs[s]["config"],)) if s in all_configs else None for s in part},
+        )
+        read_cache.prime(c, OPERATOR_SQL, {(s,): all_configs.get(s) for s in part})
         for statement, query in (
-            (CONFIG_SQL, f"SELECT {BS.CONFIG} AS config,bot FROM bot_config bc {BS.JOIN} WHERE bot IN ({marks})"),
-            (OPERATOR_SQL, f"SELECT bot,owner_id FROM bot_config WHERE bot IN ({marks})"),
             (ROW_SQL, f"SELECT * FROM agents WHERE bot IN ({marks})"),
             ("SELECT * FROM bot_status WHERE bot=?", f"SELECT * FROM bot_status WHERE bot IN ({marks})"),
         ):

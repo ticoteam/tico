@@ -460,15 +460,12 @@ class Reads:
 
         self.c = c
         bots = list(dict.fromkeys(bots))
-        self.configs = self._rows(
-            f'SELECT bot,{BS.CONFIG} AS config,repo FROM bot_config bc {BS.JOIN} WHERE bot IN (', bots
-        )
+        all_configs = {row['bot']: row for row in read_cache.configs(c)}
+        self.configs = {bot: all_configs[bot] for bot in bots if bot in all_configs}
         sources = {source_of(_json(row['config'])) for row in self.configs.values()} - {''} - set(self.configs)
-        self.configs.update(
-            self._rows(
-                f'SELECT bot,{BS.CONFIG} AS config,repo FROM bot_config bc {BS.JOIN} WHERE bot IN (', sorted(sources)
-            )
-        )
+        for src in sorted(sources):
+            if src in all_configs:
+                self.configs[src] = all_configs[src]
         self.chosen = {bot: [] for bot in bots}
         for part in H.chunks(bots):
             for r in c.execute(
