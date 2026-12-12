@@ -153,8 +153,7 @@ mod tests {
     use super::*;
 
     fn folder(name: &str) -> PathBuf {
-        let dir = crate::testkit::temp(&format!("tico-lease-{name}"));
-        dir
+        crate::testkit::temp(&format!("tico-lease-{name}"))
     }
 
     #[test]

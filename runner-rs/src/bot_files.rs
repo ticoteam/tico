@@ -99,8 +99,7 @@ mod tests {
     use super::*;
 
     fn temp() -> std::path::PathBuf {
-        let dir = crate::testkit::temp("bot-files");
-        dir
+        crate::testkit::temp("bot-files")
     }
 
     /// A write replaces a link that appears at the leaf; it never writes through it, and a read of a link is None.

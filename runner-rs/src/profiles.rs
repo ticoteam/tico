@@ -1564,7 +1564,7 @@ pub(crate) mod tests {
         let dir = crate::testkit::TempDir::at("tico-profile-folder");
         std::fs::create_dir_all(dir.join("acme")).unwrap();
         // macOS's temp root starts with /var, a symlink the production pinning must refuse.
-        let dir = std::fs::canonicalize(dir).unwrap();
+        let dir = std::fs::canonicalize(&dir).unwrap();
         std::fs::set_permissions(dir.join("acme"), std::fs::Permissions::from_mode(0o700)).unwrap();
         crate::isolation::keep_supervisor_directory(&dir.join("acme"), 0o711).unwrap();
         assert_eq!(

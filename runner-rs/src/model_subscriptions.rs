@@ -1514,8 +1514,7 @@ mod tests {
     use super::*;
 
     fn dir() -> PathBuf {
-        let d = crate::testkit::temp("tico-subs");
-        d
+        crate::testkit::temp("tico-subs")
     }
 
     #[test]

@@ -174,8 +174,7 @@ mod tests {
     use super::*;
 
     fn temp() -> PathBuf {
-        let root = crate::testkit::temp("session-sizes");
-        root
+        crate::testkit::temp("session-sizes")
     }
 
     fn file(path: &Path, bytes: usize) {

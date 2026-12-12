@@ -1316,8 +1316,7 @@ done
     }
 
     fn scratch() -> PathBuf {
-        let dir = crate::testkit::temp("tico-claude-login");
-        dir
+        crate::testkit::temp("tico-claude-login")
     }
 
     /// A turn here on plan `sid` at `revision`, holding `token`; its config directory.

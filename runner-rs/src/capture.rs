@@ -184,8 +184,7 @@ mod tests {
     use crate::redact::{register, release, Redactor};
 
     fn dir() -> PathBuf {
-        let d = crate::testkit::temp("tico-capture");
-        d
+        crate::testkit::temp("tico-capture")
     }
 
     #[test]

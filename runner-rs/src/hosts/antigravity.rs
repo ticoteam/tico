@@ -4225,8 +4225,7 @@ for line in sys.stdin:
 
     /// A unique base standing in for the system's temp folder, so clearing it never reaches another test's agy.
     fn base() -> PathBuf {
-        let base = crate::testkit::temp("agy-scratch");
-        base
+        crate::testkit::temp("agy-scratch")
     }
 
     /// What a runner killed mid-run leaves: the folder, its runtime unpacked, and a lock no one holds any more.

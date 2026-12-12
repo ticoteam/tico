@@ -785,8 +785,7 @@ mod tests {
     use super::*;
 
     fn temp() -> PathBuf {
-        let dir = crate::testkit::temp("tico-flight");
-        dir
+        crate::testkit::temp("tico-flight")
     }
 
     #[test]

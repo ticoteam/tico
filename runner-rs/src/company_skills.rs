@@ -656,8 +656,7 @@ mod tests {
     use super::*;
 
     fn temp(name: &str) -> PathBuf {
-        let dir = crate::testkit::temp(&format!("tico-company-skills-{name}"));
-        dir
+        crate::testkit::temp(&format!("tico-company-skills-{name}"))
     }
 
     fn brief() -> Vec<File> {
