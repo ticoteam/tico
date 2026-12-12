@@ -12,7 +12,7 @@ use tokio::task::JoinHandle;
 
 use crate::client::{ApiError, Client};
 use crate::config::{machine_capacity, Config};
-use crate::events::{Events, BACKUP_POLL_S, HEARTBEAT_LIVE_S};
+use crate::events::{is_hub_down, Events, BACKUP_POLL_S, HEARTBEAT_LIVE_S};
 use crate::gitcred::{CredentialSocket, TokenCache};
 use crate::readiness;
 use crate::state::{State, Unfinished};
@@ -1451,7 +1451,11 @@ impl Clock {
                 None => true,
                 Some(at) => {
                     now.duration_since(at).as_secs_f64()
-                        >= if events.live() { BACKUP_POLL_S } else { every }
+                        >= if events.polling_live() {
+                            BACKUP_POLL_S
+                        } else {
+                            every
+                        }
                 }
             }
         } else {
@@ -1465,7 +1469,7 @@ impl Clock {
 
     fn claim_due(&mut self, events: &Events) -> bool {
         let now = Instant::now();
-        if !events.live() {
+        if !events.polling_live() {
             return self.next_claim.is_none_or(|t| now >= t);
         }
         if events.take("claim") {
@@ -1560,6 +1564,7 @@ impl Runner {
                 .await
             {
                 Ok(()) => {
+                    self.events.note_hub_up();
                     if failures > 0 {
                         crate::util::diagnostic("Tico runner: the hub answers again");
                     }
@@ -1567,6 +1572,9 @@ impl Runner {
                     0.25
                 }
                 Err(e) => {
+                    if is_hub_down(&e) {
+                        self.events.note_hub_down();
+                    }
                     failures += 1;
                     if failures == 1 {
                         log(&format!(
@@ -1677,11 +1685,18 @@ impl Runner {
         }
         self.pi.prune(false).await;
         if maintenance.as_ref().is_some_and(|m| m.is_finished()) {
-            if let Ok(Err(e)) = maintenance.take().unwrap().await {
-                log(&format!(
-                    "Tico runner: heartbeat failed ({}); will retry",
-                    describe(&e)
-                ));
+            match maintenance.take().unwrap().await {
+                Ok(Ok(())) => self.events.note_hub_up(),
+                Ok(Err(e)) => {
+                    if is_hub_down(&e) {
+                        self.events.note_hub_down();
+                    }
+                    log(&format!(
+                        "Tico runner: heartbeat failed ({}); will retry",
+                        describe(&e)
+                    ));
+                }
+                Err(_) => {}
             }
         }
         // The company's providers changed: the config the harness relay reads (the runtimes it installs, the fallback
@@ -1690,7 +1705,7 @@ impl Runner {
             crate::relays::config_changed();
             self.events.ask(&["sync"]);
         }
-        if maintenance.is_none() {
+        if maintenance.is_none() && !self.events.hub_backing_off() {
             // A credential changed in the app: its model keys are fetched again by this pass, not after KEY_REFRESH.
             if clock.wants(&self.events, "keys", None) {
                 for runtime in crate::harness_tools::runtimes() {

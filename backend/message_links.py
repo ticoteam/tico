@@ -29,6 +29,7 @@ import sqlite3
 from . import hubdb as H
 
 READY = "message_links.ready"
+WATERMARK = "message_links_backfill_rowid"
 BATCH = 2000
 SPAN = 20000  # rowids the backfill reads per look, outside the write lock
 DEPTH = 100
@@ -105,10 +106,19 @@ def refresh_dirty(conn):
 
 def backfill(conn, batch=BATCH, span=SPAN):
     """Links for every message not yet seen, at every start: rows an older server wrote, whatever their rowid.
+    Once READY is true, `WATERMARK` persists the highest backfilled rowid so subsequent starts only scan
+    `rowid > mark` (plus `refresh_dirty`), falling back to a full `0..top` scan when READY is false or the mark
+    is missing or ahead of `max(rowid)` (for example after a restore or truncation).
     The search reads `span` rowids at a time outside the write lock; each `batch` of unseen rows is refreshed in
     its own short write transaction. Idempotent. Returns how many rows it refreshed."""
-    done, after = 0, 0
+    done = 0
     top = conn.execute("SELECT coalesce(max(rowid), 0) FROM messages").fetchone()[0]
+    ready = bool(_get(conn, READY))
+    mark = _get(conn, WATERMARK)
+    if ready and isinstance(mark, int) and not isinstance(mark, bool) and 0 <= mark <= top:
+        after = mark
+    else:
+        after = 0
     while after < top:
         ids = [
             r[0]
@@ -122,8 +132,11 @@ def backfill(conn, batch=BATCH, span=SPAN):
         for start in range(0, len(ids), batch):
             _write(conn, lambda ids=ids, start=start: refresh(conn, ids[start : start + batch]))
         done += len(ids)
+    # On a clean restart with no dirty rows and an up-to-date watermark, skip opening a write transaction.
+    if ready and mark == top and not conn.execute("SELECT 1 FROM message_links_dirty LIMIT 1").fetchone():
+        return done
     # Rows written while it ran are dirty (the triggers) or were refreshed by their own transaction.
-    _write(conn, lambda: (refresh_dirty(conn), _set(conn, READY, True)))
+    _write(conn, lambda: (refresh_dirty(conn), _set(conn, READY, True), _set(conn, WATERMARK, top)))
     return done
 
 

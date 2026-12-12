@@ -91,6 +91,23 @@ def test_environment_identity_preserves_the_wal_and_skips_an_unchanged_id(tmp_pa
     assert environment_identity(tmp_path, db) == "acme-restored"
 
 
+def test_environment_identity_uses_single_readonly_open_when_id_is_unchanged(tmp_path, old_db, monkeypatch):
+    from backend import boot
+
+    db = copy_db(old_db, tmp_path / "hub.sqlite")
+    first = boot.environment_identity({"TICO_DB": str(db)})
+    opens = []
+    real_connect = sqlite3.connect
+
+    def counted_connect(*args, **kwargs):
+        opens.append((args, kwargs))
+        return real_connect(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", counted_connect)
+    assert boot.environment_identity({"TICO_DB": str(db)}) == first
+    assert len(opens) == 1 and opens[0][1].get("uri") is True
+
+
 def test_create_app_on_a_file_that_does_not_exist_yet(tmp_path):
     """The installs open store transactions (some make a table on first use) before the lifespan's initialize: the new
     file takes the baseline first, so it is never a file with a few tables and no schema record."""

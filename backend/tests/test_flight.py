@@ -746,3 +746,37 @@ def test_hourly_sizes_read_a_tables_rowid_span_not_every_row(tmp_path):
     few = steps()
     c.executemany("INSERT INTO log(v) VALUES(?)", [("x",)] * 5000)
     assert steps() == few, "the span reads two ends of the rowid b-tree, not each row"
+
+
+def test_record_start_captures_timestamp_before_start_event_and_defers_provenance(store, monkeypatch):
+    clock = [MINUTE + 10.0]
+    monkeypatch.setattr(flight, "_now", lambda: clock[0])
+    calls = []
+
+    def slow_start_event(settings, check=True):
+        calls.append(("start_event", check))
+        clock[0] += 11.0  # simulate slow work inside start_event
+        return {"version": "0.6.513", "provenance": "match" if check else "unknown"}
+
+    monkeypatch.setattr(flight, "start_event", slow_start_event)
+    monkeypatch.setattr(
+        flight, "provenance", lambda settings, version: (calls.append(("provenance", version)), "match")[1]
+    )
+
+    sampler = flight.Flight(store.recorder, store, store.settings, folder=store.settings.db_path.parent / "flight")
+    sampler.record_start()
+    sampler.file.close()
+    assert calls == [("start_event", False)]
+    assert sampler.provenance_next == MINUTE + 21.0 + flight.PROVENANCE_DELAY_S
+    with flight.tables(store) as c:
+        row = flight.last_start(c)
+        assert row["at"] == MINUTE + 10 and row["provenance"] == "unknown"
+
+    # Once the deferred provenance check runs, the start event is updated in place without adding a second row.
+    sampler.record_provenance()
+    assert calls == [("start_event", False), ("provenance", "0.6.513")]
+    assert sampler.provenance_next is None
+    with flight.tables(store) as c:
+        assert c.execute("SELECT count(*) FROM flight_events WHERE kind='start'").fetchone()[0] == 1
+        row = flight.last_start(c)
+        assert row["at"] == MINUTE + 10 and row["provenance"] == "match"

@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
@@ -37,9 +37,15 @@ pub const ROLLOVER_S: u64 = 240;
 /// instead of up to half a minute later, and the runner's own fallback polls (`live` false) stop as soon as it is.
 pub const QUICK_WINDOW_S: u64 = 90;
 pub const QUICK_RETRY_S: f64 = 2.0;
-/// A server's new release asks every computer to read everything again (`ready`). Each computer spreads that pass
-/// over this many seconds, so the dozen computers that reconnect to a just-started server do not all ask at once.
-pub const CATCH_UP_SPREAD_S: f64 = 10.0;
+/// A server's new release asks every computer to read everything again (`ready`). Each computer spreads individual
+/// catch-up channels across CATCH_UP_MIN_S..=CATCH_UP_MAX_S with per-runner jitter so reconnecting runners do not fire
+/// all 10 channels in one tick.
+pub const CATCH_UP_MIN_S: f64 = 5.0;
+pub const CATCH_UP_MAX_S: f64 = 30.0;
+/// Short jittered grace window after a live stream drops before fallback polls switch from BACKUP_POLL_S to tight
+/// polling: a brief server restart reconnects inside this window instead of slamming the proxy.
+pub const DOWN_GRACE_MIN_S: f64 = 5.0;
+pub const DOWN_GRACE_MAX_S: f64 = 15.0;
 /// A read taken just before a stream dropped may have failed against the stopping server, after its hint moved the
 /// stream's cursor on. A resumed stream does not replay that hint, so the channels taken since this long before the
 /// drop are read once more.
@@ -130,6 +136,66 @@ pub enum Stream {
     Up,
 }
 
+/// Shared hub-down backoff state so relays, maintain, and screen polls pause together during an outage instead of
+/// piling requests onto Caddy's 30 s lb_try_duration dam while the SSE stream probes for recovery.
+#[derive(Default)]
+struct HubBackoff {
+    failures: u32,
+    until: Option<Instant>,
+}
+
+impl HubBackoff {
+    fn note_down(&mut self) {
+        self.failures = self.failures.saturating_add(1);
+        let base = (2f64.powi(self.failures.min(5) as i32)).min(30.0);
+        let until = Instant::now() + Duration::from_secs_f64(jittered(base));
+        if self.until.is_none_or(|prev| until > prev) {
+            self.until = Some(until);
+        }
+    }
+
+    fn note_up(&mut self) {
+        self.failures = 0;
+        self.until = None;
+    }
+
+    fn remaining(&mut self) -> Option<Duration> {
+        let until = self.until?;
+        let now = Instant::now();
+        if now < until {
+            Some(until.duration_since(now))
+        } else {
+            self.until = None;
+            None
+        }
+    }
+}
+
+fn global_hub_backoff() -> &'static Mutex<HubBackoff> {
+    static STATE: OnceLock<Mutex<HubBackoff>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(HubBackoff::default()))
+}
+
+/// Whether an API error indicates the hub itself is unreachable or restarting (network error or 502/503/504).
+pub fn is_hub_down(err: &crate::client::ApiError) -> bool {
+    err.status == 0 || matches!(err.status, 502..=504)
+}
+
+/// Record a hub outage in the process-wide backoff state (used by components like screen sessions without `Events`).
+pub fn note_hub_down_global() {
+    global_hub_backoff().lock().unwrap().note_down();
+}
+
+/// Clear the process-wide hub-down backoff state once the hub answers again.
+pub fn note_hub_up_global() {
+    global_hub_backoff().lock().unwrap().note_up();
+}
+
+/// Remaining process-wide hub-down backoff duration, if active.
+pub fn hub_backoff_remaining_global() -> Option<Duration> {
+    global_hub_backoff().lock().unwrap().remaining()
+}
+
 enum Failure {
     Broken(String),
     /// No server answered: the connection failed, or the proxy in front of a server that is down said so.
@@ -190,10 +256,14 @@ pub struct Events {
     last_id: Mutex<Option<String>>,
     /// The `after` the stream being opened asked to resume from; None when it asked for none.
     resume: Mutex<Option<i64>>,
-    /// A release's catch-up pass (`ready`), due at this instant (CATCH_UP_SPREAD_S).
-    catch_up_at: Mutex<Option<Instant>>,
-    /// Whether the waiting pass tells running turns too (a release's); a gap's pass already told them.
-    catch_up_notices: AtomicBool,
+    /// Per-channel catch-up deadlines spread across CATCH_UP_MIN_S..=CATCH_UP_MAX_S.
+    catch_up: Mutex<HashMap<&'static str, Instant>>,
+    /// When a release catch-up notifies running turns (at the earliest staggered slot); None when not pending.
+    catch_up_notices_at: Mutex<Option<Instant>>,
+    /// Short jittered grace window after a live stream drops before switching from BACKUP_POLL_S to tight polling.
+    grace_until: Mutex<Option<Instant>>,
+    /// Shared hub-down backoff state for this runner's relays and maintenance loop.
+    hub_backoff: Mutex<HubBackoff>,
     /// When each channel (by `bit`) was last taken: read again on a resumed stream (REASK_BEFORE_DROP_S).
     taken: Mutex<HashMap<u16, Instant>>,
     /// When the stream was last said to be lost or unavailable, until it is said to be back.
@@ -225,8 +295,10 @@ impl Events {
             state: Mutex::new(Stream::Down),
             last_id: Mutex::new(None),
             resume: Mutex::new(None),
-            catch_up_at: Mutex::new(None),
-            catch_up_notices: AtomicBool::new(false),
+            catch_up: Mutex::new(HashMap::new()),
+            catch_up_notices_at: Mutex::new(None),
+            grace_until: Mutex::new(None),
+            hub_backoff: Mutex::new(HubBackoff::default()),
             taken: Mutex::new(HashMap::new()),
             down_since: Mutex::new(None),
             release: Mutex::new(None),
@@ -299,8 +371,50 @@ impl Events {
     fn fall_back(&self) {
         let was = std::mem::replace(&mut *self.state.lock().unwrap(), Stream::Down);
         if was == Stream::Up {
+            let grace = DOWN_GRACE_MIN_S + (DOWN_GRACE_MAX_S - DOWN_GRACE_MIN_S) * unit();
+            *self.grace_until.lock().unwrap() =
+                Some(Instant::now() + Duration::from_secs_f64(grace));
             self.voice_unpushed();
         }
+    }
+
+    /// True during the short jittered grace window immediately after a live stream drops.
+    pub fn in_down_grace(&self) -> bool {
+        if self.live() {
+            return false;
+        }
+        let mut grace = self.grace_until.lock().unwrap();
+        match *grace {
+            Some(until) if Instant::now() < until => true,
+            Some(_) => {
+                *grace = None;
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// True while the stream is up OR within its brief post-drop grace window: relays and fallback loops keep
+    /// BACKUP_POLL_S instead of flooding the proxy during a short server restart.
+    pub fn polling_live(&self) -> bool {
+        self.live() || self.in_down_grace()
+    }
+
+    /// Record that the hub is unreachable or returning 502/503/504, pausing non-SSE polls on jittered backoff.
+    pub fn note_hub_down(&self) {
+        self.hub_backoff.lock().unwrap().note_down();
+        note_hub_down_global();
+    }
+
+    /// Record that the hub answered: clear shared hub-down backoff immediately.
+    pub fn note_hub_up(&self) {
+        self.hub_backoff.lock().unwrap().note_up();
+        note_hub_up_global();
+    }
+
+    /// True while shared hub-down backoff is active for this runner.
+    pub fn hub_backing_off(&self) -> bool {
+        self.hub_backoff.lock().unwrap().remaining().is_some()
     }
 
     /// How many notices a running turn of `bot` has had: one that differs from the count at its last ask means ask
@@ -354,18 +468,22 @@ impl Events {
         taken
     }
 
-    /// How long until a release's catch-up pass is due, if one waits: the run loop sleeps no longer than this.
+    /// How long until the next staggered catch-up channel is due, if any waits: the run loop sleeps no longer than this.
     pub fn catch_up_in(&self) -> Option<Duration> {
-        self.catch_up_at
-            .lock()
-            .unwrap()
-            .map(|at| at.saturating_duration_since(Instant::now()))
+        let now = Instant::now();
+        let next_ch = self.catch_up.lock().unwrap().values().copied().min();
+        let next_notice = *self.catch_up_notices_at.lock().unwrap();
+        match (next_ch, next_notice) {
+            (Some(a), Some(b)) => Some(a.min(b).saturating_duration_since(now)),
+            (Some(a), None) | (None, Some(a)) => Some(a.saturating_duration_since(now)),
+            (None, None) => None,
+        }
     }
 
-    /// Everything asked for now, every running turn notified: a release's pass still waiting is not needed any more.
+    /// Everything asked for now, every running turn notified: any staggered catch-up still waiting is not needed.
     fn catch_up_now(&self) {
-        *self.catch_up_at.lock().unwrap() = None;
-        self.catch_up_notices.store(false, Ordering::SeqCst);
+        self.catch_up.lock().unwrap().clear();
+        *self.catch_up_notices_at.lock().unwrap() = None;
         self.ask(ALL);
         self.notice(&[]);
     }
@@ -387,42 +505,72 @@ impl Events {
         }
     }
 
-    /// A release's catch-up pass whose moment came: everything is asked for, and every running turn hears it.
+    /// Release any individual catch-up channels whose staggered instant has arrived.
     fn settle(&self) {
-        let due = {
-            let mut at = self.catch_up_at.lock().unwrap();
-            at.is_some_and(|t| Instant::now() >= t) && at.take().is_some()
+        let now = Instant::now();
+        let due_bits = {
+            let mut scheduled = self.catch_up.lock().unwrap();
+            let mut bits = 0u16;
+            scheduled.retain(|&channel, &mut at| {
+                if now >= at {
+                    bits |= bit(channel);
+                    false
+                } else {
+                    true
+                }
+            });
+            bits
         };
-        if due {
-            if self.catch_up_notices.swap(false, Ordering::SeqCst) {
-                self.catch_up_now();
-            } else {
-                self.ask(ALL);
-            }
+        if due_bits != 0 {
+            self.asked(due_bits);
+        }
+        let notify_turns = {
+            let mut at = self.catch_up_notices_at.lock().unwrap();
+            at.is_some_and(|t| now >= t) && at.take().is_some()
+        };
+        if notify_turns {
+            self.notice(&[]);
         }
     }
 
     /// Back after a gap the stream cannot replay (a reconnect the server did not resume, or its `reset`): queued
-    /// work and every running turn's inputs are asked for at once, everything else within CATCH_UP_SPREAD_S, so the
-    /// computers that come back together do not all read everything in the same second.
+    /// work and every running turn's inputs are asked for at once, and each remaining channel is staggered across
+    /// CATCH_UP_MIN_S..=CATCH_UP_MAX_S so reconnecting computers do not fire all 10 channels in one tick.
     fn catch_up_after_gap(&self) {
         // The heartbeat too: its answer carries the turn limit a queued chat may be waiting on.
         self.ask(AT_ONCE);
         self.notice(&[]);
-        self.catch_up_soon(false);
+        self.catch_up_soon(false, true);
     }
 
-    /// Everything read again within CATCH_UP_SPREAD_S, at a moment of this computer's own; `notices`: running turns
-    /// are told then as well.
-    fn catch_up_soon(&self, notices: bool) {
-        let at = Instant::now() + Duration::from_secs_f64(CATCH_UP_SPREAD_S * unit());
-        let mut due = self.catch_up_at.lock().unwrap();
-        // One already waiting keeps its moment: a second release within the spread asks for the same pass.
-        if due.is_none() {
-            *due = Some(at);
+    /// Schedule each catch-up channel at its own jittered slot across CATCH_UP_MIN_S..=CATCH_UP_MAX_S;
+    /// `notices`: running turns are told at the earliest scheduled slot; `skip_at_once`: skip channels already asked.
+    fn catch_up_soon(&self, notices: bool, skip_at_once: bool) {
+        let now = Instant::now();
+        let list: Vec<&'static str> = ALL
+            .iter()
+            .copied()
+            .filter(|ch| !skip_at_once || !AT_ONCE.contains(ch))
+            .collect();
+        if list.is_empty() {
+            return;
         }
+        let step = (CATCH_UP_MAX_S - CATCH_UP_MIN_S) / list.len() as f64;
+        let mut scheduled = self.catch_up.lock().unwrap();
+        let mut earliest: Option<Instant> = None;
+        for (i, channel) in list.into_iter().enumerate() {
+            let offset = CATCH_UP_MIN_S + (i as f64 + unit()) * step;
+            let at = now + Duration::from_secs_f64(offset);
+            // A channel already scheduled keeps its existing slot: a second event within the window reuses it.
+            let kept = *scheduled.entry(channel).or_insert(at);
+            earliest = Some(earliest.map_or(kept, |prev| prev.min(kept)));
+        }
+        drop(scheduled);
         if notices {
-            self.catch_up_notices.store(true, Ordering::SeqCst);
+            let mut due = self.catch_up_notices_at.lock().unwrap();
+            if due.is_none() {
+                *due = earliest;
+            }
         }
     }
 
@@ -476,6 +624,9 @@ impl Events {
                         why.chars().take(120).collect::<String>()
                     ));
                 }
+            }
+            if unreachable {
+                self.note_hub_down();
             }
             self.fall_back();
             let wait = jittered(retry_after(
@@ -618,7 +769,7 @@ impl Events {
                         }
                     }
                     if changed {
-                        self.catch_up_soon(true);
+                        self.catch_up_soon(true, false);
                     }
                 }
                 if changed {
@@ -627,7 +778,9 @@ impl Events {
                     self.relay_hints(false);
                 }
                 *self.release.lock().unwrap() = Some(release);
+                *self.grace_until.lock().unwrap() = None;
                 *self.state.lock().unwrap() = Stream::Up;
+                self.note_hub_up();
                 // Even a clean reconnect can have missed a hint between streams.
                 let _ = self.voice.send(VoiceWake::CatchUp);
                 if let Some(since) = self.down_since.lock().unwrap().take() {
@@ -1153,7 +1306,7 @@ mod tests {
         assert!(told > before);
         due_now(&e);
         assert!(e.take("logins") && e.heard("acme") == told);
-        // A new release, resumed: nothing yet, then everything once its moment within the spread comes.
+        // A new release, resumed: nothing yet, then everything once its staggered moments within the spread come.
         let before = e.heard("acme");
         e.dispatch(
             "ready",
@@ -1161,11 +1314,18 @@ mod tests {
             &serde_json::json!({"seq": 12, "after": 5, "release": "v2"}),
             true,
         );
-        let at = e.catch_up_at.lock().unwrap().expect("a catch-up is due");
-        assert!(at <= Instant::now() + Duration::from_secs_f64(CATCH_UP_SPREAD_S));
-        *e.catch_up_at.lock().unwrap() = Some(Instant::now());
+        {
+            let now = Instant::now();
+            let scheduled = e.catch_up.lock().unwrap();
+            assert_eq!(scheduled.len(), ALL.len());
+            for at in scheduled.values() {
+                let wait = at.saturating_duration_since(now).as_secs_f64();
+                assert!(wait <= CATCH_UP_MAX_S + 0.5, "wait={wait}");
+            }
+        }
+        due_now(&e);
         assert!(e.take("harness") && e.take("imports") && !e.take("keys"));
-        assert!(e.heard("acme") > before && e.catch_up_at.lock().unwrap().is_none());
+        assert!(e.heard("acme") > before && e.catch_up.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -1204,7 +1364,7 @@ mod tests {
         due_now(&e);
         assert!(e.take("logins") && e.take("sync"));
         e.pending.store(0, Ordering::SeqCst);
-        // A new release schedules its pass; a `reset` then asks for queued work at once and keeps that one pass.
+        // A new release schedules its staggered pass; a `reset` then asks for queued work at once and keeps those slots.
         e.dispatch(
             "ready",
             None,
@@ -1212,10 +1372,10 @@ mod tests {
             false,
         );
         hold(&e);
-        let at = e.catch_up_at.lock().unwrap().expect("a catch-up is due");
+        let saved = e.catch_up.lock().unwrap().clone();
         let before = e.heard("acme");
         e.dispatch("reset", None, &serde_json::json!({}), false);
-        assert_eq!(*e.catch_up_at.lock().unwrap(), Some(at));
+        assert_eq!(*e.catch_up.lock().unwrap(), saved);
         assert!(e.take("claim") && !e.take("logins") && e.heard("acme") > before);
         // The release's pass still tells running turns: theirs may need the new release's settings.
         let told = e.heard("acme");
@@ -1223,16 +1383,103 @@ mod tests {
         assert!(e.take("logins") && e.heard("acme") > told);
     }
 
+    #[test]
+    fn catch_up_staggers_individual_channels_across_the_window_instead_of_one_burst() {
+        let e = Events::new();
+        *e.resume.lock().unwrap() = Some(5);
+        e.dispatch(
+            "ready",
+            None,
+            &serde_json::json!({"seq": 9, "after": 9, "release": "v1"}),
+            true,
+        );
+        // AT_ONCE channels are immediate; the remaining 8 are spread across 5..=30 s in distinct slots.
+        assert!(e.take("claim") && e.take("heartbeat"));
+        let slots: Vec<(&'static str, Instant)> = {
+            let mut v: Vec<_> = e
+                .catch_up
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(&k, &v)| (k, v))
+                .collect();
+            v.sort_by_key(|(_, at)| *at);
+            v
+        };
+        assert_eq!(slots.len(), ALL.len() - AT_ONCE.len());
+        let first_at = slots.first().unwrap().1;
+        let last_at = slots.last().unwrap().1;
+        assert!(
+            last_at.duration_since(first_at) >= Duration::from_secs(10),
+            "channels should span across the 5-30s window, not fire in one tick"
+        );
+        // Moving only the earliest slot to now releases ONLY that channel, leaving later channels pending.
+        let first_ch = slots[0].0;
+        let last_ch = slots.last().unwrap().0;
+        e.catch_up.lock().unwrap().insert(first_ch, Instant::now());
+        assert!(e.take(first_ch));
+        assert!(!e.take(last_ch), "later channel must remain staggered");
+    }
+
+    #[test]
+    fn down_grace_and_shared_hub_backoff_smooth_outages() {
+        // Fresh Events (never Up) has no grace window.
+        let e = Events::new();
+        assert!(!e.live() && !e.polling_live() && !e.in_down_grace());
+
+        // Dropping from Up enters the 5-15 s grace window: polling_live() stays true while live() is false.
+        e.dispatch("ready", None, &serde_json::json!({"seq": 1}), false);
+        assert!(e.live() && e.polling_live());
+        e.fall_back();
+        assert!(!e.live() && e.in_down_grace() && e.polling_live());
+        let grace_left = e
+            .grace_until
+            .lock()
+            .unwrap()
+            .unwrap()
+            .saturating_duration_since(Instant::now())
+            .as_secs_f64();
+        assert!(
+            (DOWN_GRACE_MIN_S - 1.0..=DOWN_GRACE_MAX_S + 0.5).contains(&grace_left),
+            "grace_left={grace_left}"
+        );
+
+        // Once the grace window expires, polling_live() becomes false.
+        *e.grace_until.lock().unwrap() = Some(Instant::now() - Duration::from_secs(1));
+        assert!(!e.in_down_grace() && !e.polling_live());
+
+        // Hub-down backoff activates on note_hub_down and clears immediately on ready/note_hub_up.
+        assert!(!e.hub_backing_off());
+        e.note_hub_down();
+        assert!(e.hub_backing_off());
+        e.dispatch("ready", None, &serde_json::json!({"seq": 2}), true);
+        assert!(!e.hub_backing_off());
+    }
+
     /// The spread catch-up pass, held off while a test reads what was asked at once.
     fn hold(e: &Events) {
         assert!(e.catch_up_in().is_some(), "a catch-up pass waits");
-        *e.catch_up_at.lock().unwrap() = Some(Instant::now() + Duration::from_secs(3600));
+        let far = Instant::now() + Duration::from_secs(3600);
+        for at in e.catch_up.lock().unwrap().values_mut() {
+            *at = far;
+        }
+        let mut notices = e.catch_up_notices_at.lock().unwrap();
+        if notices.is_some() {
+            *notices = Some(far);
+        }
     }
 
     /// The spread catch-up pass, due now.
     fn due_now(e: &Events) {
         assert!(e.catch_up_in().is_some(), "a catch-up pass waits");
-        *e.catch_up_at.lock().unwrap() = Some(Instant::now());
+        let now = Instant::now();
+        for at in e.catch_up.lock().unwrap().values_mut() {
+            *at = now;
+        }
+        let mut notices = e.catch_up_notices_at.lock().unwrap();
+        if notices.is_some() {
+            *notices = Some(now);
+        }
     }
 
     #[test]

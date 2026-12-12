@@ -1036,3 +1036,24 @@ def test_a_bell_rest_with_no_ring_lasts_its_seconds_and_a_cancelled_one_leaves_n
 
     asyncio.run(go())
     assert not bell._waiters and not bell.is_set()
+
+
+def test_served_loops_stagger_non_urgent_first_wait_while_keeping_urgent_immediate(monkeypatch):
+    async def go():
+        workers = lifespan_workers.Workers(Store(), Telemetry())
+        stop = asyncio.Event()
+        workers.on_stop("loops", stop.set)
+        registry = Loops(workers, stop, stagger=True)
+        inbound = Periodic("inbound", lambda: None, every=15)
+        directory = Periodic("directory", lambda: None, every=60)
+        timing = Periodic("timing", lambda: None, every=0.5, on_loop=True)
+        explicit = Periodic("docs", lambda: None, every=5, first_wait=0)
+        for loop in (inbound, directory, timing, explicit):
+            registry.start(loop)
+        assert inbound.wait_first is True and inbound.first_wait == loops_module.STARTUP_STAGGER["inbound"]
+        assert directory.wait_first is True and directory.first_wait == loops_module.STARTUP_STAGGER["directory"]
+        assert timing.wait_first is False and timing.first_wait is None
+        assert explicit.first_wait == 0
+        await asyncio.wait_for(workers.shutdown(), HANG)
+
+    asyncio.run(go())

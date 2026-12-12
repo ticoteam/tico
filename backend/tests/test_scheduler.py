@@ -625,3 +625,31 @@ def test_next_due_skips_fall_dst_repeat_for_fixed_hour_crons_only():
     after_daily_uk = next_due("0 1 * * *", first_uk, "Europe/London")
     assert after_daily_uk.isoformat() == "2027-11-01T01:00:00+00:00"
     assert after_daily_uk.fold == 0
+
+
+def test_staggered_scheduler_spreads_non_urgent_guards_across_startup_window(api, monkeypatch):
+    from datetime import timedelta
+    from backend import access_requests, billing_check, health, planner_stats, reconnect_tasks, scheduler as S
+
+    store = api.app.state.store
+    at = datetime(2026, 9, 10, 12, 0, tzinfo=timezone.utc)
+    fired = []
+    monkeypatch.setattr(health, "record_never_stuck", lambda s: (fired.append("never_stuck_read"), {"broken": 0})[1])
+    monkeypatch.setattr(planner_stats, "refresh", lambda s, start=False: fired.append(("planner_checked", start)))
+    monkeypatch.setattr(reconnect_tasks, "sweep", lambda s: (fired.append("renewals_swept"), 0)[1])
+    monkeypatch.setattr(access_requests, "sweep", lambda s: (fired.append("access_swept"), "Done")[1])
+    monkeypatch.setattr(billing_check, "env_key", lambda settings: (fired.append("billing_checked"), None)[1])
+
+    sched = Scheduler(store, api.app.state.execution)
+    sched.stagger_from(at)
+    # At T=0s, none of the 12 staggered guards fire.
+    sched.tick(at)
+    assert fired == []
+    # Advancing past 160s fires never_stuck_read (155s) without firing later guards (205s..300s).
+    sched.tick(at + timedelta(seconds=160))
+    assert fired == ["never_stuck_read"]
+    # Advancing past 305s fires the remaining guards, and planner_stats still receives start=True on its first run.
+    sched.tick(at + timedelta(seconds=305))
+    assert "renewals_swept" in fired and "access_swept" in fired and "billing_checked" in fired
+    assert ("planner_checked", True) in fired
+    assert len(S.STARTUP_STAGGER) == 12

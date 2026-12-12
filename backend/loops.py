@@ -48,6 +48,7 @@ import asyncio
 import contextvars
 import inspect
 import logging
+import os
 import threading
 from collections.abc import Awaitable, Callable, Coroutine, Generator
 from contextlib import contextmanager
@@ -256,11 +257,28 @@ def request_guard(loop: Periodic) -> Generator[None]:
             var.reset(token)
 
 
+# Staggered initial rests (seconds) for non-urgent periodic loops started in a served lifespan so a restart does
+# not fire every background loop at T=0s. Urgent loops (timing, media, screen_relay) stay immediate.
+STARTUP_STAGGER: dict[str, float] = {
+    "inbound": 15.0,
+    "docs": 20.0,
+    "hook_relay": 25.0,
+    "directory": 35.0,
+    "granola": 45.0,
+    "postal_mail": 55.0,
+    "letters": 65.0,
+    "thread_retention": 75.0,
+    "finance_upkeep": 85.0,
+    "finance_demo": 90.0,
+}
+
+
 class Loops:
     """One lifespan run's periodic loops: started on its workers, ended by its `stop` (see the module)."""
 
-    def __init__(self, workers: Runner, stop: asyncio.Event) -> None:
+    def __init__(self, workers: Runner, stop: asyncio.Event, *, stagger: bool | None = None) -> None:
         self.workers, self.stop = workers, stop
+        self.stagger = (os.environ.get("TICO_START_JOBS") != "inline") if stagger is None else stagger
         self.loops: dict[str, Periodic] = {}
         self.tasks: dict[str, asyncio.Task[Any]] = {}
 
@@ -271,6 +289,9 @@ class Loops:
             raise ValueError(f"a loop named {loop.name!r} already runs in this lifespan")
         if self.stop.is_set():
             raise RuntimeError(f"the lifespan is stopping: loop {loop.name!r} does not start")
+        if self.stagger and not loop.wait_first and loop.first_wait is None and loop.name in STARTUP_STAGGER:
+            loop.first_wait = STARTUP_STAGGER[loop.name]
+            loop.wait_first = True
         task = self.workers.task(loop.name, loop.run(self.stop, self.workers.offload))
         # Published only once the workers took it: a refused start leaves the registry as it was.
         self.loops[loop.name], self.tasks[loop.name] = loop, task

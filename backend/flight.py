@@ -1230,6 +1230,14 @@ def _event(c, kind, detail, now=None):
     )
 
 
+def _update_start_event(c, at, detail):
+    c.execute(
+        "UPDATE flight_events SET detail=? WHERE rowid="
+        "(SELECT rowid FROM flight_events WHERE kind='start' AND created_at=? ORDER BY rowid DESC LIMIT 1)",
+        (json.dumps(detail, separators=(",", ":")), int(at)),
+    )
+
+
 def note(conn, kind, detail):
     """Record an event from inside a request, read or write, without writing there: the recorder keeps it and the
     minute's write puts it in flight_events. Nothing happens with the recorder off."""
@@ -1898,6 +1906,9 @@ def _sweep_web(store, cutoff):
 # ---------------------------------------------------------------------------- the background thread
 
 
+PROVENANCE_DELAY_S = 60  # defer cold-disk code hashing and GitHub provenance check past minute 0
+
+
 class Flight(threading.Thread):
     """Drains the samples, watches for stalls, writes once a minute and sizes the database each hour. Everything goes to
     the flight file first (backend/flight_file.py, its own thread, never waiting); the tables after, each write waiting
@@ -1913,6 +1924,9 @@ class Flight(threading.Thread):
         self.halt = threading.Event()
         self.db_every = 3600
         self.db_next = time.time() + 120  # not on the busy first minutes after a start
+        self.provenance_next: float | None = None
+        self._start_at: int | None = None
+        self._start_event: dict | None = None
         self.folder = folder if folder is not None else flight_file.directory(settings.db_path)
         self.file = flight_file.Writer(self.folder)
         self.usage = flight_file.Usage()
@@ -1949,6 +1963,8 @@ class Flight(threading.Thread):
                 if now >= minute + 60:
                     self.flush(minute)
                     minute = int(now // 60 * 60)
+                if self.provenance_next is not None and now >= self.provenance_next:
+                    self.record_provenance()
                 if now >= self.db_next:
                     self.size_db(now)
             except Exception as exc:
@@ -1959,13 +1975,36 @@ class Flight(threading.Thread):
             self.flush(minute)
         self.file.close()
 
-    def record_start(self):
+    def record_start(self, *, check: bool = False):
         try:
-            event = start_event(self.settings)
-            at = _now()  # a write the lock defers keeps the time it happened
+            # Capture the start timestamp before start_event() so cold-disk hashing never skews `start.at`.
+            at = _now()
+            event = start_event(self.settings, check=check)
             self.write_db(lambda c: _event(c, "start", event, at))
+            if not check:
+                self._start_at = int(at)
+                self._start_event = dict(event)
+                self.provenance_next = _now() + PROVENANCE_DELAY_S
         except Exception as exc:
             LOG.warning("Flight recorder start event failed: %s", type(exc).__name__)
+
+    def record_provenance(self):
+        self.provenance_next = None
+        if self._start_at is None or self._start_event is None:
+            return
+        try:
+            version = self._start_event.get("version")
+            if not version:
+                return
+            state = provenance(self.settings, version)
+            if state == self._start_event.get("provenance"):
+                return
+            updated = {**self._start_event, "provenance": state}
+            self._start_event = updated
+            at = self._start_at
+            self.write_db(lambda c: _update_start_event(c, at, updated))
+        except Exception as exc:  # noqa: BLE001 - a provenance check failure must not stop the flight recorder
+            LOG.warning("Flight recorder provenance check failed: %s", type(exc).__name__)
 
     def step(self):
         self.usage.sample(self.recorder.wait_total)

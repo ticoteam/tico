@@ -400,3 +400,41 @@ def test_backfill_is_batched_and_idempotent(tmp_path, monkeypatch, booted):
         assert len(commits) >= -(-count // 7) + 1
         assert sorted(map(tuple, c.execute("SELECT * FROM message_links"))) == before
     compare(s, world, monkeypatch)
+
+
+def test_backfill_persists_watermark_and_skips_already_scanned_rowids_on_restart(tmp_path, booted):
+    s = store(tmp_path, booted)
+    world = build(s, 12, steps=20, changes=0)
+    # First backfill records watermark at max(rowid); a subsequent clean restart does zero message scans and zero commits.
+    with s.read() as c:
+        top = c.execute("SELECT max(rowid) FROM messages").fetchone()[0]
+        assert message_links.backfill(c) == 0
+        assert message_links._get(c, message_links.WATERMARK) == top
+        queries = []
+        c.set_trace_callback(queries.append)
+        assert message_links.backfill(c) == 0
+        c.set_trace_callback(None)
+        assert not any("FROM messages m WHERE rowid>" in q for q in queries), queries
+        assert not any(q == "COMMIT" for q in queries), queries
+    # New rows written outside Store.transaction (dirty or unseen above watermark) are still caught on next backfill.
+    with s.read_transaction() as c:
+        added = world.say(c, {"task": world.tasks[0]})
+        c.execute("DELETE FROM message_links_seen WHERE message_id=?", (added,))
+    with s.read() as c:
+        queries = []
+        c.set_trace_callback(queries.append)
+        refreshed = message_links.backfill(c)
+        c.set_trace_callback(None)
+        assert refreshed == 1
+        assert message_links._get(c, message_links.WATERMARK) > top
+        assert not c.execute("SELECT 1 FROM message_links_dirty").fetchone()
+        assert c.execute("SELECT 1 FROM message_links_seen WHERE message_id=?", (added,)).fetchone()
+    # A watermark ahead of max(rowid) (for example after DB truncation/restore) falls back to a full scan.
+    with s.transaction() as c:
+        message_links._set(c, message_links.WATERMARK, 999_999_999)
+        c.execute("DELETE FROM message_links_seen WHERE message_id=?", (world.messages[0],))
+    with s.read() as c:
+        assert message_links.backfill(c) == 1
+        assert (
+            message_links._get(c, message_links.WATERMARK) == c.execute("SELECT max(rowid) FROM messages").fetchone()[0]
+        )
