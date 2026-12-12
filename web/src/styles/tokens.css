@@ -76,7 +76,7 @@
   --t-hall:22px;    /* hall names, in plain ink */
   --w-text:400;--w-strong:550;--w-title:650;
   --lh-tight:1.2;--lh:1.45;--lh-read:1.55;
-  --track-title:-.018em;--track-hall:-.025em;
+  --track-title:-.018em;
 
   /* space: a 4px grid */
   --s-1:4px;--s-2:8px;--s-3:12px;--s-4:16px;--s-5:20px;--s-6:24px;--s-8:32px;--s-10:40px;
@@ -85,14 +85,12 @@
 
   /* sizes */
   --row:34px;--ctl:32px;--ctl-sm:28px;--ctl-lg:40px;--bar:60px;   /* ctl-lg: an answer */
-  --nav-w:248px;--chat-w:344px;--rail-w:280px;--list-w:328px;
+  --nav-w:248px;--chat-w:344px;--list-w:328px;
   --tlist-w:288px;      /* the list sheet beside an open task */
   --ask-w:392px;        /* an open task's chat sheet: the answer card needs a name, a pill and two buttons on one line */
   --bare-w:760px;       /* a task with no pages: the column its title and chat keep */
   --pad-paper:12px;--r-paper:8px;   /* a page that keeps its own look: the margin round the paper, and its corners */
-  --decide-h:264px;     /* the decision sheet keeps one height, so the answers never move between items */
   --pad-task:32px;      /* a task page's side padding: its title axis */
-  --proof-w:276px;      /* the proof column of a report */
   --measure:560px;      /* about 75 characters of 14 to 16px text */
   --av-xs:16px;--av-sm:22px;--av-md:28px;--av-lg:36px;
 
@@ -102,7 +100,7 @@
   --r-blob:43% 57% 55% 45%/38% 44% 56% 62%;            /* the Dot: a little less than round */
 
   /* proof pictures: screenshots of the shop's own pages, so the same in both themes (dark only dims them) */
-  --shot-page:#FAFAFA;--shot-ink:#1B1B1B;--shot-muted:#7C7C7C;--shot-line:#E2E2E2;--shot-block:#E6E6E6;--shot-block-2:#CFCFCF;--shot-note:#F0F0F0;
+  --shot-page:#FAFAFA;--shot-ink:#1B1B1B;--shot-block-2:#CFCFCF;
 
   /* motion */
   --dur-fast:120ms;--dur:200ms;--dur-slow:240ms;
@@ -146,7 +144,7 @@
   --work:#3B3B3B;--work-rest:rgba(59,59,59,.3);   /* the working ring: its head and its track */
   --focus:#111111;
   --av-bg:.925 .042;--av-fg:.37 .09;         /* an avatar: lightness and chroma; the hue is the teammate's */
-  --scrim:rgba(17,17,17,.66);--on-scrim:#FFFFFF;--shot-dim:none;
+  --scrim:rgba(17,17,17,.66);--on-scrim:#FFFFFF;
   /* elevation: three heights, each two layers, in black */
   --lift-ctl:0 0 0 1px rgba(0,0,0,.08),0 1px 2px rgba(0,0,0,.07);
   --lift-fill:inset 0 1px 0 rgba(255,255,255,.14),0 1px 2px rgba(0,0,0,.24),0 5px 12px -6px rgba(0,0,0,.4);
@@ -190,7 +188,7 @@
   --work:#C8C8C8;--work-rest:rgba(200,200,200,.3);
   --focus:#F2F2F2;
   --av-bg:.335 .052;--av-fg:.9 .06;
-  --scrim:rgba(0,0,0,.66);--on-scrim:#FFFFFF;--shot-dim:brightness(.86);
+  --scrim:rgba(0,0,0,.66);--on-scrim:#FFFFFF;
   --lift-ctl:inset 0 1px 0 rgba(255,255,255,.07),0 0 0 1px rgba(0,0,0,.3);
   --lift-fill:inset 0 1px 0 rgba(255,255,255,.5),0 1px 2px rgba(0,0,0,.5),0 6px 14px -6px rgba(0,0,0,.7);
   --lift-0:inset 0 0 0 1px rgba(255,255,255,.03);
@@ -234,7 +232,6 @@
   --type-title:      var(--w-title)   var(--t-title)/var(--lh-title)  var(--font-display); /* 26/30  --track-title    page title, task title */
   --type-ask:        var(--w-title)   var(--t-ask)/var(--lh-ask)      var(--font-display); /* 24/28  --track-title    the question (20 on a phone) */
   --type-hall:       var(--w-title)   var(--t-hall)/var(--lh-display) var(--font-display); /* 22/24  --track-title    hall names on Company */
-  --type-figure-lg:  var(--w-title)   var(--t-lg)/var(--lh-display)   var(--font-display); /* 22/24  --track-fig      the figure on a widget */
   --type-figure:     var(--w-title)   var(--t-fig)/var(--lh-display)  var(--font-display); /* 20/22  --track-fig      a figure in a page or row */
   --type-head:       var(--w-title)   var(--t-md)/var(--lh-tight)     var(--font-text);    /* 16/19  --track-text     the name over a conversation, a dialog title */
   --type-lead:       var(--w-strong)  var(--t-md)/var(--lh-tight)     var(--font-text);    /* 16/19  --track-text     the one line of an empty state */
@@ -272,22 +269,14 @@
      --r-bot 30% an agent's avatar, 50% a person's, --r-blob the Dot. Added: */
   --r-block:10px;                 /* a block set inside a sheet: code, a picture, a toast */
   --r-key:4px;                    /* a key cap */
-  --r-bubble:14px 14px 4px 14px;  /* your own message: the corner nearest you is tight */
-  --r-dock:24px;                  /* the phone's floating bar */
-  --r-slot:18px;                  /* a slot inside that bar */
 
   /* ---------- icons ----------
      Stroke icons on a 24 grid with 2 units of clear edge, round caps and joins, no fill, colour from the text.
-     Five sizes. The stroke is set per size so a line looks the same thickness at every size
+     The stroke is set per size so a line looks the same thickness at every size
      (stroke-width is in grid units: line = stroke-width x size / 24). */
-  --ico-grid:24;
-  --ico-line:1.1px;               /* how thick a line looks, every size */
-  --ico-line-bold:1.5px;          /* a check or an arrow that is the whole mark */
-  --ico-xs:12px;  --ico-xs-stroke:2.2;  --ico-xs-stroke-bold:3;    /* a mark inside a line of text */
-  --ico-sm:14px;  --ico-sm-stroke:1.9;  --ico-sm-stroke-bold:2.6;  /* in a tab, a pill, a small control */
-  --ico:16px;     --ico-stroke:1.6;     --ico-stroke-bold:2.2;     /* rows, navigation, buttons */
-  --ico-lg:18px;  --ico-lg-stroke:1.5;  --ico-lg-stroke-bold:2;    /* an icon button */
-  --ico-xl:22px;  --ico-xl-stroke:1.3;  --ico-xl-stroke-bold:1.7;  /* the phone's bar and its icon buttons */
+  --ico-xs:12px;  --ico-xs-stroke:2.2;  /* a mark inside a line of text */
+  --ico-sm:14px;                        /* in a tab, a pill, a small control */
+  --ico:16px;                           /* rows, navigation, buttons */
 
   /* ---------- avatars, controls ----------
      Avatars: --av-xs 16, --av-sm 22, --av-md 28, --av-lg 36. A person is a circle, an agent is --r-bot.
@@ -295,9 +284,6 @@
      and the row become --tap (the rule above this part does it). */
   --tap:44px;                     /* the smallest thing a finger is asked to hit */
   --pill-h:20px;                  /* a pill; never a target on its own */
-  --ctl-pad:12px;                 /* left and right inside a button */
-  --ring-w:1.5px;                 /* the working ring round an avatar */
-  --ring-gap:1.5px;               /* between the avatar and its ring */
 
   /* ---------- the Dot ----------
      The only colour. Its jade is --dot, --dot-hi, --dot-lo in each theme; --r-blob is its shape at rest. */
@@ -326,7 +312,6 @@
   --z-tico:4;                     /*   Tico */
   --z-stick:2;                    /* a stage name that sticks while its rows scroll */
   --z-pop:4;                      /* a card that opens in place, inside its sheet */
-  --z-dock:20;                    /* the phone's bar and the answer docked above it */
   --z-overlay:30;                 /* menus, pickers */
   --z-fx:35;                      /* the flight layer: above sheets and phone cards, below the scrim (motion.md 7) */
   --z-scrim:40;                   /* the dim behind a dialog or a phone sheet */
@@ -344,25 +329,20 @@
   --ease-arrive:var(--spring);          /* arriving; plain --ease when motion is reduced */
   --dur-enter:var(--dur-slow);
   --dur-leave:var(--dur);
-  --dur-arrive:600ms;                   /* the Dot's one pulse when something starts to wait on you */
   --breathe-dot:4.4s;                   /* the Dot at rest, one breath */
-  --typing:1.3s;                        /* the three dots while a teammate writes */
-  --toast-stay:5s;
   --move-sm:4px;                        /* how far a thing travels: a tab's content */
   --move:8px;                           /* a card, the task arriving in the page */
   --move-lg:16px;                       /* a dialog, a toast */
   --pop:.96;                            /* the size a card or overlay starts from */
   --press:.975;                         /* a button while it is held */
-  --pulse:1.14;                         /* the top of the Dot's pulse */
-  --rest:.55;                           /* the low point of a skeleton's breath */
   --loop:running;                       /* animation-play-state of every loop */
 }
 
 /* Reduced motion. Nothing travels, grows or loops. A change is a --dur-fast fade or instant.
    Components built on the names below need no rule of their own.
    Motion Off (data-motion="off", set before the first paint from the pref; "system" with reduced motion is Off). */
-[data-motion="off"]{--move-sm:0px;--move:0px;--move-lg:0px;--pop:1;--press:1;--pulse:1;--rest:1;--loop:paused;
-  --ease-arrive:var(--ease);--dur-enter:var(--dur-fast);--dur-leave:var(--dur-fast);--dur-arrive:0ms}
+[data-motion="off"]{--move-sm:0px;--move:0px;--move-lg:0px;--pop:1;--press:1;--loop:paused;
+  --ease-arrive:var(--ease);--dur-enter:var(--dur-fast);--dur-leave:var(--dur-fast)}
 
 /* ---------- elevation ----------
    Layers (decided Nov 19, plan/layers.html): one order, Tico › Company › Thread › Artifact, left to right on a desktop and
@@ -389,12 +369,10 @@
   --surface-chat:var(--sheet-mid);   --lift-chat:var(--lift-1);
   --surface-page:var(--sheet);       --lift-page:var(--lift-0);
   --surface-card:var(--raised);      --lift-card:var(--lift-2);
-  --surface-overlay:var(--raised);   --lift-overlay:var(--lift-3);
   --tuck-edge:44px;                  /* what shows of a tucked sheet: the edge you click to open it */
   --tuck-step:10px;                  /* a card under its neighbour sits this much shorter, top and bottom, each step */
   --tico-mark:22px;                  /* Tico's mark at the top of its sheet and on its edge */
   --focus-ring:var(--focus-w) solid var(--focus);
-  --art:var(--line-strong);          /* what an empty state's drawing is made of; faded for its second and third stroke */
 }
 
 /* ---------- colour by role, with contrast ----------

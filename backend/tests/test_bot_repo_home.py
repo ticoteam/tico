@@ -93,7 +93,7 @@ def test_a_name_another_company_took_is_never_adopted_and_a_retry_of_our_own_is(
     taken = _create(api)
     assert taken.status_code == 409 and taken.json()["error"]["code"] == "github_repo_taken", taken.text
     with api.app_state.store.read() as c:
-        assert R.bot_home(c, "newbie", "Acme/bot-newbie") == R.NOT_OURS
+        assert R.Homes(c).why("newbie", "Acme/bot-newbie") == R.NOT_OURS
         assert c.execute("SELECT value FROM registry_metadata WHERE key='bot-built-on:newbie'").fetchone()
     assert _repository(api, "newbie") == ""
     checks = _history_checks(api)

@@ -53,7 +53,6 @@ withdrawn text in the audit trail.
    `undelivered(conn, to_actor=None)`.
 """
 
-import hashlib
 import json
 import os
 import sqlite3
@@ -801,11 +800,6 @@ def answer_text(question, answers, *, text=None, other=None, passed=None, refs=N
     if isinstance(answers, dict) and labels and refs.get("answer"):
         refs["answer"] = {**refs["answer"], "label_sources": labels}
     return sourced_text(text, sources, refs)
-
-
-def payload_hash(payload):
-    """The exact-payload hash rule 6 matches duplicates on."""
-    return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
 
 
 # ----------------------------------------------------------------------------- connection

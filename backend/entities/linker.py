@@ -244,21 +244,6 @@ def tally(rows: Sequence[dict[str, Any]]) -> dict[str, int]:
     }
 
 
-def link_output(
-    c: sqlite3.Connection,
-    mentionable_type: str,
-    mentionable_id: str,
-    revision: str,
-    text: str,
-    run_id: str | None = None,
-) -> dict[str, int]:
-    """Links one text: the run trace (when run_id is the attempt that wrote it) and the exact matches in the text, replacing
-    the linker's mentions for it. Returns how many were linked and how many suggested."""
-    rows = plan(c, [Text(mentionable_type, mentionable_id, revision, text, run_id)])[0]
-    ES.replace_link_mentions(c, mentionable_type, mentionable_id, revision, rows)
-    return tally(rows)
-
-
 # ------------------------------------------------------------------------------------------------------- the pass
 def _turn_of(refs: object) -> str | None:
     try:

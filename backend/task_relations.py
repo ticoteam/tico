@@ -112,17 +112,6 @@ def ancestors(conn, task_id):
     return out
 
 
-def descendant_ids(conn, task_id):
-    return [
-        r[0]
-        for r in conn.execute(
-            "WITH RECURSIVE tree(id) AS (" + CHILD_IDS + " UNION SELECT r.from_task FROM task_relations r "
-            "JOIN tree ON r.to_task=tree.id AND r.kind='parent') SELECT id FROM tree",
-            (task_id,),
-        )
-    ]
-
-
 def _parts(values):
     values = list(values)
     for i in range(0, len(values), 400):

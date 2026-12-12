@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from backend.app import create_app
 from backend import backup as backup_module
-from backend.backup import blob_inventory, restore_bundle
+from backend.backup import iter_blob_inventory, restore_bundle
 from backend.blobs import Blobs
 from backend.operations import backup
 from backend.store import Problem
@@ -59,7 +59,7 @@ def test_restore_from_independent_objects_preserves_private_sources_and_fences_b
         record = restored.get("/api/meetings/" + rid, headers=headers()).json()
         assert record["notes"] == "Keep typed notes" and record["attachments"][0]["name"] == "call.m4a"
         assert restored.get("/api/v2/runners", headers=headers(machine["token"])).status_code == 401
-        inventory = blob_inventory(settings.db_path)
+        inventory = list(iter_blob_inventory(settings.db_path))
         assert audio in [restored.app.state.blobs.get(item["sha256"]) for item in inventory]
 
 

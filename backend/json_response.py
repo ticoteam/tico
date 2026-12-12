@@ -28,11 +28,6 @@ def accepted_encodings(headers):
     return accepted
 
 
-def accepts_gzip(headers):
-    accepted = accepted_encodings(headers)
-    return 0 < accepted.get("gzip", accepted.get("*", 0)) <= 1
-
-
 def _zstd(data):
     return zstd.compress(data, 1)
 

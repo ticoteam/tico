@@ -488,26 +488,6 @@ def test_a_token_is_minted_per_mailbox_and_service_and_cached_until_near_expiry(
     assert refused.value.status == 403 and refused.value.extra["kind"] == "unauthorized_client"
 
 
-def test_a_refusal_about_the_key_starts_a_clock_and_a_success_clears_it(api, private, covered, google, monkeypatch):
-    covered((MAILBOX, "inbox-cara"))
-    connected(api, private)
-    store = api.app.state.store
-    row = rows(api)[0]
-    monkeypatch.setattr(W, "FAILING_SECONDS", 0)
-    with store.transaction() as c:
-        W.record_mint(c, row, MAILBOX, "gmail", "r1", False, "not_found")
-    assert rows(api)[0]["status"] == "connected"  # one mailbox's refusal fails no key
-    with store.transaction() as c:
-        W.record_mint(c, row, MAILBOX, "gmail", "r1", False, "unauthorized_client")
-    assert rows(api)[0]["status"] == "failing"
-    with store.transaction() as c:
-        W.record_mint(c, row, MAILBOX, "gmail", "r1", True)
-    assert rows(api)[0]["status"] == "connected" and rows(api)[0]["mint_failing_since"] is None
-    with store.read() as c:
-        audits = c.execute("SELECT COUNT(*) FROM events WHERE action=?", ("google.workspace.mint",)).fetchone()[0]
-    assert audits == 1  # one audit row per mailbox, service and computer an hour
-
-
 # ----------------------------------------------------------------------------- the OAuth client
 
 

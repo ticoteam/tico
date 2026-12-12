@@ -4,7 +4,6 @@
 
 :root{
   --head-h:var(--bar);                      /* one head height on every page (DRIFT: 56, 60 and 64 heads) */
-  --row-2:calc(var(--row) + var(--s-5));    /* a row with a second line; one-line rows keep --row */
 }
 
 .pk{container:page / inline-size}
@@ -219,13 +218,6 @@ button.widget:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus
 .q-row .btn{height:var(--ctl-lg);padding:0 var(--s-4)}
 .q-foot{position:absolute;left:0;right:0;bottom:20px;text-align:center;font-size:var(--t-sm);color:var(--muted)}
 .q-foot a:hover{color:var(--ink)}
-
-/* ---------- the dev gallery's grey blocks ---------- */
-.pk-gallery{display:grid;gap:var(--s-6);padding:var(--s-6);background:var(--desk, var(--surface))}
-.pk-gallery h2{font-size:var(--t-md);font-weight:var(--w-strong)}
-.pk-gallery-frame{height:520px;display:flex;position:relative}
-.pk-gallery-frame>.pane,.pk-gallery-frame>.q{flex:1;height:auto}
-.pk-ph{display:block;height:var(--h, var(--row));margin:var(--s-1) var(--s-3) var(--s-1) var(--s-8);border-radius:var(--r-row);background:var(--well)}
 
 /* ---------- phone: each kind collapses to the back card (page-types.html, per type) ---------- */
 /* Edges (phone/phone.css; parts.css and finance.css at 760): the head 16 in, the notch above it; the body 8 in and a

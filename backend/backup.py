@@ -49,10 +49,6 @@ def iter_blob_inventory(database, unverified_in=None):
             yield {"sha256": digest, "size": low, "references": references, "key": key}
 
 
-def blob_inventory(database):
-    return list(iter_blob_inventory(database))
-
-
 def inventory_summary(database):
     # The complete inventory already lives in the checksummed SQLite snapshot.
     # Bind a compact digest to it, instead of loading millions of audio-chunk

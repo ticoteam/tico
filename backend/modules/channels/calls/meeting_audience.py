@@ -111,14 +111,6 @@ def record_sent_link(c, meeting_id, task_id, author):
         )
 
 
-def saved_read_sql(actor_sql):
-    # The view holds the source policy so deeply embedded task predicates stay below SQLite's parser limit.
-    return (
-        "EXISTS (SELECT 1 FROM meeting_participant_readers mr WHERE mr.meeting_id=m.id "
-        f"AND mr.human_id=substr({actor_sql},7) AND {actor_sql} LIKE 'human:%')"
-    )
-
-
 def live_read_sql(actor_sql, table='m'):
     # Live grants come from ordinary live rooms, never thread-backed calls.
     from backend import visibility

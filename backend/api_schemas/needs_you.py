@@ -212,23 +212,6 @@ SCHEMAS.update(
                 ),
             ]
         },
-        "NeedsYouSnoozed": obj(
-            {
-                "items": items(
-                    {
-                        "allOf": [
-                            ref("NeedsYouItem"),
-                            obj({"snoozed_until": {"type": "string", "description": "When this ask comes back"}}),
-                        ]
-                    }
-                ),
-                "count": {"type": "integer", "description": "How many asks the caller has snoozed"},
-                "next": {
-                    "type": ["string", "null"],
-                    "description": "When the first ask listed comes back; null when none is listed",
-                },
-            }
-        ),
         "StageSort": obj(
             {
                 "sorting": {

@@ -565,10 +565,6 @@ def register_demand(name: str, demand: Demand) -> None:
     _DEMANDS[name] = demand
 
 
-def unregister_demand(name: str) -> None:
-    _DEMANDS.pop(name, None)
-
-
 def demanded(conn: "sqlite3.Connection") -> Iterator[tuple[str, int]]:
     """Every registered demand's PRs, once each whatever the repo's case, as they are asked for. A demand that fails is
     logged and the others go on."""

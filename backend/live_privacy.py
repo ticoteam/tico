@@ -278,11 +278,3 @@ class Sources:
             return self.readable(actor, self.attempt(aid))
         except Problem:
             return False
-
-
-def require_conversation(c, actor, cid):
-    index = sources(c)
-    if not index.conversation_readable(actor, cid):
-        raise Problem("not_found", "Conversation not found", 404)
-    # Client-supplied message references can narrow access, never grant room membership.
-    return index.bound_conversation(cid)

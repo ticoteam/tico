@@ -105,10 +105,6 @@ def update_account(c: sqlite3.Connection, a: Account, at: str) -> None:
     )
 
 
-def account_has_lines(c: sqlite3.Connection, account_id: str) -> bool:
-    return c.execute("SELECT 1 FROM fin_lines WHERE account_id=? LIMIT 1", (account_id,)).fetchone() is not None
-
-
 # ------------------------------------------------------------------------------------------------ periods
 def open_periods_before(c: sqlite3.Connection, book_id: str, day: str, most: int) -> list[Any]:
     """Open periods that ended before `day`, oldest first (the latest `most`)."""

@@ -1,5 +1,5 @@
 {
   "backend/modules/finance/finance/store/banking.py": {
-    "no-wide-select-star": 18
+    "no-wide-select-star": 16
   }
 }

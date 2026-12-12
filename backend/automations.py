@@ -669,11 +669,6 @@ def _mark(value):
     }
 
 
-def _cursor(value):
-    mark = _mark(value)
-    return mark["at"], mark["id"]
-
-
 def _found_done(c, aid, state, ended=False):
     """Move the automation's `find` watermark past the items finished in order. An item still being worked stops it
     (the next run finds it again if this one stops). An item whose thread failed, or that a run ended without
@@ -1001,10 +996,6 @@ class HubServices:
 
     def next_batch(self):
         return _next_batch(self.flow, datetime.now(timezone.utc))
-
-    def spent_30m(self):
-        with self.hub.store.read() as c:
-            return _spent(c, self.row["id"], self.run_id)
 
     def question_set(self, ref):
         return F.question_set(ref)

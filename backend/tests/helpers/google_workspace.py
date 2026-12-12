@@ -46,9 +46,8 @@ def private(keys):
 
 @pytest.fixture(autouse=True)
 def fresh_state(monkeypatch):
-    """Each test starts with no wrong codes, no lockout, no cached tokens and no audit throttle."""
+    """Each test starts with no wrong codes, no lockout, and no cached tokens."""
     monkeypatch.setattr(W, "_BAD", [])
-    monkeypatch.setattr(W, "_AUDITED", {})
     monkeypatch.setitem(W._LOCKOUT, "until", 0.0)
     W.forget_tokens()
 

@@ -254,7 +254,8 @@ def test_tico_fetches_only_public_https_images():
 
     assert G.fetch_image("http://imagine.example/a.png") is None
     assert G.fetch_image("file:///etc/passwd") is None
-    assert not G.public_host("localhost") and not G.public_host("127.0.0.1") and not G.public_host("169.254.169.254")
+    assert G.public_address("localhost") is None and G.public_address("127.0.0.1") is None
+    assert G.public_address("169.254.169.254") is None
     assert G.fetch_image("https://127.0.0.1/a.png") is None
 
 

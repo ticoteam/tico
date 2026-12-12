@@ -13,7 +13,7 @@ import { waitsOnYou } from './waits';
 // What the routes use before a task's code loads: its first read, its address and the address check. No components
 // here: the first load imports this file, and the task page comes through exports.ts with its route.
 export { taskRefQuery, taskDetailQuery };
-export { tabAddress as taskAddress, CHAT as CHAT_TAB } from './model';
+export { tabAddress as taskAddress } from './model';
 
 /** Warm what an opening task reads first (TaskModal): the task, its chat (Comments, its whole thread, or the agent's
     session the address names, `?session=`), its files, and the page its tab shows. Nothing waits on it: the task's page picks

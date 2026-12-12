@@ -179,10 +179,6 @@ def public_address(host):
     return str(addresses[0]) if addresses and all(a.is_global for a in addresses) else None
 
 
-def public_host(host):
-    return public_address(host) is not None
-
-
 def fetch_image(url, transport=None):
     """(bytes, content type) for an image at a public https address, or None. `transport` stands in for the
     network in tests; the address is checked and pinned either way."""

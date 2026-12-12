@@ -601,15 +601,9 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
 .composer.is-typing .composer-text{color:var(--ink)}
 .an-pill:hover{color:var(--ink)}
 
-/* ---------- task view: a page in its frame while it loads, and when it does not arrive ---------- */
 .doc-tab.is-none{color:var(--muted)}            /* was faint: 2.9 to 1 on the sheet. The hollow ring says "not yet". */
 .hollow{box-shadow:inset 0 0 0 1.5px var(--muted)}
 .stuck,.li-mark{color:var(--muted)}             /* a mark that says something is read at 3 to 1 or better */
-.frame-wait{flex:1;min-width:0;padding:var(--s-8);display:grid;align-content:start;gap:var(--s-4);background:var(--surface)}
-.frame.is-inset:not(.is-themed) .frame-wait{border-radius:var(--r-paper);box-shadow:var(--lift-paper)}
-.frame-wait .sk:first-child{height:16px;margin-bottom:var(--s-2)}
-.frame-fail{flex:1;min-width:0;display:grid;place-content:center;justify-items:center;gap:var(--s-3);padding:var(--s-8);color:var(--muted)}
-.frame-fail b{color:var(--ink);font-weight:var(--w-strong)}
 
 /* ---------- rows: a person or an agent ---------- */
 .who{grid-template-columns:var(--av-sm) minmax(0,1fr) 20px 28px;column-gap:10px}

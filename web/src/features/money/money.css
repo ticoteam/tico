@@ -130,9 +130,6 @@ html[data-layout="cards"] .money .pnl-head-menu{display:inline-grid}
 .money .row-sub{font-size:var(--t-sm);color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
 .money .prow{grid-template-columns:minmax(0,1fr) auto 76px;column-gap:var(--s-3)}
 .money .prow.is-plan .row-title,.money .prow.is-plan .row-fig{color:var(--muted)}
-.money .ptrace{height:auto;min-height:50px;grid-template-columns:minmax(0,1fr) auto;column-gap:var(--s-3);padding:var(--s-2) var(--s-2);align-items:start}
-.money .ptrace-main{display:grid;gap:var(--s-0);min-width:0}
-.money .ptrace .row-sub{white-space:normal;line-height:1.35}
 .money .facts .field{width:84px;height:var(--ctl-sm);padding:0 var(--s-2);font-size:var(--t-sm)}
 .money .facts .field input{text-align:right;font-variant-numeric:tabular-nums}
 

@@ -17,7 +17,10 @@ ROOT = remote.ROOT
     [
         # release_checks.py re-runs itself through heavy.sh by its absolute path (__file__); the VM's checkout is
         # somewhere else, so a path inside this checkout goes as a relative one.
-        (['/usr/local/bin/node', f'{ROOT}/web/scripts/parity.ts', 'chat'], ['node', 'web/scripts/parity.ts', 'chat']),
+        (
+            ['/usr/local/bin/node', f'{ROOT}/web/scripts/check-copy.ts', 'chat'],
+            ['node', 'web/scripts/check-copy.ts', 'chat'],
+        ),
         (
             ['/opt/venv/bin/python3', f'{ROOT}/scripts/release_checks.py', '--release', '--part', 'python'],
             ['python', 'scripts/release_checks.py', '--release', '--part', 'python'],
@@ -47,7 +50,7 @@ def test_paths_inside_the_checkout_go_relative_to_it(local, sent):
 def test_a_path_through_a_symlinked_checkout_goes_relative_too(tmp_path):
     link = tmp_path / 'checkout'
     link.symlink_to(ROOT)
-    assert remote.portable(['node', f'{link}/web/scripts/parity.ts']) == ['node', 'web/scripts/parity.ts']
+    assert remote.portable(['node', f'{link}/web/scripts/check-copy.ts']) == ['node', 'web/scripts/check-copy.ts']
 
 
 @pytest.mark.parametrize(
@@ -73,7 +76,7 @@ def test_setup_covers_what_the_command_runs(command, setup):
         # root packages, so a command that names web/ gets web/'s first.
         ("bash -c 'cd web && npx tsr generate'", True),
         ('npm --prefix web run typecheck', True),
-        ('node web/scripts/parity.ts chat', True),
+        ('node web/scripts/check-copy.ts chat', True),
         ('npx vitest run --root=web', True),
         # An `npm ci` in the command may be the root's: web/'s install still goes first.
         ("bash -c 'npm ci && cd web && npm run typecheck'", True),

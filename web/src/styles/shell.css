@@ -2,15 +2,11 @@
    Tico | the menu (or a task's list) | a second chat, when open | the page. Desktop only; a phone keeps its own layout.
    Copied from the mocks on 2026-11-19, then fixed where marked "fixed:". */
 
-:root{--tico-w:300px;--tico-fold:56px;--chat2-w:320px;--side-page-w:360px}
+:root{--tico-w:300px;--chat2-w:320px;--side-page-w:360px}
 .app-tico{display:grid;gap:var(--gap-pane);padding:var(--gap-pane);height:100dvh;   /* fixed: the grid the retired .app held */
   --c1:var(--tico-w);--c2:var(--nav-w);--c3:var(--chat2-w);grid-template-columns:var(--c1) var(--c2) minmax(0,1fr)}
-.app-tico.is-tico-fold{--c1:var(--tico-fold)}
-.app-tico.is-menu-fold{--c2:56px}
 .app-tico.has-list{--c2:var(--tlist-w);--c3:var(--ask-w)}
 .app-tico.has-chat{grid-template-columns:var(--c1) var(--c2) var(--c3) minmax(0,1fr)}
-/* chat.main: the chat is the main thing (an agent's own page), and the page stands beside it as a narrow column */
-.app-tico.has-chat.is-chat-main{grid-template-columns:var(--c1) var(--c2) minmax(0,1fr) var(--side-page-w)}
 .app-tico.has-panel{grid-template-columns:var(--c1) var(--c2) minmax(0,1fr) var(--chat-w)}
 .app-tico.has-chat.has-panel{grid-template-columns:var(--c1) var(--c2) var(--c3) minmax(0,1fr) var(--chat-w)}
 .app-tico>.nav.is-rail{width:auto}

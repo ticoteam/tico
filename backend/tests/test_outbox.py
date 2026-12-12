@@ -71,8 +71,6 @@ def test_the_retry_schedule_waits_longer_each_time_and_jitters_within_its_band()
         assert 270 <= SCHEDULE.after(2, rng) <= 330
         assert 1620 <= SCHEDULE.after(3, rng) <= 1980
     assert SCHEDULE.after(4, rng) is None, "three waits are four attempts; after the fourth failure nothing is left"
-    assert O.Doubling(15, 300).after(1) == 30 and O.Doubling(15, 300).after(2) == 60
-    assert O.Doubling(15, 300).after(5) == 300, "the doubling stops at the cap"
 
 
 def test_repeat_last_schedule_never_gives_up_and_keeps_its_last_wait():

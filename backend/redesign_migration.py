@@ -50,14 +50,6 @@ def _bot_name(c, slug):
     return (row.get("display_name") or "").strip() or slug
 
 
-def _zone():
-    """Company time (system jobs run in it) as a zone name."""
-    from . import system_routines as SR
-
-    zone = SR.zone()
-    return str(getattr(zone, "key", zone))
-
-
 def _mirror(name, owner, key, controls, source, words=""):
     """A read-only built-in automation that shows something Tico still runs from its own table."""
     return {

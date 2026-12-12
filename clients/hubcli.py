@@ -284,12 +284,6 @@ def _compact_at(text):
         raise argparse.ArgumentTypeError(f"{text} is not a number of tokens or default") from None
 
 
-def thread_page_flags(s, key="next_cursor"):
-    """The paging flags of a thread list: a page's next_cursor (or `key`) reads on, and --limit sets the size."""
-    s.add_argument("--cursor", help=f"the page after this cursor: a page's {key}")
-    s.add_argument("--limit", type=int, help="items in the page (50 by default, 100 at most)")
-
-
 def server_release(timeout=3):
     """The release the hub server reports on its unauthenticated /healthz, or "" when it cannot say (no hub set, or it
     does not answer within `timeout` seconds). A turn's runner strips TICO_* from the environment, so a released CLI

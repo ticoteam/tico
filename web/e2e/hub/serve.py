@@ -11,7 +11,7 @@ beside the worktrees (TICO_NEXT_DATA overrides). The source is only ever read:
 - or --from: a database file, a replica s3://bucket/prefix, or a backup bundle s3://bucket/backups/<name>.sqlite.
 
 `python -m backend.devcopy` prunes it (nothing can act, every token revoked) and writes a fresh local sign-in token.
-The last line printed once the server answers is `HUB {json}` (url, pid, token_file, db): web/e2e/hub/hub.ts reads it.
+The last line printed once the server answers is `HUB {json}` (url, pid, token_file, db).
 """
 
 import argparse

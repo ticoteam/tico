@@ -324,11 +324,6 @@ def clean(data, kind, base=True):
     return out.encode("utf-8"), cleaner.unembedded
 
 
-def loading_references(data):
-    """Every reference in a page or SVG that a browser would fetch: empty for a clean visual (spec test 3)."""
-    return clean(data, "svg")[1]
-
-
 # ---------------------------------------------------------------------------------------------- reporter
 # The script added at the end of every visual page: it tells the frame around it how tall the page is. A frame
 # laid out at zero width reports an inflated height the app cannot shrink back from, so it sends nothing until the

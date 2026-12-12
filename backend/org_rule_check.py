@@ -2422,11 +2422,6 @@ def holds_of_rule(c, who, rule_id, since, cursor=None, limit=HOLD_LIST_MAX, auth
     return _page(c, who, f"{scope} AND {where}", (since, rule_id, *args), cursor, limit, auth, fallback)
 
 
-def holds_for_task(c, who, task_id, cursor=None, limit=HOLD_LIST_MAX, auth=None):
-    """One page of a review task's holds the caller may read (`holds_listed`)."""
-    return holds_listed(c, who, task_id=task_id, cursor=cursor, limit=limit, auth=auth)
-
-
 @SRC.scoped("rule-check")
 def _finish_task(c, hold):
     """The review task closes once none of its holds waits."""

@@ -17,7 +17,6 @@ ACTIONS = {
     "decide": "the proposal's decision: POST /api/v2/proposals/{id}/decide",
     "open": "nothing to send from the card: it opens its page (`link`, the subject, or the Goals page)",
 }
-TASK_KINDS = ("task", "paused")  # a task the person owns, or a Paused cause they can fix
 # The Goals page's own asks (backend/goal_routes.py goals_needs_you): what each is about, and what settles it.
 GOAL_SUBJECTS = {
     "proposal": "proposal",
@@ -37,17 +36,6 @@ def item(x, subject, actions, body=None):
         "created_at": x.get("created_at"),
         "actions": list(actions),
     }
-
-
-def needs_item(x, reader):
-    """An item of `GET /api/v2/needs-you` (views.needs_items) in the common shape."""
-    kind = x["kind"]
-    task_id = x.get("task_id") or x["id"]
-    if kind in TASK_KINDS:
-        return item(x, {"type": "task", "id": task_id}, ("update",), x.get("body"))
-    if kind == "ask":
-        return item(x, {"type": "task", "id": task_id}, ("answer",), x.get("body"))
-    return item(x, None, ("open",), x.get("first_line") or None)  # an @ of them: it opens where it was said
 
 
 def goal_item(x, title, body, created):

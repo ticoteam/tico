@@ -190,7 +190,7 @@ def test_a_page_posts_as_written_and_an_svg_remote_reference_is_named_and_remove
     stored = api.get(f"/api/v2/files/{fid}/versions/{number}", headers=headers("ben-test"))
     assert stored.content == page.encode()
     cleaned = api.get(f"/api/v2/files/{sid}/versions/2", headers=headers("ben-test")).content
-    assert V.loading_references(cleaned) == [] and b"<script" not in cleaned
+    assert V.clean(cleaned, "svg")[1] == [] and b"<script" not in cleaned
 
 
 def test_over_the_limit_or_another_type_is_a_plain_file_never_a_visual(api, monkeypatch):

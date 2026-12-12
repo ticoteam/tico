@@ -84,8 +84,6 @@ export const registry: ReadonlyMap<string, AnyAction> = {
 let version = 0;
 const listeners = new Set<() => void>();
 
-/** Bumps each time a file's actions come in, for a button waiting on its action (useAction). */
-export const actionsVersion = (): number => version;
 export function onActionsLoaded(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);

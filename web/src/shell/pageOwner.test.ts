@@ -4,8 +4,6 @@ import { barFolded, fromPage, pageAt } from './pageOwner';
 /* Every route reaches the page map (master plan P5): one address per route file, and who answers there. A new route
    file fails here until it is mapped. backend/tests/test_page_owners.py checks each company page's key is a PAGES key. */
 const ROUTES: Record<string, [path: string, page: string, owner: 'page' | 'tico' | null]> = {
-  '[_]dev.dot.tsx': ['/_dev/dot', '_dev', null],
-  '[_]dev.kinds.tsx': ['/_dev/kinds', '_dev', null],
   'alignment.tsx': ['/alignment', 'goals', 'page'],
   'limits.tsx': ['/limits', 'limits', 'page'],
   'calendar.tsx': ['/calendar', 'calendar', 'tico'],

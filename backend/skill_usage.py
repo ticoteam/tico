@@ -445,45 +445,6 @@ def coverage(c, auth, who, skill, at):
     return out
 
 
-class _Everyone:
-    """The maintenance run reading every install (no caller): coverage()'s visibility check passes for all of them."""
-
-    role, via, actor = "owner", None, "system"
-
-    def company_role(self, who):
-        return "owner"
-
-    def bot_access(self, c, who, bot_id):
-        return {"see": True}
-
-    def bot_accesses(self, c, who, bot_ids):
-        return {b: {"see": True, "write": False} for b in bot_ids}
-
-
-_EVERYONE = _Everyone()
-
-
-def unused_installs(c, at):
-    """Every install that coverage() calls unused, never one it calls unknown: [{id, skill_name, target_type,
-    target_id}]. It reads coverage()'s answer rather than a copy of its rule, so a change to the rule holds here too."""
-    out = []
-    for skill in c.execute(
-        "SELECT s.id, s.name FROM skills s WHERE s.deleted_at IS NULL AND EXISTS "
-        "(SELECT 1 FROM skill_installs i WHERE i.skill_id=s.id) ORDER BY s.name"
-    ).fetchall():
-        for r in coverage(c, _EVERYONE, _EVERYONE, skill, at):
-            if r["coverage"] == "unused":
-                out.append(
-                    {
-                        "id": r["id"],
-                        "skill_name": skill["name"],
-                        "target_type": r["target"]["type"],
-                        "target_id": r["target"]["id"],
-                    }
-                )
-    return out
-
-
 def detail(c, auth, who, name, days, at=None, ships=None):
     """One skill's usage: totals, per actor (admins all; anyone else themselves), the last uses (admins all; anyone
     else their own and the ones they asked a bot for), and the coverage of the installs they may see. When Tico also

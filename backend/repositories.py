@@ -284,11 +284,6 @@ class Homes:
         return NOT_OURS if born and (born - made).total_seconds() > MADE_BEFORE_SLACK else ''
 
 
-def bot_home(c, bot, repository):
-    """Homes.why for one bot (id) whose own repository `repository` is: the bot's age is its own."""
-    return Homes(c).why(bot, repository)
-
-
 # A bot that moved here from another server is a new bot with an old repository: GitHub made `emp-<slug>` months
 # before the bot existed here, so Homes reads it as another company's and the bot commits on its computer only (TIDY,
 # Nov 13-18). A move names its old server (`moved_from` on POST /api/v2/bots), which records the repository as chosen;

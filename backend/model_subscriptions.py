@@ -428,15 +428,6 @@ def given_of(c, runner_ids):
     )
 
 
-def _keys_of(given, runner_id):
-    """The (runner_id, runtime) keys `given` holds for this computer, in its order, without reading every computer's
-    when `given` is a claim's narrow read that holds this one's (given_of)."""
-    from .claim_loads import Part
-
-    keys = given.rows if isinstance(given, Part) and given.inside((runner_id, "")) else given
-    return [key for key in keys if key[0] == runner_id]
-
-
 def _given_rows(c, runner_ids=None):
     """_given's entries, for every computer or (`runner_ids`) for these."""
     from .subscription_refresh import PLAN_PREFIX
@@ -1565,17 +1556,6 @@ def _agents_on(c, settings, runner_ids):
     return out
 
 
-def _agents_of(bots, runner_ids, runtime):
-    """The bots a subscription for `runtime` serves on these computers (`_agents_on`), by name: {id, name, fallback},
-    `fallback` when only a fallback of theirs runs that runtime."""
-    found = {}
-    for rid in runner_ids:
-        for bot, name, runtimes, first in bots.get(rid, ()):
-            if runtime in runtimes:
-                found[bot] = {"id": bot, "name": name, "fallback": runtime not in first}
-    return sorted(found.values(), key=lambda a: (a["name"].lower(), a["id"]))
-
-
 def listed(c, settings=None):
     """Saved providers, their active computers and assigned agents, and each pool's next eligible plans."""
     from . import agent_subscriptions
@@ -2555,16 +2535,6 @@ def _why_moved(c, entry, runtime):
     if old["status"] == "needs_reconnect":
         return "needs_reconnect"
     return "held" if _held(c, old["id"], runtime) else "available"
-
-
-def moves_on(c, runner_id, runtime):
-    """Whether a computer given a person's plans for `runtime` has another plan to sign its next turn in with than the
-    one the set is on: after a limit is met on that plan, its bots' held work runs on the next one, not at its reset."""
-    entry = _given(c).get((runner_id, runtime))
-    if not entry or not entry.get("person"):
-        return False
-    on = in_effect(c, runner_id, runtime)
-    return bool(on) and on["id"] != entry["id"]
 
 
 def settle(c, settings, runner_id, chosen):

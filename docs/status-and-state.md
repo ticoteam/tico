@@ -435,12 +435,12 @@ recreates its index as `google_connects_oauth_state`.
 CHECK. NOT NULL. The company's Google Workspace service-account key.
 
 - `pending`: an uploaded key whose first check has not passed. The active key keeps working meanwhile.
-- `connected`: the key's last check, or the last token a computer asked for, worked.
-- `failing`: a check or a computer's token failed; `last_error` says why.
+- `connected`: the key's last check worked.
+- `failing`: a check failed; `last_error` says why.
 
 Transitions (`backend/google_workspace.py`): an upload writes `pending` and deletes any older pending key
 (`_store_pending`); a passing check promotes it to `connected` and deletes the key it replaces (`_settle`); a failing
-check or token turns it `failing` (`_settle`, `record_mint`); a later success turns it `connected` again. `tick` checks a
+check turns it `failing` (`_settle`); a later success turns it `connected` again. `tick` checks a
 pending or failing key again for a while. A result is recorded only for the key revision it started on.
 
 ### fin_cards.status

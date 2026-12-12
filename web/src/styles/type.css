@@ -3,7 +3,6 @@
 .t-title{font:var(--type-title);font-feature-settings:var(--feat-text);letter-spacing:var(--track-title)}
 .t-ask{font:var(--type-ask);font-feature-settings:var(--feat-text);letter-spacing:var(--track-title)}
 .t-hall{font:var(--type-hall);font-feature-settings:var(--feat-text);letter-spacing:var(--track-title)}
-.t-figure-lg{font:var(--type-figure-lg);font-feature-settings:var(--feat-text);letter-spacing:var(--track-fig);font-variant-numeric:tabular-nums}
 .t-figure{font:var(--type-figure);font-feature-settings:var(--feat-text);letter-spacing:var(--track-fig);font-variant-numeric:tabular-nums}
 .t-head{font:var(--type-head);font-feature-settings:var(--feat-text)}
 .t-lead{font:var(--type-lead);font-feature-settings:var(--feat-text)}

@@ -194,10 +194,6 @@ def _finding(key, check_id, kind, title, detail, fix, subject="", severity=WARN)
     }
 
 
-def _rank(severity):
-    return SEVERITY.index(severity) if severity in SEVERITY else 0
-
-
 def _holding_fix(label):
     """A computer that only waits for its running turns to end updates by itself: nothing to update by hand, and
     nothing to watch. A turn that watches it (or any other computer's update) holds its own computer's update."""
