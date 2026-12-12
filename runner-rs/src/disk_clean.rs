@@ -1653,6 +1653,16 @@ async fn run_docker_prune(
         .env_clear()
         .envs(env)
         .kill_on_drop(true);
+    for key in [
+        "DOCKER_HOST",
+        "DOCKER_CONTEXT",
+        "DOCKER_CONFIG",
+        "XDG_RUNTIME_DIR",
+    ] {
+        if let Ok(val) = std::env::var(key) {
+            cmd.env(key, val);
+        }
+    }
     let child = cmd.spawn().ok()?;
     let output = tokio::time::timeout(timeout, child.wait_with_output())
         .await
