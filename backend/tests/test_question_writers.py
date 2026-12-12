@@ -13,6 +13,7 @@ from backend import task_engine as E
 from backend import waiting_on as W
 from backend.store import H
 from backend.tests.helpers import engine as X
+from backend.tests.helpers.fixtures import c
 
 # `old_questions` as the release that made questions comments left it (backend/migrations/baseline.sql has it no more).
 OLD_QUESTIONS = (
@@ -23,12 +24,6 @@ DROP = importlib.import_module("backend.migrations.20261206043301_drop_old_quest
 ANA = X.ANA
 BEN = "human:ben"
 BUILDER = "bot:builder"
-
-
-@pytest.fixture
-def c(company):
-    with company.transaction() as conn:
-        yield conn
 
 
 @pytest.fixture

@@ -14,6 +14,7 @@ from backend.store import H
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.goal_manager import BASE
 from backend.tests.helpers.onboarding import draft, environment, machine, signed_in  # noqa: F401
+from backend.tests.helpers.fixtures import task_version as _version
 
 TEMPLATE = Path(__file__).resolve().parents[2] / "templates" / "catalog" / "general-manager"
 SECRET = "Acme payroll for March"
@@ -36,10 +37,6 @@ def c(company):
 
 def _new(c, title="Reconcile the Acme invoices", owner=STALLED, by=ANA, **more):
     return H.task_create(c, by, title, "Details for " + title, owner, lint=False, **more)["id"]
-
-
-def _version(c, task_id):
-    return H.task(c, task_id)["version"]
 
 
 def test_it_closes_a_bots_request_with_a_note_but_not_a_persons_a_private_task_or_a_field_beyond_its_grant(c):

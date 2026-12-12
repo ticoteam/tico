@@ -28,6 +28,7 @@ from backend.tests.helpers import engine as X
 from backend.tests.helpers.api import get, post, put
 from backend.tests.helpers.page_requirement import _page, _pipeline, _say, _task
 from backend.tests.helpers.thread_seed import members_thread
+from backend.tests.helpers.fixtures import store_with_blobs as store
 
 MIGRATION = importlib.import_module("backend.migrations.20261205234103_inbox_marks")
 ASK_SNOOZES = """
@@ -314,12 +315,6 @@ def test_a_bot_or_anyone_acting_for_the_person_but_their_assistant_is_refused():
         with pytest.raises(Problem) as refused:
             M.person(who)
         assert refused.value.status == 403, who
-
-
-@pytest.fixture
-def store(company):
-    company.blobs = Blobs(company.settings)
-    return company
 
 
 def snooze_row(c, person, item, until):

@@ -7,6 +7,7 @@ from backend import automation_actions as A
 from backend.store import H
 from backend.tests.helpers.api import post  # noqa: F401
 from backend.tests.helpers.librarian import _librarian
+from backend.tests.helpers.fixtures import sql
 
 MAIL = {"message": {"source": "mail", "mailbox": "ana@acme.example", "id": "m1", "subject": "Invoice"}}
 NEWS = {"message": {**MAIL["message"], "from": "news@example.org"}}  # a sender the hub knows nothing about
@@ -29,11 +30,6 @@ def act(api, do, args=None, values=None, owner="person:ana"):
 def task(api, title="Check the deploy"):
     made = post(api, "tasks", {"owner": "ops", "title": title, "body": "Please."})
     return {"task": {"id": made["id"], "title": title}}
-
-
-def sql(api, query, args=()):
-    with api.app.state.store.read() as c:
-        return [dict(r) for r in c.execute(query, args)]
 
 
 def test_create_task_files_it_from_the_owner(api):

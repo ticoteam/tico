@@ -29,19 +29,7 @@ from backend.tests.helpers.github_facts_merge_queue import (
     seen,
     stage,
 )
-
-
-@pytest.fixture
-def c(company):
-    with company.transaction() as conn:
-        yield conn
-
-
-def refused(fn, rule):
-    with pytest.raises(H.Refused) as raised:
-        fn()
-    assert raised.value.rule == rule, raised.value
-    return raised.value.detail
+from backend.tests.helpers.fixtures import c, refused
 
 
 def green(c, gh, number):

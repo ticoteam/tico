@@ -16,6 +16,7 @@ from backend import task_requirements as R
 from backend.item_sources import github as F
 from backend.store import H
 from backend.tests.helpers import engine as X
+from backend.tests.helpers.fixtures import c, refusal as _refused
 
 ANA = X.ANA
 BUILD = (
@@ -30,12 +31,6 @@ BUILD = (
 
 
 @pytest.fixture
-def c(company):
-    with company.transaction() as conn:
-        yield conn
-
-
-@pytest.fixture
 def general(c):
     X.bot(c, "builder")
     X.bot(c, "reviewer")
@@ -46,10 +41,6 @@ def general(c):
 @pytest.fixture
 def build(c, general):
     return X.pipeline(c, "eng", "Engineering", BUILD, manager="bot:manager")
-
-
-def _refused(rule):
-    return pytest.raises(H.Refused, match=rule)
 
 
 def test_a_task_on_the_engine_changes_stage_owner_and_status_only_through_the_engine(c, general):

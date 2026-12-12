@@ -10,14 +10,10 @@ from backend import paid_renders, task_engine
 from backend.store import H
 from backend.tests.helpers.api import assign, claim, headers, post, ready, runner
 from clients import gateway as G
+from backend.tests.helpers.fixtures import connect_gateway as connect
 
 JOB = "gv_" + "c" * 24
 REFUSAL = "This model always generates audio with the video. generate_audio cannot be set to false."
-
-
-def connect(api):
-    settings = api.app.state.store.settings
-    settings.gateway_key, settings.gateway_url = "gw-synthetic", "https://hq.example/v1/gateway/decisions"
 
 
 def test_a_video_is_started_polled_and_read_through_the_server(api, monkeypatch):

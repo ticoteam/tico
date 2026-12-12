@@ -14,14 +14,7 @@ from backend.store import H, Problem, encode
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.api import assign, claim, get, headers, post, ready, runner, setup_attempt  # noqa: F401
 from backend.tests.helpers.task_privacy_reads import sql, traced, traced_get
-
-
-@pytest.fixture(autouse=True)
-def private_tasks_have_an_unrelated_manager(api):
-    from backend.tests.helpers.api import unrelated_task_managers
-
-    with api.app.state.store.transaction() as c:
-        unrelated_task_managers(c)
+from backend.tests.helpers.fixtures import private_tasks_have_an_unrelated_manager
 
 
 def task(api, *, requester="human:cara", owner="human:ben", private=True, title="Sensitive packet", **fields):

@@ -7,6 +7,7 @@ import pytest
 from backend.tests.helpers.api import headers  # noqa: F401
 from backend.tests.helpers.mcp import call
 from clients import gateway as G
+from backend.tests.helpers.fixtures import connect_gateway as connect
 
 ITEMS = [
     {"id": "a", "title": "Pro plan price rise", "url": "https://northwind.example/pricing"},
@@ -18,11 +19,6 @@ GROUPS = {
     "dropped": [],
     "usage": {"cost_usd": 0.0004},
 }
-
-
-def connect(api):
-    settings = api.app.state.store.settings
-    settings.gateway_key, settings.gateway_url = "gw-synthetic", "https://hq.example/v1/gateway/decisions"
 
 
 def test_the_digest_route_sends_the_items_and_answers_the_gateways_shape(api, monkeypatch):

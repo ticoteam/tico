@@ -11,14 +11,9 @@ from backend import task_relations as TR
 from backend import waiting_on as W
 from backend.store import H
 from backend.tests.helpers import engine as X
+from backend.tests.helpers.fixtures import c
 
 B = "bot:builder"
-
-
-@pytest.fixture
-def c(company):
-    with company.transaction() as conn:
-        yield conn
 
 
 def build(c):

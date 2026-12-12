@@ -22,16 +22,11 @@ from backend.store import H
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.page_requirement import judged_key as _key
 from backend.tests.helpers import stage_inputs as T
+from backend.tests.helpers.fixtures import c
 
 PR, PR2 = f"{T.REPO}#12", f"{T.REPO}#13"
 BUILDER, REVIEWER = "bot:builder", "bot:rev-b"
 WHY = "Checks failed in the merge queue"
-
-
-@pytest.fixture
-def c(company):
-    with company.transaction() as conn:
-        yield conn
 
 
 def _page(c, eng, file_id, item_versions, by, verdict="met"):

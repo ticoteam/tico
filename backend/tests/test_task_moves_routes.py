@@ -22,6 +22,7 @@ from backend.tests.helpers import engine as X
 from backend.tests.helpers.api import get, headers, post
 from backend.tests.helpers.openapi_v2 import conforms
 from backend.tests.helpers.org_rule_check import color_rule, ruled, sql, task_for_ops  # noqa: F401 - fixtures
+from backend.tests.helpers.fixtures import refusal as _refused
 
 
 def as_bot(api, slug="ops"):
@@ -948,10 +949,6 @@ def c(company):
             X.bot(conn, slug)
         X.pipeline(conn, manager="bot:manager")
         yield conn
-
-
-def _refused(rule):
-    return pytest.raises(H.Refused, match=rule)
 
 
 def _undo(c, task_id, by=ANA, version=None):

@@ -26,15 +26,10 @@ from backend.store import H
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.api import headers, unrelated_task_managers
 from backend.tests.helpers.page_requirement import _page, _pipeline, _say, _stages, _task, _v
+from backend.tests.helpers.fixtures import refusal as _refused, store_with_blobs as store
 
 ANA, BEN = X.ANA, "human:ben"
 WRITER, REVIEWER = "bot:writer", "bot:reviewer"
-
-
-@pytest.fixture
-def store(company):
-    company.blobs = Blobs(company.settings)
-    return company
 
 
 @pytest.fixture
@@ -73,10 +68,6 @@ def _attach(c, row, ref, by=WRITER, requirement="Spec page"):
 def _standing(c, row):
     (standing,) = R.standings(c, E.task(c, row["id"]))
     return standing
-
-
-def _refused(rule):
-    return pytest.raises(H.Refused, match=rule)
 
 
 # ----------------------------------------------------------------------------- attach
