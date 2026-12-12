@@ -1856,3 +1856,25 @@ def test_the_real_architecture_ratchet_counts_equal_their_baselines():
         for path, counts in landmines.read_baseline().items()
     }
     assert {p: c for p, c in found.items() if c} == {p: c for p, c in baseline.items() if c}
+
+
+def test_a_runner_compat_marker_fails_once_the_floor_reaches_its_release(tmp_path, monkeypatch):
+    monkeypatch.delenv("TICO_VERSION", raising=False)
+    floor = ".".join(map(str, landmines.runner_floor()))
+    text = (
+        f"a = 1  # compat: runner<{floor}\n"
+        "b = 2  # compat: runner<99.0.0\n"
+        "c = '# compat: runner<0.0.1'\n"
+        "d = 3  # compat: runner<soon\n"
+    )
+    assert landmines.expired_runner_compat("backend/x.py", text) == [1, 4]
+    assert hits("backend/x.py", text)["expired-runner-compat"] == 2
+    assert "expired-runner-compat" not in hits("web/src/x.ts", text)
+    # A server on a release takes the window: MAX_RUNNER_LAG patch releases behind it, never below MIN_RUNNER_RELEASE.
+    (tmp_path / "backend").mkdir()
+    (tmp_path / "backend/runner_versions.py").write_text('MIN_RUNNER_RELEASE = "0.6.458"\nMAX_RUNNER_LAG = 15\n')
+    assert landmines.runner_floor(tmp_path) == (0, 6, 458)
+    landmines.runner_floor.cache_clear()
+    (tmp_path / "VERSION").write_text("v0.6.507\n")
+    assert landmines.runner_floor(tmp_path) == (0, 6, 492)
+    landmines.runner_floor.cache_clear()

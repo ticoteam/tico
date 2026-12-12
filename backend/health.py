@@ -285,7 +285,6 @@ def _mail_key_exposed(c):
 
 
 DENIED_WARNING = "Claude Code denies what AGENTS.md asks for: "  # runner-rs/src/readiness_extra.rs
-OLD_DENIED_WARNING = "Claude Code denies what AGENT.md asks for: "  # a computer on a runner from before AGENTS.md
 
 
 def _missing_tool_credentials(c, online_ids):
@@ -1503,7 +1502,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
                 [_fix("Open bots", "#/settings", "bots")],
             )
         )
-    denied = (_reported(c, DENIED_WARNING) + _reported(c, OLD_DENIED_WARNING)) if full else []
+    denied = _reported(c, DENIED_WARNING) if full else []
     if denied:
         checks.append(
             _check(

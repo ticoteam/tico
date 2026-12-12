@@ -10,7 +10,6 @@
    "config": {
     "compact_at": 250000,
     "harness": "hermes",
-    "max_run_minutes": 1440,
     "model": "hermes-profile",
     "name": "ops",
     "repo_access_mode": "own",

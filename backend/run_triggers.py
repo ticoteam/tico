@@ -18,8 +18,8 @@ Every run (its `attempts` row) records three things, all in plain code, none ask
   `nothing_to_do` when there was no open task to act on (no task, or one already done, closed or declined).
 
 - `rotated`: `tokens` or `turns` when the run started a fresh provider session because the bot's last one had
-  grown past its limit (`rotate_at`, `rotate_after_turns`), reported by older runners with the result (`rotation`);
-  NULL otherwise. Sessions are no longer rotated for size: auto-compaction is the only size limit.
+  grown past its limit (`rotate_at`, `rotate_after_turns`), as runners before v0.4.12 reported it; NULL on every later
+  run. Sessions are no longer rotated for size: auto-compaction is the only size limit.
 - `session_kind`, `session_why`: whether the run resumed its thread's session (`resumed`) or started a new one
   (`new`), and why (SESSION_WHY), reported by the runner with the result (`session`); NULL from an older runner. A run
   that failed because its prompt was too large to send even after compacting reads `new` / `prompt_too_long_after_compact`:
@@ -214,16 +214,6 @@ def pushed(conn, turn_id, computer, pushes):
     if count:
         conn.execute("UPDATE attempts SET writes=coalesce(writes,0)+? WHERE id=?", (count, turn_id))
     return count
-
-
-def rotation(conn, turn_id, rotated):
-    """Record why a run left its session for a fresh one, while the run is open. A runner that reports none (an
-    older one, or a run that resumed) leaves `rotated` NULL."""
-    if rotated is None:
-        return 0
-    return conn.execute(
-        "UPDATE attempts SET rotated=? WHERE id=? AND settled_at IS NULL", (rotated.reason, turn_id)
-    ).rowcount
 
 
 # Why a run started a new session, in the words a task's history uses ("Started a new session: ..."). The first six are

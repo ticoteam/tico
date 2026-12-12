@@ -123,7 +123,8 @@ def window(kept):
 
 
 def _steps(key):
-    """'heartbeat.request.capabilities[]' -> ('heartbeat', 'request', ['capabilities', '[]'])."""
+    """'heartbeat.request.capabilities[]' -> ('heartbeat', 'request', ['capabilities', '[]']); `*` is every value of a
+    map ('heartbeat.request.readiness.bots.*')."""
     endpoint, side, *rest = key.split(".")
     steps = []
     for part in rest:
@@ -144,6 +145,8 @@ def _targets(schema, root, steps):
     step, rest = steps[0], steps[1:]
     if step == "[]" and "items" in schema:
         found += _targets(schema["items"], root, rest)
+    elif step == "*" and isinstance(schema.get("additionalProperties"), dict):
+        found += _targets(schema["additionalProperties"], root, rest)
     elif step in schema.get("properties", {}):
         found += _targets(schema["properties"][step], root, rest)
     return found
@@ -185,6 +188,8 @@ def sent(endpoint, request, retired):
         for step in steps:
             if step == "[]":
                 nodes = [node for node in nodes if isinstance(node, list)]
+            elif step == "*":
+                nodes = [value for node in nodes if isinstance(node, dict) for value in node.values()]
             else:
                 nodes = [node[step] for node in nodes if isinstance(node, dict) and step in node]
         for node in nodes:

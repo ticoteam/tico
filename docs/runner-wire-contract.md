@@ -58,8 +58,13 @@ minor line (below). The server pauses any runner below it, which can still read 
 window and fails on any break.
 
 A release copy is kept as that release shipped it. When a field or enum value goes from the server, the contract lists
-it under `retired` in `wire.json`, with what in that release's runner shows it never sends or reads it; the check takes
-each copy without those entries, and fails on an entry no kept copy names any more.
+it under `retired` in `wire.json`, with what in that release's runner shows it never sends or reads it (`[]` steps into
+an array's items, `*` into each value of a map); the check takes each copy without those entries, and fails on an entry
+no kept copy names any more.
+
+Server code kept only for runners below some release carries `# compat: runner<X.Y.Z`, X.Y.Z being the first release
+that does not need it. `scripts/landmines.py` (`expired-runner-compat`) fails the marker once the floor
+(`backend/runner_versions.py` `floor()`) reaches X.Y.Z, so the branch, its tests and its fields go then.
 
 ## Compatibility rules
 

@@ -5,8 +5,8 @@ hold, a bot it was not loaded for, is asked of the database the way the check al
 object keeps the same answers.
 
 A claim's recheck of the one job it selected (execution.candidate with `job_id`, under the write lock) reads `narrow`:
-the open holds of that job's bot and the holds of no bot, and that computer's grants, not every open hold and every
-computer's grants. Both are `Part`s: the same answers for those keys, the whole read for any other."""
+the open holds of that job's bot and the holds of no bot, not every open hold. It is a `Part`: the same answers for
+those keys, the whole read for any other."""
 
 from collections.abc import Iterator, Mapping
 
@@ -20,7 +20,9 @@ class Loads:
         self.record = record  # providers.load(c, settings): the company's choice, the environment's seed included
         self.plain = plain  # providers.load(c): the same without the seed (for_claim reads it so); None if unread
         self.access = access  # cloud_access.access(c)
-        self.given = given  # model_subscriptions._given(c): {(runner_id, runtime): subscription}
+        # {(runner_id, runtime): subscription} as model_subscriptions._given(c) has it, for the computers whose runner still
+        # reads a saved binding; {} from read(): every runner past the floor takes the turn's own credential.
+        self.given = given
         self.runners = runners
         self.limits = limits  # {bot: own usage limits, as usage_limits.own returns them}
         self.failing = failing  # {bot: its open `failing` hold, None when none} (run_failures.get reads it)
@@ -123,28 +125,20 @@ class Part(Mapping):
 
 def read(c, settings, runners, bots, narrow=False, job=None):
     """The Loads for `bots` (their ids) and `runners` ({id: runners row}), in fixed set queries: the company's values
-    once, then each bot's rows in chunks of 500 bots (one statement while there are fewer). `narrow`: the holds and
-    grants of these bots and computers only (`Part`), for a check of one job."""
+    once, then each bot's rows in chunks of 500 bots (one statement while there are fewer). `narrow`: the open
+    holds of these bots only (`Part`), for a check of one job."""
     from . import providers, cloud_access, usage_limits, start_places
-    from . import agent_subscriptions, model_subscriptions, company_pause
+    from . import agent_subscriptions, company_pause
 
     bots = list(dict.fromkeys(bots))
     record = providers.load(c, settings)
-    old = [
-        rid
-        for rid, runner in runners.items()
-        if (caps := model_subscriptions.H._json(runner["capabilities"], []))
-        and "model_subscriptions_v1" in caps
-        and agent_subscriptions.CAPABILITY not in caps
-    ]
-    given = model_subscriptions.given_of(c, old) if old else {}
     access = cloud_access.access(c)
     holds = open_holds_of(c, bots) if narrow else open_holds(c)
     return Loads(
         record,
         None,
         access,
-        given,
+        {},
         dict(runners),
         usage_limits.own_many(c, bots),
         {bot: holds.get(("failing", "bot", bot, bot)) for bot in bots},  # its open `failing` hold (run_failures)

@@ -170,11 +170,7 @@ def heartbeat(self: Any, c: Any, who: Any, body: Any, *, live_tasks: Any = None)
         save_metadata(c, key, report)
     # Store what the runner actually reported: optional fields a runner left unset,
     # such as the per-profile rows older runners cannot produce, never enter the record.
-    # Routines are the hub's own rows now; what a runner before 0.5.4 read from a
-    # repository manifest is accepted and dropped.
     for row in readiness.get('bots', {}).values():
-        for key in ('schedules', 'schedule_error', 'routine_revisions', 'routine_preparation_error'):
-            row.pop(key, None)
         if not row.get('profile'):
             row.pop('profile', None)
         if row.get('sign_in') == 'unknown':

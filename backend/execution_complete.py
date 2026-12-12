@@ -85,7 +85,6 @@ def file_result(self: "Execution", c: Any, row: Any, body: Any, held: Any = Fals
 
     stamp_attempt(c, row["id"], row["runner_id"], "end", body.load_snapshot)
     E.run_triggers.pushed(c, row["id"], row["runner_id"], body.pushes)  # pyright: ignore[reportUnknownMemberType] - untyped run_triggers.pushed
-    E.run_triggers.rotation(c, row["id"], body.rotated)  # pyright: ignore[reportUnknownMemberType] - untyped run_triggers.rotation
     E.run_triggers.session(c, row["id"], body.session)  # pyright: ignore[reportUnknownMemberType] - untyped run_triggers.session
     E.run_triggers.notes(c, row["id"], body.notes)  # pyright: ignore[reportUnknownMemberType] - untyped run_triggers.notes
     E.H.turn_finish(
@@ -1146,7 +1145,6 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             E.H.event(c, E.H.TICO_ACTOR, "job.coalesce", extra["id"], {"attempt_id": aid, "job_id": row["job_id"]})
     # A push from the task's worktrees is the run acting too, though only its runner saw it.
     E.run_triggers.pushed(c, aid, row["runner_id"], body.pushes)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped run_triggers.pushed
-    E.run_triggers.rotation(c, aid, body.rotated)  # pyright: ignore[reportUnknownMemberType] - untyped run_triggers.rotation
     E.run_triggers.session(c, aid, body.session)  # pyright: ignore[reportUnknownMemberType] - untyped run_triggers.session
     E.run_triggers.notes(c, aid, body.notes)  # pyright: ignore[reportUnknownMemberType] - untyped run_triggers.notes
     # The runner's notices (a file left out of the commit) are shown beside the reply, not as the turn's summary.
