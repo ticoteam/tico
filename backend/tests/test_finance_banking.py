@@ -36,7 +36,7 @@ from backend.tests.helpers.finance_fixtures import (
 )
 from backend.tests.helpers.finance_banking import LATER, _arrives, _card_for_eve, _card_holds, _card_use, _txn
 from backend.tests.helpers.finance_banking import _txn as _card_txn
-from backend.tests.helpers.finance_payments import _checking as _pay_checking
+from backend.tests.helpers.finance_payments import _checking as _pay_checking, _connected_payee
 from decimal import Decimal
 from backend.modules.finance.finance.mercury import dollars
 import httpx
@@ -362,9 +362,7 @@ def test_a_payment_settles_on_its_payees_contact_so_the_vendor_hold_and_actual_m
     """K: the settled line carries the recipient's contact, not the bank's counterparty text."""
     from backend.tests.helpers.finance_payments import _checking, _payee
 
-    fake = FakeMercury()
-    connect(books, fake)
-    rid = _payee(books, fake)
+    fake, rid = _connected_payee(books)
     with books.transaction() as c:
         act(c, OWNER, "rule_disable", {"rule_id": "rule:new-recipient"})
         made = act(
