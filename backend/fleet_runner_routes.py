@@ -1092,23 +1092,77 @@ def claim(request: Request, body: M.Claim, deps: Injected):
         if c.in_transaction:
             c.rollback()
 
-        fresh_claim = False
-        finance_for: list[str] = []
+    fresh_claim = False
+    finance_for: list[str] = []
+    prompt_ctx: dict[str, object] = {}
 
-        def work(write):
-            nonlocal fresh_claim
-            fresh_claim = True
-            finance_for.clear()
-            chosen = {"selected": selected[0], "prepared": True} if selected else {}
-            return request.app.state.execution.claim_checked(
-                write, request.state.identity, body, **chosen, maintained=True, failed=failed, finance_for=finance_for
-            )
+    def work(write):
+        nonlocal fresh_claim
+        fresh_claim = True
+        finance_for.clear()
+        prompt_ctx.clear()
+        chosen = {"selected": selected[0], "prepared": True} if selected else {}
+        return request.app.state.execution.claim(
+            write,
+            request.state.identity,
+            body,
+            **chosen,
+            maintained=True,
+            failed=failed,
+            finance_for=finance_for,
+            prompt_ctx=prompt_ctx,
+        )
 
-        # Checked inside its write (Execution.claim_checked), so a refusal never follows a committed lease.
-        answer = deps.mutate(request, body, work, checked=True)
-    # Read after the claim's write, outside it: the card and the person's snapshot as the turn starts.
+    # Read-only prompt assembly and privacy check run in a pooled read snapshot right below, outside WriterGate.
+    answer = deps.mutate(request, body, work, checked=True)
+    # Read after the claim's write, outside it: prompt assembly, privacy check, card, credentials and Finance brief.
     if isinstance(answer, dict) and isinstance(attempt := answer.get("attempt"), dict):
         runner_id = request.state.identity.runner_id
+        if prompt_ctx or attempt.get("_deferred"):
+            with deps.store.read_transaction() as c:
+                answer, refused = request.app.state.execution.finalize_claim_prompt(
+                    c, request.state.identity, answer, prompt_ctx or None
+                )
+            if refused is not None:
+                if not fresh_claim:
+                    raise refused
+                reason = "privacy: " + refused.detail
+                waiting = {"attempt": None, "waiting": reason}
+                key = request.headers.get("idempotency-key")
+                aid = attempt["id"]
+                job_id = attempt.get("job_id")
+
+                def undo_privacy(write):
+                    from . import bot_stops
+
+                    returned = request.app.state.execution.return_payer_claim(
+                        write, runner_id, aid, cancel_stopped=True
+                    )
+                    if job_id:
+                        write.execute("UPDATE jobs SET attempt_id=NULL WHERE id=? AND attempt_id=?", (job_id, aid))
+                        bot_stops.hold_job(write, deps.store.settings, job_id, reason)
+                    if key and (
+                        returned
+                        or write.execute(
+                            "SELECT 1 FROM attempts WHERE id=? AND runner_id=? "
+                            "AND state='expired' AND started_at IS NULL",
+                            (aid, runner_id),
+                        ).fetchone()
+                    ):
+                        write.execute(
+                            "UPDATE idempotency SET response=? WHERE binding IS NULL AND actor=? "
+                            "AND operation=? AND key=?",
+                            (
+                                encode(waiting),
+                                deps.store._principal(request.state.identity),
+                                request.url.path,
+                                key,
+                            ),
+                        )
+
+                deps.store.write(request.state.identity, undo_privacy)
+                return waiting
+            attempt = answer["attempt"]
         if header := run_header.build(deps.store, deps.auth, attempt, runner_id):
             answer = {**answer, "attempt": {**attempt, "run_header": header}}
         primary = attempt.get("attempt_credential_required")
@@ -1217,7 +1271,10 @@ def renew(request: Request, aid: str, body: M.Empty, deps: Injected):
                 if fresh is not None:
                     return fresh
         return deps.mutate(
-            request, body, lambda c: request.app.state.execution.renew(c, request.state.identity, aid, arrived=arrived)
+            request,
+            body,
+            lambda c: request.app.state.execution.renew(c, request.state.identity, aid, arrived=arrived),
+            checked=True,
         )
 
 

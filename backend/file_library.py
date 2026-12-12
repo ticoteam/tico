@@ -167,7 +167,11 @@ def scan(c, select, where, params, limit, cursor, keep, *, cursor_key):
 
     out, last, scanned = [], None, 0
     position = decode_cursor(cursor, cursor_key) if cursor else None
+    # Start with a small first chunk so page 1 does not prime visibility for 200 rows when limit is small; grow if
+    # rows are filtered out and more chunks are needed, never fetching past SCAN_MAX in one call.
+    chunk = min(SCAN_CHUNK, max(limit * 2, 40))
     while True:
+        fetch = min(chunk, SCAN_MAX - scanned)
         clauses = list(where)
         args = list(params)
         if position:
@@ -180,7 +184,7 @@ def scan(c, select, where, params, limit, cursor, keep, *, cursor_key):
             + (" WHERE " + " AND ".join(clauses) if clauses else "")
             + " ORDER BY f.last_activity_at DESC, f.id DESC LIMIT ?"
         )
-        batch = c.execute(sql, (*args, SCAN_CHUNK)).fetchall()
+        batch = c.execute(sql, (*args, fetch)).fetchall()
         prime_visible(c, batch)
         for r in batch:
             if keep(r):
@@ -189,11 +193,12 @@ def scan(c, select, where, params, limit, cursor, keep, *, cursor_key):
                 out.append(r)
             last = r
         scanned += len(batch)
-        if len(batch) < SCAN_CHUNK:
+        if len(batch) < fetch:
             return out, None
         if scanned >= SCAN_MAX:
             return out, encode_cursor(last["last_activity_at"], last["id"], cursor_key)
         position = (last["last_activity_at"], last["id"])
+        chunk = min(SCAN_CHUNK, chunk * 2)
 
 
 # ---------------------------------------------------------------------------------------------- text

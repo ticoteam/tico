@@ -92,20 +92,32 @@ def lookup(conn, ids):
     return out
 
 
+def _bot_names(conn):
+    from . import roster_clock
+
+    def load():
+        return {
+            "bot:" + row[0]: (row[2] or "").strip() or _title(row[1])
+            for row in conn.execute("SELECT id,slug,display_name FROM bots")
+        }
+
+    return roster_clock.shared(conn, ("names.bots",), load)
+
+
 def _read_names(conn, ids):
     humans = sorted({i.split(":", 1)[1] for i in ids if i.startswith("human:")})
-    bots = sorted({i.split(":", 1)[1] for i in ids if i.startswith("bot:")})
+    bots = {i for i in ids if i.startswith("bot:")}
     out = {}
     for start in range(0, len(humans), 500):
         chunk = humans[start : start + 500]
         sql = "SELECT id,name FROM humans WHERE id IN (%s)" % ",".join("?" * len(chunk))
         for row in read_cache.rows(conn, sql, chunk):
             out["human:" + row[0]] = (row[1] or "").strip() or _title(row[0])
-    for start in range(0, len(bots), 500):
-        chunk = bots[start : start + 500]
-        sql = "SELECT id,slug,display_name FROM bots WHERE id IN (%s)" % ",".join("?" * len(chunk))
-        for row in read_cache.rows(conn, sql, chunk):
-            out["bot:" + row[0]] = (row[2] or "").strip() or _title(row[1])
+    if bots:
+        known_bots = _bot_names(conn)
+        for actor in bots:
+            if actor in known_bots:
+                out[actor] = known_bots[actor]
     return out
 
 
@@ -133,14 +145,7 @@ def _apply(node, names):
             _apply(value, names)
 
 
-def annotate(conn, payload, render_notices=False, actors=True):
-    """Add names to a JSON-ready answer, in place, and return it."""
-    if not isinstance(payload, (dict, list)):
-        return payload
-    found, notices = set(), []
-    _collect(payload, found, notices)
-    if not found and not (render_notices and notices):
-        return payload
+def _apply_found(conn, payload, found, notices, render_notices, actors):
     names = lookup(conn, found) if found else {}
     _apply(payload, names)
     if render_notices:
@@ -155,15 +160,30 @@ def annotate(conn, payload, render_notices=False, actors=True):
     return payload
 
 
+def annotate(conn, payload, render_notices=False, actors=True):
+    """Add names to a JSON-ready answer, in place, and return it."""
+    if not isinstance(payload, (dict, list)):
+        return payload
+    found, notices = set(), []
+    _collect(payload, found, notices)
+    if not found and not (render_notices and notices):
+        return payload
+    return _apply_found(conn, payload, found, notices, render_notices, actors)
+
+
 def annotate_json(conn, raw, render_notices=False, actors=True):
-    """The same for a JSON body; returns the new bytes, or None when the body is not an object or list."""
+    """The same for a JSON body; returns the new bytes, or None when the body is not an object or list or needs no edit."""
     try:
         payload = fast_json.loads(raw)
     except ValueError:
         return None
     if not isinstance(payload, (dict, list)):
         return None
-    annotate(conn, payload, render_notices, actors)
+    found, notices = set(), []
+    _collect(payload, found, notices)
+    if not found and not (render_notices and notices):
+        return None
+    _apply_found(conn, payload, found, notices, render_notices, actors)
     return fast_json.dumps(payload)
 
 
@@ -185,12 +205,25 @@ async def display_names(store, request, response):
         return response
     raw = response.body
     who = getattr(request.state, "identity", None)
+    render_notices = bool(who and who.role in ("human", "owner"))
+    if b"human:" not in raw and b"bot:" not in raw and (not render_notices or b"New task from keeper: " not in raw):
+        return response
+    actors = request.method == "GET"
 
     def work():
+        try:
+            payload = fast_json.loads(raw)
+        except ValueError:
+            return None
+        if not isinstance(payload, (dict, list)):
+            return None
+        found, notices = set(), []
+        _collect(payload, found, notices)
+        if not found and not (render_notices and notices):
+            return None
         with store.read() as c:
-            return annotate_json(
-                c, raw, render_notices=bool(who and who.role in ("human", "owner")), actors=request.method == "GET"
-            )
+            _apply_found(c, payload, found, notices, render_notices, actors)
+        return fast_json.dumps(payload)
 
     try:
         body = await asyncio.get_running_loop().run_in_executor(None, work)

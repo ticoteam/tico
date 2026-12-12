@@ -1048,7 +1048,8 @@ def bot_show(api, args):
 
 @tool("tico_bot_status_list", "Every bot you may see with its live status.", {"team": _s("Only this team")})
 def status_list(api, args):
-    return [b for b in api.get("bots") if not args.get("team") or b.get("team") == args["team"]]
+    fields = "id,slug,display_name,state,team,status,online,queued,notes,draining,access"
+    return [b for b in api.get("bots", fields=fields) if not args.get("team") or b.get("team") == args["team"]]
 
 
 @tool(

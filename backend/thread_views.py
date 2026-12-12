@@ -1335,25 +1335,49 @@ def _to_viewer_roots(c: Any, v: Any):
     )
 
 
-def maybe_unread_roots(c: Any, v: Any):
+def maybe_unread_roots(c: Any, v: Any, *, walk_filter: str | None = None, walk_args: dict[str, Any] | None = None):
     """The roots unread_terms can hold true for, and some more: a root with a delivery still open for the viewer
     (its second half, exactly), or with an open thread whose `last_unread_seq` is past the viewer's mark in it (what
     the first half asks of a thread before it seeks a person's message there). A list that names these ids first reads
     a few hundred roots by id, not every root, and loses none unread_terms admits. The threads come from the index of
     those with something unread at all (migration 20261120004800_unread_threads): the mark is never below 0, nor below
     what the threads migration carried over (`_backfill_floor`), so the index is read from there on and every thread
-    stamped before the migration is passed over without being read."""
+    stamped before the migration is passed over without being read. Finished tasks whose thread has no message after
+    the task finished cannot revive and are skipped here; when `walk_filter` is given (Catch up's walk), threads the
+    viewer is neither in nor pinned on are excluded too."""
     T = _T()
     v = T.viewer(None, v)
     floor = max(0, int(T._backfill_floor(c, v)))
+    finish_col = "CASE WHEN t.status='closed' THEN COALESCE(t.closed_at,'') ELSE COALESCE(t.done_at,'') END"
+    unrevived = (
+        "NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id={task_id} AND t.status IN ("
+        + T.FINISHED_TASKS
+        + f") AND {finish_col}<>'' AND NOT EXISTS (SELECT 1 FROM messages m INDEXED BY messages_conversation "
+        f"WHERE m.conversation_id=s.id AND m.created_at>{finish_col} "
+        "AND m.kind<>'notice' AND m.deleted_at IS NULL))"
+    )
     # Two statements, not a UNION: SQLite plans the UNION's deliveries half worse than the same query alone. `>0` is
     # the partial index's own term, which SQLite needs written to use it.
-    unread = c.execute(
-        f"SELECT s.root_id FROM conversations s INDEXED BY conversations_unread_threads LEFT JOIN thread_followers f "
-        f"ON f.thread_id=s.id AND f.actor=:me WHERE {T._SUBTREE_OPEN} AND s.last_unread_seq>0 "
-        f"AND s.last_unread_seq>:floor AND s.last_unread_seq>{T._subtree_mark(c, v)} AND s.root_id IS NOT NULL",
-        {"me": v.actor, "floor": floor},
-    )
+    if walk_filter:
+        unread = c.execute(
+            f"SELECT s.root_id FROM conversations s INDEXED BY conversations_unread_threads "
+            f"JOIN conversations r ON r.id=s.root_id "
+            f"LEFT JOIN thread_followers f ON f.thread_id=s.id AND f.actor=:me "
+            f"WHERE {T._SUBTREE_OPEN} AND s.last_unread_seq>0 AND s.last_unread_seq>:floor "
+            f"AND s.last_unread_seq>{T._subtree_mark(c, v)} AND s.root_id IS NOT NULL "
+            f"AND r.parent_id IS NULL AND r.archived_at IS NULL AND r.closed_at IS NULL "
+            f"AND ({walk_filter}) "
+            f"AND (r.task_id IS NULL OR {unrevived.format(task_id='r.task_id')})",
+            {"me": v.actor, "floor": floor, **(walk_args or {})},
+        )
+    else:
+        unread = c.execute(
+            f"SELECT s.root_id FROM conversations s INDEXED BY conversations_unread_threads LEFT JOIN thread_followers f "
+            f"ON f.thread_id=s.id AND f.actor=:me WHERE {T._SUBTREE_OPEN} AND s.last_unread_seq>0 "
+            f"AND s.last_unread_seq>:floor AND s.last_unread_seq>{T._subtree_mark(c, v)} AND s.root_id IS NOT NULL "
+            f"AND (s.task_id IS NULL OR {unrevived.format(task_id='s.task_id')})",
+            {"me": v.actor, "floor": floor},
+        )
     roots = {row[0] for row in unread}
     roots.update(row[0] for row in c.execute(T._to_viewer_roots(c, v), {"me": v.actor}) if row[0] is not None)
     return sorted(roots)

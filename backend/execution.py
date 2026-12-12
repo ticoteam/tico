@@ -1,5 +1,6 @@
 """Durable delivery, runner enrollment, and transactionally fenced execution attempts."""
 
+import contextvars
 import json
 import secrets
 import sqlite3
@@ -917,6 +918,12 @@ REDIRECT_CARRIERS = (
 )
 
 
+# Active deferred-prompt context for claim() -> start_claimed() so start_claimed keeps its 5-arg signature.
+_CLAIM_PROMPT_CTX: contextvars.ContextVar[dict[str, object] | None] = contextvars.ContextVar(
+    "_claim_prompt_ctx", default=None
+)
+
+
 class Execution:
     def __init__(self, store, auth):
         self.store, self.auth = store, auth
@@ -1183,7 +1190,19 @@ class Execution:
         c.execute("RELEASE claim_privacy")
         return answer
 
-    def claim(self, c, who, body, selected=None, *, prepared=False, maintained=False, failed=None, finance_for=None):
+    def claim(
+        self,
+        c,
+        who,
+        body,
+        selected=None,
+        *,
+        prepared=False,
+        maintained=False,
+        failed=None,
+        finance_for=None,
+        prompt_ctx=None,
+    ):
         """`maintained`: the claim route ran `maintain` in its own write before its read snapshot chose `selected`,
         so a job that expiry requeued was there to choose, and this write rechecks only that job.
         `failed`: the read snapshot's ClaimFaults (see candidate): the jobs and bots that raised there. They are held
@@ -1309,7 +1328,10 @@ class Execution:
         dropped = 0
         while True:
             c.execute("SAVEPOINT claim_start")
+            token = _CLAIM_PROMPT_CTX.set(prompt_ctx) if prompt_ctx is not None else None
             try:
+                if prompt_ctx is not None:
+                    prompt_ctx.clear()
                 answer = self.start_claimed(c, who, body, runner, row)
             except Exception as exc:
                 scope = shared_scope(exc)
@@ -1338,6 +1360,9 @@ class Execution:
                 if not row:
                     return {"attempt": None}
                 continue
+            finally:
+                if token is not None:
+                    _CLAIM_PROMPT_CTX.reset(token)
             payer_wait = answer.pop("payer_wait", "")
             burst_wait = answer.pop("burst_wait", False)
             finance_refused = answer.pop("finance_refused", False)
@@ -1729,26 +1754,7 @@ class Execution:
         if relationship:
             if context := relationship_runs.wake_context(c, self.auth, bot_who, relationship):
                 msg = {**msg, "body": msg["body"] + "\n\n" + context}
-            history = [msg]
-        else:
-            history = privacy.page(
-                c,
-                bot_who,
-                conv["id"],
-                limit=HISTORY_PAGE * 2,
-                since=epoch["updated_at"] if epoch else None,
-                session=bot_who.actor,
-            )["messages"]
-            history = lane_history(c, row["bot_id"], followed, history, conv, lane)[-HISTORY_PAGE:]
-        if card_slot.of(row):
-            # The bot's own work waiting for its own run (the card's next turn, a comment) is not read in this one.
-            waiting = card_slot.pending(c, row["bot_id"], [m["id"] for m in history])
-            history = [m for m in history if m["id"] not in waiting]
         conversation = thread_payload(c, conv, msg)
-        if conversation and conversation.get("audience_class") == "public":
-            from . import threads
-
-            threads.mark_narrower(c, history)
         principal = (
             conv.get("owner_id")
             if conv.get("scope") == "personal"
@@ -1757,8 +1763,6 @@ class Execution:
             else None
         )
         routine = None
-        attached_worktrees = []
-        github_repository = None
         root = None
         if task:
             # A task has no description: what was asked is its first message (from whoever wrote it), and a routine's
@@ -1799,15 +1803,6 @@ class Execution:
                 except Problem:
                     return False
 
-            from .task_relations import for_prompt
-
-            task = {**task, "relations": for_prompt(c, task["id"], lambda other: bool(other) and readable(other))}
-            from .stage_inputs import repository
-
-            # The one repository the task's work is in, for the turn's `gh` (GH_REPO, runner-rs/src/env.rs).
-            github_repository = repository(c, task["id"], lambda other: readable(H.task(c, other)))
-            from .worktrees import attached, recovery_prompt, worktree_task
-
             if check:
                 task["check"] = {k: check[k] for k in ("runtime", "model", "role")}
             goal = task_goal(c, row["bot_id"], followed, task)
@@ -1829,10 +1824,6 @@ class Execution:
                 )
             else:
                 root = None
-            tree_task = worktree_task(c, row["bot_id"], task["id"], root["id"] if root else None)
-            attached_worktrees = attached(c, tree_task, runner["id"], row["bot_id"])
-            if recovery_notes := recovery_prompt(c, task if tree_task == task["id"] else root, row["bot_id"]):
-                task["worktree_recovery"] = recovery_notes
             own_room = conv and conv.get("kind") == "task" and conv.get("task_id") == task["id"]
             from .chat_goals import clear_task_goal, task_goal_row
 
@@ -1959,22 +1950,13 @@ class Execution:
         subscriptions = model_subscriptions.hand_out(c, aid, subscribed, who.runner_id)
         parked = c.execute("SELECT onboarding_state FROM bot_config WHERE bot=?", (row["bot_id"],)).fetchone()
         from .chat_goals import current
-        from . import pipeline_notes, task_context
+        from . import pipeline_notes
 
         make_page_task = self.auth.task(c, acting or bot_who, making_page["task"]) if making_page else None
-        if making_page:
-            history = [msg]
         chat_goal = current(c, conv["id"])
         if chat_goal and (making_page or relationship or chat_goal["bot"] != row["bot_id"]):
             # Another bot's turn in the room (the requester answering) works without the owner's goal.
             chat_goal = None
-        # Runner wire names (backend/runner_wire.py): the stored text beside the decoded values, as runners read them.
-        runner_wire.message(c, msg, who=bot_who, auth=self.auth)
-        mark_same_session(c, row["bot_id"], conv, lane, history)
-        runner_wire.messages(c, history, who=bot_who, auth=self.auth)
-        runner_wire.conversation(c, conv)
-        runner_wire.conversation(c, conversation)  # the claim's copy (thread_payload) was made before
-        wire_task = runner_wire.task(task)
         # A command's turn is only what the person wrote (runner-rs/src/prompt.rs build), and a goal control sends the
         # harness its objective, not the prompt (runner-rs/src/execute.rs start_turn): neither is offered notes.
         said = (msg.get("refs") or {}) if msg else {}
@@ -1989,7 +1971,8 @@ class Execution:
             )
         wire_config = rooms.session_config(conv, row["bot_id"], config)
         session_fence = None
-        moved_history = None
+        moved_key = None
+        moved_checkpoint_at = None
         if not (
             continue_thread
             or relationship
@@ -2008,149 +1991,339 @@ class Execution:
                 and home["runner_id"] != runner["id"]
                 and not (row["bot_id"] == self.store.settings.assistant_bot and conv["scope"] == "personal")
             ):
-                # From the run the checkpoint covers; with no checkpoint, no lower bound (the epoch and page cap bound it).
-                checkpoint_at = (root or {}).get("checkpoint_at")
-                previous = (
-                    c.execute(
-                        "SELECT runner_id,thread_id,message_id,created_at FROM attempts WHERE bot_id=? "
-                        f"AND computer_session_key=? AND {SAVED_SESSION_RUN} AND created_at<=? "
-                        "ORDER BY created_at DESC,rowid DESC LIMIT 1",
-                        (row["bot_id"], key, checkpoint_at),
-                    ).fetchone()
-                    if checkpoint_at
-                    else None
+                moved_key = key
+                moved_checkpoint_at = (root or {}).get("checkpoint_at")
+
+        attempt_body = {
+            "chat_goal": chat_goal,
+            "routine": routine,
+            "id": aid,
+            "deferred": deferred,
+            "recovery": {
+                "resume_session": not fresh_recovery
+                and (
+                    restart_reported(c, row["attempt_id"])
+                    or bool(cut_by_update(c, row["attempt_id"]))
+                    or bool(run_limit_minutes(c, row["attempt_id"]))
+                    or bool(
+                        c.execute(
+                            "SELECT 1 FROM attempts WHERE id=? AND state='expired' AND thread_id IS NOT NULL",
+                            (row["attempt_id"],),
+                        ).fetchone()
+                    )
                 )
-                moved_history = self.moved_history(
-                    c, bot_who, row, msg["id"], conversation, root, followed, lane, previous, deferred_ids
-                )
-        return {
-            "attempt": rooms.scoped_wake(
-                c,
-                self.auth,
-                {
-                    "chat_goal": chat_goal,
-                    "routine": routine,
-                    "id": aid,
-                    "deferred": deferred,
-                    "recovery": {
-                        "resume_session": not fresh_recovery
-                        and (
-                            restart_reported(c, row["attempt_id"])
-                            or bool(cut_by_update(c, row["attempt_id"]))
-                            or bool(run_limit_minutes(c, row["attempt_id"]))
-                            or bool(
-                                c.execute(
-                                    "SELECT 1 FROM attempts WHERE id=? AND state='expired' AND thread_id IS NOT NULL",
-                                    (row["attempt_id"],),
-                                ).fetchone()
-                            )
-                        )
-                    }
-                    if recovery
-                    else None,
-                    "computer_label": runner["label"],
-                    "computer_logins_v1": True,
-                    "local_model_keys_only": True,
-                    # The computer the bot's browser reaches the web through, or None (backend/browser_exit.py).
-                    "browser_exit": browser_exit.for_turn(c, row["bot_id"]),
-                    # A starter bot's chat while it is `needs_setup` is its setup (runner prompt).
-                    "onboarding": (parked["onboarding_state"] if parked else "") or "",
-                    "mailbox_levels": mail_levels,
-                    "notes": notes,
-                    "job_id": row["id"],
-                    "bot": row["bot_id"],
-                    "lane": lane,
-                    "credential_vault": bool(subscriptions)
-                    or c.execute(
-                        "SELECT 1 FROM credential_grants WHERE subject=? AND revoked_at IS NULL LIMIT 1",
-                        ("bot:" + row["bot_id"],),
-                    ).fetchone()
-                    is not None,
-                    # The claim receipt records only the providers' ids and kinds.
-                    **({"subscriptions": subscriptions} if subscriptions else {}),
-                    **(
-                        {"attempt_credential_required": True}
-                        if payment is not None and payment.delivery == "claim"
-                        else {}
-                    ),
-                    # A run on a Tico model reaches the Gateway through its runner, which alone is handed the key
-                    # (runner-gateway-credentials; runner-rs/src/gateway_relay.rs).
-                    "gateway": gateway_connection.wanted(config),
-                    "generation": generation,
-                    **({"burst_repository": burst["repository"]} if burst else {}),
-                    "lease_until": until,
-                    **({"start_reservation_seconds": start_places.START_SECONDS} if body.start_places else {}),
-                    # The claim granted the turn its start place (start_places.admit): its runner keeps it without asking
-                    # start-place again a moment later. Omitted when not granted; an older runner ignores it.
-                    **({"start_reserved": True} if admitted.get("reserved") else {}),
-                    "lease_seconds": self.store.settings.lease_seconds,
-                    "token": token,
-                    # The thread's root and audience class key the turn's session (clients/sessions.py).
-                    # A message in a sub-thread names the message it hangs off: the runner sends it back
-                    # with the completion, and the reply lands in that sub-thread (Execution._say_reply).
-                    "message": ({**msg, "parent_message_id": (conv or {}).get("parent_message_id")} if msg else msg),
-                    "conversation": conversation,
-                    # The Assistant in a person's own room serves one person out of a company-wide checkout: the runner keeps
-                    # nothing such a turn writes in it (runner-rs/src/sessions.rs PersonalCopy).
-                    **(
-                        {"personal": True}
-                        if rooms.personal_run(c, self.store.settings.assistant_bot, row["bot_id"], conv, task)
-                        or call_pinned  # a private call's voice session or turn job, pinned to its person above
-                        else {}
-                    ),
-                    # Omitted for every turn whose caller is listed tools (the Rules Owner, the Assistant in a person's
-                    # own chat): its runner starts the server, as an older runner does for every turn.
-                    **({"hub_mcp": False} if hub_mcp_off else {}),
-                    "task": wire_task,
-                    **({"github_repository": github_repository} if github_repository else {}),
-                    **({"continue_thread": continue_thread} if continue_thread and not relationship else {}),
-                    # A job the release policy let go to continue the bot's latest session (runner-rs forks it).
-                    **({"fork_thread": fork_thread} if fork_thread else {}),
-                    # A job the release policy let go to run in a session of its own (session `fresh`).
-                    **({"fresh_session": True} if fresh_session else {}),
-                    **({"source_continuation": source} if source and not relationship and payment is None else {}),
-                    # The task's set-up worktrees on this computer, added to its session (runner-rs/src/sessions.rs).
-                    "worktrees": attached_worktrees,
-                    "history": history,
-                    **({"moved_history": moved_history} if moved_history is not None else {}),
-                    "principal": principal,
-                    # What the person's chat bot has learned, read now: a deleted entry is gone from this turn
-                    # (backend/learned.py; rendered by runner-rs/src/prompt.rs). Outside their own chat only
-                    # `strategy`, the plans, goals and rules every turn carries (backend/learned.py ambient).
-                    "learned": {}
-                    if relationship
-                    else learned.for_turn(
-                        c, self.store.settings, conv, row["bot_id"], auth=self.auth, reader=acting or bot_who
-                    ),
-                    # What changed in Finance for this turn's reader (`finance_reader` below): the claim route fills
-                    # it in after this write commits (Execution.claim `finance_for`).
-                    "finance": None,
-                    "task_context": task_context.for_turn(c, self.auth, acting or bot_who, make_page_task or task),
-                    # The task's pipeline and stage notes, each a text the runner sends once per session (backend/pipeline_notes.py,
-                    # runner-rs/src/prompt.rs): in the turn's message, never the instructions, so the cached prefix stays.
-                    **({"pipeline_notes": learned_here} if learned_here else {}),
-                    **({"make_page": {"task": runner_wire.task(make_page_task)}} if making_page else {}),
-                    # place "updates": the recent updates that person may read and open, read now as them
-                    # (backend/updates_chat.py). None for every other turn.
-                    "updates": updates_chat.for_turn(c, self.auth, self.store.settings, conv, row["bot_id"], msg, aid),
-                    # A bot with no limit of its own gets the default spelled out, so a runner from before the default
-                    # changed (it fell back to 60 minutes) runs a day too.
-                    "config": {
-                        **wire_config,
-                        "max_run_minutes": wire_config.get("max_run_minutes") or RD.MAX_RUN_MINUTES,
-                    },
-                    **({"session_fence": session_fence} if session_fence is not None else {}),
-                    # Bumped by a session clear or reset (views.py clear_session, app.py reset_bot_sessions):
-                    # a runner that sees it change starts a fresh provider thread (runner-rs/src/execute.rs).
-                    "session_epoch": session_epoch["epoch"] if session_epoch else 0,
-                    # Moved by any clear or reset of this bot: the runner starts the bot's shared thread anew.
-                    "bot_session_epoch": bot_epoch[0] if bot_epoch else 0,
-                },
+            }
+            if recovery
+            else None,
+            "computer_label": runner["label"],
+            "computer_logins_v1": True,
+            "local_model_keys_only": True,
+            # A starter bot's chat while it is `needs_setup` is its setup (runner prompt).
+            "onboarding": (parked["onboarding_state"] if parked else "") or "",
+            "mailbox_levels": mail_levels,
+            "notes": notes,
+            "job_id": row["id"],
+            "bot": row["bot_id"],
+            "lane": lane,
+            "credential_vault": bool(subscriptions)
+            or c.execute(
+                "SELECT 1 FROM credential_grants WHERE subject=? AND revoked_at IS NULL LIMIT 1",
+                ("bot:" + row["bot_id"],),
+            ).fetchone()
+            is not None,
+            # The claim receipt records only the providers' ids and kinds.
+            **({"subscriptions": subscriptions} if subscriptions else {}),
+            **({"attempt_credential_required": True} if payment is not None and payment.delivery == "claim" else {}),
+            # A run on a Tico model reaches the Gateway through its runner, which alone is handed the key
+            # (runner-gateway-credentials; runner-rs/src/gateway_relay.rs).
+            "gateway": gateway_connection.wanted(config),
+            "generation": generation,
+            **({"burst_repository": burst["repository"]} if burst else {}),
+            "lease_until": until,
+            **({"start_reservation_seconds": start_places.START_SECONDS} if body.start_places else {}),
+            # The claim granted the turn its start place (start_places.admit): its runner keeps it without asking
+            # start-place again a moment later. Omitted when not granted; an older runner ignores it.
+            **({"start_reserved": True} if admitted.get("reserved") else {}),
+            "lease_seconds": self.store.settings.lease_seconds,
+            "token": token,
+            # The thread's root and audience class key the turn's session (clients/sessions.py).
+            # A message in a sub-thread names the message it hangs off: the runner sends it back
+            # with the completion, and the reply lands in that sub-thread (Execution._say_reply).
+            "message": ({**msg, "parent_message_id": (conv or {}).get("parent_message_id")} if msg else msg),
+            "conversation": conversation,
+            # The Assistant in a person's own room serves one person out of a company-wide checkout: the runner keeps
+            # nothing such a turn writes in it (runner-rs/src/sessions.rs PersonalCopy).
+            **(
+                {"personal": True}
+                if rooms.personal_run(c, self.store.settings.assistant_bot, row["bot_id"], conv, task)
+                or call_pinned  # a private call's voice session or turn job, pinned to its person above
+                else {}
             ),
+            # Omitted for every turn whose caller is listed tools (the Rules Owner, the Assistant in a person's
+            # own chat): its runner starts the server, as an older runner does for every turn.
+            **({"hub_mcp": False} if hub_mcp_off else {}),
+            "task": task,
+            **({"continue_thread": continue_thread} if continue_thread and not relationship else {}),
+            # A job the release policy let go to continue the bot's latest session (runner-rs forks it).
+            **({"fork_thread": fork_thread} if fork_thread else {}),
+            # A job the release policy let go to run in a session of its own (session `fresh`).
+            **({"fresh_session": True} if fresh_session else {}),
+            **({"source_continuation": source} if source and not relationship and payment is None else {}),
+            "principal": principal,
+            # What changed in Finance for this turn's reader (`finance_reader` below): the claim route fills
+            # it in after this write commits (Execution.claim `finance_for`).
+            "finance": None,
+            # The task's pipeline and stage notes, each a text the runner sends once per session (backend/pipeline_notes.py,
+            # runner-rs/src/prompt.rs): in the turn's message, never the instructions, so the cached prefix stays.
+            **({"pipeline_notes": learned_here} if learned_here else {}),
+            **({"make_page": {"task": make_page_task}} if making_page else {}),
+            # A bot with no limit of its own gets the default spelled out, so a runner from before the default
+            # changed (it fell back to 60 minutes) runs a day too.
+            "config": {
+                **wire_config,
+                "max_run_minutes": wire_config.get("max_run_minutes") or RD.MAX_RUN_MINUTES,
+            },
+            **({"session_fence": session_fence} if session_fence is not None else {}),
+            # Bumped by a session clear or reset (views.py clear_session, app.py reset_bot_sessions):
+            # a runner that sees it change starts a fresh provider thread (runner-rs/src/execute.rs).
+            "session_epoch": session_epoch["epoch"] if session_epoch else 0,
+            # Moved by any clear or reset of this bot: the runner starts the bot's shared thread anew.
+            "bot_session_epoch": bot_epoch[0] if bot_epoch else 0,
+        }
+        pctx = {
+            "aid": aid,
+            "row": dict(row),
+            "runner_id": runner["id"],
+            "bot_who": bot_who,
+            "acting": acting,
+            "conv": conv,
+            "conversation": conversation,
+            "msg": msg,
+            "task": task,
+            "root": root,
+            "followed": followed,
+            "lane": lane,
+            "epoch_at": epoch["updated_at"] if epoch else None,
+            "relationship": bool(relationship),
+            "making_page": bool(making_page),
+            "make_page_task": make_page_task,
+            "card_slot": bool(card_slot.of(row)),
+            "moved_key": moved_key,
+            "moved_checkpoint_at": moved_checkpoint_at,
+            "deferred_ids": set(deferred_ids),
+        }
+        prompt_ctx = _CLAIM_PROMPT_CTX.get()
+        if prompt_ctx is not None:
+            prompt_ctx.update(pctx)
+            attempt_body["_deferred"] = {
+                "conv_id": conv["id"],
+                "runner_id": runner["id"],
+                "epoch_at": pctx["epoch_at"],
+                "relationship": pctx["relationship"],
+                "making_page": pctx["making_page"],
+                "card_slot": pctx["card_slot"],
+                "moved_key": moved_key,
+                "moved_checkpoint_at": moved_checkpoint_at,
+                "deferred_ids": sorted(deferred_ids),
+                "root_id": (root or {}).get("id"),
+            }
+            return {
+                "attempt": attempt_body,
+                "finance_reader": None if relationship else (acting or bot_who).actor,
+            }
+        answer = {"attempt": attempt_body}
+        self._assemble_prompt(c, answer, pctx)
+        return {
+            "attempt": answer["attempt"],
             # Whose Finance brief the turn gets: the person in their own Assistant turn, else the bot; none for a
             # relationship run. `claim` pops it, so it never reaches the wire or the saved answer.
             "finance_reader": None if relationship else (acting or bot_who).actor,
         }
+
+    def _assemble_prompt(self, c, answer, pctx, *, replaying=False):
+        """Assemble the read-only prompt fields of a claimed attempt (history, relations, worktrees, moved_history,
+        runner wire names, learned, task_context, updates, browser_exit, scoped_wake). Safe to run either inside a
+        pooled read_transaction() outside WriterGate or inline for direct start_claimed() callers."""
+        from . import task_context, threads
+        from .stage_inputs import repository
+        from .task_relations import for_prompt
+        from .worktrees import attached, recovery_prompt, worktree_task
+
+        attempt = answer["attempt"]
+        aid = pctx["aid"]
+        row = pctx["row"]
+        bot_id = row["bot_id"]
+        bot_who = pctx["bot_who"]
+        acting = pctx["acting"]
+        conv = pctx["conv"]
+        conversation = pctx["conversation"]
+        msg = pctx["msg"]
+        task = pctx["task"]
+        root = pctx["root"]
+        followed = pctx["followed"]
+        lane = pctx["lane"]
+        relationship = pctx["relationship"]
+        making_page = pctx["making_page"]
+        make_page_task = pctx["make_page_task"]
+
+        if relationship or making_page:
+            history = [msg]
+        else:
+            history = privacy.page(
+                c,
+                bot_who,
+                conv["id"],
+                limit=HISTORY_PAGE * 2,
+                since=pctx["epoch_at"],
+                session=bot_who.actor,
+            )["messages"]
+            history = lane_history(c, bot_id, followed, history, conv, lane)[-HISTORY_PAGE:]
+        if pctx["card_slot"]:
+            # The bot's own work waiting for its own run (the card's next turn, a comment) is not read in this one.
+            waiting = card_slot.pending(c, bot_id, [m["id"] for m in history])
+            history = [m for m in history if m["id"] not in waiting]
+        if conversation and conversation.get("audience_class") == "public":
+            threads.mark_narrower(c, history)
+
+        attached_worktrees = []
+        github_repository = None
+        if task:
+
+            def readable(other):
+                try:
+                    self.auth.task_row(c, bot_who, other)
+                    return True
+                except Problem:
+                    return False
+
+            task = {**task, "relations": for_prompt(c, task["id"], lambda other: bool(other) and readable(other))}
+            # The one repository the task's work is in, for the turn's `gh` (GH_REPO, runner-rs/src/env.rs).
+            github_repository = repository(c, task["id"], lambda other: readable(H.task(c, other)))
+            tree_task = worktree_task(c, bot_id, task["id"], root["id"] if root else None)
+            attached_worktrees = attached(c, tree_task, pctx["runner_id"], bot_id)
+            if recovery_notes := recovery_prompt(c, task if tree_task == task["id"] else root, bot_id):
+                task["worktree_recovery"] = recovery_notes
+
+        # Runner wire names (backend/runner_wire.py): the stored text beside the decoded values, as runners read them.
+        # On replay, store.mutate's scoped_wake may already have stripped unreadable reconcile entries from msg["refs"],
+        # so serialize its in-memory refs (as_read=True) rather than reloading the raw unscoped messages.refs column.
+        runner_wire.message(c, msg, as_read=replaying, who=bot_who, auth=self.auth)
+        mark_same_session(c, bot_id, conv, lane, history)
+        if not (relationship or making_page):
+            runner_wire.messages(c, history, who=bot_who, auth=self.auth)
+        runner_wire.conversation(c, conv)
+        runner_wire.conversation(c, conversation)  # the claim's copy (thread_payload) was made before
+        wire_task = runner_wire.task(task)
+
+        moved_history = None
+        if pctx["moved_key"] is not None:
+            checkpoint_at = pctx["moved_checkpoint_at"]
+            previous = (
+                c.execute(
+                    "SELECT runner_id,thread_id,message_id,created_at FROM attempts WHERE bot_id=? "
+                    f"AND computer_session_key=? AND {SAVED_SESSION_RUN} AND created_at<=? "
+                    "ORDER BY created_at DESC,rowid DESC LIMIT 1",
+                    (bot_id, pctx["moved_key"], checkpoint_at),
+                ).fetchone()
+                if checkpoint_at
+                else None
+            )
+            moved_history = self.moved_history(
+                c, bot_who, row, msg["id"], conversation, root, followed, lane, previous, pctx["deferred_ids"]
+            )
+
+        attempt.pop("_deferred", None)
+        attempt["browser_exit"] = browser_exit.for_turn(c, bot_id)
+        attempt["message"] = {**msg, "parent_message_id": (conv or {}).get("parent_message_id")} if msg else msg
+        attempt["conversation"] = conversation
+        attempt["task"] = wire_task
+        if github_repository:
+            attempt["github_repository"] = github_repository
+        attempt["worktrees"] = attached_worktrees
+        attempt["history"] = history
+        if moved_history is not None:
+            attempt["moved_history"] = moved_history
+        attempt["learned"] = (
+            {}
+            if relationship
+            else learned.for_turn(c, self.store.settings, conv, bot_id, auth=self.auth, reader=acting or bot_who)
+        )
+        attempt["task_context"] = task_context.for_turn(c, self.auth, acting or bot_who, make_page_task or task)
+        if making_page:
+            attempt["make_page"] = {"task": runner_wire.task(make_page_task)}
+        attempt["updates"] = updates_chat.for_turn(c, self.auth, self.store.settings, conv, bot_id, msg, aid)
+        answer["attempt"] = rooms.scoped_wake(c, self.auth, attempt)
+
+    def _pctx_from_saved(self, c, who, attempt):
+        """Rebuild prompt assembly context from a replayed compact idempotency receipt."""
+        meta = attempt.get("_deferred") or {}
+        aid = attempt["id"]
+        bot_id = attempt["bot"]
+        row = dict(c.execute("SELECT * FROM jobs WHERE id=?", (attempt["job_id"],)).fetchone())
+        bot_who = Identity("bot:" + bot_id, "bot", attempt_id=aid)
+        attempt_row = c.execute("SELECT * FROM attempts WHERE id=?", (aid,)).fetchone()
+        acting = self.auth.assistant_principal(c, attempt_row) if attempt_row else None
+        if acting is None and attempt_row and attempt_row["acting_person"]:
+            acting = self.auth.runner_receipt_principal(c, who, aid)
+        elif acting is None and str(attempt.get("principal") or "").startswith("human:"):
+            acting = self.auth.chat_person(c, attempt["principal"], bot_id, aid, meta["runner_id"])
+        from .shared_bots import follow
+
+        conv = H.conversation(c, meta["conv_id"])
+        followed = follow(c, bot_id, json.loads(BS.one(c, bot_id)[0]))
+        root = H.task(c, meta["root_id"]) if meta.get("root_id") else None
+        make_page_task = (attempt.get("make_page") or {}).get("task") if meta.get("making_page") else None
+        raw_msg = attempt.get("message")
+        msg = {k: v for k, v in raw_msg.items() if k != "parent_message_id"} if isinstance(raw_msg, dict) else None
+        return {
+            "aid": aid,
+            "row": row,
+            "runner_id": meta["runner_id"],
+            "bot_who": bot_who,
+            "acting": acting,
+            "conv": conv,
+            "conversation": dict(attempt["conversation"]) if isinstance(attempt.get("conversation"), dict) else None,
+            "msg": msg,
+            "task": dict(attempt["task"]) if isinstance(attempt.get("task"), dict) else None,
+            "root": root,
+            "followed": followed,
+            "lane": attempt["lane"],
+            "epoch_at": meta.get("epoch_at"),
+            "relationship": bool(meta.get("relationship")),
+            "making_page": bool(meta.get("making_page")),
+            "make_page_task": make_page_task,
+            "card_slot": bool(meta.get("card_slot")),
+            "moved_key": meta.get("moved_key"),
+            "moved_checkpoint_at": meta.get("moved_checkpoint_at"),
+            "deferred_ids": set(meta.get("deferred_ids") or ()),
+        }
+
+    def finalize_claim_prompt(self, c, who, answer, prompt_ctx=None):
+        """Run deferred read-only prompt assembly and privacy checks outside WriterGate.
+        Returns (answer, None) on success or (answer, Problem) on privacy refusal."""
+        self.auth.sync_access(c)
+        replaying = prompt_ctx is None
+        pctx = prompt_ctx if not replaying else self._pctx_from_saved(c, who, answer["attempt"])
+        self._assemble_prompt(c, answer, pctx, replaying=replaying)
+        check_who = who
+        reader = None
+        if replaying:
+            check_who = self.auth.runner_receipt_principal(c, who, pctx["aid"])
+            reader = privacy.attempt_reader(c, check_who, pctx["aid"])
+        try:
+            try:
+                privacy.require_payload(c, check_who, answer, reader)
+            except Problem:
+                privacy.require_payload(
+                    c, check_who, privacy.drop_unreadable_history(c, check_who, answer, reader), reader
+                )
+        except Problem as refused:
+            return answer, refused
+        if replaying:
+            from .files import readable_page_refs
+
+            answer = readable_page_refs(c, self.auth, check_who, answer)
+        return answer, None
 
     def moved_history(self, c, who, job, current_id, conversation, root, config, lane, previous, deferred_ids):
         """A new computer recovers what arrived after the last prompt snapshot in each readable room."""

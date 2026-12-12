@@ -326,15 +326,62 @@ def _verdict(c, who, versions, by="human"):
 
 
 def approved_current(c, who, versions):
-    """Current page versions approved by a person on a task the caller can read."""
+    """Current page versions approved by a person on a task the caller can read, batched across all versions."""
     if not versions:
         return set()
+    from . import task_asks
+    from . import task_requirements as R
+
     subjects = {f"file:{fid}@{number}": (fid, number, digest) for fid, number, digest in versions}
-    grants = {
-        row[0]
-        for row in c.execute(
-            "SELECT DISTINCT subject FROM ok_grants WHERE subject IN (SELECT value FROM json_each(?))",
-            (json.dumps(list(subjects)),),
+    grant_rows = c.execute(
+        "SELECT g.*, v.task_id AS visit_task_id FROM ok_grants g "
+        "LEFT JOIN requirements r ON r.id=g.requirement_id "
+        "LEFT JOIN visits v ON v.id=r.visit_id "
+        "WHERE g.subject IN (SELECT value FROM json_each(?)) ORDER BY g.created_at DESC",
+        (json.dumps(list(subjects)),),
+    ).fetchall()
+    if not grant_rows:
+        return set()
+    task_ids = {str(r["visit_task_id"]) for r in grant_rows if r["visit_task_id"]}
+    if task_ids:
+        H.prime_tasks(c, task_ids, with_tags=False)
+    by_subject: dict[str, list[dict]] = {}
+    for raw in grant_rows:
+        subject = str(raw["subject"])
+        fid, number, digest = subjects[subject]
+        row = dict(raw)
+        row["content"] = H._json(row.get("content"), {}) or {}
+        if row["content"].get("digest") != digest:
+            continue
+        state, requirement, visit = task_asks._state(c, row)
+        if state in (task_asks.OK, task_asks.USED):
+            if not row["ok_by_id"] or task_asks._authority(c, row["ok_by_id"], row):
+                continue
+            actor, at, verdict = row["ok_by_id"], row["ok_at"], "approve"
+        elif state == task_asks.SENT_BACK and requirement and visit:
+            answer = R.last_sent_back(c, requirement["id"], visit_id=visit["id"]) or {}
+            actor, at, verdict = answer.get("by_id"), answer.get("created_at"), "changes"
+        else:
+            continue
+        task_id = raw["visit_task_id"] or task_asks.task_of(c, row["requirement_id"])
+        by_subject.setdefault(subject, []).append(
+            {
+                "created_at": at,
+                "actor": actor,
+                "task_id": task_id,
+                "digest": digest,
+                "verdict": verdict,
+            }
         )
-    }
-    return {subjects[subject][0] for subject in grants if _verdict(c, who, [subjects[subject]])["approved"]}
+    approved_ids: set[str] = set()
+    for subject, candidates in by_subject.items():
+        fid, _, digest = subjects[subject]
+        candidates.sort(key=lambda r: r["created_at"] or "", reverse=True)
+        for item in candidates:
+            task = H.task_untagged(c, item["task_id"]) if item["task_id"] else None
+            if not _counts(item["actor"], "human") or not task or not privacy.task_readable(c, who, task):
+                continue
+            if item["verdict"] == "approve" and item["digest"] == digest:
+                approved_ids.add(fid)
+            break
+    return approved_ids

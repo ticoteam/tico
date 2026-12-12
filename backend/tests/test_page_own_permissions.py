@@ -1054,10 +1054,10 @@ def test_inherited_page_list_uses_constant_queries_across_distinct_bots(api):
     owned_shown, owned_stmts = count_queries()
     assert len(owned_shown) == 10
     assert all(p["audience_mode"] == "everyone" for p in owned_shown)
-    # Inherited pages reuse the already-batched names lookup and execute no per-bot label SELECTs.
+    # Inherited pages reuse the already-batched (or roster-cached) names lookup and execute no per-bot label SELECTs.
     bot_label_selects_inherit = sum("FROM bots" in q for q in inherited_stmts)
     bot_label_selects_owned = sum("FROM bots" in q for q in owned_stmts)
-    assert bot_label_selects_inherit == 1 and bot_label_selects_inherit <= bot_label_selects_owned
+    assert bot_label_selects_inherit <= 1 and bot_label_selects_inherit <= bot_label_selects_owned
 
 
 def test_plain_upload_to_existing_owned_page_enforces_provenance(api):

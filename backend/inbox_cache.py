@@ -33,7 +33,7 @@ import math
 import threading
 import time
 from collections import OrderedDict, deque
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -72,6 +72,7 @@ class Wanted:
     item_ref: str
     mail: bool
     state: dict[str, Any]
+    item_version: str = ""
 
 
 @dataclass
@@ -97,6 +98,8 @@ class Cache:
         self._failed: OrderedDict[Key, float] = OrderedDict()
         self._flights: dict[Key, threading.Event] = {}
         self._wanted: OrderedDict[tuple[str, str], Key] = OrderedDict()
+        self._wanted_versions: OrderedDict[tuple[str, str], tuple[Key, str]] = OrderedDict()
+        self.version = 0
 
     @staticmethod
     def _keep(table: OrderedDict, key: Any, value: Any, size: int) -> None:
@@ -132,7 +135,9 @@ class Cache:
         with self._lock:
             return self._refused(key)
 
-    def lookup(self, key: Key, ask: bool = True) -> tuple[Verdict | None, threading.Event | None, bool]:
+    def lookup(
+        self, key: Key, ask: bool = True, item_version: str = ""
+    ) -> tuple[Verdict | None, threading.Event | None, bool]:
         """(the kept answer, the key's flight, whether this caller started it and so must ask), all under one hold of
         the lock, so a key is asked once at a time and never again after its answer landed. `ask` also marks the key as
         the newest its item wants, a kept one too: an answer still out for a key the item moved off is then dropped. A
@@ -140,6 +145,7 @@ class Cache:
         with self._lock:
             if ask:
                 self._keep(self._wanted, (key[0], key[3]), key, self.size)
+                self._keep(self._wanted_versions, (key[0], key[3]), (key, item_version), self.size)
             found = self._answer(key)
             if found is not None or not ask or self._refused(key):
                 return found, None, False
@@ -148,6 +154,28 @@ class Cache:
                 return None, flight, False
             flight = self._flights[key] = threading.Event()
             return None, flight, True
+
+    def cached_verdicts(self, person: str, rules: str, versions: Mapping[str, str]) -> dict[str, Verdict]:
+        """Kept verdicts for `person`'s current `rules`, looked up by item_ref and version without rebuilding full
+        scoring inputs (used by `GET /api/v2/inbox/count`)."""
+        rules_digest = digest(rules)
+        out: dict[str, Verdict] = {}
+        with self._lock:
+            for ref, current_version in versions.items():
+                entry = self._wanted_versions.get((person, ref))
+                if entry is None:
+                    key = self._wanted.get((person, ref))
+                    scored_version = ""
+                else:
+                    key, scored_version = entry
+                if key is None or key[1] != rules_digest or key[2] != LABEL:
+                    continue
+                if scored_version and current_version and scored_version != current_version:
+                    continue
+                found = self._answer(key)
+                if found is not None:
+                    out[ref] = found
+        return out
 
     def land(self, key: Key, verdict: Verdict | None) -> bool:
         """Keep the key's answer, or its failure, and end its flight. Returns whether an answer was kept: one for a key
@@ -158,6 +186,7 @@ class Cache:
                 self._keep(self._failed, key, self.clock() + self.negative, self.size)
             elif self._wanted.get((key[0], key[3])) == key:
                 self._keep(self._found, key, (self.clock() + self.ttl, verdict), self.size)
+                self.version += 1
                 kept = True
             flight = self._flights.pop(key, None)
         if flight is not None:
@@ -176,6 +205,8 @@ class Cache:
             self._found.clear()
             self._failed.clear()
             self._wanted.clear()
+            self._wanted_versions.clear()
+            self.version += 1
             flights, self._flights = list(self._flights.values()), {}
         for flight in flights:
             flight.set()
@@ -372,7 +403,7 @@ def rank(
     internal: list[tuple[int, tuple[Key, dict[str, Any]]]] = []
     for place, w in enumerate(wanted[:TOP]):
         key = keys[w.item_ref]
-        verdict, flight, mine = CACHE.lookup(key, ask)
+        verdict, flight, mine = CACHE.lookup(key, ask, item_version=w.item_version)
         if verdict is not None:
             found[w.item_ref] = verdict
         if flight is None:
@@ -398,3 +429,12 @@ def rank(
         if verdict is not None:
             found[ref] = verdict
     return Ranking(found, "rules", any(not flight.is_set() for flight in flights.values()))
+
+
+def rank_cached(person: str, rules: str, versions: Mapping[str, str], engine: Any) -> Ranking:
+    """Kept rule verdicts for `person`'s current items without asking Decide or building full scoring inputs."""
+    if not rules.strip():
+        return Ranking({}, "default", False)
+    if engine is None:
+        return Ranking({}, "rules_off", False)
+    return Ranking(CACHE.cached_verdicts(person, rules, versions), "rules", False)

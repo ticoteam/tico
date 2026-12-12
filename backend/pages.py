@@ -171,11 +171,15 @@ def list_marks(c, who, rows):
 
 
 VIEW_VERSION_SQL = "SELECT version,actor,created_at,app FROM bot_file_versions WHERE file_id=? AND version=?"
+REPLACED_FILE_COLUMNS = (
+    "id,bot_id,scope,identity,title,kind,locator,current_version,state,task_id,conversation_id,archived"
+)
+REPLACED_FILE_SQL = f"SELECT {REPLACED_FILE_COLUMNS} FROM bot_files WHERE id=?"
 
 
 def prime_views(c, rows):
-    """Read the current version of each file in `rows` (bot_files rows), one query a chunk, and seed what
-    Pages.view reads for each, so a page list takes no version statement of its own."""
+    """Read the current version and replacement row of each file in `rows` (bot_files rows), one query a chunk, and
+    seed what Pages.view reads for each, so a page list takes no per-row version or replacement statement."""
     if read_cache.cache(c) is None or not rows:
         return
     page_links.prime(c, rows)
@@ -192,6 +196,18 @@ def prime_views(c, rows):
             found[v["file_id"]] = v
     # The query joins each file to its current version only, so a file's row is its current_version's, or none.
     read_cache.prime(c, VIEW_VERSION_SQL, {(fid, ver): found.get(fid) for fid, ver in current.items()})
+    replaced_ids = sorted({r["replaced_by_id"] for r in rows if "replaced_by_id" in r.keys() and r["replaced_by_id"]})
+    if replaced_ids:
+        from .files import prime_visible
+
+        replaced_rows = {}
+        for part in H.chunks(replaced_ids):
+            marks = ",".join("?" * len(part))
+            for other in c.execute(f"SELECT {REPLACED_FILE_COLUMNS} FROM bot_files WHERE id IN ({marks})", part):
+                replaced_rows[other["id"]] = other
+        read_cache.prime(c, REPLACED_FILE_SQL, {(fid,): replaced_rows.get(fid) for fid in replaced_ids})
+        if replaced_rows:
+            prime_visible(c, list(replaced_rows.values()))
 
 
 def may_manage(c, auth, who, row):
@@ -359,7 +375,7 @@ class Pages:
         updated = v["created_at"] if v else row["last_activity_at"]
         replaced, replaced_title = page["replaced_by_id"], None
         if replaced:
-            other = c.execute("SELECT * FROM bot_files WHERE id=?", (replaced,)).fetchone()
+            other = read_cache.one(c, REPLACED_FILE_SQL, (replaced,))
             if other and other["state"] != "deleted" and self.files.visible(c, who, other, cache):
                 replaced_title = other["title"]
             else:

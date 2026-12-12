@@ -373,7 +373,7 @@ def brief(c, rows, visible_sql="1", viewer=None):
     named by neither its title nor its id in a turn's line, as in the task's own read (waiting_on.unnamed). A snoozed
     turn's line is the snooze's why, which may be any length: a row clips it to SNOOZE_LINE_BYTES, and the task's own read
     keeps it whole."""
-    from . import cloud_machines
+    from . import cloud_machines, read_cache
     from . import waiting_on as W
     from .store import H
 
@@ -382,25 +382,51 @@ def brief(c, rows, visible_sql="1", viewer=None):
         return rows
     origins = came_from(c, ids)
     waits = H.task_waits(c, ids)
-    marks = json.dumps(ids)
-    pushed, entered, stuck, visits = set(), {}, set(), {}
-    for r in c.execute(
-        "SELECT v.task_id, v.entered_how, v.entered_at, v.level, v.id FROM visits v "
-        "WHERE v.left_at IS NULL AND v.task_id IN (SELECT value FROM json_each(?))",
-        (marks,),
-    ):
-        entered[r[0]], visits[r[0]] = r[2], r[4]
-        if r[3] == "person":
-            stuck.add(r[0])
-        if r[1] == "pushed_past":
-            pushed.add(r[0])
-    snoozed = {
-        r[0]
+    cache = read_cache.cache(c)
+    visits_sql, snoozes_sql = W._TASK_READS[1][0], W._TASK_READS[2][0]
+    pushed, entered, stuck, visits, snoozed = set(), {}, set(), {}, set()
+    missing_visits: list[str] = []
+    missing_snoozes: list[str] = []
+    if cache is not None:
+        for tid in ids:
+            vkey = ("one", visits_sql, (tid,))
+            if vkey in cache:
+                vrow = cache[vkey]
+                if vrow is not None:
+                    entered[tid], visits[tid] = vrow["entered_at"], vrow["id"]
+                    if vrow["level"] == "person":
+                        stuck.add(tid)
+                    if vrow["entered_how"] == "pushed_past":
+                        pushed.add(tid)
+            else:
+                missing_visits.append(tid)
+            skey = ("one", snoozes_sql, (tid,))
+            if skey in cache:
+                if cache[skey] is not None:
+                    snoozed.add(tid)
+            else:
+                missing_snoozes.append(tid)
+    else:
+        missing_visits, missing_snoozes = ids, ids
+    if missing_visits:
         for r in c.execute(
-            "SELECT task_id FROM snoozes WHERE ended_at IS NULL AND task_id IN (SELECT value FROM json_each(?))",
-            (marks,),
+            "SELECT v.task_id, v.entered_how, v.entered_at, v.level, v.id FROM visits v "
+            "WHERE v.left_at IS NULL AND v.task_id IN (SELECT value FROM json_each(?))",
+            (json.dumps(missing_visits),),
+        ):
+            entered[r[0]], visits[r[0]] = r[2], r[4]
+            if r[3] == "person":
+                stuck.add(r[0])
+            if r[1] == "pushed_past":
+                pushed.add(r[0])
+    if missing_snoozes:
+        snoozed.update(
+            r[0]
+            for r in c.execute(
+                "SELECT task_id FROM snoozes WHERE ended_at IS NULL AND task_id IN (SELECT value FROM json_each(?))",
+                (json.dumps(missing_snoozes),),
+            )
         )
-    }
     blocked_by, blocks = _dependencies(c, ids, visible_sql)
     # A page several people approve is each approver's turn: `viewer` sees it as theirs (waiting_on.head_for).
     heads = {tid: W.head_for(found, viewer) for tid, found in waits.items()}
