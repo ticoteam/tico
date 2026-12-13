@@ -1034,6 +1034,72 @@ test('Home assigns work to the chosen agent and opens its chat', async ({ browse
   clean(page);
 });
 
+test('phone: Home opens plans, creates a goal for the selected bot and switches chats in place', async ({ browser, hub }) => {
+  const { page: plan } = await post<{ page: { file_id: string } }>(hub, 'pages', {
+    name: 'delivery-plan.html',
+    title: 'Delivery plan',
+    text: '<!doctype html><html><body><h1>Launch checklist</h1></body></html>',
+  });
+  await post(hub, 'pages/' + plan.file_id + '/links', { target: 'bot:builder-openai', role: 'plan' });
+  const page = await open(browser, hub, '/fleet', PHONE);
+  const home = page.getByRole('main', { name: 'Home' });
+  const find = home.getByRole('searchbox');
+  await find.fill('builder-openai');
+  await home.getByRole('link', { name: 'Plan for builder-openai' }).tap();
+  await expect(page.locator('iframe[title="Delivery plan"]')).toBeVisible();
+  await page.getByTestId('layer:1').getByRole('button', { name: 'Close', exact: true }).tap();
+  await expect(find).toHaveValue('builder-openai');
+  await home.getByRole('button', { name: 'Add goal for builder-openai' }).tap();
+  const goal = page.getByRole('dialog', { name: 'Add goal' });
+  await expect(goal.getByRole('combobox', { name: 'Owner' })).toHaveValue('bot:builder-openai');
+  await goal.getByRole('textbox').fill('Improve launch reliability');
+  await goal.getByRole('button', { name: 'Add goal' }).tap();
+  await expect(goal).toBeHidden();
+  await expect(home.getByRole('button', { name: /Improve launch reliability/ })).toBeVisible();
+  await home.getByRole('button', { name: 'Message builder-openai' }).tap();
+  const chat = page.getByTestId('layer:1');
+  await chat.getByRole('textbox', { name: 'Message builder-openai' }).fill('What is left to launch?');
+  // iOS pans and shrinks the visual viewport when the keyboard opens, leaving the layout viewport alone.
+  const keyboard = (up: boolean) => page.evaluate((shown) => {
+    const view = window.visualViewport!;
+    Object.defineProperties(view, {
+      height: { value: shown ? 420 : innerHeight, configurable: true },
+      offsetTop: { value: shown ? 26 : 0, configurable: true },
+    });
+    view.dispatchEvent(new Event('resize'));
+  }, up);
+  const send = chat.getByRole('button', { name: 'Send', exact: true });
+  await keyboard(true);
+  await expect.poll(() => send.evaluate((el) => el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(446);
+  await keyboard(false);
+  await send.tap();
+  await expect(kind(chat, 'message').filter({ hasText: 'What is left to launch?' }).first()).toBeVisible();
+  await chat.getByRole('button', { name: 'Close', exact: true }).tap();
+  await expect(find).toHaveValue('builder-openai');
+  await find.clear();
+  await home.getByRole('button', { name: /^Message / }).first().tap();
+  const draft = chat.getByRole('textbox', { name: /^Message / });
+  await draft.fill('Keep this in the first thread');
+  await chat.locator('input[type="file"]').setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('First thread') });
+  const attachment = chat.getByRole('button', { name: 'Remove notes.txt' });
+  await expect(attachment).toBeVisible();
+  await chat.getByRole('button', { name: /^Next chat with / }).tap();
+  await expect(draft).toHaveValue('');
+  await expect(attachment).toHaveCount(0);
+  await chat.getByRole('button', { name: /^Previous chat with / }).tap();
+  await expect(draft).toHaveValue('Keep this in the first thread');
+  await expect(attachment).toBeVisible();
+  await attachment.tap();
+  await chat.getByRole('button', { name: 'Close', exact: true }).tap();
+  // A report dot can open a teammate one level below the visible cards.
+  await home.getByRole('button', { name: 'Chat with builder-openai', exact: true }).tap();
+  await expect(chat.getByRole('button', { name: /^Previous chat with / })).toBeEnabled();
+  await chat.getByRole('button', { name: 'Close', exact: true }).tap();
+  await expect(home.getByTestId('home-focus')).toBeVisible();
+  await expect(page).toHaveURL(hub.url + '/fleet');
+  clean(page);
+});
+
 test('Home uses the theme from account settings and adds a goal', async ({ browser, hub }) => {
   const page = await open(browser, hub, '/settings/account');
   await page.getByRole('button', { name: /^Themes, / }).click();
