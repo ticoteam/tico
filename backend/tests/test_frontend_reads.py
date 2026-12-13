@@ -7,7 +7,7 @@ from urllib.parse import quote
 
 from backend import events as E
 from backend import org_rule_check
-from backend.tests.helpers.api import get, headers, post, setup_attempt
+from backend.tests.helpers.api import get, headers, post, restrict, setup_attempt
 from backend.tests.helpers.openapi_v2 import conforms
 from backend.tests.helpers.teammate_access import NOBODY, acme, set_access  # noqa: F401
 
@@ -889,6 +889,8 @@ def test_automations_owner_filter_resolves_bot_slug_without_leaking_unknown_or_h
     by_id = get(api, "automations?owner=bot:ops")
     assert [a["id"] for a in by_slug["automations"]] == [made["id"]]
     assert [a["id"] for a in by_id["automations"]] == [made["id"]]
-    # Unknown bot slug and a bot the caller cannot manage both answer an empty list (no 404 existence leak).
+    # Unknown bot slug and a bot the caller cannot see both answer an empty list (no 404 existence leak).
     assert get(api, "automations?owner=bot:no-such-bot") == {"automations": [], "next": None}
+    with api.app.state.store.transaction() as c:
+        restrict(c, "ops", people=["ana"])
     assert get(api, "automations?owner=bot:ops-desk", token="cara-test") == {"automations": [], "next": None}

@@ -2407,11 +2407,15 @@ def _found(auth: "Auth", c, who, aid, what="see this automation", rule=None):
 def _owner_filter(c, owner: str) -> str:
     """Resolve an `owner` query value the same way save stores it (`_bot_ids`): `human:<id>` -> `person:<id>` and
     `bot:<slug>` -> `bot:<uuid>` (an unknown slug stays as-is so the query matches nothing without leaking existence)."""
+    found = _owner_bot(c, owner)
+    return "bot:" + found["id"] if found else F.owner_ref(owner)
+
+
+def _owner_bot(c, owner: str):
+    """The bot an `owner` query value names: `bot:<id or slug>`, or a bare slug as `tico automation list --owner ops`
+    sends it. None for anything else."""
     ref = F.owner_ref(owner)
-    if ref.startswith("bot:"):
-        found = H.resolve_bot(c, ref)
-        return "bot:" + found["id"] if found else ref
-    return ref
+    return H.resolve_bot(c, ref) if ref.startswith("bot:") or ":" not in ref else None
 
 
 @router.get(
@@ -2466,7 +2470,21 @@ def automations_list(
             for r, flow in itertools.islice(visible, min(start, len(rows)), None)
         )
         shown, more = page(built, max(1, min(limit, 500)), start, LIST_BYTES)
+        if owner and not shown and not start:
+            _hidden_owner(auth, c, who, owner, chart)
     return {"automations": shown, "next": more}
+
+
+def _hidden_owner(auth: "Auth", c, who, owner: str, chart):
+    """A person or bot asked for one bot's automations and got none. When it sees that bot but may neither read it nor
+    change its automations, say they are hidden (403) rather than answer an empty list. A bot it cannot see answers
+    empty, as an unknown one does, so the answer never says it exists. Access is keyed by the bot's id, not its slug."""
+    found = _owner_bot(c, owner) if who.role in ("bot", "human") else None
+    if not found or may_see(c, who, {"owner": "bot:" + found["id"], "readonly": False}, chart):
+        return
+    access = auth.bot_access(c, who, found["id"])
+    if access["see"] and not access["read"]:
+        raise Problem("forbidden", f"You can't read {found['slug']}'s activity, so its automations are hidden", 403)
 
 
 @router.get(

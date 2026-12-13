@@ -48,7 +48,10 @@ def test_runs_show_only_what_the_caller_may_see(api):
     assert {r["automation_id"] for r in get(api, "automations/runs?range=1h")["runs"]} == {ops, cara}
     ben = get(api, "automations/runs?range=1h", "ben-test")["runs"]
     assert [r["automation_id"] for r in ben] == [ops] and "Private" not in json.dumps(ben)
-    assert [r["automation_id"] for r in get(api, "automations/runs?range=1h", "cara-test")["runs"]] == [cara]
+    # Cara has Read on Ops (the Open default): its run's status, without the mail that started it.
+    seen = get(api, "automations/runs?range=1h", "cara-test")["runs"]
+    assert {r["automation_id"] for r in seen} == {ops, cara} and "Ops mail" not in json.dumps(seen)
+    assert "x@acme.example" not in json.dumps(seen)
     peer = as_bot(api, "finance")
     with api.app.state.store.transaction() as c:
         restrict(c, "ops", see={"everyone": True}, read={}, write={})
