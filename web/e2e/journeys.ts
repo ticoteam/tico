@@ -1080,10 +1080,20 @@ test('phone: Home opens plans, creates a goal for the selected bot and switches 
   await home.getByRole('button', { name: /^Message / }).first().tap();
   const draft = chat.getByRole('textbox', { name: /^Message / });
   await draft.fill('Keep this in the first thread');
+  await chat.locator('input[type="file"]').setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('First thread') });
+  const attachment = chat.getByRole('button', { name: 'Remove notes.txt' });
+  await expect(attachment).toBeVisible();
   await chat.getByRole('button', { name: /^Next chat with / }).tap();
   await expect(draft).toHaveValue('');
+  await expect(attachment).toHaveCount(0);
   await chat.getByRole('button', { name: /^Previous chat with / }).tap();
   await expect(draft).toHaveValue('Keep this in the first thread');
+  await expect(attachment).toBeVisible();
+  await attachment.tap();
+  await chat.getByRole('button', { name: 'Close', exact: true }).tap();
+  // A report dot can open a teammate one level below the visible cards.
+  await home.getByRole('button', { name: 'Chat with builder-openai', exact: true }).tap();
+  await expect(chat.getByRole('button', { name: /^Previous chat with / })).toBeEnabled();
   await chat.getByRole('button', { name: 'Close', exact: true }).tap();
   await expect(home.getByTestId('home-focus')).toBeVisible();
   await expect(page).toHaveURL(hub.url + '/fleet');

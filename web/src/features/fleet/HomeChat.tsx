@@ -1,3 +1,5 @@
+import { useState } from 'react';
+import { AttachmentDrafts } from '@/conversation/Composer';
 import { TeammateChat } from '@/features/team/exports';
 import { IconButton } from '@/kit/IconButton';
 import { Viewer } from '@/kit/Viewer';
@@ -31,6 +33,7 @@ export function trackHomeKeyboard(body: HTMLElement | null) {
 }
 
 export function HomeChat({ person, peers, select, close }: Props) {
+  const [attachments] = useState(() => new Map<string, File[]>());
   const index = peers.findIndex((p) => p.id === person.id);
   const previous = peers[index - 1];
   const next = peers[index + 1];
@@ -57,7 +60,9 @@ export function HomeChat({ person, peers, select, close }: Props) {
       }
     >
       <div ref={trackHomeKeyboard} className="mc-chat-body">
-        <TeammateChat key={person.id} who={person.id} />
+        <AttachmentDrafts value={attachments}>
+          <TeammateChat key={person.id} who={person.id} />
+        </AttachmentDrafts>
       </div>
     </Viewer>
   );

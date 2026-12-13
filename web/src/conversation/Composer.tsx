@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
+import { createContext, use, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { directoryQuery, type Actor } from '@/data';
 import { Avatar } from '@/kit/Avatar';
@@ -11,6 +11,9 @@ import { toast } from '@/kit/Toast';
 import { isComposing } from '@/lib/keyboard';
 import { readPref, writePref } from '@/prefs';
 import { mentionAt, mentionMatches, mentionText } from './mentions';
+
+/** A switcher can keep files for the lifetime of its sheet. Never persist them to storage. */
+export const AttachmentDrafts = createContext<Map<string, File[]> | null>(null);
 
 const DRAFT_KEEP_MS = 30 * 86_400_000;
 const PASTE_ATTACH_BYTES = 32 * 1024;
@@ -160,7 +163,14 @@ const allActors = (d: { actors: Actor[] }) => d.actors;
 export function Composer({ id, me, to, onSend, fill, label: own, attach = true, needsText = false, canSend = true, mentions = true, mentionFirst = NOBODY, mentionOnly, chip, onText, hidden = false }: ComposerProps) {
   const cards = useCards();
   const [text, setText] = useState(() => readDraft(me, id));
-  const [files, setFiles] = useState<File[]>([]);
+  const attachments = use(AttachmentDrafts);
+  const key = draftKey(me, id);
+  const [files, setFiles] = useState<File[]>(() => attachments?.get(key) ?? []);
+  useLayoutEffect(() => {
+    if (!attachments) return;
+    if (files.length) attachments.set(key, files);
+    else attachments.delete(key);
+  }, [attachments, key, files]);
   const [sending, setSending] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
   const inlinePaste = useRef(false);
@@ -233,7 +243,7 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
   if (shownFor !== `${me}:${id}`) {
     setShownFor(`${me}:${id}`);
     setText(readDraft(me, id));
-    setFiles([]);
+    setFiles(attachments?.get(key) ?? []);
     forget();
   }
   if (fill !== filled) {

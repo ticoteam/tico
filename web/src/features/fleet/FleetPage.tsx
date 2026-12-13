@@ -239,7 +239,7 @@ export function FleetPage() {
             ? 'green'
             : 'gray',
   }));
-  const message = (a: Person, peers: string[] = []) => setConversation({ id: a.id, peers: peers.includes(a.id) ? peers : [a.id] });
+  const message = (a: Person, peers: string[] = []) => setConversation({ id: a.id, peers: peers.includes(a.id) ? peers : [...peers, a.id] });
   const byId = new Map(people.map((a) => [a.id, a]));
   const selected = conversation && byId.get(conversation.id);
   const chat = (a: Person) => whoHref({ id: a.id, kind: a.human ? 'person' : 'agent', slug: a.slug });
