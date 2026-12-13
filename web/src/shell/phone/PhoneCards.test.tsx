@@ -134,14 +134,14 @@ describe('the phone’s bar', () => {
     const before = window.history.length;
     render(cards({ chat: <p>Owner's chat</p>, chatKey: OWNER, tucked: true }));
     fireEvent.click(icon('Menu'));
-    expect(within(menuCard()).queryByRole('button', { name: 'Page' })).toBeNull();
+    expect(within(menuCard()).queryByRole('button', { name: 'Back to page' })).toBeNull();
     // the page owner's chat has no row of its own among ≡'s top rows
     expect(within(menuCard()).queryByRole('button', { name: 'Finance Owner' })).toBeNull();
     fireEvent.click(icon('Menu'));
     fireEvent.click(icon('Message Tico'));
     expect(up()).toBe('tico');
     fireEvent.click(icon('Menu'));
-    fireEvent.click(within(menuCard()).getByRole('button', { name: 'Page' }));
+    fireEvent.click(within(menuCard()).getByRole('button', { name: 'Back to page' }));
     expect(up()).toBe('none');
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.getByRole('heading', { name: 'Finance' })).toBeTruthy();
@@ -198,7 +198,7 @@ describe('the phone’s bar', () => {
     isSheetOverTico('agent:builder');
     // over another chat the address named: Tico in front, then another face
     fireEvent.click(icon('Menu'));
-    fireEvent.click(within(menuCard()).getByRole('button', { name: 'Page' }));
+    fireEvent.click(within(menuCard()).getByRole('button', { name: 'Back to page' }));
     fireEvent.click(icon('Message Tico'));
     expect(up()).toBe('tico');
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'agent:qa' })));

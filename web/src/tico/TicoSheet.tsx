@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import { useQuery } from '@tanstack/react-query';
 import { useLocation } from '@tanstack/react-router';
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
@@ -119,16 +120,14 @@ export function TicoSheet() {
   }, [owed, setupLines, tuck]);
   // which of the person's threads with Tico shows: Main (the room) unless another is picked
   // read while the sheet is open; folded, it keeps what it had
-  const threads = useQuery({ ...asstThreadsQuery, enabled: chatting && shown });
+  const sheetUp = useThreadSheet();
+  const threads = useQuery({ ...asstThreadsQuery, enabled: chatting && (shown || sheetUp) });
   const [open, setOpen] = useOpenThread();
   const [picks] = useIconPicks();
   const newTitle = useNewThreadTitle();
   const [editingFor, setEditingFor] = useState<string | null>(null);
-  const sheetUp = useThreadSheet();
-  // the card put down takes the sheet of threads with it
-  useEffect(() => {
-    if (!shown) setThreadSheet(false);
-  }, [shown]);
+  // Dismiss on navigation, including leaving the phone layout.
+  useEffect(() => () => setThreadSheet(false), [phone?.picker, path]);
   const list = threads.data ?? [];
   const pick = shownThread(threads.data, open);
   // Tasks' This thread and the Team column's lights follow the thread shown here (prefs/shown.ts)
@@ -248,7 +247,20 @@ export function TicoSheet() {
           <MessageBones label="Loading Tico" />
         )}
       </div>
-      {phone && chatting && <ThreadSheet up={sheetUp && shown} list={list} shown={pick} onOpen={setOpen} onPage={() => phone.tuck()} />}
+      {phone?.picker && (chatting || sheetUp) && createPortal(
+        <ThreadSheet
+          up={sheetUp}
+          list={list}
+          shown={shown ? pick : undefined}
+          onOpen={(next) => {
+            setOpen(next);
+            phone.raise('tico');
+          }}
+          onPage={phone.tuck}
+          onChat={() => phone.raise('chat')}
+        />,
+        phone.picker,
+      )}
     </Sheet>
   );
 }

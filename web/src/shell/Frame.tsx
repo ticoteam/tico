@@ -45,7 +45,7 @@ export interface FrameProps {
   /* a call's chat, transcript and people */
   side?: ReactNode;
   /* on the phone: what waits in the Inbox, on Tico's mark; the open chat's face, at the top of ≡ */
-  marks?: { inbox?: ReactNode; chat?: ReactNode };
+  marks?: { inbox?: ReactNode; chat?: ReactNode; thread?: ReactNode; tico?: ReactNode };
   /* on the phone: search, from the top of ≡ */
   onSearch?: () => void;
   /* the Inbox is the page: on the phone the mark is its tray and its reply box the bar's */
@@ -74,6 +74,8 @@ export interface FrameProps {
 export interface AgentBar {
   /** The page's key, whose fold it keeps (two pipelines' boards are one page, Tasks). */
   page: string;
+  /** A pipeline chosen from the phone menu opens on its board without changing the saved fold. */
+  boardFirst?: boolean;
   /** The page's address: moving to another one (another pipeline's board too), a phone's card is set again. */
   address: string;
   name: string;
@@ -430,7 +432,7 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
     // own page: their page at the back, their chat the card over it. An agent's opens on its chat (`chatFirst`); any
     // other's chat waits behind the Agent icon, so the page shows, unless the address asks for the chat.
     const tucked = p.arr === 'agent';
-    const bar = { faces: { count: p.marks?.inbox, chat: p.marks?.chat }, onSearch: p.onSearch, inbox: p.inbox, onCloseChat: p.onCloseChat } as const;
+    const bar = { faces: { count: p.marks?.inbox, chat: p.marks?.chat, thread: p.marks?.thread, tico: p.marks?.tico }, onSearch: p.onSearch, inbox: p.inbox, onCloseChat: p.onCloseChat } as const;
     if (p.arr === 'agent' && p.widgets)
       return (
         <CardsContext value={cards}>
@@ -464,7 +466,7 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
           tico={p.tico}
           menu={p.menu}
           chat={p.arr === 'call' ? undefined : p.chat}
-          tucked={tucked || lip}
+          tucked={tucked || lip || owner?.boardFirst}
           chatKey={owner?.address}
           onCardChange={onCard}
           front={p.arr === 'call' ? p.pageKey : undefined}

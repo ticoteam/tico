@@ -57,10 +57,12 @@ html:has(.phone),html:has(.phone) body{height:100%;overflow:hidden;overscroll-be
   display:flex;align-items:center;gap:8px;background:var(--raised);--surface:var(--raised);border-top:1px solid var(--line)}
 .phone .tab{flex:none;position:relative;width:44px;height:44px;border:0;border-radius:22px;background:none;display:grid;place-items:center;padding:0;color:var(--muted);cursor:pointer;-webkit-tap-highlight-color:transparent;
   transition:background var(--dur-fast) var(--ease),color var(--dur-fast) var(--ease)}
-.phone .tab>.ico,.phone .tab-face>.ico{width:22px;height:22px}
+.phone .tab>.ico{width:22px;height:22px}
 .phone .tab[aria-current]{background:var(--selected);color:var(--ink)}
 .phone .tab:focus-visible{outline:var(--focus-ring);outline-offset:-2px}
-.phone .tab-face{display:grid;place-items:center}
+.phone .tab>.faces{display:grid;grid-template-columns:repeat(2,22px);place-items:center;padding:0}
+.phone .tab>.faces>:last-child:nth-child(3){grid-column:1/-1;margin:-2px 0 0}
+.phone .tab>.faces .av{margin-left:0}
 /* what waits in the Inbox, on the mark (amber while the Inbox is open: features/inbox/inbox.css) */
 .phone .tab-n{position:absolute;right:-2px;top:-3px;min-width:17px;height:17px;line-height:17px;padding:0 4px;border-radius:9px;background:var(--st-ask);color:var(--on-ask);
   font-size:11px;font-weight:var(--w-strong);font-variant-numeric:tabular-nums;text-align:center;box-shadow:0 0 0 2px var(--raised)}
@@ -72,7 +74,7 @@ html:has(.phone),html:has(.phone) body{height:100%;overflow:hidden;overscroll-be
 /* Tico's card and a chat's reach down into the bar: their own box sits between the mark and ≡, the bar see-through */
 .phone>:is(.ly-tico,.ly-chat:not(.is-sheet)){grid-row:1/-1}
 .phone:is([data-card="tico"],[data-card="chat"]:not([data-sheet]),[data-under])>.tabbar{background:none;border-top-color:transparent;pointer-events:none}
-.phone:is([data-card="tico"],[data-card="chat"],[data-under])>.tabbar>.tab-box{visibility:hidden}
+.phone:is([data-card="tico"],[data-card="chat"],[data-under])>.tabbar>.tab-box,.phone .tab-box[inert]{visibility:hidden}
 .phone>.tabbar>.tab{pointer-events:auto}
 /* the Inbox's reply box is the bar's box: its rules load with the Inbox (features/inbox/inbox.css) */
 
@@ -88,10 +90,15 @@ html:has(.phone),html:has(.phone) body{height:100%;overflow:hidden;overscroll-be
 .phone .ly-chat.is-sheet .head-who{min-width:0}
 .phone .ly-chat.is-sheet .ab-chip{display:block;max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 /* the sheet of threads (the mark's) keeps the bar's room free: the mark and ≡ stay over its foot */
-.phone .ly-tico .th-sheet{padding-bottom:var(--tabbar)}
+.phone>.ph-picker{position:absolute;inset:var(--sat) 0 var(--kb);z-index:calc(var(--z-tico) + 2);pointer-events:none;overflow:hidden}
+.phone .th-sheet{padding-bottom:var(--tabbar)}
+.phone[data-typing] .th-sheet{padding-bottom:0;max-height:100%;height:100%}
 .phone .ph-grab{flex:none;align-self:center;width:36px;height:4px;margin:8px 0 4px;border-radius:2px;background:var(--line-strong)}
-.phone .ph-menu-top{flex:none;padding:4px 8px 0}
-.phone .ph-menu-top .nav-item{width:100%}
+.phone .ph-menu-top{flex:none;padding:var(--s-2) var(--s-4) var(--s-1);gap:var(--s-1)}
+.phone .ph-menu-top:empty{display:none}
+.phone .ly-menu .nav-item{width:100%;min-height:44px;font-size:var(--t-md)}
+.phone .ph-menu-top .ph-search{background:var(--well);box-shadow:inset 0 0 0 1px var(--line);color:var(--muted);border-radius:var(--r-card)}
+.phone .ph-menu-top .ph-search:active{background:var(--nav-hover)}
 
 /* the page's frame, shared by every page on a phone */
 .phone .composer{min-height:48px;font-size:var(--t-md)}
@@ -119,8 +126,13 @@ html:has(.phone),html:has(.phone) body{height:100%;overflow:hidden;overscroll-be
 .phone .m-acts{display:flex;align-items:center;gap:2px;padding:0 0 4px 22px}
 .phone .m-acts>.desk-tm-sort{flex:1;margin:0 var(--s-1) 0 0}
 .phone .m-foot{flex:none;padding:6px 8px 10px;border-top:1px solid var(--line)}
-.phone .m-scroll .nav-item{font-size:15px}
-.phone .m-scroll .nav-kid{height:40px;font-size:var(--t-base)}
+.phone .m-scroll .nav-kid{min-height:44px;height:auto;font-size:var(--t-base)}
+.phone .nav-kids[data-pipelines]{position:relative;grid-template-columns:minmax(0,1fr)}
+.phone .nav-kids[data-pipelines]::before{content:"";position:absolute;left:17px;top:var(--s-2);bottom:var(--s-3);width:1px;background:var(--line-strong);pointer-events:none}
+.phone [data-pipelines] .nav-kid{color:var(--ink-2);gap:var(--s-2);padding-block:var(--s-2)}
+.phone [data-pipelines] .nav-label{overflow-wrap:anywhere}
+.phone [data-pipelines] .nav-kid.is-active{background:var(--selected);color:var(--ink);font-weight:var(--w-strong)}
+.phone [data-pipelines] .nav-kid>.ico{width:18px;height:18px;color:var(--accent)}
 .phone .tree-row,.phone .tree-team{height:44px;font-size:15px}
 .phone .tree-team{font-size:var(--t-base)}
 .phone .ly-menu .co-pick{min-height:44px;font-size:var(--t-md)}
