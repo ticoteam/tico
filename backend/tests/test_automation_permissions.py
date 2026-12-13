@@ -191,3 +191,34 @@ def test_a_bot_whose_switch_is_off_reaches_nothing_below_it_but_its_own_routines
     assert not AU.may_change(None, bot("lead"), {"owner": "bot:builder-a"}, Off())
     assert AU.may_change(None, bot("lead"), {"owner": "bot:lead"}, Off())
     assert AU.may_change(None, person("chris"), {"owner": "bot:builder-a"}, Off())
+
+
+def test_a_bot_asking_for_a_bots_automations_it_may_not_read_is_told_they_are_hidden(api):
+    """`tico automation list --owner B` by a bot with See but not Read on B answers 403, not an empty list. A bot it
+    cannot see answers empty, as an unknown one does, so the answer never says B exists. Read lists them; B's own
+    bot and the people above it are unchanged."""
+    aid = post(
+        api,
+        "automations",
+        {"name": "Ops", "owner": "bot:ops", "trigger": {"type": "event", "name": "x.y"}, "steps": []},
+    )["id"]
+    peer = as_bot(api, "finance")
+    with api.app.state.store.transaction() as c:
+        restrict(c, "ops", see={"everyone": True}, read={}, write={})
+    r = api.get("/api/v2/automations?owner=bot:ops", headers=headers(peer))
+    assert r.status_code == 403, r.text
+    assert r.json()["error"]["detail"] == "You can't read ops's activity, so its automations are hidden"
+    assert get(api, "automations", peer)["automations"] == []  # the whole list keeps no count of what is hidden
+    assert [a["id"] for a in get(api, "automations?owner=bot:ops")["automations"]] == [aid]
+    assert [
+        (a["id"], a["can_edit"]) for a in get(api, "automations?owner=bot:ops", as_bot(api, "ops"))["automations"]
+    ] == [(aid, True)]
+    with api.app.state.store.transaction() as c:
+        restrict(c, "ops", see={"everyone": True}, read={"bots": ["finance"]}, write={})
+    assert [(a["id"], a["can_edit"]) for a in get(api, "automations?owner=bot:ops", peer)["automations"]] == [
+        (aid, False)
+    ]
+    with api.app.state.store.transaction() as c:
+        restrict(c, "ops", see={}, read={}, write={})
+    assert get(api, "automations?owner=bot:ops", peer)["automations"] == []
+    assert get(api, "automations?owner=bot:nobody", peer)["automations"] == []

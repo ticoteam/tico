@@ -2466,7 +2466,22 @@ def automations_list(
             for r, flow in itertools.islice(visible, min(start, len(rows)), None)
         )
         shown, more = page(built, max(1, min(limit, 500)), start, LIST_BYTES)
+        if owner and not shown and not start:
+            _hidden_owner(auth, c, who, owner, chart)
     return {"automations": shown, "next": more}
+
+
+def _hidden_owner(auth: "Auth", c, who, owner: str, chart):
+    """A bot asked for one bot's automations and got none. When it sees that bot but may neither read it nor change
+    its automations, say they are hidden (403) rather than answer an empty list. A bot it cannot see answers empty, as
+    an unknown one does, so the answer never says it exists. People are unchanged."""
+    ref = F.owner_ref(owner)
+    found = H.resolve_bot(c, ref) if who.role == "bot" and ref.startswith("bot:") else None
+    if not found or may_see(c, who, {"owner": "bot:" + found["id"], "readonly": False}, chart):
+        return
+    access = auth.bot_access(c, who, found["slug"])
+    if access["see"] and not access["read"]:
+        raise Problem("forbidden", f"You can't read {found['slug']}'s activity, so its automations are hidden", 403)
 
 
 @router.get(
