@@ -16,6 +16,14 @@ from clients.commands._find import find_operations, forget_openapi_cache
 from clients.tico import APIError, Client
 
 
+@pytest.fixture(autouse=True)
+def isolate_openapi_cache():
+    # The cache uses client identity, which Python can reuse across tests.
+    forget_openapi_cache()
+    yield
+    forget_openapi_cache()
+
+
 class FakeApi:
     """In-memory stub for unit tests of Protocol, `tico_find`, and `tico_call`."""
 
@@ -290,7 +298,6 @@ def test_assistant_can_find_and_call_within_assistant_gates():
 
 
 def test_tico_find_respects_gate_rules_limit_and_openapi_cache():
-    forget_openapi_cache()
     openapi = _sample_openapi()
 
     # 1. Owner finds snooze tool with schema, plus tool-less OpenAPI routes, cached after one read.
@@ -383,7 +390,6 @@ def test_tico_find_default_answer_stays_small():
 
 def test_local_mcp_marks_tico_call_tool_form_with_target_tool_name():
     """Local MCP marks `tico_call` tool-form calls under the target tool name, route-form under `tico_call`, and `tico_find` under `tico_find`."""
-    forget_openapi_cache()
 
     class _Response(io.BytesIO):
         def __init__(self, payload):
@@ -455,7 +461,6 @@ def test_tico_find_cli_command_parses_and_runs():
 
 def test_tico_find_and_call_over_http_mcp(api, agent_ops):
     """End-to-end check on `/api/v2/mcp` for owner, bot, external agent, Agent Ops, Assistant, and Rules Owner."""
-    forget_openapi_cache()
     hermes_bot(api)
     bot_token = setup_attempt(api, "ops")[2]["token"]
     agent_token = credential(api)["token"]
