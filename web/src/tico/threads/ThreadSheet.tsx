@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useLocation, useNavigate } from '@tanstack/react-router';
-import { use, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
+import { use, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { directoryQuery, meQuery } from '@/data';
 import { whoHref } from '@/features/team/routing';
 import { countText, inboxCountQuery } from '@/features/inbox/routing';
@@ -155,8 +155,15 @@ function ArchivedLines({ query, picks, onFirst, onRestore }: { query: string; pi
     if (!q.isPending) first();
   }, [q.isPending]);
   const rows = archivedRows(q.data?.pages.flatMap((p) => p.threads) ?? [], query);
-  const back = async (t: AsstThread) => {
-    if (await restore(t)) onRestore(t.id);
+  // The restore still completes after leaving Archived. Only the latest tap in this
+  // visit may change the open conversation or raise Tico over a different page.
+  const request = useRef(0);
+  useLayoutEffect(() => () => { request.current++; }, []);
+  const back = (t: AsstThread) => {
+    const pick = ++request.current;
+    void restore(t, (id) => {
+      if (request.current === pick) onRestore(id);
+    });
   };
   if (q.isPending) return null;
   if (!rows.length && !q.hasNextPage) return <p className="th-none">{q.isError ? "Couldn't load" : 'Nothing archived'}</p>;
@@ -168,7 +175,7 @@ function ArchivedLines({ query, picks, onFirst, onRestore }: { query: string; pi
         </div>
       )}
       {rows.map((t) => (
-        <Line key={t.id} t={t} picks={picks} onClick={() => void back(t)} />
+        <Line key={t.id} t={t} picks={picks} onClick={() => back(t)} />
       ))}
     </>
   );

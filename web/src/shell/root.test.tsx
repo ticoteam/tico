@@ -839,12 +839,16 @@ describe('the Agent bar @4857', () => {
     await waitFor(() => expect(card()).toBe('chat'));
     act(() => router.history.forward());
     await waitFor(() => expect(card()).toBe('none'));
+    expect(localStorage.getItem('tico-next:owner-bar.v1')).toBe(saved);
+    act(() => router.history.back());
+    await waitFor(() => expect(card()).toBe('chat'));
   });
 
   it('keeps a late pipeline owner tucked, but honors an explicit shared chat with the same history flag', async () => {
     at(390);
     const dev = { id: 'bot:dev', kind: 'agent', name: 'Developer', slug: 'dev' };
-    people(MAYA, QA, dev);
+    const sam = { id: 'human:sam', kind: 'person', name: 'Sam' };
+    people(MAYA, QA, dev, sam);
     localStorage.setItem('tico-next:owner-bar.v1', JSON.stringify({ 'human:maya': { tasks: false } }));
     const pipeline = { id: 'eng', name: 'Engineering', stages: [] };
     queryClient.setQueryData(['pipelines'], [pipeline]);
@@ -857,11 +861,11 @@ describe('the Agent bar @4857', () => {
     act(() => { queryClient.setQueryData(['pipelines'], [{ ...pipeline, manager: QA.id }]); });
     await waitFor(() => expect(document.querySelector('.ly-chat')?.getAttribute('aria-label')).toBe('QA Owner'));
     expect(document.querySelector('.phone')?.getAttribute('data-card')).toBe('none');
-    queryClient.setQueryData(['thread:t1'], { members: { members: [MAYA, QA, dev].map(({ id }) => ({ actor: id })) } });
+    queryClient.setQueryData(['thread:t1'], { members: { members: [MAYA, QA, dev, sam].map(({ id }) => ({ actor: id })) } });
     await act(() => router.navigate({ to: '.', search: { chat: 'thread:t1' } as never, state: { phoneBoard: true } }));
     await waitFor(() => expect(document.querySelector('.phone')?.getAttribute('data-card')).toBe('chat'));
     const faces = within(screen.getByRole('navigation', { name: 'Bar' })).getAllByRole('img');
-    expect(faces.map((face) => face.getAttribute('aria-label'))).toEqual(['QA Owner', 'Developer']);
+    expect(faces.map((face) => face.getAttribute('aria-label'))).toEqual(['QA Owner', 'Developer', 'Sam']);
   });
 
   // an OK on a task in Engineering, its pipeline's agent being QA: Needs you's items as the server gives them

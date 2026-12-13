@@ -33,10 +33,10 @@ div.tk-end{height:1px}
 /* the head's pipeline pick stands alone, so it is the page's name: in ink, its words on the title's axis */
 .tasks-page .pk-crumb .scope-pick{color:var(--ink);margin-top:0}
 :where(html:not([data-layout="cards"])) .tasks-page .pk-crumb .scope-pick{margin-left:calc(var(--s-2h) * -1)}
-html[data-layout="cards"] .tasks-page .pk-crumb :is(.pk-crumb-up,.pk-crumb-sep){display:none}
+html[data-layout="cards"] .tasks-page .pk-crumb:has(.scope-pick) :is(.pk-crumb-up,.pk-crumb-sep){display:none}
 html[data-layout="cards"] .tasks-page .pk-head{gap:var(--s-1)}
-html[data-layout="cards"] .tasks-page .pk-crumb{flex:1 1 auto}
-html[data-layout="cards"] .tasks-page .pk-crumb>h1{width:100%}
+html[data-layout="cards"] .tasks-page .pk-crumb:has(.scope-pick){flex:1 1 auto}
+html[data-layout="cards"] .tasks-page .pk-crumb>h1:has(.scope-pick){width:100%}
 html[data-layout="cards"] .tasks-page .pk-crumb .scope-pick{margin-left:0;padding-left:0;max-width:100%}
 
 /* the board: whole columns only; past an edge, an arrow, how many stages lie that way, and how many wait on you */

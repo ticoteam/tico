@@ -451,7 +451,8 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
       card.current = next;
       if (!owner) return;
       if (next === 'chat' && was !== 'chat' && lip) owner.onFold(false);
-      else if (next === 'none' && was === 'chat' && !lip) owner.onFold(true);
+      // Forward to a menu-selected board can put the chat down automatically.
+      else if (next === 'none' && was === 'chat' && !lip && !owner.boardFirst) owner.onFold(true);
     };
     return (
       <CardsContext value={cards}>

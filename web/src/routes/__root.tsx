@@ -869,9 +869,7 @@ function ConversationFaces({ ids, fallback }: { ids: string[]; fallback: ReactNo
     return a && !a.assistant ? [{ kind: a.kind, name: a.name, hue: a.hue }] : [];
   });
   if (!people.length) return fallback;
-  const bots = people.filter((p) => p.kind === 'agent');
-  const group = bots.length ? bots : people;
-  return group.length === 1 ? <Avatar {...group[0]!} size={28} /> : <Faces people={group} max={3} />;
+  return people.length === 1 ? <Avatar {...people[0]!} size={28} /> : <Faces people={people} max={3} />;
 }
 
 function ChatFace({ id }: { id: string | null | undefined }) {
