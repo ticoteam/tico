@@ -12,7 +12,7 @@ type Controls = {
   addBot?: () => void;
   addGoal?: () => void;
   assign?: (a: Person) => void;
-  plan: (a: Person, labeled?: boolean) => ReactNode;
+  plan: (a: Person) => ReactNode;
   mobile?: {
     message: (a: Person, peers: string[]) => void;
     goal: (a: Person) => void;
@@ -150,21 +150,21 @@ export function Board({ people, viewer, goals, chat, mobile, addBot, addGoal, pl
   }
   function shortcuts(a: Person) {
     if (!mobile) return null;
-    const file = plan(a, true);
+    const file = plan(a);
     const canAdd = mobile.allowed.has(a.id);
     const canChat = !!viewer && a.id !== viewer;
     if (!file && !canAdd && !canChat) return null;
     return (
       <div className="mc-shortcuts">
         {canChat && (
-          <button aria-label={'Message ' + a.name} onClick={() => message(a)}>
-            <Icon name="message" /> Chat
+          <button aria-label={'Message ' + a.name} title={'Chat with ' + a.name} onClick={() => message(a)}>
+            <Icon name="sms" />
           </button>
         )}
         {file}
         {canAdd && (
-          <button aria-label={'Add goal for ' + a.name} onClick={() => mobile.goal(a)}>
-            <Icon name="plus" /> Goal
+          <button aria-label={'Add goal for ' + a.name} title={'Add goal for ' + a.name} onClick={() => mobile.goal(a)}>
+            <Icon name="target" />
           </button>
         )}
       </div>

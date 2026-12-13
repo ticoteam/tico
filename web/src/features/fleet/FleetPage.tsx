@@ -151,7 +151,7 @@ function Detail({
           message(a);
         }}
       >
-        {label} <Icon name="message" />
+        {label} <Icon name="sms" />
       </button>
     );
   }
@@ -255,14 +255,13 @@ export function FleetPage() {
         addGoal={allowed.length || me?.role === 'owner' ? () => setAdding({}) : undefined}
         assign={pipeline ? (a) => assign(a.id) : undefined}
         detail={(g, close) => <Detail g={g} close={close} people={people} chat={chat} message={phone ? message : undefined} viewer={me?.id} />}
-        plan={(p, labeled) => {
+        plan={(p) => {
           const map = faultHides(plans) ? undefined : plans.data;
           const plan = map?.get(p.id) ?? (p.slug ? map?.get('bot:' + p.slug) : undefined);
           return (
             plan && (
-              <FileLink file={plan.id} title={plan.title} aria-label={'Plan for ' + p.name} className={labeled ? undefined : 'mc-square'}>
+              <FileLink file={plan.id} title={plan.title} aria-label={'Plan for ' + p.name} className={phone ? undefined : 'mc-square'}>
                 <Icon name="file" />
-                {labeled && 'Plan'}
               </FileLink>
             )
           );

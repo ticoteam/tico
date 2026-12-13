@@ -136,15 +136,12 @@
 /* Direct actions on the phone. The report count still moves through the graph. */
 .mc-shortcuts{display:flex;align-items:stretch;grid-column:1/-1;min-width:0;border-top:1px solid var(--line)}
 .mc-card .mc-shortcuts{margin:auto calc(-1 * var(--s-2)) calc(-1 * var(--s-2))}
-.mc .mc-shortcuts>*{flex:1;display:flex;align-items:center;justify-content:center;gap:var(--s-1);min-height:44px;border-radius:var(--r-ctl);font-size:var(--t-xs);font-weight:var(--w-strong);color:var(--ink-2)}
-.mc-shortcuts>:is(:active,:focus-visible){background:var(--hover);color:var(--ink)}
-.mc .mc-shortcuts .ico{width:16px;height:16px}
-.mc .mc-shortcuts:not(:has(>:nth-child(3)))>*{font-size:var(--t-sm)}
-.mc-shortcuts>:first-child{color:var(--accent)}
+.mc .mc-shortcuts>*{display:grid;place-items:center;flex:1;min-width:44px;min-height:44px;border-radius:var(--r-ctl);color:var(--ink-2)}
+.mc .mc-shortcuts>:is(:active,:focus-visible){background:var(--hover);color:var(--ink)}
+.mc .mc-shortcuts .ico{width:21px;height:21px}
 .mc .mc-goals:empty,.mc .mc-tools:empty{display:none}
 .mc-reports>span{display:grid;place-items:center;width:13px;height:14px}
 @container mc (max-width:540px){
- .mc-branches .mc-shortcuts:has(>:nth-child(3))>*{flex-direction:column;gap:var(--s-0);min-height:48px}
  .mc .mc-card .mc-person{justify-content:center}
  .mc-graph .mc-breadcrumb:empty{display:none}
  .mc-tree-top{margin-top:var(--s-3)}
