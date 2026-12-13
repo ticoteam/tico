@@ -10,10 +10,12 @@ import { firstPipeline, pipelinesQuery } from '@/features/tasks/routing';
 import { NewTask } from '@/features/tasks/exports';
 import { whoHref } from '@/features/team/routing';
 import { FileLink } from '@/conversation/FileLink';
+import { useCards } from '@/kit/Popover';
 import { Icon } from '@/kit/Icon';
 import { Link } from '@/kit/Link';
 import { toast } from '@/kit/Toast';
 import { Board } from './Board';
+import { HomeChat, trackHomeKeyboard } from './HomeChat';
 import { labels, type Person, type Objective } from './model';
 
 function Sheet({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
@@ -21,10 +23,15 @@ function Sheet({ title, close, children }: { title: string; close: () => void; c
   useEffect(() => {
     const el = ref.current;
     el?.showModal();
-    return () => el?.close();
+    el?.querySelector<HTMLInputElement>('input[name="title"]')?.focus();
+    const stop = trackHomeKeyboard(el);
+    return () => {
+      stop?.();
+      el?.close();
+    };
   }, []);
   return (
-    <dialog className="mc-dialog" ref={ref} aria-label={title} onCancel={close}>
+    <dialog className="mc-dialog" closedby="any" ref={ref} aria-label={title} onCancel={close}>
       <header>
         <h2>{title}</h2>
         <button className="mc-square" aria-label="Close" onClick={close}>
@@ -36,8 +43,22 @@ function Sheet({ title, close, children }: { title: string; close: () => void; c
   );
 }
 
-function NewGoal({ people, goals, close, company }: { people: Person[]; goals: Objective[]; close: () => void; company: boolean }) {
+function NewGoal({
+  people,
+  goals,
+  close,
+  company,
+  initialOwner,
+}: {
+  initialOwner?: string;
+  people: Person[];
+  goals: Objective[];
+  close: () => void;
+  company: boolean;
+}) {
   const [busy, setBusy] = useState(false);
+  const [owner, setOwner] = useState(initialOwner ?? (company ? 'company' : people[0]?.id));
+  const available = owner === 'company' ? company : people.some((p) => p.id === owner);
   return (
     <Sheet title="Add goal" close={close}>
       <form
@@ -46,9 +67,9 @@ function NewGoal({ people, goals, close, company }: { people: Person[]; goals: O
           const draft = e.currentTarget;
           const form = new FormData(draft);
           const title = String(form.get('title')).trim();
-          if (!title || busy) return;
+          if (!title || busy || !available) return;
           setBusy(true);
-          const result = await run('goals.create', { title, owner: form.get('owner'), parent: form.get('parent') || undefined }, { via: 'click' });
+          const result = await run('goals.create', { title, owner, parent: form.get('parent') || undefined }, { via: 'click' });
           // The original sheet may have closed and another draft may already be open.
           if (!draft.isConnected) return;
           if (result.ok) close();
@@ -64,7 +85,12 @@ function NewGoal({ people, goals, close, company }: { people: Person[]; goals: O
         </label>
         <label>
           Owner
-          <select required name="owner">
+          <select required name="owner" value={owner} onChange={(e) => setOwner(e.target.value)}>
+            {!available && (
+              <option value={owner} disabled>
+                Choose an owner
+              </option>
+            )}
             {company && <option value="company">Company</option>}
             {people.map((p) => (
               <option value={p.id} key={p.id}>
@@ -84,7 +110,7 @@ function NewGoal({ people, goals, close, company }: { people: Person[]; goals: O
             ))}
           </select>
         </label>
-        <button className="mc-save" disabled={busy}>
+        <button className="mc-save" disabled={busy || !available}>
           Add goal
         </button>
       </form>
@@ -92,23 +118,48 @@ function NewGoal({ people, goals, close, company }: { people: Person[]; goals: O
   );
 }
 
-function Detail({ g, close, people, chat }: { g: Objective; close: () => void; people: Person[]; chat: (a: Person) => string }) {
+function Detail({
+  g,
+  close,
+  people,
+  chat,
+  message,
+  viewer,
+}: {
+  message?: (a: Person) => void;
+  viewer?: string;
+  g: Objective;
+  close: () => void;
+  people: Person[];
+  chat: (a: Person) => string;
+}) {
   const data = useQuery(goalQuery(g.id));
   const goal = faultHides(data) ? undefined : data.data?.goal;
   const owner = people.find((p) => p.id === g.owner);
+  function contact(a: Person, label: string) {
+    if (!message)
+      return (
+        <Link href={chat(a)} onClick={close}>
+          {label}
+        </Link>
+      );
+    if (a.id === viewer) return label;
+    return (
+      <button
+        onClick={() => {
+          close();
+          message(a);
+        }}
+      >
+        {label} <Icon name="message" />
+      </button>
+    );
+  }
   return (
     <Sheet title={g.title} close={close}>
       <section>
         <b>{labels[g.status]}</b>
-        {owner ? (
-          <Link href={chat(owner)} onClick={close}>
-            Owner · {owner.name}
-          </Link>
-        ) : g.owner === 'company' ? (
-          'Company goal'
-        ) : (
-          g.ownerName || 'Owner unavailable'
-        )}
+        {owner ? contact(owner, 'Owner · ' + owner.name) : g.owner === 'company' ? 'Company goal' : g.ownerName || 'Owner unavailable'}
         {data.isPending ? (
           'Loading…'
         ) : !goal ? (
@@ -127,12 +178,7 @@ function Detail({ g, close, people, chat }: { g: Objective; close: () => void; p
                     <Link href={'/task/' + encodeURIComponent(String(t.id))} onClick={close}>
                       {String(t.title)}
                     </Link>
-                    {assignee && (
-                      <Link href={chat(assignee)} onClick={close}>
-                        {' '}
-                        · {assignee.name}
-                      </Link>
-                    )}
+                    {assignee && contact(assignee, ' · ' + assignee.name)}
                   </div>
                 );
               })}
@@ -155,7 +201,9 @@ export function FleetPage() {
   const pipes = useQuery(pipelinesQuery);
   const pipeline = !faultHides(pipes) && firstPipeline(pipes.data ?? []);
   const [owner, assign] = useState<string>();
-  const [adding, setAdding] = useState(false);
+  const phone = useCards();
+  const [adding, setAdding] = useState<{ owner?: string }>();
+  const [conversation, setConversation] = useState<{ id: string; peers: string[] }>();
   const add = useAction('team.addTeammate', { step: 'new' });
   const dir = faultHides(directory) ? undefined : directory.data;
   const rows = orgRows(dir?.actors ?? []);
@@ -191,6 +239,9 @@ export function FleetPage() {
             ? 'green'
             : 'gray',
   }));
+  const message = (a: Person, peers: string[] = []) => setConversation({ id: a.id, peers: peers.includes(a.id) ? peers : [a.id] });
+  const byId = new Map(people.map((a) => [a.id, a]));
+  const selected = conversation && byId.get(conversation.id);
   const chat = (a: Person) => whoHref({ id: a.id, kind: a.human ? 'person' : 'agent', slug: a.slug });
   return (
     <>
@@ -199,17 +250,19 @@ export function FleetPage() {
         viewer={me?.id}
         goals={goals}
         chat={chat}
+        mobile={phone ? { message, goal: (a) => setAdding({ owner: a.id }), allowed: new Set(allowed.map((a) => a.id)) } : undefined}
         addBot={add.disabled ? undefined : () => void add.run()}
-        addGoal={allowed.length || me?.role === 'owner' ? () => setAdding(true) : undefined}
+        addGoal={allowed.length || me?.role === 'owner' ? () => setAdding({}) : undefined}
         assign={pipeline ? (a) => assign(a.id) : undefined}
-        detail={(g, close) => <Detail g={g} close={close} people={people} chat={chat} />}
-        plan={(p) => {
+        detail={(g, close) => <Detail g={g} close={close} people={people} chat={chat} message={phone ? message : undefined} viewer={me?.id} />}
+        plan={(p, labeled) => {
           const map = faultHides(plans) ? undefined : plans.data;
           const plan = map?.get(p.id) ?? (p.slug ? map?.get('bot:' + p.slug) : undefined);
           return (
             plan && (
-              <FileLink file={plan.id} title={plan.title} aria-label={'Plan for ' + p.name} className="mc-square">
+              <FileLink file={plan.id} title={plan.title} aria-label={'Plan for ' + p.name} className={labeled ? undefined : 'mc-square'}>
                 <Icon name="file" />
+                {labeled && 'Plan'}
               </FileLink>
             )
           );
@@ -225,7 +278,15 @@ export function FleetPage() {
           </>
         }
       />
-      {adding && <NewGoal company={me?.role === 'owner'} people={allowed} goals={goals} close={() => setAdding(false)} />}
+      {conversation && selected && (
+        <HomeChat
+          person={selected}
+          peers={conversation.peers.flatMap((id) => byId.get(id) ?? [])}
+          select={(id) => setConversation({ ...conversation, id })}
+          close={() => setConversation(undefined)}
+        />
+      )}
+      {adding && <NewGoal initialOwner={adding.owner} company={me?.role === 'owner'} people={allowed} goals={goals} close={() => setAdding(undefined)} />}
       {owner && pipeline && pipes.data && (
         <NewTask
           open

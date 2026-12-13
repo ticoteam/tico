@@ -12,7 +12,12 @@ type Controls = {
   addBot?: () => void;
   addGoal?: () => void;
   assign?: (a: Person) => void;
-  plan: (a: Person) => ReactNode;
+  plan: (a: Person, labeled?: boolean) => ReactNode;
+  mobile?: {
+    message: (a: Person, peers: string[]) => void;
+    goal: (a: Person) => void;
+    allowed: Set<string>;
+  };
   detail: (g: Objective, close: () => void) => ReactNode;
   notice?: ReactNode;
   initial?: { graph: boolean; goals: boolean };
@@ -68,7 +73,7 @@ function ancestors(node?: Branch): Branch[] {
   return path;
 }
 
-export function Board({ people, viewer, goals, chat, addBot, addGoal, plan, detail, assign, notice, initial }: Controls) {
+export function Board({ people, viewer, goals, chat, mobile, addBot, addGoal, plan, detail, assign, notice, initial }: Controls) {
   const [byGoal, setGroup] = useState(initial?.goals ?? false);
   const [graph, setGraph] = useState(initial?.graph ?? true);
   const [q, search] = useState('');
@@ -96,6 +101,21 @@ export function Board({ people, viewer, goals, chat, addBot, addGoal, plan, deta
     else next.add(id);
     setFolds(next);
   }
+  function expandedRow(n: Branch, depth: number) {
+    const startOpen = openBranch.length ? openBranch.includes(n) : depth === 0;
+    return filtering || startOpen !== folds.has(n.id);
+  }
+  function message(a: Person) {
+    if (!mobile || a.id === viewer) return;
+    const peers = new Set<string>();
+    function include(n: Branch, depth: number) {
+      if (n.person && n.person.id !== viewer) peers.add(n.person.id);
+      if (!graph && expandedRow(n, depth)) n.children.forEach((c) => include(c, depth + 1));
+    }
+    if (graph && root) include(root, 0);
+    (graph ? layer : ordered).forEach((n) => include(n, 0));
+    mobile.message(a, [...peers]);
+  }
   function who(n: Branch) {
     const a = n.person;
     if (!a)
@@ -105,14 +125,49 @@ export function Board({ people, viewer, goals, chat, addBot, addGoal, plan, deta
           {owner(n)}
         </span>
       );
-    return (
-      <Link href={chat(a)} className="mc-person" aria-label={'Chat with ' + a.name} title={'Chat with ' + a.name}>
+    const identity = (
+      <>
         <Face a={a} />
         <span className="mc-copy">
           <b>{a.name}</b>
           {!byGoal && a.team && <small>{a.team}</small>}
         </span>
+      </>
+    );
+    if (mobile) {
+      if (a.id === viewer) return <span className="mc-person">{identity}</span>;
+      return (
+        <button className="mc-person" aria-label={'Chat with ' + a.name} onClick={() => message(a)}>
+          {identity}
+        </button>
+      );
+    }
+    return (
+      <Link href={chat(a)} className="mc-person" aria-label={'Chat with ' + a.name} title={'Chat with ' + a.name}>
+        {identity}
       </Link>
+    );
+  }
+  function shortcuts(a: Person) {
+    if (!mobile) return null;
+    const file = plan(a, true);
+    const canAdd = mobile.allowed.has(a.id);
+    const canChat = !!viewer && a.id !== viewer;
+    if (!file && !canAdd && !canChat) return null;
+    return (
+      <div className="mc-shortcuts">
+        {canChat && (
+          <button aria-label={'Message ' + a.name} onClick={() => message(a)}>
+            <Icon name="message" /> Chat
+          </button>
+        )}
+        {file}
+        {canAdd && (
+          <button aria-label={'Add goal for ' + a.name} onClick={() => mobile.goal(a)}>
+            <Icon name="plus" /> Goal
+          </button>
+        )}
+      </div>
     );
   }
   function summary(n: Branch) {
@@ -123,7 +178,7 @@ export function Board({ people, viewer, goals, chat, addBot, addGoal, plan, deta
           <span>{g.title}</span>
         </button>
       ))
-    ) : (
+    ) : n.person && mobile?.allowed.has(n.person.id) ? null : (
       <span className="mc-no">No goals</span>
     );
   }
@@ -133,6 +188,19 @@ export function Board({ people, viewer, goals, chat, addBot, addGoal, plan, deta
       <span className="mc-reports">
         {n.children.map((c) => {
           const title = c.title + ' · ' + (c.objectives.length ? labels[c.status] : 'No goals');
+          const person = c.person;
+          if (!byGoal && person && mobile) {
+            const mark = c.objectives.length ? <Mark status={c.status} /> : <i className="mc-mark is-empty" role="img" aria-label="No goals" />;
+            return person.id === viewer ? (
+              <span key={c.id} title={title}>
+                {mark}
+              </span>
+            ) : (
+              <button key={c.id} title={title} aria-label={'Chat with ' + c.title} onClick={() => message(person)}>
+                {mark}
+              </button>
+            );
+          }
           return !byGoal && c.person ? (
             <Link key={c.id} href={chat(c.person)} title={title} aria-label={'Chat with ' + c.title}>
               {c.objectives.length ? <Mark status={c.status} /> : <i className="mc-mark is-empty" role="img" aria-label="No goals" />}
@@ -148,8 +216,7 @@ export function Board({ people, viewer, goals, chat, addBot, addGoal, plan, deta
   }
   function row(n: Branch, depth: number): ReactNode {
     const a = n.person;
-    const startOpen = openBranch.length ? openBranch.includes(n) : depth === 0;
-    const expanded = filtering || startOpen !== folds.has(n.id);
+    const expanded = expandedRow(n, depth);
     const update = byGoal ? (n.objectives[0]?.note ?? a?.update) : a?.update;
     const count = n.children.length;
     return (
@@ -184,18 +251,19 @@ export function Board({ people, viewer, goals, chat, addBot, addGoal, plan, deta
             {update || '—'}
           </div>
           <div className="mc-tools">
-            {a && plan(a)}
+            {a && !mobile && plan(a)}
             {a && assign && !a.human && (
               <button className="mc-square" title="Assign task" aria-label={'Assign task to ' + a.name} onClick={() => assign(a)}>
                 <Icon name="plus" />
               </button>
             )}
-            {a && (
+            {a && !mobile && (
               <Link className="mc-square" href={chat(a)} aria-label={'Message ' + a.name} title={'Message ' + a.name}>
                 <Icon name="message" />
               </Link>
             )}
           </div>
+          {a && shortcuts(a)}
         </div>
         {expanded && n.children.map((c) => row(c, depth + 1))}
       </div>
@@ -240,6 +308,7 @@ export function Board({ people, viewer, goals, chat, addBot, addGoal, plan, deta
           </div>
         )}
         {!size && !byGoal && n.person?.update && <p>{n.person.update}</p>}
+        {n.person && shortcuts(n.person)}
       </article>
     );
   }

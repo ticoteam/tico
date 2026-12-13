@@ -132,3 +132,36 @@
  .mc-branches:has(>:nth-child(6):last-child){--cols:3;max-width:960px}
  .mc-branches:has(>:nth-child(8):last-child){--cols:4;max-width:1200px}
 }
+
+/* Direct actions on the phone. The report count still moves through the graph. */
+.mc-shortcuts{display:flex;align-items:stretch;grid-column:1/-1;min-width:0;border-top:1px solid var(--line)}
+.mc-card .mc-shortcuts{margin:auto calc(-1 * var(--s-2)) calc(-1 * var(--s-2))}
+.mc .mc-shortcuts>*{flex:1;display:flex;align-items:center;justify-content:center;gap:var(--s-1);min-height:44px;border-radius:var(--r-ctl);font-size:var(--t-xs);font-weight:var(--w-strong);color:var(--ink-2)}
+.mc-shortcuts>:is(:active,:focus-visible){background:var(--hover);color:var(--ink)}
+.mc .mc-shortcuts .ico{width:16px;height:16px}
+.mc .mc-shortcuts:not(:has(>:nth-child(3)))>*{font-size:var(--t-sm)}
+.mc-shortcuts>:first-child{color:var(--accent)}
+.mc .mc-goals:empty,.mc .mc-tools:empty{display:none}
+.mc-reports>span{display:grid;place-items:center;width:13px;height:14px}
+@container mc (max-width:540px){
+ .mc-branches .mc-shortcuts:has(>:nth-child(3))>*{flex-direction:column;gap:var(--s-0);min-height:48px}
+ .mc .mc-card .mc-person{justify-content:center}
+ .mc-graph .mc-breadcrumb:empty{display:none}
+ .mc-tree-top{margin-top:var(--s-3)}
+ .mc .mc-primary .mc-person{justify-content:flex-start}
+ .mc .mc-more{min-height:32px}
+ .mc .mc-card-bottom{align-items:center;padding-top:var(--s-1)}
+ .mc-card .mc-card-bottom+.mc-shortcuts{margin-top:0}
+ .mc .mc-tr{padding-bottom:var(--s-1)}
+ .mc .mc-tr .mc-shortcuts{grid-row:4}
+ .mc .mc-tr .mc-square{width:40px;height:40px}
+}
+html[data-layout=cards] .mc-dialog{height:fit-content;inset:auto 0 calc(var(--mc-keys,0px) - var(--mc-pan,0px));max-height:calc(100dvh - var(--mc-keys,0px) - env(safe-area-inset-top) - var(--s-3));width:100%;max-width:100%;border-radius:var(--r-pane);border-bottom-left-radius:0;border-bottom-right-radius:0;margin:auto 0 0;padding:var(--s-4) var(--s-5) calc(var(--s-5) + env(safe-area-inset-bottom))}
+html[data-layout=cards] .mc-dialog :is(.mc-square,input,select,.mc-save){min-height:44px;font-size:var(--t-field)}
+html[data-layout=cards] .mc-dialog .mc-square{width:44px}
+.mc-chat.vw{align-self:end;position:relative;bottom:calc(var(--mc-keys,0px) - var(--mc-pan,0px));height:min(74dvh,calc(100% - var(--mc-keys,0px) - env(safe-area-inset-top)));border-radius:var(--r-pane);border-bottom-left-radius:0;border-bottom-right-radius:0;overflow:hidden;padding-top:0;gap:0;background:var(--sheet)}
+.mc-chat .vw-bar{border-bottom:1px solid var(--line);gap:var(--s-1)}
+.mc-chat.vw.is-sheet .vw-body{border-radius:0;box-shadow:none}
+.mc-chat-body{display:flex;min-width:0;flex-direction:column}
+.mc-chat-body .chat-body{overscroll-behavior:contain}
+.mc-chat-body .chat-foot{padding:var(--s-2) var(--s-3) var(--s-3)}
