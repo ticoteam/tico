@@ -191,8 +191,9 @@ def _ops_reader(who: Any) -> bool:
 
 
 def readable_owners(c: Any, who: Any, owners: Any) -> frozenset[str]:
-    """Resolve the teammate Read grants for an automation list in one pass."""
-    if who.role != "bot" or _ops_reader(who):
+    """Resolve the teammate Read grants for an automation list in one pass. A bot's Read on a person, bot or group
+    shows what they own; a person's Read on a bot shows that bot's (docs/permissions.md: Read covers its routines)."""
+    if who.role not in ("bot", "human") or _ops_reader(who):
         return frozenset()
     from . import rooms, teammate_access
 
@@ -200,7 +201,8 @@ def readable_owners(c: Any, who: Any, owners: Any) -> frozenset[str]:
     if who.attempt_id and who.actor == _AU().H.assistant_actor(c) and rooms.run_scope(c, who.attempt_id)[0] == "task":
         return frozenset()
 
-    targets = {owner for owner in owners if _key(owner).startswith(("p:", "b:", "g:"))}
+    kinds = ("p:", "b:", "g:") if who.role == "bot" else ("b:",)
+    targets = {owner for owner in owners if _key(owner).startswith(kinds)}
     if not targets:
         return frozenset()
     levels = teammate_access.levels_many(c, who, targets)
@@ -208,13 +210,14 @@ def readable_owners(c: Any, who: Any, owners: Any) -> frozenset[str]:
 
 
 def may_see(c: Any, who: Any, flow: Any, chart: Any = None, *, aid: Any = "", readable: Any = None):
-    """People see what they oversee. Bots can also see automations owned by teammates they may read."""
+    """People see what they oversee and the automations of the bots they may read. Bots can also see automations
+    owned by teammates they may read."""
     AU = _AU()
     if aid.startswith(AU.INTAKE_AUTOMATION):
         return AU._intake_inbox(c, who, aid) is not None
     if _ops_reader(who):
         return True
-    if who.role == "bot":
+    if who.role in ("bot", "human"):
         owner = flow["owner"]
         if owner in (readable_owners(c, who, (owner,)) if readable is None else readable):
             return True
