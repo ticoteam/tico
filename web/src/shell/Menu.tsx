@@ -12,6 +12,13 @@ import { usePhoneCards } from './phone';
 import { useSheet } from './Sheet';
 import './Menu.css';
 
+// A phone menu pick asks for the board on this history entry, even if the manager chat loads later.
+declare module '@tanstack/history' {
+  interface HistoryState {
+    phoneBoard?: boolean;
+  }
+}
+
 /* The menu: a port of PK.menu and its rail in the design's system/shell.js, with the mock's classes. Its rows are the
    Inbox, Tasks and the rail's sections (desk/model.ts SECTIONS), each section's pages under it. Calendar holds Meetings,
    so there is no Meetings row. Pages a person cannot open are not drawn. Under the places,
@@ -372,6 +379,7 @@ export function Menu(p: MenuProps) {
     <div className="nav-items">
       {list.map(r => {
         const kids = kidsOf(r);
+        const board = phone && r.id === 'tasks' ? { state: { phoneBoard: true }, search: { view: 'board' } as never } : undefined;
         const hasKids = kids.length > 0;
         const canToggle = hasKids && top === r.id && !!r.section;
         const expanded = hasKids && shownSections[r.id] === true;
@@ -408,6 +416,7 @@ export function Menu(p: MenuProps) {
               className={here ? 'nav-item is-active' : 'nav-item'}
               aria-current={here ? 'page' : undefined}
               to={to(r.to)}
+              {...board}
               // the router marks a link to an address the page is under too; only its own address is it
               activeOptions={{ exact: true }}
               onClick={() => setSections({ [r.id]: true })}
@@ -416,10 +425,11 @@ export function Menu(p: MenuProps) {
             </Link>
           ),
           expanded ? (
-            <div key={`${r.id}-kids`} className="nav-kids">
+            <div key={`${r.id}-kids`} className="nav-kids" data-pipelines={board ? '' : undefined}>
               {kids.map(k => (
-                <Link key={k.key} className="nav-kid" to={to(k.to)} activeProps={ACTIVE} activeOptions={{ exact: kids.some(o => o !== k && o.to.startsWith(`${k.to}/`)) }}>
-                  {k.label}
+                <Link key={k.key} className="nav-kid" to={to(k.to)} {...board} activeProps={ACTIVE} activeOptions={{ includeSearch: !board, exact: kids.some(o => o !== k && o.to.startsWith(`${k.to}/`)) }}>
+                  {board ? <span className="nav-label">{k.label}</span> : k.label}
+                  {board && path === k.to && <Icon name="check" />}
                   {k.n ? <span className="nav-pill">{k.n}</span> : null}
                 </Link>
               ))}

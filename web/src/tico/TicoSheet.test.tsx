@@ -7,6 +7,7 @@ import { onJump, ticoRoomQuery, waitsQuery } from '@/conversation';
 import { queryClient } from '@/data';
 import { startLive, stopLive } from '@/live';
 import { FakeEventSource, opening } from '@/live/fake-stream';
+import { PhoneCards } from '@/shell/phone';
 import { SheetContext, type SheetControls } from '@/shell/Sheet';
 import { dot } from '@/tico/dot';
 import { closeSearch } from '@/search/state';
@@ -158,6 +159,37 @@ describe("Tico's head", () => {
     expect(read).toContain('/api/v2/assistant/feed');
     expect(read).toContain('/api/v2/needs-you');
     expect(read.some((p) => p.endsWith('/timeline'))).toBe(true);
+  });
+
+  it('opens the picker over a phone DM, keeping its draft and pinning Assistant below Inbox', async () => {
+    serve(0, false);
+    const container = await show(() => (
+      <PhoneCards
+        page={<p>Page</p>}
+        menu={<p>Menu</p>}
+        chat={<textarea aria-label="Draft" defaultValue="Still here" />}
+        labels={{ chat: 'QA' }}
+        faces={{ chat: <span>QA</span> }}
+        tico={<TicoSheet />}
+      />
+    ), false, 'room1');
+    const mark = screen.getByRole('button', { name: 'Conversations with QA' });
+    fireEvent.click(mark);
+    const sheet = within(await screen.findByRole('region', { name: 'Threads' }));
+    const assistant = sheet.getByRole('button', { name: 'Tico Assistant' });
+    expect(assistant.parentElement?.lastElementChild).toBe(assistant);
+    expect(assistant.previousElementSibling?.textContent).toContain('Inbox');
+    expect(assistant.hasAttribute('aria-current')).toBe(false);
+    fireEvent.click(sheet.getByRole('button', { name: 'Archived threads' }));
+    fireEvent.click(sheet.getByRole('button', { name: 'Back to conversations' }));
+    fireEvent.keyDown(mark, { key: 'Escape' });
+    expect(assistant.closest('.th-sheet')?.hasAttribute('inert')).toBe(true);
+    expect(container.querySelector('.phone')?.getAttribute('data-card')).toBe('chat');
+    expect(screen.getByDisplayValue('Still here')).toBeTruthy();
+    fireEvent.click(mark);
+    fireEvent.click(assistant);
+    expect(container.querySelector('.phone')?.getAttribute('data-card')).toBe('tico');
+    expect(assistant.getAttribute('aria-current')).toBe('true');
   });
 
   it('folded, still turns the Dot on while Tico runs; its chat is read at the first open and stays drawn folded again', async () => {

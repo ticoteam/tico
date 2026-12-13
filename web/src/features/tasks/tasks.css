@@ -33,7 +33,11 @@ div.tk-end{height:1px}
 /* the head's pipeline pick stands alone, so it is the page's name: in ink, its words on the title's axis */
 .tasks-page .pk-crumb .scope-pick{color:var(--ink);margin-top:0}
 :where(html:not([data-layout="cards"])) .tasks-page .pk-crumb .scope-pick{margin-left:calc(var(--s-2h) * -1)}
-html[data-layout="cards"] .tasks-page .pk-crumb .scope-pick{margin-left:calc(var(--s-2) * -1)}
+html[data-layout="cards"] .tasks-page .pk-crumb:has(.scope-pick) :is(.pk-crumb-up,.pk-crumb-sep){display:none}
+html[data-layout="cards"] .tasks-page .pk-head{gap:var(--s-1)}
+html[data-layout="cards"] .tasks-page .pk-crumb:has(.scope-pick){flex:1 1 auto}
+html[data-layout="cards"] .tasks-page .pk-crumb>h1:has(.scope-pick){width:100%}
+html[data-layout="cards"] .tasks-page .pk-crumb .scope-pick{margin-left:0;padding-left:0;max-width:100%}
 
 /* the board: whole columns only; past an edge, an arrow, how many stages lie that way, and how many wait on you */
 .board-wrap.has-more .board{margin-right:var(--s-12)}
@@ -73,6 +77,8 @@ html[data-layout="cards"] .tasks-page.pk-list .filter-row[data-phone]{display:fl
 .board:has(.empty){overflow:visible;-webkit-mask-image:none;mask-image:none}
 .board-in:has(>.empty){width:auto;flex-direction:column}
 .tk-heads{display:flex;gap:calc(var(--s-2) + var(--s-0))}
+html[data-layout="cards"] .tasks-page .tk-heads{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr));gap:var(--s-2)}
+html[data-layout="cards"] .tasks-page .tk-heads .col{padding-bottom:0}
 .tk-heads>.col{flex:1 1 0;width:auto;min-width:0}
 .tk-heads .col-head{position:static;padding:0 0 0 var(--s-3);box-shadow:0 1px 0 var(--line)}
 
