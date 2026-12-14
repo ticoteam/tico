@@ -11,6 +11,7 @@ import ipaddress
 import re
 import time
 import urllib.parse
+import weakref
 from pathlib import Path
 
 
@@ -57,12 +58,12 @@ def inbound_wait_timeout(method, path, body, default, *, query=None):
 
 def gateway_data_timeout(method, path, default):
     """Give the Gateway time to submit a job or finish a synchronous email check."""
-    from clients.gateway import DATA_SERVICES, DATA_TIMEOUT  # with the request: it loads the network stack
-
     prefix = "/api/v2/gateway/data/"
-    if method == "POST" and path.startswith(prefix) and path[len(prefix) :] in DATA_SERVICES:
-        return max(default, DATA_TIMEOUT + 10)
-    return default
+    if method != "POST" or not path.startswith(prefix):
+        return default
+    from clients.gateway import DATA_SERVICES, DATA_TIMEOUT  # only for a Gateway data call: it loads the gateway client
+
+    return max(default, DATA_TIMEOUT + 10) if path[len(prefix) :] in DATA_SERVICES else default
 
 
 # Leave time for the server to finish slow model calls.
@@ -148,6 +149,9 @@ class Client:
 
         self._pool = keepalive.Pool()
         self.opener = keepalive.opener(self._pool)
+        # A Client dropped without close() still closes its idle sockets at once: the opener and its handlers hold each
+        # other, so they wait for the cycle collector.
+        weakref.finalize(self, self._pool.close)
         self._next_tool = None
 
     def close(self):
@@ -184,6 +188,7 @@ class Client:
     ):
         import hashlib
         import random
+        import ssl
         import urllib.error
         import urllib.request
         import uuid
@@ -290,6 +295,7 @@ class Client:
                         download = urllib.request.Request(
                             target, headers={"User-Agent": "Tico-Client/" + CLIENT_VERSION}
                         )
+                        download.fresh = not retries  # a file host's connection is pooled only as the API's would be
                         with self.opener.open(download, timeout=timeout) as response:
                             data = response.read(limit + 1)
                             if len(data) > limit or hashlib.sha256(data).hexdigest() != digest:
@@ -298,7 +304,7 @@ class Client:
                                 ) from exc
                             return data
                     failure = http_failure(exc, key)
-            except (urllib.error.URLError, TimeoutError, ConnectionError):
+            except (urllib.error.URLError, TimeoutError, ConnectionError, ssl.SSLEOFError):
                 failure = APIError(
                     "unavailable",
                     "Tico could not confirm this request; retry with the same operation ID",
@@ -331,6 +337,7 @@ class Client:
     def stream(self, path, query=None, last_event_id=None, timeout=60):
         """Open a server-sent event stream (GET /api/v2/events) and return the open response; read it by lines. An
         HTTP refusal raises APIError as `request` does; a network failure raises APIError `unavailable` (retryable)."""
+        import ssl
         import urllib.error
         import urllib.request
 
@@ -349,7 +356,7 @@ class Client:
         except urllib.error.HTTPError as exc:
             with exc:
                 raise http_failure(exc, None) from None
-        except (urllib.error.URLError, TimeoutError, ConnectionError):
+        except (urllib.error.URLError, TimeoutError, ConnectionError, ssl.SSLEOFError):
             raise APIError("unavailable", "Tico's event stream could not be reached", retryable=True) from None
 
     def get(self, path, /, **query):  # positional: a query may carry its own "path" (file-approvals does)

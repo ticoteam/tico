@@ -452,6 +452,36 @@ def test_the_whole_command_list_reuses_what_was_read_of_the_company_for_a_while(
     assert hubcli.modules_off(["--help"]) == hubcli.modules_off(["--help"]) == off and len(asked) == 8
 
 
+def test_the_module_list_cache_is_private_and_never_follows_a_link(monkeypatch, tmp_path):
+    """The cache names the companies this computer works for: its folder and file are the user's alone, a link put in
+    its place is neither read nor written through, and with no home there is no cache."""
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("TICO_CLI_CACHE", str(cache))
+    monkeypatch.setenv("TICO_CONFIG", str(tmp_path / "no-profiles.json"))
+    monkeypatch.setenv("HUB_API_URL", "http://localhost:9")
+    asked = []
+    monkeypatch.setattr("clients.tico.Client.features", lambda self: asked.append(1) or {"finance": False})
+    hubcli.modules_off(["--help"])
+    file = cache / "modules-off.json"
+    assert (cache.stat().st_mode & 0o777, file.stat().st_mode & 0o777) == (0o700, 0o600)
+    assert [p.name for p in cache.iterdir()] == ["modules-off.json"]  # no temporary file left beside it
+    elsewhere = tmp_path / "elsewhere.json"
+    elsewhere.write_text(file.read_text())
+    before = elsewhere.read_text()
+    file.unlink()
+    file.symlink_to(elsewhere)
+    assert hubcli.modules_off(["--help"]) == frozenset({"finance"}) and asked == [1, 1]  # the link was not read
+    assert not file.is_symlink() and elsewhere.read_text() == before  # replaced by a file; the link's target untouched
+    monkeypatch.delenv("TICO_CLI_CACHE")
+
+    def no_home(cls):
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(hubcli.Path, "home", classmethod(no_home))
+    assert hubcli._modules_file() is None
+    assert hubcli.modules_off(["--help"]) == frozenset({"finance"}) and asked == [1, 1, 1]
+
+
 # Where a company runs Finance Off (its store bound Finance's runtime hooks off), Core still answers for what Finance
 # registered (backend/webhook_hooks.py, backend/rules.py `register_event_action`), and Finance's custody
 # (backend/custody_hooks.py) still keeps its records: - a call to a Finance trigger is acked and recorded as "Finance

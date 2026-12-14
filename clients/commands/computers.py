@@ -414,8 +414,10 @@ def support_file(api, args):
     writes=True,
 )
 def support_report(api, args):
+    import hashlib  # here: loading OpenSSL costs every command line that only parses
+
     message = support_message(args.get("message"))
-    payload = {"message": message, "content_sha256": _sha256(message.encode("utf-8")).hexdigest()}
+    payload = {"message": message, "content_sha256": hashlib.sha256(message.encode("utf-8")).hexdigest()}
     if args.get("include_ids") is False:
         payload["include_ids"] = False
     body = {"payload": payload}
@@ -714,9 +716,3 @@ SUPPORT = (
         example="tico support send --ok rq_1",
     ),
 )
-
-
-def _sha256(data):
-    import hashlib  # here: loading OpenSSL costs every command line that only parses
-
-    return hashlib.sha256(data)

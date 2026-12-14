@@ -1,8 +1,10 @@
 """clients/tico.py's Client keeps one connection open across its requests (clients/keepalive.py), and never reuses one
 it cannot: an answer not read to its end, one the server said it closes, or one it closed while idle."""
 
+import http.client
 import json
 import select
+import ssl
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -35,6 +37,12 @@ class _Hub(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         for name, value in extra.items():
             self.send_header(name, value)
+        if self.path.endswith("/short"):  # a body cut off before the bytes its Content-Length names
+            self.send_header("Content-Length", str(len(data) + 100))
+            self.end_headers()
+            self.wfile.write(data)
+            self.close_connection = True
+            return
         if self.path.endswith("/chunked"):
             self.send_header("Transfer-Encoding", "chunked")
             self.end_headers()
@@ -150,3 +158,52 @@ def test_closing_a_client_closes_its_idle_connections(hub):
     client.get("me")  # still usable: a new connection
     client.close()
     assert _connections(hub) == 2
+
+
+def test_an_answer_cut_short_of_its_content_length_never_returns_its_connection(hub):
+    with Client(hub.url, "acme-token", retries=2) as client:
+        with client.opener.open(f"{hub.url}/api/v2/short", timeout=5) as response:
+            with pytest.raises(http.client.IncompleteRead):
+                response.read()
+        assert client._pool._idle == {}
+
+
+def test_a_client_dropped_without_close_closes_its_idle_connection_at_once(hub):
+    client = Client(hub.url, "acme-token", retries=2)
+    client.get("me")
+    [(conn, _)] = next(iter(client._pool._idle.values()))
+    sock = conn.sock
+    del client  # the opener's cycle with its handlers is left for the collector; the sockets are not
+    assert conn.sock is None and sock.fileno() == -1
+
+
+def test_a_reused_connection_takes_the_default_timeout_when_the_caller_names_none(hub):
+    with Client(hub.url, "acme-token", retries=2) as client:
+        client.get("me")
+        with client.opener.open(f"{hub.url}/api/v2/me") as response:  # urllib's default: socket's global timeout
+            assert json.load(response)["ok"]
+    assert _connections(hub) == 1
+
+
+def test_a_tls_eof_on_a_reused_connection_is_sent_again_and_otherwise_reported_as_unavailable(hub, pauses):
+    """An HTTPS server that closes an idle connection without close_notify fails its reuse with an SSLEOFError, which
+    is no ConnectionError: it is a dropped connection all the same."""
+    with Client(hub.url, "acme-token", retries=2) as client:
+        client.get("me")
+        [(conn, _)] = next(iter(client._pool._idle.values()))
+
+        def eof():
+            raise ssl.SSLEOFError(8, "EOF occurred in violation of protocol")
+
+        conn.getresponse = eof
+        assert client.get("me")["ok"]
+    assert _connections(hub) == 2 and pauses == []
+    with Client(hub.url, "acme-token", retries=0) as client:
+
+        def refused(*args, **kw):
+            raise ssl.SSLEOFError(8, "EOF occurred in violation of protocol")
+
+        client.opener.open = refused
+        with pytest.raises(APIError) as failed:
+            client.get("me")
+    assert failed.value.code == "unavailable" and failed.value.retryable

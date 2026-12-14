@@ -300,6 +300,8 @@ def image_type(data):
 
 def data_url_of(ref, kinds=("image/png", "image/jpeg", "image/webp")):
     """(data URL, {name, sha256}) for a reference file on this computer: a PNG, JPEG or WebP (of `kinds`) of 2 MiB or less."""
+    import hashlib  # here: loading OpenSSL costs every command line that only parses
+
     path = Path(ref).expanduser()
     data = path.read_bytes()
     mime = image_type(data)
@@ -309,7 +311,7 @@ def data_url_of(ref, kinds=("image/png", "image/jpeg", "image/webp")):
         raise ValueError(f"{path.name} is not a {words} of 2 MiB or less")
     return f"data:{mime};base64," + base64.b64encode(data).decode(), {
         "name": path.name,
-        "sha256": _sha256(data).hexdigest(),
+        "sha256": hashlib.sha256(data).hexdigest(),
     }
 
 
@@ -914,9 +916,3 @@ GATEWAY = (
         example="tico gateway job gd_0123456789abcdef01234567",
     ),
 )
-
-
-def _sha256(data):
-    import hashlib  # here: loading OpenSSL costs every command line that only parses
-
-    return hashlib.sha256(data)

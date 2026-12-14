@@ -16,6 +16,8 @@ connection, rather than failing over to its caller's retry and its pause.
 import functools
 import http.client
 import select
+import socket
+import ssl
 import threading
 import time
 import urllib.error
@@ -25,6 +27,11 @@ import urllib.request
 # proxies in front of it after minutes), so a reused connection is one the server still holds.
 IDLE_SECONDS = 30
 IDLE_PER_HOST = 4  # the most idle connections kept per host; one per thread that calls at once
+
+
+# How a reused connection the server has closed fails: a reset or EOF, or over TLS an EOF without close_notify (an
+# SSLEOFError, which is no ConnectionError). A refused certificate is neither, and fails as it would on a new connection.
+DROPPED = (ConnectionError, ssl.SSLEOFError)
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -88,7 +95,9 @@ class _Response(http.client.HTTPResponse):
     release = None
 
     def close(self):
-        finished = not self.will_close and (self.fp is None or (not self.chunked and self.length == 0))
+        # Read to its end: a chunked answer's last chunk read, or every byte its Content-Length named (a body cut short
+        # closes fp too, with bytes still owed, and leaves the connection mid-answer).
+        finished = not self.will_close and (self.fp is None if self.chunked else self.length == 0)
         super().close()
         release, self.release = self.release, None
         if release is not None:
@@ -110,7 +119,7 @@ class _Pooled:
             raise urllib.error.URLError("no host given")
         key = (http_class, host, req._tunnel_host)
         headers = dict(req.unredirected_hdrs)
-        headers.update(req.headers)
+        headers.update({k: v for k, v in req.headers.items() if k not in headers})  # urllib's own precedence
         headers = {name.title(): val for name, val in headers.items()}
         tunnel_headers = {}
         if req._tunnel_host and "Proxy-Authorization" in headers:  # for the proxy alone, never sent on to the server
@@ -119,11 +128,13 @@ class _Pooled:
         conn = None if fresh else self.pool.take(key)
         if conn is not None:
             conn.timeout = req.timeout
-            conn.sock.settimeout(req.timeout)
+            conn.sock.settimeout(
+                socket.getdefaulttimeout() if req.timeout is socket._GLOBAL_DEFAULT_TIMEOUT else req.timeout
+            )
             try:
                 return self._exchange(key, conn, req, headers)
-            except (urllib.error.URLError, ConnectionError) as err:
-                dropped = isinstance(err, ConnectionError) or isinstance(getattr(err, "reason", None), ConnectionError)
+            except (urllib.error.URLError, *DROPPED) as err:
+                dropped = isinstance(err, DROPPED) or isinstance(getattr(err, "reason", None), DROPPED)
                 if not dropped or hasattr(req.data, "read"):
                     raise
         conn = http_class(host, timeout=req.timeout, **http_conn_args)

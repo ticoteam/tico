@@ -24,6 +24,7 @@ this Mac's runner credential (`~/.config/tico/runner.json`).
 """
 
 import argparse
+import contextlib
 import contextvars
 import copy
 import difflib
@@ -1916,13 +1917,21 @@ def modules_off(argv, profile=None, refused=False):
 
 def _modules_file():
     """Where the CLI keeps what it last read of each company's modules: in TICO_CLI_CACHE (a folder, or `off` for
-    nowhere), else ~/.cache/tico. Never a secret: a company's URL and the module names it runs off."""
-    where = os.environ.get("TICO_CLI_CACHE") or str(Path.home() / ".cache" / "tico")
+    nowhere), else ~/.cache/tico; nowhere when there is no home. It names the companies this computer works for, so
+    the folder is the user's alone (0700) and the file too (0600)."""
+    where = os.environ.get("TICO_CLI_CACHE")
+    if not where:
+        try:
+            where = str(Path.home() / ".cache" / "tico")
+        except RuntimeError:  # no HOME and no passwd entry
+            return None
     return None if where == "off" else Path(where) / "modules-off.json"
 
 
 def _modules_read(path):
     try:
+        if path.is_symlink():  # not followed: the file is only ever this one, written in place
+            return {}
         seen = json.loads(path.read_text())
     except (OSError, ValueError):
         return {}
@@ -1957,13 +1966,19 @@ def _remember_modules(url, off):
         return
     seen = {u: e for u, e in _modules_read(path).items() if isinstance(e, dict) and _fresh(e)}
     seen[url] = {"off": sorted(off), "at": _now()}
+    import tempfile
+
+    part = None
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        part = path.with_name(f"{path.name}.{os.getpid()}")
-        part.write_text(json.dumps(seen))
-        os.replace(part, path)
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        # a new file of this process's alone (O_EXCL, 0600), never one a link points at, then moved over the old one
+        with tempfile.NamedTemporaryFile("w", dir=path.parent, prefix=path.name + ".", delete=False) as part:
+            part.write(json.dumps(seen))
+        os.replace(part.name, path)
     except OSError:
-        pass
+        if part is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(part.name)
 
 
 def run(argv, who, profile=None, fields=None):
