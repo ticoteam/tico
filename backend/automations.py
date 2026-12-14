@@ -2390,7 +2390,8 @@ class Doorbell:
                 if self.hub.worker is not None:
                     self.hub.worker.wake()
                 else:
-                    await asyncio.to_thread(self.hub.drain)
+                    # A fresh context: the drain acts for no one, never as the request's caller, token or run.
+                    await asyncio.to_thread(contextvars.Context().run, self.hub.drain)
             await send(message)
 
         await self.app(scope, receive, ring)

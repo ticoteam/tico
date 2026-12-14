@@ -658,10 +658,10 @@ class RequestGuard:
             async def started(message):
                 nonlocal answered
                 if message["type"] == "http.response.start":
-                    answered = True
                     tico.state.fair_share.done(held.share)
                     held.share = None
                     edit(_Started(message))
+                    answered = True
                 await send(message)
 
             await (early or self.app)(scope, _body_receive(request), started)

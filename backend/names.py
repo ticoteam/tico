@@ -69,6 +69,8 @@ def _collect(node, found, notices):
     if isinstance(node, dict):
         plain = True
         for key, value in node.items():
+            if not isinstance(key, str):
+                plain = False
             if (key in ACTOR_KEYS or key in LISTED_KEYS) and _is_id(value):
                 found.add(value)
             elif key in LIST_NAMES and isinstance(value, list):

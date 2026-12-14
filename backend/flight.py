@@ -518,6 +518,9 @@ class RequestTiming:
                     + (", " + extra if extra else "")
                 )
                 record(headers, message["status"])
+                # The request is recorded: what a stream's body runs after this is no longer its cost or its route.
+                _COST.set(None)
+                _ROUTE.set(None)
             await send(message)
 
         try:
