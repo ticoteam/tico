@@ -363,7 +363,7 @@ async fn body(
             }
             return Ok(out);
         }
-        if out.len() + size > MAX_BODY {
+        if size > MAX_BODY.saturating_sub(out.len()) {
             return Err((413, "Request too large"));
         }
         while rest.len() < size + 2 {
@@ -374,6 +374,40 @@ async fn body(
         out.extend_from_slice(&rest[..size]);
         rest.drain(..size + 2);
     }
+}
+
+/// The server's address for a call to `target`: under the server's tool proxy, and still there once the address is
+/// read as a URL. A path with a `.` or `..` segment (written plainly or percent-encoded), a backslash, an encoded slash,
+/// a fragment, a space or a control character is refused: a URL parser would read it as a path elsewhere on the server.
+fn forward_url(upstream: &str, target: &str) -> Option<reqwest::Url> {
+    if target
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || c == '\\' || c == '#')
+    {
+        return None;
+    }
+    let path = target.split('?').next().unwrap_or_default();
+    let lower = path.to_ascii_lowercase();
+    if !path.starts_with(PREFIX) || lower.contains("%2f") || lower.contains("%5c") {
+        return None;
+    }
+    if lower
+        .split('/')
+        .map(|segment| segment.replace("%2e", "."))
+        .any(|segment| segment == "." || segment == "..")
+    {
+        return None;
+    }
+    let base = reqwest::Url::parse(upstream).ok()?;
+    let url = reqwest::Url::parse(&format!("{}{target}", upstream.trim_end_matches('/'))).ok()?;
+    let under = format!("{}{PREFIX}", base.path().trim_end_matches('/'));
+    (url.scheme() == base.scheme()
+        && url.host_str() == base.host_str()
+        && url.port_or_known_default() == base.port_or_known_default()
+        && url.username() == base.username()
+        && url.password() == base.password()
+        && url.path().starts_with(&under))
+    .then_some(url)
 }
 
 /// One call: read it, find the stand-in an attempt lent, swap in its token, send it to the server's tool proxy and
@@ -436,6 +470,9 @@ async fn serve(
         )
         .await;
     }
+    let Some(url) = forward_url(&upstream, &target.replace(&stand_in, &token)) else {
+        return answer(&mut socket, 400, "Not a Tico tool proxy path").await;
+    };
     let Ok(method) = reqwest::Method::from_bytes(method.as_bytes()) else {
         return answer(&mut socket, 405, "Unknown method").await;
     };
@@ -449,7 +486,6 @@ async fn serve(
         Ok(body) => body,
         Err((status, why)) => return answer(&mut socket, status, why).await,
     };
-    let url = format!("{upstream}{}", target.replace(&stand_in, &token));
     let mut request = client.request(method.clone(), url).body(body);
     for (k, v) in &headers {
         if !DROP_REQUEST.contains(&k.as_str()) {
@@ -662,6 +698,40 @@ pub(crate) mod tests {
         let s = lease.stand_in().to_string();
         let elsewhere = call(relay.base(), &get("/api/v2/tasks", &format!("Bearer {s}"))).await;
         assert!(elsewhere.starts_with("HTTP/1.1 404"), "{elsewhere}");
+        // Nor a path a URL parser would read as somewhere else on the server.
+        for path in [
+            "/api/v2/tool-proxy/../../../api/v2/tasks",
+            "/api/v2/tool-proxy/close-crm/../../tasks",
+            "/api/v2/tool-proxy/%2e%2e/%2E%2e/tasks",
+            "/api/v2/tool-proxy/.%2e/x",
+            "/api/v2/tool-proxy/./x",
+            "/api/v2/tool-proxy/x\\..\\..\\tasks",
+            "/api/v2/tool-proxy/x%2f..%2f..%2ftasks",
+            "/api/v2/tool-proxy/x%5c..%5ctasks",
+        ] {
+            let refused = call(relay.base(), &get(path, &format!("Bearer {s}"))).await;
+            assert!(refused.starts_with("HTTP/1.1 400"), "{path}: {refused}");
+        }
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "a refused path reached the server"
+        );
+        assert!(forward_url(
+            "http://server:8080",
+            "/api/v2/tool-proxy/close-crm/v1/leads?q=a.b"
+        )
+        .is_some());
+        assert!(forward_url(
+            "http://server:8080/hub",
+            "/api/v2/tool-proxy/close-crm/v1/leads"
+        )
+        .is_some_and(|u| u.path() == "/hub/api/v2/tool-proxy/close-crm/v1/leads"));
+        // A chunk size past what memory can count is refused, not wrapped.
+        let huge = format!(
+            "POST /api/v2/tool-proxy/close-crm/mcp HTTP/1.1\r\nHost: x\r\nX-Api-Key: {s}\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nh\r\nffffffffffffffff\r\n"
+        );
+        let refused = call(relay.base(), &huge).await;
+        assert!(refused.starts_with("HTTP/1.1 413"), "{refused}");
         let chunked = format!(
             "POST /api/v2/tool-proxy/close-crm/mcp HTTP/1.1\r\nHost: x\r\nX-Api-Key: {s}\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n"
         );
