@@ -33,6 +33,10 @@ export interface DeckProps {
   /** Controlled Pass popover open state (for keyboard shortcut P). */
   passOpen?: boolean;
   onPassOpenChange?: (open: boolean) => void;
+  /** Copy a Team side-chat message into the external Email ReplyBar and switch to Email. */
+  onUseInEmail?: (text: string) => void;
+  /** 1-click "Hide similar" rule teaching from a Main card. */
+  onTeachHide?: (item: InboxItem) => void;
   /** Under the row of actions, on a computer: the box that replies on the card (ReplyBar). */
   reply?: ReactNode;
   /** Called right before a committed swipe triggers triage, so the page skips adding a second fade. */
@@ -64,6 +68,7 @@ export function TriageBar({
   passOpen = false,
   onPassOpenChange,
   onPassed,
+  onTeachHide,
 }: {
   item: InboxItem;
   triage: Triage;
@@ -73,6 +78,7 @@ export function TriageBar({
   passOpen?: boolean;
   onPassOpenChange?: (open: boolean) => void;
   onPassed?: () => void;
+  onTeachHide?: (item: InboxItem) => void;
 }) {
   const navigate = useNavigate();
   const phone = useCards();
@@ -269,16 +275,19 @@ export function TriageBar({
               Push back
             </Button>
           ))}
-        {canMove && (
+        {(canMove || onTeachHide) && (
           <Drop
             key={`more:${item.item_ref}`}
             trigger={<IconButton icon="more" label="More task actions" className="ibx-icon" disabled={busy} />}
             side="top"
             align="start"
           >
-            {pipelinesReady && hasNext && primaryMove !== 'next' && <MenuItem label="Move forward" icon="arrow" onSelect={() => void moveTask('next')} />}
-            {primaryMove !== 'done' && <MenuItem label="Mark done" icon="check" onSelect={() => void moveTask('done')} />}
-            <MenuItem label="Close task" icon="archive" onSelect={() => void moveTask('closed')} />
+            {canMove && pipelinesReady && hasNext && primaryMove !== 'next' && (
+              <MenuItem label="Move forward" icon="arrow" onSelect={() => void moveTask('next')} />
+            )}
+            {canMove && primaryMove !== 'done' && <MenuItem label="Mark done" icon="check" onSelect={() => void moveTask('done')} />}
+            {canMove && <MenuItem label="Close task" icon="archive" onSelect={() => void moveTask('closed')} />}
+            {onTeachHide && <MenuItem label="Hide similar" icon="filter" onSelect={() => onTeachHide(item)} />}
           </Drop>
         )}
         <PassMenu
@@ -322,6 +331,16 @@ export function TriageBar({
         icon
         onPassed={onPassed}
       />
+      {onTeachHide && (
+        <Drop
+          key={`more:${item.item_ref}`}
+          trigger={<IconButton icon="more" label="More card actions" className="ibx-icon" />}
+          side="top"
+          align="start"
+        >
+          <MenuItem label="Hide similar" icon="filter" onSelect={() => onTeachHide(item)} />
+        </Drop>
+      )}
       <CardActionInfo key={`info:${item.item_ref}`} guide={guide} />
     </>,
     <>
@@ -387,6 +406,8 @@ export function InboxDeck({
   onSegmentChange,
   passOpen = false,
   onPassOpenChange,
+  onUseInEmail,
+  onTeachHide,
   reply,
   onSwipeCommit,
 }: DeckProps) {
@@ -565,7 +586,14 @@ export function InboxDeck({
           </div>
         )}
         <div key={current.item_ref} ref={cardEl} className="ibx-swipe-card">
-          <InboxCard item={current} triage={triage} slot={slot} segment={segment} onSegmentChange={onSegmentChange} />
+          <InboxCard
+            item={current}
+            triage={triage}
+            slot={slot}
+            segment={segment}
+            onSegmentChange={onSegmentChange}
+            onUseInEmail={onUseInEmail}
+          />
         </div>
       </div>
       <footer className="ibx-act" data-testid={`inbox-acts:${current.item_ref}`}>
@@ -578,6 +606,7 @@ export function InboxDeck({
           passOpen={passOpen}
           onPassOpenChange={onPassOpenChange}
           onPassed={() => onSegmentChange?.('team')}
+          onTeachHide={onTeachHide}
         />
         {reply}
       </footer>

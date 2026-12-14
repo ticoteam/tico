@@ -760,3 +760,26 @@ def test_delegated_personal_mailbox_in_sources_taints_assistant_turn_while_share
     put(api, "inbox/sources", {"modes": {"email:box-exec": "all", "email:box-team": "off"}}, token="ben-test")
     assert "mail:box-exec:t-ana@acme.example" in refs(api)
     assert tainted == ["ana@acme.example"]
+
+
+def test_hidden_by_factual_reason_attached_only_on_hidden_items():
+    from backend import inbox as inbox_mod
+    from backend import inbox_rank as rank_
+
+    assert inbox_mod._hidden_by({"lane": "mail", "list_id": "news.acme.example"}) == "Mailing list · matched Hide rules"
+    assert (
+        inbox_mod._hidden_by({"lane": "mail", "_labels": ["CATEGORY_PROMOTIONS"]}) == "Promotion · matched Hide rules"
+    )
+    assert (
+        inbox_mod._hidden_by({"lane": "mail", "sender": "Receipts <billing@vendor.example>"})
+        == "From vendor.example · matched Hide rules"
+    )
+    assert inbox_mod._hidden_by({"lane": "threads", "audience": "company"}) == "Company thread · matched Hide rules"
+    assert inbox_mod._hidden_by({"lane": "tasks"}) == "Task · matched Hide rules"
+
+    item = rank_.Item("mail:b:t1", "mail", "2026-12-10T00:00:00Z", "v1")
+    cd = {"item_ref": "mail:b:t1", "lane": "mail", "sender": "News <a@digest.example>", "list_id": "digest"}
+    pub_hidden = inbox_mod._public(None, cd, rank_.Ranked(item, "hidden", 0.2), False)
+    pub_main = inbox_mod._public(None, cd, rank_.Ranked(item, "main", 0.6), False)
+    assert pub_hidden["hidden_by"] == "Mailing list · matched Hide rules"
+    assert "hidden_by" not in pub_main

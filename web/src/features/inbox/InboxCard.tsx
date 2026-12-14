@@ -1,11 +1,13 @@
-import { useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useState } from 'react';
 import { ApiError } from '@/api/client';
 import type { TaskRequirement } from '@/api/schema';
-import { Conversation, MessageBones } from '@/conversation';
+import { Conversation, MessageBones, rowsOf, timelineQuery } from '@/conversation';
+import { meQuery } from '@/data';
 import { useActorIdentity } from '@/data/directory';
 import { AnswerDone, askOf, AskSlot, Decision, HeldBox, holdQuery, RequestCard, reviewHref, targetOf, taskDetailQuery } from '@/features/task/exports';
 import { flowQuery } from '@/features/tasks/routing';
-import { letterQuery, senderName } from '@/features/threads/routing';
+import { letterQuery, senderName, type Letter } from '@/features/threads/routing';
 import { Ago } from '@/kit/Ago';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
@@ -14,6 +16,7 @@ import { Link } from '@/kit/Link';
 import { Pill } from '@/kit/Pill';
 import { Segmented } from '@/kit/Segmented';
 import { Dot } from '@/tico/dot';
+import { receivedLetters, splitQuotedMail } from './mailFormat';
 import type { InboxItem } from './queries';
 import { answeredHere, inlineOf, nativeHref, pin, type Triage } from './triage';
 
@@ -232,12 +235,85 @@ function ThreadBody({ item }: { item: InboxItem }) {
   );
 }
 
-/** A Mail item: its letters read live from Gmail (the Inbox list carries headers alone); the box under the card replies. */
+function LetterView({
+  letter,
+  defaultOpen,
+}: {
+  letter: Letter;
+  defaultOpen: boolean;
+}) {
+  const [toggled, setToggled] = useState(false);
+  const [showQuote, setShowQuote] = useState(false);
+  const open = toggled ? !defaultOpen : defaultOpen;
+  const raw = letter.body ?? letter.snippet ?? '';
+  const { main, quoted } = splitQuotedMail(raw);
+  const snippet = (letter.snippet || main || '').replace(/\s+/g, ' ').trim();
+  const who = senderName(letter) || 'Unknown sender';
+  const dateIso = letter.epoch ? new Date(letter.epoch * 1000).toISOString() : undefined;
+
+  if (!open) {
+    return (
+      <article className="ibx-letter is-collapsed">
+        <button type="button" className="ibx-letter-head" aria-expanded={false} onClick={() => setToggled((v) => !v)}>
+          <span className="ibx-letter-from">{who}</span>
+          <span className="ibx-letter-snip">{snippet}</span>
+          {dateIso && <Ago at={dateIso} />}
+        </button>
+      </article>
+    );
+  }
+
+  return (
+    <article className="ibx-letter">
+      <div className="ibx-letter-top">
+        {!defaultOpen ? (
+          <button type="button" className="ibx-letter-head is-open" aria-expanded onClick={() => setToggled((v) => !v)}>
+            <span className="ibx-letter-from">{who}</span>
+            {dateIso && <Ago at={dateIso} />}
+          </button>
+        ) : (
+          <>
+            <span className="ibx-letter-from">{who}</span>
+            {dateIso && <Ago at={dateIso} />}
+          </>
+        )}
+      </div>
+      <div className="ibx-letter-body">{main || raw}</div>
+      {quoted && (
+        <div className="ibx-quote-wrap">
+          <button
+            type="button"
+            className="ibx-quote-toggle"
+            aria-expanded={showQuote}
+            onClick={() => setShowQuote((v) => !v)}
+          >
+            {showQuote ? 'Hide quoted' : '…'}
+          </button>
+          {showQuote && <div className="ibx-letter-quoted">{quoted}</div>}
+        </div>
+      )}
+      {letter.attachments && letter.attachments.length > 0 && (
+        <div className="ibx-letter-atts" aria-label="Attachments">
+          {letter.attachments.map((att, i) => (
+            <span key={`${att.name}:${i}`} className="ibx-att-chip">
+              <Icon name="file" />
+              <span>{att.name}</span>
+            </span>
+          ))}
+        </div>
+      )}
+    </article>
+  );
+}
+
+/** A Mail item: its letters read live from Gmail (the Inbox list carries headers alone); older messages in a thread
+    collapse to 1-line headers, quoted history folds behind `…`, and unsent drafts live in ReplyBar. */
 function MailBody({ item }: { item: InboxItem }) {
   const box = item.mailbox ?? '';
   const id = item.mail_thread_id ?? '';
   const { data, isPending, isError, error, refetch } = useQuery({ ...letterQuery(box, id), enabled: !!box && !!id });
   const notConnected = error instanceof ApiError && (error.status === 403 || error.code === 'not_connected');
+  const letters = receivedLetters(data);
   return (
     <div className="ibx-body">
       {isPending ? (
@@ -260,12 +336,13 @@ function MailBody({ item }: { item: InboxItem }) {
             </>
           )}
         </div>
+      ) : letters.length === 0 && (data?.length ?? 0) > 0 ? (
+        <p className="ibx-status" role="status">
+          Draft ready in the reply box below.
+        </p>
       ) : (
-        data.map((l) => (
-          <article key={l.msg_id} className="ibx-letter">
-            <div className="ibx-letter-from">{senderName(l)}</div>
-            <div className="ibx-letter-body">{l.body ?? l.snippet}</div>
-          </article>
+        letters.map((l, idx) => (
+          <LetterView key={l.msg_id} letter={l} defaultOpen={idx === letters.length - 1} />
         ))
       )}
     </div>
@@ -305,11 +382,28 @@ function SideSegment({
   );
 }
 
-/** Linked internal Team side chat folded onto an Inbox card; marks itself read when opened and never posts externally. */
-function SideChatBody({ threadId }: { threadId: string }) {
+/** Linked internal Team side chat folded onto an Inbox card; marks itself read when opened and never posts externally.
+    When attached to a Mail card, offers a one-tap "Use reply" bridge copying the latest team reply into the email box. */
+function SideChatBody({ threadId, onUseInEmail }: { threadId: string; onUseInEmail?: (text: string) => void }) {
+  const me = useQuery(meQuery).data?.id;
+  const tl = useInfiniteQuery({ ...timelineQuery(threadId), enabled: !!onUseInEmail });
+  const msgs = rowsOf(tl.data);
+  const latestFromTeam = me
+    ? [...msgs].reverse().find((m) => !m.deleted && !m.pending && (m.body ?? '').trim() && m.sender_id !== me)
+    : undefined;
+  const candidate = latestFromTeam?.body?.trim() ?? '';
+
   return (
     <div className="ibx-body ibx-chat ibx-side-chat" data-testid="inbox-side-chat">
       <Conversation id={threadId} variant="side" title="Team chat" canPost={false} />
+      {onUseInEmail && candidate && (
+        <div className="ibx-use-mail" role="region" aria-label="Copy reply into email">
+          <span className="ibx-use-mail-label">Copy latest team message to email reply</span>
+          <Button variant="quiet" onClick={() => onUseInEmail(candidate)}>
+            Use reply
+          </Button>
+        </div>
+      )}
     </div>
   );
 }
@@ -322,12 +416,14 @@ export function InboxCard({
   slot,
   segment = 'source',
   onSegmentChange,
+  onUseInEmail,
 }: {
   item: InboxItem;
   triage: Triage;
   slot?: HTMLElement | null;
   segment?: 'source' | 'team';
   onSegmentChange?: (next: 'source' | 'team') => void;
+  onUseInEmail?: (text: string) => void;
 }) {
   const showSide = segment === 'team' && !!item.side?.thread_id;
   return (
@@ -342,7 +438,10 @@ export function InboxCard({
       )}
       {item.side && <SideSegment item={item} segment={segment} onSegmentChange={onSegmentChange} />}
       {showSide ? (
-        <SideChatBody threadId={item.side!.thread_id} />
+        <SideChatBody
+          threadId={item.side!.thread_id}
+          onUseInEmail={item.lane === 'mail' ? onUseInEmail : undefined}
+        />
       ) : item.lane === 'tasks' ? (
         <TaskBody item={item} triage={triage} slot={slot} />
       ) : item.lane === 'threads' ? (

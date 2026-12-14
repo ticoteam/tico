@@ -24,6 +24,8 @@ export {
   type LatestUpdates,
   letterQuery,
   replyMail,
+  sendMailDraft,
+  discardMailDraft,
 } from './queries';
 export { isDm, othersOf, senderName, type Letter } from './model';
 

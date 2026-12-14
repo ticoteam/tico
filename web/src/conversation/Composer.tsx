@@ -162,7 +162,10 @@ const allActors = (d: { actors: Actor[] }) => d.actors;
     people and agents the viewer may see: arrows move, Enter or Tab picks, Escape closes. */
 export function Composer({ id, me, to, onSend, fill, label: own, attach = true, needsText = false, canSend = true, mentions = true, mentionFirst = NOBODY, mentionOnly, chip, onText, hidden = false }: ComposerProps) {
   const cards = useCards();
-  const [text, setText] = useState(() => readDraft(me, id));
+  const [text, setText] = useState(() => {
+    const saved = readDraft(me, id);
+    return fill && (!fill.blank || !saved.trim()) ? fill.text : saved;
+  });
   const attachments = use(AttachmentDrafts);
   const key = draftKey(me, id);
   const [files, setFiles] = useState<File[]>(() => attachments?.get(key) ?? []);
@@ -246,17 +249,20 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
     return true;
   };
   // Another conversation in the same box: its own draft.
-  if (shownFor !== `${me}:${id}`) {
+  const switched = shownFor !== `${me}:${id}`;
+  const baseText = switched ? readDraft(me, id) : text;
+  if (switched) {
     setShownFor(`${me}:${id}`);
-    setText(readDraft(me, id));
+    setText(baseText);
     setFiles(attachments?.get(key) ?? []);
     forget();
   }
   if (fill !== filled) {
     setFilled(fill);
     if (fill) {
-      if (!fill.blank || !text.trim()) {
+      if (!fill.blank || !baseText.trim()) {
         setText(fill.text);
+        if (!fill.blank) writeDraft(me, id, fill.text);
         forget();
       }
     }

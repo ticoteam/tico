@@ -211,6 +211,8 @@ export interface Letter {
   subject?: string;
   snippet?: string;
   labels?: string[];
+  /** Present on Gmail draft messages returned inside a thread (`with_draft_ids`). */
+  draft_id?: string;
   has_attachment?: boolean;
   body?: string;
   /** With the body (an open mail): each file's name and bytes. */

@@ -738,9 +738,38 @@ def _after(cursor: str | None) -> tuple[tuple[float, datetime, str], str] | None
     return rank_.order_key(score, created_at, item_ref), order
 
 
+def _hidden_by(cd: dict[str, Any]) -> str:
+    """Factual, zero-cost reason cue for an item placed in `hidden` by Decide against the person's Hide rules."""
+    lane = cd.get("lane")
+    if lane == "mail":
+        if cd.get("list_id"):
+            return "Mailing list · matched Hide rules"
+        labels = set(cd.get("_labels") or [])
+        if "CATEGORY_PROMOTIONS" in labels:
+            return "Promotion · matched Hide rules"
+        if "CATEGORY_UPDATES" in labels:
+            return "Automated update · matched Hide rules"
+        if "CATEGORY_FORUMS" in labels:
+            return "Forum · matched Hide rules"
+        _name, addr = parseaddr(str(cd.get("sender") or ""))
+        domain = addr.partition("@")[2].strip().lower()
+        if domain:
+            return f"From {domain} · matched Hide rules"
+        return "Matched your Hide rules"
+    if lane == "threads":
+        if cd.get("audience") == "company":
+            return "Company thread · matched Hide rules"
+        return "Matched your Hide rules"
+    if lane == "tasks":
+        return "Task · matched Hide rules"
+    return "Matched your Hide rules"
+
+
 def _public(c: Any, cd: dict[str, Any], r: rank_.Ranked, pinned: bool) -> dict[str, Any]:
     out = {k: v for k, v in cd.items() if not k.startswith("_") and v is not None}
     out.update(section=r.section, score=r.score, pinned=pinned)
+    if r.section == "hidden":
+        out["hidden_by"] = _hidden_by(cd)
     if cd["lane"] == "tasks":
         out["item_version"] = task_version(c, cd)
     return out
