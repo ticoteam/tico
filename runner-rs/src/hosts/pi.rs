@@ -21,7 +21,7 @@
 //! naming that URL and the key's variable, never the key itself.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -274,6 +274,14 @@ fn write_agent_dir(settings: &Settings, env: &Env, mut files: Value) -> Option<P
             .join(bot)
             .join(agent_dir_name(&files)),
     };
+    if settings
+        .identity
+        .or_else(crate::isolation::identity)
+        .is_none()
+    {
+        // The turn runs as the runner's own user: nothing to step down to, so no Python to start.
+        return write_own_agent_dir(&dir, &files).ok().map(|()| dir);
+    }
     // The agent directory can be changed by the turn. Prepare it as that unprivileged user;
     // no privileged open or write may follow a link planted by a harness or a sibling. Isolated (-I): with no HOME,
     // Python finds the passwd home, the shared one, and would run a sibling's user site as the turn user.
@@ -309,6 +317,43 @@ for name,value in body.items():
         return None;
     }
     Some(dir)
+}
+
+/// `write_agent_dir`'s files when the turn runs as the runner's own user, written as its Python does under isolation:
+/// the folder made 0700 when new, and each file created new beside its name (0600, never through a link) and moved
+/// into place, so a reader sees the old file or the new one whole.
+fn write_own_agent_dir(dir: &Path, files: &Value) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
+        _ => {}
+    }
+    for (name, value) in files.as_object().into_iter().flatten() {
+        let temp = dir.join(format!(
+            ".{name}.{}.{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let mut out = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&temp)?;
+        let written = serde_json::to_writer(&mut out, value)
+            .map_err(std::io::Error::other)
+            .and_then(|()| out.flush())
+            .and_then(|()| std::fs::rename(&temp, dir.join(name)));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&temp);
+        }
+        written?;
+    }
+    Ok(())
 }
 
 /// pi's `mcp.json` for a turn: the same servers Claude Code is given (hosts/claude.rs `argv`), in pi's format. The
@@ -2469,6 +2514,42 @@ mod tests {
         // the turn names `tool_search` and no `mcp__` entry, so every server's tools are found by search, none up front.
         assert!(TOOLS.split(',').any(|t| t == "tool_search"));
         assert!(!TOOLS.split(',').any(|t| t.starts_with("mcp__")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_runners_own_agent_dir_is_written_private_and_never_through_a_planted_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir =
+            std::env::temp_dir().join(format!("pi-own-dir-{}", uuid::Uuid::new_v4().simple()));
+        let agent = dir.join("runtime/pi-agent/acme/x");
+        std::fs::create_dir_all(&agent).unwrap();
+        let outside = dir.join("outside.json");
+        std::fs::write(&outside, "kept").unwrap();
+        std::os::unix::fs::symlink(&outside, agent.join("settings.json")).unwrap();
+        write_own_agent_dir(&agent, &json!({"settings.json": {"a": 1}})).unwrap();
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "kept");
+        let written = agent.join("settings.json");
+        assert!(std::fs::symlink_metadata(&written).unwrap().is_file());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&std::fs::read(&written).unwrap()).unwrap(),
+            json!({"a": 1})
+        );
+        assert_eq!(
+            std::fs::metadata(&written).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let fresh = dir.join("runtime/pi-agent/acme/y");
+        write_own_agent_dir(&fresh, &json!({"mcp.json": {}})).unwrap();
+        assert_eq!(
+            std::fs::metadata(&fresh).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::read_dir(&fresh).unwrap().count(),
+            1,
+            "a file was left beside it"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -385,8 +385,14 @@ pub fn servers_for_run(
 /// MCP tool, with no bot.yaml entry. Each is held to bot.yaml's rules (clean_mcp: its header uses only its own `env`
 /// as a placeholder), and passed only when that variable reached this turn (`held`). A proxied one's address is the
 /// tool proxy's path on the address this runner reaches the server by, as a proxied key's (env.rs `proxied_tool`).
-/// (servers, problems), servers shaped as `servers_for_run`'s.
-pub fn granted(items: &Value, server: &str, held: &BTreeSet<String>) -> (Vec<Value>, Vec<String>) {
+/// That address is `server_for` the server's variable: the runner's tool relay for one whose key the turn holds as a
+/// stand-in (env.rs), the server's own address for any other. (servers, problems), servers shaped as
+/// `servers_for_run`'s.
+pub fn granted(
+    items: &Value,
+    server_for: impl Fn(&str) -> String,
+    held: &BTreeSet<String>,
+) -> (Vec<Value>, Vec<String>) {
     let (mut servers, mut problems) = (vec![], vec![]);
     // Every grant that passes its checks, each with a name of its own: `merge` passes one per connection, after the
     // harness's transports have been applied, so a grant it cannot take never hides one it can.
@@ -425,6 +431,7 @@ pub fn granted(items: &Value, server: &str, held: &BTreeSet<String>) -> (Vec<Val
                 continue;
             };
             let path = &url[at..];
+            let server = server_for(&env);
             let base = if server.is_empty() {
                 &url[..at]
             } else {
@@ -900,7 +907,7 @@ mod tests {
         .iter()
         .map(|s| s.to_string())
         .collect();
-        let (servers, problems) = granted(&items, "http://server:8080/", &held);
+        let (servers, problems) = granted(&items, |_| "http://server:8080/".into(), &held);
         assert_eq!(
             servers
                 .iter()
@@ -981,7 +988,7 @@ mod tests {
                             "url": "https://tico.acme.example/api/v2/tool-proxy/linear/mcp", "upstream": "https://mcp.linear.example/mcp",
                             "headers": {"Authorization": "Bearer ${LINEAR_API_KEY}"}}]);
         let held: BTreeSet<String> = ["LINEAR_API_KEY".to_string()].into_iter().collect();
-        let (granted, _) = granted(&grant, "", &held);
+        let (granted, _) = granted(&grant, |_| String::new(), &held);
         // bot.yaml's key did not reach the run: no warning, as the grant brings that very server
         let (_, problems) = servers_for_run(&declared, &env(&[]), &[]);
         assert!(drop_covered(problems, &declared, &granted).is_empty());
@@ -1016,7 +1023,7 @@ mod tests {
         .iter()
         .map(|s| s.to_string())
         .collect();
-        let (servers, problems) = granted(&items, "", &held);
+        let (servers, problems) = granted(&items, |_| String::new(), &held);
         assert!(problems.is_empty(), "{problems:?}");
         // `merge` passes each connection once (the repeated key), then names them from one set.
         assert_eq!(

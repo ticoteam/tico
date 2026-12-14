@@ -46,7 +46,10 @@ refused (403 `rule_blocked`, naming the rules) and nothing is sent. Twilio and C
 sends on record integrations must go through [Outbound actions](outbound-actions.md#sms). A token
 is signed by the server, names one tool and one bot, and works only while the run it was made for is leased or running
 (a watcher's while its bot is assigned to that computer, for at most 12 hours); taking the level away stops the next
-call. The proxy sends only to a public https address: it resolves the tool's name at each call, refuses it when any
+call. A run's token stays with its runner (runner-rs/src/tool_relay.rs): the key's variable holds a stand-in, the same
+for every run of the bot's conversation, and `TICO_TOOL_<ID>_URL` names the runner's relay on 127.0.0.1, which puts the
+running attempt's token in the stand-in's place and passes the call to the proxy. Between runs the stand-in opens
+nothing, so a harness kept for the conversation's next message holds no live token and is started the same way. The proxy sends only to a public https address: it resolves the tool's name at each call, refuses it when any
 address it resolves to is not public (a cell's metadata service, this machine, a private network), and connects to the
 address it checked, keeping the name for Host and TLS (backend/egress.py). **Computer** is the older way, and what every tool stored before Tools had: the value goes to the run's
 environment as above, so whoever controls that computer can read it. Tools lists those under Needs you with
