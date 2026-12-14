@@ -150,7 +150,7 @@ export function RulesSheet({
       open={open}
       onOpenChange={onOpenChange}
       title="Inbox filters"
-      description="Say what to prioritize, deprioritize, or hide in your Inbox. Hidden items stay in Hidden."
+      description="Say what to prioritize, deprioritize, or hide. High-confidence hidden emails may be archived in Gmail and hidden threads marked done; tasks stay open. Revert restores rule text only."
       actions={
         <>
           {canRevert && (

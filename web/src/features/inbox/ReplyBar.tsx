@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
+import { useState } from 'react';
 import { refusalFor } from '@/actions';
 import { Composer, readDraft, sendFailure, sendMessage, writeDraft } from '@/conversation';
 import { meQuery } from '@/data';
@@ -19,11 +20,19 @@ type Outcome = 'sent' | { failed: string } | { held: string } | { read: ReadMark
     not one read since. */
 const askKeys = new Map<string, AnswerKey | undefined>();
 
-/** How the box under the deck answers a card: to whom, and the lane's own route for free words, each sent under the
-    request identity `id` (the same again for a Retry). A Threads card writes in the thread; a Mail card replies by
-    Gmail; a Tasks card on an ask asks for changes in the person's words, and on any other task comments on it. A Tasks
-    card with no task (a request alone) has no box. */
-export function useReplyTo(item: InboxItem | undefined): { to: string; ready?: boolean; send: (text: string, id: string) => Promise<Outcome> } | null {
+export interface ReplyTarget {
+  to: string;
+  label: string;
+  hint?: string;
+  ready?: boolean;
+  send: (text: string, id: string) => Promise<Outcome>;
+}
+
+/** How the box under the deck answers a card: to whom, an explicit destination verb (`label`) and quiet cue (`hint`),
+    and the lane's own route for free words, each sent under the request identity `id` (the same again for a Retry). A
+    Threads card writes in the thread; a Mail card replies by Gmail; a Tasks card on an ask asks for changes in the
+    person's words, and on any other task comments on it. A Tasks card with no task (a request alone) has no box. */
+export function useReplyTo(item: InboxItem | undefined): ReplyTarget | null {
   const me = useQuery(meQuery).data?.id;
   const who = useActorIdentity(item?.lane === 'mail' ? null : item?.sender);
   const asked = item && inlineOf(item) === 'ask' ? item.requirement_id : undefined;
@@ -34,8 +43,11 @@ export function useReplyTo(item: InboxItem | undefined): { to: string; ready?: b
     const box = item.mailbox;
     const thread = item.mail_thread_id;
     if (!box || !thread) return null;
+    const sender = senderName({ from_header: item.sender }) || 'sender';
     return {
-      to: senderName({ from_header: item.sender }) || 'sender',
+      to: sender,
+      label: `Email ${sender}`,
+      hint: `Email from ${box}`,
       send: async (text, id) => {
         await replyMail(box, thread, text, id);
         return 'sent';
@@ -48,6 +60,8 @@ export function useReplyTo(item: InboxItem | undefined): { to: string; ready?: b
     if (!thread) return null;
     return {
       to,
+      label: `Reply to ${to}`,
+      hint: item.title ? `Post to ${item.title}` : undefined,
       // sendMessage resolves null both when it failed (its row kept for Retry, under `retry`) and when a rule held it
       send: async (text, id) => {
         const tmp = `tmp:${id}`;
@@ -63,6 +77,8 @@ export function useReplyTo(item: InboxItem | undefined): { to: string; ready?: b
   if (asked)
     return {
       to,
+      label: `Request changes from ${to}`,
+      hint: detail ? 'Sends as Request changes' : 'Loading the ask…',
       ready: !!detail,
       send: async (text, id) => {
         if (!askKeys.has(id)) askKeys.set(id, detail ? askKey(detail, asked) : undefined);
@@ -73,6 +89,8 @@ export function useReplyTo(item: InboxItem | undefined): { to: string; ready?: b
     };
   return {
     to,
+    label: 'Comment on task',
+    hint: 'Comment on task · leaves task open',
     send: async (text, id) => {
       // a company rule may hold the comment (HTTP 200, `held`): nothing was written yet
       const res = await commentOnTask(task, text, id);
@@ -91,8 +109,20 @@ export function ReplyBar({ item, onSent }: { item: InboxItem | undefined; onSent
   const reply = useReplyTo(item);
   const card = item?.item_ref ?? '';
   const going = useReply(card);
-  if (!item || !me || !reply) return <footer className="chat-foot ibx-foot bar-box is-none" />;
   const draft = `inbox:${card}`;
+  // Keep Composer mounted across sends and card switches so the phone keyboard stays open; sync its text via `fill`
+  // only when the current card's own send settles (e.g. Retry or returning to a card whose send just landed).
+  const [settled, setSettled] = useState<{ card: string; n: number; fill: { text: string; focus: false } | null }>({
+    card,
+    n: going.n,
+    fill: null,
+  });
+  if (settled.card !== card) {
+    setSettled({ card, n: going.n, fill: null });
+  } else if (settled.n !== going.n) {
+    setSettled({ card, n: going.n, fill: { text: me ? readDraft(me, draft) : '', focus: false } });
+  }
+  if (!item || !me || !reply) return <footer className="chat-foot ibx-foot bar-box is-none" />;
   const send = async (text: string) => {
     const r = startReply(card, text);
     if (!r) return false;
@@ -127,12 +157,13 @@ export function ReplyBar({ item, onSent }: { item: InboxItem | undefined; onSent
           </Button>
         </p>
       )}
+      {reply.hint && <p className="ibx-reply-hint">{reply.hint}</p>}
       <Composer
-        key={`${card}:${going.n}`}
         id={draft}
         me={me}
         to={reply.to}
-        label={`Reply to ${reply.to}`}
+        label={reply.label}
+        fill={settled.fill}
         attach={false}
         needsText
         mentions={false}

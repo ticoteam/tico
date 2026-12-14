@@ -410,4 +410,36 @@ describe('the Inbox page', () => {
     const urls = vi.mocked(fetch).mock.calls.map(([u]) => String(u instanceof Request ? u.url : u));
     expect(urls.some((u) => u.includes('/api/v2/inbox') || u.includes('/api/v2/mail/'))).toBe(false);
   });
+
+  it('resets .ibx-main scrollTop to 0 on card change, freezes deck order across normal rereads, and supports Z undo without repeated E nuking cards', async () => {
+    answer = page([item(1, 0.9), item(2, 0.5), item(3, 0.2)]);
+    const client = draw();
+    expect((await screen.findByTestId('card')).textContent).toBe('Thread 1');
+    const scroller = document.querySelector<HTMLElement>('.ibx-main')!;
+    expect(scroller.hasAttribute('data-scroll')).toBe(true);
+    scroller.scrollTop = 420;
+    fireEvent.keyDown(window, { key: 'j' });
+    expect(screen.getByTestId('card').textContent).toBe('Thread 2');
+    expect(scroller.scrollTop).toBe(0);
+
+    // Background reread returns a reshuffled order while scoring is false: deck order stays frozen until Re-sort.
+    answer = page([item(3, 0.95), item(1, 0.5), item(2, 0.1)]);
+    await act(() => client.invalidateQueries({ queryKey: ['inbox'] }));
+    expect(await screen.findByRole('button', { name: 'Re-sort' })).toBeTruthy();
+    expect(screen.getByTestId('card').textContent).toBe('Thread 2');
+    // J still advances to Thread 3 (the original neighbor), not reshuffled out from under the person.
+    fireEvent.keyDown(window, { key: 'j' });
+    expect(screen.getByTestId('card').textContent).toBe('Thread 3');
+    // Clicking Re-sort adopts the server order while keeping the current card.
+    fireEvent.click(screen.getByRole('button', { name: 'Re-sort' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Re-sort' })).toBeNull());
+    expect(screen.getByTestId('card').textContent).toBe('Thread 3');
+
+    // Held E (repeat: true) only triages one card; Z undoes it and brings it right back.
+    fireEvent.keyDown(window, { key: 'e' });
+    fireEvent.keyDown(window, { key: 'e', repeat: true });
+    expect(screen.getByTestId('card').textContent).toBe('Thread 1');
+    fireEvent.keyDown(window, { key: 'z' });
+    expect(screen.getByTestId('card').textContent).toBe('Thread 3');
+  });
 });

@@ -53,7 +53,7 @@ interface Sent {
   keepalive: boolean;
 }
 const sent: Sent[] = [];
-let answer: () => Response = () => new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+let answer: () => Response | Promise<Response> = () => new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
 /** What a GET answers, by its address: unset, `{}`; null, never (still loading). */
 let reads: (url: string) => unknown = () => ({});
 beforeEach(() => {
@@ -420,7 +420,7 @@ describe('answered on the card', () => {
     );
     expect(await screen.findByText('Full untruncated ask text for the launch note.')).toBeTruthy();
     const bar = within(screen.getByRole('toolbar', { name: 'Triage' }));
-    fireEvent.click(bar.getByRole('button', { name: 'Move forward' }));
+    fireEvent.click(await bar.findByRole('button', { name: 'Move forward' }));
     await waitFor(() => expect(sent.some((x) => x.url.endsWith('/api/v2/tasks/k1/move'))).toBe(true));
     expect(sent.find((x) => x.url.endsWith('/api/v2/tasks/k1/move'))?.body).toEqual({ to: 'next', why: 'Moved forward from Inbox' });
     await waitFor(() => expect(t.held).toEqual(['ask:v1:r2']));
@@ -472,11 +472,56 @@ describe('answered on the card', () => {
       documents: [{ file_id: 'f1', name: 'Launch note', version: 2 }],
     });
     const bar3 = within(await screen.findByRole('toolbar', { name: 'Triage' }));
-    fireEvent.click(bar3.getByRole('button', { name: 'Move forward' }));
+    fireEvent.click(await bar3.findByRole('button', { name: 'Move forward' }));
     await waitFor(() => expect(sent.some((x) => x.url.endsWith('/api/v2/tasks/k1/move'))).toBe(true));
     expect(sent.find((x) => x.url.endsWith('/api/v2/tasks/k1/move'))?.body).toEqual({ to: 'next' });
     expect(await screen.findByText('Held by rule')).toBeTruthy();
     expect(t3.held).toEqual([]);
+  });
+
+  it('falls back to detail.next when pipelinesQuery succeeds without the task’s pipeline (e.g. retired pipeline)', async () => {
+    reads = (url) => (url.includes('/api/v2/pipelines') ? { pipelines: [] } : {});
+    const ask = { requirement_id: 'r2', line: 'Review retired pipeline doc.', met: false, may: ['ok', 'no'], approval: { file_id: 'f1', version: 2 } };
+    draw(<InboxDeck items={[APPROVAL]} current={APPROVAL} triage={triage()} onStep={() => undefined} />, {
+      id: 'k1',
+      number: 7,
+      status: 'open',
+      can_close: true,
+      pipeline_id: 'retired-pipe',
+      stage_id: 'spec',
+      next: { id: 'qa', name: 'QA' },
+      version: 3,
+      to_leave: [ask],
+      documents: [{ file_id: 'f1', name: 'Doc', version: 2 }],
+    });
+    const bar = within(await screen.findByRole('toolbar', { name: 'Triage' }));
+    expect(await bar.findByRole('button', { name: 'Move forward' })).toBeTruthy();
+  });
+
+  it('unkeyed TriageBar clears per-card busy state even when the write settles after switching to another card and back', async () => {
+    let settleAsk!: (r: Response) => void;
+    answer = () => new Promise<Response>((r) => (settleAsk = r));
+    const t = triage();
+    let setActive: ((next: InboxItem) => void) | null = null;
+    const Host = () => {
+      const [cur, setCur] = useState<InboxItem>(APPROVAL);
+      setActive = setCur;
+      return <InboxDeck items={[APPROVAL, THREAD]} current={cur} triage={t} onStep={() => undefined} />;
+    };
+    draw(<Host />);
+    const pushBtn = await screen.findByRole('button', { name: 'Push back' });
+    fireEvent.click(pushBtn);
+    await waitFor(() => expect(pushBtn.hasAttribute('disabled')).toBe(true));
+
+    // Switch to Card B while Card A's Push back is in flight, then fail Card A.
+    act(() => setActive?.(THREAD));
+    await screen.findByTestId('chat');
+    await act(async () => settleAsk(new Response('{}', { status: 500, headers: { 'Content-Type': 'application/json' } })));
+
+    // Returning to Card A must show Push back enabled (not permanently wedged busy).
+    act(() => setActive?.(APPROVAL));
+    const backBtn = await screen.findByRole('button', { name: 'Push back' });
+    expect(backBtn.hasAttribute('disabled')).toBe(false);
   });
 });
 
@@ -671,5 +716,35 @@ describe('card swiping and action info popovers', () => {
     expect(t.hold).not.toHaveBeenCalled();
     swipeTouch(nextStage, 260, 120);
     expect(t.hold).toHaveBeenCalledWith(THREAD, 'read');
+  });
+
+  it('ignores touches near the right edge (Android back gesture) and mounts a fresh swipe wrapper per card', async () => {
+    const commits = new Commits();
+    const t: Triage = { hold: vi.fn(), release: vi.fn(), commits };
+    const onStep = vi.fn();
+    let setActive: ((next: InboxItem | undefined) => void) | null = null;
+    const Host = () => {
+      const [cur, setCur] = useState<InboxItem | undefined>(MAIL);
+      setActive = setCur;
+      return <InboxDeck items={cur ? [cur] : []} current={cur} triage={t} onStep={onStep} />;
+    };
+    const root = createRootRoute({ component: Host });
+    const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/inbox'] }) });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+    const stage = await screen.findByTestId('inbox-card-swipe');
+    const firstSlot = document.querySelector('.ibx-slot');
+    const firstCardWrap = document.querySelector('.ibx-swipe-card');
+    // Touch starting within 20px of the right edge must not trigger a card swipe
+    swipeTouch(stage, window.innerWidth - 5, window.innerWidth - 180);
+    expect(t.hold).not.toHaveBeenCalled();
+    // Switching cards keeps the exact same .ibx-slot (no AskSlot portal remount) while mounting a fresh .ibx-swipe-card
+    act(() => setActive?.(THREAD));
+    await screen.findByTestId('chat');
+    expect(document.querySelector('.ibx-slot')).toBe(firstSlot);
+    expect(document.querySelector('.ibx-swipe-card')).not.toBe(firstCardWrap);
   });
 });
