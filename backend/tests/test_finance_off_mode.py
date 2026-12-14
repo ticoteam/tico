@@ -423,6 +423,35 @@ def test_the_cli_asks_the_company_its_profile_names_whether_finance_is_off(monke
     )  # sign-in is the command's to report
 
 
+def test_the_whole_command_list_reuses_what_was_read_of_the_company_for_a_while(monkeypatch, tmp_path):
+    """`tico --help` waits on the hub's /config once in MODULES_SEEN_SECONDS for each company, not on every list; a
+    module's own list and a refusal always ask, and what they read is what the next list shows."""
+    monkeypatch.setenv("TICO_CLI_CACHE", str(tmp_path))
+    monkeypatch.setenv("TICO_CONFIG", str(tmp_path / "no-profiles.json"))
+    monkeypatch.setenv("HUB_API_URL", "http://localhost:9")
+    asked, finance = [], {"on": False}
+    monkeypatch.setattr(
+        "clients.tico.Client.features", lambda self: asked.append(self.url) or {"finance": finance["on"]}
+    )
+    off = frozenset({"finance"})
+    assert hubcli.modules_off(["--help"]) == hubcli.modules_off([]) == off and len(asked) == 1
+    finance["on"] = True  # turned on at the hub: Finance's own list asks, and the whole list shows what it read
+    assert hubcli.modules_off(["finance", "-h"]) == frozenset() and len(asked) == 2
+    assert hubcli.modules_off(["--help"]) == frozenset() and len(asked) == 2
+    finance["on"] = False  # turned off again: a refused command asks
+    assert hubcli.modules_off(["finance", "budgets"], refused=True) == off and len(asked) == 3
+    assert hubcli.modules_off(["--help"]) == off and len(asked) == 3
+    monkeypatch.setenv("HUB_API_URL", "http://localhost:8")  # another company asks for its own
+    assert hubcli.modules_off(["--help"]) == off and asked[-1] == "http://localhost:8" and len(asked) == 4
+    later = time.time() + hubcli.MODULES_SEEN_SECONDS + 1
+    monkeypatch.setattr(hubcli, "_now", lambda: later)
+    assert hubcli.modules_off(["--help"]) == off and len(asked) == 5  # an old read is asked again
+    (tmp_path / "modules-off.json").write_text("{not json")  # a broken file is read as nothing seen
+    assert hubcli.modules_off(["--help"]) == off and len(asked) == 6
+    monkeypatch.setenv("TICO_CLI_CACHE", "off")
+    assert hubcli.modules_off(["--help"]) == hubcli.modules_off(["--help"]) == off and len(asked) == 8
+
+
 # Where a company runs Finance Off (its store bound Finance's runtime hooks off), Core still answers for what Finance
 # registered (backend/webhook_hooks.py, backend/rules.py `register_event_action`), and Finance's custody
 # (backend/custody_hooks.py) still keeps its records: - a call to a Finance trigger is acked and recorded as "Finance
