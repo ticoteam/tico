@@ -111,7 +111,7 @@ def ingest(c, runner_id, samples, now=None):
             continue
         kept += 1
         if at >= stored:
-            readings.append((at, _pct(s.mem_used, s.mem_total)))
+            readings.append((at, _pct(s.mem_used, s.mem_total), s.mem_psi))
         ts = at // MINUTE * MINUTE
         if not minutes or minutes[-1] != ts:
             minutes.append(ts)
@@ -210,20 +210,23 @@ def ingest(c, runner_id, samples, now=None):
                 c, runner_id, MINUTE, ts, "proc", p.name, "", "", s.interval_s // SAMPLE_S, p.cpu, p.cpu, p.mem, p.mem
             )
     if readings:
-        # The readings in time order set the computer's memory hold (start_places.computer_hold): at 85% or more it
-        # holds, below 80% it clears, and in between it keeps the state the earlier reading left. Replaying the batch
-        # in order means 86% then 82% holds, and 79% then 82% releases, whichever way the batch was delivered.
+        # The readings in time order set the computer's memory hold bitmask (start_places.computer_hold):
+        # bit 1 = memory at 85% or more (clears below 80%), bit 2 = Linux PSI memory pressure at 10% or more
+        # (clears below 5%). Each latch updates independently so memory and PSI hysteresis never cross-contaminate.
         held = (c.execute("SELECT memory_hold FROM runner_states WHERE runner_id=?", (runner_id,)).fetchone() or [0])[0]
-        for _, mem in readings:
-            if mem is not None and mem >= MEM_HOLD_AT:
-                held = 1
-            elif mem is not None and mem < MEM_HOLD_CLEAR:
-                held = 0
+        for _, mem, psi in readings:
+            if mem is None and psi is None:
+                continue
+            mem_held = (
+                bool(held & 1) if mem is None else mem >= MEM_HOLD_AT or (bool(held & 1) and mem >= MEM_HOLD_CLEAR)
+            )
+            psi_held = False if psi is None else psi >= PSI_HOLD_AT or (bool(held & 2) and psi >= PSI_HOLD_CLEAR)
+            held = (1 if mem_held else 0) | (2 if psi_held else 0)
         c.execute(
             "INSERT INTO runner_states(runner_id,memory_hold,last_sampled_at) VALUES(?,?,?) "
             "ON CONFLICT(runner_id) DO UPDATE SET memory_hold=excluded.memory_hold,"
             "last_sampled_at=max(coalesce(runner_states.last_sampled_at,0),excluded.last_sampled_at)",
-            (runner_id, held, max(at for at, _ in readings)),
+            (runner_id, held, max(at for at, _, _ in readings)),
         )
     for ts in sorted(set(minutes)):  # each minute in turn: a backlog's calm minute ends an overload
         detect(c, runner_id, ts)
@@ -268,6 +271,7 @@ def _add_usage(c, runner_id, span, ts, kind, key, bot, harness, n, cpu, cpu_max,
 # ------------------------------------------------------------------------------------------------ simple load
 LOAD_FRESH_S = 120
 MEM_HOLD_AT, MEM_HOLD_CLEAR = 85.0, 80.0  # new starts wait at this memory, and start again below the lower one
+PSI_HOLD_AT, PSI_HOLD_CLEAR = 10.0, 5.0  # Linux PSI `some avg10` holds at 10% and clears below 5%
 
 
 def load_status(c, runner_id, now=None, *, include_memory=True):

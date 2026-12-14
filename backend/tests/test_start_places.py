@@ -549,6 +549,84 @@ def test_memory_between_80_and_85_admits_a_start_when_none_waits(api):
     assert claim(api, computer, 'finance') is not None
 
 
+def test_memory_psi_at_10_holds_new_starts_and_clears_below_5(api):
+    """Linux PSI `some avg10` >= 10% holds starts even when MemAvailable is below 85%, clearing below 5%."""
+    import time
+
+    computer = bot_waiting_for_finance(api)
+
+    def sample(mem, psi=None, offset=0):
+        s = point(int(time.time()) // 60 * 60 + offset, cpu=10, mem=mem)
+        if psi is not None:
+            s['mem_psi'] = psi
+        post(api, 'runners/performance', {'samples': [s]}, computer['token'])
+
+    sample(0.70, psi=12.0, offset=1)
+    assert claim(api, computer, 'finance') is None
+    assert any(w['reason'] == 'computer busy: memory' for w in waits_of(api, computer))
+    # Hysteresis: 7% stays held.
+    sample(0.70, psi=7.0, offset=2)
+    assert claim(api, computer, 'finance') is None
+    # Below 5% releases.
+    sample(0.70, psi=4.0, offset=3)
+    assert claim(api, computer, 'finance') is not None
+
+
+def test_memory_hold_transitions_from_mem_to_psi_and_clears_without_psi(api):
+    """Memory and PSI latches track hysteresis independently without cross-contaminating each other."""
+    import time
+
+    computer = bot_waiting_for_finance(api)
+
+    def sample(mem, psi=None, offset=0):
+        s = point(int(time.time()) // 60 * 60 + offset, cpu=10, mem=mem)
+        if psi is not None:
+            s['mem_psi'] = psi
+        post(api, 'runners/performance', {'samples': [s]}, computer['token'])
+
+    # (1) High mem + low PSI, then mem drops to 82% while PSI spikes and clears: mem hold must remain active.
+    sample(0.86, psi=0.0, offset=1)
+    sample(0.82, psi=12.0, offset=2)
+    sample(0.82, psi=3.0, offset=3)
+    assert claim(api, computer, 'finance') is None
+    # (2) Mem drops below 80% while PSI is 7% (never reached 10% after clearing): must not spuriously hold.
+    sample(0.78, psi=7.0, offset=4)
+    from backend.start_places import computer_hold
+
+    with api.app.state.store.read() as c:
+        assert computer_hold(c, computer['runner_id']) is None
+    # (3) High mem + high PSI -> mem drops below 80% while PSI is 7%: PSI bit keeps it held.
+    sample(0.86, psi=12.0, offset=5)
+    sample(0.78, psi=7.0, offset=6)
+    assert claim(api, computer, 'finance') is None
+    # (4) Sample without mem_psi (e.g. legacy runner) clears PSI hold rather than wedging.
+    sample(0.70, psi=None, offset=7)
+    assert claim(api, computer, 'finance') is not None
+
+
+def test_psi_hold_respects_person_platform_and_harness_allocated(api):
+    """Server-side PSI hold blocks a person on Linux, skips darwin, and yields to harness_allocated=True."""
+    import time
+    from backend.start_places import computer_hold
+
+    computer = bot_waiting_for_finance(api, sender='human:ana')
+    s = point(int(time.time()) // 60 * 60 + 1, cpu=10, mem=0.70)
+    s['mem_psi'] = 12.0
+    post(api, 'runners/performance', {'samples': [s]}, computer['token'])
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE runners SET platform='linux' WHERE id=?", (computer['runner_id'],))
+    with api.app.state.store.read() as c:
+        assert computer_hold(c, computer['runner_id'], person=True) == (
+            'computer busy: memory',
+            'computer busy: memory pressure',
+        )
+        assert computer_hold(c, computer['runner_id'], person=True, harness_allocated=True) is None
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE runners SET platform='darwin' WHERE id=?", (computer['runner_id'],))
+    with api.app.state.store.read() as c:
+        assert computer_hold(c, computer['runner_id'], person=True) is None
+
+
 def test_a_computer_whose_sample_is_stale_refuses_bot_starts_and_admits_a_persons_message(api):
     """A frozen computer stops sampling; with diagnostics on its last sample is old and it admits no bot's start."""
     import time
