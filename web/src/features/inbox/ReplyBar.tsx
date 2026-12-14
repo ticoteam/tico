@@ -1,13 +1,15 @@
 import { useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { refusalFor } from '@/actions';
 import { Composer, readDraft, sendFailure, sendMessage, writeDraft } from '@/conversation';
 import { meQuery } from '@/data';
 import { useActorIdentity } from '@/data/directory';
 import { answerAsk, askKey, taskDetailQuery, type AnswerKey } from '@/features/task/exports';
-import { replyMail, senderName } from '@/features/threads/routing';
+import { discardMailDraft, letterQuery, replyMail, senderName, sendMailDraft } from '@/features/threads/routing';
 import { Button } from '@/kit/Button';
+import { Pill } from '@/kit/Pill';
 import { toast } from '@/kit/Toast';
+import { findThreadDraft } from './mailFormat';
 import { commentOnTask, type InboxItem } from './queries';
 import { settleReply, startReply, useReply } from './replies';
 import { inlineOf, type ReadMark } from './triage';
@@ -27,6 +29,15 @@ export interface ReplyTarget {
   ready?: boolean;
   internal?: boolean;
   draftKeySuffix?: string;
+  gmailDraft?: {
+    id: string;
+    msgId: string;
+    text: string;
+    box: string;
+    thread: string;
+    attachmentCount: number;
+    cc: string[];
+  };
   send: (text: string, id: string) => Promise<Outcome>;
 }
 
@@ -34,12 +45,19 @@ export interface ReplyTarget {
     and the lane's own route for free words, each sent under the request identity `id` (the same again for a Retry).
     When `segment === 'team'` on an item with a linked Team side chat, it targets ONLY that internal thread with
     separate draft/retry keys and `@mentions` enabled — never calling Gmail, task asks, or source triage. */
-export function useReplyTo(item: InboxItem | undefined, segment: 'source' | 'team' = 'source'): ReplyTarget | null {
+export function useReplyTo(
+  item: InboxItem | undefined,
+  segment: 'source' | 'team' = 'source',
+  discardedIds?: ReadonlySet<string>,
+): ReplyTarget | null {
   const me = useQuery(meQuery).data?.id;
   const who = useActorIdentity(item?.lane === 'mail' ? null : item?.sender);
   const asked = item && segment === 'source' && inlineOf(item) === 'ask' ? item.requirement_id : undefined;
   // an ask is answered on the version of its page the person was shown: its task, read before the box may send
   const detail = useQuery({ ...taskDetailQuery(item?.task_id), enabled: !!asked && !!item?.task_id }).data;
+  const mailBox = item?.lane === 'mail' && segment === 'source' ? item.mailbox ?? '' : '';
+  const mailTid = item?.lane === 'mail' && segment === 'source' ? item.mail_thread_id ?? '' : '';
+  const letters = useQuery({ ...letterQuery(mailBox, mailTid), enabled: !!mailBox && !!mailTid }).data;
   if (!item || !me) return null;
   if (segment === 'team' && item.side?.thread_id) {
     const sideThread = item.side.thread_id;
@@ -63,12 +81,34 @@ export function useReplyTo(item: InboxItem | undefined, segment: 'source' | 'tea
     const thread = item.mail_thread_id;
     if (!box || !thread) return null;
     const sender = senderName({ from_header: item.sender }) || 'sender';
+    const foundDraft = findThreadDraft(letters);
+    const notDiscarded = foundDraft?.draft_id && !discardedIds?.has(foundDraft.draft_id);
+    const gmailDraft =
+      notDiscarded && foundDraft?.draft_id && (foundDraft.body ?? foundDraft.snippet ?? '').trim()
+        ? {
+            id: foundDraft.draft_id,
+            msgId: foundDraft.msg_id,
+            text: (foundDraft.body ?? foundDraft.snippet ?? '').trim(),
+            box,
+            thread,
+            attachmentCount: foundDraft.attachments?.length ?? 0,
+            cc: foundDraft.cc ?? [],
+          }
+        : undefined;
     return {
       to: sender,
       label: `Email ${sender}`,
       hint: `Email from ${box}`,
+      gmailDraft,
       send: async (text, id) => {
+        if (gmailDraft && text.trim() === gmailDraft.text) {
+          await sendMailDraft(box, gmailDraft.id, thread, id);
+          return 'sent';
+        }
         await replyMail(box, thread, text, id);
+        if (gmailDraft) {
+          void discardMailDraft(box, gmailDraft.id, thread, gmailDraft.msgId).catch(() => undefined);
+        }
         return 'sent';
       },
     };
@@ -126,37 +166,98 @@ export function useReplyTo(item: InboxItem | undefined, segment: 'source' | 'tea
 export function ReplyBar({
   item,
   segment = 'source',
+  externalFill,
+  onExternalFillConsumed,
   onSent,
 }: {
   item: InboxItem | undefined;
   segment?: 'source' | 'team';
+  /** Explicit text copied from Team chat via "Use reply" into this card's external Email box. */
+  externalFill?: { key: string; id: number; text: string } | null;
+  /** Called once `externalFill` has been applied so parent state clears it before any later unmount/remount. */
+  onExternalFillConsumed?: (id: number) => void;
   onSent?: (item: InboxItem, read?: ReadMark) => void;
 }) {
   const me = useQuery(meQuery).data?.id;
-  const reply = useReplyTo(item, segment);
+  const [discardedIds, setDiscardedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [discardingIds, setDiscardingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const reply = useReplyTo(item, segment, discardedIds);
   const card = item?.item_ref ?? '';
   const replyKey = `${card}${reply?.draftKeySuffix ?? ''}`;
   const going = useReply(replyKey);
   const draft = `inbox:${replyKey}`;
+  const activeGmailDraft = reply?.gmailDraft;
+  const discardingThis = !!activeGmailDraft && discardingIds.has(activeGmailDraft.id);
+  const [consumedExt, setConsumedExt] = useState<ReadonlySet<number>>(() => new Set());
+  const [liveBox, setLiveBox] = useState<{ key: string; text: string }>({ key: '', text: '' });
   // Keep Composer mounted across sends and card switches so the phone keyboard stays open; sync its text via `fill`
-  // only when the current card/destination's own send settles (e.g. Retry or returning to a card whose send landed).
-  const [settled, setSettled] = useState<{ key: string; n: number; fill: { text: string; focus: false } | null }>({
+  // when the current card's send settles, when an existing Gmail draft loads into an empty box, or when "Use reply" runs.
+  const [settled, setSettled] = useState<{
+    key: string;
+    n: number;
+    draftId: string | null;
+    fill: { text: string; blank?: boolean; focus?: boolean } | null;
+  }>({
     key: replyKey,
     n: going.n,
+    draftId: null,
     fill: null,
   });
-  if (settled.key !== replyKey) {
-    setSettled({ key: replyKey, n: going.n, fill: null });
+  const freshExt = externalFill && externalFill.key === replyKey && !consumedExt.has(externalFill.id) ? externalFill : null;
+  if (freshExt) {
+    setConsumedExt((prev) => new Set(prev).add(freshExt.id));
+    setSettled({
+      key: replyKey,
+      n: going.n,
+      draftId: activeGmailDraft?.id ?? null,
+      fill: { text: freshExt.text, focus: true },
+    });
+    setLiveBox({ key: replyKey, text: freshExt.text });
+  } else if (settled.key !== replyKey) {
+    const saved = me ? readDraft(me, draft) : '';
+    const fillDraft = activeGmailDraft && !saved.trim() ? { text: activeGmailDraft.text, blank: true as const, focus: false as const } : null;
+    setSettled({
+      key: replyKey,
+      n: going.n,
+      draftId: activeGmailDraft?.id ?? null,
+      fill: fillDraft,
+    });
+    setLiveBox({ key: replyKey, text: fillDraft ? fillDraft.text : saved });
   } else if (settled.n !== going.n) {
-    setSettled({ key: replyKey, n: going.n, fill: { text: me ? readDraft(me, draft) : '', focus: false } });
+    const nextText = me ? readDraft(me, draft) : '';
+    setSettled({
+      key: replyKey,
+      n: going.n,
+      draftId: activeGmailDraft?.id ?? null,
+      fill: { text: nextText, focus: false },
+    });
+    setLiveBox({ key: replyKey, text: nextText });
+  } else if (activeGmailDraft && settled.draftId !== activeGmailDraft.id) {
+    const currentText = liveBox.key === replyKey ? liveBox.text : me ? readDraft(me, draft) : '';
+    const fillDraft = !currentText.trim() ? { text: activeGmailDraft.text, blank: true as const, focus: false as const } : null;
+    setSettled({
+      key: replyKey,
+      n: going.n,
+      draftId: activeGmailDraft.id,
+      fill: fillDraft,
+    });
+    if (fillDraft) setLiveBox({ key: replyKey, text: fillDraft.text });
   }
+  const consumedId = externalFill && consumedExt.has(externalFill.id) ? externalFill.id : null;
+  useEffect(() => {
+    if (consumedId !== null) onExternalFillConsumed?.(consumedId);
+  }, [consumedId, onExternalFillConsumed]);
+
   if (!item || !me || !reply) return <footer className="chat-foot ibx-foot bar-box is-none" />;
+  const visibleText = liveBox.key === replyKey ? liveBox.text : readDraft(me, draft);
   const send = async (text: string) => {
-    const r = startReply(replyKey, text);
+    const trimmed = text.trim();
+    if (!trimmed) return false;
+    const r = startReply(replyKey, trimmed);
     if (!r) return false;
     let out: Outcome;
     try {
-      out = await reply.send(text, r.id);
+      out = await reply.send(trimmed, r.id);
     } catch (e) {
       settleReply(replyKey, true);
       toast(refusalFor(e, 'Not sent. Try again.'));
@@ -168,7 +269,7 @@ export function ReplyBar({
       return false;
     }
     // sent or held: the words leave the draft first, so the box drawn again as it settles comes up empty
-    if (readDraft(me, draft) === text) writeDraft(me, draft, '');
+    if (readDraft(me, draft).trim() === trimmed) writeDraft(me, draft, '');
     settleReply(replyKey, false);
     if (reply.internal) {
       if (typeof out === 'object' && 'held' in out) toast({ text: `Held · ${out.held}` });
@@ -179,6 +280,40 @@ export function ReplyBar({
     else toast({ text: `Held · ${out.held}` });
     return true;
   };
+  const discardDraft = async () => {
+    if (!activeGmailDraft || discardingThis) return;
+    const targetDraftId = activeGmailDraft.id;
+    const targetKey = replyKey;
+    const targetDraftKey = draft;
+    setDiscardingIds((prev) => new Set(prev).add(targetDraftId));
+    try {
+      await discardMailDraft(activeGmailDraft.box, targetDraftId, activeGmailDraft.thread, activeGmailDraft.msgId);
+      setDiscardedIds((prev) => new Set(prev).add(targetDraftId));
+      writeDraft(me, targetDraftKey, '');
+      setSettled((prev) => (prev.key === targetKey ? { ...prev, draftId: null, fill: { text: '', focus: false } } : prev));
+      setLiveBox((prev) => (prev.key === targetKey ? { key: targetKey, text: '' } : prev));
+      toast({ text: 'Draft discarded' });
+    } catch (e) {
+      toast(refusalFor(e, "Couldn't discard draft"));
+    } finally {
+      setDiscardingIds((prev) => {
+        if (!prev.has(targetDraftId)) return prev;
+        const next = new Set(prev);
+        next.delete(targetDraftId);
+        return next;
+      });
+    }
+  };
+  const draftMeta = activeGmailDraft
+    ? [
+        activeGmailDraft.attachmentCount > 0
+          ? `${activeGmailDraft.attachmentCount} file${activeGmailDraft.attachmentCount === 1 ? '' : 's'}`
+          : '',
+        activeGmailDraft.cc.length > 0 ? `Cc ${activeGmailDraft.cc.length}` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : '';
   return (
     <footer className={reply.internal ? 'chat-foot ibx-foot bar-box is-team' : 'chat-foot ibx-foot bar-box'} data-dock>
       {going.state === 'failed' && (
@@ -188,6 +323,27 @@ export function ReplyBar({
             Retry
           </Button>
         </p>
+      )}
+      {activeGmailDraft && !reply.internal && (
+        <div className="ibx-draft-bar" role="status">
+          <span className="ibx-draft-info">
+            <Pill>Draft ready</Pill>
+            {draftMeta && <span className="ibx-draft-meta">{draftMeta}</span>}
+          </span>
+          <span className="ibx-draft-acts">
+            <Button
+              variant="quiet"
+              data-draft-send="1"
+              disabled={going.state === 'sending' || discardingThis || !visibleText.trim()}
+              onClick={() => void send(visibleText)}
+            >
+              Send draft
+            </Button>
+            <Button variant="quiet" busy={discardingThis} disabled={going.state === 'sending'} onClick={() => void discardDraft()}>
+              Discard
+            </Button>
+          </span>
+        </div>
       )}
       {reply.hint && <p className={reply.internal ? 'ibx-reply-hint is-team' : 'ibx-reply-hint'}>{reply.hint}</p>}
       <Composer
@@ -199,7 +355,8 @@ export function ReplyBar({
         attach={false}
         needsText
         mentions={!!reply.internal}
-        canSend={going.state !== 'sending' && reply.ready !== false}
+        canSend={going.state !== 'sending' && !discardingThis && reply.ready !== false}
+        onText={(t) => setLiveBox({ key: replyKey, text: t })}
         onSend={(text) => send(text)}
       />
     </footer>

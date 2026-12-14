@@ -133,13 +133,18 @@ export function returnPassedItem(body: InboxReturnBody): Promise<InboxReturnResu
   return operation('POST /api/v2/inbox/pass/return', { body }, { idempotencyKey: newId() });
 }
 
+/** Read the person's current Inbox Rules directly (used when teaching rules while the Inbox list isn't loaded). */
+export function readRules(): Promise<InboxRules> {
+  return operation('GET /api/v2/inbox/rules', {});
+}
+
 /** Save the person's Inbox Rules. `after_read` is the number of the last Inbox read started when the save's answer came:
     reads numbered past it saw the save. Pass `reread: false` when the caller asks the person whether to re-prioritize
-    (in which case cached pages are patched in place so navigating away and back still shows the saved rules). */
+    (in which case cached pages are patched in place with a bumped `read_seq` so RulesSheet always sees the save). */
 export async function saveRules(rules: string, opts: { reread?: boolean } = {}): Promise<InboxRules & { after_read: number }> {
   try {
     const saved = await operation('PUT /api/v2/inbox/rules', { body: { rules } }, { idempotencyKey: newId() });
-    const after_read = readsStarted;
+    const seq = opts.reread === false ? ++readsStarted : readsStarted;
     if (opts.reread === false) {
       queryClient.setQueriesData<InfiniteData<InboxRead>>({ queryKey: ['inbox', 'list'] }, (data) =>
         data
@@ -147,6 +152,7 @@ export async function saveRules(rules: string, opts: { reread?: boolean } = {}):
               ...data,
               pages: data.pages.map((p) => ({
                 ...p,
+                read_seq: seq,
                 rules: saved.rules,
                 previous_rules: saved.previous_rules,
                 can_revert: saved.can_revert,
@@ -155,7 +161,7 @@ export async function saveRules(rules: string, opts: { reread?: boolean } = {}):
           : data,
       );
     }
-    return { ...saved, after_read };
+    return { ...saved, after_read: seq };
   } finally {
     if (opts.reread !== false) void rereadInbox();
   }
@@ -167,6 +173,23 @@ export function organizeMail(item: InboxItem, action: 'mark_read' | 'read_and_ar
   const ids = item.msg_ids ?? [];
   if (!item.mailbox || !ids.length) return Promise.resolve(null);
   return operation('POST /api/v2/mail/messages/organize', { body: { mailbox: item.mailbox, action, ids } }, { idempotencyKey: newId(), ...opts });
+}
+
+/** Bounded bulk mail organize across selected threads of one mailbox (capped at 500 `msg_ids`, one API call). */
+export const BULK_MAIL_MSG_CAP = 500;
+export function organizeMailBatch(
+  mailbox: string,
+  ids: readonly string[],
+  action: 'mark_read' | 'read_and_archive',
+  opts: SendOptions = {},
+) {
+  const unique = [...new Set(ids)].slice(0, BULK_MAIL_MSG_CAP);
+  if (!mailbox || !unique.length) return Promise.resolve(null);
+  return operation(
+    'POST /api/v2/mail/messages/organize',
+    { body: { mailbox, action, ids: unique } },
+    { idempotencyKey: newId(), ...opts },
+  );
 }
 
 /** The item changed since the person saw it (409 `version`): the Inbox is read again, and nothing was marked. */

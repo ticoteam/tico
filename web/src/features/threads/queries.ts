@@ -244,6 +244,27 @@ export function replyMail(box: string, thread: string, body: string, key?: strin
   });
 }
 
+/** Send an existing Gmail draft in a thread through the send gate (never auto-sends without explicit user action). */
+export function sendMailDraft(box: string, draftId: string, thread: string, key?: string) {
+  return write({
+    ...(key && { idempotencyKey: key }),
+    key: mailKeys.letter(box, thread),
+    optimistic: (d: Letter[] | undefined) => d,
+    send: (idempotencyKey) =>
+      operation('POST /api/v2/email/sends', { body: { mailbox: box, draft_id: draftId, thread_id: thread } }, { idempotencyKey }),
+  });
+}
+
+/** Discard an existing Gmail draft in a thread (optimistic concurrency guarded by `msgId`). */
+export function discardMailDraft(box: string, draftId: string, thread: string, msgId?: string) {
+  return write({
+    key: mailKeys.letter(box, thread),
+    optimistic: (d: Letter[] | undefined) => d?.filter((l) => l.draft_id !== draftId),
+    send: () =>
+      api.delete(`/api/v2/mail/drafts/${enc(draftId)}${qs({ mailbox: box, ...(msgId ? { message: msgId } : {}) })}`),
+  });
+}
+
 type MailList = InfiniteData<{ messages: Letter[] }>;
 /** Every loaded list of this mailbox (each search is its own). */
 const mailLists = (box: string) => {

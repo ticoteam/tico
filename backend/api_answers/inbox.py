@@ -82,6 +82,8 @@ class InboxItem(TypedDict):
     """Linked internal Team side chat for this item, folded onto the card instead of duplicating in Threads"""
     passed_from: NotRequired[InboxPassedFrom]
     """On a delegate's Threads card: who passed this item and whether they are waiting in With others"""
+    hidden_by: NotRequired[str]
+    """On a Hidden item: factual cue for why the person's Hide rules matched this item"""
 
 
 @answer

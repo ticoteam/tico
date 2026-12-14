@@ -2,7 +2,18 @@ import { timelineKey, type ChatMessage } from '@/conversation';
 import { queryClient } from '@/data';
 import { toast } from '@/kit/Toast';
 import type { Commits, Send } from './commits';
-import { isMoved, markItem, organizeMail, passItem, rereadInbox, returnPassedItem, type InboxItem, type InboxPassBody } from './queries';
+import {
+  BULK_MAIL_MSG_CAP,
+  isMoved,
+  markItem,
+  organizeMail,
+  organizeMailBatch,
+  passItem,
+  rereadInbox,
+  returnPassedItem,
+  type InboxItem,
+  type InboxPassBody,
+} from './queries';
 
 /** At most this many threads of one item are read by a Mark read (the server's READ_MARKS_MAX). */
 const READ_MARKS_MAX = 20;
@@ -64,8 +75,12 @@ export function leftCount(main: number, items: readonly InboxItem[], pending: Re
 export interface Triage {
   /** Take the card out of view while its write is pending (the next one shows). */
   hold: (item: InboxItem, kind: Pending) => void;
+  /** Take a batch of cards out of view atomically, advancing focus past the entire batch. */
+  holdMany?: (items: readonly InboxItem[], kind: Pending) => void;
   /** Its write settled, failed or was undone: the card is shown as the server has it (`focus`: and opened again). */
   release: (item: InboxItem, focus?: boolean) => void;
+  /** Release a batch of cards atomically, optionally restoring focus to the active card from the batch on Undo. */
+  releaseMany?: (items: readonly InboxItem[], focus?: boolean) => void;
   /** Open a specific item back in the deck (e.g. after undoing an immediate snooze). */
   focus?: (itemRef: string) => void;
   commits: Commits;
@@ -221,6 +236,49 @@ export async function pin(item: InboxItem, pinned = true) {
   } finally {
     void rereadInbox();
   }
+}
+
+/** Bounded bulk archive for mail items from a single mailbox (capped at 500 `msg_ids`): holds all selected cards
+    optimistically and schedules one group Undo commit executing a single `POST /api/v2/mail/messages/organize` call. */
+export function bulkArchiveMail(t: Triage, selected: readonly InboxItem[]): boolean {
+  const mail = selected.filter((i) => i.lane === 'mail' && !!i.mailbox && (i.msg_ids?.length ?? 0) > 0);
+  if (!mail.length) return false;
+  const mailbox = mail[0]!.mailbox!;
+  const sameBox = mail.filter((i) => i.mailbox === mailbox);
+  const picked: InboxItem[] = [];
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const item of sameBox) {
+    const add = (item.msg_ids ?? []).filter((id) => !seen.has(id));
+    if (ids.length + add.length > BULK_MAIL_MSG_CAP) break;
+    for (const id of add) {
+      seen.add(id);
+      ids.push(id);
+    }
+    picked.push(item);
+  }
+  if (!picked.length || !ids.length) return false;
+  if (t.holdMany) t.holdMany(picked, 'read');
+  else for (const item of picked) t.hold(item, 'read');
+  const key = `bulk:${mailbox}:${picked.map((i) => pendingKey(i)).join('|')}`;
+  const run: Send = async ({ keepalive }) => {
+    try {
+      await organizeMailBatch(mailbox, ids, 'read_and_archive', { keepalive });
+      await rereadInbox();
+    } catch (e) {
+      failed(e, 'archive those emails');
+      void rereadInbox();
+    } finally {
+      if (t.releaseMany) t.releaseMany(picked, false);
+      else for (const item of picked) t.release(item);
+    }
+  };
+  const label = picked.length === 1 ? 'Read and archived' : `Archived ${picked.length} emails`;
+  t.commits.schedule(key, label, run, () => {
+    if (t.releaseMany) t.releaseMany(picked, true);
+    else for (let i = picked.length - 1; i >= 0; i--) t.release(picked[i]!, i === 0);
+  });
+  return true;
 }
 
 /** Pass an Inbox item to teammates or agents: with `wait` true it leaves Main for With others. */

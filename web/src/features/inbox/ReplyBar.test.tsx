@@ -12,11 +12,31 @@ import type * as Replies from './replies';
    no task to write on (a request alone); a reply still going is not sent twice from a box
    drawn again for its card; a failed one keeps its words and a Retry under the same request identity; a held one is
    said apart from a failure. Fictional people only. */
-const sent = vi.hoisted(() => ({ settled: [] as string[], message: vi.fn(), failed: vi.fn<() => string | undefined>(), mail: vi.fn(), toast: vi.fn(), answer: vi.fn(), comment: vi.fn() }));
+const sent = vi.hoisted(() => ({
+  settled: [] as string[],
+  message: vi.fn(),
+  failed: vi.fn<() => string | undefined>(),
+  mail: vi.fn(),
+  sendDraft: vi.fn(),
+  discardDraft: vi.fn(),
+  letters: {} as Record<string, unknown[]>,
+  toast: vi.fn(),
+  answer: vi.fn(),
+  comment: vi.fn(),
+}));
 vi.mock('@/conversation', async (real) => ({ ...(await real<Record<string, unknown>>()), sendMessage: sent.message, sendFailure: sent.failed }));
 vi.mock('@/data', async (real) => ({ ...(await real<Record<string, unknown>>()), meQuery: { queryKey: ['me', 'test'], queryFn: async () => ({ id: 'human:dana' }) } }));
 vi.mock('@/data/directory', () => ({ useActorIdentity: (id: string | null | undefined) => (id ? { id, name: id === 'bot:rm' ? 'Release Manager' : 'Builder' } : undefined) }));
-vi.mock('@/features/threads/routing', () => ({ replyMail: sent.mail, senderName: ({ from_header }: { from_header?: string | null }) => from_header?.split(' <')[0] ?? '' }));
+vi.mock('@/features/threads/routing', () => ({
+  letterQuery: (box: string, id: string) => ({
+    queryKey: ['mail', 'letter', box, id],
+    queryFn: async () => sent.letters[`${box}:${id}`] ?? [],
+  }),
+  replyMail: sent.mail,
+  sendMailDraft: sent.sendDraft,
+  discardMailDraft: sent.discardDraft,
+  senderName: ({ from_header }: { from_header?: string | null }) => from_header?.split(' <')[0] ?? '',
+}));
 vi.mock('@/kit/Toast', () => ({ toast: sent.toast }));
 // the ask's task as the box reads it: `tasks[id]`, or never answered while it is missing
 const tasks = vi.hoisted(() => ({}) as Record<string, unknown>);
@@ -309,5 +329,77 @@ describe('the Inbox’s reply box', () => {
       </QueryClientProvider>,
     );
     expect(((await box('Email Priya Shah')) as HTMLTextAreaElement).value).toBe('Customer draft stays untouched');
+  });
+
+  it('pre-fills an existing Gmail draft into an empty Email box, sends via sendMailDraft, and supports Discard', async () => {
+    sent.sendDraft.mockResolvedValue({});
+    sent.discardDraft.mockResolvedValue({});
+    sent.letters['dana@example.com:g1'] = [
+      { msg_id: 'm1', thread_id: 'g1', mailbox: 'dana@example.com', body: 'Can we renew?', labels: ['INBOX'] },
+      {
+        msg_id: 'm2',
+        thread_id: 'g1',
+        mailbox: 'dana@example.com',
+        body: 'Yes, happy to renew at the same rate.',
+        labels: ['DRAFT'],
+        draft_id: 'r-900',
+      },
+    ];
+    try {
+      const onSent = vi.fn();
+      draw(mail, onSent);
+      const b = (await box('Email Priya Shah')) as HTMLTextAreaElement;
+      await waitFor(() => expect(b.value).toBe('Yes, happy to renew at the same rate.'));
+      expect(screen.getByText('Draft ready')).toBeTruthy();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Send draft' }));
+      await waitFor(() => expect(sent.sendDraft).toHaveBeenCalledWith('dana@example.com', 'r-900', 'g1', expect.any(String)));
+      expect(onSent).toHaveBeenCalledWith(mail);
+
+      // Clearing the textarea disables Send draft so empty input never falls back to stale Gmail draft text
+      cleanup();
+      draw(mail);
+      const b2 = (await box('Email Priya Shah')) as HTMLTextAreaElement;
+      await waitFor(() => expect(b2.value).toBe('Yes, happy to renew at the same rate.'));
+      fireEvent.change(b2, { target: { value: '   ' } });
+      expect((screen.getByRole('button', { name: 'Send draft' }) as HTMLButtonElement).disabled).toBe(true);
+
+      // Discard removes the draft cleanly
+      fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+      await waitFor(() => expect(sent.discardDraft).toHaveBeenCalledWith('dana@example.com', 'r-900', 'g1', 'm2'));
+    } finally {
+      delete sent.letters['dana@example.com:g1'];
+    }
+  });
+
+  it('applies externalFill ("Use reply") once without overwriting later edits across segment switches', async () => {
+    const mailWithSide: InboxItem = {
+      ...mail,
+      side: { thread_id: 'side-99', unread: 0, last_line: 'Draft from team', members: ['human:ana'], passed: false },
+    };
+    const c = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const ext = { key: mailWithSide.item_ref, id: 1, text: 'Team suggested reply' };
+    const r = render(
+      <QueryClientProvider client={c}>
+        <ReplyBar item={mailWithSide} segment="source" externalFill={ext} />
+      </QueryClientProvider>,
+    );
+    const emailBox = (await box('Email Priya Shah')) as HTMLTextAreaElement;
+    expect(emailBox.value).toBe('Team suggested reply');
+
+    // User edits the copied reply, switches to Team and back to Email — edits MUST stay intact.
+    fireEvent.change(emailBox, { target: { value: 'Edited reply before sending' } });
+    r.rerender(
+      <QueryClientProvider client={c}>
+        <ReplyBar item={mailWithSide} segment="team" externalFill={ext} />
+      </QueryClientProvider>,
+    );
+    await box('Message team');
+    r.rerender(
+      <QueryClientProvider client={c}>
+        <ReplyBar item={mailWithSide} segment="source" externalFill={ext} />
+      </QueryClientProvider>,
+    );
+    expect(((await box('Email Priya Shah')) as HTMLTextAreaElement).value).toBe('Edited reply before sending');
   });
 });
