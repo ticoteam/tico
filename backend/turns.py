@@ -63,6 +63,8 @@ def build_steps(rows):
     )
     for kind, p, at in rows:
         if kind == "delta":  # the model's thinking arrives in pieces; one run of them is one step
+            if not thinking and not str(p.get("text") or ""):
+                continue  # an empty thought only says the model is thinking (Claude's runner), for the status line
             if not thinking:
                 thinking = {"kind": "thinking", "tool": "", "text": "", "at": at}
                 steps.append(thinking)
@@ -76,6 +78,14 @@ def build_steps(rows):
             agent = subagent_kind(p)
             if status == TOOL_BACKGROUNDED:
                 if key in calls:
+                    calls[key]["background"] = True
+                continue
+            if p.get("item_id") and key in calls and status in TOOL_START:
+                # The same call again, once its input came (a runner reports a call as the model starts writing it).
+                # Only an id says so: pi names its calls by tool alone, and two of one tool at once are two calls.
+                if calls[key]["kind"] == "tool":
+                    calls[key]["label"] = tool_label(p)
+                if p.get("background"):
                     calls[key]["background"] = True
                 continue
             if key in calls and status not in TOOL_START:
