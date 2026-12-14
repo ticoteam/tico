@@ -2566,12 +2566,22 @@ impl PersonalCopy {
             Ok(out) => Err(git_reason(&out)),
             Err(f) => Err(fault_name(&f)),
         };
-        let before: Vec<String> = if source.join("HEAD").is_file() {
-            ran(g(source, env, &["for-each-ref", "--format=%(objectname)"], 30).await)?
-                .stdout
+        let targets = |out: Out| -> Vec<(String, String)> {
+            out.stdout
                 .lines()
-                .map(str::to_string)
+                .filter_map(|l| l.split_once(' '))
+                .map(|(kind, name)| (kind.to_string(), name.to_string()))
                 .collect()
+        };
+        let refs = ["for-each-ref", "--format=%(objecttype) %(objectname)"];
+        // Set while a refresh is under way: one cut off between its fetch and its prune leaves objects no ref reaches,
+        // which the next refresh, no longer seeing the refs that held them, removes all the same.
+        let mark = ["config", "tico.refreshing", "true"];
+        let (cut_off, before) = if source.join("HEAD").is_file() {
+            let cut_off = g(source, env, &["config", "--get", "tico.refreshing"], 15)
+                .await
+                .is_ok_and(|o| o.ok());
+            (cut_off, targets(ran(g(source, env, &refs, 30).await)?))
         } else {
             ran(g(
                 main,
@@ -2580,8 +2590,9 @@ impl PersonalCopy {
                 30,
             )
             .await)?;
-            Vec::new()
+            (false, Vec::new())
         };
+        ran(g(source, env, &mark, 15).await)?;
         let head = g(main, env, &["symbolic-ref", "-q", "HEAD"], 15)
             .await
             .ok()
@@ -2626,27 +2637,39 @@ impl PersonalCopy {
             )
             .await)?,
         };
-        // A branch deleted or rewritten in the checkout leaves objects here no ref reaches, which a copy of the object
-        // files would carry; they go before any copy is made, as a clone of the checkout would never send them.
-        if !before.is_empty() {
-            let mut gone = vec!["rev-list", "-n", "1"];
-            gone.extend(before.iter().map(String::as_str));
-            gone.extend(["--not", "--all"]);
-            if !ran(g(source, env, &gone, 60).await)?
-                .stdout
-                .trim()
-                .is_empty()
-            {
-                ran(g(
-                    source,
-                    env,
-                    &["-c", "gc.autoDetach=false", "repack", "-a", "-d", "-q"],
-                    300,
-                )
-                .await)?;
-                ran(g(source, env, &["prune", "--expire=now"], 120).await)?;
+        // A branch or tag deleted or rewritten in the checkout leaves objects here no ref reaches, which a copy of the
+        // object files would carry; they go before any copy is made, as a clone of the checkout would never send them.
+        // A commit is gone when no ref reaches it now; a tag object (or any other a ref names) when no ref names it.
+        let mut stale = cut_off;
+        if !stale && !before.is_empty() {
+            let after: HashSet<String> = targets(ran(g(source, env, &refs, 30).await)?)
+                .into_iter()
+                .map(|(_, name)| name)
+                .collect();
+            stale = before
+                .iter()
+                .any(|(kind, name)| kind != "commit" && !after.contains(name));
+            if !stale {
+                let mut gone = vec!["rev-list", "-n", "1"];
+                gone.extend(before.iter().map(|(_, name)| name.as_str()));
+                gone.extend(["--not", "--all"]);
+                stale = !ran(g(source, env, &gone, 60).await)?
+                    .stdout
+                    .trim()
+                    .is_empty();
             }
         }
+        if stale {
+            ran(g(
+                source,
+                env,
+                &["-c", "gc.autoDetach=false", "repack", "-a", "-d", "-q"],
+                300,
+            )
+            .await)?;
+            ran(g(source, env, &["prune", "--expire=now"], 120).await)?;
+        }
+        ran(g(source, env, &["config", "--unset", "tico.refreshing"], 15).await)?;
         Ok(())
     }
 
@@ -2702,6 +2725,12 @@ impl PersonalCopy {
                 log(&format!(
                     "Tico runner: a chat's copy is cloned from the checkout, its source would not copy: {why}"
                 ));
+                // The checkout's clone needs the folder empty; a source that would not copy is made again next time,
+                // unless the turn was only stopped.
+                clear_folder(Path::new(to));
+                if !matches!(out, Err(Fault::Stopped)) {
+                    remove_copy(&source);
+                }
                 false
             }
         }
@@ -2799,6 +2828,17 @@ fn remove_copy(path: &Path) -> bool {
 /// Empty the copy at `path`, not the folder itself: whether it is now empty. Only the folder `made_copy` noted,
 /// opened without following a link and emptied through that descriptor, so a bot that swapped its name for a link or
 /// another folder can send none of it elsewhere.
+/// Remove what is in `path`, leaving the folder itself: links are removed, never followed.
+fn clear_folder(path: &Path) {
+    for entry in std::fs::read_dir(path).into_iter().flatten().flatten() {
+        let entry = entry.path();
+        let _ = match std::fs::symlink_metadata(&entry) {
+            Ok(m) if m.is_dir() => std::fs::remove_dir_all(&entry),
+            _ => std::fs::remove_file(&entry),
+        };
+    }
+}
+
 fn empty_copy(path: &Path) -> bool {
     let made = copies()
         .as_ref()

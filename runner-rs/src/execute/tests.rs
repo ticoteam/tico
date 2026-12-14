@@ -5836,6 +5836,46 @@ async fn a_chats_copy_comes_from_the_bots_chat_source_with_nothing_of_the_last_t
         assert!(!has(copy, &old) && !has(copy, &staged));
     }
     drop((a, b));
+
+    // An annotated tag deleted in the checkout while its commit stays on a branch: its tag object goes too.
+    repo_git(&main, &["tag", "-a", "v1", "-m", "release"]);
+    let tag = repo_git(&main, &["rev-parse", "v1"]);
+    let tagged = crate::sessions::PersonalCopy::make(&main, &projects, &state, &c1)
+        .await
+        .unwrap();
+    assert!(has(&tagged.0, &tag));
+    drop(tagged);
+    repo_git(&main, &["tag", "-d", "v1"]);
+    let untagged = crate::sessions::PersonalCopy::make(&main, &projects, &state, &c1)
+        .await
+        .unwrap();
+    assert!(
+        !has(&untagged.0, &tag),
+        "a deleted tag's object reached the copy"
+    );
+    drop(untagged);
+
+    // A refresh cut off before its prune: what it left behind, which no ref names any longer, goes on the next one.
+    let left = dir.join("left-behind.txt");
+    std::fs::write(&left, "cut off\n").unwrap();
+    let blob = repo_git(&source, &["hash-object", "-w", left.to_str().unwrap()]);
+    repo_git(&source, &["config", "tico.refreshing", "true"]);
+    let after = crate::sessions::PersonalCopy::make(&main, &projects, &state, &c1)
+        .await
+        .unwrap();
+    assert!(!has(&after.0, &blob) && !has(&source, &blob));
+    let marked = std::process::Command::new("git")
+        .args([
+            "-C",
+            source.to_str().unwrap(),
+            "config",
+            "--get",
+            "tico.refreshing",
+        ])
+        .status()
+        .unwrap();
+    assert!(!marked.success(), "a finished refresh leaves no mark");
+    drop(after);
     std::fs::remove_dir_all(dir).ok();
 }
 
