@@ -4,7 +4,8 @@
 `TicoRoute` is what `install_route_class` used to build per app as a closure (backend/names.py). Each route:
 
 - answers its handler's dicts and lists as JSON off the event loop (backend/fast_json.py), while `route.endpoint` stays the handler;
-- adds display names to a stable v2 JSON answer (names.display_names) and renames `attempt_id` to `run_id`
+- adds display names to a stable v2 JSON answer, to a handler's dict or list before its one encoding (names.encoder)
+  and to a JSONResponse it made from its bytes (names.display_names), and renames `attempt_id` to `run_id`
   (names.run_names);
 - shares one person's identical reads (backend/shared_reads.py) and compresses the answer (backend/json_response.py);
 - carries what the request guard (backend/request_guard.py) reads of it, declared on its handler with `guarded`: a
@@ -143,7 +144,13 @@ class TicoRoute(APIRoute):
             store = getattr(request.app.state, "store", None)
 
             async def answer() -> Response:
-                response = await handler(request)
+                # A handler's dict or list gets its display names as it is encoded (names.encoder); a JSONResponse
+                # the handler made itself gets them from its bytes (names.display_names).
+                encoding = fast_json.ENCODE.set(names.encoder(store, request) if store is not None else None)
+                try:
+                    response = await handler(request)
+                finally:
+                    fast_json.ENCODE.reset(encoding)
                 if store is not None:
                     response = await names.display_names(store, request, response)
                 return names.run_names(request, response)

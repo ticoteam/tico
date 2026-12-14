@@ -2367,16 +2367,33 @@ def wire(app: FastAPI, store: "Store") -> None:
     store.automations = hub  # pyright: ignore[reportAttributeAccessIssue] - read by drains.Drains, as before
     app.state.automations_services = Services(hub=hub)
 
-    @app.middleware("http")
-    async def automation_doorbell(request, call_next):
-        response = await call_next(request)
-        if store.automation_bell.is_set():
-            store.automation_bell.clear()
-            if hub.worker is not None:
-                hub.worker.wake()  # off the response: the worker's next pass takes it (backend/drains.py)
-            else:
-                await asyncio.to_thread(hub.drain)
-        return response
+    app.add_middleware(Doorbell, store=store, hub=hub)
+
+
+class Doorbell:
+    """Pure ASGI middleware: as a request's answer starts, what the request queued for the automations is handed to the
+    worker's next pass, or drained here before the answer goes out when there is no worker (backend/drains.py)."""
+
+    def __init__(self, app, *, store: "Store", hub: Hub) -> None:
+        self.app = app
+        self.store = store
+        self.hub = hub
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def ring(message) -> None:
+            if message["type"] == "http.response.start" and self.store.automation_bell.is_set():
+                self.store.automation_bell.clear()
+                if self.hub.worker is not None:
+                    self.hub.worker.wake()
+                else:
+                    await asyncio.to_thread(self.hub.drain)
+            await send(message)
+
+        await self.app(scope, receive, ring)
 
 
 router = api_routing.router()

@@ -1,4 +1,4 @@
-"""The middleware every HTTP request passes before its route, and the app's error answers (`install`).
+"""The middleware every HTTP request passes before its route (`RequestGuard`), and the app's error answers (`install`).
 
 In order, each step refusing or answering before the next:
 
@@ -11,8 +11,7 @@ In order, each step refusing or answering before the next:
    wake_rules.CAUSE). A route declared `public_auth="sign_in"` skips this step alone.
 4. A write's gates (`_Guard.enforce_write_gates`): its origin, its size (`body_limit`, read off the route's
    `guarded(body_limit=...)`), a key in task text, a Confirm card's body, and what the person's Assistant may write.
-5. A bot's provenance and a request it makes for a person (`_Guard.delegate`), the route, and the response's headers
-   (`harden`).
+5. A request a bot makes for a person (`_Guard.delegate`), the route, and the response's headers (`harden`).
 
 The route is found here by its path and method (`matched_route`), before the router does: what a route declares holds
 at its own path and methods alone, and a request to no route signs in and may send 2 MB like any other.
@@ -28,7 +27,8 @@ from urllib.parse import urlencode
 
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse, Response
-from starlette.requests import ClientDisconnect
+from starlette.datastructures import MutableHeaders
+from starlette.requests import ClientDisconnect, Request
 from starlette.routing import Match
 
 from . import (
@@ -46,7 +46,6 @@ from . import (
 )
 from . import owner_link
 from . import routine_principal, run_triggers, settings_catalog, setup_failures, team_rules, tools_delegation
-from . import task_privacy as privacy
 from . import task_text_keys, visuals, wake_rules, web_routes
 from . import names as actor_names
 from .auth import CURRENT_CONFIRMED_IDENTITY
@@ -189,26 +188,34 @@ async def _read_bounded(request, limit, refusal):
     request._body = b"".join(chunks)
 
 
-async def public_answer(request, call_next, settings, route):
-    """The route's own answer, for a request that passes with no sign-in and no other check of the guard; None for
-    every other request."""
+def as_is(answer):
+    """The route's answer, its headers as it set them."""
+
+
+def brand_file(answer):
+    brand_icons.harden(answer.headers, answer.status_code)
+
+
+async def public_answer(request, settings, route):
+    """For a request that passes with no sign-in and no other check of the guard, what is done to the route's own
+    answer (`as_is`, or a brand file's headers); None for every other request."""
     path, method = request.url.path, request.method
     # Health passes by its path, whatever the method: the router answers it (405 for a write), never a sign-in.
     if path == "/healthz":
-        return await call_next(request)
+        return as_is
     if path == RELAY_AUTHORIZE_PATH:
         from .screen_relay import private_request
 
         if not private_request(request, settings):
             raise Problem("forbidden", "Private relay key required", 403)
         await _read_bounded(request, RELAY_AUTHORIZE_BYTES, "Relay authorization exceeds its limit")
-        return await call_next(request)
+        return as_is
     # The server's icons (backend/brand_icons.py): the two root icons and the brand files a page links, and nothing
     # else under /assets/.
     if method in ("GET", "HEAD") and brand_icons.public(path):
-        return brand_icons.harden(await call_next(request))
+        return brand_file
     if is_public_or_self_authed(request, settings, route):
-        return await call_next(request)
+        return as_is
     # Tools > Settings > Email's setup command (backend/google_workspace.py): the script, and the key upload and its
     # keep check when they carry the command's code. Nothing else passes without a session. The body is read here,
     # bounded, the way the relay's is, and the route reads it again from the buffer.
@@ -216,7 +223,7 @@ async def public_answer(request, call_next, settings, route):
 
     if workspace_setup.exempt(request):
         await _read_bounded(request, workspace_setup.KEY_BYTES, "The setup upload exceeds its limit")
-        return await call_next(request)
+        return as_is
     return None
 
 
@@ -589,64 +596,136 @@ def install(
         agent_ops=agent_ops_act,
     )
 
-    @app.middleware("http")
-    async def request_guard(request, call_next):
+    app.add_middleware(RequestGuard, guard=guard, problem_handler=problem_handler, telemetry=telemetry)
+
+    return assistant_direct, assistant_instruction, assistant_mod, assistant_valid, agent_ops_act, create_proposal
+
+
+class _Started:
+    """An answer's first message read as a response: its status, and its headers to edit before it goes out."""
+
+    __slots__ = ("status_code", "headers")
+
+    def __init__(self, message):
+        self.status_code = message["status"]
+        message.setdefault("headers", [])
+        self.headers = MutableHeaders(scope=message)
+
+
+def _body_receive(request):
+    """What the route reads its body from: the body the guard read, once, then the connection (its disconnect); or the
+    connection itself, as the guard left it (`enforce_write_gates` bounds a streamed body there)."""
+    body = getattr(request, "_body", None)
+    if body is None and not request._stream_consumed:
+        return request._receive
+    first = {"type": "http.request", "body": body or b"", "more_body": False}
+
+    async def receive():
+        nonlocal first
+        if first is None:
+            return await request._receive()
+        message, first = first, None
+        return message
+
+    return receive
+
+
+class RequestGuard:
+    """The request guard (the module's steps), pure ASGI: the route runs in the request's own task, its answer passes
+    straight through, and its headers are edited as its first message goes out. Anything but HTTP passes untouched."""
+
+    def __init__(self, app, *, guard, problem_handler, telemetry):
+        self.app = app
+        self.guard = guard
+        self.problem_handler = problem_handler
+        self.telemetry = telemetry
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        guard, telemetry = self.guard, self.telemetry
+        settings, store, tico = guard.settings, guard.store, guard.app
+        request = Request(scope, receive)
         held = _Held()
         caller = local_tool = response = None
-        try:
-            refuse_unsafe(request, settings)
-            route = matched_route(app, request)
-            answer = await public_answer(request, call_next, settings, route)
-            if answer is not None:
-                return answer
-            if _declared(route).public_auth != "sign_in":
-                answer = await guard.authenticate_and_gate(request, call_next, held)
-                if answer is not None:
-                    return answer
-                local_tool = mcp.local_tool_header(request)
-                if local_tool is not None:
-                    caller = getattr(request.state, "identity", None)
-            if request.method not in READS:
-                await guard.enforce_write_gates(request, route, held)
-            early = await guard.delegate(request, held)
-            response = early or await call_next(request)
-            if response.status_code >= 500:
+        answered = False  # the answer's first message went out: nothing can answer instead now
+
+        async def run(edit, early=None):
+            """The route's answer (or `early`, the guard's own), `edit` done to it as it starts. Its fair-share turn
+            ends there: a stream or a download is not a request running."""
+
+            async def started(message):
+                nonlocal answered
+                if message["type"] == "http.response.start":
+                    answered = True
+                    tico.state.fair_share.done(held.share)
+                    held.share = None
+                    edit(_Started(message))
+                await send(message)
+
+            await (early or self.app)(scope, _body_receive(request), started)
+
+        def finish(answer):
+            if answer.status_code >= 500:
                 from .diagnostics import request_failure
 
-                request_failure(request, response.status_code)
-            if response.status_code >= 500 and not getattr(request.state, "telemetry_captured", False):
-                telemetry.capture("request", status=response.status_code, route=error_route(request))
-            response = harden(request, response, settings)
+                request_failure(request, answer.status_code)
+                if not getattr(request.state, "telemetry_captured", False):
+                    telemetry.capture("request", status=answer.status_code, route=error_route(request))
+            harden(request, answer, settings)
+
+        try:
+            refuse_unsafe(request, settings)
+            route = matched_route(tico, request)
+            edit = await public_answer(request, settings, route)
+            if edit is None and _declared(route).public_auth != "sign_in":
+                edit = await guard.authenticate_and_gate(request, held)
+                if edit is None:
+                    local_tool = mcp.local_tool_header(request)
+                    if local_tool is not None:
+                        caller = getattr(request.state, "identity", None)
+            if edit is not None:
+                await run(edit)
+                return
+            if request.method not in READS:
+                await guard.enforce_write_gates(request, route, held)
+            await run(finish, await guard.delegate(request, held))
         except Problem as exc:
-            response = await guard.refused(request, exc, problem_handler)
+            if answered:
+                raise
+            response = await guard.refused(request, exc, self.problem_handler)
         except ClientDisconnect:
+            if answered:
+                raise
             # The caller hung up while its request body was read (a closed tab, a canceled call): nothing failed here.
             # It ends as 499, client closed request, which the flight recorder and Sentry don't count as a server error.
             # The method only: some addresses carry their own secret (a webhook trigger's).
             logging.getLogger("tico.request").info(
                 "%s request: the client disconnected before its body was read", request.method
             )
-            return Response(status_code=499)
+            response, local_tool = Response(status_code=499), None
         except Exception as exc:
-            from .diagnostics import request_failure
+            if not answered:
+                from .diagnostics import request_failure
 
-            request_failure(request, 500, exc)
-            telemetry.capture("request", exc, 500, route=error_route(request))
-            if setup_failures.step(request.method, getattr(request.scope.get("route"), "path", "")):
-                await asyncio.get_running_loop().run_in_executor(
-                    None, setup_failures.record, store, request, "server_error", 500, None, exc
-                )
+                request_failure(request, 500, exc)
+                telemetry.capture("request", exc, 500, route=error_route(request))
+                if setup_failures.step(request.method, getattr(request.scope.get("route"), "path", "")):
+                    await asyncio.get_running_loop().run_in_executor(
+                        None, setup_failures.record, store, request, "server_error", 500, None, exc
+                    )
             raise
         finally:
-            app.state.fair_share.done(held.share)
+            tico.state.fair_share.done(held.share)
+            held.share = None
             held.reset()
-        recorder = getattr(app.state, "local_tool_recorder", None)
-        if local_tool is not None and caller is not None and response is not None and recorder is not None:
+        if response is not None:
+            await response(scope, receive, send)
+        recorder = getattr(tico.state, "local_tool_recorder", None)
+        if local_tool is not None and caller is not None and recorder is not None:
             tool, door = local_tool
             recorder.submit(store, caller, tool, door)
-        return response
-
-    return assistant_direct, assistant_instruction, assistant_mod, assistant_valid, agent_ops_act, create_proposal
 
 
 class _Guard:
@@ -671,9 +750,9 @@ class _Guard:
         self.assistant = services["assistant"]  # backend/assistant.py
         self.agent_ops = services["agent_ops"]  # backend/agent_ops_act.py
 
-    async def authenticate_and_gate(self, request, call_next, held):
-        """Sign the caller in and hold it to its gates, then set the request's context; the route's own answer for the
-        two sign-in returns that may pass with no identity, else None."""
+    async def authenticate_and_gate(self, request, held):
+        """Sign the caller in and hold it to its gates, then set the request's context; `as_is` for the two sign-in
+        returns that may pass with no identity, else None."""
         app, settings, store, auth = self.app, self.settings, self.store, self.auth
         began = time.perf_counter()
         try:
@@ -690,7 +769,7 @@ class _Guard:
                 or request.method != "GET"
             ):
                 raise
-            return await call_next(request)
+            return as_is
         if who.support:
             # Again on the path as sent, still percent-encoded: the gate then reads the address the router
             # will, not a decoded one that could differ from it.
@@ -958,21 +1037,15 @@ class _Guard:
             )
 
     async def delegate(self, request, held):
-        """A bot caller's provenance, then a request a bot makes for a person: Agent Ops doing what the person who
-        asked it could do, or the Tools Owner a Tools change with that person's rights. The early answer
+        """The caller as the write's privacy source, then a request a bot makes for a person: Agent Ops doing what the
+        person who asked it could do, or the Tools Owner a Tools change with that person's rights. The early answer
         `act_for_requester` gives (a Confirm card), or None."""
         store = self.store
         acting = self.agent_ops
         caller = getattr(request.state, "identity", None)
         if caller:
+            # The write's own transaction holds it to privacy.guard_write (app.mutate and the other write doors).
             request.state.privacy_source = caller
-        if caller and request.method not in READS:
-            # A bot caller walks its run's provenance here: in a thread, so the event loop keeps serving.
-            def guard():
-                with store.read() as c:
-                    privacy.guard_write(c, caller, request.url.path, self.auth)
-
-            await asyncio.to_thread(guard)
         # The Assistant's citation was checked above; only Agent Ops borrows a requester's identity here.
         on_behalf = None if getattr(caller, "via", "") == "assistant" else request.headers.get(acting.HEADER)
         if (

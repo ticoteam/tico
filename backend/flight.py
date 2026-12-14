@@ -43,6 +43,7 @@ import traceback
 from pathlib import Path
 
 from fastapi import Request
+from starlette.datastructures import MutableHeaders
 
 from . import api_routing, background, hubdb
 from .deps import Injected
@@ -449,40 +450,44 @@ def watch(timing, every=0.5):
 
 
 def install_middleware(app, recorder):
-    @app.middleware("http")
-    async def request_timing(request, call_next):
+    app.add_middleware(RequestTiming, recorder=recorder)
+
+
+class RequestTiming:
+    """Pure ASGI middleware: each HTTP request's time, from its arrival until its answer starts (a stream's or a
+    download's body is not the request running), in the answer's Server-Timing header and the app's `timing`, with its
+    SQL time and write-lock wait from `recorder` (None: the flight recorder is off). Anything but HTTP passes untouched."""
+
+    def __init__(self, app, *, recorder):
+        self.app = app
+        self.recorder = recorder
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        request = Request(scope)
+        timing = request.app.state.timing
         started = time.perf_counter()
         request.state.auth_ms = 0.0
-        app.state.timing.begin()
+        timing.begin()
         # This request's SQL time and write-lock wait, added to by the threads it runs on.
-        cost, cost_token = request_started(request.method, request.scope) if recorder is not None else (None, None)
-        route = request.url.path
-        response = None
-        try:
-            response = await call_next(request)
-            found = request.scope.get("route")
-            route = getattr(found, "path", None) or ("static" if not route.startswith("/api") else "unmatched")
-            total = (time.perf_counter() - started) * 1000
-            extra = getattr(request.state, "server_timing", "")
-            response.headers["Server-Timing"] = (
-                f"auth;dur={request.state.auth_ms:.1f}, app;dur={total:.1f}"
-                + (f", sql;dur={cost[0]:.1f}, wait;dur={cost[1]:.1f}" if cost is not None else "")
-                + (", " + extra if extra else "")
-            )
-            return response
-        finally:
-            found = request.scope.get("route")
+        cost, cost_token = request_started(request.method, scope) if self.recorder is not None else (None, None)
+        recorded = False
+
+        def record(headers, status):
+            nonlocal recorded
+            recorded = True
+            found = scope.get("route")
+            path = request.url.path
             key = (
                 request.method
                 + " "
-                + (
-                    getattr(found, "path", None)
-                    or ("static" if not request.url.path.startswith("/api") else "unmatched")
-                )
+                + (getattr(found, "path", None) or ("static" if not path.startswith("/api") else "unmatched"))
             )
             # The recorder's caller kind, status and size; a raised error counts as a 500.
             who = getattr(request.state, "identity", None)
-            size = response.headers.get("content-length") if response is not None else None
+            size = headers.get("content-length") if headers is not None else None
             # Screen long-polls wait for new pixels; retain SQL/lock/processing time, exclude only deliberate sleeps.
             active_ms = max(0, (time.perf_counter() - started) * 1000 - getattr(request.state, "idle_wait_ms", 0))
             if cost is not None and cost[4]:  # a route that names its parts: the sign-in is one of them
@@ -490,17 +495,36 @@ def install_middleware(app, recorder):
                 parts["auth"] = request.state.auth_ms
                 if "before" in parts:
                     parts["before"] = max(0.0, parts["before"] - request.state.auth_ms)
-            app.state.timing.end(
+            timing.end(
                 key,
                 request.state.auth_ms,
                 active_ms,
                 caller_kind(who),
-                response.status_code if response is not None else 500,
+                status,
                 int(size) if size and size.isdigit() else 0,
                 getattr(who, "actor", "") or "",
                 cost,
                 client_of(who),
             )
+
+        async def timed(message):
+            if message["type"] == "http.response.start" and not recorded:
+                total = (time.perf_counter() - started) * 1000
+                extra = getattr(request.state, "server_timing", "")
+                headers = MutableHeaders(scope=message)
+                headers["Server-Timing"] = (
+                    f"auth;dur={request.state.auth_ms:.1f}, app;dur={total:.1f}"
+                    + (f", sql;dur={cost[0]:.1f}, wait;dur={cost[1]:.1f}" if cost is not None else "")
+                    + (", " + extra if extra else "")
+                )
+                record(headers, message["status"])
+            await send(message)
+
+        try:
+            await self.app(scope, receive, timed)
+        finally:
+            if not recorded:
+                record(None, 500)
             if cost_token is not None:
                 request_finished(cost_token)
 
