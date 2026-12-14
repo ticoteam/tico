@@ -1945,7 +1945,7 @@ def _now():  # a seam a test moves alone, not the time module every thread reads
 def _fresh(entry):
     try:
         return 0 <= _now() - float(entry["at"]) < MODULES_SEEN_SECONDS
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, OverflowError, TypeError, ValueError):
         return False
 
 

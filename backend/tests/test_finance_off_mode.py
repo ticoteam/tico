@@ -426,6 +426,7 @@ def test_the_cli_asks_the_company_its_profile_names_whether_finance_is_off(monke
 def test_the_whole_command_list_reuses_what_was_read_of_the_company_for_a_while(monkeypatch, tmp_path):
     """`tico --help` waits on the hub's /config once in MODULES_SEEN_SECONDS for each company, not on every list; a
     module's own list and a refusal always ask, and what they read is what the next list shows."""
+    monkeypatch.delenv("TICO_PROFILE", raising=False)
     monkeypatch.setenv("TICO_CLI_CACHE", str(tmp_path))
     monkeypatch.setenv("TICO_CONFIG", str(tmp_path / "no-profiles.json"))
     monkeypatch.setenv("HUB_API_URL", "http://localhost:9")
@@ -448,14 +449,17 @@ def test_the_whole_command_list_reuses_what_was_read_of_the_company_for_a_while(
     assert hubcli.modules_off(["--help"]) == off and len(asked) == 5  # an old read is asked again
     (tmp_path / "modules-off.json").write_text("{not json")  # a broken file is read as nothing seen
     assert hubcli.modules_off(["--help"]) == off and len(asked) == 6
+    (tmp_path / "modules-off.json").write_text(f'{{"http://localhost:8": {{"off": ["finance"], "at": {10**309}}}}}')
+    assert hubcli.modules_off(["--help"]) == off and len(asked) == 7  # an overflowing timestamp is a miss too
     monkeypatch.setenv("TICO_CLI_CACHE", "off")
-    assert hubcli.modules_off(["--help"]) == hubcli.modules_off(["--help"]) == off and len(asked) == 8
+    assert hubcli.modules_off(["--help"]) == hubcli.modules_off(["--help"]) == off and len(asked) == 9
 
 
 def test_the_module_list_cache_is_private_and_never_follows_a_link(monkeypatch, tmp_path):
     """The cache names the companies this computer works for: its folder and file are the user's alone, a link put in
     its place is neither read nor written through, and with no home there is no cache."""
     cache = tmp_path / "cache"
+    monkeypatch.delenv("TICO_PROFILE", raising=False)
     monkeypatch.setenv("TICO_CLI_CACHE", str(cache))
     monkeypatch.setenv("TICO_CONFIG", str(tmp_path / "no-profiles.json"))
     monkeypatch.setenv("HUB_API_URL", "http://localhost:9")

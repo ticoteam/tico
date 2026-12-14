@@ -43,6 +43,12 @@ class _Hub(BaseHTTPRequestHandler):
             self.wfile.write(data)
             self.close_connection = True
             return
+        if self.path.endswith("/bad-chunk"):  # invalid chunk size closes fp in stdlib without finishing the response
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            self.wfile.write(b"not-hex\r\n")
+            self.close_connection = True
+            return
         if self.path.endswith("/chunked"):
             self.send_header("Transfer-Encoding", "chunked")
             self.end_headers()
@@ -163,6 +169,14 @@ def test_closing_a_client_closes_its_idle_connections(hub):
 def test_an_answer_cut_short_of_its_content_length_never_returns_its_connection(hub):
     with Client(hub.url, "acme-token", retries=2) as client:
         with client.opener.open(f"{hub.url}/api/v2/short", timeout=5) as response:
+            with pytest.raises(http.client.IncompleteRead):
+                response.read()
+        assert client._pool._idle == {}
+
+
+def test_a_malformed_chunked_answer_never_returns_its_connection(hub):
+    with Client(hub.url, "acme-token", retries=2) as client:
+        with client.opener.open(f"{hub.url}/api/v2/bad-chunk", timeout=5) as response:
             with pytest.raises(http.client.IncompleteRead):
                 response.read()
         assert client._pool._idle == {}

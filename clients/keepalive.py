@@ -93,11 +93,18 @@ class _Response(http.client.HTTPResponse):
     """An answer that, when closed, gives its connection back to the pool if it was read to its end."""
 
     release = None
+    _chunked_done = False
+
+    def _read_and_discard_trailer(self):
+        super()._read_and_discard_trailer()  # ty: ignore[missing-attribute] - stdlib private chunk-end hook not in typeshed
+        self._chunked_done = True
 
     def close(self):
-        # Read to its end: a chunked answer's last chunk read, or every byte its Content-Length named (a body cut short
-        # closes fp too, with bytes still owed, and leaves the connection mid-answer).
-        finished = not self.will_close and (self.fp is None if self.chunked else self.length == 0)
+        # Read to its end: a chunked answer's final trailer read, or every byte its Content-Length named (a body cut
+        # short or a malformed chunk size closes fp too, and leaves the connection mid-answer).
+        finished = not self.will_close and (
+            (self.fp is None and self._chunked_done) if self.chunked else self.length == 0
+        )
         super().close()
         release, self.release = self.release, None
         if release is not None:
