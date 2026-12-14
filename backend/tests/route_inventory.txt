@@ -373,6 +373,8 @@ POST /api/v2/inbound/phone-requests/{ident}/accept
 POST /api/v2/inbound/phone-requests/{ident}/cancel
 POST /api/v2/inbound/tasks
 POST /api/v2/inbound/wait
+POST /api/v2/inbox/pass
+POST /api/v2/inbox/pass/return
 POST /api/v2/issue-sync/doorbells
 POST /api/v2/issue-sync/linear/{connection_id}/binding
 POST /api/v2/issue-sync/maps
