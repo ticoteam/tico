@@ -1118,3 +1118,31 @@ CLI = (
         example="tico thread link-slack th_1 '#customer_success' --history",
     ),
 )
+
+# `tico message list|mark-read`, `tico note delete` (added into the groups clients/hubcli.py still builds: `message
+# send` and `redact`, `note create` and `list` read files or resolve `me` there), `tico conversation show` and `tico chat
+# goal` (clients/cli_spec.py).
+MESSAGE = (
+    Command("message list", "the messages and fyis waiting for you", example="tico message list"),
+    Command(
+        "message mark-read",
+        "mark a message from your inbox as read (an external agent's own delivery)",
+        example="tico message mark-read m_1",
+    ),
+)
+NOTE_DELETE = (Command("note delete", "take back a note no run has carried yet", example="tico note delete n_1"),)
+CONVERSATION = (
+    Group("conversation", "what was said in a conversation"),
+    Command(
+        "conversation show", "the messages of one conversation, a page at a time", example="tico conversation show c_1"
+    ),
+)
+CHAT = (
+    Group("chat", "bot chat goals and commands"),
+    Command(
+        "chat goal",
+        "read, set, edit, pause, resume or clear a chat goal",
+        args=(Arg("action", positional=True, nargs="?", default="get"), Arg("objective", positional=True, nargs="?")),
+        example="tico chat goal c_1 set 'Ship the launch page'",
+    ),
+)

@@ -61,14 +61,6 @@ class NoCredential(CliError):
         self.code = code
 
 
-def json_value(value):
-    """`--content`: any JSON value, read exactly; a plain word that is not JSON is refused."""
-    try:
-        return json.loads(value)
-    except ValueError:
-        raise argparse.ArgumentTypeError("--content is JSON, for example '{\"usd\": \"10.00\"}'") from None
-
-
 def out(obj):
     print(json.dumps(obj, indent=2, default=str, sort_keys=False))
     return 0
@@ -522,15 +514,7 @@ def _parser(off):
     sub.add_parser("whoami", help="who you are, to which company, and through which profile").set_defaults(fn="whoami")
     cli_plumbing.add_parsers(sub)  # tico auth, tico token, tico events tail (clients/cli_plumbing.py)
 
-    cli_spec.add(sub, admin_commands.ALERTS)  # tico alerts: clients/commands/admin.py (all but `set`)
-    item = _group_subparsers(sub, "alerts").add_parser("set")  # hand-built: see ALERTS in clients/commands/admin.py
-    item.set_defaults(fn="alerts set")
-    item.add_argument("--monthly-cap", type=int)
-    for flag in ("urgent-needs", "legal-mail", "bot-stuck", "urgent-calls", "emergency-exception"):
-        item.add_argument("--" + flag, action=argparse.BooleanOptionalAction, default=None)
-    for flag in ("timezone", "quiet-start", "quiet-end"):
-        item.add_argument("--" + flag)
-
+    cli_spec.add(sub, admin_commands.ALERTS)  # tico alerts: clients/commands/admin.py
     cli_spec.add(sub, listening_commands.INBOUND)  # tico inbound: clients/commands/listening.py
     cli_spec.add(sub, mail_commands.LETTER)  # tico letter and tico mail: clients/commands/mail.py
     cli_spec.add(sub, mail_commands.MAIL)
@@ -627,26 +611,13 @@ def _parser(off):
     s.add_argument("--watch", action="store_true", help="bring the next reply back to this Assistant thread")
     s.add_argument("--dry-run", action="store_true", help="check the send without posting it")
     s.set_defaults(fn="message send")
-    message.add_parser("list", help="the messages and fyis waiting for you").set_defaults(fn="message list")
-    s = message.add_parser(
-        "mark-read", help="mark a message from your inbox as read (an external agent's own delivery)"
-    )
-    s.add_argument("message_id")
-    s.set_defaults(fn="message mark-read")
+    cli_spec.add(sub, thread_commands.MESSAGE, parents={("message",): message})  # clients/commands/threads.py
     s = message.add_parser("redact", help="replace a secret (read from stdin) in a message with a mark")
     s.add_argument("message_id")
     s.add_argument("--label", help="what it was saved as")
     s.set_defaults(fn="message redact")
 
-    s = (
-        sub.add_parser("conversation", help="what was said in a conversation")
-        .add_subparsers(dest="sub")
-        .add_parser("show")
-    )
-    s.add_argument("conversation")
-    s.add_argument("--before", help="the page before this message id: a page's next_before")
-    s.add_argument("--since", help="only messages sent after this time (ISO 8601)")
-    s.set_defaults(fn="conversation show")
+    cli_spec.add(sub, thread_commands.CONVERSATION)  # tico conversation show: clients/commands/threads.py
 
     cli_spec.add(sub, thread_commands.CLI)  # tico thread: clients/commands/threads.py
 
@@ -672,9 +643,7 @@ def _parser(off):
     s.add_argument("--waiting", action="store_true", help="only notes no run has carried yet")
     s.add_argument("--limit", type=int, default=200)
     s.set_defaults(fn="note list")
-    s = note.add_parser("delete", help="take back a note no run has carried yet")
-    s.add_argument("id")
-    s.set_defaults(fn="note delete")
+    cli_spec.add(sub, thread_commands.NOTE_DELETE, parents={("note",): note})
 
     cli_spec.add(sub, task_work_commands.FEEDBACK)  # tico feedback: clients/commands/task_work.py
 
@@ -688,12 +657,7 @@ def _parser(off):
     s.add_argument("url")
     s.add_argument("--max-chars", dest="max_chars", type=int, default=30000)
     s.set_defaults(fn="doc fetch")
-    chat = sub.add_parser("chat", help="bot chat goals and commands").add_subparsers(dest="sub")
-    s = chat.add_parser("goal", help="read, set, edit, pause, resume or clear a chat goal")
-    s.add_argument("conversation_id")
-    s.add_argument("action", nargs="?", default="get", choices=["get", "set", "edit", "pause", "resume", "clear"])
-    s.add_argument("objective", nargs="?")
-    s.set_defaults(fn="chat goal")
+    cli_spec.add(sub, thread_commands.CHAT)  # tico chat goal: clients/commands/threads.py
     cli_spec.add(sub, assistant_commands.ASSISTANT)  # tico assistant: clients/commands/assistant.py
     cli_spec.add(sub, task_work_commands.TAG)  # tico tag: clients/commands/task_work.py
 
@@ -799,34 +763,6 @@ def _parser(off):
     s.add_argument("--effort", help="the reasoning effort that model takes")
     s.add_argument("--harness", help="the harness that runs that model")
     s.set_defaults(fn="task create")
-    version_help = "the version you were last shown: tico task show, a list row and every wake print it"
-    s = task.add_parser(
-        "ask",
-        help="ask a person on this task for an OK; a question is a "
-        'comment that @mentions them: tico task comment <id> "@<person> <question>"',
-    )
-    s.add_argument("id")
-    s.add_argument("line", nargs="?", help="what they OK: one line that stands on its own")
-    s.add_argument("--to", help="the person you ask: their id")
-    s.add_argument("--kind", choices=["ok"], help="ok: approve or send back the ask")
-    s.add_argument(
-        "--show", action="append", metavar="REF", help="optional reference: a link, page:12 or file:ID@N; repeat"
-    )
-    s.add_argument("--for", dest="subject", metavar="KIND:ID", help="an OK bound to what you will do, with --content")
-    s.add_argument("--content", type=json_value, help="with --for: exactly what the OK covers, as JSON")
-    s.add_argument("--withdraw", action="store_true", default=None, help="take back your open ask instead")
-    s.add_argument("--requirement", help="with --withdraw: the ask's requirement id, when several may be withdrawn")
-    s.add_argument("-m", "--why", help="with --withdraw: why")
-    s.add_argument("--version", type=int, help=version_help)
-    s.set_defaults(fn="task ask")
-    s = task.add_parser("give", help="give what you are asked on a task to another person")
-    s.add_argument("id")
-    s.add_argument("requirement", help="the requirement's id, from tico task show")
-    s.add_argument("to_person", nargs="?", metavar="PERSON", help=argparse.SUPPRESS)  # the older form of --to
-    s.add_argument("--to", help="the person it goes to: their id (required)")
-    s.add_argument("--version", type=int, help=version_help)
-    s.add_argument("--on-behalf-of", metavar="MESSAGE_ID", help=ASKED)
-    s.set_defaults(fn="task give")
     s = task.add_parser(
         "comment", help="leave a comment on a task (not your own task during your turn: your reply is posted there)"
     )
@@ -873,29 +809,6 @@ def _parser(off):
     s.add_argument("--watch", action="store_true", help="bring the next reply back to this Assistant thread")
     s.add_argument("--dry-run", action="store_true", help="check the comment without posting it")
     s.set_defaults(fn="task comment")
-    for change, words in (
-        ("relate", "relate another task to this one: <id> [<kind>] <task>, e.g. <id> depends_on <task>"),
-        ("unrelate", "take a relation off: <id> [<kind>] <task>"),
-    ):
-        s = task.add_parser(change, help=words)
-        s.add_argument("id")
-        s.add_argument("task", help="the other task, or the kind when a third word names the task")
-        s.add_argument("other", nargs="?", help="the other task, when the second word is the kind")
-        s.add_argument(
-            "--kind",
-            default="related",
-            help="related (default); duplicate_of; follow_up: it was split off or followed up from task; depends_on: "
-            "this task cannot go on until task ends (Blocked by it, no date; never snooze for that)",
-        )
-        if change == "relate":
-            s.add_argument("--remove", action="store_true", help="take it off instead")
-            s.add_argument(
-                "--until",
-                choices=("released",),
-                help="depends_on only: stay blocked after task is Done, until production runs a release that holds "
-                "its merged PRs (how a Validate task waits for its work to reach production)",
-            )
-        s.set_defaults(fn="task relate", **({"remove": True} if change == "unrelate" else {}))
     s = task.add_parser(
         "attach",
         help="attach a file to a task; prints the link for your note. With --req, attach a page "
@@ -911,7 +824,11 @@ def _parser(off):
         "say what changed in a comment (no --note)",
     )
     s.add_argument("--req", help='the page requirement it is for, e.g. "Code review"')
-    s.add_argument("--version", type=int, help=version_help)
+    s.add_argument(
+        "--version",
+        type=int,
+        help="the version you were last shown: tico task show, a list row and every wake print it",
+    )
     s.add_argument("--name", help="the name people see; defaults to the file's own")
     s.add_argument(
         "--replaces",
@@ -939,6 +856,7 @@ def _parser(off):
         "beside this one, all judged together. Without it this page replaces them",
     )
     s.set_defaults(fn="task attach")
+    cli_spec.add(sub, tasks_commands.TASK_AFTER_HAND, parents={("task",): task})  # ask, give, relate, unrelate
 
     cli_spec.add(sub, goal_commands.GOAL)  # tico goal and proposal: clients/commands/goals.py
     cli_spec.add(sub, goal_commands.PROPOSAL)
@@ -995,13 +913,7 @@ def _parser(off):
     s.add_argument("inbox", help="an email address, slack:dm or slack:#<channel>")
     s.add_argument("--send", choices=["on", "off"], help="leave out to read it")
     s.set_defaults(fn="automation inbox")
-    s = sub.add_parser(
-        "audit", help="who changed caps, spend, groups, automations and inboxes, newest first (the owner sees all)"
-    )
-    s.add_argument("--object", help="one object, such as automation:<id> or inbox:<address>")
-    s.add_argument("--limit", type=int)
-    s.add_argument("--before", help="`next` from the page before")
-    s.set_defaults(fn="audit")
+    cli_spec.add(sub, admin_commands.AUDIT)  # tico audit: clients/commands/admin.py
 
     cli_spec.add(sub, automations_commands.EVENT_TYPES)  # tico event-types: clients/commands/automations.py
     cli_spec.add(sub, webhooks.CLI)  # tico trigger: clients/commands/webhooks.py
@@ -1011,43 +923,21 @@ def _parser(off):
     cli_spec.add(sub, calls.CALL)  # tico call: clients/commands/calls.py
     cli_spec.add(sub, webhooks.SLEEP)
 
-    oks = sub.add_parser("ok", help="an OK you asked for with --for: use it once, just before you act").add_subparsers(
-        dest="sub"
-    )
-    s = oks.add_parser("use", help="use an OK once; refused unless it was given for exactly this")
-    s.add_argument("requirement", help="the OK's requirement id, as tico task ask --for printed it")
-    s.add_argument("--for", dest="subject", required=True, metavar="KIND:ID", help="the subject it was asked for")
-    s.add_argument("--content", type=json_value, required=True, help="exactly the content it was asked for, as JSON")
-    s.add_argument("-m", "--note", help="what was done, in a sentence")
-    s.set_defaults(fn="ok use")
+    cli_spec.add(sub, tasks_commands.OK)  # tico ok use: clients/commands/tasks.py
     cli_spec.add(sub, webhooks.NOTICE)
 
     cli_spec.add(sub, admin_commands.SETTINGS)  # tico settings: clients/commands/admin.py
     cli_spec.add(sub, webhooks.RELEASE)
     cli_spec.add(sub, webhooks.WEBHOOK)
 
-    s = sub.add_parser("brief", help="alerts, who needs the person, what bots said since --since")
-    s.add_argument("--since", help="an ISO date-time; default the last 12 hours")
-    s.set_defaults(fn="brief")
-    mcp = sub.add_parser("mcp", help="how outside assistants' tool calls perform").add_subparsers(dest="sub")
-    s = mcp.add_parser("stats", help="per-tool timing and answer size of assistants' calls")
-    s.add_argument("--days", type=int)
-    s.add_argument("--via", help="one assistant's token label, e.g. grok-bot")
-    s.set_defaults(fn="mcp stats")
-    origin = sub.add_parser("origin", help="why an item is on a person's list").add_subparsers(dest="sub")
-    s = origin.add_parser(
-        "show", help="who made a task, message or approval, its cause, its siblings and what stops it"
-    )
-    s.add_argument("ref", help="a task id (or its first 8 characters), a message id or an approval id")
-    s.set_defaults(fn="origin show")
+    cli_spec.add(sub, assistant_commands.BRIEF)  # tico brief: clients/commands/assistant.py
+    cli_spec.add(sub, admin_commands.MCP)  # tico mcp stats and origin show: clients/commands/admin.py
+    cli_spec.add(sub, admin_commands.ORIGIN)
     cli_spec.add(sub, assistant_commands.NEEDS_YOU)  # tico needs-you: clients/commands/assistant.py
     cli_spec.add(sub, assistant_commands.INBOX)  # tico inbox show|mark: clients/commands/assistant.py
 
     runs = sub.add_parser("run", help="a bot's runs").add_subparsers(dest="sub")
-    s = runs.add_parser("list", help="a bot's recent runs")
-    s.add_argument("bot")
-    s.add_argument("--since")
-    s.set_defaults(fn="run list")
+    cli_spec.add(sub, (assistant_commands.RUN_LIST,), parents={("run",): runs})  # clients/commands/assistant.py
     s = runs.add_parser("export", help="a run's captured provider stream (owners and engineering bots)")
     s.add_argument("run", help="the run id, from tico run list")
     s.add_argument(
@@ -1074,30 +964,7 @@ def _parser(off):
     cli_spec.add(sub, computers.HEALTH)  # tico health: clients/commands/computers.py
     cli_spec.add(sub, assistant_commands.CHANGELOG)  # tico changelog: clients/commands/assistant.py
 
-    # `tico update` (clients/commands/assistant.py): every leaf but create, whose arguments are built here.
-    cli_spec.add(sub, assistant_commands.UPDATE)
-    upd = _group_subparsers(sub, "update")
-    s = upd.add_parser(
-        "create",
-        help="post your update when Tico asks for it: three plain-English bullets "
-        "(plus any Blocked: or Suggestion: lines)",
-    )
-    s.add_argument(
-        "body", nargs="?", help="three lines, each starting with '- ', plus any Blocked: or Suggestion: lines"
-    )
-    s.add_argument("--day", help="YYYY-MM-DD, only when Tico asks you to redo a past day")
-    s.add_argument(
-        "--learnings-saved", type=int, dest="learnings_saved", help="how many of Tico's learnings you kept (0-15)"
-    )
-    s.add_argument(
-        "--suggestion", action="append", dest="suggestions_seen", help="a suggestion you acted on (repeatable)"
-    )
-    s.add_argument(
-        "--delivery-batch", dest="delivery_batch_id", help="the delivery this post answers, when Tico named one"
-    )
-    s.add_argument("--kind", help=argparse.SUPPRESS)  # retired daily/weekly: parsed so old playbooks run, never sent
-    s.set_defaults(fn="update create")
-    cli_spec.add(sub, assistant_commands.UPDATE_AFTER_CREATE, parents={("update",): upd})
+    cli_spec.add(sub, assistant_commands.UPDATE)  # tico update: clients/commands/assistant.py
     grok = sub.add_parser("grokbot", help="your Grok Bots in Tico (docs/external-agent-sync.md)").add_subparsers(
         dest="sub"
     )
@@ -1187,19 +1054,7 @@ def _parser(off):
     s.add_argument("--label", help="how the call is grouped in the audit; the set's id@version by default")
     s.add_argument("--list", action="store_true", help="print the question sets this checkout has")
     s.set_defaults(fn="decision ask")
-    s = decision.add_parser("outcome", help="record what you did with a decision answer, once per call (its ref)")
-    s.add_argument("--ref", required=True, help="the `ref` the decision answer returned")
-    s.add_argument("--verdict", required=True, help="the answer you acted on, in a few words")
-    s.add_argument("--action", required=True, help="what you did with it; say `overrode` when you went against it")
-    s.add_argument("--label", help="the call's label; the one it was made with by default")
-    s.set_defaults(fn="decision outcome")
-    s = decision.add_parser(
-        "readout",
-        help="per question set: the last days' calls, cost, decision model or fallback and answer "
-        "spread, and the month's spend against the cap",
-    )
-    s.add_argument("--days", type=int, help="how many days back from now (1-31, 7 by default)")
-    s.set_defaults(fn="decision readout")
+    cli_spec.add(sub, gateway_commands.DECISION, parents={("decision",): decision})  # clients/commands/gateway.py
 
     # A new bot: Agent Ops builds the chosen template in the workspace (`tico bot create`) or only registers it (--record-only).
     # The Librarian (docs/librarian.md): ask a question, and read a linked doc on this computer.
@@ -1231,16 +1086,6 @@ def _parser(off):
     s.add_argument("slug")
     s.set_defaults(fn="bot check")
     s = bot.add_parser(
-        "app-shot", help="a screenshot of the app as you see it, read only: --width 390 for a phone, 1280 for a desktop"
-    )
-    s.add_argument("path", nargs="?", default="/", help="the app address, such as /tasks")
-    s.add_argument("--out", required=True, help="where to write the PNG")
-    s.add_argument("--width", type=int, default=390)
-    s.add_argument("--height", type=int, default=argparse.SUPPRESS)
-    s.add_argument("--wait-ms", dest="wait_ms", type=int, default=argparse.SUPPRESS)
-    s.add_argument("--full", action="store_true", default=argparse.SUPPRESS)
-    s.set_defaults(fn="bot app-shot")
-    s = bot.add_parser(
         "model", help="list the models, or change this bot's model, where it compacts or its output style (Agent Ops)"
     )
     s.add_argument("bot")
@@ -1265,18 +1110,6 @@ def _parser(off):
     )
     s.add_argument("--on-behalf-of", help="the open task a person asked you for, when something else started this run")
     s.set_defaults(fn="bot model")
-    s = bot.add_parser("copy", help="copy a bot into a new one the requester owns (Agent Ops)")
-    s.add_argument("bot", help="the bot to copy")
-    s.add_argument("--slug", help="the copy's slug; the original's with the next free number (builder-2) by default")
-    s.add_argument("--name", help="what people call the copy")
-    s.add_argument(
-        "--with-memory",
-        dest="with_memory",
-        action="store_true",
-        help="also copy the original's memory, notes and state",
-    )
-    s.add_argument("--computer", help="a computer's label or id to put the copy on")
-    s.set_defaults(fn="bot copy")
     cli_spec.add(sub, bot_commands.BOT_REPOS, parents={("bot",): bot})  # clients/commands/bots.py
     # `tico repo` (clients/commands/tools.py and connections.py): every leaf but review and product-create.
     cli_spec.add(sub, tools_commands.REPO)
@@ -1299,35 +1132,11 @@ def _parser(off):
     s.add_argument("name", help="exact GitHub repository name, without an organization")
     s.add_argument("--confirm", metavar="ORG/NAME", help="the exact preview target, instead of typing it at a terminal")
     s.set_defaults(fn="repo product-create")
-    skill = sub.add_parser(
-        "skill", help="skills: list and search them, copy one to other bots, or propose one to the company's directory"
-    ).add_subparsers(dest="sub")
-    s = skill.add_parser("list", help="every skill on Library › Skills, by job function and search words")
-    s.add_argument("q", nargs="*", metavar="WORD", help="words to match in the name, description or function")
-    s.add_argument("--function", metavar="F", help="one job function, like legal or finance; other for the rest")
-    s.set_defaults(fn="skill list")
-    s = skill.add_parser("copy", help="copy skills/<skill>/ from one bot into others, a commit in each (Agent Ops)")
-    s.add_argument("skill", help="the skill's folder name under skills/")
-    s.add_argument("--from", dest="bot", required=True, metavar="BOT", help="the bot that has the skill")
-    s.add_argument("--to", nargs="+", required=True, metavar="BOT", help="the bots to copy it to")
-    s.add_argument("--replace", action="store_true", help="replace a different skill of the same name")
-    s.set_defaults(fn="skill copy")
-    s = skill.add_parser(
-        "submit", help="propose skills/<skill>/ to the company's Skills directory; an admin approves it after screening"
-    )
-    s.add_argument("skill", help="the skill's folder name")
-    s.add_argument("--path", metavar="DIR", help="the folder, when it is not in the usual place")
-    s.add_argument("--note", metavar="TEXT", help="one line for the admin (200 characters)")
-    s.add_argument("--base", type=int, metavar="N", help="the version an update is based on (default: the latest)")
-    s.set_defaults(fn="skill submit")
+    cli_spec.add(sub, bot_commands.SKILL)  # tico skill: clients/commands/bots.py
     cli_spec.add(sub, bot_commands.AGENT)  # tico agent: clients/commands/bots.py
     cli_spec.add(sub, org_commands.HUMAN)  # tico human: clients/commands/org.py
     cli_spec.add(sub, admin_commands.GROUP)  # tico group: clients/commands/admin.py
-    setup = sub.add_parser("setup", help="Finish setup, the welcome wizard (the owner)").add_subparsers(dest="sub")
-    setup.add_parser("show", help="where it stands: the wizard and the checklist").set_defaults(fn="setup show")
-    setup.add_parser("complete", help="the owner finishes the wizard with its saved answers").set_defaults(
-        fn="setup complete"
-    )
+    cli_spec.add(sub, admin_commands.SETUP)  # tico setup: clients/commands/admin.py
     s = sub.add_parser("api", help="Agent Ops: any v2 route, as the person who asked")
     s.add_argument("method", type=str.upper, choices=["GET", "POST", "PUT", "PATCH", "DELETE"])
     s.add_argument("path", help="/api/v2/... or the part after it")
@@ -1408,7 +1217,8 @@ def _parser(off):
     connections.add_commands(sub)  # `tico github`, and the connection verbs of `tico repo`
     cli_spec.add(sub, computer_upkeep.UPKEEP)  # tico upgrade, cloud, subscription: clients/commands/computer_upkeep.py
     cli_spec.add(sub, pipeline_commands.CLI)  # tico pipeline, stage, company, requirement: commands/pipelines.py
-    hubcli_pipelines.add(task)  # task request|approve|send-back|wait
+    cli_spec.add(sub, pipeline_commands.TASK, parents={("task",): task})  # task request|approve|send-back
+    hubcli_pipelines.add(task)  # task wait
     return p
 
 

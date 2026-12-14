@@ -751,6 +751,24 @@ def gateway_job(api, args):
     return api.get("gateway/data/jobs/" + job_id)
 
 
+# `tico decision outcome|readout` (clients/cli_spec.py), after the hand-built `decision ask` (clients/hubcli.py), which
+# reads its question sets and state from files on this computer.
+DECISION = (
+    Command(
+        "decision outcome",
+        "record what you did with a decision answer, once per call (its ref)",
+        args=(Arg("ref", "--ref"), Arg("verdict", "--verdict"), Arg("action", "--action")),
+        example="tico decision outcome --ref dec_1 --verdict legit --action replied",
+    ),
+    Command(
+        "decision readout",
+        "per question set: the last days' calls, cost, decision model or fallback and answer spread, and the month's "
+        "spend against the cap",
+        example="tico decision readout --days 7",
+    ),
+)
+
+
 # ----------------------------------------------------------------------------- the `tico gateway` commands
 GATEWAY = (
     Group("gateway", "the Tico AI Gateway: its lineup, web search, page reading and data lookups"),

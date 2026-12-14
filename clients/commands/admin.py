@@ -2,6 +2,7 @@
 
 Moved from clients/hubtools.py; clients/commands/__init__.py says how the table is put together."""
 
+import argparse
 from urllib.parse import quote, unquote
 from clients.cli_spec import Arg, Command, Group
 from clients.tico import APIError
@@ -837,8 +838,14 @@ SETTINGS = (
 )
 
 
-# `tico alerts ...` (clients/cli_spec.py) except `set`, which the hand parser still builds (clients/hubcli.py): its
-# --urgent-needs and --bot-stuck are not in the alert-preferences schema, so the tool never gets them.
+def _switch(name, **local):
+    """`--legal-mail` sends true, `--no-legal-mail` false; left out, nothing."""
+    return Arg(name, action=argparse.BooleanOptionalAction, default=None, **local)
+
+
+# `tico alerts ...` (clients/cli_spec.py). `set`'s --urgent-needs and --bot-stuck are not in the alert-preferences
+# schema: they still parse, so an old command line runs, and the tool never gets them.
+_KEPT = "kept so older command lines run; never sent"
 ALERTS = (
     Group("alerts", "your own phone and paid alert preferences"),
     Command("alerts show", "your phone, alert preferences and spend", example="tico alerts show"),
@@ -864,6 +871,18 @@ ALERTS = (
         "alerts company",
         "the company's alert cap and spend in USD; --monthly-cap sets the cap (zero stops paid alerts)",
         example="tico alerts company --monthly-cap 50",
+    ),
+    Command(
+        "alerts set",
+        "change your alert preferences: which alerts, quiet hours, your monthly cap",
+        args=(
+            _switch("urgent_needs", local=True, help=_KEPT),
+            _switch("legal_mail"),
+            _switch("bot_stuck", local=True, help=_KEPT),
+            _switch("urgent_calls"),
+            _switch("emergency_exception"),
+        ),
+        example="tico alerts set --no-legal-mail --quiet-start 22:00 --quiet-end 07:00",
     ),
 )
 
@@ -940,4 +959,31 @@ STATS = (
         tool="tico_weekly_stats",
         example="tico stats weekly runs --since 28d",
     ),
+)
+
+
+# `tico audit`, `tico mcp stats`, `tico origin show` and `tico setup show|complete` (clients/cli_spec.py).
+AUDIT = (
+    Command(
+        "audit",
+        "who changed caps, spend, groups, automations and inboxes, newest first (the owner sees all)",
+        example="tico audit --object automation:auto_1",
+    ),
+)
+MCP = (
+    Group("mcp", "how outside assistants' tool calls perform"),
+    Command("mcp stats", "per-tool timing and answer size of assistants' calls", example="tico mcp stats --days 7"),
+)
+ORIGIN = (
+    Group("origin", "why an item is on a person's list"),
+    Command(
+        "origin show",
+        "who made a task, message or approval, its cause, its siblings and what stops it",
+        example="tico origin show 3508775e",
+    ),
+)
+SETUP = (
+    Group("setup", "Finish setup, the welcome wizard (the owner)"),
+    Command("setup show", "where it stands: the wizard and the checklist", example="tico setup show"),
+    Command("setup complete", "the owner finishes the wizard with its saved answers", example="tico setup complete"),
 )

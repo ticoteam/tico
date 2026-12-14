@@ -11,7 +11,8 @@ A spec says only what differs:
 - `Command.help` is the leaf's one-line summary and `Command.example` one command line, shown under its `--help`.
 - An argument's help is its property's description in the schema, the same text an MCP client reads; a help that
   reads badly on a command line is fixed there, never overridden here.
-- `Arg` overrides one property: a flag where a positional would be, another spelling, arity, a default. Several
+- `Arg` overrides one property: a flag where a positional would be, another spelling, arity, a default. `aliases`
+  are more spellings of the one flag (`-m` and `--note`: required together counts once). Several
   `Arg`s of one name are several flags setting it (`--archive` and `--unarchive` each a const of `archived`). An
   object property is given whole by an `Arg` with a `type` (`type=json.loads`), or folded from flags with `into`.
   `choices` are the words a value is typed as when they are not the property's own (`on`/`off` for a boolean, which
@@ -45,6 +46,7 @@ runner's command lists from the parser: a spec'd leaf is read-only when none of 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -67,6 +69,7 @@ _SCHEMA = object()  # "as the schema says"
 class Arg:
     name: str  # the tool's property, or with `into` the command line's own name for the value
     flag: str | None = None  # the spelling, such as "--from"; giving one makes it a flag
+    aliases: tuple[str, ...] = ()  # more spellings of the same flag, such as "--note" beside "-m"
     positional: bool | None = None  # None: positional when the schema requires it and no flag is spelled
     required: bool | None = None  # None: as the schema says
     nargs: str | None = None
@@ -243,7 +246,7 @@ def _argument(a, prop, schema_required, suppress):
     keywords["dest"] = a.name
     if a.required if a.required is not None else schema_required:
         keywords["required"] = True
-    return [a.flag or "--" + a.name.replace("_", "-")], keywords
+    return [a.flag or "--" + a.name.replace("_", "-"), *a.aliases], keywords
 
 
 def pair(text):
@@ -252,6 +255,14 @@ def pair(text):
     if not sep or not key.strip():
         raise argparse.ArgumentTypeError(f"{text} is not KEY=VALUE")
     return key.strip(), value
+
+
+def json_value(text):
+    """`--content`: any JSON value, read exactly; a plain word that is not JSON is refused."""
+    try:
+        return json.loads(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("--content is JSON, for example '{\"usd\": \"10.00\"}'") from None
 
 
 def whole(text):
