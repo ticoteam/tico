@@ -113,5 +113,8 @@ def test_a_help_line_loads_no_network_stack_and_importing_the_cli_loads_no_tool_
         "hubcli.parser_for(['task', 'list']).format_help();"
         "print(sorted(m for m in ('http.client', 'ssl', 'hashlib', 'urllib.request', 'clients.gateway') if m in sys.modules))"
     )
-    out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    # Site startup can load coverage, which imports hashlib before the CLI runs.
+    out = subprocess.run(
+        [sys.executable, "-S", "-c", code], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout
     assert out.split() == ["[]", "[]"]
