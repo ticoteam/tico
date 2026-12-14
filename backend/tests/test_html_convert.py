@@ -189,3 +189,57 @@ def test_tag_names_and_list_starts_markdownify_cannot_take_are_read_as_text():
         "<p>a<soup>b</soup><fn-cache>c</fn-cache></p><ol start='²'><li>x</ol><ol start=3><li>y<li>z"
     )
     assert md == "abc\n\n1. x\n\n3. y\n4. z\n"
+
+
+def test_noscript_at_body_start_and_head_and_frameset_after_body_stay_consistent():
+    spa = (
+        "<!DOCTYPE html><html><head><title>App</title>"
+        '<noscript><img alt="pixel"><div>head hidden</div></noscript></head>'
+        "<body><noscript><div>You need to enable JavaScript to run this app.</div></noscript>"
+        "<main><h1>Hello</h1></main></body></html>"
+    )
+    assert html_convert.to_text(spa) == ("Hello", "App")
+    assert html_convert.to_markdown(spa) == ("# Hello", "App")
+    assert html_convert.to_text(
+        "<html><head><title>T</title></head><body><noscript>SECRET</noscript><p>ok</p></body></html>"
+    ) == (
+        "ok",
+        "T",
+    )
+    assert html_convert.to_text(
+        "<html><head><title>T</title></head><body><frameset><p>x</p></frameset></body></html>"
+    ) == (
+        "x",
+        "T",
+    )
+
+
+def test_self_closing_slash_on_non_void_html_elements_is_ignored():
+    deep = "<div>" * html_convert.DEPTH
+    for page in (
+        "<template/>SECRET</template>after",
+        "<body><noscript/>SECRET</noscript>after</body>",
+        deep + "<template/>SECRET</template>after",
+        deep + "<template><template/>a</template>SECRET</template>after",
+    ):
+        assert html_convert.to_text(page)[0] == "after"
+        assert "SECRET" not in html_convert.to_markdown(page)[0]
+    assert html_convert.to_markdown('<a href="https://a.example"/>click</a>')[0] == "[click](https://a.example)"
+    assert "| cell |" in html_convert.to_markdown("<table/><tr><td>cell</td></tr></table>")[0]
+
+
+def test_closing_a_deep_subtree_clears_dropped_tags_for_later_markup():
+    deep = "<div>" * html_convert.DEPTH
+    end = "</div>" * html_convert.DEPTH
+    for page in (
+        deep + "<math>" + end + "<math></math><script><p>SECRET</p></script>after",
+        deep + "<math>" + end + "<math></math><script/>SECRET</script>after",
+        deep + "<math>" + end + "<math></math><style><p>SECRET</p></style>after",
+    ):
+        assert html_convert.to_text(page)[0] == "after"
+        assert "SECRET" not in html_convert.to_markdown(page)[0]
+    text, _ = html_convert.to_text(
+        deep + "<a href=x>" + end + '<a href="https://acme.example">click</a><p>Normal</p>',
+        links=("https://",),
+    )
+    assert text == "click (https://acme.example)\nNormal"

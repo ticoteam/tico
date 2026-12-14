@@ -43,9 +43,11 @@ NAME = re.compile(r"[a-z][a-z0-9:._-]*\Z")
 VOID = frozenset(
     "area base basefont bgsound br col embed frame hr image img input keygen link meta param source track wbr".split()
 )
-UNWRITTEN = frozenset(("html", "head", "body"))  # Lexbor opens these where the standard says
-RAW = frozenset(("script", "style", "xmp", "iframe", "noembed", "noframes", "textarea", "title", "plaintext"))
-DROPPED_TEXT = frozenset(("script", "style", "iframe"))  # raw text that is never shown
+UNWRITTEN = frozenset(("html", "head", "body"))  # Lexbor opens these; the first <body> is kept to leave head mode
+RAW = frozenset(
+    ("script", "style", "xmp", "iframe", "noembed", "noframes", "noscript", "textarea", "title", "plaintext")
+)
+DROPPED_TEXT = frozenset(("script", "style", "iframe", "noscript"))  # raw text that is never shown
 AS_TEXT = frozenset(("xmp", "noembed", "noframes", "plaintext"))  # raw text that is shown: written as a span of text
 # Skipped whole when met past DEPTH, so leaving their tags out cannot show what they hide.
 HIDDEN_PAST_DEPTH = frozenset(("script", "style", "title", "noscript", "template", "svg", "iframe"))
@@ -122,7 +124,7 @@ class _Balanced(HTMLParser):
     elements an end tag or a start tag closes are found from the last open element of each name."""
 
     def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
+        super().__init__(convert_charrefs=True, scripting=True)
         self.out: list[str] = []
         self.names: list[str] = []  # the open elements, as the page names them
         self.written: list[str] = []  # and as they are written
@@ -130,6 +132,7 @@ class _Balanced(HTMLParser):
         self.dropped: dict[str, int] = {}  # tags left out past DEPTH, so their end tags are left out too
         self.skipping, self.skipped = "", 0  # a hidden element met past DEPTH, and how deep in it
         self.html = True  # whether the last start tag was met in HTML, not in SVG or MathML
+        self.body_seen = False
 
     def _last(self, names: tuple[str, ...] | frozenset[str]) -> int:
         last = -1
@@ -143,6 +146,8 @@ class _Balanced(HTMLParser):
             self.out.append(f"</{written}>")
             self.open[name].pop()
         del self.names[at:], self.written[at:]
+        if len(self.names) < DEPTH:
+            self.dropped.clear()
 
     def _foreign(self) -> bool:
         root = self._last(FOREIGN)
@@ -156,19 +161,18 @@ class _Balanced(HTMLParser):
             self.interesting = _ScriptEnd()  # ty: ignore[invalid-assignment] - html.parser only calls its search()
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        # An HTML element's "/>" is ignored, so its raw text still runs to its end tag; in SVG or MathML it closes it.
-        if tag in RAW and not self._foreign():
-            self.handle_starttag(tag, attrs)
+        # In HTML, "/>" only closes void elements (and <svg>/<math> roots); in SVG or MathML it closes any element.
+        self._start(tag, attrs, self_closing=True)
+        if tag in RAW and self.html:
             self.set_cdata_mode(tag, escapable=tag in ("textarea", "title"))
-        else:
-            self._start(tag, attrs, closed=True)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        self._start(tag, attrs, closed=False)
+        self._start(tag, attrs, self_closing=False)
 
-    def _start(self, tag: str, attrs: list[tuple[str, str | None]], *, closed: bool) -> None:
+    def _start(self, tag: str, attrs: list[tuple[str, str | None]], *, self_closing: bool) -> None:
         if self.skipping:
             self.html = not self._foreign()
+            closed = self_closing and (not self.html or tag in FOREIGN)
             self.skipped += tag == self.skipping and not closed
             return
         if (tag in BREAKOUT or (tag == "font" and {"color", "face", "size"} & {key for key, _ in attrs})) and (
@@ -176,6 +180,11 @@ class _Balanced(HTMLParser):
         ):
             self._close(self._last(FOREIGN))
         self.html = not self._foreign()
+        closed = self_closing and (not self.html or tag in FOREIGN)
+        if tag == "body" and self.html and not self.body_seen and self._last(("template",)) < 0:
+            self.body_seen = True
+            self.out.append("<body>")
+            return
         if tag in UNWRITTEN or (tag in TABLE_PARTS and self.html and self._last(("table", "template")) < 0):
             return  # the standard ignores a table's parts outside a table
         for names, scope in CLOSES.get(tag, ()):
@@ -211,7 +220,7 @@ class _Balanced(HTMLParser):
                 if not self.skipped:
                     self.skipping = ""
             return
-        if self.dropped.get(tag):
+        if len(self.names) >= DEPTH and self.dropped.get(tag):
             self.dropped[tag] -= 1
             self.out.append(" ")
             return
