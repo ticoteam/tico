@@ -9,6 +9,7 @@ import type { InboxItem } from './queries';
 /** Warm the queries an Inbox card needs before it opens (mail letters, task detail/pipelines/hold, or thread timeline).
     Never prefetches sign-off preview endpoints that record what a person saw. */
 export function prefetchCard(item: InboxItem, client: QueryClient = queryClient) {
+  if (item.side?.thread_id) void client.prefetchInfiniteQuery(timelineQuery(item.side.thread_id));
   if (item.lane === 'mail') {
     if (item.mailbox && item.mail_thread_id) void client.prefetchQuery(letterQuery(item.mailbox, item.mail_thread_id));
     return;

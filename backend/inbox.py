@@ -59,7 +59,7 @@ SOURCES_PREF = "inbox.sources"
 SOURCE_MODES = ("all", "mentions", "off")
 RULES_MAX = 4000
 LINE_MAX = 240
-SECTIONS = ("main", "hidden", "snoozed")
+SECTIONS = ("main", "hidden", "snoozed", "passed")
 LANE_FILTERS = ("all", "tasks", "threads", "mail")
 MAIL_STATUSES = ("ok", "unconfigured", "refused", "unavailable")
 # High-confidence Hide auto-clear threshold (stricter than rank_.HIDE_AT = 0.70): reversibly archives Mail in Gmail
@@ -331,10 +331,12 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _mark(row: dict[str, Any] | None) -> rank_.Mark | None:
-    if not row:
+def _mark(row: dict[str, Any] | None, *, passed: bool = False) -> rank_.Mark | None:
+    if not row and not passed:
         return None
-    return rank_.Mark(row.get("state"), row.get("until"), row.get("at_version"), bool(row.get("pinned")))
+    if not row:
+        return rank_.Mark(passed=passed)
+    return rank_.Mark(row.get("state"), row.get("until"), row.get("at_version"), bool(row.get("pinned")), passed=passed)
 
 
 def build(
@@ -349,21 +351,24 @@ def build(
     prefetched_mail: dict[str, Any] | None = None,
 ) -> Built:
     """The person's Inbox (`lane` one lane or all). `count_only` reads no more than sections need."""
-    from . import channel_hooks, inbox_marks, inbox_threads, stage_order
+    from . import channel_hooks, inbox_marks, inbox_pass, inbox_threads, stage_order
 
     me = str(who.actor)
     out = Built()
     held = inbox_marks.marks(c, me)
+    owner_links = inbox_pass.links_for_owner(c, me)
+    passed_thread_refs = inbox_pass.active_passed_thread_refs(c, auth, who, owner_links)
     now = out.now
 
     def marked(root: str, version: str, mention: bool) -> str | None:
         """The section the person's mark puts a thread root in now, when it takes it out of the main list."""
-        mark = _mark(held.get("thread:" + root))
+        ref = "thread:" + root
+        mark = _mark(held.get(ref), passed=ref in passed_thread_refs)
         if mark is None:
             return None
-        item = rank_.Item("thread:" + root, "threads", "", version, open_mention=mention)
+        item = rank_.Item(ref, "threads", "", version, open_mention=mention)
         found = rank_.section(item, mark, now)
-        return found if found in ("done", "snoozed") else None
+        return found if found in ("done", "snoozed", "passed") else None
 
     cards: list[dict[str, Any]] = []
     source_modes = sources_of(c, me)
@@ -410,6 +415,12 @@ def build(
                     "direct": False,
                 }
             )
+    present_refs = {str(cd["item_ref"]) for cd in cards}
+    side_by_ref, active_passed, folded_tids = inbox_pass.enrich_owner_links(
+        c, auth, who, owner_links, present_refs, count_only=count_only
+    )
+    if folded_tids:
+        cards = [cd for cd in cards if not (cd["lane"] == "threads" and str(cd.get("thread_id") or "") in folded_tids)]
     holding = (
         {}
         if count_only
@@ -421,8 +432,11 @@ def build(
         ref = cd["item_ref"]
         if ref in by_ref:
             continue
+        if ref in side_by_ref:
+            cd["side"] = side_by_ref[ref]
         by_ref[ref] = cd
-        mark = _mark(held.get(ref))
+        is_passed = ref in active_passed
+        mark = _mark(held.get(ref), passed=is_passed)
         version = str(cd.get("item_version") or "")
         if cd["lane"] == "tasks":
             # Needs you holds a snooze only while its ask is the version snoozed (waiting_on.inbox_snoozes), so its
@@ -430,7 +444,11 @@ def build(
             version = "needs"
             until = cd.get("snoozed_until")
             mark = rank_.Mark(
-                "snoozed" if until else None, until, "needs" if until else None, bool(mark and mark.pinned)
+                "snoozed" if until else None,
+                until,
+                "needs" if until else None,
+                bool(mark and mark.pinned),
+                passed=is_passed,
             )
         item = rank_.Item(
             item_ref=ref,
@@ -580,6 +598,11 @@ def auto_clear(store: Any, auth: Any, who: Any, person: str, built: Built) -> in
                 mark = inbox_marks.marks(c, person).get(item_ref)
                 if mark and (mark.get("pinned") or mark.get("state") in ("snoozed", "done")):
                     return
+                if c.execute(
+                    "SELECT 1 FROM inbox_item_threads WHERE owner_actor=? AND item_ref=? AND passed_at IS NOT NULL",
+                    (person, item_ref),
+                ).fetchone():
+                    return
                 version = inbox_threads.readable_version(c, auth, who, root)
                 if version is None:
                     return
@@ -593,6 +616,11 @@ def auto_clear(store: Any, auth: Any, who: Any, person: str, built: Built) -> in
             with store.read() as c:
                 mark = inbox_marks.marks(c, person).get(item_ref)
                 if mark and (mark.get("pinned") or mark.get("state") == "snoozed"):
+                    return
+                if c.execute(
+                    "SELECT 1 FROM inbox_item_threads WHERE owner_actor=? AND item_ref=? AND passed_at IS NOT NULL",
+                    (person, item_ref),
+                ).fetchone():
                     return
                 archived = channel_hooks.mail().inbox_mail_archive(c, who, mailbox_id, thread_id)
             if archived:
@@ -842,7 +870,7 @@ def get_inbox(
     who = request.state.identity
     me = inbox_marks.person(who)
     if section not in SECTIONS:
-        raise Problem("section", "section is main, hidden or snoozed", 422)
+        raise Problem("section", "section is main, hidden, snoozed or passed", 422)
     lane = _lane(lane)
     size = max(1, min(int(limit or PAGE), PAGE_MAX))
     prefetched = _prefetch_mail(store, who, me, lane=lane, refresh=refresh)
@@ -903,7 +931,7 @@ def _count_cache_key(
     *,
     prefetched_mail: dict[str, Any] | None = None,
 ) -> tuple[Any, ...] | None:
-    from . import channel_hooks, needs_cache, needs_share, visibility
+    from . import channel_hooks, inbox_pass, needs_cache, needs_share, visibility
 
     at = needs_share.mark(c)
     if at is None:
@@ -936,6 +964,7 @@ def _count_cache_key(
         at,
         visibility.acl_epoch(c),
         marks_sig,
+        inbox_pass.links_signature(c, me),
         inbox_marks.next_end(c, who),
         holds_row[0] if holds_row else "",
         inbox_cache.digest(rules) if rules.strip() else "",

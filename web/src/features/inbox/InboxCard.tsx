@@ -12,6 +12,7 @@ import { Button } from '@/kit/Button';
 import { Icon } from '@/kit/Icon';
 import { Link } from '@/kit/Link';
 import { Pill } from '@/kit/Pill';
+import { Segmented } from '@/kit/Segmented';
 import { Dot } from '@/tico/dot';
 import type { InboxItem } from './queries';
 import { answeredHere, inlineOf, nativeHref, pin, type Triage } from './triage';
@@ -271,14 +272,84 @@ function MailBody({ item }: { item: InboxItem }) {
   );
 }
 
-/** The sheet's top and what it is about: its kind, where it stands and when, its title, then the ask (one block, its
-    buttons in the sheet's one row, `slot`, once it is drawn) and the context under it. */
-export function InboxCard({ item, triage, slot }: { item: InboxItem; triage: Triage; slot?: HTMLElement | null }) {
+const SOURCE_LABEL = { mail: 'Email', threads: 'Thread', tasks: 'Task' } as const;
+
+/** Inline switch between the original item (Email/Thread/Task) and its linked internal Team side chat. */
+function SideSegment({
+  item,
+  segment,
+  onSegmentChange,
+}: {
+  item: InboxItem;
+  segment: 'source' | 'team';
+  onSegmentChange?: (next: 'source' | 'team') => void;
+}) {
+  const side = item.side;
+  const handedBy = useActorIdentity(side?.handed_back_by ?? null);
+  if (!side) return null;
+  const teamLabel = segment !== 'team' && side.unread > 0 ? `Team · ${side.unread}` : 'Team';
+  return (
+    <div className="ibx-seg-row">
+      <Segmented<'source' | 'team'>
+        label="Conversation view"
+        value={segment}
+        options={[
+          { value: 'source', label: SOURCE_LABEL[item.lane] },
+          { value: 'team', label: teamLabel },
+        ]}
+        onValueChange={(v) => onSegmentChange?.(v)}
+      />
+      {side.handed_back_by && <Pill>Returned by {handedBy?.name ?? side.handed_back_by}</Pill>}
+      {side.passed && !side.handed_back_by && <Pill>With others</Pill>}
+    </div>
+  );
+}
+
+/** Linked internal Team side chat folded onto an Inbox card; marks itself read when opened and never posts externally. */
+function SideChatBody({ threadId }: { threadId: string }) {
+  return (
+    <div className="ibx-body ibx-chat ibx-side-chat" data-testid="inbox-side-chat">
+      <Conversation id={threadId} variant="side" title="Team chat" canPost={false} />
+    </div>
+  );
+}
+
+/** The sheet's top and what it is about: its kind, where it stands and when, its title, optional Email|Team switch,
+    then the ask (one block, its buttons in the sheet's one row, `slot`, once it is drawn) and the context under it. */
+export function InboxCard({
+  item,
+  triage,
+  slot,
+  segment = 'source',
+  onSegmentChange,
+}: {
+  item: InboxItem;
+  triage: Triage;
+  slot?: HTMLElement | null;
+  segment?: 'source' | 'team';
+  onSegmentChange?: (next: 'source' | 'team') => void;
+}) {
+  const showSide = segment === 'team' && !!item.side?.thread_id;
   return (
     <article className="ibx-card" data-lane={item.lane} aria-label={item.title} data-target={`inbox-item:${item.item_ref}`}>
       <CardHead item={item} from={!asksWithFace(item)} />
       <Title item={item} />
-      {item.lane === 'tasks' ? <TaskBody item={item} triage={triage} slot={slot} /> : item.lane === 'threads' ? <ThreadBody item={item} /> : <MailBody item={item} />}
+      {item.passed_from && (
+        <div className="ibx-passed-banner" role="note">
+          <Pill>Passed by {item.passed_from.owner_name}</Pill>
+          {item.passed_from.waiting && <span className="ibx-passed-wait">Waiting for you to send back</span>}
+        </div>
+      )}
+      {item.side && <SideSegment item={item} segment={segment} onSegmentChange={onSegmentChange} />}
+      {showSide ? (
+        <SideChatBody threadId={item.side!.thread_id} />
+      ) : item.lane === 'tasks' ? (
+        <TaskBody item={item} triage={triage} slot={slot} />
+      ) : item.lane === 'threads' ? (
+        <ThreadBody item={item} />
+      ) : (
+        <MailBody item={item} />
+      )}
     </article>
   );
 }

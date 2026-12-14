@@ -69,6 +69,105 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.ibx-reply-hint.is-team {
+  color: var(--accent);
+  font-weight: var(--w-strong);
+}
+.ibx-foot.is-team .composer {
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+.ibx-seg-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+}
+.ibx-passed-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+}
+.ibx-passed-wait {
+  color: var(--muted);
+  font-size: var(--t-xs);
+}
+.ibx-pass-pop {
+  --surface: var(--raised);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  width: 340px;
+  max-width: calc(100vw - var(--s-4));
+  padding: var(--s-3);
+  border-radius: var(--r-card);
+  background: var(--raised);
+  box-shadow: var(--lift-3);
+  color: var(--ink);
+  font-size: var(--t-sm);
+}
+.ibx-pass-recents {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-1h);
+}
+.ibx-pass-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1h);
+  min-height: 36px;
+  padding: 0 var(--s-2h) 0 var(--s-1h);
+  border: 1px solid var(--line);
+  border-radius: var(--r-ctl);
+  background: var(--well);
+  color: var(--ink);
+  font-size: var(--t-xs);
+  cursor: pointer;
+}
+.ibx-pass-chip:hover {
+  background: var(--hover);
+}
+.ibx-pass-picked {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-1);
+}
+.ibx-pass-share {
+  display: flex;
+  align-items: center;
+}
+.ibx-share-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+  height: 28px;
+  padding: 0 var(--s-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-chip);
+  background: var(--well);
+  color: var(--muted);
+  font-size: var(--t-xs);
+  cursor: pointer;
+}
+.ibx-share-chip.is-on {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+  color: var(--ink);
+}
+.ibx-share-chip .ico {
+  width: 13px;
+  height: 13px;
+}
+.ibx-pass-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--t-xs);
+  line-height: var(--lh);
+}
+.ibx-pass-acts {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--s-1h);
+}
 /* where the person is in the feed, beside the title: ‹ 1 of N › */
 .ibx-pager {
   display: inline-flex;
@@ -718,6 +817,9 @@
     row-gap: var(--s-1);
   }
   .ibx-from.is-link {
+    min-height: var(--ctl-sm);
+  }
+  .ibx-pass-chip {
     min-height: var(--ctl-sm);
   }
   .ibx-chat .chat-body {
