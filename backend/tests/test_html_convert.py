@@ -1,6 +1,9 @@
 """HTML to text and to Markdown (backend/html_convert.py), the one path document import, the file search index and
 the Gmail reader share."""
 
+import pytest
+from selectolax.lexbor import LexborHTMLParser
+
 from backend import docs_import, html_convert
 from backend.modules.channels.mail.mail_lib import gmail
 
@@ -26,19 +29,90 @@ def test_a_page_nested_deeper_than_markdownify_walks_keeps_every_word():
     assert md.split() == ["deep", "words", "after"]
 
 
-def test_nesting_past_the_limit_is_flattened_so_the_parse_stays_linear():
-    # The standard's tree building costs time per open element at each tag, so a page nested 20000 deep would take
-    # seconds; past DEPTH levels (FORMATTING_DEPTH of formatting elements) the extra tags are left out, words kept.
-    depth = 20_000
-    soup, _ = html_convert._soup("<div><b>" * depth + "deep" + "</b></div>" * depth + "<p>after</p>")
-    deepest, stack = 0, [(soup, 0)]
+def lexbor_tree(page):
+    """(deepest level, element count) of the tree Lexbor builds from the page as html_convert gives it to Lexbor."""
+    deepest, count, stack = 0, 0, [(LexborHTMLParser(html_convert._balanced(page)).root, 0)]
     while stack:
         node, level = stack.pop()
-        deepest = max(deepest, level)
-        stack.extend((child, level + 1) for child in getattr(node, "contents", ()))
+        deepest, count = max(deepest, level), count + 1
+        child = node.first_child
+        while child is not None:
+            stack.append((child, level + 1))
+            child = child.next
+    return deepest, count
+
+
+def bomb(opening="", attribute=lambda k: f"a={k}", n=600):
+    # Formatting elements the standard reopens in every later paragraph: n * n elements if Lexbor read it as written.
+    tags = "".join(f"<i {attribute(k)}>" for k in range(n))
+    return opening + "<p>" + tags + "</p>" + "<p>x</p>" * n
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        "<div><b>" * 20_000 + "deep" + "</b></div>" * 20_000,
+        bomb(),
+        bomb("<!-->"),
+        bomb("<!--->"),
+        bomb("<noscript>"),
+        bomb("<svg><plaintext/></svg>"),
+        bomb("<svg><script/></svg>"),
+        bomb("<math><style/></math>"),
+        bomb("<svg><title/></svg>"),
+        bomb(attribute=lambda k: f'a="<{k}"'),
+        bomb().replace("</p>", "<script><!--<script>x</script>" + "</i>" * 16 + "</script></p>", 1),
+        bomb().replace("</p>", "<script/>" + "</i>" * 16 + "</script></p>", 1),
+        "<a>" * 20 + "<" + "a" * 50_000,
+        "<svg>" + "<option>" * 1200 + "</svg>",
+    ],
+)
+def test_lexbor_builds_a_bounded_tree_whatever_the_page_hides_its_tags_in(page):
+    # The standard's tree building costs time per open element and per formatting element it reopens, so these pages
+    # took seconds in Lexbor. Read balanced, its tree stays near DEPTH levels and within a few elements per tag.
+    deepest, count = lexbor_tree(page)
     assert deepest <= html_convert.DEPTH + 4
-    assert html_convert._words(soup).split() == ["deep", "after"]
-    assert html_convert.to_text("<i class=a>" * 40 + "<p>one</p><p>two</p>")[0] == "one\ntwo"
+    assert count <= 3 * page.count("<") + 8
+
+
+def test_a_page_past_the_depth_limit_keeps_its_words_and_hides_what_it_hides():
+    assert (
+        html_convert.to_text("<div><b>" * 20_000 + "deep" + "</b></div>" * 20_000 + "<p>after</p>")[0] == "deep\nafter"
+    )
+    for hidden in (
+        "<template><p>SECRET</p></template>",
+        "<template><template>a</template>SECRET</template>",
+        "<svg><text>SECRET</text></svg>",
+        "<script>SECRET</script>",
+        "<noscript><p>SECRET</p></noscript>",
+    ):
+        page = "<div>" * html_convert.DEPTH + hidden + "after"
+        assert html_convert.to_text(page)[0] == "after"
+        assert html_convert.to_markdown(page)[0] == "after"
+
+
+def test_many_unclosed_font_tags_keep_the_links_after_them():
+    md, _ = html_convert.to_markdown(
+        "".join(f"<p><font color=red>Line {k}</p>" for k in range(18)) + '<p><a href="https://acme.example/pay">Pay</a>'
+    )
+    assert md.endswith("Line 17\n\n[Pay](https://acme.example/pay)")
+
+
+def test_an_svg_holds_its_title_and_its_elements_to_itself():
+    assert html_convert.to_text("<svg><title>Icon</title></svg><title>Page</title><p>body</p>") == ("body", "Page")
+    md, _ = html_convert.to_markdown(
+        "<svg>" + "<option>" * 1200 + "</svg><h1>Heading</h1><p><a href='https://acme.example'>link</a></p>"
+    )
+    assert md == "# Heading\n\n[link](https://acme.example)"
+
+
+def test_an_html_tag_ends_an_svg_so_the_text_after_it_shows():
+    # An SVG's contents are hidden, so where it ends decides what shows: HTML tags end it, as the standard says.
+    assert html_convert.to_text("<svg><text>chart</text><p>shown</p></svg>")[0] == "shown"
+    assert html_convert.to_text("<svg><font color=red>red</font></svg><math><mi>x</mi></p>y")[0] == "red x\ny"
+    assert html_convert.to_text("<!DOCTYPE html>a</p>b</br>c<script><!--x--></script>d<menuitem>m</menuitem>")[0] == (
+        "a\nb\nc d m"
+    )
 
 
 def test_a_template_inside_a_table_or_a_select_stays_hidden():
@@ -53,6 +127,8 @@ def test_a_template_inside_a_table_or_a_select_stays_hidden():
 def test_text_a_browser_hides_stays_hidden_and_shown_raw_text_stays_text():
     # The script's text runs to its second </script>: an escaped "<!--<script>" holds the first one inside it.
     assert html_convert.to_text("a<script><!--<script>x</script>LEAK</script>b")[0] == "a b"
+    # "/>" leaves an HTML script open, and closes one in SVG.
+    assert html_convert.to_text("<script/>hidden</script>shown <svg><style/></svg><p>after</p>")[0] == "shown\nafter"
     assert html_convert.to_text("<xmp><b>x</b></xmp><textarea><i>y</i></textarea>")[0] == "<b>x</b> <i>y</i>"
     # A foreign element named like an empty HTML one, and a name no parser reads back, keep their text.
     assert html_convert.to_text("<math><image>kid</image></math><p><x<y>z</x<y></p>")[0] == "kid\nz"
@@ -99,7 +175,7 @@ def test_mail_keeps_the_sources_line_breaks_so_an_unsubscribe_line_is_found():
 
 def test_text_in_a_table_outside_its_cells_is_kept_and_cannot_fake_a_cell():
     md, _ = docs_import.from_html(
-        "<table>stray<tr>pre<td>x</td>mid<td>a&#2;b&#3;c</td></tr>tail</table><table> </table><table>only text</table>"
+        "<table>stray<tr>pre<td>x</td>mid<td>a\x02b\x03c</td></tr>tail</table><table> </table><table>only text</table>"
     )
     # The HTML standard moves text a table holds outside its cells to just before the table, run together as a
     # browser shows it; a caption stays in the table and goes above the rows too.
