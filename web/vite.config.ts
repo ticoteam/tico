@@ -19,10 +19,13 @@ const toServer = { target: server, changeOrigin: false, headers: { origin: serve
    `$initial`: reached from an entry through imports it really uses, so a barrel's export only a lazy route uses stays
    with that route) goes instead into one of two chunks: `vendor` (node_modules, which changes rarely, so it stays cached
    across releases) and `app`. A lazy route's chunk imports from them.
-   The diagram frame (mermaid-sandbox.html) is an entry too: whatever it can reach (its static graph, read at buildEnd)
-   is left to Rolldown, so the frame never loads the app and the app never loads Mermaid, except Vite's own helpers
-   (the module preload polyfill, the preload helper), which both pages use: they are `shared`, a chunk of their own.
-   The build fails if a change ever makes the frame import `app` or `vendor`. */
+   The diagram frame (mermaid-sandbox.html) is an entry too: whatever it can reach (its static and dynamic imports, read
+   at buildEnd) is left to Rolldown, so the frame never loads the app and the app never loads Mermaid, except Vite's own
+   helpers (the module preload polyfill, the preload helper), which both pages use: they are `shared`, a chunk of their
+   own.
+   The server serves everything the frame can reach without a sign-in (backend/web_routes.py sandbox_files follows its
+   dynamic imports too), so the build fails if a change ever makes the frame, or a chunk it loads later, import `app`,
+   `vendor` or the page's entry. */
 const page = fileURLToPath(new URL('./index.html', import.meta.url));
 const sandbox = fileURLToPath(new URL('./mermaid-sandbox.html', import.meta.url));
 const sandboxGraph = new Set<string>();
@@ -54,19 +57,21 @@ const preloads: Plugin = {
     for (let id = todo.pop(); id !== undefined; id = todo.pop()) {
       if (sandboxGraph.has(id)) continue;
       sandboxGraph.add(id);
-      todo.push(...(this.getModuleInfo(id)?.importedIds ?? []));
+      const info = this.getModuleInfo(id);
+      todo.push(...(info?.importedIds ?? []), ...(info?.dynamicallyImportedIds ?? []));
     }
   },
   generateBundle: {
     order: 'pre',
     handler(_options, bundle) {
       const chunks = new Map(Object.values(bundle).flatMap((c) => (c.type === 'chunk' ? [[c.fileName, c] as const] : [])));
-      const closure = (from: string | undefined) => {
+      const closure = (from: string | undefined, includeDynamic = false) => {
         const seen = new Set<string>();
         const walk = (file: string) => {
           if (seen.has(file)) return;
           seen.add(file);
-          for (const f of chunks.get(file)?.imports ?? []) walk(f);
+          const chunk = chunks.get(file);
+          for (const f of [...(chunk?.imports ?? []), ...(includeDynamic ? (chunk?.dynamicImports ?? []) : [])]) walk(f);
         };
         if (from) walk(from);
         return seen;
@@ -75,9 +80,9 @@ const preloads: Plugin = {
       firstLoad.clear();
       for (const f of closure(entryOf(page))) firstLoad.add(f);
       if (!firstLoad.size) this.error('no entry chunk for index.html: the manifest would not name the build');
-      for (const f of closure(entryOf(sandbox)))
-        if (['app', 'vendor'].includes(chunks.get(f)?.name ?? ''))
-          this.error(`the diagram frame (mermaid-sandbox.html) imports the app's first-load chunk ${f}`);
+      for (const f of closure(entryOf(sandbox), true))
+        if (['app', 'vendor', 'index'].includes(chunks.get(f)?.name ?? ''))
+          this.error(`the diagram frame (mermaid-sandbox.html) reaches the app's first-load chunk ${f}`);
     },
   },
 };
