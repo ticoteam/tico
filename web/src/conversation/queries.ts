@@ -754,6 +754,10 @@ export function stepRun(runs: LiveRun[], d: RunEvent): LiveRun[] {
   let next: LiveRun;
   if (out.kind === 'delta' && !out.compact && out.payload?.delta_kind !== 'thought') {
     next = { ...r, typing: (r.typing ?? '') + text, doing: 'type' };
+  } else if (out.kind === 'delta') {
+    // a thought (the compact stream sends a thought's signal only) after a tool call: thinking again, no longer on it
+    if (r.doing !== 'work') return runs;
+    next = { ...r, doing: 'think' };
   } else if (out.kind === 'message' && !out.compact) {
     let parts = r.parts;
     const last = parts[parts.length - 1];

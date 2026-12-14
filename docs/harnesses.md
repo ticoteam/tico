@@ -88,7 +88,21 @@ until the proxy has a token that can be handed over between attempts. Nor is a t
 running: it ends only once that work has, or on its wait with Claude killed, so the keeper's 4-hour hold for background
 work does not apply to Claude. A full Claude login's turn home stays while its process runs and gets each new token, as
 every home of that plan does (`model_subscriptions.rs` `keep_home`). Without the keeper a turn's stdin closes once it is over and
-Claude exits.
+Claude exits. Each turn's start (its `status` event, `active`) says whether it went on in a kept process (`warm`) and,
+when not, why (`warm_miss`): `new_session` (the thread's first turn), `none_kept` (none was kept for the thread, or the
+one kept was started another way, past its time or no longer fit: the runner log names which), `model_exit`,
+`credential_file`, `folder`, `plan`, `command_line`, `no_keeper`, `host_busy` or `not_reused`. An attempt whose process
+is not kept logs why (`claude[<bot>]: process not kept: <why>`). On Linux a process another user owns, whose
+`/proc/<pid>/stat` cannot be read (a `hidepid` mount, a container's root processes), is not Claude's and leaves the
+process table whole.
+
+Claude starts with `ENABLE_TOOL_SEARCH=true` unless the turn sets it: MCP tools' schemas stay out of the first request
+until the model searches for them, as the local CLI starts. A call is reported (`tool`, `started`) as the model starts
+writing it, before a large input such as a file's content has streamed, and once more only when its input adds a
+summary or that it runs in the background; a shell, a subagent and a skill wait for their whole input, which their
+label and outside actions are read from. While the model thinks, the turn sends an empty `thought` delta as each
+thinking block starts and at most every 10 seconds after (never the thinking's words), so the chat reads "Thinking"
+instead of the last tool.
 
 A Stop goes as T3 Code's `interruptTurn`: the interrupt request, then Claude's stdin is closed once it answers, so
 nothing the stopped turn left half done, such as queued input or a subagent, reaches the next turn. If the turn has not
