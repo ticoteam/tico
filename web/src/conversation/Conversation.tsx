@@ -421,6 +421,8 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
   // Every agent answering, the same row in every chat: a session shows its own agent's, and every run of its here; the
   // comments, each agent's answer to a comment shown here (its work for anything else is in its session).
   const directBot = variant === 'tico' ? 'bot:tico' : actor?.startsWith('bot:') && !comments ? actor : undefined;
+  // only a DM with its agent stops that agent's turn: a task's session and comments are the task's, not a DM
+  const dm = !!directBot && variant !== 'task';
   const [sendingBot, setSendingBot] = useState<{ id: string; bot: string } | null>(null);
   const liveAnswering = useReplying(id, shownIn(view, own), view && 'session' in view ? view.session : undefined);
   const hasDirectStatus = !!directBot && liveAnswering.some((a) => (a.k === 'live' ? a.r.bot : a.bot) === directBot);
@@ -916,7 +918,7 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
               </DoneRunLine>
             );
           if (it.k === 'blocker') return <BlockerLine blocker={it.blocker} />;
-          if (it.k === 'live') return <LiveRow r={it.r} variant={variant} text={it.text} />;
+          if (it.k === 'live') return <LiveRow r={it.r} variant={variant} text={it.text} queued={it.queued} stoppable={dm && it.r.bot === directBot} />;
           if (it.k === 'stuck') return <ReplyLine key={`${it.key}:${it.code ?? ''}:${it.detail}`} bot={it.bot} name={it.name} variant={variant} why="stuck" detail={it.detail} fix={it.fix} code={it.code} until={it.until} />;
           if (it.k === 'deferred') return <ReplyLine key={it.key} bot={it.bot} name={it.name} variant={variant} why="deferred" detail={it.detail} until={it.until} />;
           if (it.k === 'quiet') return <ReplyLine bot={it.bot} variant={variant} why={it.why} thread={id} wake={it.wake} retry={it.retry} />;

@@ -16,7 +16,7 @@ import { CHAIN_VISIBLE_TEXT, TAINTED_PRIVATE_TEXT, VisibilityChip, visibilityTex
 import { Message } from './Message';
 import { TicoDot } from './TicoDot';
 import { showPageName } from '@/tico/pageName';
-import { markRead, waitsQuery, type Timeline } from './queries';
+import { liveKey, markRead, seedRun, waitsQuery, type Timeline } from './queries';
 import { feedLines } from '@/tico/feed';
 import { doneLines } from './taskDots';
 import type { ChatMessage } from './types';
@@ -208,7 +208,7 @@ describe('Conversation', () => {
     // the server's bot status names the run: its row
     emit('threads', [{ kind: 'bot_status', thread_id: T, bots: [{ actor: 'bot:qa', name: 'QA', state: 'working', detail: 'Thinking', since: at(3), run_id: 'r1', fix: null, message_id: 'm2' }] }]);
     const row = document.querySelector('.msg.is-live');
-    expect(row?.textContent).toContain('Working…');
+    expect(row?.textContent).toContain('Thinking…');
 
     emit('runs', [{ run_id: 'r1', conversation_id: T, output: { kind: 'delta', payload: { text: 'Checking the' } } }]);
     emit('runs', [{ run_id: 'r1', conversation_id: T, output: { kind: 'delta', payload: { text: ' label service' } } }]);
@@ -969,7 +969,7 @@ describe('an agent answering', () => {
     starts();
     waiting(wait('working', ask.id, { run_id: 'r1', detail: 'Thinking' }));
     expect(document.querySelectorAll('.msg.is-live')).toHaveLength(1);
-    expect(live()).toContain('Working…');
+    expect(live()).toContain('Thinking…');
     words('The page loads an old stylesheet');
     expect(live()).toContain('The page loads an old stylesheet');
 
@@ -996,7 +996,7 @@ describe('an agent answering', () => {
     // the agent posts about something else: the server still says it works on m2
     const other = msg(3, 'bot:qa', 'Unrelated: the nightly report is out.');
     emit('messages', [{ id: other.id, conversation_id: T, message: other }]);
-    expect(live()).toContain('Working…');
+    expect(live()).toContain('Thinking…');
 
     waiting(wait('no_reply', 'm2'));
     expect(live()).toBeNull();
@@ -1062,7 +1062,7 @@ describe('an agent answering', () => {
     starts('r2');
     waiting(wait('working', 'm2', { run_id: 'r2', detail: 'Thinking' }), wait('stopped', 'm2'));
     expect(screen.queryByText(/Stopped before replying/)).toBeNull();
-    expect(live()).toContain('Working…');
+    expect(live()).toContain('Thinking…');
   });
 
   it('retries a stopped wake once with its stopped run, busy until the status moves on', async () => {
@@ -1615,5 +1615,159 @@ describe('a chat’s reads that were refused say why, with Try again', () => {
     await overlapping;
     expect(otherReads).toBe(2);
     expect(outlineReads).toBe(2);
+  });
+});
+
+describe("a live reply's status and controls", () => {
+  const qa: Actor = { id: 'bot:qa', kind: 'agent', name: 'QA Owner', slug: 'qa-owner' };
+  const working = (more: Record<string, unknown> = {}) => ({ actor: 'bot:qa', name: 'QA Owner', state: 'working', detail: 'Thinking', since: at(3), run_id: 'r1', fix: null, message_id: 'm2', ...more });
+  const waiting = (...bots: Record<string, unknown>[]) => emit('threads', [{ kind: 'bot_status', thread_id: T, root_id: T, bots }]);
+  const live = () => document.querySelector('.msg.is-live')?.textContent ?? null;
+  const run = (output: Record<string, unknown>) => emit('runs', [{ run_id: 'r1', conversation_id: T, bot_id: 'qa', output }]);
+  let gets: string[] = [];
+  beforeEach(() => {
+    gets = [];
+    serve((url) => {
+      if (!posts.some((p) => p.url === url)) gets.push(url);
+      return { status: 200, body: {} };
+    });
+    queryClient.setQueryData(['directory'], { actors: [qa], byId: { [qa.id]: qa } });
+  });
+
+  it('counts the time from the start each second beside what it is doing, without waiting two minutes', () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    vi.setSystemTime(Date.parse(at(3)) + 4_000);
+    show();
+    emit('runs', [{ run_id: 'r1', conversation_id: T, bot_id: 'qa', state: 'running', at: at(3) }]);
+    waiting(working({ detail: 'Reading a task' }));
+    expect(live()).toContain('Reading a task · 4s');
+    act(() => void vi.advanceTimersByTime(68_000));
+    expect(live()).toContain('Reading a task · 1m 12s');
+    run({ kind: 'delta', compact: true });
+    expect(live()).toContain('Thinking… · 1m 12s');
+  });
+
+  it('after the stream starts over, shows what a DM run does from its status, its tool labels after, and no words mid-sentence', () => {
+    show();
+    emit('runs', [{ run_id: 'r1', conversation_id: T, bot_id: 'qa', state: 'running' }]);
+    waiting(working());
+    run({ kind: 'delta', payload: { text: 'Checking the' } });
+    expect(live()).toContain('Checking the');
+
+    emit('reset', [{ seq: 5000 }]);
+    expect(live()).toContain('Thinking…');
+    run({ kind: 'delta', payload: { text: ' label serv' } });
+    expect(live()).not.toContain('label serv');
+    expect(live()).toContain('Writing a reply');
+    run({ kind: 'tool', compact: true, label: 'Filing a task' });
+    expect(live()).toContain('Filing a task');
+    run({ kind: 'delta', payload: { text: 'Filed it.' } });
+    expect(live()).toContain('Filed it.');
+  });
+
+  it("streams a DM run's words from its start when its status names it before the stream says it started", () => {
+    show();
+    waiting(working());
+    emit('runs', [{ run_id: 'r1', conversation_id: T, bot_id: 'qa', state: 'running' }]);
+    run({ kind: 'delta', payload: { text: 'From the top' } });
+    expect(live()).toContain('From the top');
+  });
+
+  it("opens a run's steps only on a press, and lists them", async () => {
+    serve((url) => {
+      gets.push(url);
+      if (url.includes('/api/v2/runs/r1/steps'))
+        return { status: 200, body: { run_id: 'r1', bot: 'qa', state: 'running', steps: [{ seq: 1, kind: 'tool', compact: true, label: 'Reading a task', created_at: at(3) }, { seq: 2, kind: 'delta', compact: true, created_at: at(4) }], next_after: null } };
+      return { status: 200, body: {} };
+    });
+    show();
+    emit('runs', [{ run_id: 'r1', conversation_id: T, bot_id: 'qa', state: 'running' }]);
+    waiting(working());
+    expect(gets.some((u) => u.includes('/steps'))).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Steps' }));
+    const list = await screen.findByRole('list');
+    expect(list.textContent).toContain('Reading a task');
+    expect(list.textContent).toContain('Thinking');
+    expect(document.querySelector('.live-steps-head')?.textContent).toMatch(/^1 step · last activity \d.* ago$/);
+    expect(gets.find((u) => u.includes('/steps'))).toContain('/api/v2/runs/r1/steps?after=0&limit=200');
+  });
+
+  it("stops a DM's running turn by its run, busy while it stops, and says a refusal", async () => {
+    let answer!: (r: { status: number; body: unknown }) => void;
+    serve((url) => (url.endsWith('/stop') ? new Promise((done) => (answer = done)) : { status: 200, body: {} }));
+    show();
+    emit('runs', [{ run_id: 'r1', conversation_id: T, bot_id: 'qa', state: 'running' }]);
+    waiting(working());
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    expect(screen.getByRole('button', { name: 'Stopping…' }).hasAttribute('disabled')).toBe(true);
+    await waitFor(() => expect(posts.find((p) => p.url.endsWith('/stop'))).toEqual({ url: '/api/v2/bots/qa/stop', body: { run_id: 'r1' } }));
+    await act(async () => answer({ status: 403, body: { error: { code: 'forbidden', detail: 'Only a person who manages this bot can stop it' } } }));
+    expect((await screen.findByRole('alert')).textContent).toBe('Only a person who manages this bot can stop it');
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy();
+  });
+
+  it('keeps showing the work under way when a newer message waits for its next turn, and says so', () => {
+    show();
+    emit('runs', [{ run_id: 'r1', conversation_id: T, bot_id: 'qa', state: 'running' }]);
+    waiting(working(), { actor: 'bot:qa', name: 'QA Owner', state: 'up_next', detail: 'Busy with other work', since: at(4), run_id: null, fix: null, message_id: 'm4' });
+    expect(document.querySelectorAll('.msg.is-live')).toHaveLength(1);
+    expect(live()).toContain('Thinking…');
+    expect(live()).toContain('queued for its next turn');
+  });
+  const task = (view?: { session: string }) => {
+    // the session's own read of the thread: the same messages
+    if (view) queryClient.setQueryData(['thread', T, 'timeline', view], queryClient.getQueryData(key));
+    return render(<Conversation id={T} variant="task" title="QA Owner" actor="bot:qa" view={view} />, { wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider> });
+  };
+
+  it("draws a task session's run from its snapshot though its status named the run first, with no DM Stop", () => {
+    task({ session: 'bot:qa' });
+    waiting(working());
+    // the session's own view seeds the run under way (sessions.tsx SessionRun): its reply so far is what the row shows
+    act(() => seedRun(T, { run: 'r1', bot: 'bot:qa', parts: [], typing: 'Half way through the ledger', doing: 'type', ended: false }));
+    expect(live()).toContain('Half way through the ledger');
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
+  });
+
+  it("shows no DM Stop on a task's comments, whose owner is the agent at work", () => {
+    task();
+    emit('runs', [{ run_id: 'r1', conversation_id: T, bot_id: 'qa', state: 'running' }]);
+    waiting(working());
+    run({ kind: 'tool', compact: true, label: 'Filing a task' });
+    expect(live()).toContain('Filing a task');
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
+  });
+
+  it('never brings back a run its posted reply replaced while the status still names it', () => {
+    show();
+    emit('runs', [{ run_id: 'r1', conversation_id: T, bot_id: 'qa', state: 'running' }]);
+    waiting(working());
+    run({ kind: 'tool', compact: true, label: 'Filing a task' });
+    emit('messages', [{ conversation_id: T, message: msg(3, 'bot:qa', 'Filed it.', { refs: { by_run: 'r1' } }) }]);
+    expect(queryClient.getQueryData<{ run: string }[]>(liveKey(T))?.some((r) => r.run === 'r1')).toBe(false);
+  });
+
+  it("keeps an open drawer open when the run's start arrives after its row", () => {
+    show();
+    emit('runs', [{ run_id: 'r1', conversation_id: T, bot_id: 'qa', state: 'leased' }]);
+    waiting(working({ since: undefined }));
+    fireEvent.click(screen.getByRole('button', { name: 'Steps' }));
+    emit('runs', [{ run_id: 'r1', conversation_id: T, bot_id: 'qa', state: 'running', at: at(3) }]);
+    expect(screen.getByRole('button', { name: 'Hide steps' }).getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it("stops reading a run's steps once they are refused", async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    serve((url) => {
+      gets.push(url);
+      return url.includes('/steps') ? { status: 403, body: { error: { code: 'forbidden', detail: 'No' } } } : { status: 200, body: {} };
+    });
+    show();
+    emit('runs', [{ run_id: 'r1', conversation_id: T, bot_id: 'qa', state: 'running' }]);
+    waiting(working());
+    fireEvent.click(screen.getByRole('button', { name: 'Steps' }));
+    expect(await screen.findByText("Its steps can't be read here")).toBeTruthy();
+    await act(async () => void vi.advanceTimersByTime(10_000));
+    expect(gets.filter((u) => u.includes('/steps'))).toHaveLength(1);
   });
 });

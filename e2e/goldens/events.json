@@ -1426,6 +1426,7 @@
         "job_id": "<chat_message>",
         "run_id": "<id6>",
         "seq": 133,
+        "started_at": "<time>",
         "state": "completed"
       },
       "event": "runs",

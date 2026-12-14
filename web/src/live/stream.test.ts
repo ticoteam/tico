@@ -415,6 +415,18 @@ describe('a tab shown again', () => {
 });
 
 describe('follows', () => {
+  it("drops a thread's live replies once no view follows it, so none stands stale for its run when it opens again", () => {
+    const live = ['thread', 'th1', 'live'];
+    queryClient.setQueryData(live, [{ run: 'r1', bot: 'bot:qa', parts: [], typing: null, doing: 'think', ended: false }]);
+    const chat = follow({ thread: 'th1' });
+    const bar = follow({ thread: 'th1' });
+    chat();
+    expect(queryClient.getQueryData(live)).toHaveLength(1);
+    bar();
+    expect(queryClient.getQueryData(live)).toEqual([]);
+    vi.advanceTimersByTime(30);
+  });
+
   it('keeps a task list live across a quick return and marks it stale when the follow expires', () => {
     const key = ['tasks', 'list', { status: 'open' }];
     const read = vi.fn(async () => ({ tasks: [], cursor: '900.a' }));

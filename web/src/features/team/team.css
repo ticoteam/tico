@@ -77,6 +77,7 @@
 .mp-list{display:grid;grid-template-columns:minmax(0,1fr);justify-self:stretch;margin:calc(-1 * var(--s-0)) 0}
 .mp-list .radio{display:flex;min-height:var(--ctl-sm);gap:var(--s-2h)}
 /* the name takes the row and the Default mark sits at its end; the box (a span too) keeps its 16px */
+.mp-note{margin:0;color:var(--muted);font-size:var(--t-sm)}
 .mp-name{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .mp-list .radio em{flex:none;font-style:normal;font-size:var(--t-xs);color:var(--muted)}
 .mp-list .radio.is-on .mp-name{font-weight:var(--w-strong)}
