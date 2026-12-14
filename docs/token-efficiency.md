@@ -306,6 +306,44 @@ The 8-hourly collector ran every slot; stored turns match the `attempts` count p
 - Guard, open-to-merge time of bot-authored PRs: median 1.5 h, p90 46.9 h vs 2.0 h and 9.0 h. The p90 widened; review
   rounds and QA bounces are not in the turns feed.
 
+## Week 5 read: Dec 7–14 (Monday 00:00Z to Monday 00:00Z)
+
+Same source and scripts as week 4; merged PRs are bot-authored only (111 of 294 ticoteam PRs merged). The 8-hourly
+collector covered the week (1,773 turns); the `attempts` cross-check was not available this week (no read-only
+database access), so a few runs may be missing.
+
+| | Nov 30–Dec 7 | Dec 7–14 |
+|---|---|---|
+| All-bot tokens per bot-authored merged PR | 5.37M (158 PRs) | **5.11M** (111 PRs), -5% |
+| Engineering-bot tokens per bot-authored merged PR | 4.29M | **3.99M**, -7% |
+| Input-equivalent tokens per hour / per run | 5.0M / 306k | 3.4M / 329k |
+| Est. cost per hour | $11.3 | $6.4 |
+| Runs (with usage) | 2,798 (2,768) | 1,773 (1,723) |
+| Cost split: cache reads / writes / output / fresh | 57% / 22% / 13% / 8% | 59% / 19% / 12% / 10% |
+| Context per call, median / p90 | 71k / 197k | 73k / 168k |
+| Builder context median / p90 / max | 157k / 239k / 266k | 131k / 233k / 267k |
+| New sessions | 64% of runs | 61% |
+| Did nothing | 5.6% of runs, 4.0% of spend | 3.5%, 1.5% |
+| Fallback runs | 0 | 0 |
+| Runs over compact limit +10% | 0 | 0 |
+| Model mix | Opus 66%, ChatGPT 28%, Haiku 5.7% | Opus 44%, ChatGPT 46%, Haiku 8.8%, Sonnet 1.8% |
+
+- **Per PR down again**, a smaller step, on another quieter week (fewer runs, fewer PRs).
+- **Engineering Manager is now the costliest bot** (150M, 3.1x the week before): 357 runs at 419k each vs 212 at 227k,
+  all on ChatGPT, much of it multi-fix "Wave" bundles and long Engineering tickets (Wave 5D holds 15 EM runs; the iPhone
+  keyboard-bar ticket 17). Builders ran 197 times (507 the week before). Work moved between bots, so this is a watch,
+  not a regression on the same work. Release Owner held at 258k per run.
+- **Did nothing is under the 5% line** for the first time since Nov 23.
+- **Holding:** compaction (max 267k), warm resumes within the hour (median write 0k, n=557), reviews from the diff
+  (Reviewer context median 119k, 240k per run), no fallbacks, keep warm off (0 pings). "Tool list" still reads bad on
+  the same sample-mix reason as week 4, and improved (p25 72.3k vs 76.7k).
+- **Costliest tasks**, 8-22 runs each: thread cards when a comment can't act 11.5M/20, Wave 5D auto-holds 10.2M/22,
+  Wave 4B private-task lockouts 8.6M/13, cloud VM wake loop 7.2M/19, onboarding tools step 6.8M/14. 41 tasks ran more
+  than 8 times (51 the week before). The top three are long tickets with review rounds and a person steering; on the
+  iPhone keyboard-bar ticket the Engineering Manager's turns often came in threes a few minutes apart, the middle one
+  writing nothing (small, under 0.5M each). PR-check wakes 2.3% of spend; no repeated fallbacks.
+- Guard, open-to-merge time of bot-authored PRs: median 1.2 h, p90 26.9 h vs 1.5 h and 46.9 h. Better.
+
 ## Weekly review (Performance Owner)
 
 Once a week:
