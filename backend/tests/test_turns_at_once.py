@@ -259,6 +259,67 @@ def test_a_persons_message_takes_the_person_lane_past_the_bots_background_work(a
     assert not any(x["id"] == "turn_limit:ops" for x in get(api, "health")["checks"])
 
 
+def test_a_bot_at_its_limit_with_no_persons_message_queued_reads_none_of_its_backlog_on_a_claim(api, monkeypatch):
+    """Its person lane is open but no person wrote: the claim's query fetches none of its held background work, so a
+    computer's poll reads none of it (prime_job_continuations) only to pass it over."""
+    machine, _ = busy_with_a_task(api)
+    new_task(api, "another")
+    new_task(api, "and another")
+    real, primed = execution.prime_job_continuations, []
+
+    def prime(c, jobs, loads):
+        primed.append(len(jobs))
+        return real(c, jobs, loads)
+
+    monkeypatch.setattr(execution, "prime_job_continuations", prime)
+    assert claim(api, machine) is None
+    assert primed == []
+
+
+def test_the_turns_line_counts_a_persons_message_as_queued_and_the_rest_at_the_limit(api):
+    """At its limit with its person lane open, the computer's Turns line agrees with the claim: the person's message is
+    queued to start, and only the background work waits at the bot's turn limit."""
+    machine, _ = busy_with_a_task(api)
+    post(api, "chat/ops", {"text": "How is it going?"})
+    with api.app.state.store.read() as c:
+        rid = machine["runner_id"]
+        line = start_places.summaries(c, [rid], api.app.state.store.settings)[rid]
+    assert line["queued"] == 1
+    assert [(w["code"], w["count"]) for w in line["waits"]] == [("bot_limit", 1)]
+
+
+def turn_limit_check(api, machine):
+    """(Health's bots over their limit, the overload's charged peak for `ops`) as the limit stands now."""
+    with api.app.state.store.read() as c:
+        since = {"ops": ""}
+        [ran] = performance.at_once(c, machine["runner_id"], time.time() - 600, time.time() + 60, since, lane=True)
+        return start_places.over_limits(c), ran["runs"]
+
+
+def test_two_background_turns_are_over_a_limit_of_one(api):
+    machine, _ = busy_with_a_task(api, limit=2)
+    set_bot(api, 1)
+    assert turn_limit_check(api, machine) == ([("ops", 2, 1)], 2)
+
+
+def test_two_persons_turns_are_over_a_limit_of_one_the_lane_holds_only_one(api):
+    """A person's turn in the Home and one in a task's thread run at a limit of 2; lowered to 1, both answering a
+    person is still over it: the person lane lets one person's turn past the limit, never two."""
+    machine = task_bot(api, lanes=True, capacity=4)
+    set_bot(api, 2)
+    chat = post(api, "chat/ops", {"text": "How is it going?"})
+    first = claim(api, machine)
+    assert message_of(api, first) == chat["id"]
+    started(api, machine, first)
+    report = new_task(api, "report")
+    comment = post(api, f"tasks/{report['id']}/comments", {"text": "Add the March numbers", "to": "bot:ops"})
+    second = claim(api, machine)
+    assert message_of(api, second) == comment["comment"]["id"]
+    started(api, machine, second)
+    set_bot(api, 1)
+    assert turn_limit_check(api, machine) == ([("ops", 2, 1)], 2)
+
+
 def reasons(api, machine):
     """{message id: why the claim passes over its queued job} for `ops` on `machine`, by the claim's own rules."""
     with api.app.state.store.read() as c:

@@ -909,9 +909,10 @@ def _waiting(
             if claimable is None:
                 continue  # the claim's check for this bot raised: Health names that check instead
             refused, first, person = claimable[:3]
-            if slug in busy and refused in (None, 'lane_held'):
+            if slug in busy and (refused == 'lane_held' or (refused is None and not person)):
                 # Keep claim priority for age checks; only use oldest-job diagnostics when
-                # that free-lane job is actually refused.
+                # that free-lane job is actually refused. A person's message the claim would take is never masked by
+                # older work it passes over (a bot's person lane passes its background work at its limit).
                 diagnostic = HE._claimable(c, settings, where[0], slug, limits, oldest=True, loads=loads)
                 if diagnostic and diagnostic[0] and diagnostic[0] != "lane_held":
                     refused, first, person = diagnostic[:3]

@@ -300,30 +300,52 @@ def bot_limit(config):
 # turns). Bounded: the bot then holds at most its limit plus PERSON_LANE, and its other work still waits at the limit.
 PERSON_LANE = 1
 
-PERSON_HELD_SQL = (
-    "SELECT 1 FROM attempts a JOIN jobs j ON j.id=a.job_id JOIN messages m ON m.id=j.message_id "
-    "WHERE a.bot_id=? AND a.id IS NOT ? AND a.state IN ('leased','running') "
-    "AND (a.state='running' OR (a.state='leased' AND a.lease_until>?)) AND " + H.in_person_name_sql() + " LIMIT 1"
+# The bot's live turns that answer a person, as bot_held counts turns; PERSON_TURNS_SQL counts them to 2 at most.
+PERSON_TURNS_FROM = (
+    "FROM attempts a JOIN jobs j ON j.id=a.job_id JOIN messages m ON m.id=j.message_id "
+    "WHERE a.state IN ('leased','running') AND (a.state='running' OR (a.state='leased' AND a.lease_until>?)) "
+    "AND " + H.in_person_name_sql()
 )
+PERSON_TURNS_SQL = f"SELECT count(*) FROM (SELECT 1 {PERSON_TURNS_FROM} AND a.bot_id=? AND a.id IS NOT ? LIMIT 2)"
 
 
-def person_held(c, bot, exclude=None):
-    """Whether one of the turns the bot holds (as bot_held counts them; `exclude` left out) answers a person."""
-    return c.execute(PERSON_HELD_SQL, (bot, exclude, H.now())).fetchone() is not None
+def person_turns(c, bot, exclude=None):
+    """How many of the turns the bot holds (`exclude` left out) answer a person, counted to 2: its person lane is open
+    at 0, in use at 1, and 2 or more is past what the lane allows at the limit."""
+    return c.execute(PERSON_TURNS_SQL, (H.now(), bot, exclude)).fetchone()[0]
 
 
-def bot_full(c, bot, limit, held, *, person=False, exclude=None):
+def person_counts(c, bots):
+    """{bot: person_turns} for every bot in `bots`, in set queries; a bot holding no turn reads 0 with no statement."""
+    from .hubdb import chunks
+
+    now = H.now()
+    counts = {}
+    for part in chunks(bots):
+        for bot, count in c.execute(
+            f"SELECT a.bot_id,min(count(*),2) {PERSON_TURNS_FROM} AND a.bot_id IN ({','.join('?' * len(part))}) "
+            "GROUP BY a.bot_id",
+            (now, *part),
+        ):
+            counts[bot] = count
+    return {bot: counts.get(bot, 0) for bot in bots}
+
+
+def bot_full(c, bot, limit, held, *, person=False, exclude=None, persons=None):
     """Whether the bot, holding `held` turns (`exclude` not among them), may start no further turn under its limit: the
     one rule the claim (claim_refusal), the start place (reserve) and the queued label share. A person's turn may still
-    take the person lane while none of the bot's other turns answers a person."""
+    take the person lane while none of the bot's other turns answers a person (`persons`: person_turns, when read)."""
     if limit is None or held < limit:
         return False
-    return not person or held >= limit + PERSON_LANE or person_held(c, bot, exclude)
+    if not person or held >= limit + PERSON_LANE:
+        return True
+    return (person_turns(c, bot, exclude) if persons is None else persons) > 0
 
 
-def allowed_turns(c, bot, limit):
-    """The most turns the bot may hold now: its limit, plus the person lane while one of its turns answers a person."""
-    return limit + (PERSON_LANE if person_held(c, bot) else 0)
+def allowed_turns(limit, persons):
+    """The most turns a bot whose live turns include `persons` that answer a person (person_turns) may hold: its limit,
+    plus the person lane when exactly one does. The lane admits one, so two or more past the limit is a breach."""
+    return limit + (PERSON_LANE if persons == 1 else 0)
 
 
 def at_turn_limit(c, bot, person=False):
@@ -368,7 +390,7 @@ def over_limits(c):
     for bot, count in c.execute(BOT_HELD_TOTALS_SQL, (H.now(),)).fetchall():
         row = BS.one(c, bot)
         limit = bot_limit(H._json(row[0], {}) if row else {})
-        if limit is not None and count > limit and count > allowed_turns(c, bot, limit):
+        if limit is not None and count > limit and count > allowed_turns(limit, person_turns(c, bot)):
             out.append((bot, count, limit))
     return sorted(out, key=lambda x: (x[2] - x[1], x[0]))
 
@@ -580,6 +602,14 @@ def summaries(c, runner_ids, settings, default=None, *, classify=True):
     return value(c, ("start_summaries", ids, bool(classify)), lambda: _summaries(c, ids, settings, default, classify))
 
 
+# A bot's unheld queued work by who it answers: (a person's messages, when the oldest other job was queued, when the
+# oldest of a person's was), for the Turns line of a bot whose person lane is open.
+PERSONS_QUEUED_SQL = (
+    f"SELECT coalesce(sum({H.in_person_name_sql()}),0),min(CASE WHEN {H.in_person_name_sql()} THEN NULL ELSE "
+    f"j.created_at END),min(CASE WHEN {H.in_person_name_sql()} THEN j.created_at END) FROM jobs j "
+    "JOIN messages m ON m.id=j.message_id WHERE j.bot_id=? AND j.state='queued' AND j.held=0"
+)
+
 # The runner's own words for a leased turn's wait (models.py's closed list), as the Turns line says them. Installed
 # runners send "pre-start requirements" while a turn's preparation (a fetch, its worktree, a lock) runs past its grace:
 # said here as what it is, never as the whole cause (#3967 AC-8). The others already name their cause.
@@ -635,7 +665,7 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
             out[rid]['queued'] += 1
     from . import read_cache
     from . import wait_reasons
-    from .execution import PRIME_QUEUED, claim_refusal, continuation_run, queued_reasons
+    from .execution import PRIME_QUEUED, claim_refusal, continuation_run, people_only, queued_reasons
 
     runners = {
         row['id']: row for row in c.execute(f"SELECT * FROM runners_with_state WHERE id IN ({marks})", runner_ids)
@@ -695,6 +725,7 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
     ).fetchall()
     for row in queued_rows:
         rid = row['runner_id']
+        oldest = row['oldest']
         runner = runners.get(rid)
         ready = read_cache.readiness(c, rid, runner['readiness']) if runner else {}
         why = 'bot paused' if row['bot_state'] != 'active' else ''
@@ -764,9 +795,15 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
         else:
             count = row['n']
             if not why and runner and classify:
-                refused, _ = claim_refusal(
+                refused, config = claim_refusal(
                     c, settings, runner, row['bot_id'], row['config'], False, ready, default=default
                 )
+                if people_only(refused, config):
+                    # Its person lane is open: a person's message is claimed past the limit, the rest waits at it.
+                    persons, others_since, oldest = c.execute(PERSONS_QUEUED_SQL, (row['bot_id'],)).fetchone()
+                    if count > persons:
+                        add(rid, phrase(refused), count - persons, others_since, refused)
+                    count, refused = persons, None
                 why = phrase(refused) if refused else ''
                 code = refused or ''
             if not why and runner and row['oldest'] < late:
@@ -808,7 +845,7 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
                 holds[rid] = computer_hold(c, rid, status=statuses[rid], row=runners.get(rid))
             why = holds[rid][0] if holds[rid] else ''
         if why:
-            add(rid, why, count, row['oldest'], code, home)
+            add(rid, why, count, oldest, code, home)
         else:
             out[rid]['queued'] += count
     for rid, count in overflow.items():

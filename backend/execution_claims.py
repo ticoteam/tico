@@ -392,7 +392,9 @@ def claim_refusal(
     if why is None and (limit := E.start_places.bot_limit(config)) is not None:
         held = loads.held_of(c, bot) if loads is not None else E.start_places.bot_held(c, bot)
         if E.start_places.bot_full(c, bot, limit, held):
-            return "bot_limit", (None if E.start_places.bot_full(c, bot, limit, held, person=True) else config)
+            persons = loads.persons_of(c, bot) if loads is not None else None
+            lane = not E.start_places.bot_full(c, bot, limit, held, person=True, persons=persons)
+            return "bot_limit", (config if lane else None)
     return why, config
 
 
