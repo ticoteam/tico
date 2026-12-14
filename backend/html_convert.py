@@ -1,7 +1,7 @@
 # pyright: strict
 """HTML to plain text and to Markdown, for every server path that reads HTML.
 
-beautifulsoup4 with the lxml parser builds the tree a browser would (a missing </td>, </li> or </p> closes where
+beautifulsoup4 with the html5lib parser builds the tree a browser would (a missing </td>, </li> or </p> closes where
 HTML says it does), and markdownify writes the Markdown. markdownify is built on beautifulsoup4, so one tree serves
 both. Text that is never shown (script, style, title and the like) is left out, and neither function runs or fetches
 anything the page names. Every pass over the tree is linear in its size, whatever the page's shape.
@@ -14,8 +14,7 @@ from bs4 import BeautifulSoup
 from bs4.element import CData, NavigableString, PageElement, Tag
 from markdownify import MarkdownConverter
 
-# Not "head": libxml2 leaves an element it does not know (header, nav, main) in an implied head, where a browser shows
-# it. What a real head holds is either here (title, style, script) or has no text (meta, link, base).
+# Not "head": what a real head holds is either here (title, style, script) or has no text (meta, link, base).
 HIDDEN = frozenset(("script", "style", "title", "noscript", "template", "svg", "iframe"))
 BLOCKS = frozenset(
     "address article aside blockquote dd div dl dt figcaption figure footer h1 h2 h3 h4 h5 h6 header hr li main "
@@ -27,9 +26,10 @@ ORDINAL = "data-tico-ordinal"  # an ordered list item's number, counted once per
 
 
 def _soup(source: str) -> tuple[BeautifulSoup, str]:
-    """The tree and the page's <title>. huge_tree lets libxml2 read a text or comment node over 10 MB as one node;
-    without it the parser gives up on the node and shows a comment's contents as text."""
-    soup = BeautifulSoup(source.replace(BREAK, "").replace(LINE, ""), "lxml", huge_tree=True)
+    """The tree and the page's <title>. html5lib is pure Python, so the free-threaded server keeps the GIL off
+    (lxml's C extension turns it back on), and it parses as the HTML standard says, a text or comment node of any
+    size included."""
+    soup = BeautifulSoup(source.replace(BREAK, "").replace(LINE, ""), "html5lib")
     return soup, " ".join(soup.title.get_text().split()) if soup.title else ""
 
 

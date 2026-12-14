@@ -67,7 +67,11 @@ def test_text_in_a_table_outside_its_cells_is_kept_and_cannot_fake_a_cell():
     md, _ = docs_import.from_html(
         "<table>stray<tr>pre<td>x</td>mid<td>a&#2;b&#3;c</td></tr>tail</table><table> </table><table>only text</table>"
     )
-    assert md == "stray pre mid tail\n\n| x | a\x02b\x03c |\n| --- | --- |\n\nonly text\n"
+    # The HTML standard moves text a table holds outside its cells to just before the table, run together as a
+    # browser shows it; a caption stays in the table and goes above the rows too.
+    assert md == "straypremidtail\n\n| x | a\x02b\x03c |\n| --- | --- |\n\nonly text\n"
+    md, _ = docs_import.from_html("<table><caption>Cap</caption><tr><td>| x |</td></tr></table>")
+    assert md == "Cap\n\n| \\| x \\| |\n| --- |\n"
 
 
 def test_tag_names_and_list_starts_markdownify_cannot_take_are_read_as_text():

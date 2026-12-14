@@ -46,6 +46,46 @@ RUN --mount=type=bind,from=sqlite,source=/out,target=/tmp/sqlite \
     --mount=type=bind,source=docker/sqlite.sh,target=/tmp/sqlite.sh \
     sh /tmp/sqlite.sh install /tmp/sqlite
 
+# The server's Python: PYTHON_IMAGE's own CPython release built free-threaded (no GIL), so request threads run Python
+# at once instead of queueing for one lock. The source is python.org's tarball, refused unless it matches the digest the
+# pinned image names (its PYTHON_VERSION and PYTHON_SHA256), so PYTHON_IMAGE stays the one pin and this layer is
+# rebuilt only when it changes. uv's prebuilt free-threaded Pythons compile SQLite into the interpreter, where
+# docker/sqlite.sh cannot replace it; this one links Debian's libsqlite3.so.0, as the official image does. The runner and
+# updater keep the standard build: bots install packages that may not support free threading.
+FROM ${PYTHON_IMAGE} AS python-ft-build
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl xz-utils gcc make libc6-dev \
+      libbz2-dev libffi-dev libgdbm-compat-dev libgdbm-dev liblzma-dev libmpdec-dev libncursesw5-dev libreadline-dev \
+      libsqlite3-dev libssl-dev libzstd-dev uuid-dev zlib1g-dev \
+    && rm -rf /var/lib/apt/lists/*
+# DESTDIR keeps the build apart from the standard Python this stage starts with.
+RUN curl -fsSL --retry 3 -o /tmp/python.tar.xz \
+      "https://www.python.org/ftp/python/$PYTHON_VERSION/Python-$PYTHON_VERSION.tar.xz" \
+    && echo "$PYTHON_SHA256  /tmp/python.tar.xz" | sha256sum -c - \
+    && mkdir /tmp/src && tar -xJf /tmp/python.tar.xz -C /tmp/src --strip-components=1 && cd /tmp/src \
+    && ./configure --prefix=/usr/local --disable-gil --enable-shared --enable-optimizations --with-lto \
+      --enable-loadable-sqlite-extensions --enable-option-checking=fatal --with-ensurepip --without-static-libpython \
+    && make -j"$(nproc)" && make install DESTDIR=/out \
+    && find /out/usr/local -depth -type d \( -name test -o -name tests -o -name idle_test \) -exec rm -rf '{}' + \
+    && for name in pip3 pydoc3 python3 python3-config; do ln -sT "$name" "/out/usr/local/bin/$(echo "$name" | tr -d 3)"; done
+# Debug symbols, as the official image drops them (about 50 MB); the dynamic symbols py-spy reads stay.
+RUN find /out/usr/local -type f \( -name '*.so*' -o -name 'python3.*t' \) -exec strip --strip-unneeded '{}' +
+
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS python-ft
+ENV LANG=C.UTF-8
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates netbase tzdata \
+      libbz2-1.0 libffi8 libgdbm-compat4t64 libgdbm6t64 libmpdec4 libncursesw6 libreadline8t64 libsqlite3-0 libssl3t64 \
+      libuuid1 libzstd1 libyaml-0-2 \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=python-ft-build /out/usr/local /usr/local
+# Every library the build links is here, the standard image's optional modules import, and the GIL is off.
+RUN ldconfig && ! find /usr/local -name '*.so*' -type f -exec ldd '{}' + 2>/dev/null | grep 'not found' \
+    && python -c "import sys, sysconfig, _bz2, _ctypes, _dbm, _decimal, _gdbm, _lzma, _sqlite3, _ssl, _uuid, _zstd, readline; \
+      assert sysconfig.get_config_var('Py_GIL_DISABLED') == 1 and not sys._is_gil_enabled()"
+RUN --mount=type=bind,from=sqlite,source=/out,target=/tmp/sqlite \
+    --mount=type=bind,source=docker/versions.env,target=/tmp/versions.env \
+    --mount=type=bind,source=docker/sqlite.sh,target=/tmp/sqlite.sh \
+    sh /tmp/sqlite.sh install /tmp/sqlite
+
 FROM download AS litestream
 RUN fetch-tool litestream /out
 
@@ -100,6 +140,42 @@ COPY backend/requirements.txt /tmp/requirements.txt
 RUN --mount=type=bind,from=uv,source=/uv,target=/usr/local/bin/uv \
     uv pip install --python /opt/tico/.venv/bin/python --no-cache --compile-bytecode -r /tmp/requirements.txt \
     && chmod -R go-w,go+rX /opt/tico/.venv
+
+# The server's venv, on the free-threaded Python. psycopg's binary extra has no free-threaded wheel and only the CLI's
+# Postgres queries (clients/dbquery.py, in the runner) use it, so the server installs psycopg alone. A C extension that
+# does not declare free-threading support turns the GIL back on when it is imported, so the build imports every one in
+# the venv and fails if any does.
+FROM python-ft AS venv-ft
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev libyaml-dev \
+    && rm -rf /var/lib/apt/lists/*
+RUN python -m venv /opt/tico/.venv
+COPY backend/requirements.txt /tmp/requirements.txt
+RUN --mount=type=bind,from=uv,source=/uv,target=/usr/local/bin/uv \
+    grep -q '^psycopg\[binary\]==' /tmp/requirements.txt && grep -q '^psycopg-binary==' /tmp/requirements.txt \
+    && sed -i -e 's/^psycopg\[binary\]==/psycopg==/' -e '/^psycopg-binary==/d' /tmp/requirements.txt \
+    && uv pip install --python /opt/tico/.venv/bin/python --no-cache --compile-bytecode -r /tmp/requirements.txt \
+    && chmod -R go-w,go+rX /opt/tico/.venv
+RUN /opt/tico/.venv/bin/python - <<'PY'
+import importlib, importlib.machinery, pathlib, sys, sysconfig
+
+site = pathlib.Path(sysconfig.get_path("purelib"))
+tagged = [s for s in importlib.machinery.EXTENSION_SUFFIXES if s != ".so"]
+modules = sorted(
+    ".".join((*path.relative_to(site).parts[:-1], path.name[: -len(suffix)]))
+    for path in site.rglob("*.so")
+    for suffix in tagged
+    if path.name.endswith(suffix)
+)
+unloadable = []
+for name in modules:
+    try:
+        importlib.import_module(name)
+    except ImportError as e:  # an optional dependency the image leaves out (PIL._imagingtk needs Tk): it never loads
+        unloadable.append(f"{name} ({e})")
+    if sys._is_gil_enabled():
+        raise SystemExit(f"{name} turns the GIL back on: it needs a release that supports free threading")
+print(f"{len(modules) - len(unloadable)} extension modules import with the GIL off; not importable here: {unloadable}")
+PY
 
 FROM docker:cli@sha256:018edbc908e08fcc9dbf029c812c34251e9b4719e6f71ca0e5eae2a987d014ca AS dockercli
 
@@ -247,7 +323,7 @@ COPY --chmod=0755 dist/native/${TARGETARCH}/tico-screen-relay /out/tico-screen-r
 
 FROM screen-bin-${NATIVE} AS screen-bin
 
-FROM python AS server-without-binary
+FROM python-ft AS server-without-binary
 # poppler-utils (+34 MiB) draws a PDF's first page for its preview, under backend/limited.py's limits. ffmpeg (+409 MiB,
 # three times this image) stays out: a video shows without a poster unless one is supplied or a custom image adds it.
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl poppler-utils \
@@ -264,8 +340,10 @@ COPY docker/entrypoint.sh /usr/local/bin/tico-entrypoint
 RUN chmod 0755 /usr/local/bin/tico-entrypoint \
     && install -d -m 0700 -o tico -g tico /data /control /backups \
     && install -d -m 0755 -o tico -g tico /tunnel /caddy-generated
-COPY --from=venv /opt/tico/.venv /opt/tico/.venv
+COPY --from=venv-ft /opt/tico/.venv /opt/tico/.venv
 COPY --from=source /opt/tico /opt/tico
+# The app imports on the free-threaded venv with the GIL still off (the server refuses to start otherwise: backend/server.py).
+RUN cd /opt/tico && .venv/bin/python -c "import sys, backend.app; assert not sys._is_gil_enabled(), 'backend.app turns the GIL on'"
 COPY --from=carried /out/ /opt/tico/build/web/
 # The carried files are served code too: the manifest's hash (backend/code_hash.py) covers them, or every server image
 # would report itself `modified` (backend/flight.py).

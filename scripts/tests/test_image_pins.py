@@ -47,6 +47,8 @@ TRIXIE_RENAMED = ('libasound2', 'libatk-bridge2.0-0', 'libatk1.0-0', 'libatspi2.
 # Pins with no wheel for the image's Python that the venv stage builds (it has a compiler and their headers).
 # Packages with no wheel, built by uv in the venv stage, and the headers each needs there (None: pure Python).
 BUILT_IN_THE_VENV_STAGE = {'pyyaml': 'libyaml-dev', 'dkimpy': None}
+# Pins the server's free-threaded venv (Dockerfile venv-ft) leaves out: psycopg's binary extra has no free-threaded wheel.
+LEFT_OUT_OF_THE_SERVER_VENV = {'psycopg-binary'}
 DIGEST = re.compile(r'@sha256:[0-9a-f]{64}$')
 # The images ship for both (Release validation builds each, .github/workflows/ci.yml); a pin needs a wheel for each.
 ARCHES = ('x86_64', 'aarch64')
@@ -113,13 +115,14 @@ def test_the_sqlite_build_keeps_debians_behaviour():
 
 
 def test_every_python_image_checks_its_sqlite_after_its_own_apt_installs():
-    assert 'sqlite.sh install' in stage('python')
-    for image in ('runner', 'server'):
+    # The runner keeps the standard Python; the server runs the free-threaded one, with the same SQLite.
+    assert 'sqlite.sh install' in stage('python') and 'sqlite.sh install' in stage('python-ft')
+    for image, python in (('runner', 'python'), ('server', 'python-ft')):
         # Each image is its everything-but-the-binary stage (where the apt installs are) plus the binary.
         name = f'{image}-without-binary'
         assert re.search(rf'^FROM {name} AS ', f'FROM {stage(image)}', re.M), f'{image} must build on {name}'
         text = stage(name)
-        assert re.search(r'^FROM python AS ', f'FROM {text}', re.M), f'{name} must build on the python stage'
+        assert re.search(rf'^FROM {python} AS ', f'FROM {text}', re.M), f'{name} must build on the {python} stage'
         if 'apt-get install' in text:  # an apt upgrade could bring Debian's SQLite back; the check catches it
             assert text.rindex('sqlite.sh check') > text.rindex('apt-get install'), name
 
@@ -240,10 +243,10 @@ def test_only_mains_warmer_saves_the_sqlite_build_for_both_cpus():
 
 
 def test_packages_built_in_the_venv_stage_get_their_headers_and_runtime_library():
-    venv = stage('venv')
-    for package, headers in BUILT_IN_THE_VENV_STAGE.items():
-        assert headers is None or headers in apt_packages(venv), f'{package} needs {headers} in the venv stage'
-    assert 'libyaml-0-2' in apt_packages(stage('python')), "PyYAML's C loader needs libyaml at run time"
+    for venv, python in (('venv', 'python'), ('venv-ft', 'python-ft')):
+        for package, headers in BUILT_IN_THE_VENV_STAGE.items():
+            assert headers is None or headers in apt_packages(stage(venv)), f'{package} needs {headers} in {venv}'
+        assert 'libyaml-0-2' in apt_packages(stage(python)), f"PyYAML's C loader needs libyaml in {python}"
     assert 'yaml.CSafeLoader' in stage('source'), 'the build must fail if PyYAML lost its C loader'
 
 
@@ -264,14 +267,16 @@ def manylinux(platform):
     return None
 
 
-def installs_on_the_image(tags, minor, arch, glibc):
-    """Whether pip in the image (CPython 3.<minor>, Debian with this glibc, <arch>) can install these wheel tags."""
+def installs_on_the_image(tags, minor, arch, glibc, free_threaded=False):
+    """Whether pip in the image (CPython 3.<minor>, Debian with this glibc, <arch>) can install these wheel tags. A
+    free-threaded build takes its own ABI (cp315t) or the free-threaded stable ABI (abi3t), never abi3."""
     python, abi, platform = tags
-    pythons, platforms = python.split('.'), platform.split('.')
+    pythons, abis, platforms = python.split('.'), abi.split('.'), platform.split('.')
     cp = f'cp3{minor}'
-    abi3 = abi == 'abi3' and any(p.startswith('cp3') and p[3:].isdigit() and int(p[3:]) <= minor for p in pythons)
-    pure = abi == 'none' and any(p in ('py3', f'py3{minor}', cp) for p in pythons)
-    native = abi == cp and cp in pythons
+    stable = 'abi3t' if free_threaded else 'abi3'
+    abi3 = stable in abis and any(p.startswith('cp3') and p[3:].isdigit() and int(p[3:]) <= minor for p in pythons)
+    pure = 'none' in abis and any(p in ('py3', f'py3{minor}', cp) for p in pythons)
+    native = cp + ('t' if free_threaded else '') in abis and cp in pythons
     linux = [m for m in map(manylinux, platforms) if m]
     return (pure or abi3 or native) and (
         'any' in platforms or any(needs <= glibc and on == arch for needs, on in linux)
@@ -342,6 +347,20 @@ def test_every_pin_has_a_wheel_for_the_images_python(requirements):
     assert not missing, (
         f'no {tag} Linux wheel for glibc {image_glibc()}: {missing}; add it to BUILT_IN_THE_VENV_STAGE with its headers'
     )
+
+
+def test_every_server_pin_has_a_wheel_for_the_free_threaded_python():
+    """The server's venv is built on the free-threaded Python (Dockerfile venv-ft), which installs no abi3 wheel, and
+    a bumped pin that lost its free-threaded wheel would otherwise fail only in Release validation's image build."""
+    minor = int(python_image().split(':')[1].split('.')[1])  # python:3.15.2-slim-...
+    missing = sorted(
+        f'{key} ({arch})'
+        for key, wheels in json.loads(FIXTURE.read_text()).items()
+        for arch in ARCHES
+        if key.partition('==')[0].lower() not in {*BUILT_IN_THE_VENV_STAGE, *LEFT_OUT_OF_THE_SERVER_VENV}
+        and not any(installs_on_the_image(tuple(w.split('-')), minor, arch, image_glibc(), True) for w in wheels)
+    )
+    assert not missing, f'no free-threaded cp3{minor}t or abi3t Linux wheel: {missing}'
 
 
 def requires_python_on_pypi(pin):
