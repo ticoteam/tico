@@ -451,3 +451,20 @@ def test_health_warns_when_a_bot_has_more_turns_than_its_limit_and_clears_when_i
     assert "has 2 turns at once, over its limit of 1." in row["summary"]
     post(api, f"attempts/{first['id']}/complete", {"outcome": "completed", "text": "", "last_seq": 0}, machine["token"])
     assert warning() is None
+
+
+def test_an_aged_background_bot_limit_refusal_never_labels_a_queued_persons_message_at_the_limit(api):
+    """When a bot at its turn limit already has an aged background job recorded under bot_limit, a queued person's
+    message still counts as queued on the Turns line while the background job waits at the limit."""
+    from backend import queue_refusals
+
+    machine, _ = busy_with_a_task(api, limit=1)
+    aged = H.shift(H.now(), minutes=-(start_places.LATE_MINUTES + 5))
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE jobs SET created_at=? WHERE state='queued'", (aged,))
+        queue_refusals.observe(c, api.app.state.store.settings)
+    post(api, "chat/ops", {"text": "How is it going?"})
+    with api.app.state.store.read() as c:
+        line = start_places.summary(c, machine["runner_id"], api.app.state.store.settings)
+    assert line["queued"] == 1 and line["waiting"] == 1
+    assert [(w["code"], w["count"]) for w in line["waits"]] == [("bot_limit", 1)]

@@ -794,19 +794,21 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
             count = len(sample) - counted
         else:
             count = row['n']
+            lane = False
             if not why and runner and classify:
                 refused, config = claim_refusal(
                     c, settings, runner, row['bot_id'], row['config'], False, ready, default=default
                 )
                 if people_only(refused, config):
                     # Its person lane is open: a person's message is claimed past the limit, the rest waits at it.
+                    lane = True
                     persons, others_since, oldest = c.execute(PERSONS_QUEUED_SQL, (row['bot_id'],)).fetchone()
                     if count > persons:
                         add(rid, phrase(refused), count - persons, others_since, refused)
                     count, refused = persons, None
                 why = phrase(refused) if refused else ''
                 code = refused or ''
-            if not why and runner and row['oldest'] < late:
+            if count and not why and runner and oldest and oldest < late:
                 # The claim's bot-level check above names no job's hold, and below warning it is not asked at all
                 # (it costs a claim's reads a bot on each Health poll). Work this old still has its real cause: the
                 # refusal the scheduler last recorded for the bot (queue_refusals), read once for every bot here.
@@ -815,7 +817,12 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
                 if recorded is None:
                     recorded = recent_refusals(queued_rows)
                 seen = recorded.get(row['bot_id'])
-                if seen and seen.get('runner_id') == rid and seen.get('reason'):
+                if (
+                    seen
+                    and seen.get('runner_id') == rid
+                    and seen.get('reason')
+                    and not (lane and seen['reason'] == 'bot_limit')
+                ):
                     code = seen['reason']
                     homes = None
                     if code in wait_reasons.HOME_CODES and seen.get('job'):
