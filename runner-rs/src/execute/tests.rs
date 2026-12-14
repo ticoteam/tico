@@ -5742,6 +5742,103 @@ async fn a_personal_turn_is_granted_its_own_copy_alone_and_the_copy_goes_while_i
     std::fs::remove_dir_all(dir).ok();
 }
 
+#[tokio::test]
+async fn a_chats_copy_comes_from_the_bots_chat_source_with_nothing_of_the_last_turn_or_what_no_branch_reaches(
+) {
+    let dir = std::env::temp_dir().join(format!(
+        "tico-chat-source-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let (main, projects, state) = (dir.join("main"), dir.join("projects"), dir.join("state"));
+    std::fs::create_dir_all(&main).unwrap();
+    repo_git(&main, &["init", "-q"]);
+    std::fs::write(main.join("AGENTS.md"), "# Assistant\n").unwrap();
+    repo_git(&main, &["add", "-A"]);
+    repo_git(&main, &["commit", "-qm", "start"]);
+    // What no branch of the checkout reaches: another chat's staged file, and a branch the checkout then deletes.
+    std::fs::write(main.join("staged.txt"), "ann's draft\n").unwrap();
+    repo_git(&main, &["add", "staged.txt"]);
+    let staged = repo_git(&main, &["rev-parse", ":staged.txt"]);
+    repo_git(&main, &["reset", "-q"]);
+    std::fs::remove_file(main.join("staged.txt")).unwrap();
+    repo_git(&main, &["checkout", "-qb", "old"]);
+    std::fs::write(main.join("old.txt"), "bob's branch\n").unwrap();
+    repo_git(&main, &["add", "-A"]);
+    repo_git(&main, &["commit", "-qm", "old"]);
+    let old = repo_git(&main, &["rev-parse", "HEAD:old.txt"]);
+    repo_git(&main, &["checkout", "-q", "main"]);
+    let has = |repo: &Path, object: &str| {
+        std::process::Command::new("git")
+            .args(["-C", repo.to_str().unwrap(), "cat-file", "-e", object])
+            .status()
+            .unwrap()
+            .success()
+    };
+    let loose = |repo: &Path| {
+        std::fs::read_dir(repo.join(".git/objects"))
+            .unwrap()
+            .flatten()
+            .any(|d| {
+                d.file_name().len() == 2 && std::fs::read_dir(d.path()).unwrap().next().is_some()
+            })
+    };
+    let room =
+        |c: &str| json!({"id": format!("a-{c}"), "bot": "assistant", "conversation": {"id": c}});
+    let source = main.join(".git/tico-chat-source.git");
+
+    let first = crate::sessions::PersonalCopy::make(&main, &projects, &state, &room("c1"))
+        .await
+        .unwrap();
+    // A copy of the source's object files (loose objects come over as files; `--no-local` sends one pack), its own
+    // files never linked, no remote, and only what a branch reaches.
+    assert!(source.join("HEAD").is_file() && loose(&first.0));
+    assert!(!first.0.join(".git/objects/info/alternates").exists());
+    assert_eq!(repo_git(&first.0, &["remote"]), "");
+    assert!(has(&first.0, &old) && !has(&first.0, &staged));
+    std::fs::write(first.0.join("AGENTS.md"), "changed by the last turn\n").unwrap();
+    std::fs::write(first.0.join("left.txt"), "left by the last turn\n").unwrap();
+    let path = first.0.clone();
+    drop(first);
+    // A file only a copy of the source's object folder brings (the source is repacked below: no loose objects then).
+    std::fs::write(source.join("objects/info/from-source"), "").unwrap();
+    assert!(!path.exists());
+
+    repo_git(&main, &["branch", "-qD", "old"]);
+    std::fs::write(main.join("new.txt"), "since\n").unwrap();
+    repo_git(&main, &["add", "-A"]);
+    repo_git(&main, &["commit", "-qm", "since"]);
+    // Two rooms at once from the one source, each clean, on the checkout's newest commit.
+    let (c1, c2) = (room("c1"), room("c2"));
+    let (a, b) = tokio::join!(
+        crate::sessions::PersonalCopy::make(&main, &projects, &state, &c1),
+        crate::sessions::PersonalCopy::make(&main, &projects, &state, &c2),
+    );
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert_eq!(a.0, path);
+    for copy in [&a.0, &b.0] {
+        assert!(
+            copy.join(".git/objects/info/from-source").exists(),
+            "{} was not copied from the source",
+            copy.display()
+        );
+        assert_eq!(repo_git(copy, &["status", "--porcelain", "--ignored"]), "");
+        assert_eq!(
+            repo_git(copy, &["rev-parse", "HEAD"]),
+            repo_git(&main, &["rev-parse", "HEAD"])
+        );
+        assert_eq!(
+            std::fs::read_to_string(copy.join("AGENTS.md")).unwrap(),
+            "# Assistant\n"
+        );
+        assert!(copy.join("new.txt").exists() && !copy.join("left.txt").exists());
+        assert_eq!(repo_git(copy, &["remote"]), "");
+        // The deleted branch's file is in neither copy, as a clone of the checkout would not send it.
+        assert!(!has(copy, &old) && !has(copy, &staged));
+    }
+    drop((a, b));
+    std::fs::remove_dir_all(dir).ok();
+}
+
 /// One personal chat turn's refresh of the bot's checkout, as `execute` runs it; the turn's flight marks. The
 /// fetch it leaves running behind it is awaited, so nothing is left writing to the checkout.
 async fn personal_refresh_marks(runner: &Runner, config: &Value) -> Value {
