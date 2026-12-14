@@ -682,6 +682,37 @@ def test_inbox_sources_roundtrip_controls_external_feeds_and_validates_modes(api
     assert f"thread:{ch_id}" in updated_refs
 
 
+def test_setting_unfollowed_slack_channel_to_all_subscribes_for_new_messages_while_mentions_work_by_default(api):
+    """A teammate does not need to follow a company Slack channel separately: mentions surface by default, and
+    switching the channel to `all` in Inbox Sources follows it at `live` so new non-mention messages land in Inbox."""
+    now = H.now()
+    with api.app.state.store.transaction() as c:
+        dev_id = threads.create(c, ANA, audience="company", title="#developer")["id"]
+        other_id = threads.create(c, ANA, audience="company", title="#general")["id"]
+        for lid, tid, ref, cid, name in (
+            ("lnk-dev", dev_id, "#developer", "C000DEV01", "developer"),
+            ("lnk-gen", other_id, "#general", "C000GEN01", "general"),
+        ):
+            c.execute(
+                "INSERT INTO slack_thread_links(id,thread_id,channel_ref,channel_id,channel_name,state,linked_by,"
+                "created_at,updated_at) VALUES (?,?,?,?,?,'active',?,?,?)",
+                (lid, tid, ref, cid, name, ANA, now, now),
+            )
+        threads.post(c, ANA, dev_id, "Earlier chatter before Ben subscribed")
+        threads.post(c, ANA, other_id, "Hey @ben can you check this?")
+
+    # Default mode is `mentions`: Ben sees the @mention in #general even without following, and not chatter in #developer.
+    initial = refs(api)
+    assert f"thread:{other_id}" in initial
+    assert f"thread:{dev_id}" not in initial
+
+    # Switching #developer to `all` automatically follows it at `live` so new messages land in Inbox.
+    put(api, "inbox/sources", {"modes": {f"slack:{dev_id}": "all"}}, token="ben-test")
+    with api.app.state.store.transaction() as c:
+        threads.post(c, ANA, dev_id, "New deploy alert in developer")
+    assert f"thread:{dev_id}" in refs(api)
+
+
 def test_duplicate_task_thread_dedupes_in_all_lane_only_and_stays_in_threads_lane(api):
     """When a task has both an open ask and an active @mention thread in main, the unified `all` lane shows one row
     (the task ask), while `lane=threads` still shows the thread."""

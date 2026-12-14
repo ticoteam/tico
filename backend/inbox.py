@@ -1160,6 +1160,26 @@ def put_inbox_sources(request: Request, body: InboxSourcesBody, deps: Injected) 
                         f"At most {provider.max_enabled} {provider.label.lower()} sources can feed your Inbox at once",
                         422,
                     )
+        # Setting a thread-backed source (such as a linked Slack channel) to `all` subscribes the person to that thread
+        # at `live` when not already following, so non-mention messages enter their Inbox walk.
+        follow_tids = []
+        for sid, mode in body.modes.items():
+            key = str(sid or "").strip()
+            if mode == "all" and ":" in key:
+                tid = key.partition(":")[2]
+                if any(tid in p.thread_roots(c, [tid]) for p in providers):
+                    follow_tids.append(tid)
+        if follow_tids:
+            from . import threads as T
+
+            v = T.viewer(auth, who)
+            for tid in follow_tids:
+                row = c.execute(
+                    "SELECT following, notify FROM thread_followers WHERE thread_id=? AND actor=?",
+                    (tid, v.actor),
+                ).fetchone()
+                if not row or not row["following"] or row["notify"] != "live":
+                    T.follow(c, v, tid, notify="live")
         value = json.dumps({"modes": merged})
         c.execute(
             "INSERT INTO preferences(actor,key,value,updated_at) VALUES(?,?,?,?) "
