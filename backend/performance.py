@@ -609,13 +609,13 @@ def at_once(c, runner_id, start, end, since=None):
 
 def with_limits(c, runner_id, start, end, seen=()):
     """The overload's busiest bots (`at_once`, eight at most), each with its "Turns at once" as `limit` when it has one,
-    and `over` when it broke that limit. Only the bot's turns that started after its settings last changed count
-    towards `over`: a turn started before a limit was set or lowered started under no limit or a higher one. The
-    settings' last change stands in for when the limit was set, so a later, unrelated change can hide a breach, but
-    none is ever invented. `seen` is the overload's rows so far: a bot once found over keeps that limit and `over`, so
+    and `over` when it broke that limit past its person lane. Only the bot's turns that started after its settings last
+    changed count towards `over`: a turn started before a limit was set or lowered started under no limit or a higher
+    one. The settings' last change stands in for when the limit was set, so a later, unrelated change can hide a
+    breach, but none is ever invented. `seen` is the overload's rows so far: a bot once found over keeps that limit and `over`, so
     raising the limit while the overload is open does not erase the breach."""
     from . import bot_settings as BS
-    from .start_places import bot_limit
+    from .start_places import PERSON_LANE, bot_limit
 
     bots = at_once(c, runner_id, start, end)[:8]
     kept = {b["bot"]: b for b in seen if b.get("over")}
@@ -637,7 +637,9 @@ def with_limits(c, runner_id, start, end, seen=()):
             out.append(b | {"limit": kept[b["bot"]]["limit"], "over": True})
         elif b["bot"] in limits:
             limit = limits[b["bot"]]
-            out.append(b | {"limit": limit, "over": True} if under.get(b["bot"], 0) > limit else b | {"limit": limit})
+            # A person's turn may take the bot one past its limit (start_places.PERSON_LANE): that is not a breach.
+            over = under.get(b["bot"], 0) > limit + PERSON_LANE
+            out.append(b | {"limit": limit, "over": True} if over else b | {"limit": limit})
         else:
             out.append(b)
     return out

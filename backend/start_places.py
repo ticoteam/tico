@@ -295,11 +295,43 @@ def bot_limit(config):
     return value if type(value) is int and 1 <= value <= MAX_TURNS else None
 
 
-def at_turn_limit(c, bot):
-    """Whether the bot already holds as many turns as its "Turns at once" allows, on every computer together."""
+# A bot's person lane: one turn that answers a person (from_person) may start past its "Turns at once" while none of
+# its live turns answers one, so a person's chat never waits behind the bot's background work (notices, sweeps, task
+# turns). Bounded: the bot then holds at most its limit plus PERSON_LANE, and its other work still waits at the limit.
+PERSON_LANE = 1
+
+PERSON_HELD_SQL = (
+    "SELECT 1 FROM attempts a JOIN jobs j ON j.id=a.job_id JOIN messages m ON m.id=j.message_id "
+    "WHERE a.bot_id=? AND a.id IS NOT ? AND a.state IN ('leased','running') "
+    "AND (a.state='running' OR (a.state='leased' AND a.lease_until>?)) AND " + H.in_person_name_sql() + " LIMIT 1"
+)
+
+
+def person_held(c, bot, exclude=None):
+    """Whether one of the turns the bot holds (as bot_held counts them; `exclude` left out) answers a person."""
+    return c.execute(PERSON_HELD_SQL, (bot, exclude, H.now())).fetchone() is not None
+
+
+def bot_full(c, bot, limit, held, *, person=False, exclude=None):
+    """Whether the bot, holding `held` turns (`exclude` not among them), may start no further turn under its limit: the
+    one rule the claim (claim_refusal), the start place (reserve) and the queued label share. A person's turn may still
+    take the person lane while none of the bot's other turns answers a person."""
+    if limit is None or held < limit:
+        return False
+    return not person or held >= limit + PERSON_LANE or person_held(c, bot, exclude)
+
+
+def allowed_turns(c, bot, limit):
+    """The most turns the bot may hold now: its limit, plus the person lane while one of its turns answers a person."""
+    return limit + (PERSON_LANE if person_held(c, bot) else 0)
+
+
+def at_turn_limit(c, bot, person=False):
+    """Whether the bot's next turn waits for its "Turns at once", on every computer together; `person`: a turn that
+    answers a person, which may take the person lane."""
     row = BS.one(c, bot)
     limit = bot_limit(H._json(row[0], {}) if row else {})
-    return limit is not None and bot_held(c, bot) >= limit
+    return limit is not None and bot_full(c, bot, limit, bot_held(c, bot), person=person)
 
 
 def held_counts(c, bots):
@@ -328,14 +360,15 @@ BOT_HELD_TOTALS_SQL = (
 
 
 def over_limits(c):
-    """[(bot, turns it holds, its limit)] for each bot holding more turns than its "Turns at once", most over first.
-    The claim and the start place both refuse at the limit, so a bot is over it only when its limit was lowered while
-    its turns ran (they end and nothing new starts) or a start got past the check: Health's "Turn limit" warning."""
+    """[(bot, turns it holds, its limit)] for each bot holding more turns than its "Turns at once" allows (allowed_turns:
+    a person's turn in the person lane is not over it), most over first. The claim and the start place both refuse at
+    the limit, so a bot is over it only when its limit was lowered while its turns ran (they end and nothing new
+    starts) or a start got past the check: Health's "Turn limit" warning."""
     out = []
     for bot, count in c.execute(BOT_HELD_TOTALS_SQL, (H.now(),)).fetchall():
         row = BS.one(c, bot)
         limit = bot_limit(H._json(row[0], {}) if row else {})
-        if limit is not None and count > limit:
+        if limit is not None and count > limit and count > allowed_turns(c, bot, limit):
             out.append((bot, count, limit))
     return sorted(out, key=lambda x: (x[2] - x[1], x[0]))
 
@@ -482,10 +515,12 @@ def reserve(c, attempt, settings=None, *, harness_allocated=False):
         return {'reserved': False, 'waiting': org_turns.REASON}
     # The bot's own limit is checked before the computer's: a turn held by its bot waits for the bot's turns, not for
     # a place, so it is not "computer busy" and does not hold the computer's other starts. This turn is already one of
-    # the bot's turns (bot_held counts it), so the grant checks the others.
+    # the bot's turns (bot_held counts it), so the grant checks the others; a person's turn may take the person lane.
     bot_config = BS.one(c, attempt['bot_id'])
     bot_cap = bot_limit(H._json(bot_config[0], {}) if bot_config else {})
-    if bot_cap is not None and bot_held(c, attempt['bot_id'], exclude=aid) >= bot_cap:
+    if bot_cap is not None and bot_full(
+        c, attempt['bot_id'], bot_cap, bot_held(c, attempt['bot_id'], exclude=aid), person=person, exclude=aid
+    ):
         waiting(c, aid, BOT_WAIT)
         return {'reserved': False, 'waiting': BOT_WAIT}
     # A build turn waits for a build slot on its computer; a turn with no repo work is not counted and is not held here.

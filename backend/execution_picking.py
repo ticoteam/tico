@@ -160,6 +160,7 @@ def _candidate(
             loads.holds.joined(failed.open_holds) if isinstance(loads.holds, E.claim_loads.Part) else loads.holds
         )
     now = E.H.now()
+    people_bots: set[Any] = set()
     for row in assigned:
         bot = row["bot"]
         if failed is not None and bot in failed.bots:
@@ -182,8 +183,10 @@ def _candidate(
                     loads=loads,
                     ignore_refusals=("not_ready", "readiness_unknown") if preparing else (),
                 )
-                if why:
+                if why and not E.people_only(why, config):
                     continue
+                if why:
+                    people_bots.add(bot)  # at its limit, only a person's message takes its person lane
                 followed_bot = follow(c, bot, config)
         except Exception as exc:
             # A check of one bot (its back-off or budget) that raises is that bot's alone: the claim passes it over.
@@ -203,7 +206,8 @@ def _candidate(
     # Readiness, spend and cooldown are checked once per bot, never once per queued job.
     # Keep human chat priority and interrupted-task/conversation fencing in the query.
     candidates = c.execute(
-        "SELECT j.*,a.generation,m.refs AS message_refs,cv.task_id AS room_task_id "
+        "SELECT j.*,a.generation,m.refs AS message_refs,cv.task_id AS room_task_id,"
+        f"{E.H.in_person_name_sql()} person_sent "
         "FROM jobs j JOIN assignments a ON a.bot=j.bot_id "
         "JOIN messages m ON m.id=j.message_id JOIN conversations cv ON cv.id=m.conversation_id "
         f"LEFT JOIN tasks qt ON qt.id={E.H.MESSAGE_TASK_SQL} "
@@ -273,6 +277,7 @@ def _candidate(
             or (failed is not None and row["bot_id"] in failed.bots)
             or E.claim_waiting(c, row, loads)
             or E.card_slot.busy(c, row)  # one run at a time per card slot: the next waits for it
+            or (row["bot_id"] in people_bots and not row["person_sent"])
         ):
             continue
         try:

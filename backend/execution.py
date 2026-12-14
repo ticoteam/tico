@@ -254,6 +254,7 @@ from .execution_claims import (
     held_before_start as held_before_start,
     queued_task_sql as queued_task_sql,
     claim_refusal as claim_refusal,
+    people_only as people_only,
     relationship_readiness as relationship_readiness,
     _claim_refusal as _claim_refusal,
     unfenced_sql as unfenced_sql,

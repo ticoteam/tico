@@ -1037,7 +1037,7 @@ def queued_label(
             c, cast("dict[str, Any]", location.get("machine") or {}).get("runner_id")
         )
         label = "Saved — waiting for the computer to update" + (f": {progress}" if progress else "")
-    elif start_places.at_turn_limit(c, bot):  # pyright: ignore[reportUnknownMemberType] - untyped start_places.at_turn_limit
+    elif start_places.at_turn_limit(c, bot, person=human):  # pyright: ignore[reportUnknownMemberType] - untyped start_places.at_turn_limit
         label = "Saved — at its turn limit"
     elif computer := V.free_turn(c, bot, location, human):
         label = "Saved — waiting for a free turn on " + computer
