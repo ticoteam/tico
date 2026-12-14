@@ -249,6 +249,9 @@ def test_packages_built_in_the_venv_stage_get_their_headers_and_runtime_library(
         assert 'libyaml-0-2' in apt_packages(stage(python)), f"PyYAML's C loader needs libyaml in {python}"
     for built in ('source', 'server-without-binary'):  # the runner's venv and the server's venv-ft
         assert 'yaml.CSafeLoader' in stage(built), f'the {built} build must fail if PyYAML lost its C loader'
+    assert 'PYTHON_THREAD_INHERIT_CONTEXT=0' in stage('server'), (
+        'free-threaded server must disable implicit thread context inheritance for pooled executors'
+    )
 
 
 def debian_release():

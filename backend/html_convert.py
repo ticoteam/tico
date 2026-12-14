@@ -131,6 +131,7 @@ class _Balanced(HTMLParser):
         self.open: dict[str, list[int]] = {}  # where each name is open
         self.dropped: dict[str, int] = {}  # tags left out past DEPTH, so their end tags are left out too
         self.skipping, self.skipped = "", 0  # a hidden element met past DEPTH, and how deep in it
+        self.skip_foreign: list[str] = []  # foreign roots (<svg>/<math>) opened inside a skipped subtree
         self.html = True  # whether the last start tag was met in HTML, not in SVG or MathML
         self.body_seen = False
 
@@ -171,8 +172,15 @@ class _Balanced(HTMLParser):
 
     def _start(self, tag: str, attrs: list[tuple[str, str | None]], *, self_closing: bool) -> None:
         if self.skipping:
-            self.html = not self._foreign()
-            closed = self_closing and (not self.html or tag in FOREIGN)
+            if self.skip_foreign and (
+                tag in BREAKOUT or (tag == "font" and {"color", "face", "size"} & {key for key, _ in attrs})
+            ):
+                self.skip_foreign.clear()
+            foreign = self._foreign() or bool(self.skip_foreign)
+            self.html = not foreign
+            closed = self_closing and (foreign or tag in FOREIGN)
+            if not closed and tag in FOREIGN and tag != self.skipping:
+                self.skip_foreign.append(tag)
             self.skipped += tag == self.skipping and not closed
             return
         if (tag in BREAKOUT or (tag == "font" and {"color", "face", "size"} & {key for key, _ in attrs})) and (
@@ -187,10 +195,11 @@ class _Balanced(HTMLParser):
             return
         if tag in UNWRITTEN or (tag in TABLE_PARTS and self.html and self._last(("table", "template")) < 0):
             return  # the standard ignores a table's parts outside a table
-        for names, scope in CLOSES.get(tag, ()):
-            at = self._last(names)
-            if at >= 0 and (at == len(self.names) - 1 if scope is None else at > self._last(scope)):
-                self._close(at)
+        if self.html:
+            for names, scope in CLOSES.get(tag, ()):
+                at = self._last(names)
+                if at >= 0 and (at == len(self.names) - 1 if scope is None else at > self._last(scope)):
+                    self._close(at)
         written = "span" if tag in AS_TEXT or not NAME.match(tag) else tag
         kept: dict[str, str] = {}
         for key, value in attrs:
@@ -215,10 +224,16 @@ class _Balanced(HTMLParser):
 
     def handle_endtag(self, tag: str) -> None:
         if self.skipping:
+            if self.skip_foreign and tag in ("br", "p"):
+                self.skip_foreign.clear()
+            elif self.skip_foreign and tag == self.skip_foreign[-1]:
+                self.skip_foreign.pop()
+                return
             if tag == self.skipping:
                 self.skipped -= 1
                 if not self.skipped:
                     self.skipping = ""
+                    self.skip_foreign.clear()
             return
         if len(self.names) >= DEPTH and self.dropped.get(tag):
             self.dropped[tag] -= 1

@@ -221,11 +221,15 @@ def test_self_closing_slash_on_non_void_html_elements_is_ignored():
         "<body><noscript/>SECRET</noscript>after</body>",
         deep + "<template/>SECRET</template>after",
         deep + "<template><template/>a</template>SECRET</template>after",
+        deep + "<template><svg><template/></svg></template>after",
     ):
         assert html_convert.to_text(page)[0] == "after"
         assert "SECRET" not in html_convert.to_markdown(page)[0]
     assert html_convert.to_markdown('<a href="https://a.example"/>click</a>')[0] == "[click](https://a.example)"
     assert "| cell |" in html_convert.to_markdown("<table/><tr><td>cell</td></tr></table>")[0]
+    assert html_convert.to_markdown('<a href="https://acme.example"><svg><a>hidden</a></svg>shown</a>')[0] == (
+        "[shown](https://acme.example)"
+    )
 
 
 def test_closing_a_deep_subtree_clears_dropped_tags_for_later_markup():

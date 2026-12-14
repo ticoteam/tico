@@ -367,6 +367,9 @@ ARG TICO_VERSION=dev
 ARG TICO_COMMIT
 ENV PATH=/opt/tico/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 TICO_VERSION=${TICO_VERSION} TICO_RELEASE=${TICO_VERSION}
+# Free-threaded Python defaults thread_inherit_context=1; disable it so pooled executor workers start with a clean
+# context (matching standard Python) and never carry a prior request's ContextVars (e.g. H.VIA) into run_in_executor.
+ENV PYTHON_THREAD_INHERIT_CONTEXT=0
 # Threaded Python on a small host: glibc's per-thread malloc arenas fragmented until a 3.8 GB host was OOM-killed.
 ENV MALLOC_ARENA_MAX=2
 LABEL org.opencontainers.image.version=${TICO_VERSION} \
