@@ -4,7 +4,9 @@
       {
         "kind": "status",
         "tool_events": true,
-        "state": "active"
+        "state": "active",
+        "warm": false,
+        "warm_miss": "not_reused"
       },
       {
         "kind": "tool",
@@ -64,6 +66,11 @@
         "tool": "Bash",
         "status": "failed",
         "item_id": "toolu_01Gaxv7C64rT5ysWBHedPZtF"
+      },
+      {
+        "kind": "delta",
+        "delta_kind": "thought",
+        "text": ""
       },
       {
         "kind": "delta",
