@@ -502,11 +502,17 @@ fn main() {
         };
     }
     let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
+        .worker_threads(worker_threads(std::thread::available_parallelism().ok()))
         .enable_all()
         .build()
         .expect("tokio runtime");
     std::process::exit(rt.block_on(async move { start(cli.command, config).await }));
+}
+
+/// The runtime's async workers: one per CPU, at least four so a few turns' busy moments never queue every other turn's
+/// heartbeat and stream behind them on a small computer, and at most eight, as the runner's own work is mostly waiting.
+fn worker_threads(cpus: Option<std::num::NonZeroUsize>) -> usize {
+    cpus.map_or(4, |n| n.get()).clamp(4, 8)
 }
 
 /// A stop signal's stream: tokio's `Signal`, or a test's channel.
