@@ -2528,7 +2528,7 @@ impl PersonalCopy {
         }
         let env = crate::safegit::clean_environment(&crate::env::process_environment());
         let (from, to) = (main.display().to_string(), copy.0.display().to_string());
-        if !Self::from_source(main, &env, &to).await {
+        if !Self::from_source(main, &env, &copy.0).await? {
             // `--no-local`: objects of its own, never hard links into the shared checkout's, and any filesystem.
             let cloned = g(main, &env, &["clone", "-q", "--no-local", ".", &to], 120)
                 .await
@@ -2683,14 +2683,16 @@ impl PersonalCopy {
             .then(|| git.join("tico-chat-source.git"))
     }
 
-    /// Fill `to` from the bot's chat source, refreshed first (`refresh_source`): a plain copy of its object files
+    /// Fill `copy` from the bot's chat source, refreshed first (`refresh_source`): a plain copy of its object files
     /// (`--no-hardlinks`: objects of its own, never links, on any filesystem), with no walk over every object as a clone
-    /// over upload-pack makes. False, with `to` left empty, when it could not be, and the caller clones the checkout as
-    /// before; a source that would not refresh is removed, to be made again by the next chat.
-    async fn from_source(main: &Path, env: &Env, to: &str) -> bool {
+    /// over upload-pack makes. False, with `copy` left empty, when it could not be, and the caller clones the checkout as
+    /// before; a source that would not refresh or copy is removed, to be made again by the next chat. An error when a
+    /// failed copy leaves a folder that is no longer the one made for it: nothing is cloned into that.
+    async fn from_source(main: &Path, env: &Env, copy: &Path) -> Result<bool, String> {
         let Some(source) = Self::source_of(main) else {
-            return false;
+            return Ok(false);
         };
+        let to = copy.display().to_string();
         let lock = {
             static SOURCES: Mutex<Option<HashMap<PathBuf, Lock>>> = Mutex::new(None);
             let mut held = SOURCES.lock().unwrap_or_else(|e| e.into_inner());
@@ -2706,17 +2708,17 @@ impl PersonalCopy {
                 "Tico runner: a chat's copy is cloned from the checkout, its source would not refresh: {why}"
             ));
             remove_copy(&source);
-            return false;
+            return Ok(false);
         }
         match g(
             &source,
             env,
-            &["clone", "-q", "--no-hardlinks", ".", to],
+            &["clone", "-q", "--no-hardlinks", ".", &to],
             120,
         )
         .await
         {
-            Ok(out) if out.ok() => true,
+            Ok(out) if out.ok() => Ok(true),
             out => {
                 let why = match &out {
                     Ok(out) => git_reason(out),
@@ -2725,13 +2727,19 @@ impl PersonalCopy {
                 log(&format!(
                     "Tico runner: a chat's copy is cloned from the checkout, its source would not copy: {why}"
                 ));
-                // The checkout's clone needs the folder empty; a source that would not copy is made again next time,
-                // unless the turn was only stopped.
-                clear_folder(Path::new(to));
+                // A source that would not copy is made again next time, unless the turn was only stopped.
                 if !matches!(out, Err(Fault::Stopped)) {
                     remove_copy(&source);
                 }
-                false
+                // The checkout's clone needs the folder empty, and only the folder made for this copy is emptied:
+                // never what a link put in its place leads to.
+                if !empty_copy(copy) {
+                    return Err(format!(
+                        "cannot copy the checkout for this chat: {} is no longer the folder made for it",
+                        copy.display()
+                    ));
+                }
+                Ok(false)
             }
         }
     }
@@ -2828,17 +2836,6 @@ fn remove_copy(path: &Path) -> bool {
 /// Empty the copy at `path`, not the folder itself: whether it is now empty. Only the folder `made_copy` noted,
 /// opened without following a link and emptied through that descriptor, so a bot that swapped its name for a link or
 /// another folder can send none of it elsewhere.
-/// Remove what is in `path`, leaving the folder itself: links are removed, never followed.
-fn clear_folder(path: &Path) {
-    for entry in std::fs::read_dir(path).into_iter().flatten().flatten() {
-        let entry = entry.path();
-        let _ = match std::fs::symlink_metadata(&entry) {
-            Ok(m) if m.is_dir() => std::fs::remove_dir_all(&entry),
-            _ => std::fs::remove_file(&entry),
-        };
-    }
-}
-
 fn empty_copy(path: &Path) -> bool {
     let made = copies()
         .as_ref()
@@ -3603,6 +3600,56 @@ impl crate::disk_clean::Sessions for Runner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_failed_copy_from_the_source_never_empties_what_a_link_in_the_copys_place_leads_to() {
+        let dir = std::env::temp_dir().join(format!(
+            "tico-source-link-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let (main, victim) = (dir.join("main"), dir.join("victim"));
+        let path = dir.join(format!("tico-personal-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&main).unwrap();
+        std::fs::create_dir_all(&victim).unwrap();
+        std::fs::write(victim.join("keep.txt"), "the runner's own\n").unwrap();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@example.invalid",
+                    "-C",
+                ])
+                .arg(&main)
+                .args(args)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        std::fs::write(main.join("AGENTS.md"), "# Assistant\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "start"]);
+        hold_copy(&path);
+        let copy = PersonalCopy(path.clone(), dir.join("record"));
+        std::fs::create_dir(&path).unwrap();
+        made_copy(&path);
+        // The folder made for the copy is swapped for a link to a folder that is not empty: the copy fails into it.
+        std::fs::remove_dir(&path).unwrap();
+        std::os::unix::fs::symlink(&victim, &path).unwrap();
+        let env = crate::safegit::clean_environment(&crate::env::process_environment());
+        let made = PersonalCopy::from_source(&main, &env, &path).await;
+        assert!(made.is_err(), "{made:?}");
+        assert!(
+            victim.join("keep.txt").exists(),
+            "the link's folder was emptied"
+        );
+        drop(copy);
+        assert!(std::fs::symlink_metadata(&path).is_err() && victim.join("keep.txt").exists());
+        std::fs::remove_dir_all(dir).ok();
+    }
 
     #[test]
     fn a_low_disk_asks_about_every_session_folder_not_only_the_first_500() {
