@@ -897,6 +897,47 @@ async fn macos_memory_never_parks_a_turn_even_with_a_previous_hold() {
 }
 
 #[tokio::test]
+async fn linux_psi_at_10_holds_start_below_85_mem_and_clears_below_5() {
+    let (url, seen) = crate::client::tests::serve(vec![
+        (200, r#"{"reserved":false}"#),
+        (200, r#"{"reserved":false}"#),
+        (200, r#"{"reserved":true}"#),
+        (200, r#"{"reserved":true}"#),
+    ])
+    .await;
+    let (runner, dir) = lease_runner(&url, "linux-psi-admission");
+    let turn = json!({"id": "a1", "start_reservation_seconds": 180});
+    let flags = lease_flags();
+    // 12% PSI holds even with plenty of MemAvailable (70% used).
+    assert!(!runner
+        .start_place_with_memory_and_psi(&turn, &flags, Some(70.0), Some(12.0), "linux")
+        .await
+        .unwrap());
+    // 7% PSI stays held via hysteresis (clears below 5%).
+    assert!(!runner
+        .start_place_with_memory_and_psi(&turn, &flags, Some(70.0), Some(7.0), "linux")
+        .await
+        .unwrap());
+    // 4% PSI releases the hold.
+    assert!(runner
+        .start_place_with_memory_and_psi(&turn, &flags, Some(70.0), Some(4.0), "linux")
+        .await
+        .unwrap());
+    // macOS never parks on PSI.
+    assert!(runner
+        .start_place_with_memory_and_psi(&turn, &flags, Some(70.0), Some(25.0), "darwin")
+        .await
+        .unwrap());
+    let requests = seen.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    assert!(requests[0].contains("computer busy: memory pressure 12%"));
+    assert!(requests[1].contains("computer busy: memory pressure 7%"));
+    assert!(!requests[2].contains("waiting"));
+    assert!(!requests[3].contains("waiting"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
 async fn an_older_server_can_still_park_a_local_memory_wait() {
     let (url, seen) = crate::client::tests::serve(vec![
         (422, r#"{"error":{"code":"validation","detail":"waiting"}}"#),

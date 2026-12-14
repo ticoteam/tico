@@ -549,6 +549,51 @@ def test_memory_between_80_and_85_admits_a_start_when_none_waits(api):
     assert claim(api, computer, 'finance') is not None
 
 
+def test_memory_psi_at_10_holds_new_starts_and_clears_below_5(api):
+    """Linux PSI `some avg10` >= 10% holds starts even when MemAvailable is below 85%, clearing below 5%."""
+    import time
+
+    computer = bot_waiting_for_finance(api)
+
+    def sample(mem, psi=None, offset=0):
+        s = point(int(time.time()) // 60 * 60 + offset, cpu=10, mem=mem)
+        if psi is not None:
+            s['mem_psi'] = psi
+        post(api, 'runners/performance', {'samples': [s]}, computer['token'])
+
+    sample(0.70, psi=12.0, offset=1)
+    assert claim(api, computer, 'finance') is None
+    assert any(w['reason'] == 'computer busy: memory' for w in waits_of(api, computer))
+    # Hysteresis: 7% stays held.
+    sample(0.70, psi=7.0, offset=2)
+    assert claim(api, computer, 'finance') is None
+    # Below 5% releases.
+    sample(0.70, psi=4.0, offset=3)
+    assert claim(api, computer, 'finance') is not None
+
+
+def test_memory_hold_transitions_from_mem_to_psi_and_clears_without_psi(api):
+    """High mem + high PSI stays held when mem drops below 80% while PSI is still in hysteresis, and clears if PSI stops."""
+    import time
+
+    computer = bot_waiting_for_finance(api)
+
+    def sample(mem, psi=None, offset=0):
+        s = point(int(time.time()) // 60 * 60 + offset, cpu=10, mem=mem)
+        if psi is not None:
+            s['mem_psi'] = psi
+        post(api, 'runners/performance', {'samples': [s]}, computer['token'])
+
+    sample(0.86, psi=12.0, offset=1)
+    assert claim(api, computer, 'finance') is None
+    # Mem drops below 80%, PSI is 7% (between 5% and 10%): transitions 1 -> 2, stays held.
+    sample(0.78, psi=7.0, offset=2)
+    assert claim(api, computer, 'finance') is None
+    # Sample without mem_psi (e.g. legacy runner) clears PSI hold rather than wedging.
+    sample(0.70, psi=None, offset=3)
+    assert claim(api, computer, 'finance') is not None
+
+
 def test_a_computer_whose_sample_is_stale_refuses_bot_starts_and_admits_a_persons_message(api):
     """A frozen computer stops sampling; with diagnostics on its last sample is old and it admits no bot's start."""
     import time

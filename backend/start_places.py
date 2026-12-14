@@ -71,6 +71,8 @@ def computer_hold(c, runner_id, now=None, status=None, row=None, *, person=False
       has never sampled is not held: older runners never sent samples.
     - Memory at 85% or more: "computer busy: memory N%". It is admitted again below 80%; between the two it keeps
       the state its newest sample set (performance.ingest), so the queue does not flap.
+    - Linux memory pressure (PSI `some avg10`) at 10% or more: "computer busy: memory pressure". Admitted again
+      below 5%; recorded as `runner_states.memory_hold = 2` by performance.ingest.
     A person's own message skips CPU overload and stale reports; only Linux memory holds it. macOS Memory Used
     includes reclaimable memory, so people on Macs and computers with an unknown platform pass. `row` is the computer's runner
     row from hold_rows when the caller has it: the same columns, read once for all its computers."""
@@ -104,12 +106,13 @@ def computer_hold(c, runner_id, now=None, status=None, row=None, *, person=False
         return 'computer busy', 'computer busy'
     if harness_allocated:
         return None
-    mem = latest['mem_pct']
-    if mem is None:
-        return None
     held = runner()
-    if memory_holds(mem, held and held['memory_hold']):
+    hold_state = (held and held['memory_hold']) or 0
+    mem = latest['mem_pct']
+    if mem is not None and memory_holds(mem, hold_state == 1):
         return MEMORY_HOLD, f'{MEMORY_HOLD} {round(mem)}%'
+    if hold_state == 2:
+        return MEMORY_HOLD, f'{MEMORY_HOLD} pressure'
     return None
 
 
