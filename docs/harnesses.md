@@ -88,7 +88,24 @@ until the proxy has a token that can be handed over between attempts. Nor is a t
 running: it ends only once that work has, or on its wait with Claude killed, so the keeper's 4-hour hold for background
 work does not apply to Claude. A full Claude login's turn home stays while its process runs and gets each new token, as
 every home of that plan does (`model_subscriptions.rs` `keep_home`). Without the keeper a turn's stdin closes once it is over and
-Claude exits.
+Claude exits. Each turn's start (its `status` event, `active`) says whether it went on in a kept process (`warm`) and,
+when not, why (`warm_miss`): `new_session` (the thread's first turn), `none_kept` (none was kept for the thread, or the
+one kept was started another way, past its time or no longer fit: the runner log names which), `model_exit`,
+`credential_file`, `folder`, `plan`, `command_line`, `no_keeper`, `session_mismatch` (the kept process holds another
+session), `exited` (the host was stopped meanwhile), `host_busy` (the host already had a process or a turn) or
+`not_reused`. An attempt whose process is not kept logs why (`claude[<bot>]: process not kept: <why>`). On Linux a
+process whose `/proc/<pid>/stat` cannot be read (a `hidepid` mount, an LSM) leaves the process table whole only when a
+user other than Claude's owns it: Claude's user is the bot user under two-user isolation, whose processes the
+supervisor reads, else the runner's. A hidden process of Claude's user, or one whose owner cannot be read, may be
+Claude's, so the table is not whole and the process is not kept.
+
+Claude starts with `ENABLE_TOOL_SEARCH=true` unless the turn sets it: MCP tools' schemas stay out of the first request
+until the model searches for them, as the local CLI starts. A call is reported (`tool`, `started`) as the model starts
+writing it, before a large input such as a file's content has streamed, and once more only when its input adds a
+summary or that it runs in the background; a shell, a subagent and a skill wait for their whole input, which their
+label and outside actions are read from. While the model thinks, the turn sends an empty `thought` delta as each
+thinking block starts and at most every 10 seconds after (never the thinking's words), so the chat reads "Thinking"
+instead of the last tool.
 
 A Stop goes as T3 Code's `interruptTurn`: the interrupt request, then Claude's stdin is closed once it answers, so
 nothing the stopped turn left half done, such as queued input or a subagent, reaches the next turn. If the turn has not

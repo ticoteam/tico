@@ -244,6 +244,9 @@ pub struct Vault {
     pub tools: Vec<ProxiedTool>,
     /// The MCP servers the turn's grants bring, with no bot.yaml entry (crate::mcp::granted).
     pub mcp: Vec<Value>,
+    /// The attempt's proxy tokens, lent to the runner's tool relay under the conversation's stand-ins
+    /// (crate::tool_relay): dropped with the vault, the stand-ins open nothing.
+    pub tool_leases: Vec<crate::tool_relay::Lease>,
 }
 
 /// A tool the turn calls through the Tico proxy: the key's variable holds a proxy token, `url_env` the proxy address.
@@ -402,7 +405,8 @@ impl Vault {
 
 impl Drop for Vault {
     fn drop(&mut self) {
-        // Revoke the connection before a cleaned UID can be lent to another turn.
+        // Revoke the connection and the tool stand-ins before a cleaned UID can be lent to another turn.
+        self.tool_leases.clear();
         self.relay.take();
         self.model_exit.take();
         self.model_exit_home.take();
@@ -620,6 +624,13 @@ async fn environment_from(
             .filter(|k| !k.is_empty())
             .map(String::from)
             .collect();
+        let relay = usable
+            .iter()
+            .any(|i| crate::tool_relay::attempt_token(&text_of(&i["value"])))
+            .then(crate::tool_relay::shared)
+            .flatten();
+        let scope = format!("{bot}\n{}", crate::execute::session_key(attempt));
+        let mut relayed_keys: BTreeSet<String> = BTreeSet::new();
         for item in &usable {
             let key = item["env"].as_str().unwrap_or_default();
             if key.is_empty() {
@@ -631,9 +642,25 @@ async fn environment_from(
             {
                 return Err("Multiple granted credentials use the same environment name".into());
             }
-            let value = text_of(&item["value"]);
+            let mut value = text_of(&item["value"]);
             if let Some(tool) = proxied_tool(item, ctx.url) {
-                vault.tools.push(tool);
+                // An attempt's token stays with the runner; the turn gets the conversation's stand-in and the relay's
+                // address, the same on each of its attempts, so a kept harness can take the next one.
+                let relayed = relay.as_ref().filter(|_| {
+                    item["kind"].as_str() != Some("file")
+                        && crate::tool_relay::attempt_token(&value)
+                });
+                match relayed.and_then(|r| proxied_tool(item, r.base()).map(|t| (r, t))) {
+                    Some((relay, via)) if via.url.starts_with(relay.base()) => {
+                        let lease = relay.lend(&scope, key, &value, ctx.url);
+                        value = lease.stand_in().to_string();
+                        vault.values.push(value.clone());
+                        vault.tool_leases.push(lease);
+                        vault.tools.push(via);
+                        relayed_keys.insert(key.to_string());
+                    }
+                    _ => vault.tools.push(tool),
+                }
             }
             if item["kind"].as_str() == Some("file") {
                 // Under isolation the state directory is closed to the bot user: the file goes where its turn reads.
@@ -685,8 +712,14 @@ async fn environment_from(
             vault_keys.insert(key.to_string());
         }
         // A granted MCP tool's server (backend/mcp_connect.py), passed when its variable reached the turn.
+        // Through the relay when its key went there: the server's header carries the stand-in, which only the relay
+        // takes; any other through the server's own address.
+        let server_for = |env: &str| match &relay {
+            Some(r) if relayed_keys.contains(env) => r.base().to_string(),
+            _ => ctx.url.to_string(),
+        };
         let (servers, problems) =
-            crate::mcp::granted(&granted["mcp_servers"], ctx.url, &vault.names);
+            crate::mcp::granted(&granted["mcp_servers"], server_for, &vault.names);
         vault.mcp = servers;
         for line in problems {
             crate::util::diagnostic(&format!("Tico runner: {bot}: {line}"));
@@ -828,6 +861,10 @@ async fn environment_from(
     for tool in &vault.tools {
         env.insert(tool.url_env.clone(), tool.url.clone());
     }
+    // The relay is on 127.0.0.1: a proxy the computer names is not asked to reach it.
+    if !vault.tool_leases.is_empty() {
+        bypass_loopback_proxy(&mut env);
+    }
     let root = root();
     let task_id = attempt
         .get("task")
@@ -922,6 +959,61 @@ async fn environment_from(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_relayed_mcp_tool_goes_through_the_relay_beside_a_proxied_file_key_that_does_not() {
+        use crate::tool_relay::tests::attempt_token_for;
+        let dir = std::env::temp_dir().join(format!(
+            "tico-env-mcp-relay-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let server = "http://server.acme.example:8080";
+        let ctx = EnvContext {
+            url: server,
+            projects_dir: &dir,
+            state_dir: &dir,
+        };
+        let attempt = json!({"id": "att-1", "bot": "ops", "token": "hub", "task": {"id": "t1"}, "config": {},
+                             "conversation": {"id": "c1"}});
+        let token = attempt_token_for("att-1");
+        let granted = json!({
+            "credentials": [
+                {"id": "c1", "name": "Errors", "env": "ACME_ERRORS_MCP_TOKEN", "kind": "env", "value": token,
+                 "tool": "Acme Errors", "proxy_url": "https://tico.acme.example/api/v2/tool-proxy/acme-errors",
+                 "url_env": "TICO_TOOL_ACME_ERRORS_URL"},
+                {"id": "c2", "name": "Sheet", "env": "ACME_SHEET_KEY_FILE", "kind": "file", "value": token,
+                 "tool": "Acme Sheet", "proxy_url": "https://tico.acme.example/api/v2/tool-proxy/acme-sheet",
+                 "url_env": "TICO_TOOL_ACME_SHEET_URL"}],
+            "mcp_servers": [
+                {"name": "acme-errors", "tool": "Acme Errors", "transport": "http", "env": "ACME_ERRORS_MCP_TOKEN",
+                 "url": "https://tico.acme.example/api/v2/tool-proxy/acme-errors/mcp", "proxied": true,
+                 "headers": {"Authorization": "Bearer ${ACME_ERRORS_MCP_TOKEN}"}}]});
+        let relay = crate::tool_relay::shared().unwrap();
+        let mut vault = Vault::default();
+        let env = environment_with(&ctx, &attempt, &mut vault, Some(granted))
+            .await
+            .unwrap();
+        assert_ne!(
+            env["ACME_ERRORS_MCP_TOKEN"], token,
+            "the MCP tool's key is a stand-in"
+        );
+        assert!(
+            env["TICO_TOOL_ACME_SHEET_URL"].starts_with(server),
+            "the file key is not relayed"
+        );
+        // The MCP server's header carries the stand-in, so it is reached through the relay, which takes it.
+        assert_eq!(vault.mcp.len(), 1);
+        assert_eq!(
+            text_of(&vault.mcp[0]["url"]),
+            format!(
+                "{}/api/v2/tool-proxy/acme-errors/mcp",
+                relay.base().trim_end_matches('/')
+            )
+        );
+        drop(vault);
+        std::fs::remove_dir_all(dir).ok();
+    }
 
     #[test]
     fn hub_mcp_is_off_only_when_the_claim_says_so() {

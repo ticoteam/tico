@@ -6,7 +6,6 @@ import json
 import sys
 from urllib.parse import quote
 from datetime import date, datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
 from pathlib import Path
 
 from clients.cli_spec import Arg, Command, Group
@@ -751,6 +750,8 @@ def calendar_names(value, *, text=False):
 
 def _zone(name):
     """The IANA zone a time is shown in, or None when there is none to use."""
+    from zoneinfo import ZoneInfo  # here, not with the tool table every CLI line loads
+
     try:
         return ZoneInfo(name) if name else None
     except (KeyError, ValueError):

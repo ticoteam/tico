@@ -41,6 +41,37 @@ def test_claim_work_path_statements_do_not_grow_with_assigned_bots(api):
     assert few == many, (few, many)
 
 
+def at_limit_claim_statements(api, count, prefix):
+    """`count` bots, each at its limit of 1 with a person's turn running and a person's next message queued: the claim
+    asks each bot's person lane (start_places.bot_full) and starts nothing."""
+    from backend.tests.helpers.api import get
+    from backend.tests.helpers.claim_statements import CAPABILITIES
+
+    machine = seed(api, prefix, count)
+    slugs = [f"{prefix}-{n:02d}" for n in range(count)]
+    for slug in slugs:
+        revision = get(api, f"bots/{slug}")["revision"]
+        post(api, f"bots/{slug}/turns-at-once", {"turns_at_once": 1, "expected_revision": revision})
+    with api.app.state.store.read() as c:
+        readiness = {c.execute("SELECT id FROM bots WHERE slug=?", (slug,)).fetchone()[0]: True for slug in slugs}
+    heartbeat = {"version": "test", "platform": "test", "capacity": count, "readiness": readiness}
+    post(api, "runners/heartbeat", heartbeat | {"capabilities": CAPABILITIES}, token=machine["token"])
+    for _ in range(count):
+        attempt = claim(api, machine)[0]["attempt"]
+        post(api, f"attempts/{attempt['id']}/started", {"thread_id": "t-" + attempt["id"]}, machine["token"])
+        post(api, "chat/" + attempt["bot"], {"text": "Next, please."})
+    claim(api, machine)  # the first idle claim may do the company's first-time reads
+    answer, statements = claim(api, machine)
+    assert answer.get("attempt") is None, answer
+    return statements
+
+
+def test_claim_statements_do_not_grow_with_bots_at_their_turn_limit(api):
+    few = at_limit_claim_statements(api, 3, "full-few")
+    many = at_limit_claim_statements(api, 12, "full-many")
+    assert few == many, (few, many)
+
+
 def test_runs_waiting_out_a_claim_error_add_no_statements_to_an_idle_claim(api):
     """A run a claim error holds waits up to 50 minutes while its computer polls: the claim passes its bot over in the
     query that finds bots with work (execution.CLAIM_WAITING_SQL), so the poll reads no more than with nothing queued."""

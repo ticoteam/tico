@@ -838,3 +838,43 @@ def test_record_start_captures_timestamp_before_start_event_and_defers_provenanc
         assert c.execute("SELECT count(*) FROM flight_events WHERE kind='start'").fetchone()[0] == 1
         row = flight.last_start(c)
         assert row["at"] == MINUTE + 10 and row["provenance"] == "match"
+
+
+def test_a_streams_body_runs_outside_its_recorded_request():
+    """A request is recorded as its answer starts, holding its cost list by reference; a stream's body (the events
+    feed, a live meeting) runs on for minutes after, and its queries must not keep adding to that recorded cost while
+    the recorder drains it, nor be counted under its route."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from starlette.responses import StreamingResponse
+
+    ended = []
+    timing = SimpleNamespace(begin=lambda: None, end=lambda *args: ended.append(args))
+    during = []
+
+    async def body():
+        during.append((flight._COST.get(), flight._ROUTE.get()))
+        yield b"first"
+
+    async def route(scope, receive, send):
+        during.append((flight._COST.get(), flight._ROUTE.get()))
+        await StreamingResponse(body())(scope, receive, send)
+
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    async def receive():
+        await asyncio.Event().wait()  # the client stays connected
+
+    scope = {"type": "http", "method": "GET", "path": "/api/v2/events", "query_string": b"", "headers": []}
+    scope["app"] = SimpleNamespace(state=SimpleNamespace(timing=timing))
+    asyncio.run(flight.RequestTiming(route, recorder=object())(scope, receive, send))
+    (cost, held), streamed = during
+    assert cost is not None and held == ("GET", scope)
+    assert streamed == (None, None)
+    assert len(ended) == 1 and ended[0][4] == 200 and ended[0][7] is cost
+    assert "server-timing" in dict((k.decode(), v) for k, v in sent[0]["headers"])
+    assert flight._COST.get() is None and flight._ROUTE.get() is None

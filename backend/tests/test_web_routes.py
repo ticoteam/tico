@@ -68,6 +68,74 @@ def test_an_unchanged_file_answers_its_304_and_head_without_reading_it(tmp_path,
     assert changed.headers["etag"] != first.headers["etag"] and reads == [asset]
 
 
+def test_a_client_gets_the_build_s_precompressed_copy_it_accepts_each_under_its_own_tag(tmp_path, monkeypatch):
+    import gzip
+    import os
+
+    from starlette.requests import Request
+
+    raw = b"export const page = 'tico';\n" * 64
+    asset = tmp_path / "index-7e7e7e.js"
+    asset.write_bytes(raw)
+    (tmp_path / "index-7e7e7e.js.br").write_bytes(b"brotli bytes")
+    (tmp_path / "index-7e7e7e.js.gz").write_bytes(gzip.compress(raw, mtime=0))
+
+    def ask(method, encodings=None, tag=None, path=asset):
+        headers = [(b"accept-encoding", encodings.encode())] if encodings is not None else []
+        headers += [(b"if-none-match", tag.encode())] if tag else []
+        scope = {"type": "http", "method": method, "path": "/x", "query_string": b"", "headers": headers}
+        return web_routes.file_reply(Request(scope), path, "text/javascript", web_routes.IMMUTABLE)
+
+    br = ask("GET", "gzip, deflate, br, zstd")
+    assert br.body == b"brotli bytes" and br.headers["content-encoding"] == "br"
+    assert br.headers["vary"] == "Accept-Encoding" and br.headers["cache-control"] == web_routes.IMMUTABLE
+    gz = ask("GET", "gzip;q=1, br;q=0.5")
+    assert gzip.decompress(gz.body) == raw and gz.headers["content-encoding"] == "gzip"
+    assert ask("GET", "br;q=0, *").headers["content-encoding"] == "gzip"
+    # No encoding accepted: the file itself, still marked as varying, so a cache never hands it a compressed copy.
+    for plain in (ask("GET"), ask("GET", "identity"), ask("GET", "deflate")):
+        assert plain.body == raw and "content-encoding" not in plain.headers
+        assert plain.headers["vary"] == "Accept-Encoding"
+    tags = {br.headers["etag"], gz.headers["etag"], ask("GET").headers["etag"]}
+    assert len(tags) == 3
+    # A tag answers its 304 only for its own encoding; under another the bytes differ, so they are sent.
+    again = ask("GET", "br", "W/" + br.headers["etag"])
+    assert again.status_code == 304 and again.body == b"" and again.headers["vary"] == "Accept-Encoding"
+    assert ask("GET", "gzip", br.headers["etag"]).status_code == 200
+    head = ask("HEAD", "br")
+    assert head.headers["content-length"] == str(len(b"brotli bytes")) and head.headers["content-encoding"] == "br"
+    # A copy older than the file is another build's: never sent, and the file no longer varies.
+    os.utime(tmp_path / "index-7e7e7e.js.br", ns=(0, 0))
+    os.utime(tmp_path / "index-7e7e7e.js.gz", ns=(0, 0))
+    stale = ask("GET", "br, gzip")
+    assert stale.body == raw and "content-encoding" not in stale.headers and "vary" not in stale.headers
+    # A file the build did not compress (too small) is sent as before, with no Vary.
+    small = tmp_path / "small-1.js"
+    small.write_bytes(b"export {};\n")
+    alone = ask("GET", "br, gzip", path=small)
+    assert alone.body == b"export {};\n" and "vary" not in alone.headers and "content-encoding" not in alone.headers
+
+
+def test_the_page_and_its_scripts_are_sent_precompressed_through_the_app_behind_cloudflare_too(web):
+    import gzip
+
+    root = web.app.state.store.settings.web_dir
+    (root / "index.html.gz").write_bytes(gzip.compress(PAGE.encode(), mtime=0))
+    (root / "assets" / "index-1a2b3c.js.gz").write_bytes(gzip.compress(b"export const ok = 1;\n", mtime=0))
+    for headers in ({}, {"cf-ray": "8a1b2c3d4e5f-SJC"}):
+        asset = web.get("/next/assets/index-1a2b3c.js", headers={**AUTH, **headers, "Accept-Encoding": "gzip"})
+        assert asset.status_code == 200 and asset.text == "export const ok = 1;\n"
+        assert asset.headers["content-encoding"] == "gzip" and "Accept-Encoding" in asset.headers["vary"]
+        assert asset.headers["content-type"].startswith("text/javascript")
+        assert asset.headers["cache-control"] == web_routes.IMMUTABLE
+        page = web.get("/tasks", headers={**AUTH, **headers, "Accept-Encoding": "gzip"})
+        assert page.text == PAGE and page.headers["content-encoding"] == "gzip"
+        assert page.headers["content-type"] == "text/html; charset=utf-8"
+        assert "script-src 'self'" in page.headers["content-security-policy"]
+    plain = web.get("/tasks", headers={**AUTH, "Accept-Encoding": "identity"})
+    assert plain.text == PAGE and "content-encoding" not in plain.headers
+
+
 def test_every_app_address_is_the_page_revalidated_under_the_page_policy(web):
     for path in ("/", "/tasks", "/tasks/engineering/12/chat", "/library/skills", "/no-such-page"):
         r = web.get(path, headers=AUTH)
@@ -205,16 +273,21 @@ def test_each_live_stream_names_the_build_served_so_an_older_tab_loads_its_next_
 
 
 def test_a_file_carried_from_an_earlier_release_is_served_like_the_build_s_own(web, tmp_path):
+    import gzip
+
     from scripts import carry_web_assets
 
     root = web.app.state.store.settings.web_dir
     earlier = tmp_path / "earlier"
     (earlier / "assets").mkdir(parents=True)
     (earlier / "assets" / "page-aaaa.js").write_text("an earlier release's page")
+    (earlier / "assets" / "page-aaaa.js.gz").write_bytes(gzip.compress(b"an earlier release's page", mtime=0))
     carry_web_assets.carry(earlier, root, 0.0)  # what the image build does
-    old = web.get("/next/assets/page-aaaa.js", headers=AUTH)
+    old = web.get("/next/assets/page-aaaa.js", headers={**AUTH, "Accept-Encoding": "gzip"})
     current = web.get("/next/assets/index-1a2b3c.js", headers=AUTH)
     assert old.status_code == 200 and old.text == "an earlier release's page"
+    # Its compressed copy came with it, no older than the file, so it is still sent.
+    assert old.headers["content-encoding"] == "gzip"
     assert old.headers["content-type"].startswith("text/javascript")
     for header in ("cache-control", "x-content-type-options", "content-security-policy"):
         assert old.headers[header] == current.headers[header], header

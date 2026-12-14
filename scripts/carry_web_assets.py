@@ -20,8 +20,10 @@ import shutil
 import time
 from pathlib import Path
 
-# A tab left open overnight keeps working. Each release changes about 3 MB of these files, and there can be about 20
-# releases a day on a busy company, so each kept day adds about 60 MB (uncompressed) to the server image.
+# A tab left open overnight keeps working. Each release changes about 3 MB of these files, about 4.5 MB with the
+# compressed copies the build writes beside them (x.js.br, x.js.gz: carried with their file, and sent by the server in
+# its place), and there can be about 20 releases a day on a busy company, so each kept day adds about 90 MB to the
+# server image.
 KEEP_DAYS = 2
 CARRIED = "carried-assets.json"
 

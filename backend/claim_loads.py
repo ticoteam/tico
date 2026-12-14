@@ -16,7 +16,21 @@ class Loads:
     `runners` is {id: runners row}; `holds` is every open hold, by (kind, holdable_type, holdable_id, bot_id or ''),
     so a missing key is no hold."""
 
-    def __init__(self, record, plain, access, given, runners, limits, failing, held, holds, company=None, payers=None):
+    def __init__(
+        self,
+        record,
+        plain,
+        access,
+        given,
+        runners,
+        limits,
+        failing,
+        held,
+        holds,
+        company=None,
+        payers=None,
+        persons=None,
+    ):
         self.record = record  # providers.load(c, settings): the company's choice, the environment's seed included
         self.plain = plain  # providers.load(c): the same without the seed (for_claim reads it so); None if unread
         self.access = access  # cloud_access.access(c)
@@ -25,6 +39,7 @@ class Loads:
         self.limits = limits  # {bot: own usage limits, as usage_limits.own returns them}
         self.failing = failing  # {bot: its open `failing` hold, None when none} (run_failures.get reads it)
         self.held = held  # {bot: turns it holds on every computer}
+        self.persons = persons or {}  # {bot: those of its turns that answer a person, to 2 (start_places.person_turns)}
         self.holds = holds  # {(kind, holdable_type, holdable_id, bot_id or ''): open holds row}
         self.payers = payers
         self.company = company  # company_pause.record(c): the company's pause on record, None while it runs
@@ -70,6 +85,13 @@ class Loads:
         from . import start_places
 
         return start_places.bot_held(c, bot)
+
+    def persons_of(self, c, bot):
+        if bot in self.persons:
+            return self.persons[bot]
+        from . import start_places
+
+        return start_places.person_turns(c, bot)
 
 
 class Part(Mapping):
@@ -140,6 +162,9 @@ def read(c, settings, runners, bots, narrow=False, job=None):
     given = model_subscriptions.given_of(c, old) if old else {}
     access = cloud_access.access(c)
     holds = open_holds_of(c, bots) if narrow else open_holds(c)
+    held = start_places.held_counts(c, bots)
+    # Only a bot that holds turns can hold a person's: the rest read 0 with no statement.
+    persons = {**dict.fromkeys(bots, 0), **start_places.person_counts(c, [bot for bot in bots if held[bot]])}
     return Loads(
         record,
         None,
@@ -148,10 +173,11 @@ def read(c, settings, runners, bots, narrow=False, job=None):
         dict(runners),
         usage_limits.own_many(c, bots),
         {bot: holds.get(("failing", "bot", bot, bot)) for bot in bots},  # its open `failing` hold (run_failures)
-        start_places.held_counts(c, bots),
+        held,
         holds,
         company_pause.record(c),
         agent_subscriptions.read(c, bots, job),
+        persons,
     )
 
 

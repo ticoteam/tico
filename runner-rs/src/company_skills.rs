@@ -290,6 +290,55 @@ fn tree(root: &Path) -> Option<Vec<(PathBuf, Option<Vec<u8>>)>> {
     Some(out)
 }
 
+/// What `stage` writes for `bundles`, as `tree` reads it back, and the (name, sha) of the skills in it: a skill
+/// `write_skill` would refuse is left out as it would be. None when a skill name repeats, which only writing settles.
+fn planned(
+    bundles: &[(String, String, Vec<File>)],
+) -> Option<(Vec<(PathBuf, Option<Vec<u8>>)>, Vec<(String, String)>)> {
+    let skills = Path::new(".claude").join("skills");
+    let mut out = vec![(PathBuf::from(".claude"), None), (skills.clone(), None)];
+    let mut staged: Vec<(String, String)> = vec![];
+    for (skill, sha, files) in bundles {
+        if staged.iter().any(|(n, _)| n == skill) {
+            return None;
+        }
+        let root = skills.join(skill);
+        let mut entries: HashMap<PathBuf, Option<Vec<u8>>> = HashMap::from([(root.clone(), None)]);
+        let whole = name_ok(skill)
+            && files.iter().all(|file| {
+                if !path_ok(&file.path) {
+                    return false;
+                }
+                let parts: Vec<&str> = file.path.split('/').collect();
+                let mut dir = root.clone();
+                for part in &parts[..parts.len() - 1] {
+                    dir.push(part);
+                    match entries.entry(dir.clone()) {
+                        std::collections::hash_map::Entry::Occupied(e) if e.get().is_some() => {
+                            return false
+                        }
+                        std::collections::hash_map::Entry::Occupied(_) => {}
+                        std::collections::hash_map::Entry::Vacant(e) => {
+                            e.insert(None);
+                        }
+                    }
+                }
+                entries
+                    .insert(
+                        root.join(&file.path),
+                        Some(file.content.as_bytes().to_vec()),
+                    )
+                    .is_none()
+            });
+        if whole {
+            out.extend(entries);
+            staged.push((skill.clone(), sha.clone()));
+        }
+    }
+    out.sort();
+    Some((out, staged))
+}
+
 /// Marks a reused folder as in use, so a later turn's prune keeps it.
 fn touch(dir: &Path) {
     if let Ok(f) = std::fs::File::open(dir) {
@@ -301,8 +350,9 @@ fn touch(dir: &Path) {
 /// the folder and the (name, sha) of what it holds. None when nothing could be staged.
 ///
 /// The folder is the same for every turn of the bot while its skills stay the same (folder_name), and its contents
-/// are fresh on every turn: they are written anew beside it and compared, and the folder is replaced when anything in
-/// it differs (a skill changed on the server, or a session edited a staged file).
+/// are fresh on every turn: they are read and compared with what the bundles hold (`planned`), and when anything in it
+/// differs (a skill changed on the server, or a session edited a staged file) written anew beside it and put in its
+/// place. This reads and writes files: call it off the async workers (`stage_and_report`).
 pub fn stage(
     state_dir: &Path,
     owner: &str,
@@ -324,6 +374,14 @@ pub fn stage(
     let name = folder_name(owner, bundles);
     prune(&sessions, &name);
     let dir = sessions.join(&name);
+    if let Some((want, staged)) = planned(bundles).filter(|(_, staged)| !staged.is_empty()) {
+        if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir())
+            && tree(&dir).is_some_and(|held| held == want)
+        {
+            touch(&dir);
+            return Some((dir, staged));
+        }
+    }
     // Written whole beside it first, under a name prune and Claude never see as a turn's folder.
     let fresh = sessions.join(format!(".{name}.{}", uuid::Uuid::new_v4().simple()));
     let skills = skills_root(&fresh);
@@ -595,12 +653,21 @@ async fn stage_and_report(
     bot: &str,
     bundles: Bundles,
 ) -> Result<Option<PathBuf>, String> {
-    let staged = stage(state_dir, bot, &bundles);
-    remember_menu(
-        state_dir,
-        bot,
-        staged.as_ref().map(|(dir, _)| dir.as_path()),
-    );
+    let staged = {
+        let (state_dir, bot) = (state_dir.to_path_buf(), bot.to_string());
+        // Reads every staged file and may write them all again: never on the runtime's few async workers.
+        tokio::task::spawn_blocking(move || {
+            let staged = stage(&state_dir, &bot, &bundles);
+            remember_menu(
+                &state_dir,
+                &bot,
+                staged.as_ref().map(|(dir, _)| dir.as_path()),
+            );
+            staged
+        })
+        .await
+        .map_err(|e| format!("company skills: staging stopped: {e}"))?
+    };
     let Some((dir, names)) = staged else {
         return Ok(None);
     };
@@ -846,7 +913,18 @@ mod tests {
             .unwrap()
             .modified()
             .unwrap();
+        // Nor written beside it to compare: the folder of folders is not touched.
+        let sessions = state.join("skill-sessions");
+        let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::File::open(&sessions)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
         let (same, again_staged) = stage(&state, "ops", &given).unwrap();
+        assert_eq!(
+            std::fs::metadata(&sessions).unwrap().modified().unwrap(),
+            past
+        );
         assert_eq!(same, dir);
         assert_eq!(again_staged, staged);
         assert_eq!(

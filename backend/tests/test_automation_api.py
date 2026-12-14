@@ -334,3 +334,53 @@ def test_an_edit_keeps_how_an_automation_was_made_and_no_request_can_set_it(api)
     assert "created_via" not in get(api, f"automations/{aid}/versions")["versions"][0]["flow"]
     back = post(api, f"automations/{aid}/versions/1/restore", {})
     assert back["created_via"] == "token" and back["created_by_id"] == "human:ana"
+
+
+def test_the_doorbell_drains_as_no_one_not_as_the_request_that_rang_it():
+    """With no worker the doorbell drains on the request's own way out; the drain must not act as that request's
+    caller, token, delegation, run or wake cause, nor count against its flight cost and route."""
+    import asyncio
+    import threading
+    from types import SimpleNamespace
+
+    from backend import automations, flight, wake_rules
+    from backend import hubdb as H
+    from backend.auth import CURRENT_CONFIRMED_IDENTITY
+
+    request_vars = {
+        H.VIA: "token",
+        H.BY_TOKEN: True,
+        H.DELEGATION: {"for": "human:ana"},
+        H.DELEGATION_ORIGIN: {"by": "bot:ops"},
+        H.RUN: "run-1",
+        CURRENT_CONFIRMED_IDENTITY: Identity("human:ana", "owner", "ana@acme.example"),
+        wake_rules.CAUSE: "comment",
+        flight._COST: [0.0, 0.0, 0, {}, {}, 0.0],
+        flight._ROUTE: ("POST", {}),
+    }
+    seen = {}
+
+    def drain():
+        seen.update({var: var.get() for var in request_vars})
+
+    bell = threading.Event()
+    bell.set()
+    hub = SimpleNamespace(worker=None, drain=drain)
+    sent = []
+
+    async def route(scope, receive, send):
+        for var, value in request_vars.items():
+            var.set(value)
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"{}"})
+
+    async def send(message):
+        sent.append(message["type"])
+
+    async def receive():
+        return {"type": "http.request", "body": b""}
+
+    doorbell = automations.Doorbell(route, store=SimpleNamespace(automation_bell=bell), hub=hub)
+    asyncio.run(doorbell({"type": "http", "method": "POST", "path": "/api/v2/tasks"}, receive, send))
+    assert sent == ["http.response.start", "http.response.body"] and not bell.is_set()
+    assert seen == {var: var.get() for var in request_vars}  # every one at its default

@@ -347,6 +347,15 @@ describe("an agent's run over its session box", () => {
     );
   });
 
+  it('goes back to thinking from a tool call on a thought, and a thought never types', () => {
+    const at = stepRun([], { run_id: 'a9', bot_id: 'r2', state: 'running', at: '2026-11-30T10:00:00.000Z' });
+    const working = stepRun(at, { run_id: 'a9', output: { kind: 'tool', label: 'Ran Bash' } });
+    expect(working[0]).toEqual(expect.objectContaining({ doing: 'work', label: 'Ran Bash' }));
+    const thinking = stepRun(working, { run_id: 'a9', output: { kind: 'delta', compact: true } });
+    expect(thinking[0]).toEqual(expect.objectContaining({ doing: 'think', typing: null, label: 'Thinking' }));
+    expect(stepRun(thinking, { run_id: 'a9', output: { kind: 'delta', payload: { text: '', delta_kind: 'thought' } } })).toBe(thinking);
+  });
+
   it('counts a run from its start, from its snapshot or its `running` change, a run the stream already drew included', () => {
     const started = '2026-11-30T10:00:00.000Z';
     expect(snapshotRun({ state: 'running', label: 'Working', bot_id: 'r2', attempt_id: 'a9', started_at: started }, 'bot:r2').since).toBe(started);
