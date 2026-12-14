@@ -823,16 +823,22 @@ const STEPS_EVERY_MS = 3000;
 /** A running run's activity, read when its drawer opens and again every few seconds while it stays open: how many
     tool calls, its newest lines, and how long since the last. */
 function RunSteps({ run }: { run: string }) {
-  // a refused or missing run's steps are not read again until the drawer opens again
-  const { data, isError } = useQuery({ ...runActivityQuery(run), refetchInterval: (q) => (q.state.status === 'error' ? false : STEPS_EVERY_MS) });
+  // a refused or missing run's steps are not read again; transient 5xx failures keep polling to recover
+  const { data, isError } = useQuery({
+    ...runActivityQuery(run),
+    refetchInterval: (q) => {
+      const status = (q.state.error as { status?: number } | null)?.status;
+      return status === 403 || status === 404 ? false : STEPS_EVERY_MS;
+    },
+  });
   if (isError) return <p className="live-steps-none">Its steps can't be read here</p>;
   if (!data) return <p className="live-steps-none">Reading its steps…</p>;
-  const last = data.lines[data.lines.length - 1];
+  const lastAt = data.lastAt ?? data.lines[data.lines.length - 1]?.at;
   return (
     <div className="live-steps">
       <p className="live-steps-head">
         {data.calls === 1 ? '1 step' : `${data.calls} steps`}
-        {last && <Ticker since={last.at} before=" · last activity " after=" ago" />}
+        {lastAt && <Ticker since={lastAt} before=" · last activity " after=" ago" />}
       </p>
       {data.lines.length > 0 && (
         <ol>

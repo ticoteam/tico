@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent } from 'react';
 import type { QueryKey } from '@tanstack/react-query';
 import { queryClient } from '@/data/query-client';
+import { flushFrame } from './frame';
 import { onTopic, refetchSoon, type TaskEvent } from './patch';
 
 export { refetchSoon };
@@ -97,7 +98,10 @@ export function follow(scope: FollowScope, feeds?: QueryKey[]): () => void {
     // A thread's live replies (conversation/queries.ts liveKey) are only the stream's: kept past it they go stale, and
     // a stale row would stand for its run when the thread opens again.
     const thread = 'thread' in scope ? scope.thread : 'conversation' in scope ? scope.conversation : null;
-    if (thread) queryClient.setQueriesData<unknown[]>({ queryKey: ['thread', thread, 'live'], exact: true }, (runs) => (runs?.length ? [] : runs));
+    if (thread) {
+      flushFrame();
+      queryClient.setQueriesData<unknown[]>({ queryKey: ['thread', thread, 'live'], exact: true }, (runs) => (runs?.length ? [] : runs));
+    }
   };
   let released = false;
   return () => {

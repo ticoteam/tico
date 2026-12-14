@@ -714,13 +714,16 @@ function setRuns(cid: string, fn: (runs: LiveRun[]) => LiveRun[]): void {
 /** A run already under way when its view opened (its snapshot, GET .../execution): drawn as the stream would have drawn
     it, so the stream's next pieces carry on from there. When the stream already has it, only its start is added. */
 export function seedRun(cid: string, r: LiveRun): void {
-  late.delete(r.run);
+  const wasLate = late.delete(r.run);
   setRuns(cid, (runs) => {
     const i = runs.findIndex((x) => x.run === r.run);
     if (i < 0) return [...runs, r];
+    const had = runs[i] as LiveRun;
+    // A mid-sentence delta arrived before the session snapshot and left a text-free placeholder: fill it from the snapshot.
+    if (wasLate && had.parts.length === 0 && !had.typing && (r.parts.length > 0 || r.typing))
+      return runs.with(i, { ...had, parts: r.parts, typing: r.typing, doing: r.doing, label: r.label, since: had.since ?? r.since });
     // the stream's row stays; it takes the snapshot's start when it has none (its `running` change came before the
     // view opened)
-    const had = runs[i] as LiveRun;
     return r.since && !had.since ? runs.with(i, { ...had, since: r.since }) : runs;
   });
 }
@@ -826,6 +829,7 @@ export interface RunActivity {
   lines: RunLine[];
   calls: number;
   after: number;
+  lastAt?: string;
 }
 
 /** How many of a run's newest lines its drawer keeps. */
@@ -840,8 +844,10 @@ export function foldSteps(held: RunActivity, steps: readonly { seq: number; kind
   let lines = held.lines;
   let calls = held.calls;
   let after = held.after;
+  let lastAt = held.lastAt;
   for (const s of steps) {
     after = Math.max(after, s.seq);
+    if (s.created_at) lastAt = s.created_at;
     const last = lines[lines.length - 1];
     let what: string | null = null;
     if (s.kind === 'tool') {
@@ -860,7 +866,7 @@ export function foldSteps(held: RunActivity, steps: readonly { seq: number; kind
     if (last && last.what === what && (what === THINKING || what === WRITING)) lines = lines.with(lines.length - 1, { ...last, seq: s.seq, at: s.created_at });
     else lines = [...lines, { seq: s.seq, what, at: s.created_at, ...(s.kind === 'tool' && { call: true }) }];
   }
-  return { lines: lines.slice(-RUN_LINES), calls, after };
+  return { lines: lines.slice(-RUN_LINES), calls, after, ...(lastAt && { lastAt }) };
 }
 
 export const runActivityKey = (run: string) => ['runs', run, 'activity'] as const;

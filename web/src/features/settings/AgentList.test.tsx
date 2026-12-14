@@ -142,7 +142,7 @@ describe('Settings › Agents', () => {
     const picker = within(await screen.findByRole('dialog', { name: 'Model' }));
     expect(picker.queryByRole('note')).toBeNull();
     fireEvent.click(await picker.findByText('Model Two'));
-    expect(picker.getByRole('note').textContent).toContain('this turn finishes on its current model; the new model applies from the next turn');
+    expect(picker.getByRole('note').textContent).toContain('this turn finishes on its current model; the new default model applies from the next turn');
   });
 
   it("a model pick starts at that model's own default effort, the one a Codex plan lists", async () => {

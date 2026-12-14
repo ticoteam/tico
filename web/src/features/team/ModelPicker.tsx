@@ -146,7 +146,7 @@ export function ModelPicker({
       )}
       {busy && (
         <p className="mp-note" role="note">
-          {also.length ? 'Agents working now finish their turn on their current model;' : `${agent.display_name || 'This agent'} is working now: this turn finishes on its current model;`} the new model applies from the next turn.
+          {also.length ? 'Agents working now finish their turn on their current model;' : `${agent.display_name || 'This agent'} is working now: this turn finishes on its current model;`} the new default model applies from the next turn (task overrides keep their own).
         </p>
       )}
       {!also.length && <FoldButton name="More" open={more} onToggle={() => setMore(!more)} />}
