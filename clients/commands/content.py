@@ -2,7 +2,6 @@
 
 Moved from clients/hubtools.py; clients/commands/__init__.py says how the table is put together."""
 
-import hashlib
 import json
 import os
 import re
@@ -435,6 +434,8 @@ def _file_target(api, target, command):
         path, relative = BF.local_file(BF.checkout_root(), target)
     except BF.Refused as exc:
         raise APIError("file_refused", str(exc), 422) from None
+    import hashlib  # here: loading OpenSSL costs every command line that only parses
+
     digest = hashlib.sha256()
     with path.open("rb") as source:
         for chunk in iter(lambda: source.read(1 << 20), b""):

@@ -423,6 +423,69 @@ def test_the_cli_asks_the_company_its_profile_names_whether_finance_is_off(monke
     )  # sign-in is the command's to report
 
 
+def test_the_whole_command_list_reuses_what_was_read_of_the_company_for_a_while(monkeypatch, tmp_path):
+    """`tico --help` waits on the hub's /config once in MODULES_SEEN_SECONDS for each company, not on every list; a
+    module's own list and a refusal always ask, and what they read is what the next list shows."""
+    monkeypatch.delenv("TICO_PROFILE", raising=False)
+    monkeypatch.setenv("TICO_CLI_CACHE", str(tmp_path))
+    monkeypatch.setenv("TICO_CONFIG", str(tmp_path / "no-profiles.json"))
+    monkeypatch.setenv("HUB_API_URL", "http://localhost:9")
+    asked, finance = [], {"on": False}
+    monkeypatch.setattr(
+        "clients.tico.Client.features", lambda self: asked.append(self.url) or {"finance": finance["on"]}
+    )
+    off = frozenset({"finance"})
+    assert hubcli.modules_off(["--help"]) == hubcli.modules_off([]) == off and len(asked) == 1
+    finance["on"] = True  # turned on at the hub: Finance's own list asks, and the whole list shows what it read
+    assert hubcli.modules_off(["finance", "-h"]) == frozenset() and len(asked) == 2
+    assert hubcli.modules_off(["--help"]) == frozenset() and len(asked) == 2
+    finance["on"] = False  # turned off again: a refused command asks
+    assert hubcli.modules_off(["finance", "budgets"], refused=True) == off and len(asked) == 3
+    assert hubcli.modules_off(["--help"]) == off and len(asked) == 3
+    monkeypatch.setenv("HUB_API_URL", "http://localhost:8")  # another company asks for its own
+    assert hubcli.modules_off(["--help"]) == off and asked[-1] == "http://localhost:8" and len(asked) == 4
+    later = time.time() + hubcli.MODULES_SEEN_SECONDS + 1
+    monkeypatch.setattr(hubcli, "_now", lambda: later)
+    assert hubcli.modules_off(["--help"]) == off and len(asked) == 5  # an old read is asked again
+    (tmp_path / "modules-off.json").write_text("{not json")  # a broken file is read as nothing seen
+    assert hubcli.modules_off(["--help"]) == off and len(asked) == 6
+    (tmp_path / "modules-off.json").write_text(f'{{"http://localhost:8": {{"off": ["finance"], "at": {10**309}}}}}')
+    assert hubcli.modules_off(["--help"]) == off and len(asked) == 7  # an overflowing timestamp is a miss too
+    monkeypatch.setenv("TICO_CLI_CACHE", "off")
+    assert hubcli.modules_off(["--help"]) == hubcli.modules_off(["--help"]) == off and len(asked) == 9
+
+
+def test_the_module_list_cache_is_private_and_never_follows_a_link(monkeypatch, tmp_path):
+    """The cache names the companies this computer works for: its folder and file are the user's alone, a link put in
+    its place is neither read nor written through, and with no home there is no cache."""
+    cache = tmp_path / "cache"
+    monkeypatch.delenv("TICO_PROFILE", raising=False)
+    monkeypatch.setenv("TICO_CLI_CACHE", str(cache))
+    monkeypatch.setenv("TICO_CONFIG", str(tmp_path / "no-profiles.json"))
+    monkeypatch.setenv("HUB_API_URL", "http://localhost:9")
+    asked = []
+    monkeypatch.setattr("clients.tico.Client.features", lambda self: asked.append(1) or {"finance": False})
+    hubcli.modules_off(["--help"])
+    file = cache / "modules-off.json"
+    assert (cache.stat().st_mode & 0o777, file.stat().st_mode & 0o777) == (0o700, 0o600)
+    assert [p.name for p in cache.iterdir()] == ["modules-off.json"]  # no temporary file left beside it
+    elsewhere = tmp_path / "elsewhere.json"
+    elsewhere.write_text(file.read_text())
+    before = elsewhere.read_text()
+    file.unlink()
+    file.symlink_to(elsewhere)
+    assert hubcli.modules_off(["--help"]) == frozenset({"finance"}) and asked == [1, 1]  # the link was not read
+    assert not file.is_symlink() and elsewhere.read_text() == before  # replaced by a file; the link's target untouched
+    monkeypatch.delenv("TICO_CLI_CACHE")
+
+    def no_home(cls):
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(hubcli.Path, "home", classmethod(no_home))
+    assert hubcli._modules_file() is None
+    assert hubcli.modules_off(["--help"]) == frozenset({"finance"}) and asked == [1, 1, 1]
+
+
 # Where a company runs Finance Off (its store bound Finance's runtime hooks off), Core still answers for what Finance
 # registered (backend/webhook_hooks.py, backend/rules.py `register_event_action`), and Finance's custody
 # (backend/custody_hooks.py) still keeps its records: - a call to a Finance trigger is acked and recorded as "Finance
