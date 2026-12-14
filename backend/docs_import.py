@@ -125,7 +125,7 @@ def from_docx(data):
     text = from_html(html, links=("http://", "https://", "mailto:"))[0]
     if not text.strip():
         raise ValueError("That Word file has no text")
-    titles = (BeautifulSoup(found, "lxml").get_text().strip() for found in WORD_TITLE.findall(html))
+    titles = (BeautifulSoup(found, "html.parser").get_text().strip() for found in WORD_TITLE.findall(html))
     return text, " ".join(next((title for title in titles if title), "").split())
 
 

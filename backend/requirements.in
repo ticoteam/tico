@@ -20,9 +20,9 @@ dkimpy>=1.1.8,<2            # the DKIM check before a one-click unsubscribe (bac
 pypdf>=7.1,<8
 reportlab>=5.1,<6
 icalendar>=7,<8             # the invitation.ics a booked meeting sends (backend/modules/channels/mail/mail_lib/compose.py)
-beautifulsoup4>=4.13,<5     # HTML to text and Markdown (backend/html_convert.py), with markdownify and lxml
+beautifulsoup4>=4.13,<5     # HTML to text and Markdown (backend/html_convert.py), with markdownify and selectolax
 markdownify>=1.2,<2
-lxml>=6,<7                  # the HTML parser beautifulsoup4 uses there
+selectolax>=1.0.2,<2        # the HTML parser there (Lexbor, in C): keeps the free-threaded server's GIL off (lxml turns it on), and fast on nested tags (html5lib is quadratic)
 mammoth>=1.9,<2             # Word (.docx) to HTML for document import (backend/docs_import.py)
 
 python-multipart>=0.0.22,<1

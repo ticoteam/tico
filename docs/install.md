@@ -1312,7 +1312,10 @@ TICO_RUNNER_IMAGE=tico-runner docker/smoke.sh     # local image checks
 
 Tool versions and their sha256 digests are in `docker/versions.env` and are checked during the build. The images
 run Python 3.15 on Debian trixie with SQLite from `SQLITE_VERSION` there, built from source by `docker/sqlite.sh`
-in place of Debian's older copy; the build fails unless Python's `sqlite3` reports that version. CI jobs link the
+in place of Debian's older copy; the build fails unless Python's `sqlite3` reports that version. The server image's
+Python is the same release built free-threaded (no GIL), so its request threads run at once; the server refuses to
+start if an extension turned the GIL back on, unless `PYTHON_GIL=1` asks for it. The runner and updater images keep
+the standard build. CI jobs link the
 same build to their Python's `sqlite3` alone (`.github/actions/sqlite`), and the Rust runner bundles the same
 release (`rusqlite` with `bundled`), so queries plan alike in tests and in production. The
 model CLIs are not in the image; the runner installs them (see [harnesses](harnesses.md)).

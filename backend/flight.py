@@ -1242,6 +1242,7 @@ def start_event(settings, check=True):
         "commit": settings.release_commit,
         "repository": settings.release_repo,
         "python": sys.version.split()[0],
+        "gil": getattr(sys, "_is_gil_enabled", lambda: True)(),  # Python 3.12 always has the GIL
         "sqlite": sqlite3.sqlite_version,
         "dependencies": dependency_hash(),
         "config": whole,

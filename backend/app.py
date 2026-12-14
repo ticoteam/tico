@@ -851,6 +851,9 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
         )
         try:
             await start(app, workers)
+            from .server import require_free_threading
+
+            require_free_threading()  # after every module the app and its start import
             from . import maintenance
 
             # Copied into each request as it arrives: Run now launches into the lifespan that accepted it (#6574).
