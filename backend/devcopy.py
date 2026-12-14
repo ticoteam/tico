@@ -600,6 +600,8 @@ KEEP = frozenset(
         "monitor_pending",
         # A person's marks on their own Inbox items (backend/inbox_marks.py; a Needs-you snooze is one): kept with them.
         "inbox_marks",
+        # Links between an owner's Inbox item and its delegated Team side chat (backend/inbox_pass.py): kept with them.
+        "inbox_item_threads",
         # Tico's order of a stage's tasks for each person (backend/stage_order.py): kept with its tasks.
         "stage_orders",
         # Flow's suggested rules (removed): the old rows, read by nothing, kept with their pipelines.
