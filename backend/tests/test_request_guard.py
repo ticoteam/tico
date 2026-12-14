@@ -388,3 +388,33 @@ def test_overflow_int_and_lone_surrogate_return_422(api):
     with pytest.raises(Problem) as mail_err:
         epoch_bound("0001-01-01", "since")
     assert mail_err.value.status == 422
+
+
+def test_a_stream_goes_out_hardened_and_timed_as_it_starts_and_holds_no_fair_share_turn(api):
+    """The middleware is pure ASGI (RequestGuard, flight.RequestTiming, automations.Doorbell): a stream's headers are
+    hardened and timed as its first message goes out, its body passes piece by piece, and its client's fair-share turn
+    ends as it starts, so a long stream (the events feed, a download) holds no slot."""
+    from fastapi.routing import APIRoute
+    from starlette.responses import StreamingResponse
+
+    from backend.fair_share import Budget, FairShare
+    from backend.personal_tokens import mint
+
+    with api.app.state.store.transaction() as c:
+        issued = mint(c, "ben", "agents", 30, "human:ben")
+    fair = api.app.state.fair_share = FairShare({"token": Budget(1, 0), "bot": Budget(0, 0)})
+    running = []
+
+    def pieces():
+        yield b"first,"
+        running.append(dict(fair.running))
+        yield b"second"
+
+    stream = APIRoute("/api/v2/test-stream", lambda: StreamingResponse(pieces(), media_type="text/plain"))
+    api.app.router.routes.insert(0, stream)
+    answer = api.get("/api/v2/test-stream", headers=headers(issued["token"]))
+    assert answer.status_code == 200 and answer.text == "first,second"
+    assert answer.headers["cache-control"] == "no-store, no-cache, must-revalidate"
+    assert answer.headers["x-content-type-options"] == "nosniff"
+    assert answer.headers["server-timing"].startswith("auth;dur=")
+    assert running == [{}]

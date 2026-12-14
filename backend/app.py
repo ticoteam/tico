@@ -172,8 +172,8 @@ def _configure_app(
 
     flight.install_middleware(app, recorder)
 
-    # Every route answers through TicoRoute (backend/api_routing.py). HTTP middleware's call_next wraps every response
-    # as a stream, hiding its original type: names are added before that wrapping, so file and stream answers stay.
+    # Every route answers through TicoRoute (backend/api_routing.py), which adds names where an answer is still its
+    # handler's own (a dict, a file, a stream), before the middleware sees only its messages.
     app.router.route_class = api_routing.TicoRoute
 
     api_routing.include(app, flight.timing_router)
@@ -912,7 +912,7 @@ def _mutation(auth, store):
         Store.mutate. Every other write's answer is checked here, after it commits."""
 
         def current_access(c):
-            # Privacy can narrow after middleware preflight, including before a cached retry.
+            # Inside the write, so privacy is read as it stands when the write commits, a cached retry's included.
             source = getattr(request.state, "privacy_source", request.state.identity)
             privacy.guard_write(c, source, request.url.path, auth)
             if ref := getattr(request.state, "inbox_read_ref", None):

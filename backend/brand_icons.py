@@ -11,6 +11,7 @@ from pathlib import Path
 
 from fastapi import Request
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import MutableHeaders
 from starlette.responses import Response
 
 from . import api_routing
@@ -61,13 +62,12 @@ def read(rel: str) -> bytes | None:
         return None
 
 
-def harden(response: Response) -> Response:
-    """A brand file's response with its own headers: a file that is there is cached for a day, and nothing is served as
-    a script document."""
+def harden(headers: MutableHeaders, status_code: int) -> None:
+    """A brand file's response headers, its own: a file that is there is cached for a day, and nothing is served as a
+    script document."""
     for name, value in HEADERS.items():
-        if name != "Cache-Control" or response.status_code == 200:
-            response.headers[name] = value
-    return response
+        if name != "Cache-Control" or status_code == 200:
+            headers[name] = value
 
 
 def reply(data: bytes, media_type: str, cache: str = CACHE) -> Response:

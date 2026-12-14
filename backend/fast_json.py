@@ -7,12 +7,14 @@ checks and runner heartbeats included. A route's handler now answers its dicts a
 a sync handler. orjson did this until its 3.13.0 advisories, which have no patched release; the answers are the same.
 """
 
+import contextvars
 import functools
 import inspect
 import json
 import math
 import types
 import typing
+from collections.abc import Callable
 
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
@@ -46,9 +48,23 @@ def loads(raw):
     return json.loads(raw)
 
 
+# What encodes a sync handler's dict or list for the request being answered, given it, its status and its headers, when
+# not `dumps`: the route sets it (backend/api_routing.py TicoRoute), so a stable v2 answer gets its display names in
+# the handler's own thread and is encoded once (backend/names.py encoder).
+ENCODE: contextvars.ContextVar[Callable[[typing.Any, int, typing.Any], bytes] | None] = contextvars.ContextVar(
+    "fast_json_encode", default=None
+)
+
+
 class JsonAnswer(JSONResponse):
+    named = False  # encoded by the request's ENCODE, which added any display names
+
+    def __init__(self, content, status_code=200, encode=None):
+        self._encode = encode or dumps
+        super().__init__(content, status_code=status_code)
+
     def render(self, content):
-        return dumps(content)
+        return self._encode(content)
 
 
 def answering_json(endpoint, status_code=None):
@@ -93,11 +109,17 @@ def _answering_json(endpoint, status_code):
         None,
     )
 
-    def answer(out, kwargs):
+    def answer(out, kwargs, edit=None):
         if not isinstance(out, (dict, list)):
             return out
         given = kwargs.get(sub) if sub else None
-        response = JsonAnswer(out, status_code=(given.status_code if given is not None and given.status_code else code))
+        status = given.status_code if given is not None and given.status_code else code
+        if edit is None:
+            response = JsonAnswer(out, status_code=status)
+        else:
+            headers = given.headers if given is not None else {}
+            response = JsonAnswer(out, status_code=status, encode=lambda content: edit(content, status, headers))
+            response.named = True
         if given is not None:
             response.headers.raw.extend((k, v) for k, v in given.headers.raw if k != b"content-length")
         return response
@@ -106,11 +128,13 @@ def _answering_json(endpoint, status_code):
 
         @functools.wraps(endpoint)
         async def run(*args, **kwargs):
+            # On the event loop, so never ENCODE: display names may read the database, and the route adds them from
+            # the bytes off the loop (names.display_names).
             return answer(await endpoint(*args, **kwargs), kwargs)
     else:
 
         @functools.wraps(endpoint)
         def run(*args, **kwargs):
-            return answer(endpoint(*args, **kwargs), kwargs)
+            return answer(endpoint(*args, **kwargs), kwargs, ENCODE.get())
 
     return run

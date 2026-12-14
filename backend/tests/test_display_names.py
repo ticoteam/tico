@@ -109,13 +109,44 @@ def test_a_pipelines_manager_is_named_though_it_holds_no_stage(api):
 def test_a_task_the_server_filed_reads_new_task_without_from(api):
     from backend import names
 
-    notice = {'kind': 'notice', 'sender_id': 'keeper', 'body': 'New task from keeper: Health: Watchers'}
+    raw = {'kind': 'notice', 'sender_id': 'keeper', 'body': 'New task from keeper: Health: Watchers'}
     with api.app.state.store.read() as c:
-        names.annotate(c, {'messages': [notice]}, render_notices=True)
-        bot = {'kind': 'notice', 'sender_id': 'keeper', 'body': 'New task from keeper: Health: Watchers'}
-        names.annotate(c, {'messages': [bot]})
+        [notice] = names.annotate(c, {'messages': [raw]}, render_notices=True)['messages']
+        [bot] = names.annotate(c, {'messages': [raw]})['messages']
     assert (
         notice['body'] == 'New task: Health: Watchers'
         and notice['body_raw'] == 'New task from keeper: Health: Watchers'
     )
     assert bot['body'] == 'New task from keeper: Health: Watchers'  # bots read it as written
+    assert raw == {'kind': 'notice', 'sender_id': 'keeper', 'body': 'New task from keeper: Health: Watchers'}
+
+
+def test_a_handlers_kept_answer_is_named_on_the_wire_and_never_changed(api):
+    """names.encoder names a sync handler's dict as it is encoded, on copies: an answer the handler keeps and answers
+    again (a cache) is never written to, so a later reader never sees an earlier reader's names. An answer holding a
+    value only its JSON shows in full (a tuple) is named from its JSON."""
+    from backend import api_routing
+    from backend.api_contract import api_v2
+
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bots SET display_name='Operations' WHERE slug='ops'")
+    kept = {'things': [{'owner_id': 'bot:ops', 'notes': [{'actor': 'human:ana'}]}, {'title': 'nobody'}]}
+    made = api_routing.router()
+    made.get('/api/v2/kept-things', **api_v2('Team chart', 'getKeptThings', 'Kept things'))(lambda: kept)
+    made.get('/api/v2/tuple-things', **api_v2('Team chart', 'getTupleThings', 'Tuple things'))(
+        lambda: {'things': ({'owner_id': 'bot:ops'},)}
+    )
+    api_routing.include(api.app, made)
+    for _ in range(2):  # ahead of the API's catch-all 404
+        api.app.router.routes.insert(0, api.app.router.routes.pop())
+
+    for _ in range(2):
+        answer = api.get('/api/v2/kept-things', headers=headers()).json()
+        first, other = answer['things']
+        assert first['owner_name'] == 'Operations' and first['notes'][0]['actor_name'] == answer['actors']['human:ana']
+        assert other == {'title': 'nobody'} and answer['actors']['bot:ops'] == 'Operations'
+    assert kept == {'things': [{'owner_id': 'bot:ops', 'notes': [{'actor': 'human:ana'}]}, {'title': 'nobody'}]}
+
+    named = api.get('/api/v2/tuple-things', headers=headers()).json()
+    assert named['things'] == [{'owner_id': 'bot:ops', 'owner_name': 'Operations'}]
+    assert named['actors'] == {'bot:ops': 'Operations'}
