@@ -25,7 +25,7 @@ def exit_code(exc):
     """The exit code for an APIError the CLI prints."""
     if exc.retryable:
         return EXIT_FAILED
-    if exc.status == 401 or 300 <= exc.status < 400:  # a redirect is a sign-in page (clients/tico.py NoRedirect)
+    if exc.status == 401 or 300 <= exc.status < 400:  # a redirect is a sign-in page (clients/keepalive.py NoRedirect)
         return EXIT_SIGN_IN
     if exc.status == 404:
         return EXIT_NOT_FOUND

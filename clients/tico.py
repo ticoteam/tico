@@ -1,21 +1,17 @@
-"""Small stdlib HTTP client usable by existing bot environments."""
+"""Small stdlib HTTP client usable by existing bot environments.
+
+Its connections stay open between requests (clients/keepalive.py). The network stack (urllib.request, http.client, ssl)
+loads with the first Client, not with this module, so a CLI line that only parses or prints help never loads it.
+"""
 
 import contextlib
 import os
-import mimetypes
 import json
-import hashlib
 import ipaddress
-import random
 import re
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
-import uuid
 from pathlib import Path
-
-from clients.gateway import DATA_SERVICES, DATA_TIMEOUT, SOCIAL_TIMEOUT
 
 
 def _sleep(seconds):
@@ -59,12 +55,12 @@ def inbound_wait_timeout(method, path, body, default, *, query=None):
     return max(default, wait + 10)
 
 
-DATA_POSTS = frozenset(f"/api/v2/gateway/data/{service}" for service in DATA_SERVICES)
-
-
 def gateway_data_timeout(method, path, default):
     """Give the Gateway time to submit a job or finish a synchronous email check."""
-    if method == "POST" and path in DATA_POSTS:
+    from clients.gateway import DATA_SERVICES, DATA_TIMEOUT  # with the request: it loads the network stack
+
+    prefix = "/api/v2/gateway/data/"
+    if method == "POST" and path.startswith(prefix) and path[len(prefix) :] in DATA_SERVICES:
         return max(default, DATA_TIMEOUT + 10)
     return default
 
@@ -129,12 +125,6 @@ def http_failure(exc, key):
     )
 
 
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        # A Cloudflare login redirect is an auth failure, not a destination for credentials.
-        return None
-
-
 def plain_http_host(host):
     """Where plain http is accepted: loopback, or a one-label name such as a compose service (local
     development and CI). Anything else, private addresses included, is HTTPS."""
@@ -154,8 +144,21 @@ class Client:
         self.url, self.token, self.timeout, self.retries = url.rstrip("/"), token, timeout, retries
         if parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in ("", "/"):
             raise ValueError("Use the Tico origin URL without credentials, path, query, or fragment")
-        self.opener = urllib.request.build_opener(NoRedirect())
+        from clients import keepalive
+
+        self._pool = keepalive.Pool()
+        self.opener = keepalive.opener(self._pool)
         self._next_tool = None
+
+    def close(self):
+        """Close the connections kept open for the next request; a later request opens a new one."""
+        self._pool.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
 
     @contextlib.contextmanager
     def tool_call(self, name, door="local"):
@@ -179,6 +182,12 @@ class Client:
         delegate=False,
         limit=50_000_000,
     ):
+        import hashlib
+        import random
+        import urllib.error
+        import urllib.request
+        import uuid
+
         if not path.startswith("/api/v2/"):
             raise ValueError("Use a versioned Tico API path")
         key = key or str(uuid.uuid4())
@@ -225,6 +234,8 @@ class Client:
         timeout = gmail_read_timeout(method, path, timeout)
         timeout = gateway_data_timeout(method, path, timeout)
         if path.startswith("/api/v2/social/"):
+            from clients.gateway import SOCIAL_TIMEOUT
+
             timeout = max(timeout, SOCIAL_TIMEOUT + 10)
         if method == "POST" and path in SLOW_POSTS:
             timeout = max(timeout, SLOW_WAIT)
@@ -239,6 +250,8 @@ class Client:
             if hasattr(data, "seek"):
                 data.seek(0)
             req = urllib.request.Request(self.url + path, data=data, headers=headers, method=method)
+            # A request sent once rides a connection of its own: a reused one the server closed just then would fail it.
+            req.fresh = not retries
             try:
                 with self.opener.open(req, timeout=timeout) as response:
                     if binary:
@@ -318,6 +331,9 @@ class Client:
     def stream(self, path, query=None, last_event_id=None, timeout=60):
         """Open a server-sent event stream (GET /api/v2/events) and return the open response; read it by lines. An
         HTTP refusal raises APIError as `request` does; a network failure raises APIError `unavailable` (retryable)."""
+        import urllib.error
+        import urllib.request
+
         filtered = {k: v for k, v in (query or {}).items() if v not in (None, "")}
         url = self.url + "/api/v2/" + path.lstrip("/") + ("?" + urllib.parse.urlencode(filtered) if filtered else "")
         headers = {
@@ -390,6 +406,9 @@ class MultipartBody:
     """A replayable iterable; each retry opens the same files and uses bounded reads."""
 
     def __init__(self, files, fields):
+        import mimetypes
+        import uuid
+
         boundary = "tico-" + uuid.uuid4().hex
         self.content_type = "multipart/form-data; boundary=" + boundary
         self.parts = []
