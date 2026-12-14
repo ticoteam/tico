@@ -128,9 +128,8 @@ class _Pooled:
         conn = None if fresh else self.pool.take(key)
         if conn is not None:
             conn.timeout = req.timeout
-            conn.sock.settimeout(
-                socket.getdefaulttimeout() if req.timeout is socket._GLOBAL_DEFAULT_TIMEOUT else req.timeout
-            )
+            default_timeout = getattr(socket, "_GLOBAL_DEFAULT_TIMEOUT", None)
+            conn.sock.settimeout(socket.getdefaulttimeout() if req.timeout is default_timeout else req.timeout)
             try:
                 return self._exchange(key, conn, req, headers)
             except (urllib.error.URLError, *DROPPED) as err:
@@ -146,7 +145,7 @@ class _Pooled:
     def _exchange(self, key, conn, req, headers, keep=True):
         """One request and its answer's head on `conn`; the answer, once closed, gives `conn` back to the pool when
         `keep`, else closes it."""
-        conn.set_debuglevel(self._debuglevel)
+        conn.set_debuglevel(getattr(self, "_debuglevel", 0))
         try:
             try:
                 conn.request(

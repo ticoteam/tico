@@ -256,7 +256,7 @@ class Client:
                 data.seek(0)
             req = urllib.request.Request(self.url + path, data=data, headers=headers, method=method)
             # A request sent once rides a connection of its own: a reused one the server closed just then would fail it.
-            req.fresh = not retries
+            setattr(req, "fresh", not retries)
             try:
                 with self.opener.open(req, timeout=timeout) as response:
                     if binary:
@@ -295,7 +295,9 @@ class Client:
                         download = urllib.request.Request(
                             target, headers={"User-Agent": "Tico-Client/" + CLIENT_VERSION}
                         )
-                        download.fresh = not retries  # a file host's connection is pooled only as the API's would be
+                        setattr(
+                            download, "fresh", not retries
+                        )  # a file host's connection is pooled only as the API's would be
                         with self.opener.open(download, timeout=timeout) as response:
                             data = response.read(limit + 1)
                             if len(data) > limit or hashlib.sha256(data).hexdigest() != digest:

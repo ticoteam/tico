@@ -1953,7 +1953,7 @@ def _modules_seen(url):
     """The modules the company at `url` ran off when last read, if that was under MODULES_SEEN_SECONDS ago; else None."""
     path = _modules_file()
     entry = _modules_read(path).get(url) if path else None
-    if not _fresh(entry) or not isinstance(entry.get("off"), list):
+    if not isinstance(entry, dict) or not _fresh(entry) or not isinstance(entry.get("off"), list):
         return None
     return frozenset(m for m in entry["off"] if m in MODULE_COMMANDS)
 
