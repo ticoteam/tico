@@ -210,25 +210,18 @@ def ingest(c, runner_id, samples, now=None):
                 c, runner_id, MINUTE, ts, "proc", p.name, "", "", s.interval_s // SAMPLE_S, p.cpu, p.cpu, p.mem, p.mem
             )
     if readings:
-        # The readings in time order set the computer's memory hold (start_places.computer_hold):
-        # 1 = memory at 85% or more (clears below 80%), 2 = Linux PSI memory pressure at 10% or more (clears below 5%).
-        # Replaying the batch in order means 86% then 82% holds, and 79% then 82% releases, whichever way it arrived.
+        # The readings in time order set the computer's memory hold bitmask (start_places.computer_hold):
+        # bit 1 = memory at 85% or more (clears below 80%), bit 2 = Linux PSI memory pressure at 10% or more
+        # (clears below 5%). Each latch updates independently so memory and PSI hysteresis never cross-contaminate.
         held = (c.execute("SELECT memory_hold FROM runner_states WHERE runner_id=?", (runner_id,)).fetchone() or [0])[0]
         for _, mem, psi in readings:
-            mem_hi = mem is not None and mem >= MEM_HOLD_AT
-            psi_hi = psi is not None and psi >= PSI_HOLD_AT
-            mem_mid = mem is not None and mem >= MEM_HOLD_CLEAR
-            psi_mid = psi is not None and psi >= PSI_HOLD_CLEAR
-            if mem_hi:
-                held = 1
-            elif psi_hi:
-                held = 2
-            elif held == 1 and mem_mid:
-                held = 1
-            elif held in (1, 2) and psi_mid:
-                held = 2
-            elif mem is not None or psi is not None:
-                held = 0
+            if mem is None and psi is None:
+                continue
+            mem_held = (
+                bool(held & 1) if mem is None else mem >= MEM_HOLD_AT or (bool(held & 1) and mem >= MEM_HOLD_CLEAR)
+            )
+            psi_held = False if psi is None else psi >= PSI_HOLD_AT or (bool(held & 2) and psi >= PSI_HOLD_CLEAR)
+            held = (1 if mem_held else 0) | (2 if psi_held else 0)
         c.execute(
             "INSERT INTO runner_states(runner_id,memory_hold,last_sampled_at) VALUES(?,?,?) "
             "ON CONFLICT(runner_id) DO UPDATE SET memory_hold=excluded.memory_hold,"

@@ -542,7 +542,11 @@ fn memory_psi_for(_container: bool) -> Option<f64> {
 /// Linux memory pressure (`some avg10`, 0..=100) from cgroup v2 or `/proc/pressure/memory`.
 #[cfg(not(test))]
 pub fn memory_psi() -> Option<f64> {
-    let container = crate::follow::kind() == "docker" && cgroup_memory().is_some();
+    let container = crate::follow::kind() == "docker"
+        && cgroup_memory().is_some_and(|(_, limit)| {
+            let host = memory().total;
+            host == 0 || limit < host
+        });
     memory_psi_for(container)
 }
 

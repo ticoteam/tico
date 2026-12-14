@@ -1806,6 +1806,8 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
                 if hold[0] == "computer busy"
                 else "not reporting: its last sample is over two minutes old."
                 if hold[0] == NOT_REPORTING
+                else f"{hold[1]}: new starts wait until pressure is below 5%."
+                if "pressure" in hold[1]
                 else f"{hold[1]}: new starts wait until it is below 80%."
             )
             checks.append(

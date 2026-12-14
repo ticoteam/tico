@@ -109,9 +109,9 @@ def computer_hold(c, runner_id, now=None, status=None, row=None, *, person=False
     held = runner()
     hold_state = (held and held['memory_hold']) or 0
     mem = latest['mem_pct']
-    if mem is not None and memory_holds(mem, hold_state == 1):
+    if mem is not None and memory_holds(mem, bool(hold_state & 1)):
         return MEMORY_HOLD, f'{MEMORY_HOLD} {round(mem)}%'
-    if hold_state == 2:
+    if hold_state & 2:
         return MEMORY_HOLD, f'{MEMORY_HOLD} pressure'
     return None
 

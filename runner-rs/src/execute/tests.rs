@@ -930,8 +930,8 @@ async fn linux_psi_at_10_holds_start_below_85_mem_and_clears_below_5() {
         .unwrap());
     let requests = seen.lock().unwrap();
     assert_eq!(requests.len(), 4);
-    assert!(requests[0].contains("computer busy: memory pressure 12%"));
-    assert!(requests[1].contains("computer busy: memory pressure 7%"));
+    assert!(requests[0].contains("computer busy: memory 70%"));
+    assert!(requests[1].contains("computer busy: memory 70%"));
     assert!(!requests[2].contains("waiting"));
     assert!(!requests[3].contains("waiting"));
     std::fs::remove_dir_all(dir).unwrap();

@@ -221,12 +221,15 @@ impl Runner {
             // The server's minute-old sample may still say there is room. Keep the delivery lease, but release
             // an unstarted place before allocating a harness. An acknowledged turn keeps its running place.
             if !flags.start_acknowledged.load(Ordering::SeqCst) {
-                let reason = if memory_held {
-                    format!("computer busy: memory {:.0}%", memory.unwrap())
+                let pct = if memory_held {
+                    memory.unwrap()
                 } else {
-                    format!("computer busy: memory pressure {:.0}%", psi.unwrap())
-                };
-                self.wait_before_start(attempt, flags, &reason).await?;
+                    memory.or(psi).unwrap()
+                }
+                .clamp(0.0, 100.0)
+                .round() as u8;
+                self.wait_before_start(attempt, flags, &format!("computer busy: memory {pct}%"))
+                    .await?;
             }
             return Ok(false);
         }
