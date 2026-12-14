@@ -26,6 +26,40 @@ def test_a_page_nested_deeper_than_markdownify_walks_keeps_every_word():
     assert md.split() == ["deep", "words", "after"]
 
 
+def test_nesting_past_the_limit_is_flattened_so_the_parse_stays_linear():
+    # The standard's tree building costs time per open element at each tag, so a page nested 20000 deep would take
+    # seconds; past DEPTH levels (FORMATTING_DEPTH of formatting elements) the extra tags are left out, words kept.
+    depth = 20_000
+    soup, _ = html_convert._soup("<div><b>" * depth + "deep" + "</b></div>" * depth + "<p>after</p>")
+    deepest, stack = 0, [(soup, 0)]
+    while stack:
+        node, level = stack.pop()
+        deepest = max(deepest, level)
+        stack.extend((child, level + 1) for child in getattr(node, "contents", ()))
+    assert deepest <= html_convert.DEPTH + 4
+    assert html_convert._words(soup).split() == ["deep", "after"]
+    assert html_convert.to_text("<i class=a>" * 40 + "<p>one</p><p>two</p>")[0] == "one\ntwo"
+
+
+def test_a_template_inside_a_table_or_a_select_stays_hidden():
+    for page in (
+        "<table><template><tr><td>secret</td></tr></template><tr><td>real</td></tr></table>",
+        "<select><template><option>secret</option></template><option>real</option></select>",
+    ):
+        assert html_convert.to_text(page)[0] == "real"
+        assert "secret" not in html_convert.to_markdown(page)[0]
+
+
+def test_text_a_browser_hides_stays_hidden_and_shown_raw_text_stays_text():
+    # The script's text runs to its second </script>: an escaped "<!--<script>" holds the first one inside it.
+    assert html_convert.to_text("a<script><!--<script>x</script>LEAK</script>b")[0] == "a b"
+    assert html_convert.to_text("<xmp><b>x</b></xmp><textarea><i>y</i></textarea>")[0] == "<b>x</b> <i>y</i>"
+    # A foreign element named like an empty HTML one, and a name no parser reads back, keep their text.
+    assert html_convert.to_text("<math><image>kid</image></math><p><x<y>z</x<y></p>")[0] == "kid\nz"
+    md, _ = html_convert.to_markdown("<a href='https://acme.example/?a=1&b=\"2\"' title=t>l</a> <img alt='A&quot;'>")
+    assert md == '[l](https://acme.example/?a=1&b="2") A"'
+
+
 def test_text_drops_hidden_parts_and_markup_and_keeps_a_line_per_block():
     text, title = html_convert.to_text(
         "<head><title>T</title><style>s{}</style></head><body><!-- note --><p title='a > b'>Hel<b>lo</b></p>"
@@ -38,7 +72,7 @@ def test_text_drops_hidden_parts_and_markup_and_keeps_a_line_per_block():
 
 
 def test_text_keeps_what_the_parser_leaves_in_an_implied_head():
-    # libxml2 does not know <header>, so with no <body> tag it stays in the head a browser would have closed.
+    # With no <body> tag, the first element a head cannot hold opens the body, as a browser does.
     assert html_convert.to_text("<title>t</title><header>Visible</header>")[0] == "Visible"
 
 

@@ -1,18 +1,21 @@
 # pyright: strict
 """HTML to plain text and to Markdown, for every server path that reads HTML.
 
-beautifulsoup4 with the html5lib parser builds the tree a browser would (a missing </td>, </li> or </p> closes where
-HTML says it does), and markdownify writes the Markdown. markdownify is built on beautifulsoup4, so one tree serves
-both. Text that is never shown (script, style, title and the like) is left out, and neither function runs or fetches
-anything the page names. Every pass over the tree is linear in its size, whatever the page's shape.
+Lexbor (selectolax) builds the tree a browser would, as the HTML standard says (a missing </td>, </li> or </p> closes
+where HTML says it does; a template's contents stay in the template), beautifulsoup4 holds it, and markdownify writes
+the Markdown. markdownify is built on beautifulsoup4, so one tree serves both. Text that is never shown (script, style,
+title and the like) is left out, and neither function runs or fetches anything the page names. Every pass over the
+tree, and the parse, is linear in the page's size, whatever its shape.
 """
 
+import html
 import re
 import secrets
 
 from bs4 import BeautifulSoup
 from bs4.element import CData, NavigableString, PageElement, Tag
 from markdownify import MarkdownConverter
+from selectolax.lexbor import LexborHTMLParser, LexborNode
 
 # Not "head": what a real head holds is either here (title, style, script) or has no text (meta, link, base).
 HIDDEN = frozenset(("script", "style", "title", "noscript", "template", "svg", "iframe"))
@@ -25,11 +28,123 @@ BREAK, LINE = "\x00", "\x01"  # a block edge (runs of them are one line break) a
 ORDINAL = "data-tico-ordinal"  # an ordered list item's number, counted once per list
 
 
+# The standard's tree building looks down the open elements at every block start tag, and opens every formatting element
+# still listed again for each run of text after its paragraph closed, so nesting is what a page's parse costs. Past
+# these, a start tag and its end tag are left out (Blink stops nesting at 512 levels too).
+DEPTH, FORMATTING_DEPTH = 512, 16
+FORMATTING = frozenset("a b big code em font i nobr s small strike strong tt u".split())
+# Never open (void), or closed by their next sibling or their table: none of these nests by repeating.
+FLAT = frozenset(
+    "area base br col embed hr img input keygen link meta param source track wbr basefont bgsound frame image "
+    "p li dt dd option optgroup tr td th thead tbody tfoot caption colgroup rb rp rt rtc html head body".split()
+)
+# Comments, raw text (whose "tags" are text) and tags, for counting how deep a page nests. A tag ends at its first ">"
+# or before the next "<", so no match reads past the next tag.
+TOKENS = re.compile(
+    r"<!--.*?(?:-->|\Z)"
+    r"|<(script|style|textarea|title|xmp|iframe|noembed|noframes|noscript)\b[^<>]*>.*?(?:</\1(?:[\t\n\f\r /][^<>]*)?>|\Z)"
+    r"|<plaintext\b.*"
+    r"|<(/?)([A-Za-z][^\t\n\f\r />]*)[^<>]*>",
+    re.S | re.I,
+)
+# Writing the tree out for beautifulsoup4's parser to read back as the same tree: the attributes the converters read and
+# no other, element names that parser reads as written, and nothing its raw text or text-only modes would read anew.
+ATTRIBUTES = {"a": ("href",), "img": ("alt",), "ol": ("start",), "td": ("rowspan",), "th": ("rowspan",)}
+NAME = re.compile(r"[a-z][a-z0-9:._-]*\Z")
+EMPTIED = frozenset(("script", "style", "iframe", "noscript", "template"))  # hidden: kept as an edge, their text gone
+TEXT_ONLY = frozenset(("title", "textarea"))  # their text, escaped
+AS_TEXT = frozenset(("xmp", "noembed", "noframes", "plaintext"))  # shown raw text: a span of its text, escaped
+# What that parser's tree builder never gives children (beautifulsoup4's own list): written without an end tag.
+CHILDLESS = frozenset(
+    "area base basefont bgsound br col command embed frame hr image img input isindex keygen link menuitem meta nextid "
+    "param source spacer track wbr".split()
+)
+
+
+def _shallow(source: str) -> str:
+    """`source` with the start and end tags past DEPTH levels of nesting (FORMATTING_DEPTH of formatting elements) left
+    out, a space each so words stay apart. A page under the limits comes back unchanged."""
+    if source.count("<") <= FORMATTING_DEPTH:
+        return source
+    opened: list[str] = []
+    formatting = 0
+    dropped: dict[str, int] = {}
+    cuts: list[tuple[int, int]] = []
+    for token in TOKENS.finditer(source):
+        name = (token[3] or "").lower()
+        if not name or name in FLAT:
+            continue
+        if token[2]:
+            if dropped.get(name):
+                dropped[name] -= 1
+                cuts.append(token.span())
+            elif name in opened:  # at most DEPTH long
+                at = len(opened) - 1 - opened[::-1].index(name)
+                formatting -= sum(1 for closed in opened[at:] if closed in FORMATTING)
+                del opened[at:]
+        elif len(opened) >= DEPTH or (name in FORMATTING and formatting >= FORMATTING_DEPTH):
+            dropped[name] = dropped.get(name, 0) + 1
+            cuts.append(token.span())
+        else:
+            opened.append(name)
+            formatting += name in FORMATTING
+    if not cuts:
+        return source
+    out: list[str] = []
+    at = 0
+    for start, end in cuts:
+        out += (source[at:start], " ")
+        at = end
+    out.append(source[at:])
+    return "".join(out)
+
+
+def _written(tree: LexborHTMLParser) -> str:
+    """The tree as HTML that beautifulsoup4's parser reads back as the same tree (comments left out). Written without
+    recursion, so a deeply nested page writes like any other."""
+    out: list[str] = []
+    stack: list[LexborNode | str] = [tree.root] if tree.root else []
+    while stack:
+        node = stack.pop()
+        if isinstance(node, str):
+            out.append(node)
+            continue
+        if node.is_text_node:
+            out.append(html.escape(node.text_content or "", quote=False))
+            continue
+        if not node.is_element_node:
+            continue
+        tag = name = (node.tag or "").lower()
+        children: list[LexborNode] = []
+        child = node.last_child
+        while child is not None:
+            children.append(child)
+            child = child.prev
+        if name in AS_TEXT or not NAME.match(name) or (name in CHILDLESS and children):
+            name = "span"
+        attributes = node.attributes if name in ATTRIBUTES else {}
+        kept = "".join(
+            f' {key}="{html.escape(value)}"' for key in ATTRIBUTES.get(name, ()) if (value := attributes.get(key))
+        )
+        out.append(f"<{name}{kept}>")
+        if name in CHILDLESS:
+            continue
+        if name in EMPTIED:
+            out.append(f"</{name}>")
+        elif name in TEXT_ONLY or tag in AS_TEXT:
+            out.append(f"{html.escape(node.text(), quote=False)}</{name}>")
+        else:
+            stack.append(f"</{name}>")
+            stack.extend(children)
+    return "".join(out)
+
+
 def _soup(source: str) -> tuple[BeautifulSoup, str]:
-    """The tree and the page's <title>. html5lib is pure Python, so the free-threaded server keeps the GIL off
-    (lxml's C extension turns it back on), and it parses as the HTML standard says, a text or comment node of any
-    size included."""
-    soup = BeautifulSoup(source.replace(BREAK, "").replace(LINE, ""), "html5lib")
+    """The tree and the page's <title>. Lexbor, in C, parses the page as the HTML standard says (lxml's parser turns the
+    GIL back on in the free-threaded server, and html5lib's takes quadratic time on nested tags); beautifulsoup4's own
+    parser reads back the tree Lexbor built, written out by _written."""
+    tree = LexborHTMLParser(_shallow(source.replace(BREAK, "").replace(LINE, "")))
+    soup = BeautifulSoup(_written(tree), "html.parser")
     return soup, " ".join(soup.title.get_text().split()) if soup.title else ""
 
 

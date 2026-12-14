@@ -247,7 +247,8 @@ def test_packages_built_in_the_venv_stage_get_their_headers_and_runtime_library(
         for package, headers in BUILT_IN_THE_VENV_STAGE.items():
             assert headers is None or headers in apt_packages(stage(venv)), f'{package} needs {headers} in {venv}'
         assert 'libyaml-0-2' in apt_packages(stage(python)), f"PyYAML's C loader needs libyaml in {python}"
-    assert 'yaml.CSafeLoader' in stage('source'), 'the build must fail if PyYAML lost its C loader'
+    for built in ('source', 'server-without-binary'):  # the runner's venv and the server's venv-ft
+        assert 'yaml.CSafeLoader' in stage(built), f'the {built} build must fail if PyYAML lost its C loader'
 
 
 def debian_release():

@@ -98,10 +98,6 @@ h11==0.16.0
     #   -c requirements.txt
     #   httpcore
     #   uvicorn
-html5lib==1.1
-    # via
-    #   -c requirements.txt
-    #   -r requirements.in
 httpcore==1.0.9
     # via
     #   -c requirements.txt
@@ -249,6 +245,10 @@ s3transfer==0.19.2
     # via
     #   -c requirements.txt
     #   boto3
+selectolax==1.0.2
+    # via
+    #   -c requirements.txt
+    #   -r requirements.in
 sentry-sdk==2.75.0
     # via
     #   -c requirements.txt
@@ -256,7 +256,6 @@ sentry-sdk==2.75.0
 six==1.17.0
     # via
     #   -c requirements.txt
-    #   html5lib
     #   python-dateutil
 slack-sdk==3.47.0
     # via
@@ -316,9 +315,5 @@ uvloop==0.23.0 ; sys_platform != 'win32'
     # via
     #   -c requirements.txt
     #   -r requirements.in
-webencodings==0.6.1
-    # via
-    #   -c requirements.txt
-    #   html5lib
 websockets==17.2
     # via -r requirements-dev.in

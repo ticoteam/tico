@@ -55,8 +55,6 @@ h11==0.16.0
     # via
     #   httpcore
     #   uvicorn
-html5lib==1.1
-    # via -r requirements.in
 httpcore==1.0.9
     # via httpx
 httptools==0.9.0
@@ -120,12 +118,12 @@ reportlab==5.1.0
     # via -r requirements.in
 s3transfer==0.19.2
     # via boto3
+selectolax==1.0.2
+    # via -r requirements.in
 sentry-sdk==2.75.0
     # via -r requirements.in
 six==1.17.0
-    # via
-    #   html5lib
-    #   python-dateutil
+    # via python-dateutil
 slack-sdk==3.47.0
     # via -r requirements.in
 soupsieve==4.1.2
@@ -161,5 +159,3 @@ uvicorn==0.54.0
     # via -r requirements.in
 uvloop==0.23.0 ; sys_platform != 'win32'
     # via -r requirements.in
-webencodings==0.6.1
-    # via html5lib

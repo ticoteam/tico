@@ -57,7 +57,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
       libbz2-dev libffi-dev libgdbm-compat-dev libgdbm-dev liblzma-dev libmpdec-dev libncursesw5-dev libreadline-dev \
       libsqlite3-dev libssl-dev libzstd-dev uuid-dev zlib1g-dev \
     && rm -rf /var/lib/apt/lists/*
-# DESTDIR keeps the build apart from the standard Python this stage starts with.
+# DESTDIR keeps the build apart from the standard Python this stage starts with. Debug symbols go, as the official image
+# drops them (about 50 MB); the dynamic symbols py-spy reads stay. The source goes in the layer that unpacked it.
 RUN curl -fsSL --retry 3 -o /tmp/python.tar.xz \
       "https://www.python.org/ftp/python/$PYTHON_VERSION/Python-$PYTHON_VERSION.tar.xz" \
     && echo "$PYTHON_SHA256  /tmp/python.tar.xz" | sha256sum -c - \
@@ -66,9 +67,9 @@ RUN curl -fsSL --retry 3 -o /tmp/python.tar.xz \
       --enable-loadable-sqlite-extensions --enable-option-checking=fatal --with-ensurepip --without-static-libpython \
     && make -j"$(nproc)" && make install DESTDIR=/out \
     && find /out/usr/local -depth -type d \( -name test -o -name tests -o -name idle_test \) -exec rm -rf '{}' + \
-    && for name in pip3 pydoc3 python3 python3-config; do ln -sT "$name" "/out/usr/local/bin/$(echo "$name" | tr -d 3)"; done
-# Debug symbols, as the official image drops them (about 50 MB); the dynamic symbols py-spy reads stay.
-RUN find /out/usr/local -type f \( -name '*.so*' -o -name 'python3.*t' \) -exec strip --strip-unneeded '{}' +
+    && for name in pip3 pydoc3 python3 python3-config; do ln -sT "$name" "/out/usr/local/bin/$(echo "$name" | tr -d 3)"; done \
+    && find /out/usr/local -type f \( -name '*.so*' -o -name 'python3.*t' \) -exec strip --strip-unneeded '{}' + \
+    && rm -rf /tmp/src /tmp/python.tar.xz
 
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS python-ft
 ENV LANG=C.UTF-8
@@ -343,7 +344,7 @@ RUN chmod 0755 /usr/local/bin/tico-entrypoint \
 COPY --from=venv-ft /opt/tico/.venv /opt/tico/.venv
 COPY --from=source /opt/tico /opt/tico
 # The app imports on the free-threaded venv with the GIL still off (the server refuses to start otherwise: backend/server.py).
-RUN cd /opt/tico && .venv/bin/python -c "import sys, backend.app; assert not sys._is_gil_enabled(), 'backend.app turns the GIL on'"
+RUN cd /opt/tico && .venv/bin/python -c "import sys, backend.app, selectolax.lexbor, yaml; yaml.CSafeLoader; assert not sys._is_gil_enabled(), 'backend.app turns the GIL on'"
 COPY --from=carried /out/ /opt/tico/build/web/
 # The carried files are served code too: the manifest's hash (backend/code_hash.py) covers them, or every server image
 # would report itself `modified` (backend/flight.py).
