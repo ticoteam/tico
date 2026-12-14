@@ -856,11 +856,12 @@ def test_compact_tool_signals_keep_failure_status_from_allowlist_only(api):
         (2, "tool", {"name": "Bash", "summary": "tico task create", "status": "completed"}),
         (3, "tool", {"name": "Bash", "summary": "tico task create", "status": "failed", "output": MARKER}),
         (4, "tool", {"name": "Bash", "status": "error", "parent_id": "p1", "output": MARKER}),
-        (5, "tool", {"name": "Bash", "status": "cancelled"}),
-        (6, "tool", {"name": "Bash", "status": "declined"}),
-        (7, "tool", {"name": "Bash", "status": "interrupted"}),
-        (8, "tool", {"name": "Bash", "status": "secret failure detail " + MARKER}),
-        (9, "delta", {"text": "Private thought " + MARKER, "delta_kind": "thought"}),
+        (5, "tool", {"name": "Bash", "status": "error", "output": MARKER}),
+        (6, "tool", {"name": "Bash", "status": "cancelled"}),
+        (7, "tool", {"name": "Bash", "status": "declined"}),
+        (8, "tool", {"name": "Bash", "status": "interrupted"}),
+        (9, "tool", {"name": "Bash", "status": "secret failure detail " + MARKER}),
+        (10, "delta", {"text": "Private thought " + MARKER, "delta_kind": "thought"}),
     )
     page = steps(api, aid)
     schema_check(api, "listRunSteps", page)
@@ -868,15 +869,15 @@ def test_compact_tool_signals_keep_failure_status_from_allowlist_only(api):
     by_seq = {s["seq"]: s for s in page["steps"]}
     assert by_seq[1]["label"] == "Filing a task" and "status" not in by_seq[1]
     assert "label" not in by_seq[2] and "status" not in by_seq[2]
-    assert [by_seq[n]["status"] for n in (3, 5, 6, 7)] == ["failed", "cancelled", "declined", "interrupted"]
+    assert [by_seq[n]["status"] for n in (3, 5, 6, 7, 8)] == ["failed", "error", "cancelled", "declined", "interrupted"]
     # a subagent's call carries no label, so no status either: a reader would pin it on the turn's own last step
     assert "status" not in by_seq[4]
-    assert all("label" not in by_seq[n] and "payload" not in by_seq[n] for n in (3, 4, 5, 6, 7))
-    assert "status" not in by_seq[8]
-    assert by_seq[9]["compact"] is True and "payload" not in by_seq[9]
+    assert all("label" not in by_seq[n] and "payload" not in by_seq[n] for n in (3, 4, 5, 6, 7, 8))
+    assert "status" not in by_seq[9]
+    assert by_seq[10]["compact"] is True and "payload" not in by_seq[10]
     # Full mode still returns thinking deltas whole.
     full = {s["seq"]: s for s in steps(api, aid, "output=full")["steps"]}
-    assert full[9]["payload"]["text"] == "Private thought " + MARKER
+    assert full[10]["payload"]["text"] == "Private thought " + MARKER
 
 
 def test_automations_owner_filter_resolves_bot_slug_without_leaking_unknown_or_hidden_bots(api):

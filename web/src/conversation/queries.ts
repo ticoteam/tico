@@ -950,7 +950,7 @@ export function installConversationLive(): void {
       // The posted reply takes its live row's place in the same frame: a run's reply, or a post it made with a tool
       // (its run in `by_run`, which wins over a `turn_id` its caller wrote, as the server reads them).
       const turn = m.refs?.by_run || m.refs?.turn_id;
-      if (turn) {
+      if (typeof turn === 'string' && turn) {
         late.delete(turn);
         for (const id of new Set([cid, m.thread_id, m.conversation_id])) if (id) setRuns(id, (runs) => (runs.some((r) => r.run === turn) ? runs.filter((r) => r.run !== turn) : runs));
       }

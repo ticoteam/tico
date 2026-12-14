@@ -29,6 +29,8 @@ export interface Refs {
   from_page?: FromPage;
   /** An assistant action proposal (a confirm or approval card). */
   action?: string;
+  /** The run that posted this reply via a tool (`by_run` wins over `turn_id`). */
+  by_run?: string;
   /** The run that posted this reply: its live row gives way to it. */
   turn_id?: string;
   /** What Tico did on the page, one line each ("Opened Agents"). */
