@@ -91,10 +91,13 @@ every home of that plan does (`model_subscriptions.rs` `keep_home`). Without the
 Claude exits. Each turn's start (its `status` event, `active`) says whether it went on in a kept process (`warm`) and,
 when not, why (`warm_miss`): `new_session` (the thread's first turn), `none_kept` (none was kept for the thread, or the
 one kept was started another way, past its time or no longer fit: the runner log names which), `model_exit`,
-`credential_file`, `folder`, `plan`, `command_line`, `no_keeper`, `host_busy` or `not_reused`. An attempt whose process
-is not kept logs why (`claude[<bot>]: process not kept: <why>`). On Linux a process another user owns, whose
-`/proc/<pid>/stat` cannot be read (a `hidepid` mount, a container's root processes), is not Claude's and leaves the
-process table whole.
+`credential_file`, `folder`, `plan`, `command_line`, `no_keeper`, `session_mismatch` (the kept process holds another
+session), `exited` (the host was stopped meanwhile), `host_busy` (the host already had a process or a turn) or
+`not_reused`. An attempt whose process is not kept logs why (`claude[<bot>]: process not kept: <why>`). On Linux a
+process whose `/proc/<pid>/stat` cannot be read (a `hidepid` mount, an LSM) leaves the process table whole only when a
+user other than Claude's owns it: Claude's user is the bot user under two-user isolation, whose processes the
+supervisor reads, else the runner's. A hidden process of Claude's user, or one whose owner cannot be read, may be
+Claude's, so the table is not whole and the process is not kept.
 
 Claude starts with `ENABLE_TOOL_SEARCH=true` unless the turn sets it: MCP tools' schemas stay out of the first request
 until the model searches for them, as the local CLI starts. A call is reported (`tool`, `started`) as the model starts

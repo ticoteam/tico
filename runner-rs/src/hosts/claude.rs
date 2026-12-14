@@ -830,14 +830,32 @@ fn process_table() -> Option<HashMap<u32, u32>> {
 }
 
 /// Whether a `/proc/<pid>/stat` read that failed leaves the table whole: the process exited since the folder was
-/// listed, or it is another user's that this one may not read (a `hidepid` mount, a container's root processes). Claude
-/// and what it starts run as the user that reads them, so one hidden that way is not Claude's.
+/// listed, or it is hidden from this reader (a `hidepid` mount, an LSM) and owned by a user other than Claude's.
+/// `owner` is the uid on the process's `/proc` folder. Claude runs as `claude_uid`, which is not always the reader's
+/// own: under two-user isolation the supervisor reads the bot user's processes. A hidden process Claude's user owns
+/// (one that made itself non-dumpable) may be Claude's, and so may one whose owner cannot be read: neither is skipped.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))] // read on Linux only; tested everywhere
-fn not_ours_to_read(e: &std::io::Error) -> bool {
-    matches!(
-        e.kind(),
-        std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
-    ) || e.raw_os_error() == Some(libc::ESRCH)
+fn not_ours_to_read(e: &std::io::Error, owner: std::io::Result<u32>, claude_uid: u32) -> bool {
+    let gone = |e: &std::io::Error| {
+        e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ESRCH)
+    };
+    if gone(e) {
+        return true;
+    }
+    e.kind() == std::io::ErrorKind::PermissionDenied
+        && match owner {
+            Ok(uid) => uid != claude_uid,
+            Err(o) => gone(&o),
+        }
+}
+
+/// The user Claude and what it starts run as: the bot user under two-user isolation, else this process's.
+#[cfg(target_os = "linux")]
+fn claude_uid() -> u32 {
+    // SAFETY: geteuid has no preconditions.
+    crate::isolation::identity()
+        .map(|(uid, _)| uid)
+        .unwrap_or_else(|| unsafe { libc::geteuid() })
 }
 
 /// Each running process's parent, and whether all were read.
@@ -848,6 +866,8 @@ fn read_parents() -> (HashMap<u32, u32>, bool) {
         let Ok(entries) = std::fs::read_dir("/proc") else {
             return (parent, false);
         };
+        use std::os::unix::fs::MetadataExt;
+        let claude = claude_uid();
         let mut whole = true;
         for entry in entries {
             let Ok(entry) = entry else {
@@ -863,7 +883,9 @@ fn read_parents() -> (HashMap<u32, u32>, bool) {
             };
             let stat = match std::fs::read_to_string(entry.path().join("stat")) {
                 Ok(stat) => stat,
-                Err(e) if not_ours_to_read(&e) => continue,
+                Err(e) if not_ours_to_read(&e, entry.metadata().map(|m| m.uid()), claude) => {
+                    continue
+                }
                 Err(_) => {
                     whole = false;
                     continue;
@@ -1742,18 +1764,28 @@ impl ClaudeHost {
                 .threads
                 .get(thread_id)
                 .is_some_and(|t| fits(&live, thread_id, t, Some(&key)));
-            if fit && inner.up && inner.live.is_none() && inner.turn.is_none() {
-                inner.live = Some(live);
-                inner.pooled = true;
-                None
+            let miss = if !fit {
+                Some("session_mismatch")
+            } else if !inner.up {
+                Some("exited")
+            } else if inner.live.is_some() || inner.turn.is_some() {
+                Some("host_busy")
             } else {
-                Some(live)
+                None
+            };
+            match miss {
+                None => {
+                    inner.live = Some(live);
+                    inner.pooled = true;
+                    None
+                }
+                Some(why) => Some((live, why)),
             }
         };
         match extra {
-            Some(live) => {
+            Some((live, why)) => {
                 live.stop().await;
-                Some("host_busy")
+                Some(why)
             }
             None => None,
         }
@@ -3688,7 +3720,7 @@ impl ClaudeHost {
                 Some(c) => c.clone(),
                 None => input.to_string().chars().take(COMMAND_CHARS).collect(),
             };
-            let call = ToolCall {
+            let mut call = ToolCall {
                 name: name.into(),
                 parent: parent.map(String::from),
                 subagent: subagent.clone(),
@@ -3701,6 +3733,7 @@ impl ClaudeHost {
             match inner.tools.get_mut(id) {
                 // Whole now: what its end and the run's capture read comes from its input.
                 Some(had) if had.early && !early && !had.ended => {
+                    call.background |= had.background;
                     *had = call;
                     if summary.is_empty() && !background {
                         return;
@@ -5485,19 +5518,46 @@ mod tests {
     }
 
     #[test]
-    fn a_process_another_user_owns_leaves_the_process_table_whole() {
+    fn only_a_hidden_process_another_user_owns_leaves_the_process_table_whole() {
         use std::io::{Error, ErrorKind};
-        // Exited since the folder was listed, or hidden from this user (hidepid, a container's root processes).
+        let claude = 10003;
+        let owner = |uid: u32| -> std::io::Result<u32> { Ok(uid) };
+        // Exited since the folder was listed: whoever owned it.
         for e in [
             Error::from(ErrorKind::NotFound),
+            Error::from_raw_os_error(libc::ESRCH),
+        ] {
+            assert!(not_ours_to_read(&e, owner(claude), claude), "{e}");
+            assert!(
+                not_ours_to_read(&e, Err(Error::from(ErrorKind::NotFound)), claude),
+                "{e}"
+            );
+        }
+        for e in [
             Error::from(ErrorKind::PermissionDenied),
             Error::from_raw_os_error(libc::EACCES),
             Error::from_raw_os_error(libc::EPERM),
-            Error::from_raw_os_error(libc::ESRCH),
         ] {
-            assert!(not_ours_to_read(&e), "{e}");
+            // Hidden and another user's (a container's root processes, the supervisor's own under isolation).
+            assert!(not_ours_to_read(&e, owner(0), claude), "{e}");
+            assert!(not_ours_to_read(&e, owner(10002), claude), "{e}");
+            // Hidden but Claude's user's (a child that made itself non-dumpable): may be Claude's.
+            assert!(!not_ours_to_read(&e, owner(claude), claude), "{e}");
+            // Owner unreadable: may be Claude's, unless it exited meanwhile.
+            assert!(
+                !not_ours_to_read(&e, Err(Error::from(ErrorKind::PermissionDenied)), claude),
+                "{e}"
+            );
+            assert!(
+                not_ours_to_read(&e, Err(Error::from(ErrorKind::NotFound)), claude),
+                "{e}"
+            );
         }
-        assert!(!not_ours_to_read(&Error::from_raw_os_error(libc::EIO)));
+        assert!(!not_ours_to_read(
+            &Error::from_raw_os_error(libc::EIO),
+            owner(0),
+            claude
+        ));
     }
 
     #[test]

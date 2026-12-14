@@ -80,8 +80,9 @@ def build_steps(rows):
                 if key in calls:
                     calls[key]["background"] = True
                 continue
-            if key in calls and status in TOOL_START:
+            if p.get("item_id") and key in calls and status in TOOL_START:
                 # The same call again, once its input came (a runner reports a call as the model starts writing it).
+                # Only an id says so: pi names its calls by tool alone, and two of one tool at once are two calls.
                 if calls[key]["kind"] == "tool":
                     calls[key]["label"] = tool_label(p)
                 if p.get("background"):

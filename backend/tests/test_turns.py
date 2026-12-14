@@ -183,6 +183,12 @@ def test_a_call_reported_again_once_its_input_came_is_one_step_and_an_empty_thou
     ]
 
 
+def test_two_calls_of_one_tool_at_once_without_ids_are_two_steps():
+    start = {"name": "read", "tool": "read", "phase": "tool_execution_start"}
+    steps = turns.build_steps([("tool", start, "t0"), ("tool", start, "t1")])
+    assert [(s["kind"], s["tool"]) for s in steps] == [("tool", "read"), ("tool", "read")]
+
+
 def test_a_hub_phrase_is_the_longest_command_it_starts_with():
     assert turns.tool_label({"tool": "Bash", "summary": "tico task done 12 -m sent"}) == "Finishing a task"
     assert turns.tool_label({"tool": "mcp__tico__tico_task_move"}) == "Moving a task"

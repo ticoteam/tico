@@ -353,6 +353,7 @@ describe("an agent's run over its session box", () => {
     expect(working[0]).toEqual(expect.objectContaining({ doing: 'work', label: 'Ran Bash' }));
     const thinking = stepRun(working, { run_id: 'a9', output: { kind: 'delta', compact: true } });
     expect(thinking[0]).toEqual(expect.objectContaining({ doing: 'think', typing: null }));
+    expect(thinking[0]?.label).toBeUndefined();
     expect(stepRun(thinking, { run_id: 'a9', output: { kind: 'delta', payload: { text: '', delta_kind: 'thought' } } })).toBe(thinking);
   });
 
