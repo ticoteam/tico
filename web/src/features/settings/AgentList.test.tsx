@@ -132,6 +132,19 @@ describe('Settings › Agents', () => {
     expect(moves.find((m) => m.url.includes('alpha'))?.body).toMatchObject({ harness: 'claude', expected_generation: 7, expected_revision: 3 });
   });
 
+  it('says before Apply that a working agent finishes its turn on its current model', async () => {
+    const working = ACTORS.map((a) => (a.id === 'bot:a1' ? { ...a, working: true } : a));
+    const byId = Object.fromEntries(working.flatMap((a) => [[a.id, a], [a.id.replace(/^bot:/, ''), a]]));
+    queryClient.setQueryData(['directory'], { actors: working, byId });
+    serve((url) => (url === '/api/v2/models' ? ok(MODELS) : url === '/api/employees' ? ok(ROWS) : undefined));
+    show(<SettingsPage section="agents" />, '/settings/agents');
+    fireEvent.click(await screen.findByRole('button', { name: "Alpha Agent's model" }));
+    const picker = within(await screen.findByRole('dialog', { name: 'Model' }));
+    expect(picker.queryByRole('note')).toBeNull();
+    fireEvent.click(await picker.findByText('Model Two'));
+    expect(picker.getByRole('note').textContent).toContain('this turn finishes on its current model; the new model applies from the next turn');
+  });
+
   it("a model pick starts at that model's own default effort, the one a Codex plan lists", async () => {
     // The plan's default (high) differs from Alpha's saved effort (low) and from the first offered one.
     const plan = { ...MODELS, models: MODELS.models.map((m) => (m.id === 'model-two' ? { ...m, default_effort: 'high' } : m)) };

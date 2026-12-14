@@ -1614,9 +1614,9 @@ def _readable_before_deletion(view, message):
 COMPACT_STEP = ("id", "attempt_id", "seq", "kind", "created_at")
 
 
-def _step_shown(view, bot, event, watched):
-    """Run step `event` (an attempt_events row) of `bot`'s run, which this reader may read, as `_step_output` takes it:
-    its payload decoded once (None when it is not a JSON object or list), or None when the reader may not be sent it."""
+def _step_readable(view, event):
+    """Run step `event` (an attempt_events row) as `_step_output` takes it: its payload decoded once (None when it is not
+    a JSON object or list), or None when this reader may not read its content."""
     # The intact stored text is decoded once: the page and task checks and the event sent read that value. The
     # meeting check reads the row as stored, as every other reader of run output does (run_view, turns).
     shared = view.snapshot.decoded if view.snapshot is not None else {}
@@ -1627,15 +1627,34 @@ def _step_shown(view, bot, event, watched):
     decoded = shared[key]  # the same for every reader: never changed
     if not view.privacy.content_readable(view.c, view.principal, event, decoded):
         return None
-    if event["kind"] in ("delta", "message"):
-        # A reply is not live for a bot org rules apply to: it shows once checked and delivered.
-        if bot not in watched:
-            from .org_rule_check import watched as rules_watch
-
-            watched[bot] = rules_watch(view.c, bot)
-        if watched[bot]:
-            return None
     return (decoded,)
+
+
+def _reply_held(view, bot, event, watched):
+    """Whether run step `event` is a reply's words (a delta or a message) of a bot org rules apply to: not live, it shows
+    once checked and delivered. `watched` keeps each bot's answer for the read."""
+    if event["kind"] not in ("delta", "message"):
+        return False
+    if bot not in watched:
+        from .org_rule_check import watched as rules_watch
+
+        watched[bot] = rules_watch(view.c, bot)
+    return bool(watched[bot])
+
+
+def _step_shown(view, bot, event, watched):
+    """Run step `event` of `bot`'s run, which this reader may read, as `_step_output` takes it (`_step_readable`), or None
+    when the reader may not be sent it: its content is not theirs to read, or it is a reply an org rule holds."""
+    shown = _step_readable(view, event)
+    if shown is None or _reply_held(view, bot, event, watched):
+        return None
+    return shown
+
+
+def _held_signal(event):
+    """A held reply step (`_reply_held`) on the `runs` stream: only that the reply is being written and checked, so a
+    chat says so rather than looking stuck. Never its words or its size."""
+    return {**{key: event[key] for key in COMPACT_STEP}, "compact": True, "held": True}
 
 
 def _live_text(event, shown):
@@ -1650,15 +1669,19 @@ def _live_text(event, shown):
 
 def _tool_label(event, shown):
     """A tool call's label as the live reply shows it (turns.tool_label: a few plain words, never its arguments or
-    output), for a call starting at the top of the turn (turns.TOOL_START); None for any other step, any other update
-    of a call (ended, backgrounded, declined, interrupted) or a subagent's own."""
-    from .turns import TOOL_START, tool_label
+    output), for a call opening at the top of the turn (any status that does not end it); None for any other step, any
+    other update of a call (ended or a bare update, backgrounded, declined, interrupted) or a subagent's own."""
+    from .turns import TOOL_BACKGROUNDED, TOOL_ENDED, tool_label
 
     payload = (shown[0] or {}).get("payload") if event["kind"] == "tool" else None
     if not isinstance(payload, dict) or payload.get("parent_id"):
         return None
     status = str(payload.get("status") or payload.get("state") or payload.get("phase") or "").lower()
-    return tool_label(payload) if status in TOOL_START else None
+    # Any status that does not end the call opens it, as the thread's bot status reads it (thread_bot_status
+    # _last_piece); the same call's later updates (backgrounded, declined, interrupted) say nothing new.
+    if status in TOOL_ENDED or status in TOOL_FAIL_STATUS or status == TOOL_BACKGROUNDED:
+        return None
+    return tool_label(payload)
 
 
 # Terminal non-success tool statuses carried on compact signals (never arbitrary text from untrusted payloads).
@@ -1744,12 +1767,16 @@ def _runs(view, rows, compact=False):
         entry = {"run_id": aid, "conversation_id": cid, "bot_id": bot}
         if row["kind"] == "output":
             event = outputs.get(str(row["ref"]))
-            shown = None if event is None else _step_shown(view, bot, event, watched)
+            shown = None if event is None else _step_readable(view, event)
             if shown is None:
                 continue
-            entry["output"] = _step_output(
-                event, compact, shown, view.snapshot.step_sizes if view.snapshot is not None else None
-            )
+            # a held thought on a compact stream is its plain signal: it carries nothing of the reply
+            if _reply_held(view, bot, event, watched) and (not compact or _live_text(event, shown)):
+                entry["output"] = _held_signal(event)
+            else:
+                entry["output"] = _step_output(
+                    event, compact, shown, view.snapshot.step_sizes if view.snapshot is not None else None
+                )
         elif row["kind"] == "job":
             job = c.execute(
                 "SELECT j.*, m.conversation_id FROM jobs j JOIN messages m ON m.id=j.message_id "
@@ -1760,10 +1787,12 @@ def _runs(view, rows, compact=False):
                 continue
             entry.update(job_id=job["id"], message_id=job["message_id"], state=job["state"], run_id=job["attempt_id"])
         else:
-            attempt = c.execute("SELECT state, job_id FROM attempts WHERE id=?", (aid,)).fetchone()
+            attempt = c.execute("SELECT state, job_id, started_at FROM attempts WHERE id=?", (aid,)).fetchone()
             if attempt is None:
                 continue
             entry.update(job_id=attempt["job_id"], state=runs.state(attempt["state"]))
+            if attempt["started_at"]:
+                entry["started_at"] = attempt["started_at"]  # a chat counts the run's time from its own start
         out.append((row, entry))
     return out
 

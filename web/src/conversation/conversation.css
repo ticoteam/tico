@@ -256,6 +256,20 @@ button.head-name:focus-visible{outline:var(--focus-ring);outline-offset:var(--fo
 /* A run that stopped before replying: one muted line with its Retry, and a refusal of the Retry under it. */
 .reply-stopped .did-words{overflow:visible;white-space:pre-wrap}
 .reply-err{margin:var(--s-1) 0 0 calc(22px + 10px);color:var(--ink);font-size:var(--t-sm)}
+/* A live reply's quiet extras: its clock in the doing line, a newer message queued for its next turn, Steps and Stop,
+   and the steps drawer a press opens. */
+.live-clock{font-variant-numeric:tabular-nums;color:var(--muted)}
+.live-queued{margin:var(--s-1) 0 0;color:var(--muted);font-size:var(--t-sm)}
+.live-acts{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--s-3);margin-top:var(--s-1);color:var(--muted);font-size:var(--t-sm)}
+.live-acts .line-act{color:var(--muted);font-weight:inherit}
+.live-acts .line-act:hover{color:var(--ink)}
+.live-acts .line-act:disabled{cursor:default;text-decoration:none}
+.live-acts .reply-err{margin:0}
+.live-steps,.live-steps-none{margin-top:var(--s-1);color:var(--muted);font-size:var(--t-sm)}
+.live-steps-head{margin:0;font-variant-numeric:tabular-nums}
+.live-steps ol{margin:var(--s-1) 0 0;padding:0 0 0 var(--s-3);list-style:none;border-left:1px solid var(--line);max-height:240px;overflow-y:auto}
+.live-steps li{overflow-wrap:anywhere}
+.live-steps li.is-failed{color:var(--ink)}
 /* A line that says why an agent can't reply, with its one fix (and Wait, for a usage limit) under the words. */
 .reply-fix{display:flex;flex-wrap:wrap;gap:var(--s-2);margin:var(--s-2) 0 0 calc(22px + var(--s-3))}
 

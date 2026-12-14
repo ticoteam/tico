@@ -138,13 +138,18 @@ def test_a_reader_of_the_run_reads_a_step_whole_on_demand_and_nobody_else_does(a
 
 
 def test_a_reply_of_a_bot_under_org_rules_is_sent_and_read_by_nobody_until_delivered(api, monkeypatch):
-    """AC-7 and AC-6: no event for its reply step, compact or full, and no raw read; its tool steps still go."""
+    """AC-7 and AC-6: its reply step goes, compact or full, only as a held signal (that the reply is being written and
+    checked, never its words or size), and no raw read; its tool steps still go."""
     r, msg, aid, after = started_run(api)
     write(api, r, aid, (1, "delta", {"text": "Secret draft", "delta_kind": "text"}), (2, "tool", {"output": "ok"}))
     monkeypatch.setattr(org_rule_check, "watched", lambda c, bot: True)
     for compact in (True, False):
-        steps = [d["output"]["seq"] for _, d, _ in read(api, "ana-test", after, compact)[0] if "output" in d]
-        assert steps == [2], (compact, steps)
+        got = [(d["output"], enc) for _, d, enc in read(api, "ana-test", after, compact)[0] if "output" in d]
+        assert [step["seq"] for step, _ in got] == [1, 2], (compact, got)
+        held, encoded = got[0]
+        assert held["held"] is True and held["compact"] is True and held["kind"] == "delta", held
+        assert "payload" not in held and "bytes" not in held and "Secret" not in encoded
+        assert "held" not in got[1][0]
     assert api.get(f"/api/v2/runs/{aid}/steps/1", headers=headers()).status_code == 404
     assert api.get(f"/api/v2/runs/{aid}/steps/2", headers=headers()).status_code == 200
 
@@ -202,7 +207,10 @@ def test_a_reply_s_text_goes_whole_to_a_reader_of_the_thread_as_it_is_written_an
     assert got[4]["compact"] is True and "payload" not in got[4]
     assert outputs("cara-test") == {}
     monkeypatch.setattr(org_rule_check, "watched", lambda c, bot: True)
-    assert sorted(outputs("ana-test")) == [4]
+    held = outputs("ana-test")
+    assert sorted(held) == [1, 2, 3, 4]
+    assert all(held[seq]["held"] and "payload" not in held[seq] for seq in (1, 3)), held
+    assert "held" not in held[2] and "held" not in held[4] and "Acme" not in json.dumps(held)
 
 
 def test_a_compact_tool_step_says_what_the_run_is_doing_in_plain_words_and_never_its_arguments(api):
@@ -227,6 +235,25 @@ def test_a_compact_tool_step_says_what_the_run_is_doing_in_plain_words_and_never
     assert got[1]["label"] == "Filing a task" and "payload" not in got[1], got[1]
     assert [seq for seq, step in got.items() if "label" in step] == [1], got
     assert "Acme" not in json.dumps(got)
+
+
+def test_a_tool_call_opening_with_a_status_the_turn_does_not_name_still_says_what_the_run_is_doing(api):
+    """The live reply and the thread's bot status agree (thread_bot_status reads a call as open unless its status ends
+    it): a call waiting on approval, under a status turns.TOOL_START does not list, still carries its label."""
+    r, msg, aid, after = started_run(api)
+    write(api, r, aid, (1, "tool", {"name": "Bash", "summary": "tico task create x", "status": "awaiting_approval"}))
+    [step] = [d["output"] for _, d, _ in read(api, "ana-test", after, True)[0] if "output" in d]
+    assert step["label"] == "Filing a task", step
+
+
+def test_a_started_run_s_state_says_when_it_started(api):
+    """A chat counts a run's time from its own start: the state event of a started run carries `started_at`."""
+    r, msg, aid, after = started_run(api)
+    with api.app.state.store.read() as c:
+        started = c.execute("SELECT started_at FROM attempts WHERE id=?", (aid,)).fetchone()[0]
+    # the run's own state, not its job's (which names the message)
+    states = [d for _, d, _ in read(api, "ana-test", after, True)[0] if "output" not in d and "message_id" not in d]
+    assert started and [d["state"] for d in states] == ["running"] and states[0]["started_at"] == started, states
 
 
 def test_a_round_sizes_a_compact_step_once_for_every_stream_it_serves(api):

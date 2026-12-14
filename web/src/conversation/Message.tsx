@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { lazy, Suspense, useEffect, useLayoutEffect, useState, type MouseEvent, type ReactElement, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactElement, type ReactNode } from 'react';
 import { useAction } from '@/actions';
 import { meQuery, useActorIdentity } from '@/data';
 import { copyText } from '@/lib/clipboard';
@@ -28,7 +28,7 @@ import { faultHides, ReadFault } from '@/pagekinds';
 import { agentWords, Quote } from './Quote';
 import { isPicture, linkRender, ownFile, richText, Shelf } from './Rich';
 import { unwarned, useRuleBreaks } from './RuleBreaks';
-import { fromSlack, proposalQuery, retryWake, type Proposal as Card, undoApproval, slackPlaceOf, slackThreadQuery, type SlackPlace } from './queries';
+import { fromSlack, proposalQuery, retryWake, runActivityQuery, stopRun, THINKING, type Proposal as Card, undoApproval, slackPlaceOf, slackThreadQuery, type SlackPlace } from './queries';
 import type { WakeRetry } from './replying';
 import type { BotFix, ChatMessage, LiveRun, ReplyQuote, Variant } from './types';
 import { api, ApiError, type ApiPath } from '@/api/client';
@@ -718,38 +718,60 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
   );
 }
 
-/** A run counts its time on its line only once it has gone this long (P17: "Working… 3 min"). */
-const SHOW_MINUTES_MS = 2 * 60_000;
+/** A time gone, compact: "4s", "1m 12s", "1h 3m". */
+export function elapsed(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}s`;
+  return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+}
 
-/** What a reply being written with no words yet says it is doing: that it got the message (and what it finishes
-    first), its tool step, or "Working…", with its minutes once it has gone two (`now`). */
-function doingWords(r: LiveRun, now: number): string {
+/** The time since `since`, between `before` and `after`, written again each second straight into the page: the row it
+    sits in never draws again for it. Nothing while `since` is not a time. */
+function Ticker({ since, before = '', after = '', className }: { since?: string; before?: string; after?: string; className?: string }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    const at = since ? Date.parse(since) : NaN;
+    if (!el || !Number.isFinite(at)) return;
+    const tick = () => void (el.textContent = `${before}${elapsed(Date.now() - at)}${after}`);
+    tick();
+    const t = setInterval(tick, 1000);
+    return () => {
+      clearInterval(t);
+      el.textContent = '';
+    };
+  }, [since, before, after]);
+  return <span ref={ref} className={className} />;
+}
+
+/** What a reply being written with no words yet says it is doing: that it got the message (and what it finishes first),
+    its step ("Reading a task"), that it thinks, or "Working…" while no step is known. Its time is the row's clock. */
+function doingWords(r: LiveRun): string {
   if (r.doing === 'wait') return r.label ? `Got it · ${r.label}` : 'Got it';
-  if (r.doing === 'work' && r.label && r.label !== 'Working') return r.label;
-  const gone = r.since ? now - Date.parse(r.since) : NaN;
-  return gone >= SHOW_MINUTES_MS ? `Working… ${Math.floor(gone / 60_000)} min` : 'Working…';
+  if (r.label === THINKING) return 'Thinking…';
+  return r.label && r.label !== 'Working' ? r.label : 'Working…';
 }
 
-/** A reply being written: its text so far, or what it is doing, with the typing dots; from the moment the agent got
-    the message (`doing: 'wait'`). The streaming words are drawn only: a screen reader is told that the agent got the
-    message, or, while it works with no words yet, what it is doing and for how long ("QA: Working… 3 min"). */
-export function LiveRow({ r, variant, text }: { r: LiveRun; variant: Variant; text: string }) {
+/** A live row stands for a run of the server's only once its id is a run's, not a wait's or a send's own. */
+const realRun = (run: string) => !run.startsWith('wait:') && !run.startsWith('sending:');
+
+/** A reply being written: its text so far, or what it is doing and for how long, with the typing dots; from the moment
+    the agent got the message (`doing: 'wait'`). Its steps open under it on a press (`Steps`); in an agent's DM
+    (`stoppable`) a Stop asks its turn to stop; `queued`: a newer message waits for its next turn. The streaming words
+    are drawn only: a screen reader is told that the agent got the message, or what it is doing. */
+export function LiveRow({ r, variant, text, queued, stoppable }: { r: LiveRun; variant: Variant; text: string; queued?: boolean; stoppable?: boolean }) {
   // a new start counts from a fresh now
-  return <Live key={r.since ?? ''} r={r} variant={variant} text={text} />;
+  return <Live key={r.since ?? ''} r={r} variant={variant} text={text} queued={queued} stoppable={stoppable} />;
 }
 
-function Live({ r, variant, text }: { r: LiveRun; variant: Variant; text: string }) {
+function Live({ r, variant, text, queued, stoppable }: { r: LiveRun; variant: Variant; text: string; queued?: boolean; stoppable?: boolean }) {
   const bot = useActorIdentity(r.bot);
   const who = whoOf({ sender_id: r.bot }, variant, undefined, bot?.name, bot?.hue);
-  // now, again each half minute while its minutes count
-  const [now, setNow] = useState(() => Date.now());
-  const counts = r.doing !== 'wait' && !!r.since && !text;
-  useEffect(() => {
-    if (!counts) return;
-    const t = setInterval(() => setNow(Date.now()), 30_000);
-    return () => clearInterval(t);
-  }, [counts]);
-  const doing = text ? '' : doingWords(r, now);
+  const [open, setOpen] = useState(false);
+  const run = realRun(r.run) && !r.ended ? r.run : null;
+  const doing = text ? '' : doingWords(r);
+  const clock = r.doing !== 'wait' && !text;
   const dots = (
     <span className="typing">
       <i />
@@ -759,18 +781,97 @@ function Live({ r, variant, text }: { r: LiveRun; variant: Variant; text: string
   );
   return (
     <>
-      <div className={['msg', 'is-live'].filter(Boolean).join(' ')} aria-hidden="true" data-testid={`live:${r.run}`}>
+      <div className={['msg', 'is-live'].filter(Boolean).join(' ')} data-testid={`live:${r.run}`}>
         <div className="msg-main">
-          <div className="msg-meta">
+          <div className="msg-meta" aria-hidden="true">
             <Face who={who} size={metaFace(who)} live decorative />
             <b>{who.name}</b>
           </div>
-          {text ? <Markdown text={text} compact streaming tail={r.ended ? null : dots} /> : <p>{doing}{dots}</p>}
+          <div aria-hidden="true">
+            {text ? (
+              <Markdown text={text} compact streaming tail={r.ended ? null : dots} />
+            ) : (
+              <p>
+                {doing}
+                {clock && <Ticker since={r.since} before=" · " className="live-clock" />}
+                {dots}
+              </p>
+            )}
+          </div>
+          {queued && <p className="live-queued">Your newer message is queued for its next turn</p>}
+          {run && (
+            <div className="live-acts">
+              <button type="button" className="line-act" aria-expanded={open} onClick={() => setOpen(!open)}>
+                {open ? 'Hide steps' : 'Steps'}
+              </button>
+              {stoppable && <StopRun bot={r.bot} run={run} />}
+            </div>
+          )}
+          {open && run && <RunSteps run={run} />}
         </div>
       </div>
       <span className="sr-only" role="status">
         {text ? '' : r.doing === 'wait' ? `${who.name} got your message` : `${who.name}: ${doing}`}
       </span>
+    </>
+  );
+}
+
+/** How often an open drawer reads its running run's new steps. */
+const STEPS_EVERY_MS = 3000;
+
+/** A running run's activity, read when its drawer opens and again every few seconds while it stays open: how many
+    tool calls, its newest lines, and how long since the last. */
+function RunSteps({ run }: { run: string }) {
+  const { data, isError } = useQuery({ ...runActivityQuery(run), refetchInterval: STEPS_EVERY_MS });
+  if (isError) return <p className="live-steps-none">Its steps can't be read here</p>;
+  if (!data) return <p className="live-steps-none">Reading its steps…</p>;
+  const last = data.lines[data.lines.length - 1];
+  return (
+    <div className="live-steps">
+      <p className="live-steps-head">
+        {data.calls === 1 ? '1 step' : `${data.calls} steps`}
+        {last && <Ticker since={last.at} before=" · last activity " after=" ago" />}
+      </p>
+      {data.lines.length > 0 && (
+        <ol>
+          {data.lines.map((l) => (
+            <li key={l.seq} className={l.failed ? 'is-failed' : undefined}>
+              {l.what}
+              {l.failed && ' · failed'}
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
+  );
+}
+
+/** A Stop on a DM's live row: busy ("Stopping…") from the press until the run ends and its row goes; a refusal is said
+    under it (only a person who manages the agent may stop it). */
+function StopRun({ bot, run }: { bot: string; run: string }) {
+  const [stopping, setStopping] = useState(false);
+  const [refused, setRefused] = useState('');
+  const go = async () => {
+    setStopping(true);
+    setRefused('');
+    try {
+      await stopRun(bot, run);
+    } catch (e) {
+      setStopping(false);
+      setRefused(e instanceof ApiError ? e.message : 'Not stopped. Try again.');
+    }
+  };
+  return (
+    <>
+      <button type="button" className="line-act" disabled={stopping} aria-busy={stopping || undefined} onClick={() => void go()}>
+        {stopping ? 'Stopping…' : 'Stop'}
+      </button>
+      {refused && (
+        <span className="reply-err" role="alert">
+          {refused}
+        </span>
+      )}
     </>
   );
 }

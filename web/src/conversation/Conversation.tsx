@@ -28,7 +28,7 @@ import { jumpTo, onJump } from './Outline';
 import { ChatPlace } from './Rich';
 import { agentWords, quoteFrom, quoteOf, Replying } from './Quote';
 import { SessionLine, type Session } from './Session';
-import { installConversationLive, isDmChanged, markRead, postableQuery, rootOf, rowsOf, sendMessage, timelineQuery, useUnsent, waitsKey, withUnsent, type TaskSend } from './queries';
+import { installConversationLive, isDmChanged, joinRun, liveQuery, markRead, postableQuery, rootOf, rowsOf, sendMessage, timelineQuery, useRootOf, useUnsent, waitsKey, waitsQuery, withUnsent, type TaskSend } from './queries';
 import { useReplying, type Answering, type ShownIn } from './replying';
 import { ReplyBox } from './ReplyBox';
 import { StreamLineRow } from './Stream';
@@ -423,6 +423,13 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
   const directBot = variant === 'tico' ? 'bot:tico' : actor?.startsWith('bot:') && !comments ? actor : undefined;
   const [sendingBot, setSendingBot] = useState<{ id: string; bot: string } | null>(null);
   const liveAnswering = useReplying(id, shownIn(view, own), view && 'session' in view ? view.session : undefined);
+  // A DM opened mid-run, or whose stream started again: its agent's working run gets its live row, so the stream's next
+  // pieces carry on from it.
+  const { data: liveRuns } = useQuery(liveQuery(id));
+  const { data: waits } = useQuery(waitsQuery(useRootOf(id)));
+  useEffect(() => {
+    if (directBot) for (const w of waits?.bots ?? []) if (w.actor === directBot) joinRun(id, w);
+  }, [id, directBot, waits, liveRuns]);
   const hasDirectStatus = !!directBot && liveAnswering.some((a) => (a.k === 'live' ? a.r.bot : a.bot) === directBot);
   const showDirectWait =
     !!directBot &&
@@ -916,7 +923,7 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
               </DoneRunLine>
             );
           if (it.k === 'blocker') return <BlockerLine blocker={it.blocker} />;
-          if (it.k === 'live') return <LiveRow r={it.r} variant={variant} text={it.text} />;
+          if (it.k === 'live') return <LiveRow r={it.r} variant={variant} text={it.text} queued={it.queued} stoppable={!!directBot && it.r.bot === directBot} />;
           if (it.k === 'stuck') return <ReplyLine key={`${it.key}:${it.code ?? ''}:${it.detail}`} bot={it.bot} name={it.name} variant={variant} why="stuck" detail={it.detail} fix={it.fix} code={it.code} until={it.until} />;
           if (it.k === 'deferred') return <ReplyLine key={it.key} bot={it.bot} name={it.name} variant={variant} why="deferred" detail={it.detail} until={it.until} />;
           if (it.k === 'quiet') return <ReplyLine bot={it.bot} variant={variant} why={it.why} thread={id} wake={it.wake} retry={it.retry} />;
