@@ -130,8 +130,8 @@ export interface ComposerProps {
   /** An optimistic send returns nothing. A send without a pending row resolves to whether it accepted the draft. */
   onSend: (text: string, files: File[]) => void | Promise<boolean>;
   /** Words to put in the box (a failed message taken back, a starter); a new object each time. `blank`: only into an
-      empty box, never over words typed there. The box takes the focus, its caret after them. */
-  fill?: { text: string; blank?: boolean } | null;
+      empty box, never over words typed there. `focus`: false to update without moving focus. */
+  fill?: { text: string; blank?: boolean; focus?: boolean } | null;
   /** The box's words in place of "Message <to>" ("Reply to Sam Lee"). */
   label?: string;
   /** false: no files (a mail reply attaches none). */
@@ -171,7 +171,13 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
     if (files.length) attachments.set(key, files);
     else attachments.delete(key);
   }, [attachments, key, files]);
-  const [sending, setSending] = useState(false);
+  const convKey = `${me}:${id}`;
+  const [sendingKeys, setSendingKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const sending = sendingKeys.has(convKey);
+  const activeConvRef = useRef(convKey);
+  useLayoutEffect(() => {
+    activeConvRef.current = convKey;
+  }, [convKey]);
   const box = useRef<HTMLTextAreaElement>(null);
   const inlinePaste = useRef(false);
   // The app's one offline bar stands right above the box while it is typed in (kit/OfflineBar): this box names its slot
@@ -212,9 +218,9 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
     placeAt.current = null;
   });
 
-  // Words put in the box: it takes the focus, the caret after them.
+  // Words put in the box: it takes the focus, the caret after them (unless the caller asked not to move focus).
   useLayoutEffect(() => {
-    if (!filled || !box.current) return;
+    if (!filled || !box.current || filled.focus === false) return;
     const end = box.current.value.length;
     box.current.focus();
     box.current.setSelectionRange(end, end);
@@ -275,14 +281,29 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
       box.current?.focus();
       return;
     }
-    setSending(true);
-    void accepted.then((ok) => {
-      if (ok) {
-        clear();
-        if (readDraft(me, id) === text) writeDraft(me, id, '');
-      }
-      setSending(false);
-    }, () => setSending(false));
+    const sentKey = convKey;
+    const sentMe = me;
+    const sentId = id;
+    const sentText = text;
+    setSendingKeys((prev) => new Set(prev).add(sentKey));
+    const finish = () => {
+      setSendingKeys((prev) => {
+        if (!prev.has(sentKey)) return prev;
+        const next = new Set(prev);
+        next.delete(sentKey);
+        return next;
+      });
+    };
+    void accepted.then(
+      (ok) => {
+        if (ok) {
+          if (readDraft(sentMe, sentId) === sentText) writeDraft(sentMe, sentId, '');
+          if (activeConvRef.current === sentKey) clear();
+        }
+        finish();
+      },
+      () => finish(),
+    );
   };
 
   const type = (next: string, at: number | null) => {

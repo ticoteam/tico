@@ -65,6 +65,8 @@ export interface Triage {
   hold: (item: InboxItem, kind: Pending) => void;
   /** Its write settled, failed or was undone: the card is shown as the server has it (`focus`: and opened again). */
   release: (item: InboxItem, focus?: boolean) => void;
+  /** Open a specific item back in the deck (e.g. after undoing an immediate snooze). */
+  focus?: (itemRef: string) => void;
   commits: Commits;
 }
 
@@ -172,8 +174,13 @@ export async function snooze(t: Triage, item: InboxItem, until: string) {
         label: 'Undo',
         run: () => {
           void markItem({ item_ref: item.item_ref, clear_state: true })
-            .catch((e: unknown) => failed(e, 'bring it back'))
-            .finally(() => void rereadInbox());
+            .then(
+              () => rereadInbox().then(() => t.focus?.(item.item_ref)),
+              (e: unknown) => {
+                failed(e, 'bring it back');
+                void rereadInbox();
+              },
+            );
         },
       },
     });
@@ -209,7 +216,7 @@ export async function pin(item: InboxItem, pinned = true) {
     await markItem({ item_ref: item.item_ref, pinned });
     toast({ text: pinned ? 'Pinned to your Inbox' : 'Unpinned' });
   } catch {
-    toast({ text: "Couldn't pin it", kind: 'failed' });
+    toast({ text: pinned ? "Couldn't pin it" : "Couldn't unpin it", kind: 'failed' });
   } finally {
     void rereadInbox();
   }

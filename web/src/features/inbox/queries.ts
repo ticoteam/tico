@@ -63,7 +63,7 @@ export const inboxSourcesQuery = queryOptions({
 export async function saveInboxSources(body: InboxSourcesBody, client = queryClient): Promise<InboxSources> {
   const saved = await operation('PUT /api/v2/inbox/sources', { body }, { idempotencyKey: newId() });
   client.setQueryData(inboxKeys.sources, saved);
-  void client.invalidateQueries({ queryKey: inboxKeys.root });
+  await client.invalidateQueries({ queryKey: inboxKeys.root });
   return saved;
 }
 

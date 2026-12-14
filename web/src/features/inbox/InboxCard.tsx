@@ -14,7 +14,7 @@ import { Link } from '@/kit/Link';
 import { Pill } from '@/kit/Pill';
 import { Dot } from '@/tico/dot';
 import type { InboxItem } from './queries';
-import { answeredHere, inlineOf, nativeHref, type Triage } from './triage';
+import { answeredHere, inlineOf, nativeHref, pin, type Triage } from './triage';
 
 /** A teammate's view (`/team/<who>`, a modal over the page) from their actor id; none for a mail sender. */
 const mateHref = (id: string | null | undefined) => {
@@ -83,13 +83,23 @@ export function CardHead({ item, from = true }: { item: InboxItem; from?: boolea
     <header className="ibx-head">
       <Kind item={item} />
       {from && <From item={item} />}
-      {item.pinned && <Pill>Pinned</Pill>}
+      {item.pinned && (
+        <button type="button" className="ibx-unpin" aria-label="Unpin" title="Unpin from Inbox" onClick={() => void pin(item, false)}>
+          <Pill>Pinned ×</Pill>
+        </button>
+      )}
       {item.created_at && <Ago at={item.created_at} />}
     </header>
   );
 }
 
-const Loading = () => <MessageBones label="Loading what it asks" className="ibx-bones" />;
+/** Immediate fixed-height skeleton for ask/hold blocks so they never flash 0px -> 120px on card switches. */
+const Loading = () => (
+  <div className="ibx-ask-bone" role="status" aria-label="Loading what it asks">
+    <span className="ibx-bone-line" />
+    <span className="ibx-bone-line is-short" />
+  </div>
+);
 
 /** Whether an ask requires signing off on a versioned document/page or bound file review (where approval binds to
     `page_version` or a version-pinned `file:`/`page:` ref), rather than a plain OK ask that merely attaches an
@@ -151,8 +161,9 @@ function RequestHere({ id }: { id: string }) {
 /** What the task is about, under what it asks: its request in the person's words, once (its comments are on the task,
     the ↗ beside the title away). */
 function TaskRequest({ task }: { task: string }) {
-  const t = useQuery(taskDetailQuery(task)).data;
-  const request = (t?.request?.text || t?.body || '').trim();
+  const q = useQuery(taskDetailQuery(task));
+  if (q.isPending) return <div className="ibx-req-bone" aria-hidden="true" />;
+  const request = (q.data?.request?.text || q.data?.body || '').trim();
   return request ? <p className="ibx-request">{request}</p> : null;
 }
 
