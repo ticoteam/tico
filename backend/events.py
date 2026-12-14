@@ -1689,9 +1689,10 @@ TOOL_FAIL_STATUS = frozenset({"failed", "error", "cancelled", "canceled", "decli
 
 
 def _tool_status(event, shown):
-    """A failed or interrupted tool step's status on a compact signal, from a fixed allowlist; None otherwise."""
+    """A failed or interrupted tool step's status on a compact signal, from a fixed allowlist; None otherwise, and for a
+    subagent's own call (it carries no label, so a reader would pin its failure on the turn's last step)."""
     payload = (shown[0] or {}).get("payload") if event["kind"] == "tool" else None
-    if not isinstance(payload, dict):
+    if not isinstance(payload, dict) or payload.get("parent_id"):
         return None
     status = str(payload.get("status") or payload.get("state") or payload.get("phase") or "").lower()
     return status if status in TOOL_FAIL_STATUS else None

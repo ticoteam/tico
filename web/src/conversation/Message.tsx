@@ -761,8 +761,8 @@ const realRun = (run: string) => !run.startsWith('wait:') && !run.startsWith('se
     (`stoppable`) a Stop asks its turn to stop; `queued`: a newer message waits for its next turn. The streaming words
     are drawn only: a screen reader is told that the agent got the message, or what it is doing. */
 export function LiveRow({ r, variant, text, queued, stoppable }: { r: LiveRun; variant: Variant; text: string; queued?: boolean; stoppable?: boolean }) {
-  // a new start counts from a fresh now
-  return <Live key={r.since ?? ''} r={r} variant={variant} text={text} queued={queued} stoppable={stoppable} />;
+  // one run, one row: its start arriving mid-run moves its clock (Ticker) and keeps an open drawer and a Stop in flight
+  return <Live key={r.run} r={r} variant={variant} text={text} queued={queued} stoppable={stoppable} />;
 }
 
 function Live({ r, variant, text, queued, stoppable }: { r: LiveRun; variant: Variant; text: string; queued?: boolean; stoppable?: boolean }) {
@@ -823,7 +823,8 @@ const STEPS_EVERY_MS = 3000;
 /** A running run's activity, read when its drawer opens and again every few seconds while it stays open: how many
     tool calls, its newest lines, and how long since the last. */
 function RunSteps({ run }: { run: string }) {
-  const { data, isError } = useQuery({ ...runActivityQuery(run), refetchInterval: STEPS_EVERY_MS });
+  // a refused or missing run's steps are not read again until the drawer opens again
+  const { data, isError } = useQuery({ ...runActivityQuery(run), refetchInterval: (q) => (q.state.status === 'error' ? false : STEPS_EVERY_MS) });
   if (isError) return <p className="live-steps-none">Its steps can't be read here</p>;
   if (!data) return <p className="live-steps-none">Reading its steps…</p>;
   const last = data.lines[data.lines.length - 1];
@@ -852,12 +853,17 @@ function RunSteps({ run }: { run: string }) {
 function StopRun({ bot, run }: { bot: string; run: string }) {
   const [stopping, setStopping] = useState(false);
   const [refused, setRefused] = useState('');
+  // a second press before the busy state draws sends no second stop
+  const pressed = useRef(false);
   const go = async () => {
+    if (pressed.current) return;
+    pressed.current = true;
     setStopping(true);
     setRefused('');
     try {
       await stopRun(bot, run);
     } catch (e) {
+      pressed.current = false;
       setStopping(false);
       setRefused(e instanceof ApiError ? e.message : 'Not stopped. Try again.');
     }

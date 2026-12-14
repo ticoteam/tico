@@ -89,4 +89,18 @@ describe("a run's activity drawer", () => {
     ]);
     expect(next.lines[0]?.at).toBe(at(2));
   });
+
+  it('marks no stretch of thinking or writing failed for a failed status with no call before it', () => {
+    const at = (s: number) => `2026-12-14T12:00:${String(s).padStart(2, '0')}Z`;
+    const held = foldSteps({ lines: [], calls: 0, after: 0 }, [
+      { seq: 1, kind: 'delta', compact: true, created_at: at(1) },
+      { seq: 2, kind: 'tool', compact: true, status: 'failed', created_at: at(2) },
+      { seq: 3, kind: 'message', created_at: at(3) },
+      { seq: 4, kind: 'tool', compact: true, status: 'failed', created_at: at(4) },
+    ]);
+    expect(held.lines.map((l) => [l.what, !!l.failed])).toEqual([
+      [THINKING, false],
+      ['Writing a reply', false],
+    ]);
+  });
 });

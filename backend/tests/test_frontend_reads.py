@@ -868,7 +868,9 @@ def test_compact_tool_signals_keep_failure_status_from_allowlist_only(api):
     by_seq = {s["seq"]: s for s in page["steps"]}
     assert by_seq[1]["label"] == "Filing a task" and "status" not in by_seq[1]
     assert "label" not in by_seq[2] and "status" not in by_seq[2]
-    assert [by_seq[n]["status"] for n in (3, 4, 5, 6, 7)] == ["failed", "error", "cancelled", "declined", "interrupted"]
+    assert [by_seq[n]["status"] for n in (3, 5, 6, 7)] == ["failed", "cancelled", "declined", "interrupted"]
+    # a subagent's call carries no label, so no status either: a reader would pin it on the turn's own last step
+    assert "status" not in by_seq[4]
     assert all("label" not in by_seq[n] and "payload" not in by_seq[n] for n in (3, 4, 5, 6, 7))
     assert "status" not in by_seq[8]
     assert by_seq[9]["compact"] is True and "payload" not in by_seq[9]

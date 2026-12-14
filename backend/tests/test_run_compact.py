@@ -246,6 +246,21 @@ def test_a_tool_call_opening_with_a_status_the_turn_does_not_name_still_says_wha
     assert step["label"] == "Filing a task", step
 
 
+def test_a_subagent_s_failed_call_says_nothing_of_the_turn_s_own_steps(api):
+    """A subagent's call carries no label, so a failed one must carry no status either: a reader would mark the turn's
+    last step (a stretch of thinking, its own call) as failed. The turn's own failed call still says so."""
+    r, msg, aid, after = started_run(api)
+    write(
+        api,
+        r,
+        aid,
+        (1, "tool", {"name": "Bash", "summary": "ls", "status": "failed", "parent_id": "t1"}),
+        (2, "tool", {"name": "Bash", "summary": "ls", "status": "failed"}),
+    )
+    steps = [d["output"] for _, d, _ in read(api, "ana-test", after, True)[0] if "output" in d]
+    assert [s.get("status") for s in steps] == [None, "failed"], steps
+
+
 def test_a_started_run_s_state_says_when_it_started(api):
     """A chat counts a run's time from its own start: the state event of a started run carries `started_at`."""
     r, msg, aid, after = started_run(api)

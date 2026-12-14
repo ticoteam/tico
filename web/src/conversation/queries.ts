@@ -725,22 +725,9 @@ export function seedRun(cid: string, r: LiveRun): void {
   });
 }
 
-/** A DM's agent already working when the chat opened or its stream reset (its bot status row names the run): its row
-    starts now, so the stream's next pieces carry on from it. It names no step, so the status row's own word shows
-    until the stream says one. Joined mid-run, it may be mid-sentence (the status's word may predate the reply), so its
-    words wait for its next piece. */
-export function joinRun(cid: string, w: BotWait): void {
-  const run = w.run_id;
-  if (w.state !== 'working' || !run) return;
-  setRuns(cid, (runs) => {
-    if (runs.some((x) => x.run === run)) return runs;
-    late.add(run);
-    return [...runs, { run, bot: w.actor, parts: [], typing: null, doing: 'think', ended: false }];
-  });
-}
-
 /** A run its view drew from a snapshot that has since ended without the stream saying so: its row goes. */
 export function dropRun(cid: string, run: string): void {
+  late.delete(run);
   setRuns(cid, (runs) => (runs.some((x) => x.run === run && !x.ended) ? runs.filter((x) => x.run !== run) : runs));
 }
 
@@ -771,7 +758,10 @@ export function stepRun(runs: LiveRun[], d: RunEvent): LiveRun[] {
       if (!d.bot_id) return runs;
       return [...runs, { run, bot: `bot:${d.bot_id}`, parts: [], typing: null, doing: 'think', ended: false, ...(since && { since }) }];
     }
-    if (r && !r.ended && d.state && d.state !== 'input') return runs.with(i, { ...r, ended: true });
+    if (r && !r.ended && d.state && d.state !== 'input') {
+      late.delete(run);
+      return runs.with(i, { ...r, ended: true });
+    }
     return runs;
   }
   // a compact delta is a thought: the reply's own words always come whole (backend/events.py _live_text)
@@ -789,7 +779,7 @@ export function stepRun(runs: LiveRun[], d: RunEvent): LiveRun[] {
   // a thought, a tool call or a whole message ends a stretch of words: what is typed next starts afresh
   if (thought || piece) late.delete(run);
   if (thought) return r.doing === 'think' && r.label === THINKING ? runs : runs.with(i, { ...r, doing: 'think', label: THINKING });
-  if (words && late.has(run)) return runs;
+  if (words && late.has(run)) return r.doing === 'work' && r.label === WRITING ? runs : runs.with(i, { ...r, doing: 'work', label: WRITING });
   const text = String(out.payload?.text ?? '');
   let next: LiveRun;
   if (words) {
@@ -825,6 +815,8 @@ export interface RunLine {
   seq: number;
   what: string;
   at: string;
+  /** A tool call's line: only such a line takes a failed status. */
+  call?: boolean;
   failed?: boolean;
 }
 
@@ -856,7 +848,7 @@ export function foldSteps(held: RunActivity, steps: readonly { seq: number; kind
       if (s.label) {
         calls += 1;
         what = s.label;
-      } else if (s.status && FAILED.has(s.status) && last) {
+      } else if (s.status && FAILED.has(s.status) && last?.call) {
         lines = lines.with(lines.length - 1, { ...last, failed: true });
         continue;
       }
@@ -866,7 +858,7 @@ export function foldSteps(held: RunActivity, steps: readonly { seq: number; kind
     if (what === null) continue;
     // a stretch of thinking or writing is one line, at its newest step
     if (last && last.what === what && (what === THINKING || what === WRITING)) lines = lines.with(lines.length - 1, { ...last, seq: s.seq, at: s.created_at });
-    else lines = [...lines, { seq: s.seq, what, at: s.created_at }];
+    else lines = [...lines, { seq: s.seq, what, at: s.created_at, ...(s.kind === 'tool' && { call: true }) }];
   }
   return { lines: lines.slice(-RUN_LINES), calls, after };
 }
@@ -958,7 +950,10 @@ export function installConversationLive(): void {
       // The posted reply takes its live row's place in the same frame: a run's reply, or a post it made with a tool
       // (its run in `by_run`, which wins over a `turn_id` its caller wrote, as the server reads them).
       const turn = m.refs?.by_run || m.refs?.turn_id;
-      if (turn) for (const id of new Set([cid, m.thread_id, m.conversation_id])) if (id) setRuns(id, (runs) => (runs.some((r) => r.run === turn) ? runs.filter((r) => r.run !== turn) : runs));
+      if (turn) {
+        late.delete(turn);
+        for (const id of new Set([cid, m.thread_id, m.conversation_id])) if (id) setRuns(id, (runs) => (runs.some((r) => r.run === turn) ? runs.filter((r) => r.run !== turn) : runs));
+      }
       // My own message echoed before its POST answered: the pending row gives way now, so it never shows twice.
       if (me && m.sender_id === me) {
         for (const id of new Set([cid, m.thread_id, m.conversation_id])) {
@@ -973,8 +968,8 @@ export function installConversationLive(): void {
       }
     }
   });
-  // The stream starts again from now: every live row goes (an open DM joins its agent's run again, Conversation.tsx),
-  // and no run stays waiting for a piece it may never send.
+  // The stream starts again from now: every live row goes (a run still working draws its bot status row until its next
+  // piece starts its row again), and no run stays waiting for a piece it may never send.
   onTopic('reset', () => {
     late.clear();
     for (const [key, runs] of queryClient.getQueriesData<LiveRun[]>({ queryKey: ['thread'] }))

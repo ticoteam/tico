@@ -16,7 +16,7 @@ import { CHAIN_VISIBLE_TEXT, TAINTED_PRIVATE_TEXT, VisibilityChip, visibilityTex
 import { Message } from './Message';
 import { TicoDot } from './TicoDot';
 import { showPageName } from '@/tico/pageName';
-import { markRead, waitsQuery, type Timeline } from './queries';
+import { liveKey, markRead, seedRun, waitsQuery, type Timeline } from './queries';
 import { feedLines } from '@/tico/feed';
 import { doneLines } from './taskDots';
 import type { ChatMessage } from './types';
@@ -1647,7 +1647,7 @@ describe("a live reply's status and controls", () => {
     expect(live()).toContain('Thinking… · 1m 12s');
   });
 
-  it('joins a DM run again after the stream starts over, so its tool labels show and no words start mid-sentence', () => {
+  it('after the stream starts over, shows what a DM run does from its status, its tool labels after, and no words mid-sentence', () => {
     show();
     emit('runs', [{ run_id: 'r1', conversation_id: T, bot_id: 'qa', state: 'running' }]);
     waiting(working());
@@ -1655,8 +1655,10 @@ describe("a live reply's status and controls", () => {
     expect(live()).toContain('Checking the');
 
     emit('reset', [{ seq: 5000 }]);
+    expect(live()).toContain('Thinking…');
     run({ kind: 'delta', payload: { text: ' label serv' } });
     expect(live()).not.toContain('label serv');
+    expect(live()).toContain('Writing a reply');
     run({ kind: 'tool', compact: true, label: 'Filing a task' });
     expect(live()).toContain('Filing a task');
     run({ kind: 'delta', payload: { text: 'Filed it.' } });
@@ -1711,5 +1713,61 @@ describe("a live reply's status and controls", () => {
     expect(document.querySelectorAll('.msg.is-live')).toHaveLength(1);
     expect(live()).toContain('Thinking…');
     expect(live()).toContain('queued for its next turn');
+  });
+  const task = (view?: { session: string }) => {
+    // the session's own read of the thread: the same messages
+    if (view) queryClient.setQueryData(['thread', T, 'timeline', view], queryClient.getQueryData(key));
+    return render(<Conversation id={T} variant="task" title="QA Owner" actor="bot:qa" view={view} />, { wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider> });
+  };
+
+  it("draws a task session's run from its snapshot though its status named the run first, with no DM Stop", () => {
+    task({ session: 'bot:qa' });
+    waiting(working());
+    // the session's own view seeds the run under way (sessions.tsx SessionRun): its reply so far is what the row shows
+    act(() => seedRun(T, { run: 'r1', bot: 'bot:qa', parts: [], typing: 'Half way through the ledger', doing: 'type', ended: false }));
+    expect(live()).toContain('Half way through the ledger');
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
+  });
+
+  it("shows no DM Stop on a task's comments, whose owner is the agent at work", () => {
+    task();
+    emit('runs', [{ run_id: 'r1', conversation_id: T, bot_id: 'qa', state: 'running' }]);
+    waiting(working());
+    run({ kind: 'tool', compact: true, label: 'Filing a task' });
+    expect(live()).toContain('Filing a task');
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
+  });
+
+  it('never brings back a run its posted reply replaced while the status still names it', () => {
+    show();
+    emit('runs', [{ run_id: 'r1', conversation_id: T, bot_id: 'qa', state: 'running' }]);
+    waiting(working());
+    run({ kind: 'tool', compact: true, label: 'Filing a task' });
+    emit('messages', [{ conversation_id: T, message: msg(3, 'bot:qa', 'Filed it.', { refs: { by_run: 'r1' } }) }]);
+    expect(queryClient.getQueryData<{ run: string }[]>(liveKey(T))?.some((r) => r.run === 'r1')).toBe(false);
+  });
+
+  it("keeps an open drawer open when the run's start arrives after its row", () => {
+    show();
+    emit('runs', [{ run_id: 'r1', conversation_id: T, bot_id: 'qa', state: 'leased' }]);
+    waiting(working({ since: undefined }));
+    fireEvent.click(screen.getByRole('button', { name: 'Steps' }));
+    emit('runs', [{ run_id: 'r1', conversation_id: T, bot_id: 'qa', state: 'running', at: at(3) }]);
+    expect(screen.getByRole('button', { name: 'Hide steps' }).getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it("stops reading a run's steps once they are refused", async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    serve((url) => {
+      gets.push(url);
+      return url.includes('/steps') ? { status: 403, body: { error: { code: 'forbidden', detail: 'No' } } } : { status: 200, body: {} };
+    });
+    show();
+    emit('runs', [{ run_id: 'r1', conversation_id: T, bot_id: 'qa', state: 'running' }]);
+    waiting(working());
+    fireEvent.click(screen.getByRole('button', { name: 'Steps' }));
+    expect(await screen.findByText("Its steps can't be read here")).toBeTruthy();
+    await act(async () => void vi.advanceTimersByTime(10_000));
+    expect(gets.filter((u) => u.includes('/steps'))).toHaveLength(1);
   });
 });
