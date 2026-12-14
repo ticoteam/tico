@@ -2,13 +2,15 @@
 
 import pytest
 
-from backend import agent_subscriptions, login_holds, readiness
+from backend import agent_subscriptions, execution, login_holds, readiness, start_places
+from backend import bot_settings as BS
 from backend import model_subscriptions as MS
 from backend.auth import Identity
 from backend.store import H
 from backend.tests.helpers.api import claim, get, post, restrict, unrelated_task_managers
 from backend.tests.helpers.credentials import setup
 from backend.tests.helpers.model_subscriptions import OTHER, add, company, machine, on, pick
+from backend.tests.helpers.task_lanes import RUNNER_CAPABILITIES
 
 UNTIL = "2999-11-22T09:00:00.000000Z"
 MODEL = "claude-sonnet-5-5"
@@ -162,3 +164,30 @@ def test_a_member_cannot_see_paid_by_waits_for_an_agent_they_cannot_read(api):
         restrict(c, "ops", people=["ana"])
     assert "paid_by_wait" in checks(api)
     assert "paid_by_wait" not in checks(api, "cara-test")
+
+
+def test_a_held_plan_holds_a_persons_message_that_the_person_lane_would_start(api):
+    """At its turn limit with only a task running, a person's message may take the bot's person lane, but never past
+    its Paid by plan: while the plan is held the message stays queued, and it starts once the hold clears."""
+    setup(api)
+    company(api)
+    on(api, "ops", "claude", MODEL)
+    with api.app.state.store.transaction() as c:
+        BS.write(c, "ops", {**BS.read(c, "ops"), "session": "task", "turns_at_once": 1})
+    box = machine(api, caps=("model_subscriptions_v1", agent_subscriptions.CAPABILITY, *RUNNER_CAPABILITIES))
+    sid = add(api, name="Primary plan")["id"]
+    pick(api, "ops", "claude", sid)
+    post(api, "tasks", {"owner": "ops", "title": "Count", "body": "Please count the March numbers."})
+    task = claim(api, box)
+    post(api, f"attempts/{task['id']}/started", {"thread_id": "t"}, box["token"])
+    hold(api, sid)
+    chat = post(api, "chat/ops", {"text": "Check the account."})
+    assert claim(api, box) is None
+    with api.app.state.store.transaction() as c:
+        queued = execution.queued_reasons(c, api.app.state.store.settings, box["runner_id"], "ops")
+        assert [(job["message_id"], why) for job, why in queued] == [(chat["id"], "payer_wait")]
+        assert start_places.at_turn_limit(c, "ops") and not start_places.at_turn_limit(c, "ops", person=True)
+        login_holds.try_now(c, "", login_holds.subscription_login(sid), "claude")
+    turn = claim(api, box)
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT message_id FROM jobs WHERE id=?", (turn["job_id"],)).fetchone()[0] == chat["id"]

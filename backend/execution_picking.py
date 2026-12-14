@@ -160,6 +160,7 @@ def _candidate(
             loads.holds.joined(failed.open_holds) if isinstance(loads.holds, E.claim_loads.Part) else loads.holds
         )
     now = E.H.now()
+    people_bots: set[Any] = set()
     for row in assigned:
         bot = row["bot"]
         if failed is not None and bot in failed.bots:
@@ -182,8 +183,10 @@ def _candidate(
                     loads=loads,
                     ignore_refusals=("not_ready", "readiness_unknown") if preparing else (),
                 )
-                if why:
+                if why and not E.people_only(why, config):
                     continue
+                if why:
+                    people_bots.add(bot)  # at its limit, only a person's message takes its person lane
                 followed_bot = follow(c, bot, config)
         except Exception as exc:
             # A check of one bot (its back-off or budget) that raises is that bot's alone: the claim passes it over.
@@ -199,6 +202,19 @@ def _candidate(
     if not bots:
         return None
     marks = ",".join("?" for _ in bots)
+    # Only a person's messages: on a computer that holds every other start (`people_only`), and of a bot at its limit
+    # with its person lane open. Filtered in the query, so a held backlog is never fetched nor primed on a poll.
+    persons_only = list(bots) if people_only else [bot for bot in bots if bot in people_bots]
+    person = E.H.in_person_name_sql()
+    if len(persons_only) == len(bots):
+        persons_sql, persons_args = f"AND {person} ", ()
+    elif persons_only:
+        persons_sql, persons_args = (
+            f"AND (j.bot_id NOT IN ({','.join('?' * len(persons_only))}) OR {person}) ",
+            tuple(persons_only),
+        )
+    else:
+        persons_sql, persons_args = "", ()
     live = E.live_tasks(c)
     # Readiness, spend and cooldown are checked once per bot, never once per queued job.
     # Keep human chat priority and interrupted-task/conversation fencing in the query.
@@ -215,12 +231,12 @@ def _candidate(
         # A turn refused while its full Claude login was being refreshed waits for the new token (claude_login.gap).
         f"AND NOT {E.claude_login.PARKED_SQL} "
         + ("AND j.id=? " if job_id is not None else "")
-        + ("AND " + E.H.in_person_name_sql() + " " if people_only else "")
+        + persons_sql
         +
         # A redirect first (it replaces a turn just stopped), then a person's chat. Prep yields its age
         # priority while its own call has a pending reply for the same bot.
         "ORDER BY j.redirect DESC,CASE WHEN "
-        + E.H.in_person_name_sql()
+        + person
         + " THEN 0 ELSE 1 END,"
         f"CASE j.bot_id {' '.join('WHEN ? THEN ?' for _ in bots)} ELSE 0 END,"
         "CASE WHEN j.created_at<? AND NOT EXISTS ("
@@ -234,6 +250,7 @@ def _candidate(
             *bots,
             assigned_runner,
             *((job_id,) if job_id is not None else ()),
+            *persons_args,
             *(v for bot in bots for v in (bot, held.get(bot, 0))),
             E.H.shift(E.H.now(), seconds=-E.QUEUE_STARVE_S),
         ),

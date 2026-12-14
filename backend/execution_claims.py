@@ -41,6 +41,7 @@ __all__ = [
     "held_before_start",
     "queued_task_sql",
     "claim_refusal",
+    "people_only",
     "relationship_readiness",
     "_claim_refusal",
     "unfenced_sql",
@@ -367,7 +368,9 @@ def claim_refusal(
     ignore_refusals: Any = (),
 ):
     """Why `runner`'s claim passes over all of `bot`'s queued work, or (None, config) when it may look at the bot's
-    jobs. A bot at its own "Turns at once" holds its work on every computer ("bot_limit") once nothing else holds it.
+    jobs. A bot at its own "Turns at once" holds its work on every computer ("bot_limit") once nothing else holds it:
+    ("bot_limit", config) while its person lane is open (start_places.PERSON_LANE), when a person's message may still
+    start (people_only), and ("bot_limit", None) when nothing may. A caller that only reads the reason holds it all.
     `loads` is the rows the checks read for the runner's bots (claim_loads.read), when the caller has them; without
     them each check reads its own rows as before.
     `ignore_refusals`: diagnostics skip last-boot predicates but still check later holds; admission never uses it."""
@@ -386,13 +389,19 @@ def claim_refusal(
         loads=loads,
         ignore_refusals=ignore_refusals,
     )
-    if (
-        why is None
-        and (limit := E.start_places.bot_limit(config)) is not None
-        and (loads.held_of(c, bot) if loads is not None else E.start_places.bot_held(c, bot)) >= limit
-    ):
-        return "bot_limit", None
+    if why is None and (limit := E.start_places.bot_limit(config)) is not None:
+        held = loads.held_of(c, bot) if loads is not None else E.start_places.bot_held(c, bot)
+        if E.start_places.bot_full(c, bot, limit, held):
+            persons = loads.persons_of(c, bot) if loads is not None else None
+            lane = not E.start_places.bot_full(c, bot, limit, held, person=True, persons=persons)
+            return "bot_limit", (config if lane else None)
     return why, config
+
+
+def people_only(why: Any, config: Any):
+    """Whether claim_refusal holds only the bot's work that answers no person: at its limit with its person lane open,
+    the claim passes over every other job (as "bot_limit") and may hand out a person's message."""
+    return why == "bot_limit" and config is not None
 
 
 def relationship_readiness(ready: Any):
@@ -1237,7 +1246,8 @@ def bot_claimable(
         loads=loads,
         ignore_refusals=ignore_refusals,
     )
-    if why:
+    lane = E.people_only(why, config)
+    if why and not lane:
         if oldest:
             first = min(
                 cast(Any, rows)(c, E.queued_jobs_sql(), (bot,)), key=lambda j: (j["created_at"], j["id"]), default=None
@@ -1250,7 +1260,11 @@ def bot_claimable(
     queue = cast(Any, rows)(c, E.queued_jobs_sql(), (bot,))
     for job in sorted(queue, key=lambda j: (j["created_at"], j["id"])) if oldest else queue:
         person = bool(job["person_sent"])
-        why = E.job_reason(c, settings, runner, job, followed, ready, busy, live, loads)
+        why = (
+            "bot_limit"
+            if lane and not person
+            else E.job_reason(c, settings, runner, job, followed, ready, busy, live, loads)
+        )
         if why is None or why in ignore_refusals or (oldest and why != "lane_held"):
             return result(None if why in ignore_refusals else why, job["created_at"], person, job["id"])
         if refused is None or job["created_at"] < refused[0]:
@@ -1310,7 +1324,8 @@ def queued_reasons(
     )
     if oldest:
         queue = sorted(queue, key=lambda j: (j["created_at"], j["id"]))
-    if why:
+    lane = E.people_only(why, config)
+    if why and not lane:
         for job in queue:
             yield job, why
         return
@@ -1318,6 +1333,9 @@ def queued_reasons(
     followed = cast(Any, follow)(c, bot, config)
     live = E.live_tasks(c)
     for job in queue:
+        if lane and not job["person_sent"]:
+            yield job, "bot_limit"
+            continue
         why = E.job_reason(c, settings, runner, job, followed, ready, busy, live, loads, worktree_waits=worktree_waits)
         yield job, None if why in ignore_refusals else why
 

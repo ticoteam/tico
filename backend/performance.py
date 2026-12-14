@@ -550,9 +550,10 @@ def _iso(ts):
     return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(ts)) + ".000000Z"  # sorts with H.now() stamps
 
 
-def _runs(c, runner_id, start, end, limit=500):
+def _runs(c, runner_id, start, end, limit=500, person=False):
     """The turns this computer ran that overlap [start, end), oldest first: this server's own record. A busy window
-    keeps its newest `limit`. `runner_id` may be a list: the computer and the ones it replaced (`earlier`)."""
+    keeps its newest `limit`. `runner_id` may be a list: the computer and the ones it replaced (`earlier`). `person`
+    adds whether each turn answered a person (start_places.from_person), two primary-key reads a turn."""
     # A leased turn counts from its lease: the runner reports `started_at` once its harness is up. Only the turns still
     # open or finished since `start` are read (attempts_runner_finished, two index ranges): an open overload runs this
     # under the write lock on every post, and visiting each turn the computer ever ran held that lock ~100 s on a slow
@@ -560,8 +561,14 @@ def _runs(c, runner_id, start, end, limit=500):
     ids = [runner_id] if isinstance(runner_id, str) else list(runner_id)
     marks = ",".join("?" * len(ids))
     return c.execute(
-        "SELECT a.id,a.bot_id,coalesce(a.started_at,a.created_at) started_at,a.finished_at,a.state,a.usage_model AS model "
-        f"FROM attempts a WHERE a.rowid IN (SELECT rowid FROM attempts WHERE runner_id IN ({marks}) "
+        "SELECT a.id,a.bot_id,coalesce(a.started_at,a.created_at) started_at,a.finished_at,a.state,a.usage_model AS model"
+        + (
+            ",EXISTS(SELECT 1 FROM jobs j JOIN messages m ON m.id=j.message_id WHERE j.id=a.job_id "
+            f"AND {H.in_person_name_sql()}) person "
+            if person
+            else " "
+        )
+        + f"FROM attempts a WHERE a.rowid IN (SELECT rowid FROM attempts WHERE runner_id IN ({marks}) "
         f"AND finished_at>=? UNION ALL SELECT rowid FROM attempts WHERE runner_id IN ({marks}) AND finished_at IS NULL) "
         "AND coalesce(a.started_at,a.created_at)<? ORDER BY coalesce(a.started_at,a.created_at) DESC LIMIT ?",
         (*ids, _iso(start), *ids, _iso(end), limit),
@@ -577,14 +584,17 @@ def ran(c, runner_id, start, end):
     return [{"bot": b, "model": m, "runs": n} for (b, m), n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
 
 
-def at_once(c, runner_id, start, end, since=None):
+def at_once(c, runner_id, start, end, since=None, lane=False):
     """Who ran during [start, end): each bot once, with the most of its turns that ran at the same moment, most first.
     `ran` counts every turn of the window and splits a bot by model (a turn still running has none yet), so a bot
     limited to 3 turns at once read "x4, x4". With `since` ({bot: stamp}), only those bots are read, counting only
-    their turns that started at or after their stamp."""
+    their turns that started at or after their stamp. `lane` counts each moment past the bot's person lane: one turn
+    fewer while exactly one of its turns then answers a person (start_places.allowed_turns), what its limit is held to."""
+    from .start_places import PERSON_LANE
+
     edges = {}
     lo = _iso(start)
-    for r in _runs(c, runner_id, start, end):
+    for r in _runs(c, runner_id, start, end, person=lane):
         name = r["bot_id"].removeprefix("bot:")
         if since is not None and (name not in since or r["started_at"] < since[name]):
             continue
@@ -592,27 +602,30 @@ def at_once(c, runner_id, start, end, since=None):
         if r["finished_at"] and r["finished_at"] <= lo:
             continue
         bot = edges.setdefault(name, [])
-        bot.append((max(r["started_at"], lo), 1))
+        person = int(bool(lane and r["person"]))
+        bot.append((max(r["started_at"], lo), 1, person))
         # A turn with no end runs to the window's end, even a lease that lapsed and is not yet swept, which
         # start_places.bot_held no longer counts: the alert may read one turn high for a sweep interval at most.
         if r["finished_at"]:
-            bot.append((r["finished_at"], -1))
+            bot.append((r["finished_at"], -1, -person))
     peaks = {}
     for bot, marks in edges.items():
-        now = peak = 0
-        for _, step in sorted(marks):  # an end (-1) sorts before a start at the same instant: never side by side
+        now = persons = peak = 0
+        # An end (-1) sorts before a start at the same instant: never side by side.
+        for _, step, person in sorted(marks):
             now += step
-            peak = max(peak, now)
+            persons += person
+            peak = max(peak, now - (PERSON_LANE if persons == 1 else 0))
         peaks[bot] = peak
     return [{"bot": b, "runs": n} for b, n in sorted(peaks.items(), key=lambda kv: (-kv[1], kv[0]))]
 
 
 def with_limits(c, runner_id, start, end, seen=()):
     """The overload's busiest bots (`at_once`, eight at most), each with its "Turns at once" as `limit` when it has one,
-    and `over` when it broke that limit. Only the bot's turns that started after its settings last changed count
-    towards `over`: a turn started before a limit was set or lowered started under no limit or a higher one. The
-    settings' last change stands in for when the limit was set, so a later, unrelated change can hide a breach, but
-    none is ever invented. `seen` is the overload's rows so far: a bot once found over keeps that limit and `over`, so
+    and `over` when it broke that limit past its person lane. Only the bot's turns that started after its settings last
+    changed count towards `over`: a turn started before a limit was set or lowered started under no limit or a higher
+    one. The settings' last change stands in for when the limit was set, so a later, unrelated change can hide a
+    breach, but none is ever invented. `seen` is the overload's rows so far: a bot once found over keeps that limit and `over`, so
     raising the limit while the overload is open does not erase the breach."""
     from . import bot_settings as BS
     from .start_places import bot_limit
@@ -630,7 +643,7 @@ def with_limits(c, runner_id, start, end, seen=()):
         if limit is not None:
             limits[b["bot"]] = limit
             since[b["bot"]] = row["updated_at"] or ""
-    under = {r["bot"]: r["runs"] for r in at_once(c, runner_id, start, end, since)} if since else {}
+    under = {r["bot"]: r["runs"] for r in at_once(c, runner_id, start, end, since, lane=True)} if since else {}
     out = []
     for b in bots:
         if b["bot"] in kept:

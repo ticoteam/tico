@@ -576,7 +576,8 @@ them again only when they change. A bot's Home and its own thread use the local
 task's own worktree (`sessions/bot-<slug>/<task>`), beside the bot's other tasks. A bot never has two turns on
 one task at once: a wake about a task its turn is on goes into that turn, or waits for the next one there. A bot's own
 **Turns at once** caps its turns across all computers; at the limit its queued work waits and says so ("At its turn
-limit"), and its other bots keep their turns. A task a bot
+limit"), and its other bots keep their turns. A person's message may start one turn past the limit while none of the
+bot's turns answers a person ([Sessions](sessions.md#many-tasks-at-once)). A task a bot
 files for itself during a turn starts its own turn once that turn ends (or after 5 minutes), and not at all if that
 turn finished, closed or parked it. Only that
 computer knows which thread
