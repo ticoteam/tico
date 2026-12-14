@@ -666,3 +666,81 @@ def test_slack_mentions_channel_marked_done_does_not_reopen_on_unrelated_message
     with api.app.state.store.transaction() as c:
         threads.post(c, "human:ben", ch, "@ana hotfix needs your eyes")
     assert ch in lane(api, "ana-test")[0]
+
+
+def test_threads_older_than_45_days_stay_out_of_inbox_unless_pinned_snoozed_or_active_in_subthread(api):
+    """Unpinned, unsnoozed threads whose latest open-subtree activity is older than 45 days do not surface in Inbox;
+    pinned threads, snoozed threads, and old roots with a recent subthread reply stay visible."""
+    stale_ts = H.shift(H.now(), days=-(IT.INBOX_MAX_AGE_DAYS + 5))
+    fresh_root = members_thread(api, title="Fresh")
+    say(api, fresh_root, "@ana fresh question")
+
+    stale_root = members_thread(api, title="Stale")
+    say(api, stale_root, "@ana old question")
+
+    pinned_root = members_thread(api, title="Pinned stale")
+    say(api, pinned_root, "@ana pinned old question")
+
+    snoozed_root = members_thread(api, title="Snoozed stale")
+    say(api, snoozed_root, "@ana snoozed old question")
+
+    sub_root = members_thread(api, title="Old root with fresh subthread")
+    parent_msg = say(api, sub_root, "@ana original question")
+    with api.app.state.store.transaction() as c:
+        sub = threads.sub_thread(c, "human:cara", parent_msg["id"])["id"]
+    say(api, sub, "@ana recent follow-up")
+
+    snoozed_ver = lane(api, "ana-test")[0][snoozed_root]["item_version"]
+    put(
+        api,
+        "inbox/marks",
+        {
+            "item_ref": f"thread:{snoozed_root}",
+            "state": "snoozed",
+            "until": H.shift(H.now(), days=3),
+            "expected_version": snoozed_ver,
+        },
+        token="ana-test",
+    )
+
+    closed_sub_root = members_thread(api, title="Old root with closed recent subthread")
+    closed_parent_msg = say(api, closed_sub_root, "@ana original question")
+    with api.app.state.store.transaction() as c:
+        closed_sub = threads.sub_thread(c, "human:cara", closed_parent_msg["id"])["id"]
+    say(api, closed_sub, "@ana follow-up in closed sub")
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE conversations SET closed_at=? WHERE id=?", (H.now(), closed_sub))
+
+    # Snoozed >45d task-thread @mention (reaches Inbox via `extra`, not main walk) stays in Snoozed.
+    extra_task_root = task_thread(api)
+    with api.app.state.store.transaction() as c:
+        threads.post(c, "human:ben", extra_task_root, "@ana snoozed task mention")
+    extra_ver = lane(api, "ana-test")[0][extra_task_root]["item_version"]
+    put(
+        api,
+        "inbox/marks",
+        {
+            "item_ref": f"thread:{extra_task_root}",
+            "state": "snoozed",
+            "until": H.shift(H.now(), days=3),
+            "expected_version": extra_ver,
+        },
+        token="ana-test",
+    )
+
+    with api.app.state.store.transaction() as c:
+        for rid in (stale_root, pinned_root, snoozed_root, sub_root, closed_sub_root, extra_task_root):
+            c.execute("UPDATE conversations SET created_at=?, last_message_at=? WHERE id=?", (stale_ts, stale_ts, rid))
+            c.execute("UPDATE messages SET created_at=? WHERE conversation_id=?", (stale_ts, rid))
+
+    put(api, "inbox/marks", {"item_ref": f"thread:{pinned_root}", "pinned": True}, token="ana-test")
+
+    listed, _ = lane(api, "ana-test")
+    assert fresh_root in listed
+    assert stale_root not in listed, "unpinned >45d thread stays out of Inbox"
+    assert closed_sub_root not in listed, "closed recent subthread must not revive a >45d root"
+    assert pinned_root in listed, "pinned >45d thread stays visible"
+    assert sub_root in listed, "old root with recent open subthread activity stays visible"
+    snoozed_ids = {i["thread_id"] for i in get(api, "inbox?lane=threads&section=snoozed", token="ana-test")["items"]}
+    assert snoozed_root in snoozed_ids, "snoozed >45d walk thread stays in Snoozed"
+    assert extra_task_root in snoozed_ids, "snoozed >45d task-mention thread stays in Snoozed"
