@@ -7,7 +7,6 @@ Pure stdlib. The server repeats every rule here (backend/files.py): this module 
 client refuse early, with a reason, before any bytes are sent. See docs/files.md.
 """
 
-import hashlib
 import io
 import mimetypes
 import os
@@ -290,6 +289,8 @@ def check_media(path, name):
 
 
 def sha256(data):
+    import hashlib  # here: loading OpenSSL costs every command line that only parses
+
     return hashlib.sha256(data).hexdigest()
 
 
@@ -507,6 +508,8 @@ def _s3_etag(head):
 
 
 def file_sha256(path):
+    import hashlib  # here: loading OpenSSL costs every command line that only parses
+
     digest = hashlib.sha256()
     with open(path, "rb") as stream:
         while chunk := stream.read(MB):

@@ -2,7 +2,6 @@
 
 Moved from clients/hubtools.py; clients/commands/__init__.py says how the table is put together."""
 
-import hashlib
 import json
 import re
 from urllib.parse import quote
@@ -632,6 +631,8 @@ def repo_update(api, args):
     writes=True,
 )
 def repo_review(api, args):
+    import hashlib  # here: loading OpenSSL costs every command line that only parses
+
     body = {key: args[key] for key in ("repository", "number", "head", "verdict", "body")}
     key = args.get("operation_id") or "review-" + hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
     return api.post("github/reviews", body, key=key)

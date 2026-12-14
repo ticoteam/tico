@@ -3,7 +3,6 @@
 Moved from clients/hubtools.py; clients/commands/__init__.py says how the table is put together."""
 
 import base64
-import hashlib
 import json
 import os
 import re
@@ -13,7 +12,6 @@ from clients.cli_spec import Arg, Command, Group
 from clients.commands._registry import tool
 from clients.commands._schemas import TASK_ID, _key, _s
 from clients.commands._shared import json_file
-from clients.gateway import DATA_JOB
 from clients.tico import APIError
 
 
@@ -311,7 +309,7 @@ def data_url_of(ref, kinds=("image/png", "image/jpeg", "image/webp")):
         raise ValueError(f"{path.name} is not a {words} of 2 MiB or less")
     return f"data:{mime};base64," + base64.b64encode(data).decode(), {
         "name": path.name,
-        "sha256": hashlib.sha256(data).hexdigest(),
+        "sha256": _sha256(data).hexdigest(),
     }
 
 
@@ -745,6 +743,8 @@ def gateway_email_check(api, args):
     required=("id",),
 )
 def gateway_job(api, args):
+    from clients.gateway import DATA_JOB  # here, not with the tool table: clients/gateway.py loads the network stack
+
     job_id = str(args["id"])
     if not DATA_JOB.fullmatch(job_id):
         raise ValueError("Use the job id a Gateway lookup answered (gd_ and 24 hex digits)")
@@ -914,3 +914,9 @@ GATEWAY = (
         example="tico gateway job gd_0123456789abcdef01234567",
     ),
 )
+
+
+def _sha256(data):
+    import hashlib  # here: loading OpenSSL costs every command line that only parses
+
+    return hashlib.sha256(data)
