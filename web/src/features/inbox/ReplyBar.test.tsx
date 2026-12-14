@@ -263,4 +263,51 @@ describe('the Inbox’s reply box', () => {
     await act(async () => landA({ id: 'm1' }));
     expect(elB.value).toBe('Draft on B');
   });
+
+  it('Team segment keeps a completely separate draft from external Email, never calls replyMail or onSent, and posts only to the linked Team chat', async () => {
+    const onSent = vi.fn();
+    sent.message.mockResolvedValue({ id: 'm-team' });
+    const mailWithSide: InboxItem = {
+      ...mail,
+      side: { thread_id: 'side-99', unread: 0, last_line: '', members: ['human:ana'], passed: false },
+    };
+    const c = (drawn = client());
+    const r = render(
+      <QueryClientProvider client={c}>
+        <ReplyBar item={mailWithSide} segment="source" onSent={onSent} />
+      </QueryClientProvider>,
+    );
+    const emailBox = (await box('Email Priya Shah')) as HTMLTextAreaElement;
+    fireEvent.change(emailBox, { target: { value: 'Customer draft stays untouched' } });
+
+    r.rerender(
+      <QueryClientProvider client={c}>
+        <ReplyBar item={mailWithSide} segment="team" onSent={onSent} />
+      </QueryClientProvider>,
+    );
+    const teamBox = (await box('Message team')) as HTMLTextAreaElement;
+    expect(teamBox.value).toBe('');
+    expect(teamBox.getAttribute('aria-autocomplete')).toBe('list');
+    fireEvent.change(teamBox, { target: { value: '@ana check discount' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() =>
+      expect(sent.message).toHaveBeenCalledWith({
+        id: 'side-99',
+        variant: 'side',
+        text: '@ana check discount',
+        me: 'human:dana',
+        retry: expect.stringMatching(/^tmp:/),
+      }),
+    );
+    expect(sent.mail).not.toHaveBeenCalled();
+    expect(onSent).not.toHaveBeenCalled();
+
+    // Switching back to Email restores the untouched customer draft.
+    r.rerender(
+      <QueryClientProvider client={c}>
+        <ReplyBar item={mailWithSide} segment="source" onSent={onSent} />
+      </QueryClientProvider>,
+    );
+    expect(((await box('Email Priya Shah')) as HTMLTextAreaElement).value).toBe('Customer draft stays untouched');
+  });
 });

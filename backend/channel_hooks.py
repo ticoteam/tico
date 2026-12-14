@@ -266,6 +266,13 @@ class Mail(Protocol):
         the thread is not `needs_owner`; returns the archived message ids (or [])."""
         ...
 
+    def inbox_mail_snapshot(
+        self, c: Any, who: Any, mailbox_id: str, thread_id: str, modes: dict[str, str] | None = None
+    ) -> tuple[str, str, str, bool, int] | None:
+        """Read a Gmail thread the caller may read and return `(subject, quoted_snapshot, address, was_personal,
+        msg_count)` for a Team side chat."""
+        ...
+
     def taint_personal_read(self, store: Any, who: Any, mailbox: str) -> None:
         """Personal mail's words reached `who` (`mailbox` was personal when read): an Assistant turn is tainted, without
         reading the mailbox's kind again."""

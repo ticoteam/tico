@@ -67,7 +67,7 @@ function page(items: InboxItem[], more: Partial<Inbox> = {}): Inbox {
     reset: false,
     section: 'main',
     lane: 'all',
-    counts: { main: items.length, hidden: 0, snoozed: 0, capped: false, lanes: { tasks: 0, threads: items.length, mail: 0 } },
+    counts: { main: items.length, hidden: 0, snoozed: 0, passed: 0, capped: false, lanes: { tasks: 0, threads: items.length, mail: 0 } },
     mail_status: 'unconfigured',
     partial_coverage: false,
     ranked_by: 'rules',
@@ -248,7 +248,7 @@ describe('the Inbox page', () => {
   });
 
   it('Snoozed, from the ⋯, reads the snoozed section and says so; Hidden’s count says 99+ as the read is capped', async () => {
-    answer = page([item(1, 0.5)], { counts: { main: 99, hidden: 40, snoozed: 3, capped: true, lanes: { tasks: 60, threads: 1, mail: 38 } } });
+    answer = page([item(1, 0.5)], { counts: { main: 99, hidden: 40, snoozed: 3, passed: 2, capped: true, lanes: { tasks: 60, threads: 1, mail: 38 } } });
     draw();
     await screen.findByTestId('card');
     fireEvent.click(screen.getByRole('button', { name: 'More' }));

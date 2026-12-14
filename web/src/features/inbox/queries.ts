@@ -1,10 +1,38 @@
 import { infiniteQueryOptions, queryOptions, type InfiniteData } from '@tanstack/react-query';
 import { ApiError, operation } from '@/api/client';
-import type { Inbox, InboxCount, InboxItem, InboxMark, InboxRules, InboxSource, InboxSources, InboxSourcesBody } from '@/api/schema';
+import type {
+  Inbox,
+  InboxCount,
+  InboxItem,
+  InboxMark,
+  InboxPassBody,
+  InboxPassedFrom,
+  InboxPassResult,
+  InboxReturnBody,
+  InboxReturnResult,
+  InboxRules,
+  InboxSideChat,
+  InboxSource,
+  InboxSources,
+  InboxSourcesBody,
+} from '@/api/schema';
 import { queryClient, quietRoot } from '@/data';
 import { newId } from '@/lib/ids';
 
-export type { Inbox, InboxCount, InboxItem, InboxSource, InboxSources, InboxSourcesBody };
+export type {
+  Inbox,
+  InboxCount,
+  InboxItem,
+  InboxPassBody,
+  InboxPassedFrom,
+  InboxPassResult,
+  InboxReturnBody,
+  InboxReturnResult,
+  InboxSideChat,
+  InboxSource,
+  InboxSources,
+  InboxSourcesBody,
+};
 export type InboxSourceMode = InboxSource['mode'];
 /** A page of the Inbox with `read_seq`: its read's number in the order this browser started reads. The rules it carries
     are the server's as of some moment after that start, so a read numbered past a save's `after_read` saw the save,
@@ -15,7 +43,7 @@ async function numbered(read: Promise<Inbox>, seq: number): Promise<InboxRead> {
   return { ...(await read), read_seq: seq };
 }
 export type Lane = 'all' | 'tasks' | 'threads' | 'mail';
-export type Section = 'main' | 'hidden' | 'snoozed';
+export type Section = 'main' | 'hidden' | 'snoozed' | 'passed';
 
 /* The Inbox is derived on the server from tasks, threads and mail each time it is read: no topic carries it, so it is
    read again after the person's own writes, on reconnect and when the page opens stale. Nothing polls. */
@@ -93,6 +121,16 @@ export function commentOnTask(task: string, text: string, id: string) {
 /** Mark one of the person's own items: snooze, Done (a thread, with its read marks in the same write), clear, pin. */
 export function markItem(body: InboxMark, opts: SendOptions = {}) {
   return operation('PUT /api/v2/inbox/marks', { body }, { idempotencyKey: newId(), ...opts });
+}
+
+/** Pass an Inbox item to one or more teammates or agents via its linked private Team side chat. */
+export function passItem(body: InboxPassBody): Promise<InboxPassResult> {
+  return operation('POST /api/v2/inbox/pass', { body }, { idempotencyKey: newId() });
+}
+
+/** Hand a delegated Inbox item back to its owner's Main Inbox (callable by a delegate or by the owner). */
+export function returnPassedItem(body: InboxReturnBody): Promise<InboxReturnResult> {
+  return operation('POST /api/v2/inbox/pass/return', { body }, { idempotencyKey: newId() });
 }
 
 /** Save the person's Inbox Rules. `after_read` is the number of the last Inbox read started when the save's answer came:

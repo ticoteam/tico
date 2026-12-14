@@ -2,7 +2,7 @@ import { timelineKey, type ChatMessage } from '@/conversation';
 import { queryClient } from '@/data';
 import { toast } from '@/kit/Toast';
 import type { Commits, Send } from './commits';
-import { isMoved, markItem, organizeMail, rereadInbox, type InboxItem } from './queries';
+import { isMoved, markItem, organizeMail, passItem, rereadInbox, returnPassedItem, type InboxItem, type InboxPassBody } from './queries';
 
 /** At most this many threads of one item are read by a Mark read (the server's READ_MARKS_MAX). */
 const READ_MARKS_MAX = 20;
@@ -39,17 +39,18 @@ export function inlineOf(item: InboxItem): 'ask' | 'hold' | 'request' | null {
   return null;
 }
 
-/** What a pending triage does to its card: a read leaves every view; a snooze leaves all but Snoozed. */
-export type Pending = 'read' | 'snooze';
+/** What a pending triage does to its card: a read leaves every view; a snooze leaves all but Snoozed; a pass leaves all
+    but With others. */
+export type Pending = 'read' | 'snooze' | 'pass';
 
 /** One version of one item: a new message is a new version, which a triage of the old one never hides. */
 export const pendingKey = (item: Pick<InboxItem, 'item_ref' | 'item_version'>) => `${item.item_ref}\u0000${item.item_version}`;
 
-/** The cards to show: one whose triage is pending is out of view, but a snoozed one stays in the Snoozed view. */
+/** The cards to show: one whose triage is pending is out of view, keeping snoozed in Snoozed and passed in Passed. */
 export function visible(items: readonly InboxItem[], pending: ReadonlyMap<string, Pending>, section: string): InboxItem[] {
   return items.filter((i) => {
     const kind = pending.get(pendingKey(i));
-    return !kind || (section === 'snoozed' && kind === 'snooze');
+    return !kind || (section === 'snoozed' && kind === 'snooze') || (section === 'passed' && kind === 'pass');
   });
 }
 
@@ -219,6 +220,41 @@ export async function pin(item: InboxItem, pinned = true) {
     toast({ text: pinned ? "Couldn't pin it" : "Couldn't unpin it", kind: 'failed' });
   } finally {
     void rereadInbox();
+  }
+}
+
+/** Pass an Inbox item to teammates or agents: with `wait` true it leaves Main for With others. */
+export async function passToTeam(t: Triage, item: InboxItem, body: InboxPassBody, names?: string[]) {
+  if (body.wait !== false) t.hold(item, 'pass');
+  try {
+    const res = await passItem(body);
+    const who = names && names.length ? `With ${names.slice(0, 2).join(', ')}${names.length > 2 ? ` +${names.length - 2}` : ''}` : 'Passed';
+    toast({ text: body.wait === false ? 'Added to Team chat' : who });
+    await rereadInbox();
+    return res;
+  } catch (e) {
+    failed(e, 'pass it');
+    void rereadInbox();
+    return null;
+  } finally {
+    if (body.wait !== false) t.release(item);
+  }
+}
+
+/** Hand a delegated item back to its owner's Main Inbox (delegate "Send back" or owner "Take back"). */
+export async function returnToOwner(t: Triage, item: InboxItem, threadId: string, opts: { takeBack?: boolean; note?: string } = {}) {
+  t.hold(item, 'read');
+  try {
+    await returnPassedItem({ thread_id: threadId, ...(opts.note ? { note: opts.note } : {}) });
+    toast({ text: opts.takeBack ? 'Back in your Inbox' : 'Sent back' });
+  } catch (e) {
+    failed(e, opts.takeBack ? 'take it back' : 'send it back');
+  } finally {
+    try {
+      await rereadInbox();
+    } finally {
+      t.release(item);
+    }
   }
 }
 

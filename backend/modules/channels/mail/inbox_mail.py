@@ -520,3 +520,69 @@ def archive_thread(c, who, mailbox_id, thread_id):
     gmail_live.organize(c, address, msg_ids, remove=("INBOX",))
     invalidate(address)
     return msg_ids
+
+
+_SNAPSHOT_MAX = 3000
+
+
+def _clip_snapshot(text: str, limit: int) -> str:
+    clean = text.strip()
+    if len(clean) <= limit:
+        return clean
+    return clean[: max(0, limit - 1)].rstrip() + "…"
+
+
+def address_for(c, who, mailbox_id, *, modes=None) -> str | None:
+    """Resolve the email address of `mailbox_id` when `who` may read it in Inbox, else None."""
+    if mailbox_id == DEMO_MAILBOX:
+        return None
+    saved = modes or {}
+    box = own_mailbox(c, who)
+    if box is not None and box["id"] == mailbox_id:
+        return _key(box["address"]) if saved.get(source_id(mailbox_id), "all") == "all" else None
+    if saved.get(source_id(mailbox_id)) != "all":
+        return None
+    for mid, addr, _kind, _is_own in _readable_boxes(c, who):
+        if mid == mailbox_id:
+            return _key(addr)
+    return None
+
+
+def snapshot_thread(c, who, mailbox_id, thread_id, *, modes=None) -> tuple[str, str, str, bool, int] | None:
+    """Read a Gmail thread the caller owns/may read and return `(subject, quoted_snapshot, address, was_personal,
+    msg_count)` for sharing in a Team side chat. Attachments are listed by filename only (never copied). Returns None
+    when unavailable or demo."""
+    from backend.modules.channels.mail import mail as mail_routes
+
+    addr = address_for(c, who, mailbox_id, modes=modes)
+    if not addr:
+        return None
+    checked_addr, was_personal = mail_routes.require_mailbox_read(c, who, addr)
+    messages = gmail_live.thread(c, checked_addr, thread_id)
+    if not messages:
+        return None
+    subject = str(messages[-1].get("subject") or messages[0].get("subject") or "").strip()
+    blocks: list[str] = []
+    budget = _SNAPSHOT_MAX
+    for m in messages[-4:]:
+        sender = str(m.get("from_header") or m.get("from") or "Unknown sender").strip()
+        date = str(m.get("date") or "").strip()
+        body = str(m.get("body") or m.get("snippet") or "").strip()
+        atts = [
+            str(a.get("name") or a.get("filename") or "").strip()
+            for a in (m.get("attachments") or [])
+            if isinstance(a, dict) and str(a.get("name") or a.get("filename") or "").strip()
+        ]
+        head = f"> **{sender}**" + (f" ({date})" if date else "")
+        parts = [head]
+        if body:
+            clipped = _clip_snapshot(body, min(900, max(200, budget)))
+            parts.extend(f"> {line}" for line in clipped.splitlines())
+        if atts:
+            parts.append(f"> Attachments: {', '.join(atts[:10])}")
+        block = "\n".join(parts)
+        if budget - len(block) < 0 and blocks:
+            break
+        blocks.append(block)
+        budget -= len(block)
+    return subject, "\n>\n".join(blocks), checked_addr, bool(was_personal), len(messages)

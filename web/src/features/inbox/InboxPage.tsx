@@ -51,14 +51,16 @@ const typing = (e: KeyboardEvent) => {
 export interface InboxProps {
   /** the lane an address narrows it to (`?lane=`: an old Threads link opens All threads) */
   lane?: Lane;
-  /** the section it opens on (`?section=snoozed`: an old Snoozed link) */
-  section?: Extract<Section, 'main' | 'snoozed'>;
+  /** the section it opens on (`?section=snoozed` or `?section=passed`) */
+  section?: Extract<Section, 'main' | 'snoozed' | 'passed'>;
 }
 
 export function InboxPage({ lane: openLane = 'all', section: openSection = 'main' }: InboxProps = {}) {
   const [lane, setLane] = useState<Lane>(openLane === 'threads' ? 'all' : openLane);
-  const [section, setSection] = useState<Extract<Section, 'main' | 'snoozed'>>(openSection);
+  const [section, setSection] = useState<Extract<Section, 'main' | 'snoozed' | 'passed'>>(openSection);
   const [everyThread, setEveryThread] = useState(openLane === 'threads');
+  const [segmentState, setSegmentState] = useState<{ ref: string; value: 'source' | 'team' }>({ ref: '', value: 'source' });
+  const [passOpenFor, setPassOpenFor] = useState<string | null>(null);
   // a new address (a link followed while the Inbox is open) opens its view again
   const [opened, setOpened] = useState(`${openLane}:${openSection}`);
   if (opened !== `${openLane}:${openSection}`) {
@@ -66,6 +68,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
     setLane(openLane === 'threads' ? 'all' : openLane);
     setSection(openSection);
     setEveryThread(openLane === 'threads');
+    setPassOpenFor(null);
   }
   const [rulesOpen, setRulesOpen] = useState(false);
   const [hiddenOpen, setHiddenOpen] = useState(false);
@@ -196,11 +199,13 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
     setLane('all');
     setSection('main');
     setEveryThread(false);
+    setPassOpenFor(null);
     restart();
   };
-  const showSnoozed = (on: boolean) => {
-    setSection(on ? 'snoozed' : 'main');
+  const showSection = (next: Extract<Section, 'main' | 'snoozed' | 'passed'>) => {
+    setSection(next);
     setEveryThread(false);
+    setPassOpenFor(null);
     restart();
   };
   const commits = useCommits();
@@ -220,7 +225,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
       const key = pendingKey(item);
       setPending((m) => new Map(m).set(key, kind));
       // the next card shows in its place, unless the person already moved on from it (a reply that lands late)
-      if (!on || pendingKey(on) !== key || (view === 'snoozed' && kind === 'snooze')) return;
+      if (!on || pendingKey(on) !== key || (view === 'snoozed' && kind === 'snooze') || (view === 'passed' && kind === 'pass')) return;
       const next = now[now.indexOf(on) + 1]?.item_ref ?? null;
       tookPlace.current.set(key, next);
       setAt(next);
@@ -298,10 +303,18 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
     card.animate([{ opacity: 0.35 }, { opacity: 1 }], { duration: 160, easing: 'cubic-bezier(.23,1,.32,1)' });
   }, [shown]);
 
+  const activeSegment: 'source' | 'team' =
+    current && current.side && segmentState.ref === current.item_ref ? segmentState.value : 'source';
+  const setSegment = (next: 'source' | 'team') => {
+    if (current) setSegmentState({ ref: current.item_ref, value: next });
+  };
+  const passOpen = !!current && passOpenFor === current.item_ref;
+  const setPassOpen = (open: boolean) => setPassOpenFor(open && current ? current.item_ref : null);
+
   // the key handler reads the newest card and handlers, kept after each draw
-  const keys = useRef({ current, step, triage, everyThread });
+  const keys = useRef({ current, step, triage, everyThread, section, activeSegment, setSegment, setPassOpen });
   useEffect(() => {
-    keys.current = { current, step, triage, everyThread };
+    keys.current = { current, step, triage, everyThread, section, activeSegment, setSegment, setPassOpen };
   });
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -310,7 +323,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
       if (hasOpenModal(null, OPEN_DIALOG_SELECTOR)) return;
       // the Inbox under a card or a sheet (a phone's, its page inert) is out of reach of the keys too
       if (!deck.current || deck.current.closest('[inert]')) return;
-      const { current: item, step: go, triage: t } = keys.current;
+      const { current: item, step: go, triage: t, section: sec, activeSegment: seg, setSegment: switchSeg, setPassOpen: openPass } = keys.current;
       const k = e.key;
       by.current = 'keys';
       if (k === 'j') go(1);
@@ -319,7 +332,13 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
       else if (k === 'z') {
         if (e.repeat || !t.commits.undoLast()) return;
       } else if (!item) return;
-      else if (/^[1-3]$/.test(k)) {
+      else if (k === 'p' && sec !== 'snoozed') {
+        if (e.repeat) return;
+        openPass(true);
+      } else if (k === 't' && item.side) {
+        if (e.repeat) return;
+        switchSeg(seg === 'team' ? 'source' : 'team');
+      } else if (/^[1-3]$/.test(k)) {
         // a key held down presses the answer once
         if (e.repeat) return;
         // the card's answers, in left-to-right order in the footer slot
@@ -368,9 +387,17 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   const of = Math.max(section === 'main' ? left : 0, items.length);
   // on a computer the box replies under the sheet's row; on a phone it is the bar's box at the foot
   const cards = useCards();
-  const reply = !everyThread && <ReplyBar item={pages ? current : undefined} onSent={replied} />;
+  const reply = !everyThread && <ReplyBar item={pages ? current : undefined} segment={activeSegment} onSent={replied} />;
   const status = first ? MAIL_STATUS[first.mail_status] : undefined;
-  const view = everyThread ? 'All threads' : section === 'snoozed' ? 'Snoozed' : lane !== 'all' ? LANE_VIEW[lane] : null;
+  const view = everyThread
+    ? 'All threads'
+    : section === 'snoozed'
+      ? 'Snoozed'
+      : section === 'passed'
+        ? 'With others'
+        : lane !== 'all'
+          ? LANE_VIEW[lane]
+          : null;
   const hasBanner = !!(view || (reorgPrompt && !everyThread) || first?.scoring || reprioritizing || status || first?.ranked_by === 'rules_off' || (orderChanged && !everyThread));
   return (
     <main className="pane page pk ibx" aria-label="Inbox" onPointerDownCapture={() => (by.current = 'pointer')}>
@@ -394,7 +421,14 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
         actions={!everyThread && lane === 'all' ? <Sources onChanged={acceptNewOrder} /> : undefined}
         more={
           <Drop trigger={<IconButton icon="more" label="More" quiet />} side="bottom" align="end">
-            <MenuItem label="Snoozed" icon="clock" on={section === 'snoozed'} onSelect={() => showSnoozed(section !== 'snoozed')} />
+            <MenuItem
+              label="With others"
+              icon="person"
+              on={section === 'passed'}
+              meta={counts?.passed ? countText(counts.passed, false) : undefined}
+              onSelect={() => showSection(section === 'passed' ? 'main' : 'passed')}
+            />
+            <MenuItem label="Snoozed" icon="clock" on={section === 'snoozed'} onSelect={() => showSection(section === 'snoozed' ? 'main' : 'snoozed')} />
             <MenuItem label="Hidden" icon="filter" meta={counts?.hidden ? countText(counts.hidden, !!counts.capped) : undefined} onSelect={() => setHiddenOpen(true)} />
             <MenuItem
               label="All threads"
@@ -473,6 +507,10 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
               triage={triage}
               onStep={step}
               section={section}
+              segment={activeSegment}
+              onSegmentChange={setSegment}
+              passOpen={passOpen}
+              onPassOpenChange={setPassOpen}
               reply={cards ? undefined : reply}
               onSwipeCommit={() => (by.current = 'swipe')}
             />

@@ -34,7 +34,7 @@ UNSCORED = 0.50
 # When rules have settled, an unscored tail item (past TOP or failed) sits below scored normal items rather than
 # jumping ahead of them at 0.50, while due/blocking/direct boosts still lift genuinely urgent unscored items.
 UNSCORED_SETTLED = 0.20
-SECTIONS = ("main", "hidden", "snoozed")  # the lists the Inbox shows; `done` is never listed
+SECTIONS = ("main", "hidden", "snoozed", "passed")  # the lists the Inbox shows; `done` is never listed
 
 
 @dataclass(frozen=True)
@@ -63,6 +63,7 @@ class Mark:
     until: str | None = None
     at_version: str | None = None
     pinned: bool = False
+    passed: bool = False
 
 
 @dataclass(frozen=True)
@@ -122,6 +123,8 @@ def section(item: Item, mark: Mark | None, now: datetime) -> str:
             return "snoozed"
         if mark.state == "done" and current and item.lane == "threads":
             return "done"
+        if mark.passed:
+            return "passed"
         if mark.pinned:
             return "main"
     if item.p_hide is not None and item.p_hide >= HIDE_AT:

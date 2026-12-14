@@ -492,7 +492,7 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
                 continue
             it["mention"] = bool(it["mention"]) or rid in on_tasks
             section = marked(rid, str(int(it["activity"] or 0)), it["mention"]) if marked else None
-            if section == "snoozed" and len(snoozed) < R.CATCH_UP_SHOWN:
+            if section in ("snoozed", "passed") and len(snoozed) < R.CATCH_UP_SHOWN:
                 snoozed.append(it)
                 continue
             if section:
@@ -572,7 +572,7 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
         rid: open_rows[rid]
         for rid, sec in extra_sections.items()
         if sec != "done"
-        and (sec == "snoozed" or rid in pinned or not _is_stale(open_rows[rid], extra_times, cutoff_dt))
+        and (sec in ("snoozed", "passed") or rid in pinned or not _is_stale(open_rows[rid], extra_times, cutoff_dt))
     }
     told_map, told_capped = _told_tasks(c, v, str(who.actor))
     told_candidates = {rid: row for rid, row in told_map.items() if rid not in roots and rid not in extra}
@@ -590,7 +590,9 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
         rid: told_candidates[rid]
         for rid, sec in told_sections.items()
         if sec != "done"
-        and (sec == "snoozed" or rid in pinned or not _is_stale(told_candidates[rid], told_times, cutoff_dt))
+        and (
+            sec in ("snoozed", "passed") or rid in pinned or not _is_stale(told_candidates[rid], told_times, cutoff_dt)
+        )
     }
     bots = _raisers(c, v, [rid for rid in extra if rid not in pinned], on_tasks, seen)
     if count_only:
@@ -648,6 +650,14 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
     out += [
         card(row, told_activity.get(rid, "0"), False, 1, None, force_direct=True) for rid, row in told_extra.items()
     ]
+    from . import inbox_pass
+
+    pf = inbox_pass.passed_from_map(c, [str(cd.get("thread_id") or "") for cd in out], me)
+    if pf:
+        for cd in out:
+            tid = str(cd.get("thread_id") or "")
+            if tid in pf:
+                cd["passed_from"] = pf[tid]
     return out, partial or capped or told_capped
 
 

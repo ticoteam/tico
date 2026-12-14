@@ -277,7 +277,7 @@ describe('answered on the card', () => {
     expect(await screen.findByLabelText('decision r2')).toBeTruthy();
     // its bar puts it aside or pushes it back, Approve is the card's; the ↗ beside the title opens the task
     const bar = within(screen.getByRole('toolbar', { name: 'Triage' }));
-    expect(bar.getAllByRole('button').filter((b) => !b.classList.contains('ibx-guide-btn')).map((b) => b.textContent)).toEqual(['Snooze', 'Push back']);
+    expect(bar.getAllByRole('button').filter((b) => !b.classList.contains('ibx-guide-btn')).map((b) => b.textContent)).toEqual(['Snooze', 'Push back', 'Pass']);
     expect(screen.getByRole('link', { name: 'Open task' }).getAttribute('href')).toBe('/task/7');
     fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
     expect(t.held).toEqual(['ask:v1:r2']);
@@ -746,5 +746,29 @@ describe('card swiping and action info popovers', () => {
     await screen.findByTestId('chat');
     expect(document.querySelector('.ibx-slot')).toBe(firstSlot);
     expect(document.querySelector('.ibx-swipe-card')).not.toBe(firstCardWrap);
+  });
+
+  it('shows Email|Team switch on items with a linked side chat and Send back on delegate cards', async () => {
+    const mailWithSide: InboxItem = {
+      ...MAIL,
+      side: { thread_id: 'side-1', unread: 2, last_line: 'Looks good', members: ['human:ana'], passed: false },
+    };
+    const onSegmentChange = vi.fn();
+    draw(<InboxCard item={mailWithSide} triage={triage()} segment="source" onSegmentChange={onSegmentChange} />);
+    const teamTab = await screen.findByRole('button', { name: 'Team · 2' });
+    fireEvent.click(teamTab);
+    expect(onSegmentChange).toHaveBeenCalledWith('team');
+    cleanup();
+
+    const delegated: InboxItem = {
+      ...THREAD,
+      passed_from: { owner: 'human:ben', owner_name: 'Ben', waiting: true },
+    };
+    const t = triage();
+    draw(<InboxDeck items={[delegated]} current={delegated} triage={t} onStep={() => undefined} />);
+    expect(await screen.findByText('Passed by Ben')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Send back' }));
+    await waitFor(() => expect(sent.some((x) => x.url.endsWith('/api/v2/inbox/pass/return'))).toBe(true));
+    expect(sent.find((x) => x.url.endsWith('/api/v2/inbox/pass/return'))?.body).toEqual({ thread_id: 'th1' });
   });
 });

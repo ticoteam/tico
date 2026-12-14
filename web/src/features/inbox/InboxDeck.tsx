@@ -14,8 +14,9 @@ import { toast } from '@/kit/Toast';
 import { CardActionInfo } from './ActionInfo';
 import { cardActionGuide, swipeSpec, type CardSwipeSide } from './actions';
 import { InboxCard, isDocumentApproval } from './InboxCard';
+import { PassMenu } from './PassMenu';
 import { rereadInbox, type InboxItem } from './queries';
-import { answeredHere, answerLabel, inlineOf, markRead, nativeHref, snooze, snoozeTimes, unsnooze, type Triage } from './triage';
+import { answeredHere, answerLabel, inlineOf, markRead, nativeHref, returnToOwner, snooze, snoozeTimes, unsnooze, type Triage } from './triage';
 
 export interface DeckProps {
   /** The cards in view, in order (the page's pager in the head steps through them). */
@@ -24,8 +25,14 @@ export interface DeckProps {
   triage: Triage;
   /** Move on without a write (Keep unread), or back. */
   onStep: (by: 1 | -1) => void;
-  /** The view it is in: a snoozed card is brought back from Snoozed. */
-  section?: 'main' | 'snoozed';
+  /** The view it is in: a snoozed card is brought back from Snoozed; a passed card from With others. */
+  section?: 'main' | 'snoozed' | 'passed';
+  /** Active conversation segment on the current card (source vs linked Team side chat). */
+  segment?: 'source' | 'team';
+  onSegmentChange?: (next: 'source' | 'team') => void;
+  /** Controlled Pass popover open state (for keyboard shortcut P). */
+  passOpen?: boolean;
+  onPassOpenChange?: (open: boolean) => void;
   /** Under the row of actions, on a computer: the box that replies on the card (ReplyBar). */
   reply?: ReactNode;
   /** Called right before a committed swipe triggers triage, so the page skips adding a second fade. */
@@ -48,9 +55,30 @@ export const PUSH_BACK = "I don't have enough context to act on this. Please cla
 
 /** The sheet's single clean row of actions: compact icons for Keep unread, Snooze, and Archive/Mark read on Mail &
     Threads, Snooze/Push back on Tasks, plus one single (i) indicator explaining every button and swipe on this card. */
-export function TriageBar({ item, triage, onStep, section, slot }: { item: InboxItem; triage: Triage; onStep: DeckProps['onStep']; section?: DeckProps['section']; slot?: Ref<HTMLDivElement> }) {
+export function TriageBar({
+  item,
+  triage,
+  onStep,
+  section,
+  slot,
+  passOpen = false,
+  onPassOpenChange,
+  onPassed,
+}: {
+  item: InboxItem;
+  triage: Triage;
+  onStep: DeckProps['onStep'];
+  section?: DeckProps['section'];
+  slot?: Ref<HTMLDivElement>;
+  passOpen?: boolean;
+  onPassOpenChange?: (open: boolean) => void;
+  onPassed?: () => void;
+}) {
   const navigate = useNavigate();
   const phone = useCards();
+  const [localPassOpen, setLocalPassOpen] = useState<string | null>(null);
+  const isPassOpen = onPassOpenChange ? passOpen : localPassOpen === item.item_ref;
+  const setPassOpen = onPassOpenChange ?? ((open: boolean) => setLocalPassOpen(open ? item.item_ref : null));
   const [busyByRef, setBusyByRef] = useState<ReadonlyMap<string, 'push' | 'move'>>(() => new Map());
   const busyRefs = useRef(new Set<string>());
   const [pushPreviewFor, setPushPreviewFor] = useState<string | null>(null);
@@ -104,6 +132,26 @@ export function TriageBar({ item, triage, onStep, section, slot }: { item: Inbox
       {end}
     </div>
   );
+  if (section === 'passed')
+    return row(
+      <>
+        <PassMenu
+          key={`pass:${item.item_ref}`}
+          item={item}
+          triage={triage}
+          open={isPassOpen}
+          onOpenChange={setPassOpen}
+          icon={phone}
+          onPassed={onPassed}
+        />
+        <CardActionInfo key={item.item_ref} guide={guide} />
+      </>,
+      item.side?.thread_id ? (
+        <Button variant="primary" icon="arrow" onClick={() => void returnToOwner(triage, item, item.side!.thread_id, { takeBack: true })}>
+          Take back
+        </Button>
+      ) : null,
+    );
   if (section === 'snoozed')
     return row(
       <CardActionInfo key={item.item_ref} guide={guide} />,
@@ -233,6 +281,15 @@ export function TriageBar({ item, triage, onStep, section, slot }: { item: Inbox
             <MenuItem label="Close task" icon="archive" onSelect={() => void moveTask('closed')} />
           </Drop>
         )}
+        <PassMenu
+          key={`pass:${item.item_ref}`}
+          item={item}
+          triage={triage}
+          open={isPassOpen}
+          onOpenChange={setPassOpen}
+          icon={phone}
+          onPassed={onPassed}
+        />
         <CardActionInfo key={`info:${item.item_ref}`} guide={guide} />
       </>,
       primaryMove ? (
@@ -251,18 +308,39 @@ export function TriageBar({ item, triage, onStep, section, slot }: { item: Inbox
     );
   }
   const mail = item.lane === 'mail';
+  const passedBackThread = item.lane === 'threads' && item.passed_from?.waiting && item.thread_id ? item.thread_id : null;
   return row(
     <>
       <IconButton icon="issue" label="Keep unread" className="ibx-icon" onClick={() => onStep(1)} />
       <SnoozeButton key={`snz:${item.item_ref}`} t={triage} item={item} icon />
+      <PassMenu
+        key={`pass:${item.item_ref}`}
+        item={item}
+        triage={triage}
+        open={isPassOpen}
+        onOpenChange={setPassOpen}
+        icon
+        onPassed={onPassed}
+      />
       <CardActionInfo key={`info:${item.item_ref}`} guide={guide} />
     </>,
-    <IconButton
-      icon={mail ? 'archive' : 'check'}
-      label={mail ? 'Mark read & archive' : 'Mark read'}
-      className="ibx-primary-icon"
-      onClick={() => markRead(triage, item, mail)}
-    />,
+    <>
+      {passedBackThread && (
+        <Button
+          variant="primary"
+          icon="arrow"
+          onClick={() => void returnToOwner(triage, item, passedBackThread)}
+        >
+          Send back
+        </Button>
+      )}
+      <IconButton
+        icon={mail ? 'archive' : 'check'}
+        label={mail ? 'Mark read & archive' : 'Mark read'}
+        className={passedBackThread ? 'ibx-icon' : 'ibx-primary-icon'}
+        onClick={() => markRead(triage, item, mail)}
+      />
+    </>,
   );
 }
 
@@ -280,7 +358,7 @@ interface CardDrag {
   pointer: number;
   itemRef: string;
   itemVersion: string;
-  section: 'main' | 'snoozed';
+  section: 'main' | 'snoozed' | 'passed';
   x: number;
   y: number;
   width: number;
@@ -299,7 +377,19 @@ const NO_DRAG: DragUi = { key: '', dir: null, armed: false };
 
 /** One card at a time, as one flat sheet: swipe left/right on touch to triage (revealing the exact action before
     release), with one clean row of actions and, on a computer, the reply box. */
-export function InboxDeck({ items, current, triage, onStep, section = 'main', reply, onSwipeCommit }: DeckProps) {
+export function InboxDeck({
+  items,
+  current,
+  triage,
+  onStep,
+  section = 'main',
+  segment = 'source',
+  onSegmentChange,
+  passOpen = false,
+  onPassOpenChange,
+  reply,
+  onSwipeCommit,
+}: DeckProps) {
   const [slot, setSlot] = useState<HTMLDivElement | null>(null);
   const slotRef = useCallback((el: HTMLDivElement | null) => {
     setSlot((prev) => (prev === el ? prev : el));
@@ -347,6 +437,7 @@ export function InboxDeck({ items, current, triage, onStep, section = 'main', re
     else if (side.action === 'skip') onStep(1);
     else if (side.action === 'snooze') void snooze(triage, item, snoozeTimes()[1]!.until);
     else if (side.action === 'unsnooze') void unsnooze(triage, item);
+    else if (side.action === 'take_back' && item.side?.thread_id) void returnToOwner(triage, item, item.side.thread_id, { takeBack: true });
   };
 
   const applyTransform = (x: number) => {
@@ -363,7 +454,7 @@ export function InboxDeck({ items, current, triage, onStep, section = 'main', re
   };
 
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
-    if (drag.current) return;
+    if (drag.current || segment === 'team') return;
     swiped.current = false;
     // Mouse keeps normal text selection inside emails/threads; touches near left/right edges belong to OS Back gestures.
     const nearEdge = e.clientX < SWIPE_EDGE || (typeof window !== 'undefined' && window.innerWidth > 0 && e.clientX > window.innerWidth - SWIPE_EDGE);
@@ -474,11 +565,20 @@ export function InboxDeck({ items, current, triage, onStep, section = 'main', re
           </div>
         )}
         <div key={current.item_ref} ref={cardEl} className="ibx-swipe-card">
-          <InboxCard item={current} triage={triage} slot={slot} />
+          <InboxCard item={current} triage={triage} slot={slot} segment={segment} onSegmentChange={onSegmentChange} />
         </div>
       </div>
       <footer className="ibx-act" data-testid={`inbox-acts:${current.item_ref}`}>
-        <TriageBar item={current} triage={triage} onStep={onStep} section={section} slot={slotRef} />
+        <TriageBar
+          item={current}
+          triage={triage}
+          onStep={onStep}
+          section={section}
+          slot={slotRef}
+          passOpen={passOpen}
+          onPassOpenChange={onPassOpenChange}
+          onPassed={() => onSegmentChange?.('team')}
+        />
         {reply}
       </footer>
     </div>
