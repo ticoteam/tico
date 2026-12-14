@@ -78,10 +78,6 @@ export function PassMenu({ item, triage, open, onOpenChange, icon = false, onPas
     try {
       const taskIds: string[] = [];
       const mailUnshared = item.lane === 'mail' && !shareMail;
-      const makePrivate =
-        item.lane === 'mail' ||
-        (item.lane === 'threads' &&
-          (item.audience === 'members' || item.audience === 'personal' || item.audience === 'participants'));
       if (assignTask) {
         try {
           const created = await operation(
@@ -91,12 +87,17 @@ export function PassMenu({ item, triage, open, onOpenChange, icon = false, onPas
                 title: mailUnshared ? 'Email follow-up' : item.title || item.subject || 'Inbox follow-up',
                 pipeline: 'general',
                 owner: pickedIds[0],
-                ...(makePrivate ? { private: true, readers: pickedIds } : {}),
+                private: true,
+                readers: pickedIds,
                 ...(note.trim() ? { message: note.trim() } : {}),
               },
             },
             { idempotencyKey: newId() },
           );
+          if ('held' in created && created.held) {
+            toast({ text: 'Task held for review' });
+            return;
+          }
           const tid = (created as { task?: { id?: string } }).task?.id;
           if (tid) taskIds.push(tid);
         } catch (e) {

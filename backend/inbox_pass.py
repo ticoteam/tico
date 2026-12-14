@@ -210,15 +210,21 @@ def enrich_owner_links(
             (me, tid_json),
         )
     }
+    from . import task_privacy
+
     unread_counts: dict[str, int] = {}
     last_msgs: dict[str, tuple[str, str]] = {}
-    for r in c.execute(
-        "SELECT conversation_id, seq, sender_id, body FROM messages "
-        "WHERE conversation_id IN (SELECT value FROM json_each(?)) "
-        "AND deleted_at IS NULL AND superseded_at IS NULL "
-        "ORDER BY seq DESC",
-        (tid_json,),
-    ):
+    raw_msgs = [
+        dict(r)
+        for r in c.execute(
+            "SELECT id, conversation_id, seq, sender_id, body, restricted, refs, legacy_audience FROM messages "
+            "WHERE conversation_id IN (SELECT value FROM json_each(?)) "
+            "AND deleted_at IS NULL AND superseded_at IS NULL "
+            "ORDER BY seq DESC",
+            (tid_json,),
+        )
+    ]
+    for r in task_privacy.readable_messages(c, me, raw_msgs):
         tid = str(r["conversation_id"])
         seq = int(r["seq"] or 0)
         sender = str(r["sender_id"] or "")
@@ -352,13 +358,10 @@ def pass_inbox_item(request: Request, body: InboxPassBody, deps: Injected) -> di
                 if not already_snapped:
                     modes = inbox.sources_of(c, me)
                     if channel_hooks.mail().inbox_mail_owns(c, who, mailbox_id, modes=modes):
-                        try:
-                            mail_snapshot = channel_hooks.mail().inbox_mail_snapshot(
-                                c, who, mailbox_id, mail_tid, modes=modes
-                            )
-                            mail_tid_for_audit = mail_tid
-                        except Problem:
-                            mail_snapshot = None
+                        mail_snapshot = channel_hooks.mail().inbox_mail_snapshot(
+                            c, who, mailbox_id, mail_tid, modes=modes
+                        )
+                        mail_tid_for_audit = mail_tid
     if mail_snapshot is not None:
         _sub, _snap, snap_addr, snap_personal, snap_count = mail_snapshot
         with store.transaction() as c:
@@ -410,9 +413,15 @@ def pass_inbox_item(request: Request, body: InboxPassBody, deps: Injected) -> di
             current_members = {
                 str(r["actor"]) for r in c.execute("SELECT actor FROM thread_members WHERE thread_id=?", (reuse_tid,))
             }
-            for actor in targets:
-                if actor not in current_members:
-                    threads.add_member(c, v, reuse_tid, actor)
+            new_members = [actor for actor in targets if actor not in current_members]
+            if new_members and not body.share_mail and _thread_has_mail_snapshot(c, reuse_tid):
+                raise Problem(
+                    "share_mail",
+                    "This Team chat already includes the email thread; enable email sharing to add new people",
+                    422,
+                )
+            for actor in new_members:
+                threads.add_member(c, v, reuse_tid, actor)
             posted = threads.post(c, v, reuse_tid, msg_text, refs=msg_refs, reach=True)
             if "id" not in posted:
                 raise Problem("held", "Message was held by a company rule", 422)

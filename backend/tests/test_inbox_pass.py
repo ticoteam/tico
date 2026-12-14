@@ -237,6 +237,15 @@ def test_pass_mail_without_share_mail_leaks_no_email_body_and_direct_owner_menti
     assert sum(1 for m in tl3["messages"] if "Confidential offer terms" in m["body"]) == 1
     assert [i["item_ref"] for i in _inbox(api, "ben-test")["items"]] == ["mail:box-ben:g1"]
 
+    # Adding a brand-new reader (Cara) with share_mail=False is refused once the thread contains an email snapshot.
+    post(
+        api,
+        "inbox/pass",
+        {"item_ref": "mail:box-ben:g1", "to": [CARA], "note": "No email", "share_mail": False},
+        token="ben-test",
+        expected=422,
+    )
+
 
 def test_pass_reuses_side_chat_and_refuses_non_member_return(api):
     # Native thread in Ben's Inbox
