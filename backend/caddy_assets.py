@@ -12,6 +12,7 @@ Caddy's default, so a write is never sent twice. What still fails is answered wi
 and Retry-After, never a 502. compose.yaml's `hold` service does the same for the tunnel.
 """
 
+import copy
 import hashlib
 import ipaddress
 import json
@@ -34,6 +35,30 @@ SIGNAL_PATHS = ["/rtc", "/rtc/*"]  # LiveKit's websocket signal, which clients r
 LOG = logging.getLogger("tico.caddy")
 HOLD_FOR, HOLD_EVERY = "30s", "250ms"
 HOLD_BODY = "Tico is starting. Try again in a few seconds."
+# The app's text answers the server sends uncompressed, compressed on the way out. The server already sends its web
+# build precompressed and its API JSON compressed (backend/web_routes.py, backend/json_response.py): an answer that has
+# a Content-Encoding passes as it is. Only these types, so the live stream (text/event-stream) is never held in an
+# encoder, and only from 1 kB, below which compressing saves nothing.
+ENCODE = {
+    "handler": "encode",
+    "encodings": {"zstd": {}, "gzip": {}},
+    "prefer": ["zstd", "gzip"],
+    "minimum_length": 1024,
+    "match": {
+        "headers": {
+            "Content-Type": [
+                "text/html*",
+                "text/css*",
+                "text/plain*",
+                "text/javascript*",
+                "application/javascript*",
+                "application/json*",
+                "application/manifest+json*",
+                "image/svg+xml*",
+            ]
+        }
+    },
+}
 
 
 def _hostname(value, *, allow_ip=False):
@@ -128,7 +153,7 @@ def _configuration(app_hostname, visual_origin, runner_hostname, serve_visuals, 
     if app:
         hold = {"try_duration": HOLD_FOR, "try_interval": HOLD_EVERY}
         proxy = {"handler": "reverse_proxy", "upstreams": [{"dial": "server:8765"}], "load_balancing": hold}
-        routes = [{"match": [{"host": [app]}], "handle": [proxy], "terminal": True}]
+        routes = [{"match": [{"host": [app]}], "handle": [copy.deepcopy(ENCODE), proxy], "terminal": True}]
         if signal:
             # Tico Meet's signal goes through the app's own address, so browsers need no port of their own.
             routes.insert(

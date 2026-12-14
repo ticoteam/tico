@@ -41,7 +41,8 @@ def test_external_origin_does_not_enable_local_serving_and_marker_is_private_and
     assert config == assets.render(APP, "https://cdn.external.example/unchanged", RUNNER)
     assert hosts(config) == [APP] and config["admin"] == {"disabled": True}
     public = config["apps"]["http"]["servers"]["tico"]
-    assert public["routes"][0]["handle"][0] == {
+    assert public["routes"][0]["handle"][0] == assets.ENCODE
+    assert public["routes"][0]["handle"][1] == {
         "handler": "reverse_proxy",
         "upstreams": [{"dial": "server:8765"}],
         "load_balancing": {"try_duration": "30s", "try_interval": "250ms"},

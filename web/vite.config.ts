@@ -1,4 +1,8 @@
+import { readdir, readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import zlib, { brotliCompress, gzip as gzipCompress } from 'node:zlib';
 import babel from '@rolldown/plugin-babel';
 import { tanstackRouter } from '@tanstack/router-plugin/vite';
 import react, { reactCompilerPreset } from '@vitejs/plugin-react';
@@ -9,39 +13,103 @@ const server = 'http://127.0.0.1:8765';
 // The server refuses writes from another origin; through the proxy the page's writes come from the server's own.
 const toServer = { target: server, changeOrigin: false, headers: { origin: server } };
 
-/* What the page preloads. The page itself: only the entry's own imports; the browser finds the next level as those
-   arrive. A later page's code: only what the first load did not already bring. Preloading more gained nothing, and
-   WebKit then reports each extra one as "preloaded but not used" on every later visit (run 3). */
+/* The first load in a handful of files. Left to itself Rolldown splits the page's first load by which lazy routes also
+   use each module: some 160 chunks, most under 5 kB, that the browser found over four round trips (it will not merge
+   them into the entry, whose lazy routes would then import it back). Every module the page loads at once (Rolldown's
+   `$initial`: reached from an entry through imports it really uses, so a barrel's export only a lazy route uses stays
+   with that route) goes instead into one of two chunks: `vendor` (node_modules, which changes rarely, so it stays cached
+   across releases) and `app`. A lazy route's chunk imports from them.
+   The diagram frame (mermaid-sandbox.html) is an entry too: whatever it can reach (its static graph, read at buildEnd)
+   is left to Rolldown, so the frame never loads the app and the app never loads Mermaid, except Vite's own helpers
+   (the module preload polyfill, the preload helper), which both pages use: they are `shared`, a chunk of their own.
+   The build fails if a change ever makes the frame import `app` or `vendor`. */
 const page = fileURLToPath(new URL('./index.html', import.meta.url));
+const sandbox = fileURLToPath(new URL('./mermaid-sandbox.html', import.meta.url));
+const sandboxGraph = new Set<string>();
+const pageScripts = new Set<string>();
+// The page's own scripts (src/main.tsx) stay in its entry chunk: with nothing in it Rolldown drops that chunk, and the
+// manifest's index.html with it, which names the build the server serves (backend/web_routes.py build_name).
+const onPage = (id: string) => id !== page && !pageScripts.has(id) && !sandboxGraph.has(id);
+const codeSplitting = {
+  // A captured module's own imports are not taken with it: a barrel's other exports would follow into the first load.
+  includeDependenciesRecursively: false,
+  groups: [
+    { name: 'shared', test: /^\0vite\//, priority: 3 },
+    { name: 'vendor', tags: ['$initial' as const], test: (id: string) => onPage(id) && /[\\/]node_modules[\\/]/.test(id), priority: 2 },
+    { name: 'app', tags: ['$initial' as const], test: onPage, priority: 1 },
+  ],
+};
+
+/* What a later page preloads: only what the first load did not already bring. index.html keeps Vite's preloads, which
+   are the whole first load: a few files, all used at once, so the browser fetches them in one round trip. */
 const firstLoad = new Set<string>();
-const entryImports = new Set<string>();
 const preloads: Plugin = {
   name: 'tico:preloads',
   apply: 'build',
+  buildEnd() {
+    pageScripts.clear();
+    for (const id of this.getModuleInfo(page)?.importedIds ?? []) if (!id.startsWith('\0')) pageScripts.add(id);
+    sandboxGraph.clear();
+    const todo = [sandbox];
+    for (let id = todo.pop(); id !== undefined; id = todo.pop()) {
+      if (sandboxGraph.has(id)) continue;
+      sandboxGraph.add(id);
+      todo.push(...(this.getModuleInfo(id)?.importedIds ?? []));
+    }
+  },
   generateBundle: {
     order: 'pre',
     handler(_options, bundle) {
-      firstLoad.clear();
-      entryImports.clear();
-      const chunks = Object.values(bundle).flatMap((c) => (c.type === 'chunk' ? [c] : []));
-      const entry = chunks.find((c) => c.isEntry && c.facadeModuleId === page);
-      if (!entry) this.warn('no entry chunk for index.html: its preloads are left as Vite wrote them');
-      for (const f of entry?.imports ?? []) entryImports.add(f);
-      const walk = (file: string) => {
-        if (firstLoad.has(file)) return;
-        firstLoad.add(file);
-        for (const f of chunks.find((c) => c.fileName === file)?.imports ?? []) walk(f);
+      const chunks = new Map(Object.values(bundle).flatMap((c) => (c.type === 'chunk' ? [[c.fileName, c] as const] : [])));
+      const closure = (from: string | undefined) => {
+        const seen = new Set<string>();
+        const walk = (file: string) => {
+          if (seen.has(file)) return;
+          seen.add(file);
+          for (const f of chunks.get(file)?.imports ?? []) walk(f);
+        };
+        if (from) walk(from);
+        return seen;
       };
-      if (entry) walk(entry.fileName);
+      const entryOf = (html: string) => [...chunks.values()].find((c) => c.isEntry && c.facadeModuleId === html)?.fileName;
+      firstLoad.clear();
+      for (const f of closure(entryOf(page))) firstLoad.add(f);
+      if (!firstLoad.size) this.error('no entry chunk for index.html: the manifest would not name the build');
+      for (const f of closure(entryOf(sandbox)))
+        if (['app', 'vendor'].includes(chunks.get(f)?.name ?? ''))
+          this.error(`the diagram frame (mermaid-sandbox.html) imports the app's first-load chunk ${f}`);
     },
   },
-  transformIndexHtml: {
-    order: 'post',
-    handler: (html, { filename }) =>
-      entryImports.size && filename === page
-        ? html.replace(/[ \t]*<link rel="modulepreload"[^>]*href="\/next\/([^"]+)"[^>]*>\n?/g, (tag, file: string) => (entryImports.has(file) ? tag : ''))
-        : html,
-  },
+};
+
+/* Each text file of the build is also written compressed beside it (x.js.br, x.js.gz), so the server sends those bytes
+   with no work of its own (backend/web_routes.py). Only where it pays: 1 kB and up, and only when smaller. Source maps
+   are left alone: they are not served, and the Dockerfile compares two builds without them. */
+const COMPRESSIBLE = /\.(?:m?js|css|html|svg|json|wasm|webmanifest|txt)$/;
+const brotli = promisify(brotliCompress);
+const gzip = promisify(gzipCompress);
+async function compressTree(dir: string): Promise<void> {
+  const files = (await readdir(dir, { recursive: true, withFileTypes: true })).filter(
+    (e) => e.isFile() && COMPRESSIBLE.test(e.name) && !path.relative(dir, e.parentPath).split(path.sep).some((p) => p.startsWith('.')),
+  );
+  await Promise.all(
+    files.map(async (e) => {
+      const file = path.join(e.parentPath, e.name);
+      const raw = await readFile(file);
+      if (raw.length < 1024) return;
+      const [br, gz] = await Promise.all([
+        brotli(raw, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: zlib.constants.BROTLI_MAX_QUALITY, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: raw.length } }),
+        gzip(raw, { level: zlib.constants.Z_BEST_COMPRESSION }),
+      ]);
+      if (br.length < raw.length) await writeFile(`${file}.br`, br);
+      if (gz.length < raw.length) await writeFile(`${file}.gz`, gz);
+    }),
+  );
+}
+const precompress: Plugin = {
+  name: 'tico:precompress',
+  apply: 'build',
+  writeBundle: { order: 'post', sequential: true, handler: (options) => (options.dir ? compressTree(options.dir) : undefined) },
 };
 
 /* The .test.ts files that need a page (a window, a document, storage, an element): they run in jsdom with every
@@ -95,6 +163,7 @@ export default defineConfig(({ command }) => ({
     react(),
     babel({ presets: [reactCompilerPreset()] }),
     preloads,
+    precompress,
   ],
   resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },
   build: {
@@ -103,7 +172,7 @@ export default defineConfig(({ command }) => ({
     manifest: true,
     /* The diagram frame (src/kit/Markdown/diagram.ts) is a page of its own, with Mermaid only in its chunks; the
        server finds its files in the manifest (backend/web_routes.py). */
-    rolldownOptions: { input: { index: page, 'mermaid-sandbox': fileURLToPath(new URL('./mermaid-sandbox.html', import.meta.url)) } },
+    rolldownOptions: { input: { index: page, 'mermaid-sandbox': sandbox }, output: { codeSplitting } },
     modulePreload: { resolveDependencies: (_file, deps, { hostType }) => (hostType === 'js' ? deps.filter((d) => !firstLoad.has(d)) : deps) },
   },
   server: {

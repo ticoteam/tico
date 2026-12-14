@@ -16,6 +16,7 @@ const BUDGET = {
   js: { raw: 10_000, gzip: 4_000 },
   css: { raw: 4_000, gzip: 2_000 },
   stylesheets: 3,
+  jsFiles: 4,
   forbidden: [
     { what: 'marked (Markdown parser)', chunk: '^marked[.-]', module: 'node_modules/marked/', text: 'marked(): input parameter is undefined or null' },
     { what: 'livekit-client (calls)', chunk: '^livekit-client[.-]', module: 'node_modules/livekit-client/', text: 'livekit.VideoLayer' },
@@ -40,7 +41,7 @@ const noise = (n, seed = 1) => {
 };
 
 /** A build as Vite writes one: index.html, the manifest, and assets. `over` changes or adds manifest entries and
-    files. The clean one: an entry importing a shared chunk (not preloaded by index.html, as vite.config.ts leaves it),
+    files. The clean one: an entry importing a shared chunk (which index.html does not preload),
     one stylesheet each, and a lazy chunk carrying every forbidden library, which the first load must not count. */
 function build({ html, manifest = {}, files = {} } = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'bundle-budget-'));
@@ -103,7 +104,7 @@ test('a clean build passes: the entry, its static imports and their CSS counted,
   assert.ok(r.totals.js.gzip > 0 && r.totals.js.gzip < r.totals.js.raw);
 });
 
-test('a static import reached only through the manifest is counted (index.html preloads only the direct ones)', () => {
+test('a static import reached only through the manifest is counted (index.html need not preload it)', () => {
   const dir = build({
     manifest: {
       '_router-BBBB2222.js': { file: 'assets/router-BBBB2222.js', imports: ['_deep-GGGG7777.js'] },
@@ -133,6 +134,20 @@ test('oversized first-load CSS fails, a stylesheet the entry imports counted as 
     files: { 'assets/router-DDDD4444.css': noise(5_000, 6) },
   });
   assert.deepEqual(kinds(checkBudget(imported, BUDGET)).sort(), ['css-gzip', 'css-raw']);
+});
+
+test('a first load split into more JS files than its ceiling fails, however small they are', () => {
+  const dir = build({
+    manifest: {
+      '_router-BBBB2222.js': { file: 'assets/router-BBBB2222.js', imports: ['_a-JJJJ0001.js', '_b-JJJJ0002.js'] },
+      '_a-JJJJ0001.js': { file: 'assets/a-JJJJ0001.js' },
+      '_b-JJJJ0002.js': { file: 'assets/b-JJJJ0002.js' },
+    },
+    files: { 'assets/a-JJJJ0001.js': 'export{}', 'assets/b-JJJJ0002.js': 'export{}' },
+  });
+  const r = checkBudget(dir, BUDGET);
+  assert.equal(r.totals.js.files, 5);
+  assert.deepEqual(kinds(r), ['js-files']);
 });
 
 test('too many stylesheet links in index.html fail', () => {
@@ -211,7 +226,7 @@ test('the command prints the table, exits 1 with a fix over budget, 0 within it,
   const ok = run(build());
   assert.equal(ok.status, 0, ok.stderr);
   assert.match(ok.stdout, /assets\/index-AAAA1111\.js/);
-  assert.match(ok.stdout, /first-load JS: {2}3 files, \d+ B raw \/ 10\.0 kB/);
+  assert.match(ok.stdout, /first-load JS: {2}3 files \/ 4, \d+ B raw \/ 10\.0 kB/);
   assert.match(ok.stdout, /within every ceiling/);
 
   const over = run(build(), { ...BUDGET, js: { raw: 100 } });
