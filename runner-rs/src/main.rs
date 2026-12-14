@@ -109,6 +109,7 @@ mod source_resume;
 mod state;
 mod subscription_refresh;
 mod tls;
+mod tool_relay;
 mod turn_limits;
 mod turn_sweep;
 mod turn_users;
