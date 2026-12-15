@@ -162,7 +162,7 @@ export const bookedQuery = (slug: string, from: Date, to: Date) =>
       for (let i = 0; i < PAGES; i++) {
         const page = await operation(
           'GET /api/v2/availability/{slug}/bookings',
-          { path: { slug }, query: { from: from.toISOString(), to: to.toISOString(), limit: 100, before } },
+          { path: { slug }, query: { from: from.toISOString(), to: to.toISOString(), status: 'confirmed', limit: 100, before } },
           { signal },
         );
         for (const b of page.bookings) if (b.event_id) events.push(b.event_id);
@@ -202,15 +202,16 @@ export interface EventFields {
   minutes: number;
   attendees: string[];
   meet: boolean;
-  /** The day it lasts, rather than its hours. */
+  /** It lasts whole days, `days` of them (one unless said), rather than hours. */
   allDay?: boolean;
+  days?: number;
   /** The calendar a new one goes on, the person's own without it. */
   calendar?: string;
 }
 /** An all-day event is its days, the last one exclusive; a timed one its instants. */
 const span = (f: EventFields) =>
   f.allDay
-    ? { start: dayKey(f.start), end: dayKey(addDays(f.start, 1)) }
+    ? { start: dayKey(f.start), end: dayKey(addDays(f.start, f.days ?? 1)) }
     : { start: f.start.toISOString(), end: new Date(f.start.getTime() + f.minutes * 60_000).toISOString() };
 const body = (f: EventFields): EventCreate => ({
   title: f.title,
@@ -242,7 +243,10 @@ const draft = (id: string, f: EventFields): CalendarOccurrence => ({
   title: f.title,
 });
 
-const fresh = () => void queryClient.invalidateQueries({ queryKey: calKeys.all });
+const fresh = () => {
+  void queryClient.invalidateQueries({ queryKey: calKeys.events });
+  void queryClient.invalidateQueries({ queryKey: calKeys.search });
+};
 
 export async function createEvent(f: EventFields): Promise<CalendarOccurrence> {
   const tmp = `tmp:${Date.now()}`;

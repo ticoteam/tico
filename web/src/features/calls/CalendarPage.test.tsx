@@ -193,6 +193,23 @@ describe('Calendar', () => {
     expect(router.state.location.search).toMatchObject({ view: '3day', date: DAY });
   });
 
+  it('an event of several days keeps them when its title changes', async () => {
+    seed('week', [occ({ all_day: true, start: '2026-11-16', end: '2026-11-19', title: 'Trade fair' })]);
+    const bodies: unknown[] = [];
+    const quiet = fetch;
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (init?.method === 'PATCH') bodies.push(JSON.parse(String(init.body)));
+      return quiet(url, init);
+    });
+    show(`/calendar?view=week&date=${DAY}&panel=event%3Ao1`);
+    const panel = within(await screen.findByRole('complementary', { name: 'Trade fair' }));
+    fireEvent.click(panel.getByRole('button', { name: 'Change' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Change event' }));
+    fireEvent.change(dialog.getByRole('textbox', { name: 'Title' }), { target: { value: 'Light fair' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(bodies).toEqual([expect.objectContaining({ title: 'Light fair', all_day: true, start: '2026-11-16', end: '2026-11-19' })]));
+  });
+
   it('asks the server for exactly the range on screen', async () => {
     show(`/calendar?view=day&date=${DAY}`);
     await waitFor(() => expect(fetches.some((u) => u.includes('/api/v2/calendar/events'))).toBe(true));

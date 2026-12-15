@@ -55,7 +55,8 @@ function Links({ onRules }: { onRules: (slug: string) => void }) {
                     {l.url ? (
                       <CopyLink url={l.url} name={l.title} />
                     ) : (
-                      slug && (
+                      slug &&
+                      l.can_edit && (
                         <Button className="btn-sm cal-copy" aria-label={`Add a link for ${l.title}`} onClick={() => onRules(slug)}>
                           Add link
                         </Button>

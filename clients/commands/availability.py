@@ -183,7 +183,9 @@ def _endpoint_flags(parser, creating):
         help="the https page where guests book; everyone on the team can then copy it. '' takes it away",
     )
     parser.add_argument("--minutes", type=int, help="the meeting's length; default 15")
-    parser.add_argument("--step", type=int, metavar="MINUTES", help="minutes between starts; default 15, or the length")
+    parser.add_argument(
+        "--step", type=_step, metavar="MINUTES", help="minutes between starts; '' is 15, or the length when shorter"
+    )
     parser.add_argument(
         "--hours",
         metavar="DAYS HH:MM-HH:MM ZONE",
@@ -228,6 +230,10 @@ def add_commands(group):
         one.set_defaults(fn="availability " + word)
 
 
+def _step(given):
+    return int(given) if given else ""
+
+
 def _hours(given):
     """'mon,tue 09:00-17:00 America/Chicago' as the policy has it."""
     days, _, rest = given.strip().partition(" ")
@@ -250,8 +256,9 @@ def _endpoint_body(args):
         "questions": json.loads(Path(args.questions_file).read_text()) if args.questions_file else None,
     }
     policy = {key: value for key, value in policy.items() if value is not None}
-    if args.hours == "":
-        policy["hours"] = None
+    for key in ("step", "hours"):
+        if getattr(args, key) == "":
+            policy[key] = None
     body = {
         "title": args.title,
         "hosts": args.host,

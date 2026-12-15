@@ -23,8 +23,7 @@ export function MonthGrid({ days, month, list, now, today, at, look, onAdd, coun
           const found = matches ? all.filter((p) => matches(p.o)) : all;
           const evs = found.length ? found : all;
           const runs = counts.get(dayKey(d)) ?? 0;
-          const room = LINES - (runs ? 1 : 0);
-          const cut = evs.length > room ? room - 1 : room;
+          const cut = evs.length > LINES || runs ? LINES - 1 : LINES;
           const cls = ['mc', d.getTime() === today.getTime() && 'is-today', d < today && 'is-past', d.getMonth() !== month && 'is-out'];
           return (
             <div key={d.getTime()} className={cls.filter(Boolean).join(' ')}>

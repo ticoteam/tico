@@ -61,9 +61,9 @@ def test_an_endpoints_page_step_and_hours_are_set_and_taken_away(run):
     sent = run("update", "demo", *words, "--hours", "mon,tue 09:00-17:00 America/Chicago")[2]
     hours = {"days": ["mon", "tue"], "starts": "09:00", "ends": "17:00", "time_zone": "America/Chicago"}
     assert sent == {"booking_url": "https://acme.example/book", "policy": {"step": 60, "hours": hours}}
-    assert run("update", "demo", "--booking-url", "", "--hours", "")[2] == {
+    assert run("update", "demo", "--booking-url", "", "--step", "", "--hours", "")[2] == {
         "booking_url": "",
-        "policy": {"hours": None},
+        "policy": {"step": None, "hours": None},
     }
     with pytest.raises(ValueError):
         run("update", "demo", "--hours", "09:00-17:00")

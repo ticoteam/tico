@@ -70,7 +70,7 @@ function nextHalfHour(): Date {
 
 const lengthsWith = (mins: string) => (LENGTHS.some((l) => l.value === mins) ? LENGTHS : [...LENGTHS, { value: mins, label: lengthWords(Number(mins)) }]);
 
-/** The calendars an event can be added to: this person's own, then the shared and Google ones they may write. */
+/** The calendars an event can be added to: this person's own, then the others they were given to write. */
 function useWritable() {
   const me = useMe();
   const listed = useQuery(calendarsQuery).data?.calendars ?? [];
@@ -88,6 +88,8 @@ function EventForm({ event, start, on, kind, onKind, done }: { event?: CalendarO
   const [calendar, setCalendar] = useState(on && writable ? on : MINE);
   const [guests, setGuests] = useState<string[]>(() => (event ? refsOf(event.attendees) : on && !writable && on !== me && /^(human|bot):/.test(on) ? [on] : []));
   const [allDay, setAllDay] = useState(!!event?.all_day);
+  // An event of several days keeps them: the form moves it, it does not shorten it.
+  const days = event?.all_day ? Math.max(1, Math.round((Date.parse(event.end.slice(0, 10)) - Date.parse(event.start.slice(0, 10))) / 86_400_000)) : 1;
   const [meet, setMeet] = useState(!!event?.meeting_url);
   const [busy, setBusy] = useState<'save' | 'now' | null>(null);
   const voice = !event && kind === 'voice';
@@ -106,7 +108,7 @@ function EventForm({ event, start, on, kind, onKind, done }: { event?: CalendarO
     }
     if (!title.trim()) return;
     setBusy('save');
-    const input = { title: title.trim(), start: when.toISOString(), minutes: Number(mins), with: guests, meet: event ? meet : kind === 'meet', allDay };
+    const input = { title: title.trim(), start: when.toISOString(), minutes: Number(mins), with: guests, meet: event ? meet : kind === 'meet', allDay, ...(allDay && days > 1 ? { days } : {}) };
     const ok = await (event ? press('calls.changeEvent', { id: event.occurrence_id, ...input }) : press('calls.createEvent', calendar === MINE ? input : { ...input, calendar }));
     setBusy(null);
     if (ok) done();

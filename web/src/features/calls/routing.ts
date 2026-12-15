@@ -20,7 +20,7 @@ export function loadCalendar(client: QueryClient, search: CalendarSearch) {
     // Other people's calendars need the directory to say who they are: the page reads those.
     if (!search.who) void client.prefetchQuery(eventsQuery(from, to));
   }
-  if (feeds.found && search.q) void client.prefetchQuery(findEventsQuery(search.q));
+  if (feeds.found && search.q && !search.who) void client.prefetchQuery(findEventsQuery(search.q));
   if (feeds.live) void client.prefetchQuery(liveCallsQuery);
   const panel = panelOf(search.panel);
   if (panel?.kind === 'meeting') void client.prefetchQuery(meetingQuery(panel.id));

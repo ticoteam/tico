@@ -121,16 +121,18 @@ const eventInput = {
   minutes: z.int().check(z.minimum(5), z.maximum(1440)),
   with: z.optional(z.array(guest).check(z.maxLength(100))),
   meet: z.optional(z.boolean()),
-  /** It lasts the day of its start, as this device's clock has it. */
+  /** It lasts the day of its start, as this device's clock has it, and `days` in all. */
   allDay: z.optional(z.boolean()),
+  days: z.optional(z.int().check(z.minimum(1), z.maximum(366))),
 };
-const fields = (i: { title: string; start: string; minutes: number; with?: string[]; meet?: boolean; allDay?: boolean; calendar?: string }) => ({
+const fields = (i: { title: string; start: string; minutes: number; with?: string[]; meet?: boolean; allDay?: boolean; days?: number; calendar?: string }) => ({
   title: i.title,
   start: new Date(i.start),
   minutes: i.minutes,
   attendees: i.with ?? [],
   meet: !!i.meet,
   ...(i.allDay === undefined ? {} : { allDay: i.allDay }),
+  ...(i.days === undefined ? {} : { days: i.days }),
   ...(i.calendar === undefined ? {} : { calendar: i.calendar }),
 });
 const calendarRef = z.string().check(z.maxLength(300), z.regex(/^(human|bot|shared|google):[^\s,]+$/), z.describe('a calendar’s ref from the calendars list'));

@@ -2197,17 +2197,21 @@ def calendar_list(request: Request, deps: Injected, q: str = "") -> Row:
         "CalendarSearch",
     ),
 )
-def calendar_search(request: Request, deps: Injected, q: str = "") -> Row:
+def calendar_search(
+    request: Request,
+    deps: Injected,
+    q: str = "",
+    who: str | None = None,
+    start_at: str | None = Query(None, alias="from"),
+    end_at: str | None = Query(None, alias="to"),
+) -> Row:
     store: Any = deps.store
     auth: Any = deps.auth
-    params = request.query_params
     if not q.strip():
         raise Problem("validation", "Give words to search for", 422)
     if len(q) > 500:
         raise Problem("validation", "Keep a search under 500 characters", 422)
-    return _search(
-        store, auth, request.state.identity, q, _refs(params.get("who")), params.get("from"), params.get("to")
-    )
+    return _search(store, auth, request.state.identity, q, _refs(who), start_at, end_at)
 
 
 @router.get(

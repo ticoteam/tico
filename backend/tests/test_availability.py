@@ -322,6 +322,8 @@ def test_an_endpoints_owner_who_is_no_admin_reads_it_and_cannot_edit_it(site, ap
     site.change(owner="human:eve")
     own = get(api, "availability", token="eve-test")["endpoints"][0]
     assert own["can_manage"] is True and own["can_edit"] is False
+    link = get(api, "availability/links", token="eve-test")["links"][0]
+    assert (link["slug"], link["can_edit"]) == ("demo", False)
     r = api.patch("/api/v2/availability/demo", json={"rules": "x"}, headers=headers("eve-test"))
     assert r.status_code == 403
     assert get(api, "availability")["endpoints"][0]["can_edit"] is True

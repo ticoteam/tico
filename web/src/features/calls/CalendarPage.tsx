@@ -95,9 +95,12 @@ export function CalendarPage() {
   const q = search.q ?? '';
   const [words, setWords] = useState(q);
   const [settled, setSettled] = useState(q);
+  // What this page last put in the address: its arrival is not news, and more may have been typed since.
+  const [sent, setSent] = useState<string | null>(null);
   if (q !== settled) {
     setSettled(q);
-    setWords(q);
+    setSent(null);
+    if (q !== sent) setWords(q);
   }
   const at: At = (patch, drop) => {
     const next = { ...search, ...patch };
@@ -105,7 +108,7 @@ export function CalendarPage() {
     return next;
   };
   const go = (patch: CalendarSearch, replace = false) => {
-    if ('q' in patch) setSettled(patch.q ?? '');
+    if ('q' in patch && (patch.q ?? '') !== q) setSent(patch.q ?? '');
     void navigate({ to: '/calendar', search: at(patch), replace });
   };
   const settle = useEffectEvent(() => {

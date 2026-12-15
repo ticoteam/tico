@@ -462,7 +462,7 @@ def list_links(
         raise Problem("forbidden", "Booking links are for the people on the team", 403)
     out: list[Row] = []
     with store.read() as c:
-        size = 0
+        size, edit = 0, _edits(c, deps.auth, who)
         for row in c.execute(
             "SELECT * FROM availability_endpoints WHERE id>? AND archived_at IS NULL ORDER BY id", (after,)
         ):
@@ -477,6 +477,7 @@ def list_links(
                 "hosts": _hosts_shown(c, ep),
                 **{key: ep["policy"][key] for key in ("minutes", "step", "hours")},
                 "slug": ep["slug"] if manage else None,
+                "can_edit": edit,
             }
             size += len(encode(shown))
             if out and (len(out) >= limit or size > LIST_BYTES):

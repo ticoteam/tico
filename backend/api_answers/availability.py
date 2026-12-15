@@ -106,6 +106,7 @@ class AvailabilityLink(TypedDict):
     hours: AvailabilityHours | None
     slug: str | None
     """for who manages the endpoint"""
+    can_edit: bool
 
 
 @answer

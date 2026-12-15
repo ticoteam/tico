@@ -1,7 +1,7 @@
 // Several calendars at once: picking them, what the address keeps, adding from a slot, sharing links, their rules and hours.
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider, type AnyRouter } from '@tanstack/react-router';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CalendarOccurrence } from '@/api/schema';
 import { ActionsRoot } from '@/actions';
@@ -62,7 +62,7 @@ const person = (id: string, name: string, mine: boolean) => ({
 });
 const ana = { id: 'human:ana', name: 'Ana Rivera' };
 const me = { id: 'human:me', name: 'Max Lee' };
-const link = (id: string, slug: string | null, hosts: unknown[], url: string | null) => ({ id, slug, title: `${id} intro`, url, minutes: 30, step: 15, hours: null, hosts });
+const link = (id: string, slug: string | null, hosts: unknown[], url: string | null) => ({ id, slug, title: `${id} intro`, url, minutes: 30, step: 15, hours: null, hosts, can_edit: true });
 const endpoint = (p: Record<string, unknown> = {}) => ({
   id: 'team', slug: 'team-intro', title: 'team intro', booking_url: 'https://book.acme.example/team', archived_at: null, can_manage: true, can_edit: true, hosts: [me, ana], rules: 'Only installers.',
   policy: { minutes: 30, step: 15, hours: null, add_meet: true, questions: [{ id: 'units', label: 'How many units?', required: true, choices: null, max: 500 }] },
@@ -203,6 +203,23 @@ describe('the search in the bar', () => {
     await waitFor(() => expect(asked('/calendar/search').length).toBe(3));
     const who = asked('/calendar/search').flatMap((u) => (u.searchParams.get('who') ?? '').split(','));
     expect(new Set(who).size).toBe(all.length);
+  });
+});
+
+describe('List’s search', () => {
+  it('keeps what is typed while the address catches up', async () => {
+    const router = show('/calendar?view=list');
+    const box = (await screen.findByLabelText(FIND)) as HTMLInputElement;
+    const navigate = router.navigate.bind(router);
+    const held: (() => void)[] = [];
+    router.navigate = ((to: Parameters<typeof navigate>[0]) => new Promise<void>((done) => held.push(() => void navigate(to).then(done)))) as typeof router.navigate;
+    fireEvent.change(box, { target: { value: 'vis' } });
+    await waitFor(() => expect(held).toHaveLength(1));
+    expect(box.value).toBe('vis');
+    fireEvent.change(box, { target: { value: 'visit' } });
+    act(() => held[0]?.());
+    await waitFor(() => expect(router.state.location.search).toMatchObject({ q: 'vis' }));
+    expect(box.value).toBe('visit');
   });
 });
 
