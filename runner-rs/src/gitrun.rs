@@ -139,7 +139,8 @@ async fn read_pipe<R: tokio::io::AsyncRead + Unpin>(
 
 async fn drain_pipe<R: tokio::io::AsyncRead + Unpin>(pipe: Option<&mut R>) {
     if let Some(reader) = pipe {
-        let mut buf = [0u8; 4096];
+        // Heap buffer so `drain_pipe` does not bloat `run_once` / caller async state machines.
+        let mut buf = vec![0u8; 4096];
         while matches!(reader.read(&mut buf).await, Ok(n) if n > 0) {}
     }
     std::future::pending::<()>().await;
@@ -222,24 +223,29 @@ async fn run_once(
         }
         Err(_) => {
             if pgid > 0 {
-                // Keep `child` alive and pipes draining across SIGTERM so Git's own signal handler can
-                // unlink `.git/*.lock` without hitting SIGPIPE or blocking on a full pipe buffer.
-                group_signal(pgid, libc::SIGTERM);
-                let _ = tokio::time::timeout(TERM_GRACE, async {
-                    tokio::select! {
-                        _ = child.wait() => {}
-                        _ = drain_pipe(stdout.as_mut()) => {}
-                        _ = drain_pipe(stderr.as_mut()) => {}
+                // Box the rare timeout teardown so its `select!` state does not grow `run_once`'s future
+                // across deep caller frames (debug threads have a 2 MiB stack).
+                Box::pin(async {
+                    // Keep `child` alive and pipes draining across SIGTERM so Git's own signal handler can
+                    // unlink `.git/*.lock` without hitting SIGPIPE or blocking on a full pipe buffer.
+                    group_signal(pgid, libc::SIGTERM);
+                    let _ = tokio::time::timeout(TERM_GRACE, async {
+                        tokio::select! {
+                            _ = child.wait() => {}
+                            _ = drain_pipe(stdout.as_mut()) => {}
+                            _ = drain_pipe(stderr.as_mut()) => {}
+                        }
+                    })
+                    .await;
+                    group_signal(pgid, libc::SIGKILL);
+                    drop(stdout);
+                    drop(stderr);
+                    let _ = tokio::time::timeout(Duration::from_millis(500), child.wait()).await;
+                    if let Some(s) = RUNNING.lock().unwrap().as_mut() {
+                        s.remove(&pgid);
                     }
                 })
                 .await;
-                group_signal(pgid, libc::SIGKILL);
-                drop(stdout);
-                drop(stderr);
-                let _ = tokio::time::timeout(Duration::from_millis(500), child.wait()).await;
-                if let Some(s) = RUNNING.lock().unwrap().as_mut() {
-                    s.remove(&pgid);
-                }
             }
             group.ended = true;
             Err(Fault::Timeout(timeout_s))
