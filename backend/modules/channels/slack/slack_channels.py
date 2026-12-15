@@ -1,12 +1,13 @@
-"""Which Slack channels bots may read and post in: a list kept in the database and managed in the app.
+"""Which Slack channels the team connects and bots may read and post in: a list kept in the database and managed in the
+app.
 
 Settings > Tools > Slack (an owner or an admin), `tico slack channel`, the MCP tools and Agent Ops all change this one
 list. An entry names the channel (its name, its id, or both), whether bots may post there (on by default, like every
-internal channel) and a note. Its readers are the bots that follow the channel's linked thread at `digest`: adding a
-reader links a channel that has no link yet to a read-only thread (`slack_threads.add_readers`), and the hourly bot
-digest wakes each reader with what the channel said. The bots' Slack routes (backend/modules/channels/slack/slack_bots.py) read the list;
-nobody edits a file. A channel shared outside the workspace is refused by the gateway whatever this list says: that
-cannot be overridden here.
+internal channel) and a note. Connecting a channel links it to a two-way thread by default (`slack_threads.add_readers`,
+read-write including threads; pass `read_only=True` to keep it read-only), and any listed readers follow that thread at
+`digest` so the hourly bot digest wakes them with what the channel said. The bots' Slack routes
+(backend/modules/channels/slack/slack_bots.py) read the list; nobody edits a file. A channel shared outside the
+workspace is refused by the gateway whatever this list says: that cannot be overridden here.
 """
 
 import re
@@ -232,9 +233,10 @@ def _check_readers(c, readers):
     return ids
 
 
-def add(c, settings, who, ref, readers=None, post=None, note=None, name=""):
-    """Add a channel, or change the one already listed: readers are added to the ones it has (they follow its thread,
-    see `slack_threads.add_readers`), `post` and `note` replace theirs when given."""
+def add(c, settings, who, ref, readers=None, post=None, note=None, name="", read_only=None):
+    """Connect a Slack channel, or change one already listed: connects it as a two-way (read-write) thread by default
+    (pass `read_only=True` for read-only), adds `readers` as digest followers (`slack_threads.add_readers`), and
+    replaces `post` and `note` when given."""
     from . import slack_threads as ST
 
     cid, label = parse_ref(ref, name)
@@ -263,8 +265,7 @@ def add(c, settings, who, ref, readers=None, post=None, note=None, name=""):
         }
         _save(c, who, entry, False)
         created = False
-    if readers:
-        ST.add_readers(c, who, entry["key"], entry["name"], entry["id"], readers)
+    ST.add_readers(c, who, entry["key"], entry["name"], entry["id"], readers, read_only=read_only)
     shown = next(r for r in listing(c, settings) if _same(entry, r))
     H.event(
         c,
@@ -307,6 +308,7 @@ class ChannelAdd(BaseModel):
     name: str = Field(default="", max_length=100)
     readers: list[str] = Field(default_factory=list, max_length=200)
     post: bool | None = None
+    read_only: bool | None = None
     note: str | None = Field(default=None, max_length=500)
     # rc.1 clients send it (`tico slack channel add --digest-hours`); the hourly bot digest replaced it, so it is ignored.
     digest_hours: float | None = Field(default=None, deprecated=True)
@@ -359,7 +361,9 @@ def channel_add(request: Request, body: ChannelAdd, deps: Injected):
     store, settings = deps.store, deps.settings
     who = _person(request, deps.auth, manage=True)
     with store.transaction() as c:
-        return add(c, settings, who, body.channel, body.readers, body.post, body.note, body.name)
+        return add(
+            c, settings, who, body.channel, body.readers, body.post, body.note, body.name, read_only=body.read_only
+        )
 
 
 @router.post("/api/v2/slack/channels/remove")

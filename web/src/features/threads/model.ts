@@ -187,11 +187,14 @@ export const isOneToOne = (t: Thread, me: string | undefined) =>
 export const conversationsOf = (rows: readonly Thread[], me: string | undefined) =>
   rows.filter((t) => (!isTaskThread(t) || t.mentioned) && !t.assistant && !isOneToOne(t, me));
 
-/** A thread from outside (a Slack channel or DM not linked to a team): one of its members is a `slack:` destination.
-    Its box talks only to the agent that handles it: the one agent in it. */
+/** A linked Slack channel (`slack:C...` or `slack:G...`): bridged two-way, so people post and reply directly. */
+const isSlackChannel = (actor: string) => /^slack:[CG]/.test(actor);
+
+/** A thread from an outside Slack DM (not a team's and not a bridged Slack channel): one of its members is a non-channel
+    `slack:` actor. Its box talks only to the agent that handles it: the one agent in it. */
 export function outsideOf(t: Thread | undefined): { handler?: string } | undefined {
   const members = (t?.members?.members ?? []).map((m) => m.actor);
-  if (!t || teamOf(t) || !members.some((a) => a.startsWith('slack:'))) return undefined;
+  if (!t || teamOf(t) || !members.some((a) => a.startsWith('slack:') && !isSlackChannel(a))) return undefined;
   const agents = members.filter((a) => a.startsWith('bot:'));
   return { handler: agents.length === 1 ? agents[0] : undefined };
 }

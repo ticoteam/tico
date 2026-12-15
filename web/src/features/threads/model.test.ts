@@ -105,12 +105,14 @@ describe('Team and Threads', () => {
     expect(conversationsOf([main, side, row('t1', 3)], 'human:me').map((t) => t.id)).toEqual(['t1']);
   });
 
-  it('a thread with a Slack destination and not a team\'s is from outside; its one agent handles it', () => {
+  it('an outside Slack DM is handled by its one agent, while a linked Slack channel posts directly', () => {
     const members = (actors: string[]) => ({ members: { members: actors.map((actor) => ({ actor })) } });
-    expect(outsideOf(row('s1', 1, members(['human:me', 'slack:C1', 'bot:fin'])))).toEqual({ handler: 'bot:fin' });
-    expect(outsideOf(row('s2', 1, members(['human:me', 'slack:C1'])))).toEqual({ handler: undefined });
-    expect(outsideOf(row('s3', 1, { ...members(['slack:C1', 'bot:gm']), audience: 'home', home: { actor: 'group:g1' } }))).toBeUndefined();
+    expect(outsideOf(row('s1', 1, members(['human:me', 'slack:U1', 'bot:fin'])))).toEqual({ handler: 'bot:fin' });
+    expect(outsideOf(row('s2', 1, members(['human:me', 'slack:U1'])))).toEqual({ handler: undefined });
+    expect(outsideOf(row('s3', 1, { ...members(['slack:U1', 'bot:gm']), audience: 'home', home: { actor: 'group:g1' } }))).toBeUndefined();
     expect(outsideOf(row('s4', 1, members(['human:me', 'bot:fin'])))).toBeUndefined();
+    expect(outsideOf(row('s5', 1, members(['human:me', 'slack:C1', 'bot:fin'])))).toBeUndefined();
+    expect(outsideOf(row('s6', 1, members(['slack:G1'])))).toBeUndefined();
   });
 });
 
