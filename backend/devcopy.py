@@ -175,6 +175,10 @@ EMPTY = (
     "oauth_clients",
     "service_keys",
     "service_key_tasks",
+    # Booking pages call these with a service key and reach a host's real calendar, and a booking holds an outside
+    # person's address and the means to move it (availability.py): a copy starts with neither.
+    "availability_bookings",
+    "availability_endpoints",
     "owner_links",
     "setup_handoffs",
     # credentials

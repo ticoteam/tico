@@ -49,6 +49,17 @@ _LIVE: OrderedDict = OrderedDict()  # address -> (expires, read at, events)
 _LIVE_LOCK = threading.Lock()
 
 
+def wait_for_meet(event, link, again):
+    """A new event once Google has made its Meet link, or as last read after MEET_TRIES. `link` reads its link, `again`
+    reads the event anew."""
+    for _ in range(MEET_TRIES):
+        if link(event):
+            break
+        time.sleep(1)
+        event = again(event)
+    return event
+
+
 def _recordable(occurrence, address):
     """One Google occurrence in the appointments' shape (CalendarEvent), or None for one that is no meeting of this
     person's: all day, time away, busy only, declined, or a hold with nobody else and no meeting link."""
@@ -384,11 +395,12 @@ def _book(app, store, action_id):
     try:
         with store.read() as c:
             raw = channel_hooks.calendar().insert(c, address, fields, event_id=event_id)
-            for _ in range(MEET_TRIES if row["add_meet"] else 0):
-                if channel_hooks.calendar().meeting_url(raw):
-                    break
-                time.sleep(1)
-                raw = channel_hooks.calendar().get(c, address, str(raw.get("id") or event_id))
+            if row["add_meet"]:
+                raw = wait_for_meet(
+                    raw,
+                    channel_hooks.calendar().meeting_url,
+                    lambda event: channel_hooks.calendar().get(c, address, str(event.get("id") or event_id)),
+                )
         result = {
             "event_id": str(raw.get("id") or event_id),
             "meeting_url": channel_hooks.calendar().meeting_url(raw),

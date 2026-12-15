@@ -168,7 +168,8 @@ the owner's and the Admins' (403 for others). A cell that would start a spreadsh
 Whatever the credential, the caller is a human on your roster and sees what that human sees. Another system that
 only files, updates and closes tasks, such as your product's backend, uses a service key instead,
 `Authorization: Bearer tico_sk_...`: it is no one on your roster and reaches `POST /api/v2/inbound/tasks` and nothing
-else ([service-keys.md](service-keys.md)).
+else ([service-keys.md](service-keys.md)). A booking page uses one of scope `availability`, which reads open times and books
+([availability.md](availability.md)).
 A person's skills helper holds a device token, `Authorization: Bearer tico_sd_...`: it is that person, but reaches only
 the skills marketplace, its zips and the helper's two reports ([skills.md](skills.md#peoples-claude-code)).
 

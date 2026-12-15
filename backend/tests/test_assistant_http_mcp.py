@@ -82,6 +82,10 @@ def test_the_tool_listing_answers_on_every_switch(api, direct):
         "tico_calendar_move",
         "tico_calendar_cancel",
         "tico_calendar_search",
+        "tico_availability_list",
+        "tico_availability_slots",
+        "tico_availability_book",
+        "tico_availability_cancel",
     } <= tools
 
 

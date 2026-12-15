@@ -10,7 +10,8 @@ backend/api_routing.py `register_modules` calls it once a process; calling it ag
   list), Mail settings, sending (the send policy, the queue and its worker, an automation's mail action, a calendar
   invitation), letters and postal mail (who may read a scan or letter, the system relay's deliveries).
 - Calendar: the appointment routes' live read and booking on Google (backend/connectors.py), the calendar_watch
-  worker (backend/drains.py), the daily purge of cancelled events and a person's working hours for routing.
+  worker (backend/drains.py), which also finishes the bookings of availability endpoints, the daily purge of cancelled
+  events and a person's working hours for routing.
 - Calls and Meetings: who reads a call, a meeting and the tasks they made (auth, hubdb, events, live_privacy), imported
   meetings (media, imports, context search, Updates, Settings' connections), live-meeting and voice-call turns on a
   runner (execution, the runner routes), the start-up step that retires capture, and the browser ring (web_push).
@@ -27,7 +28,7 @@ from fastapi import APIRouter
 
 from backend import channel_hooks
 
-from .calendar import calendar_api, calendar_events, calendar_store, gcal_live, gcal_watch
+from .calendar import availability, calendar_api, calendar_events, calendar_store, gcal_live, gcal_watch
 from .calls import (
     call_follow_ups,
     call_ring,
@@ -46,6 +47,7 @@ from .mail import postal_mail
 from .mail.mail_lib import compose, gmail, labels
 from .slack import slack_app, slack_bots, slack_channels
 
+_availability: Any = availability
 _calendar_api: Any = calendar_api  # untyped or loosely typed modules, used with the types they have
 _calendar_events: Any = calendar_events
 _calendar_store: Any = calendar_store
@@ -141,7 +143,9 @@ class Calendar:
         )
 
     def watch(self, store: Any, budget: Any) -> int:
-        return int(_gcal_watch.tick(store, budget=budget))
+        # Bookings first: they take what little time they need, and a calendar's reading never waits a person's hold out.
+        swept = int(_availability.sweep(store, budget))
+        return swept + int(_gcal_watch.tick(store, budget=budget))
 
     def purge_cancelled(self, c: Any, now: str) -> int:
         return int(_calendar_store.purge_cancelled(c, now))

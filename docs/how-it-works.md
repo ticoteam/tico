@@ -184,6 +184,9 @@ makes the Google event on the server in the same request and queues its invitati
 rules; its receipt says `succeeded`, `failed` or `unknown`. Bots must see `succeeded` before saying the appointment
 exists. This path grants no generic Gmail authority.
 
+[Availability endpoints](availability.md) let a site, another app or a bot read the open times of a pool of people and book
+one: `tico_availability_list`, `tico_availability_slots`, `tico_availability_book` and `tico_availability_cancel`.
+
 One of those tools is a second model, the decision model. `tico_decision_ask` (`tico decision ask`) sends a JSON state and typed
 questions to the decision model, and gets a calibrated answer per question back:
 a choice with a confidence, a score on ordered levels, or the probability a statement is true (yes/no, choice and score: the question format of OpenRouter's Decisions API).
