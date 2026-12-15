@@ -878,9 +878,38 @@ impl Runner {
                     .into_iter()
                     .map(|p| p.directory),
             );
+            let mut assigned_dirs: HashSet<String> = HashSet::new();
+            let mut record_bot = |key: &str, cfg: &Value| {
+                if key.is_empty() {
+                    return;
+                }
+                assigned_dirs.insert(format!("bot-{key}"));
+                assigned_dirs.insert(format!("emp-{key}"));
+                if let Some(name) = crate::sessions::local_path(&config, key, cfg)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                {
+                    assigned_dirs.insert(name.to_string());
+                }
+            };
+            // `candidates` excludes archived bots so their orphaned `.data` folders can be reclaimed.
+            for entry in &candidates {
+                let rid = text_of(&entry["runner_id"]);
+                if !rid.is_empty() && rid != self.config.runner_id() {
+                    continue;
+                }
+                let cfg = &entry["config"];
+                record_bot(&text_of(&entry["bot"]), cfg);
+                record_bot(&text_of(&entry["slug"]), cfg);
+            }
+            // Protect any bot currently running or leased here (including overflow visitors).
+            for bot in self.attempt_bots.lock().unwrap().values() {
+                record_bot(bot, &Value::Null);
+            }
             self.disk_clean.check(
                 &self.config.projects_dir(),
                 keep,
+                Some(assigned_dirs),
                 &self.client,
                 self.lanes.clone(),
                 self.worktrees.clone(),
