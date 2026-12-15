@@ -356,9 +356,10 @@ search, reading and digests to Anthropic's Claude Haiku, images to Google's or O
 images), and videos to Google's video model. None of these tools runs with zero retention: search and reading use Exa or
 Parallel, which keep the queries and addresses they are sent, so a call that asks for it is refused, and the other tools
 never ask for it. Data lookups (keywords, search results, a site's rankings and backlinks, competitors' ads, a
-business's reviews, business listings near a place, people by job and company, their work emails, and email checks of up
+business's reviews, business listings near a place, people by job and company, their work emails, the contacts listed for a person at an address, and email checks of up
 to 20 addresses each) go to Monid, which passes them to DataForSEO, Apify (Meta ads), outbound.dev (people and work
-emails; it keeps each person whose email is looked up as a contact in Monid's workspace) or AnyAPI (email checks). HQ keeps a lookup's results for a day and its
+emails; it keeps each person whose email is looked up as a contact in Monid's workspace) or AnyAPI (email checks, and contacts by
+name and address). HQ keeps a lookup's results for a day and its
 record (which lookup, its status, cost, key and bot ID) for a week, and nothing of an email check's addresses or
 answers. HQ stores no other request content or answer: for a video it keeps the job's length, size, sound and status,
 and the finished video stays with OpenRouter. If OpenRouter refuses a video request, HQ logs and returns up to 300

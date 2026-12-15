@@ -150,6 +150,7 @@ PAID = (
     "gateway places",
     "gateway people search",
     "gateway people emails",
+    "gateway people trace",
     "gateway email-check",
     "feedback rule-draft",
 )

@@ -383,6 +383,7 @@ pub(super) const HUB_PATHS: &[&str] = &[
     "gateway people",
     "gateway people emails",
     "gateway people search",
+    "gateway people trace",
     "gateway places",
     "gateway reconcile",
     "gateway reviews",

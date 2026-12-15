@@ -717,13 +717,16 @@ def gateway_places(api, args):
 
 @tool(
     "tico_gateway_people",
-    "People at work, through the Tico AI Gateway. `op`: search (up to 100 people matching a plain-English `query`: "
+    "People, through the Tico AI Gateway. `op`: search (up to 100 people matching a plain-English `query`: "
     "name, title, company, location and LinkedIn URL, no contact details), emails (the work emails of up to 20 "
-    "`people`; each row's `person` is its place in your list, from 0). Work emails only, billed only when found; "
-    "check with the person you work for before writing to anyone. " + DATA_ANSWER,
+    "`people`; each row's `person` is its place in your list, from 0; billed only when found), trace (the emails and "
+    "phones a people-search site lists for one person in the US, from their `name` and a street `address` of theirs, "
+    "with `source_url`: often out of date, so verify before use; never for job, tenant, credit or insurance decisions; "
+    "billed for a record found, also when it is left out as someone else's). Check with the person you work for before "
+    "writing to anyone. " + DATA_ANSWER,
     {
         "operation_id": DATA_OPERATION,
-        "op": {"type": "string", "enum": ["search", "emails"], "description": "What to look up"},
+        "op": {"type": "string", "enum": ["search", "emails", "trace"], "description": "What to look up"},
         "query": _s("For search: who, by job, company and place, e.g. 'heads of growth at startups in Austin'"),
         "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "For search: how many people (10)"},
         "people": {
@@ -733,6 +736,10 @@ def gateway_places(api, args):
             "items": _s("A https://www.linkedin.com/in/ address, or 'Full Name, company.com'"),
             "description": "For emails: whose",
         },
+        "name": _s("For trace: the person's first and last name", maxLength=120),
+        "address": _s(
+            "For trace: a home or mailing address of theirs, e.g. '12 Main St, Austin, TX 78701'", maxLength=200
+        ),
     },
     required=("op",),
 )
@@ -929,13 +936,13 @@ GATEWAY = (
         args=(Arg("lat", "--lat"), Arg("lon", "--lon"), Arg("radius_km", "--radius-km")),
         example="tico gateway places --lat 30.27 --lon -97.74 --radius-km 10 --category plumber",
     ),
-    Group("gateway people", "people at work, and their work emails"),
+    Group("gateway people", "people by job, their work emails, and contacts by name and address"),
     Command(
         "gateway people search",
         "people by job, company and place, in plain English",
         tool="tico_gateway_people",
         fixed=(("op", "search"),),
-        omit=("people",),
+        omit=("people", "name", "address"),
         args=(Arg("query", positional=True, required=True),),
         example="tico gateway people search 'heads of growth at startups in Austin' --limit 20",
     ),
@@ -944,9 +951,18 @@ GATEWAY = (
         "the work emails of up to 20 people, by LinkedIn address or 'Full Name, company.com'",
         tool="tico_gateway_people",
         fixed=(("op", "emails"),),
-        omit=("query", "limit"),
+        omit=("query", "limit", "name", "address"),
         args=(Arg("people", positional=True, nargs="+", action="store", required=True),),
         example="tico gateway people emails 'Ana Diaz, acme.example'",
+    ),
+    Command(
+        "gateway people trace",
+        "the emails and phones listed for one person in the US, by name and street address",
+        tool="tico_gateway_people",
+        fixed=(("op", "trace"),),
+        omit=("query", "limit", "people"),
+        args=(Arg("name", positional=True, required=True), Arg("address", "--address", required=True)),
+        example="tico gateway people trace 'Ana Diaz' --address '12 Main St, Austin, TX 78701'",
     ),
     Command(
         "gateway email-check",

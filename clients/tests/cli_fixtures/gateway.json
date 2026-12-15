@@ -758,6 +758,41 @@
  {
   "argv": [
    "gateway",
+   "people",
+   "trace",
+   "Ana Diaz",
+   "--address",
+   "12 Main St, Austin, TX 78701"
+  ],
+  "tools": [
+   [
+    "tico_gateway_people",
+    {
+     "address": "12 Main St, Austin, TX 78701",
+     "name": "Ana Diaz",
+     "op": "trace",
+     "operation_id": null
+    }
+   ]
+  ],
+  "http": [
+   [
+    "POST",
+    "gateway/data/people",
+    {
+     "name": "Ana Diaz",
+     "address": "12 Main St, Austin, TX 78701",
+     "op": "trace"
+    }
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "gateway",
    "email-check",
    "ana@acme.example"
   ],
