@@ -62,9 +62,15 @@ pub fn diagnostic(line: &str) {
     say(line, true);
 }
 
+fn write_log_line(mut out: impl std::io::Write, stamp: &str, line: &str) {
+    // Never panic on ENOSPC or EPIPE when logging to a full disk or closed pipe:
+    // the runner must stay alive so heartbeats and disk_clean can still rescue the machine.
+    let _ = writeln!(out, "{stamp} {line}");
+}
+
 fn say(line: &str, diagnostic: bool) {
     let line = crate::redact::scrub_log(line);
-    println!("{} {}", local_stamp(), line);
+    write_log_line(std::io::stdout().lock(), &local_stamp(), &line);
     static TROUBLE: OnceLock<regex::Regex> = OnceLock::new();
     let trouble = TROUBLE.get_or_init(|| {
         regex::Regex::new(r"(?i)error|fail|unavailable|refused|rejected|interrupted|cannot|could not|not updating|exception|limit").unwrap()
@@ -328,5 +334,35 @@ mod tests {
         .await;
         assert!(ran.unwrap_err().is_panic());
         assert!(!reached.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn write_log_line_ignores_enospc_and_broken_pipe_without_panicking() {
+        struct FailWriter(std::io::ErrorKind);
+        impl std::io::Write for FailWriter {
+            fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(self.0, "simulated write failure"))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Err(std::io::Error::new(self.0, "simulated flush failure"))
+            }
+        }
+        // StandardOutput=append:... returns ENOSPC (StorageFull) on a 100% full disk; logging must never panic.
+        write_log_line(
+            FailWriter(std::io::ErrorKind::StorageFull),
+            "2026-12-15 16:14:22",
+            "Tico runner started",
+        );
+        write_log_line(
+            FailWriter(std::io::ErrorKind::BrokenPipe),
+            "2026-12-15 16:14:22",
+            "Tico runner started",
+        );
+        let mut ok = Vec::new();
+        write_log_line(&mut ok, "2026-12-15 16:14:22", "hello");
+        assert_eq!(
+            String::from_utf8(ok).unwrap(),
+            "2026-12-15 16:14:22 hello\n"
+        );
     }
 }

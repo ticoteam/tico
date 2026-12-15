@@ -83,7 +83,10 @@ def prune_dist(root, keep_current=None, keep=DIST_KEEP):
 
 def log(line):
     """To stderr: `doctor` and `enroll` print JSON on stdout, and a unit's stderr goes to the same log."""
-    print(time.strftime("%Y-%m-%d %H:%M:%S") + " " + line, file=sys.stderr, flush=True)
+    try:
+        print(time.strftime("%Y-%m-%d %H:%M:%S") + " " + line, file=sys.stderr, flush=True)
+    except OSError:
+        pass
 
 
 def current(binary, root):
