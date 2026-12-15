@@ -9,7 +9,7 @@ export interface Thumb {
   video?: boolean;
   /** Its small copy (a picture's /thumb, a video's /poster frame), tried first. */
   src?: string | null;
-  /** The picture itself, when its small copy is not there (not made yet, or never). */
+  /** The picture or video itself, when its small copy is not there (not made yet, or never). */
   full?: string | null;
   /** A line under it: the task it belongs to. */
   sub?: ReactNode;
@@ -36,12 +36,22 @@ export function Thumbs({ items, label, onOpen, strip, lazy }: ThumbsProps) {
   return (
     <ul className={strip ? 'thumbs is-strip' : 'thumbs'} aria-label={label}>
       {items.map((t) => {
-        const face = [t.src, t.full].find((s): s is string => !!s && !lost.has(s));
+        const imgFace = t.video ? (t.src && !lost.has(t.src) ? t.src : null) : [t.src, t.full].find((s): s is string => !!s && !lost.has(s));
+        const videoFace = !imgFace && t.video && t.full && !lost.has(t.full) ? t.full : null;
         return (
           <li key={t.id} className="thumb-item">
             <button type="button" className={t.video ? 'thumb is-video' : 'thumb'} title={t.name} aria-label={t.name} data-target={`thumb:${t.id}`} onClick={() => onOpen(t)}>
-              {face ? (
-                <img src={face} alt="" {...(lazy && { loading: 'lazy' as const })} onError={() => setLost((was) => new Set(was).add(face))} />
+              {imgFace ? (
+                <img src={imgFace} alt="" {...(lazy && { loading: 'lazy' as const })} onError={() => setLost((was) => new Set(was).add(imgFace))} />
+              ) : videoFace ? (
+                <video
+                  src={videoFace.includes('#') ? videoFace : `${videoFace}#t=0.001`}
+                  muted
+                  playsInline
+                  preload="metadata"
+                  aria-hidden="true"
+                  onError={() => setLost((was) => new Set(was).add(videoFace))}
+                />
               ) : (
                 !t.video && <Icon name="file" />
               )}

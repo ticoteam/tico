@@ -7,7 +7,8 @@ is served, from the same rules as Needs you (tasks waiting on a person), the tas
     <tico-task id="task-id"></tico-task>
     <tico-files task="task-id" [kind="page|document|image|data|media|video|audio"] [limit="N"]></tico-files>
 
-A file list links a page to its page view and any other file to its task. `video` and `audio` are aliases of
+A file list links a page to its page view and any other file to its file view; stored video and audio play inline
+through per-viewer signed `/visuals/` URLs when served from a visual address. `video` and `audio` are aliases of
 `media`. `limit` defaults to 10 and is capped at 50. Attributes not listed are dropped when a page is published (backend/visuals.py clean). A
 tag with no answer for this viewer shows nothing, except tico-tasks, which says so. A page fills at most LIVE_TAG_CAP
 tags; the rest render empty."""
@@ -32,6 +33,12 @@ TAG = re.compile(r"<(tico-tasks|tico-task|tico-files)\b([^>]*?)/?>(?:\s*</\1\s*>
 ATTR = re.compile(r"""([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""")
 STYLE = (
     "<style>.tico-live-tasks,.tico-live-files{margin:0;padding-left:1.2em}"
+    ".tico-live-media-list{padding-left:0;list-style:none}"
+    ".tico-live-media{list-style:none;margin:12px 0}"
+    ".tico-live-figure{margin:0}"
+    ".tico-live-video{display:block;max-width:100%;max-height:min(70vh,520px);width:auto;height:auto;border-radius:8px;background:#000}"
+    ".tico-live-audio{display:block;width:100%;max-width:480px}"
+    ".tico-live-caption{margin-top:4px;font-size:13px;opacity:.75}"
     ".tico-live-empty{margin:0;opacity:.7}.tico-live-link{color:inherit}</style>"
 )
 
@@ -89,14 +96,59 @@ def _tasks(c, auth, who, attrs, base):
     return f'<ul class="tico-live-tasks">{items}</ul>'
 
 
-def _file_item(base, task_id, row):
+def _media_html(c, files, who, row, link, visual_key, task_actor, cache):
+    """Inline <video>/<audio> HTML for a stored media file the viewer may open on /visuals, else None."""
+    if not visual_key or row["is_page"] or row["locator"] != "tico_blob" or not row["current_version"]:
+        return None
+    from .files import version_refusal
+    from .visuals import kind_of, mint
+
+    mime = (row["version_mime"] or "").split(";", 1)[0].strip().lower()
+    vkind = kind_of(mime, row["version_size"])
+    if vkind not in ("video", "audio"):
+        return None
+    version = int(row["current_version"])
+    v = {
+        "blob_id": row["version_blob_id"],
+        "digest": row["version_digest"],
+        "mime": row["version_mime"],
+        "size": row["version_size"],
+    }
+    if not v["digest"] or version_refusal(c, files.auth, who, row, version, v, cache):
+        return None
+    src = "/visuals/" + mint(visual_key, who.actor, row["id"], version, task_actor=task_actor)
+    if vkind == "video":
+        poster_attr = ""
+        if row["version_poster_blob_id"]:
+            poster = "/visuals/" + mint(visual_key, who.actor, row["id"], version, "poster", task_actor=task_actor)
+            poster_attr = f' poster="{html.escape(poster, quote=True)}"'
+        else:
+            src += "#t=0.001"
+        player = (
+            f'<video class="tico-live-video" src="{html.escape(src, quote=True)}"'
+            f'{poster_attr} controls playsinline preload="metadata"></video>'
+        )
+    else:
+        player = (
+            f'<audio class="tico-live-audio" src="{html.escape(src, quote=True)}" controls preload="metadata"></audio>'
+        )
+    return (
+        f'<li class="tico-live-media"><figure class="tico-live-figure">{player}'
+        f'<figcaption class="tico-live-caption">{link}</figcaption></figure></li>'
+    )
+
+
+def _file_item(c, files, who, base, row, visual_key=None, task_actor="", cache=None):
     if row["is_page"]:
         link = _link(base, row["id"], row["title"], "#/page/" + quote(row["id"], safe=""))
         kind = "page"
     else:
-        link = _link(base, task_id, row["title"])
+        link = _link(base, row["id"], row["title"], "#/file/" + quote(row["id"], safe=""))
         kind = row["kind"] or ""
-    return f'<li>{link} <span class="tico-live-kind">{html.escape(kind)}</span></li>'
+    media = _media_html(c, files, who, row, link, visual_key, task_actor, cache)
+    if media is not None:
+        return media, True
+    return f'<li>{link} <span class="tico-live-kind">{html.escape(kind)}</span></li>', False
 
 
 def _task(c, auth, who, attrs, base):
@@ -120,7 +172,7 @@ def _task(c, auth, who, attrs, base):
     )
 
 
-def _files(c, files, who, attrs, base):
+def _files(c, files, who, attrs, base, visual_key=None, task_actor=""):
     from . import file_library, page_links
     from .store import Problem
 
@@ -149,9 +201,13 @@ def _files(c, files, who, attrs, base):
     elif kind:
         return ""  # an unknown kind lists nothing
     rows = c.execute(
-        "SELECT f.*,p.file_id IS NOT NULL AS is_page FROM bot_files f LEFT JOIN pages p ON p.file_id=f.id WHERE "
-        + " AND ".join(where)
-        + " ORDER BY f.last_activity_at DESC LIMIT ?",
+        "SELECT f.*, p.file_id IS NOT NULL AS is_page,"
+        " v.blob_id AS version_blob_id, v.digest AS version_digest, v.mime AS version_mime,"
+        " v.size AS version_size, v.poster_blob_id AS version_poster_blob_id "
+        "FROM bot_files f "
+        "LEFT JOIN pages p ON p.file_id=f.id "
+        "LEFT JOIN bot_file_versions v ON v.file_id=f.id AND v.version=f.current_version "
+        "WHERE " + " AND ".join(where) + " ORDER BY f.last_activity_at DESC LIMIT ?",
         (*args, SCAN_LIMIT),
     ).fetchall()
     cache, shown, limit = {}, [], _limit(attrs.get("limit"))
@@ -162,11 +218,13 @@ def _files(c, files, who, attrs, base):
             shown.append(row)
     if not shown:
         return ""
-    items = "".join(_file_item(base, attrs["task"], row) for row in shown)
-    return f'<ul class="tico-live-files">{items}</ul>'
+    rendered = [_file_item(c, files, who, base, row, visual_key, task_actor, cache) for row in shown]
+    items = "".join(item for item, _ in rendered)
+    cls = "tico-live-files tico-live-media-list" if all(is_media for _, is_media in rendered) else "tico-live-files"
+    return f'<ul class="{cls}">{items}</ul>'
 
 
-def fill(text, c, who, auth, files):
+def fill(text, c, who, auth, files, visual_key=None, task_actor=""):
     """The page's text with each live tag replaced by what `who` may see. Call it inside the read that checked `who`'s
     access to the page, so every list sees the same database."""
     base = (auth.settings.public_url or "").rstrip("/")
@@ -187,7 +245,7 @@ def fill(text, c, who, auth, files):
         elif name == "tico-task":
             body = _task(c, auth, who, attrs, base)
         else:
-            body = _files(c, files, who, attrs, base)
+            body = _files(c, files, who, attrs, base, visual_key, task_actor)
         return STYLE + body if len(used) == 1 else body
 
     return TAG.sub(replace, text)

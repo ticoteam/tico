@@ -1353,7 +1353,7 @@ def serve(request, store, auth, files, blobs, key, ancestors, token, full=True, 
                 checked = readable(c, auth, files, actor, task_actor, fid, number)
                 if not checked:
                     return gone
-                data = fill_live(text, c, checked[0], auth, files).encode("utf-8")
+                data = fill_live(text, c, checked[0], auth, files, key, task_actor).encode("utf-8")
         if bridge:
             from .page_apps import nonce, with_bridge
 

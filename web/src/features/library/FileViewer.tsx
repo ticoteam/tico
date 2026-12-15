@@ -197,12 +197,14 @@ export function Preview({ id = '', version = 0, mime, kind, title, url, name, si
         <img className="fv-img" src={src} alt={title} />
       </div>
     );
-  if (view === 'video')
+  if (view === 'video') {
+    const videoSrc = !poster && !src.includes('#') ? `${src}#t=0.001` : src;
     return (
       <div className="fv-desk">
-        <video className="fv-img" src={src} poster={poster ?? undefined} controls aria-label={title} />
+        <video className="fv-img" src={videoSrc} poster={poster ?? undefined} controls playsInline preload="metadata" aria-label={title} />
       </div>
     );
+  }
   if (view === 'audio')
     return (
       <div className="fv-desk">
