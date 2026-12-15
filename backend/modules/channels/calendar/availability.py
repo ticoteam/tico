@@ -115,6 +115,7 @@ SET, SET_LABEL = "booking-screen", "booking-screen@1"
 GATE_SECONDS = 6
 GATE_CALLS = 4
 RULES_MAX = 40
+TYPED_MAX = 16_000  # characters of a booker's name and answers the model reads
 STEP = 15  # minutes between starts, or the meeting's own length when that is shorter
 HOLD = timedelta(minutes=30)
 HOLD_FLOOR = timedelta(minutes=5)  # a hold on the earliest bookable slot still gives its owner time to answer
@@ -325,7 +326,9 @@ def _columns(c: Any, body: EndpointFields) -> Row:
 
 def _plain_title(ep: Row) -> str:
     """The endpoint's title as a page shows it: the event's, without the booker's place in it."""
-    return re.sub(r"[\s:,|-]*\{name\}", "", ep["title"]).strip() or str(ep["title"])
+    return re.sub(r"(?:\s+(?:with|for))?[\s:,|-]*\{name\}", "", ep["title"], flags=re.IGNORECASE).strip() or str(
+        ep["title"]
+    )
 
 
 def _endpoint_answer(c: Any, ep: Row, manage: bool) -> Row:
@@ -1104,6 +1107,15 @@ def _typed(ep: Row, name: str, answers: Mapping[str, str]) -> str:
     return "\n".join(["Name: " + name, *(f"{labels.get(key, key)}: {value}" for key, value in answers.items())])
 
 
+def _outside(typed: str, room: int) -> str:
+    """The booker's words, fenced, cut to TYPED_MAX and to `room` characters as the call sends them: it escapes a letter
+    outside ASCII to 6 or 12, and a call too long is refused, which would let a long form past the rules."""
+    text = typed[:TYPED_MAX]
+    while text and (size := J.chars(screening._fenced(text))) > room:
+        text = text[: len(text) * max(room, 0) // size]
+    return str(screening._fenced(text))
+
+
 def _rule_lines(rules: str) -> list[str]:
     """The rules one by one: a line each, or a sentence each when they are written as one paragraph."""
     lines = [line.strip().lstrip("-*• ").strip() for line in rules.splitlines()]
@@ -1155,11 +1167,9 @@ def _gate(store: Any, primary: Any, ep: Row, row: Row, free: list[Free]) -> Row:
                 }
                 for key, f in hosts.items()
             ],
-            "booker": {
-                "email_domain": row["booker_email"].rpartition("@")[2],
-                "answers": screening._fenced(typed),
-            },
+            "booker": {"email_domain": row["booker_email"].rpartition("@")[2], "answers": ""},
         }
+        state["booker"]["answers"] = _outside(typed, J.MAX_STATE_CHARS - J.chars(state))
         result, error = _model(store, primary, state, questions)
         if error:
             return {**suspect, "error": error}
@@ -1386,12 +1396,17 @@ def _put(c: Any, ep: Row, row: Row, host: Row, moved: Row | None) -> tuple[str, 
         if found is None:
             raise
         occ = found
+
+    def again(event: Row) -> Row:
+        # Google has taken the event and invited the guest: not reading it back costs the Meet link, never the booking.
+        try:
+            return cast("Row | None", gcal.own_event(c, email, email, event_id)) or event
+        except Problem as unread:
+            log.warning("a booking's Meet link could not be read: %s", unread.code)
+            return event
+
     if ep["policy"]["add_meet"]:
-        occ = connectors.wait_for_meet(
-            occ,
-            lambda event: event.get("meeting_url"),
-            lambda event: gcal.own_event(c, email, email, event_id) or event,
-        )
+        occ = connectors.wait_for_meet(occ, lambda event: event.get("meeting_url"), again)
     return "created", occ
 
 
@@ -1909,7 +1924,9 @@ def retry_booking(request: Request, response: Response, deps: Injected, slug: st
             raise _not_live(c, row)
         host = cal._person(c, H.actor_id(row["host"]))
         made = _ours(c, host, row) is not None if host is not None else False
-    start, _ = _span(row)
+    start, end = _span(row)
+    # The length it was booked with: the endpoint's may have changed since.
+    policy = {**ep["policy"], "minutes": int((end - start).total_seconds() // 60)}
     # An event a lost answer left behind is this booking's own, so it does not make its host busy.
     state = "free" if made else _live(store, ep, row, [row["host"]])[row["host"]]
     if state == "unreadable":
@@ -1920,7 +1937,7 @@ def retry_booking(request: Request, response: Response, deps: Injected, slug: st
     def work(c: Any) -> None:
         free = View(host, cal._settings_of(c, host), [])
         others = _booked(c, [host], start - timedelta(days=2), but=row["replaces"] or "")[host["ref"]]
-        if state == "busy" or start <= _now() or not _clear(free, ep["policy"], others, start):
+        if state == "busy" or start <= _now() or not _clear(free, policy, others, start):
             raise Problem("slot_taken", "That time is no longer open", 409)
         if not _move(c, who.actor, booking_id, "calendar_failed", "writing"):
             raise _not_live(c, _booking(c, booking_id))
@@ -1971,6 +1988,12 @@ def _resume(store: Any, booking_id: str) -> None:
     live = _live(store, ep, row, [ref])
     if live[ref] == "unreadable":
         if row["created_at"] > H.shift(H.now(), seconds=-UNREADABLE_SECONDS):
+            # The sweep reads it again in EVALUATING_SECONDS, not at every pass.
+            with store.transaction() as c:
+                c.execute(
+                    "UPDATE availability_bookings SET updated_at=? WHERE id=? AND status='evaluating'",
+                    (H.now(), booking_id),
+                )
             return
         with store.transaction(notify=True) as c:
             if _move(c, H.TICO_ACTOR, booking_id, "evaluating", "writing"):

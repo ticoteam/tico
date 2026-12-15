@@ -7,15 +7,17 @@ import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, time, timedelta, timezone
+from types import SimpleNamespace
 from urllib.parse import unquote, urlsplit
 
 import pytest
 
-from backend import google_tokens
+from backend import channel_hooks, drains, google_tokens
 from backend.modules.channels.calendar import availability, calendar_api, gcal_live, gcal_watch
 from backend.store import H
 from backend.tests.helpers.api import get, headers, post
 from backend.tests.helpers.automation_api import as_bot
+from clients import judge
 
 ANA, BEN = "ana@acme.example", "ben@acme.example"
 UTC = timezone.utc
@@ -45,7 +47,8 @@ class Google:
 
     def __init__(self, monkeypatch):
         self.events, self.busy, self.down = {ANA: {}, BEN: {}}, {ANA: [], BEN: []}, set()
-        self.calls, self.lose, self.refuse = [], False, False
+        self.calls, self.reads, self.lose, self.refuse = [], [], False, False
+        self.meet, self.sealed = True, False  # whether an event gets its Meet link, and whether one can be read back
         calendar_api._ZONES.clear()
         availability._VIEWS.clear()
         monkeypatch.setattr(gcal_live, "connected", lambda c, address: address in self.events)
@@ -58,12 +61,15 @@ class Google:
             return 200, {"value": "UTC"}
         if parts[0] == "freeBusy":
             assert [item["id"] for item in data["items"]] == [token], "each host is read as themselves"
+            self.reads.append(token)
             if token in self.down:
                 return 0, {}
             return 200, {"calendars": {token: {"busy": self._spans(token)}}}
         address, event_id = parts[1], parts[3] if len(parts) > 3 else ""
         assert address == token
         events = self.events[address]
+        if method == "GET" and self.sealed:
+            return 403, {"reason": "forbidden"}
         if method == "GET":
             return (200, events[event_id]) if event_id in events else (404, {"reason": "notFound"})
         self.calls.append((method, address, event_id or data["id"], urlsplit(url).query))
@@ -74,7 +80,7 @@ class Google:
                 return 409, {"reason": "duplicate"}
             event = events[data["id"]] = {**data, "status": "confirmed", "sequence": 0, "organizer": {"email": address}}
             event["iCalUID"] = data["id"] + "@google.com"
-            if "conferenceData" in data:
+            if "conferenceData" in data and self.meet:
                 event["hangoutLink"] = "https://meet.google.com/abc-defg-hij"
         elif event_id not in events or events[event_id]["status"] == "cancelled":
             return 410, {"reason": "deleted"}
@@ -221,7 +227,7 @@ def old():
 def test_a_pool_offers_every_hosts_open_times_and_never_an_unreadable_hosts(site, google):
     google.busy = {ANA: [(at(8), at(12))], BEN: [(at(11), at(18))]}
     page = site.slots()
-    assert page["partial"] is False and page["endpoint"]["minutes"] == 30
+    assert page["partial"] is False and page["endpoint"]["minutes"] == 30 and page["endpoint"]["title"] == "Demo"
     starts = {slot["start"] for slot in page["slots"]}
     # Ben has the morning to 11:00, Ana the afternoon; nobody has 11:00 to 12:00.
     assert {z(at(9)), z(at(10, 30)), z(at(12)), z(at(17, 30))} <= starts
@@ -460,6 +466,28 @@ def test_a_write_whose_answer_was_lost_is_found_again_not_made_twice(site, googl
     assert row["meet_url"] and len(google.live(ANA)) == 1
 
 
+def test_an_event_google_took_is_confirmed_when_its_meet_link_cannot_be_read(site, google, monkeypatch):
+    monkeypatch.setattr(availability.connectors, "time", SimpleNamespace(sleep=lambda seconds: None))
+    google.meet, google.sealed = False, True
+    made = site.book(at(10))["booking"]
+    assert made["status"] == "confirmed" and made["meet_url"] is None
+    assert len(google.live(ANA)) == 1 and site.row(made["id"])["google_event_id"] == google.live(ANA)[0]["id"]
+
+
+def test_a_retry_keeps_the_length_it_was_booked_with(site, google, api):
+    site.endpoint("long", policy={"minutes": 60})
+    google.refuse = True
+    failed = site.book(at(10), slug="long", expected=503)["error"]["booking"]["id"]
+    google.refuse = False
+    site.endpoint("asks", rules=RULES)
+    Decide(api, "hold")
+    site.book(at(10, 30), email="kim@shop.example", slug="asks", expected=202)
+    # The endpoint's meetings are shorter now, but this one still runs into the one held at 10:30.
+    site.change("long", policy={"minutes": 30})
+    again = post(api, f"availability/long/bookings/{failed}/retry", {}, expected=409)
+    assert again["error"]["code"] == "slot_taken" and google.live(ANA) == []
+
+
 def test_a_refused_write_frees_the_time_and_asks_the_owner_who_may_retry(site, google, api):
     site.endpoint("solo")
     google.refuse = True
@@ -574,6 +602,24 @@ def test_a_hold_nobody_answers_is_declined_and_its_time_opens(site, api, told):
     assert z(at(10)) in site.starts("solo") and get(api, "tasks/" + row["task_id"])["task"]["status"] != "open"
 
 
+def test_the_calendar_watch_and_the_bookings_never_spend_each_others_time(site, api, monkeypatch):
+    site.endpoint("solo", rules=RULES)
+    Decide(api, "hold")
+    held = site.book(at(10), slug="solo", expected=202)["booking"]
+    site.age(held["id"], hold_until=z(datetime.now(UTC) - timedelta(minutes=1)))
+    budget, seen = drains.Budget(60), []
+
+    def tick(store, budget):
+        seen.append((site.row(held["id"])["status"], budget.left()))
+        budget.until = 0  # a slow calendar takes the whole pass
+        return 1
+
+    monkeypatch.setattr(gcal_watch, "tick", tick)
+    assert channel_hooks.calendar().watch(site.store, budget) == 2
+    assert seen == [("held", True)], "the calendars are read first, with their whole budget"
+    assert budget.left() is False and site.row(held["id"])["status"] == "declined"
+
+
 def test_a_declined_stranger_learns_nothing_and_an_unsure_decline_is_held(site, google, api):
     site.change(rules=RULES)
     Decide(api, "decline", reason=3)
@@ -591,6 +637,18 @@ def test_a_public_endpoint_also_declines_spam_and_injection(site, api):
     assert {"spam", "injection"} <= set(model.asked[0][1]) and model.asked[0][0]["public"] is True
     Decide(api, "allow", spam=0.6)
     assert site.book(at(10), slug="open")["booking"]["status"] == "confirmed"
+
+
+@pytest.mark.parametrize("letter", ["x", "日", "😀"])
+def test_a_form_too_long_to_send_whole_is_cut_and_still_meets_the_rules(site, api, letter):
+    questions = [{"id": f"q{n}", "label": f"Question {n}", "max": 2000} for n in range(20)]
+    site.change(rules=letter * 8000, policy={"questions": questions})
+    model = Decide(api, "decline")
+    made = site.book(at(10), answers={q["id"]: letter * 2000 for q in questions})["booking"]
+    assert made["status"] == "declined" and json.loads(site.row(made["id"])["verdict"])["checked"] is True
+    state, asked, label = model.asked[0]
+    judge.validate(state, asked, label)  # what the real engine refuses a call by
+    assert state["booker"]["answers"].count(letter) > 1000 and state["booker"]["answers"].endswith("</outside-text>")
 
 
 def test_an_endpoint_without_rules_asks_the_model_only_when_a_pattern_matches(site, api):
@@ -651,6 +709,9 @@ def test_a_stopped_booking_whose_calendar_stays_unreadable_goes_to_its_owner(sit
     site.age(made["id"], updated_at=old())
     availability.sweep(site.store)
     assert site.row(made["id"])["status"] == "evaluating", "it may answer at the next look"
+    reads = len(google.reads)
+    availability.sweep(site.store)
+    assert len(google.reads) == reads, "the next look is a minute away, not at the next pass"
     site.age(made["id"], updated_at=old(), created_at=H.shift(H.now(), minutes=-30))
     availability.sweep(site.store)
     row = site.row(made["id"])

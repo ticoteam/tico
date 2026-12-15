@@ -143,9 +143,9 @@ class Calendar:
         )
 
     def watch(self, store: Any, budget: Any) -> int:
-        # Bookings first: they take what little time they need, and a calendar's reading never waits a person's hold out.
-        swept = int(_availability.sweep(store, budget))
-        return swept + int(_gcal_watch.tick(store, budget=budget))
+        # A budget each, so a slow calendar holds up neither the other calendars' reading nor the bookings.
+        checked = int(_gcal_watch.tick(store, budget=budget))
+        return checked + int(_availability.sweep(store, budget.again() if budget is not None else None))
 
     def purge_cancelled(self, c: Any, now: str) -> int:
         return int(_calendar_store.purge_cancelled(c, now))

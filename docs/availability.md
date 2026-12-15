@@ -69,7 +69,7 @@ AUTH="Authorization: Bearer $TICO_SERVICE_KEY"
 # Open times, in UTC
 curl -sS "$API/slots?from=2026-12-01&days=7" -H "$AUTH"
 
-# Book one. Make request_id once per visitor and send the same one when you retry.
+# Book one. Make a fresh request_id for each booking attempt; reuse it only when retrying that same attempt.
 curl -sS "$API/book" -H "$AUTH" -H "Content-Type: application/json" \
   -d '{"request_id": "6f1c2f0e-5d0f-4c7e-9a55-0b8a3f1f2d11",
        "start": "2026-12-01T18:00:00Z",
@@ -146,6 +146,8 @@ last 7 days takes it. A public endpoint also declines requests that are clearly 
 The model is given the endpoint's title and rules, the time, the free hosts' names with their local time and how many
 bookings they had in the last 7 days, and the booker's name, email domain and answers, marked as outside text. It never gets the email
 address or your `context`.
+
+The model reads at most the first 16,000 characters of the name and answers; the booking keeps all of them.
 
 With no rules the model is not asked, unless an answer looks like an attack on it. If the model cannot answer within 6
 seconds, the booking goes ahead and is marked unchecked: a guest is never lost to a slow model. Moving a booking does not
