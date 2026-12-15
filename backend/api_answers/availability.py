@@ -68,7 +68,7 @@ class AvailabilityEndpoint(TypedDict):
     can_edit: bool
     """the caller may change the endpoint itself: the owner and the admins"""
     booking_url: str | None
-    """the page where guests book"""
+    """the page where guests book, for who manages the endpoint"""
     id: NotRequired[str]
     """this and the fields below only for an Admin or the endpoint's owner"""
     owner: NotRequired[str]

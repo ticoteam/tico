@@ -390,7 +390,7 @@ def _endpoint_answer(c: Any, ep: Row, manage: bool, edit: bool = False) -> Row:
         "questions": ep["policy"]["questions"],
         "can_manage": manage,
         "can_edit": edit,
-        "booking_url": ep["booking_url"] or None,
+        "booking_url": (ep["booking_url"] or None) if manage else None,
     }
     if manage:
         out["hosts"] = _hosts_shown(c, ep)

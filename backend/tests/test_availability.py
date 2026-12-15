@@ -291,7 +291,10 @@ def test_the_team_reads_shared_links_and_nothing_else_of_an_endpoint(site, api):
     first = get(api, "availability/links?limit=1")
     rest = get(api, "availability/links?after=" + first["next"])
     assert len(first["links"]) == 1 and len(rest["links"]) == 1 and first["links"] != rest["links"]
-    for token in (as_bot(api, "planner"), site.secret):
+    planner = as_bot(api, "planner")
+    site.change(callers=[site.ref, "bot:planner"])
+    assert [ep["booking_url"] for ep in get(api, "availability", token=planner)["endpoints"]] == [None]
+    for token in (planner, site.secret):
         r = api.get("/api/v2/availability/links", headers={"Authorization": "Bearer " + token})
         assert r.status_code == 403
     for wrong in ("http://acme.example", "javascript:alert(1)", "https://", "https://a@acme.example", "https://a b"):
