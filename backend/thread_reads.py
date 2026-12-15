@@ -314,6 +314,7 @@ def _revival_checked(c: Any, v: Any, stored: Any, found: Any):
     T.prime_checks(c, [message for _, message in rows])
     # Each post's own thread (a sub-thread may be narrower than its root) in one read, then the per-message check.
     places, _ = T.read_threads(c, v, [message["conversation_id"] for _, message in rows])
+    cast(Any, task_privacy).prime_rooms(c, list(places))
     tasks = {p["task_id"] for p in places.values() if p.get("task_id")}
     H.prime_tasks(c, tasks, with_tags=False)  # the thread checks read each task row; the per-message checks its parties
     cast(Any, task_privacy)._task_rows(c, tasks)

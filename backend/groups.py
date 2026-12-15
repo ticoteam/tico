@@ -87,7 +87,7 @@ def _configs(c):
 
 
 def _archived(c):
-    return {row["id"] for row in c.execute("SELECT id FROM bots WHERE state='archived'")}
+    return {row["id"] for row in H.bot_roster(c) if row["state"] == "archived"}
 
 
 def slug_of(text):

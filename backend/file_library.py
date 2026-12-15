@@ -124,12 +124,12 @@ def kind_filter(kind):
 
 
 def has_fts(c):
-    return c.execute("SELECT 1 FROM sqlite_master WHERE name='file_text'").fetchone() is not None
+    return H._has_table(c, "file_text")
 
 
 def has_pins(c):
     """Pins are another change's table (docs/pages.md); the filter and the row's places wait for it."""
-    return c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pins'").fetchone() is not None
+    return H._has_table(c, "pins")
 
 
 # ---------------------------------------------------------------------------------------------- cursors and scans

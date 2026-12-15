@@ -92,14 +92,23 @@ class Sources:
         return frozenset(ids)
 
     def prime_conversations(self, cids):
-        """The meeting provenance of many rooms, as _conversation builds it one room at a time: the rooms read in one
-        query per 500 and the legacy Tico inputs of the unbound ones in one more, each room capped as its own lookup
-        caps it. A room past the cap is left out, so its own check reads it again and refuses as before."""
+        """The meeting provenance of many rooms, as _conversation builds it one room at a time: warm provenance_clock
+        entries are reused without SQL, and cold rooms are read in one query per 500 with their legacy Tico inputs in
+        one more, each room capped as its own lookup caps it. A room past the cap is left out, so its own check reads
+        it again and refuses as before."""
         from . import provenance_clock
 
-        cids = sorted({cid for cid in cids if cid} - set(self.primed_rooms))
-        H.prime_conversations(self.c, cids)
-        for part in H.chunks([cid for cid in cids if not self.bound_conversation(cid)]):
+        todo = []
+        for cid in sorted({cid for cid in cids if cid} - set(self.primed_rooms)):
+            hit = provenance_clock.peek(self.c, ("meeting_conversation", cid))
+            if hit is not None:
+                self.primed_rooms[cid] = hit
+            else:
+                todo.append(cid)
+        if not todo:
+            return
+        H.prime_conversations(self.c, todo)
+        for part in H.chunks([cid for cid in todo if not self.bound_conversation(cid)]):
             inputs = {cid: [] for cid in part}
             for cid, refs in self.c.execute(
                 "SELECT conversation_id,refs FROM (SELECT m.conversation_id,m.refs,"
