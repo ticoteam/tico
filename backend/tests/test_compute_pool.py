@@ -96,6 +96,8 @@ def machine(api, key):
 
 @pytest.fixture
 def fleet(api, monkeypatch):
+    # Tests that exercise the real gate can leave waits recorded on an advanced clock.
+    monkeypatch.setattr(compute_pool, "_BASE_WAITS", {})
     # Base is busy unless a test says otherwise: the gate itself is tested on its own (base_busy).
     monkeypatch.setattr(compute_pool, "base_busy", lambda *_: True)
     store = api.app.state.store
