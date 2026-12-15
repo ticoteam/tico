@@ -153,12 +153,17 @@ def test_the_notes_list_reads_its_sources_together_however_many_notes(api, monke
             bot_says(api, thread, f"@cpo Zebrawire {k}")
 
     private_notes(3)
-    get(api, "notes?to=cpo", "ben-test")  # the shared roster rows, read once for every snapshot after
+    get(api, "notes?to=cpo", "ben-test")  # warm shared roster and provenance caches
     few, statements = traced(api, lambda: get(api, "notes?to=cpo", "ben-test"))
     private_notes(6)
+    # Cold provenance_clock after creating 6 new threads adds at most one batched meeting-provenance read; warm matches.
+    many_cold, cold_more = traced(api, lambda: get(api, "notes?to=cpo", "ben-test"))
     many, more = traced(api, lambda: get(api, "notes?to=cpo", "ben-test"))
     assert (
-        sum("Zebrawire" in n["text"] for n in many["notes"]) == sum("Zebrawire" in n["text"] for n in few["notes"]) + 6
+        sum("Zebrawire" in n["text"] for n in many_cold["notes"])
+        == sum("Zebrawire" in n["text"] for n in many["notes"])
+        == sum("Zebrawire" in n["text"] for n in few["notes"]) + 6
     )
+    assert len(cold_more) <= len(statements) + 1, _shapes(cold_more) - _shapes(statements)
     assert len(more) == len(statements), _shapes(more) - _shapes(statements)
     assert not [n for n in get(api, "notes?to=cpo", "cara-test")["notes"] if "Zebrawire" in n["text"]]
