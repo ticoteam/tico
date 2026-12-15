@@ -56,6 +56,19 @@ def test_an_update_sends_only_what_it_changes_and_every_switch_turns_back(run):
     assert run("update", "demo", "--caller", "", "--rules", "")[2] == {"callers": [], "rules": ""}
 
 
+def test_an_endpoints_page_step_and_hours_are_set_and_taken_away(run):
+    words = ("--booking-url", "https://acme.example/book", "--step", "60")
+    sent = run("update", "demo", *words, "--hours", "mon,tue 09:00-17:00 America/Chicago")[2]
+    hours = {"days": ["mon", "tue"], "starts": "09:00", "ends": "17:00", "time_zone": "America/Chicago"}
+    assert sent == {"booking_url": "https://acme.example/book", "policy": {"step": 60, "hours": hours}}
+    assert run("update", "demo", "--booking-url", "", "--hours", "")[2] == {
+        "booking_url": "",
+        "policy": {"hours": None},
+    }
+    with pytest.raises(ValueError):
+        run("update", "demo", "--hours", "09:00-17:00")
+
+
 def test_a_booking_carries_the_booker_the_answers_and_one_request_id_per_operation(run, monkeypatch):
     monkeypatch.setenv("HUB_OPERATION_ID", "op-12345678")
     words = ("book", "demo", "--start", "2026-12-01T18:00:00Z", "--email", "sam@shop.example", "--name", "Sam")

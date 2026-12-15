@@ -738,6 +738,7 @@ PUT /api/v2/bots/{bot}/subscriptions
 PUT /api/v2/bots/{bot}/task-tabs
 PUT /api/v2/bots/{bot}/tool-guides/{slug}
 PUT /api/v2/calendar/settings
+PUT /api/v2/calendar/settings/{person}
 PUT /api/v2/calendar/shared/{calendar_id}/access
 PUT /api/v2/calls/{call_id}/stage
 PUT /api/v2/cloud-machines/support

@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import type { CalendarOccurrence, CallUpcoming } from '@/api/schema';
 import { Button } from '@/kit/Button';
@@ -7,9 +8,10 @@ import { Field } from '@/kit/Field';
 import { Segmented } from '@/kit/Segmented';
 import { Select } from '@/kit/Select';
 import { Switch } from '@/kit/Switch';
-import { lengthWords } from './model';
+import { lengthWords, parseDay } from './model';
 import { PeoplePick } from './PeoplePick';
-import { press, refsOf, useTicoMeet } from './parts';
+import { press, refsOf, useMe, useTicoMeet } from './parts';
+import { calendarsQuery } from './queries';
 
 const LENGTHS = [15, 30, 45, 60, 90, 120].map((m) => ({ value: String(m), label: lengthWords(m) }));
 
@@ -25,6 +27,8 @@ export interface EventDialogProps {
   call?: BookedCall;
   /** A new event's start. */
   start?: Date;
+  /** Whose calendar it was added from. One this person cannot write to is theirs to invite. */
+  on?: string;
 }
 
 type Kind = 'event' | 'voice' | 'meet';
@@ -36,9 +40,9 @@ const KINDS: { value: Kind; label: string }[] = [
 
 /** Add or change an event (what, when, how long, who, a Google Meet link); book a voice call (calls.js "New call"); or
     move a booked call. */
-export function EventDialog({ open, onOpenChange, event, call, start }: EventDialogProps) {
+export function EventDialog({ open, onOpenChange, event, call, start, on }: EventDialogProps) {
   const [kind, setKind] = useState<Kind>('event');
-  const title = call ? 'Change time' : event ? 'Change event' : kind === 'event' ? 'New event' : 'New call';
+  const title = call ? 'Change time' : event ? 'Change event' : kind === 'event' ? 'Add event' : 'New call';
   const change = (o: boolean) => {
     if (!o) setKind('event');
     onOpenChange(o);
@@ -49,11 +53,14 @@ export function EventDialog({ open, onOpenChange, event, call, start }: EventDia
         (call ? (
           <CallTimeForm call={call} done={() => change(false)} />
         ) : (
-          <EventForm event={event} start={start} kind={kind} onKind={setKind} done={() => change(false)} />
+          <EventForm event={event} start={start} on={on} kind={kind} onKind={setKind} done={() => change(false)} />
         ))}
     </Dialog>
   );
 }
+
+const startOf = (event?: CalendarOccurrence, start?: Date) =>
+  event ? ((event.all_day && parseDay(event.start.slice(0, 10))) || new Date(event.start)) : (start ?? nextHalfHour());
 
 function nextHalfHour(): Date {
   const d = new Date();
@@ -63,12 +70,24 @@ function nextHalfHour(): Date {
 
 const lengthsWith = (mins: string) => (LENGTHS.some((l) => l.value === mins) ? LENGTHS : [...LENGTHS, { value: mins, label: lengthWords(Number(mins)) }]);
 
-function EventForm({ event, start, kind, onKind, done }: { event?: CalendarOccurrence; start?: Date; kind: Kind; onKind: (k: Kind) => void; done: () => void }) {
+/** The calendars an event can be added to: this person's own, then the shared and Google ones they may write. */
+function useWritable() {
+  const me = useMe();
+  const listed = useQuery(calendarsQuery).data?.calendars ?? [];
+  return { me, options: [{ value: MINE, label: 'My calendar' }, ...listed.filter((c) => c.can_write && c.ref !== me && c.type !== 'team').map((c) => ({ value: c.ref, label: c.name }))] };
+}
+const MINE = 'me';
+
+function EventForm({ event, start, on, kind, onKind, done }: { event?: CalendarOccurrence; start?: Date; on?: string; kind: Kind; onKind: (k: Kind) => void; done: () => void }) {
   const [title, setTitle] = useState(event?.title ?? '');
-  const [when, setWhen] = useState<Date>(() => (event ? new Date(event.start) : (start ?? nextHalfHour())));
-  const was = event ? Math.round((new Date(event.end).getTime() - new Date(event.start).getTime()) / 60_000) : 30;
+  const [when, setWhen] = useState<Date>(() => startOf(event, start));
+  const was = event && !event.all_day ? Math.round((new Date(event.end).getTime() - new Date(event.start).getTime()) / 60_000) : 30;
   const [mins, setMins] = useState(String(was > 0 ? was : 30));
-  const [guests, setGuests] = useState<string[]>(() => (event ? refsOf(event.attendees) : []));
+  const { me, options } = useWritable();
+  const writable = options.some((c) => c.value === on);
+  const [calendar, setCalendar] = useState(on && writable ? on : MINE);
+  const [guests, setGuests] = useState<string[]>(() => (event ? refsOf(event.attendees) : on && !writable && on !== me && /^(human|bot):/.test(on) ? [on] : []));
+  const [allDay, setAllDay] = useState(!!event?.all_day);
   const [meet, setMeet] = useState(!!event?.meeting_url);
   const [busy, setBusy] = useState<'save' | 'now' | null>(null);
   const voice = !event && kind === 'voice';
@@ -87,8 +106,8 @@ function EventForm({ event, start, kind, onKind, done }: { event?: CalendarOccur
     }
     if (!title.trim()) return;
     setBusy('save');
-    const input = { title: title.trim(), start: when.toISOString(), minutes: Number(mins), with: guests, meet: event ? meet : kind === 'meet' };
-    const ok = await (event ? press('calls.changeEvent', { id: event.occurrence_id, ...input }) : press('calls.createEvent', input));
+    const input = { title: title.trim(), start: when.toISOString(), minutes: Number(mins), with: guests, meet: event ? meet : kind === 'meet', allDay };
+    const ok = await (event ? press('calls.changeEvent', { id: event.occurrence_id, ...input }) : press('calls.createEvent', calendar === MINE ? input : { ...input, calendar }));
     setBusy(null);
     if (ok) done();
   };
@@ -112,9 +131,11 @@ function EventForm({ event, start, kind, onKind, done }: { event?: CalendarOccur
         <PeoplePick value={guests} onChange={setGuests} quiet />
       </div>
       <div className="call-f2">
-        <DatePick label="When" value={when} onValueChange={setWhen} />
-        <Select label="Length" options={lengthsWith(mins)} value={mins} onValueChange={setMins} />
+        <DatePick label="When" value={when} onValueChange={setWhen} withTime={!allDay || voice} />
+        <Select label="Length" options={lengthsWith(mins)} value={mins} onValueChange={setMins} disabled={allDay && !voice} />
       </div>
+      {!voice && <Switch label="All day" checked={allDay} onCheckedChange={setAllDay} />}
+      {!event && !voice && <Select label="Calendar" options={options} value={calendar} onValueChange={setCalendar} />}
       {event ? (
         <Switch label="Add Google Meet" checked={meet} onCheckedChange={setMeet} />
       ) : (

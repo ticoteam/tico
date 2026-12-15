@@ -3,10 +3,11 @@ import * as z from 'zod/mini';
 import { defineAction, type Ctx } from '@/actions';
 import { meQuery } from '@/data';
 import { callWindowControls, haptic, isCallWindow } from '@/desktop';
-import { TRANSCRIPT_SOURCE_IDS, VIEWS, type TranscriptSource } from './model';
+import { offOf, toggled, TRANSCRIPT_SOURCE_IDS, TYPES, VIEWS, whoWith, type TranscriptSource } from './model';
 import {
   addToCall,
   callKeys,
+  changeEndpoint,
   changeEvent,
   connectGranola,
   createEvent,
@@ -22,6 +23,7 @@ import {
   meetKeys,
   removeEvent,
   reviewMeeting,
+  setHours,
   setImporter,
   setMeetingSettings,
   startCall,
@@ -119,22 +121,37 @@ const eventInput = {
   minutes: z.int().check(z.minimum(5), z.maximum(1440)),
   with: z.optional(z.array(guest).check(z.maxLength(100))),
   meet: z.optional(z.boolean()),
+  /** It lasts the day of its start, as this device's clock has it. */
+  allDay: z.optional(z.boolean()),
 };
-const fields = (i: { title: string; start: string; minutes: number; with?: string[]; meet?: boolean }) => ({
+const fields = (i: { title: string; start: string; minutes: number; with?: string[]; meet?: boolean; allDay?: boolean; calendar?: string }) => ({
   title: i.title,
   start: new Date(i.start),
   minutes: i.minutes,
   attendees: i.with ?? [],
   meet: !!i.meet,
+  ...(i.allDay === undefined ? {} : { allDay: i.allDay }),
+  ...(i.calendar === undefined ? {} : { calendar: i.calendar }),
 });
+const calendarRef = z.string().check(z.maxLength(300), z.regex(/^(human|bot|shared|google):[^\s,]+$/), z.describe('a calendar’s ref from the calendars list'));
 export const newEvent = defineAction({
   id: 'calls.createEvent',
   title: 'Add an event',
   kind: 'change',
-  input: z.strictObject(eventInput),
+  input: z.strictObject({ ...eventInput, calendar: z.optional(calendarRef) }),
   run: async (ctx, input) => {
     const o = await createEvent(fields(input));
-    await toCalendar(ctx, (prev) => ({ ...prev, panel: `event:${o.occurrence_id}` }));
+    const mine = myId(ctx);
+    // The new event is on screen whatever the filter had put away.
+    await toCalendar(ctx, (prev) => {
+      const off = typeof prev.off === 'string' ? prev.off : undefined;
+      return {
+        ...prev,
+        panel: `event:${o.occurrence_id}`,
+        off: offOf(off).includes('meeting') ? toggled(TYPES, off, 'meeting') : off,
+        who: whoWith(typeof prev.who === 'string' ? prev.who : undefined, input.calendar ?? mine ?? '', mine),
+      };
+    });
     return o;
   },
   did: ({ title }) => `Added ${title}`,
@@ -161,6 +178,73 @@ export const deleteEvent = defineAction({
     await toCalendar(ctx, ({ panel: _, ...rest }) => rest);
   },
   did: () => 'Removed the event',
+  target: () => PAGE,
+});
+
+/* ---------------------------------------------------------------- working hours and booking links */
+
+const hhmm = z.string().check(z.regex(/^([01]\d|2[0-3]):[0-5]\d$/), z.describe('a time of day, 09:00'));
+const zone = z.string().check(z.minLength(1), z.maxLength(64), z.describe('an IANA time zone, America/Los_Angeles'));
+const weekday = z.enum(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const);
+
+export const setHoursAction = defineAction({
+  id: 'calls.setHours',
+  title: 'Change someone’s working hours',
+  kind: 'change',
+  input: z.strictObject({
+    person: z.string().check(z.maxLength(200), z.regex(/^human:[^\s]+$/), z.describe('human:<id>; the owner and admins may change anyone’s')),
+    starts: z.optional(hhmm),
+    ends: z.optional(hhmm),
+    days: z.optional(z.array(weekday).check(z.minLength(1), z.maxLength(7))),
+    zone: z.optional(zone),
+  }),
+  run: (_ctx, i) =>
+    setHours(i.person, {
+      ...(i.starts ? { work_starts: i.starts } : {}),
+      ...(i.ends ? { work_ends: i.ends } : {}),
+      ...(i.days ? { work_days: i.days.join(',') } : {}),
+      ...(i.zone ? { time_zone: i.zone } : {}),
+    }),
+  did: () => 'Changed the working hours',
+  target: () => PAGE,
+});
+
+const question = z.strictObject({
+  id: z.string().check(z.regex(/^[a-z][a-z0-9_]{0,39}$/), z.describe('the answer’s name, lower case')),
+  label: z.string().check(z.minLength(1), z.maxLength(200)),
+  required: z.boolean(),
+  max: z.int().check(z.minimum(1), z.maximum(2000)),
+  choices: z.nullable(z.array(z.string().check(z.minLength(1), z.maxLength(200))).check(z.maxLength(50))),
+});
+
+/** Every field saves on its own: what is left out stays as it is. */
+export const changeLinkAction = defineAction({
+  id: 'calls.changeLink',
+  title: 'Change a booking link’s rules',
+  kind: 'change',
+  input: z.strictObject({
+    slug: z.string().check(z.regex(/^[a-z0-9-]{2,60}$/), z.describe('the endpoint’s slug')),
+    on: z.optional(z.boolean()),
+    url: z.optional(z.string().check(z.maxLength(2000), z.regex(/^(https:\/\/\S+)?$/), z.describe('the page where guests book, https://…; empty takes it away'))),
+    hosts: z.optional(z.array(z.string().check(z.maxLength(200), z.regex(/^human:[^\s]+$/), z.describe('human:<id>'))).check(z.minLength(1), z.maxLength(20))),
+    rules: z.optional(z.string().check(z.maxLength(8000), z.describe('plain English for the decision model'))),
+    minutes: z.optional(z.int().check(z.minimum(5), z.maximum(480))),
+    step: z.optional(z.int().check(z.minimum(5), z.maximum(240))),
+    /** null: each host’s own working hours alone. */
+    hours: z.optional(z.nullable(z.strictObject({ days: z.array(weekday).check(z.minLength(1), z.maxLength(7)), starts: hhmm, ends: hhmm, time_zone: zone }))),
+    questions: z.optional(z.array(question).check(z.maxLength(20))),
+  }),
+  // Who can take the company's time, and the page guests are sent to: the person's own press.
+  tico: false,
+  run: (_ctx, { slug, on, url, hosts, rules, ...policy }) =>
+    changeEndpoint(slug, {
+      ...(on === undefined ? {} : { archived: !on }),
+      ...(url === undefined ? {} : { booking_url: url }),
+      ...(hosts ? { hosts } : {}),
+      ...(rules === undefined ? {} : { rules }),
+      ...(Object.keys(policy).length ? { policy } : {}),
+    }),
+  did: ({ on }) => (on === undefined ? 'Changed the booking link' : on ? 'Turned the booking link on' : 'Turned the booking link off'),
   target: () => PAGE,
 });
 

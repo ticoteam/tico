@@ -486,6 +486,7 @@ def _view(c: Any, auth: Any, who: Any, caller: Row, cal: Row) -> Row:
     else:
         out |= _settings_of(c, cal)
     out["can_write"] = _write_refusal(c, auth, who, caller, cal) is None
+    out["can_set_hours"] = cal["type"] == "human" and _may_set_hours(auth, who, cal["id"])
     return out
 
 
@@ -2160,6 +2161,7 @@ def calendar_list(request: Request, deps: Injected, q: str = "") -> Row:
                         "work_ends": None,
                         "work_days": None,
                         "can_write": False,
+                        "can_set_hours": False,
                         "kind": "team",
                     }
                 )
@@ -2490,6 +2492,58 @@ def _person_of(c: Any, who: Any) -> Row:
     return caller
 
 
+def _may_set_hours(auth: Any, who: Any, pid: str) -> bool:
+    """The rule of a person's availability (backend/people_routes.py): your own, or anyone's as the owner or an admin."""
+    return who.role in ("owner", "human") and (who.actor == "human:" + pid or bool(auth.bot_admin(who)))
+
+
+def _hours_person(c: Any, auth: Any, who: Any, person: str) -> Row:
+    """The teammate whose hours these are, for who may set them."""
+    pid = person.removeprefix("human:")
+    if not _may_set_hours(auth, who, pid):
+        raise Problem("forbidden", "You set your own working hours; an admin sets anyone's", 403)
+    roster = groups._roster(c)  # pyright: ignore[reportPrivateUsage]
+    cal = _person(c, pid)
+    if cal is None or not any(p["id"] == pid for p in cast("list[Row]", people_mod.visible_people(roster))):
+        raise Problem("not_found", "Person not found", 404)
+    return cal
+
+
+def _google_zone_of(c: Any, cal: Row | None) -> str | None:
+    return _google_zone(c, cal["email"]) if cal and cal["home"] == "google" else None
+
+
+def _settings_changes(body: CalendarSettings) -> Row:
+    given = body.model_dump(include=body.model_fields_set)
+    changes: Row = {}
+    if "time_zone" in given:
+        if given["time_zone"] is not None and _zone(given["time_zone"]) is None:
+            raise Problem("validation", "time_zone is an IANA zone such as Europe/London", 422)
+        changes["time_zone"] = given["time_zone"]
+    for key in ("work_starts", "work_ends"):
+        if key in given:
+            changes[key] = None if given[key] is None else _clock(given[key], key)
+    if "work_days" in given:
+        changes["work_days"] = None if given["work_days"] is None else _days(given["work_days"])
+    return changes
+
+
+def _save_settings(c: Any, actor: str, pid: str, changes: Row, zone: str | None) -> Row:
+    before = dict(
+        c.execute("SELECT time_zone, work_starts, work_ends, work_days FROM humans WHERE id=?", (pid,)).fetchone()
+    )
+    after = {**before, **changes}
+    starts, ends = after["work_starts"] or WORK_STARTS, after["work_ends"] or WORK_ENDS
+    if starts >= ends:
+        raise Problem("validation", "Working hours end after they start", 422)
+    if changes:
+        sets = ",".join(f"{k}=?" for k in changes)
+        c.execute(f"UPDATE humans SET {sets} WHERE id=?", (*changes.values(), pid))
+        audit_log.write(c, actor, "calendar_settings:human:" + pid, before, after)
+        H.event(c, actor, "calendar.settings.changed", "human:" + pid, {"fields": sorted(changes)})
+    return _settings_view(c, pid, zone)
+
+
 @router.get(
     "/api/v2/calendar/settings",
     **api_v2("Calendar", "getCalendarSettings", "Your zone, hours and recording", "CalendarSettingsView"),
@@ -2498,9 +2552,7 @@ def calendar_settings(request: Request, deps: Injected) -> Row:
     store: Any = deps.store
     with store.read() as c:
         caller = _person_of(c, request.state.identity)
-        cal = _person(c, caller["id"])
-        zone = _google_zone(c, caller["email"]) if cal and cal["home"] == "google" else None
-        return _settings_view(c, caller["id"], zone)
+        return _settings_view(c, caller["id"], _google_zone_of(c, _person(c, caller["id"])))
 
 
 @router.put(
@@ -2514,41 +2566,53 @@ def calendar_settings(request: Request, deps: Injected) -> Row:
 )
 def calendar_settings_put(request: Request, deps: Injected, body: CalendarSettings) -> Any:
     store: Any = deps.store
-    mutate = deps.mutate
     who = request.state.identity
-    given = body.model_dump(include=body.model_fields_set)
-    changes: Row = {}
-    if "time_zone" in given:
-        if given["time_zone"] is not None and _zone(given["time_zone"]) is None:
-            raise Problem("validation", "time_zone is an IANA zone such as Europe/London", 422)
-        changes["time_zone"] = given["time_zone"]
-    for key in ("work_starts", "work_ends"):
-        if key in given:
-            changes[key] = None if given[key] is None else _clock(given[key], key)
-    if "work_days" in given:
-        changes["work_days"] = None if given["work_days"] is None else _days(given["work_days"])
+    changes = _settings_changes(body)
     with store.read() as c:
-        caller = _person_of(c, who)
-        cal = _person(c, caller["id"])
-        zone = _google_zone(c, caller["email"]) if cal and cal["home"] == "google" else None
+        zone = _google_zone_of(c, _person(c, _person_of(c, who)["id"]))
 
     def work(c: Any) -> Row:
-        pid = _person_of(c, who)["id"]
-        before = dict(
-            c.execute("SELECT time_zone, work_starts, work_ends, work_days FROM humans WHERE id=?", (pid,)).fetchone()
-        )
-        after = {**before, **changes}
-        starts, ends = after["work_starts"] or WORK_STARTS, after["work_ends"] or WORK_ENDS
-        if starts >= ends:
-            raise Problem("validation", "Working hours end after they start", 422)
-        if changes:
-            sets = ",".join(f"{k}=?" for k in changes)
-            c.execute(f"UPDATE humans SET {sets} WHERE id=?", (*changes.values(), pid))
-            audit_log.write(c, who.actor, "calendar_settings:human:" + pid, before, after)
-            H.event(c, who.actor, "calendar.settings.changed", "human:" + pid, {"fields": sorted(changes)})
-        return _settings_view(c, pid, zone)
+        return _save_settings(c, who.actor, _person_of(c, who)["id"], changes, zone)
 
-    return mutate(request, body, work)
+    return deps.mutate(request, body, work)
+
+
+@router.get(
+    "/api/v2/calendar/settings/{person}",
+    **api_v2(
+        "Calendar",
+        "getPersonCalendarSettings",
+        "A person's zone and working hours (yours, or anyone's as an admin)",
+        "CalendarSettingsView",
+    ),
+)
+def calendar_settings_of(request: Request, deps: Injected, person: str) -> Row:
+    store: Any = deps.store
+    with store.read() as c:
+        cal = _hours_person(c, deps.auth, request.state.identity, person)
+        return _settings_view(c, cal["id"], _google_zone_of(c, cal))
+
+
+@router.put(
+    "/api/v2/calendar/settings/{person}",
+    **api_v2(
+        "Calendar",
+        "setPersonCalendarSettings",
+        "Change a person's zone or working hours (yours, or anyone's as an admin; send only what changes)",
+        "CalendarSettingsView",
+    ),
+)
+def calendar_settings_of_put(request: Request, deps: Injected, person: str, body: CalendarSettings) -> Any:
+    store: Any = deps.store
+    who = request.state.identity
+    changes = _settings_changes(body)
+    with store.read() as c:
+        zone = _google_zone_of(c, _hours_person(c, deps.auth, who, person))
+
+    def work(c: Any) -> Row:
+        return _save_settings(c, who.actor, _hours_person(c, deps.auth, who, person)["id"], changes, zone)
+
+    return deps.mutate(request, body, work)
 
 
 @router.post("/api/v2/calendar/shared", **api_v2("Calendar", "createSharedCalendar", "Make a shared calendar (admins)"))

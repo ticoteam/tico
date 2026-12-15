@@ -5,8 +5,10 @@ import type {
   CalendarEvents,
   CalendarOccurrence,
   CalendarSearch as CalendarFound,
+  CalendarSettings,
   Call,
   CallList,
+  EndpointChange,
   EventChange,
   EventCreate,
   GranolaSignIn,
@@ -24,6 +26,7 @@ import type {
 } from '@/api/schema';
 import { readTicoInfo } from '@/conversation';
 import { queryClient, quietRoot, write } from '@/data';
+import { addDays, dayKey } from './model';
 
 const enc = encodeURIComponent;
 // Outside the v2 contract, so on `api`: a meeting's edit and delete and its live transcript (backend/media.py,
@@ -35,7 +38,14 @@ export const calKeys = {
   all: ['calendar'] as const,
   events: ['calendar', 'events'] as const,
   search: ['calendar', 'search'] as const,
-  range: (from: string, to: string) => ['calendar', 'events', from, to] as const,
+  range: (from: string, to: string, who?: string) => (who ? (['calendar', 'events', from, to, who] as const) : (['calendar', 'events', from, to] as const)),
+  list: ['calendar', 'calendars'] as const,
+};
+export const bookKeys = {
+  all: ['availability'] as const,
+  links: ['availability', 'links'] as const,
+  endpoints: ['availability', 'endpoints'] as const,
+  booked: (slug: string, from: string, to: string) => ['availability', 'booked', slug, from, to] as const,
 };
 export const meetKeys = {
   list: ['meetings', 'list'] as const,
@@ -67,16 +77,110 @@ export const callKeys = {
 // ringing list are read again on a `call.*` change in the threads topic (live/patch.ts) and when the room says someone
 // came or went (session.ts); its transcript comes on the live meeting's own stream (followTranscript).
 quietRoot('meetings');
+// Booking links change by a person's own hand, seldom: they are read again after such a write and on reconnect.
+quietRoot('availability');
 
 /* ---------------------------------------------------------------- calendar */
 
-/** Everything in [from, to): meetings, due dates, routines' runs and time away. The server takes 365 days at most. */
-export const eventsQuery = (from: Date, to: Date) =>
+/** How many calendars one read takes (WHO_MAX in backend/modules/channels/calendar/calendar_api.py). */
+export const WHO_AT_ONCE = 20;
+
+/** Everything in [from, to) on these calendars (a comma list, at most {@link WHO_AT_ONCE}), or on the person's own: meetings, due dates, routines' runs and time
+    away. An agent's short runs that touch come as one. The server takes 365 days at most. */
+export const eventsQuery = (from: Date, to: Date, who?: string) =>
   queryOptions({
-    queryKey: calKeys.range(from.toISOString(), to.toISOString()),
+    queryKey: calKeys.range(from.toISOString(), to.toISOString(), who) as QueryKey,
     queryFn: ({ signal }) =>
-      operation('GET /api/v2/calendar/events', { query: { from: from.toISOString(), to: to.toISOString(), kinds: 'event,run,due,away' } }, { signal }),
+      operation(
+        'GET /api/v2/calendar/events',
+        { query: { from: from.toISOString(), to: to.toISOString(), kinds: 'event,run,due,away', ...(who ? { who, group: '1' } : {}) } },
+        { signal },
+      ),
   });
+
+/** Every calendar the person can open, with whether they may write it and its working hours. */
+export const calendarsQuery = queryOptions({
+  queryKey: calKeys.list,
+  queryFn: ({ signal }) => operation('GET /api/v2/calendar/calendars', {}, { signal }),
+  staleTime: 5 * 60_000,
+});
+
+/** A person's working hours: their own, or a teammate's for the owner and the admins. */
+export async function setHours(person: string, hours: CalendarSettings): Promise<void> {
+  await operation('PUT /api/v2/calendar/settings/{person}', { path: { person }, body: hours });
+  void queryClient.invalidateQueries({ queryKey: calKeys.list });
+}
+
+/* ---------------------------------------------------------------- booking links */
+
+export type BookingLinks = OperationAnswer<'GET /api/v2/availability/links'>;
+export type BookingLink = BookingLinks['links'][number];
+export type Endpoints = OperationAnswer<'GET /api/v2/availability'>;
+export type Endpoint = Endpoints['endpoints'][number];
+
+const PAGES = 10;
+
+/** The links the team shares with guests, and those this person manages that have no address yet. */
+export const linksQuery = queryOptions({
+  queryKey: bookKeys.links,
+  queryFn: async ({ signal }) => {
+    const links: BookingLink[] = [];
+    let after: string | undefined;
+    for (let i = 0; i < PAGES; i++) {
+      const page = await operation('GET /api/v2/availability/links', { query: { after } }, { signal });
+      links.push(...page.links);
+      if (!page.next) break;
+      after = page.next;
+    }
+    return { links };
+  },
+});
+
+/** The endpoints this person manages, with their rules; the switched off ones too, so they can be switched on again. */
+export const endpointsQuery = queryOptions({
+  queryKey: bookKeys.endpoints,
+  queryFn: async ({ signal }) => {
+    const endpoints: Endpoint[] = [];
+    let after: string | undefined;
+    for (let i = 0; i < PAGES; i++) {
+      const page = await operation('GET /api/v2/availability', { query: { archived: true, after } }, { signal });
+      endpoints.push(...page.endpoints.filter((e) => e.can_manage));
+      if (!page.next) break;
+      after = page.next;
+    }
+    return { endpoints };
+  },
+});
+
+/** The events booked through one endpoint between two times. */
+export const bookedQuery = (slug: string, from: Date, to: Date) =>
+  queryOptions({
+    queryKey: bookKeys.booked(slug, from.toISOString(), to.toISOString()),
+    queryFn: async ({ signal }) => {
+      const events: string[] = [];
+      let before: string | undefined;
+      for (let i = 0; i < PAGES; i++) {
+        const page = await operation(
+          'GET /api/v2/availability/{slug}/bookings',
+          { path: { slug }, query: { from: from.toISOString(), to: to.toISOString(), limit: 100, before } },
+          { signal },
+        );
+        for (const b of page.bookings) if (b.event_id) events.push(b.event_id);
+        if (!page.next) break;
+        before = page.next;
+      }
+      return { events };
+    },
+  });
+
+export async function changeEndpoint(slug: string, change: EndpointChange): Promise<Endpoint> {
+  const { endpoint } = await operation('PATCH /api/v2/availability/{slug}', { path: { slug }, body: change });
+  queryClient.setQueryData<{ endpoints: Endpoint[] }>(bookKeys.endpoints, (d) => d && { endpoints: d.endpoints.map((e) => (e.slug === slug ? endpoint : e)) });
+  void queryClient.invalidateQueries({ queryKey: bookKeys.all });
+  return endpoint;
+}
+
+/* ---------------------------------------------------------------- an event's writes */
 
 /** Every cached list where an event can be open. A new event only goes into date ranges. */
 const shownRanges = (includeSearch = false): QueryKey[] => {
@@ -98,24 +202,32 @@ export interface EventFields {
   minutes: number;
   attendees: string[];
   meet: boolean;
+  /** The day it lasts, rather than its hours. */
+  allDay?: boolean;
+  /** The calendar a new one goes on, the person's own without it. */
+  calendar?: string;
 }
+/** An all-day event is its days, the last one exclusive; a timed one its instants. */
+const span = (f: EventFields) =>
+  f.allDay
+    ? { start: dayKey(f.start), end: dayKey(addDays(f.start, 1)) }
+    : { start: f.start.toISOString(), end: new Date(f.start.getTime() + f.minutes * 60_000).toISOString() };
 const body = (f: EventFields): EventCreate => ({
   title: f.title,
-  start: f.start.toISOString(),
-  end: new Date(f.start.getTime() + f.minutes * 60_000).toISOString(),
+  ...span(f),
+  ...(f.allDay === undefined ? {} : { all_day: f.allDay }),
   attendees: f.attendees,
   add_meet: f.meet,
   time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
 });
 
 const draft = (id: string, f: EventFields): CalendarOccurrence => ({
-  all_day: false,
+  all_day: !!f.allDay,
   attendees: f.attendees.map((ref) => ({ ref })),
   busy_only: false,
-  calendar: { id: '', name: '', ref: '', type: 'tico' },
+  calendar: { id: '', name: '', ref: f.calendar ?? '', type: 'tico' },
   can: { edit: false, join: false },
-  start: f.start.toISOString(),
-  end: new Date(f.start.getTime() + f.minutes * 60_000).toISOString(),
+  ...span(f),
   event_id: null,
   home: 'tico',
   kind: 'event',
@@ -137,7 +249,7 @@ export async function createEvent(f: EventFields): Promise<CalendarOccurrence> {
   const made = await write({
     key: shownRanges(),
     optimistic: (d: CalendarEvents | undefined) => mapEvents(d, (l) => [...l, draft(tmp, f)]),
-    send: (idempotencyKey) => operation('POST /api/v2/calendar/events', { body: body(f) }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/calendar/events', { body: { ...body(f), ...(f.calendar ? { calendar: f.calendar } : {}) } }, { idempotencyKey }),
     settle: (d: CalendarEvents | undefined, o: CalendarOccurrence) =>
       mapEvents(d, (l) => l.filter((x) => x.occurrence_id !== o.occurrence_id).map((x) => (x.occurrence_id === tmp ? o : x))),
   });
@@ -225,11 +337,11 @@ export const meetingsQuery = (review: Review = 'live', q = '') =>
     placeholderData: keepPreviousData,
   });
 
-/** Calendar events whose title or people match (List's search). */
-export const findEventsQuery = (q: string) =>
+/** Events whose title or people match, on these calendars (a comma list, at most {@link WHO_AT_ONCE}) or the person's own. */
+export const findEventsQuery = (q: string, who?: string) =>
   queryOptions({
-    queryKey: [...calKeys.search, q],
-    queryFn: ({ signal }) => operation('GET /api/v2/calendar/search', { query: { q } }, { signal }),
+    queryKey: who ? [...calKeys.search, q, who] : [...calKeys.search, q],
+    queryFn: ({ signal }) => operation('GET /api/v2/calendar/search', { query: { q, ...(who ? { who } : {}) } }, { signal }),
     placeholderData: keepPreviousData,
   });
 
