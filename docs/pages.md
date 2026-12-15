@@ -143,7 +143,8 @@ the one person or bot viewing it. The tags themselves fetch nothing: the lists a
 `limit` defaults to 10 and is at most 50. Links open in the app in a new tab. A list uses the same rules as
 Needs you, the task page and the Library, so a viewer never sees a title, a count or a name they could not open.
 A page with live blocks is shown only through its visual address, never the shared hosted copy, since each viewer
-gets a different page.
+gets a different page. It runs sealed in an opaque origin (without `allow-same-origin`, so sibling pages cannot read
+its DOM and browser storage is unavailable).
 
 ## The page kit
 

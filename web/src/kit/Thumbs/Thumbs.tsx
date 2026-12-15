@@ -46,7 +46,7 @@ function VideoFace({ src, lazy, onError }: { src: string; lazy?: boolean; onErro
     obs.observe(ref.current);
     return () => obs.disconnect();
   }, [ready]);
-  if (!ready) return <span ref={ref} aria-hidden="true" />;
+  if (!ready) return <span ref={ref} className="thumb-wait" aria-hidden="true" />;
   return (
     <video
       src={src.includes('#') ? src : `${src}#t=0.001`}
