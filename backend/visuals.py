@@ -1342,18 +1342,13 @@ def serve(request, store, auth, files, blobs, key, ancestors, token, full=True, 
             )
         if not (full and on_host(request, visual_origin)):
             return gone
-    data = None
-    text = ""
-    is_live = False
     if kind in ("page", "svg"):
         data = blobs.get(blob["digest"])
         # An app's live tags stay unfilled: it reads only through its bridge, cut to its writer's reach (page_apps).
-        if kind == "page" and not part and not app:
-            text = data.decode("utf-8", errors="replace")
-            is_live = has_live(text)
-    # Seal live pages too (opaque origin, no allow-same-origin), so sibling frames on visual_origin cannot read filled DOM.
-    rule = policy(kind, ancestors, sealed=app or is_live)
-    if kind in ("page", "svg"):
+        text = data.decode("utf-8", errors="replace") if kind == "page" and not part and not app else ""
+        is_live = bool(text) and has_live(text)
+        # Seal live pages too (opaque origin, no allow-same-origin), so sibling frames on visual_origin cannot read filled DOM.
+        rule = policy(kind, ancestors, sealed=app or is_live)
         if is_live:
             # Filled in for this reader alone, with what they may see now: checked again in this read, so access
             # taken away since the read above is honoured before any live tag is filled.
@@ -1374,6 +1369,7 @@ def serve(request, store, auth, files, blobs, key, ancestors, token, full=True, 
             headers={**_headers(rule), "Content-Length": str(len(data))},
         )
         return response
+    rule = policy(kind, ancestors, sealed=app)
     response = deliver(request, blobs, blob, True)
     response.headers.update(_headers(rule, disposition(mime)))
     return response
