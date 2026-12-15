@@ -58,6 +58,8 @@ pub const CLEAN_EVERY: Duration = Duration::from_secs(30 * 60);
 pub const TMP_AGE: f64 = 24.0 * 3600.0;
 /// Shorter temp cutoff under the low mark (`<15%` / `10 GB`), so unheld `/tmp` leftovers are reclaimed sooner.
 pub const LOW_TMP_AGE: f64 = 4.0 * 3600.0;
+/// Untouched age (seconds) after which an unassigned bot's `<bot>.data` folder under workspace may be removed.
+pub const ORPHAN_DATA_AGE: f64 = 24.0 * 3600.0;
 /// Free space the clean-up aims for above the low mark, so it does not run again an hour later.
 const HEADROOM: u64 = 5 * (GB as u64);
 /// How long the clean-up waits for a worktree pass, before and after asking for finished trees to go.
@@ -153,6 +155,7 @@ pub fn sweep_mark(total: u64) -> u64 {
 pub enum Class {
     Tmp,
     FinishedTaskCache,
+    OrphanedBotData,
     HomeCache,
     Git,
     DockerBuildCache,
@@ -164,6 +167,7 @@ impl Class {
         match self {
             Class::Tmp => "tmp",
             Class::FinishedTaskCache => "finished_task_cache",
+            Class::OrphanedBotData => "orphaned_bot_data",
             Class::HomeCache => "home_cache",
             Class::Git => "git",
             Class::DockerBuildCache => "docker_build_cache",
@@ -345,6 +349,9 @@ pub struct Scope {
     pub now: f64,
     /// Which sweep is running: `Sweep::Daily` keeps a 24-hour temp cutoff; `Sweep::Low` shortens it to 4 hours.
     pub sweep: Sweep,
+    /// Workspace folder names (`bot-*` / `emp-*`) of bots currently assigned to this computer; None skips orphaned
+    /// `*.data` cleanup.
+    pub assigned_dirs: Option<HashSet<String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -754,6 +761,13 @@ fn workspace_device(scope: &Scope) -> Option<(PathBuf, u64)> {
     Some((ws, dev))
 }
 
+/// The bot workspace stem (`bot-*` or `emp-*`) of a top-level `<stem>.data` folder, if it matches that convention.
+fn orphan_data_stem(path: &Path) -> Option<&str> {
+    let name = path.file_name()?.to_str()?;
+    let stem = name.strip_suffix(".data")?;
+    (stem.starts_with("bot-") || stem.starts_with("emp-")).then_some(stem)
+}
+
 /// The nearest git checkout holding `dir`, looked for up to and including its task folder.
 fn checkout_of(dir: &Path, folder: &Path) -> Option<PathBuf> {
     let mut at = dir.parent()?;
@@ -875,6 +889,47 @@ pub fn plan(scope: &Scope) -> Vec<Candidate> {
             out.extend(found);
         }
     }
+    // Orphaned `<bot>.data` folders left behind after a bot moved to another Base (or was archived).
+    if let (Some(held), Some(assigned)) = (&scope.held, &scope.assigned_dirs) {
+        let cutoff = scope.now - ORPHAN_DATA_AGE;
+        let mut found = vec![];
+        if let Ok(entries) = std::fs::read_dir(&ws) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Some(stem) = orphan_data_stem(&path) else {
+                    continue;
+                };
+                if assigned.contains(stem)
+                    || is_symlink(&path)
+                    || deny.refuses(&path)
+                    || held_under(&path, held)
+                {
+                    continue;
+                }
+                let tree = walk(
+                    &path,
+                    dev,
+                    Some(Guard {
+                        deny: &deny,
+                        loose: Loose::Checkouts,
+                    }),
+                );
+                if !tree.plain_tmp() || tree.foreign || tree.newest >= cutoff {
+                    continue;
+                }
+                found.push(Candidate {
+                    class: Class::OrphanedBotData,
+                    path,
+                    bytes: tree.bytes,
+                    newest: tree.newest,
+                    folder: None,
+                    checkout: None,
+                });
+            }
+        }
+        found.sort_by_key(|a| std::cmp::Reverse(a.bytes));
+        out.extend(found);
+    }
     // Home caches only where what processes hold is known: a build reading one now keeps it.
     if let (Some(held), Some(home)) = (&scope.held, scope.home.as_deref().and_then(real_root)) {
         let mut found = vec![];
@@ -991,7 +1046,7 @@ fn roots(scope: &Scope, dev: u64) -> Vec<PathBuf> {
 
 /// Remove one planned candidate after checking it again; the bytes freed on the workspace volume.
 pub fn remove(c: &Candidate, scope: &Scope) -> u64 {
-    let Some((_, dev)) = workspace_device(scope) else {
+    let Some((ws, dev)) = workspace_device(scope) else {
         return 0;
     };
     // Still where it was planned: not a symlink, nothing on the way resolved elsewhere, inside a root (a home cache:
@@ -1004,6 +1059,13 @@ pub fn remove(c: &Candidate, scope: &Scope) -> u64 {
                     .as_deref()
                     .and_then(real_root)
                     .is_some_and(|h| home_caches(&h, dev).contains(&c.path))
+        }
+        Class::OrphanedBotData => {
+            scope.held.is_some()
+                && scope.assigned_dirs.as_ref().is_some_and(|assigned| {
+                    c.path.parent() == Some(ws.as_path())
+                        && orphan_data_stem(&c.path).is_some_and(|stem| !assigned.contains(stem))
+                })
         }
         _ => roots(scope, dev)
             .iter()
@@ -1019,20 +1081,30 @@ pub fn remove(c: &Candidate, scope: &Scope) -> u64 {
     if deny.refuses(&c.path) || scope.held.as_ref().is_some_and(|h| held_under(&c.path, h)) {
         return 0;
     }
-    // Nothing in it became a checkout (a temp entry: one another worktree uses), a live file, a mount point or a
-    // credential since it was planned.
-    let tmp = c.class == Class::Tmp;
+    // Nothing in it became a checkout (a temp/orphaned-data entry: one another worktree uses), a live file, a mount
+    // point or a credential since it was planned.
+    let checkout_ok = matches!(c.class, Class::Tmp | Class::OrphanedBotData);
     let guard = Guard {
         deny: &deny,
-        loose: if tmp {
+        loose: if checkout_ok {
             Loose::Checkouts
         } else {
             Loose::Packages
         },
     };
     let tree = walk(&c.path, dev, Some(guard));
-    let plain = if tmp { tree.plain_tmp() } else { tree.plain() };
-    if !plain || (matches!(c.class, Class::Tmp | Class::HomeCache) && tree.foreign) {
+    let plain = if checkout_ok {
+        tree.plain_tmp()
+    } else {
+        tree.plain()
+    };
+    if !plain
+        || (matches!(
+            c.class,
+            Class::Tmp | Class::HomeCache | Class::OrphanedBotData
+        ) && tree.foreign)
+        || (c.class == Class::OrphanedBotData && tree.newest >= scope.now - ORPHAN_DATA_AGE)
+    {
         return 0;
     }
     let meta = match c.path.symlink_metadata() {
@@ -1196,10 +1268,12 @@ impl DiskClean {
     }
 
     /// Start the clean-up that is due (`due`), unless one is still running.
+    #[allow(clippy::too_many_arguments)]
     pub fn check(
         self: &Arc<Self>,
         workspace: &Path,
         keep: Vec<PathBuf>,
+        assigned_dirs: Option<HashSet<String>>,
         client: &Client,
         host: Arc<dyn Host>,
         trees: Arc<Worktrees>,
@@ -1221,12 +1295,28 @@ impl DiskClean {
             let report = match sweep {
                 Sweep::Low => Some(
                     run(
-                        &workspace, keep, &client, host, trees, sessions, low, free_now,
+                        &workspace,
+                        keep,
+                        assigned_dirs,
+                        &client,
+                        host,
+                        trees,
+                        sessions,
+                        low,
+                        free_now,
                     )
                     .await,
                 ),
                 Sweep::Daily => {
-                    daily_sweep(&workspace, keep, low, sweep_mark(total), free_now).await
+                    daily_sweep(
+                        &workspace,
+                        keep,
+                        assigned_dirs,
+                        low,
+                        sweep_mark(total),
+                        free_now,
+                    )
+                    .await
                 }
             };
             if let Some(report) = report {
@@ -1292,11 +1382,13 @@ pub fn sweep_scope(
         home,
         now: crate::util::epoch_s(),
         sweep: Sweep::Daily,
+        assigned_dirs: None,
     }
 }
 
-/// Remove the temp entries (oldest first) and home caches (largest first) `scope` plans, until `enough`; each logged
-/// and counted. What processes hold is read again (`held`) just before each one goes, and none goes when it cannot be.
+/// Remove the temp entries (oldest first), orphaned bot `.data` folders and home caches (largest first) `scope`
+/// plans, until `enough`; each logged and counted. What processes hold is read again (`held`) just before each one
+/// goes, and none goes when it cannot be.
 fn clean_sweep(
     scope: &Scope,
     enough: &dyn Fn() -> bool,
@@ -1307,7 +1399,10 @@ fn clean_sweep(
         if enough() {
             break;
         }
-        if !matches!(c.class, Class::Tmp | Class::HomeCache) {
+        if !matches!(
+            c.class,
+            Class::Tmp | Class::HomeCache | Class::OrphanedBotData
+        ) {
             continue;
         }
         let Some(now_held) = held() else {
@@ -1336,12 +1431,14 @@ fn clean_sweep(
 async fn daily_sweep(
     workspace: &Path,
     keep: Vec<PathBuf>,
+    assigned_dirs: Option<HashSet<String>>,
     low: u64,
     mark: u64,
     before: u64,
 ) -> Option<Value> {
     let held = tokio::task::spawn_blocking(held_paths).await.ok().flatten();
-    let scope = sweep_scope(workspace, resolved(keep), temp_roots(), home_dir(), held);
+    let mut scope = sweep_scope(workspace, resolved(keep), temp_roots(), home_dir(), held);
+    scope.assigned_dirs = assigned_dirs;
     let ws = workspace.to_path_buf();
     let tally = tokio::task::spawn_blocking(move || {
         clean_sweep(&scope, &|| free(&ws) >= mark, &held_paths)
@@ -1413,6 +1510,7 @@ pub fn owners_free(owners: &[(String, String)], host: &dyn Host) -> bool {
 async fn run(
     workspace: &Path,
     keep: Vec<PathBuf>,
+    assigned_dirs: Option<HashSet<String>>,
     client: &Client,
     host: Arc<dyn Host>,
     trees: Arc<Worktrees>,
@@ -1451,6 +1549,7 @@ async fn run(
         home: home_dir(),
         now: crate::util::epoch_s(),
         sweep: Sweep::Low,
+        assigned_dirs: assigned_dirs.filter(|_| workspace_ok),
     };
     let planned = {
         let s = scope.clone();
@@ -1486,7 +1585,10 @@ async fn run(
                 }
                 // A temp entry or home cache goes only if no process holds anything under it now, not only at
                 // planning: a build may have opened it since.
-                if matches!(cand.class, Class::Tmp | Class::HomeCache) {
+                if matches!(
+                    cand.class,
+                    Class::Tmp | Class::HomeCache | Class::OrphanedBotData
+                ) {
                     match held_paths() {
                         Some(now) => s.held = Some(now),
                         None => return 0,
@@ -1807,6 +1909,7 @@ mod tests {
             home: Some(root.join("home")),
             now: crate::util::epoch_s(),
             sweep: Sweep::Daily,
+            assigned_dirs: None,
         }
     }
 
@@ -3231,5 +3334,92 @@ mod tests {
             json!({"kind": "tmp", "count": 2, "bytes": 150})
         );
         assert_eq!(r["at"], "1970-01-01T00:00:00+00:00");
+    }
+
+    #[test]
+    fn orphaned_bot_data_is_removed_only_when_unassigned_old_unheld_and_safe() {
+        let (_g, root) = temp("orphan-data");
+        let base = scope(&root);
+        let ws = &base.workspace;
+        let old = ORPHAN_DATA_AGE + 600.0;
+        let fresh = 3600.0;
+
+        // Assigned bot's .data (>24h old): must stay.
+        let active = ws.join("bot-active.data");
+        file(&active.join("scratch/f.bin"), 4096);
+        age_tree(&active, old);
+
+        // Unassigned bot's .data (<24h old): must stay (grace window).
+        let recent = ws.join("bot-recent.data");
+        file(&recent.join("scratch/f.bin"), 4096);
+        age_tree(&recent, fresh);
+
+        // Unassigned bot's .data (>24h old, with scratch git checkout + src/token.ts): goes.
+        let moved = ws.join("bot-moved.data");
+        file(&moved.join("q123/.git/HEAD"), 32);
+        file(&moved.join("q123/src/token.ts"), 4096);
+        age_tree(&moved, old);
+
+        // Unassigned legacy emp-*.data (>24h old): goes.
+        let legacy = ws.join("emp-old.data");
+        file(&legacy.join("cache.bin"), 32768);
+        age_tree(&legacy, old);
+
+        // Unassigned bot's .data holding an exact-name credential file: refused.
+        let secret = ws.join("bot-secret.data");
+        file(&secret.join("auth.json"), 128);
+        age_tree(&secret, old);
+
+        // Unassigned bot's .data held by a live process: kept.
+        let held_dir = ws.join("bot-held.data");
+        let held_file = held_dir.join("open.log");
+        file(&held_file, 4096);
+        age_tree(&held_dir, old);
+
+        // Non-bot folder ending in .data: never touched.
+        let other = ws.join("custom.data");
+        file(&other.join("f.bin"), 4096);
+        age_tree(&other, old);
+
+        // With assigned_dirs=None, nothing is planned.
+        assert!(plan(&base)
+            .iter()
+            .all(|c| c.class != Class::OrphanedBotData));
+
+        let mut s = Scope {
+            held: Some(HashSet::from([held_file.canonicalize().unwrap()])),
+            assigned_dirs: Some(HashSet::from(["bot-active".to_string()])),
+            ..base
+        };
+        let planned: Vec<Candidate> = plan(&s)
+            .into_iter()
+            .filter(|c| c.class == Class::OrphanedBotData)
+            .collect();
+        let names: Vec<String> = planned
+            .iter()
+            .map(|c| c.path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        // Largest first (emp-old.data has 8192 bytes > bot-moved.data's 4096+32).
+        assert_eq!(names, vec!["emp-old.data", "bot-moved.data"]);
+
+        // Re-check inside remove(): adding bot-moved back to assigned_dirs blocks removal.
+        s.assigned_dirs
+            .as_mut()
+            .unwrap()
+            .insert("bot-moved".to_string());
+        assert_eq!(remove(&planned[1], &s), 0);
+        assert!(moved.exists());
+
+        // Removing bot-moved from assigned_dirs lets both go.
+        s.assigned_dirs.as_mut().unwrap().remove("bot-moved");
+        assert!(remove(&planned[0], &s) >= 8192);
+        assert!(remove(&planned[1], &s) >= 4096);
+        assert!(!legacy.exists());
+        assert!(!moved.exists());
+        assert!(active.exists());
+        assert!(recent.exists());
+        assert!(secret.exists());
+        assert!(held_dir.exists());
+        assert!(other.exists());
     }
 }

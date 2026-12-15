@@ -144,7 +144,7 @@ def test_a_base_is_added_after_two_hours_critically_low_even_when_another_base_i
     on_base(cloud, two, "finance")
     with cloud.store.transaction() as c:
         CM.save(c, "finance", base="_shared:2")
-    disk(cloud, one, 26, ("ops",))
+    disk(cloud, one, 20, ("ops",))  # under 25% roomy bar, above 15% low_disk bar
     disk(cloud, two, 6)  # finance unpublished so hourly rebalance does not move it onto Base 1 yet
     balance(cloud)
     # Before 2 hours: nothing added.
@@ -162,11 +162,17 @@ def test_a_base_is_added_after_two_hours_critically_low_even_when_another_base_i
     cloud.at[0] += 2 * HOUR - 10
     balance(cloud)
     assert count(cloud) == 2
-    # At 2 hours continuous: triggers disk_critical even with Base 1 still roomy at 26%, moving a bot from the fullest Base.
+    # At 2 hours continuous: if Base 1 IS roomy (>=25% free), disk_critical must NOT add a 3rd Base (rebalance already
+    # has room on Base 1, preventing runaway scaling when one Base has a stuck disk).
     cloud.at[0] += 10
-    disk(cloud, one, 26, ("ops",))
+    disk(cloud, one, 60, ("ops",))
     disk(cloud, two, 6, ("finance",))
-    # Prevent hourly rebalance from moving finance onto Base 1 on this same tick by marking Base 2 recently moved.
+    put(cloud, B.MOVED_KEY + "_shared:2", cloud.at[0])
+    balance(cloud)
+    assert count(cloud) == 2
+    # Once no sibling Base is roomy (Base 1 at 20% free), disk_critical fires at 2 hours and moves a bot off Base 2.
+    disk(cloud, one, 20, ("ops",))
+    disk(cloud, two, 6, ("finance",))
     put(cloud, B.MOVED_KEY + "_shared:2", cloud.at[0])
     balance(cloud)
     assert count(cloud) == 3
@@ -179,13 +185,13 @@ def test_a_base_is_added_after_two_hours_critically_low_even_when_another_base_i
 def test_critical_disk_respects_cooldown_max_bases_and_fixed_mode(cloud):
     capped(cloud, 24)  # room for 2 Bases (16 CPU + 8 CPU overflow)
     put(cloud, CM.BASES_KEY, 2)
-    one = base_computer(cloud, CM.SHARED, 30)
+    one = base_computer(cloud, CM.SHARED, 20)
     two = base_computer(cloud, "_shared:2", 6)
     on_base(cloud, one, "ops")
     on_base(cloud, two, "finance")
     with cloud.store.transaction() as c:
         CM.save(c, "finance", base="_shared:2")
-    disk(cloud, one, 30, ("ops",))
+    disk(cloud, one, 20, ("ops",))
     disk(cloud, two, 6, ("finance",))
     put(cloud, B.MOVED_KEY + "_shared:2", cloud.at[0])
     changed(cloud, HOUR, 1, 2)  # within UP_COOLDOWN (6h)
@@ -555,7 +561,7 @@ def test_the_pool_view_sums_up_bases_overflow_working_bots_and_the_last_change(c
 
 def test_critical_disk_waits_for_a_movable_bot_on_the_critical_base_rather_than_draining_a_roomy_base(cloud):
     capped(cloud, 64)
-    one = base_computer(cloud, CM.SHARED, 26, published=("ops",))
+    one = base_computer(cloud, CM.SHARED, 20, published=("ops",))
     two = base_computer(cloud, "_shared:2", 6, published=())
     on_base(cloud, one, "ops")
     on_base(cloud, two, "finance")

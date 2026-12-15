@@ -7,8 +7,10 @@ writes nothing.
   last change, and the company open and under its turn stop, when any of:
   - disk: no made Base has room to spare (`roomy`) and one has been nearly full (`low_disk`) for LOW_DISK_FOR
     unbroken, so the hourly room move (`rebalance`) has nowhere to send a bot;
-  - disk_critical: any made Base has been critically low (`critical_disk`: under CRITICAL_PCT percent or CRITICAL_BYTES
-    free) for CRITICAL_DISK_FOR unbroken, even while another Base has room;
+  - disk_critical: no made Base has room to spare (`roomy`) and at least one has been critically low (`critical_disk`:
+    under CRITICAL_PCT percent or CRITICAL_BYTES free) for CRITICAL_DISK_FOR unbroken (2 h instead of 6 h). Requiring
+    no roomy sibling prevents a single Base with an uncleaned disk from runaway-scaling when other Bases already have
+    plenty of room for `rebalance`;
   - load: turns waited on a Base (`sat`) SAT_LEAST of the last SAT_HOURS hours' minutes, and overflow machines ran
     OVF_LEAST VM-minutes in the last OVF_HOURS: the Bases are short every day and overflow covers for them.
   The new Base is made at once with one movable bot from the fullest Base (disk / disk_critical), or the busiest bot of
@@ -21,8 +23,8 @@ writes nothing.
 - Take back (`create_failed`), at once and whatever the cooldowns: the highest Base when Tico added it and HQ will not
   make it (`cloud_machines.base_open`). `drain` sends its first bot back and deletes its row.
 
-The two never meet: adding needs every Base under 25% free, one Base critically low (< 8% or < 8 GB for 2 hours), or
-daily overflow, while removing waits DOWN_AFTER_ADD after any add and needs 45% free on average and three quiet days.
+The two never meet: adding needs every Base under 25% free (with one low for 6 h or critical for 2 h) or daily
+overflow, while removing waits DOWN_AFTER_ADD after any add and needs 45% free on average and three quiet days.
 A Base still being emptied when an add is due comes back: setting the count back keeps it and its bots stay.
 """
 
@@ -131,17 +133,14 @@ def up_reason(c: Any, at: Any, since: Any = None, critical_since: Any = None):
     made = [k for k in keys if (r := CM.row(c, k)) and r["runner_id"] and not r["deleting"]]
     disks = CM.base_disks(c, made, at)
     since = low_disk_since(c) if since is None else since
-    if (
-        made
-        and all(disks[k] and not CM.roomy(disks[k]) for k in made)
-        and any(CM.low_disk(disks[k]) and k in since and at - since[k] >= LOW_DISK_FOR for k in made)
-    ):
-        return "disk"
     critical_since = critical_disk_since(c) if critical_since is None else critical_since
-    if made and any(
+    no_room = bool(made) and all(disks[k] and not CM.roomy(disks[k]) for k in made)
+    if no_room and any(
         critical_disk(disks[k]) and k in critical_since and at - critical_since[k] >= CRITICAL_DISK_FOR for k in made
     ):
         return "disk_critical"
+    if no_room and any(CM.low_disk(disks[k]) and k in since and at - since[k] >= LOW_DISK_FOR for k in made):
+        return "disk"
     buckets = pressure.ledger(c, at)
     if _within(buckets, at, SAT_HOURS, "sat") >= SAT_LEAST and _within(buckets, at, OVF_HOURS, "ovf") >= OVF_LEAST:
         return "load"

@@ -878,9 +878,29 @@ impl Runner {
                     .into_iter()
                     .map(|p| p.directory),
             );
+            let mut assigned_dirs: HashSet<String> = HashSet::new();
+            for entry in assignments.iter().chain(candidates.iter()) {
+                let rid = text_of(&entry["runner_id"]);
+                if !rid.is_empty() && rid != self.config.runner_id() {
+                    continue;
+                }
+                for key in [text_of(&entry["bot"]), text_of(&entry["slug"])] {
+                    if !key.is_empty() {
+                        assigned_dirs.insert(format!("bot-{key}"));
+                        assigned_dirs.insert(format!("emp-{key}"));
+                        if let Some(name) = readiness::local_path(&config, &key)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                        {
+                            assigned_dirs.insert(name.to_string());
+                        }
+                    }
+                }
+            }
             self.disk_clean.check(
                 &self.config.projects_dir(),
                 keep,
+                Some(assigned_dirs),
                 &self.client,
                 self.lanes.clone(),
                 self.worktrees.clone(),
