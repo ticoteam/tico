@@ -148,6 +148,8 @@ PAID = (
     "gateway ads google",
     "gateway reviews",
     "gateway places",
+    "gateway people search",
+    "gateway people emails",
     "gateway email-check",
     "feedback rule-draft",
 )

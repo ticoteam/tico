@@ -730,7 +730,7 @@ def video_content(url, key, job_id, headers=None, timeout=VIDEO_TIMEOUT, opener=
 
 
 # HQ hands back a job when the lookup is still running. Email check is synchronous and has no job.
-DATA_SERVICES = ("seo", "competitor-ads", "reviews", "places", "email-check")
+DATA_SERVICES = ("seo", "competitor-ads", "reviews", "places", "people", "email-check")
 DATA_FIELDS = ("id", "service", "op", "status", "results", "count", "truncated", "cost_usd", "subject")
 DATA_TIMEOUT = 90
 DATA_MAX_BYTES = 2 * 1024 * 1024 + 4096  # HQ caps the rows at 2 MiB, with room for the job envelope

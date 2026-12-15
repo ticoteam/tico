@@ -716,6 +716,31 @@ def gateway_places(api, args):
 
 
 @tool(
+    "tico_gateway_people",
+    "People at work, through the Tico AI Gateway. `op`: search (up to 100 people matching a plain-English `query`: "
+    "name, title, company, location and LinkedIn URL, no contact details), emails (the work emails of up to 20 "
+    "`people`; each row's `person` is its place in your list, from 0). Work emails only, billed only when found; "
+    "check with the person you work for before writing to anyone. " + DATA_ANSWER,
+    {
+        "operation_id": DATA_OPERATION,
+        "op": {"type": "string", "enum": ["search", "emails"], "description": "What to look up"},
+        "query": _s("For search: who, by job, company and place, e.g. 'heads of growth at startups in Austin'"),
+        "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "For search: how many people (10)"},
+        "people": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "items": _s("A https://www.linkedin.com/in/ address, or 'Full Name, company.com'"),
+            "description": "For emails: whose",
+        },
+    },
+    required=("op",),
+)
+def gateway_people(api, args):
+    return data_lookup(api, "people", args)
+
+
+@tool(
     "tico_gateway_email_check",
     "Check whether up to 20 email addresses can receive mail, through the Tico AI Gateway: each answers deliverable, "
     "risky, undeliverable or unknown, with catch_all, disposable, role and free. Lookup receipts keep no "
@@ -903,6 +928,25 @@ GATEWAY = (
         "Google business listings near a point, by category or name",
         args=(Arg("lat", "--lat"), Arg("lon", "--lon"), Arg("radius_km", "--radius-km")),
         example="tico gateway places --lat 30.27 --lon -97.74 --radius-km 10 --category plumber",
+    ),
+    Group("gateway people", "people at work, and their work emails"),
+    Command(
+        "gateway people search",
+        "people by job, company and place, in plain English",
+        tool="tico_gateway_people",
+        fixed=(("op", "search"),),
+        omit=("people",),
+        args=(Arg("query", positional=True, required=True),),
+        example="tico gateway people search 'heads of growth at startups in Austin' --limit 20",
+    ),
+    Command(
+        "gateway people emails",
+        "the work emails of up to 20 people, by LinkedIn address or 'Full Name, company.com'",
+        tool="tico_gateway_people",
+        fixed=(("op", "emails"),),
+        omit=("query", "limit"),
+        args=(Arg("people", positional=True, nargs="+", action="store", required=True),),
+        example="tico gateway people emails 'Ana Diaz, acme.example'",
     ),
     Command(
         "gateway email-check",

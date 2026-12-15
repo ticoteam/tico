@@ -685,6 +685,79 @@
  {
   "argv": [
    "gateway",
+   "people",
+   "search",
+   "heads of growth at startups in Austin",
+   "--limit",
+   "20"
+  ],
+  "tools": [
+   [
+    "tico_gateway_people",
+    {
+     "limit": 20,
+     "op": "search",
+     "operation_id": null,
+     "query": "heads of growth at startups in Austin"
+    }
+   ]
+  ],
+  "http": [
+   [
+    "POST",
+    "gateway/data/people",
+    {
+     "query": "heads of growth at startups in Austin",
+     "limit": 20,
+     "op": "search"
+    }
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "gateway",
+   "people",
+   "emails",
+   "Ana Diaz, acme.example",
+   "https://www.linkedin.com/in/bo-li"
+  ],
+  "tools": [
+   [
+    "tico_gateway_people",
+    {
+     "op": "emails",
+     "operation_id": null,
+     "people": [
+      "Ana Diaz, acme.example",
+      "https://www.linkedin.com/in/bo-li"
+     ]
+    }
+   ]
+  ],
+  "http": [
+   [
+    "POST",
+    "gateway/data/people",
+    {
+     "people": [
+      "Ana Diaz, acme.example",
+      "https://www.linkedin.com/in/bo-li"
+     ],
+     "op": "emails"
+    }
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "gateway",
    "email-check",
    "ana@acme.example"
   ],

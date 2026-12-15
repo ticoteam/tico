@@ -354,11 +354,12 @@ period ends.
 ## Data lookups
 
 `tico gateway seo keywords|serp|ai-answer|rankings|backlinks`, `tico gateway ads meta|advertisers|google`, `tico gateway reviews`,
-`tico gateway places` and `tico gateway email-check` look up SEO data, competitors' ads, Google reviews, business
-listings and email deliverability. The MCP tools are `tico_gateway_seo`, `tico_gateway_ads`,
-`tico_gateway_reviews`, `tico_gateway_places` and `tico_gateway_email_check`. Calls go through
+`tico gateway places`, `tico gateway people search|emails` and `tico gateway email-check` look up SEO data, competitors'
+ads, Google reviews, business listings, people and their work emails, and email deliverability. The MCP tools are `tico_gateway_seo`, `tico_gateway_ads`,
+`tico_gateway_reviews`, `tico_gateway_places`, `tico_gateway_people` and `tico_gateway_email_check`. Calls go through
 `POST /api/v2/gateway/data/{service}`, take an Idempotency-Key and are billed at the vendor's cost plus 25% from the
-company's Gateway cap. Each returns up to 100 rows (50 ads or 20 addresses).
+company's Gateway cap. Each returns up to 100 rows (50 ads, or 20 addresses or work emails). A work email costs
+only when one is found.
 
 When the Gateway is still working, POST returns 202 with a `job_id`. Read it with `tico gateway job ID`,
 `tico_gateway_job`, or `GET /api/v2/gateway/data/jobs/{id}`. The company's Gateway key must match the one that started
