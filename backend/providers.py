@@ -177,6 +177,16 @@ MODEL_CATALOG = tuple(
             "deprecated": True,
         },
         {
+            "id": "gpt-6.3-astra",
+            "context_tokens": 1_050_000,
+            "label": "gpt 6.3 astra",
+            "runtime": "codex",
+            "codex_min_version": "0.177.0",
+            "provider": "openai",
+            "efforts": ("low", "medium", "high", "xhigh", "max", "ultra"),
+            "default_effort": "medium",
+        },
+        {
             "id": "gpt-6.2-astra",
             "context_tokens": 1_050_000,
             "label": "gpt 6.2 astra",
@@ -625,6 +635,7 @@ def with_compact_default(config):
 #              272000 of $2.00 in / $0.10 cached / $7.50 out per 1M. A citation only: it changes no rate here.
 #              gpt-6.2-sol ($2 / $0.10 / $10) and gpt-6.2-astra ($8 / $0.40 / $40) read 2026-11-17 from their
 #              model pages (short context; long-context rates, as for gpt-6.1-sol and gpt-6-astra, are not modelled)
+#              gpt-6.3-astra ($8 / $0.40 / $40) read 2026-12-15: unchanged from gpt-6.2-astra at its 2026-12-11 launch
 #   Google     ai.google.dev/gemini-api/docs/pricing (paid standard): gemini-4-neon $3 / $0.15 / $15, gemini-4-hydrogen
 #              $1.50 / $0.075 / $7.50; gemini-3.8-flash $0.75/$3.75 until 2026-12-31, doubling from 2027-01-01
 #   xAI        docs.x.ai/developers/models (prompts under 200k)
@@ -671,6 +682,7 @@ PRICES = _Priced(
         "claude-sonnet-5": (2.0, 0.20, 10.0),
         "claude-haiku-5-5": (0.10, 0.01, 0.50),
         "claude-haiku-4-5": (1.0, 0.10, 5.0),
+        "gpt-6.3-astra": (8.0, 0.40, 40.0),
         "gpt-6.2-astra": (8.0, 0.40, 40.0),
         "gpt-6-astra": (10.0, 1.0, 50.0),
         "gpt-6-sol": (2.0, 0.20, 10.0),
