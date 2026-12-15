@@ -6,6 +6,7 @@ DELETE /api/v2/api-tools/{tool_id}/settings/{setting_id}
 DELETE /api/v2/assistant/learned/{eid}
 DELETE /api/v2/automations/{aid}
 DELETE /api/v2/automations/{aid}/versions/{n}
+DELETE /api/v2/availability/{slug}/bookings/{booking_id}
 DELETE /api/v2/bots/{bot}/cloud-machine
 DELETE /api/v2/bots/{bot}/tool-guides/{slug}
 DELETE /api/v2/bots/{bot}/tools/{tool_id}
@@ -70,6 +71,8 @@ PATCH /api/v2/api-tools/{tool_id}/keys/{key_id}
 PATCH /api/v2/api-tools/{tool_id}/settings/{setting_id}
 PATCH /api/v2/assistant/learned/{eid}
 PATCH /api/v2/automations/{aid}
+PATCH /api/v2/availability/{slug}
+PATCH /api/v2/availability/{slug}/bookings/{booking_id}
 PATCH /api/v2/bots/{bot}/task-tabs/widgets/{widget}
 PATCH /api/v2/calendar/events/{occurrence_id:path}
 PATCH /api/v2/calls/{call_id}
@@ -155,6 +158,11 @@ POST /api/v2/automations/{aid}/delete
 POST /api/v2/automations/{aid}/held
 POST /api/v2/automations/{aid}/run
 POST /api/v2/automations/{aid}/versions/{n}/restore
+POST /api/v2/availability
+POST /api/v2/availability/{slug}/book
+POST /api/v2/availability/{slug}/bookings/{booking_id}/approve
+POST /api/v2/availability/{slug}/bookings/{booking_id}/decline
+POST /api/v2/availability/{slug}/bookings/{booking_id}/retry
 POST /api/v2/bots
 POST /api/v2/bots/register
 POST /api/v2/bots/{bot}/access

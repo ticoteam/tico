@@ -242,7 +242,8 @@ def _task_readable(c, actor, task_id, cache):
 def view_for(c, actor, type_, subject, data, cache):
     """`data` as this person may have it, or None when none of it is theirs. The event's own rules, one per group:
     a task by the task's privacy, a bot by who may
-    read it; Health and inbound mail are for owners and admins; the rest is company-wide."""
+    read it; Health and inbound mail are for owners and admins; a booking, which holds an outside person's address and
+    answers, is also for its availability endpoint's owner and the bots it lists; the rest is company-wide."""
     if _left(c, actor, cache):
         return None
     group = type_.split(".")[0]
@@ -259,9 +260,21 @@ def view_for(c, actor, type_, subject, data, cache):
         return data
     if group in ("health", "inbound", "webhook"):
         return data if _admin(c, actor, cache) or not _state["auth"] else None
+    if group == "booking":
+        return data if _books(c, actor, subject) or _admin(c, actor, cache) or not _state["auth"] else None
     if group in ("thread", "message"):
         return _thread_view(c, actor, type_, subject, data, cache)
     return data
+
+
+def _books(c, actor, booking_id):
+    """Whether the booking's availability endpoint is this actor's own, or lists them as a caller."""
+    row = c.execute(
+        "SELECT e.owner, e.callers FROM availability_bookings b JOIN availability_endpoints e ON e.id=b.endpoint_id "
+        "WHERE b.id=?",
+        (booking_id,),
+    ).fetchone()
+    return row is not None and (actor == row["owner"] or actor in json.loads(row["callers"]))
 
 
 def _thread_view(c, actor, type_, subject, data, cache):

@@ -1581,6 +1581,9 @@ def _configure_features(
 
     calendar_api.wire(app)
     api_routing.include(app, calendar_api.router)
+    from .modules.channels.calendar import availability
+
+    api_routing.include(app, availability.router)
     from . import imports
 
     imports.wire(app, store=store, auth=auth, execution=execution)
