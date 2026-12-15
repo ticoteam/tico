@@ -25,7 +25,7 @@ export function TaskMedia({ files }: { files: TaskFileView[] | undefined }) {
           name: file.title || file.name,
           video,
           src: video ? version.poster_url : (version.thumb_url ?? version.url),
-          full: video ? null : version.url,
+          full: version.url,
         }))}
         onOpen={(item) => open(item.id)}
       />

@@ -1342,18 +1342,22 @@ def serve(request, store, auth, files, blobs, key, ancestors, token, full=True, 
             )
         if not (full and on_host(request, visual_origin)):
             return gone
-    rule = policy(kind, ancestors, sealed=app)
     if kind in ("page", "svg"):
         data = blobs.get(blob["digest"])
         # An app's live tags stay unfilled: it reads only through its bridge, cut to its writer's reach (page_apps).
-        if kind == "page" and not part and not app and has_live(text := data.decode("utf-8", errors="replace")):
+        text = data.decode("utf-8", errors="replace") if kind == "page" and not part and not app else ""
+        is_live = bool(text) and has_live(text)
+        # Seal live pages too (opaque origin, no allow-same-origin), so sibling frames on visual_origin cannot read filled DOM.
+        rule = policy(kind, ancestors, sealed=app or is_live)
+        if is_live:
             # Filled in for this reader alone, with what they may see now: checked again in this read, so access
             # taken away since the read above is honoured before any live tag is filled.
             with _snapshot(store, auth) as c:
                 checked = readable(c, auth, files, actor, task_actor, fid, number)
                 if not checked:
                     return gone
-                data = fill_live(text, c, checked[0], auth, files).encode("utf-8")
+                writer = token_reader(c, auth, checked[2]["actor"])
+                data = fill_live(text, c, checked[0], auth, files, key, visual_origin, writer).encode("utf-8")
         if bridge:
             from .page_apps import nonce, with_bridge
 
@@ -1365,6 +1369,7 @@ def serve(request, store, auth, files, blobs, key, ancestors, token, full=True, 
             headers={**_headers(rule), "Content-Length": str(len(data))},
         )
         return response
+    rule = policy(kind, ancestors, sealed=app)
     response = deliver(request, blobs, blob, True)
     response.headers.update(_headers(rule, disposition(mime)))
     return response

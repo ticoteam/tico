@@ -319,12 +319,18 @@ describe('the file viewer, by type', () => {
 
   it('plays a video with its controls', async () => {
     at({ mime: 'video/mp4' });
-    expect((await screen.findByLabelText('Thing')).hasAttribute('controls')).toBe(true);
+    const video = await screen.findByLabelText('Thing');
+    expect(video.hasAttribute('controls')).toBe(true);
+    expect(video.hasAttribute('playsinline')).toBe(true);
+    expect(video.getAttribute('preload')).toBe('metadata');
+    expect(video.getAttribute('src')).toBe('/api/v2/files/f1?v=1#t=0.001');
   });
 
   it('shows a video’s still until it plays', async () => {
     at({ mime: 'video/mp4', poster: '/api/v2/files/f1/poster?v=1' });
-    expect((await screen.findByLabelText('Thing')).getAttribute('poster')).toBe('/api/v2/files/f1/poster?v=1');
+    const video = await screen.findByLabelText('Thing');
+    expect(video.getAttribute('poster')).toBe('/api/v2/files/f1/poster?v=1');
+    expect(video.getAttribute('src')).toBe('/api/v2/files/f1?v=1');
   });
 
   it('a video file at its current version takes its still from its poster; an older version, or none, has no still', () => {

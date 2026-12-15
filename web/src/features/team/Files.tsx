@@ -25,7 +25,7 @@ const thumbOf = (f: AgentFile): Thumb => {
     name: fileName(f),
     video,
     src: video ? f.poster_blob_id && fileAt(f, '/poster') : f.thumb_blob_id && fileAt(f, '/thumb'),
-    full: video ? null : fileAt(f),
+    full: fileAt(f),
     sub: f.task_id ? (
       <Link href={`/task/${encodeURIComponent(f.task_id)}`} title={f.task_title ?? undefined}>
         {f.task_title || 'Its task'}
