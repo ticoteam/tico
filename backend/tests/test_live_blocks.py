@@ -175,6 +175,9 @@ def test_live_files_play_video_and_audio_inline_and_link_files_directly(api, mon
 
     shown = view(api, page_id, "ben")
     assert shown.status_code == 200, shown.text
+    # Live pages are sealed (opaque origin, no allow-same-origin) so sibling frames on visual_origin cannot read tokens.
+    csp = shown.headers["content-security-policy"]
+    assert "sandbox " in csp and "allow-same-origin" not in csp
     body = shown.text
     assert "secret.mp4" not in body
     assert 'class="tico-live-files tico-live-media-list"' in body
@@ -184,16 +187,17 @@ def test_live_files_play_video_and_audio_inline_and_link_files_directly(api, mon
     assert f"#/file/{doc_id}" in body
     assert f"#/task/{shared['id']}" not in body
 
-    # Unpostered video uses #t=0.001 so Safari/Chrome decode the first frame; postered video uses /visuals/<poster>.
-    videos = re.findall(r'<video\b[^>]+>', body)
+    # Unpostered video uses #t=0.001 + preload="metadata"; postered video uses absolute poster URL + preload="none".
+    videos = re.findall(r"<video\b[^>]+>", body)
     assert len(videos) == 2, body
-    with_poster_tag = next(tag for tag in videos if 'poster="/visuals/' in tag)
-    plain_tag = next(tag for tag in videos if 'poster=' not in tag)
+    with_poster_tag = next(tag for tag in videos if f'poster="{VISUALS}/visuals/' in tag)
+    plain_tag = next(tag for tag in videos if "poster=" not in tag)
     assert "#t=0.001" in plain_tag and "#t=0.001" not in with_poster_tag
     assert 'controls playsinline preload="metadata"' in plain_tag
+    assert 'controls playsinline preload="none"' in with_poster_tag
 
-    # Signed /visuals/ media URL streams actual video bytes via HTTP Range on the visuals host.
-    src_match = re.search(r'src="(/visuals/[^"#]+)#t=0\.001"', plain_tag)
+    # Signed absolute /visuals/ media URL streams actual video bytes via HTTP Range on the visuals host.
+    src_match = re.search(rf'src="{re.escape(VISUALS)}(/visuals/[^"#]+)#t=0\.001"', plain_tag)
     assert src_match, plain_tag
     media_url = src_match.group(1)
     ranged = api.get(media_url, headers={**ON_VISUALS, "Range": "bytes=0-11"})
@@ -201,12 +205,12 @@ def test_live_files_play_video_and_audio_inline_and_link_files_directly(api, mon
     assert ranged.headers["content-type"].split(";")[0] == "video/mp4"
     assert ranged.content == clip[:12]
 
-    poster_match = re.search(r'poster="(/visuals/[^"]+)"', with_poster_tag)
+    poster_match = re.search(rf'poster="{re.escape(VISUALS)}(/visuals/[^"]+)"', with_poster_tag)
     assert poster_match, with_poster_tag
     poster_reply = api.get(poster_match.group(1), headers=ON_VISUALS)
     assert poster_reply.status_code == 200 and poster_reply.content == PNG
 
-    audio_match = re.search(r'<audio\b[^>]*src="(/visuals/[^"]+)"', body)
+    audio_match = re.search(rf'<audio\b[^>]*src="{re.escape(VISUALS)}(/visuals/[^"]+)"[^>]*preload="none"', body)
     assert audio_match, body
     audio_reply = api.get(audio_match.group(1), headers=ON_VISUALS)
     assert audio_reply.status_code == 200 and audio_reply.headers["content-type"].split(";")[0] == "audio/wav"
@@ -215,3 +219,34 @@ def test_live_files_play_video_and_audio_inline_and_link_files_directly(api, mon
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE bot_files SET archived=1 WHERE id=?", (vid_id,))
     assert api.get(media_url, headers=ON_VISUALS).status_code == 404
+
+
+def test_live_files_never_mint_media_tokens_for_files_the_page_writer_cannot_read(api, monkeypatch):
+    """Confused-deputy defense: a lower-privilege page writer (cara) referencing a private task that a viewer (ben) can
+    read must never receive signed /visuals/ media bearer tokens in the scripted page DOM."""
+    monkeypatch.setattr(api.app.state.store.settings, "visual_origin", VISUALS)
+    _, attempt = turn(api)
+    ben_private = post(api, "tasks", {"owner": "ops", "title": "Ben private", "body": "x", "private": True}, "ben-test")
+    clip_b64 = base64.b64encode(b"\x00\x00\x00\x18ftypmp42" + bytes(range(64))).decode()
+    vid = publish(api, attempt, name="private-cut.mp4", text=None, content_base64=clip_b64, task=ben_private["id"])
+    assert vid.status_code == 200, vid.text
+    vid_id = vid.json()["file"]["id"]
+
+    # Cara publishes a page pointing <tico-files> at Ben's private task (which Cara cannot read).
+    shared = post(api, "tasks", {"owner": "ops", "title": "Shared", "body": "x", "private": False}, "cara-test")
+    bait = f'<html><body><tico-files task="{ben_private["id"]}" kind="video"></tico-files></body></html>'.encode()
+    made = api.post(
+        "/api/v2/pages",
+        params={"name": "bait.html", "task": shared["id"]},
+        content=bait,
+        headers={**headers("cara-test"), "Content-Type": "text/html"},
+    )
+    assert made.status_code == 200, made.text
+    bait_id = made.json()["page"]["file_id"]
+
+    # When Ben opens Cara's page, the link stays a plain link row and zero /visuals/ media tokens are minted.
+    shown = view(api, bait_id, "ben")
+    assert shown.status_code == 200, shown.text
+    assert "<video" not in shown.text and "<audio" not in shown.text
+    assert "/visuals/" not in shown.text
+    assert f"#/file/{vid_id}" in shown.text

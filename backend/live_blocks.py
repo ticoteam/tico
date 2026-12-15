@@ -96,56 +96,63 @@ def _tasks(c, auth, who, attrs, base):
     return f'<ul class="tico-live-tasks">{items}</ul>'
 
 
-def _media_html(c, files, who, row, link, visual_key, task_actor, cache):
-    """Inline <video>/<audio> HTML for a stored media file the viewer may open on /visuals, else None."""
-    if not visual_key or row["is_page"] or row["locator"] != "tico_blob" or not row["current_version"]:
+def _media_html(c, files, who, row, link, visual_key, visual_origin, writer, viewer_cache, writer_cache):
+    """Inline <video>/<audio> HTML for a stored media file both the viewer and page writer may open on /visuals."""
+    if (
+        not visual_key
+        or not visual_origin
+        or writer is None
+        or row["is_page"]
+        or row["locator"] != "tico_blob"
+        or not row["current_version"]
+    ):
         return None
     from .files import version_refusal
     from .visuals import kind_of, mint
 
-    mime = (row["version_mime"] or "").split(";", 1)[0].strip().lower()
-    vkind = kind_of(mime, row["version_size"])
-    if vkind not in ("video", "audio"):
+    vkind = kind_of(row["version_mime"], row["version_size"])
+    if vkind not in ("video", "audio") or not row["version_digest"]:
         return None
     version = int(row["current_version"])
-    v = {
-        "blob_id": row["version_blob_id"],
-        "digest": row["version_digest"],
-        "mime": row["version_mime"],
-        "size": row["version_size"],
-    }
-    if not v["digest"] or version_refusal(c, files.auth, who, row, version, v, cache):
+    v = {"blob_id": row["version_blob_id"]}
+    if (
+        version_refusal(c, files.auth, who, row, version, v, viewer_cache)
+        or not files.visible(c, writer, row, writer_cache)
+        or version_refusal(c, files.auth, writer, row, version, v, writer_cache)
+    ):
         return None
-    src = "/visuals/" + mint(visual_key, who.actor, row["id"], version, task_actor=task_actor)
+    task_actor = getattr(who, "task_actor", "")
+    prefix = visual_origin.rstrip("/") + "/visuals/"
+    src = prefix + mint(visual_key, who.actor, row["id"], version, task_actor=task_actor)
     if vkind == "video":
         poster_attr = ""
         if row["version_poster_blob_id"]:
-            poster = "/visuals/" + mint(visual_key, who.actor, row["id"], version, "poster", task_actor=task_actor)
+            poster = prefix + mint(visual_key, who.actor, row["id"], version, "poster", task_actor=task_actor)
             poster_attr = f' poster="{html.escape(poster, quote=True)}"'
+            preload = "none"
         else:
             src += "#t=0.001"
+            preload = "metadata"
         player = (
             f'<video class="tico-live-video" src="{html.escape(src, quote=True)}"'
-            f'{poster_attr} controls playsinline preload="metadata"></video>'
+            f'{poster_attr} controls playsinline preload="{preload}"></video>'
         )
     else:
-        player = (
-            f'<audio class="tico-live-audio" src="{html.escape(src, quote=True)}" controls preload="metadata"></audio>'
-        )
+        player = f'<audio class="tico-live-audio" src="{html.escape(src, quote=True)}" controls preload="none"></audio>'
     return (
         f'<li class="tico-live-media"><figure class="tico-live-figure">{player}'
         f'<figcaption class="tico-live-caption">{link}</figcaption></figure></li>'
     )
 
 
-def _file_item(c, files, who, base, row, visual_key=None, task_actor="", cache=None):
+def _file_item(c, files, who, base, row, visual_key, visual_origin, writer, viewer_cache, writer_cache):
     if row["is_page"]:
         link = _link(base, row["id"], row["title"], "#/page/" + quote(row["id"], safe=""))
         kind = "page"
     else:
         link = _link(base, row["id"], row["title"], "#/file/" + quote(row["id"], safe=""))
         kind = row["kind"] or ""
-    media = _media_html(c, files, who, row, link, visual_key, task_actor, cache)
+    media = _media_html(c, files, who, row, link, visual_key, visual_origin, writer, viewer_cache, writer_cache)
     if media is not None:
         return media, True
     return f'<li>{link} <span class="tico-live-kind">{html.escape(kind)}</span></li>', False
@@ -172,7 +179,7 @@ def _task(c, auth, who, attrs, base):
     )
 
 
-def _files(c, files, who, attrs, base, visual_key=None, task_actor=""):
+def _files(c, files, who, attrs, base, visual_key=None, visual_origin="", writer=None):
     from . import file_library, page_links
     from .store import Problem
 
@@ -210,21 +217,24 @@ def _files(c, files, who, attrs, base, visual_key=None, task_actor=""):
         "WHERE " + " AND ".join(where) + " ORDER BY f.last_activity_at DESC LIMIT ?",
         (*args, SCAN_LIMIT),
     ).fetchall()
-    cache, shown, limit = {}, [], _limit(attrs.get("limit"))
+    viewer_cache, writer_cache, shown, limit = {}, {}, [], _limit(attrs.get("limit"))
     for row in rows:
         if len(shown) >= limit:
             break
-        if files.visible(c, who, row, cache):
+        if files.visible(c, who, row, viewer_cache):
             shown.append(row)
     if not shown:
         return ""
-    rendered = [_file_item(c, files, who, base, row, visual_key, task_actor, cache) for row in shown]
+    rendered = [
+        _file_item(c, files, who, base, row, visual_key, visual_origin, writer, viewer_cache, writer_cache)
+        for row in shown
+    ]
     items = "".join(item for item, _ in rendered)
     cls = "tico-live-files tico-live-media-list" if all(is_media for _, is_media in rendered) else "tico-live-files"
     return f'<ul class="{cls}">{items}</ul>'
 
 
-def fill(text, c, who, auth, files, visual_key=None, task_actor=""):
+def fill(text, c, who, auth, files, visual_key=None, visual_origin="", writer=None):
     """The page's text with each live tag replaced by what `who` may see. Call it inside the read that checked `who`'s
     access to the page, so every list sees the same database."""
     base = (auth.settings.public_url or "").rstrip("/")
@@ -245,7 +255,7 @@ def fill(text, c, who, auth, files, visual_key=None, task_actor=""):
         elif name == "tico-task":
             body = _task(c, auth, who, attrs, base)
         else:
-            body = _files(c, files, who, attrs, base, visual_key, task_actor)
+            body = _files(c, files, who, attrs, base, visual_key, visual_origin, writer)
         return STYLE + body if len(used) == 1 else body
 
     return TAG.sub(replace, text)

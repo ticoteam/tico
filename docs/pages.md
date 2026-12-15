@@ -136,10 +136,11 @@ the one person or bot viewing it. The tags themselves fetch nothing: the lists a
   viewer, as links. Empty, it says "Nothing waiting on you".
 - `<tico-task id="TASK"></tico-task>`: one task's title, status and a link. Nothing when the viewer may not see it.
 - `<tico-files task="TASK" [kind="page|document|image|data|media|video|audio"] [limit="N"]></tico-files>`: the files on a task
-  the viewer may see. A page links to its page view, any other file to its file view; stored video and audio play
-  inline when shown through a visual address. `video` and `audio` mean `media`.
+  the viewer may see. A page links to its page view, any other file to its file view; stored video and audio that both
+  the viewer and the page's writer may read play inline when shown through a visual address. `video` and `audio` mean
+  `media`.
 
-`limit` defaults to 10 and is at most 50. Links open the task in the app in a new tab. A list uses the same rules as
+`limit` defaults to 10 and is at most 50. Links open in the app in a new tab. A list uses the same rules as
 Needs you, the task page and the Library, so a viewer never sees a title, a count or a name they could not open.
 A page with live blocks is shown only through its visual address, never the shared hosted copy, since each viewer
 gets a different page.

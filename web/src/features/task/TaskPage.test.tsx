@@ -1130,6 +1130,42 @@ describe('a task’s files and pages @s56 @s76 @s780', () => {
     expect(cutBtn.querySelector('video')?.getAttribute('src')).toBe('/api/v2/files/v3?v=1#t=0.001');
   });
 
+  it('defers lazy video thumbnail frames until the tile nears the viewport', async () => {
+    const callbacks: IntersectionObserverCallback[] = [];
+    const OriginalIO = globalThis.IntersectionObserver;
+    class FakeIO {
+      constructor(cb: IntersectionObserverCallback) {
+        callbacks.push(cb);
+      }
+      observe() {}
+      disconnect() {}
+      unobserve() {}
+    }
+    vi.stubGlobal('IntersectionObserver', FakeIO);
+    try {
+      const noPoster = {
+        ...shot,
+        id: 'v2',
+        name: 'draft-v1.mp4',
+        title: 'Draft v1',
+        mime: 'video/mp4',
+        current_version: 1,
+        versions: [{ n: 1, by: 'bot:a1', created_at: '2026-11-04T10:00:00Z', mime: 'video/mp4', url: '/api/v2/files/v2?v=1', answers: [], ask: null, poster_url: null, thumb_url: null }],
+      };
+      serve((url) => (url.endsWith('/api/v2/tasks/t1/files?all=true') ? { status: 200, body: { files: [noPoster] } } : files(url)));
+      details();
+      const pages = await gallery();
+      const strip = await within(pages).findByRole('list', { name: 'Pictures and videos' });
+      const draftBtn = within(strip).getByRole('button', { name: 'Draft v1' });
+      expect(draftBtn.querySelector('video')).toBeNull();
+      expect(callbacks.length).toBeGreaterThan(0);
+      callbacks.forEach((cb) => cb([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver));
+      await waitFor(() => expect(draftBtn.querySelector('video')?.getAttribute('src')).toBe('/api/v2/files/v2?v=1#t=0.001'));
+    } finally {
+      vi.stubGlobal('IntersectionObserver', OriginalIO);
+    }
+  });
+
   it('a file over Details: its versions are its own, Next steps in place, and Back returns to Details as it was', async () => {
     const notes = {
       ...shot,
