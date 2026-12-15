@@ -76,21 +76,34 @@ def command_lock(root, *, wait=10):
         yield git_dir
 
 
-def report(root, stderr, git_dir):
-    """Age is only a reason to report a lock; a writer may still own or replace it."""
+def _lock_paths(root, stderr, git_dir):
     if "File exists" not in stderr or git_dir is None:
-        return ""
+        return []
     names = re.findall(r"'([^'\n]+\.lock)'", stderr)
     names += [
         name.strip("'") + ".lock" for name in re.findall(r"could not lock config file ([^\n]+): File exists", stderr)
     ]
+    paths = []
     for name in names:
         path = Path(name)
         if not path.is_absolute():
             path = Path(root).resolve() / path
         try:
-            if not path.parent.resolve().is_relative_to(git_dir):
+            parent = path.parent.resolve()
+            if not parent.is_relative_to(git_dir):
                 continue
+        except OSError:
+            continue
+        if ".." in path.parts and path.name not in ("", ".", ".."):
+            path = parent / path.name
+        paths.append(path)
+    return paths
+
+
+def report(root, stderr, git_dir):
+    """Age is only a reason to report a lock; a writer may still own or replace it."""
+    for path in _lock_paths(root, stderr, git_dir):
+        try:
             metadata = path.lstat()
             age = time.time() - metadata.st_mtime
             if not stat.S_ISREG(metadata.st_mode) or age < OLD_S:
@@ -102,3 +115,41 @@ def report(root, stderr, git_dir):
         except OSError:
             continue
     return ""
+
+
+def transient_lock(root, stderr, git_dir=None):
+    """True when stderr failed on a Git lock inside this repository that is fresh (< OLD_S) or already gone."""
+    if "File exists" not in stderr:
+        return False
+    if git_dir is None:
+        roots = metadata_roots(root)
+        if not roots:
+            return False
+        git_dir = roots[-1]
+    for path in _lock_paths(root, stderr, git_dir):
+        try:
+            metadata = path.lstat()
+        except FileNotFoundError:
+            return True
+        except OSError:
+            continue
+        if stat.S_ISREG(metadata.st_mode) and (time.time() - metadata.st_mtime) < OLD_S:
+            return True
+    return False
+
+
+_LOCK_NOTE_MARKER = "Check no Git is running, then run: rm -- "
+
+
+def reported_lock_path(error):
+    """The lock file path from a `report()` message, or "" when `error` does not name one."""
+    if not error or _LOCK_NOTE_MARKER not in error:
+        return ""
+    tail = error.split(_LOCK_NOTE_MARKER, 1)[1].strip()
+    if not tail:
+        return ""
+    try:
+        parts = shlex.split(tail)
+    except ValueError:
+        return ""
+    return parts[0] if len(parts) == 1 and parts[0].endswith(".lock") else ""

@@ -83,7 +83,7 @@ fn stale_note(path: &Path) -> Option<String> {
     Some(format!("repository copy needs attention: Git lock is {} minutes old. Check no Git is running, then run: rm -- {quoted}", age.as_secs() / 60))
 }
 
-fn checkout_metadata(at: &Path) -> Option<Vec<PathBuf>> {
+pub(crate) fn checkout_metadata(at: &Path) -> Option<Vec<PathBuf>> {
     let git = at.join(".git");
     Some(match git.symlink_metadata() {
         Ok(m) if m.is_dir() => vec![git.canonicalize().ok()?],

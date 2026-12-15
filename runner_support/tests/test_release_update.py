@@ -1997,3 +1997,92 @@ def test_first_boot_catch_up_succeeds_without_runner_sqlite(repos, monkeypatch, 
     assert exit_code == 0
     lines = capsys.readouterr().out.strip().splitlines()
     assert json.loads(lines[-1])["state"] == "healthy"
+
+
+def test_updater_git_helpers_disable_optional_locks(tmp_path):
+    from clients import runner_binary
+
+    seen = []
+
+    def fake_run(command, **kwargs):
+        seen.append(kwargs.get("env", {}).get("GIT_OPTIONAL_LOCKS"))
+        return subprocess.CompletedProcess(
+            command, 0, "" if kwargs.get("text") else b"", "" if kwargs.get("text") else b""
+        )
+
+    ru.git(tmp_path, "status", "--porcelain", run=fake_run)
+    checkout_links._git(tmp_path, fake_run, "status", "--porcelain")
+    runner_binary.checkout_release(tmp_path, run=fake_run)
+    assert seen == ["0", "0", "0"]
+
+
+def test_timed_out_git_receives_sigterm_before_sigkill_so_locks_clean_up(tmp_path, monkeypatch):
+    lock = tmp_path / "index.lock"
+    ready = tmp_path / "ready"
+    script = f"touch '{lock}'; touch '{ready}'; trap 'rm -f \"{lock}\"; exit 0' TERM; while true; do sleep 0.1; done"
+    with pytest.raises(subprocess.TimeoutExpired):
+        ru._run_git(["/bin/sh", "-c", script], timeout=0.6)
+    assert ready.exists()
+    assert not lock.exists()
+
+    # A stubborn child (and its grandchild) that ignores SIGTERM is still torn down by SIGKILL after the grace window.
+    monkeypatch.setattr(ru, "GIT_TERM_GRACE_S", 0.15)
+    grandchild_pid_file = tmp_path / "grandchild.pid"
+    stubborn = (
+        f"trap '' TERM; (sh -c 'echo $$ > \"{grandchild_pid_file}\"; exec sleep 30') & while true; do sleep 0.1; done"
+    )
+    with pytest.raises(subprocess.TimeoutExpired):
+        ru._run_git(["/bin/sh", "-c", stubborn], timeout=0.4)
+    grandchild_pid = int(grandchild_pid_file.read_text().strip())
+    with pytest.raises(ProcessLookupError):
+        os.kill(grandchild_pid, 0)
+
+
+def test_git_busy_during_status_fetch_or_checkout_defers_transiently(repos):
+    _, checkout, state = repos
+
+    for blocked_subcommand in ("status", "fetch", "checkout"):
+
+        def fake_run(command, **kwargs):
+            if blocked_subcommand in command:
+                return subprocess.CompletedProcess(command, 1, "", ru.GIT_BUSY)
+            return subprocess.run(command, **kwargs)
+
+        result, calls = run_apply(checkout, state, run=fake_run)
+        status = ru.read_status(state)
+        assert result["state"] == "idle" and calls.restarts == 0
+        assert status["cause_count"] == 0 and ru.GIT_BUSY in status["error"]
+
+
+@pytest.mark.slow
+def test_fresh_git_lock_defers_transiently_and_old_lock_records_lock_path(repos):
+    from runner_support import git_locks
+
+    _, checkout, state = repos
+    head = sh(checkout, "git", "rev-parse", "HEAD")
+
+    # A fresh (< 30m) lock on fetch or checkout defers transiently instead of saying "local files are in the way".
+    for name in ("refs/tags/v0.2.0.lock", "index.lock"):
+        lock = checkout / ".git" / name
+        lock.write_text("active writer")
+        result, calls = run_apply(checkout, state)
+        status = ru.read_status(state)
+        assert result["state"] == "idle" and calls.restarts == 0
+        assert status["cause_count"] == 0 and "repository lock" in status["error"]
+        assert "local files are in the way" not in status["error"]
+        assert "was not found" not in status["error"]
+        assert lock.read_text() == "active writer"
+        assert sh(checkout, "git", "rev-parse", "HEAD") == head
+        lock.unlink()
+
+    # An old (>= 30m) lock still reports the manual rm command without removing the lock, and records lock_path.
+    lock = checkout / ".git" / "index.lock"
+    lock.write_text("still owned")
+    old = time.time() - git_locks.OLD_S * 2
+    os.utime(lock, (old, old))
+    result, calls = run_apply(checkout, state)
+    status = ru.read_status(state)
+    assert result["state"] == "failed" and calls.restarts == 0
+    assert status["lock_path"] == str(lock)
+    assert "run: rm --" in status["error"] and lock.read_text() == "still owned"
+    lock.unlink()

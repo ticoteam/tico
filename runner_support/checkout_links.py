@@ -19,7 +19,7 @@ def _git(root, run, *args):
         capture_output=True,
         timeout=30,
         stdin=subprocess.DEVNULL,
-        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"},
     )
     if done.returncode:
         raise ValueError("Could not check checkout links")
