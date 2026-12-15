@@ -98,6 +98,8 @@ def _event(c, monday, owner, title, weekday, starts, minutes, repeat, guests):
     else:
         when = {"start": str(day), "all_day": True}
     calendar = calendar_store.calendar_for(c, kind, ident)
+    if calendar is None:
+        raise RuntimeError(f"{owner} has no calendar in the demo")
     calendar_store.create_event(
         c, calendar["id"], {"title": title, "repeat": repeat, "attendees": list(guests), **when}, owner
     )
