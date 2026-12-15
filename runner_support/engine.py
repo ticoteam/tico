@@ -19,6 +19,7 @@ import gzip
 import hashlib
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -38,6 +39,46 @@ RELEASES = "https://github.com/ticoteam/tico/releases"
 SUMS = "tico-runner-SHA256SUMS"
 MAX_BINARY_BYTES = 64 << 20
 RETRY_EXIT = 75  # EX_TEMPFAIL: the supervisor starts the shim again
+DIST_KEEP = 3
+_DIST_ID = re.compile(r"^[0-9a-f]{16}$")
+
+
+def prune_dist(root, keep_current=None, keep=DIST_KEEP):
+    """Keep the active downloaded runner binary plus the most recent siblings for fast rollback, pruning older ones."""
+    dist_dir = Path(root) / "runner-rs" / "target" / "dist"
+    if keep < 1 or not dist_dir.is_dir() or dist_dir.is_symlink():
+        return 0
+    keep_name = keep_current.name if keep_current is not None and keep_current.parent == dist_dir else None
+    entries = []
+    try:
+        for entry in dist_dir.iterdir():
+            if entry.is_symlink() or not entry.is_dir() or not _DIST_ID.fullmatch(entry.name):
+                continue
+            try:
+                mtime = entry.lstat().st_mtime
+            except OSError:
+                continue
+            entries.append((mtime, entry.name, entry))
+    except OSError:
+        return 0
+    entries.sort(reverse=True)
+    kept = set()
+    if keep_name:
+        kept.add(keep_name)
+    for _, name, _ in entries:
+        if len(kept) >= keep:
+            break
+        kept.add(name)
+    removed = 0
+    for _, name, entry in entries:
+        if name in kept:
+            continue
+        try:
+            shutil.rmtree(entry)
+            removed += 1
+        except OSError:
+            pass
+    return removed
 
 
 def log(line):
@@ -143,6 +184,7 @@ def fetch(root, env, release=None):
     problem = current(target, root)
     if problem:
         return f"the downloaded Rust runner for {release} does not fit this checkout ({problem})"
+    prune_dist(root, keep_current=target.parent)
     log(f"Tico runner: downloaded the Rust runner for {release}")
     return ""
 
