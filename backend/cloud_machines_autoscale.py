@@ -40,7 +40,7 @@ LOW_DISK_KEY = "cloud-machine-bases-low-disk"  # {Base key: when it was first se
 LOW_DISK_FOR = 6 * 3600
 CRITICAL_PCT = 8  # under this much free (percent), or under CRITICAL_BYTES, is critically low (`critical_disk`)
 CRITICAL_BYTES = 8 * 1024**3  # 8 GiB free
-CRITICAL_DISK_FOR = 2 * 3600  # 2 hours unbroken before adding a Base even while another Base is roomy
+CRITICAL_DISK_FOR = 2 * 3600  # 2 hours unbroken before adding a Base when no sibling Base is roomy
 CRITICAL_SINCE_KEY = "cloud-machine-critical-disk-since"  # {Base key: when first seen critically low, unbroken since}
 SAT_HOURS, SAT_LEAST = 3, 108  # 60% of three hours' minutes saturated
 OVF_HOURS, OVF_LEAST = 24, 360  # six overflow VM-hours a day
@@ -135,12 +135,12 @@ def up_reason(c: Any, at: Any, since: Any = None, critical_since: Any = None):
     since = low_disk_since(c) if since is None else since
     critical_since = critical_disk_since(c) if critical_since is None else critical_since
     no_room = bool(made) and all(disks[k] and not CM.roomy(disks[k]) for k in made)
+    if no_room and any(CM.low_disk(disks[k]) and k in since and at - since[k] >= LOW_DISK_FOR for k in made):
+        return "disk"
     if no_room and any(
         critical_disk(disks[k]) and k in critical_since and at - critical_since[k] >= CRITICAL_DISK_FOR for k in made
     ):
         return "disk_critical"
-    if no_room and any(CM.low_disk(disks[k]) and k in since and at - since[k] >= LOW_DISK_FOR for k in made):
-        return "disk"
     buckets = pressure.ledger(c, at)
     if _within(buckets, at, SAT_HOURS, "sat") >= SAT_LEAST and _within(buckets, at, OVF_HOURS, "ovf") >= OVF_LEAST:
         return "load"
