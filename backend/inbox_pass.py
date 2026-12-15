@@ -102,7 +102,10 @@ def _active_passed_and_readable(
     me = str(who.actor)
     v = threads.viewer(auth, who)
     tids = sorted({str(r["thread_id"]) for r in relevant.values() if r.get("thread_id")})
-    H.prime_conversations(c, tids)
+    from . import task_privacy
+
+    task_privacy.prime_rooms(c, tids)
+    threads.prime_members(c, v, tids)
     readable_tids: set[str] = set()
     for tid in tids:
         row = threads.thread_row(c, tid)

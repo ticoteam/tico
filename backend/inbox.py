@@ -122,7 +122,10 @@ def _holds(c: Any, auth: Any, who: Any, *, count_only: bool = False) -> list[dic
     readable_places: set[str] = set()
     place_status: dict[str, str | None] = {}
     if distinct_places:
-        H.prime_conversations(c, distinct_places)
+        from . import task_privacy
+
+        task_privacy.prime_rooms(c, distinct_places)
+        threads.prime_members(c, v, distinct_places)
         readable_places = {pid for pid in distinct_places if threads.readable(c, v, pid)}
         if readable_places:
             place_status = {

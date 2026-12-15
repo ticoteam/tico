@@ -855,6 +855,8 @@ def _unread_groups(c, v, roots):
             )
         ]
     found, _ = T.read_threads(c, v, [g["thread"] for g in groups if g["thread"] != g["root"]])
+    if found:
+        task_privacy.prime_rooms(c, list(found))
     sure, hidden = {}, {}
     for g in groups:
         if g["thread"] != g["root"] and not (found.get(g["thread"]) and T.thread_readable(c, v, found[g["thread"]])):
