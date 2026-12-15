@@ -20,6 +20,8 @@ const POOL: CloudPool = {
   min: 1,
   max: 4,
   count: 2,
+  always_on: false,
+  pause_minutes: 30,
   bases: [
     { key: '_shared', label: 'Shared cloud machine', state: 'running', runner_id: 'r1', bots: 3, disk_free_pct: 62, disk_free_gb: 61.5, low_disk: false, problem: '' },
     { key: '_shared:2', label: 'Shared cloud machine 2', state: 'stopped', runner_id: 'r2', bots: 1, disk_free_pct: 9, disk_free_gb: 9.1, low_disk: true, problem: '' },
@@ -44,13 +46,13 @@ function serve(answer: (body: Record<string, unknown>) => CloudMachines) {
   });
 }
 
-function show(view: CloudMachines | Record<string, never>) {
+function show(view: CloudMachines | Record<string, never>, open?: string) {
   queryClient.setQueryData(cloudMachinesQuery.queryKey, view as CloudMachines);
   const root = createRootRoute({
     component: () => (
       <>
         <ActionsRoot dot={() => null} fold={() => {}} />
-        <CloudPoolSummary />
+        <CloudPoolSummary open={open} />
       </>
     ),
   });
@@ -76,20 +78,35 @@ describe('CloudPoolSummary', () => {
     vi.unstubAllGlobals();
   });
 
-  it('heads Computers with the mode, health, working bots and Bases, and names overflow only while some runs', async () => {
+  it('shows the always-open Tico Cloud card with Bases, disk free, bots, and omits overflow when idle', async () => {
     show(cloud(POOL));
-    const head = await screen.findByRole('button', { name: /Cloud compute · Automatic/ });
-    expect(head.textContent).toContain('Healthy');
-    expect(head.textContent).toContain('3 bots working · 2 Bases');
-    expect(head.textContent).not.toContain('overflow');
-    expect(head.getAttribute('aria-expanded')).toBe('false');
+    const card = await screen.findByRole('region', { name: 'Tico Cloud' });
+    expect(within(card).getByText('Tico Cloud')).toBeTruthy();
+    expect(within(card).getByText('3 working')).toBeTruthy();
+    expect(within(card).getByText('Healthy')).toBeTruthy();
+    expect(within(card).getByText('Base 1')).toBeTruthy();
+    expect(within(card).getByText('61.5 GB free')).toBeTruthy();
+    expect(within(card).getByText('Base 2')).toBeTruthy();
+    expect(within(card).getByText('9.1 GB free · low')).toBeTruthy();
+    expect(card.textContent).not.toContain('Overflow');
   });
 
-  it('counts the overflow running, and says Fixed N and the problem when there is one', async () => {
-    show(cloud({ ...POOL, mode: 'fixed', overflow_running: 1, health: 'attention', problem: 'Shared cloud machine 2 is nearly out of disk' }));
-    const head = await screen.findByRole('button', { name: /Cloud compute · Fixed 2/ });
-    expect(head.textContent).toContain('2 Bases, 1 overflow running');
-    expect(head.textContent).toContain('Shared cloud machine 2 is nearly out of disk');
+  it('shows active overflow rows and attention problems when present', async () => {
+    show(
+      cloud({
+        ...POOL,
+        mode: 'fixed',
+        overflow_running: 1,
+        overflow: [{ key: '_burst:1', label: 'Overflow 1', runner_id: 'ovf-1', guests: 2 }],
+        health: 'attention',
+        problem: 'Shared cloud machine 2 is nearly out of disk',
+      }),
+    );
+    const card = await screen.findByRole('region', { name: 'Tico Cloud' });
+    expect(within(card).getByText('Shared cloud machine 2 is nearly out of disk')).toBeTruthy();
+    expect(within(card).getByText('Overflow 1')).toBeTruthy();
+    expect(within(card).getByText('2 visiting')).toBeTruthy();
+    expect(within(card).getByText('Fixed · 2')).toBeTruthy();
   });
 
   it('renders nothing for a self-hosted company or before the first shared Base', async () => {
@@ -102,48 +119,31 @@ describe('CloudPoolSummary', () => {
     expect(noPool.container.textContent).toBe('');
   });
 
-  it('opens to each Base with its disk and bots, the overflow running and the last change and why', async () => {
-    show(cloud({ ...POOL, overflow_running: 1, overflow: [{ key: '_burst:1', label: 'Overflow 1', guests: 2 }] }));
-    fireEvent.click(await screen.findByRole('button', { name: /Cloud compute/ }));
-    const facts = screen.getByRole('group', { name: 'Cloud compute' });
-    expect(within(facts).getByText(/Running · 3 bots · 62% disk free/)).toBeTruthy();
-    expect(within(facts).getByText(/Asleep · 1 bot · 9% disk free/)).toBeTruthy();
-    expect(within(facts).getByText('Nearly out of disk')).toBeTruthy();
-    expect(within(facts).getByText(/Overflow · 2 bots visiting/)).toBeTruthy();
-    expect(within(facts).getByText(/Added a Base: overflow busy every day/)).toBeTruthy();
-  });
-
-  it('lets an owner or admin switch Automatic and Fixed and set the floor', async () => {
-    serve((body) => cloud(body.bases_mode === 'fixed' ? { ...POOL, mode: 'fixed', count: Number(body.bases) } : { ...POOL, min: Number(body.bases_min) }));
+  it('lets an owner or admin open Settings to switch Automatic/Fixed, Always on, and see Last change', async () => {
+    serve((body) => {
+      if ('always_on' in body) return cloud({ ...POOL, always_on: Boolean(body.always_on) });
+      return cloud(body.bases_mode === 'fixed' ? { ...POOL, mode: 'fixed', count: Number(body.bases) } : { ...POOL, min: Number(body.bases_min) });
+    });
     show(cloud(POOL));
-    fireEvent.click(await screen.findByRole('button', { name: /Cloud compute · Automatic/ }));
-    fireEvent.click(screen.getByText('Advanced'));
-    const advanced = screen.getByRole('group', { name: 'Advanced' });
-    expect(within(advanced).getByText('Keep at least')).toBeTruthy();
-    fireEvent.click(within(advanced).getByRole('button', { name: 'Fixed' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Settings/ }));
+    const settings = screen.getByRole('group', { name: 'Settings' });
+    expect(within(settings).getByText('Min Bases')).toBeTruthy();
+    expect(within(settings).getByText(/Added a Base: overflow busy every day/)).toBeTruthy();
+
+    fireEvent.click(within(settings).getByRole('button', { name: 'Fixed' }));
     await waitFor(() => expect(sent).toEqual([{ url: '/api/v2/cloud-machines/shared', body: { bases_mode: 'fixed', bases: 2 } }]));
-    expect(await screen.findByRole('button', { name: /Cloud compute · Fixed 2/ })).toBeTruthy();
-    expect(within(screen.getByRole('group', { name: 'Advanced' })).getByText('Number of Bases')).toBeTruthy();
+    expect(await screen.findByText('Fixed · 2')).toBeTruthy();
 
     sent = [];
-    fireEvent.click(within(screen.getByRole('group', { name: 'Advanced' })).getByRole('button', { name: 'Automatic' }));
-    await waitFor(() => expect(sent[0]?.body).toEqual({ bases_mode: 'auto', bases_min: 1 }));
-    await screen.findByRole('button', { name: /Cloud compute · Automatic/ });
-
-    sent = [];
-    fireEvent.click(screen.getByRole('combobox', { name: 'Keep at least' }));
-    const three = await screen.findByRole('option', { name: '3' });
-    fireEvent.pointerDown(three, { pointerType: 'mouse' });
-    fireEvent.click(three);
-    await waitFor(() => expect(sent[0]?.body).toEqual({ bases_mode: 'auto', bases_min: 3 }));
+    fireEvent.click(within(screen.getByRole('group', { name: 'Settings' })).getByRole('switch', { name: 'Always on' }));
+    await waitFor(() => expect(sent).toEqual([{ url: '/api/v2/cloud-machines/shared', body: { always_on: true } }]));
   });
 
-  it('shows a member the pool but no way to change it', async () => {
+  it('shows read-only scaling summary without Settings controls for non-admin members', async () => {
     admin = false;
     show(cloud(POOL));
-    fireEvent.click(await screen.findByRole('button', { name: /Cloud compute/ }));
-    expect(screen.getByRole('group', { name: 'Cloud compute' })).toBeTruthy();
-    expect(screen.queryByText('Advanced')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Fixed' })).toBeNull();
+    const card = await screen.findByRole('region', { name: 'Tico Cloud' });
+    expect(within(card).getByText('Automatic · min 1')).toBeTruthy();
+    expect(within(card).queryByRole('button', { name: /Settings/ })).toBeNull();
   });
 });

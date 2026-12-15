@@ -47,6 +47,7 @@ import {
   setBotMail,
   setCoOwners,
   setDefaults,
+  setCloudAlwaysOn,
   setCloudBases,
   setSleep,
   startServer,
@@ -664,6 +665,18 @@ export const setCloudBasesAction = defineAction({
   tico: false,
   run: (_ctx, change) => setCloudBases(change),
   did: ({ mode, count }) => (mode === 'auto' ? `Automatic, at least ${count}` : `Fixed at ${count}`),
+  target: () => setting('cloud-pool'),
+});
+
+export const setCloudAlwaysOnAction = defineAction({
+  id: 'settings.setCloudAlwaysOn',
+  title: 'Keep shared cloud Bases always on',
+  kind: 'change',
+  input: z.strictObject({ on: z.boolean() }),
+  // Keeps every shared Base awake 24/7 on the company's credit: the person's own press.
+  tico: false,
+  run: (_ctx, change) => setCloudAlwaysOn(change),
+  did: ({ on }) => (on ? 'Always on' : 'Pause when idle'),
   target: () => setting('cloud-pool'),
 });
 
