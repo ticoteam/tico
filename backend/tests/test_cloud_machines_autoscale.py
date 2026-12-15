@@ -225,6 +225,8 @@ def test_critical_disk_respects_cooldown_max_bases_and_fixed_mode(cloud):
 
 
 def test_a_base_is_added_for_load_only_when_turns_wait_and_overflow_runs_daily(cloud):
+    # The cooldown expires just after the pressure ledger rolls into a new hour.
+    cloud.at[0] += 5 - cloud.at[0] % HOUR
     capped(cloud, 32)  # room for 3 Bases
     one = base_computer(cloud, CM.SHARED, 50)
     on_base(cloud, one, "ops", "finance")
@@ -247,8 +249,9 @@ def test_a_base_is_added_for_load_only_when_turns_wait_and_overflow_runs_daily(c
     cloud.at[0] += 6 * HOUR - 10
     ledger(cloud, *hot, *ovf)
     balance(cloud)
-    assert count(cloud) == 2  # six hours since the last add
+    assert count(cloud) == 2  # still within the six-hour cooldown
     cloud.at[0] += 10
+    ledger(cloud, *hot, *ovf)  # hold pressure steady across the hour boundary
     balance(cloud)
     assert count(cloud) == 3
     base_computer(cloud, "_shared:3", 50)
