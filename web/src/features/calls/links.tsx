@@ -35,7 +35,7 @@ export function useCopied(): [string | null, (key: string, url: string) => Promi
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
   const copy = async (key: string, url: string) => {
-    if (!(await copyText(url))) return void toast("Couldn't copy the link");
+    if (!(await copyText(url))) return void toast({ text: "Couldn't copy the link", kind: 'failed' });
     setCopied(key);
     clearTimeout(timer.current);
     timer.current = setTimeout(() => setCopied(null), COPIED_MS);
