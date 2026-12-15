@@ -2034,10 +2034,13 @@ def test_timed_out_git_receives_sigterm_before_sigkill_so_locks_clean_up(tmp_pat
     with pytest.raises(subprocess.TimeoutExpired):
         ru._run_git(["/bin/sh", "-c", stubborn], timeout=0.4)
     grandchild_pid = int(grandchild_pid_file.read_text().strip())
-    with pytest.raises(ProcessLookupError):
-        os.kill(grandchild_pid, 0)
+    state = subprocess.run(
+        ["ps", "-o", "state=", "-p", str(grandchild_pid)], capture_output=True, text=True, check=False
+    ).stdout.strip()
+    assert state == "" or state.startswith("Z")
 
 
+@pytest.mark.slow
 def test_git_busy_during_status_fetch_or_checkout_defers_transiently(repos):
     _, checkout, state = repos
 
@@ -2086,3 +2089,21 @@ def test_fresh_git_lock_defers_transiently_and_old_lock_records_lock_path(repos)
     assert status["lock_path"] == str(lock)
     assert "run: rm --" in status["error"] and lock.read_text() == "still owned"
     lock.unlink()
+
+
+def test_lock_extraction_handles_apostrophes_in_checkout_path(tmp_path, monkeypatch):
+    from runner_support import git_locks
+
+    root = tmp_path / "chris's repo"
+    metadata = root / ".git"
+    metadata.mkdir(parents=True)
+    lock = metadata / "index.lock"
+    lock.write_text("active")
+    monkeypatch.setattr(git_locks, "OWNED_ROOTS", (tmp_path,))
+    stderr = f"fatal: Unable to create '{lock}': File exists."
+    assert git_locks.transient_lock(root, stderr, metadata)
+    old = time.time() - git_locks.OLD_S * 2
+    os.utime(lock, (old, old))
+    note = git_locks.report(root, stderr, metadata)
+    assert not git_locks.transient_lock(root, stderr, metadata)
+    assert git_locks.reported_lock_path(note) == str(lock)

@@ -79,10 +79,16 @@ def command_lock(root, *, wait=10):
 def _lock_paths(root, stderr, git_dir):
     if "File exists" not in stderr or git_dir is None:
         return []
-    names = re.findall(r"'([^'\n]+\.lock)'", stderr)
-    names += [
-        name.strip("'") + ".lock" for name in re.findall(r"could not lock config file ([^\n]+): File exists", stderr)
-    ]
+    names = list(
+        dict.fromkeys(
+            re.findall(r"Unable to create '([^\n]+\.lock)': File exists", stderr)
+            + re.findall(r"'([^'\n]+\.lock)'", stderr)
+            + [
+                name.strip("'") + ".lock"
+                for name in re.findall(r"could not lock config file ([^\n]+): File exists", stderr)
+            ]
+        )
+    )
     paths = []
     for name in names:
         path = Path(name)
