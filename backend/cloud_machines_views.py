@@ -601,9 +601,9 @@ def pool_view(c: Any):
         )
     online = CM.runner_online.cutoff()
     overflow = [
-        {"key": r["bot"], "label": r["label"] or "Overflow", "guests": r["guests"]}
+        {"key": r["bot"], "label": r["label"] or "Overflow", "runner_id": r["runner_id"], "guests": r["guests"]}
         for r in c.execute(
-            "SELECT m.bot,r.label,(SELECT count(*) FROM burst_guests g WHERE g.runner_id=m.runner_id) AS guests "
+            "SELECT m.bot,m.runner_id,r.label,(SELECT count(*) FROM burst_guests g WHERE g.runner_id=m.runner_id) AS guests "
             "FROM cloud_machines m LEFT JOIN runners_with_state r ON r.id=m.runner_id "
             "WHERE m.bot GLOB '_burst:[0-9]*' AND m.runner_id IS NOT NULL AND m.state<>'deleted' "
             "AND ((r.revoked_at IS NULL AND r.last_seen_at>?) "
@@ -623,6 +623,8 @@ def pool_view(c: Any):
         "min": policy["min"],
         "max": CM.max_bases(c),
         "count": count,
+        "always_on": bool(found[CM.SHARED]["always_on"]),
+        "pause_minutes": found[CM.SHARED]["pause_minutes"],
         "bases": bases,
         "overflow_running": len(overflow),
         "overflow": overflow,

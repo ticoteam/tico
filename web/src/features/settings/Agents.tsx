@@ -221,7 +221,7 @@ function Sleep() {
 export function Computers({ open }: { open?: string }) {
   return (
     <>
-      <CloudPoolSummary />
+      <CloudPoolSummary open={open} />
       <ComputerList open={open} />
       <Hosted />
       <Sleep />

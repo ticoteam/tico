@@ -100,9 +100,11 @@ export function ComputerPanel({ id, onClose }: { id: string; onClose: () => void
                   Rename
                 </Button>
               )}
-              <Button variant="quiet" onClick={() => setAsking('remove')}>
-                Remove
-              </Button>
+              {!c.cloud_machine?.shared && (
+                <Button variant="quiet" onClick={() => setAsking('remove')}>
+                  Remove
+                </Button>
+              )}
             </>
           )
         }
