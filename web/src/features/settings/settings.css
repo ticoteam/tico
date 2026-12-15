@@ -226,10 +226,10 @@ html[data-layout="cards"] .g-fleet>.fl-more{display:inline-grid;justify-self:end
 .g-cpool-base.is-quiet .row-title,.g-cpool-base.is-quiet .row-cell,.g-cpool-base.is-quiet .row-fig{color:var(--muted)}
 .cpool-live{color:var(--ink)}
 .cpool-disk{display:flex;align-items:center;gap:var(--s-2);font-size:var(--t-sm);color:var(--muted);min-width:0;white-space:nowrap}
-.cpool-disk.is-warn{color:var(--ink);font-weight:500}
+.cpool-disk.is-warn{color:var(--ink);font-weight:var(--w-strong)}
 .cpool-disk-text{overflow:hidden;text-overflow:ellipsis}
-.cpool-meter{width:64px;height:5px;border-radius:999px;background:var(--well-2);overflow:hidden;flex:none}
-.cpool-meter-fill{display:block;height:100%;border-radius:999px;background:var(--muted)}
+.cpool-meter{width:64px;height:5px;border-radius:var(--r-pill);background:var(--well-2);overflow:hidden;flex:none}
+.cpool-meter-fill{display:block;height:100%;border-radius:var(--r-pill);background:var(--muted)}
 .cpool-meter-fill.is-warn{background:var(--ink)}
 .cpool-settings{display:grid}
 .g-cpool-foot{--g:minmax(0,auto) minmax(0,1fr);justify-content:space-between;border-radius:0;padding-inline:var(--s-3);font-size:var(--t-sm)}
@@ -239,7 +239,7 @@ html[data-layout="cards"] .g-fleet>.fl-more{display:inline-grid;justify-self:end
 .cpool-foot.is-readonly{display:flex;align-items:center;justify-content:space-between;padding:var(--s-2) var(--s-3)}
 .cpool-settings-body{padding:var(--s-2) var(--s-3) var(--s-3);border-top:1px solid var(--line);background:var(--well)}
 .cpool-settings-body .fact-v{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1) var(--s-2)}
-.cpool-subhead{margin:0 0 var(--s-1);font-size:var(--t-xs);font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
+.cpool-subhead{margin:0 0 var(--s-1);font-size:var(--t-sm);font-weight:var(--w-strong);color:var(--muted)}
 @container cpool (max-width:440px){
   .row.g-cpool-base{--g:minmax(0,1fr) auto 14px;height:auto;min-height:var(--row);padding-block:var(--s-2);row-gap:var(--s-1)}
   .g-cpool-base .row-title{grid-column:1;grid-row:1}

@@ -144,7 +144,7 @@ function PoolSettings({ pool }: { pool: CloudPool }) {
             <SwitchLine
               label="Always on"
               checked={!!pool.always_on}
-              note={pool.always_on ? '24/7 awake' : `Pauses after ${pauseMinutes}m idle`}
+              detail={pool.always_on ? '24/7 awake' : `Pauses after ${pauseMinutes}m idle`}
               onChange={(on) => void act('settings.setCloudAlwaysOn', { on })}
             />
             {pool.last_change && (
